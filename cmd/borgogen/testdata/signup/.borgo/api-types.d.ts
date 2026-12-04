@@ -11,6 +11,11 @@ export interface SignupBody$Request {
   name?: string | null;
 }
 
+export interface User {
+  username: string;
+  email: string;
+}
+
 // Credentials as encoding/json reads it, which is not
 // the response it writes: a field the decoder never receives is not an
 // error, and neither is one that arrives null, so every property below
@@ -22,9 +27,9 @@ export interface Credentials$Request {
 
 declare module "borgo-framework" {
   interface ApiRoutes {
-    "POST /api/explicit": { response: unknown; request: SignupBody$Request };
-    "POST /api/invite": { response: unknown; request: Credentials$Request };
-    "POST /api/register": { response: unknown; request: SignupBody$Request };
+    "POST /api/explicit": { response: User; request: SignupBody$Request };
+    "POST /api/invite": { response: User; request: Credentials$Request };
+    "POST /api/register": { response: User; request: SignupBody$Request };
   }
 }
 

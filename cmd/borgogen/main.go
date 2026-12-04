@@ -63,7 +63,10 @@ type route struct {
 	// handler whose request type is the app's, read from the instantiation
 	// rather than from a body the generator cannot see
 	signup types.Type
-	pos    token.Position
+	// auth is set for a route mounted on one of borgo.Auth's own handlers:
+	// what it answers is read from the Auth's Principal, in authroutes.go
+	auth *authAnswer
+	pos  token.Position
 }
 
 type genError struct{ msg string }
@@ -192,6 +195,22 @@ func run(root string) (err error) {
 			var form union
 			form.add(gen.tsType(r.signup, inbound()))
 			req = form.String()
+		}
+		if r.auth != nil {
+			if len(r.auth.principal) > 0 {
+				// written by the framework's own writer, through an any: the
+				// unaddressable shape, as borgo.JSON's
+				var principal union
+				for _, t := range r.auth.principal {
+					principal.add(gen.tsType(t, site{}))
+				}
+				resp = principal.String()
+			}
+			if r.auth.credentials != nil {
+				var creds union
+				creds.add(gen.tsType(r.auth.credentials, inbound()))
+				req = creds.String()
+			}
 		}
 		entry := "{ response: " + resp
 		if req != "" {
@@ -1060,6 +1079,7 @@ func collectRoutes(pkg *packages.Package) []route {
 				handler: fn,
 				decl:    decl,
 				signup:  signup,
+				auth:    authRoute(pkg, call.Args[1]),
 				pos:     pos,
 			})
 			return true
@@ -1436,8 +1456,8 @@ func handlerBody(pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl, r r
 	}
 	hpkg := r.handler.Pkg()
 	if hpkg != nil && hpkg.Path() == borgoPath {
-		// borgo's own handlers (the built-in auth ones) are untyped by the
-		// framework's choice: a warning here would fire on every run of every
+		// borgo's own handlers (the built-in auth ones) have no body to read
+		// here, and are typed in authroutes.go: a warning would fire on every run of every
 		// app that uses them, and nobody could act on it
 		return pkg, decls, nil
 	}

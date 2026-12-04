@@ -1450,12 +1450,12 @@ func TestSignupFormIsTheRouteRequestType(t *testing.T) {
 	// the request side's shape, as every Bind decodes: optional and nullable
 	wants(t, types,
 		"export interface SignupBody$Request {\n  username?: string | null;\n  password?: string | null;\n  email?: string | null;\n  name?: string | null;\n}",
-		`"POST /api/register": { response: unknown; request: SignupBody$Request };`,
-		`"POST /api/invite": { response: unknown; request: Credentials$Request };`,
+		`"POST /api/register": { response: User; request: SignupBody$Request };`,
+		`"POST /api/invite": { response: User; request: Credentials$Request };`,
 		// explicit type arguments are an IndexListExpr, not an IndexExpr:
 		// the generator read them as no call of borgo's at all (found by
 		// the verifier of this step)
-		`"POST /api/explicit": { response: unknown; request: SignupBody$Request };`,
+		`"POST /api/explicit": { response: User; request: SignupBody$Request };`,
 	)
 	if strings.Contains(out, "stay unknown") {
 		t.Errorf("a Signup handler must not read as an unresolvable registration:\n%s", out)
@@ -1591,14 +1591,14 @@ func TestHandlersInOtherPackagesAreTyped(t *testing.T) {
 	if strings.Contains(out, "users.List") || strings.Contains(out, "handler List") {
 		t.Errorf("the handler that was read must not warn:\n%s", out)
 	}
-	// borgo's own handlers are untyped by the framework's choice and on every
+	// borgo's own handlers have no body here to read, and are in every
 	// run of every app that registers them: a warning nobody can act on is how
 	// the ones that matter stop being read
 	if strings.Contains(out, "LoginHandler") {
 		t.Errorf("the framework's own handlers must not warn:\n%s", out)
 	}
-	if !strings.Contains(types, `"POST /api/login": { response: unknown };`) {
-		t.Errorf("the framework handler is still a route, and still untyped:\n%s", types)
+	if !strings.Contains(types, `"POST /api/login": { response: User; request: Credentials$Request };`) {
+		t.Errorf("the framework handler is a route, typed from the Auth it is a method of:\n%s", types)
 	}
 	typechecks(t, types)
 }
@@ -1619,6 +1619,34 @@ func TestResponsesBeyondTheHopCapWarn(t *testing.T) {
 	if !strings.Contains(out, "h4.Four") || !strings.Contains(out, "package hops from the handler") {
 		t.Errorf("want a warning naming the function that was not followed, got:\n%s", out)
 	}
+	typechecks(t, types)
+}
+
+// piazza's F25: the routes mounted on borgo.Auth's own handlers came out
+// `response: unknown`, because Principal returns any. What it returns is in
+// the source: read from the Auth's literal, the route has a type; where the
+// source does not say, it stays unknown - never a guess
+func TestAuthRoutesAreTypedFromThePrincipalTheSourceShows(t *testing.T) {
+	types := generate(t, "authroutes")
+	wants(t, types,
+		// no Principal: the user, and the credentials as the request
+		`"POST /api/plain/login": { response: User; request: Credentials$Request };`,
+		`"POST /api/plain/register": { response: User; request: Credentials$Request };`,
+		// logout answers 204 with no body: nothing to type
+		`"POST /api/plain/logout": { response: unknown };`,
+		`"POST /api/mapped/login": { response: Me; request: Credentials$Request };`,
+		// Signup answers the same principal, and its request is the app's form
+		`"POST /api/mapped/signup": { response: Me; request: Form$Request };`,
+		`"POST /api/mapped/wrapped": { response: Me; request: Credentials$Request };`,
+		// two returns, two shapes, in the order the source returns them; the
+		// closure's own return is not among them
+		`"POST /api/either/login": { response: Staff | Me; request: Credentials$Request };`,
+		// the failure direction: what cannot be read is not guessed
+		`"POST /api/opaque/login": { response: unknown; request: Credentials$Request };`,
+		`"POST /api/late/login": { response: unknown; request: Credentials$Request };`,
+		`"POST /api/call/login": { response: unknown; request: Credentials$Request };`,
+		`"POST /api/local/login": { response: unknown; request: Credentials$Request };`,
+	)
 	typechecks(t, types)
 }
 

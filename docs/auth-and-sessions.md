@@ -132,6 +132,8 @@ func init() {
 - `RegisterHandler` hashes the password, calls `Register`, starts the session, responds 201. `borgo.ErrUserExists` becomes a 409; with no `Register` configured the route answers 404.
 - `LogoutHandler` clears the cookie, responds 204.
 
+These routes are typed like the ones you write. `Principal` returns `any`, so the type is not in its signature; `borgogen` reads it where it is, in the source: the `Auth` declared as a package-level literal, and the values its `Principal` returns - or the user type itself when there is no `Principal`. `api("POST /api/login", ...)` then resolves to that shape, a union when `Principal` returns more than one, and takes `borgo.Credentials` as its body. Where the source does not say - the `Auth` is built by a function, `Principal` is assigned after the literal, a return is already an interface - the response stays `unknown` rather than be guessed.
+
 ### A signup form of your own shape: borgo.Signup
 
 `RegisterHandler` takes `{username, password}` and nothing else, and no signup form anybody ships stops there. `borgo.Signup` is the same handler over a body of your own: any struct that embeds `borgo.Credentials`, so the framework finds the username and the password, and the rest is yours. It is decoded as `borgo.Bind` decodes it, and handed to your function beside the hash of its password. Set `Principal`: without it the whole user is the session and the body of the login and register responses, hash included - signed, not encrypted, and readable by the browser:
@@ -234,7 +236,8 @@ export async function action({ request, api }: ActionContext) {
   const form = await request.formData();
   try {
     await api("POST /api/login", {
-      body: { username: form.get("username"), password: form.get("password") },
+      // a form field may be a file: the route takes strings, and says so
+      body: { username: String(form.get("username") ?? ""), password: String(form.get("password") ?? "") },
     });
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) return { error: "wrong username or password" };

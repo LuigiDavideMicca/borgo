@@ -4,6 +4,15 @@ export interface Me {
   username: string;
 }
 
+// Credentials as encoding/json reads it, which is not
+// the response it writes: a field the decoder never receives is not an
+// error, and neither is one that arrives null, so every property below
+// is optional and admits null whatever its Go type is.
+export interface Credentials$Request {
+  username?: string | null;
+  password?: string | null;
+}
+
 export interface Note {
   id: number;
   title: string;
@@ -45,13 +54,13 @@ export interface Signup$Request {
 declare module "borgo-framework" {
   interface ApiRoutes {
     "GET /api/events": { response: unknown };
-    "POST /api/login": { response: unknown };
+    "POST /api/login": { response: Me; request: Credentials$Request };
     "POST /api/logout": { response: unknown };
     "GET /api/me": { response: Me };
     "GET /api/notes": { response: NoteList };
     "POST /api/notes": { response: NoteItem; request: NoteCreate$Request };
     "DELETE /api/notes/{id}": { response: Deleted };
-    "POST /api/register": { response: unknown; request: Signup$Request };
+    "POST /api/register": { response: Me; request: Signup$Request };
   }
   interface WsEvents {
     "live/note-created": string;
