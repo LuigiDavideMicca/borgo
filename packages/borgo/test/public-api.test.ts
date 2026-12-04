@@ -31,6 +31,8 @@ const ROOT_VALUES = [
   // error - public because an app catches it by class, in its own code
   "GoError",
   "Island",
+  // the typed client where a hydrated page calls the api itself (piazza's F20)
+  "api",
   "apiFetch",
   "csrfCookieValue",
   // 0.22: the typed app environment - a deliberate stability promise.

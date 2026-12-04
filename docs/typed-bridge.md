@@ -414,6 +414,32 @@ Loader and action code is stripped from client bundles at build time, so server-
 
 The same analysis types [WebSocket events](realtime.md#typed-events) from `borgo.Push` calls.
 
+### From the browser
+
+A hydrated page that calls the api itself — on a click, a drop, a keystroke — imports the same client from the package, checked against the same map:
+
+```tsx
+import { ApiError, api } from "borgo-framework";
+import { useState } from "react";
+
+export default function Done({ id }: { id: string }) {
+  const [said, setSaid] = useState("");
+  const remove = async () => {
+    try {
+      await api("DELETE /api/tasks/{id}", { params: { id } });
+      setSaid("gone");
+    } catch (error) {
+      setSaid(error instanceof ApiError ? `refused: ${error.status}` : "offline");
+    }
+  };
+  return <button onClick={remove}>Delete {said}</button>;
+}
+```
+
+It is the page's own request: it crosses the proxy, with the session cookie the browser holds and the `X-CSRF-Token` header attached on unsafe methods, so there is no token to thread through. Rename the route in Go and this line stops compiling, like the loader's. Two differences from the client a loader is handed, both because of where it runs: a failed connection is not retried — it is the visitor's network, not an api restarting beside the render service — and a redirect the api answers with comes back as an `ApiError` of status 0, since a browser does not show an unfollowed one. `apiFetch` is still there for what is not a typed route: a streamed response, a `Request` you built yourself.
+
+On the server the imported `api` throws, naming the one to use: in a loader or an action, the `api` the context carries, which reaches Go without crossing the proxy.
+
 ## Generated files and CI
 
 Both generated files are committed to your repository, so a fresh clone typechecks before anyone runs `dev`. Keep them in sync the way this repo does: run the generator in CI and fail if the output differs from what is checked in.

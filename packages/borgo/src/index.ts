@@ -14,6 +14,7 @@ export type {
   Route,
 } from "./router";
 export { ApiError } from "./api";
+import { makeApiClient, type ApiClient, type ApiOptions } from "./api";
 // what a //borgo:export call throws when the Go function returned an error
 export { GoError } from "./go-call";
 // middleware.ts: what the page middleware returns, beside redirect below
@@ -272,6 +273,31 @@ export function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<
   }
   return fetch(request);
 }
+
+let browserClient: ApiClient | null = null;
+
+/**
+ * The typed client, in the browser: the same `api("METHOD /path", options)`
+ * a loader is handed, checked against the same generated route map, for the
+ * calls a hydrated page makes itself - a click, a keystroke, a drop. It goes
+ * through the proxy as the page's own request, with the csrf header attached
+ * on unsafe methods, and throws ApiError on anything that is not 2xx.
+ *
+ * Browser-only. In a loader or an action use the `api` the context carries:
+ * that one reaches Go without crossing the proxy, and carries the request's
+ * session.
+ */
+export const api: ApiClient = ((route: string, options?: ApiOptions<string>) => {
+  if (typeof location === "undefined") {
+    throw new Error(
+      'api() from "borgo-framework" runs in the browser: a loader or an action uses the api its context carries, ({ api }) => api("GET /api/...")',
+    );
+  }
+  // no retries: a refused connection here is the visitor's network, not an
+  // api restarting beside the render service
+  browserClient ??= makeApiClient(location.origin, {}, undefined, 0, (url, init) => apiFetch(url, init));
+  return (browserClient as (route: string, options?: ApiOptions<string>) => Promise<unknown>)(route, options);
+}) as ApiClient;
 
 // server-rendered with the cookie's token, so no-js posts pass too
 export function CsrfField() {

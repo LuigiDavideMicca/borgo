@@ -145,6 +145,9 @@ export function makeApiClient(
   defaults: Record<string, string> = {},
   onSetCookie?: (cookies: string[]) => void,
   retries: number = API_RETRIES,
+  // what sends the request: the browser's client hands in apiFetch, which
+  // attaches the csrf header the proxy demands
+  send: (url: URL, init: RequestInit) => Promise<Response> = (url, init) => fetch(url, init),
 ): ApiClient {
   return (async (route: string, opts: ApiOptions<string> = {}) => {
     const space = route.indexOf(" ");
@@ -236,7 +239,7 @@ export function makeApiClient(
       let res: Response;
       for (let attempt = 0; ; attempt++) {
         try {
-          res = await fetch(url, abort ? { ...init, signal: abort.signal } : init);
+          res = await send(url, abort ? { ...init, signal: abort.signal } : init);
           break;
         } catch (err) {
           if (timedOut(err)) throw new Error(`api ${route}: no response within ${opts.timeout}ms`);

@@ -171,6 +171,7 @@ Both refuse an empty name. Under `borgo start` the cache is in the process the c
 | `registerServiceWorker(path = "/sw.js")` | Registers a service worker in production only; no-ops in dev, on the server and where unsupported. | stable |
 | `ApiError` | Thrown by the api client for a non-2xx response. Carries `status`, `body` (first 2 KB) and a route-naming message. | stable |
 | `GoError` | Thrown by a `//borgo:export` call: `exportName`, the Go error's text as `message`, and `status` — 200 for an error the function returned, 400 for a call that did not fit it, 500 for a contained panic. | stable |
+| `api(route, options?)` | Browser only. The typed client a loader is handed, for the calls a hydrated page makes itself: same route map, same options, `ApiError` on anything that is not 2xx. Goes through the proxy with the `X-CSRF-Token` header on unsafe methods; no retries. Throws on the server, where the context's `api` is the one to use. | provisional |
 | `apiFetch(input, init?)` | `fetch` for browser calls to `/api/*`, attaching the `X-CSRF-Token` header on unsafe methods. Identical to `fetch` otherwise. Loaders and actions do not need it — their `api` client calls the api's internal listener, where the header check does not run. | stable |
 | `CSRF_COOKIE` (`"borgo_csrf"`) | The double-submit cookie name. | provisional |
 | `CSRF_FIELD` (`"__borgo_csrf"`) | The hidden form field name, for a page form action. | provisional |

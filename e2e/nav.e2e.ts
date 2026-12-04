@@ -229,3 +229,19 @@ test("navigate(to, { replace: true }) leaves no entry to come back to", async ({
   await page.goBack();
   await expect(page).toHaveURL(/\/$/);
 });
+
+// api() from the browser: the typed client a loader is handed, for the calls
+// a hydrated page makes itself (piazza's F20). A production build enforces
+// csrf, so a mutation that arrives proves the header rode along
+test("api() from a hydrated page reaches a mutating route, and a refusal is an ApiError", async ({ page, request }) => {
+  await page.goto("/steps");
+  await page.getByTestId("make").click();
+  await expect(page.getByTestId("made")).toHaveText(/^\d+$/);
+  const id = Number(await page.getByTestId("made").textContent());
+  const listed = await (await request.get("/api/tasks")).json();
+  expect(listed.tasks.some((t: { ID: number; Title: string }) => t.ID === id)).toBe(true);
+  await request.delete(`/api/tasks/${id}`);
+
+  await page.getByTestId("missing").click();
+  await expect(page.getByTestId("made")).toHaveText("refused 404");
+});
