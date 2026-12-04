@@ -178,6 +178,26 @@ export function readDevLock(
 // too many. dev-parent-watch.test.ts pins the absence of the bare probe.
 const pidAlive = (pid: number): boolean => !parentGone(pid, readParent(pid, false));
 
+// Writes the lock only if no file is there; a file in the way is removed
+// once, as the stale lock it was judged to be, and the write tried again.
+// False when the second attempt finds one too.
+export function takeDevLock(path: string, contents: string, remove: (path: string) => void = unlinkSync): boolean {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      writeFileSync(path, contents, { flag: "wx" });
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      if (attempt === 0) {
+        try {
+          remove(path);
+        } catch {}
+      }
+    }
+  }
+  return false;
+}
+
 export async function dev() {
   // the launcher is a shell bun did not start, so bun's job object does not
   // reach this process: a force-killed terminal on windows delivers no signal
@@ -229,10 +249,18 @@ export async function dev() {
     // no lock, or an unreadable one: this session takes the directory
   }
   mkdirSync(".borgo", { recursive: true });
-  writeFileSync(
-    DEV_LOCK,
-    JSON.stringify({ pid: process.pid, port: frontPort, apiPort, start: selfStart() }),
-  );
+  // taken exclusively: read-then-write let two sessions started together
+  // both find no lock and both write one. What is in the way by now is a
+  // stale lock the check above already judged, removed once - and if the
+  // second attempt still finds a file, another session wrote it meanwhile
+  const lock = JSON.stringify({ pid: process.pid, port: frontPort, apiPort, start: selfStart() });
+  if (!takeDevLock(DEV_LOCK, lock)) {
+    console.error(
+      `  ${c.red(g.err)} another borgo dev took this directory at the same moment` +
+        `\n  two sessions share public/assets and rename each other's chunks mid-build. Start one.`,
+    );
+    process.exit(1);
+  }
   const dropLock = () => {
     try {
       // only ours: a session that replaced a stale lock must not delete the
