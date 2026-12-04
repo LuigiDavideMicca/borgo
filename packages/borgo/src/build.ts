@@ -4,12 +4,13 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, extname, join, sep } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative } from "node:path";
 import { c, g } from "./colors";
 import { NO_BUILD_OUTPUTS, precompressAssets, type BuildOutputs } from "./compress";
 import { APP_ENV_FILE, appEnvMetas, clientEnvDefine, clientEnvRefusal, envClientShim } from "./env-app";
@@ -1997,13 +1998,39 @@ export function fixRefreshRedeclare(js: string): { code: string; removed: number
   return { code, removed };
 }
 
+// Where a file is inside the app, with forward slashes, or null when it is
+// not. Asked of the path the bundler hands a loader, which is the real one:
+// compared as text against process.cwd() it missed whenever the two spelled
+// the same directory differently - a drive letter in the other case, a cwd
+// reached through a link - and a page that misses is a page whose loader is
+// not stripped: its server code ships in the client chunk, with nothing
+// said. relative() knows what a path means on this platform; each root is
+// the app directory under one of its names.
+export function appRelative(file: string, roots: string[]): string | null {
+  for (const root of roots) {
+    const rel = relative(root, file);
+    if (rel !== "" && !rel.startsWith("..") && !isAbsolute(rel)) return rel.replaceAll("\\", "/");
+  }
+  return null;
+}
+
+// the app directory as the process names it and as the filesystem does
+function appRoots(): string[] {
+  const named = process.cwd();
+  try {
+    const real = realpathSync.native(named);
+    return real === named ? [named] : [named, real];
+  } catch {
+    return [named];
+  }
+}
+
 function appTranspile(
   define: Record<string, string>,
   dev: boolean,
   envSwap: { path: string; contents: string } | null = null,
 ): import("bun").BunPlugin {
-  const cwd = process.cwd() + sep;
-  const pagesDir = join(process.cwd(), "pages") + sep;
+  const roots = appRoots();
   const pageTranspiler = new Bun.Transpiler({
     loader: "tsx",
     exports: { eliminate: ["loader", "action", "prerender", "prerenderPaths"] },
@@ -2034,10 +2061,10 @@ function appTranspile(
         if (envSwap && args.path === envSwap.path) {
           return { contents: envSwap.contents, loader: "ts" };
         }
-        if (!args.path.startsWith(cwd) || args.path.includes("node_modules")) return undefined;
-        const rel = args.path.slice(cwd.length).replaceAll("\\", "/");
-        if (rel.startsWith(".borgo/")) return undefined;
-        const isPage = args.path.startsWith(pagesDir);
+        if (args.path.includes("node_modules")) return undefined;
+        const rel = appRelative(args.path, roots);
+        if (rel === null || rel.startsWith(".borgo/")) return undefined;
+        const isPage = rel.startsWith("pages/");
         if (!isPage && !dev) return undefined;
         const source = await Bun.file(args.path).text();
         const transpiler = isPage ? pageTranspiler : rel.endsWith(".tsx") ? plainTranspiler : tsTranspiler;
