@@ -8,10 +8,10 @@ import (
 	"golang.org/x/tools/go/packages"
 )
 
-// The routes mounted on borgo.Auth's own handlers. Their bodies are the
-// framework's and never read, and what they answer is whatever Auth.Principal
+// The routes mounted on borgo.Auth's own handlers. Their function bodies are
+// the framework's and never read, and what they answer is whatever Auth.Principal
 // returns - a func(U) any, the one place the api throws a type away. So they
-// came out `response: unknown`, the three routes every app has.
+// came out `response: unknown`, the routes every app has.
 //
 // The type is not in the signature; it is in the source. The Auth is a
 // package-level value built from a literal, and Principal, when it is set, is
@@ -176,12 +176,12 @@ func authLiteral(pkg *packages.Package, v *types.Var) *ast.CompositeLit {
 	return nil
 }
 
-// onlyServed reports that every use of v in the package is one that cannot
+// onlyServed reports whether every use of v in the package is one that cannot
 // change what its Principal is: a method or a field read off it, or the value
 // itself handed to a function of borgo's. Anything else - an assignment to it
 // or to a field of it, its address kept or passed to the app's own code, a
 // dereference, a copy - is a way to a different Principal than the literal
-// names, some of them a line away from where this could follow, so none of
+// names, some of them one step past what this could follow, so none of
 // them is followed and the route is left unknown.
 func onlyServed(pkg *packages.Package, v *types.Var) bool {
 	info := pkg.TypesInfo

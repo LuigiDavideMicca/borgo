@@ -64,9 +64,9 @@ func FuzzClientAddress(f *testing.F) {
 }
 
 // FuzzCanonicalPath: the form the cache keys on and the front redirects to.
-// For a path the server accepts - one whose escapes are well formed, the
+// For a path the server accepts - one whose escapes are well formed; the
 // others are refused before any handler - it is a fixed point, so a redirect
-// to it is the last one, it is rooted, and no ".." is left to climb with.
+// to it is the last one; it is rooted; and no ".." is left to climb with.
 func FuzzCanonicalPath(f *testing.F) {
 	for _, seed := range []string{
 		"/", "", "/news/", "//a///b", "/a/./b/../c", "/%77", "/%2f", "/%2F%2e%2e", "/a%20b", "/%25%37%37",

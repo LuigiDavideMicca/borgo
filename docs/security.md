@@ -14,7 +14,7 @@ Every response on the public port leaves with three headers set, only where it d
 | `Referrer-Policy` | `strict-origin-when-cross-origin` |
 | `X-Frame-Options` | `DENY` |
 
-With `SESSION_SECURE=1` there is a fourth, `Strict-Transport-Security: max-age=31536000`: that variable is the one thing borgo is told about the scheme, and a browser ignores the header over plain http anyway. It covers this host for a year and promises nothing about subdomains or the preload list — those are statements about names borgo does not know, and the proxy is where to make them; a value already on the response is left as it is.
+With `SESSION_SECURE=1` there is a fourth, `Strict-Transport-Security: max-age=31536000`: that variable is what borgo is told about the site's scheme at startup, and a browser ignores the header over plain http anyway. It covers this host for a year and promises nothing about subdomains or the preload list — those are statements about names borgo does not know, and the proxy is where to make them; a value already on the response is left as it is.
 
 `X-Frame-Options: DENY` means your app cannot be framed. If you deliberately embed it somewhere, replace the header (and the CSP's `frame-ancestors`) rather than dropping the whole set.
 
@@ -193,7 +193,7 @@ What a socket may hold is your app's decision: `borgo.CanSubscribe` is asked for
 
 Deliberate omissions. Each is a policy decision that belongs to your app or your infrastructure, and pretending otherwise would be worse than the gap:
 
-- **No lockout, and no rate limiting beyond sign-in.** The login handler caps concurrent password hashing and sheds excess with `503` plus `Retry-After`, which stops a flood from starving the rest of the API, and it stops listening to an address after ten failed sign-ins in a minute (`BORGO_LOGIN_ATTEMPTS`), answering `429`. That is one address guessing; a guesser spread over many, per-account lockout, and limits on every other route are yours — in the reverse proxy, or in [`api/middleware.go`](middleware-and-authorization.md#rate-limiting).
+- **No lockout, and no rate limiting beyond sign-in.** The login handler caps concurrent password hashing and sheds excess with `503` plus `Retry-After`, which stops a flood from starving the rest of the API, and it stops listening to an address after ten failed sign-ins in a minute (`BORGO_LOGIN_ATTEMPTS`), answering `429`. That covers one address guessing; a guesser spread over many, per-account lockout, and limits on every other route are yours — in the reverse proxy, or in [`api/middleware.go`](middleware-and-authorization.md#rate-limiting).
 - **No WAF, no bot detection, no captcha.**
 - **No TLS.** Terminate it at Caddy, nginx, or your load balancer. `borgo deploy init caddy` writes a config that gets you a certificate in three lines.
 - **No OAuth, no SSO, no 2FA, no email verification, no password reset.** `borgo.Auth` gives you the mechanics — hashing, session issuance, guards — over *your* user store. The policy is yours. See [auth and sessions](auth-and-sessions.md).

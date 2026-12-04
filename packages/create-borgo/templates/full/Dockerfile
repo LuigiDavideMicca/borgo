@@ -16,10 +16,10 @@ ENV CGO_ENABLED=0
 RUN bun run build
 
 # everything the render service reads at run time, which is the app's own
-# source. Copied by what is left out, not by a list of what to take: a list
+# source. Chosen by what is left out, not by a list of what to take: a list
 # goes stale the day somebody adds a directory, the image still builds, and
 # the page that imports from it fails on its first request. What stays
-# behind is Go's, already compiled into dist/
+# behind is Go's, already compiled into dist/, and the build's own files
 RUN mkdir /out \
  && for f in * .borgo; do \
       case "$f" in \

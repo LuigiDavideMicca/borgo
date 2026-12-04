@@ -67,16 +67,16 @@ jobs:
           if [ -n "$unformatted" ]; then echo "$unformatted"; exit 1; fi
 
       # pinned: a new release of the linter must not turn an unrelated pull
-      # request red. What it flags on purpose in a test carries a lint:ignore
-      # with its reason beside it
+      # request red. What a test does on purpose and it flags carries a
+      # lint:ignore with its reason beside it
       - name: staticcheck
         run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
 
       - name: go tests
         run: go test -race ./...
 
-      # `go test` runs a fuzz target on its seeds and nothing more: the
-      # targets were examples, not fuzzing. Each one is fuzzed here for a
+      # `go test` runs a fuzz target on its seeds and nothing more: until now
+      # the targets ran as examples, not as fuzzing. Each one is fuzzed here for a
       # few seconds - enough to find what a change just broke - and for
       # minutes on the schedule below. The list is read from the package, so
       # a target added tomorrow is fuzzed without being named here

@@ -5,8 +5,8 @@ export const head = {
 
 // isr, the easy version: one export and this page is rendered once, cached,
 // and shared with every visitor for 60 seconds, then re-rendered on the next
-// request. reload and the timestamp holds until the minute is up. runs in
-// production (`bun run build && bun run start`); dev always renders fresh.
+// request. reload and the timestamp holds until the minute is up. cached
+// in production only (`bun run build && bun run start`); dev always renders fresh.
 export const revalidate = 60;
 
 // no javascript: the page is what the server rendered and nothing else. A

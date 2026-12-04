@@ -76,7 +76,7 @@ export type PageModule = {
 // a layout is a frame around the pages below it, and a frame is often data:
 // which workspace, who is signed in. Its loader takes what a page's takes and
 // returns the same, a Response included - a redirect here answers for every
-// page under the layout, and for its form actions. What it returns is the layout's own props, beside
+// page under the layout, and for their form actions. What it returns is the layout's own props, beside
 // children; a page never sees it.
 export type LayoutModule = {
   default: ComponentType<any>;
@@ -102,7 +102,7 @@ export type LayoutProps<L extends (...args: any[]) => unknown = () => {}> = {
 //
 // Only loadRoute writes it. What a page's loader returns under this name is
 // dropped there: props are often an api's answer spread out, and a caller
-// who could choose a key of them would be choosing the props of every layout.
+// who could choose one of its keys would be choosing the props of every layout.
 export const LAYOUT_DATA = "borgo:layouts";
 
 export function splitLayoutData(props: Record<string, unknown>): {
@@ -132,7 +132,7 @@ function ownProps(loaded: Loaded | null | undefined): Loaded {
 const contextFor = (ctx: LoaderContext): LoaderContext => ({ ...ctx, params: { ...ctx.params } });
 
 // started now, awaited later: a rejection nobody is waiting on yet must not
-// be an unhandled one, and a response nobody will read holds what is behind it
+// be an unhandled one, and a response nobody will read keeps its connection open
 function started<T>(run: () => T | Promise<T>): Promise<T> {
   const running = Promise.resolve().then(run);
   running.catch(() => {});
@@ -148,8 +148,8 @@ function dropped(running: Promise<unknown> | null) {
 }
 
 // Runs the loaders of a route: its layouts' and its own, started together - a
-// layout level is not a round trip more. They are heard outermost first, and
-// the first that threw or answered with a Response decides without waiting
+// layout level does not add a round trip. They are heard outermost first, and
+// the first that throws or answers with a Response decides without waiting
 // for the ones under it: a layout that redirects the signed-out does so
 // whatever the page would have said, failed to say, or is still asking.
 //
