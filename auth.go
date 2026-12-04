@@ -241,6 +241,8 @@ func hashSlotCount() (int, error) {
 	return n, nil
 }
 
+var noLookupSaid sync.Once
+
 // hashWait is how long a request queues for a slot before being shed; a var
 // so tests need not wait it out.
 var hashWait = 5 * time.Second
@@ -307,6 +309,15 @@ func (a *Auth[U]) LoginHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	creds, ok := readCredentials(w, r)
 	if !ok {
+		return
+	}
+	// an Auth with no Lookup has nobody to sign in: said once and answered,
+	// where it used to be a nil call, a panic and a 500 for every attempt
+	if a.Lookup == nil {
+		noLookupSaid.Do(func() {
+			log.Printf("borgo: Auth.LoginHandler was mounted on an Auth with no Lookup: every sign-in is refused until it has one")
+		})
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "sign-in is not configured"})
 		return
 	}
 	user, hash, err := a.Lookup(r.Context(), creds.Username)

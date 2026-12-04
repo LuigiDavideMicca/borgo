@@ -653,3 +653,16 @@ func TestWithHashSlotShedsWhenFull(t *testing.T) {
 		t.Error("a shed request must say when to come back")
 	}
 }
+
+// an Auth with no Lookup refuses every sign-in with an answer, where it
+// called a nil function and panicked on each
+func TestLoginWithNoLookupAnswersInsteadOfPanicking(t *testing.T) {
+	t.Setenv("SESSION_SECRET", "test-secret-long-enough-to-be-a-key")
+	auth := &Auth[testUser]{}
+	for i := 0; i < 3; i++ {
+		w := postJSON(auth.LoginHandler, `{"username":"luigi","password":"hunter22"}`)
+		if w.Code != http.StatusInternalServerError || len(w.Result().Cookies()) != 0 || !strings.Contains(w.Body.String(), "not configured") {
+			t.Fatalf("attempt %d: %d %s", i, w.Code, w.Body)
+		}
+	}
+}
