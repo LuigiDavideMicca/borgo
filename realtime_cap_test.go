@@ -16,7 +16,19 @@ import (
 func withRoomFor(t *testing.T, c *connCap, n int64) (base int64) {
 	t.Helper()
 	prev := c.max.Load()
+	// read once it has stopped moving: the sockets of the test before this
+	// one give their places back a moment after that test returns, and a
+	// base that counted them left room for one connection more than n - the
+	// third socket was let in, once in a few dozen runs on a loaded machine
 	base = c.held.Load()
+	for still, deadline := 0, time.Now().Add(5*time.Second); still < 10 && time.Now().Before(deadline); {
+		time.Sleep(20 * time.Millisecond)
+		if now := c.held.Load(); now == base {
+			still++
+		} else {
+			base, still = now, 0
+		}
+	}
 	c.max.Store(base + n)
 	t.Cleanup(func() { c.max.Store(prev) })
 	return base

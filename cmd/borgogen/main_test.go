@@ -128,7 +128,10 @@ func read(t *testing.T, path string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(b)
+	// as the generator writes them: a checkout that turns line endings into
+	// crlf, which is the one a Windows user gets, turns every committed
+	// snapshot into something no run produces
+	return strings.ReplaceAll(string(b), "\r\n", "\n")
 }
 
 // tscBin resolves the compiler this repo pins and a runtime to run it with. A
