@@ -9,6 +9,13 @@ export const head = {
 // production (`bun run build && bun run start`); dev always renders fresh.
 export const revalidate = 60;
 
+// no javascript: the page is what the server rendered and nothing else. A
+// time written while rendering is a different time in the browser, and a
+// page that hydrates would find the two apart and say so in the console.
+// One that needs both - a rendered time and a hydrated page - renders the
+// time from the loader's data, which is the same on both sides.
+export const hydrate = false;
+
 export default function Now() {
   return (
     <main>

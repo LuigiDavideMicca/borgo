@@ -14,7 +14,7 @@ Three templates:
 
 - `base` *(default)* — a guided tour: a loader-backed page, a form action, a zero-JS page with an island, live server-sent events from a goroutine.
 - `minimal` — bare bones: one page, one Go route.
-- `full` — a working app skeleton: notes CRUD, register/login/logout with sessions and CSRF, a protected page, SSE refresh and a typed WebSocket channel (in-memory stores, ready to swap for a real database).
+- `full` — a working app skeleton: notes CRUD, register/login/logout with sessions and CSRF, a protected page, SSE refresh and a typed WebSocket channel (SQLite with migrations, ready to swap for the database you run).
 
 Pick one with `--template` (`-t`); in an interactive terminal `create-borgo` asks, anywhere else (CI, piped stdin) it takes the defaults below without blocking.
 

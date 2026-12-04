@@ -15,10 +15,19 @@ COPY . .
 ENV CGO_ENABLED=0
 RUN bun run build
 
+# everything the render service reads at run time, which is the app's own
+# source. Copied by what is left out, not by a list of what to take: a list
+# goes stale the day somebody adds a directory, the image still builds, and
+# the page that imports from it fails on its first request. What stays
+# behind is Go's, already compiled into dist/
 RUN mkdir /out \
- && cp -r package.json bun.lock tsconfig.json index.html public pages .borgo dist /out/ \
- && for d in islands components lib middleware.ts; do [ -e "$d" ] && cp -r "$d" /out/; done; \
-    cd /out && bun install --production
+ && for f in * .borgo; do \
+      case "$f" in \
+        node_modules|api|main.go|go.mod|go.sum|Dockerfile|docker-compose.yml) ;; \
+        *) cp -r "$f" /out/ ;; \
+      esac; \
+    done \
+ && cd /out && bun install --production
 
 FROM oven/bun:1.4-slim
 WORKDIR /app
