@@ -224,7 +224,7 @@ test("navigate(to, { replace: true }) leaves no entry to come back to", async ({
   await page.goto("/steps");
   await page.getByTestId("swap").click();
   await expect(page.locator("h1")).toHaveText("About");
-  expect(new URL(page.url()).pathname).toBe("/steps");
+  expect(new URL(page.url()).pathname).toBe("/about");
 
   await page.goBack();
   await expect(page).toHaveURL(/\/$/);
