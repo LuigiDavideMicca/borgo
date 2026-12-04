@@ -37,7 +37,7 @@ jobs:
       # this comment as the error's explanation
       - uses: actions/configure-pages@v5
 
-      # same pins as ci.yml, for the same reasons
+      # the pins of ci.yml's go-floor column, for the same reasons
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.0
