@@ -381,7 +381,12 @@ export function mount({ createElement, hydrateRoot, routes, notFound }: MountOpt
       if (cached && !fresh) drainProps(cached);
       const propsPromise = fresh ? cached!.promise : fetchProps(to);
       const [loaded, res] = await Promise.all([matched.route.load(), propsPromise]);
-      if (seq !== navSeq) return;
+      if (seq !== navSeq) {
+        // a later navigation owns the page: this answer is nobody's, and an
+        // unread body keeps its connection from the next request
+        void res.body?.cancel().catch(() => {});
+        return;
+      }
       if (!res.ok) throw new Error(`props fetch failed: ${res.status}`);
       module = loaded;
       const data = await res.json();

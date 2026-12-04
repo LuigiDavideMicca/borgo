@@ -8,7 +8,16 @@ import { documentStream, gzipStream, pickEncoding } from "./compress";
 import { CSRF_FIELD, csrfCookieValue } from "./index";
 import { CSRF_COOKIE } from "./internal";
 import { withCsrf } from "./internal";
-import { resolveHead, safeHeadAttrs, type ActionContext, type Head, type Route } from "./router";
+import {
+  guardRoute,
+  loadRoute,
+  resolveHead,
+  safeHeadAttrs,
+  type ActionContext,
+  type Head,
+  type LoaderContext,
+  type Route,
+} from "./router";
 
 // length compared first, then constant-time on the bytes
 export const keysEqual = (given: string, expected: string) => {
@@ -1069,6 +1078,41 @@ export type RunLoaderFn = (
   params: Record<string, string>,
   onSetCookie?: (cookies: string[]) => void,
 ) => Promise<LoaderResult>;
+
+// The two ways a route's loaders are run for a request, wired to what the
+// request carries. Here and not inside serve(): which page is the error
+// page, and what a guard is handed to read, are decisions with a test.
+export function routeLoaders(wiring: {
+  apiUrl: string;
+  serverError: Route | null;
+  apiFor: (req: Request, onSetCookie?: (cookies: string[]) => void) => ApiClient;
+  sessionFor: (req: Request) => LoaderContext["session"];
+  localsFor: (req: Request) => LoaderContext["locals"];
+}): { runLoader: RunLoaderFn; runGuards: NonNullable<ActionOptions["runGuards"]> } {
+  const { apiUrl, serverError, apiFor, sessionFor, localsFor } = wiring;
+  const framed = (route: Route) => route.layouts.some((layout) => layout.loader);
+  const context = (req: Request, asked: Request, params: Record<string, string>, onSetCookie?: (cookies: string[]) => void) => ({
+    request: asked,
+    params,
+    api: apiFor(asked, onSetCookie),
+    apiUrl,
+    session: sessionFor(req),
+    locals: localsFor(req),
+  });
+  return {
+    runLoader: (req, route, params, onSetCookie) =>
+      route.module.loader || framed(route)
+        ? // _500 is rendered without its layouts when one of them is what failed
+          loadRoute(route, context(req, req, params, onSetCookie), { bare: route === serverError })
+        : Promise.resolve({}),
+    // a layout's loader is heard before a form action runs, on a request of
+    // its own: the action's body is the action's to read
+    runGuards: (req, route, params, onSetCookie) =>
+      framed(route)
+        ? guardRoute(route, context(req, new Request(req.url, { headers: req.headers }), params, onSetCookie))
+        : Promise.resolve(null),
+  };
+}
 
 export type RenderPageFn = (
   req: Request,

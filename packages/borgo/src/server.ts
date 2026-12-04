@@ -26,7 +26,7 @@ import { appEnvMetas, envRefusal } from "./env-app";
 import { RENDER_ERRORED_HEADER, isrPolicyTable } from "./isr";
 import { overlayHtml } from "./overlay";
 import { answerForDoor, decidePage, resolvePageMiddleware } from "./page-middleware";
-import { canonicalPath, guardRoute, loadRoute, matchRoute, safeDecode, splitLayoutData, type Route } from "./router";
+import { canonicalPath, matchRoute, safeDecode, splitLayoutData, type Route } from "./router";
 import {
   csrfRejects,
   forwardedClient,
@@ -45,6 +45,7 @@ import {
   localsFrom,
   runAction,
   runPropsRequest,
+  routeLoaders,
   type ActionOptions,
   type PropsOptions,
   type RenderPageOptions,
@@ -381,41 +382,13 @@ export async function serve({
   const apiFor = (req: Request, onSetCookie?: (cookies: string[]) => void) =>
     requestApiClient(api, { ...apiDefaults, ...forwardedClient(req, render) }, req.headers.get("cookie"), onSetCookie, apiRetries);
 
-  const runLoader = (
-    req: Request,
-    route: Route,
-    params: Record<string, string>,
-    onSetCookie?: (cookies: string[]) => void,
-  ) =>
-    route.module.loader || route.layouts.some((layout) => layout.loader)
-      ? loadRoute(
-          route,
-          {
-            request: req,
-            params,
-            api: apiFor(req, onSetCookie),
-            apiUrl,
-            session: sessionFrom(req, render),
-            locals: localsFrom(req, render),
-          },
-          { bare: route === serverError },
-        )
-      : Promise.resolve({});
-
-  // a layout's loader is heard before a form action runs, on a request of its
-  // own: the action's body is the action's to read
-  const runGuards = (req: Request, route: Route, params: Record<string, string>, onSetCookie?: (cookies: string[]) => void) => {
-    if (!route.layouts.some((layout) => layout.loader)) return Promise.resolve(null);
-    const asked = new Request(req.url, { headers: req.headers });
-    return guardRoute(route, {
-      request: asked,
-      params,
-      api: apiFor(asked, onSetCookie),
-      apiUrl,
-      session: sessionFrom(req, render),
-      locals: localsFrom(req, render),
-    });
-  };
+  const { runLoader, runGuards } = routeLoaders({
+    apiUrl,
+    serverError,
+    apiFor,
+    sessionFor: (req) => sessionFrom(req, render),
+    localsFor: (req) => localsFrom(req, render),
+  });
 
   // defaults and env switches are documented on createSecurity; resolveSwitches
   // owns WHEN they are read, before this function could bind anything

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { planExport } from "../src/export";
+import { routeLoaders } from "../src/util";
 import { LAYOUT_DATA, guardRoute, loadRoute, resolveHead, splitLayoutData, type LoaderContext, type Route } from "../src/router";
 
 const ctx = { params: { slug: "acme" } } as unknown as LoaderContext;
@@ -290,5 +291,49 @@ describe("export under a layout with a loader", () => {
     expect(plan.plans).toHaveLength(1);
     expect(plan.needApi).toBe(false);
     expect(plan.export404).toBe(true);
+  });
+});
+
+// what serve() hands the render, the props answer and the action runner
+describe("routeLoaders, the wiring of a request to its loaders", () => {
+  const errorPage = route(undefined, async () => {
+    throw new Error("frame down");
+  });
+  const calls: Array<{ method: string; body: boolean; cookie: string | null; session: unknown }> = [];
+  const seen = async (c: LoaderContext) => {
+    calls.push({ method: c.request.method, body: c.request.body !== null, cookie: c.request.headers.get("cookie"), session: c.session });
+    return {};
+  };
+  const wired = routeLoaders({
+    apiUrl: "http://api.test/api",
+    serverError: errorPage,
+    apiFor: () => ({}) as never,
+    sessionFor: (req) => (req.headers.get("cookie") ? { user: "u" } : null),
+    localsFor: () => ({}),
+  });
+  const post = () => new Request("http://app.test/x", { method: "POST", body: "a=1", headers: { cookie: "s=1" } });
+
+  test("the error page, and only it, is loaded bare", async () => {
+    expect(await wired.runLoader(new Request("http://app.test/x"), errorPage, {})).toEqual({ [LAYOUT_DATA]: false });
+    const other = route(undefined, async () => {
+      throw new Error("frame down");
+    });
+    await expect(wired.runLoader(new Request("http://app.test/x"), other, {})).rejects.toThrow("frame down");
+  });
+
+  test("a guard reads a request of its own: the visitor's headers and session, not the action's body", async () => {
+    calls.length = 0;
+    const req = post();
+    expect(await wired.runGuards(req, route(undefined, seen), {})).toBeNull();
+    expect(calls).toEqual([{ method: "GET", body: false, cookie: "s=1", session: { user: "u" } }]);
+    // the action can still read what was posted
+    expect(await req.text()).toBe("a=1");
+  });
+
+  test("a route with no layout loader asks nothing", async () => {
+    calls.length = 0;
+    expect(await wired.runGuards(post(), route(seen), {})).toBeNull();
+    expect(calls).toEqual([]);
+    expect(await wired.runLoader(new Request("http://app.test/x"), route(undefined, undefined), {})).toEqual({});
   });
 });

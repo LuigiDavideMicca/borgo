@@ -55,6 +55,8 @@ A cast you wrote around the answer (`as Me`) is now redundant and can go. See [a
 
 **`subscribe` keeps the last 100 publishes** made while the socket is down, not all of them. A tab that was offline for an hour no longer replays the hour.
 
+**`subscribe` reconnects with jitter.** Each wait is between half of its step and the whole of it (0.5–1 s, 1–2 s, … up to 30 s), so the clients a restart dropped do not come back in one wave. A test that pinned the exact delays pins a range now.
+
 **A bare `<a href="#">`** is left to the browser. It used to refetch the page's props.
 
 **A page reached through a rewrite** hydrates as the page that was rendered, not the one its address matches. If you worked around a hydration mismatch after a `middleware.ts` rewrite, the workaround can go.
