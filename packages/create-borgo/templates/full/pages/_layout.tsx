@@ -8,9 +8,14 @@ export default function RootLayout({ children }: { children: ReactNode }) {
   const [me, setMe] = useState<Me | null>(null);
   useEffect(() => {
     fetch("/api/me").then(async (res) => {
-      if (res.ok) setMe(await res.json());
+      setMe(res.ok ? await res.json() : null);
     });
-  }, []);
+    // asked again on every navigation, which is when children change: the
+    // layout stays mounted from page to page, so asked once it went on
+    // showing "login" to someone who had just signed in. Not a layout loader,
+    // on purpose: a page served from a shared copy is rendered for nobody,
+    // and who is looking is only known here
+  }, [children]);
 
   // apiFetch, not fetch: a browser call to /api/* that changes something has
   // to echo the csrf token in a header, and this is what attaches it
