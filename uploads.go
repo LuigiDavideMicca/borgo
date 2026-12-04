@@ -54,6 +54,8 @@ var (
 	ErrNoUpload = errors.New("borgo.File: no file was uploaded for this field")
 	// ErrUploadType: the bytes sniff as a type Uploads.Types does not list.
 	ErrUploadType = errors.New("borgo.Uploads: this type of file is not accepted")
+	// ErrUploadTooLarge: SaveReader read more bytes than it was told to take.
+	ErrUploadTooLarge = errors.New("borgo.Uploads: the file is larger than the limit")
 )
 
 // the media types a browser may show in the page rather than download: images
@@ -69,6 +71,30 @@ func (u *Uploads) Save(f File) (Stored, error) {
 	}
 	defer src.Close()
 	return u.save(src, f.Name)
+}
+
+// SaveReader is Save for bytes that did not arrive in a form: a file the
+// server fetched, generated or unpacked. The same sniffing, the same Types,
+// the same random key, and nothing left behind when it fails.
+//
+// max is the most bytes it will take, and it is not optional: a form's file is
+// bounded by BindMultipart before Save sees it, and a reader is bounded by
+// nothing - a response body can go on for as long as the other side likes.
+// One byte more is ErrUploadTooLarge.
+func (u *Uploads) SaveReader(name string, r io.Reader, max int64) (Stored, error) {
+	if r == nil {
+		return Stored{}, ErrNoUpload
+	}
+	// one past the limit, so "exactly max" and "more than max" are told apart
+	stored, err := u.save(io.LimitReader(r, max+1), name)
+	if err != nil {
+		return Stored{}, err
+	}
+	if stored.Size > max {
+		os.Remove(filepath.Join(u.Dir, stored.Key))
+		return Stored{}, fmt.Errorf("%w: more than %d bytes", ErrUploadTooLarge, max)
+	}
+	return stored, nil
 }
 
 func (u *Uploads) save(src io.Reader, name string) (Stored, error) {

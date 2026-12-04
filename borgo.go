@@ -109,6 +109,22 @@ func JSON[T any](w http.ResponseWriter, status int, v T) {
 	WriteJSON(w, status, v)
 }
 
+// Error writes v as a JSON response the typed bridge does not read: the
+// refusals of a route - a 404, a 409 with the field it is about - which are
+// not what the route answers on success and must not join its type.
+//
+// JSON leaves an error out of the type only when its status is a constant of
+// 300 or more at the call. A helper that takes the status as a parameter
+// hides it, and through JSON the refusal becomes part of every route that
+// can refuse; this is what such a helper calls instead.
+//
+//	func fail(w http.ResponseWriter, status int, message string) {
+//	    borgo.Error(w, status, ErrorBody{Error: message})
+//	}
+func Error(w http.ResponseWriter, status int, v any) {
+	WriteJSON(w, status, v)
+}
+
 // bindLimit caps request bodies decoded by Bind at 1 MB.
 const bindLimit = 1 << 20
 

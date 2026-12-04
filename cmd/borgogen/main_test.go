@@ -1622,6 +1622,21 @@ func TestResponsesBeyondTheHopCapWarn(t *testing.T) {
 	typechecks(t, types)
 }
 
+// piazza's F17: an error helper that takes its status put the refusal in the
+// type of every route that could refuse. borgo.Error is what the helper
+// calls: never read, at any depth, whatever the status is or is not. The
+// same helper through JSON is still typed - that is the rule Error exists
+// beside, and it has not moved
+func TestBorgoErrorIsNeverPartOfARoutesType(t *testing.T) {
+	types := generate(t, "errhelper")
+	wants(t, types,
+		`"GET /api/things/{id}": { response: Thing };`,
+		`"GET /api/typed/{id}": { response: Refusal | Thing };`,
+		`"DELETE /api/things/{id}": { response: unknown };`,
+	)
+	typechecks(t, types)
+}
+
 // A //borgo:type naming a function-local type does apply, as long as the name
 // picks out exactly one. Rejecting it failed a run whose directive was
 // perfectly good.

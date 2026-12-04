@@ -38,6 +38,7 @@ The module is the repository root. It has zero runtime dependencies; `golang.org
 | Symbol | What it is for | Stability |
 | --- | --- | --- |
 | `JSON[T any](w, status int, v T)` | Writes `v` as a JSON response. The type parameter is what `borgogen` reads to type the route's response for TypeScript. | stable |
+| `Error(w, status int, v any)` | Writes `v` as a JSON response the typed bridge never reads: what an error helper that takes its status as a parameter calls, so a refusal does not join the type of every route that can refuse. | provisional |
 | `WriteJSON(w, status int, v any)` | Same behaviour, untyped parameter. Also the framework's own internal JSON writer. | provisional |
 | `Bind[T any](r) (T, error)` | Decodes the request body as JSON into `T`, capped at 1 MB. Requires `Content-Type: application/json` — a missing header is rejected like a wrong one. Types the route's request body for TypeScript. | stable |
 | `BindMax[T any](r, limit int64) (T, error)` | `Bind` with an explicit byte cap; `limit <= 0` disables it. | stable |
@@ -51,7 +52,8 @@ The module is the repository root. It has zero runtime dependencies; `golang.org
 | `Stored{Key, Name, Type, Size}` | What `Save` returns and `Serve` takes: keep it beside the file's owner. `Name` is the client's, cleaned for display; `Type` is sniffed. | provisional |
 | `ReadEnv(vars []EnvVar) (map[string]any, error)` | Reads the app's server variables with `env.ts`'s rules and messages, for the generated `env/env.gen.go`; not written by hand. See [the Go half](environment.md#the-go-half-reads-the-same-contract). | provisional |
 | `EnvVar{Name, Type, Optional, Default, Validated}` | One server variable of `env.ts`, as the generated package declares it. | provisional |
-| `ErrNoUpload`, `ErrUploadType` | The two refusals of `Save` a handler answers itself, usually 400 and 415. | provisional |
+| `(*Uploads).SaveReader(name string, r io.Reader, max int64) (Stored, error)` | `Save` for bytes that did not arrive in a form — a file the server fetched or generated — with the same sniffing, `Types` and random key. Takes at most `max` bytes, and the limit is not optional: one byte more is `ErrUploadTooLarge`, and nothing is left behind. | provisional |
+| `ErrNoUpload`, `ErrUploadType`, `ErrUploadTooLarge` | The refusals of `Save` and `SaveReader` a handler answers itself, usually with 400, 415 and 413. | provisional |
 | `File` | One uploaded file: `Name` and `ContentType` as the client sent them (claims, not evidence), `Size`, and `Open()` for the bytes, valid until the handler returns. | provisional |
 | `Cache(w, maxAge time.Duration, staleWhileRevalidate ...time.Duration)` | Marks the response publicly cacheable; downgrades to `private` if the response already carries `Set-Cookie`. | provisional |
 | `NoCache(w)` | Marks the response `no-store`. | stable |

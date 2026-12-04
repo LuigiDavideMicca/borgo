@@ -384,3 +384,74 @@ func TestUploadsServeARangeUncompressedBehindTheMiddleware(t *testing.T) {
 		t.Errorf("whole: %d %q %d bytes", w.Code, w.Header().Get("Content-Encoding"), w.Body.Len())
 	}
 }
+
+// SaveReader is Save for bytes no form carried: the same sniffing, the same
+// name cleaning, the same refusals
+func TestUploadsSaveReaderStoresWhatSaveWould(t *testing.T) {
+	u := &Uploads{Dir: filepath.Join(t.TempDir(), "uploads"), Types: []string{"image/png"}}
+	s, err := u.SaveReader(`..\..\evil/picked.gif`, bytes.NewReader(pngBytes), int64(len(pngBytes)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !validUploadKey(s.Key) || s.Name != "picked.gif" || s.Type != "image/png" || s.Size != int64(len(pngBytes)) {
+		t.Errorf("%+v", s)
+	}
+	got, err := os.ReadFile(filepath.Join(u.Dir, s.Key))
+	if err != nil || !bytes.Equal(got, pngBytes) {
+		t.Errorf("stored bytes: %v %d", err, len(got))
+	}
+	if _, err := u.SaveReader("page.png", strings.NewReader("<html><script>alert(1)</script>"), 1<<20); !errors.Is(err, ErrUploadType) {
+		t.Errorf("markup named .png: %v, want ErrUploadType", err)
+	}
+	if _, err := u.SaveReader("none.png", nil, 1<<20); !errors.Is(err, ErrNoUpload) {
+		t.Errorf("a nil reader: %v, want ErrNoUpload", err)
+	}
+	if names := dirEntries(t, u.Dir); len(names) != 1 || names[0] != s.Key {
+		t.Errorf("dir holds %v, want the one stored file", names)
+	}
+}
+
+// the limit is the point of the signature: exactly max is stored, one byte
+// more is refused and leaves nothing, and a reader that never ends is read
+// no further than the limit
+func TestUploadsSaveReaderTakesNoMoreThanItWasTold(t *testing.T) {
+	u := &Uploads{Dir: filepath.Join(t.TempDir(), "uploads")}
+	exact := bytes.Repeat([]byte("a"), 4096)
+	if s, err := u.SaveReader("exact.txt", bytes.NewReader(exact), 4096); err != nil || s.Size != 4096 {
+		t.Fatalf("exactly the limit: %+v %v", s, err)
+	}
+	for _, tc := range []struct {
+		name string
+		max  int64
+		body []byte
+	}{
+		{"one over", 4096, append(bytes.Repeat([]byte("a"), 4096), 'b')},
+		{"over, inside the sniffing window", 10, []byte("eleven byte")},
+		{"zero takes nothing", 0, []byte("a")},
+		{"a negative limit is zero", -5, []byte("a")},
+	} {
+		if _, err := u.SaveReader("big.txt", bytes.NewReader(tc.body), tc.max); !errors.Is(err, ErrUploadTooLarge) {
+			t.Errorf("%s: %v, want ErrUploadTooLarge", tc.name, err)
+		}
+	}
+	if s, err := u.SaveReader("empty.txt", bytes.NewReader(nil), 0); err != nil || s.Size != 0 {
+		t.Errorf("nothing, with a limit of nothing: %+v %v", s, err)
+	}
+	endless := &countingReader{}
+	if _, err := u.SaveReader("endless.bin", endless, 1<<16); !errors.Is(err, ErrUploadTooLarge) {
+		t.Errorf("a reader with no end: %v, want ErrUploadTooLarge", err)
+	}
+	if endless.n > 1<<16+1 {
+		t.Errorf("read %d bytes of a reader with no end, past a limit of %d", endless.n, 1<<16)
+	}
+	if names := dirEntries(t, u.Dir); len(names) != 2 {
+		t.Errorf("dir holds %d files, want the two that were within their limit: %v", len(names), names)
+	}
+}
+
+type countingReader struct{ n int64 }
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	c.n += int64(len(p))
+	return len(p), nil
+}

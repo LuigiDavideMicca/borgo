@@ -73,6 +73,18 @@ A handler with more than one success shape produces a **union**, and error envel
 "GET /api/search": { response: Suggestions | Results };
 ```
 
+The two rules meet badly in one place. "Constant at the call" is true of `borgo.JSON(w, http.StatusNotFound, …)` and false of the helper every app ends up writing, `fail(w, status, message)`: the generator follows the helper, finds a status it cannot read, and types the refusal as something the route answers. Nothing fails — a union with one member too many is not an error until somebody reads a field — and every route that can refuse is quietly typed worse. Such a helper calls `borgo.Error`, which writes the same JSON and which the generator never reads:
+
+```go
+type Refusal struct {
+	Error string `json:"error"`
+}
+
+func fail(w http.ResponseWriter, status int, message string) {
+	borgo.Error(w, status, Refusal{Error: message})
+}
+```
+
 ## Typed request bodies
 
 Decode with `borgo.Bind[T](r)` and the route's request is typed too, so the client *requires* a body of that type:
@@ -238,6 +250,7 @@ The body is read at most 32 MiB (`BindMultipartMax` changes that, and `BORGO_MAX
 An upload is the same few decisions in every app, and getting any one of them wrong is a vulnerability: what the bytes really are, the name they live under, where that is, and the headers a download goes out with. `borgo.Uploads` makes them; who may download what stays yours, because only the app knows who owns a file.
 
 - **`Save(file)`** sniffs the first 512 bytes (`http.DetectContentType`) and stores the file under a random 32-character key, never the name the client sent. With `Types` set (media types, case and parameters ignored), a file that sniffs as anything else is refused with `ErrUploadType` and nothing is written. List what sniffing can report: an SVG sniffs as `text/xml` or `text/plain`, JSON and CSV as `text/plain`, a `.docx` as `application/zip`, and an entry sniffing never reports - `image/svg+xml`, `image/avif` - matches no file at all; the first upload logs each such entry once. A field left empty is `ErrNoUpload`, and a write that fails halfway leaves nothing behind. The `Stored` it returns holds the key, the sniffed type, the size and the client's name with any path, control and invisible format characters removed, for showing back. Keep it beside the file's owner.
+- **`SaveReader(name, r, max)`** is `Save` for bytes no form carried — a picture the server fetched from somewhere, an export it wrote — so they are sniffed, keyed and served like every other file instead of taking a second road through your own code. It takes at most `max` bytes and answers `ErrUploadTooLarge` for one more: a form's file was already bounded by `BindMultipart`, a reader is bounded by nothing.
 - **`Serve(w, r, stored)`** answers with the file once your handler has decided this request may have it. It goes out as the sniffed type with `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-cache` so no shared cache holds a file authorized per request and a browser revalidates it by `Last-Modified`, and a `Content-Security-Policy` sandbox in case it is opened as a page. PNG, JPEG, GIF and WebP are `inline`; everything else, HTML and SVG among it, downloads as an attachment under its cleaned name. Ranges and conditional requests work. A key that is not one `Save` makes, names no file, or names a link rather than a file, is a 404.
 - **`Remove(key)`** deletes the file; one already gone is not an error.
 
