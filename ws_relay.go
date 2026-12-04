@@ -58,6 +58,22 @@ type wsRelay struct {
 	topics   map[string]map[*wsConn]struct{}
 	changed  map[string]struct{}
 	counting bool
+	// who each socket is, for Disconnect
+	members map[*wsConn]wsMember
+}
+
+// wsJudged counts the Disconnect calls, so a handshake that was checked
+// before one and joins after it is not let in on an answer that call was
+// made to revoke. Written with the relay's mu held, read anywhere
+var wsJudged atomic.Uint64
+
+// the reason on a close the client is meant to redial
+const wsDialAgain = "disconnected by the server: dial again"
+
+type wsMember struct {
+	// the session as the handshake read it; nil for a socket with none
+	session json.RawMessage
+	topics  []string
 }
 
 func newWSRelay(opts wsRelayOptions) *wsRelay {
@@ -66,6 +82,7 @@ func newWSRelay(opts wsRelayOptions) *wsRelay {
 		window:  wsCountWindow,
 		topics:  map[string]map[*wsConn]struct{}{},
 		changed: map[string]struct{}{},
+		members: map[*wsConn]wsMember{},
 	}
 }
 
@@ -111,6 +128,7 @@ func (h *wsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// relay: Serve's chain puts this on every request, an embedder's need
 	// not, and 32 topics were 32 reads of the store behind CheckSession
 	// (found by the verifier of the phase)
+	judged := wsJudged.Load()
 	r = ensureSessionOnce(r)
 	handshake := wsHandshakeRefusal(r)
 	if why := wsOriginRefusal(r, h.opts.trusted, h.opts.allowNoOrigin); why != "" {
@@ -198,8 +216,15 @@ func (h *wsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r = r.WithContext(ctx)
 	c.onEnd = cancel
 	// joined before the socket is served: one that ends at once must still
-	// find itself there to leave
-	h.join(c, topics)
+	// find itself there to leave. Unless a Disconnect ran since the handshake
+	// began: its checks may have read the side of a change that call was
+	// made to revoke, so it is sent back to dial again and be judged afresh.
+	// One pass of checks per handshake, however many Disconnects there are
+	if !h.joinIfJudged(c, r, topics, judged) {
+		c.close(wsCloseTryAgainLater, wsDialAgain)
+		c.serve(nil, nil)
+		return
+	}
 	// a refused publish is said once for the socket: a page publishing where
 	// it may only read is a bug in the page, and must not flood the log
 	var refusedOnce atomic.Bool
@@ -227,9 +252,18 @@ func (h *wsRelay) upgrade(w http.ResponseWriter, r *http.Request) *wsConn {
 	return c
 }
 
-func (h *wsRelay) join(c *wsConn, topics []string) {
+// joinIfJudged joins the socket unless a Disconnect ran since judged was
+// read, or since the session was: the answer may be one a middleware in
+// front of the relay took before the handshake began
+func (h *wsRelay) joinIfJudged(c *wsConn, r *http.Request, topics []string, judged uint64) bool {
+	session, _ := sessionData(r)
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	now := wsJudged.Load()
+	if read, shared := sessionReadAt(r); now != judged || (shared && read != now) {
+		return false
+	}
+	h.members[c] = wsMember{session: session, topics: topics}
 	for _, topic := range topics {
 		subs := h.topics[topic]
 		if subs == nil {
@@ -240,11 +274,35 @@ func (h *wsRelay) join(c *wsConn, topics []string) {
 		h.changed[topic] = struct{}{}
 	}
 	h.countSoon()
+	return true
+}
+
+// disconnect closes the sockets match picks, by the session each handshake
+// read and the topics it holds. The close is one a browser's subscribe
+// redials, so each comes back through CanSubscribe; match runs outside mu,
+// since it is the app's code and may Push
+func (h *wsRelay) disconnect(match func(session json.RawMessage, topics []string) bool) int {
+	h.mu.Lock()
+	wsJudged.Add(1)
+	members := make(map[*wsConn]wsMember, len(h.members))
+	for c, m := range h.members {
+		members[c] = m
+	}
+	h.mu.Unlock()
+	n := 0
+	for c, m := range members {
+		if match(m.session, m.topics) {
+			c.close(wsCloseTryAgainLater, wsDialAgain)
+			n++
+		}
+	}
+	return n
 }
 
 func (h *wsRelay) leave(c *wsConn, topics []string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	delete(h.members, c)
 	for _, topic := range topics {
 		subs := h.topics[topic]
 		delete(subs, c)

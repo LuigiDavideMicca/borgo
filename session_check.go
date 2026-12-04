@@ -91,6 +91,21 @@ type sessionOnce struct {
 	cookies string
 	data    json.RawMessage
 	ok      bool
+	// how many Disconnects had run when the answer was taken: the relay
+	// does not let a socket in on an answer older than the latest one
+	judged uint64
+}
+
+// sessionReadAt is the Disconnect count the request's shared answer was taken
+// at, when it has one
+func sessionReadAt(r *http.Request) (uint64, bool) {
+	once, _ := r.Context().Value(sessionOnceKey{}).(*sessionOnce)
+	if once == nil {
+		return 0, false
+	}
+	once.mu.Lock()
+	defer once.mu.Unlock()
+	return once.judged, once.done
 }
 
 func (o *sessionOnce) read(r *http.Request, check sessionCheckFunc) (json.RawMessage, bool) {
@@ -98,6 +113,7 @@ func (o *sessionOnce) read(r *http.Request, check sessionCheckFunc) (json.RawMes
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if !o.done {
+		o.judged = wsJudged.Load()
 		o.data, o.ok = checkedSession(r, check)
 		o.cookies, o.done = cookies, true
 		return o.data, o.ok
