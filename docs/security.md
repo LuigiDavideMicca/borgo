@@ -14,6 +14,8 @@ Every response on the public port leaves with three headers set, only where it d
 | `Referrer-Policy` | `strict-origin-when-cross-origin` |
 | `X-Frame-Options` | `DENY` |
 
+With `SESSION_SECURE=1` there is a fourth, `Strict-Transport-Security: max-age=31536000`: that variable is the one thing borgo is told about the scheme, and a browser ignores the header over plain http anyway. It covers this host for a year and promises nothing about subdomains or the preload list — those are statements about names borgo does not know, and the proxy is where to make them; a value already on the response is left as it is.
+
 `X-Frame-Options: DENY` means your app cannot be framed. If you deliberately embed it somewhere, replace the header (and the CSP's `frame-ancestors`) rather than dropping the whole set.
 
 ## Content-Security-Policy

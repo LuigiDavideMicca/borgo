@@ -141,3 +141,46 @@ func TestSecuredWriterUnwrapsForTheResponseController(t *testing.T) {
 		t.Error("a response committed through Flush lost its headers")
 	}
 }
+
+// Strict-Transport-Security rides on the one thing borgo is told about the
+// scheme: with SESSION_SECURE the site is https, and every response says so;
+// without it nothing is promised about a scheme nobody stated
+func TestStrictTransportSecurityFollowsSessionSecure(t *testing.T) {
+	t.Setenv("BORGO_SECURITY_HEADERS", "")
+	t.Setenv("BORGO_CSP", "")
+	serve := func(own string) http.Header {
+		t.Helper()
+		cfg, err := securityFromEnv()
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		cfg.middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if own != "" {
+				w.Header().Set("Strict-Transport-Security", own)
+			}
+			JSON(w, 200, map[string]string{"ok": "yes"})
+		})).ServeHTTP(w, httptest.NewRequest("GET", "/api/x", nil))
+		return w.Header()
+	}
+	for _, off := range []string{"", "0", "false"} {
+		t.Setenv("SESSION_SECURE", off)
+		if got := serve("").Get("Strict-Transport-Security"); got != "" {
+			t.Errorf("SESSION_SECURE=%q: sent %q, want none over a scheme nobody stated", off, got)
+		}
+	}
+	for _, on := range []string{"1", "true"} {
+		t.Setenv("SESSION_SECURE", on)
+		if got := serve("").Get("Strict-Transport-Security"); got != "max-age=31536000" {
+			t.Errorf("SESSION_SECURE=%q: sent %q, want a year for this host", on, got)
+		}
+	}
+	// the proxy's or the handler's own promise is not narrowed
+	if got := serve("max-age=63072000; includeSubDomains; preload").Get("Strict-Transport-Security"); got != "max-age=63072000; includeSubDomains; preload" {
+		t.Errorf("a value already there was replaced: %q", got)
+	}
+	t.Setenv("BORGO_SECURITY_HEADERS", "0")
+	if got := serve("").Get("Strict-Transport-Security"); got != "" {
+		t.Errorf("BORGO_SECURITY_HEADERS=0 still sent %q", got)
+	}
+}

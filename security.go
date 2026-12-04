@@ -46,7 +46,14 @@ type securityConfig struct {
 	// the csp applied to documents this side writes, without a nonce slot;
 	// "" when BORGO_CSP=0
 	csp string
+	// SESSION_SECURE says the site is served over https: the one fact borgo
+	// is told about the scheme, and what Strict-Transport-Security needs
+	hsts bool
 }
+
+// a year, and this host alone: includeSubDomains and preload are promises
+// about names borgo knows nothing of, and the proxy is where they are made
+const hstsValue = "max-age=31536000"
 
 // envTextRefusal is envText in util.ts: a control character is refused for
 // every variable alike, because a .env authored on windows puts \r on every
@@ -107,7 +114,9 @@ func securityFromEnv() (*securityConfig, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg := &securityConfig{enabled: true}
+	// a SESSION_SECURE that does not parse is refused where sessions read it
+	secure, _ := sessionSecure()
+	cfg := &securityConfig{enabled: true, hsts: secure}
 	if enabled {
 		cfg.csp = strings.ReplaceAll(policy, "{nonce}", "")
 	}
@@ -124,6 +133,12 @@ func (c *securityConfig) apply(h http.Header) {
 		if h.Get(kv[0]) == "" {
 			h.Set(kv[0], kv[1])
 		}
+	}
+	// a browser ignores it over plain http, so it is sent only where the
+	// deployment said the cookies are Secure: the first visit over https is
+	// then the last one a downgrade can intercept
+	if c.hsts && h.Get("Strict-Transport-Security") == "" {
+		h.Set("Strict-Transport-Security", hstsValue)
 	}
 	if c.csp == "" || h.Get("Content-Security-Policy") != "" {
 		return
