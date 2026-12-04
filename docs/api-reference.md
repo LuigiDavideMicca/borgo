@@ -163,7 +163,7 @@ Both refuse an empty name. Under `borgo start` the cache is in the process the c
 | `redirect(to: string, status = 303)` | Builds a redirect `Response` for a loader, an action or `middleware.ts`. | stable |
 | `next(init?)` | What `middleware.ts` returns to let the page through; `init.headers` are added to its response. | stable |
 | `rewrite(path, init?)` | What `middleware.ts` returns to render another page of this app for the request, once, without changing the URL. Refused for the page itself, `/api`, `/__borgo`, or a path with a query. | stable |
-| `subscribe(topic, onEvent, options?)` | Opens a WebSocket channel on a topic, with reconnect and backoff. Returns a `Channel`. `options.onRefused(reason)` fires once when the relay refuses the socket — its origin, or a topic `CanSubscribe` said no to: the one close that will not change on a redial — and the channel is over. | stable |
+| `subscribe(topic, onEvent, options?)` | Opens a WebSocket channel on a topic, with reconnect and backoff. Returns a `Channel`. `options.onRefused(reason)` fires once when the relay refuses the socket — its origin, or a topic `CanSubscribe` said no to: the one close that will not change on a redial — and the channel is over. `options.onOpen({ reconnected })` fires each time the socket joins the topic, with `reconnected` true on every join after the first: where a page refetches what it missed. | stable |
 | `Island({ name, props, client })` | Renders a hydration marker for a component in `islands/`. `client` is `"load"` or `"visible"`. | stable |
 | `CsrfField()` | Renders the hidden CSRF input a `<form method="post">` needs. | stable |
 | `registerServiceWorker(path = "/sw.js")` | Registers a service worker in production only; no-ops in dev, on the server and where unsupported. | stable |
@@ -193,7 +193,7 @@ Both refuse an empty name. Under `borgo start` the cache is in the process the c
 | `Head` | `{ title?, meta? }`. Will grow optional fields (`link`, `script`); growth is additive. | stable |
 | `HydrateMode` | `boolean \| "visible"`. | stable |
 | `Channel<T>` | `{ publish(...), close() }` returned by `subscribe`. | stable |
-| `SubscribeOptions` | `{ onRefused? }`, the third argument of `subscribe`. | stable |
+| `SubscribeOptions` | `{ onRefused?, onOpen? }`, the third argument of `subscribe`. | stable |
 | `Env<S>` / `EnvSchema` / `EnvSpec` / `EnvType` | The shapes behind `defineEnv`: the schema, one variable's spec, the built-in type names, the typed result. | provisional |
 | `IslandProps` | Props of `<Island>`. | stable |
 | `ApiClient` | The typed `api(...)` function's type. | stable |

@@ -94,6 +94,61 @@ describe("subscribe", () => {
     channel.close();
   });
 
+  // piazza's F21: "refetch on reconnect" with nothing that said "reconnected".
+  // The page was told nothing and guessed from the built-in count event
+  test("onOpen says each join, and whether it is a rejoin", () => {
+    const timers = withFakeTimers();
+    try {
+      const joins: boolean[] = [];
+      const channel = subscribe("room", () => {}, { onOpen: ({ reconnected }) => joins.push(reconnected) });
+      expect(joins).toEqual([]);
+      FakeWS.instances[0].open();
+      expect(joins).toEqual([false]);
+      FakeWS.instances[0].drop();
+      timers.pending.shift()!.fn();
+      // a redial that never opens is not a join
+      FakeWS.instances[1].drop();
+      expect(joins).toEqual([false]);
+      timers.pending.shift()!.fn();
+      FakeWS.instances[2].open();
+      FakeWS.instances[2].drop();
+      timers.pending.shift()!.fn();
+      FakeWS.instances[3].open();
+      expect(joins).toEqual([false, true, true]);
+      channel.close();
+    } finally {
+      timers.restore();
+    }
+  });
+
+  test("a closed channel says no more joins, and a refused one never did", () => {
+    const timers = withFakeTimers();
+    try {
+      const joins: boolean[] = [];
+      const refused: string[] = [];
+      subscribe("room", () => {}, { onOpen: ({ reconnected }) => joins.push(reconnected), onRefused: (why) => refused.push(why) });
+      FakeWS.instances[0].drop(4403, "refused by borgo.CanSubscribe");
+      expect(joins).toEqual([]);
+      expect(refused).toEqual(["refused by borgo.CanSubscribe"]);
+      expect(timers.pending).toEqual([]);
+    } finally {
+      timers.restore();
+    }
+  });
+
+  test("an exception in the page's handler is the page's to see, not swallowed with a bad frame", () => {
+    const channel = subscribe("room", () => {
+      throw new Error("the page's own bug");
+    });
+    const ws = FakeWS.instances[0];
+    ws.open();
+    expect(() => ws.onmessage!({ data: "not json" })).not.toThrow();
+    expect(() => ws.onmessage!({ data: "null" })).not.toThrow();
+    expect(() => ws.onmessage!({ data: JSON.stringify({ topic: "other", event: "x" }) })).not.toThrow();
+    expect(() => ws.onmessage!({ data: JSON.stringify({ topic: "room", event: "x" }) })).toThrow("the page's own bug");
+    channel.close();
+  });
+
   test("publish before open queues and flushes on open", () => {
     const channel = subscribe("chat", () => {});
     const ws = FakeWS.instances[0];

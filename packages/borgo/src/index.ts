@@ -36,8 +36,14 @@ export type Channel<T extends string = string> = {
   close(): void;
 };
 
-// onRefused fires once, for the one verdict that will not change; the channel is over
-export type SubscribeOptions = { onRefused?: (reason: string) => void };
+// onRefused fires once, for the one verdict that will not change; the channel is over.
+// onOpen fires every time the socket joins the topic: the first time, and again
+// after each redial, with reconnected true - whatever was published in between
+// was not received, and this is where a page asks for what it missed
+export type SubscribeOptions = {
+  onRefused?: (reason: string) => void;
+  onOpen?: (info: { reconnected: boolean }) => void;
+};
 
 // wsCloseOriginRefused in websocket.go, pinned by subscribe.test.ts. The one
 // close that may be treated as final: the only refusal whose code and reason
@@ -115,6 +121,7 @@ export function subscribe(
   let ws: WebSocket | null = null;
   let closed = false;
   let attempts = 0;
+  let opened = false;
   let retry: ReturnType<typeof setTimeout> | undefined;
   const queue: string[] = [];
 
@@ -126,12 +133,20 @@ export function subscribe(
     ws.onopen = () => {
       attempts = 0;
       for (const pending of queue.splice(0)) ws!.send(pending);
+      const reconnected = opened;
+      opened = true;
+      options.onOpen?.({ reconnected });
     };
     ws.onmessage = (event) => {
+      // only the frame is guarded: an exception in the page's own handler is
+      // the page's bug, and swallowing it here hid it from the console
+      let msg: { topic?: unknown; event?: unknown; data?: unknown };
       try {
-        const msg = JSON.parse(event.data);
-        if (msg.topic === topic) onEvent(msg.event, msg.data);
-      } catch {}
+        msg = JSON.parse(event.data);
+      } catch {
+        return;
+      }
+      if (msg && msg.topic === topic) onEvent(msg.event, msg.data);
     };
     ws.onclose = (event) => {
       if (closed) return;
