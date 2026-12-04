@@ -117,7 +117,7 @@ func ClearTasks(w http.ResponseWriter, r *http.Request) {
 			log.Printf("revalidate news: %v", err)
 		}
 	}()
-	borgo.WriteJSON(w, http.StatusOK, Cleared{Cleared: result.RowsAffected})
+	borgo.JSON(w, http.StatusOK, Cleared{Cleared: result.RowsAffected})
 }
 
 func init() {
@@ -139,5 +139,5 @@ func DeleteTask(w http.ResponseWriter, r *http.Request) {
 			log.Printf("revalidate news: %v", err)
 		}
 	}()
-	borgo.WriteJSON(w, http.StatusOK, Deleted{Deleted: true})
+	borgo.JSON(w, http.StatusOK, Deleted{Deleted: true})
 }

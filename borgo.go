@@ -85,13 +85,25 @@ func validatePattern(pattern, file string, line int) {
 }
 
 // WriteJSON writes v as a JSON response with the given status code.
+//
+// Deprecated: use JSON, which is the same call with the response's type
+// visible to borgogen: borgo.JSON(w, status, v) writes exactly what this
+// does, and a v of interface type infers what this took. For a refusal that
+// must stay out of a route's type, use Error. WriteJSON keeps working, and
+// borgogen keeps reading it, until 2.0.
 func WriteJSON(w http.ResponseWriter, status int, v any) {
+	writeJSON(w, status, v)
+}
+
+// writeJSON is the one writer: JSON, Error, the Auth handlers and BindError
+// all end here
+func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	data, err := json.Marshal(v)
 	if err != nil {
 		// encoded before the status is committed: an unencodable value is a
 		// 500, not a 200 with a truncated body
-		log.Printf("borgo: WriteJSON: %v", err)
+		log.Printf("borgo: a response does not encode as json: %v", err)
 		w.WriteHeader(http.StatusInternalServerError)
 		io.WriteString(w, `{"error":"response encoding failed"}`+"\n")
 		return
@@ -102,11 +114,11 @@ func WriteJSON(w http.ResponseWriter, status int, v any) {
 	w.Write(data)
 }
 
-// JSON writes v as a JSON response with the given status code. Unlike
-// WriteJSON its type parameter is visible to static analysis: borgogen reads
-// T from every JSON call in a handler to type the route for TypeScript.
+// JSON writes v as a JSON response with the given status code. Its type
+// parameter is visible to static analysis: borgogen reads T from every JSON
+// call in a handler to type the route for TypeScript.
 func JSON[T any](w http.ResponseWriter, status int, v T) {
-	WriteJSON(w, status, v)
+	writeJSON(w, status, v)
 }
 
 // Error writes v as a JSON response the typed bridge does not read: the
@@ -122,7 +134,7 @@ func JSON[T any](w http.ResponseWriter, status int, v T) {
 //	    borgo.Error(w, status, ErrorBody{Error: message})
 //	}
 func Error(w http.ResponseWriter, status int, v any) {
-	WriteJSON(w, status, v)
+	writeJSON(w, status, v)
 }
 
 // bindLimit caps request bodies decoded by Bind at 1 MB.
@@ -183,10 +195,10 @@ func BindError(w http.ResponseWriter, err error) {
 	if status == http.StatusInternalServerError {
 		// the app's mistake, already logged with the field named: the client
 		// is told nothing about the server's types
-		WriteJSON(w, status, map[string]string{"error": "the server cannot read this form"})
+		writeJSON(w, status, map[string]string{"error": "the server cannot read this form"})
 		return
 	}
-	WriteJSON(w, status, map[string]string{"error": err.Error()})
+	writeJSON(w, status, map[string]string{"error": err.Error()})
 }
 
 // Middleware wraps h in the chain borgo.Serve installs around its own routes:
@@ -235,7 +247,7 @@ func recoverMiddleware(next http.Handler) http.Handler {
 				// Cache-Control would have a cdn hold the 500, a session cookie
 				// would hand out a login the request never completed
 				dropAbandonedHeaders(rw.Header())
-				WriteJSON(rw, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
+				writeJSON(rw, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
 			}
 		}()
 		next.ServeHTTP(rw, r)
@@ -330,7 +342,7 @@ var startTime = time.Now()
 // healthz answers the api's own liveness probe; the front server's /healthz
 // aggregates it into the app-level view.
 func healthz(w http.ResponseWriter, r *http.Request) {
-	WriteJSON(w, http.StatusOK, map[string]any{
+	writeJSON(w, http.StatusOK, map[string]any{
 		"status": "ok",
 		"uptime": time.Since(startTime).Seconds(),
 	})

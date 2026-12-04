@@ -69,7 +69,7 @@ func projects(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no workspace", http.StatusBadRequest)
 		return
 	}
-	borgo.WriteJSON(w, http.StatusOK, map[string]int{"workspace": id})
+	borgo.JSON(w, http.StatusOK, map[string]int{"workspace": id})
 }
 ```
 

@@ -117,7 +117,7 @@ func DeleteNote(w http.ResponseWriter, r *http.Request) {
 			log.Printf("revalidate notes: %v", err)
 		}
 	}()
-	borgo.WriteJSON(w, http.StatusOK, Deleted{Deleted: true})
+	borgo.JSON(w, http.StatusOK, Deleted{Deleted: true})
 }
 
 // a database error is the server's: logged with what was being done, and

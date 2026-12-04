@@ -222,7 +222,7 @@ The build also refuses output it would not serve. Importing a file from beside a
   borgo.Handle("GET /api/x", h)      (directives + calls)      init() { borgo.Handle(...) }
                                                                        |
   borgo.JSON[T](w, 200, v)      --> handler body walk               (compiled into
-  borgo.WriteJSON(w, 200, v)        (helpers followed)               your binary)
+  borgo.JSON(w, 200, v)             (helpers followed)               your binary)
   json.NewEncoder(w).Encode(v)
   borgo.Bind[T](r)              --> request types        -->  .borgo/api-types.d.ts
   borgo.Push("t", "e", v)      --> websocket payloads         declare module "borgo-framework"
@@ -232,7 +232,7 @@ The load uses `go/packages` with syntax and type information but without a full 
 
 Route discovery has two sources: `borgo.Handle` calls found in the AST, and `//borgo:route METHOD /path` doc comments. A directive on something that is not a `func(http.ResponseWriter, *http.Request)`, or on a method, or on a generic function, fails the run with the position. So does a duplicate pattern.
 
-Response types come from walking the handler body for `borgo.JSON[T]`, `borgo.WriteJSON`, and an inline `json.NewEncoder(w).Encode(v)` aimed at the handler's own `ResponseWriter`. Calls into helpers are followed: freely within the `api` package, and into other packages of your module when the helper is a package-level function that takes a `ResponseWriter` or a `*Request`, capped at three package hops. Calls under a constant status of 300 or more are left out, because the TypeScript client throws on a non-2xx instead of resolving with the body.
+Response types come from walking the handler body for `borgo.JSON[T]`, and an inline `json.NewEncoder(w).Encode(v)` aimed at the handler's own `ResponseWriter`. Calls into helpers are followed: freely within the `api` package, and into other packages of your module when the helper is a package-level function that takes a `ResponseWriter` or a `*Request`, capped at three package hops. Calls under a constant status of 300 or more are left out, because the TypeScript client throws on a non-2xx instead of resolving with the body.
 
 So this handler:
 

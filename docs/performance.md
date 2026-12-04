@@ -111,7 +111,7 @@ The `borgo` package imports nothing outside the Go standard library. The `golang
 
 `borgo.Serve` mounts a plain `http.ServeMux` with method patterns — the standard library's own matcher, which is a trie, so the Go half of the routing is not the linear scan the page side is. Handlers are wrapped in exactly two things: gzip, and a panic recovery that answers `500` only while the response is still uncommitted, so a handler that panicked halfway through a streamed body is logged rather than having garbage appended to it.
 
-`borgo.WriteJSON` marshals before it commits a status, which buys two things: an unencodable value becomes a logged `500` instead of a truncated `200`, and the response can state an honest `Content-Length` instead of falling into chunked encoding.
+`borgo.JSON` marshals before it commits a status, which buys two things: an unencodable value becomes a logged `500` instead of a truncated `200`, and the response can state an honest `Content-Length` instead of falling into chunked encoding.
 
 The timeout matrix is chosen rather than defaulted. `ReadHeaderTimeout` is set, because slow-header clients are a cheap denial of service. Read and write timeouts are a minute on the public port, and they measure silence rather than the whole request: every read of a body and every write of a response moves them forward, so a slow upload or a long streaming response that keeps making progress is never cut, and an event stream keeps its own deadlines. `borgo.Bind`'s reader limit bounds how much a body may carry. `IdleTimeout` reclaims kept-alive connections. All of them are overridable — see [request limits and timeouts](security.md#request-limits-and-timeouts).
 

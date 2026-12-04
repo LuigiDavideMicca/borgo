@@ -50,7 +50,7 @@ func init() {
 func logoutEverywhere(w http.ResponseWriter, r *http.Request) {
 	me, ok := borgo.GetSession[Me](r)
 	if !ok {
-		borgo.WriteJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthenticated"})
+		borgo.Error(w, http.StatusUnauthorized, map[string]string{"error": "unauthenticated"})
 		return
 	}
 	revokedBefore.Store(me.Username, time.Now())

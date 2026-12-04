@@ -274,7 +274,7 @@ func WithHashSlot(w http.ResponseWriter, r *http.Request, hash func()) bool {
 		return false
 	case <-timer.C:
 		w.Header().Set("Retry-After", "1")
-		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "too many sign-in attempts in flight, retry"})
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "too many sign-in attempts in flight, retry"})
 		return false
 	}
 }
@@ -286,7 +286,7 @@ func readCredentials(w http.ResponseWriter, r *http.Request) (Credentials, bool)
 		return Credentials{}, false
 	}
 	if creds.Username == "" || creds.Password == "" {
-		WriteJSON(w, http.StatusBadRequest, map[string]string{"error": "username and password required"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "username and password required"})
 		return Credentials{}, false
 	}
 	return creds, true
@@ -311,16 +311,16 @@ func (a *Auth[U]) LoginHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil || !verified {
-		WriteJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid credentials"})
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid credentials"})
 		return
 	}
 	principal := a.principal(user)
 	if err := SetSession(w, principal, a.maxAge()); err != nil {
 		log.Printf("borgo: session write failed: %v", err)
-		WriteJSON(w, http.StatusInternalServerError, map[string]string{"error": "session write failed"})
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "session write failed"})
 		return
 	}
-	WriteJSON(w, http.StatusOK, principal)
+	writeJSON(w, http.StatusOK, principal)
 }
 
 // LogoutHandler clears the session cookie.
@@ -400,7 +400,7 @@ func Signup[U any, S SignupForm](a *Auth[U], register func(ctx context.Context, 
 		}
 		creds := form.signupCredentials()
 		if creds.Username == "" || creds.Password == "" {
-			WriteJSON(w, http.StatusBadRequest, map[string]string{"error": "username and password required"})
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "username and password required"})
 			return
 		}
 		// before the hash: a refused form must not cost a PBKDF2. Asked through
@@ -417,7 +417,7 @@ func Signup[U any, S SignupForm](a *Auth[U], register func(ctx context.Context, 
 			return
 		}
 		if err != nil {
-			WriteJSON(w, http.StatusInternalServerError, map[string]string{"error": "hashing failed"})
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "hashing failed"})
 			return
 		}
 		// refuse before writing to the user store: creating an account we then
@@ -425,7 +425,7 @@ func Signup[U any, S SignupForm](a *Auth[U], register func(ctx context.Context, 
 		// that answers "taken" on the retry
 		if sessionSecret() == "" {
 			log.Print("borgo: register refused: " + ErrNoSessionSecret.Error())
-			WriteJSON(w, http.StatusInternalServerError, map[string]string{"error": "session write failed"})
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "session write failed"})
 			return
 		}
 		user, err := register(r.Context(), form, hash)
@@ -434,20 +434,20 @@ func Signup[U any, S SignupForm](a *Auth[U], register func(ctx context.Context, 
 			return
 		}
 		if errors.Is(err, ErrUserExists) {
-			WriteJSON(w, http.StatusConflict, map[string]string{"error": "username taken"})
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "username taken"})
 			return
 		}
 		if err != nil {
-			WriteJSON(w, http.StatusInternalServerError, map[string]string{"error": "registration failed"})
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "registration failed"})
 			return
 		}
 		principal := a.principal(user)
 		if err := SetSession(w, principal, a.maxAge()); err != nil {
 			log.Printf("borgo: session write failed: %v", err)
-			WriteJSON(w, http.StatusInternalServerError, map[string]string{"error": "session write failed"})
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "session write failed"})
 			return
 		}
-		WriteJSON(w, http.StatusCreated, principal)
+		writeJSON(w, http.StatusCreated, principal)
 	}
 }
 
@@ -458,7 +458,7 @@ func Signup[U any, S SignupForm](a *Auth[U], register func(ctx context.Context, 
 func Authed(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !hasValidSession(r) {
-			WriteJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthenticated"})
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthenticated"})
 			return
 		}
 		next(w, r)
@@ -498,5 +498,5 @@ func writeRefusal(w http.ResponseWriter, err error, status int, body any) {
 	if status < 400 || status > 599 {
 		status = http.StatusBadRequest
 	}
-	WriteJSON(w, status, body)
+	writeJSON(w, status, body)
 }
