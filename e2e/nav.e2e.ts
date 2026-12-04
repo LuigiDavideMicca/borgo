@@ -245,3 +245,45 @@ test("api() from a hydrated page reaches a mutating route, and a refusal is an A
   await page.getByTestId("missing").click();
   await expect(page.getByTestId("made")).toHaveText("refused 404");
 });
+
+// rewrite(): the server renders one page at another's address. The client
+// used to choose what to hydrate from the address bar, so it hydrated the
+// page the url names over the document of the one that was rendered
+test("a rewritten page hydrates as the page that was rendered, at the address that was asked for", async ({ page }) => {
+  const errors: string[] = [];
+  // a hydration mismatch is a console error from react; the layout's own
+  // 401 from /api/me, signed out, is not this test's
+  page.on("pageerror", (e) => errors.push(String(e)));
+  page.on("console", (m) => m.type() === "error" && !m.text().includes("Failed to load resource") && errors.push(m.text()));
+
+  // /walk has a page of its own, and middleware.ts answers it with /steps
+  await page.goto("/walk");
+  await expect(page.locator("h1")).toHaveText("Steps");
+  expect(new URL(page.url()).pathname).toBe("/walk");
+  await page.evaluate(() => ((window as any).__stayed = true));
+  await page.getByTestId("again").click();
+  await expect(page.getByTestId("clicks")).toHaveText("1"); // hydrated: the click was heard
+  // and revalidating in place asked for /walk's props, which are /steps's
+  await expect(page.locator("h1")).toHaveText("Steps");
+  expect(await page.evaluate(() => (window as any).__stayed)).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+test("a client navigation to a rewritten address renders the page the server chose", async ({ page }) => {
+  await page.goto("/steps");
+  await page.evaluate(() => ((window as any).__stayed = true));
+  await page.evaluate(() => {
+    const a = document.createElement("a");
+    a.href = "/walk";
+    a.textContent = "elsewhere";
+    a.setAttribute("data-testid", "elsewhere");
+    document.querySelector("main")!.append(a);
+  });
+  await page.getByTestId("elsewhere").click();
+  await expect(page).toHaveURL(/\/walk$/);
+  await expect(page.locator("h1")).toHaveText("Steps");
+  expect(await page.evaluate(() => (window as any).__stayed)).toBe(true); // no reload
+  await page.getByTestId("again").click();
+  await expect(page.getByTestId("clicks")).toHaveText("1");
+  await expect(page.locator("h1")).toHaveText("Steps");
+});

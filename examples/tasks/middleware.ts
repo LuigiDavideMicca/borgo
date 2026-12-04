@@ -1,13 +1,17 @@
-import { next, redirect, type PageMiddleware } from "borgo-framework";
+import { next, redirect, rewrite, type PageMiddleware } from "borgo-framework";
 
 // the guard of the pages only a signed-in user sees, in one place instead of
 // inside each loader. It runs before the loader, the props a client
 // navigation fetches, and the page's action - all three - with the session go
 // already verified, so no page here asks the api who is signed in just to
 // decide whether to render
-export const matcher = ["/account", "/attach"];
+export const matcher = ["/account", "/attach", "/walk"];
 
-export const middleware: PageMiddleware = (_request, { session }) => {
+export const middleware: PageMiddleware = (request, { session }) => {
+  // an address that answers with another page's document: the url stays
+  // /walk, which has a page of its own, and the page is /steps.
+  // e2e/nav.e2e.ts holds what the browser makes of it
+  if (new URL(request.url).pathname === "/walk") return rewrite("/steps");
   if (!session) return redirect("/login");
   // next() can add response headers; e2e/middleware.e2e.ts reads this one to
   // tell a page the guard let through from one it never saw

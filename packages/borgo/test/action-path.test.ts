@@ -95,7 +95,7 @@ describe("runAction: which envelope a post gets", () => {
     expect(res!.status).toBe(200);
     expect(marker(res!)).toBe("action");
     expect(res!.headers.get("Cache-Control")).toBe("private, no-store");
-    expect(await res!.json()).toEqual({ props: { list: [2] }, actionData: { saved: 1 } });
+    expect(await res!.json()).toEqual({ props: { list: [2] }, actionData: { saved: 1 }, route: "x.tsx" });
   });
 
   test("enhanced post, redirect back: the location becomes data, status 200", async () => {
@@ -1011,7 +1011,7 @@ describe("runPropsRequest", () => {
     const res = await runPropsRequest(get(), route(), {}, propsOpts({ runLoader: async () => ({ n: 1 }) }));
     expect(res.status).toBe(200);
     expect(res.headers.get("Cache-Control")).toBe("private, no-store");
-    expect(await res.json()).toEqual({ props: { n: 1 } });
+    expect(await res.json()).toEqual({ props: { n: 1 }, route: "x.tsx" });
   });
 
   test("a loader redirect is surfaced as data, not as a location", async () => {
@@ -1190,7 +1190,7 @@ describe("the routing around the action, over a socket", () => {
       headers: { "X-Borgo-Action": "1" },
     });
     expect(acted.headers.get("X-Borgo")).toBe("action");
-    expect(await acted.json()).toEqual({ props: {}, actionData: { saved: 1 } });
+    expect(await acted.json()).toEqual({ props: {}, actionData: { saved: 1 }, route: "logo.png.tsx" });
   });
 
   test("a get on an action url renders the page, the action never runs", async () => {

@@ -1011,7 +1011,11 @@ export async function renderPage(
     end = route.islands ? shell.zeroJsEnd.islands : shell.zeroJsEnd.plain;
   } else {
     const tag = nonce ? `<script nonce="${nonce}">` : "<script>";
-    end = `${shell.endProps[0]}${tag}window.__PROPS__=${propsJson}${shell.stateTail}${shell.endProps[1]}`;
+    // which page this document is, by its file: the address does not say -
+    // middleware.ts may have rewritten it, and _404 and _500 answer at
+    // addresses of other pages. The client hydrates what it is told was
+    // rendered, not what it would have matched
+    end = `${shell.endProps[0]}${tag}window.__PROPS__=${propsJson};window.__BORGO_ROUTE__=${scriptJson(route.file)}${shell.stateTail}${shell.endProps[1]}`;
   }
 
   // react-dom's bun build misbehaves under a manual reader pump
@@ -1192,7 +1196,7 @@ export async function runAction(
           }
           return withCookies(loaded, apiCookies);
         }
-        return withCookies(actionJson({ props: loaded, actionData: result }), apiCookies);
+        return withCookies(actionJson({ props: loaded, actionData: result, route: target.route.file }), apiCookies);
       }
       // awaited, not returned: the catch below must see this render fail
       return await renderPage(
@@ -1277,7 +1281,9 @@ export async function runPropsRequest(
     }
     return withCookies(props, apiCookies);
   }
-  return withCookies(sendJson(req, { props }, noStore), apiCookies);
+  // route: the page these props are for, which a rewrite makes a different
+  // one from the one the address matches
+  return withCookies(sendJson(req, { props, route: route.file }, noStore), apiCookies);
 }
 
 // regenerates .borgo/api-types.d.ts via go.mod's `tool` directive; build and

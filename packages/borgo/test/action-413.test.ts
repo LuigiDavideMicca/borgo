@@ -115,7 +115,7 @@ describe("a 413 an enhanced submit receives", () => {
     expect(res.status).toBe(200);
     expect(res.headers.get("X-Borgo")).toBe("action");
     expect(actionOutcome(res.clone())).toBe("action");
-    expect(await res.json()).toEqual({ props: { loaded: true }, actionData: { saved: true } });
+    expect(await res.json()).toEqual({ props: { loaded: true }, actionData: { saved: true }, route: "form.tsx" });
   });
 
   test("the marked paths and the escape hatch are untouched by the new branch", async () => {

@@ -18,6 +18,7 @@ const csrfToken = () => csrfCookieValue(document.cookie);
 declare global {
   interface Window {
     __PROPS__?: Record<string, unknown>;
+    __BORGO_ROUTE__?: string;
     __BORGO_TITLE__?: string;
     __BORGO_DEV__?: number;
   }
@@ -186,8 +187,19 @@ function compose(
 export function mount({ createElement, hydrateRoot, routes, notFound }: MountOptions) {
   if (window.__BORGO_DEV__) attachDevOverlay();
 
+  // the page that a document or a props answer says it is, named by its
+  // file. undefined
+  // when it names none - a document from before the name was written, a
+  // static export of an older build - and null when it names a page the
+  // client has no entry for, _500.tsx above all: that one is not hydrated as
+  // the page that failed
+  const named = (file: unknown): ClientRoute | null | undefined => {
+    if (typeof file !== "string") return undefined;
+    return routes.find((r) => r.file === file) ?? (notFound?.file === file ? notFound : null);
+  };
   const initial = matchRoute(location.pathname, routes);
-  const initialRoute = initial?.route ?? notFound;
+  const told = named(window.__BORGO_ROUTE__);
+  const initialRoute = told === undefined ? (initial?.route ?? notFound) : told;
 
   const container = document.getElementById("root")!;
   let root: Root;
@@ -365,6 +377,16 @@ export function mount({ createElement, hydrateRoot, routes, notFound }: MountOpt
       module = loaded;
       const data = await res.json();
       if (seq !== navSeq) return;
+      // the server rendered another page at this address: its props are that
+      // page's, and so is the component. One the client has no entry for is
+      // the browser's to load
+      const rendered = named(data.route);
+      if (rendered === null) throw new Error("the page rendered here is not one the client holds");
+      if (rendered && rendered !== matched.route) {
+        matched.route = rendered;
+        module = await rendered.load();
+        if (seq !== navSeq) return;
+      }
       if (data.redirect) {
         const dest = redirectUrl(data.redirect);
         // the catch reloads `to`, and the browser follows the server's redirect natively
@@ -532,6 +554,7 @@ export function mount({ createElement, hydrateRoot, routes, notFound }: MountOpt
       redirect?: string;
       props?: Record<string, unknown>;
       actionData?: unknown;
+      route?: string;
     };
     try {
       payload = await res.json();
@@ -553,6 +576,10 @@ export function mount({ createElement, hydrateRoot, routes, notFound }: MountOpt
 
     let module: ClientPageModule;
     try {
+      // the page the action's answer is for, when a rewrite made it another one
+      const rendered = named(payload.route);
+      if (rendered === null) return location.reload();
+      if (rendered) matched.route = rendered;
       module = await matched.route.load();
     } catch {
       return location.reload();
