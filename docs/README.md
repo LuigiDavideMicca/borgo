@@ -26,7 +26,7 @@ CI compiles the examples on these pages against the real framework types — eve
 | [API reference](api-reference.md) | every public Go and TypeScript export, environment variable, CLI flag and file convention, each with a stability marker |
 | [Upgrading](upgrading.md) | release by release, what can change for an app or a deployment and what to check |
 | [Upgrading to 0.30](migration-0.30.md) | the topology change, what it leaves alone, and the five places it can break a deployment |
-| [API stability](api-stability.md) | what `1.x` will promise: one version across four artifacts, what counts as breaking, what is not covered, the deprecation policy |
+| [API stability](api-stability.md) | what `1.x` promises: one version across four artifacts, what counts as breaking, what is not covered, the deprecation policy |
 
 ## Where to start
 

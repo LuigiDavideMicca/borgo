@@ -2,7 +2,7 @@
 
 What borgo's version number promises, what counts as breaking it, and what happens when something has to change anyway.
 
-Until 1.0 this page describes the policy we are committing to *at* 1.0, and 0.x releases are already run by it in spirit: breaking changes are avoided, announced, and given a migration path. The difference after 1.0 is that they become forbidden outside a major.
+This is the policy borgo commits to from 1.0. The 0.x releases were already run by it in spirit: breaking changes were avoided, announced, and given a migration path. From 1.0 they are forbidden outside a major.
 
 The catalogue of what is covered — every symbol, with a stable / provisional / internal marker — is [the API reference](api-reference.md).
 

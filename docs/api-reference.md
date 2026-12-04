@@ -9,7 +9,7 @@ The rules those markers will mean once 1.0 ships are in [api stability](api-stab
 | Marker | Meaning |
 | --- | --- |
 | **stable** | We intend to keep it, with this name and this shape, through all of 1.x. |
-| **provisional** | Shipped and usable, but the name or the signature may change before 1.0. Use it; expect a migration note. |
+| **provisional** | Shipped and usable, but the name or the signature may still change in a minor. Use it; expect a migration note. |
 | **deprecated** | Still works exactly as before, with a named replacement. Removed only in a major, after at least two minors carrying the warning: see [api stability](api-stability.md#deprecation-policy). |
 | **internal** | Exported for mechanical reasons — the generated code imports it, or a sibling module needs it. Not for application use, not covered by the stability promise, may change in any release. |
 
@@ -40,7 +40,7 @@ The module is the repository root. It has zero runtime dependencies; `golang.org
 | --- | --- | --- |
 | `JSON[T any](w, status int, v T)` | Writes `v` as a JSON response. The type parameter is what `borgogen` reads to type the route's response for TypeScript. | stable |
 | `Error(w, status int, v any)` | Writes `v` as a JSON response the typed bridge never reads: what an error helper that takes its status as a parameter calls, so a refusal does not join the type of every route that can refuse. | provisional |
-| `WriteJSON(w, status int, v any)` | **Deprecated in 0.31:** `JSON(w, status, v)` is the same call with the type visible to `borgogen`, and `Error` the one for a refusal. Keeps working, and `borgogen` keeps reading it, until 2.0. | deprecated |
+| `WriteJSON(w, status int, v any)` | **Deprecated in 1.0:** `JSON(w, status, v)` is the same call with the type visible to `borgogen`, and `Error` the one for a refusal. Keeps working, and `borgogen` keeps reading it, until 2.0. | deprecated |
 | `Bind[T any](r) (T, error)` | Decodes the request body as JSON into `T`, capped at 1 MB. Requires `Content-Type: application/json` — a missing header is rejected like a wrong one. Types the route's request body for TypeScript. | stable |
 | `BindMax[T any](r, limit int64) (T, error)` | `Bind` with an explicit byte cap; `limit <= 0` disables it. | stable |
 | `BindError(w, err error)` | Answers a `Bind` error with the right status: 413 oversized, 415 missing or non-JSON content type, 400 otherwise. The same for `BindMultipart`, where 413 also covers the parser's limits (1000 parts, about 18 MiB of text), 415 is a content type that is neither `multipart/form-data` nor JSON, and 500 is a form type no part can fill. | stable |
@@ -249,8 +249,8 @@ Everything the generated client entries need and nothing an application should w
 
 | Export | What it is for | Stability |
 | --- | --- | --- |
-| `CSRF_COOKIE` (`"borgo_csrf"`) | The double-submit cookie's name, for the framework's own modules. Moved here from the root entry in 0.31: the names of borgo's two cookies are a wire contract, [written down below](#markers-params-and-headers-the-runtime-owns), not symbols an app imports; an app reads the token with `csrfCookieValue`. | internal |
-| `browserEnv()` | The schema-less proxy the generated client shim of `env.ts` is built on. Moved here from the root entry in 0.31; the import the shim writes moved with it. | internal |
+| `CSRF_COOKIE` (`"borgo_csrf"`) | The double-submit cookie's name, for the framework's own modules. Moved here from the root entry in 1.0: the names of borgo's two cookies are a wire contract, [written down below](#markers-params-and-headers-the-runtime-owns), not symbols an app imports; an app reads the token with `csrfCookieValue`. | internal |
+| `browserEnv()` | The schema-less proxy the generated client shim of `env.ts` is built on. Moved here from the root entry in 1.0; the import the shim writes moved with it. | internal |
 | `registerNavigator(navigator)`, `clientNavigator()` | How the mounted runtime hands `navigate()` and `revalidate()` its own navigation. | internal |
 | `registerCsrf(react: CsrfReact \| null)` | Installs the React functions (`createElement`, `createContext`, `useContext`) the CSRF context is built from; `null` clears the registration. The token itself travels through `withCsrf`, not through this call. | internal |
 | `registerIslands(components, createElement)` | Registers the island components a `hydrate=false` page mounts, plus the app's own `createElement` — React is injected rather than imported so the framework never bundles a second copy. | internal |
@@ -490,13 +490,13 @@ Failing is the point: a directive that is well formed and still does nothing rea
 
 ## Findings
 
-The rest of this page is the audit, not the reference: what the surface got wrong, what it costs to fix, and what was decided. Entries marked **landed in 0.21** are done and the reference above already reflects them. The ones that were still open were **decided in 0.31**, the last minor before the 1.0 beta, and each says how; no finding here awaits a decision any more.
+The rest of this page is the audit, not the reference: what the surface got wrong, what it costs to fix, and what was decided. Entries marked **landed in 0.21** are done and the reference above already reflects them. The ones that were still open were **decided in 1.0**, and each says how; no finding here awaits a decision any more.
 
 ### Duplicated APIs
 
 **1. `JSON[T]` and `WriteJSON` — two ways to write a JSON response.**
 `JSON` is a one-line delegation to `WriteJSON`. `borgogen` reads the response type from both. `WriteJSON` is also the framework's own writer (used by `BindError`, `Authed`, every `Auth` handler), so it cannot simply vanish.
-*Disposition taken in 0.31:* **`WriteJSON` is deprecated, and the framework's own writer is unexported.** `WriteJSON` carries a `Deprecated:` comment naming `JSON` and `Error`, which editors and `staticcheck` show; it keeps working, and `borgogen` keeps reading it, until 2.0 — the first use of the [deprecation policy](api-stability.md#deprecation-policy). The docs, the templates and the example no longer call it. The original recommendation: **deprecate `WriteJSON` as public, keep it internal.** `JSON(w, status, v)` with `v` of interface type infers exactly what `WriteJSON` did, so the public replacement is a mechanical rename. Documentation should stop mentioning `WriteJSON` first.
+*Disposition taken in 1.0:* **`WriteJSON` is deprecated, and the framework's own writer is unexported.** `WriteJSON` carries a `Deprecated:` comment naming `JSON` and `Error`, which editors and `staticcheck` show; it keeps working, and `borgogen` keeps reading it, until 2.0 — the first use of the [deprecation policy](api-stability.md#deprecation-policy). The docs, the templates and the example no longer call it. The original recommendation: **deprecate `WriteJSON` as public, keep it internal.** `JSON(w, status, v)` with `v` of interface type infers exactly what `WriteJSON` did, so the public replacement is a mechanical rename. Documentation should stop mentioning `WriteJSON` first.
 *Migration cost:* low. A `sed` in application code; `borgogen` keeps recognising both through the deprecation window. Affects every app that followed an older tutorial, which is most of them — so this needs a full minor's warning.
 
 **2. `Push` and `PushT` — same call, one with a visible type parameter. — landed in 0.21**
@@ -506,7 +506,7 @@ The rest of this page is the audit, not the reference: what the surface got wron
 
 **3. `Cache` and `NoCache` — not actually duplicates. Keep both.**
 It is tempting to collapse them into `Cache(w, 0)`, and it would be wrong: `Cache(w, 0)` emits `public, max-age=0`, which is cacheable-with-revalidation, while `NoCache` emits `no-store`, which forbids storage entirely. On a personalized page the difference is a data leak.
-*Disposition taken in 0.31:* **both stay as they are, and `Cache` is stable with its variadic tail.** A second name for the two-argument form would be one more thing to learn for no call it makes possible, and an options struct is a break: neither is worth it.
+*Disposition taken in 1.0:* **both stay as they are, and `Cache` is stable with its variadic tail.** A second name for the two-argument form would be one more thing to learn for no call it makes possible, and an options struct is a break: neither is worth it.
 *Migration cost:* zero (documentation only). Replacing the variadic with an options struct would be a breaking change; defer to 2.0 or add `CacheStale(w, maxAge, swr)` additively.
 
 **4. `cookieValue` and `csrfCookieValue` — plus a third parser in `util.ts`. — landed in 0.21**
@@ -520,7 +520,7 @@ It is tempting to collapse them into `Cache(w, 0)`, and it would be wrong: `Cach
 
 **6. `isConnRefused` implemented twice.**
 `packages/borgo/src/api.ts` defines a private copy; `packages/borgo/src/util.ts` exports another (`isConnRefused` in both). Same predicate, two chances to drift.
-*Disposition taken in 0.31:* **one copy, in `api.ts`, which `util.ts` hands on.** The other direction, as first recommended, would have pulled a server-only module into the browser bundle now that `api()` ships there.
+*Disposition taken in 1.0:* **one copy, in `api.ts`, which `util.ts` hands on.** The other direction, as first recommended, would have pulled a server-only module into the browser bundle now that `api()` ships there.
 *Migration cost:* zero (no public surface involved).
 
 **7. `filePathToPattern`, `matchRoute`, `resolveHead` are public on two paths. — landed in 0.21**
@@ -541,10 +541,10 @@ The Go surface is clean: every exported Go symbol has an application-facing reas
 | `registerCsrf` | root | The generated client entry emitted `import { registerCsrf, registerIslands } from "borgo-framework"` | **moved to `borgo-framework/internal` in 0.21** | low — the generated string in `build.ts` changed; `.borgo/` is regenerated on every build |
 | `registerIslands` | root | Same | **moved in 0.21** | same |
 | `withCsrf` | root | Used by `runtime.ts` and `util.ts` across module boundaries | **moved in 0.21** | zero — cross-module only |
-| `CSRF_COOKIE` | root | Internal constant | **moved to `borgo-framework/internal` in 0.31** | low — an app that imported it reads the token with `csrfCookieValue` instead |
-| `browserEnv` | root | The generated client shim of `env.ts` imports it | **moved to `borgo-framework/internal` in 0.31** | zero — the shim is regenerated on every build |
-| `CSRF_FIELD` | root | Internal constant, but arguably useful to an app building a form by hand | **kept, stable in 0.31** | zero |
-| `CSRF_HEADER` | root | Same, for an app rolling its own `/api` fetch instead of using `apiFetch` | **kept, stable in 0.31** | zero |
+| `CSRF_COOKIE` | root | Internal constant | **moved to `borgo-framework/internal` in 1.0** | low — an app that imported it reads the token with `csrfCookieValue` instead |
+| `browserEnv` | root | The generated client shim of `env.ts` imports it | **moved to `borgo-framework/internal` in 1.0** | zero — the shim is regenerated on every build |
+| `CSRF_FIELD` | root | Internal constant, but arguably useful to an app building a form by hand | **kept, stable in 1.0** | zero |
+| `CSRF_HEADER` | root | Same, for an app rolling its own `/api` fetch instead of using `apiFetch` | **kept, stable in 1.0** | zero |
 | `filePathToPattern`, `matchRoute`, `resolveHead` | root + `/router` | Shared between build, server and runtime | **dropped from root in 0.21** | low |
 | `safeDecode` | `/router` | Shared between router and server | **leave; mark the subpath internal** | zero |
 | `mount`, `mountIslands`, `redirectUrl`, `asProps` | `/runtime` | Generated entries and unit tests | **leave; mark the subpath internal** | zero |
@@ -569,7 +569,7 @@ Three verbs, and the two Go ones differ by transport rather than by intent.
 
 **3. Only one of the two cookies borgo owns has an exported name.**
 `borgo_csrf` is `CSRF_COOKIE` in TypeScript; `borgo_session` is the unexported `sessionCookie` in Go and a string literal in `util.ts`. Two halves of one convention, exported asymmetrically.
-*Disposition taken in 0.31:* **neither.** `CSRF_COOKIE` left the root entry (see above); both cookie names are a documented wire contract rather than an importable symbol.
+*Disposition taken in 1.0:* **neither.** `CSRF_COOKIE` left the root entry (see above); both cookie names are a documented wire contract rather than an importable symbol.
 *Cost:* zero.
 
 **4. Environment variable prefixes are inconsistent.**
@@ -578,7 +578,7 @@ Most variables are `BORGO_*`; the exceptions are `PORT`, `API_PORT`, `API_URL`, 
 
 **5. "Route" means three different things.**
 TypeScript `Route` is a *page*; Go's internal `route` and `ApiRouteKey` are *api endpoints*; `filePathToPattern` produces a page pattern while `Handle` takes an api pattern. The docs use "route" for both and rely on context.
-*Disposition taken in 0.31:* **`Route` stays exported and is marked internal**, as the table above marks it; no rename. A new name for a type no application writes would be churn in every generated file.
+*Disposition taken in 1.0:* **`Route` stays exported and is marked internal**, as the table above marks it; no rename. A new name for a type no application writes would be churn in every generated file.
 *Cost:* zero if the type goes internal.
 
 **6. Six casings of the brand token, all load-bearing.**
@@ -595,7 +595,7 @@ Not duplication or naming, but things a 1.0 API should have and did not. Every o
 - **The hash-slot semaphore was not configurable.** → `BORGO_HASH_SLOTS`, read once at package init; a value that is not a positive integer is logged there and refused by `CheckEnv`, rather than silently reinstating the default.
 - **`Serve()` could not be composed or tested.** → `ServeContext(ctx) error` beside it, rather than changing `Serve`'s shape.
 
-No gap of this kind is currently open, and finding 1 was closed in 0.31. What the 1.0 beta still decides is what is marked **provisional** above: the additions of 0.31 itself, which have not been used outside the framework's own tests, and the two entries whose design is still open — what a layout receives, and the type of what `Auth.Principal` returns.
+No gap of this kind is currently open, and finding 1 was closed in 1.0. What 1.0 leaves open is what is marked **provisional** above: the additions of 1.0 itself, which have not yet been used outside the framework's own tests and example — the layout loader and the typed auth routes among them.
 
 ## What this page is not
 

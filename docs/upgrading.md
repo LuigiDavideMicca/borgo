@@ -2,7 +2,7 @@
 
 What this covers: every release that can change what an app or a deployment does, newest first, with what to check for each. A release that only adds things is not listed; the [changelog](../packages/borgo/CHANGELOG.md) has those. Read from the version you run up to the one you are installing.
 
-Until 1.0 a minor version may break an app, and each breaking change is listed here with its fix. From 1.0 on, [API stability](api-stability.md) says what a minor version may not do.
+Before 1.0 a minor version could break an app, and each breaking change is listed here with its fix. From 1.0 on, [API stability](api-stability.md) says what a minor version may not do.
 
 The four artifacts — the Go module, `borgo-framework`, `create-borgo` and `borgogen` — carry one version and are upgraded together:
 
@@ -12,9 +12,13 @@ bun add borgo-framework@latest
 bun run build
 ```
 
+Both halves at the same version: a scaffold from 1.0 on pins the Go module in `go.mod` to the version of `borgo-framework` in `package.json`, and an older one left it to `go mod tidy`.
+
 `bun run build` regenerates `.borgo/api-types.d.ts`; commit it. A type error after an upgrade is usually the upgrade telling you something, and the sections below say what.
 
-## 0.31
+## 1.0
+
+The first release under the [stability policy](api-stability.md). What the [API reference](api-reference.md) marks stable does not break within 1.x; what it marks provisional is new in this release and may still change in a minor, and each such change will be listed here.
 
 Nothing here changes the topology or the files an app is made of. Most apps upgrade with no edit. The changes, in order of how likely each is to be noticed:
 
@@ -63,7 +67,7 @@ A cast you wrote around the answer (`as Me`) is now redundant and can go. See [a
 
 ### Templates
 
-A project scaffolded before 0.31 keeps its own `Dockerfile`, which copies a fixed list of directories into the image. If your app has a directory besides `components/`, `islands/` and `lib/` that pages import from, the image builds and the page fails on its first request: take the copy step from a fresh `bunx create-borgo@latest`, which copies everything except Go's sources and the build's own files.
+A project scaffolded before 1.0 keeps its own `Dockerfile`, which copies a fixed list of directories into the image. If your app has a directory besides `components/`, `islands/` and `lib/` that pages import from, the image builds and the page fails on its first request: take the copy step from a fresh `bunx create-borgo@latest`, which copies everything except Go's sources and the build's own files.
 
 ### Checklist
 

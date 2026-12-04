@@ -14,7 +14,7 @@ Not in scope: an application's own handlers, the example app's business logic, a
 
 ## Supported versions
 
-The latest release. Until 1.0, fixes are not backported: the upgrade is the fix, and [the upgrade guide](docs/upgrading.md) is how to get there.
+The latest release. Fixes are not backported to earlier ones: the upgrade is the fix, and [the upgrade guide](docs/upgrading.md) is how to get there.
 
 ## What borgo does by default
 
