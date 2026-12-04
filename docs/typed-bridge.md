@@ -436,7 +436,7 @@ export default function Done({ id }: { id: string }) {
 }
 ```
 
-It is the page's own request: it crosses the proxy, with the session cookie the browser holds and the `X-CSRF-Token` header attached on unsafe methods, so there is no token to thread through. Rename the route in Go and this line stops compiling, like the loader's. Two differences from the client a loader is handed, both because of where it runs: a failed connection is not retried — it is the visitor's network, not an api restarting beside the render service — and a redirect the api answers with comes back as an `ApiError` of status 0, since a browser does not show an unfollowed one. `apiFetch` is still there for what is not a typed route: a streamed response, a `Request` you built yourself.
+It is the page's own request: it crosses the proxy, with the session cookie the browser holds and the `X-CSRF-Token` header attached on unsafe methods, so there is no token to thread through. Rename the route in Go and this line stops compiling, like the loader's. Two differences from the client a loader is handed, both because of where it runs: a failed connection is not retried — it is the visitor's network, not an api restarting beside the render service — and a redirect the api answers with comes back as an `ApiError` of status 0, since a browser does not let a script read an unfollowed one. `apiFetch` is still there for what is not a typed route: a streamed response, a `Request` you built yourself.
 
 On the server the imported `api` throws, naming the one to use: in a loader or an action, the `api` the context carries, which reaches Go without crossing the proxy.
 

@@ -338,7 +338,7 @@ export function mount({ createElement, hydrateRoot, routes, notFound }: MountOpt
   // only when its page renders
   async function navigate(to: URL, push: boolean | "replace", keepScroll = false, hops = 0, arriving?: string) {
     const seq = ++navSeq;
-    // where the client cannot take the navigation the browser does, and a
+    // where the client cannot take the navigation, the browser does, and a
     // replace stays a replace: assign would leave the page being replaced one
     // step back, for a destination that only happens not to hydrate
     const browserGoes = (href: string) => (push === "replace" ? location.replace(href) : location.assign(href));

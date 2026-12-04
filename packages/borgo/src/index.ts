@@ -209,8 +209,8 @@ export function navigate(to: string | URL, options: { replace?: boolean } = {}):
 }
 
 // Runs the current page's loader again and renders what it returns, in place:
-// the scroll stays, the state of what stays mounted stays. For data a page
-// learned is stale from somewhere other than its own form - a websocket
+// the scroll stays, the state of what stays mounted stays. For data that a
+// page learns is stale, from somewhere other than its own form - a websocket
 // event, a timer. Where there is no client navigation, the page reloads.
 export function revalidate(): Promise<void> {
   if (typeof location === "undefined") {

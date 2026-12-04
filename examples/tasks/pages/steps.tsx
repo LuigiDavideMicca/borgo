@@ -37,8 +37,7 @@ export default function Steps({ runs }: { runs: number }) {
     <main>
       <h1>Steps</h1>
       <p>
-        The loader has run <strong data-testid="runs">{runs}</strong> times; you clicked{" "}
-        <strong data-testid="clicks">{clicks}</strong> times.
+        Loader runs: <strong data-testid="runs">{runs}</strong>. Clicks: <strong data-testid="clicks">{clicks}</strong>.
       </p>
       <p>
         <button

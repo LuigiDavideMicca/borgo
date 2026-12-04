@@ -53,7 +53,7 @@ export function withCsrf(element: ReactNode, token: string) {
 
 // what navigate() and revalidate() reach: the mounted runtime's own
 // navigation, the one a clicked link takes. null on a page that does not
-// hydrate, and before the first hydration finished
+// hydrate, and before the first hydration has finished
 export type ClientNavigator = {
   navigate(to: URL, replace: boolean): Promise<void>;
   revalidate(): Promise<void>;
