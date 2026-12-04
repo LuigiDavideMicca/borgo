@@ -207,6 +207,13 @@ export function mount({ createElement, hydrateRoot, routes, notFound }: MountOpt
   // what root shows, without the hash: popstate tells a route change from a fragment move by it
   let renderedUrl = location.pathname + location.search;
 
+  // the page's chunk did not load, or threw on its way in: the document the
+  // server rendered is still on screen and still works as a document. Said
+  // once, instead of an unhandled rejection that names nothing
+  function hydrationFailed(error: unknown) {
+    console.error("borgo: this page is shown as the server rendered it, and is not interactive - its script did not load:", error);
+  }
+
   async function hydrate(route: ClientRoute) {
     const module = await route.load();
     currentRoute = route;
@@ -230,12 +237,12 @@ export function mount({ createElement, hydrateRoot, routes, notFound }: MountOpt
     const observer = new IntersectionObserver((entries) => {
       if (entries.some((e) => e.isIntersecting)) {
         observer.disconnect();
-        hydrate(initialRoute);
+        hydrate(initialRoute).catch(hydrationFailed);
       }
     });
     observer.observe(target);
   } else {
-    hydrate(initialRoute);
+    hydrate(initialRoute).catch(hydrationFailed);
   }
 
   const defaultTitle = window.__BORGO_TITLE__ || document.title;

@@ -149,6 +149,20 @@ describe("subscribe", () => {
     channel.close();
   });
 
+  // the event that never happens: the socket never opens. What is published
+  // meanwhile is not kept without end, and what is kept is the newest
+  test("what waits for a socket that is not open is bounded, the newest kept", () => {
+    const channel = subscribe("room", () => {});
+    for (let i = 0; i < 250; i++) channel.publish("tick" as never, i as never);
+    const ws = FakeWS.instances[0];
+    expect(ws.sent).toEqual([]);
+    ws.open();
+    expect(ws.sent).toHaveLength(100);
+    expect(JSON.parse(ws.sent[0]).data).toBe(150);
+    expect(JSON.parse(ws.sent[99]).data).toBe(249);
+    channel.close();
+  });
+
   test("publish before open queues and flushes on open", () => {
     const channel = subscribe("chat", () => {});
     const ws = FakeWS.instances[0];

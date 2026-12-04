@@ -37,6 +37,9 @@ export type Channel<T extends string = string> = {
   close(): void;
 };
 
+// how many publishes wait for a socket that is not open; past it the oldest go
+const MAX_QUEUED = 100;
+
 // onRefused fires once, for the one verdict that will not change; the channel is over.
 // onOpen fires every time the socket joins the topic: the first time, and again
 // after each redial, with reconnected true - whatever was published in between
@@ -170,7 +173,12 @@ export function subscribe(
       if (closed) return;
       const msg = JSON.stringify({ topic, event, data });
       if (ws && ws.readyState === WebSocket.OPEN) ws.send(msg);
-      else queue.push(msg);
+      else {
+        // what waits for the socket is the last of what was said: a tab left
+        // offline for an hour does not hold an hour of events to replay
+        queue.push(msg);
+        if (queue.length > MAX_QUEUED) queue.splice(0, queue.length - MAX_QUEUED);
+      }
     },
     close() {
       closed = true;
