@@ -242,6 +242,14 @@ export async function dev() {
     } catch {}
   };
   process.on("exit", dropLock);
+  // registered here, before anything is started: a ctrl-c during the first
+  // go build exits through the handlers below, and the children it had
+  // already started were left to notice by themselves that nobody was there.
+  // Also fires on uncaught exceptions
+  process.on("exit", () => {
+    goProc?.kill();
+    frontProc?.kill();
+  });
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     process.on(signal, () => {
       dropLock();
@@ -304,7 +312,9 @@ export async function dev() {
       try {
         // with the key: a probe without it is logged by the internal listener as
         // a stranger refused, once per restart
-        await fetch(`http://localhost:${apiPort}/`, { signal: AbortSignal.timeout(1_000), headers: renderHeaders, redirect: "manual" });
+        // 127.0.0.1, as server.ts says of the same listener: it is bound to the
+        // v4 address, and "localhost" is ::1 first to some resolvers
+        await fetch(`http://127.0.0.1:${apiPort}/`, { signal: AbortSignal.timeout(1_000), headers: renderHeaders, redirect: "manual" });
         return true;
       } catch {}
       await Bun.sleep(100);
@@ -492,7 +502,7 @@ export async function dev() {
   });
 
   let gitignored = readGitignore();
-  watch(".", { recursive: true }, (_, file) => {
+  const watcher = watch(".", { recursive: true }, (_, file) => {
     if (file === ".gitignore") gitignored = readGitignore();
     if (file && watchIgnores(file, gitignored)) return;
     if (!file) {
@@ -506,12 +516,11 @@ export async function dev() {
     if (sides[0] !== "css" && dedup.isUnchanged(file)) return;
     for (const side of sides) schedule(normalized, side);
   });
-
-  process.on("SIGINT", () => process.exit(0));
-  process.on("SIGTERM", () => process.exit(0));
-  // also fires on uncaught exceptions
-  process.on("exit", () => {
-    goProc?.kill();
-    frontProc?.kill();
+  // an emitter with no listener for "error" throws it: a directory removed
+  // under the watcher, or a platform limit reached, ended the whole session
+  // with a stack. Said, and the next change that is seen still rebuilds
+  watcher.on("error", (error) => {
+    console.error(`  ${c.yellow("!")} the file watcher reported ${error instanceof Error ? error.message : String(error)} - a change it missed needs a save to be seen`);
   });
+
 }

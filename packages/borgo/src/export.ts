@@ -425,7 +425,7 @@ export async function exportSite(): Promise<number> {
         stderr: "inherit",
         env: exportApiEnv(process.env, apiPort, frontPort),
       });
-      const probe = `http://localhost:${apiPort}/`;
+      const probe = `http://127.0.0.1:${apiPort}/`;
       const deadline = Date.now() + 30_000;
       // an api that exits at boot - a database it cannot open, an
       // environment env.gen.go refuses - has said why on stderr already:
@@ -450,8 +450,9 @@ export async function exportSite(): Promise<number> {
       }
     }
 
-    const apiUrl = `http://localhost:${apiPort}/api`;
-    const api = makeApiClient(`http://localhost:${apiPort}`);
+    // the api's internal listener is bound to the v4 loopback address
+    const apiUrl = `http://127.0.0.1:${apiPort}/api`;
+    const api = makeApiClient(`http://127.0.0.1:${apiPort}`);
 
     const pages: Array<{ path: string; route: Route }> = [];
     // a prerenderPaths returning the same params twice rendered the same

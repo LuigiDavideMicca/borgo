@@ -190,7 +190,7 @@ describe("the orchestrators wire the topology", () => {
   test("borgo export: the pages come from the render service, go only when a loader needs it", () => {
     expect(exp).toContain("if (needApi) {");
     expect(exp).toContain("fetch(`${renderBase}${path}`, { headers: renderHeaders, redirect: \"manual\" })");
-    expect(exp).toContain("const probe = `http://localhost:${apiPort}/`;");
+    expect(exp).toContain("const probe = `http://127.0.0.1:${apiPort}/`;");
     expect(exp).not.toContain("goFrontEnv");
     // the flag is gone: nothing in the three commands asks whether to do this
     for (const src of [cli, dev, exp]) expect(src).not.toContain("BORGO_FRONT");
