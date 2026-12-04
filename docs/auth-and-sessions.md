@@ -128,7 +128,7 @@ func init() {
 }
 ```
 
-- `LoginHandler` decodes `{username, password}` (`borgo.Credentials`), verifies against the stored hash, starts the session and responds with the principal as JSON. Empty fields are a 400 before any lookup; wrong password and unknown user are both a 401 `{"error": "invalid credentials"}` — and a failed lookup still runs a hash verification, so usernames cannot be enumerated by timing. It does not slow down repeated attempts on its own: put a limiter in front of `/api/login`, as [rate limiting](middleware-and-authorization.md#rate-limiting) shows.
+- `LoginHandler` decodes `{username, password}` (`borgo.Credentials`), verifies against the stored hash, starts the session and responds with the principal as JSON. Empty fields are a 400 before any lookup; wrong password and unknown user are both a 401 `{"error": "invalid credentials"}` — and a failed lookup still runs a hash verification, so usernames cannot be enumerated by timing. An address that fails ten times in a minute is answered `429` with `Retry-After` until the minute is over, before its body is read: `BORGO_LOGIN_ATTEMPTS` changes the number, and [rate limiting](middleware-and-authorization.md#rate-limiting) says what that does and does not cover.
 - `RegisterHandler` hashes the password, calls `Register`, starts the session, responds 201. `borgo.ErrUserExists` becomes a 409; with no `Register` configured the route answers 404.
 - `LogoutHandler` clears the cookie, responds 204.
 
@@ -281,7 +281,7 @@ A loader or an action calling `api("POST /api/logout")` needs nothing: that clie
 borgo gives you the mechanics. These remain your decisions, and none of them are hard — but nothing here will do them for you:
 
 - **Password policy.** Nothing enforces a minimum length or checks a breach list. `DefaultHasher()` makes a weak password expensive to crack, not safe.
-- **Rate limiting and lockout.** The login handler caps concurrent hashing and sheds excess with `503`, which protects the *server*; it does not slow an attacker down per account. Count failures yourself, or rate-limit `/login` at the proxy.
+- **Lockout, and limits on anything but sign-in.** `LoginHandler` counts failures by address — ten a minute, `BORGO_LOGIN_ATTEMPTS` — and answers `429` past them, which slows one address guessing at any account. It does not count per account, on purpose: that is a way for anybody to lock somebody else out. A guesser with many addresses is a matter for your proxy or your own store, and so is every other route: [rate limiting](middleware-and-authorization.md#rate-limiting) has the recipe.
 - **Registration abuse.** No email verification, no captcha, no duplicate-signup throttling. `RegisterHandler` answers `409` on a taken username, which is an existence oracle you accept in exchange for a usable signup form — mask it if your threat model cannot.
 - **Password reset, email change, 2FA, OAuth, SSO.** All absent by design. They are product decisions with wildly different answers per app, and each needs a channel (email, TOTP, an identity provider) that borgo has no business owning.
 - **Session revocation is a check you write.** Sessions are self-contained signed cookies, so borgo keeps no list to delete from: without [`CheckSession`](#revoking-sessions) a stolen cookie is valid until it expires. The check is where you choose what revocation costs — a map, a cache, a query. Rotating `SESSION_SECRET` still logs everyone out at once.

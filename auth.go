@@ -294,8 +294,17 @@ func readCredentials(w http.ResponseWriter, r *http.Request) (Credentials, bool)
 
 // LoginHandler verifies the posted {username, password} against Lookup and
 // starts a session with the principal, responding with it as JSON. Under more
-// parallel attempts than the box can hash it answers 503 with Retry-After.
+// parallel attempts than the box can hash it answers 503 with Retry-After,
+// and an address that failed BORGO_LOGIN_ATTEMPTS times in a minute - ten,
+// unset - is answered 429 with Retry-After until the minute is over.
 func (a *Auth[U]) LoginHandler(w http.ResponseWriter, r *http.Request) {
+	// before the body is read and long before a hash: an address that has
+	// used up its failures costs nothing more until its minute is over, and
+	// the right password waits with the wrong ones
+	from := ClientIP(r)
+	if loginAttempts.refuseAttempt(w, from) {
+		return
+	}
 	creds, ok := readCredentials(w, r)
 	if !ok {
 		return
@@ -311,6 +320,9 @@ func (a *Auth[U]) LoginHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil || !verified {
+		// counted by address, not by account: a count per account is a way
+		// for anybody to lock somebody else out
+		loginAttempts.failed(from)
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid credentials"})
 		return
 	}

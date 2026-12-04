@@ -830,6 +830,9 @@ func CheckEnv() error {
 	if _, err := sessionSecure(); err != nil {
 		return err
 	}
+	if _, err := loginAttemptCount(); err != nil {
+		return err
+	}
 	if err := retiredPushEnv(); err != nil {
 		return err
 	}
