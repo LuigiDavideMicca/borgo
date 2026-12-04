@@ -833,6 +833,12 @@ func CheckEnv() error {
 	if _, err := loginAttemptCount(); err != nil {
 		return err
 	}
+	if _, err := connCapFromEnv(wsSockets.name, defaultMaxSockets); err != nil {
+		return err
+	}
+	if _, err := connCapFromEnv(sseStreams.name, defaultMaxStreams); err != nil {
+		return err
+	}
 	if err := retiredPushEnv(); err != nil {
 		return err
 	}

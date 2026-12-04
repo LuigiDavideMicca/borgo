@@ -119,6 +119,14 @@ type streamEnd struct {
 	// only Close sets this: a disconnection or a shutdown ends the stream
 	// without it, so a racing write reports what the connection reported
 	closed atomic.Bool
+	// the stream's place among BORGO_MAX_STREAMS, given back once however
+	// it ends
+	freed sync.Once
+}
+
+func (e *streamEnd) trip() {
+	e.streamLatch.trip()
+	e.freed.Do(sseStreams.release)
 }
 
 var errStreamNotOpen = errors.New("borgo: SSEStream was not opened by borgo.SSE(w, r), so it has nowhere to write")
@@ -174,11 +182,20 @@ func (s *SSEStream) Close() {
 
 // SSE prepares the response for server-sent events and returns the stream.
 // The front server proxies it to the browser without buffering.
+//
+// The process holds BORGO_MAX_STREAMS of them at once, ten thousand unset:
+// past that it answers 503 with Retry-After and returns ErrTooManyStreams,
+// and an EventSource reconnects by itself. The place is given back when the
+// stream ends - the client leaving, a shutdown, or Close.
 func SSE(w http.ResponseWriter, r *http.Request) (*SSEStream, error) {
 	f, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 		return nil, errors.New("borgo.SSE: response writer does not support flushing")
+	}
+	if !sseStreams.take() {
+		sseStreams.refuse(w)
+		return nil, ErrTooManyStreams
 	}
 	// a stream outlives any server-wide read/write timeout; each write re-arms
 	// its own short deadline instead

@@ -121,6 +121,7 @@ The module is the repository root. It has zero runtime dependencies; `golang.org
 | `(*SSEStream).Ping() error` | Writes a comment line so proxies do not close an idle stream. | stable |
 | `(*SSEStream).Done() <-chan struct{}` | Closes on client disconnect, server shutdown, or `Close`. A stream handler must return when it fires. | stable |
 | `(*SSEStream).Close()` | Ends the stream from the handler's side: fires `Done` and refuses every later `Send` and `Ping` with `ErrStreamClosed`. Idempotent, safe from any goroutine. For a handler that detached the request context and so has a stream no disconnect or shutdown will ever end. Writes nothing to the client. | stable |
+| `ErrTooManyStreams` | What `SSE` returns, having answered 503, when the process already holds `BORGO_MAX_STREAMS` streams. | provisional |
 | `ErrStreamClosed` | What `Send` and `Ping` return after `Close`. A stream ended by disconnect or shutdown reports the connection's own error instead — watch `Done` for those. | stable |
 | `SSEHub` | Broadcasts events to every connected client. | stable |
 | `NewSSEHub() *SSEHub` | Constructor. | stable |
@@ -322,6 +323,8 @@ Read at runtime unless noted. Defaults in parentheses.
 | `BORGO_READ_TIMEOUT` (`60s` on the public port) | How long a request body may go without progress. Every read of the body moves the deadline forward, so an upload that keeps arriving is never cut and one that goes silent is. `0` turns it off; an api served alone defaults to `0`. | stable |
 | `BORGO_WRITE_TIMEOUT` (`60s` on the public port) | How long a response may go without a write. Every write moves the deadline forward, so a streaming render or a large file going to a slow link is never cut, and a client that stops reading is. An event stream clears it at its first byte and keeps its own: `SSE` bounds each of its writes at 10 seconds. `0` turns it off; an api served alone defaults to `0`. | stable |
 | `BORGO_SHUTDOWN_TIMEOUT` (`10s`) | Grace period for in-flight requests; `0` waits indefinitely. | stable |
+| `BORGO_MAX_SOCKETS` (`10000`) | WebSocket connections the relay holds at once. Past it a handshake is answered 503 with `Retry-After`, before `CanSubscribe` is asked. `0` is no limit; a value that is not a whole number is refused by `CheckEnv`. | provisional |
+| `BORGO_MAX_STREAMS` (`10000`) | Event streams `borgo.SSE` holds at once. Past it `SSE` answers 503 with `Retry-After` and returns `ErrTooManyStreams`. `0` is no limit. | provisional |
 | `BORGO_LOGIN_ATTEMPTS` (`10`) | Failed sign-ins `LoginHandler` takes from one address in a minute before answering 429. `0` turns the limit off, for an app that counts its own. A value that is not a whole number, or is negative, is refused by `CheckEnv`. | provisional |
 | `BORGO_HASH_SLOTS` (`max(1, GOMAXPROCS/2)`) | Password hashes that may run at once. A value that is not a positive integer is refused by `CheckEnv`, and so by `Serve` and `ServeContext`. | stable |
 

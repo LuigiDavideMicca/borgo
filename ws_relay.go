@@ -176,6 +176,20 @@ func (h *wsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// check blocked on it would hold the shutdown for its whole grace (found
 	// by the verifier). The shutdown latch cancels it too, through a
 	// goroutine that lives only while the checks do
+	// a place among the sockets, taken before the checks: at the limit a
+	// handshake costs a 503 and not a question to the app's store for each
+	// topic. Given back here on every way out but the one that keeps the
+	// socket, which gives it back when the socket ends
+	if !wsSockets.take() {
+		wsSockets.refuse(w)
+		return
+	}
+	kept := false
+	defer func() {
+		if !kept {
+			wsSockets.release()
+		}
+	}()
 	hctx, checksDone := context.WithCancel(r.Context())
 	defer checksDone()
 	if sig := shutdownSignal(r); sig != nil {
@@ -228,9 +242,13 @@ func (h *wsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// a refused publish is said once for the socket: a page publishing where
 	// it may only read is a bug in the page, and must not flood the log
 	var refusedOnce atomic.Bool
+	kept = true
 	c.serveAsync(shutdownSignal(r),
 		func(payload []byte) { h.fromClient(r, topics, &refusedOnce, payload) },
-		func() { h.leave(c, topics) })
+		func() {
+			h.leave(c, topics)
+			wsSockets.release()
+		})
 }
 
 func (h *wsRelay) policy() wsTopicPolicy { return wsTopicPolicy{dev: h.opts.dev} }
