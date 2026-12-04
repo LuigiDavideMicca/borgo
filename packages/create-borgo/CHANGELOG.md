@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.0.0](https://github.com/LuigiDavideMicca/borgo/compare/create-borgo-v0.30.0...create-borgo-v1.0.0) (2026-12-04)
+
+
+### Features
+
+* **borgogen:** the login, register and signup routes are typed from the Auth they belong to ([ff3f487](https://github.com/LuigiDavideMicca/borgo/commit/ff3f487c794678be06fb68018cd25987b790298c))
+* WriteJSON is deprecated, and the framework's own writer is unexported ([db62a48](https://github.com/LuigiDavideMicca/borgo/commit/db62a488f07a6a94c8ad301689fa488602f14847))
+
+
+### Bug Fixes
+
+* **create-borgo:** a scaffold pins the go module to the version of its bun half ([ed8f260](https://github.com/LuigiDavideMicca/borgo/commit/ed8f26027cb7860588d4b41492f3565d100e1cff))
+* **create-borgo:** the header knows who signed in without a reload ([c9672b4](https://github.com/LuigiDavideMicca/borgo/commit/c9672b4376b5e088040d53e8b9ec50d569a05daf))
+* **create-borgo:** the image holds whatever the app has, and /now does not mismatch ([0c66f80](https://github.com/LuigiDavideMicca/borgo/commit/0c66f8009744f306f6cbef5b43db231c193314d1))
+* **dev:** the session lock is taken, not checked and then written ([207a481](https://github.com/LuigiDavideMicca/borgo/commit/207a481aae62b86b74c2c0210beaf0014d9c3482))
+
 ## [0.30.0](https://github.com/LuigiDavideMicca/borgo/compare/create-borgo-v0.22.1...create-borgo-v0.30.0) (2026-10-26)
 
 
