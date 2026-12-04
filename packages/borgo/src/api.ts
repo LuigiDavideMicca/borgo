@@ -82,11 +82,28 @@ export function multipartBody(body: unknown): FormData | null {
 export class ApiError extends Error {
   constructor(
     public status: number,
+    // the response's text, its first 2 kB: not an object, whatever a cast
+    // says - `error.body as { error?: string }` compiles, and reads undefined
+    // from every field. json() is the way to what the api wrote
     public body: string,
     route: string,
   ) {
     super(`api ${route} responded ${status}`);
     this.name = "ApiError";
+  }
+
+  /**
+   * What the api answered, parsed: the `{error, field}` a handler wrote with
+   * its refusal. undefined when the body is not json - a proxy's html page, a
+   * plain-text http.Error, a body longer than the 2 kB an error keeps - so a
+   * caller narrows one value instead of catching a parse error.
+   */
+  json(): unknown {
+    try {
+      return JSON.parse(this.body);
+    } catch {
+      return undefined;
+    }
   }
 }
 

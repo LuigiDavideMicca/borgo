@@ -196,6 +196,21 @@ describe("makeApiClient", () => {
     expect(headers["x-a"]).toBe("override");
   });
 
+  // piazza's F28: every page read body as an object, through a cast that
+  // compiles, and showed its own vague sentence where the api had named the
+  // field. json() is what there was to call
+  test("ApiError.json() is what the api wrote, or undefined when that is not json", () => {
+    const refusal = new ApiError(409, '{"error":"that username is taken","field":"username"}', "POST /api/signup");
+    expect(refusal.json()).toEqual({ error: "that username is taken", field: "username" });
+    expect((refusal.body as unknown as { field?: string }).field).toBeUndefined();
+    for (const body of ["", "task not found\n", "<html><body>502 Bad Gateway</body></html>", '{"error":"cut off at two kilob']) {
+      expect(new ApiError(502, body, "GET /api/x").json()).toBeUndefined();
+    }
+    // json that is not an object is still what the api wrote
+    expect(new ApiError(400, "null", "GET /api/x").json()).toBeNull();
+    expect(new ApiError(400, '"plain"', "GET /api/x").json()).toBe("plain");
+  });
+
   test("maps non-2xx to ApiError with status and body", async () => {
     stubFetch(() => new Response("boom", { status: 503 }));
     const api = makeApiClient("http://api:1");

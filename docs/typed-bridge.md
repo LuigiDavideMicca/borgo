@@ -408,6 +408,24 @@ export async function loader({ api }: LoaderContext) {
 }
 ```
 
+What the api wrote with a refusal is on the error. `error.body` is the response's text — its first 2 kB — and not an object: `error.body as { field?: string }` compiles and reads `undefined` from every field, which is how a form ends up showing its own vague sentence where the api had named the input. `error.json()` is the parsed body, or `undefined` when it is not JSON at all:
+
+```tsx
+import { ApiError, redirect, type ActionContext } from "borgo-framework";
+
+export async function action({ request, api }: ActionContext) {
+  const form = await request.formData();
+  try {
+    await api("POST /api/login", { body: { username: String(form.get("username")), password: String(form.get("password")) } });
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.status >= 500) throw error;
+    const said = error.json() as { error?: string; field?: string } | undefined;
+    return { error: said?.error ?? "could not sign in", field: said?.field };
+  }
+  return redirect("/");
+}
+```
+
 The client forwards the browser's cookies on every call, so Go sees the session during server rendering, and forwards `Set-Cookie` back — which is what makes a login action actually log the browser in. `apiUrl` is the escape hatch: the raw base URL, for anything the typed client does not model.
 
 Loader and action code is stripped from client bundles at build time, so server-only imports and secrets used there never reach the browser. CI greps the built assets for a sentinel string to keep that honest.
