@@ -66,7 +66,7 @@ This works identically on a full page load and on a client-side navigation: the 
 
 ## Layouts
 
-A `_layout.tsx` in any `pages/` directory wraps every page below it. Layouts nest, outermost first, and receive only `children`:
+A `_layout.tsx` in any `pages/` directory wraps every page below it. Layouts nest, outermost first, and receive `children`:
 
 ```tsx
 import type { ReactNode } from "react";
@@ -87,7 +87,40 @@ export default function RootLayout({ children }: { children: ReactNode }) {
 
 `pages/_layout.tsx` wraps everything; `pages/admin/_layout.tsx` additionally wraps everything under `/admin`. Layouts live in the shared entry chunk rather than per-route chunks, which is why editing one triggers a full reload in dev instead of a hot update.
 
-Layouts do not have loaders. A layout that needs data fetches it client-side, or every page under it returns what the layout needs — deliberate, because a loader per layout level means a waterfall or a coordination protocol, and neither is worth the weight here.
+### A layout with data
+
+A frame is often data: which workspace this is, who is signed in, what is in the sidebar. A layout may export a `loader`, with the same context as a page's and the same answers:
+
+```tsx
+import type { LayoutProps, LoaderContext } from "borgo-framework";
+
+export async function loader({ api, params }: LoaderContext) {
+  const { tasks } = await api("GET /api/tasks");
+  return { open: params.id, count: (tasks ?? []).length };
+}
+
+export default function TasksFrame({ children, open, count }: LayoutProps<typeof loader>) {
+  return (
+    <div>
+      <aside>
+        {count} tasks, #{open} open
+      </aside>
+      {children}
+    </div>
+  );
+}
+```
+
+What the loader returns is the layout's props, beside `children`. The page under it does not receive them and does not have to ask for them.
+
+- **No waterfall.** The loaders of a route - every layout's and the page's - start together. A level of layout is not a round trip more, and a layout cannot hand its result to the page's loader: each asks for what it needs.
+- **A layout can guard.** A loader that returns a `Response` - `redirect("/login")` - answers for every page under it, and for their form actions: the layouts' loaders are heard before an action runs, so what a layout refuses has changed nothing. The outermost layout speaks first and is not kept waiting by the ones under it. What it decides is the answer, not what was asked meanwhile: the page's loader has started beside it, so data that must not even be requested is refused by `middleware.ts` or by the API, which is where authorization lives anyway.
+- **It stays mounted.** Between two pages under the same layout the layout is re-rendered with fresh data and not unmounted: its state, its scroll position and its subscriptions survive the navigation. The loader runs again on every navigation, with the page's.
+- **Errors are the route's.** A layout loader that throws fails the request as a page's does, and `_500.tsx` answers. The frame around `_500.tsx` may be the thing that failed, so there the rule is different: if a layout's loader throws or redirects while the error page is being rendered, the error page is rendered without its layouts rather than not at all.
+- **Static export** freezes data into files, a layout's as much as a page's: a page under a layout with a loader is exported only when the page says `export const prerender = true`.
+- **Shared copies.** A page with `revalidate` is rendered once for everyone, layouts included: what a layout's loader reads from `session` there is what a page's loader would, which is nothing.
+
+The data travels with the page's props under the key `borgo:layouts`, which is why it is there in the document, in a client navigation and after a form action without anything else to keep in step. Only the framework writes that key: one of that name returned by a page's loader is dropped, and neither the page's component nor its `head` is handed it. Each loader gets its own `params` object.
 
 ## The page head
 

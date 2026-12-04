@@ -211,6 +211,7 @@ Both refuse an empty name. Under `borgo start` the cache is in the process the c
 | `ApiRouteKey` | The union of registered route patterns, or `string` when none are. | internal |
 | `PageModule` | The shape of a `pages/*.tsx` module. | stable |
 | `LayoutModule` | The shape of a `_layout.tsx` module. | provisional |
+| `LayoutProps<typeof loader>` | The props of a layout component: `children`, and what the layout's `loader` returns. | provisional |
 | `Route` | A manifest entry: pattern, file, module, layouts, islands flag. | internal |
 | `TopicEvents<T>` / `TopicEventName<T>` / `PublishArgs<T>` | Conditional-type machinery behind `subscribe`'s and `publish`'s typing. | internal |
 

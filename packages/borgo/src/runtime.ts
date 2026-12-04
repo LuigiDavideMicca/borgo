@@ -7,6 +7,7 @@ import {
   matchRoute,
   resolveHead,
   safeHeadAttrs,
+  splitLayoutData,
   type Head,
   type LayoutModule,
   type PageModule,
@@ -177,9 +178,10 @@ function compose(
   module: ClientPageModule,
   props: Record<string, unknown>,
 ) {
-  let element = createElement(module.default, props);
-  for (let i = route.layouts.length - 1; i >= 0; i--) {
-    element = createElement(route.layouts[i].default, null, element);
+  const { page, layouts, bare } = splitLayoutData(props);
+  let element = createElement(module.default, page);
+  for (let i = bare ? -1 : route.layouts.length - 1; i >= 0; i--) {
+    element = createElement(route.layouts[i].default, layouts[i] ?? null, element);
   }
   return withCsrf(element, csrfToken());
 }

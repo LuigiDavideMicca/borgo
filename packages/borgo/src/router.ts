@@ -73,9 +73,153 @@ export type PageModule = {
   tags?: string[];
 };
 
+// a layout is a frame around the pages below it, and a frame is often data:
+// which workspace, who is signed in. Its loader takes what a page's takes and
+// returns the same, a Response included - a redirect here answers for every
+// page under the layout, and for its form actions. What it returns is the layout's own props, beside
+// children; a page never sees it.
 export type LayoutModule = {
-  default: ComponentType<{ children: ReactNode }>;
+  default: ComponentType<any>;
+  loader?: (ctx: LoaderContext) => Promise<Record<string, unknown> | Response>;
 };
+
+// the props of a layout whose loader is L:
+//
+//   export default function Frame({ children, rooms }: LayoutProps<typeof loader>)
+export type LayoutProps<L extends (...args: any[]) => unknown = () => {}> = {
+  children: ReactNode;
+} & Exclude<Awaited<ReturnType<L>>, Response>;
+
+// Where the layouts' data rides: inside the page's props, under a key no
+// loader returns by accident. Everything that carries props already carries
+// it - the document, a client navigation, an action's answer, an export, a
+// shared copy - so there is no second channel to keep in step with the
+// first. One entry per layout of the route, outermost first, null for a
+// layout without a loader. Absent when no layout has one: a route without
+// layout loaders renders the bytes it always did. `false` in its place says
+// the route is rendered without its layouts at all, which is how _500
+// answers when the frame around it is what failed.
+//
+// Only loadRoute writes it. What a page's loader returns under this name is
+// dropped there: props are often an api's answer spread out, and a caller
+// who could choose a key of them would be choosing the props of every layout.
+export const LAYOUT_DATA = "borgo:layouts";
+
+export function splitLayoutData(props: Record<string, unknown>): {
+  page: Record<string, unknown>;
+  layouts: Array<Record<string, unknown> | null>;
+  bare: boolean;
+} {
+  if (!Object.hasOwn(props, LAYOUT_DATA)) return { page: props, layouts: [], bare: false };
+  const { [LAYOUT_DATA]: carried, ...page } = props;
+  if (!Array.isArray(carried)) return { page, layouts: [], bare: carried === false };
+  const layouts = carried.map((one) => (one !== null && typeof one === "object" && !Array.isArray(one) ? one : null));
+  return { page, layouts: layouts as Array<Record<string, unknown> | null>, bare: false };
+}
+
+type Loaded = Record<string, unknown> | Response;
+
+// a page's own answer, without a key of the layouts' name
+function ownProps(loaded: Loaded | null | undefined): Loaded {
+  if (loaded instanceof Response) return loaded;
+  if (!loaded || !Object.hasOwn(loaded, LAYOUT_DATA)) return loaded ?? {};
+  const { [LAYOUT_DATA]: _, ...own } = loaded;
+  return own;
+}
+
+// each loader its own context: what one does to params is not what the
+// next one reads
+const contextFor = (ctx: LoaderContext): LoaderContext => ({ ...ctx, params: { ...ctx.params } });
+
+// started now, awaited later: a rejection nobody is waiting on yet must not
+// be an unhandled one, and a response nobody will read holds what is behind it
+function started<T>(run: () => T | Promise<T>): Promise<T> {
+  const running = Promise.resolve().then(run);
+  running.catch(() => {});
+  return running;
+}
+function dropped(running: Promise<unknown> | null) {
+  running?.then(
+    (value) => {
+      if (value instanceof Response) void value.body?.cancel().catch(() => {});
+    },
+    () => {},
+  );
+}
+
+// Runs the loaders of a route: its layouts' and its own, started together - a
+// layout level is not a round trip more. They are heard outermost first, and
+// the first that threw or answered with a Response decides without waiting
+// for the ones under it: a layout that redirects the signed-out does so
+// whatever the page would have said, failed to say, or is still asking.
+//
+// The page's loader has started by then all the same. A guard in a layout
+// decides what is answered, not what is asked of the api: what must not even
+// be asked belongs to middleware.ts, or to the api itself.
+//
+// bare is for _500: the frame around the error page may be what failed, and
+// an error page that needs it is no error page. A layout loader that throws
+// or answers there leaves the page rendered without its layouts.
+export async function loadRoute(
+  route: Route,
+  ctx: LoaderContext,
+  { bare = false }: { bare?: boolean } = {},
+): Promise<Loaded> {
+  const page = route.module.loader;
+  if (!route.layouts.some((layout) => layout.loader)) return ownProps(page ? await page(ctx) : {});
+  const frames = route.layouts.map((layout) => (layout.loader ? started(() => layout.loader!(contextFor(ctx))) : null));
+  const own = started(() => (page ? page(contextFor(ctx)) : {}));
+  const data: Array<Record<string, unknown> | null> = [];
+  for (let i = 0; i < frames.length; i++) {
+    let loaded: Loaded | null | undefined = null;
+    let failed = false;
+    try {
+      loaded = await frames[i];
+    } catch (error) {
+      if (!bare) {
+        frames.slice(i + 1).forEach(dropped);
+        dropped(own);
+        throw error;
+      }
+      failed = true;
+    }
+    if (failed || loaded instanceof Response) {
+      frames.slice(i + 1).forEach(dropped);
+      if (!bare) {
+        dropped(own);
+        return loaded as Response;
+      }
+      dropped(frames[i]);
+      const alone = ownProps(await own);
+      return alone instanceof Response ? alone : { ...alone, [LAYOUT_DATA]: false };
+    }
+    data.push(frames[i] ? (loaded ?? {}) : null);
+  }
+  const alone = ownProps(await own);
+  return alone instanceof Response ? alone : { ...alone, [LAYOUT_DATA]: data };
+}
+
+// The layouts' loaders alone, for a request that is about to change
+// something: a form action runs before any loader, and a layout that turns
+// the signed-out away has to turn them away from the action too. Null when
+// every layout lets the request through.
+export async function guardRoute(route: Route, ctx: LoaderContext): Promise<Response | null> {
+  const frames = route.layouts.map((layout) => (layout.loader ? started(() => layout.loader!(contextFor(ctx))) : null));
+  for (let i = 0; i < frames.length; i++) {
+    let loaded: Loaded | null | undefined;
+    try {
+      loaded = await frames[i];
+    } catch (error) {
+      frames.slice(i + 1).forEach(dropped);
+      throw error;
+    }
+    if (loaded instanceof Response) {
+      frames.slice(i + 1).forEach(dropped);
+      return loaded;
+    }
+  }
+  return null;
+}
 
 export type Route = {
   pattern: string;
@@ -149,6 +293,8 @@ export function matchRoute<R extends { pattern: string }>(pathname: string, rout
 }
 
 export function resolveHead(module: PageModule, props: Record<string, unknown>): Head {
+  // the page's head is told the page's props, as its component is
+  props = splitLayoutData(props).page;
   const head = typeof module.head === "function" ? module.head(props) : module.head;
   return head ?? {};
 }

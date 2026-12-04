@@ -1243,3 +1243,74 @@ describe("the routing around the action, over a socket", () => {
     expect(over.status).toBe(413);
   });
 });
+
+// A layout's loader answers for the pages under it, and a form action runs
+// before any loader does: the guard has to be heard first, or what it turns
+// away has already been done (found by the verifier of the layout loaders)
+describe("runAction: a layout that refuses, refuses the action", () => {
+  const refusing = (ran: string[]) =>
+    opts({
+      runGuards: async (_req, _route, _params, onSetCookie) => {
+        ran.push("guard");
+        onSetCookie?.(["seen=1; Path=/"]);
+        return redirect("/login");
+      },
+      runLoader: async () => {
+        ran.push("loader");
+        return {};
+      },
+    });
+  const acting = (ran: string[]) =>
+    match({
+      action: async () => {
+        ran.push("action");
+        return { saved: 1 };
+      },
+    });
+
+  test("a native post gets the layout's redirect and the action has not run", async () => {
+    const ran: string[] = [];
+    const res = await runAction(post(), acting(ran), refusing(ran));
+    expect(ran).toEqual(["guard"]);
+    expect(res!.status).toBe(303);
+    expect(res!.headers.get("Location")).toBe("/login");
+    expect(res!.headers.getSetCookie()).toEqual(["seen=1; Path=/"]);
+  });
+
+  test("an enhanced post gets it as an envelope the runtime follows", async () => {
+    const ran: string[] = [];
+    const res = await runAction(enhanced(), acting(ran), refusing(ran));
+    expect(ran).toEqual(["guard"]);
+    expect(marker(res!)).toBe("action");
+    expect(await res!.json()).toEqual({ redirect: "/login" });
+  });
+
+  test("a guard that lets the request through leaves the action as it was", async () => {
+    const ran: string[] = [];
+    const res = await runAction(
+      enhanced(),
+      acting(ran),
+      opts({
+        runGuards: async () => (ran.push("guard"), null),
+        runLoader: async () => (ran.push("loader"), { fresh: 1 }),
+      }),
+    );
+    expect(ran).toEqual(["guard", "action", "loader"]);
+    expect(await res!.json()).toEqual({ props: { fresh: 1 }, actionData: { saved: 1 }, route: "x.tsx" });
+  });
+
+  test("a guard that throws fails the post and the action has not run", async () => {
+    const ran: string[] = [];
+    const res = await runAction(
+      enhanced(),
+      acting(ran),
+      opts({
+        runGuards: async () => {
+          throw new Error("frame down");
+        },
+      }),
+    ).catch((error) => error);
+    expect(ran).toEqual([]);
+    expect(res instanceof Error || (res as Response).status >= 500).toBe(true);
+  });
+});

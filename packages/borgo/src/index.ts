@@ -6,6 +6,7 @@ export type {
   Head,
   HydrateMode,
   LayoutModule,
+  LayoutProps,
   LoaderContext,
   Locals,
   Session,

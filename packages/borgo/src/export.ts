@@ -99,25 +99,41 @@ export function planExport(
       plan.skipped.push({ pattern: route.pattern, reason: "exports `revalidate` - serve it with borgo start" });
       continue;
     }
+    // a layout's loader is data in the page's document as much as the
+    // page's own: frozen only when the page says it may be
+    const framed = route.layouts.some((layout) => layout.loader);
     if (module.loader && module.prerender !== true) {
       plan.skipped.push({ pattern: route.pattern, reason: "has a loader without `export const prerender = true`" });
+      continue;
+    }
+    if (framed && module.prerender !== true) {
+      plan.skipped.push({
+        pattern: route.pattern,
+        reason: "is under a layout with a loader, without `export const prerender = true` in the page",
+      });
       continue;
     }
     if (dynamic && typeof module.prerenderPaths !== "function") {
       plan.skipped.push({ pattern: route.pattern, reason: "dynamic params without `export const prerenderPaths`" });
       continue;
     }
-    if (module.loader || module.prerenderPaths) plan.needApi = true;
+    if (module.loader || framed || module.prerenderPaths) plan.needApi = true;
     plan.plans.push({ route, dynamic });
   }
   const notFoundModule = notFound?.module as ExportModule | undefined;
   if (notFoundModule && guarded404) {
     plan.skipped.push({ pattern: "404", reason: "guarded by middleware.ts - serve it with borgo start" });
   } else if (notFoundModule) {
-    plan.export404 = !notFoundModule.loader || notFoundModule.prerender === true;
+    const loads = Boolean(notFoundModule.loader) || notFound!.layouts.some((layout) => layout.loader);
+    plan.export404 = !loads || notFoundModule.prerender === true;
     if (!plan.export404) {
-      plan.skipped.push({ pattern: "404", reason: "has a loader without `export const prerender = true`" });
-    } else if (notFoundModule.loader) {
+      plan.skipped.push({
+        pattern: "404",
+        reason: notFoundModule.loader
+          ? "has a loader without `export const prerender = true`"
+          : "is under a layout with a loader, without `export const prerender = true` in the page",
+      });
+    } else if (loads) {
       plan.needApi = true;
     }
   }

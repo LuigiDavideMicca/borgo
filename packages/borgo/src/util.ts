@@ -1100,6 +1100,13 @@ export type ActionOptions = {
   // what the go middleware forwarded (localsFrom); absent is nothing forwarded
   localsFor?: (req: Request) => ActionContext["locals"];
   runLoader: RunLoaderFn;
+  // the layouts' loaders alone, before an action: a Response refuses it
+  runGuards?: (
+    req: Request,
+    route: Route,
+    params: Record<string, string>,
+    onSetCookie?: (cookies: string[]) => void,
+  ) => Promise<Response | null>;
   renderPage: RenderPageFn;
   sendJson: SendJsonFn;
   // overlayHtml in dev; never called in production
@@ -1127,6 +1134,7 @@ export async function runAction(
     sessionFor = () => null,
     localsFor = () => ({}),
     runLoader,
+    runGuards,
     renderPage,
     sendJson,
     renderOverlay,
@@ -1161,6 +1169,18 @@ export async function runAction(
     }
     const apiCookies: string[] = [];
     try {
+      // a layout that answers for its pages answers for their actions: heard
+      // first, so what it refuses has changed nothing
+      const refused = runGuards
+        ? await runGuards(req, target.route, target.params, (c) => apiCookies.push(...c))
+        : null;
+      if (refused) {
+        const location = refused.headers.get("Location");
+        if (wantsJson && location) {
+          return withCookies(carryHeaders(refused, actionJson({ redirect: location })), apiCookies);
+        }
+        return withCookies(refused, apiCookies);
+      }
       const result = await action({
         request: req,
         params: target.params,

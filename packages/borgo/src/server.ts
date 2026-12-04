@@ -26,7 +26,7 @@ import { appEnvMetas, envRefusal } from "./env-app";
 import { RENDER_ERRORED_HEADER, isrPolicyTable } from "./isr";
 import { overlayHtml } from "./overlay";
 import { answerForDoor, decidePage, resolvePageMiddleware } from "./page-middleware";
-import { canonicalPath, matchRoute, safeDecode, type Route } from "./router";
+import { canonicalPath, guardRoute, loadRoute, matchRoute, safeDecode, splitLayoutData, type Route } from "./router";
 import {
   csrfRejects,
   forwardedClient,
@@ -74,13 +74,14 @@ function composeElement(route: Route, props: Record<string, unknown>) {
   if (typeof route.module.default !== "function") {
     throw new Error(`pages/${route.file} must default-export a react component`);
   }
-  let element = React.createElement(route.module.default, props);
-  for (let i = route.layouts.length - 1; i >= 0; i--) {
+  const { page, layouts, bare } = splitLayoutData(props);
+  let element = React.createElement(route.module.default, page);
+  for (let i = bare ? -1 : route.layouts.length - 1; i >= 0; i--) {
     const layout = route.layouts[i];
     if (typeof layout.default !== "function") {
       throw new Error("every _layout.tsx must default-export a component taking { children }");
     }
-    element = React.createElement(layout.default, null, element);
+    element = React.createElement(layout.default, layouts[i] ?? null, element);
   }
   return element;
 }
@@ -386,16 +387,35 @@ export async function serve({
     params: Record<string, string>,
     onSetCookie?: (cookies: string[]) => void,
   ) =>
-    route.module.loader
-      ? route.module.loader({
-          request: req,
-          params,
-          api: apiFor(req, onSetCookie),
-          apiUrl,
-          session: sessionFrom(req, render),
-          locals: localsFrom(req, render),
-        })
+    route.module.loader || route.layouts.some((layout) => layout.loader)
+      ? loadRoute(
+          route,
+          {
+            request: req,
+            params,
+            api: apiFor(req, onSetCookie),
+            apiUrl,
+            session: sessionFrom(req, render),
+            locals: localsFrom(req, render),
+          },
+          { bare: route === serverError },
+        )
       : Promise.resolve({});
+
+  // a layout's loader is heard before a form action runs, on a request of its
+  // own: the action's body is the action's to read
+  const runGuards = (req: Request, route: Route, params: Record<string, string>, onSetCookie?: (cookies: string[]) => void) => {
+    if (!route.layouts.some((layout) => layout.loader)) return Promise.resolve(null);
+    const asked = new Request(req.url, { headers: req.headers });
+    return guardRoute(route, {
+      request: asked,
+      params,
+      api: apiFor(asked, onSetCookie),
+      apiUrl,
+      session: sessionFrom(req, render),
+      locals: localsFrom(req, render),
+    });
+  };
 
   // defaults and env switches are documented on createSecurity; resolveSwitches
   // owns WHEN they are read, before this function could bind anything
@@ -520,6 +540,7 @@ export async function serve({
     sessionFor: (req) => sessionFrom(req, render),
     localsFor: (req) => localsFrom(req, render),
     runLoader,
+    runGuards,
     renderPage,
     sendJson,
     renderOverlay: overlayHtml,
