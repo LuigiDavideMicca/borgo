@@ -300,4 +300,4 @@ Development happens in [issues](https://github.com/LuigiDavideMicca/borgo/issues
 
 ---
 
-Built by [Luigi Micca](https://luigimicca.com).
+Built by [Luigi Micca](https://luigimicca.com). The case study, [why borgo exists and what building it taught](https://luigimicca.com/en/work/borgo-open-source-framework), is on the site.
