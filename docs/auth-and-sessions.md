@@ -84,6 +84,21 @@ Set `Auth.Hasher` to your own implementation and nothing else changes. Hashes em
 
 Hashing is deliberately expensive, which makes it a resource to protect. `LoginHandler` runs at most `max(1, GOMAXPROCS/2)` verifications at once — `BORGO_HASH_SLOTS` overrides that, read once at package init — and sheds the rest with `503` and a `Retry-After` after five seconds of queueing, so a burst of login attempts cannot starve every other route on the server. A failed lookup still runs a verification against a dummy hash — one built with *your* hasher, so swapping in argon2id does not reintroduce a timing oracle — which keeps "no such user" and "wrong password" indistinguishable in both the response and the clock.
 
+The cap only covers the hashes borgo runs. A handler of your own that hashes — a password change, which verifies the old one and hashes the new — sits outside it unless it takes a slot too, and that is what `borgo.WithHashSlot` is for:
+
+```go
+func passwordMatches(w http.ResponseWriter, r *http.Request, current, stored string) (matches, answered bool) {
+	if !borgo.WithHashSlot(w, r, func() {
+		matches = borgo.DefaultHasher().Verify(current, stored)
+	}) {
+		return false, true // shed with a 503, or the client is gone
+	}
+	return matches, false
+}
+```
+
+One slot per hash, taken and released around it: holding a slot across a database call would spend the cap on waiting.
+
 ## borgo.Auth: login, logout, register
 
 `borgo.Auth[U]` turns a user provider into handlers. You supply `Lookup` (and optionally `Register`); the framework does the verification, the hashing, and the session:
