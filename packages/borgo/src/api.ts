@@ -3,7 +3,10 @@
 // merges with it) with one entry per go route pattern.
 import type { ApiRoutes } from "./index";
 
-const isConnRefused = (err: unknown) => {
+// a refused connection never reached the api, so a call may be retried. The
+// one copy: util.ts hands this on, and could not be the one to hold it,
+// since this file ships to the browser and that one must not
+export const isConnRefused = (err: unknown) => {
   const e = err as { code?: string; message?: string };
   return e?.code === "ConnectionRefused" || e?.code === "ECONNREFUSED" || /unable to connect|refused/i.test(e?.message ?? "");
 };

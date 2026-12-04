@@ -194,7 +194,7 @@ describe("the client shim", () => {
   test("re-exports every env name, default included, and carries no schema", async () => {
     const { envClientShim } = await import("../src/env-app");
     const shim = envClientShim({ metas: [], envExports: ["env", "default"], otherExports: [] });
-    expect(shim).toContain('from "borgo-framework"');
+    expect(shim).toContain('from "borgo-framework/internal"');
     expect(shim).toContain("export const env = $borgoEnv;");
     expect(shim).toContain("export default $borgoEnv;");
     expect(shim).not.toContain("defineEnv");

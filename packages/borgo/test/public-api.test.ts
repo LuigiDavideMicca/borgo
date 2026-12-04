@@ -23,7 +23,6 @@ const PKG_DIR = join(import.meta.dir, "..");
 // imports a type this entry no longer re-exports.
 const ROOT_VALUES = [
   "ApiError",
-  "CSRF_COOKIE",
   "CSRF_FIELD",
   "CSRF_HEADER",
   "CsrfField",
@@ -36,9 +35,8 @@ const ROOT_VALUES = [
   "apiFetch",
   "csrfCookieValue",
   // 0.22: the typed app environment - a deliberate stability promise.
-  // browserEnv is what the client bundle's env.ts shim re-exports: the
-  // schema-less proxy, public because the generated shim imports it by name
-  "browserEnv",
+  // (browserEnv, what the client bundle's env.ts shim is built on, moved to
+  // /internal with the cookie's name before 1.0: generated code imports it)
   "defineEnv",
   // what the runtime already did for a clicked link and a redirecting
   // action, callable from the app's own code (piazza's F19)
@@ -54,6 +52,10 @@ const ROOT_VALUES = [
 
 const INTERNAL_VALUES = [
   // 0.30: the call the generated .borgo/go.ts makes for each //borgo:export
+  // the double-submit cookie's name: a wire contract, not an app's import
+  "CSRF_COOKIE",
+  // what the generated env.ts client shim calls
+  "browserEnv",
   "callExport",
   // what navigate() and revalidate() reach, and what the runtime fills
   "clientNavigator",
@@ -98,7 +100,7 @@ describe("root entry: borgo-framework", () => {
   test("the survivors are still there and still callable", () => {
     expect(typeof root.redirect).toBe("function");
     expect(root.redirect("/x").status).toBe(303);
-    expect(root.CSRF_COOKIE).toBe("borgo_csrf");
+    expect(internal.CSRF_COOKIE).toBe("borgo_csrf");
     expect(root.CSRF_FIELD).toBe("__borgo_csrf");
     expect(root.csrfCookieValue("borgo_csrf=tok")).toBe("tok");
   });

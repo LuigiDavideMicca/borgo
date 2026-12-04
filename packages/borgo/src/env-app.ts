@@ -143,7 +143,7 @@ export async function appEnvMetas(
 export function envClientShim(app: AppEnv): string {
   // the local carries a $ prefix so no legal export name can collide with
   // it - `export const env = env` was this function's own first bug
-  const lines = ['import { browserEnv } from "borgo-framework";', "const $borgoEnv = browserEnv();"];
+  const lines = ['import { browserEnv } from "borgo-framework/internal";', "const $borgoEnv = browserEnv();"];
   for (const name of app.envExports) {
     lines.push(name === "default" ? "export default $borgoEnv;" : `export const ${name} = $borgoEnv;`);
   }

@@ -202,7 +202,8 @@ describe("hunting round 2: apiFetch stays same-origin with the token", () => {
   // the token authenticates THIS app's proxy: app code passing an absolute
   // external url was shipping the csrf token to that origin (measured)
   test("an external absolute url gets no csrf header", async () => {
-    const { apiFetch, CSRF_HEADER, CSRF_COOKIE } = await import("../src/index");
+    const { apiFetch, CSRF_HEADER } = await import("../src/index");
+    const { CSRF_COOKIE } = await import("../src/internal");
     const g = globalThis as Record<string, unknown>;
     const savedFetch = g.fetch;
     const savedLoc = g.location;

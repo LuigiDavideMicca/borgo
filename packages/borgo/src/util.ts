@@ -5,7 +5,8 @@ import { makeApiClient, type ApiClient } from "./api";
 import { c, g } from "./colors";
 import { writeGoEnv } from "./env-go";
 import { documentStream, gzipStream, pickEncoding } from "./compress";
-import { CSRF_COOKIE, CSRF_FIELD, csrfCookieValue } from "./index";
+import { CSRF_FIELD, csrfCookieValue } from "./index";
+import { CSRF_COOKIE } from "./internal";
 import { withCsrf } from "./internal";
 import { resolveHead, safeHeadAttrs, type ActionContext, type Head, type Route } from "./router";
 
@@ -665,12 +666,7 @@ function renderSwitches(env: Record<string, string | undefined>) {
 
 export const goBinName = () => "api" + (process.platform === "win32" ? ".exe" : "");
 
-// a refused connection never reached the api, so the typed client may
-// retry it - the one thing the deleted proxy and that client shared
-export const isConnRefused = (err: unknown) => {
-  const e = err as { code?: string; message?: string };
-  return e?.code === "ConnectionRefused" || e?.code === "ECONNREFUSED" || /unable to connect|refused/i.test(e?.message ?? "");
-};
+export { isConnRefused } from "./api";
 
 // rfc 9112 §6.3: a repeated Content-Length reaches Headers as "5, 5" and
 // must agree. not Number(): it takes "", "0x10", "1e3" and " 5 "

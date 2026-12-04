@@ -51,6 +51,15 @@ export function withCsrf(element: ReactNode, token: string) {
   return react.createElement(context.Provider, { value: token }, element);
 }
 
+// The double-submit cookie's name. Not on the root entry: borgo owns two
+// cookies, this one and borgo_session, and their names are a wire contract
+// written down in the reference, not symbols an app imports. What an app
+// needs is the token, and csrfCookieValue reads it
+export const CSRF_COOKIE = "borgo_csrf";
+
+// the schema-less proxy the generated client shim of env.ts is built on
+export { browserEnv } from "./env";
+
 // what navigate() and revalidate() reach: the mounted runtime's own
 // navigation, the one a clicked link takes. null on a page that does not
 // hydrate, and before the first hydration has finished

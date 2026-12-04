@@ -21,7 +21,7 @@ export { GoError } from "./go-call";
 export { next, rewrite } from "./page-middleware";
 export type { MiddlewareResult, PageMiddleware, PageMiddlewareContext } from "./page-middleware";
 export type { ApiClient, ApiOptions, ApiRequest, ApiResponse, ApiRouteKey } from "./api";
-export { browserEnv, defineEnv } from "./env";
+export { defineEnv } from "./env";
 export type { Env, EnvSchema, EnvSpec, EnvType } from "./env";
 
 // filled in by the generated .borgo/api-types.d.ts through declaration merging
@@ -180,7 +180,7 @@ export function subscribe(
   };
 }
 
-import { clientNavigator, csrfRuntime, islandRegistry, unsafeMethod } from "./internal";
+import { CSRF_COOKIE, clientNavigator, csrfRuntime, islandRegistry, unsafeMethod } from "./internal";
 
 // Goes to a page from code, as a clicked link would: the loader's props are
 // fetched, the route's chunk loaded, the history entry pushed - or replaced -
@@ -227,7 +227,6 @@ export function revalidate(): Promise<void> {
 // double-submit in two halves: a form action echoes the cookie in a hidden
 // field, a proxied /api/* route in a header - the one thing a cross-site
 // simple form post (no preflight) cannot set
-export const CSRF_COOKIE = "borgo_csrf";
 export const CSRF_FIELD = "__borgo_csrf";
 export const CSRF_HEADER = "X-CSRF-Token";
 
