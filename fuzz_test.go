@@ -12,9 +12,10 @@ import (
 )
 
 // FuzzGetSession throws arbitrary Cookie headers at the session parser. Two
-// properties: it never panics, and it never accepts a session whose cookie
-// value is not exactly one this server signed - anything else the fuzzer
-// could construct that verifies would be an HMAC forgery or a parser bypass.
+// properties: it never panics, and it never accepts a request that does not
+// carry exactly one cookie this server's key signed - anything else the
+// fuzzer could construct that verifies would be an HMAC forgery or a parser
+// bypass.
 func FuzzGetSession(f *testing.F) {
 	os.Setenv("SESSION_SECRET", "fuzz-secret-fuzz-secret-fuzz-secret")
 	envelope, err := json.Marshal(sessionEnvelope{Exp: 1 << 40, Data: json.RawMessage(`{"user":"luigi"}`)})
@@ -36,14 +37,18 @@ func FuzzGetSession(f *testing.F) {
 		r := httptest.NewRequest(http.MethodGet, "/", nil)
 		r.Header.Set("Cookie", header)
 		if _, ok := GetSession[map[string]any](r); ok {
+			// signed, not "equal to the one cookie this test made": the
+			// fuzzer keeps a corpus between runs, and a cookie an earlier
+			// envelope format signed with this key is one this server issued
 			issued := 0
 			for _, c := range r.CookiesNamed(sessionCookie) {
-				if c.Value == valid {
+				payload, sig, cut := strings.Cut(c.Value, ".")
+				if cut && sig == sessionSign(payload, "fuzz-secret-fuzz-secret-fuzz-secret") {
 					issued++
 				}
 			}
 			if issued != 1 {
-				t.Fatalf("accepted a session this server did not issue exactly once: %q", header)
+				t.Fatalf("accepted a session this server did not sign exactly once: %q", header)
 			}
 		}
 	})
