@@ -13,7 +13,7 @@ This is the `minimal` template — one page, one Go route, nothing else. Scaffol
 
 ```bash
 bun install
-go mod tidy   # fetches github.com/LuigiDavideMicca/borgo at its latest version
+go mod tidy   # fetches github.com/LuigiDavideMicca/borgo at the version in go.mod
 bun run dev
 ```
 

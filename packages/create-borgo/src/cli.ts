@@ -360,8 +360,17 @@ const stamp = (dir: string) => {
       continue;
     }
     const text = readFileSync(path, "utf8");
-    if (!text.includes("{{name}}") && !text.includes("{{version}}")) continue;
-    writeFileSync(path, text.replaceAll("{{name}}", name).replaceAll("{{version}}", `^${version}`));
+    if (!text.includes("{{name}}") && !text.includes("{{version}}") && !text.includes("{{goVersion}}")) continue;
+    writeFileSync(
+      path,
+      text
+        .replaceAll("{{name}}", name)
+        .replaceAll("{{version}}", `^${version}`)
+        // go.mod names one version, not a range: left to "latest", go took
+        // whatever was newest that day and bun the newest of its range, and
+        // nothing made those the same borgo
+        .replaceAll("{{goVersion}}", `v${version}`),
+    );
   }
 };
 stamp(target);

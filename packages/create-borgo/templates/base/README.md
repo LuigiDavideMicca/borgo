@@ -13,7 +13,7 @@ This is the `base` template — a small tour of the framework: a loader-backed p
 
 ```bash
 bun install
-go mod tidy   # fetches github.com/LuigiDavideMicca/borgo at its latest version
+go mod tidy   # fetches github.com/LuigiDavideMicca/borgo at the version in go.mod
 bun run dev
 ```
 
