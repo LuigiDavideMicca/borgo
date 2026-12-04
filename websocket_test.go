@@ -476,7 +476,7 @@ func TestWSTopicsAreReadAsTodaysRelayReadsThem(t *testing.T) {
 		{"a raw fragment marker", "topics=a#b", []string{"a"}, ""},
 		{"a raw fragment marker after two topics", "topics=a,b#c", []string{"a", "b"}, ""},
 		{"a raw byte that is not utf-8", "topics=\xff", []string{"�"}, ""},
-		{"next-line kept, as javascript keeps it", "topics=%C2%85a", []string{"a"}, ""},
+		{"next-line kept, as javascript keeps it", "topics=%C2%85a", []string{"\u0085a"}, ""},
 		{"a broken escape", "topics=ok,%zz", nil, `topics is not a decodable query value: "%zz"`},
 		{"an escape that is not utf-8", "topics=%FF", nil, `topics is not a decodable query value: "%FF"`},
 		{"a broken escape, shown to 40", "topics=%zz" + strings.Repeat("a", 50), nil,

@@ -93,6 +93,7 @@ func (swappedHasher) Verify(string, string) bool  { return true }
 // could reassign it and silently change password hashing for every Auth that
 // had not set its own Hasher. A caller can now only rebind its own copy.
 func TestDefaultHasherCannotBeSwappedAtADistance(t *testing.T) {
+	//lint:ignore SA4006 the value handed over is the subject: it is only ever replaced
 	stolen := DefaultHasher()
 	// the whole of what a caller can do to the value it is handed
 	stolen = swappedHasher{}
@@ -125,6 +126,7 @@ func TestDefaultHasherCannotBeSwappedAtADistance(t *testing.T) {
 // and DefaultHasher must be a func.
 func TestNoExportedPasswordHasherVariable(t *testing.T) {
 	fset := token.NewFileSet()
+	//lint:ignore SA1019 every file of the directory is wanted, build tags or not
 	pkg, err := parser.ParseDir(fset, ".", func(fi os.FileInfo) bool {
 		return !strings.HasSuffix(fi.Name(), "_test.go")
 	}, 0)

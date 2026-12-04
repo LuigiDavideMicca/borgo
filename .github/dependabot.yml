@@ -1,0 +1,26 @@
+# Weekly, grouped: one pull request per ecosystem, not one per package. The
+# framework has one Go dependency and a handful of dev dependencies; what is
+# worth a human's look is that something moved, and CI says whether it broke.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      go:
+        patterns: ["*"]
+  - package-ecosystem: bun
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      bun:
+        patterns: ["*"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

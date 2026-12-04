@@ -66,8 +66,25 @@ jobs:
           unformatted="$(gofmt -l . | grep -v testdata || true)"
           if [ -n "$unformatted" ]; then echo "$unformatted"; exit 1; fi
 
+      # pinned: a new release of the linter must not turn an unrelated pull
+      # request red. What it flags on purpose in a test carries a lint:ignore
+      # with its reason beside it
+      - name: staticcheck
+        run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+
       - name: go tests
         run: go test -race ./...
+
+      # `go test` runs a fuzz target on its seeds and nothing more: the
+      # targets were examples, not fuzzing. Each one is fuzzed here for a
+      # few seconds - enough to find what a change just broke - and for
+      # minutes on the schedule below. The list is read from the package, so
+      # a target added tomorrow is fuzzed without being named here
+      - name: fuzz, briefly
+        run: |
+          for target in $(go test -list '^Fuzz' . | grep '^Fuzz'); do
+            go test -run '^$' -fuzz "^${target}$" -fuzztime 10s .
+          done
 
       - name: build example go module
         working-directory: examples/tasks
@@ -398,6 +415,31 @@ jobs:
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@latest
           govulncheck ./...
+
+  # the same targets, long enough to leave the seeds behind. A failure
+  # writes its input under testdata/fuzz, which is the reproduction: the
+  # artifact is that directory
+  fuzz:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+
+      - name: fuzz every target
+        run: |
+          for target in $(go test -list '^Fuzz' . | grep '^Fuzz'); do
+            go test -run '^$' -fuzz "^${target}$" -fuzztime 3m .
+          done
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: fuzz-failures
+          path: testdata/fuzz
 
   # the deploy story must keep building; a separate job so the image build
   # runs in parallel with the test pipeline

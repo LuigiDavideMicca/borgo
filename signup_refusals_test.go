@@ -54,10 +54,13 @@ type skippedFileForm struct {
 	Credentials
 	Avatar File `json:"-"`
 	avatar File
+	//lint:ignore U1000 never read on purpose: a field encoding/json skips
 	files
 }
 
 // an unexported embedded non-struct: encoding/json never reads it
+//
+//lint:ignore U1000 see skippedFileForm
 type files []File
 
 // a File in a signup form is one JSON never fills, while the typed client

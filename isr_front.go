@@ -2,7 +2,6 @@ package borgo
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -295,5 +294,3 @@ func isrPersistFromEnv(outputs buildOutputs) *isrPersist {
 	}
 	return &isrPersist{dir: dir, buildID: buildIDFromInventory(outputs)}
 }
-
-var errNoRenderer = errors.New("no render service")

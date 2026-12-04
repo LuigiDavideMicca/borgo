@@ -236,6 +236,7 @@ func TestBindMultipartNamesFieldsAsJSONDoes(t *testing.T) {
 	type form struct {
 		*Inner
 		other
+		//lint:ignore SA5008 the tag encoding/json reads as a field named "-", which is the case
 		Dash string `json:"-,"`
 		Doc  File   `json:"doc"`
 	}
