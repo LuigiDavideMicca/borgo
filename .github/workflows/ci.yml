@@ -5,8 +5,11 @@ on:
     branches: [main]
   pull_request:
   schedule:
-    # only the bun-latest alarm below runs on this
+    # the weekly jobs: bun-latest, govulncheck, the long fuzz, the race
+    # detector on the other two platforms
     - cron: "23 5 * * 1"
+  # the weekly jobs by hand, without waiting for monday
+  workflow_dispatch:
 
 concurrency:
   # the event is part of the group: a scheduled run sits on refs/heads/main too,
@@ -16,7 +19,7 @@ concurrency:
 
 jobs:
   ci:
-    if: github.event_name != 'schedule'
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -318,7 +321,7 @@ jobs:
   # or stops running our scripts, breaks here on a schedule of its own instead
   # of on somebody's unrelated pull request
   bun-latest:
-    if: github.event_name == 'schedule'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -351,7 +354,7 @@ jobs:
   # go tests that need a darwin kernel - everything else already runs on ubuntu
   # and would only buy flakier runners.
   go-macos:
-    if: github.event_name != 'schedule'
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -374,7 +377,7 @@ jobs:
   # tests in full, on the checkout a Windows user gets (crlf), with bun
   # installed because borgogen's tests typecheck what they generate.
   go-windows:
-    if: github.event_name != 'schedule'
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -402,7 +405,7 @@ jobs:
   # app built on borgo. On the schedule, beside bun-latest: an advisory
   # published overnight must not turn somebody's unrelated pull request red
   govulncheck:
-    if: github.event_name == 'schedule'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -416,11 +419,33 @@ jobs:
           go install golang.org/x/vuln/cmd/govulncheck@latest
           govulncheck ./...
 
+  # the race detector on the platforms the push jobs do not give it: ubuntu
+  # runs it on every push, macos on the watchdog tests alone, windows not at
+  # all. Weekly and not per push, for the reason go-macos gives: these
+  # runners are the slow and the flaky ones, and a race in code all three
+  # share is found on ubuntu first
+  race:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+
+      - name: go tests, race detector
+        run: go test -race -count=1 .
+
   # the same targets, long enough to leave the seeds behind. A failure
   # writes its input under testdata/fuzz, which is the reproduction: the
   # artifact is that directory
   fuzz:
-    if: github.event_name == 'schedule'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -444,7 +469,7 @@ jobs:
   # the deploy story must keep building; a separate job so the image build
   # runs in parallel with the test pipeline
   docker:
-    if: github.event_name != 'schedule'
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
