@@ -10,6 +10,7 @@ The rules those markers will mean once 1.0 ships are in [api stability](api-stab
 | --- | --- |
 | **stable** | We intend to keep it, with this name and this shape, through all of 1.x. |
 | **provisional** | Shipped and usable, but the name or the signature may change before 1.0. Use it; expect a migration note. |
+| **deprecated** | Still works exactly as before, with a named replacement. Removed only in a major, after at least two minors carrying the warning: see [api stability](api-stability.md#deprecation-policy). |
 | **internal** | Exported for mechanical reasons — the generated code imports it, or a sibling module needs it. Not for application use, not covered by the stability promise, may change in any release. |
 
 Anything not listed here is not public, whatever its capitalization.
@@ -39,23 +40,24 @@ The module is the repository root. It has zero runtime dependencies; `golang.org
 | --- | --- | --- |
 | `JSON[T any](w, status int, v T)` | Writes `v` as a JSON response. The type parameter is what `borgogen` reads to type the route's response for TypeScript. | stable |
 | `Error(w, status int, v any)` | Writes `v` as a JSON response the typed bridge never reads: what an error helper that takes its status as a parameter calls, so a refusal does not join the type of every route that can refuse. | provisional |
-| `WriteJSON(w, status int, v any)` | Same behaviour, untyped parameter. Also the framework's own internal JSON writer. | provisional |
+| `WriteJSON(w, status int, v any)` | **Deprecated in 0.31:** `JSON(w, status, v)` is the same call with the type visible to `borgogen`, and `Error` the one for a refusal. Keeps working, and `borgogen` keeps reading it, until 2.0. | deprecated |
 | `Bind[T any](r) (T, error)` | Decodes the request body as JSON into `T`, capped at 1 MB. Requires `Content-Type: application/json` — a missing header is rejected like a wrong one. Types the route's request body for TypeScript. | stable |
 | `BindMax[T any](r, limit int64) (T, error)` | `Bind` with an explicit byte cap; `limit <= 0` disables it. | stable |
 | `BindError(w, err error)` | Answers a `Bind` error with the right status: 413 oversized, 415 missing or non-JSON content type, 400 otherwise. The same for `BindMultipart`, where 413 also covers the parser's limits (1000 parts, about 18 MiB of text), 415 is a content type that is neither `multipart/form-data` nor JSON, and 500 is a form type no part can fill. | stable |
-| `BindMultipart[T any](r) (T, error)` | Decodes a `multipart/form-data` body into a struct, capped at 32 MiB: text parts into string, bool, integer, float and `[]string` fields by their json name, files into `File`, `*File` or `[]File`. A JSON body is read too, with every `File` zero: the client sends one when the form holds no file. Types the route's request body with the files as `Blob`. A field type no part can fill is a 500 on every request, named in the log. | provisional |
-| `BindMultipartMax[T any](r, limit int64) (T, error)` | `BindMultipart` with an explicit byte cap; `limit <= 0` disables it. | provisional |
-| `Uploads{Dir, Types}` | Stores uploaded files in `Dir` (created 0700) and serves them back. `Types` lists the sniffed media types accepted; empty accepts any. | provisional |
-| `(*Uploads).Save(f File) (Stored, error)` | Sniffs the bytes, stores the file under a random key, returns what it learned. `ErrNoUpload` for an empty field, `ErrUploadType` for a type `Types` does not list; a failed write leaves nothing. | provisional |
-| `(*Uploads).Serve(w, r, s Stored)` | Answers with the file after the caller's authorization: sniffed type, `nosniff`, `Cache-Control: private, no-cache`, a sandboxing CSP, inline only for PNG, JPEG, GIF and WebP. Ranges and conditionals work, and the file is never compressed, whole or in part, so a resumed download counts the bytes it received; an unknown key, or one naming a link, is a 404. | provisional |
-| `(*Uploads).Remove(key string) error` | Deletes a stored file; a missing one is not an error, a key `Save` could not have made is. | provisional |
-| `Stored{Key, Name, Type, Size}` | What `Save` returns and `Serve` takes: keep it beside the file's owner. `Name` is the client's, cleaned for display; `Type` is sniffed. | provisional |
-| `ReadEnv(vars []EnvVar) (map[string]any, error)` | Reads the app's server variables with `env.ts`'s rules and messages, for the generated `env/env.gen.go`; not written by hand. See [the Go half](environment.md#the-go-half-reads-the-same-contract). | provisional |
-| `EnvVar{Name, Type, Optional, Default, Validated}` | One server variable of `env.ts`, as the generated package declares it. | provisional |
+| `BindMultipart[T any](r) (T, error)` | Decodes a `multipart/form-data` body into a struct, capped at 32 MiB: text parts into string, bool, integer, float and `[]string` fields by their json name, files into `File`, `*File` or `[]File`. A JSON body is read too, with every `File` zero: the client sends one when the form holds no file. Types the route's request body with the files as `Blob`. A field type no part can fill is a 500 on every request, named in the log. | stable |
+| `BindMultipartMax[T any](r, limit int64) (T, error)` | `BindMultipart` with an explicit byte cap; `limit <= 0` disables it. | stable |
+| `Uploads{Dir, Types}` | Stores uploaded files in `Dir` (created 0700) and serves them back. `Types` lists the sniffed media types accepted; empty accepts any. | stable |
+| `(*Uploads).Save(f File) (Stored, error)` | Sniffs the bytes, stores the file under a random key, returns what it learned. `ErrNoUpload` for an empty field, `ErrUploadType` for a type `Types` does not list; a failed write leaves nothing. | stable |
+| `(*Uploads).Serve(w, r, s Stored)` | Answers with the file after the caller's authorization: sniffed type, `nosniff`, `Cache-Control: private, no-cache`, a sandboxing CSP, inline only for PNG, JPEG, GIF and WebP. Ranges and conditionals work, and the file is never compressed, whole or in part, so a resumed download counts the bytes it received; an unknown key, or one naming a link, is a 404. | stable |
+| `(*Uploads).Remove(key string) error` | Deletes a stored file; a missing one is not an error, a key `Save` could not have made is. | stable |
+| `Stored{Key, Name, Type, Size}` | What `Save` returns and `Serve` takes: keep it beside the file's owner. `Name` is the client's, cleaned for display; `Type` is sniffed. | stable |
+| `ReadEnv(vars []EnvVar) (map[string]any, error)` | Reads the app's server variables with `env.ts`'s rules and messages, for the generated `env/env.gen.go`; not written by hand. See [the Go half](environment.md#the-go-half-reads-the-same-contract). | stable |
+| `EnvVar{Name, Type, Optional, Default, Validated}` | One server variable of `env.ts`, as the generated package declares it. | stable |
 | `(*Uploads).SaveReader(name string, r io.Reader, max int64) (Stored, error)` | `Save` for bytes that did not arrive in a form — a file the server fetched or generated — with the same sniffing, `Types` and random key. Takes at most `max` bytes, and the limit is not optional: one byte more is `ErrUploadTooLarge`, and nothing is left behind. | provisional |
-| `ErrNoUpload`, `ErrUploadType`, `ErrUploadTooLarge` | The refusals of `Save` and `SaveReader` a handler answers itself, usually with 400, 415 and 413. | provisional |
-| `File` | One uploaded file: `Name` and `ContentType` as the client sent them (claims, not evidence), `Size`, and `Open()` for the bytes, valid until the handler returns. | provisional |
-| `Cache(w, maxAge time.Duration, staleWhileRevalidate ...time.Duration)` | Marks the response publicly cacheable; downgrades to `private` if the response already carries `Set-Cookie`. | provisional |
+| `ErrNoUpload`, `ErrUploadType` | The two refusals of `Save` a handler answers itself, usually with 400 and 415. | stable |
+| `ErrUploadTooLarge` | `SaveReader`'s refusal of more bytes than it was told to take, usually a 413. | provisional |
+| `File` | One uploaded file: `Name` and `ContentType` as the client sent them (claims, not evidence), `Size`, and `Open()` for the bytes, valid until the handler returns. | stable |
+| `Cache(w, maxAge time.Duration, staleWhileRevalidate ...time.Duration)` | Marks the response publicly cacheable; downgrades to `private` if the response already carries `Set-Cookie`. | stable |
 | `NoCache(w)` | Marks the response `no-store`. | stable |
 
 `Cache` is provisional because of the variadic third parameter, which is Go's idiom for "I did not want to define an options type" and cannot grow a second option without another one.
@@ -84,10 +86,10 @@ The module is the repository root. It has zero runtime dependencies; `golang.org
 | `(*Auth[U]).LoginHandler` | Verifies credentials, starts a session, responds with the principal. 503 + `Retry-After` when the hash queue is saturated. | stable |
 | `(*Auth[U]).LogoutHandler` | Clears the session cookie, 204. | stable |
 | `(*Auth[U]).RegisterHandler` | Hashes, creates, starts a session, 201. 409 for a taken username. `Signup` over `Credentials` alone. | stable |
-| `Signup[U, S SignupForm](a *Auth[U], register func(ctx, form S, hash string) (U, error)) http.HandlerFunc` | The register handler for a body of the app's shape: any struct embedding `Credentials`, decoded with `Bind` and handed to `register` beside the password's hash. Same answers as `RegisterHandler`; the typed bridge reads `S` as the route's request type. | provisional |
-| `Refuse(status int, body any) error` | The error a `Signup` form's `Validate() error`, or its register function, returns to answer with that status (400-599, else 400) and JSON body instead of borgo's. A form's `Validate` runs before the password is hashed. | provisional |
-| `SignupForm` | What `Signup` accepts: a struct embedding `Credentials` by value. The interface's method is unexported, so embedding is the way to satisfy it; the compiler also admits a pointer, an interface or an embedded `*Credentials`, and `Signup` refuses those by name where it is built, since a body of `null` would leave the promoted method a nil to call. | provisional |
-| `WithHashSlot(w http.ResponseWriter, r *http.Request, hash func()) bool` | Runs `hash` while holding one of the slots that `LoginHandler` and `Signup` do their hashing in, for a handler of your own that hashes or verifies a password: a password change, a confirmation before deleting an account. Reports `false` when the request was shed — a 503 with `Retry-After`, already written, once it has queued for five seconds — or the client left before its turn; in both cases, just return. | provisional |
+| `Signup[U, S SignupForm](a *Auth[U], register func(ctx, form S, hash string) (U, error)) http.HandlerFunc` | The register handler for a body of the app's shape: any struct embedding `Credentials`, decoded with `Bind` and handed to `register` beside the password's hash. Same answers as `RegisterHandler`; the typed bridge reads `S` as the route's request type. | stable |
+| `Refuse(status int, body any) error` | The error a `Signup` form's `Validate() error`, or its register function, returns to answer with that status (400-599, else 400) and JSON body instead of borgo's. A form's `Validate` runs before the password is hashed. | stable |
+| `SignupForm` | What `Signup` accepts: a struct embedding `Credentials` by value. The interface's method is unexported, so embedding is the way to satisfy it; the compiler also admits a pointer, an interface or an embedded `*Credentials`, and `Signup` refuses those by name where it is built, since a body of `null` would leave the promoted method a nil to call. | stable |
+| `WithHashSlot(w http.ResponseWriter, r *http.Request, hash func()) bool` | Runs `hash` while holding one of the slots that `LoginHandler` and `Signup` do their hashing in, for a handler of your own that hashes or verifies a password: a password change, a confirmation before deleting an account. Reports `false` when the request was shed — a 503 with `Retry-After`, already written, once it has queued for five seconds — or the client left before its turn; in both cases, just return. | stable |
 | `Authed(next http.HandlerFunc) http.HandlerFunc` | Guards an API route: 401 JSON without a valid session. `borgogen` sees through the wrapper, so the route keeps its types. | stable |
 | `Credentials` | The `{username, password}` JSON body the login and register handlers decode. | stable |
 | `ErrUserExists` | Sentinel for `Auth.Register`, answered as 409. | stable |
@@ -131,14 +133,14 @@ The module is the repository root. It has zero runtime dependencies; `golang.org
 | Symbol | What it is for | Stability |
 | --- | --- | --- |
 | `Push[T any](topic, event string, data T) error` | Publishes to a WebSocket topic, in this process - a subscriber connected to another instance never sees it: since 0.30 the relay lives beside the handlers and a push is a call. An error names a topic no handshake could hold or a payload over the message limit; a topic nobody holds right now is delivered to nobody and is not an error. `borgogen` records `T` in the generated event map, typing the browser's `subscribe` callback. | stable |
-| `TopicCheck` | `func(r *http.Request, topic string) bool`: one topic on one request, the session readable with `GetSession`. | provisional |
-| `CanSubscribe(check TopicCheck)` | The check every topic a socket asks for must pass, once per topic at the handshake. A refused topic closes the socket with `4403` naming it. Registered once, before `Serve`. Without one, `borgo dev` admits everything and `borgo start` refuses everything, each saying so at startup. A check that panics refuses. | provisional |
-| `CanPublish(check TopicCheck)` | The check a browser's publish must pass, per message; without one, publishing follows `CanSubscribe` - so every socket a topic admits may send any event on it, the ones `Push` sends included. A refused message is dropped, the socket stays open. | provisional |
+| `TopicCheck` | `func(r *http.Request, topic string) bool`: one topic on one request, the session readable with `GetSession`. | stable |
+| `CanSubscribe(check TopicCheck)` | The check every topic a socket asks for must pass, once per topic at the handshake. A refused topic closes the socket with `4403` naming it. Registered once, before `Serve`. Without one, `borgo dev` admits everything and `borgo start` refuses everything, each saying so at startup. A check that panics refuses. | stable |
+| `CanPublish(check TopicCheck)` | The check a browser's publish must pass, per message; without one, publishing follows `CanSubscribe` - so every socket a topic admits may send any event on it, the ones `Push` sends included. A refused message is dropped, the socket stays open. | stable |
 | `Disconnect[T any](match func(session T, topics []string) bool) int` | Closes every socket whose session `match` accepts — the session its handshake read, decoded into `T` as `GetSession` decodes it, beside the topics it holds — and reports how many. A browser's `subscribe` redials at once and passes `CanSubscribe` again: call `Disconnect` after storing a change in who may hold what. A socket with no session, or one that does not decode into `T`, is never matched. | provisional |
 | `OnPublish(stamp PublishStamp)` | The one function every message a browser publishes passes through, after `CanPublish`: handed the socket's request, the topic, the event and the data as sent, it returns the data that is relayed in its place, or `false` to drop the message. Where the server puts its own word on a browser's event — who sent it, from the session. What it returns must be JSON a message can carry; a stamp that panics drops the message. | provisional |
 | `PublishStamp` | `func(r *http.Request, topic, event string, data json.RawMessage) (json.RawMessage, bool)`, what `OnPublish` takes. | provisional |
 | `Subscribers[T any](topic string) []T` | Who holds a topic now: the session of every socket subscribed to it, as its handshake read it, decoded into `T`. One entry per socket, in no order — somebody with two tabs is there twice — and none for a socket with no session or one that does not decode. | provisional |
-| `Realtime() http.Handler` | The relay as a handler, for an app that mounts borgo on a server of its own: mount it at `/ws`. One per process, configured from the environment; an environment it cannot read answers `500` with the reason. | provisional |
+| `Realtime() http.Handler` | The relay as a handler, for an app that mounts borgo on a server of its own: mount it at `/ws`. One per process, configured from the environment; an environment it cannot read answers `500` with the reason. | stable |
 
 `push.go` declares exactly one exported function for publishing. `PushT` was folded into it in 0.21 — see [finding 2](#duplicated-apis).
 
@@ -146,8 +148,8 @@ The module is the repository root. It has zero runtime dependencies; `golang.org
 
 | Symbol | What it is for | Stability |
 | --- | --- | --- |
-| `Revalidate(path string) error` | Drops, in this process, the cached copy of one page (query variants included; a trailing `*` drops a prefix). Under `borgo start` a call into the cache in the same process; in `borgo dev`, where nothing is cached, it changes nothing. An empty or blank path, or one not starting with `/`, is an error. | provisional |
-| `RevalidateTag(tag string) error` | Drops, in this process, every cached page whose `tags` export named the tag, compared without surrounding spaces. An empty or blank tag is an error. | provisional |
+| `Revalidate(path string) error` | Drops, in this process, the cached copy of one page (query variants included; a trailing `*` drops a prefix). Under `borgo start` a call into the cache in the same process; in `borgo dev`, where nothing is cached, it changes nothing. An empty or blank path, or one not starting with `/`, is an error. | stable |
+| `RevalidateTag(tag string) error` | Drops, in this process, every cached page whose `tags` export named the tag, compared without surrounding spaces. An empty or blank tag is an error. | stable |
 
 Both refuse an empty name. Under `borgo start` the cache is in the process the call runs in, and the call drops the copies there directly; under `borgo dev`, where nothing is cached, it changes nothing. See [cached pages](pages-and-routing.md#cached-pages).
 
@@ -176,11 +178,10 @@ Both refuse an empty name. Under `borgo start` the cache is in the process the c
 | `GoError` | Thrown by a `//borgo:export` call: `exportName`, the Go error's text as `message`, and `status` — 200 for an error the function returned, 400 for a call that did not fit it, 500 for a contained panic. | stable |
 | `api(route, options?)` | Browser only. The typed client a loader is handed, for the calls a hydrated page makes itself: same route map, same options, `ApiError` on anything that is not 2xx. Goes through the proxy with the `X-CSRF-Token` header on unsafe methods; no retries. Throws on the server, where the context's `api` is the one to use. | provisional |
 | `apiFetch(input, init?)` | `fetch` for browser calls to `/api/*`, attaching the `X-CSRF-Token` header on unsafe methods. Identical to `fetch` otherwise. Loaders and actions do not need it — their `api` client calls the api's internal listener, where the header check does not run. | stable |
-| `CSRF_COOKIE` (`"borgo_csrf"`) | The double-submit cookie name. | provisional |
-| `CSRF_FIELD` (`"__borgo_csrf"`) | The hidden form field name, for a page form action. | provisional |
-| `CSRF_HEADER` (`"X-CSRF-Token"`) | The header name, for an unsafe `/api/*` request. | provisional |
+| `CSRF_FIELD` (`"__borgo_csrf"`) | The hidden form field name, for a page form action. | stable |
+| `CSRF_HEADER` (`"X-CSRF-Token"`) | The header name, for an unsafe `/api/*` request. | stable |
 | `csrfCookieValue(header)` | Reads the CSRF token from a cookie header, treating conflicting duplicates as absent. Promoted from provisional in 0.21 — see [finding 4](#duplicated-apis). | stable |
-| `defineEnv(schema, runtimeEnv?)` | Declares the app's [typed environment](environment.md) in `env.ts`: validated before the server binds, typed at the call site, client values allowlisted into the bundle by the `BORGO_PUBLIC_` prefix. | provisional |
+| `defineEnv(schema, runtimeEnv?)` | Declares the app's [typed environment](environment.md) in `env.ts`: validated before the server binds, typed at the call site, client values allowlisted into the bundle by the `BORGO_PUBLIC_` prefix. | stable |
 
 ### `borgo-framework` — types
 
@@ -200,13 +201,13 @@ Both refuse an empty name. Under `borgo start` the cache is in the process the c
 | `HydrateMode` | `boolean \| "visible"`. | stable |
 | `Channel<T>` | `{ publish(...), close() }` returned by `subscribe`. | stable |
 | `SubscribeOptions` | `{ onRefused?, onOpen? }`, the third argument of `subscribe`. | stable |
-| `Env<S>` / `EnvSchema` / `EnvSpec` / `EnvType` | The shapes behind `defineEnv`: the schema, one variable's spec, the built-in type names, the typed result. | provisional |
+| `Env<S>` / `EnvSchema` / `EnvSpec` / `EnvType` | The shapes behind `defineEnv`: the schema, one variable's spec, the built-in type names, the typed result. | stable |
 | `IslandProps` | Props of `<Island>`. | stable |
 | `ApiClient` | The typed `api(...)` function's type. | stable |
 | `ApiOptions<K>` | `{ query?, headers?, timeout?, body, params }` — `body` and `params` become required when the route declares them. | stable |
 | `ApiResponse<K>` / `ApiRequest<K>` | Response and request types for a route key. | stable |
 | `ApiRouteKey` | The union of registered route patterns, or `string` when none are. | internal |
-| `PageModule` | The shape of a `pages/*.tsx` module. | provisional |
+| `PageModule` | The shape of a `pages/*.tsx` module. | stable |
 | `LayoutModule` | The shape of a `_layout.tsx` module. | provisional |
 | `Route` | A manifest entry: pattern, file, module, layouts, islands flag. | internal |
 | `TopicEvents<T>` / `TopicEventName<T>` / `PublishArgs<T>` | Conditional-type machinery behind `subscribe`'s and `publish`'s typing. | internal |
@@ -245,6 +246,9 @@ Everything the generated client entries need and nothing an application should w
 
 | Export | What it is for | Stability |
 | --- | --- | --- |
+| `CSRF_COOKIE` (`"borgo_csrf"`) | The double-submit cookie's name, for the framework's own modules. Moved here from the root entry in 0.31: the names of borgo's two cookies are a wire contract, [written down below](#markers-params-and-headers-the-runtime-owns), not symbols an app imports; an app reads the token with `csrfCookieValue`. | internal |
+| `browserEnv()` | The schema-less proxy the generated client shim of `env.ts` is built on. Moved here from the root entry in 0.31; the import the shim writes moved with it. | internal |
+| `registerNavigator(navigator)`, `clientNavigator()` | How the mounted runtime hands `navigate()` and `revalidate()` its own navigation. | internal |
 | `registerCsrf(react: CsrfReact \| null)` | Installs the React functions (`createElement`, `createContext`, `useContext`) the CSRF context is built from; `null` clears the registration. The token itself travels through `withCsrf`, not through this call. | internal |
 | `registerIslands(components, createElement)` | Registers the island components a `hydrate=false` page mounts, plus the app's own `createElement` — React is injected rather than imported so the framework never bundles a second copy. | internal |
 | `withCsrf(element, token)` | Wraps a tree in the CSRF context `CsrfField` reads. | internal |
@@ -294,8 +298,8 @@ Read at runtime unless noted. Defaults in parentheses.
 | Variable | What it does | Stability |
 | --- | --- | --- |
 | `API_URL` (`http://127.0.0.1:$API_PORT`) | Where the render service reaches the api - written as `127.0.0.1`, since the internal listener is bound to that address and a resolver preferring `::1` for `localhost` would be refused. | stable |
-| `BORGO_RENDER_PORT` (a free port, picked at boot) | The loopback port the render service binds. Unset, `borgo start` and `borgo dev` pick a free one and set it on both halves from one place, so two apps on one machine never meet on it. Set, it is used as named, and a port that already answers on `127.0.0.1` refuses the boot: on Windows a second process binds a port another one listens on without an error, and takes its traffic. | provisional |
-| `BORGO_INTERNAL_KEY` | The per-boot key that authorises the front's requests to the render service, at least 32 bytes. Normally you never set it: the CLI mints 32 random bytes per boot and hands the same value to both halves. A value shorter than the floor is announced and replaced; a render service that has no usable key refuses to boot, because a loopback listener without one is a listener anyone on the box can drive. | provisional |
+| `BORGO_RENDER_PORT` (a free port, picked at boot) | The loopback port the render service binds. Unset, `borgo start` and `borgo dev` pick a free one and set it on both halves from one place, so two apps on one machine never meet on it. Set, it is used as named, and a port that already answers on `127.0.0.1` refuses the boot: on Windows a second process binds a port another one listens on without an error, and takes its traffic. | stable |
+| `BORGO_INTERNAL_KEY` | The per-boot key that authorises the front's requests to the render service, at least 32 bytes. Normally you never set it: the CLI mints 32 random bytes per boot and hands the same value to both halves. A value shorter than the floor is announced and replaced; a render service that has no usable key refuses to boot, because a loopback listener without one is a listener anyone on the box can drive. | stable |
 | `BUN_CONFIG_MAX_HTTP_REQUESTS` (`16384` under `borgo dev` and `borgo start`; `256`, bun's default, otherwise) | How many outbound calls the render service may have in flight — in practice, loader and action calls to the api. Read by bun at process start and unraisable afterwards. Event streams and websockets are the front's own inbound sockets and are not drawn from this pool. | stable |
 
 `BORGO_METRICS` was `METRICS` before 0.21. The old name is not honoured, and not honouring it is the point: a bare `METRICS` is the most collidable variable borgo ever read, and an alias kept for compatibility would keep the collision alive.
@@ -306,11 +310,11 @@ Read at runtime unless noted. Defaults in parentheses.
 
 | Variable | What it does | Stability |
 | --- | --- | --- |
-| `BORGO_RENDER_URL` | The render service the front forwards pages to. **Setting it is what makes the binary a front**: there is no flag. Unset, the binary is an api alone on its single listener, which is what an app embedding borgo without pages wants. `borgo start` and `borgo dev` set it to the loopback render port. | provisional |
-| `BORGO_RENDER_TIMEOUT` (`30s`) | How long the front waits for the render service's response *headers* before answering 504. The body is then unbounded, so a streaming document and a websocket are not cut. | provisional |
-| `BORGO_TRUSTED_PROXIES` (loopback and the private ranges) | CIDRs or addresses whose `X-Forwarded-For` and `X-Forwarded-Proto` are believed. From anyone else those headers are the client's own claims and are rebuilt from the connection. Unset it trusts `127.0.0.0/8`, `::1/128`, `10/8`, `172.16/12`, `192.168/16` and `fc00::/7`, which is what makes the generated compose and reverse-proxy recipes work unconfigured — and it means that on a shared private network (a pod network, an office LAN) **any peer that can reach the port can forge the client address in your logs**. `none` trusts nobody; a list of your own proxies is better than both. A malformed entry is refused at boot naming the variable. | provisional |
+| `BORGO_RENDER_URL` | The render service the front forwards pages to. **Setting it is what makes the binary a front**: there is no flag. Unset, the binary is an api alone on its single listener, which is what an app embedding borgo without pages wants. `borgo start` and `borgo dev` set it to the loopback render port. | stable |
+| `BORGO_RENDER_TIMEOUT` (`30s`) | How long the front waits for the render service's response *headers* before answering 504. The body is then unbounded, so a streaming document and a websocket are not cut. | stable |
+| `BORGO_TRUSTED_PROXIES` (loopback and the private ranges) | CIDRs or addresses whose `X-Forwarded-For` and `X-Forwarded-Proto` are believed. From anyone else those headers are the client's own claims and are rebuilt from the connection. Unset it trusts `127.0.0.0/8`, `::1/128`, `10/8`, `172.16/12`, `192.168/16` and `fc00::/7`, which is what makes the generated compose and reverse-proxy recipes work unconfigured — and it means that on a shared private network (a pod network, an office LAN) **any peer that can reach the port can forge the client address in your logs**. `none` trusts nobody; a list of your own proxies is better than both. A malformed entry is refused at boot naming the variable. | stable |
 | `BORGO_METRICS` | `1` exposes `/metrics` on the public port, in Prometheus text format. | stable |
-| `BORGO_CACHE_DIR` (`.borgo/cache/html`) | Where cached pages persist across restarts, keyed to the build that rendered them. | provisional |
+| `BORGO_CACHE_DIR` (`.borgo/cache/html`) | Where cached pages persist across restarts, keyed to the build that rendered them. | stable |
 | `BORGO_WS_ALLOW_NO_ORIGIN` | `1`/`true` admits websocket clients sending no `Origin`. Browsers always send one, so this exists for non-browser clients — and it admits every other originless caller too. Read by Go since 0.30, where `/ws` is answered; the grammar is the boolean one above, and anything else refuses the boot. | stable |
 | `BORGO_READ_HEADER_TIMEOUT` (`5s`) | Cap on reading request headers. | stable |
 | `BORGO_IDLE_TIMEOUT` (`2m`) | Idle keep-alive reclaim, on both listeners. | stable |
@@ -413,8 +417,8 @@ These are as much a public API as any function: an app depends on them, and chan
 | `api/middleware.go` | By convention, where `func Middleware(http.Handler) http.Handler` and an optional `var Matcher []string` live; borgogen finds them anywhere in package `api`. See [middleware and authorization](middleware-and-authorization.md#apimiddlewarego). | stable |
 | `middleware.ts` | The pages' middleware, at the app root: exports `middleware` and an optional `matcher`. A malformed one refuses the boot; a matcher naming `/api` or `/__borgo` refuses the build too. | stable |
 | `.borgo/go.ts` | Generated when the api package declares a `//borgo:export`: `export const go = { ... }`, one typed stub per export; removed when there are none. | stable |
-| `env.ts` | The app's [typed environment](environment.md), when it declares one: checked at boot, client values shipped by the build. | provisional |
-| `env/env.gen.go` | Generated from `env.ts` by `borgo build` and `borgo dev` when it declares a server variable: package `env`, a typed `Server`, `Load()` and `Must()`. Committed; removed when no server variable is left. See [the Go half](environment.md#the-go-half-reads-the-same-contract). | provisional |
+| `env.ts` | The app's [typed environment](environment.md), when it declares one: checked at boot, client values shipped by the build. | stable |
+| `env/env.gen.go` | Generated from `env.ts` by `borgo build` and `borgo dev` when it declares a server variable: package `env`, a typed `Server`, `Load()` and `Must()`. Committed; removed when no server variable is left. See [the Go half](environment.md#the-go-half-reads-the-same-contract). | stable |
 | `public/` | Served as-is. `public/assets/` is build output. | stable |
 | `index.html` | The SSR shell. | stable |
 | `style.scss` | Compiled to `public/assets/style.css` when present. | stable |
@@ -433,8 +437,8 @@ These are as much a public API as any function: an app depends on them, and chan
 | `hydrate` | `true`, `false` or `"visible"`. **Must be a literal** — it is read from the source text without executing the module. | stable |
 | `prerender` | `true` opts a loader page into static export. | stable |
 | `prerenderPaths(ctx)` | Lists param sets for a dynamic route during export. | stable |
-| `revalidate` | Seconds a shared cached copy stays fresh - rendered with no session, and never for a page `middleware.ts` can reach, or `"manual"` for invalidation-only. Production only; a malformed value is named in the log and the page served fresh. | provisional |
-| `tags` | Array of tag names `borgo.RevalidateTag` drops the page by. Read only beside `revalidate`. | provisional |
+| `revalidate` | Seconds a shared cached copy stays fresh - rendered with no session, and never for a page `middleware.ts` can reach, or `"manual"` for invalidation-only. Production only; a malformed value is named in the log and the page served fresh. | stable |
+| `tags` | Array of tag names `borgo.RevalidateTag` drops the page by. Read only beside `revalidate`. | stable |
 
 ### Go directives
 
@@ -444,7 +448,7 @@ These are as much a public API as any function: an app depends on them, and chan
 | `//borgo:type <GoType> <TSType>` | Overrides the TypeScript type generated for a named Go type. May sit anywhere in the `api` package. | stable |
 | `//borgo:type <GoType>@<file.go>:<line> <TSType>` | The same, aimed at one specific declaration — for when a bare name is ambiguous. | stable |
 | `//borgo:export` | Makes the following package-level function callable from the render service as `go.<name>` in `.borgo/go.ts`. It must be exported, not generic, not variadic, take a `context.Context` first, return `(T, error)` or `error`, and use types that cross as JSON; borgogen refuses anything else with the file and line. | stable |
-| `//borgo:topic <pattern>` | Names the shape of a computed topic on the `borgo.Push` call below it, or on the line the call starts on, one call per directive: literal text and `{name}` placeholders, no `/`, `,` or whitespace, at most 128 characters of literal text. The event lands in `WsEvents` as a template-literal key the client narrows on. On a literal topic, on no call, claimed twice, with a computed event, malformed, or colliding with another key of the same event on a different payload: the run fails naming the line. | provisional |
+| `//borgo:topic <pattern>` | Names the shape of a computed topic on the `borgo.Push` call below it, or on the line the call starts on, one call per directive: literal text and `{name}` placeholders, no `/`, `,` or whitespace, at most 128 characters of literal text. The event lands in `WsEvents` as a template-literal key the client narrows on. On a literal topic, on no call, claimed twice, with a computed event, malformed, or colliding with another key of the same event on a different payload: the run fails naming the line. | stable |
 
 A comment that *looks* like a route directive but is not attached to a handler produces a warning rather than silence — as does a directive in a file the build excludes.
 
@@ -468,25 +472,25 @@ Failing is the point: a directive that is well formed and still does nothing rea
 | Name | Where | Meaning | Stability |
 | --- | --- | --- | --- |
 | `data-borgo-island`, `data-borgo-props`, `data-borgo-client` | DOM | Island hydration markers. | internal |
-| `data-borgo-visible` | DOM | Hydration trigger element for `hydrate = "visible"`. | provisional |
+| `data-borgo-visible` | DOM | Hydration trigger element for `hydrate = "visible"`. | stable |
 | `data-borgo-head` | DOM | Meta tags the client runtime owns and replaces. | internal |
 | `data-borgo-native` | `<form>` | Opts a form out of enhanced submission. | stable |
 | `?__borgo=props` | URL | Asks a page for its loader props as JSON. | internal |
 | `X-Borgo-Action`, `X-Borgo` | HTTP | Action request marker, and the response discriminator (`action` / `raw`). | internal |
-| `X-Borgo-Cache` | HTTP | How a [cached page](pages-and-routing.md#cached-pages) answered: `miss`, `hit`, `stale` or `bypass`. Diagnostic — read it, do not build on it. | provisional |
+| `X-Borgo-Cache` | HTTP | How a [cached page](pages-and-routing.md#cached-pages) answered: `miss`, `hit`, `stale` or `bypass`. Diagnostic — read it, do not build on it. | stable |
 | `X-CSRF-Token` | HTTP | The double-submit token on an unsafe `/api/*` request. `apiFetch` attaches it. | stable |
 | `borgo_session`, `borgo_csrf` | Cookies | The two cookies borgo owns. | stable |
 | `/healthz`, `/metrics`, `/ws`, `/api/*`, `/assets/*`, `/__borgo/*` | URL | Reserved paths. An app route must not claim them. `/healthz` is the one an app may claim, and only in an api served alone: behind the front, the front answers it before any route. | stable |
 
 ## Findings
 
-The rest of this page is the audit, not the reference: what the surface got wrong, what it costs to fix, and what was decided. Entries marked **landed in 0.21** are done and the reference above already reflects them; the others are still recommendations awaiting a decision before 1.0.
+The rest of this page is the audit, not the reference: what the surface got wrong, what it costs to fix, and what was decided. Entries marked **landed in 0.21** are done and the reference above already reflects them. The ones that were still open were **decided in 0.31**, the last minor before the 1.0 beta, and each says how; no finding here awaits a decision any more.
 
 ### Duplicated APIs
 
 **1. `JSON[T]` and `WriteJSON` — two ways to write a JSON response.**
 `JSON` is a one-line delegation to `WriteJSON`. `borgogen` reads the response type from both. `WriteJSON` is also the framework's own writer (used by `BindError`, `Authed`, every `Auth` handler), so it cannot simply vanish.
-*Disposition:* **deprecate `WriteJSON` as public, keep it internal.** `JSON(w, status, v)` with `v` of interface type infers exactly what `WriteJSON` did, so the public replacement is a mechanical rename. Documentation should stop mentioning `WriteJSON` first.
+*Disposition taken in 0.31:* **`WriteJSON` is deprecated, and the framework's own writer is unexported.** `WriteJSON` carries a `Deprecated:` comment naming `JSON` and `Error`, which editors and `staticcheck` show; it keeps working, and `borgogen` keeps reading it, until 2.0 — the first use of the [deprecation policy](api-stability.md#deprecation-policy). The docs, the templates and the example no longer call it. The original recommendation: **deprecate `WriteJSON` as public, keep it internal.** `JSON(w, status, v)` with `v` of interface type infers exactly what `WriteJSON` did, so the public replacement is a mechanical rename. Documentation should stop mentioning `WriteJSON` first.
 *Migration cost:* low. A `sed` in application code; `borgogen` keeps recognising both through the deprecation window. Affects every app that followed an older tutorial, which is most of them — so this needs a full minor's warning.
 
 **2. `Push` and `PushT` — same call, one with a visible type parameter. — landed in 0.21**
@@ -496,7 +500,7 @@ The rest of this page is the audit, not the reference: what the surface got wron
 
 **3. `Cache` and `NoCache` — not actually duplicates. Keep both.**
 It is tempting to collapse them into `Cache(w, 0)`, and it would be wrong: `Cache(w, 0)` emits `public, max-age=0`, which is cacheable-with-revalidation, while `NoCache` emits `no-store`, which forbids storage entirely. On a personalized page the difference is a data leak.
-*Disposition:* **keep both, document the difference explicitly.** The asymmetry worth fixing is `Cache`'s variadic tail, not its existence.
+*Disposition taken in 0.31:* **both stay as they are, and `Cache` is stable with its variadic tail.** A second name for the two-argument form would be one more thing to learn for no call it makes possible, and an options struct is a break: neither is worth it.
 *Migration cost:* zero (documentation only). Replacing the variadic with an options struct would be a breaking change; defer to 2.0 or add `CacheStale(w, maxAge, swr)` additively.
 
 **4. `cookieValue` and `csrfCookieValue` — plus a third parser in `util.ts`. — landed in 0.21**
@@ -510,7 +514,7 @@ It is tempting to collapse them into `Cache(w, 0)`, and it would be wrong: `Cach
 
 **6. `isConnRefused` implemented twice.**
 `packages/borgo/src/api.ts` defines a private copy; `packages/borgo/src/util.ts` exports another (`isConnRefused` in both). Same predicate, two chances to drift.
-*Disposition:* **have `api.ts` import the one from `util.ts`.** Both are internal, so this is a pure refactor.
+*Disposition taken in 0.31:* **one copy, in `api.ts`, which `util.ts` hands on.** The other direction, as first recommended, would have pulled a server-only module into the browser bundle now that `api()` ships there.
 *Migration cost:* zero (no public surface involved).
 
 **7. `filePathToPattern`, `matchRoute`, `resolveHead` are public on two paths. — landed in 0.21**
@@ -531,9 +535,10 @@ The Go surface is clean: every exported Go symbol has an application-facing reas
 | `registerCsrf` | root | The generated client entry emitted `import { registerCsrf, registerIslands } from "borgo-framework"` | **moved to `borgo-framework/internal` in 0.21** | low — the generated string in `build.ts` changed; `.borgo/` is regenerated on every build |
 | `registerIslands` | root | Same | **moved in 0.21** | same |
 | `withCsrf` | root | Used by `runtime.ts` and `util.ts` across module boundaries | **moved in 0.21** | zero — cross-module only |
-| `CSRF_COOKIE` | root | Internal constant | **hide** | zero |
-| `CSRF_FIELD` | root | Internal constant, but arguably useful to an app building a form by hand | **keep, document** | zero |
-| `CSRF_HEADER` | root | Same, for an app rolling its own `/api` fetch instead of using `apiFetch` | **keep, document** | zero |
+| `CSRF_COOKIE` | root | Internal constant | **moved to `borgo-framework/internal` in 0.31** | low — an app that imported it reads the token with `csrfCookieValue` instead |
+| `browserEnv` | root | The generated client shim of `env.ts` imports it | **moved to `borgo-framework/internal` in 0.31** | zero — the shim is regenerated on every build |
+| `CSRF_FIELD` | root | Internal constant, but arguably useful to an app building a form by hand | **kept, stable in 0.31** | zero |
+| `CSRF_HEADER` | root | Same, for an app rolling its own `/api` fetch instead of using `apiFetch` | **kept, stable in 0.31** | zero |
 | `filePathToPattern`, `matchRoute`, `resolveHead` | root + `/router` | Shared between build, server and runtime | **dropped from root in 0.21** | low |
 | `safeDecode` | `/router` | Shared between router and server | **leave; mark the subpath internal** | zero |
 | `mount`, `mountIslands`, `redirectUrl`, `asProps` | `/runtime` | Generated entries and unit tests | **leave; mark the subpath internal** | zero |
@@ -558,7 +563,7 @@ Three verbs, and the two Go ones differ by transport rather than by intent.
 
 **3. Only one of the two cookies borgo owns has an exported name.**
 `borgo_csrf` is `CSRF_COOKIE` in TypeScript; `borgo_session` is the unexported `sessionCookie` in Go and a string literal in `util.ts`. Two halves of one convention, exported asymmetrically.
-*Disposition:* **export neither, or both.** Preference: neither — hide `CSRF_COOKIE` (see above) and keep the cookie names a documented wire contract rather than an importable symbol.
+*Disposition taken in 0.31:* **neither.** `CSRF_COOKIE` left the root entry (see above); both cookie names are a documented wire contract rather than an importable symbol.
 *Cost:* zero.
 
 **4. Environment variable prefixes are inconsistent.**
@@ -567,7 +572,7 @@ Most variables are `BORGO_*`; the exceptions are `PORT`, `API_PORT`, `API_URL`, 
 
 **5. "Route" means three different things.**
 TypeScript `Route` is a *page*; Go's internal `route` and `ApiRouteKey` are *api endpoints*; `filePathToPattern` produces a page pattern while `Handle` takes an api pattern. The docs use "route" for both and rely on context.
-*Disposition:* **rename the TypeScript type to `PageRoute`** if it stays public at all; otherwise mark it internal (see above) and fix the prose. Prefer the latter.
+*Disposition taken in 0.31:* **`Route` stays exported and is marked internal**, as the table above marks it; no rename. A new name for a type no application writes would be churn in every generated file.
 *Cost:* zero if the type goes internal.
 
 **6. Six casings of the brand token, all load-bearing.**
@@ -584,7 +589,7 @@ Not duplication or naming, but things a 1.0 API should have and did not. Every o
 - **The hash-slot semaphore was not configurable.** → `BORGO_HASH_SLOTS`, read once at package init; a value that is not a positive integer is logged there and refused by `CheckEnv`, rather than silently reinstating the default.
 - **`Serve()` could not be composed or tested.** → `ServeContext(ctx) error` beside it, rather than changing `Serve`'s shape.
 
-No gap of this kind is currently open. What remains before 1.0 is the open half of [finding 1](#duplicated-apis) — deprecating `WriteJSON` as public surface.
+No gap of this kind is currently open, and finding 1 was closed in 0.31. What the 1.0 beta still decides is what is marked **provisional** above: the additions of 0.31 itself, which have not been used outside the framework's own tests, and the two entries whose design is still open — what a layout receives, and the type of what `Auth.Principal` returns.
 
 ## What this page is not
 
