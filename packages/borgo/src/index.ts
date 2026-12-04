@@ -179,7 +179,49 @@ export function subscribe(
   };
 }
 
-import { csrfRuntime, islandRegistry, unsafeMethod } from "./internal";
+import { clientNavigator, csrfRuntime, islandRegistry, unsafeMethod } from "./internal";
+
+// Goes to a page from code, as a clicked link would: the loader's props are
+// fetched, the route's chunk loaded, the history entry pushed - or replaced -
+// and nothing is reloaded. For what no link expresses: a keyboard shortcut, a
+// notification that was clicked, the end of something that was not a form.
+//
+// Where there is no client navigation to take - a page with hydrate = false,
+// a static export, another origin - the browser goes there itself, so the call
+// always arrives. Only http(s) destinations: a "javascript:" url is refused,
+// here as everywhere a url is handed to the browser.
+export function navigate(to: string | URL, options: { replace?: boolean } = {}): Promise<void> {
+  if (typeof location === "undefined") {
+    throw new Error("navigate() runs in the browser: on the server a loader or an action returns redirect(to)");
+  }
+  const dest = new URL(String(to), location.href);
+  if (dest.protocol !== "http:" && dest.protocol !== "https:") {
+    throw new Error(`navigate(): ${JSON.stringify(String(to))} is not an http(s) address`);
+  }
+  const navigator = clientNavigator();
+  if (!navigator || dest.origin !== location.origin) {
+    if (options.replace) location.replace(dest.href);
+    else location.assign(dest.href);
+    return Promise.resolve();
+  }
+  return navigator.navigate(dest, options.replace === true);
+}
+
+// Runs the current page's loader again and renders what it returns, in place:
+// the scroll stays, the state of what stays mounted stays. For data a page
+// learned is stale from somewhere other than its own form - a websocket
+// event, a timer. Where there is no client navigation, the page reloads.
+export function revalidate(): Promise<void> {
+  if (typeof location === "undefined") {
+    throw new Error("revalidate() runs in the browser: on the server the loader is already running");
+  }
+  const navigator = clientNavigator();
+  if (!navigator) {
+    location.reload();
+    return Promise.resolve();
+  }
+  return navigator.revalidate();
+}
 
 // double-submit in two halves: a form action echoes the cookie in a hidden
 // field, a proxied /api/* route in a header - the one thing a cross-site

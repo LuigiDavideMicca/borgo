@@ -14,6 +14,34 @@ A link to the page you are already on refreshes it and replaces the current hist
 
 Nothing is ever taken over that the user asked for explicitly: a middle click, `Ctrl`/`Cmd`-click, `target`, `download`, and any anchor whose click handler called `preventDefault` all behave natively.
 
+## Navigating from code
+
+A link covers most navigation and an action's `redirect` covers the rest of what a form does. Two things are left, and both are functions:
+
+```tsx
+import { navigate, revalidate, subscribe } from "borgo-framework";
+import { useEffect } from "react";
+
+export default function Board({ columns }: { columns: string[] }) {
+  useEffect(() => {
+    // the page's data went stale somewhere other than its own form
+    const channel = subscribe("board", () => revalidate());
+    return () => channel.close();
+  }, []);
+  return (
+    <main onKeyDown={(e) => e.key === "s" && navigate("/search")}>
+      {columns.map((c) => (
+        <section key={c}>{c}</section>
+      ))}
+    </main>
+  );
+}
+```
+
+`navigate(to)` is the road a clicked link takes: the destination's props are fetched while its chunk loads, a history entry is pushed — `navigate(to, { replace: true })` rewrites the current one instead — and nothing is reloaded. `revalidate()` runs the current page's loader again and renders what it returns where the page is: the scroll stays, and so does the state of every component that stays mounted, which is the difference from a reload. Both return a promise that settles when the page has rendered.
+
+Neither can fail to arrive. Where there is no client navigation to take — the page has `hydrate = false`, the site is a static export, the destination is another origin — `navigate` hands the address to the browser and `revalidate` reloads. The one refusal is a destination that is not http(s): `navigate("javascript:…")` throws, here as everywhere a URL is handed to the browser. On the server both throw, naming what to do instead: a loader or an action returns `redirect(to)`.
+
 ## Prefetching
 
 Links scrolled into the viewport get their route chunk prefetched. Hovering, focusing or touching a link additionally prefetches its loader props — hovering waits a beat first, so sweeping the pointer across a list of fifty links does not fire fifty requests at your server; focus and touch are immediate, because both are deliberate.

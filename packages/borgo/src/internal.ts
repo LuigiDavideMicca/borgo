@@ -51,6 +51,24 @@ export function withCsrf(element: ReactNode, token: string) {
   return react.createElement(context.Provider, { value: token }, element);
 }
 
+// what navigate() and revalidate() reach: the mounted runtime's own
+// navigation, the one a clicked link takes. null on a page that does not
+// hydrate, and before the first hydration finished
+export type ClientNavigator = {
+  navigate(to: URL, replace: boolean): Promise<void>;
+  revalidate(): Promise<void>;
+};
+
+let navigator: ClientNavigator | null = null;
+
+export function registerNavigator(next: ClientNavigator | null) {
+  navigator = next;
+}
+
+export function clientNavigator() {
+  return navigator;
+}
+
 let registry: {
   components: Record<string, ComponentType<any>>;
   createElement: typeof CreateElement;

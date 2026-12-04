@@ -38,21 +38,28 @@ const ROOT_VALUES = [
   // schema-less proxy, public because the generated shim imports it by name
   "browserEnv",
   "defineEnv",
+  // what the runtime already did for a clicked link and a redirecting
+  // action, callable from the app's own code (piazza's F19)
+  "navigate",
   // 0.30: what middleware.ts returns, beside redirect
   "next",
   "redirect",
   "rewrite",
   "registerServiceWorker",
+  "revalidate",
   "subscribe",
 ].sort();
 
 const INTERNAL_VALUES = [
   // 0.30: the call the generated .borgo/go.ts makes for each //borgo:export
   "callExport",
+  // what navigate() and revalidate() reach, and what the runtime fills
+  "clientNavigator",
   "csrfRuntime",
   "islandRegistry",
   "registerCsrf",
   "registerIslands",
+  "registerNavigator",
   "unsafeMethod",
   "withCsrf",
 ].sort();

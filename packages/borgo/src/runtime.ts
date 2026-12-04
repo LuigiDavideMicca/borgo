@@ -2,7 +2,7 @@
 import type { createElement as CreateElement } from "react";
 import type { hydrateRoot as HydrateRoot, Root } from "react-dom/client";
 import { CSRF_FIELD, csrfCookieValue } from "./index";
-import { withCsrf } from "./internal";
+import { registerNavigator, withCsrf } from "./internal";
 import {
   matchRoute,
   resolveHead,
@@ -200,6 +200,12 @@ export function mount({ createElement, hydrateRoot, routes, notFound }: MountOpt
     currentRoute = route;
     root = hydrateRoot(container, compose(createElement, route, module, window.__PROPS__ ?? {}));
     attachNavigation();
+    // navigate() and revalidate() from the app's own code take the road a
+    // clicked link takes: registered once there is a root to render into
+    registerNavigator({
+      navigate: (to, replace) => navigate(to, replace ? "replace" : true),
+      revalidate: () => navigate(new URL(location.href), false, true),
+    });
   }
 
   if (window.__BORGO_DEV__) attachDevChannel();
@@ -332,11 +338,15 @@ export function mount({ createElement, hydrateRoot, routes, notFound }: MountOpt
   // only when its page renders
   async function navigate(to: URL, push: boolean | "replace", keepScroll = false, hops = 0, arriving?: string) {
     const seq = ++navSeq;
+    // where the client cannot take the navigation the browser does, and a
+    // replace stays a replace: assign would leave the page being replaced one
+    // step back, for a destination that only happens not to hydrate
+    const browserGoes = (href: string) => (push === "replace" ? location.replace(href) : location.assign(href));
     const matched = matchRoute(to.pathname, routes);
     // a static export has no props endpoint: the navigation goes to the browser
     // at once instead of fetching that document twice to discover it
     if (!matched || !propsPathEnabled()) {
-      location.assign(to.href);
+      browserGoes(to.href);
       return;
     }
 
@@ -360,7 +370,7 @@ export function mount({ createElement, hydrateRoot, routes, notFound }: MountOpt
         // the catch reloads `to`, and the browser follows the server's redirect natively
         if (!dest) throw new Error("unusable redirect");
         if (dest.origin !== location.origin || hops >= 10) {
-          location.assign(dest.href);
+          browserGoes(dest.href);
           return;
         }
         // a redirect followed without a push (back/forward) must still fix the address bar
@@ -373,7 +383,7 @@ export function mount({ createElement, hydrateRoot, routes, notFound }: MountOpt
       props = asProps(data.props);
     } catch {
       if (seq !== navSeq) return;
-      location.assign(to.href);
+      browserGoes(to.href);
       return;
     }
 

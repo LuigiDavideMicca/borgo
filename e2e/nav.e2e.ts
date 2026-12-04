@@ -188,3 +188,44 @@ test("a clobbered history.state degrades to top-scroll, not a crash", async ({ p
   await expect(page.locator("h1")).not.toHaveText("About");
   expect(errors).toEqual([]);
 });
+
+// navigate() and revalidate(): the two things the runtime did for a clicked
+// link and a redirecting action, called from a page's own code (piazza's F19)
+test("revalidate() runs the loader again and keeps the page's state", async ({ page }) => {
+  await page.goto("/steps");
+  await expect(page.getByTestId("clicks")).toHaveText("0");
+  const first = Number(await page.getByTestId("runs").textContent());
+  await page.evaluate(() => ((window as any).__stayed = true));
+
+  await page.getByTestId("again").click();
+  await expect(page.getByTestId("runs")).toHaveText(String(first + 1));
+  await page.getByTestId("again").click();
+  await expect(page.getByTestId("runs")).toHaveText(String(first + 2));
+  await expect(page.getByTestId("clicks")).toHaveText("2"); // state a reload would have lost
+  expect(await page.evaluate(() => (window as any).__stayed)).toBe(true);
+  expect(new URL(page.url()).pathname).toBe("/steps");
+});
+
+test("navigate() goes there as a clicked link would, with a history entry", async ({ page }) => {
+  await page.goto("/steps");
+  await page.evaluate(() => ((window as any).__stayed = true));
+  await page.getByTestId("go").click();
+  await expect(page.locator("h1")).toHaveText("Streaming SSR");
+  expect(new URL(page.url()).pathname).toBe("/slow");
+  expect(await page.evaluate(() => (window as any).__stayed)).toBe(true); // no reload
+
+  await page.goBack();
+  await expect(page.locator("h1")).toHaveText("Steps");
+  expect(new URL(page.url()).pathname).toBe("/steps");
+});
+
+test("navigate(to, { replace: true }) leaves no entry to come back to", async ({ page }) => {
+  await page.goto("/");
+  await page.goto("/steps");
+  await page.getByTestId("swap").click();
+  await expect(page.locator("h1")).toHaveText("About");
+  expect(new URL(page.url()).pathname).toBe("/about");
+
+  await page.goBack();
+  await expect(page).toHaveURL(/\/$/);
+});
