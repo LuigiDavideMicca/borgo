@@ -9,14 +9,14 @@ export interface Credentials$Request {
   password?: string | null;
 }
 
-export interface Staff {
-  userId: number;
-  desk: string;
-}
-
 export interface Me {
   userId: number;
   username: string;
+}
+
+export interface Staff {
+  userId: number;
+  desk: string;
 }
 
 // Form as encoding/json reads it, which is not
@@ -38,6 +38,14 @@ export interface User {
 declare module "borgo-framework" {
   interface ApiRoutes {
     "POST /api/call/login": { response: unknown; request: Credentials$Request };
+    "POST /api/changed/aliased": { response: unknown; request: Credentials$Request };
+    "POST /api/changed/copied": { response: unknown; request: Credentials$Request };
+    "POST /api/changed/exported": { response: unknown; request: Credentials$Request };
+    "POST /api/changed/filled": { response: unknown; request: Credentials$Request };
+    "POST /api/changed/helped": { response: unknown; request: Credentials$Request };
+    "POST /api/changed/ranged": { response: unknown; request: Credentials$Request };
+    "POST /api/changed/read": { response: Me; request: Credentials$Request };
+    "POST /api/changed/starred": { response: unknown; request: Credentials$Request };
     "POST /api/either/login": { response: Staff | Me; request: Credentials$Request };
     "POST /api/late/login": { response: unknown; request: Credentials$Request };
     "POST /api/local/login": { response: unknown; request: Credentials$Request };

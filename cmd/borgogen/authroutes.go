@@ -17,8 +17,8 @@ import (
 // package-level value built from a literal, and Principal, when it is set, is
 // a function whose return statements say what it returns. Read there, the
 // route is typed; where that cannot be read - the value is built somewhere
-// else, the field is assigned later, a return is already an interface - the
-// route stays unknown, as it was. Never a guess.
+// else, it is exported, it is used in any way that could change it, a return
+// is already an interface - the route stays unknown, as it was. Never a guess.
 
 type authAnswer struct {
 	// what the handler answers with on success; nil when it cannot be read
@@ -103,9 +103,10 @@ func principalOf(pkg *packages.Package, expr ast.Expr) []types.Type {
 	if !ok || !isBorgoAuth(named) || named.TypeArgs().Len() != 1 {
 		return nil
 	}
-	// set after the literal, in an init or anywhere: what the literal says
-	// is then not what runs
-	if principalAssigned(pkg, v) {
+	// what the literal says is what runs only if nothing can have changed
+	// it: another package can reach an exported value, and this package can
+	// reach it any way onlyServed does not recognise
+	if v.Exported() || !onlyServed(pkg, v) {
 		return nil
 	}
 	var principal ast.Expr
@@ -175,33 +176,92 @@ func authLiteral(pkg *packages.Package, v *types.Var) *ast.CompositeLit {
 	return nil
 }
 
-// principalAssigned reports an assignment to v.Principal, or to v whole,
-// anywhere in the package.
-func principalAssigned(pkg *packages.Package, v *types.Var) bool {
+// onlyServed reports that every use of v in the package is one that cannot
+// change what its Principal is: a method or a field read off it, or the value
+// itself handed to a function of borgo's. Anything else - an assignment to it
+// or to a field of it, its address kept or passed to the app's own code, a
+// dereference, a copy - is a way to a different Principal than the literal
+// names, some of them a line away from where this could follow, so none of
+// them is followed and the route is left unknown.
+func onlyServed(pkg *packages.Package, v *types.Var) bool {
 	info := pkg.TypesInfo
-	names := func(expr ast.Expr) bool {
-		id, ok := unwrapValue(expr).(*ast.Ident)
-		return ok && info.Uses[id] == v
-	}
-	found := false
+	served := true
 	for _, file := range pkg.Syntax {
+		var stack []ast.Node
 		ast.Inspect(file, func(n ast.Node) bool {
-			assign, ok := n.(*ast.AssignStmt)
-			if !ok || found {
-				return !found
+			if n == nil {
+				stack = stack[:len(stack)-1]
+				return true
 			}
-			for _, lhs := range assign.Lhs {
-				if names(lhs) {
-					found = true
-				}
-				if sel, ok := lhs.(*ast.SelectorExpr); ok && sel.Sel.Name == "Principal" && names(sel.X) {
-					found = true
-				}
+			stack = append(stack, n)
+			id, ok := n.(*ast.Ident)
+			if !ok || info.Uses[id] != v {
+				return true
 			}
-			return !found
+			// the nearest enclosing nodes that are not parentheses
+			up := func(skip int) ast.Node {
+				for i := len(stack) - 2; i >= 0; i-- {
+					if _, paren := stack[i].(*ast.ParenExpr); paren {
+						continue
+					}
+					if skip == 0 {
+						return stack[i]
+					}
+					skip--
+				}
+				return nil
+			}
+			toBorgo := func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return false
+				}
+				name, _ := borgoFunc(info, call)
+				return name != ""
+			}
+			switch parent := up(0).(type) {
+			case *ast.SelectorExpr:
+				// v.LoginHandler, v.Hasher: read, unless it is written to or
+				// its address is taken
+				switch around := up(1).(type) {
+				case *ast.AssignStmt:
+					for _, lhs := range around.Lhs {
+						if unwrapParens(lhs) == ast.Expr(parent) {
+							served = false
+						}
+					}
+				case *ast.UnaryExpr:
+					if around.Op == token.AND {
+						served = false
+					}
+				case *ast.IncDecStmt, *ast.RangeStmt:
+					served = false
+				}
+			case *ast.UnaryExpr:
+				if parent.Op != token.AND || !toBorgo(up(1)) {
+					served = false
+				}
+			case *ast.CallExpr:
+				if !toBorgo(parent) || unwrapParens(parent.Fun) == ast.Expr(id) {
+					served = false
+				}
+			default:
+				served = false
+			}
+			return true
 		})
 	}
-	return found
+	return served
+}
+
+func unwrapParens(expr ast.Expr) ast.Expr {
+	for {
+		paren, ok := expr.(*ast.ParenExpr)
+		if !ok {
+			return expr
+		}
+		expr = paren.X
+	}
 }
 
 // funcBody is the body of a function literal, or of a function of this

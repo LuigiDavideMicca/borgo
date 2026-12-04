@@ -1646,6 +1646,18 @@ func TestAuthRoutesAreTypedFromThePrincipalTheSourceShows(t *testing.T) {
 		`"POST /api/late/login": { response: unknown; request: Credentials$Request };`,
 		`"POST /api/call/login": { response: unknown; request: Credentials$Request };`,
 		`"POST /api/local/login": { response: unknown; request: Credentials$Request };`,
+		// the literal says Me and the route answers Staff: a Principal replaced
+		// through a pointer, a helper, a dereference, a range, another package.
+		// Any use that is not serving the Auth leaves it unknown
+		`"POST /api/changed/aliased": { response: unknown; request: Credentials$Request };`,
+		`"POST /api/changed/helped": { response: unknown; request: Credentials$Request };`,
+		`"POST /api/changed/starred": { response: unknown; request: Credentials$Request };`,
+		`"POST /api/changed/ranged": { response: unknown; request: Credentials$Request };`,
+		`"POST /api/changed/copied": { response: unknown; request: Credentials$Request };`,
+		`"POST /api/changed/exported": { response: unknown; request: Credentials$Request };`,
+		`"POST /api/changed/filled": { response: unknown; request: Credentials$Request };`,
+		// reading a field changes nothing
+		`"POST /api/changed/read": { response: Me; request: Credentials$Request };`,
 	)
 	typechecks(t, types)
 }
