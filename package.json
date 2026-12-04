@@ -15,9 +15,9 @@
     "bench": "bun bench/run.ts"
   },
   "devDependencies": {
-    "@happy-dom/global-registrator": "^20.11.12",
-    "@playwright/test": "^1.62.1",
-    "@types/bun": "^1.4.0",
+    "@happy-dom/global-registrator": "^21.0.4",
+    "@playwright/test": "^1.65.2",
+    "@types/bun": "^1.4.5",
     "typescript": "^7.0.2"
   }
 }
