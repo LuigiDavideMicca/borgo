@@ -42,12 +42,16 @@ class FakeWS {
   }
 }
 
-// captured with its delay: a stub that drops it asserts nothing about backoff
-function withFakeTimers(id = 42) {
+// captured with its delay: a stub that drops it asserts nothing about backoff.
+// The delay is jittered, so the draw is pinned too: 1 is the top of each
+// step, where the steps themselves are read
+function withFakeTimers(id = 42, draw = 1) {
   const pending: Array<{ fn: () => void; delay: number }> = [];
   const cleared: unknown[] = [];
   const realSetTimeout = globalThis.setTimeout;
   const realClearTimeout = globalThis.clearTimeout;
+  const realRandom = Math.random;
+  Math.random = () => draw;
   globalThis.setTimeout = ((fn: () => void, delay: number) => {
     pending.push({ fn, delay });
     return id;
@@ -63,6 +67,7 @@ function withFakeTimers(id = 42) {
     restore: () => {
       globalThis.setTimeout = realSetTimeout;
       globalThis.clearTimeout = realClearTimeout;
+      Math.random = realRandom;
     },
   };
 }
@@ -435,5 +440,26 @@ describe("subscribe", () => {
     ws.open();
     expect(ws.sent).toEqual([]);
     expect(FakeWS.instances.length).toBe(1);
+  });
+});
+
+// a server that restarts drops every socket at one instant
+describe("subscribe: reconnects are spread, not synchronised", () => {
+  test("the lowest draw waits half of each step, and never less", () => {
+    FakeWS.instances.length = 0;
+    (globalThis as { WebSocket?: unknown }).WebSocket = FakeWS;
+    const dial = withFakeTimers(42, 0);
+    try {
+      const channel = subscribe("room", () => {});
+      for (let i = 0; i < 6; i++) {
+        FakeWS.instances.at(-1)!.onclose?.({ code: 1006 } as CloseEvent);
+        dial.pending.at(-1)!.fn();
+      }
+      expect(dial.delays()).toEqual([500, 1_000, 2_000, 4_000, 8_000, 15_000]);
+      channel.close();
+    } finally {
+      dial.restore();
+      (globalThis as { WebSocket?: unknown }).WebSocket = realWebSocket;
+    }
   });
 });

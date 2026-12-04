@@ -163,7 +163,11 @@ export function subscribe(
         else console.error(`subscribe(${JSON.stringify(topic)}): ${reason}`);
         return;
       }
-      retry = setTimeout(connect, Math.min(30_000, 1_000 * 2 ** attempts++));
+      // between half the step and the whole of it: a server that restarts
+      // drops every socket at one instant, and clients that all wait exactly
+      // one second come back as one wave, and again at two, and at four
+      const step = Math.min(30_000, 1_000 * 2 ** attempts++);
+      retry = setTimeout(connect, Math.round(step * (0.5 + Math.random() / 2)));
     };
   };
   connect();
