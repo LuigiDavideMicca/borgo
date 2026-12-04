@@ -277,6 +277,18 @@ func (h *wsRelay) joinIfJudged(c *wsConn, r *http.Request, topics []string, judg
 	return true
 }
 
+// sessionsOn is the session of every socket holding the topic, as each
+// handshake read it: nil for a socket with none
+func (h *wsRelay) sessionsOn(topic string) []json.RawMessage {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var sessions []json.RawMessage
+	for c := range h.topics[topic] {
+		sessions = append(sessions, h.members[c].session)
+	}
+	return sessions
+}
+
 // disconnect closes the sockets match picks, by the session each handshake
 // read and the topics it holds. The close is one a browser's subscribe
 // redials, so each comes back through CanSubscribe; match runs outside mu,

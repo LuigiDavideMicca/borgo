@@ -95,6 +95,41 @@ func Disconnect[T any](match func(session T, topics []string) bool) int {
 	})
 }
 
+// Subscribers reports who holds a topic right now: the session of every
+// socket subscribed to it, as its handshake read it, decoded into T as
+// GetSession decodes it. It is "__count" with names: the count says how many
+// sockets, this says whose.
+//
+// One entry per socket, in no order: somebody with two tabs open is there
+// twice, and the app that wants people counts them once. A socket with no
+// session, or one that does not decode into T, is left out - so the length
+// can be less than the count. Without a relay in the process it is empty.
+//
+// The count event reaches every subscriber when the answer changes, a join
+// or a leave, which makes it the moment for a page to ask again.
+//
+//	func here(w http.ResponseWriter, r *http.Request) {
+//	    borgo.JSON(w, http.StatusOK, borgo.Subscribers[Me]("room:"+r.PathValue("id")))
+//	}
+func Subscribers[T any](topic string) []T {
+	relay := processRelay.Load()
+	if relay == nil {
+		return nil
+	}
+	var out []T
+	for _, raw := range relay.sessionsOn(topic) {
+		// no session, or one stored as null, which would decode into any T
+		if len(raw) == 0 || string(raw) == "null" {
+			continue
+		}
+		var session T
+		if json.Unmarshal(raw, &session) == nil {
+			out = append(out, session)
+		}
+	}
+	return out
+}
+
 func registerTopicCheck(name string, slot *atomic.Pointer[TopicCheck], check TopicCheck) {
 	if check == nil {
 		panic("borgo." + name + ": nil check")

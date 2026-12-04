@@ -2,6 +2,8 @@ package borgo
 
 import (
 	"net/http"
+	"sort"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -324,4 +326,64 @@ func TestDisconnectRacingTheJoin(t *testing.T) {
 		sockets, members := relayHolds(relay)
 		return sockets == 0 && members == 0
 	}, "every socket to be forgotten")
+}
+
+// Subscribers is "__count" with names: whose sockets hold the topic, one
+// entry a socket, and only the ones that can be named
+func TestSubscribersNamesTheSocketsHoldingATopic(t *testing.T) {
+	resetTopicChecks(t)
+	t.Setenv("SESSION_SECRET", checkSecret)
+	relay, base := startRelay(t, nil)
+	withProcessRelay(t, relay)
+	users := func(topic string) string {
+		var names []string
+		for _, s := range Subscribers[testSession](topic) {
+			names = append(names, s.User)
+		}
+		sort.Strings(names)
+		return strings.Join(names, ",")
+	}
+	if got := users("room"); got != "" {
+		t.Fatalf("an empty topic has %q in it", got)
+	}
+
+	ada := sessionHandshake(t, base, "topics=room", "ada")
+	adaToo := sessionHandshake(t, base, "topics=room,other", "ada")
+	bob := sessionHandshake(t, base, "topics=room", "bob")
+	anon := joinRelay(t, base, "topics=room")
+	nobody := handshakeAs(t, base, "topics=room", nil)
+	bob.awaitCount("room", 5, 2*time.Second)
+
+	if got := users("room"); got != "ada,ada,bob" {
+		t.Fatalf("room holds %q, want ada twice - one a socket - and bob, with neither the socket that has no session nor the null one", got)
+	}
+	if got := users("other"); got != "ada" {
+		t.Fatalf("other holds %q, want ada", got)
+	}
+	if got := users("elsewhere"); got != "" {
+		t.Fatalf("a topic nobody holds has %q", got)
+	}
+	type other struct {
+		User int `json:"user"`
+	}
+	if got := Subscribers[other]("room"); len(got) != 0 {
+		t.Fatalf("sessions that do not decode into T were reported: %v", got)
+	}
+
+	adaToo.conn.Close()
+	bob.awaitCount("room", 4, 2*time.Second)
+	if got := users("room"); got != "ada,bob" {
+		t.Fatalf("after a socket left, room holds %q", got)
+	}
+	if got := users("other"); got != "" {
+		t.Fatalf("after its only socket left, other holds %q", got)
+	}
+	_, _, _ = ada, anon, nobody
+}
+
+func TestSubscribersWithNoRelayIsEmpty(t *testing.T) {
+	withProcessRelay(t, nil)
+	if got := Subscribers[testSession]("room"); len(got) != 0 {
+		t.Fatalf("with no relay: %v", got)
+	}
 }
