@@ -348,6 +348,54 @@ jobs:
       - name: watchdog tests
         run: go test -race -count=1 -run '^(TestProcess|TestWaitParentExit|TestKinfo|TestProcStat|TestHelper)' .
 
+  # Windows is a platform borgo claims, and nothing above runs its branches:
+  # the parent watchdog that replaces a signal nobody delivers, the console
+  # setup, the static guards for names NTFS reads as another file. The go
+  # tests in full, on the checkout a Windows user gets (crlf), with bun
+  # installed because borgogen's tests typecheck what they generate.
+  go-windows:
+    if: github.event_name != 'schedule'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+
+      - name: install workspace
+        run: bun install --frozen-lockfile
+
+      - name: build go core
+        run: |
+          go build ./...
+          go vet ./...
+
+      - name: go tests
+        run: go test -count=1 ./...
+
+  # a vulnerability in the toolchain or in the one dependency reaches every
+  # app built on borgo. On the schedule, beside bun-latest: an advisory
+  # published overnight must not turn somebody's unrelated pull request red
+  govulncheck:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+
+      - name: govulncheck
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./...
+
   # the deploy story must keep building; a separate job so the image build
   # runs in parallel with the test pipeline
   docker:
