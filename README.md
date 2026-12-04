@@ -298,6 +298,12 @@ Everything here is a deliberate choice, with the reason attached:
 
 Development happens in [issues](https://github.com/LuigiDavideMicca/borgo/issues).
 
+## Sponsors
+
+borgo is free and MIT-licensed. If your team builds on it, [sponsoring it](https://github.com/sponsors/LuigiDavideMicca) pays for the time that keeps it maintained.
+
+Nobody yet: be the first, and your name goes here.
+
 ---
 
 Built by [Luigi Micca](https://luigimicca.com). The case study, [why borgo exists and what building it taught me](https://luigimicca.com/en/work/borgo-open-source-framework), is on my site.
