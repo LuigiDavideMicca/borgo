@@ -183,6 +183,12 @@ func TestIsrRefusesWhatCannotBeShared(t *testing.T) {
 			h.Set("Content-Encoding", "gzip")
 			return 200, h, b
 		},
+		// what the front says of a document it stopped reading at the cap
+		"too large": func(r *http.Request) (int, http.Header, string) {
+			_, h, _ := plainPage("")(r)
+			h.Set(sharedTooLargeHeader, "8388608")
+			return 200, h, ""
+		},
 	}
 	for name, page := range cases {
 		render, n := countingRenderer(page)

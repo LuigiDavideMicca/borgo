@@ -44,10 +44,12 @@ import (
 const (
 	cacheStateHeader    = "X-Borgo-Cache"
 	renderErroredHeader = "X-Borgo-Render-Errored"
-	sharedRenderHeader  = "X-Borgo-Shared"
-	bootHeader          = "X-Borgo-Boot"
-	unmeasuredHeader    = "X-Borgo-Unmeasured"
-	routesPath          = "/__borgo/routes"
+	// what the front writes on a shared render it read only the head of
+	sharedTooLargeHeader = "X-Borgo-Shared-Too-Large"
+	sharedRenderHeader   = "X-Borgo-Shared"
+	bootHeader           = "X-Borgo-Boot"
+	unmeasuredHeader     = "X-Borgo-Unmeasured"
+	routesPath           = "/__borgo/routes"
 	// bounded: the key includes the query string, and an attacker who can
 	// vary a query must not grow the cache without limit. lru, because
 	// refusing new entries would let the same attacker pin the cache full
@@ -195,6 +197,11 @@ func unstorable(status int, h http.Header, html string) string {
 	// a degraded document one hiccup produced must not become everyone's
 	if errored := h.Get(renderErroredHeader); errored != "" {
 		return "the render errored (" + errored + ") and completed as its fallback"
+	}
+	// said by this side, of a document it stopped reading: the visitor's own
+	// render streams it through, the cache does not hold it
+	if limit := h.Get(sharedTooLargeHeader); limit != "" {
+		return "the page is over the " + limit + " bytes a shared copy may be"
 	}
 	if enc := h.Get("Content-Encoding"); enc != "" {
 		return "the body is " + enc + "-coded and cannot be inspected"
@@ -505,6 +512,10 @@ type isrRefusal struct {
 // service is not re-asked by every request, short enough that the page is
 // cacheable again a moment after it comes back.
 const renderFailureCool = 5 * time.Second
+
+// sharedPageCap is the largest document the cache keeps: 8 MiB of html is
+// already a page nobody meant to write, and the cache holds every copy whole
+const sharedPageCap = 8 << 20
 
 // trimRefused keeps the refusal memory bounded like the cache, dropping the
 // OLDEST rather than whatever range hands over first - map order could evict

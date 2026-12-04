@@ -1,6 +1,7 @@
 package borgo
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -547,5 +548,76 @@ func TestAnApiAloneDropsAClientsPeerHeader(t *testing.T) {
 	apiOnlyHandler(nil, 1<<20, app, api, nil).ServeHTTP(httptest.NewRecorder(), req)
 	if seen != "" || middlewareSaw != "" {
 		t.Errorf("the api handler saw %q, the app's middleware %q", seen, middlewareSaw)
+	}
+}
+
+// a shared copy is held whole in memory: a document past the cap is not read
+// to its end, and comes back marked so the cache refuses it for the page's
+// window instead of asking again every five seconds
+func TestASharedRenderPastTheCapIsNotHeld(t *testing.T) {
+	var size atomic.Int64
+	renderer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Write(bytes.Repeat([]byte("a"), int(size.Load())))
+	}))
+	defer renderer.Close()
+	u, _ := url.Parse(renderer.URL)
+	client := newRenderClient(u, testInternalKey, http.DefaultTransport, func(*http.Request, http.Header) {}, time.Minute)
+	for _, tc := range []struct {
+		name string
+		size int
+		held bool
+	}{{"at the cap", sharedPageCap, true}, {"one byte past it", sharedPageCap + 1, false}, {"far past it", 3 * sharedPageCap, false}} {
+		size.Store(int64(tc.size))
+		status, header, html, err := client.shared(httptest.NewRequest("GET", "http://app.example/big", nil))
+		if err != nil || status != 200 {
+			t.Fatalf("%s: %d %v", tc.name, status, err)
+		}
+		marked := header.Get(sharedTooLargeHeader) != ""
+		if tc.held && (marked || len(html) != tc.size) {
+			t.Errorf("%s: marked %v with %d bytes, want the whole document", tc.name, marked, len(html))
+		}
+		if !tc.held && (!marked || html != "" || unstorable(status, header, html) == "") {
+			t.Errorf("%s: marked %v, %d bytes kept, storable %v; want a refusal that holds nothing", tc.name, marked, len(html), unstorable(status, header, html) == "")
+		}
+	}
+}
+
+// a fetch of the policy table that panics failed, like one that returned an
+// error: whoever was waiting on it is let go, and the next request asks again
+func TestAPanickingPolicyFetchLetsItsWaitersGo(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	var calls atomic.Int32
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	p := &policySource{now: func() time.Time { return now }}
+	p.fetch = func() (string, []policyEntry, error) {
+		if calls.Add(1) == 1 {
+			close(entered)
+			<-release
+			panic("the table was not what it should be")
+		}
+		return "boot", []policyEntry{}, nil
+	}
+	answers := make(chan bool, 3)
+	go func() { _, ok := p.table(); answers <- ok }()
+	<-entered
+	go func() { _, ok := p.table(); answers <- ok }()
+	go func() { _, ok := p.table(); answers <- ok }()
+	time.Sleep(50 * time.Millisecond) // the two waiters are parked on the first
+	close(release)
+	for i := 0; i < 3; i++ {
+		select {
+		case ok := <-answers:
+			if ok {
+				t.Errorf("a table whose fetch panicked was reported as read")
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("a request waiting on a fetch that panicked was never let go")
+		}
+	}
+	now = now.Add(2 * policyRetryAfter)
+	if _, ok := p.table(); !ok || calls.Load() != 2 {
+		t.Errorf("after the retry window: read %v, %d fetches; want the table read on the second", ok, calls.Load())
 	}
 }

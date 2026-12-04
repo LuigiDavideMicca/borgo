@@ -2,7 +2,6 @@ package borgo
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -74,7 +74,16 @@ func (p *policySource) table() ([]policyEntry, bool) {
 	p.inflight = done
 	p.mu.Unlock()
 
-	boot, entries, err := p.fetch()
+	// a fetch that panics is a fetch that failed: left to unwind, inflight
+	// was never closed and every request waiting on it waited for good
+	boot, entries, err := func() (boot string, entries []policyEntry, err error) {
+		defer func() {
+			if r := recover(); r != nil {
+				err = fmt.Errorf("reading them panicked: %v", r)
+			}
+		}()
+		return p.fetch()
+	}()
 
 	p.mu.Lock()
 	p.inflight = nil
@@ -247,9 +256,16 @@ func (c *renderClient) shared(anon *http.Request) (int, http.Header, string, err
 	if c.onBoot != nil {
 		c.onBoot(res.Header.Get(bootHeader))
 	}
-	body, err := io.ReadAll(res.Body)
+	// one byte past the cap says "larger" without reading how much larger: a
+	// shared copy is held whole in memory, and a page of any size must not be
+	body, err := io.ReadAll(io.LimitReader(res.Body, sharedPageCap+1))
 	if err != nil {
 		return 0, nil, "", err
+	}
+	if len(body) > sharedPageCap {
+		header := res.Header.Clone()
+		header.Set(sharedTooLargeHeader, strconv.Itoa(sharedPageCap))
+		return res.StatusCode, header, "", nil
 	}
 	return res.StatusCode, res.Header, string(body), nil
 }
@@ -281,10 +297,3 @@ func isrPersistFromEnv(outputs buildOutputs) *isrPersist {
 }
 
 var errNoRenderer = errors.New("no render service")
-
-// keep the imports honest while the draft settles
-var (
-	_ = base64.StdEncoding
-	_ = strings.TrimSpace
-	_ = time.Second
-)
