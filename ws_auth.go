@@ -9,11 +9,13 @@ package borgo
 
 import (
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"runtime/debug"
 	"sync"
 	"sync/atomic"
+	"unicode/utf8"
 )
 
 // TopicCheck decides for one topic on one request. It runs once per topic on
@@ -101,12 +103,12 @@ func Disconnect[T any](match func(session T, topics []string) bool) int {
 // sockets, this says whose.
 //
 // One entry per socket, in no order: somebody with two tabs open is there
-// twice, and the app that wants people counts them once. A socket with no
+// twice, and an app that wants people, not sockets, counts each once. A socket with no
 // session, or one that does not decode into T, is left out - so the length
 // can be less than the count. Without a relay in the process it is empty.
 //
-// The count event reaches every subscriber when the answer changes, a join
-// or a leave, which makes it the moment for a page to ask again.
+// The count event reaches every subscriber when the answer changes, on a
+// join or a leave, which makes it the moment for a page to ask again.
 //
 //	func here(w http.ResponseWriter, r *http.Request) {
 //	    borgo.JSON(w, http.StatusOK, borgo.Subscribers[Me]("room:"+r.PathValue("id")))
@@ -128,6 +130,92 @@ func Subscribers[T any](topic string) []T {
 		}
 	}
 	return out
+}
+
+// PublishStamp rewrites what a browser publishes before anybody receives it.
+// It is handed the request the socket came in on - GetSession reads who is
+// publishing - and the topic, the event and the data as the browser sent
+// them, and returns the data that is relayed in its place. false drops the
+// message; the socket is kept.
+type PublishStamp func(r *http.Request, topic, event string, data json.RawMessage) (json.RawMessage, bool)
+
+var publishStamp atomic.Pointer[PublishStamp]
+
+// OnPublish registers the one function every message a browser publishes
+// passes through, after CanPublish has let it through. A payload is not proof it came
+// from Go, and CanPublish can only say yes or no: a socket allowed to publish
+// "typing" could publish it under anybody's name. The stamp is where the
+// server puts its own word on the message - who sent it, read from the
+// session - or refuses it for what it says.
+//
+// What it returns is relayed as the event's data: valid JSON, or nothing for
+// an event with no data, and within the size of a message. Anything else is
+// dropped and logged once for the socket, as a refused publish is, and so is
+// a stamp that panics: a message nobody vouched for reaches nobody. Go's own
+// Push is never stamped.
+//
+//	borgo.OnPublish(func(r *http.Request, topic, event string, _ json.RawMessage) (json.RawMessage, bool) {
+//	    me, ok := borgo.GetSession[Me](r)
+//	    if !ok || event != "typing" {
+//	        return nil, false
+//	    }
+//	    data, err := json.Marshal(Typing{Username: me.Username})
+//	    return data, err == nil
+//	})
+func OnPublish(stamp PublishStamp) {
+	if stamp == nil {
+		panic("borgo.OnPublish: nil stamp")
+	}
+	routesMu.Lock()
+	defer routesMu.Unlock()
+	if served {
+		panic("borgo.OnPublish: registered after borgo.Serve: the server is already mounted, so this stamp would never run; register it in init() or before calling Serve")
+	}
+	if !publishStamp.CompareAndSwap(nil, &stamp) {
+		panic("borgo.OnPublish: a stamp is already registered; decide every event inside one")
+	}
+}
+
+// stamped is the data to relay for a browser's publish, and whether to relay
+// it at all. With no stamp registered it is the browser's own. said is the
+// socket's "already logged" flag
+func stamped(r *http.Request, topic, event string, eventJSON, data json.RawMessage, said *atomic.Bool) (out json.RawMessage, ok bool) {
+	stamp := publishStamp.Load()
+	if stamp == nil {
+		return data, true
+	}
+	refuse := func(why string) (json.RawMessage, bool) {
+		if said.CompareAndSwap(false, true) {
+			log.Printf("borgo: /ws publish of %s to %s dropped: %s (said once for this socket)", jsQuote(event), shownTopic(topic, 40), why)
+		}
+		return nil, false
+	}
+	defer func() {
+		if p := recover(); p != nil {
+			out, ok = refuse(fmt.Sprintf("borgo.OnPublish panicked: %v", p))
+		}
+	}()
+	out, ok = (*stamp)(r, topic, event, data)
+	if !ok {
+		// the app's own refusal, for a reason it knows: nothing to say
+		return nil, false
+	}
+	// json.Valid passes a string holding bytes that are not utf-8, and a
+	// text frame that is not utf-8 closes every browser it reaches: one
+	// stamp's mistake taking a topic down
+	if len(out) > 0 && (!utf8.Valid(out) || !json.Valid(out)) {
+		return refuse("borgo.OnPublish returned data that is not json")
+	}
+	// the message as it will be sent, not the data alone: the browser chose
+	// the event's name, and a stamp may return more than it was handed
+	body, err := wsEventJSON(topic, eventJSON, out)
+	if err != nil {
+		return refuse("borgo.OnPublish returned data that does not encode")
+	}
+	if len(body) > wsMaxMessage {
+		return refuse(fmt.Sprintf("the stamped message is %d bytes, over the %d of a websocket message", len(body), wsMaxMessage))
+	}
+	return out, true
 }
 
 func registerTopicCheck(name string, slot *atomic.Pointer[TopicCheck], check TopicCheck) {

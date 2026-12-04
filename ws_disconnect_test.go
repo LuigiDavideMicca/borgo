@@ -387,3 +387,57 @@ func TestSubscribersWithNoRelayIsEmpty(t *testing.T) {
 		t.Fatalf("with no relay: %v", got)
 	}
 }
+
+// the event that never happens: the peer does not answer the close. It is
+// out of the relay when Disconnect returns all the same - it receives
+// nothing more and is nobody's subscriber, without waiting out the grace
+func TestDisconnectTakesTheSocketOutBeforeItsPeerAnswers(t *testing.T) {
+	resetTopicChecks(t)
+	t.Setenv("SESSION_SECRET", checkSecret)
+	relay, base := startRelay(t, nil)
+	withProcessRelay(t, relay)
+	ada := sessionHandshake(t, base, "topics=room", "ada")
+	bob := sessionHandshake(t, base, "topics=room", "bob")
+	bob.awaitCount("room", 2, 2*time.Second)
+
+	if n := Disconnect(func(s testSession, _ []string) bool { return s.User == "ada" }); n != 1 {
+		t.Fatalf("closed %d", n)
+	}
+	// ada's side reads nothing and answers nothing
+	if got := Subscribers[testSession]("room"); len(got) != 1 || got[0].User != "bob" {
+		t.Fatalf("right after Disconnect the room holds %v, want bob alone", got)
+	}
+	if sockets, members := relayHolds(relay); sockets != 1 || members != 1 {
+		t.Fatalf("the relay holds %d sockets and %d members", sockets, members)
+	}
+	if err := Push("room", "after", 1); err != nil {
+		t.Fatal(err)
+	}
+	if got := bob.nextEvent(2 * time.Second); got != `{"topic":"room","event":"after","data":1}` {
+		t.Fatalf("bob got %s", got)
+	}
+	for {
+		f := ada.nextData(5 * time.Second)
+		if f.opcode == wsOpClose {
+			break
+		}
+		if strings.Contains(string(f.payload), `"after"`) {
+			t.Fatalf("the disconnected socket was sent an event pushed after Disconnect returned: %s", f.payload)
+		}
+	}
+	// the count went out once, when Disconnect took the socket out. Its own
+	// leave, when the socket does end, changes nothing and says nothing: the
+	// next frame bob reads is the event pushed after it, not a second count
+	bob.awaitCount("room", 1, 2*time.Second)
+	ada.conn.Close()
+	time.Sleep(4 * wsCountWindow)
+	if sockets, members := relayHolds(relay); sockets != 1 || members != 1 {
+		t.Fatalf("after the socket ended the relay holds %d sockets and %d members", sockets, members)
+	}
+	if err := Push("room", "last", 2); err != nil {
+		t.Fatal(err)
+	}
+	if f := bob.nextData(2 * time.Second); string(f.payload) != `{"topic":"room","event":"last","data":2}` {
+		t.Fatalf("after the disconnected socket ended, bob was sent %s first", f.payload)
+	}
+}

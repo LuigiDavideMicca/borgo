@@ -116,7 +116,7 @@ export function Presence({ topic }: { topic: string }) {
 }
 ```
 
-The built-in `__count` event reports the topic's subscriber count (presence for free), and the connection reconnects itself. When presence needs names and not a number, `borgo.Subscribers[Me](topic)` is the Go side of the same fact — the session of every socket holding the topic, one entry per socket — and the count event, which reaches every subscriber on each join and leave, is the moment for a page to ask a route of yours for it again. One close is final: a socket the server refuses — the handshake's `Origin` is not the server's own, or there is no `Origin` and `BORGO_WS_ALLOW_NO_ORIGIN` is unset, or a topic `CanSubscribe` said no to — is closed with code `4403` and a reason naming the origin and the switch, or the topic; `subscribe` stops redialling, and reports the reason to an `onRefused` callback — `subscribe(topic, handler, { onRefused })` — or to `console.error` without one. Every other close keeps reconnecting with backoff.
+The built-in `__count` event reports the topic's subscriber count (presence for free), and the connection reconnects itself. When presence needs names and not a number, `borgo.Subscribers[Me](topic)` is the Go side of the same fact — the session of every socket holding the topic, one entry per socket — and the count event, which reaches every subscriber on each join and leave, is the moment for a page to ask a route of yours for them again. One close is final: a socket the server refuses — the handshake's `Origin` is not the server's own, or there is no `Origin` and `BORGO_WS_ALLOW_NO_ORIGIN` is unset, or a topic `CanSubscribe` said no to — is closed with code `4403` and a reason naming the origin and the switch, or the topic; `subscribe` stops redialling, and reports the reason to an `onRefused` callback — `subscribe(topic, handler, { onRefused })` — or to `console.error` without one. Every other close keeps reconnecting with backoff.
 
 On the Go side, `borgo.Push(topic, event, data)` publishes into the same topics. Since 0.30 that is a call inside the process, not a request: there is no endpoint, no key, and nothing crosses the network. It returns an error for an event no subscriber could ever receive — a topic no handshake could name (empty, blank, over 128 characters, containing a comma), or a payload over the 1 MB a socket may carry — and `nil` for a topic nobody holds right now, which is delivered to nobody. An app that mounts borgo's handlers on a server of its own mounts `borgo.Realtime()` at `/ws` — one relay per process, configured from the environment, its `101` carrying the security headers — and `Push` reaches it the same way.
 
@@ -156,6 +156,27 @@ func removeMember(w http.ResponseWriter, r *http.Request, removed string) {
 It closes every socket whose session the function accepts and reports how many. The session is the one the handshake read, decoded into the type you give `SetSession`; a socket with no session is never matched. The close is not a refusal: the browser's `subscribe` dials again within a second and each socket passes `CanSubscribe` again, with the session read again — so the rule still lives in one place, a socket that may keep its topic is back at once, and one that may not is refused for good. A handshake that was being checked while `Disconnect` ran is not let in on that answer either: it is closed the same way, and dials again. A `Disconnect` therefore costs every handshake in flight a second of delay and nothing more — one pass of checks per handshake, however often it is called. Called faster than a handshake takes, though, it lets nobody in until the calls stop: after a change that touches many people, call it once, with a function that accepts all of them, not once for each. Call it after the change is stored, never before: a socket that redials faster than the commit is judged by the old rows.
 
 A check that panics refuses — failing open would hand a private topic to whoever hits the panic — and its stack is logged once per process. `borgo.CanPublish` decides a browser's publish separately, per message, for the topic it names; without one, publishing follows `CanSubscribe` — a socket may publish to what it may hold. A refused message is dropped, the socket stays open, and the refusal is logged once per socket. Go's own `Push` is never asked: it is your code publishing. And a subscriber cannot tell the two apart: a browser's publish reaches the others as the same `{event, data}` a `Push` would, so without a `CanPublish` any socket a topic admits may emit any event name declared for it, typed or not, with whatever data it likes — the type map is a compile-time promise about your code, not a wire check.
+
+`CanPublish` answers yes or no; it cannot make a message true. A socket allowed to publish `typing` can publish it under anybody's name, and the only way round that used to be a `POST` that Go turned into a `Push`. `borgo.OnPublish` registers a stamp instead: every message a browser publishes passes through it after `CanPublish`, and what it returns is what the subscribers receive.
+
+```go
+type Typing struct {
+	Username string `json:"username"`
+}
+
+func init() {
+	borgo.OnPublish(func(r *http.Request, topic, event string, _ json.RawMessage) (json.RawMessage, bool) {
+		me, ok := borgo.GetSession[Me](r)
+		if !ok || event != "typing" {
+			return nil, false
+		}
+		data, err := json.Marshal(Typing{Username: me.Username})
+		return data, err == nil
+	})
+}
+```
+
+The browser's own data is handed to the stamp and relayed only if the stamp returns it; `false` drops the message and keeps the socket. A stamp is a list of what browsers may say: the one above lets `typing` through with the server's word on who sent it, and nothing else. What it returns must be JSON a message can carry — anything else is dropped and logged once per socket, as is a stamp that panics, since a message nobody vouched for should reach nobody. `Push` is never stamped.
 
 Without a `CanSubscribe`, `borgo dev` leaves every topic open to every socket and prints so at startup; `borgo start` refuses every subscription with `4403` and prints so too. A production relay with no rule is a relay with the wrong rule, and the one that fails loud is the one you notice before a visitor does.
 

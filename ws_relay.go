@@ -305,6 +305,10 @@ func (h *wsRelay) disconnect(match func(session json.RawMessage, topics []string
 	for c, m := range members {
 		if match(m.session, m.topics) {
 			c.close(wsCloseTryAgainLater, wsDialAgain)
+			// out of the relay now, not when the peer answers the close: a
+			// peer that never answers used to hold its topics, and its place
+			// in Subscribers, for the whole grace of a close
+			h.leave(c, m.topics)
 			n++
 		}
 	}
@@ -314,6 +318,10 @@ func (h *wsRelay) disconnect(match func(session json.RawMessage, topics []string
 func (h *wsRelay) leave(c *wsConn, topics []string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	// already gone: Disconnect took it out before its close finished
+	if _, joined := h.members[c]; !joined {
+		return
+	}
 	delete(h.members, c)
 	for _, topic := range topics {
 		subs := h.topics[topic]
@@ -413,7 +421,12 @@ func (h *wsRelay) fromClient(r *http.Request, topics []string, refusedOnce *atom
 		}
 		return
 	}
-	h.publish(topic, fields["event"], fields["data"])
+	// and what it says is the stamp's, when there is one
+	data, ok := stamped(r, topic, event, fields["event"], fields["data"], refusedOnce)
+	if !ok {
+		return
+	}
+	h.publish(topic, fields["event"], data)
 }
 
 // jsonString is a JSON string value, and not anything else that would decode

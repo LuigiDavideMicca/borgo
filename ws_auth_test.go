@@ -19,6 +19,7 @@ func resetTopicChecks(t *testing.T) {
 	reset := func() {
 		subscribeCheck.Store(nil)
 		publishCheck.Store(nil)
+		publishStamp.Store(nil)
 		// the stack of a panicking check is said once per process: once per
 		// test here, or the order of the tests would decide who sees it
 		topicCheckStackOnce.Delete("CanSubscribe")
