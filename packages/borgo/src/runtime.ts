@@ -727,7 +727,11 @@ export function mount({ createElement, hydrateRoot, routes, notFound }: MountOpt
       const to = linkTarget(anchor);
       if (!to) return;
       const samePage = to.pathname === location.pathname && to.search === location.search;
-      if (samePage && to.hash) return;
+      // a fragment of this page is the browser's to move to, the bare "#"
+      // included: its resolved address has no hash to tell it by, so it read
+      // as a link to the page itself, and every "#" - a menu toggle, a
+      // back-to-top - fetched the page's props again
+      if (samePage && (to.hash || anchor!.getAttribute("href")?.trim().startsWith("#"))) return;
 
       event.preventDefault();
       // a link to the current page refreshes it like the browser does: a pushed

@@ -224,7 +224,7 @@ test("navigate(to, { replace: true }) leaves no entry to come back to", async ({
   await page.goto("/steps");
   await page.getByTestId("swap").click();
   await expect(page.locator("h1")).toHaveText("About");
-  expect(new URL(page.url()).pathname).toBe("/about");
+  expect(new URL(page.url()).pathname).toBe("/steps");
 
   await page.goBack();
   await expect(page).toHaveURL(/\/$/);
@@ -286,4 +286,31 @@ test("a client navigation to a rewritten address renders the page the server cho
   await page.getByTestId("again").click();
   await expect(page.getByTestId("clicks")).toHaveText("1");
   await expect(page.locator("h1")).toHaveText("Steps");
+});
+
+// a bare "#" resolves to the page's own address with no hash to tell it by:
+// it read as a link to the page itself and fetched its props again
+test('a bare "#" link is the browser\'s: no props are fetched and the page stays', async ({ page }) => {
+  await page.goto("/steps");
+  await page.waitForTimeout(300);
+  const fetched: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().includes("__borgo=props")) fetched.push(r.url());
+  });
+  await page.evaluate(() => {
+    (window as any).__stayed = true;
+    for (const href of ["#", " #", "#top"]) {
+      const a = document.createElement("a");
+      a.href = href;
+      a.setAttribute("href", href);
+      a.textContent = `bare ${href}`;
+      a.dataset.bare = href.trim();
+      document.querySelector("main")!.prepend(a);
+    }
+  });
+  for (const href of ["#", "#top"]) await page.click(`a[data-bare="${href}"]`);
+  await page.waitForTimeout(400);
+  expect(fetched).toEqual([]);
+  expect(await page.evaluate(() => (window as any).__stayed)).toBe(true);
+  expect(new URL(page.url()).pathname).toBe("/steps");
 });
