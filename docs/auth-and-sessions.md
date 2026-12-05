@@ -91,6 +91,39 @@ func Middleware(next http.Handler) http.Handler {
 - **It signs with the current key.** After a [key rotation](deploy.md#rotating-the-session-key) the sessions in use move to the new key on their own, one renewal each.
 - **It has to run before the response starts**, since it sets a cookie. A session that cannot be written — no `SESSION_SECRET`, a cookie over 4 KB — is logged and reported as `false`.
 
+### A session that did not come in a cookie
+
+An api that scripts and other services call is opened with a token in a header, and its handlers are the ones your pages use: they ask `GetSession` who is calling. `borgo.WithSession` lets `api/middleware.go` answer that for a request it has authenticated its own way.
+
+```go
+// whose token the Authorization header carries: a lookup of your own,
+// against the hashes you keep
+func lookupToken(r *http.Request) (Me, bool) {
+	return Me{}, false
+}
+
+func Tokens(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			bot, found := lookupToken(r)
+			if !found {
+				http.Error(w, "unknown token", http.StatusUnauthorized)
+				return
+			}
+			// every handler behind reads bot from GetSession
+			r = borgo.WithSession(r, bot)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+```
+
+- **The claim is yours.** borgo checks no signature and does not ask `CheckSession`: call it only once you know who this is. Store a hash of each token, never the token, and compare in constant time.
+- **It is that request's alone.** No cookie is written, and the next request is asked again.
+- **It comes before the cookie.** A request that carries both a token and a session cookie is the token's.
+- **A token request needs no CSRF token.** The [check](#csrf-protection-for-actions-and-api-calls) is for requests a browser sends with cookies it attached by itself; a client that sends no cookie is not one of those.
+- **Use the type your handlers read.** The value is encoded as JSON and decoded by `GetSession[T]`, as a cookie's session is.
+
 ## Password hashing
 
 `borgo.DefaultHasher()` returns PBKDF2-HMAC-SHA256 with OWASP parameters (600,000 iterations, 16-byte random salt), from the standard library's `crypto/pbkdf2`. The choice, honestly: argon2id is the state of the art, but it lives in `golang.org/x/crypto`, and the Go runtime's zero-dependency guarantee is part of what borgo is. PBKDF2 at these parameters is an OWASP-recommended configuration and FIPS-approved; if your threat model wants argon2id, the hasher is one small interface away:

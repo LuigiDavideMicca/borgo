@@ -252,6 +252,10 @@ func GetSession[T any](r *http.Request) (T, bool) {
 // the same bytes GetSession would - without the render service ever holding
 // the key that made them trustworthy.
 func sessionData(r *http.Request) (json.RawMessage, bool) {
+	// what the app's middleware said of this request comes before any cookie
+	if data, as := sessionAs(r); as {
+		return data, data != nil
+	}
 	check := sessionCheck.Load()
 	if check == nil {
 		envelope, ok := verifiedEnvelope(r)
