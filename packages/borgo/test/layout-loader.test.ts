@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { planExport } from "../src/export";
-import { routeLoaders } from "../src/util";
+import { onceFor, routeLoaders } from "../src/util";
 import { LAYOUT_DATA, guardRoute, loadRoute, resolveHead, splitLayoutData, type LoaderContext, type Route } from "../src/router";
 
 const ctx = { params: { slug: "acme" } } as unknown as LoaderContext;
@@ -335,5 +335,78 @@ describe("routeLoaders, the wiring of a request to its loaders", () => {
     expect(await wired.runGuards(post(), route(seen), {})).toBeNull();
     expect(calls).toEqual([]);
     expect(await wired.runLoader(new Request("http://app.test/x"), route(undefined, undefined), {})).toEqual({});
+  });
+});
+
+// piazza's F29: the frame and the page need the same thing, and the loaders
+// of a route cannot hand each other anything
+describe("once, what the loaders of one request share", () => {
+  test("asked twice under a key, the work is done once and both get the same answer", async () => {
+    let fetched = 0;
+    const view = async (c: LoaderContext) =>
+      c.once("workspace", async () => {
+        fetched++;
+        await later(10, null);
+        return { name: "Acme", n: fetched };
+      });
+    const wired = routeLoaders({
+      apiUrl: "http://api.test/api",
+      serverError: null,
+      apiFor: () => ({}) as never,
+      sessionFor: () => null,
+      localsFor: () => ({}),
+    });
+    const framed = route(
+      async (c) => ({ title: (await view(c)).name }),
+      async (c) => ({ frame: await view(c) }),
+      async (c) => ({ inner: (await view(c)).n }),
+    );
+    const loaded = await wired.runLoader(new Request("http://app.test/x"), framed, {});
+    expect(fetched).toBe(1);
+    expect(loaded).toEqual({ title: "Acme", [LAYOUT_DATA]: [{ frame: { name: "Acme", n: 1 } }, { inner: 1 }] });
+    // the next request asks again: nothing is kept between two of them
+    await wired.runLoader(new Request("http://app.test/x"), framed, {});
+    expect(fetched).toBe(2);
+  });
+
+  test("keys are separate, and a page with no layout has it too", async () => {
+    const once = onceFor();
+    expect(await once("a", () => 1)).toBe(1);
+    expect(await once("b", () => 2)).toBe(2);
+    expect(await once("a", () => 3)).toBe(1);
+    const wired = routeLoaders({ apiUrl: "", serverError: null, apiFor: () => ({}) as never, sessionFor: () => null, localsFor: () => ({}) });
+    const alone = route(async (c) => ({ v: await c.once("k", () => "page") }));
+    expect(await wired.runLoader(new Request("http://app.test/x"), alone, {})).toEqual({ v: "page" });
+  });
+
+  test("a failure is everybody's who asked, also when it is thrown before the first await", async () => {
+    const once = onceFor();
+    let tried = 0;
+    const boom = () => {
+      tried++;
+      throw new Error("api down");
+    };
+    await expect(once("k", boom)).rejects.toThrow("api down");
+    await expect(once("k", boom)).rejects.toThrow("api down");
+    expect(tried).toBe(1);
+  });
+});
+
+// piazza's F30: a title that names the frame
+describe("head is told what the layouts loaded", () => {
+  test("beside the page's props, outermost first, null for a layout without a loader", () => {
+    const seen: unknown[] = [];
+    const head = resolveHead(
+      { default: Page, head: (props, context) => (seen.push(props, context), { title: `People · ${(context.layouts[1] as { name: string }).name}` }) },
+      { q: 1, [LAYOUT_DATA]: [null, { name: "Acme" }] },
+    );
+    expect(head).toEqual({ title: "People · Acme" });
+    expect(seen).toEqual([{ q: 1 }, { layouts: [null, { name: "Acme" }] }]);
+  });
+
+  test("a route with no layout data has an empty list, not undefined", () => {
+    let told: unknown;
+    resolveHead({ default: Page, head: (_props, context) => ((told = context), {}) }, { q: 1 });
+    expect(told).toEqual({ layouts: [] });
   });
 });

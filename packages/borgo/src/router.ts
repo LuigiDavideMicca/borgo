@@ -32,6 +32,15 @@ export type LoaderContext = {
   apiUrl: string;
   session: Session | null;
   locals: Locals;
+  // Asks once per request. The loaders of a route - every layout's and the
+  // page's - run side by side and cannot hand each other anything, and they
+  // often need the same thing: the workspace the frame shows is the one the
+  // page reads a role from. The first to ask under a key starts the work;
+  // whoever asks under the same key, while it runs or after, is given the
+  // same promise. A failure is everybody's who asked.
+  //
+  //   const view = await once("workspace", () => api("GET /api/w/{slug}", { params }));
+  once: <T>(key: string, load: () => T | Promise<T>) => Promise<T>;
 };
 export type ActionContext = {
   request: Request;
@@ -43,6 +52,12 @@ export type ActionContext = {
 };
 
 export type Head = { title?: string; meta?: Array<Record<string, string>> };
+
+// What a page's head function is told besides its own props: what the
+// layouts around it loaded, outermost first, null for one without a loader.
+// A title that names the frame - "People · Acme" - reads it here, without
+// the page's loader fetching the name again for the title alone.
+export type HeadContext = { layouts: Array<Record<string, unknown> | null> };
 
 export type HydrateMode = boolean | "visible";
 
@@ -57,7 +72,7 @@ export type PageModule = {
   default: ComponentType<any>;
   loader?: (ctx: LoaderContext) => Promise<Record<string, unknown> | Response>;
   action?: (ctx: ActionContext) => Promise<Response | Record<string, unknown>>;
-  head?: Head | ((props: Record<string, unknown>) => Head);
+  head?: Head | ((props: any, context: HeadContext) => Head);
   hydrate?: HydrateMode;
   // static export: a page with a loader opts in with `prerender = true`; a
   // dynamic route lists its param sets with prerenderPaths
@@ -293,9 +308,10 @@ export function matchRoute<R extends { pattern: string }>(pathname: string, rout
 }
 
 export function resolveHead(module: PageModule, props: Record<string, unknown>): Head {
-  // the page's head is told the page's props, as its component is
-  props = splitLayoutData(props).page;
-  const head = typeof module.head === "function" ? module.head(props) : module.head;
+  // the page's head is told the page's props, as its component is, and
+  // beside them what the layouts loaded
+  const { page, layouts } = splitLayoutData(props);
+  const head = typeof module.head === "function" ? module.head(page, { layouts }) : module.head;
   return head ?? {};
 }
 

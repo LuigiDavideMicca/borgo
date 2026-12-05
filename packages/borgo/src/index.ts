@@ -4,6 +4,7 @@
 export type {
   ActionContext,
   Head,
+  HeadContext,
   HydrateMode,
   LayoutModule,
   LayoutProps,

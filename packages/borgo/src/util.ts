@@ -1079,6 +1079,21 @@ export type RunLoaderFn = (
   onSetCookie?: (cookies: string[]) => void,
 ) => Promise<LoaderResult>;
 
+// What LoaderContext.once keeps for one run of a route's loaders: a promise
+// per key, started by whoever asked first. Wrapped in a then, so a load that
+// throws before its first await is a rejection like any other.
+export function onceFor(): LoaderContext["once"] {
+  const kept = new Map<string, Promise<unknown>>();
+  return <T>(key: string, load: () => T | Promise<T>) => {
+    let asked = kept.get(key);
+    if (!asked) {
+      asked = Promise.resolve().then(load);
+      kept.set(key, asked);
+    }
+    return asked as Promise<T>;
+  };
+}
+
 // The two ways a route's loaders are run for a request, wired to what the
 // request carries. Here and not inside serve(): which page is the error
 // page, and what a guard is handed to read, are decisions with a test.
@@ -1091,13 +1106,14 @@ export function routeLoaders(wiring: {
 }): { runLoader: RunLoaderFn; runGuards: NonNullable<ActionOptions["runGuards"]> } {
   const { apiUrl, serverError, apiFor, sessionFor, localsFor } = wiring;
   const framed = (route: Route) => route.layouts.some((layout) => layout.loader);
-  const context = (req: Request, asked: Request, params: Record<string, string>, onSetCookie?: (cookies: string[]) => void) => ({
+  const context = (req: Request, asked: Request, params: Record<string, string>, onSetCookie?: (cookies: string[]) => void): LoaderContext => ({
     request: asked,
     params,
     api: apiFor(asked, onSetCookie),
     apiUrl,
     session: sessionFor(req),
     locals: localsFor(req),
+    once: onceFor(),
   });
   return {
     runLoader: (req, route, params, onSetCookie) =>
