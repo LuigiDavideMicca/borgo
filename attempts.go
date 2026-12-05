@@ -163,6 +163,7 @@ func (l *attemptLimiter) refuseAttempt(w http.ResponseWriter, key string) bool {
 		return false
 	}
 	seconds := int(wait/time.Second) + 1
+	loginRefusals.Add(1)
 	w.Header().Set("Retry-After", strconv.Itoa(seconds))
 	writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many failed sign-in attempts from this address, retry in a moment"})
 	return true

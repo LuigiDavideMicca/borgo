@@ -190,6 +190,8 @@ func observeRequests(m *metrics, dev bool, watch observation, next http.Handler)
 		r = identify(w, r, watch.trusted)
 		r, label := withRouteLabel(r)
 		sw := &statusWriter{ResponseWriter: w}
+		inFlight.Add(1)
+		defer inFlight.Add(-1)
 		next.ServeHTTP(sw, r)
 		status := sw.status
 		if status == 0 {
@@ -216,11 +218,17 @@ type observation struct {
 	accessLog bool
 }
 
-// metricsHandler answers /metrics, out of the counters itself
-func metricsHandler(m *metrics) http.Handler {
+// metricsHandler answers /metrics, out of the counters itself, to whoever
+// mayReadMetrics lets read it; to anybody else there is no such page
+func metricsHandler(m *metrics, trusted []*net.IPNet) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !mayReadMetrics(r, trusted) {
+			http.NotFound(w, r)
+			return
+		}
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		fmt.Fprint(w, m.render(time.Now()))
+		fmt.Fprint(w, renderGauges())
 	})
 }

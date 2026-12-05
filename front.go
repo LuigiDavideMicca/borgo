@@ -488,7 +488,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 	health := frontHealthz(probe)
 	var metricsEndpoint http.Handler
 	if opts.metrics != nil {
-		metricsEndpoint = metricsHandler(opts.metrics)
+		metricsEndpoint = metricsHandler(opts.metrics, opts.trusted)
 	}
 
 	proxy := &httputil.ReverseProxy{
