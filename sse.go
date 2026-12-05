@@ -197,6 +197,8 @@ func SSE(w http.ResponseWriter, r *http.Request) (*SSEStream, error) {
 		sseStreams.refuse(w)
 		return nil, ErrTooManyStreams
 	}
+	// a stream is not a request in flight, and has no time to finish in
+	longLived(r)
 	// a stream outlives any server-wide read/write timeout; each write re-arms
 	// its own short deadline instead
 	rc := http.NewResponseController(w)

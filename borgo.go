@@ -575,6 +575,11 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 	if err != nil {
 		return err
 	}
+	guard, err := guardFromEnv()
+	if err != nil {
+		return err
+	}
+	apiGuard.Store(guard)
 	// the relay too: an api with no pages still has subscribers, on /ws of
 	// this port, and borgo.Push reaches them from here
 	relay, err := mountRelay(security)
@@ -643,6 +648,11 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	if err != nil {
 		return err
 	}
+	guard, err := guardFromEnv()
+	if err != nil {
+		return err
+	}
+	apiGuard.Store(guard)
 	trusted, err := trustedProxies()
 	if err != nil {
 		return err
@@ -875,6 +885,9 @@ func CheckEnv() error {
 	if _, err := listenAddr("0"); err != nil {
 		return err
 	}
+	if _, err := guardFromEnv(); err != nil {
+		return err
+	}
 	if _, err := loginAttemptCount(); err != nil {
 		return err
 	}
@@ -1021,7 +1034,7 @@ func apiOnlyHandler(security *securityConfig, maxBody int64, app *appMiddleware,
 			api.ServeHTTP(w, r)
 		})
 	}
-	guarded := security.middleware(progressDeadlines(limitBody(maxBody, withSessionOnce(withAppMiddleware(app, routed)))))
+	guarded := security.middleware(progressDeadlines(guardRequests(limitBody(maxBody, withSessionOnce(withAppMiddleware(app, routed))))))
 	// honoured only behind the internal key, which this shape has none of:
 	// dropped all the same, so the app reads the header the same way in
 	// both shapes - absent (found by the verifier of phase 7)

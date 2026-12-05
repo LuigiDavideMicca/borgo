@@ -89,6 +89,9 @@ func renderGauges() string {
 	gauge("borgo_event_streams", "event streams borgo.SSE holds", sseStreams.held.Load())
 	gauge("borgo_event_streams_max", "BORGO_MAX_STREAMS, 0 for no limit", sseStreams.max.Load())
 	counter("borgo_panics_total", "handlers that panicked and were answered 500", panicsTotal.Load())
+	gauge("borgo_api_requests_in_flight", "api requests counted against BORGO_MAX_INFLIGHT", guardServing.Load())
+	counter("borgo_overload_refusals_total", "api requests answered 503 past BORGO_MAX_INFLIGHT", overloadsTotal.Load())
+	counter("borgo_handler_timeouts_total", "handlers that ran past BORGO_HANDLER_TIMEOUT", timeoutsTotal.Load())
 	counter("borgo_login_refusals_total", "sign-ins answered 429 by the attempt limit", loginRefusals.Load())
 	gauge("borgo_go_goroutines", "goroutines in the process", int64(runtime.NumGoroutine()))
 	var mem runtime.MemStats

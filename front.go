@@ -459,7 +459,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 	if opts.csrf {
 		api = csrfMiddleware(api)
 	}
-	api = limitBody(opts.maxBody, api)
+	api = guardRequests(limitBody(opts.maxBody, api))
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	// one host, many concurrent pages: the default of two idle connections
 	// per host would open a socket per request under any load
