@@ -13,6 +13,13 @@ const staticPage = join(appDir, "pages", "exp-static.tsx");
 const dataPage = join(appDir, "pages", "exp-data.tsx");
 const dynDir = join(appDir, "pages", "exp-dyn");
 const dynPage = join(dynDir, "[id].tsx");
+// the example's middleware.ts names /ramble, an address with no page, for
+// e2e/nav.e2e.ts. A matcher that reaches an address no page answers is one
+// that may run where 404.html would be served, and export then leaves
+// 404.html out, as it should. This spec is about an app whose guard names
+// pages only, so it takes that entry out for the export and puts it back.
+const middlewareFile = join(appDir, "middleware.ts");
+let middlewareWas: string | null = null;
 
 const freePort = () =>
   new Promise<number>((resolve, reject) => {
@@ -90,6 +97,11 @@ test.beforeAll(async () => {
     ].join("\n"),
   );
 
+  middlewareWas = readFileSync(middlewareFile, "utf8");
+  const pagesOnly = middlewareWas.replace(', "/ramble"]', "]");
+  expect(pagesOnly, "the matcher no longer ends with /ramble: update this spec").not.toBe(middlewareWas);
+  writeFileSync(middlewareFile, pagesOnly);
+
   const result = spawnSync("bun", [cli, "export"], {
     cwd: appDir,
     shell: process.platform === "win32",
@@ -128,6 +140,7 @@ test.beforeAll(async () => {
 test.afterAll(async () => {
   statik?.closeAllConnections();
   await new Promise((resolve) => statik?.close(resolve));
+  if (middlewareWas !== null) writeFileSync(middlewareFile, middlewareWas);
   for (const f of [staticPage, dataPage]) rmSync(f, { force: true });
   rmSync(dynDir, { recursive: true, force: true });
   rmSync(join(appDir, "e2e-export.db"), { force: true });
