@@ -86,7 +86,7 @@ describe("render mode is wired where it must be", () => {
   });
 
   test("render mode binds loopback, not every interface", () => {
-    expect(server).toContain('const hostname = render ? "127.0.0.1" : undefined;');
+    expect(server).toContain('const hostname = render ? "127.0.0.1" : process.env.BORGO_HOST || undefined;');
     expect(server).toContain("...(hostname ? { hostname } : {}),");
   });
 

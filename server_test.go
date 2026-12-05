@@ -24,6 +24,7 @@ import (
 )
 
 func TestServerConfigDefaults(t *testing.T) {
+	t.Setenv("BORGO_HOST", "") // the default is what this pins
 	srv, err := newServer("3501", http.NewServeMux())
 	if err != nil {
 		t.Fatal(err)
@@ -655,7 +656,7 @@ func TestServeContextReturnsAndReleasesPort(t *testing.T) {
 	// the port is free again: the whole point of returning. It must be the
 	// same wildcard address the server binds - windows grants a loopback bind
 	// next to a live wildcard one, which would make this assertion vacuous
-	ln, err := net.Listen("tcp", ":"+port)
+	ln, err := net.Listen("tcp", "127.0.0.1:"+port)
 	if err != nil {
 		t.Fatalf("port %s still held after ServeContext returned: %v", port, err)
 	}
@@ -687,7 +688,7 @@ func TestServeContextReturnsListenerErrors(t *testing.T) {
 	// address the server asks for - windows happily grants a wildcard bind
 	// next to a loopback-specific one
 	port := freePort(t)
-	ln, err := net.Listen("tcp", ":"+port)
+	ln, err := net.Listen("tcp", "127.0.0.1:"+port)
 	if err != nil {
 		t.Skipf("could not hold :%s to create the conflict: %v", port, err)
 	}
@@ -816,7 +817,7 @@ func TestServeContextRefusesAnAlreadyDeadParent(t *testing.T) {
 	t.Setenv("BORGO_PARENT_PID", strconv.Itoa(exitedChildPID(t)))
 
 	refusal(t, "has already exited")
-	ln, lnErr := net.Listen("tcp", ":"+port)
+	ln, lnErr := net.Listen("tcp", "127.0.0.1:"+port)
 	if lnErr != nil {
 		t.Fatalf("port %s left bound by a run that refused to start: %v", port, lnErr)
 	}
@@ -855,7 +856,7 @@ func TestServeContextStillValidatesTimeouts(t *testing.T) {
 	t.Setenv("API_PORT", port)
 
 	refusal(t, "BORGO_IDLE_TIMEOUT")
-	ln, lnErr := net.Listen("tcp", ":"+port)
+	ln, lnErr := net.Listen("tcp", "127.0.0.1:"+port)
 	if lnErr != nil {
 		t.Fatalf("port %s left bound by a run that refused to start: %v", port, lnErr)
 	}
@@ -972,7 +973,7 @@ func TestAFailedRunDoesNotTakeOverTheLiveRunsStreams(t *testing.T) {
 	// the overlapping run: hold its port so it cannot bind, exactly as a
 	// restart racing the instance it replaces
 	busy := freePort(t)
-	ln, err := net.Listen("tcp", ":"+busy)
+	ln, err := net.Listen("tcp", "127.0.0.1:"+busy)
 	if err != nil {
 		t.Skipf("could not hold :%s to create the conflict: %v", busy, err)
 	}
@@ -1079,7 +1080,7 @@ func TestServeContextRefusesAShortSecretWithoutExiting(t *testing.T) {
 
 	refusal(t, "SESSION_SECRET")
 	// and it refused before binding, so the caller can fix the env and retry
-	ln, lnErr := net.Listen("tcp", ":"+port)
+	ln, lnErr := net.Listen("tcp", "127.0.0.1:"+port)
 	if lnErr != nil {
 		t.Fatalf("port %s left bound by a run that refused to start: %v", port, lnErr)
 	}
@@ -1409,6 +1410,7 @@ func TestAnExportsApiListensOnLoopbackAlone(t *testing.T) {
 }
 
 func TestApiOnlyAddr(t *testing.T) {
+	t.Setenv("BORGO_HOST", "") // the default is what this pins
 	for _, c := range []struct{ env, want string }{
 		{"", ":3501"},
 		{"1", "127.0.0.1:3501"},

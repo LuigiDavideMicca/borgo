@@ -362,7 +362,8 @@ export async function serve({
   // refused by a listener bound to the v4 address
   const render = switches.render;
   const port = render ? switches.renderPort : Number(process.env.PORT || 3000);
-  const hostname = render ? "127.0.0.1" : undefined;
+  // BORGO_HOST, as the go front reads it: the interface the public port is on
+  const hostname = render ? "127.0.0.1" : process.env.BORGO_HOST || undefined;
   const api =
     process.env.API_URL ||
     `http://${render ? "127.0.0.1" : "localhost"}:${process.env.API_PORT || 3501}`;

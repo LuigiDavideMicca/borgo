@@ -63,6 +63,9 @@ export default defineConfig({
       // explicit rather than left to `borgo start`'s re-exec default, so the
       // production build under test is served without an extra supervisor hop
       NODE_ENV: "production",
+      // loopback only: nothing outside this machine is meant to reach a
+      // server under test, and on Windows it spares a firewall prompt
+      BORGO_HOST: "127.0.0.1",
       PORT: "3400",
       API_PORT: "3901",
       DB_PATH: "e2e-prod.db",

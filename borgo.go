@@ -449,8 +449,12 @@ func newServer(port string, handler http.Handler) (*http.Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	addr, err := listenAddr(port)
+	if err != nil {
+		return nil, err
+	}
 	return &http.Server{
-		Addr:              ":" + port,
+		Addr:              addr,
 		Handler:           handler,
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,
@@ -868,6 +872,9 @@ func CheckEnv() error {
 	if _, err := sessionSecure(); err != nil {
 		return err
 	}
+	if _, err := listenAddr("0"); err != nil {
+		return err
+	}
 	if _, err := loginAttemptCount(); err != nil {
 		return err
 	}
@@ -986,7 +993,7 @@ func printFrontStartup(patterns []string, publicPort, internalAddr string, rende
 func apiOnlyAddr(port string) (string, error) {
 	v := os.Getenv("BORGO_API_LOOPBACK")
 	if v == "" {
-		return ":" + port, nil
+		return listenAddr(port)
 	}
 	loopback, err := strconv.ParseBool(v)
 	if err != nil {
@@ -995,7 +1002,7 @@ func apiOnlyAddr(port string) (string, error) {
 	if loopback {
 		return "127.0.0.1:" + port, nil
 	}
-	return ":" + port, nil
+	return listenAddr(port)
 }
 
 // apiOnlyHandler is the public port of an api with no pages: the protections
