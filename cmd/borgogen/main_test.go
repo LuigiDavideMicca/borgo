@@ -1625,6 +1625,13 @@ func TestResponsesBeyondTheHopCapWarn(t *testing.T) {
 	typechecks(t, types)
 }
 
+// BindValid decodes as Bind does: the form it reads is the route's request
+func TestBindValidIsARequestTypeLikeBind(t *testing.T) {
+	types := generate(t, "bindvalid")
+	wants(t, types, `"POST /api/orders": { response: Placed; request: Order$Request };`)
+	typechecks(t, types)
+}
+
 // piazza's F25: the routes mounted on borgo.Auth's own handlers came out
 // `response: unknown`, because Principal returns any. What it returns is in
 // the source: read from the Auth's literal, the route has a type; where the

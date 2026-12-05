@@ -191,6 +191,11 @@ func BindMax[T any](r *http.Request, limit int64) (T, error) {
 // BindError answers a Bind error: 413 when the body exceeded the limit,
 // 415 for a non-JSON content type, 400 for anything else, as JSON.
 func BindError(w http.ResponseWriter, err error) {
+	// what a form said of itself, through BindValid: its fields, or its own
+	// status and body
+	if writeValidation(w, err) {
+		return
+	}
 	status := bindErrorStatus(err)
 	if status == http.StatusInternalServerError {
 		// the app's mistake, already logged with the field named: the client

@@ -484,7 +484,9 @@ func Signup[U any, S SignupForm](a *Auth[U], register func(ctx context.Context, 
 		// was skipped without a word (found by the verifier of this step)
 		if v, ok := any(&form).(interface{ Validate() error }); ok {
 			if err := v.Validate(); err != nil {
-				writeRefusal(w, err, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				if !writeValidation(w, err) {
+					writeRefusal(w, err, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				}
 				return
 			}
 		}

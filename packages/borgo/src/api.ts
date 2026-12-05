@@ -108,6 +108,24 @@ export class ApiError extends Error {
       return undefined;
     }
   }
+
+  /**
+   * The fields a form was refused for, each with what is wrong with it: what
+   * a handler answered with borgo.Invalid, a 422 `{error, fields}`. Empty
+   * for any other refusal, so a form reads `error.fields().email` without
+   * asking first what kind of error it holds.
+   */
+  fields(): Record<string, string> {
+    const body = this.json();
+    if (typeof body !== "object" || body === null) return {};
+    const fields = (body as { fields?: unknown }).fields;
+    if (typeof fields !== "object" || fields === null || Array.isArray(fields)) return {};
+    const out: Record<string, string> = {};
+    for (const [name, said] of Object.entries(fields)) {
+      if (typeof said === "string") out[name] = said;
+    }
+    return out;
+  }
 }
 
 // an api that fails can answer with megabytes (a go panic dump, an html error

@@ -1995,7 +1995,7 @@ func (g *tsGen) bridgeTypes(pkg *packages.Package, decls map[*types.Func]*ast.Fu
 				return true
 			}
 			switch name, sel := borgoFunc(pkg.TypesInfo, call); name {
-			case "JSON", "Bind", "BindMax", "BindMultipart", "BindMultipartMax":
+			case "JSON", "Bind", "BindValid", "BindMax", "BindMultipart", "BindMultipartMax":
 				if inst, ok := pkg.TypesInfo.Instances[sel]; ok && inst.TypeArgs.Len() == 1 {
 					if strings.HasPrefix(name, "BindMultipart") {
 						g.multipart = true

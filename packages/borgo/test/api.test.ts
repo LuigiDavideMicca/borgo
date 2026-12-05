@@ -388,3 +388,20 @@ test("an empty rest is sent, null and prototype names are missing params", async
   await expect(untyped("GET /api/t/{constructor}", { params: {} })).rejects.toThrow('missing param "constructor"');
   await expect(untyped("GET /api/t/{toString}")).rejects.toThrow('missing param "toString"');
 });
+
+describe("ApiError.fields", () => {
+  const refused = (body: string) => new ApiError(422, body, "POST /api/orders");
+  test("reads the fields a handler named with borgo.Invalid", () => {
+    expect(refused('{"error":"some fields are not acceptable","fields":{"email":"not an address","seats":"at least one"}}').fields()).toEqual({
+      email: "not an address",
+      seats: "at least one",
+    });
+  });
+  test("is empty for any other refusal, so a form asks without checking first", () => {
+    expect(refused('{"error":"that name is taken","field":"name"}').fields()).toEqual({});
+    expect(refused("<html>bad gateway</html>").fields()).toEqual({});
+    expect(refused('{"fields":["a","b"]}').fields()).toEqual({});
+    expect(refused('{"fields":{"email":7,"seats":"x"}}').fields()).toEqual({ seats: "x" });
+    expect(refused("null").fields()).toEqual({});
+  });
+});
