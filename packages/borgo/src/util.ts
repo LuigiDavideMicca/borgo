@@ -63,6 +63,8 @@ const STATIC_SECURITY = [
   ["X-Content-Type-Options", "nosniff"],
   ["Referrer-Policy", "strict-origin-when-cross-origin"],
   ["X-Frame-Options", "DENY"],
+  // security.go's, with its reason
+  ["Cross-Origin-Opener-Policy", "same-origin-allow-popups"],
 ] as const;
 
 export type Security = {

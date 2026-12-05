@@ -30,6 +30,10 @@ var staticSecurity = [...][2]string{
 	{"X-Content-Type-Options", "nosniff"},
 	{"Referrer-Policy", "strict-origin-when-cross-origin"},
 	{"X-Frame-Options", "DENY"},
+	// a page another origin opened, or opens, shares no window handle with
+	// it; allow-popups, because same-origin would cut the popup an OAuth
+	// sign-in opens off from the page that is waiting for it
+	{"Cross-Origin-Opener-Policy", "same-origin-allow-popups"},
 }
 
 // a boolean spelling is the switch and never a policy: `false` must not ship
@@ -49,6 +53,12 @@ type securityConfig struct {
 	// SESSION_SECURE says the site is served over https: the one fact borgo
 	// is told about the scheme, and what Strict-Transport-Security needs
 	hsts bool
+	// what Strict-Transport-Security says when it is sent
+	hstsValue string
+	// BORGO_PERMISSIONS_POLICY: sent as it is written, "" for none. No
+	// default: which browser features an app uses is the app's to say, and
+	// a guess would turn a camera or a map off in somebody's product
+	permissions string
 }
 
 // a year, and this host alone: includeSubDomains and preload are promises
@@ -116,7 +126,29 @@ func securityFromEnv() (*securityConfig, error) {
 	}
 	// a SESSION_SECURE that does not parse is refused where sessions read it
 	secure, _ := sessionSecure()
-	cfg := &securityConfig{enabled: true, hsts: secure}
+	cfg := &securityConfig{enabled: true, hsts: secure, hstsValue: hstsValue}
+	// BORGO_HSTS says it apart from the cookies: off behind a proxy that
+	// sends its own, on where https ends before a SESSION_SECURE nobody set,
+	// or the whole value - includeSubDomains, preload - when the operator
+	// can promise it for the names involved
+	if v := os.Getenv("BORGO_HSTS"); v != "" {
+		if err := envTextRefusal("BORGO_HSTS", v); err != nil {
+			return nil, err
+		}
+		if on, err := strconv.ParseBool(v); err == nil {
+			cfg.hsts = on
+		} else if strings.HasPrefix(strings.ToLower(v), "max-age=") {
+			cfg.hsts, cfg.hstsValue = true, v
+		} else {
+			return nil, fmt.Errorf(`borgo: BORGO_HSTS: invalid value %q (want "1" or "0", or the header's own value starting with max-age=; unset follows SESSION_SECURE)`, v)
+		}
+	}
+	if v := os.Getenv("BORGO_PERMISSIONS_POLICY"); v != "" {
+		if err := envTextRefusal("BORGO_PERMISSIONS_POLICY", v); err != nil {
+			return nil, err
+		}
+		cfg.permissions = v
+	}
 	if enabled {
 		cfg.csp = strings.ReplaceAll(policy, "{nonce}", "")
 	}
@@ -138,7 +170,10 @@ func (c *securityConfig) apply(h http.Header) {
 	// deployment said the cookies are Secure: the first visit over https is
 	// then the last one a downgrade can intercept
 	if c.hsts && h.Get("Strict-Transport-Security") == "" {
-		h.Set("Strict-Transport-Security", hstsValue)
+		h.Set("Strict-Transport-Security", c.hstsValue)
+	}
+	if c.permissions != "" && h.Get("Permissions-Policy") == "" {
+		h.Set("Permissions-Policy", c.permissions)
 	}
 	if c.csp == "" || h.Get("Content-Security-Policy") != "" {
 		return

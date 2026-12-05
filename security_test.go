@@ -184,3 +184,53 @@ func TestStrictTransportSecurityFollowsSessionSecure(t *testing.T) {
 		t.Errorf("BORGO_SECURITY_HEADERS=0 still sent %q", got)
 	}
 }
+
+// HSTS said apart from the cookies, and a Permissions-Policy of the app's own
+func TestHstsAndPermissionsPolicyAreTheOperatorsToSay(t *testing.T) {
+	t.Setenv("BORGO_SECURITY_HEADERS", "")
+	t.Setenv("BORGO_CSP", "")
+	headers := func() http.Header {
+		t.Helper()
+		cfg, err := securityFromEnv()
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		cfg.middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			JSON(w, 200, map[string]string{"ok": "yes"})
+		})).ServeHTTP(w, httptest.NewRequest("GET", "/api/x", nil))
+		return w.Header()
+	}
+	for _, c := range []struct{ secure, hsts, want string }{
+		{"1", "0", ""},                // the proxy sends its own
+		{"", "1", "max-age=31536000"}, // https ends before borgo, cookies not told
+		{"", "max-age=63072000; includeSubDomains; preload", "max-age=63072000; includeSubDomains; preload"},
+		{"1", "", "max-age=31536000"}, // unset: as before
+		{"", "", ""},
+	} {
+		t.Setenv("SESSION_SECURE", c.secure)
+		t.Setenv("BORGO_HSTS", c.hsts)
+		if got := headers().Get("Strict-Transport-Security"); got != c.want {
+			t.Errorf("SESSION_SECURE=%q BORGO_HSTS=%q: %q, want %q", c.secure, c.hsts, got, c.want)
+		}
+	}
+	for _, bad := range []string{"yes please", "includeSubDomains", "max-age=1\r\nX-Evil: 1"} {
+		t.Setenv("BORGO_HSTS", bad)
+		if _, err := securityFromEnv(); err == nil {
+			t.Errorf("BORGO_HSTS=%q was accepted", bad)
+		}
+	}
+	t.Setenv("BORGO_HSTS", "")
+
+	if got := headers(); got.Get("Permissions-Policy") != "" || got.Get("Cross-Origin-Opener-Policy") != "same-origin-allow-popups" {
+		t.Errorf("unset: Permissions-Policy %q (want none), COOP %q", got.Get("Permissions-Policy"), got.Get("Cross-Origin-Opener-Policy"))
+	}
+	t.Setenv("BORGO_PERMISSIONS_POLICY", "camera=(), microphone=(), geolocation=(self)")
+	if got := headers().Get("Permissions-Policy"); got != "camera=(), microphone=(), geolocation=(self)" {
+		t.Errorf("Permissions-Policy: %q", got)
+	}
+	t.Setenv("BORGO_PERMISSIONS_POLICY", "camera=()\r\nX-Evil: 1")
+	if _, err := securityFromEnv(); err == nil {
+		t.Error("a Permissions-Policy with a line break was accepted")
+	}
+}
