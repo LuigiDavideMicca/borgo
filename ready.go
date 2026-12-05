@@ -89,6 +89,9 @@ func flyCheck(c readyCheck) *readyFlight {
 	}
 	f := &readyFlight{done: make(chan struct{})}
 	readyFlights.in[c.name] = f
+	// read here, by the probe that starts the run, and not by the run: it may
+	// begin after the probe has gone
+	timeout := readyCheckTimeout
 	go func() {
 		defer func() {
 			if v := recover(); v != nil {
@@ -101,7 +104,7 @@ func flyCheck(c readyCheck) *readyFlight {
 			close(f.done)
 		}()
 		// its own time, not a probe's: the probe that started it may leave
-		ctx, cancel := context.WithTimeout(context.Background(), readyCheckTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 		f.err = c.check(ctx)
 	}()
