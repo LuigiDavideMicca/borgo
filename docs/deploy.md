@@ -33,7 +33,7 @@ Every scaffolded app ships a multi-stage `Dockerfile` and a `docker-compose.yml`
 docker compose up -d
 ```
 
-The builder image compiles the Go binary (static, `CGO_ENABLED=0`) and the client assets; the runtime image is `oven/bun:slim` with the app sources the SSR server needs, production `node_modules`, and `dist/`. `NODE_ENV` and `BUN_CONFIG_MAX_HTTP_REQUESTS` are set in the Dockerfile, so the compose file carries only what the *app* needs.
+The builder image compiles the Go binary (static, `CGO_ENABLED=0`) and the client assets; the runtime image is `oven/bun:1.4-slim` with the app sources the SSR server needs, production `node_modules`, and `dist/`. `NODE_ENV` and `BUN_CONFIG_MAX_HTTP_REQUESTS` are set in the Dockerfile, so the compose file carries only what the *app* needs.
 
 Two of those are worth setting deliberately, because the failure modes are quiet:
 
@@ -50,11 +50,11 @@ The image never sees `.env` - `.dockerignore` keeps it out, on purpose. So a `BO
 
 `borgo deploy init compose` writes neither of those on spec. It reads your `.env` first, and only writes the `SESSION_SECRET` line when the app *already* has a usable key there — as the required form above, interpolated by compose from that same `.env`, which the image itself never receives (`.dockerignore` excludes it). An app that signs nothing gets no line at all, because a line the app does not need is a line that overrides the key it does: a real environment variable beats `.env` in bun, so a stub here silently invalidates every session the app ever issued. The `DB_PATH` and volume block is written **commented out** unless the app has `db/migrations/`, the way the `full` template keeps its database: a mount docker creates root-owned is a permission error waiting for the first app that uses it, so it is written live only for an app that has something to keep. The scaffolded `Dockerfile` already creates `/data` owned by the image's user, and `/data/uploads` inside it for [`borgo.Uploads`](typed-bridge.md#storing-and-serving-borgouploads), so uncommenting the block is the whole change when you do have something to store. Mount a volume at one of those two: docker gives a named volume the owner of the directory it lands on, and one mounted at a path the image does not have is created root-owned, where the app cannot write. The scaffolded templates match: `base` and `minimal` have neither a database nor sessions and their compose files say so, and `full` signs sessions and keeps users and notes in SQLite, so its compose file requires `SESSION_SECRET` — reading the random one `create-borgo` wrote into `.env` — and puts the database on a volume at `/data` (`DB_PATH=/data/app.db`); see [the database](database.md).
 
-The two ways `SESSION_SECRET` can be wrong fail in opposite directions, and only one of them is loud. **Missing** is the quietest failure on this page: the Go server boots, `/healthz` is green, and only session routes fail — closed, never open, so nothing forges against the absent key. **Set but shorter than 32 bytes** is the reverse: `borgo.Serve` refuses to start at all, so the container restart-loops with the reason on stdout. See [cookies and sessions](security.md#cookies-and-sessions).
+The two ways `SESSION_SECRET` can be wrong fail in opposite directions, and only one of them is loud. **Missing** is the quietest failure on this page: the Go server boots, `/healthz` is green, and only session routes fail — closed, never open, so nothing forges against the absent key. **Set but shorter than 32 bytes** is the reverse: `borgo.Serve` refuses to start at all, so the container restart-loops with the reason on stderr. See [cookies and sessions](security.md#cookies-and-sessions).
 
 ## Two containers? Not yet
 
-The two halves cannot be split across containers or hosts in 0.30. The render service binds loopback and answers only requests carrying the boot key the front minted, which is the property that lets it skip verifying anything for itself; reaching it from another container would mean a key on the wire, a listener on a routable address, and a deployment shape that has been neither designed nor tested. `borgo start --front-only`, which used to run the Bun front against a remote API, refuses with that explanation rather than starting a renderer nothing can reach.
+The two halves cannot be split across containers or hosts. The render service binds loopback and answers only requests carrying the boot key the front minted, which is the property that lets it skip verifying anything for itself; reaching it from another container would mean a key on the wire, a listener on a routable address, and a deployment shape that has been neither designed nor tested. `borgo start --front-only`, which used to run the Bun front against a remote API, refuses with that explanation rather than starting a renderer nothing can reach.
 
 So one container runs both, as the generated `Dockerfile` and compose file do. Scale by running more of them behind your reverse proxy, each with its own public port; nothing in a borgo process is shared between instances anyway — the SSE hub, the topic relay and the page cache are per-process, which the [realtime](realtime.md#honest-limits) page states as a limit in its own right. Sessions are signed cookies, so they work on any instance. [More than one instance](more-than-one-instance.md) goes through each of those, and what an app does about it.
 
@@ -198,13 +198,15 @@ WorkingDirectory=/srv/my-app
 ExecStart=/usr/local/bin/bun run start
 Environment=NODE_ENV=production
 Environment=PORT=3000
+# the api's listener, loopback-only: the render service beside it calls
+# this for every loader. Set it to keep it off a port something else wants
 Environment=API_PORT=3501
 # secrets stay in the app's gitignored .env and never in this file. the
 # leading dash tolerates its absence; what the file sets wins over the
 # Environment= lines above, which is why the ports come from it too.
 EnvironmentFile=-/srv/my-app/.env
-# bun's outbound fetch pool defaults to 256, which ceilings concurrent
-# proxied requests - event streams above all - see docs/realtime.md
+# bun's outbound fetch pool defaults to 256 and is fixed at boot: it
+# ceilings how many loader calls the render service can have in flight
 Environment=BUN_CONFIG_MAX_HTTP_REQUESTS=16384
 Restart=on-failure
 User=www-data
@@ -417,13 +419,13 @@ These are borgo's own variables. Your application's variables get the same disci
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `PORT` | `3000` | the public port, bound by the go binary — the only port a browser reaches |
-| `API_PORT` | `3501` | the api's internal listener, on `127.0.0.1` alone, for loaders and form actions (an api-only app, with no render service, answers on it on every interface); a value that is not 0-65535 is refused before the server binds |
+| `API_PORT` | `3501` | the api's internal listener, on `127.0.0.1` alone, for loaders and form actions (an api-only app, with no render service, answers on it on every interface, or on the one `BORGO_HOST` names); a value that is not 0-65535 is refused before the server binds |
 | `API_URL` | `http://127.0.0.1:$API_PORT` | where the render service reaches the api |
 | `BORGO_RENDER_URL` | set by `borgo start` | the render service the front forwards pages to. Setting it is what makes the binary a front; unset, it is an api alone on its single listener |
 | `BORGO_RENDER_PORT` | a free port | the loopback port the render service binds. Unset, `borgo start` picks a free one at boot and configures both halves from it; set, a port that already answers on `127.0.0.1` refuses the boot |
 | `BORGO_INTERNAL_KEY` | minted per boot | the key that authorises the front's requests to the render service, 32 bytes minimum. Normally never set by hand: the CLI mints one per boot for both halves. A render service without a usable one refuses to boot |
 | `BORGO_TRUSTED_PROXIES` | loopback and the private ranges | CIDRs or addresses whose `X-Forwarded-For` and `X-Forwarded-Proto` are believed. Behind nginx or Caddy, set it to your proxy — a TLS terminator whose `X-Forwarded-Proto` is not trusted has every websocket origin compared against `http`. The default is what makes the recipes on this page work unconfigured, and on a shared private network it lets any peer that can reach the port forge the client address in your logs; `none` trusts nobody |
-| `SESSION_SECRET` | unset | HMAC key for signed-cookie sessions, **32 bytes minimum**. Unset warns and boots anyway — session routes then fail per request, closed in both directions. Set but shorter than 32 is fatal at startup: `borgo.Serve` refuses to bind |
+| `SESSION_SECRET` | unset | HMAC key for signed-cookie sessions, **32 bytes minimum**. Unset boots anyway, and warns once at the first session use — session routes then fail per request, closed in both directions. Set but shorter than 32 is fatal at startup: `borgo.Serve` refuses to bind |
 | `SESSION_SECRET_PREVIOUS` | unset | the keys that signed before `SESSION_SECRET`, comma separated: a session one of them signed is still read, and none of them signs. A key shorter than 32 bytes is refused at startup, by its position in the list — see [rotating the session key](#rotating-the-session-key) |
 | `SESSION_SECURE` | unset | `1`/`true` adds `Secure` to the session and csrf cookies; `0`/`false` and unset do not. A value that is neither is refused at startup by both halves, rather than read as "not secure" |
 | `BORGO_CSRF` | unset | `0` disables both csrf checks (form actions on the render service, unsafe `/api/*` requests on the front), `1` forces them in dev |
@@ -434,7 +436,7 @@ These are borgo's own variables. Your application's variables get the same disci
 | `BORGO_HOST` | every interface | the IP address the public port listens on; `127.0.0.1` for this machine alone. A host name, or anything else that is not an IP address, is refused at startup |
 | `BORGO_CACHE_DIR` | `.borgo/cache/html` | where [cached pages](pages-and-routing.md#cached-pages) persist across restarts. The front owns the cache; swept at boot when the build changed |
 | `BORGO_SECURITY_HEADERS` | unset | `0` drops the security headers *and* the CSP — see [security](security.md#changing-the-policy) |
-| `BORGO_CSP` | unset | `0` drops the CSP alone; any other value replaces the policy, with `{nonce}` substituted per request |
+| `BORGO_CSP` | unset | `0` drops the CSP alone and `1` keeps borgo's own; any other value replaces the policy, with `{nonce}` substituted per request. A single bare word is refused at startup |
 | `BORGO_HSTS` | follows `SESSION_SECURE` | `0`/`false` never sends `Strict-Transport-Security`; `1`/`true` sends `max-age=31536000` even without `SESSION_SECURE`; the header's own value, `max-age=<seconds>` with `; includeSubDomains` and `; preload` if wanted, is sent as written. Anything else is refused at startup — see [security](security.md#security-headers) |
 | `BORGO_PERMISSIONS_POLICY` | unset | sent as written in a `Permissions-Policy` header on every response that carries none. Unset, no such header. A control character in the value is refused at startup |
 | `BORGO_MAX_BODY` | `33554432` (32 MB) | most either half will read of a request body, in bytes, counted as it arrives; `0` means no limit |
@@ -466,7 +468,7 @@ Four more exist for the build, not the runtime: `BORGO_SOURCEMAP=1` asks a produ
 
 `borgo start` exits with the Go binary it launched, the Go binary exits when `borgo start` does, and both exit if their launcher dies — a force-killed deploy script cannot leave a process holding port 3000. One gap is Bun's own: a `SIGTERM` that lands in the first few tens of milliseconds, before Bun has run any of `borgo start`, ends it with the default 143 and no Go binary to stop — none was launched yet.
 
-**A rebuild is not a redeploy: restart the process after one.** `borgo start` resolves the document and the built asset names *once, at boot* — `index.html` is read into the shell it serves and the hashed filenames come from the record that build wrote — and neither is consulted again. Run `bun run build` (or `borgo build`) while a `borgo start` is live and the running process keeps serving the old document, naming chunks the finished build has already swept from `public/assets`; the new bytes are on disk and nothing is using them. Restart it and the boot reads both afresh. The reverse case is handled for you: a `borgo start` that finds no route manifest, or one of the three entry names missing from `public/assets`, builds before it serves and prints on stdout the cause it verified and how long the build took. So does one that finds assets left by `borgo dev` or `borgo export`, which are unfit to serve for different reasons. What it does *not* check is every chunk the record names — a `public/assets` that lost a file other than the three entries boots silently.
+**A rebuild is not a redeploy: restart the process after one.** `borgo start` resolves the document and the built asset names *once, at boot* — `index.html` is read into the shell it serves and the hashed filenames come from the record that build wrote — and neither is consulted again. Run `bun run build` (or `borgo build`) while a `borgo start` is live and the running process keeps serving the old document, naming chunks the finished build has already swept from `public/assets`; the new bytes are on disk and nothing is using them. Restart it and the boot reads both afresh. The reverse case is handled for you: a `borgo start` that finds no route manifest, a build that did not finish, or a file the build recorded that is missing from `public/assets`, empty, or of another length than recorded, builds before it serves and prints on stdout the cause it verified and how long the build took. So does one that finds assets left by `borgo dev` or `borgo export`, which are unfit to serve for different reasons. The check covers every chunk the record names, not only the entries.
 
 For a redeploy with no dropped requests, run two instances and switch the proxy between them:
 

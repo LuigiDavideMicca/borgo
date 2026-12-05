@@ -256,7 +256,7 @@ func init() {
 
 ## File storage beyond local disk
 
-`borgo.Uploads` is two fields, `Dir` and `Types`, and four operations that all read and write files in `Dir`. There is no storage interface to implement and nothing to plug an object store into. What can be changed is where `Dir` is:
+`borgo.Uploads` is two fields, `Dir` and `Types`, and five operations that all read and write files in `Dir`. There is no storage interface to implement and nothing to plug an object store into. What can be changed is where `Dir` is:
 
 ```go
 // every instance mounts the same share at this path
@@ -266,7 +266,7 @@ var shared = borgo.Uploads{
 }
 ```
 
-A network file system or a volume attached to every instance, mounted at the same path, is the whole change: `Save`, `Serve`, `ServePreview` and `Remove` work as on one disk. The files are created `0600` in a directory created `0700`, so every instance has to run as the same user.
+A network file system or a volume attached to every instance, mounted at the same path, is the whole change: `Save`, `SaveReader`, `Serve`, `ServePreview` and `Remove` work as on one disk. The files are created `0600` in a directory created `0700`, so every instance has to run as the same user.
 
 For an object store — S3 and the like — `Uploads` does not apply to the stored file, and the app owns what `Uploads` decided for it. Here is the list, so that nothing on it is dropped by accident:
 

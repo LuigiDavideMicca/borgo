@@ -23,7 +23,7 @@ CI compiles the examples on these pages against the real framework types — eve
 | [PWA](pwa.md) | manifest, service worker, the precache list, guarded registration |
 | [Deploy](deploy.md) | Docker, compose, reverse proxy, systemd, static export, caching, health, readiness and metrics, logs, shutdown, rotating the session key, environment reference |
 | [More than one instance](more-than-one-instance.md) | what a process keeps to itself — the relay, the page cache, limits, uploads — and what to do about each behind a load balancer; rolling deploys |
-| [Recipes](recipes.md) | a background job, a password reset by mail, a route another origin may call, file storage beyond local disk |
+| [Recipes](recipes.md) | a background job, a password reset by mail, a route another origin may call, file storage beyond local disk, canonical addresses, robots and a sitemap |
 | [Performance](performance.md) | the mechanisms: work moved out of the request path, revalidation, compression, backpressure — and what borgo does not optimize |
 | [FAQ and troubleshooting](faq-and-troubleshooting.md) | the questions people ask, and symptoms with their one-line fixes |
 | [API reference](api-reference.md) | every public Go and TypeScript export, environment variable, CLI flag and file convention, each with a stability marker |

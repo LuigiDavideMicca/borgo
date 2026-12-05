@@ -66,7 +66,7 @@ The long sequence is the render service's. `serve()` in `packages/borgo/src/serv
 
 **5. Resolve the environment.** The render port and the boot key, the API base URL, the maximum body an action may read, the security header and CSP policy, whether CSRF is enforced on form actions. Each is read once here, not per request; the body limit and the CSRF check on `/api` are the front's, read once there. The full list is in the [environment reference](deploy.md#environment-reference).
 
-**6. Index the static files.** The front serves `public/` and rarely leaves anything for this process, so the index here is the fallback: in production one walk records every file's size, mtime, content type, cache-control, whether it has `.br`/`.gz` siblings and an ETag for each variant. What still reaches it is the path the front deliberately declines — a file whose name carries no extension, which is almost always a page — so the lookup has to be there when a route misses. Dev skips this on both sides: it rewrites assets in place under stable names, where a cached ETag would pin the browser to yesterday's bundle.
+**6. Index the static files.** The front serves `public/`, and behind the front this process serves no file of it at all, so the index here is used only by a `serve()` started without a front: in production one walk records every file's size, mtime, content type, cache-control, whether it has `.br`/`.gz` siblings and an ETag for each variant. Dev skips this on both sides: it rewrites assets in place under stable names, where a cached ETag would pin the browser to yesterday's bundle.
 
 **7. Bind.** `Bun.serve` on `127.0.0.1` and the render port, with no websocket handler at all — the topic relay and the dev channel are the front's since 0.30 — and no socket deadline at all. That is not a relaxation: bun's `idleTimeout` bounds the response write as well as the inbound read, so on the public port it used to cut a document that streamed longer than it had, and borgo had to keep re-arming it by hand for every request that provably had nothing left to send. The deadlines that matter moved to where the browser actually is — the front's read, read-header and write timeouts, and a header deadline on the render hop — and the only client of this listener is the front, on loopback, which has its own.
 
@@ -84,11 +84,12 @@ The front's, on the public port:
     +-- /__borgo/dev ....... dev only: the fast-refresh stream, this process's
     +-- /__borgo/* ......... a name the two processes use: 404 to the browser
     +-- /healthz ........... status of both halves
+    +-- /readyz ............ 200 or 503, for a load balancer
     +-- /metrics ........... prometheus text, only with BORGO_METRICS=1
-    +-- /api/* ............. your go handlers, in this process
+    +-- an alias of a path . 308 to its one spelling (/api/* exempt)
     +-- /ws ................ the websocket relay: Origin checked, CanSubscribe asked per topic
+    +-- /api/* ............. your go handlers, in this process
     |
-    +-- an alias of a path ................ 308 to its one spelling
     +-- GET|HEAD + a file under public/ ... from memory, or opened per request
     +-- a page that exports revalidate .... the shared cache, when it may
     +-- everything else ................... forwarded to the render service
@@ -103,7 +104,6 @@ And the render service's, behind it:
     +-- /__borgo/routes .... which pages may be shared, and under which tags
     +-- /healthz ........... this process alone, for the front's probe
     |
-    +-- GET|HEAD + a file in public/ ..... the late probe, for an odd name
     +-- POST + a page with an action ..... form action
     +-- GET|HEAD + ?__borgo=props ........ loader data as json
     +-- GET|HEAD + a page ................ rendered document
@@ -172,7 +172,7 @@ Assets are checked *before* page routes, so a file in `public/` shadows a page o
 
 ### The props endpoint
 
-When the client-side runtime navigates, it does not ask for a document. It asks the same URL with `?__borgo=props` and gets `{ props }` — the loader's return value alone, as JSON, `private, no-store`. The component is already in the browser (or arrives in parallel as its own chunk), so the second render is client-side. A loader that answers with a redirect surfaces as `{ redirect }` so the runtime can follow it without a round trip through the document path.
+When the client-side runtime navigates, it does not ask for a document. It asks the same URL with `?__borgo=props` and gets `{ props, route }` — the loader's return value and the page file that answered, with no markup, as JSON, `private, no-store`; a production build adds `build`, the name of its client entry, so a tab from another build loads the page whole. The component is already in the browser (or arrives in parallel as its own chunk), so the second render is client-side. A loader that answers with a redirect surfaces as `{ redirect }` so the runtime can follow it without a round trip through the document path.
 
 The same endpoint is what hover prefetching warms. See [client navigation](client-navigation.md#prefetching).
 

@@ -51,7 +51,7 @@ export default function Board({ columns }: { columns: string[] }) {
 
 `navigate(to)` is the road a clicked link takes: the destination's props are fetched while its chunk loads, a history entry is pushed — `navigate(to, { replace: true })` rewrites the current one instead — and nothing is reloaded. `revalidate()` runs the current page's loader again and renders what it returns where the page is: the scroll stays, and so does the state of every component that stays mounted, which is the difference from a reload. Both return a promise that settles when the page has rendered.
 
-In the browser, neither can fail to arrive. Where there is no client navigation to take — the page has `hydrate = false`, the site is a static export, the destination is on another origin — `navigate` hands the address to the browser and `revalidate` reloads. The one refusal is a destination that is not http(s): `navigate("javascript:…")` throws, here as everywhere a URL is handed to the browser. On the server both throw, naming what to do instead: a loader or an action returns `redirect(to)`.
+In the browser, neither can fail to arrive. Where there is no client navigation to take — the page has `hydrate = false`, the site is a static export, the destination is on another origin — `navigate` hands the address to the browser and `revalidate` reloads. The one refusal is a destination that is not http(s): `navigate("javascript:…")` throws, here as everywhere a URL is handed to the browser. On the server both throw: `navigate` names what to do instead, a loader or an action returning `redirect(to)`, and `revalidate` says the loader is already running.
 
 ## Prefetching
 

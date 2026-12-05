@@ -546,8 +546,8 @@ func Signup[U any, S SignupForm](a *Auth[U], register func(ctx context.Context, 
 
 // Authed guards an api route: without a valid session the request is answered
 // 401 as JSON and the handler never runs. borgogen sees through the wrapper,
-// so the route keeps its generated types. Pages guard themselves in their
-// loader instead - see docs/auth-and-sessions.md.
+// so the route keeps its generated types. Pages are guarded in middleware.ts
+// or in their loader - see docs/auth-and-sessions.md.
 func Authed(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !hasValidSession(r) {

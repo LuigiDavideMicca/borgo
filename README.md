@@ -24,7 +24,7 @@ File-based React pages server-rendered by Bun, API routes written in Go. You get
 - **The API types are generated from Go source.** `borgogen` reads your handlers with `go/types` and writes the TypeScript bridge — routes, response types, request bodies, WebSocket payloads. Rename a Go field and `tsc` fails on the page that read it. No OpenAPI spec to keep honest, because there is no spec: the code is the spec.
 - **React, unmodified. Bun, one toolchain.** The ecosystem you already know — no fork, no compiler magic, no proprietary component model — with the dev loop of a modern meta-framework and no bundler config to own.
 - **Self-hosted, by conviction.** Any VPS, container host or bare-metal box. React, SSR, typed APIs, WebSockets, streaming and Docker — without depending on Vercel, Cloudflare or Netlify.
-- **You can read the whole thing.** Roughly twenty-five thousand lines of TypeScript and Go, comments included, with the reasoning threaded through them — a comment line for every three or four of code, saying why rather than what. Most of what makes Next-style frameworks pleasant is conventions, not machinery — and conventions are cheap.
+- **You can read the whole thing.** Roughly thirty thousand lines of TypeScript and Go, comments included, with the reasoning threaded through them — a comment line for every three or four of code, saying why rather than what. Most of what makes Next-style frameworks pleasant is conventions, not machinery — and conventions are cheap.
 
 Every position above is argued, with its bill attached, in [why borgo works this way](docs/why.md). Everything else you expect is here and is a file convention — layouts, streaming SSR, form actions that work with JavaScript off, typed SSE and WebSockets, sessions and auth, a typed environment schema, PWA plumbing, a nonced CSP by default, health checks and metrics — each with a paragraph below and a deep-dive page in [docs/](docs/README.md).
 
@@ -169,7 +169,7 @@ A locked-down default posture, not a checklist you assemble: security headers an
 
 ### Health checks and metrics
 
-The Go front answers `/healthz` with `{status, uptime, render}` — `render` is `"reachable"` or `"down"`, from a probe of the render service behind it, and `status` turns `"degraded"` while it is down. It answers `200` either way, so a monitor matches `"status":"ok"` in the body. `/readyz` is the one a load balancer reads, by status alone: `200` when the render service is reachable and every check registered with `borgo.Ready` passes, `503` otherwise, and `503` from the moment the process is told to stop. Set `BORGO_METRICS=1` and `/metrics` serves Prometheus text: request counts by route pattern and status, a duration histogram by route pattern, and the process uptime, hand-rolled, zero dependencies. Deep dive: [deploy guide](docs/deploy.md#health-and-metrics).
+The Go front answers `/healthz` with `{status, uptime, render}` — `render` is `"reachable"` or `"down"`, from a probe of the render service behind it, and `status` turns `"degraded"` while it is down. It answers `200` either way, so a monitor matches `"status":"ok"` in the body. `/readyz` is the one a load balancer reads, by status alone: `200` when the render service is reachable and every check registered with `borgo.Ready` passes, `503` otherwise, and `503` from the moment the process is told to stop. Set `BORGO_METRICS=1` and `/metrics` serves Prometheus text: request counts by route pattern and status, a duration histogram by route pattern, the process uptime, gauges and counters for what the process holds and refuses (requests in flight, sockets, event streams, panics, overload and sign-in refusals) and the app's own counters, hand-rolled, zero dependencies. Deep dive: [deploy guide](docs/deploy.md#health-and-metrics).
 
 ## Architecture
 
@@ -208,12 +208,13 @@ Here is what that actually looks like, start to finish — a VPS with Docker and
 # edits - your domain in place of example.com, and the `tls internal` line deleted
 bunx borgo deploy init caddy
 
-# ship the app, then its one secret file (.env is gitignored - it travels by hand, once)
+# ship the app, then its one secret file (the `full` template's .env, which is gitignored -
+# it travels by hand, once; the other templates have no .env and skip the scp)
 rsync -a --exclude node_modules --exclude .env . box:/srv/my-app/
 scp .env box:/srv/my-app/.env
 
-# behind https, uncomment SESSION_SECURE="1" in docker-compose.yml first: without it the
-# session and csrf cookies would also travel over plain http
+# behind https, uncomment SESSION_SECURE="1" in the `full` template's docker-compose.yml
+# first: without it the session and csrf cookies would also travel over plain http
 
 # on the box: build and run - the scaffolded Dockerfile compiles Go static and the client assets
 ssh box "cd /srv/my-app && docker compose up -d"
@@ -262,7 +263,7 @@ Honest comparison with the frameworks a borgo adopter would otherwise pick. ✓ 
 | Image/font optimization | — | ✓ | ✓ | — |
 | Plugin ecosystem | — | ✓ | ✓ | ✓ |
 | Deploy story | one box: Docker/compose/systemd, generated configs | Vercel or DIY | many presets | many presets |
-| Framework size | small enough to read: the whole thing, codegen and cli tooling included, is about twenty-five thousand lines of Go and TypeScript | large | large | medium |
+| Framework size | small enough to read: the whole thing, codegen and cli tooling included, is about thirty thousand lines of Go and TypeScript | large | large | medium |
 
 ## Benchmarks
 
@@ -273,7 +274,7 @@ There is a benchmark harness in [bench/](bench/), and it is built backwards from
 - **Correctness before speed**: every response is checked against the contract — exact bodies, key order on the wire, sha256 for the asset — before any load is generated. A fast wrong answer is not a result. A worst run below 99% transport success, or above 0.1% non-2xx responses, fails the scenario.
 - **The machine testifies**: every result file since schema 2 records CPU idle before and after, free memory, versions, the commit, and whether the tree was dirty. A run on a busy machine opens with a contamination warning instead of hiding it.
 
-The committed runs in [bench/results/](bench/results/) are a **single-implementation proof run of borgo alone, labelled "not a comparison"**, and one full campaign whose own report opens with a warning that the machine was not idle - so neither is a clean comparison, and we would rather say so than let a table imply otherwise. Both were taken on 0.22; the campaign on 0.30's topology, with Go in front, comes in a later update. The harness runs all eight that are implemented; the numbers worth citing are the ones you make:
+The committed runs in [bench/results/](bench/results/) are a **single-implementation proof run of borgo alone, labelled "not a comparison"**, and one full campaign whose own report opens with a warning that the machine was not idle - so neither is a clean comparison, and we would rather say so than let a table imply otherwise. Both predate 0.30: the proof run records borgo 0.20.1 and the campaign 0.21.0; the campaign on 0.30's topology, with Go in front, comes in a later update. The harness runs all eight that are implemented; the numbers worth citing are the ones you make:
 
 ```bash
 bun bench/run.ts --list          # implementations and scenarios, run nothing

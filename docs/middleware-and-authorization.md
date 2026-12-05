@@ -6,7 +6,7 @@
 
 A request on the public port meets them in this order:
 
-1. The Go front answers its own names first: `/healthz`, `/metrics`, and a `404` for the names the two processes use between themselves. No middleware runs on these — a middleware that answered a health probe `403` would restart the container in a loop.
+1. The Go front answers its own names first: `/healthz`, `/readyz`, `/metrics`, and a `404` for the names the two processes use between themselves. No middleware runs on these — a middleware that answered a health probe `403` would restart the container in a loop.
 2. A page path with a second spelling is redirected to its one spelling (`/app/` to `/app`, dot segments and doubled slashes resolved). `/api` is exempt.
 3. **`api/middleware.go`** runs, for the paths its `Matcher` covers: before the `/api/*` handlers, the public files, the page cache and the render service. A WebSocket handshake on `/ws` passes through it as well.
 4. The request is answered: by the api handler in the same process, a file, a cached page, or the render service.
@@ -155,7 +155,7 @@ export const middleware: PageMiddleware = async (_request, { session, params }) 
 - **Not behind `api/middleware.go`, on purpose.** That middleware judges browsers by their cookies; the caller here is the render service, authenticated by the key. The function receives what it needs to decide as arguments, and decides — pass the user id from the verified `session`, never from something the browser sent.
 - **Errors arrive as `GoError`.** An error the function returned has `status` 200 and the Go error's text as its message; arguments that do not fit the function — a `.borgo/go.ts` older than the running binary — are 400; a panic is contained, logged with its stack, and 500. A `nil` result is `null`.
 - **An api served alone has no internal listener**, so its exports are registered and unreachable.
-- **What a call costs** was measured on the channel before the feature was built: 0.089 ms at the median and 0.223 ms at p99 over loopback, and 58,453 calls a second at 64 concurrent callers.
+- **What a call costs** is one request over loopback to the render service and its answer, for each request the matcher takes. It was measured before the feature was built and found small beside a render; the figures were not kept with the committed results, so none is quoted here. Measure it on your own machine if a route is hot enough to care.
 
 ## Taking a session away
 

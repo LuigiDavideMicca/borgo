@@ -52,6 +52,8 @@ A malformed directive fails the generator *before* it writes anything, so a typo
 - `.borgo/api-types.d.ts` — a TypeScript interface per Go struct, plus a route map from pattern to request and response types
 - `api/borgo.gen.go` — the mounting code for `//borgo:route` handlers
 
+Two more appear only when the package asks for them: `.borgo/go.ts` when it holds a `//borgo:export`, and `.borgo/middleware.json`, which tells `borgo export` what `api/middleware.go` covers.
+
 It finds a route's **response type** from `borgo.JSON[T]` and inline `json.NewEncoder(w).Encode(v)` calls reachable from the handler — including through helper functions, both inside the `api` package and — within the bounds listed under [honest limits](#honest-limits) — across other packages of your module:
 
 ```go

@@ -411,8 +411,8 @@ if (template === "full") {
 if (tailwind) {
   rmSync(join(target, "style.scss"));
   renameSync(join(target, "tailwind.css"), join(target, "style.css"));
-  // `export` too: without the flag it looks for the deleted style.scss and
-  // removes public/assets/style.css while the exported pages still link it
+  // `export` too: without the flag it looks for the deleted style.scss, and
+  // either leaves the last build's stylesheet with a warning or fails
   for (const script of ["dev", "build", "start", "export"]) {
     if (pkg.scripts?.[script]) pkg.scripts[script] += " --tailwind";
   }

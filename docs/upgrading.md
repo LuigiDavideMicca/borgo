@@ -47,7 +47,7 @@ Nothing else in the release narrows a type or removes a name.
 
 **Every response carries `Cross-Origin-Opener-Policy: same-origin-allow-popups`.** A page from another origin that opens a page of your app no longer shares a window handle with it: `window.opener` is `null` on your side. Windows your own pages open are unaffected, which is why the value is not `same-origin`. An app that is meant to be opened as a popup by other sites, and answers them through `window.opener`, sets the header itself on that route — `unsafe-none` — since a header already on the response is left alone. See [security](security.md#security-headers).
 
-**An inbound `X-Request-Id` is replaced unless a trusted proxy sent it.** Every request on the public port now has an id, on the response and on the request your handler reads. A handler that read a client's own `X-Request-Id` header now reads borgo's, unless the peer is in `BORGO_TRUSTED_PROXIES` and the value is a plain id.
+**An inbound `X-Request-Id` is replaced unless a trusted proxy sent it.** Every request on the public port now has an id, on the response and on the request your handler reads. A handler that read a client's own `X-Request-Id` header now reads borgo's, unless the peer is a proxy borgo trusts — one `BORGO_TRUSTED_PROXIES` names or, with it unset, any loopback or private address — and the value is a plain id.
 
 **`/readyz` is the front's.** The path is answered before any page, as `/healthz` is. A page at `pages/readyz.tsx` is no longer reachable.
 

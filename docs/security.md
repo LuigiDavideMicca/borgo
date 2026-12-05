@@ -6,7 +6,7 @@ The short version: borgo ships a locked-down default posture — security header
 
 ## Security headers
 
-Every response on the public port leaves with four headers set, only where it does not already carry them — so you can override any of them per route. That is every response, by where it leaves and not by who wrote it: a rendered document, a static file, what an `/api/*` handler returns, and the front's own refusals — the `403` of a failed csrf check, the `413` over `BORGO_MAX_BODY`, the `503`/`504` of a render service that did not answer.
+Every response on the public port leaves with four headers set, only where it does not already carry them — so you can override any of them per route. That is every response, by where it leaves and not by who wrote it: a rendered document, a static file, what an `/api/*` handler returns, and the refusals borgo writes itself — the `403` of a failed csrf check, the `413` over `BORGO_MAX_BODY`, the `503`/`504` of a render service that did not answer.
 
 | Header | Value |
 | --- | --- |
@@ -76,7 +76,7 @@ One double-submit token, echoed back in two different places — because the two
 | `POST`, `PUT`, `PATCH` or `DELETE` to an `/api/*` route | the `X-CSRF-Token` request header | `apiFetch` |
 | `GET`, `HEAD`, `OPTIONS` — anywhere | nothing. Safe methods are never checked | — |
 
-Both checks run **before** the request body is read: a rejected form action never pays for a parse, and a rejected `/api` call never reaches your handler. Both answer `403`.
+Both checks run **before** your code does. The `/api` one reads no body at all: it compares a cookie with a header, and a rejected call never reaches your handler. The form one has to read the body, since the token is a field of it — after the `BORGO_MAX_BODY` cap has been applied — and a rejected form never reaches its action. Both answer `403`.
 
 ### Form actions
 
@@ -160,7 +160,7 @@ Set `SESSION_SECURE=1` in production. It is off by default only so that `http://
 
 **Shorter than 32 bytes refuses to boot.** A short key is not a weaker secret, it is a searchable one: the security of the cookie rests on nobody being able to produce its HMAC, and a handful of bytes can be exhausted offline from a single captured cookie. Setting one is a deliberate act with a wrong value, so borgo treats it like any other malformed environment variable and stops, naming the length it got and the length it needs. Everywhere else in the framework a secret under the floor is indistinguishable from no secret at all.
 
-The *absent* case is the one whose failure mode is per request, and you should know its shape: `/healthz` stays green, every page that does not touch a session keeps working, and `SetSession` returns `ErrNoSessionSecret`, which `LoginHandler` and `RegisterHandler` answer as a `500` with `{"error":"session write failed"}`. **Read the startup log on first boot, or assert on it in your deploy script** — that line is the only warning you get. Making it fatal is on the table for a future major ([api stability](api-stability.md#what-counts-as-a-breaking-change) lists it as breaking), because tightening it would stop apps that boot fine today.
+The *absent* case is the one whose failure mode is per request, and you should know its shape: `/healthz` stays green, every page that does not touch a session keeps working, and `SetSession` returns `ErrNoSessionSecret`, which `LoginHandler` and `RegisterHandler` answer as a `500` with `{"error":"session write failed"}`. **Nothing is logged at startup: sign in once after a deploy, or have your deploy script do it and assert on the answer** — the line at that first session request is the only warning you get. Making it fatal is on the table for a future major ([api stability](api-stability.md#what-counts-as-a-breaking-change) lists it as breaking), because tightening it would stop apps that boot fine today.
 
 Generate one properly:
 
@@ -190,7 +190,7 @@ This defends against **cookie tossing**. A cookie on a sibling subdomain (`blog.
 | An api handler, from its first line to its last | no limit | `BORGO_HANDLER_TIMEOUT` (duration; the request's context is cancelled) |
 | Requests one client makes to one route | no limit | `borgo.Limit(most, per, key)` around the handler |
 
-Over the `Bind` cap the client gets a `413`; a missing or non-JSON `Content-Type` gets a `415`. Both come from `borgo.BindError`. Over `BORGO_MAX_BODY` the front answers its own `413` before your handler is reached, and it counts the bytes as they arrive — a body with no `Content-Length`, chunked, is cut at the same byte as one that declared its size, so the declaration is not what the limit reads. The render service applies the same number to the one body it reads itself, a form action's.
+Over the `Bind` cap the client gets a `413`; a missing or non-JSON `Content-Type` gets a `415`. Both come from `borgo.BindError`. Over `BORGO_MAX_BODY` the read of an `/api` body fails: the front counts the bytes as your handler reads them, and the read that passes the limit returns an error — `Bind` hands it to `BindError`, which answers the same `413`, a handler that reads the body itself gets the error from `Read`, and one that reads nothing is not stopped. The count is of bytes as they arrive — a body with no `Content-Length`, chunked, is cut at the same byte as one that declared its size, so the declaration is not what the limit reads. The render service applies the same number to the one body it reads itself, a form action's, and answers its own `413` before the action runs.
 
 The read and write deadlines are not limits on the whole exchange. net/http's own are, and any value for those would eventually kill a legitimate stream or a slow upload - so borgo moves each deadline forward whenever the exchange makes progress: a read of the body moves the read deadline, a write of the response moves the write deadline. A peer that stays silent for a minute is cut; one that keeps sending or keeps reading never is. An event stream clears its write deadline at its first byte and keeps its own, and `borgo.SSE` bounds each of its writes at 10 seconds.
 
@@ -274,7 +274,7 @@ This is the hook an audit log, a "new sign-in" mail or a lockout of your own han
 
 A WebSocket on `/ws` — answered by the Go process on the public port since 0.30, behind `api/middleware.go` like every other path — whose `Origin` header names a different scheme or host is refused, because browsers attach cookies to WebSocket handshakes regardless of origin — without the check, any page on the internet could open a socket as your logged-in user. **An absent `Origin` is refused too**, as of 0.21: admitting it meant the one header an attacker can simply leave out switched the check off. Non-browser clients send none and are now refused; `BORGO_WS_ALLOW_NO_ORIGIN=1` admits them, and admits every other originless caller with them.
 
-The shape of that refusal matters to whoever reads the client's log. A non-101 answer to a handshake reaches the browser as close code `1006` with no reason, indistinguishable from a server that is down, so the origin refusal is not a `403`: the handshake completes, and the socket is closed at once with code `4403` and a reason naming the origin it saw and the switch that would admit it — `origin "http://evil.example" is not this server (app.example.com): /ws accepts the page's own origin only`. The socket is subscribed to nothing and lives one tick. borgo's own client treats exactly that code as final (`onRefused` fires, once) rather than redialling a refusal every 30 seconds for the life of the tab — see [realtime](realtime.md#websocket-topics). Every other refusal on the handshake stays a `400`: a client may subscribe to at most 32 topics of at most 128 characters, and a single message is capped at 1 MB. A topic the socket may not hold is the same `4403`, with the topic in the reason.
+The shape of that refusal matters to whoever reads the client's log. A non-101 answer to a handshake reaches the browser as close code `1006` with no reason, indistinguishable from a server that is down, so the origin refusal is not a `403`: the handshake completes, and the socket is closed at once with code `4403` and a reason naming the origin it saw — or, for a handshake with no `Origin`, the switch that would admit it — `origin "http://evil.example" is not this server (app.example.com): /ws accepts the page's own origin only`. The socket is subscribed to nothing and lives one tick. borgo's own client treats exactly that code as final (`onRefused` fires, once) rather than redialling a refusal every 30 seconds for the life of the tab — see [realtime](realtime.md#websocket-topics). A refusal of the topics a handshake asks for stays a `400`: a client may subscribe to at most 32 topics of at most 128 characters, and must name at least one. A request that is not a WebSocket handshake at all is a `426`, and one past `BORGO_MAX_SOCKETS` a `503`. A single message is capped at 1 MB. A topic the socket may not hold is the same `4403`, with the topic in the reason.
 
 What a socket may hold is your app's decision: `borgo.CanSubscribe` is asked for every topic at the handshake, with the session the front verified, and `borgo.CanPublish` for every message a browser publishes — see [who may hold a topic](realtime.md#who-may-hold-a-topic). A production relay with no `CanSubscribe` refuses every subscription and says so at startup, because a relay with no rule is a relay with the wrong rule. Go pushes to browsers with a call: `borgo.Push` publishes into the relay in its own process, so there is no endpoint to guard and no key to share. The push road of 0.2x — `/__borgo/publish`, `BORGO_PUSH_KEY`, `BORGO_PUSH_INSECURE` — is gone, and the two variables refuse the boot by name if still set.
 
@@ -284,7 +284,7 @@ Deliberate omissions. Each is a policy decision that belongs to your app or your
 
 - **No lockout, and no rate limit you did not ask for beyond sign-in.** The login handler caps concurrent password hashing and sheds excess with `503` plus `Retry-After`, which stops a flood from starving the rest of the API, and it stops listening to an address after ten failed sign-ins in a minute (`BORGO_LOGIN_ATTEMPTS`), answering `429`. That covers one address guessing; a guesser spread over many, per-account lockout, and the choice of which other routes are limited are yours — in the reverse proxy, with [`borgo.Limit`](#rate-limiting-a-route-borgolimit) on a route, or in [`api/middleware.go`](middleware-and-authorization.md#rate-limiting).
 - **No WAF, no bot detection, no captcha.**
-- **No TLS.** Terminate it at Caddy, nginx, or your load balancer. `borgo deploy init caddy` writes a config that gets you a certificate in three lines.
+- **No TLS.** Terminate it at Caddy, nginx, or your load balancer. `borgo deploy init caddy` writes a config that runs as written on a certificate from Caddy's own local CA, and gets a public one after two edits: your domain, and the `tls internal` line deleted.
 - **No OAuth, no SSO, no 2FA, no email verification, no password reset.** `borgo.Auth` gives you the mechanics — hashing, session issuance, guards — over *your* user store. The policy is yours. See [auth and sessions](auth-and-sessions.md).
 - **No secret management.** `SESSION_SECRET` and friends come from the environment; use your platform's secret store.
 - **No audit log of its own.** `/metrics` counts requests by route and status; it is not an audit trail. [`Auth.OnEvent`](#an-audit-trail-authonevent) tells your code of every sign-in, and where that is written is yours.
@@ -292,7 +292,7 @@ Deliberate omissions. Each is a policy decision that belongs to your app or your
 
 ## Before you go live
 
-- `SESSION_SECRET` set, 32+ random bytes, out of version control — confirmed by the *absence* of the startup warning, since nothing else stops a secretless boot.
+- `SESSION_SECRET` set, 32+ random bytes, out of version control — confirmed by a sign-in that works after the deploy, since nothing stops a secretless boot and nothing is logged until a request uses a session.
 - `SESSION_SECURE=1`, and TLS terminating in front of the app.
 - `borgo.CanSubscribe` registered in `api/` if the app uses WebSocket topics — without one every subscription is refused — and deciding by the session, never by how hard a topic name is to guess.
 - CSRF left on (`BORGO_CSRF` unset in production), `<CsrfField />` in every `<form method="post">`, and `apiFetch` — not bare `fetch` — behind every browser `POST`/`PUT`/`PATCH`/`DELETE` to `/api/*`.

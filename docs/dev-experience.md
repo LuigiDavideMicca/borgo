@@ -76,7 +76,7 @@ And pass the flag in `package.json`:
 }
 ```
 
-`export` is on that list for a reason, and leaving it off is not cosmetic: `borgo export` compiles CSS too, so without the flag it looks for the `style.scss` the Tailwind setup deleted, finds none, and removes `public/assets/style.css` — the app's only stylesheet, in a gitignored directory, while the pages it just exported still link it. `create-borgo --tailwind` appends the flag to all four scripts.
+`export` is on that list for a reason, and leaving it off is not cosmetic: `borgo export` compiles CSS too, so without the flag it finds `style.css` and does not compile it: it warns and leaves in `public/assets` whatever stylesheet the last build wrote, current or not, and on a clean clone, where no earlier build left one, the export fails and asks for `--tailwind`. `create-borgo --tailwind` appends the flag to all four scripts.
 
 With the flag, Tailwind owns the stylesheet: it scans your pages and islands for class names and rewrites `public/assets/style.css`, minified in production builds. Editing a page hot-applies new utilities through the normal refresh cycle, and editing `style.css` swaps the stylesheet in place. Without the flag, the SCSS pipeline stays in charge and `style.css` is ignored.
 
@@ -100,7 +100,7 @@ Sixteen checks, in three groups. A check that has nothing to say about your app 
 | --- | --- | --- |
 | bun | toolchain | not on `PATH`, older than the required minimum (borgo's own, or a higher floor your `package.json` declares in `engines.bun`), or an npm-installed shim shadowing the real one |
 | bun on PATH | toolchain | a `.cmd`/`.bat`/`.ps1` shim resolving ahead of a real `bun.exe` that is also installed — *informational* |
-| second bun | toolchain | a second bun in `~/.bun` that npm bin shims execute even when a newer bun is first on `PATH` — below the floor it is a failure naming the shims that run it; merely different but healthy is a note |
+| a second bun | toolchain | a second bun in `~/.bun` that npm bin shims execute even when a newer bun is first on `PATH` — below the floor it is a failure naming the shims that run it; merely different but healthy is a note |
 | engines.bun | toolchain | an `engines.bun` range borgo cannot read as a minimum, so the bun check fell back to borgo's own floor — *informational*, and only shown when that happens |
 | go | toolchain | missing, or older than your `go.mod` requires |
 | node | toolchain | present or not, and its version — borgo needs none, so this is purely *informational* |
@@ -137,6 +137,8 @@ Flags:
 | --- | --- | --- |
 | `--tailwind` | any command (parsed globally); it matters to `dev`, `build`, `start` and `export`, the four that compile CSS | compile CSS with Tailwind instead of SCSS |
 | `--front-only` | `start` | retired in 0.30: the go binary is the front now, so this is refused with an explanation rather than starting a renderer nothing can reach |
+| `--sourcemap` | `build` | write a source map per chunk into `dist/sourcemaps/`; nothing served names one — see [source maps](deploy.md#source-maps) |
+| `--debug` | `dev`, `build`, `start`, `export`, `doctor` | print the stack and the cause chain behind a build failure instead of the one-line report |
 | `--force` | `deploy init`, `pwa init` | overwrite an existing generated file |
 | `-h`, `--help`, `-v`, `--version` | — | print the banner and exit 0 |
 

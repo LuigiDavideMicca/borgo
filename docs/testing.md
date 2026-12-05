@@ -2,7 +2,7 @@
 
 A handler is a function of a request, a loader is a function of its context, and both are tested by calling them. borgo ships two small sets of helpers so that a test says what it is about and not how a request is built.
 
-Nothing on this page listens on a port. For the app as a whole — a build, a browser, a database — use whatever you already use; the example app's `e2e/` directory is Playwright against `borgo start`.
+Nothing on this page listens on a port. For the app as a whole — a build, a browser, a database — use whatever you already use; this repository's `e2e/` directory is Playwright against the example app under `borgo start`.
 
 ## Go: `borgotest`
 
