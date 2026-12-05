@@ -1,5 +1,27 @@
 # Changelog
 
+## [1.1.0](https://github.com/LuigiDavideMicca/borgo/compare/v1.0.0...v1.1.0) (2026-12-05)
+
+
+### Features
+
+* a page that throws keeps its layout, and the browser side says what failed ([d6c63bd](https://github.com/LuigiDavideMicca/borgo/commit/d6c63bd8cde1ed55d9350931eee0b2543cfd0630))
+* a tab opened before a deploy loads the next page whole ([6f25567](https://github.com/LuigiDavideMicca/borgo/commit/6f2556763c3396d175a45e7812b55eefdd6ecd1c))
+* an opener policy on every response, and HSTS and Permissions-Policy the operator can say ([26df833](https://github.com/LuigiDavideMicca/borgo/commit/26df8336c4e51c0d106e758e777e94ecb391ff89))
+* BindValid and Invalid, one shape for a form that is wrong ([c9fa9c8](https://github.com/LuigiDavideMicca/borgo/commit/c9fa9c8dc8048ed34043fc5336c9771003f150ef))
+* BORGO_HOST chooses the interface the public port listens on ([ab094e9](https://github.com/LuigiDavideMicca/borgo/commit/ab094e98540c6fc816ae9c25133ed4111e7ab969))
+* head.links, for a page's canonical address and its other languages ([eff08c8](https://github.com/LuigiDavideMicca/borgo/commit/eff08c827bbe0862e62f81030026662f19846f0d))
+* helpers for the tests of an app ([446baa5](https://github.com/LuigiDavideMicca/borgo/commit/446baa5f8c36fbf7baf9638cbf4e0f16350b32d3))
+* once() for what the loaders of a request share, and head is told the layouts ([6bc08da](https://github.com/LuigiDavideMicca/borgo/commit/6bc08da21024298eaaefce8c634b095fc85efd08))
+* onServerError, for what fails while a page is rendered ([3804608](https://github.com/LuigiDavideMicca/borgo/commit/3804608d8690cb81fff492119ad1deb39c9c5a64))
+
+
+### Bug Fixes
+
+* a range conditioned on a date gets the whole file, and /readyz is reserved ([9416b23](https://github.com/LuigiDavideMicca/borgo/commit/9416b2366276a1f06d13c42540527cb5a4709082))
+* a rewritten address with no page of its own revalidates in place ([0a6d8e6](https://github.com/LuigiDavideMicca/borgo/commit/0a6d8e667a4f3dc2ec72027a577575f13e65dbf5))
+* what an independent verifier broke in 1.1 before it shipped ([cd156cd](https://github.com/LuigiDavideMicca/borgo/commit/cd156cd999b97b352acf48d34922870e7b1ea372))
+
 ## [1.0.0](https://github.com/LuigiDavideMicca/borgo/compare/v0.30.0...v1.0.0) (2026-12-04)
 
 
