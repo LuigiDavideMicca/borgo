@@ -142,7 +142,7 @@ Behind a proxy that is not this one — a CDN, a load balancer, another nginx �
 
 Behind https, set `SESSION_SECURE=1` so session cookies carry the `Secure` attribute. Responses marked with `borgo.Cache` carry ordinary `Cache-Control` headers — see [Caching](#caching) below.
 
-**The public port listens on every interface unless `BORGO_HOST` names one.** With the proxy on the same machine, `BORGO_HOST=127.0.0.1` makes the app reachable through the proxy and no other way, whatever the firewall says: a request that skipped the proxy would also have skipped its body cap and its TLS. The value is an IP address. A host name is refused at boot — `borgo: BORGO_HOST="localhost" is not an IP address` — because a name is resolved once, at start, and the port would listen on whichever of its addresses came first. Leave it unset in a container: a published port reaches the container on its own interface, not on its loopback, and the healthcheck `deploy init compose` writes probes `127.0.0.1`. The api's internal listener is on `127.0.0.1` whatever this says.
+**The public port listens on every interface unless `BORGO_HOST` names one.** With the proxy on the same machine, `BORGO_HOST=127.0.0.1` makes the app reachable through the proxy and no other way, whatever the firewall says: a request that skipped the proxy would also have skipped its body cap and its TLS. The value is an IP address. A host name is refused at boot — `borgo: BORGO_HOST="localhost" is not an IP address` — because a name is resolved once, at start, and the port would listen on whichever of its addresses came first. Leave it unset in a container: a published port reaches the container on its own interface, not on its loopback, and the healthcheck `deploy init compose` writes probes `127.0.0.1`. The api's internal listener is on `127.0.0.1` whatever this is set to.
 
 ## Static export
 
@@ -275,7 +275,7 @@ healthcheck:
 
 ### Readiness: /readyz
 
-`/healthz` says the process is alive and says it with `200` whatever else is true, because a monitor reads its body. A load balancer does not read bodies. `/readyz`, on the same port, is the answer for it — a status that means *send me requests* or *do not*:
+`/healthz` says the process is alive and says it with `200` whatever else is true, because a monitor reads its body. A load balancer does not read bodies. `/readyz`, on the same port, is for the balancer — a status that means *send me requests* or *do not*:
 
 | Answer | When |
 | --- | --- |
@@ -310,7 +310,7 @@ Set `BORGO_METRICS=1` and the Go front also serves `/metrics` in Prometheus text
 
 Route labels are the matched route *pattern*, not each concrete URL — and the pattern is the router's colon form, so `pages/tasks/[id].tsx` is labelled `route="/tasks/:id"`, never `/tasks/[id]` and never `/tasks/7`. After 100 distinct routes new ones fold into `route="other"`, so cardinality stays bounded.
 
-Since 1.1 the page also says how close the process is to its limits, which is what an alert is written on:
+Since 1.1 the page also says how close the process is to its limits, which is what an alert is written against:
 
 - `borgo_http_requests_in_flight` — gauge: requests being served now, open streams included
 - `borgo_websocket_connections`, `borgo_websocket_connections_max` — gauges: sockets the relay holds, and `BORGO_MAX_SOCKETS` (`0` for no limit)
@@ -331,7 +331,7 @@ func placeOrder(w http.ResponseWriter, r *http.Request) {
 }
 ```
 
-A name is lower case, digits and underscores. One that starts with `borgo_`, or is made twice, panics when the package initialises, where a typo is cheap. Counters only: `Add` ignores a negative number, and there is no gauge or histogram for an app to register.
+A name is lower-case letters, digits and underscores. One that starts with `borgo_`, or is made twice, panics when the package initialises, where a typo is cheap. Counters only: `Add` ignores a negative number, and there is no gauge or histogram for an app to register.
 
 **`/metrics` is not for the internet to read.** It lists every route of the app and what each is doing. Without a token, the rule is that a scraper which reaches the port itself is answered and a request that came through a proxy is answered `404`, as if metrics were off. What borgo takes for a proxy depends on whether you named yours:
 
@@ -373,7 +373,7 @@ Two switches, both off unless set:
 - **`BORGO_ACCESS_LOG=1`** writes one record per request when it ends: `request_id`, `method`, `path`, `route` (the pattern the metrics use), `status`, `bytes`, `duration_ms` and `client` (what `borgo.ClientIP` reads). The path and not the query: a token in a query string is not something to keep in a log.
 - **`BORGO_LOG_FORMAT=json`** makes every line the Go process writes through `log` or `slog` — borgo's own, the app's, `borgo.Log(r)`, the access log — one JSON object per line on stderr. `text`, the default, leaves logging as the app set it up. Any other value refuses the boot.
 
-Three limits, stated. The access log and the format switch belong to the front, the shape `borgo start` runs: an api served alone gives each request its id, and reads the two switches only to refuse a malformed one. The call a loader or an action makes to the api arrives on the internal listener without an id, so `RequestID` is empty in a handler reached that way and `borgo.Log(r)` is the plain logger. And the render service's own output — the stack of a page that threw — is not reformatted by `BORGO_LOG_FORMAT`; [`onServerError`](pages-and-routing.md#reporting-errors) is how those reach a collector.
+Three things about their reach. An api served alone is observed as the front's public port is: each request gets its id, and both switches apply. The call a loader or an action makes to the api arrives on the internal listener carrying the id of the page request it belongs to, so `RequestID` in a handler reached that way is the page request's, and what `borgo.Log(r)` writes there carries it. And the render service's own output — the stack of a page that threw — is not reformatted by `BORGO_LOG_FORMAT`; [`onServerError`](pages-and-routing.md#reporting-errors) is how those reach a collector.
 
 A handler that panics is logged with its stack and answered `500`, as before. `borgo.OnPanic` registers the one function that is also told, on the request's goroutine before the `500` is written — the place to hand the error to whatever pages somebody, and return:
 
@@ -391,20 +391,20 @@ Two limits on the app's own handlers, both off unless asked for.
 
 **`BORGO_MAX_INFLIGHT`** is how many api requests are served at once. Past it a request is answered `503` with `Retry-After: 1` and `{"error":"the server is at its limit, try again in a moment"}` at once, instead of joining a queue that makes every request slow and the process large: a database with a hundred connections is not helped by a thousand handlers waiting for one. Set it near what the slowest thing behind the handlers can take.
 
-**`BORGO_HANDLER_TIMEOUT`** is how long a handler has, as a Go duration (`10s`). When it passes, the request's context is cancelled — a query or an outgoing call made with `r.Context()` returns — and if the handler then wrote nothing, the client is answered `503` with `{"error":"this took too long, and was stopped"}`. A warning with the method and path is logged either way. A handler that ignores its context is not stopped: nothing in Go can stop one, and the answer it writes late is still its own.
+**`BORGO_HANDLER_TIMEOUT`** is how long a handler has, as a Go duration (`10s`). When it passes, the request's context is cancelled — a query or an outgoing call made with `r.Context()` returns — and if the handler returns having written nothing, the client is answered `503` with `{"error":"this took too long, and was stopped"}`. A warning with the method and path is logged either way. A handler that ignores its context is not stopped: nothing in Go can stop one, and the answer it writes late is still its own.
 
 What they cover is `/api/*` on the public port — in an api served alone, every route but `/healthz` and `/readyz`: an api at its limit is busy, not dead, and its probes say so. Pages are not counted: a render is bounded by `BORGO_RENDER_TIMEOUT`. Neither are the calls loaders and actions make on the internal listener, nor `/ws`. An event stream opened with `borgo.SSE` gives its place back and stops its clock when it starts, and has `BORGO_MAX_STREAMS` as a limit of its own. Both numbers are on [`/metrics`](#health-and-metrics) as `borgo_overload_refusals_total` and `borgo_handler_timeouts_total`.
 
 ## Source maps
 
-A production build is minified, and a stack from a visitor's browser names positions in it. Build with `BORGO_SOURCEMAP=1` and a source map is written for every chunk, into `dist/sourcemaps/`, each named after the chunk as it is served plus `.map`:
+A production build is minified, and a stack from a visitor's browser names positions in it. Build with `borgo build --sourcemap`, or with `BORGO_SOURCEMAP=1` in the environment, and a source map is written for every chunk, into `dist/sourcemaps/`, each named after the chunk as it is served plus `.map`:
 
 ```bash
 BORGO_SOURCEMAP=1 bun run build
 ls dist/sourcemaps    # client-mj57jw9b.js.map, one per chunk
 ```
 
-A source map is the app's source. Left beside the chunks it would be served to anyone who asked for `chunk.js.map`, so the maps are moved out of `public/assets`, the build writes no `sourceMappingURL` comment, and nothing served names one. `dist/sourcemaps` is for whoever reads a stack from production: hand that directory to the error collector at deploy time, or keep it with the release. A build without the variable empties the directory, because what the build before left would be maps of other chunks under names that look current. Only `1` turns it on, and never in dev, where the code is not minified.
+A source map is the app's source. Left beside the chunks it would be served to anyone who asked for `chunk.js.map`, so the maps are moved out of `public/assets`, the build writes no `sourceMappingURL` comment, and nothing served names one. `dist/sourcemaps` is for whoever reads a stack from production: hand that directory to the error collector at deploy time, or keep it with the release. A build that asks for none empties the directory, because what the previous build left would be maps of other chunks under names that look current. The variable turns it on only as `1`, and neither it nor the flag does anything in dev, where the code is not minified.
 
 ## Where the push key went
 
@@ -460,9 +460,9 @@ Four more exist for the build, not the runtime: `BORGO_SOURCEMAP=1` asks a produ
 
 ## Shutdown and zero-downtime redeploys
 
-`borgo.Serve` traps `SIGINT` and `SIGTERM`. On either, `/readyz` turns to `503` at once; after `BORGO_SHUTDOWN_DELAY`, which is `0` unless set, it stops accepting new connections, lets in-flight requests finish, and ends every open event stream immediately through a shutdown hook — `borgo.SSE`'s own and any the front proxies from the render service alike — so a long-lived stream does not hold the process hostage for the whole grace period. Anything still open when `BORGO_SHUTDOWN_TIMEOUT` expires is cut. `0` is the one value that does not cut: it waits for the last ordinary request however long it takes, which is why the streams are ended regardless of it.
+`borgo.Serve` traps `SIGINT` and `SIGTERM`. On either, `/readyz` turns to `503` at once; after `BORGO_SHUTDOWN_DELAY`, which is `0` unless set, the server stops accepting new connections, lets in-flight requests finish, and ends every open event stream immediately through a shutdown hook — `borgo.SSE`'s own and any the front proxies from the render service alike — so a long-lived stream does not hold the process hostage for the whole grace period. Anything still open when `BORGO_SHUTDOWN_TIMEOUT` expires is cut. `0` is the one value that does not cut: it waits for the last ordinary request however long it takes, which is why the streams are ended regardless of it.
 
-**`BORGO_SHUTDOWN_DELAY` is the time a balancer takes to notice.** A balancer that probes every five seconds goes on sending requests to an instance for up to that long after it was told to stop, and with no delay those requests meet a closed port. With `BORGO_SHUTDOWN_DELAY=10s` the stop signal turns `/readyz` to `503 {"status":"draining"}`, logs that it is draining, and the process serves everything as before for ten seconds — the balancer's probe fails, it stops sending — and only then closes the listeners and waits for what is in flight. Set it a little above the probe interval times the failures the balancer needs. The supervisor's own patience has to cover the sum of the delay and `BORGO_SHUTDOWN_TIMEOUT`: `docker stop` kills after 10 seconds unless `stop_grace_period` (compose) or `-t` says otherwise, so a delay of 10 seconds beside the default grace of 10 needs more than 20 there, and systemd's `TimeoutStopSec` is the same limit under another name. A listener that fails during the delay ends it, and a process whose launcher died does not drain at all: whoever would have waited is gone.
+**`BORGO_SHUTDOWN_DELAY` is the time a balancer takes to notice.** A balancer that probes every five seconds goes on sending requests to an instance for up to that long after it was told to stop, and with no delay those requests meet a closed port. With `BORGO_SHUTDOWN_DELAY=10s`, a process that receives the stop signal turns `/readyz` to `503 {"status":"draining"}`, logs that it is draining, and serves everything as before for ten seconds — the balancer's probe fails and it stops sending — and only then closes the listeners and waits for what is in flight. Set it a little above the probe interval times the number of failures the balancer needs. The supervisor's own patience has to cover the sum of the delay and `BORGO_SHUTDOWN_TIMEOUT`: `docker stop` kills after 10 seconds unless `stop_grace_period` (compose) or `-t` says otherwise, so a delay of 10 seconds beside the default grace of 10 needs more than 20 there, and systemd's `TimeoutStopSec` is the same limit under another name. A listener that fails during the delay ends it, and a process whose launcher died does not drain at all: whoever would have waited is gone.
 
 `borgo start` exits with the Go binary it launched, the Go binary exits when `borgo start` does, and both exit if their launcher dies — a force-killed deploy script cannot leave a process holding port 3000. One gap is Bun's own: a `SIGTERM` that lands in the first few tens of milliseconds, before Bun has run any of `borgo start`, ends it with the default 143 and no Go binary to stop — none was launched yet.
 
@@ -489,7 +489,7 @@ With a single instance and a supervisor that restarts on exit, the window is the
 
 ## Rotating the session key
 
-`SESSION_SECRET` signs every session cookie, so replacing it used to sign everybody out. `SESSION_SECRET_PREVIOUS` names the keys that signed before it, comma separated: a cookie one of them signed is still read, and none of them ever signs. A rotation with nobody signed out:
+`SESSION_SECRET` signs every session cookie, so replacing it used to sign everybody out. `SESSION_SECRET_PREVIOUS` names the keys that signed before it, comma separated: a cookie one of them signed is still read, and none of them ever signs. A rotation that signs nobody out:
 
 1. **Generate the new key**: `openssl rand -base64 48`.
 2. **Move the current key to `SESSION_SECRET_PREVIOUS` and set the new one as `SESSION_SECRET`**, in the same change to the environment:
@@ -504,4 +504,4 @@ With a single instance and a supervisor that restarts on exit, the window is the
 
 **If the key leaked, skip the list.** Set a new `SESSION_SECRET`, leave the leaked key out of `SESSION_SECRET_PREVIOUS`, restart: every session is over, and signing everybody out is the one thing that helps.
 
-A previous key is held to the rule of the current one: shorter than 32 bytes it refuses the boot — `borgo: SESSION_SECRET_PREVIOUS: key 2 is 12 bytes, and a key is at least 32 …` — naming its position and never its value. Spaces around a key are dropped, and a key cannot contain a comma, which the output of `openssl rand -base64` never does. With several instances the two keys have to reach every instance before any of them signs with the new one; [more than one instance](more-than-one-instance.md#sessions-and-the-key) has the order.
+A previous key is held to the same rule as the current one: if it is shorter than 32 bytes it refuses the boot — `borgo: SESSION_SECRET_PREVIOUS: key 2 is 12 bytes, and a key is at least 32 …` — naming its position and never its value. Spaces around a key are dropped, and a key cannot contain a comma, which the output of `openssl rand -base64` never does. With several instances the two keys have to reach every instance before any of them signs with the new one; [more than one instance](more-than-one-instance.md#sessions-and-the-key) has the order.

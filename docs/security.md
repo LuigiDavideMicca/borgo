@@ -19,9 +19,9 @@ With `SESSION_SECURE=1` there is a fifth, `Strict-Transport-Security: max-age=31
 
 `X-Frame-Options: DENY` means your app cannot be framed. If you deliberately embed it somewhere, replace the header (and the CSP's `frame-ancestors`) rather than dropping the whole set.
 
-`Cross-Origin-Opener-Policy`, new in 1.1, means a page of another origin that opens yours gets no handle on its window, and yours none on the opener: `window.opener` is `null` in a page of your app that another site opened. The value is `same-origin-allow-popups` and not `same-origin` because the stricter one would also cut the popup an OAuth sign-in opens off from the page that is waiting for it; windows your own pages open keep their handle. An app that is itself meant to be opened as a popup by other sites, and to answer through `window.opener`, sets the header on that route to `unsafe-none`: a value already on the response is left as it is.
+`Cross-Origin-Opener-Policy`, new in 1.1, means a page from another origin that opens yours gets no handle on its window, and yours none on the opener: `window.opener` is `null` in a page of your app that another site opened. The value is `same-origin-allow-popups` and not `same-origin` because the stricter one would also cut off the popup an OAuth sign-in opens from the page that is waiting for it; windows your own pages open keep their handle. An app that is itself meant to be opened as a popup by other sites, and to answer through `window.opener`, sets the header on that route to `unsafe-none`: a value already on the response is left as it is.
 
-Two more headers are the operator's to say, and borgo sends neither by default:
+Two more headers are the operator's to set, and borgo sends neither by default:
 
 ```bash
 BORGO_HSTS=0                                           # never send Strict-Transport-Security: the proxy sends its own
@@ -30,7 +30,7 @@ BORGO_HSTS="max-age=63072000; includeSubDomains; preload"   # the whole value, a
 BORGO_PERMISSIONS_POLICY="camera=(), microphone=(), geolocation=()"
 ```
 
-`BORGO_HSTS` separates the header from the cookies. Unset, it follows `SESSION_SECURE` as before. A boolean turns it off or on by itself; the header's own value — `max-age=` and a number of seconds, then `includeSubDomains` and `preload` if wanted — is sent as written, which is how those two are said once you can promise them for the names involved. Anything else refuses the boot. `BORGO_PERMISSIONS_POLICY` is sent as a `Permissions-Policy` header, as written, on every response that carries none. It has no default: which browser features an app uses is the app's to say, and a guess would turn a camera or a map off in somebody's product. Both are dropped with the rest by `BORGO_SECURITY_HEADERS=0`.
+`BORGO_HSTS` separates the header from the cookies. Unset, it follows `SESSION_SECURE` as before. A boolean turns it off or on by itself; the header's own value — `max-age=` and a number of seconds, then `includeSubDomains` and `preload` if wanted — is sent as written, which is how to state those two once you can promise them for the names involved. Anything else refuses the boot. `BORGO_PERMISSIONS_POLICY` is sent as a `Permissions-Policy` header, as written, on every response that carries none. It has no default: which browser features an app uses is the app's to say, and a guess would turn a camera or a map off in somebody's product. Both are dropped with the rest by `BORGO_SECURITY_HEADERS=0`.
 
 ## Content-Security-Policy
 
@@ -236,11 +236,11 @@ func init() {
 - **It is this process's count.** With more than one instance behind a balancer each keeps its own, and the limit a client meets is the sum — see [more than one instance](more-than-one-instance.md#limits-counted-in-memory). A book holds at most 50,000 keys at a time.
 - **borgogen does not read through it.** `borgo.Authed(h)` keeps `h`'s generated types; a route mounted as `borgo.Limit(...)(h)` serves, and borgogen warns that its request and response types stay `unknown`. Where the types matter, apply the limit in [`api/middleware.go`](middleware-and-authorization.md#rate-limiting) and mount the handler bare.
 
-`Limit` panics when built with a count or a duration that is not positive, which is at startup.
+`Limit` panics when built with a count or a duration that is not positive, which happens at startup.
 
 ## An audit trail: Auth.OnEvent
 
-`borgo.Auth` is told nothing about who signed in unless the app asks. `OnEvent` is the asking: one function, called for every sign-in, failed sign-in, refused sign-in, sign-out and new account the `Auth`'s handlers see, with what happened, the username that was sent, the client's address and the time.
+`borgo.Auth` tells the app nothing about who signed in unless the app asks. `OnEvent` is how it asks: one function, called for every sign-in, failed sign-in, refused sign-in, sign-out and new account the `Auth`'s handlers see, with what happened, the username that was sent, the client's address and the time.
 
 ```go
 // writeAudit stands for an insert into a table of yours
@@ -282,7 +282,7 @@ What a socket may hold is your app's decision: `borgo.CanSubscribe` is asked for
 
 Deliberate omissions. Each is a policy decision that belongs to your app or your infrastructure, and pretending otherwise would be worse than the gap:
 
-- **No lockout, and no rate limit you did not ask for beyond sign-in.** The login handler caps concurrent password hashing and sheds excess with `503` plus `Retry-After`, which stops a flood from starving the rest of the API, and it stops listening to an address after ten failed sign-ins in a minute (`BORGO_LOGIN_ATTEMPTS`), answering `429`. That covers one address guessing; a guesser spread over many, per-account lockout, and which other routes are limited are yours — in the reverse proxy, with [`borgo.Limit`](#rate-limiting-a-route-borgolimit) on a route, or in [`api/middleware.go`](middleware-and-authorization.md#rate-limiting).
+- **No lockout, and no rate limit you did not ask for beyond sign-in.** The login handler caps concurrent password hashing and sheds excess with `503` plus `Retry-After`, which stops a flood from starving the rest of the API, and it stops listening to an address after ten failed sign-ins in a minute (`BORGO_LOGIN_ATTEMPTS`), answering `429`. That covers one address guessing; a guesser spread over many, per-account lockout, and the choice of which other routes are limited are yours — in the reverse proxy, with [`borgo.Limit`](#rate-limiting-a-route-borgolimit) on a route, or in [`api/middleware.go`](middleware-and-authorization.md#rate-limiting).
 - **No WAF, no bot detection, no captcha.**
 - **No TLS.** Terminate it at Caddy, nginx, or your load balancer. `borgo deploy init caddy` writes a config that gets you a certificate in three lines.
 - **No OAuth, no SSO, no 2FA, no email verification, no password reset.** `borgo.Auth` gives you the mechanics — hashing, session issuance, guards — over *your* user store. The policy is yours. See [auth and sessions](auth-and-sessions.md).

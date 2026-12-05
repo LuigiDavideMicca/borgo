@@ -146,8 +146,8 @@ What the sections above add up to, said once:
 
 - **A 1.x release keeps the documented API of the one before it.** What [the reference](api-reference.md) marks stable does not break before 2.0, so the upgrade from any 1.x to a later 1.x is the upgrade this page describes: additions, and deprecation warnings.
 - **Fixes land on the latest minor.** A bug fix or a security fix is a patch release of the current 1.x. Earlier minors are not patched separately, and do not need to be: moving to the latest minor is the non-breaking upgrade the first point promises, and [upgrading](upgrading.md) lists what each one can change.
-- **The four artifacts are supported at one version**, as [above](#one-version-number-four-artifacts): a mix of versions is not a configuration fixes are made for.
-- **Versions before 0.30 are not supported**, and reach a supported one through [0.30's guide](migration-0.30.md).
+- **The four artifacts are supported at one version**, as [above](#one-version-number-four-artifacts): a mix of versions is not a configuration that fixes are made for.
+- **Versions before 0.30 are not supported**; an app on one reaches a supported version through [0.30's guide](migration-0.30.md).
 
 This page makes no promise measured in time — no support window, no release schedule. The promises are about what a version number means.
 

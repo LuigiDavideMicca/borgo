@@ -35,7 +35,7 @@ Rotating the key has one more step than [on a single instance](deploy.md#rotatin
 
 ## WebSocket topics: FanOut and Deliver
 
-The relay is in the process. `borgo.Push` hands an event to the sockets that process holds, and with two instances behind a balancer half the subscribers of a topic hear nothing. The cure is a bus every instance can publish to and listen on — Postgres `LISTEN`/`NOTIFY`, Redis, NATS — and borgo does not choose one. It gives the two ends:
+The relay is in the process. `borgo.Push` hands an event to the sockets that process holds, and with two instances behind a balancer half the subscribers of a topic hear nothing. The cure is a bus every instance can publish to and listen on — Postgres `LISTEN`/`NOTIFY`, Redis, NATS — and borgo does not choose one. It provides the two ends:
 
 - **`borgo.FanOut(send)`** sets where `Push` sends an event. With one set, `Push` checks the event as it would at delivery — the topic, the size, that the data encodes — hands it to `send` with the data already JSON, and returns what `send` returns. It delivers nothing itself.
 - **`borgo.Deliver(topic, event, data)`** gives an event to the sockets of this process and to no bus. It is what the listening end calls with what the bus brought.
@@ -102,7 +102,7 @@ The listening half is the driver's, and it is not shown here because `database/s
 - open a connection of its own, outside the pool, and issue `LISTEN borgo`;
 - call `received(payload)` for each notification;
 - when the connection drops, reconnect with a pause and issue `LISTEN` again — a notification sent while nobody was listening is gone;
-- start from `main` in a goroutine, and stop when the process does.
+- run in a goroutine started from `main`, and stop when the process does.
 
 What this gives, and what it does not:
 
@@ -112,7 +112,7 @@ What this gives, and what it does not:
 - **A connection pooler in transaction mode does not carry `LISTEN`.** The listening connection goes to Postgres directly, or through a pooler in session mode.
 - **Only `Push` is fanned out.** An event a browser publishes with `channel.publish` is relayed to the sockets of the instance that received it and is not handed to `FanOut`. Where every subscriber must see what a browser sends, send it through a Go route that calls `Push`.
 - **Authorization does not change.** `CanSubscribe` is asked by the instance a socket connects to, with the session, as on one instance; what crosses the bus is events for topics, and each instance delivers them to the sockets it already admitted.
-- **`borgo.FanOut(nil)` takes it away**, and `Push` delivers to this process's sockets again. A test that wants no bus calls nothing.
+- **`borgo.FanOut(nil)` removes it**, and `Push` delivers to this process's sockets again. A test that wants no bus calls nothing.
 
 ## Event streams
 
@@ -125,7 +125,7 @@ A page with [`revalidate`](pages-and-routing.md#cached-pages) is rendered once p
 Two ways to live with that:
 
 - **Short windows.** With `revalidate = 30` every instance is at most thirty seconds behind, whatever was or was not invalidated. For most pages this is the whole answer.
-- **Invalidate on every instance.** `revalidate = "manual"` never goes stale by the clock, so a copy an invalidation did not reach is kept until the instance restarts. Carry the invalidation over the same bus as the events, on a channel of its own:
+- **Invalidate on every instance.** A page with `revalidate = "manual"` never goes stale by the clock, so a copy an invalidation did not reach is kept until the instance restarts. Carry the invalidation over the same bus as the events, on a channel of its own:
 
 ```go
 // the handler that wrote the data tells every instance, this one included
@@ -151,7 +151,7 @@ What an app does depends on what the limit is for. One that protects a resource 
 
 ## Uploads
 
-`borgo.Uploads` writes to `Dir` and reads from `Dir`, a directory on the instance's disk. A file saved by one instance is a `404` on the next, since a key that names no file there is a `404`. `Dir` has to be storage every instance sees: a network file system or a shared volume mounted at the same path on each. The files are created `0600` in a directory created `0700`, so the instances run as the same user. Storage that is not a file system is a different answer: see [file storage beyond local disk](recipes.md#file-storage-beyond-local-disk).
+`borgo.Uploads` writes to `Dir` and reads from `Dir`, a directory on the instance's disk. A file saved by one instance is a `404` on the next, since a key that names no file there is a `404`. `Dir` has to be storage every instance sees: a network file system or a shared volume mounted at the same path on each. The files are created `0600` in a directory created `0700`, so the instances have to run as the same user. Storage that is not a file system needs a different answer: see [file storage beyond local disk](recipes.md#file-storage-beyond-local-disk).
 
 ## Rolling deploys
 

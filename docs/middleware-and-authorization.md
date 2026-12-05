@@ -163,7 +163,7 @@ A role removed in the database stays in a session cookie until the cookie expire
 
 ## Rate limiting
 
-One limit is borgo's own: `LoginHandler` stops listening to an address that has failed ten times in a minute — `BORGO_LOGIN_ATTEMPTS` changes the number, `0` turns it off — and answers it `429` with `Retry-After` until the minute is over, before reading the body and long before a hash. Every other limit is the app's. For one route, `borgo.Limit(most, per, key)` around its handler is the whole of it — a fixed window per client, `429` with `Retry-After` past it; [security](security.md#rate-limiting-a-route-borgolimit) has its rules, one of which is that borgogen does not read a route's types through it. For a limit that spans routes, or that needs a rule `Limit` does not have, `api/middleware.go` is where it goes, composed with the rest of the file. Here, accounts created per address:
+One limit is borgo's own: `LoginHandler` stops listening to an address that has failed ten times in a minute — `BORGO_LOGIN_ATTEMPTS` changes the number, `0` turns it off — and answers it `429` with `Retry-After` until the minute is over, before reading the body and long before a hash. Every other limit is the app's. For one route, `borgo.Limit(most, per, key)` around its handler is all it takes — a fixed window per client, `429` with `Retry-After` past it; [security](security.md#rate-limiting-a-route-borgolimit) has its rules, one of which is that borgogen does not read a route's types through it. For a limit that spans routes, or that needs a rule `Limit` does not have, `api/middleware.go` is where it goes, composed with the rest of the file. Here, accounts created per address:
 
 ```go
 var logins = struct {

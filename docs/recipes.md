@@ -1,6 +1,6 @@
 # Recipes
 
-What this covers: four things borgo deliberately does not ship, each built from what it does — a background job, a password reset by mail, a route another origin may call, and file storage that is not the local disk. Each recipe says which parts are borgo's and which are yours.
+What this covers: four things borgo deliberately does not ship, each built from what it does ship — a background job, a password reset by mail, a route another origin may call, and file storage that is not the local disk. Each recipe says which parts are borgo's and which are yours.
 
 ## A background job
 
@@ -70,7 +70,7 @@ func main() {
 
 ## Password reset by mail
 
-borgo has no password reset and sends no mail. What it has is the hashing, the form validation and the limiter around which a reset is built. The parts that are yours: a table of reset requests, and a way to send a message.
+borgo has no password reset and sends no mail. What it has are the pieces a reset is built from: the hashing, the form validation and the limiter. The parts that are yours: a table of reset requests, and a way to send a message.
 
 Three rules make a reset safe, and the code below keeps each:
 
@@ -208,7 +208,7 @@ func newToken() (token, digest string, err error) {
 
 ## A route another origin may call
 
-borgo sends no `Access-Control-*` header and answers no preflight. That is the stance, not an omission: a page of another origin cannot read a response from your api, and cannot send it a request a plain form could not send. The [CSRF check](security.md#csrf-protection) leans on exactly that — a cross-origin script cannot set the `X-CSRF-Token` header without an approval borgo does not give.
+borgo sends no `Access-Control-*` header and answers no preflight. That is the stance, not an omission: a page from another origin cannot read a response from your api, and cannot send it a request a plain form could not send. The [CSRF check](security.md#csrf-protection) leans on exactly that — a cross-origin script cannot set the `X-CSRF-Token` header without an approval borgo does not give.
 
 Some routes are meant for other origins: public data a partner's page fetches. Approve those routes and no others, by wrapping their handlers:
 
@@ -268,7 +268,7 @@ var shared = borgo.Uploads{
 
 A network file system or a volume attached to every instance, mounted at the same path, is the whole change: `Save`, `Serve`, `ServePreview` and `Remove` work as on one disk. The files are created `0600` in a directory created `0700`, so every instance has to run as the same user.
 
-For an object store — S3 and its kind — `Uploads` does not apply to the stored file, and the app owns what `Uploads` decided for it. The list, so that none is dropped by accident:
+For an object store — S3 and the like — `Uploads` does not apply to the stored file, and the app owns what `Uploads` decided for it. Here is the list, so that nothing on it is dropped by accident:
 
 - **What the bytes are.** `Save` sniffs the content (`http.DetectContentType`) and refuses what `Types` does not list. The client's `Content-Type` is a claim.
 - **The name they live under.** A random key, never the client's file name.

@@ -138,10 +138,10 @@ export async function loader({ api, once }: LoaderContext) {
 
 The page under that layout writes the same line with the same key, and one request reaches the api, whichever of the two asked first.
 
-- **A key is a name the loaders agree on**, and nothing checks that two loaders mean the same thing by it: the second is handed what the first one's `load` returned, whatever its own `load` would have. Keep the key and the call together in one function both import.
+- **A key is a name the loaders agree on**, and nothing checks that two loaders mean the same thing by it: the second is handed what the first one's `load` returned, whatever its own `load` would have returned. Keep the key and the call together in one function both import.
 - **It lasts one run of a route's loaders** — one document, or one client navigation's props. Nothing is kept between requests, so it is not a cache, and one visitor's answer is never another's.
-- **A failure is everybody's who asked.** If `load` throws or rejects, every loader awaiting that key gets the same rejection.
-- **It is a loader's.** An action's context has none: an action is one function, with nobody to share with.
+- **A failure reaches everyone who asked.** If `load` throws or rejects, every loader awaiting that key gets the same rejection.
+- **Only a loader has it.** An action's context has none: an action is one function, with nobody to share with.
 
 ## The page head
 
@@ -178,13 +178,13 @@ export const head = (props: { title: string }, { layouts }: HeadContext): Head =
 
 The entries are typed `Record<string, unknown> | null`, since `head` cannot know which layouts a page sits under: read them as you would read JSON. A `head` function with one parameter is called as before.
 
-`lang` is the third field of a head: the language of this page, for a site in more than one.
+`lang` is the third field of a head: the language of this page, for a site in more than one language.
 
 ```tsx
 export const head = { title: "Compiti", lang: "it" };
 ```
 
-On the server it replaces the `lang` attribute of the shell's `<html>`, or adds one. After a client navigation the runtime sets it on the document, and a page without a `lang` goes back to the one `index.html` was written with. The value has to be a language tag — letters, then groups of letters and digits after hyphens, `it` or `en-GB` or `zh-Hant-TW` — and anything else is ignored on both sides without a word, since it is written into an attribute.
+On the server it replaces the `lang` attribute of the shell's `<html>`, or adds one. After a client navigation the runtime sets it on the document, and a page without a `lang` goes back to the one `index.html` was written with. The value has to be a language tag — letters, then groups of letters and digits after hyphens, `it` or `en-GB` or `zh-Hant-TW` — and anything else is ignored silently on both sides, since it is written into an attribute.
 
 ## Streaming SSR
 
@@ -313,7 +313,7 @@ On the Go side, `borgo.Handle` panics with an actionable message on a malformed 
 
 ### A page that throws in the browser
 
-`_500.tsx` answers for the server. In the browser there is no request to answer: a component that throws while rendering — after a click, on data a client navigation brought — used to take the whole tree with it, because React unmounts a root nobody caught for, and the visitor was left with an empty page. Since 1.1 every page is rendered inside a boundary. What it catches stays inside the page: the layouts around it keep standing, with their state and their links.
+`_500.tsx` answers for the server. In the browser there is no request to answer: a component that throws while rendering — after a click, on data a client navigation brought — used to take the whole tree with it, because React unmounts a root when nothing caught the error, and the visitor was left with an empty page. Since 1.1 every page is rendered inside a boundary. What it catches stays inside the page: the layouts around it stay in place, with their state and their links.
 
 What is shown in place of the page is the page's to say, with an `ErrorBoundary` export:
 
@@ -337,7 +337,7 @@ export default function Board() {
 
 `reset` renders the page again, and so does going anywhere: a page that failed is tried afresh on the next navigation, not kept failed for the life of the tab. A page without the export gets borgo's own notice — a heading, *This page stopped working*, a line saying that what was typed elsewhere is untouched, and a button that reloads.
 
-- **It is the browser's.** On the server the same boundary is in the tree, so that both sides render one shape, and it catches nothing: a page that throws there is `_500.tsx`'s, as before.
+- **It acts only in the browser.** On the server the same boundary is in the tree, so that both sides render one shape, and it catches nothing: a page that throws there is `_500.tsx`'s, as before.
 - **It catches rendering.** An error thrown in an event handler or in a promise nobody awaited never reaches a React boundary, here or anywhere.
 - **It wraps the page, not the layouts.** A layout that throws is outside it.
 - **A page with `hydrate = false`** renders nothing in the browser, so there is nothing to catch.
@@ -361,6 +361,6 @@ export default function RootLayout({ children }: { children: ReactNode }) {
 }
 ```
 
-`onClientError` is told of what React meets in the browser on a hydrated page: a page that threw and was caught by its boundary, an error no boundary caught, and one React recovered from by itself, such as a hydration mismatch. The second argument is what React said beside the error, the component stack among it. `onServerError` is told of what fails while a page is rendered on the server: a page or a loader that threw, a stream that failed after its first byte; the request is there when the failure belongs to one. The log line and the `500` stay as they were.
+`onClientError` is told of what React meets in the browser on a hydrated page: a page that threw and was caught by its boundary, an error no boundary caught, and one React recovered from by itself, such as a hydration mismatch. The second argument is what React reported alongside the error, the component stack included. `onServerError` is told of what fails while a page is rendered on the server: a page or a loader that threw, a stream that failed after its first byte; the request is there when the failure belongs to one. The log line and the `500` stay as they were.
 
 Call each once, at the top of a module both sides load — the root layout is the usual place. Each keeps one handler, and a second call replaces the first. On the server `onClientError`'s handler is never called, and in the browser `onServerError`'s is a function nobody calls. A handler that throws is ignored: a reporter must not become the error it was told about. For a production stack to be readable, build with [source maps](deploy.md#source-maps).

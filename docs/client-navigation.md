@@ -16,12 +16,12 @@ Nothing is ever taken over that the user asked for explicitly: a middle click, `
 
 ## What a navigation tells the keyboard and the screen reader
 
-A page load moves the keyboard to the top of the new document and a screen reader reads its title. A client navigation replaced the page with neither: the focus stayed on the link that was clicked, in a page that was gone, and nothing was said. Since 1.1 the runtime does both after it has rendered the new page:
+A full page load moves keyboard focus to the top of the new document, and a screen reader reads its title. A client navigation used to replace the page and do neither: focus stayed on the link that was clicked, in a page that was gone, and nothing was announced. Since 1.1 the runtime does both once it has rendered the new page:
 
-- **The title is announced.** The document's title is written into a visually hidden `aria-live="polite"` element the runtime adds to the body once (`#borgo-announcer`). Give every page a `head.title` and this is the sentence a screen reader says.
-- **Focus moves to the heading.** The first `<h1>` in what was rendered — layouts included, so a layout that puts the site's name in an `<h1>` takes it from every page — or failing that the first `<main>` or `[role=main]`, is focused without scrolling. An element that could not take focus is given `tabindex="-1"`, which makes it focusable from code and leaves it out of the tab order. The next press of Tab starts from the top of the new page.
+- **The title is announced.** The document's title is written into a visually hidden `aria-live="polite"` element the runtime adds to the body once (`#borgo-announcer`). Give every page a `head.title`, and that title is what a screen reader says.
+- **Focus moves to the heading.** The first `<h1>` in what was rendered — layouts included, so a layout that puts the site's name in an `<h1>` takes the focus on every page — or failing that the first `<main>` or `[role=main]`, is focused without scrolling. An element that could not take focus is given `tabindex="-1"`, which makes it focusable from code and leaves it out of the tab order. The next press of Tab starts from the top of the new page.
 
-Three cases are left alone: the same page shown again — a refresh, `revalidate()` — a navigation to a `#fragment`, which is the browser's to scroll and focus, and a page in which somebody is already typing — an input, a textarea, a select or an editable element that holds the focus is not taken from them.
+Three cases are left alone: the same page shown again (a refresh, `revalidate()`); a navigation to a `#fragment`, which is the browser's to scroll and focus; and a page in which somebody is already typing — focus is not taken from an input, a textarea, a select or an editable element that holds it.
 
 A focused heading may show the browser's focus ring. That is the browser saying where the keyboard is; style `h1:focus` or `h1:focus-visible` if the default does not suit the design, and do not remove it without putting something in its place.
 
@@ -105,7 +105,7 @@ Every failure mode falls back to something that works rather than to a broken pa
 | Situation | What happens |
 | --- | --- |
 | Route chunk fails to load (a deploy changed the hashes) | full navigation to the destination |
-| The props come from another build than the one the tab runs (a deploy happened under it) | full navigation, so new data is never rendered by old components |
+| The props come from a build other than the one the tab is running (a deploy happened under it) | full navigation, so new data is never rendered by old components |
 | Loader props fetch fails | full navigation |
 | The destination is not a known route | full navigation |
 | A loader redirects to another origin | the browser navigates there |
