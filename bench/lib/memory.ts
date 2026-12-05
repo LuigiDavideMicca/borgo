@@ -12,8 +12,8 @@ export interface ProcessSample {
 }
 
 /**
- * RSS of a process *tree*, because a borgo app is two processes (the Bun front
- * server and the Go API binary) and charging it only for one would be a lie in
+ * RSS of a process *tree*, because a borgo app is two processes (the Go binary
+ * in front and the Bun render service) and charging it only for one would be a lie in
  * our favour. Next.js in production is also more than one process.
  */
 export async function sampleTree(rootPid: number): Promise<ProcessSample[]> {

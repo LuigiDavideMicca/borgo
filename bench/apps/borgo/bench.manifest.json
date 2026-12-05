@@ -2,7 +2,7 @@
   "name": "borgo",
   "framework": "borgo (this repo)",
   "language": "TypeScript + Go",
-  "runtime": "bun (SSR front server) + go (API binary)",
+  "runtime": "go (front and API binary) + bun (render service)",
   "status": "implemented",
   "port": 43000,
   "readyPath": "/api/hello",
@@ -22,6 +22,6 @@
     "NODE_ENV": "production"
   },
   "implements": ["hello-json", "api-list", "ssr-page", "static-asset", "memory-conn"],
-  "notes": "Two processes: the Bun front server on PORT and the Go API binary on API_PORT. /api/* is proxied by the front server, which is what a deployed borgo app does - so the JSON scenarios include the proxy hop. Measured against the borgo source in this repo (go.mod replace, package.json file: link), not a published release. BUN_CONFIG_MAX_HTTP_REQUESTS is raised from Bun's default of 256 because that default caps the number of concurrent requests the front server can have in flight to the Go API - which silently ceilings concurrent SSE streams at ~255. This is disclosed rather than quietly applied: see the finding in bench/README.md. Started via the CLI entrypoint directly, exactly as the shipped Dockerfile does, rather than through `bun run start`: the latter adds a shell and two launcher processes that RSS-of-the-tree would otherwise charge to borgo, and that no production deployment runs.",
+  "notes": "Two processes: the Go binary answers PORT itself - /api/*, the static file and the event stream never leave it - and forwards only page requests to a Bun render service on loopback, which is what a deployed borgo app does. So the JSON, static and memory scenarios have no hop in them and ssr-page has one. Measured against the borgo source in this repo (go.mod replace, package.json file: link), not a published release. BUN_CONFIG_MAX_HTTP_REQUESTS is set to 16384, the value `borgo start` gives itself when nothing set it: it sizes the render service's outbound fetch pool, which no scenario here exercises, and it is set in the manifest only so that `borgo start` does not re-exec itself and leave a supervisor process in the tree the memory probe charges. Started via the CLI entrypoint directly, exactly as the shipped Dockerfile does, rather than through `bun run start`: the latter adds a shell and two launcher processes that RSS-of-the-tree would otherwise charge to borgo, and that no production deployment runs.",
   "versionCommand": ["bun", "-e", "console.log(require('borgo-framework/package.json').version)"]
 }

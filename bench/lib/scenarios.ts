@@ -20,8 +20,8 @@ export const SCENARIOS: Scenario[] = [
     },
     description:
       "The floor: serialise one tiny object. Measures request plumbing, not application work. " +
-      "For borgo this crosses the Bun front server and the Go API, because that is what a " +
-      "deployed borgo app does.",
+      "For borgo the Go binary on the public port answers it itself, with no hop, because that " +
+      "is what a deployed borgo app does.",
   },
   {
     id: "api-list",

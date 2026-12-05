@@ -13,8 +13,8 @@ mapping is exactly the crack a flattering shortcut crawls in through.
 
 - One public port, taken from the `PORT` environment variable, falling back to
   the `port` in `bench.manifest.json`.
-- An implementation may run more than one process (borgo runs a Bun front
-  server and a Go API binary). The runner measures the whole process tree, so
+- An implementation may run more than one process (borgo runs a Go binary in
+  front and a Bun render service behind it). The runner measures the whole process tree, so
   a multi-process design is charged for all of it.
 - For the same reason, `start` must launch the server **directly**, not through
   `bun x`, `bunx`, `npx`, `bun run` or a package-manager script. A launcher is a
@@ -37,7 +37,7 @@ content-type: application/json
 ```
 
 Also used as the readiness probe by default, because it proves the whole chain
-is up (for borgo: the front server *and* the Go API behind it).
+is up (for borgo: the Go binary that answers the public port).
 
 ### `GET /api/items?n=100` — scenario `api-list`
 
@@ -123,8 +123,8 @@ A server-sent-event stream: `content-type: text/event-stream`, and the
 connection held open until the client disconnects.
 
 **The first flush must happen immediately**: send a `: ping` comment (or any
-event) before blocking. This is not decoration. Some servers — borgo's Bun
-front server among them — do not complete the response's header block until the
+event) before blocking. This is not decoration. Some servers — `Bun.serve`
+among them, which sat in front of borgo's API until 0.30 — do not complete the response's header block until the
 first body byte, so an endpoint that blocks silently leaves a spec-abiding
 client waiting for a `\r\n\r\n` that never comes. The probe would then be
 measuring which framework happens to flush eagerly rather than what each

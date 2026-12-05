@@ -334,7 +334,7 @@ async function benchmarkApp(app: App, opts: Options, tool: LoadTool): Promise<Ap
   const env = resolveEnv(app.manifest, ports);
 
   // Both ports, not just the public one. An implementation with a second half
-  // (borgo's Go API) is proxied to on API_PORT, so a stale binary left on it by
+  // (borgo's Go binary) also listens on API_PORT, so a stale binary left on it by
   // a crashed run would be quietly measured instead of the one just started -
   // and the public port would look perfectly free while it happened.
   for (const port of [app.manifest.port, ...(usesApiPort(app) ? [opts.apiPort] : [])]) {

@@ -13,10 +13,8 @@ import (
 // The contract requires the first flush to happen immediately (a `: ping`
 // comment), so a client can tell an accepted connection from a pending one.
 // That is also why this uses borgo.SSE directly rather than borgo.NewSSEHub:
-// the hub sends nothing until something is published, and the front server
-// does not complete the response's header block until the first body byte -
-// so a hub-backed endpoint leaves a spec-abiding client waiting for headers
-// that never arrive. Worth fixing upstream; here it is simply avoided.
+// the hub sends nothing until something is published, and the contract wants
+// the ping from every implementation alike.
 //
 //borgo:route GET /api/events
 func EventsHandler(w http.ResponseWriter, r *http.Request) {
