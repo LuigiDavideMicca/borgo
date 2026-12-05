@@ -9,8 +9,7 @@
     },
     "packages/create-borgo": {
       "release-type": "node",
-      "component": "create-borgo",
-      "release-as": "1.1.0"
+      "component": "create-borgo"
     }
   },
   "plugins": [
