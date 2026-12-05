@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.1.0](https://github.com/LuigiDavideMicca/borgo/compare/create-borgo-v1.0.0...create-borgo-v1.1.0) (2026-12-05)
+
+
+### Bug Fixes
+
+* a template's module file is not a go.mod until its placeholders are filled ([e7a8df8](https://github.com/LuigiDavideMicca/borgo/commit/e7a8df8cd63ecbab8325e0d47bb5e919cc142b15))
+* the templates' go files stay outside the borgo module ([dc66beb](https://github.com/LuigiDavideMicca/borgo/commit/dc66beba1f754f34ca8ed56aa9a17e6de3527d74))
+
 ## [1.0.0](https://github.com/LuigiDavideMicca/borgo/compare/create-borgo-v0.30.0...create-borgo-v1.0.0) (2026-12-04)
 
 
