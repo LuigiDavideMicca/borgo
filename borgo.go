@@ -506,6 +506,13 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 	if err != nil {
 		return err
 	}
+	// how long a stop signal is followed by serving as before, with /readyz
+	// already at 503: the time a balancer takes to stop sending
+	delay, err := envDuration("BORGO_SHUTDOWN_DELAY", 0)
+	if err != nil {
+		return err
+	}
+	draining.Store(false)
 	parentPID, err := envParentPID()
 	if err != nil {
 		return err
@@ -523,7 +530,7 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 		return err
 	}
 	if renderer != nil {
-		return serveFront(ctx, onShutdown, renderer, port, grace, parentPID)
+		return serveFront(ctx, onShutdown, renderer, port, grace, delay, parentPID)
 	}
 	if srv.Addr, err = apiOnlyAddr(port); err != nil {
 		return err
@@ -576,11 +583,16 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 	case err := <-errCh:
 		return err
 	case <-ctx.Done():
+		if err := drain(delay, errCh); err != nil {
+			return err
+		}
 		onShutdown()
 		shutdown(srv, grace)
 	case <-parentExited:
-		// on windows a force-killed supervisor delivers no signal
+		// on windows a force-killed supervisor delivers no signal. Nothing is
+		// drained for: whoever would have waited is gone
 		log.Print("borgo: parent process exited; shutting down")
+		draining.Store(true)
 		onShutdown()
 		shutdown(srv, grace)
 	}
@@ -592,7 +604,7 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 // a second, loopback-only listener on apiPort serves the same routes to the
 // render service's loaders, behind the boot key. Both are refused before the
 // registry is mounted, like the single listener above.
-func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPort string, grace time.Duration, parentPID int) error {
+func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPort string, grace, delay time.Duration, parentPID int) error {
 	publicPort, err := envPublicPort()
 	if err != nil {
 		return err
@@ -731,10 +743,16 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 		both()
 		return err
 	case <-ctx.Done():
+		if err := drain(delay, errCh); err != nil {
+			onShutdown()
+			both()
+			return err
+		}
 		onShutdown()
 		both()
 	case <-parentExited:
 		log.Print("borgo: parent process exited; shutting down")
+		draining.Store(true)
 		onShutdown()
 		both()
 	}
@@ -758,6 +776,10 @@ func mountRoutes() (*http.ServeMux, []string) {
 	routesMu.Unlock()
 	if !healthzTaken {
 		mux.HandleFunc("GET /healthz", healthz)
+	}
+	// an api served alone has no render service to wait for
+	if _, taken := routes["GET /readyz"]; !taken {
+		mux.Handle("GET /readyz", readyz(nil))
 	}
 	sort.Slice(patterns, func(i, j int) bool {
 		a, b := strings.SplitN(patterns[i], " ", 2), strings.SplitN(patterns[j], " ", 2)
@@ -854,6 +876,12 @@ func CheckEnv() error {
 		return err
 	}
 	if _, err := accessLogEnabled(); err != nil {
+		return err
+	}
+	if _, err := envDuration("BORGO_SHUTDOWN_DELAY", 0); err != nil {
+		return err
+	}
+	if err := previousSecretsRefusal(); err != nil {
 		return err
 	}
 	if _, err := logFormat(); err != nil {

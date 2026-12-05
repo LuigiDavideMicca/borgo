@@ -285,9 +285,11 @@ type front struct {
 	policies *policySource
 	proxy    *httputil.ReverseProxy
 	health   http.Handler
-	metrics  http.Handler
-	dev      bool
-	csrf     bool
+	// /readyz: the status a load balancer reads, in ready.go
+	ready   http.Handler
+	metrics http.Handler
+	dev     bool
+	csrf    bool
 	// serveGuarded behind the app's middleware
 	guarded http.Handler
 	// the proxies whose X-Forwarded-Proto is believed, for the cache key
@@ -338,6 +340,10 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// the front's own endpoints: out of the counters, like on the bun side
 	if cleaned == "/healthz" {
 		f.health.ServeHTTP(w, r)
+		return
+	}
+	if cleaned == "/readyz" {
+		f.ready.ServeHTTP(w, r)
 		return
 	}
 	if cleaned == "/metrics" {
@@ -478,7 +484,8 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 	if opts.isr != nil {
 		opts.isr.render = rc.shared
 	}
-	health := frontHealthz(newRenderProbe(renderer, key, transport))
+	probe := newRenderProbe(renderer, key, transport)
+	health := frontHealthz(probe)
 	var metricsEndpoint http.Handler
 	if opts.metrics != nil {
 		metricsEndpoint = metricsHandler(opts.metrics)
@@ -575,7 +582,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 		FlushInterval: -1,
 		ErrorHandler:  renderUnavailable,
 	}
-	f := &front{api: api, ws: opts.ws, devCh: opts.devCh, assets: opts.assets, isr: opts.isr, policies: policies, proxy: proxy, health: health, metrics: metricsEndpoint, dev: opts.dev, csrf: opts.csrf, trusted: opts.trusted}
+	f := &front{api: api, ws: opts.ws, devCh: opts.devCh, assets: opts.assets, isr: opts.isr, policies: policies, proxy: proxy, health: health, ready: readyz(probe.reachability), metrics: metricsEndpoint, dev: opts.dev, csrf: opts.csrf, trusted: opts.trusted}
 	// api/middleware.go in front of everything the front does not answer
 	// itself; middleware.go says why each position is where it is
 	f.guarded = withAppMiddleware(opts.app, http.HandlerFunc(f.serveGuarded))
