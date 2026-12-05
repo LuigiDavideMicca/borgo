@@ -72,6 +72,8 @@ mapping can quietly point a scenario at a cheaper route.
 | `static-asset` | `GET /static/payload.json` | a 31,607-byte file from disk, byte-identical for every implementation |
 | `memory-conn` | `GET /api/events` | RSS at rest, RSS holding N open SSE connections, and the delta per connection |
 
+Every implementation listens on `127.0.0.1` alone, borgo included (`BORGO_HOST`): the load generator is on the same machine, nothing else should reach a benchmark server, and on Windows a freshly built binary that listens on every interface raises a firewall prompt in the middle of a campaign.
+
 Plus, recorded for every implementation on every run:
 
 - **time to first successful response** — process spawn to the first 200 on the

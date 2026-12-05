@@ -37,7 +37,7 @@ app.get("/api/events", (req, res) => {
 app.get("/", (_req, res) => res.type("text/plain").send("express bench app"));
 
 const port = Number(process.env.PORT || 43012);
-const server = app.listen(port, () => console.log(`express listening on ${port}`));
+const server = app.listen(port, "127.0.0.1", () => console.log(`express listening on ${port}`));
 // SSE streams must not be cut by the default header/keep-alive timeouts
 server.headersTimeout = 0;
 server.requestTimeout = 0;

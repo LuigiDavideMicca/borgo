@@ -30,6 +30,6 @@ new Elysia()
     });
   })
   .get("/", () => "elysia bench app")
-  .listen({ port: Number(process.env.PORT || 43011), idleTimeout: 0 });
+  .listen({ port: Number(process.env.PORT || 43011), hostname: "127.0.0.1", idleTimeout: 0 });
 
 console.log(`elysia listening on ${process.env.PORT || 43011}`);

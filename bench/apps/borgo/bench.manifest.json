@@ -15,6 +15,7 @@
   "start": ["bun", "node_modules/borgo-framework/src/cli.ts", "start"],
   "env": {
     "PORT": "${PORT}",
+    "BORGO_HOST": "127.0.0.1",
     "API_PORT": "${API_PORT}",
     "SESSION_SECRET": "bench-only-secret-0123456789abcdef",
     "BUN_CONFIG_MAX_HTTP_REQUESTS": "16384",

@@ -36,4 +36,4 @@ app.get("/api/events", (c) => {
 
 app.get("/", (c) => c.text("hono bench app"));
 
-export default { port: Number(process.env.PORT || 43010), fetch: app.fetch, idleTimeout: 0 };
+export default { port: Number(process.env.PORT || 43010), hostname: "127.0.0.1", fetch: app.fetch, idleTimeout: 0 };

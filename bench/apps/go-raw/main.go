@@ -187,7 +187,7 @@ func main() {
 	})
 
 	srv := &http.Server{
-		Addr:              ":" + port,
+		Addr:              "127.0.0.1:" + port,
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
