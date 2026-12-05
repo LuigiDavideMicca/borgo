@@ -62,6 +62,11 @@ var (
 // it decodes and never runs. Everything else is an attachment
 var inlineTypes = []string{"image/png", "image/jpeg", "image/gif", "image/webp"}
 
+// what ServePreview lets a page of this origin show in a frame: a document a
+// browser opens in a viewer of its own, which runs apart from the page
+// around it. Not html, not svg - those run as the page
+var previewTypes = []string{"application/pdf"}
+
 // Save writes the file under a random key. A write that fails leaves nothing
 // behind.
 func (u *Uploads) Save(f File) (Stored, error) {
@@ -142,6 +147,22 @@ func (u *Uploads) save(src io.Reader, name string) (Stored, error) {
 // the browser, sandboxed if it is opened as a page, kept out of shared
 // caches, and inline only for the images a browser draws without running.
 func (u *Uploads) Serve(w http.ResponseWriter, r *http.Request, s Stored) {
+	u.serve(w, r, s, false)
+}
+
+// ServePreview is Serve for a file the page wants to show, not hand over: a
+// pdf goes out inline and may be framed by a page of this same origin, and
+// by nobody else's. Any other type is served exactly as Serve serves it, so
+// calling this for every file a room holds widens nothing but the pdf.
+//
+// The page that frames it needs no change to borgo's default policy:
+// default-src 'self' covers a frame of the app's own address. An <object>
+// or an <embed> stays refused, as object-src 'none' says.
+func (u *Uploads) ServePreview(w http.ResponseWriter, r *http.Request, s Stored) {
+	u.serve(w, r, s, true)
+}
+
+func (u *Uploads) serve(w http.ResponseWriter, r *http.Request, s Stored, preview bool) {
 	if !validUploadKey(s.Key) {
 		http.NotFound(w, r)
 		return
@@ -177,7 +198,16 @@ func (u *Uploads) Serve(w http.ResponseWriter, r *http.Request, s Stored) {
 	}
 	h.Set("Content-Type", contentType)
 	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	if preview && slices.Contains(previewTypes, media) {
+		// no sandbox: a browser's own viewer does not open inside one. What
+		// replaces it is who may frame the file, said twice, for the
+		// browsers that read one header and the ones that read the other
+		disposition = "inline"
+		h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'self'")
+		h.Set("X-Frame-Options", "SAMEORIGIN")
+	} else {
+		h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	}
 	h.Set("Cache-Control", "private, no-cache")
 	h.Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": cleanUploadName(s.Name)}))
 	http.ServeContent(w, r, "", info.ModTime(), file)

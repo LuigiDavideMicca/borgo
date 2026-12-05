@@ -455,3 +455,65 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	c.n += int64(len(p))
 	return len(p), nil
 }
+
+// A pdf is shown by a viewer of the browser's own, apart from the page: the
+// one type ServePreview lets a page of this origin frame. Everything else it
+// serves as Serve does - html and svg above all, which run as the page.
+func TestUploadsServePreviewFramesAPdfAndNothingElse(t *testing.T) {
+	u := &Uploads{Dir: t.TempDir()}
+	pdf, err := u.Save(uploadedFile(t, "plan.pdf", "application/octet-stream", []byte("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pdf.Type != "application/pdf" {
+		t.Fatalf("a pdf is sniffed as %q", pdf.Type)
+	}
+	html, _ := u.Save(uploadedFile(t, "page.html", "application/pdf", []byte("<html><script>alert(1)</script></html>")))
+	svg, _ := u.Save(uploadedFile(t, "draw.svg", "application/pdf", []byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`)))
+	png, _ := u.Save(uploadedFile(t, "shot.png", "image/png", pngBytes))
+
+	preview := func(s Stored) http.Header {
+		w := httptest.NewRecorder()
+		u.ServePreview(w, httptest.NewRequest(http.MethodGet, "/api/files/x", nil), s)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: %d", s.Name, w.Code)
+		}
+		return w.Header()
+	}
+
+	got := preview(pdf)
+	if d := got.Get("Content-Disposition"); !strings.HasPrefix(d, "inline") {
+		t.Errorf("a previewed pdf is shown, not downloaded: %q", d)
+	}
+	if csp := got.Get("Content-Security-Policy"); csp != "default-src 'none'; frame-ancestors 'self'" {
+		t.Errorf("a previewed pdf may be framed by this origin alone: %q", csp)
+	}
+	if got.Get("X-Frame-Options") != "SAMEORIGIN" || got.Get("X-Content-Type-Options") != "nosniff" || got.Get("Content-Type") != "application/pdf" {
+		t.Errorf("headers of a previewed pdf: %v", got)
+	}
+	// the same file through Serve is the download it always was
+	plain := serveUpload(u, pdf, http.MethodGet, nil).Header()
+	if !strings.HasPrefix(plain.Get("Content-Disposition"), "attachment") || !strings.Contains(plain.Get("Content-Security-Policy"), "sandbox") || plain.Get("X-Frame-Options") != "" {
+		t.Errorf("Serve changed for a pdf: %v", plain)
+	}
+	// what claims to be a pdf and is not, is not previewed: the type is the
+	// one read from its bytes
+	for _, s := range []Stored{html, svg} {
+		h := preview(s)
+		if !strings.HasPrefix(h.Get("Content-Disposition"), "attachment") || !strings.Contains(h.Get("Content-Security-Policy"), "sandbox") || h.Get("X-Frame-Options") != "" {
+			t.Errorf("%s (%s) must be served as Serve serves it: %v", s.Name, s.Type, h)
+		}
+	}
+	// and an image is what it was: inline, sandboxed
+	if h := preview(png); !strings.HasPrefix(h.Get("Content-Disposition"), "inline") || !strings.Contains(h.Get("Content-Security-Policy"), "sandbox") {
+		t.Errorf("an image through ServePreview: %v", h)
+	}
+	// behind the middleware the frame headers survive: "already present" is
+	// the one exemption the security headers make
+	h := Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { u.ServePreview(w, r, pdf) }))
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/files/x", nil))
+	if w.Header().Get("X-Frame-Options") != "SAMEORIGIN" || w.Header().Get("Content-Security-Policy") != "default-src 'none'; frame-ancestors 'self'" {
+		t.Errorf("behind the middleware: %v", w.Header())
+	}
+}
