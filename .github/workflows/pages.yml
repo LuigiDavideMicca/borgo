@@ -28,20 +28,20 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # pages must be enabled ONCE by a human: settings > pages > source:
       # "github actions". the workflow token cannot create the pages site
       # itself (measured: "resource not accessible by integration"), so until
       # that click happens this step is where the run fails - by design, with
       # this comment as the error's explanation
-      - uses: actions/configure-pages@v5
+      - uses: actions/configure-pages@v6
 
       # the pins of ci.yml's go-floor column, for the same reasons
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.0
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version: "1.27"
 
@@ -74,9 +74,9 @@ jobs:
           fi
         working-directory: bench/site
 
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: bench/site/dist/site
 
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
