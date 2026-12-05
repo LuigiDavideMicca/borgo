@@ -99,3 +99,18 @@ test("a page's canonical link is in its document, follows navigation, and a link
   await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", "https://tasks.example/fragile");
   expect(await page.locator('link[href="/never.css"]').count()).toBe(0);
 });
+
+// a page that fails on the server is answered by _500.tsx. The browser must not
+// take that document for the page that failed and hydrate it as one
+test("the document of a page that failed on the server is not hydrated as that page", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  page.on("console", (m) => m.type() === "error" && !m.text().includes("Failed to load resource") && errors.push(m.text()));
+  const response = await page.goto("/fragile?fail=1");
+  expect(response?.status()).toBe(500);
+  await page.waitForLoadState("networkidle");
+  // none of the page that failed is on screen, and nothing tried to make it be
+  expect(await page.getByTestId("break").count()).toBe(0);
+  expect(await page.getByTestId("shelf").count()).toBe(0);
+  expect(errors.filter((e) => /hydrat|did not match|Minified React error/i.test(e))).toEqual([]);
+});

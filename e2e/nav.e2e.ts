@@ -314,3 +314,23 @@ test('a bare "#" link is the browser\'s: no props are fetched and the page stays
   expect(await page.evaluate(() => (window as any).__stayed)).toBe(true);
   expect(new URL(page.url()).pathname).toBe("/steps");
 });
+
+// the same at an address that has no page of its own: nothing in the client's
+// routes matches it, and asking for its data again used to hand the page to
+// the browser to load whole
+test("a rewritten address with no page of its own revalidates in place", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  page.on("console", (m) => m.type() === "error" && !m.text().includes("Failed to load resource") && errors.push(m.text()));
+  await page.goto("/ramble");
+  await expect(page.locator("h1")).toHaveText("Steps");
+  expect(new URL(page.url()).pathname).toBe("/ramble");
+  const runs = Number(await page.getByTestId("runs").textContent());
+  await page.evaluate(() => ((window as any).__stayed = true));
+  await page.getByTestId("again").click();
+  await expect(page.getByTestId("clicks")).toHaveText("1");
+  await expect(page.getByTestId("runs")).toHaveText(String(runs + 1));
+  expect(await page.evaluate(() => (window as any).__stayed)).toBe(true);
+  expect(new URL(page.url()).pathname).toBe("/ramble");
+  expect(errors).toEqual([]);
+});

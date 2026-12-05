@@ -427,7 +427,13 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
     // replace stays a replace: assign would leave the page being replaced one
     // step back, for a destination that only happens not to hydrate
     const browserGoes = (href: string) => (push === "replace" ? location.replace(href) : location.assign(href));
-    const matched = matchRoute(to.pathname, routes);
+    // An address with no page of its own that the server answers with another
+    // page's document (a rewrite) matches nothing here. Asked about again -
+    // revalidate(), a form posted to itself - it is the page on screen that
+    // is being asked about: its props say which page they are for. Sent to
+    // the browser instead, the page was loaded whole and lost what it held.
+    const matched =
+      matchRoute(to.pathname, routes) ?? (currentRoute && to.pathname === location.pathname ? { route: currentRoute, params: {} } : null);
     // a static export has no props endpoint: the navigation goes to the browser
     // at once instead of fetching that document twice to discover it
     if (!matched || !propsPathEnabled()) {
