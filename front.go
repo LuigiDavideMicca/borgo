@@ -261,6 +261,8 @@ type frontOptions struct {
 	isr *isr
 	// the counters behind /metrics; nil when BORGO_METRICS is off
 	metrics *metrics
+	// BORGO_ACCESS_LOG: one record per request, when it ends
+	access bool
 	// the request line, printed in dev only
 	dev bool
 	// api/middleware.go; nil when the app has none
@@ -583,7 +585,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 	// authorship, not by path. The counters sit outside the headers, so a
 	// refusal the headers wrapper writes is counted too
 	// deadlines on progress, not on the whole exchange: front_deadlines.go
-	return withFormCleanup(observeRequests(opts.metrics, opts.dev, opts.security.middleware(progressDeadlines(h))))
+	return withFormCleanup(observeRequests(opts.metrics, opts.dev, observation{trusted: opts.trusted, accessLog: opts.access}, opts.security.middleware(progressDeadlines(h))))
 }
 
 // renderUnavailable answers for a render service that did not: the api is

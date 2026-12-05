@@ -1,0 +1,148 @@
+package borgo
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"strconv"
+	"time"
+)
+
+// What an operator needs to follow one request through a system: a name for
+// it, a line when it ends, and logs a machine can read.
+//
+// Every request on the public port has an id. It is on the response as
+// X-Request-Id, on the request the handler and the render service see, and
+// in RequestID(r) and Log(r). A proxy this server believes may name the
+// request itself - the id then is the one the proxy's own log carries; from
+// anybody else an inbound X-Request-Id is replaced, since a caller who can
+// choose the id can write another request's name into the log.
+//
+// BORGO_ACCESS_LOG=1 writes one record per request when it ends.
+// BORGO_LOG_FORMAT=json makes every line borgo and the app log - through
+// log, slog or Log(r) - a json object on stderr.
+
+const requestIDHeader = "X-Request-Id"
+
+type requestIDKey struct{}
+
+// RequestID is the id of the request: the one in the X-Request-Id response
+// header and in the access log. Empty for a request that did not come
+// through borgo's public port - a handler called from a test, for one.
+func RequestID(r *http.Request) string {
+	id, _ := r.Context().Value(requestIDKey{}).(string)
+	return id
+}
+
+// Log is the default slog logger with the request's id on every record it
+// writes, so what a handler logs can be found from the access log's line and
+// from the header a client quotes back.
+//
+//	borgo.Log(r).Error("charge failed", "order", id, "err", err)
+func Log(r *http.Request) *slog.Logger {
+	if id := RequestID(r); id != "" {
+		return slog.Default().With("request_id", id)
+	}
+	return slog.Default()
+}
+
+// validRequestID keeps what is believed from a proxy to something a log line
+// and a header can carry: letters, digits and the four marks ids are made of
+func validRequestID(id string) bool {
+	if id == "" || len(id) > 128 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '-', c == '_', c == '.', c == ':':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func newRequestID() string {
+	var b [12]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		// the kernel's generator failing is not a reason to fail a request
+		return strconv.FormatInt(time.Now().UnixNano(), 36)
+	}
+	return hex.EncodeToString(b[:])
+}
+
+// identify gives the request its id, before anything else reads it
+func identify(w http.ResponseWriter, r *http.Request, trusted []*net.IPNet) *http.Request {
+	id := r.Header.Get(requestIDHeader)
+	if !validRequestID(id) || !peerTrusted(r.RemoteAddr, trusted) {
+		id = newRequestID()
+	}
+	// on the request too: the render service and a proxied api call carry
+	// it on, and a handler that reads the header finds the same one
+	r.Header.Set(requestIDHeader, id)
+	w.Header().Set(requestIDHeader, id)
+	return r.WithContext(context.WithValue(r.Context(), requestIDKey{}, id))
+}
+
+// boolEnv reads a switch with the ParseBool grammar, unset meaning off
+func boolEnv(name string) (bool, error) {
+	v := os.Getenv(name)
+	if v == "" {
+		return false, nil
+	}
+	on, err := strconv.ParseBool(v)
+	if err != nil {
+		return false, fmt.Errorf(`borgo: %s: invalid value %q (want "1"/"true" or "0"/"false"; unset means off)`, name, v)
+	}
+	return on, nil
+}
+
+func accessLogEnabled() (bool, error) { return boolEnv("BORGO_ACCESS_LOG") }
+
+// logFormat reads BORGO_LOG_FORMAT: "text", the default, leaves logging as
+// the app set it up; "json" is one object per line.
+func logFormat() (string, error) {
+	switch v := os.Getenv("BORGO_LOG_FORMAT"); v {
+	case "", "text":
+		return "text", nil
+	case "json":
+		return "json", nil
+	default:
+		return "", fmt.Errorf(`borgo: BORGO_LOG_FORMAT: invalid value %q (want "json" or "text"; unset means text)`, v)
+	}
+}
+
+// applyLogFormat is called once, by Serve. slog.SetDefault also takes the
+// standard log package with it, so every log.Printf of borgo's and of the
+// app's comes out through the same handler.
+func applyLogFormat() error {
+	format, err := logFormat()
+	if err != nil {
+		return err
+	}
+	if format == "json" {
+		slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
+	}
+	return nil
+}
+
+// accessRecord is what the access log says of one request. The path and not
+// the query: a token in a query string is not something to keep in a log.
+func accessRecord(r *http.Request, route string, status int, bytes int64, elapsed time.Duration) {
+	slog.LogAttrs(r.Context(), slog.LevelInfo, "request",
+		slog.String("request_id", RequestID(r)),
+		slog.String("method", r.Method),
+		slog.String("path", r.URL.Path),
+		slog.String("route", route),
+		slog.Int("status", status),
+		slog.Int64("bytes", bytes),
+		slog.Float64("duration_ms", float64(elapsed.Microseconds())/1000),
+		slog.String("client", ClientIP(r)),
+	)
+}

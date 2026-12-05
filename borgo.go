@@ -663,6 +663,13 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	if err != nil {
 		return err
 	}
+	accessLog, err := accessLogEnabled()
+	if err != nil {
+		return err
+	}
+	if err := applyLogFormat(); err != nil {
+		return err
+	}
 	var counters *metrics
 	if metricsOn {
 		counters = newMetrics(startTime)
@@ -687,6 +694,7 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 		assets:   newAssetIndexLogged(outputs, dev),
 		isr:      pages,
 		metrics:  counters,
+		access:   accessLog,
 		dev:      dev,
 		app:      app,
 		ws:       relay,
@@ -843,6 +851,12 @@ func CheckEnv() error {
 		return err
 	}
 	if _, err := wsAllowNoOriginFromEnv(); err != nil {
+		return err
+	}
+	if _, err := accessLogEnabled(); err != nil {
+		return err
+	}
+	if _, err := logFormat(); err != nil {
 		return err
 	}
 	secret := os.Getenv("SESSION_SECRET")

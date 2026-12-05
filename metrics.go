@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"sort"
@@ -149,6 +150,8 @@ func setRouteLabel(r *http.Request, pattern string) {
 type statusWriter struct {
 	http.ResponseWriter
 	status int
+	// what the body weighed, for the access log
+	bytes int64
 }
 
 func (s *statusWriter) commit(code int) {
@@ -164,7 +167,9 @@ func (s *statusWriter) WriteHeader(code int) {
 
 func (s *statusWriter) Write(b []byte) (int, error) {
 	s.commit(http.StatusOK)
-	return s.ResponseWriter.Write(b)
+	n, err := s.ResponseWriter.Write(b)
+	s.bytes += int64(n)
+	return n, err
 }
 
 func (s *statusWriter) Flush() {
@@ -176,11 +181,13 @@ func (s *statusWriter) Flush() {
 
 func (s *statusWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 
-// observeRequests wraps the public handler: a label the front sets, a status
-// the writer learns, a duration, and in dev the request line
-func observeRequests(m *metrics, dev bool, next http.Handler) http.Handler {
+// observeRequests wraps the public handler: an id for the request, a label
+// the front sets, a status the writer learns, a duration, and in dev the
+// request line. With the access log on, a record when the request ends
+func observeRequests(m *metrics, dev bool, watch observation, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
+		r = identify(w, r, watch.trusted)
 		r, label := withRouteLabel(r)
 		sw := &statusWriter{ResponseWriter: w}
 		next.ServeHTTP(sw, r)
@@ -196,7 +203,17 @@ func observeRequests(m *metrics, dev bool, next http.Handler) http.Handler {
 		if m != nil && label.pattern != "" {
 			m.observe(label.pattern, status, elapsed.Seconds())
 		}
+		if watch.accessLog {
+			accessRecord(r, label.pattern, status, sw.bytes, elapsed)
+		}
 	})
+}
+
+// observation is what observeRequests is told besides the counters: whose
+// X-Request-Id is believed, and whether each request is written down
+type observation struct {
+	trusted   []*net.IPNet
+	accessLog bool
 }
 
 // metricsHandler answers /metrics, out of the counters itself

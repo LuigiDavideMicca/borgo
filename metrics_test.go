@@ -60,7 +60,7 @@ func TestMetricsCardinalityIsBoundedByTheRouteTable(t *testing.T) {
 func TestObserveRequestsCountsWhatTheFrontLabelled(t *testing.T) {
 	m := newMetrics(time.Now())
 	var hits int32
-	h := observeRequests(m, false, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	h := observeRequests(m, false, observation{}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&hits, 1)
 		switch r.URL.Path {
 		case "/api/hello":
@@ -168,7 +168,7 @@ func TestObserveRequestsUnwrapsForTheResponseController(t *testing.T) {
 	// a channel, not two variables: the flush hands the client its response
 	// before the handler has stored what the flush returned
 	got := make(chan [2]error, 1)
-	chain := observeRequests(newMetrics(time.Now()), false, cfg.middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	chain := observeRequests(newMetrics(time.Now()), false, observation{}, cfg.middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rc := http.NewResponseController(w)
 		deadlineErr := rc.SetWriteDeadline(time.Time{})
 		got <- [2]error{deadlineErr, rc.Flush()}
