@@ -53,7 +53,10 @@ export type ActionContext = {
 
 // lang is the language of this page, for the <html> element: a site in more
 // than one language says which one each page is in
-export type Head = { title?: string; meta?: Array<Record<string, string>>; lang?: string };
+// links are the <link> elements that say what a page is to other pages:
+// its canonical address, the same page in another language, the next page
+// of a list. Not the ones that load something - see safeHeadLink.
+export type Head = { title?: string; meta?: Array<Record<string, string>>; links?: Array<Record<string, string>>; lang?: string };
 
 // what a lang attribute may hold: a language tag, and nothing that could
 // close the attribute it is written into
@@ -396,6 +399,26 @@ export function safeHeadAttrs(meta: Record<string, unknown>): Array<[string, str
     if (safeAttrName(name)) attrs.push([name, String(value)]);
   }
   return attrs;
+}
+
+// The rel values a page may declare from head(): relations between
+// documents. A stylesheet, a preload, a modulepreload or an icon makes the
+// browser fetch something, which is the build's business and the content
+// security policy's - not something a loader's data should be able to ask.
+const HEAD_RELS = new Set(["canonical", "alternate", "prev", "next", "author", "license", "help", "me"]);
+
+// One link, as the attributes to write, or null when it is not one a page
+// may declare: a rel outside the list, or an href that is not a path of
+// this site or an http(s) address.
+export function safeHeadLink(link: Record<string, unknown>): Array<[string, string]> | null {
+  const rel = String(link.rel ?? "").toLowerCase().trim();
+  const href = String(link.href ?? "").trim();
+  if (!HEAD_RELS.has(rel)) return null;
+  // no space, no control character, no backslash: an address is none of those
+  if (/[\x00-\x20\x7f\\]/.test(href)) return null;
+  const local = href.startsWith("/") && !href.startsWith("//");
+  if (!local && !/^https?:\/\//i.test(href)) return null;
+  return safeHeadAttrs({ ...link, rel, href });
 }
 
 // segments are compared without collapsing empty ones: "//foo" and "/a//b"

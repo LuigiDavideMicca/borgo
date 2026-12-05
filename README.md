@@ -94,7 +94,7 @@ Layouts (`_layout.tsx`, nested), per-page `head` exports, streaming SSR through 
 
 ### API routes and the typed bridge
 
-API routes are Go files in `api/`; annotate a handler with a route directive and it is mounted for you. The Go runtime imposes no database and has zero dependencies.
+API routes are Go files in `api/`; annotate a handler with a route directive and it is mounted for you. The Go runtime imposes no database, and the `borgo` package your binary links imports nothing outside the standard library.
 
 ```go
 //borgo:route GET /api/tasks

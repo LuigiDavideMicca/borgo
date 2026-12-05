@@ -8,6 +8,7 @@ import {
   resolveHead,
   makeRouteBoundary,
   safeHeadAttrs,
+  safeHeadLink,
   safeLang,
   splitLayoutData,
   type Head,
@@ -311,6 +312,14 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
       const el = document.createElement("meta");
       // the server's filter, not a looser one: setAttribute throws on names the server merely dropped
       for (const [key, value] of safeHeadAttrs(meta)) el.setAttribute(key, value);
+      el.setAttribute("data-borgo-head", "");
+      document.head.appendChild(el);
+    }
+    for (const link of head.links ?? []) {
+      const safe = safeHeadLink(link);
+      if (!safe) continue;
+      const el = document.createElement("link");
+      for (const [key, value] of safe) el.setAttribute(key, value);
       el.setAttribute("data-borgo-head", "");
       document.head.appendChild(el);
     }

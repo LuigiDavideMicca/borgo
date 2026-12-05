@@ -178,7 +178,23 @@ export const head = (props: { title: string }, { layouts }: HeadContext): Head =
 
 The entries are typed `Record<string, unknown> | null`, since `head` cannot know which layouts a page sits under: read them as you would read JSON. A `head` function with one parameter is called as before.
 
-`lang` is the third field of a head: the language of this page, for a site in more than one language.
+`links` are the `<link>` elements that say what a page is to other pages: its canonical address, the same page in another language, the next page of a list.
+
+```tsx
+import type { Head } from "borgo-framework";
+
+export const head = (props: { slug: string }): Head => ({
+  title: "Pricing",
+  links: [
+    { rel: "canonical", href: `https://example.com/${props.slug}` },
+    { rel: "alternate", hreflang: "it", href: `/it/${props.slug}` },
+  ],
+});
+```
+
+Only relations between documents are written: `canonical`, `alternate`, `prev`, `next`, `author`, `license`, `help`, `me`. A link that makes the browser fetch something — a stylesheet, a preload, an icon — belongs to `index.html` and to the build, and one given here is dropped, on the server and in the browser alike: `head` is often built from data, and data should not be able to ask a page to load a file. The `href` is a path of the site or an `http(s)` address.
+
+`lang` is the language of this page, for a site in more than one language.
 
 ```tsx
 export const head = { title: "Compiti", lang: "it" };

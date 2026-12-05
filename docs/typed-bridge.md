@@ -548,6 +548,12 @@ The bridge is static analysis, and it says `unknown` rather than guessing. What 
 - dynamically chosen types: `borgo.JSON(w, s, any(x))` types as the static type of the expression, which is `any`;
 - anything reached through reflection.
 
+And three things it does not try to be:
+
+- **It is not an OpenAPI document.** The types are generated for the app's own pages, from the app's own handlers, and there is no export for other consumers. An api that outside parties call wants a contract written for them: keep those routes few and stable, and describe them by hand or with the tool your consumers already use.
+- **It has no opinion on pagination.** A list route takes whatever cursor its query takes and says in its response whether there is more; `borgo` gives neither a page type nor a helper, because the right shape is the database's.
+- **It does not version the api.** The pages and the handlers ship in one deploy and change together, which is what makes the bridge safe; [a tab opened before a deploy](deploy.md) is sent to load the new page whole. A route other software depends on is versioned the way any Go api is: a new path beside the old one.
+
 The escape hatch is visible, not silent: you get `unknown`, and a compile error at the point of use, rather than a plausible-looking type that is wrong.
 
 One decoding subtlety, on the Go side rather than the TypeScript one: `encoding/json` matches field names case-insensitively and lets the last duplicate key win, so `{"Username":"a","username":"b"}` binds `b`, and `{"USERNAME":…}` still matches. `borgo.Bind` inherits this, because changing it would break the standard library's contract. The practical rule: never validate a JSON body in one layer and act on it in another — bind once, in the Go handler, and validate what *that* decode produced.

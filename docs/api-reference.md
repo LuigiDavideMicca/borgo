@@ -229,7 +229,7 @@ Both refuse an empty name. Under `borgo start` the cache is in the process the c
 | `MiddlewareResult` | What `next()` and `rewrite()` return. | stable |
 | `ActionContext` | The same shape, handed to a page's `action`. | stable |
 | `PrerenderContext` | `{ api, apiUrl }` handed to `prerenderPaths` during `borgo export`. | stable |
-| `Head` | `{ title?, meta?, lang? }`. `lang`, new in 1.1, is the language tag written on `<html>` for this page. Will grow optional fields (`link`, `script`); growth is additive. | stable |
+| `Head` | `{ title?, meta?, links?, lang? }`. New in 1.1: `lang`, the language tag written on `<html>` for this page, and `links`, the `<link>` elements that relate the page to others (`canonical`, `alternate`, `prev`, `next`, `author`, `license`, `help`, `me`) - one that loads something is dropped. Will grow optional fields; growth is additive. | stable |
 | `HeadContext` | `{ layouts }`, the second argument of a `head` function: what the layouts around the page loaded, outermost first, `null` for a layout without a loader. | provisional |
 | `HydrateMode` | `boolean \| "visible"`. | stable |
 | `Channel<T>` | `{ publish(...), close() }` returned by `subscribe`. | stable |

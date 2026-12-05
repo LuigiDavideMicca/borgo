@@ -945,3 +945,48 @@ describe("withHtmlLang", () => {
     expect(withHtmlLang('<html lang="en', "it")).toBe('<html lang="en');
   });
 });
+
+// head.links: what a page is to other pages, and nothing that loads
+describe("head links", () => {
+  const { headHtml } = require("../src/util") as typeof import("../src/util");
+  const { safeHeadLink } = require("../src/router") as typeof import("../src/router");
+  test("a canonical address and the same page in other languages are written", () => {
+    expect(
+      headHtml({
+        links: [
+          { rel: "canonical", href: "https://example.com/pricing" },
+          { rel: "alternate", hreflang: "it", href: "/it/prezzi" },
+          { rel: "Next", href: "/blog?page=2" },
+        ],
+      }),
+    ).toBe(
+      '<link rel="canonical" href="https://example.com/pricing" data-borgo-head>' +
+        '<link rel="alternate" hreflang="it" href="/it/prezzi" data-borgo-head>' +
+        '<link rel="next" href="/blog?page=2" data-borgo-head>',
+    );
+  });
+  test("a link that loads something, or points nowhere a page may, is not", () => {
+    for (const link of [
+      { rel: "stylesheet", href: "/evil.css" },
+      { rel: "preload", href: "/x.js", as: "script" },
+      { rel: "modulepreload", href: "/x.js" },
+      { rel: "icon", href: "/favicon.ico" },
+      { rel: "canonical", href: "javascript:alert(1)" },
+      { rel: "canonical", href: "//evil.test/x" },
+      { rel: "canonical", href: "data:text/html,x" },
+      { rel: "canonical", href: "/a" + String.fromCharCode(92) + "b" },
+      { rel: "canonical", href: "/a b" },
+      { rel: "canonical", href: "/a" + String.fromCharCode(10) + "b" },
+      { rel: "canonical" },
+      { href: "/x" },
+    ]) {
+      expect(safeHeadLink(link)).toBeNull();
+      expect(headHtml({ links: [link as Record<string, string>] })).toBe("");
+    }
+  });
+  test("its values are escaped and an attribute that is no attribute is dropped", () => {
+    expect(headHtml({ links: [{ rel: "canonical", href: '/a?b="c"&d=<e>', onload: "x()", 'x"y': "z" }] })).toBe(
+      '<link rel="canonical" href="/a?b=&quot;c&quot;&amp;d=&lt;e&gt;" data-borgo-head>',
+    );
+  });
+});

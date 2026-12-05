@@ -84,3 +84,18 @@ test("props from another build make the browser load the page whole", async ({ p
   expect(seen).toMatch(/^client-[a-z0-9]+\.js$/);
   expect(new URL(page.url()).pathname).toBe("/");
 });
+
+// head.links: what a page is to other pages, on the server and after a client navigation
+test("a page's canonical link is in its document, follows navigation, and a link that loads something is not written", async ({ page, request }) => {
+  const html = await (await request.get("/fragile")).text();
+  expect(html).toContain('<link rel="canonical" href="https://tasks.example/fragile" data-borgo-head>');
+  expect(html).not.toContain("never.css");
+  await page.goto("/fragile");
+  await page.click('nav a[href="/slow"]');
+  await expect(page.locator("h1")).toHaveText("Streaming SSR");
+  expect(await page.locator('link[rel="canonical"]').count()).toBe(0);
+  await page.goBack();
+  await expect(page.locator("h1")).toHaveText("Fragile");
+  await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", "https://tasks.example/fragile");
+  expect(await page.locator('link[href="/never.css"]').count()).toBe(0);
+});

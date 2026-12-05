@@ -13,6 +13,7 @@ import {
   loadRoute,
   resolveHead,
   safeHeadAttrs,
+  safeHeadLink,
   safeLang,
   type ActionContext,
   type Head,
@@ -41,6 +42,13 @@ export function headHtml(head: Head): string {
       attrs += ` ${name}="${escapeHtml(value)}"`;
     }
     html += `<meta${attrs} data-borgo-head>`;
+  }
+  for (const link of head.links ?? []) {
+    const safe = safeHeadLink(link);
+    if (!safe) continue;
+    let attrs = "";
+    for (const [name, value] of safe) attrs += ` ${name}="${escapeHtml(value)}"`;
+    html += `<link${attrs} data-borgo-head>`;
   }
   return html;
 }

@@ -288,7 +288,7 @@ Deliberate omissions. Each is a policy decision that belongs to your app or your
 - **No OAuth, no SSO, no 2FA, no email verification, no password reset.** `borgo.Auth` gives you the mechanics — hashing, session issuance, guards — over *your* user store. The policy is yours. See [auth and sessions](auth-and-sessions.md).
 - **No secret management.** `SESSION_SECRET` and friends come from the environment; use your platform's secret store.
 - **No audit log of its own.** `/metrics` counts requests by route and status; it is not an audit trail. [`Auth.OnEvent`](#an-audit-trail-authonevent) tells your code of every sign-in, and where that is written is yours.
-- **No dependency scanning of your app.** The framework itself has zero Go dependencies and a small npm surface, which is the part borgo can control.
+- **No dependency scanning of your app.** The `borgo` package your binary links imports nothing outside the Go standard library (the module's one requirement, `golang.org/x/tools`, belongs to `borgogen`, a build-time tool), and the npm surface is small: that is the part borgo can control.
 
 ## Before you go live
 
