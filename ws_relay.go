@@ -556,24 +556,36 @@ func wsDecodeUTF8(b []byte) []byte {
 // client may send, which could not fit a subscriber's queue with anything
 // else in it.
 func (h *wsRelay) publishEvent(topic, event string, data any) error {
+	_, body, err := h.encodeEvent(topic, event, data)
+	if err != nil {
+		return err
+	}
+	h.publishFrame(topic, wsFrame(wsOpText, body))
+	return nil
+}
+
+// encodeEvent is every refusal of publishEvent without the delivery: the
+// data as json, which is what a FanOut is handed, and the message a socket
+// would be sent
+func (h *wsRelay) encodeEvent(topic, event string, data any) (raw json.RawMessage, body []byte, err error) {
 	if why := wsPublishTopicRefusal(topic); why != "" {
-		return fmt.Errorf("borgo.Push: %s", why)
+		return nil, nil, fmt.Errorf("borgo.Push: %s", why)
 	}
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(data); err != nil {
-		return fmt.Errorf("borgo.Push: the data for %s/%s does not encode as json: %w", topic, event, err)
+		return nil, nil, fmt.Errorf("borgo.Push: the data for %s/%s does not encode as json: %w", topic, event, err)
 	}
-	body, err := wsEventJSON(topic, jsonText(event), bytes.TrimSuffix(b.Bytes(), []byte("\n")))
+	raw = bytes.TrimSuffix(b.Bytes(), []byte("\n"))
+	body, err = wsEventJSON(topic, jsonText(event), raw)
 	if err != nil {
-		return fmt.Errorf("borgo.Push: %w", err)
+		return nil, nil, fmt.Errorf("borgo.Push: %w", err)
 	}
 	if len(body) > wsMaxMessage {
-		return fmt.Errorf("borgo.Push: the event %s/%s is %d bytes, over the %d a websocket message may be here - push an id and let the page fetch the rest", topic, event, len(body), wsMaxMessage)
+		return nil, nil, fmt.Errorf("borgo.Push: the event %s/%s is %d bytes, over the %d a websocket message may be here - push an id and let the page fetch the rest", topic, event, len(body), wsMaxMessage)
 	}
-	h.publishFrame(topic, wsFrame(wsOpText, body))
-	return nil
+	return raw, body, nil
 }
 
 func wsPublishTopicRefusal(topic string) string {

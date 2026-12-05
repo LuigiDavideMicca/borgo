@@ -31,6 +31,15 @@ func Push[T any](topic, event string, data T) error {
 	if relay == nil {
 		return fmt.Errorf("borgo.Push: no relay in this process: borgo.Serve mounts one at /ws, and a server of your own mounts borgo.Realtime() there")
 	}
+	if send := fanOut.Load(); send != nil {
+		// judged here as it would be at delivery: an event no socket could
+		// carry is refused before it crosses the bus
+		raw, _, err := relay.encodeEvent(topic, event, data)
+		if err != nil {
+			return err
+		}
+		return (*send)(topic, event, raw)
+	}
 	return relay.publishEvent(topic, event, data)
 }
 
