@@ -51,7 +51,14 @@ export type ActionContext = {
   locals: Locals;
 };
 
-export type Head = { title?: string; meta?: Array<Record<string, string>> };
+// lang is the language of this page, for the <html> element: a site in more
+// than one language says which one each page is in
+export type Head = { title?: string; meta?: Array<Record<string, string>>; lang?: string };
+
+// what a lang attribute may hold: a language tag, and nothing that could
+// close the attribute it is written into
+export const safeLang = (lang: unknown): string | null =>
+  typeof lang === "string" && /^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$/.test(lang) ? lang : null;
 
 // What a page's head function is told besides its own props: what the
 // layouts around it loaded, outermost first, null for one without a loader.
@@ -73,6 +80,11 @@ export type PageModule = {
   loader?: (ctx: LoaderContext) => Promise<Record<string, unknown> | Response>;
   action?: (ctx: ActionContext) => Promise<Response | Record<string, unknown>>;
   head?: Head | ((props: any, context: HeadContext) => Head);
+  // What is shown in place of the page when rendering it throws in the
+  // browser: the layouts around it stay, and reset renders the page again.
+  // Without one, borgo shows a plain notice with a way to reload. On the
+  // server a page that throws is still _500.tsx's.
+  ErrorBoundary?: ComponentType<{ error: unknown; reset: () => void }>;
   hydrate?: HydrateMode;
   // static export: a page with a loader opts in with `prerender = true`; a
   // dynamic route lists its param sets with prerenderPaths
@@ -104,6 +116,56 @@ export type LayoutModule = {
 export type LayoutProps<L extends (...args: any[]) => unknown = () => {}> = {
   children: ReactNode;
 } & Exclude<Awaited<ReturnType<L>>, Response>;
+
+// ---------------------------------------------------------------------------
+// A page that throws while rendering in the browser took the whole tree with
+// it: react unmounts a root nobody caught for, and the visitor was left with
+// an empty page and nothing to click. Every page is rendered inside a
+// boundary - the same one on the server, so the two trees have one shape
+// and useId agrees - that catches it, shows the page's ErrorBoundary export
+// or a plain notice, and leaves the layouts standing.
+
+type BoundaryProps = {
+  fallback?: ComponentType<{ error: unknown; reset: () => void }>;
+  // changes with each navigation: a page that failed is tried again when
+  // somebody goes somewhere, not kept failed for the life of the tab
+  resetOn: unknown;
+  report?: (error: unknown, info: unknown) => void;
+  children?: ReactNode;
+};
+
+export function makeRouteBoundary(
+  Component: new (props: BoundaryProps) => any,
+  createElement: (type: any, props?: any, ...children: any[]) => any,
+): ComponentType<BoundaryProps> {
+  return class RouteBoundary extends (Component as any) {
+    state: { error: unknown; failed: boolean } = { error: null, failed: false };
+    static getDerivedStateFromError(error: unknown) {
+      return { error, failed: true };
+    }
+    componentDidCatch(error: unknown, info: unknown) {
+      (this as any).props.report?.(error, info);
+    }
+    componentDidUpdate(previous: BoundaryProps) {
+      if (this.state.failed && previous.resetOn !== (this as any).props.resetOn) {
+        (this as any).setState({ error: null, failed: false });
+      }
+    }
+    render() {
+      const props = (this as any).props as BoundaryProps;
+      if (!this.state.failed) return props.children ?? null;
+      const reset = () => (this as any).setState({ error: null, failed: false });
+      if (props.fallback) return createElement(props.fallback, { error: this.state.error, reset });
+      return createElement(
+        "main",
+        { role: "alert", "data-borgo-error": "" },
+        createElement("h1", null, "This page stopped working"),
+        createElement("p", null, "Something on it failed while it was being shown. What you had typed elsewhere is untouched."),
+        createElement("button", { type: "button", onClick: () => location.reload() }, "Reload the page"),
+      );
+    }
+  } as unknown as ComponentType<BoundaryProps>;
+}
 
 // Where the layouts' data rides: inside the page's props, under a key no
 // loader returns by accident. Everything that carries props already carries

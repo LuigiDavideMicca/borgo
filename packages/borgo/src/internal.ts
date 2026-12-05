@@ -70,6 +70,21 @@ export type ClientNavigator = {
 
 let navigator: ClientNavigator | null = null;
 
+// what the app asked to be told when something fails in the browser: a
+// page that threw while rendering, an error react recovered from, one that
+// nothing caught. onClientError in index.ts sets it; the runtime calls it
+let clientErrorHandler: ((error: unknown, info: unknown) => void) | null = null;
+export function setClientErrorHandler(handler: ((error: unknown, info: unknown) => void) | null) {
+  clientErrorHandler = handler;
+}
+export function reportClientError(error: unknown, info: unknown) {
+  try {
+    clientErrorHandler?.(error, info);
+  } catch {
+    // a reporter that throws must not become the error it was told about
+  }
+}
+
 export function registerNavigator(next: ClientNavigator | null) {
   navigator = next;
 }

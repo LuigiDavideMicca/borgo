@@ -2,11 +2,13 @@
 import type { createElement as CreateElement } from "react";
 import type { hydrateRoot as HydrateRoot, Root } from "react-dom/client";
 import { CSRF_FIELD, csrfCookieValue } from "./index";
-import { registerNavigator, withCsrf } from "./internal";
+import { registerNavigator, reportClientError, withCsrf } from "./internal";
 import {
   matchRoute,
   resolveHead,
+  makeRouteBoundary,
   safeHeadAttrs,
+  safeLang,
   splitLayoutData,
   type Head,
   type LayoutModule,
@@ -21,6 +23,7 @@ declare global {
     __PROPS__?: Record<string, unknown>;
     __BORGO_ROUTE__?: string;
     __BORGO_TITLE__?: string;
+    __BORGO_LANG__?: string;
     __BORGO_DEV__?: number;
   }
 }
@@ -168,9 +171,16 @@ export async function tooLargeDetail(res: Response): Promise<string> {
 export type MountOptions = {
   createElement: typeof CreateElement;
   hydrateRoot: typeof HydrateRoot;
+  // react's Component, for the boundary every page is rendered in
+  Component?: unknown;
   routes: ClientRoute[];
   notFound: ClientRoute | null;
 };
+
+// set by mount, once it knows react's Component: the boundary of server.ts
+let Boundary: ReturnType<typeof makeRouteBoundary> | null = null;
+// one more with each navigation: what a failed page is reset on
+let shown = 0;
 
 function compose(
   createElement: MountOptions["createElement"],
@@ -180,13 +190,17 @@ function compose(
 ) {
   const { page, layouts, bare } = splitLayoutData(props);
   let element = createElement(module.default, page);
+  if (Boundary) {
+    element = createElement(Boundary, { fallback: module.ErrorBoundary, resetOn: shown, report: reportClientError }, element);
+  }
   for (let i = bare ? -1 : route.layouts.length - 1; i >= 0; i--) {
     element = createElement(route.layouts[i].default, layouts[i] ?? null, element);
   }
   return withCsrf(element, csrfToken());
 }
 
-export function mount({ createElement, hydrateRoot, routes, notFound }: MountOptions) {
+export function mount({ createElement, hydrateRoot, Component, routes, notFound }: MountOptions) {
+  if (Component) Boundary = makeRouteBoundary(Component as never, createElement as never);
   if (window.__BORGO_DEV__) attachDevOverlay();
 
   // the page that a document or a props answer says it is, named by its
@@ -219,7 +233,12 @@ export function mount({ createElement, hydrateRoot, routes, notFound }: MountOpt
   async function hydrate(route: ClientRoute) {
     const module = await route.load();
     currentRoute = route;
-    root = hydrateRoot(container, compose(createElement, route, module, window.__PROPS__ ?? {}));
+    root = hydrateRoot(container, compose(createElement, route, module, window.__PROPS__ ?? {}), {
+      // what no boundary caught, and what react recovered from by itself:
+      // told to onClientError, where before only the console heard
+      onUncaughtError: (error: unknown, info: unknown) => reportClientError(error, info),
+      onRecoverableError: (error: unknown, info: unknown) => reportClientError(error, info),
+    } as never);
     attachNavigation();
     // navigate() and revalidate() from the app's own code take the road a
     // clicked link takes: registered once there is a root to render into
@@ -248,9 +267,38 @@ export function mount({ createElement, hydrateRoot, routes, notFound }: MountOpt
   }
 
   const defaultTitle = window.__BORGO_TITLE__ || document.title;
+  // the language the shell was written in: what a page with no lang of its own is in
+  const defaultLang = window.__BORGO_LANG__ ?? "";
+
+  // After a client navigation: say the new page's title to whoever cannot
+  // see it change, and put the keyboard at the top of the new page - on its
+  // heading, or on main - as a page load would have. tabindex -1 makes a
+  // heading focusable from code without putting it in the tab order.
+  function arrive() {
+    let live = document.getElementById("borgo-announcer");
+    if (!live) {
+      live = document.createElement("div");
+      live.id = "borgo-announcer";
+      live.setAttribute("aria-live", "polite");
+      live.setAttribute("aria-atomic", "true");
+      live.style.cssText = "position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0";
+      document.body.appendChild(live);
+    }
+    live.textContent = document.title;
+    // somebody already typing in the new page is not moved
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && container.contains(active) && (active.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName))) return;
+    const target = container.querySelector<HTMLElement>("h1") ?? container.querySelector<HTMLElement>("main, [role=main]");
+    if (!target) return;
+    if (!target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1");
+    target.focus({ preventScroll: true });
+  }
 
   function applyHead(head: Head) {
     document.title = head.title ?? defaultTitle;
+    const lang = safeLang(head.lang) ?? defaultLang;
+    if (lang) document.documentElement.lang = lang;
+    else document.documentElement.removeAttribute("lang");
     for (const el of document.querySelectorAll("[data-borgo-head]")) el.remove();
     for (const meta of head.meta ?? []) {
       const el = document.createElement("meta");
@@ -437,10 +485,17 @@ export function mount({ createElement, hydrateRoot, routes, notFound }: MountOpt
       // (found by nav.e2e.ts, 2 runs in 3 under a busy suite)
       entryKey = arriving;
     }
+    const moved = to.pathname !== location.pathname || currentRoute !== matched.route || push === true;
+    const arrivedAt = renderedUrl;
     currentRoute = matched.route;
     renderedUrl = to.pathname + to.search;
+    shown++;
     root.render(compose(createElement, matched.route, module, props));
     applyHead(resolveHead(module, props));
+    // a new page was put on screen without the browser loading one: nothing
+    // told a screen reader, and the keyboard was still on the link that was
+    // clicked, in a page that is gone. Not for the same page shown again
+    if (moved && arrivedAt !== renderedUrl && !to.hash) afterRender(() => seq === navSeq && arrive());
     const key = entryKey;
     afterRender(() => {
       if (seq !== navSeq) return;

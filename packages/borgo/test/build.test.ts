@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
   existsSync,
+  readdirSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -3388,5 +3389,36 @@ describe("hunting round 2: hocRegistrations is top-level only", () => {
     const out = hocRegistrations(js, "pages/mix.tsx");
     expect(out).toContain("reg(Card,");
     expect(out).not.toContain("reg(Inner,");
+  });
+});
+
+// production source maps: written on request, and never where they are served
+describe("keepSourceMaps", () => {
+  const { keepSourceMaps } = require("../src/build") as typeof import("../src/build");
+  const laidOut = () => {
+    const dir = mkdtempSync(join(tmpdir(), "borgo-maps-"));
+    const assets = join(dir, "assets");
+    mkdirSync(assets, { recursive: true });
+    const outputs = ["client-aaaa.js", "client-aaaa.js.map", "[id]-bbbb.js", "[id]-bbbb.js.map", "style.css"].map((name) => {
+      writeFileSync(join(assets, name), name);
+      return { path: join(assets, name), kind: name.endsWith(".map") ? "sourcemap" : "chunk" };
+    });
+    return { dir, assets, outputs, kept: join(dir, "dist", "sourcemaps") };
+  };
+
+  test("moves every map out of the served directory, under its chunk's served name", () => {
+    const { assets, outputs, kept } = laidOut();
+    expect(keepSourceMaps(outputs, kept, true)).toEqual(["client-aaaa.js.map", "id-bbbb.js.map"]);
+    expect(readdirSync(kept).sort()).toEqual(["client-aaaa.js.map", "id-bbbb.js.map"]);
+    expect(readdirSync(assets).filter((f) => f.endsWith(".map"))).toEqual([]);
+    // and nothing after this lists one
+    expect(outputs.map((o) => basename(o.path)).sort()).toEqual(["[id]-bbbb.js", "client-aaaa.js", "style.css"]);
+  });
+
+  test("a build without maps leaves none from the build before", () => {
+    const { outputs, kept } = laidOut();
+    keepSourceMaps(outputs, kept, true);
+    expect(keepSourceMaps([], kept, false)).toEqual([]);
+    expect(existsSync(kept)).toBe(false);
   });
 });

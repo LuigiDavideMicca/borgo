@@ -194,7 +194,7 @@ export function subscribe(
   };
 }
 
-import { CSRF_COOKIE, clientNavigator, csrfRuntime, islandRegistry, unsafeMethod } from "./internal";
+import { CSRF_COOKIE, clientNavigator, csrfRuntime, islandRegistry, setClientErrorHandler, unsafeMethod } from "./internal";
 
 // Goes to a page from code, as a clicked link would: the loader's props are
 // fetched, the route's chunk loaded, the history entry pushed - or replaced -
@@ -359,4 +359,16 @@ export function registerServiceWorker(path = "/sw.js") {
   const register = () => void navigator.serviceWorker.register(path).catch(() => {});
   if (document.readyState === "complete") register();
   else addEventListener("load", register);
+}
+
+// Told of what fails in the browser: a page that threw while rendering -
+// caught by the boundary every page is rendered in - an error react
+// recovered from, and one that nothing caught. The place to send it to
+// whatever collects errors; called once, from a layout or an entry module.
+//
+//   onClientError((error) => report(error));
+//
+// On the server it does nothing: there, middleware.ts exports onError.
+export function onClientError(handler: (error: unknown, info: unknown) => void) {
+  setClientErrorHandler(handler);
 }

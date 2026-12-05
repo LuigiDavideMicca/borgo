@@ -13,6 +13,7 @@ import {
   loadRoute,
   resolveHead,
   safeHeadAttrs,
+  safeLang,
   type ActionContext,
   type Head,
   type LoaderContext,
@@ -868,6 +869,12 @@ export function resolveAssetUrls(shell: string, names: AssetNames): string {
 }
 
 // scanned once at boot so a render only concatenates strings
+// the state the browser is told the shell's language with, when it has one
+const shellLang = (start: string): string => {
+  const lang = safeLang(/<html\b[^>]*?\slang\s*=\s*["']?([^"'\s>]+)/i.exec(start)?.[1]);
+  return lang ? `;window.__BORGO_LANG__=${scriptJson(lang)}` : "";
+};
+
 export function prepareShell(source: string, dev: boolean, names: AssetNames = {}): ShellParts {
   let shell = resolveAssetUrls(source, names);
   // the refresh prelude must finish before any app chunk evaluates, and
@@ -912,7 +919,9 @@ export function prepareShell(source: string, dev: boolean, names: AssetNames = {
     headNoTitle: splitAtHead(start.replace(/<title>.*?<\/title>/s, "")),
     endProps: splitAtProps(end),
     zeroJsEnd: { plain: zeroJsTail(false), islands: zeroJsTail(true) },
-    stateTail: `;window.__BORGO_TITLE__=${scriptJson(title)}${dev ? ";window.__BORGO_DEV__=1" : ""}</script>`,
+    // the shell's own language rides with its title: the document a page
+    // with a lang of its own was rendered into no longer says what it was
+    stateTail: `;window.__BORGO_TITLE__=${scriptJson(title)}${shellLang(start)}${dev ? ";window.__BORGO_DEV__=1" : ""}</script>`,
   };
 }
 
@@ -1008,6 +1017,15 @@ export async function renderPage(
   if (injected) {
     const [before, after] = head.title ? shell.headNoTitle : shell.head;
     start = before + injected + after;
+  }
+  // a page in a language of its own says so on <html>, in place of the
+  // shell's: one attribute, whatever the shell wrote there
+  const lang = safeLang(head.lang);
+  if (lang) {
+    start = start.replace(/<html\b([^>]*)>/i, (_tag: string, attrs: string) => {
+      const others = attrs.replace(/\s+lang\s*=\s*("[^"]*"|'[^']*'|[^\s>]*)/i, "");
+      return `<html${others} lang="${lang}">`;
+    });
   }
 
   let end: string;

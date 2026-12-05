@@ -43,6 +43,8 @@ const ROOT_VALUES = [
   "navigate",
   // 0.30: what middleware.ts returns, beside redirect
   "next",
+  // 1.1: told of what fails in the browser
+  "onClientError",
   "redirect",
   "rewrite",
   "registerServiceWorker",
@@ -64,6 +66,9 @@ const INTERNAL_VALUES = [
   "registerCsrf",
   "registerIslands",
   "registerNavigator",
+  // 1.1: the handler onClientError sets, and the runtime's way to it
+  "reportClientError",
+  "setClientErrorHandler",
   "unsafeMethod",
   "withCsrf",
 ].sort();

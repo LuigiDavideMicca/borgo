@@ -26,7 +26,7 @@ import { appEnvMetas, envRefusal } from "./env-app";
 import { RENDER_ERRORED_HEADER, isrPolicyTable } from "./isr";
 import { overlayHtml } from "./overlay";
 import { answerForDoor, decidePage, resolvePageMiddleware } from "./page-middleware";
-import { canonicalPath, matchRoute, safeDecode, splitLayoutData, type Route } from "./router";
+import { canonicalPath, makeRouteBoundary, matchRoute, safeDecode, splitLayoutData, type Route } from "./router";
 import {
   csrfRejects,
   forwardedClient,
@@ -71,12 +71,17 @@ const appRequire = createRequire(join(process.cwd(), "package.json"));
 const React = appRequire("react") as typeof import("react");
 const { renderToReadableStream } = appRequire("react-dom/server") as typeof import("react-dom/server");
 
+const RouteBoundary = makeRouteBoundary(React.Component as never, React.createElement);
+
 function composeElement(route: Route, props: Record<string, unknown>) {
   if (typeof route.module.default !== "function") {
     throw new Error(`pages/${route.file} must default-export a react component`);
   }
   const { page, layouts, bare } = splitLayoutData(props);
-  let element = React.createElement(route.module.default, page);
+  // the boundary the browser renders the page in, here too: one tree shape
+  // on both sides. On the server it catches nothing - a page that throws
+  // here is _500.tsx's
+  let element = React.createElement(RouteBoundary, { fallback: route.module.ErrorBoundary, resetOn: 0 }, React.createElement(route.module.default, page));
   for (let i = bare ? -1 : route.layouts.length - 1; i >= 0; i--) {
     const layout = route.layouts[i];
     if (typeof layout.default !== "function") {
