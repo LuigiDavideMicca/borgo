@@ -871,8 +871,8 @@ func shutdown(srv *http.Server, grace time.Duration) {
 //
 // SESSION_SECURE is refused when it is not a boolean, not read as false: that
 // issued a cookie the browser sends back over plain http. An unset
-// SESSION_SECRET only warns, since borgo already refuses to issue or verify a
-// session without one; a short one is refused, because a handful of bytes can
+// SESSION_SECRET passes, and is logged the first time a session is asked
+// for, since borgo already refuses to issue or verify a session without one; a short one is refused, because a handful of bytes can
 // be searched offline from a single captured cookie, and a warning let that
 // run in production.
 //

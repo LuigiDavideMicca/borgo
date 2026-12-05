@@ -635,8 +635,19 @@ func (ix *assetIndex) serveLive(w http.ResponseWriter, r *http.Request, file str
 // client echoing our W/"..." gets its 304; If-Range compares strongly, so a
 // weak tag never authorises a range and the whole representation goes
 // rather than new bytes spliced onto an old prefix; a bare Range is a 206.
+//
+// An If-Range that carries a date is taken out with its Range before
+// ServeContent sees it: it would honour one equal to Last-Modified, and a
+// date is no stronger than our tag - two encodings of one file written in
+// the same second share it, and a resume that arrived without the first
+// request's Accept-Encoding would be filled from the other one's bytes.
 func (ix *assetIndex) send(w http.ResponseWriter, r *http.Request, variant assetVariant, live os.FileInfo) {
 	name := path.Base(variant.path)
+	if r.Header.Get("If-Range") != "" {
+		r = r.Clone(r.Context())
+		r.Header.Del("If-Range")
+		r.Header.Del("Range")
+	}
 	if variant.data != nil && int64(len(variant.data)) == live.Size() && variant.mtime.Equal(live.ModTime()) {
 		http.ServeContent(w, r, name, live.ModTime(), bytes.NewReader(variant.data))
 		return

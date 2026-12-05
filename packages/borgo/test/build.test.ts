@@ -833,6 +833,7 @@ describe("reservedRoutes", () => {
   test("/metrics is reserved: the front answers it, counters or no counters", () => {
     const pages = [{ pattern: "/metrics", file: "metrics.tsx" }];
     expect(reservedRoutes(pages).map((d) => d.pattern)).toEqual(["/metrics"]);
+    expect(reservedRoutes([{ pattern: "/readyz", file: "r.tsx" }]).map((d) => d.pattern)).toEqual(["/readyz"]);
     expect(reservedRoutes([{ pattern: "/healthz", file: "h.tsx" }]).map((d) => d.pattern)).toEqual([
       "/healthz",
     ]);

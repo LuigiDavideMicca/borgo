@@ -93,6 +93,7 @@ const RESERVED_PREFIXES: Array<[string, string]> = [
 const RESERVED_PATHS: Array<[string, string]> = [
   ["/ws", "the websocket endpoint"],
   ["/healthz", "the health probe"],
+  ["/readyz", "the readiness probe"],
 ];
 // the same function the server's switches use, not the variable name: /metrics
 // is only claimed with BORGO_METRICS=1

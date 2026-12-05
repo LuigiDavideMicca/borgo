@@ -176,6 +176,13 @@ func TestStaticConditionalsAndRanges(t *testing.T) {
 	if w.Code != 200 || w.Body.String() != "body{margin:0}" {
 		t.Errorf("if-range on a weak tag: %d %q", w.Code, w.Body.String())
 	}
+	// nor does the file's date: two encodings written in the same second share it
+	w, _ = get(t, ix, "/assets/style.css")
+	if modified := w.Header().Get("Last-Modified"); modified == "" {
+		t.Error("no Last-Modified to try")
+	} else if w, _ = get(t, ix, "/assets/style.css", "Range", "bytes=0-3", "If-Range", modified); w.Code != 200 || w.Body.String() != "body{margin:0}" {
+		t.Errorf("if-range on the date: %d %q", w.Code, w.Body.String())
+	}
 	// HEAD keeps the length and loses the body
 	req := httptest.NewRequest("HEAD", "/assets/style.css", nil)
 	rec := httptest.NewRecorder()
