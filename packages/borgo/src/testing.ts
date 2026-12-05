@@ -1,0 +1,94 @@
+// For the tests of an app: what a loader or an action is handed, built by
+// hand. A loader is a function of its context, and a test that calls one
+// should not have to know every field the context has - or learn of a new
+// one by failing to compile.
+//
+//   import { loaderContext } from "borgo-framework/testing";
+//
+//   test("the page shows the tasks of whoever is signed in", async () => {
+//     const props = await loader(
+//       loaderContext({
+//         url: "/tasks?done=1",
+//         session: { userId: 7 },
+//         api: { "GET /api/tasks": () => ({ tasks: [{ id: 1, title: "x" }] }) },
+//       }),
+//     );
+//     expect(props.tasks).toHaveLength(1);
+//   });
+//
+// Nothing here runs in an app: it is imported by tests alone.
+import type { ApiClient } from "./api";
+import { ApiError } from "./api";
+import type { ActionContext, LoaderContext } from "./router";
+import { onceFor } from "./util";
+
+// what an api route answers in a test: a value, or a function of what the
+// loader sent - its path params, its query, its body
+type Answer = unknown | ((sent: { params?: Record<string, unknown>; query?: Record<string, unknown>; body?: unknown }) => unknown);
+
+export type ContextInit = {
+  // a path, or a whole address; "/" when the loader does not look
+  url?: string;
+  method?: string;
+  // a body for an action: FormData, a string, or anything Request takes
+  body?: BodyInit;
+  headers?: Record<string, string>;
+  params?: Record<string, string>;
+  // who is signed in; nobody when absent
+  session?: Record<string, unknown> | null;
+  locals?: Record<string, unknown>;
+  // the answers of the api routes the loader calls, by route. A route that
+  // is called and not listed fails the test with its name: a loader that
+  // starts calling another route should say so. An Error as an answer, or
+  // thrown by the function, is what the call throws - an ApiError to stand
+  // for a refusal.
+  api?: Record<string, Answer>;
+};
+
+// the calls a context's api received, in order, for a test that checks them
+export type Calls = Array<{ route: string; params?: Record<string, unknown>; query?: Record<string, unknown>; body?: unknown }>;
+
+export function loaderContext(init: ContextInit = {}): LoaderContext & { calls: Calls } {
+  const calls: Calls = [];
+  const answers = init.api ?? {};
+  const api = (async (route: string, opts?: { params?: Record<string, unknown>; query?: Record<string, unknown>; body?: unknown }) => {
+    calls.push({ route, ...opts });
+    if (!(route in answers)) {
+      throw new Error(`borgo-framework/testing: the loader called ${route}, which this test gave no answer for`);
+    }
+    const answer = answers[route];
+    const value = typeof answer === "function" ? await (answer as (sent: unknown) => unknown)(opts ?? {}) : answer;
+    if (value instanceof Error) throw value;
+    return value;
+  }) as unknown as ApiClient;
+  const url = new URL(init.url ?? "/", "http://localhost");
+  const method = init.method ?? (init.body === undefined ? "GET" : "POST");
+  return {
+    request: new Request(url, { method, body: init.body, headers: init.headers }),
+    params: init.params ?? {},
+    api,
+    apiUrl: "http://localhost",
+    session: (init.session ?? null) as LoaderContext["session"],
+    locals: (init.locals ?? {}) as LoaderContext["locals"],
+    once: onceFor(),
+    calls,
+  };
+}
+
+// The same for an action: a form, posted.
+//
+//   const data = await action(actionContext({ form: { title: "x" }, session: { userId: 7 }, api: { "POST /api/tasks": {} } }));
+export function actionContext(init: ContextInit & { form?: Record<string, string | string[]> } = {}): ActionContext & { calls: Calls } {
+  let body = init.body;
+  if (init.form) {
+    const form = new FormData();
+    for (const [name, value] of Object.entries(init.form)) {
+      for (const one of Array.isArray(value) ? value : [value]) form.append(name, one);
+    }
+    body = form;
+  }
+  return loaderContext({ ...init, body, method: init.method ?? "POST" }) as unknown as ActionContext & { calls: Calls };
+}
+
+// a refusal of the api, for an answer: refused(404, { error: "no such task" })
+export const refused = (status: number, body: unknown = {}, route = "test") => new ApiError(status, JSON.stringify(body), route);

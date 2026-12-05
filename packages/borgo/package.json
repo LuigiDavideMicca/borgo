@@ -12,6 +12,7 @@
     "./refresh-runtime": "./src/refresh-runtime.ts",
     "./router": "./src/router.ts",
     "./runtime": "./src/runtime.ts",
+    "./testing": "./src/testing.ts",
     "./package.json": "./package.json"
   },
   "files": [

@@ -19,6 +19,7 @@ CI compiles the examples on these pages against the real framework types — eve
 | [Environment](environment.md) | the app's variables declared once, typed reads, boot refusal, the server/client wall |
 | [Security](security.md) | the default posture: headers, CSP and nonces, CSRF, cookie rules, limits and timeouts, and what borgo leaves to you |
 | [Dev experience](dev-experience.md) | fast refresh and its contract, styling and Tailwind, the error overlay, `borgo doctor` |
+| [Testing your app](testing.md) | handlers, loaders and actions called from a test: `borgotest` and `borgo-framework/testing` |
 | [PWA](pwa.md) | manifest, service worker, the precache list, guarded registration |
 | [Deploy](deploy.md) | Docker, compose, reverse proxy, systemd, static export, caching, health, readiness and metrics, logs, shutdown, rotating the session key, environment reference |
 | [More than one instance](more-than-one-instance.md) | what a process keeps to itself — the relay, the page cache, limits, uploads — and what to do about each behind a load balancer; rolling deploys |
