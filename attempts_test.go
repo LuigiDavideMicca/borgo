@@ -62,7 +62,8 @@ func TestClientAddressBelievesOnlyTheProxiesItTrusts(t *testing.T) {
 		{"behind a proxy that wrote nothing", "127.0.0.1:9000", nil, "127.0.0.1"},
 		{"every hop is ours", "127.0.0.1:9000", []string{"10.0.0.9, 10.0.0.5"}, "127.0.0.1"},
 		{"a hop that is not an address", "127.0.0.1:9000", []string{"203.0.113.7, unknown"}, "127.0.0.1"},
-		{"a hop with a port is not an address", "127.0.0.1:9000", []string{"203.0.113.7:55"}, "127.0.0.1"},
+		{"a hop written with its port, as some gateways write it, is that address", "127.0.0.1:9000", []string{"203.0.113.7:55"}, "203.0.113.7"},
+		{"and a v6 one in brackets", "127.0.0.1:9000", []string{"[2001:db8::7]:55"}, "2001:db8::7"},
 		{"ipv6 on both sides", "[::1]:9000", []string{"2001:db8::7"}, "2001:db8::7"},
 		{"a remote address with no port", "203.0.113.7", []string{"198.51.100.1"}, "203.0.113.7"},
 	} {

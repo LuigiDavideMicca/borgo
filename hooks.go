@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"runtime/debug"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -79,18 +80,56 @@ func (l *attemptLimiter) take(key string) time.Duration {
 		w.failed++
 		return 0
 	}
-	if len(l.book) >= attemptBookCap {
-		for k, old := range l.book {
-			if !now.Before(old.until) {
-				delete(l.book, k)
-			}
-		}
-		if len(l.book) >= attemptBookCap {
-			l.book = map[string]*attemptWindow{}
-		}
+	if !l.makeRoom(now) {
+		// full of keys that are being held: a new one waits with them,
+		// rather than every count being forgotten to let it in
+		return l.per
 	}
 	l.book[key] = &attemptWindow{failed: 1, until: now.Add(l.per)}
 	return 0
+}
+
+// makeRoom is called with the lock held, before a key is added: whether
+// there is room for it. A full book lets go of the windows that are over,
+// then of the keys still under their limit - and never of a key that is
+// being held, which is what emptying the book did: whoever could name
+// fifty thousand keys cleared everybody's count, their own included
+// (found by the verifier of 1.1).
+func (l *attemptLimiter) makeRoom(now time.Time) bool {
+	if len(l.book) < attemptBookCap {
+		return true
+	}
+	// going through fifty thousand keys under the lock, once per request,
+	// would be the cheapest way to stop the server: a book found full is
+	// full for the next second
+	if now.Sub(l.swept) < time.Second {
+		return false
+	}
+	l.swept = now
+	for k, old := range l.book {
+		if !now.Before(old.until) {
+			delete(l.book, k)
+		}
+	}
+	if len(l.book) < attemptBookCap {
+		return true
+	}
+	for k, old := range l.book {
+		if old.failed < l.most {
+			delete(l.book, k)
+		}
+	}
+	return len(l.book) < attemptBookCap
+}
+
+// forgive gives back one of a key's count: an attempt that turned out not
+// to be a failure.
+func (l *attemptLimiter) forgive(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if w := l.book[key]; w != nil && w.failed > 0 {
+		w.failed--
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -168,7 +207,24 @@ func (a *Auth[U]) event(r *http.Request, kind AuthEventKind, username string) {
 			log.Printf("borgo: Auth.OnEvent panicked on %s: %v\n%s", kind, v, debug.Stack())
 		}
 	}()
-	a.OnEvent(r, AuthEvent{Kind: kind, Username: username, Client: ClientIP(r), At: time.Now()})
+	a.OnEvent(r, AuthEvent{Kind: kind, Username: eventName(username), Client: ClientIP(r), At: time.Now()})
+}
+
+// eventName is a username as an event carries it. For a failed sign-in it
+// is whatever the client sent, and it is on its way to a log: cut to a
+// length a name could have, and without the control characters that would
+// let it write lines of its own there.
+func eventName(username string) string {
+	const most = 256
+	if len(username) > most {
+		username = strings.ToValidUTF8(username[:most], "")
+	}
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, username)
 }
 
 // ---------------------------------------------------------------------------

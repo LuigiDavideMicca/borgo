@@ -98,7 +98,9 @@ func longLived(r *http.Request) {
 func guardRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cfg := apiGuard.Load()
-		if cfg == nil || (cfg.max <= 0 && cfg.timeout <= 0) || r.URL.Path == "/ws" {
+		// the probes are how the limit is seen from outside: an api at its
+		// limit is busy, not dead, and says so on /healthz
+		if cfg == nil || (cfg.max <= 0 && cfg.timeout <= 0) || r.URL.Path == "/ws" || r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
 			next.ServeHTTP(w, r)
 			return
 		}

@@ -66,6 +66,48 @@ func Ready(name string, check func(ctx context.Context) error) {
 	readiness.checks = append(readiness.checks, readyCheck{name, check})
 }
 
+// One run of a check at a time, shared by every probe that arrives while
+// it runs. /readyz answers anybody, and a check that hangs past its context
+// used to be started again by each probe: three hundred probes, three
+// hundred goroutines waiting on the same dead database (found by the
+// verifier of 1.1). Now it is one, and the probes wait on it together.
+type readyFlight struct {
+	done chan struct{}
+	err  error
+}
+
+var readyFlights = struct {
+	mu sync.Mutex
+	in map[string]*readyFlight
+}{in: map[string]*readyFlight{}}
+
+func flyCheck(c readyCheck) *readyFlight {
+	readyFlights.mu.Lock()
+	defer readyFlights.mu.Unlock()
+	if f := readyFlights.in[c.name]; f != nil {
+		return f
+	}
+	f := &readyFlight{done: make(chan struct{})}
+	readyFlights.in[c.name] = f
+	go func() {
+		defer func() {
+			if v := recover(); v != nil {
+				log.Printf("borgo: readiness check %q panicked: %v", c.name, v)
+				f.err = context.Canceled
+			}
+			readyFlights.mu.Lock()
+			delete(readyFlights.in, c.name)
+			readyFlights.mu.Unlock()
+			close(f.done)
+		}()
+		// its own time, not a probe's: the probe that started it may leave
+		ctx, cancel := context.WithTimeout(context.Background(), readyCheckTimeout)
+		defer cancel()
+		f.err = c.check(ctx)
+	}()
+	return f
+}
+
 // failedChecks runs every registered check side by side and names the ones
 // that failed, sorted
 func failedChecks(ctx context.Context) []string {
@@ -89,18 +131,10 @@ func failedChecks(ctx context.Context) []string {
 					log.Printf("borgo: readiness check %q panicked: %v", c.name, v)
 				}
 			}()
-			done := make(chan error, 1)
-			go func() {
-				defer func() {
-					if v := recover(); v != nil {
-						log.Printf("borgo: readiness check %q panicked: %v", c.name, v)
-						done <- context.Canceled
-					}
-				}()
-				done <- c.check(ctx)
-			}()
+			flight := flyCheck(c)
 			select {
-			case errs[i] = <-done:
+			case <-flight.done:
+				errs[i] = flight.err
 			case <-ctx.Done():
 				// a check that ignores its context is not waited for
 				errs[i] = ctx.Err()

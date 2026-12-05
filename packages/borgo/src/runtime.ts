@@ -226,6 +226,8 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
   // the page's chunk did not load, or threw on its way in: the document the
   // server rendered is still on screen and still works as a document. Said
   // once, instead of an unhandled rejection that names nothing
+  const aloud = (error: unknown) => (typeof reportError === "function" ? reportError(error) : console.error(error));
+
   function hydrationFailed(error: unknown) {
     console.error("borgo: this page is shown as the server rendered it, and is not interactive - its script did not load:", error);
   }
@@ -236,8 +238,10 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
     root = hydrateRoot(container, compose(createElement, route, module, window.__PROPS__ ?? {}), {
       // what no boundary caught, and what react recovered from by itself:
       // told to onClientError, where before only the console heard
-      onUncaughtError: (error: unknown, info: unknown) => reportClientError(error, info),
-      onRecoverableError: (error: unknown, info: unknown) => reportClientError(error, info),
+      // and the console, and the dev overlay's listener, still hear: these
+      // options replace react's own reporting, which did that
+      onUncaughtError: (error: unknown, info: unknown) => (aloud(error), reportClientError(error, info)),
+      onRecoverableError: (error: unknown, info: unknown) => (aloud(error), reportClientError(error, info)),
     } as never);
     attachNavigation();
     // navigate() and revalidate() from the app's own code take the road a

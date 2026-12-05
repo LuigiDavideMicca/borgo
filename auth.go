@@ -344,6 +344,8 @@ func (a *Auth[U]) LoginHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	creds, ok := readCredentials(w, r)
 	if !ok {
+		// a form that says nothing is not a guess
+		loginAttempts.forgive(from)
 		return
 	}
 	// an Auth with no Lookup has nobody to sign in: said once and answered,
@@ -353,6 +355,7 @@ func (a *Auth[U]) LoginHandler(w http.ResponseWriter, r *http.Request) {
 			log.Printf("borgo: Auth.LoginHandler was mounted on an Auth with no Lookup: every sign-in is refused until it has one")
 		})
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "sign-in is not configured"})
+		loginAttempts.forgive(from)
 		return
 	}
 	user, hash, err := a.Lookup(r.Context(), creds.Username)
@@ -373,20 +376,31 @@ func (a *Auth[U]) LoginHandler(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}) {
+		// shed by the server, not failed by the client
+		loginAttempts.forgive(from)
 		return
 	}
 	if err != nil || !verified {
 		// counted by address, not by account: a count per account is a way
-		// for anybody to lock somebody else out
-		loginAttempts.failed(from)
+		// for anybody to lock somebody else out. Counted already, when the
+		// attempt was let in
 		a.event(r, AuthLoginFailed, creds.Username)
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid credentials"})
 		return
 	}
+	loginAttempts.forgive(from)
 	if renewed != "" {
-		if err := a.Rehash(r.Context(), creds.Username, renewed); err != nil {
-			log.Printf("borgo: Auth.Rehash for %q: %v - the old hash stays", creds.Username, err)
-		}
+		// a store that fails, or panics, does not undo a right password
+		func() {
+			defer func() {
+				if v := recover(); v != nil {
+					log.Printf("borgo: Auth.Rehash for %q panicked: %v - the old hash stays", creds.Username, v)
+				}
+			}()
+			if err := a.Rehash(r.Context(), creds.Username, renewed); err != nil {
+				log.Printf("borgo: Auth.Rehash for %q: %v - the old hash stays", creds.Username, err)
+			}
+		}()
 	}
 	principal := a.principal(user)
 	if err := SetSession(w, principal, a.maxAge()); err != nil {

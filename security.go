@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -60,6 +61,9 @@ type securityConfig struct {
 	// a guess would turn a camera or a map off in somebody's product
 	permissions string
 }
+
+// the header's whole grammar, as far as an operator writes it
+var hstsShape = regexp.MustCompile(`(?i)^max-age=[0-9]{1,10}(\s*;\s*(includeSubDomains|preload))*$`)
 
 // a year, and this host alone: includeSubDomains and preload are promises
 // about names borgo knows nothing of, and the proxy is where they are made
@@ -137,7 +141,7 @@ func securityFromEnv() (*securityConfig, error) {
 		}
 		if on, err := strconv.ParseBool(v); err == nil {
 			cfg.hsts = on
-		} else if strings.HasPrefix(strings.ToLower(v), "max-age=") {
+		} else if hstsShape.MatchString(v) {
 			cfg.hsts, cfg.hstsValue = true, v
 		} else {
 			return nil, fmt.Errorf(`borgo: BORGO_HSTS: invalid value %q (want "1" or "0", or the header's own value starting with max-age=; unset follows SESSION_SECURE)`, v)

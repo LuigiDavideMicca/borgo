@@ -425,7 +425,9 @@ export const PEER_HEADER = "X-Borgo-Peer";
 export function forwardedClient(req: Request, render: boolean): Record<string, string> {
   if (!render) return {};
   const out: Record<string, string> = {};
-  for (const name of [PEER_HEADER, "X-Forwarded-For", "X-Forwarded-Proto"]) {
+  // and the id the front gave the request: a loader's api call is part of
+  // the same request, and its log lines say so
+  for (const name of [PEER_HEADER, "X-Forwarded-For", "X-Forwarded-Proto", "X-Request-Id"]) {
     const value = req.headers.get(name);
     if (value) out[name] = value;
   }
@@ -872,8 +874,73 @@ export function resolveAssetUrls(shell: string, names: AssetNames): string {
 
 // scanned once at boot so a render only concatenates strings
 // the state the browser is told the shell's language with, when it has one
+// The shell's <html> start tag, found and taken apart as a tag: past any
+// comment before it, attribute by attribute, a quoted value read to its
+// quote. Read with a pattern, a ">" inside a value ended the tag early and
+// a "lang=" inside another attribute's value was taken for the attribute
+// (found by the verifier of 1.1).
+export function htmlTag(start: string): { from: number; to: number; attrs: Array<{ name: string; raw: string; value: string }> } | null {
+  let i = 0;
+  for (;;) {
+    const open = start.indexOf("<", i);
+    if (open < 0) return null;
+    if (start.startsWith("<!--", open)) {
+      const close = start.indexOf("-->", open + 4);
+      if (close < 0) return null;
+      i = close + 3;
+      continue;
+    }
+    if (/^<html[\s/>]/i.test(start.slice(open, open + 6))) {
+      i = open;
+      break;
+    }
+    i = open + 1;
+  }
+  const from = i;
+  i += 5;
+  const attrs: Array<{ name: string; raw: string; value: string }> = [];
+  const space = (c: string) => c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\f";
+  while (i < start.length) {
+    while (i < start.length && (space(start[i]) || start[i] === "/")) i++;
+    if (i >= start.length) return null;
+    if (start[i] === ">") return { from, to: i + 1, attrs };
+    const at = i;
+    while (i < start.length && !space(start[i]) && start[i] !== "=" && start[i] !== ">" && start[i] !== "/") i++;
+    const name = start.slice(at, i).toLowerCase();
+    let j = i;
+    while (j < start.length && space(start[j])) j++;
+    let value = "";
+    if (start[j] === "=") {
+      j++;
+      while (j < start.length && space(start[j])) j++;
+      const quote = start[j];
+      if (quote === '"' || quote === "'") {
+        const close = start.indexOf(quote, j + 1);
+        if (close < 0) return null;
+        value = start.slice(j + 1, close);
+        j = close + 1;
+      } else {
+        const begin = j;
+        while (j < start.length && !space(start[j]) && start[j] !== ">") j++;
+        value = start.slice(begin, j);
+      }
+      i = j;
+    }
+    attrs.push({ name, raw: start.slice(at, i), value });
+  }
+  return null;
+}
+
+// the same shell with lang as the one language its <html> says
+export function withHtmlLang(start: string, lang: string): string {
+  const tag = htmlTag(start);
+  if (!tag) return start;
+  const others = tag.attrs.filter((a) => a.name !== "lang").map((a) => " " + a.raw).join("");
+  return start.slice(0, tag.from) + `<html${others} lang="${lang}">` + start.slice(tag.to);
+}
+
 const shellLang = (start: string): string => {
-  const lang = safeLang(/<html\b[^>]*?\slang\s*=\s*["']?([^"'\s>]+)/i.exec(start)?.[1]);
+  const lang = safeLang(htmlTag(start)?.attrs.find((a) => a.name === "lang")?.value);
   return lang ? `;window.__BORGO_LANG__=${scriptJson(lang)}` : "";
 };
 
@@ -1024,10 +1091,7 @@ export async function renderPage(
   // shell's: one attribute, whatever the shell wrote there
   const lang = safeLang(head.lang);
   if (lang) {
-    start = start.replace(/<html\b([^>]*)>/i, (_tag: string, attrs: string) => {
-      const others = attrs.replace(/\s+lang\s*=\s*("[^"]*"|'[^']*'|[^\s>]*)/i, "");
-      return `<html${others} lang="${lang}">`;
-    });
+    start = withHtmlLang(start, lang);
   }
 
   let end: string;

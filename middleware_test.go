@@ -295,7 +295,7 @@ func TestTheInternalListenerAndAnApiAloneAreGuardedToo(t *testing.T) {
 	code := strings.ReplaceAll(string(src), "\r\n", "\n")
 	for _, want := range []string{
 		"internal.Handler = internalHandler(key, app, api, pokes)",
-		"srv.Handler = apiOnlyHandler(security, maxBody, registeredMiddleware(), mux, relay)",
+		"apiOnlyHandler(security, maxBody, registeredMiddleware(), mux, relay))",
 		"app:      app,",
 		"ws:       relay,",
 		"pokes = devCh.pokes()",

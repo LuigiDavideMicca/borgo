@@ -586,7 +586,18 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 	if err != nil {
 		return err
 	}
-	srv.Handler = apiOnlyHandler(security, maxBody, registeredMiddleware(), mux, relay)
+	// an api served alone is observed as the front observes its port: a
+	// request id that is the request's and not the client's choosing, the
+	// access log, the log format. They were read here and applied nowhere
+	// (found while the docs of 1.1 were written)
+	accessLog, err := accessLogEnabled()
+	if err != nil {
+		return err
+	}
+	if err := applyLogFormat(); err != nil {
+		return err
+	}
+	srv.Handler = observeRequests(nil, false, observation{trusted: processTrust(), accessLog: accessLog}, apiOnlyHandler(security, maxBody, registeredMiddleware(), mux, relay))
 	// armed before anything can connect, dropped however this run ends
 	defer armStreamShutdown(srv)()
 	printStartup(patterns, port)
@@ -888,6 +899,9 @@ func CheckEnv() error {
 	if _, err := guardFromEnv(); err != nil {
 		return err
 	}
+	if _, err := securityFromEnv(); err != nil {
+		return err
+	}
 	if _, err := loginAttemptCount(); err != nil {
 		return err
 	}
@@ -1051,5 +1065,17 @@ func apiOnlyHandler(security *securityConfig, maxBody int64, app *appMiddleware,
 func internalHandler(key string, app *appMiddleware, api http.Handler, pokes http.Handler) http.Handler {
 	// the dev channel's pokes are borgo's own, like the exports: behind the
 	// key, ahead of the app's middleware, and nothing in production
-	return withFormCleanup(requireInternalKey(key, refuseSlashAlias(withDevPokes(pokes, withSessionOnce(withExports(withAppMiddleware(app, api)))))))
+	inner := withDevPokes(pokes, withSessionOnce(withExports(withAppMiddleware(app, api))))
+	// behind the key the caller is the render service, on this machine: the
+	// id it passes on is the one the front gave the page's request
+	identified := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		inner.ServeHTTP(w, identify(w, r, loopbackNets))
+	})
+	return withFormCleanup(requireInternalKey(key, refuseSlashAlias(identified)))
 }
+
+var loopbackNets = func() []*net.IPNet {
+	_, four, _ := net.ParseCIDR("127.0.0.0/8")
+	_, six, _ := net.ParseCIDR("::1/128")
+	return []*net.IPNet{four, six}
+}()

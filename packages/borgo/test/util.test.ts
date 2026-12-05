@@ -922,3 +922,26 @@ describe("cspSetting punctuation is not a way back into the defect", () => {
 // keep-warm has ever run. Measured at T=3 and T=4: closed at 4000ms minus the
 // phase, zero re-arms. So a server and its stream are started at three offsets
 // spanning the whole tick period, and at least one lands in the window.
+// the shell's <html> tag is read as a tag: found by the verifier of 1.1
+describe("withHtmlLang", () => {
+  const { withHtmlLang, htmlTag } = require("../src/util") as typeof import("../src/util");
+  test("a > inside a quoted value does not end the tag", () => {
+    expect(withHtmlLang('<!DOCTYPE html><html data-x="a>b" lang="en"><head>', "it")).toBe('<!DOCTYPE html><html data-x="a>b" lang="it"><head>');
+  });
+  test("lang= inside another attribute's value is not the attribute", () => {
+    expect(withHtmlLang('<html data-note="set lang=en here" lang="en">', "it")).toBe('<html data-note="set lang=en here" lang="it">');
+    expect(htmlTag('<html data-note="lang=fr">')?.attrs.find((a) => a.name === "lang")).toBeUndefined();
+  });
+  test("a comment that mentions the tag is not the tag", () => {
+    expect(withHtmlLang('<!-- the <html> tag follows --><html lang="en">', "it")).toBe('<!-- the <html> tag follows --><html lang="it">');
+  });
+  test("attributes that only look like lang stay, and one lang is written", () => {
+    const out = withHtmlLang("<html data-lang=x xml:lang='en' LANG=en class=a>", "it");
+    expect(out).toBe("<html data-lang=x xml:lang='en' class=a lang=\"it\">");
+  });
+  test("a shell with no lang gains one, and one with no <html> is left alone", () => {
+    expect(withHtmlLang("<html>", "it")).toBe('<html lang="it">');
+    expect(withHtmlLang("<body>", "it")).toBe("<body>");
+    expect(withHtmlLang('<html lang="en', "it")).toBe('<html lang="en');
+  });
+});

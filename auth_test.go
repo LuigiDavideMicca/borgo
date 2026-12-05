@@ -495,6 +495,9 @@ func TestLoginShedsLoadWhenSaturated(t *testing.T) {
 
 func TestLoginUnderConcurrency(t *testing.T) {
 	auth, _ := testAuth(t)
+	// twelve at once from one address: an attempt is counted when it is let
+	// in, so the limit has to be above what arrives together
+	withLoginAttempts(t, 20)
 	// hashing is an order of magnitude slower under the race detector: this
 	// asserts that queued logins all get served, not how fast
 	prev := hashWait

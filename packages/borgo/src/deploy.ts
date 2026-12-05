@@ -58,7 +58,8 @@ export type InitArgv = { ok: true; target?: string; force: boolean } | { ok: fal
 export const GLOBAL_FLAGS = ["--tailwind", "--debug"] as const;
 export const COMMAND_FLAGS: Record<string, readonly string[]> = {
   dev: [],
-  build: [],
+  // production source maps, kept out of what is served: build.ts
+  build: ["--sourcemap"],
   // still recognised so cli.ts can refuse it by name and say what replaced
   // it: as an unknown option the message would be "unknown option", which
   // tells someone upgrading from 0.2x nothing about the topology change

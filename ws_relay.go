@@ -571,6 +571,11 @@ func (h *wsRelay) encodeEvent(topic, event string, data any) (raw json.RawMessag
 	if why := wsPublishTopicRefusal(topic); why != "" {
 		return nil, nil, fmt.Errorf("borgo.Push: %s", why)
 	}
+	// refused to a browser's publish, and here as well: it is how the
+	// relay says how many are subscribed, and from anybody else it is a lie
+	if event == wsCountEvent {
+		return nil, nil, fmt.Errorf("borgo.Push: %s is the relay's own event, sent when a topic's subscribers change", wsCountEvent)
+	}
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)

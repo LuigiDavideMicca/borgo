@@ -115,12 +115,37 @@ func renderGauges() string {
 //   - with BORGO_METRICS_TOKEN set, whoever sends it as a bearer token, and
 //     nobody else;
 //   - without it, a scraper that reaches the port itself, and not a request
-//     a trusted proxy forwarded - that one came from outside.
+//     a trusted proxy forwarded - that one came from outside. With
+//     BORGO_TRUSTED_PROXIES set, that is every request from one of them;
+//     unset, every request from a private peer that carries a header a
+//     proxy adds. A proxy that adds none cannot be told from a scraper:
+//     behind one, set the token.
 func mayReadMetrics(r *http.Request, trusted []*net.IPNet) bool {
 	if token := os.Getenv("BORGO_METRICS_TOKEN"); token != "" {
 		sent, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		return ok && subtle.ConstantTimeCompare([]byte(sent), []byte(token)) == 1
 	}
-	forwarded := r.Header.Get("X-Forwarded-For") != "" || r.Header.Get("Forwarded") != ""
-	return !(forwarded && peerTrusted(r.RemoteAddr, trusted))
+	if !peerTrusted(r.RemoteAddr, trusted) {
+		return true
+	}
+	// the operator named the proxies: what comes from one of them came
+	// through it, whatever it carries
+	if os.Getenv("BORGO_TRUSTED_PROXIES") != "" {
+		return false
+	}
+	// by default every private peer may be a proxy, and a scraper is a
+	// private peer too. What tells them apart is what a proxy adds - any
+	// line of it, an empty one included: read with Get, an empty first
+	// line hid the proxy's own second one (found by the verifier of 1.1)
+	for _, name := range forwardingHeaders {
+		if len(r.Header.Values(name)) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+var forwardingHeaders = []string{
+	"X-Forwarded-For", "Forwarded", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-Port",
+	"X-Real-Ip", "Via", "Cf-Connecting-Ip", "True-Client-Ip", "X-Client-Ip", "Fly-Client-Ip", "X-Envoy-External-Address",
 }

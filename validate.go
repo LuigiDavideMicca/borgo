@@ -3,6 +3,7 @@ package borgo
 import (
 	"errors"
 	"net/http"
+	"reflect"
 	"sort"
 	"strings"
 )
@@ -62,8 +63,21 @@ func BindValid[T any](r *http.Request) (T, error) {
 	if err != nil {
 		return v, err
 	}
-	if judge, ok := any(&v).(interface{ Validate() error }); ok {
-		if err := judge.Validate(); err != nil {
+	// T may itself be a pointer: then the form is v, and &v is a pointer to
+	// a pointer that has no methods at all - asked that way, a *Form was
+	// never judged (found by the verifier of 1.1)
+	type judge interface{ Validate() error }
+	if rv := reflect.ValueOf(&v).Elem(); rv.Kind() == reflect.Pointer {
+		if rv.IsNil() {
+			return v, Refuse(http.StatusBadRequest, map[string]string{"error": "the body is null where a form is expected"})
+		}
+		if j, ok := any(v).(judge); ok {
+			return v, j.Validate()
+		}
+		return v, nil
+	}
+	if j, ok := any(&v).(judge); ok {
+		if err := j.Validate(); err != nil {
 			return v, err
 		}
 	}

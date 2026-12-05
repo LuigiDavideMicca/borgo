@@ -39,6 +39,14 @@ func ClientIP(r *http.Request) string {
 	return clientAddress(r, clientTrust)
 }
 
+// processTrust is the proxies this process believes, read once
+func processTrust() []*net.IPNet {
+	clientTrustOnce.Do(func() {
+		clientTrust, _ = trustedProxies()
+	})
+	return clientTrust
+}
+
 func clientAddress(r *http.Request, trusted []*net.IPNet) string {
 	peer, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
@@ -54,6 +62,10 @@ func clientAddress(r *http.Request, trusted []*net.IPNet) string {
 		hop := strings.TrimSpace(chain[i])
 		if hop == "" {
 			continue
+		}
+		// some gateways write the client with its port
+		if host, _, err := net.SplitHostPort(hop); err == nil {
+			hop = host
 		}
 		// not an address at all: the chain stops meaning anything here
 		if net.ParseIP(hop) == nil {
@@ -86,6 +98,8 @@ type attemptLimiter struct {
 	per  time.Duration
 	now  func() time.Time
 	book map[string]*attemptWindow
+	// when a full book was last gone through: not again within the second
+	swept time.Time
 }
 
 // loginAttempts is the process's one book of failed sign-ins, by address
@@ -140,15 +154,8 @@ func (l *attemptLimiter) failed(key string) {
 	defer l.mu.Unlock()
 	w := l.book[key]
 	if w == nil || !now.Before(w.until) {
-		if len(l.book) >= attemptBookCap {
-			for k, old := range l.book {
-				if !now.Before(old.until) {
-					delete(l.book, k)
-				}
-			}
-			if len(l.book) >= attemptBookCap {
-				l.book = map[string]*attemptWindow{}
-			}
+		if !l.makeRoom(now) {
+			return
 		}
 		w = &attemptWindow{until: now.Add(l.per)}
 		l.book[key] = w
@@ -156,9 +163,17 @@ func (l *attemptLimiter) failed(key string) {
 	w.failed++
 }
 
-// refuseAttempt answers 429 with the wait, and reports whether it did.
+// refuseAttempt counts an attempt for the key, and past the limit answers
+// 429 with the wait and reports that it did. Counted here, before the
+// password is looked at, and given back with forgive when it was right:
+// counted only after a failure, two hundred guesses sent together were all
+// checked before the first of them had failed (found by the verifier of
+// 1.1).
 func (l *attemptLimiter) refuseAttempt(w http.ResponseWriter, key string) bool {
-	wait := l.wait(key)
+	if l.most <= 0 {
+		return false
+	}
+	wait := l.take(key)
 	if wait <= 0 {
 		return false
 	}
