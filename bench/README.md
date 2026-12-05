@@ -95,8 +95,8 @@ Plus, recorded for every implementation on every run:
 3. After a settle, RSS is sampled again.
 4. The reported figure is `(loaded − idle) / connections established`.
 
-RSS is summed over the **whole process tree**. borgo runs two processes (the Bun
-front server and the Go API binary) and is charged for both. The per-process
+RSS is summed over the **whole process tree**. borgo runs two processes (the Go
+binary in front and the Bun render service) and is charged for both. The per-process
 breakdown is in every report, so you can see what the total is made of rather
 than trusting one figure.
 
@@ -121,7 +121,7 @@ Boot RSS is also polled until it stops moving, rather than sampled 600 ms after
 the first response. A runtime read mid-allocation reports how far along its
 growth curve it happened to be, and these runtimes do not grow at the same rate.
 If it never settles, the row says so. This raises the figure for the runtimes
-that grow lazily, borgo's Bun front server among them.
+that grow lazily, borgo's Bun render service among them.
 
 Honest limits of this metric:
 
@@ -280,8 +280,8 @@ that fact, not stay quiet and let the table imply otherwise.
 This repository has been bitten by orphaned processes before, so:
 
 - Every spawned process is killed as a **tree** (`taskkill /T /F` on Windows,
-  process-group kill on POSIX), which matters because borgo's front server has a
-  Go child.
+  process-group kill on POSIX), which matters because `borgo start` is a Bun process
+  with a Go child.
 - Live PIDs are written to `bench/.tools/running.pids` as
   `<runnerPid>:<serverPid>`, so a runner that is hard killed leaves a trail.
   `bun run.ts --cleanup` drains it, and every run drains it on startup.
@@ -385,25 +385,29 @@ Do not carry a number from a Windows run into a Linux claim, or the reverse.
 ## Findings from building the harness
 
 Three things fell out of building this that are worth recording, because all
-three are the sort of thing a benchmark exists to surface. The first two have
-since been fixed in borgo itself; they stay here because the harness is what
+three are the sort of thing a benchmark exists to surface. All three describe
+borgo as it was then, before 0.30, when a Bun server answered the public port
+and proxied `/api/*` to the Go binary. Since 0.30 the Go binary answers the
+public port itself and Bun only renders pages behind it, so none of the three
+is how a borgo app behaves today; they stay here because the harness is what
 found them.
 
 ### 1. Concurrent SSE streams were capped at ~255 by default
 
-borgo's front server proxies `/api/*` to the Go binary using Bun's `fetch`, and
+borgo's front server proxied `/api/*` to the Go binary using Bun's `fetch`, and
 Bun caps simultaneous outbound HTTP requests at **256** by default. Every held
-SSE stream is one in-flight request, so a stock borgo app ceilinged at roughly
+SSE stream was one in-flight request, so a stock borgo app ceilinged at roughly
 255 concurrent event-stream clients — the 256th connected and then waited.
 
 Measured directly: 400 requested → 255 established. With
 `BUN_CONFIG_MAX_HTTP_REQUESTS=16384`, 800 requested → 800 established.
 
-**Fixed since.** `borgo start` now re-runs itself once with the variable set to
-`16384` when nothing set it, and every deployment borgo writes sets it
-explicitly — see [realtime](../docs/realtime.md#honest-limits). The borgo bench
-app still sets it in its manifest `env` so that no re-exec'd supervisor
-process appears in the tree the memory probe charges, and its `notes` say so.
+**Gone since.** An event stream no longer crosses Bun at all. The variable
+still sizes the render service's own outbound pool - loader and action calls to
+the API - so `borgo start` re-runs itself once with it set to `16384` when
+nothing set it, and every deployment borgo writes sets it explicitly. The borgo
+bench app sets it in its manifest `env` so that no re-exec'd supervisor process
+appears in the tree the memory probe charges, and its `notes` say so.
 
 ### 2. Bun withholds end-of-headers until the first body byte
 
@@ -417,24 +421,24 @@ miss. Reproduced on Bun 1.3.14 with a bare `Bun.serve` and an empty
 its header block correctly when hit directly on `API_PORT`.
 
 **Fixed since, for borgo apps.** `borgo.SSE` writes an `:ok` comment frame and
-flushes before returning the stream, so a quiet stream crosses the proxy with
-its headers complete. The contract still requires every implementation to flush
+flushes before returning the stream, and since 0.30 no Bun server stands
+between the stream and the client. The contract still requires every implementation to flush
 a `: ping` comment immediately, which is good SSE practice anyway and removes
 the variable from the comparison.
 
 ### 3. An SSE connection is charged to both processes
 
 The committed proof run measures **65.8 kiB of RSS per held SSE connection** across the
-tree. That is not obviously a Go-runtime win, and the per-process breakdown says
-why: a browser's event stream traverses the Bun front server *and* the Go API,
-so each connection costs a Bun-side proxied fetch plus a Go-side goroutine and
+tree. That is not obviously a Go-runtime win, and the per-process breakdown said
+why: a browser's event stream traversed the Bun front server *and* the Go API,
+so each connection cost a Bun-side proxied fetch plus a Go-side goroutine and
 its stack. Holding 1,000 streams grew the Bun process and the Go process
 together.
 
-Before the release claims memory-per-connection as a borgo advantage, this
-number needs a competitor beside it — and the architecture, not just the
-runtime, is what it will be measuring. The harness now makes that easy to check;
-it does not make the claim.
+With Go in front the stream is held by the Go binary alone, and the campaign of
+2026-12-05 measures 51-52 kiB per connection for borgo beside 36-38 kiB for
+`go-raw`, 4-6 kiB for the two Bun routers and 133 kiB for Next.js. So it is
+still not a borgo advantage, and nothing here claims it as one.
 
 ---
 
