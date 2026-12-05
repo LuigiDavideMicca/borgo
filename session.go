@@ -94,6 +94,60 @@ func sessionSecret() string {
 	return secret
 }
 
+// Rotating the key. SESSION_SECRET signs; SESSION_SECRET_PREVIOUS names the
+// keys that signed before it, comma separated, and a cookie one of them
+// signed is still read. So a rotation is: move the current key to PREVIOUS,
+// set a new SESSION_SECRET, deploy - nobody is signed out - and take the old
+// key out of PREVIOUS once the longest session it signed has run out, or at
+// once if the key leaked, which is the one case where signing everybody out
+// is the point.
+//
+// A previous key verifies and never signs: the next SetSession for that
+// visitor is under the current one. One that is too short to be a key is
+// refused at boot by CheckEnv, like SESSION_SECRET itself, and skipped here.
+func previousSecrets() []string {
+	raw := os.Getenv("SESSION_SECRET_PREVIOUS")
+	if raw == "" {
+		return nil
+	}
+	var keys []string
+	for _, key := range strings.Split(raw, ",") {
+		if key = strings.TrimSpace(key); len(key) >= sessionSecretMinLen {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
+// previousSecretsRefusal is what CheckEnv says of SESSION_SECRET_PREVIOUS
+func previousSecretsRefusal() error {
+	raw := os.Getenv("SESSION_SECRET_PREVIOUS")
+	if raw == "" {
+		return nil
+	}
+	for i, key := range strings.Split(raw, ",") {
+		if key = strings.TrimSpace(key); key != "" && len(key) < sessionSecretMinLen {
+			return fmt.Errorf("borgo: SESSION_SECRET_PREVIOUS: key %d is %d bytes, and a key is at least %d - it is a SESSION_SECRET that was in use, comma separated from the others", i+1, len(key), sessionSecretMinLen)
+		}
+	}
+	return nil
+}
+
+// signedByAny reports whether sig is the signature of payload under the
+// current key or one that came before it. Each comparison takes the same
+// time whatever the signature; how many keys there are is not a secret.
+func signedByAny(payload, sig, secret string) bool {
+	if hmac.Equal([]byte(sessionSign(payload, secret)), []byte(sig)) {
+		return true
+	}
+	for _, old := range previousSecrets() {
+		if hmac.Equal([]byte(sessionSign(payload, old)), []byte(sig)) {
+			return true
+		}
+	}
+	return false
+}
+
 // building an hmac is most of the cost of verifying a session. Pooled macs
 // are rebuilt when the secret changes, so a rotation takes effect immediately.
 type sessionSigner struct {
@@ -263,7 +317,7 @@ func sessionPayload(r *http.Request) (string, bool) {
 			continue
 		}
 		payload, sig := cookie.Value[:dot], cookie.Value[dot+1:]
-		if !hmac.Equal([]byte(sessionSign(payload, secret)), []byte(sig)) {
+		if !signedByAny(payload, sig, secret) {
 			continue
 		}
 		if valid++; valid > 1 {
