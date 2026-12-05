@@ -116,6 +116,73 @@ The request side is not `TaskCreate`. It is a second declaration, `TaskCreate$Re
 
 `Bind` reads at most 1 MB, so a route expecting a small payload cannot be fed gigabytes; `borgo.BindMax[T](r, 8<<20)` raises the cap where a route legitimately needs it (`limit <= 0` disables it), and borgogen types it identically. `borgo.BindError(w, err)` answers with the right status as JSON — `413` past the limit, `415` for a missing or non-JSON `Content-Type`, `400` for malformed JSON — and the proxy relays those verbatim, so the browser sees the API's answer rather than a wrapped error page.
 
+### A form that is wrong: BindValid and Invalid
+
+A body that decodes is not yet a body the app accepts, and every app with more than a few forms invented its own answer for "this field is wrong", which the page reading it then had to know. `borgo.BindValid` is `Bind` that asks the form itself: after decoding, a type with a `Validate() error` method is asked, and what it returns is the error. `borgo.Invalid` is the error to return — a map from field to what is wrong with it:
+
+```go
+type Invite struct {
+	Email string `json:"email"`
+	Seats int    `json:"seats"`
+}
+
+func (f Invite) Validate() error {
+	bad := borgo.Invalid{}
+	if f.Email == "" {
+		bad["email"] = "an address is needed"
+	}
+	if f.Seats < 1 || f.Seats > 50 {
+		bad["seats"] = "between 1 and 50"
+	}
+	return bad.OrNil()
+}
+
+type Invited struct {
+	Seats int `json:"seats"`
+}
+
+//borgo:route POST /api/invites
+func CreateInvite(w http.ResponseWriter, r *http.Request) {
+	form, err := borgo.BindValid[Invite](r)
+	if err != nil {
+		borgo.BindError(w, err)
+		return
+	}
+	borgo.JSON(w, http.StatusCreated, Invited{Seats: form.Seats})
+}
+```
+
+`BindError` writes an `Invalid` as `422` with one shape, whatever the form:
+
+```json
+{ "error": "some fields are not acceptable", "fields": { "email": "an address is needed", "seats": "between 1 and 50" } }
+```
+
+On the other side `ApiError.fields()` reads it back: the `fields` of that body as `Record<string, string>`, and an empty object for any other refusal — a `401`, a `500`, a body that is not JSON — so a form reads `error.fields().email` without first asking what kind of error it holds:
+
+```tsx
+import { ApiError, type ActionContext } from "borgo-framework";
+
+export async function action({ request, api }: ActionContext) {
+  const form = await request.formData();
+  try {
+    await api("POST /api/tasks", { body: { title: String(form.get("title") ?? "") } });
+  } catch (error) {
+    // { title: "..." } after a 422 written for a borgo.Invalid, {} otherwise
+    if (error instanceof ApiError && error.status === 422) return { fields: error.fields() };
+    throw error;
+  }
+  return { fields: {} };
+}
+```
+
+- **Return `bad.OrNil()`, not `bad`.** An empty `Invalid` returned as an `error` is not `nil`, and would refuse a form with nothing wrong in it.
+- **The field names are yours.** Use the JSON names, which are the ones the page knows; nothing checks them against the struct.
+- **`Validate` may be on the value or on its pointer**, and for a type without one `BindValid` is `Bind`.
+- **Other errors keep their meaning.** A `borgo.Refuse(status, body)` returned from `Validate` is answered with that status and body; any other error is a `400` carrying its message, as a decode error is.
+- **The types are `Bind`'s.** borgogen reads `BindValid[T]` as it reads `Bind[T]`: the route's request is `Invite$Request`, every property optional, because that is what the decoder accepts. What `Validate` then refuses is a runtime answer, not a type.
+- **`borgo.Signup` speaks the same shape.** A signup form whose `Validate` returns an `Invalid` is answered `422` with its fields, before the password is hashed.
+
 ## How Go types become TypeScript
 
 Fields follow `encoding/json` semantics, because that is what will actually be on the wire. This table is the **response** side — what `json.Marshal` writes. A request body is read by a different, more lenient set of rules, and gets its own declaration; that is the [next section](#the-request-side-what-the-decoder-accepts).
@@ -252,6 +319,7 @@ An upload is the same few decisions in every app, and getting any one of them wr
 - **`Save(file)`** sniffs the first 512 bytes (`http.DetectContentType`) and stores the file under a random 32-character key, never the name the client sent. With `Types` set (media types, case and parameters ignored), a file that sniffs as anything else is refused with `ErrUploadType` and nothing is written. List what sniffing can report: an SVG sniffs as `text/xml` or `text/plain`, JSON and CSV as `text/plain`, a `.docx` as `application/zip`, and an entry sniffing never reports - `image/svg+xml`, `image/avif` - matches no file at all; the first upload logs each such entry once. A field left empty is `ErrNoUpload`, and a write that fails halfway leaves nothing behind. The `Stored` it returns holds the key, the sniffed type, the size and the client's name with any path, control and invisible format characters removed, for showing back. Keep it beside the file's owner.
 - **`SaveReader(name, r, max)`** is `Save` for bytes no form carried — a picture the server fetched from somewhere, an export it wrote — so they are sniffed, keyed and served like every other file instead of taking a second road through your own code. It takes at most `max` bytes and answers `ErrUploadTooLarge` for one more: a form's file was already bounded by `BindMultipart`, a reader is bounded by nothing.
 - **`Serve(w, r, stored)`** answers with the file once your handler has decided this request may have it. It goes out as the sniffed type with `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-cache` so no shared cache holds a file authorized per request and a browser revalidates it by `Last-Modified`, and a `Content-Security-Policy` sandbox in case it is opened as a page. PNG, JPEG, GIF and WebP are `inline`; everything else, HTML and SVG among it, downloads as an attachment under its cleaned name. Ranges and conditional requests work. A key that is not one `Save` makes, names no file, or names a link rather than a file, is a 404.
+- **`ServePreview(w, r, stored)`** is `Serve` for a file the page wants to show, not hand over. A PDF goes out `inline`, and in place of the sandbox — a browser's own viewer does not open inside one — it carries `frame-ancestors 'self'` and `X-Frame-Options: SAMEORIGIN`: a page of the same origin may frame it, and nobody else's may. Every other type is served exactly as `Serve` serves it, so calling it for every file a room holds widens nothing but the PDF. The page that frames it needs no change to the default policy, since `default-src 'self'` covers an `<iframe>` of the app's own address; an `<object>` or an `<embed>` stays refused by `object-src 'none'`.
 - **`Remove(key)`** deletes the file; one already gone is not an error.
 
 ```go

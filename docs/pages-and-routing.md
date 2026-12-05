@@ -39,7 +39,7 @@ export default function TaskDetail({ task }: { task: Task }) {
 }
 ```
 
-The loader receives `{ request, params, api, apiUrl, session, locals }`. `params` is `Record<string, string>` — every value is a string, decoded, exactly as it appeared in the URL. `api` is the [typed client](typed-bridge.md#the-generated-client); `apiUrl` is the raw base URL for anything it does not model. `session` is the session Go verified, or `null`, and `locals` holds what `api/middleware.go` forwarded — both covered in [middleware and authorization](middleware-and-authorization.md).
+The loader receives `{ request, params, api, apiUrl, session, locals, once }`. `params` is `Record<string, string>` — every value is a string, decoded, exactly as it appeared in the URL. `api` is the [typed client](typed-bridge.md#the-generated-client); `apiUrl` is the raw base URL for anything it does not model. `session` is the session Go verified, or `null`, and `locals` holds what `api/middleware.go` forwarded — both covered in [middleware and authorization](middleware-and-authorization.md). `once` is for what a page's loader and its layouts' loaders both need: see [asking once](#asking-once-per-request).
 
 Loader code is stripped from client bundles at build time, so server-only imports, database handles and secrets used there never reach the browser. What the loader *returns* does: it is serialized into the page as JSON and readable by the visitor whether the component renders it or not, so return what the page shows, not the whole row.
 
@@ -113,7 +113,7 @@ export default function TasksFrame({ children, open, count }: LayoutProps<typeof
 
 What the loader returns is the layout's props, beside `children`. The page under it does not receive them and does not have to ask for them.
 
-- **No waterfall.** The loaders of a route — every layout's and the page's — start together. A level of layout does not add a round trip, and a layout cannot hand its result to the page's loader: each asks for what it needs.
+- **No waterfall.** The loaders of a route — every layout's and the page's — start together. A level of layout does not add a round trip, and a layout cannot hand its result to the page's loader: each asks for what it needs, and [`once`](#asking-once-per-request) keeps two that ask for the same thing from fetching it twice.
 - **A layout can guard.** A loader that returns a `Response` — `redirect("/login")` — answers for every page under it, and for their form actions: the layouts' loaders are heard before an action runs, so a request a layout refuses has changed nothing. The outermost layout speaks first and is not kept waiting by the ones under it. It decides what is answered, not what is requested meanwhile: the page's loader has started beside it, so data that must not even be requested has to be refused by `middleware.ts` or by the API, which is where authorization lives anyway.
 - **It stays mounted.** Between two pages under the same layout the layout is re-rendered with fresh data and not unmounted: its state, its scroll position and its subscriptions survive the navigation. The loader runs again on every navigation, with the page's.
 - **Errors are the route's.** A layout loader that throws fails the request as a page's does, and `_500.tsx` answers. The frame around `_500.tsx` may be the thing that failed, so there the rule is different: if a layout's loader throws or redirects while the error page is being rendered, the error page is rendered without its layouts rather than not at all.
@@ -122,9 +122,30 @@ What the loader returns is the layout's props, beside `children`. The page under
 
 The data travels with the page's props under the key `borgo:layouts`, which is why it is there in the document, in a client navigation and after a form action with nothing else to keep in step. Only the framework writes that key: a key of that name returned by a page's loader is dropped, and neither the page's component nor its `head` receives it. Each loader gets its own `params` object.
 
+### Asking once per request
+
+The loaders of a route run side by side and cannot hand each other anything, and they often need the same thing: the list the frame counts is the list the page shows. `once(key, load)` is on every loader's context. The first loader to ask under a key starts the work; whoever asks under the same key, while it runs or after, is given the same promise:
+
+```tsx
+import type { LoaderContext } from "borgo-framework";
+
+// in pages/tasks/_layout.tsx
+export async function loader({ api, once }: LoaderContext) {
+  const { tasks } = await once("tasks", () => api("GET /api/tasks"));
+  return { count: (tasks ?? []).length };
+}
+```
+
+The page under that layout writes the same line with the same key, and one request reaches the api, whichever of the two asked first.
+
+- **A key is a name the loaders agree on**, and nothing checks that two loaders mean the same thing by it: the second is handed what the first one's `load` returned, whatever its own `load` would have. Keep the key and the call together in one function both import.
+- **It lasts one run of a route's loaders** — one document, or one client navigation's props. Nothing is kept between requests, so it is not a cache, and one visitor's answer is never another's.
+- **A failure is everybody's who asked.** If `load` throws or rejects, every loader awaiting that key gets the same rejection.
+- **It is a loader's.** An action's context has none: an action is one function, with nobody to share with.
+
 ## The page head
 
-Export `head` as an object, or as a function of the page's props:
+Export `head` as an object, or as a function of the page's props and of what its layouts loaded:
 
 ```tsx
 import type { Head } from "borgo-framework";
@@ -143,6 +164,27 @@ export const head = (props: { task: Task }): Head => ({
 ```
 
 During server rendering the title replaces the shell's `<title>` and the metas are injected into `<head>`. After hydration the runtime owns both, updating them on every client-side navigation and restoring the shell's title on a page that exports no `head`. Meta entries are attribute maps written through verbatim — no React, so no camelCase translation: the key you write is the attribute that lands, and the spelling is the HTML one (`"http-equiv"`, not `httpEquiv`). Names that are not plain attribute names, and anything starting with `on`, are dropped silently on both the server and the client path.
+
+A `head` function is handed a second argument, `{ layouts }`: what the layouts around the page loaded, outermost first, with `null` for a layout that has no loader. A title that names the frame reads it there, and the page's own loader does not fetch the name again for the title alone:
+
+```tsx
+import type { Head, HeadContext } from "borgo-framework";
+
+export const head = (props: { title: string }, { layouts }: HeadContext): Head => ({
+  // layouts[0] is what pages/_layout.tsx's loader returned
+  title: `${props.title} · ${String(layouts[0]?.workspace ?? "Tasks")}`,
+});
+```
+
+The entries are typed `Record<string, unknown> | null`, since `head` cannot know which layouts a page sits under: read them as you would read JSON. A `head` function with one parameter is called as before.
+
+`lang` is the third field of a head: the language of this page, for a site in more than one.
+
+```tsx
+export const head = { title: "Compiti", lang: "it" };
+```
+
+On the server it replaces the `lang` attribute of the shell's `<html>`, or adds one. After a client navigation the runtime sets it on the document, and a page without a `lang` goes back to the one `index.html` was written with. The value has to be a language tag — letters, then groups of letters and digits after hyphens, `it` or `en-GB` or `zh-Hant-TW` — and anything else is ignored on both sides without a word, since it is written into an attribute.
 
 ## Streaming SSR
 
@@ -268,3 +310,57 @@ In development every request renders fresh — the cache would fight the reload 
 Both go through the normal layout chain, and both may have loaders. In development an SSR error renders as a readable overlay instead of `_500`, and the client runtime surfaces uncaught errors and unhandled rejections in the browser. If `_500` itself throws, the response degrades to a plain text 500 rather than a loop.
 
 On the Go side, `borgo.Handle` panics with an actionable message on a malformed or duplicate pattern rather than failing silently at request time, and a handler that panics answers a JSON 500 instead of dropping the connection.
+
+### A page that throws in the browser
+
+`_500.tsx` answers for the server. In the browser there is no request to answer: a component that throws while rendering — after a click, on data a client navigation brought — used to take the whole tree with it, because React unmounts a root nobody caught for, and the visitor was left with an empty page. Since 1.1 every page is rendered inside a boundary. What it catches stays inside the page: the layouts around it keep standing, with their state and their links.
+
+What is shown in place of the page is the page's to say, with an `ErrorBoundary` export:
+
+```tsx
+export function ErrorBoundary({ error, reset }: { error: unknown; reset: () => void }) {
+  return (
+    <main role="alert">
+      <h1>The board could not be shown</h1>
+      <p>{error instanceof Error ? error.message : "Something failed."}</p>
+      <button type="button" onClick={reset}>
+        Try again
+      </button>
+    </main>
+  );
+}
+
+export default function Board() {
+  return <main>{/* ... */}</main>;
+}
+```
+
+`reset` renders the page again, and so does going anywhere: a page that failed is tried afresh on the next navigation, not kept failed for the life of the tab. A page without the export gets borgo's own notice — a heading, *This page stopped working*, a line saying that what was typed elsewhere is untouched, and a button that reloads.
+
+- **It is the browser's.** On the server the same boundary is in the tree, so that both sides render one shape, and it catches nothing: a page that throws there is `_500.tsx`'s, as before.
+- **It catches rendering.** An error thrown in an event handler or in a promise nobody awaited never reaches a React boundary, here or anywhere.
+- **It wraps the page, not the layouts.** A layout that throws is outside it.
+- **A page with `hydrate = false`** renders nothing in the browser, so there is nothing to catch.
+
+### Reporting errors
+
+Two functions hand what failed to whatever collects errors. Neither changes what the visitor sees or what is logged.
+
+```tsx
+import { onClientError, onServerError } from "borgo-framework";
+import type { ReactNode } from "react";
+
+// report stands for your collector's client
+const report = (error: unknown, where: string) => console.error(where, error);
+
+onClientError((error) => report(error, location.pathname));
+onServerError((error, { request }) => report(error, request ? new URL(request.url).pathname : "render"));
+
+export default function RootLayout({ children }: { children: ReactNode }) {
+  return <div className="app">{children}</div>;
+}
+```
+
+`onClientError` is told of what React meets in the browser on a hydrated page: a page that threw and was caught by its boundary, an error no boundary caught, and one React recovered from by itself, such as a hydration mismatch. The second argument is what React said beside the error, the component stack among it. `onServerError` is told of what fails while a page is rendered on the server: a page or a loader that threw, a stream that failed after its first byte; the request is there when the failure belongs to one. The log line and the `500` stay as they were.
+
+Call each once, at the top of a module both sides load — the root layout is the usual place. Each keeps one handler, and a second call replaces the first. On the server `onClientError`'s handler is never called, and in the browser `onServerError`'s is a function nobody calls. A handler that throws is ignored: a reporter must not become the error it was told about. For a production stack to be readable, build with [source maps](deploy.md#source-maps).

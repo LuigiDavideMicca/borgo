@@ -20,7 +20,9 @@ CI compiles the examples on these pages against the real framework types — eve
 | [Security](security.md) | the default posture: headers, CSP and nonces, CSRF, cookie rules, limits and timeouts, and what borgo leaves to you |
 | [Dev experience](dev-experience.md) | fast refresh and its contract, styling and Tailwind, the error overlay, `borgo doctor` |
 | [PWA](pwa.md) | manifest, service worker, the precache list, guarded registration |
-| [Deploy](deploy.md) | Docker, compose, reverse proxy, systemd, static export, caching, health and metrics, environment reference |
+| [Deploy](deploy.md) | Docker, compose, reverse proxy, systemd, static export, caching, health, readiness and metrics, logs, shutdown, rotating the session key, environment reference |
+| [More than one instance](more-than-one-instance.md) | what a process keeps to itself — the relay, the page cache, limits, uploads — and what to do about each behind a load balancer; rolling deploys |
+| [Recipes](recipes.md) | a background job, a password reset by mail, a route another origin may call, file storage beyond local disk |
 | [Performance](performance.md) | the mechanisms: work moved out of the request path, revalidation, compression, backpressure — and what borgo does not optimize |
 | [FAQ and troubleshooting](faq-and-troubleshooting.md) | the questions people ask, and symptoms with their one-line fixes |
 | [API reference](api-reference.md) | every public Go and TypeScript export, environment variable, CLI flag and file convention, each with a stability marker |
@@ -38,6 +40,6 @@ CI compiles the examples on these pages against the real framework types — eve
 4. [Auth and sessions](auth-and-sessions.md), [middleware and authorization](middleware-and-authorization.md) and [realtime](realtime.md) — when the app needs them
 5. [Dev experience](dev-experience.md) — worth ten minutes once, so the dev loop never surprises you
 
-**Running an app in production** — [deploy](deploy.md) is self-contained: pick a layout (single container, systemd), put a reverse proxy in front, wire `/healthz`, and keep the [environment reference](deploy.md#environment-reference) at hand. [Static export](deploy.md#static-export) is there too, for the pages that need no server. Read [security](security.md) once before the first deploy — it ends with a checklist.
+**Running an app in production** — [deploy](deploy.md) is self-contained: pick a layout (single container, systemd), put a reverse proxy in front, wire `/healthz`, and keep the [environment reference](deploy.md#environment-reference) at hand. Before a second instance goes behind a load balancer, read [more than one instance](more-than-one-instance.md). [Static export](deploy.md#static-export) is there too, for the pages that need no server. Read [security](security.md) once before the first deploy — it ends with a checklist.
 
 **Reviewing borgo for your team** — [security](security.md) states the default posture and, just as importantly, what borgo deliberately does not do; the [typed bridge](typed-bridge.md) and [what this is not](../README.md#what-this-is-not) cover the honest limits of the rest.

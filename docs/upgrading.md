@@ -16,6 +16,66 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 `bun run build` regenerates `.borgo/api-types.d.ts`; commit it. A type error after an upgrade is usually the upgrade telling you something, and the sections below say what.
 
+## 1.1
+
+A minor under the [stability policy](api-stability.md): what 1.0 marked stable is unchanged, and everything this release adds is marked provisional in the [API reference](api-reference.md). No file an app is made of changes, and no environment variable an app already sets changes meaning.
+
+Most of the release is additive and does nothing until asked for: `/readyz` and `borgo.Ready`, `BORGO_SHUTDOWN_DELAY`, the access log and `BORGO_LOG_FORMAT`, `borgo.RequestID` and `borgo.Log`, `SESSION_SECRET_PREVIOUS`, `borgo.Limit`, `borgo.OnPanic`, `Auth.OnEvent` and `Auth.Rehash`, `borgo.RenewSession`, `borgo.NewCounter` and the new series on `/metrics`, `borgo.BindValid` and `borgo.Invalid`, `ApiError.fields()`, `Uploads.ServePreview`, `once` on a loader's context, the second argument of a `head` function and `head.lang`, the `ErrorBoundary` export, `onClientError` and `onServerError`, `BORGO_SOURCEMAP`, `BORGO_HOST`, `BORGO_HSTS`, `BORGO_PERMISSIONS_POLICY`, `BORGO_MAX_INFLIGHT`, `BORGO_HANDLER_TIMEOUT`, `borgo.FanOut` and `borgo.Deliver`. An app that uses none of them is not touched by them.
+
+The rest can be noticed without asking. In order of how likely each is:
+
+### Code that may stop compiling
+
+**A `LoaderContext` built by hand needs `once`.** The context a loader is handed gained a field. A loader is untouched; a test that calls one with an object literal typed `LoaderContext` no longer compiles until the literal has it:
+
+```ts
+import type { LoaderContext } from "borgo-framework";
+
+declare const rest: Omit<LoaderContext, "once">;
+
+// a stand-in that shares nothing, which is all a single loader under test needs
+const context: LoaderContext = { ...rest, once: async (_key, load) => load() };
+```
+
+Nothing else in the release narrows a type or removes a name.
+
+### Behaviour a deployment can run into
+
+**`/metrics` answers `404` to a request that came through a trusted proxy.** With `BORGO_METRICS=1`, what a proxy forwarded came from outside, and is told there is no such page. With `BORGO_TRUSTED_PROXIES` set, that is every request from a peer the list names; unset, every request from a loopback or private peer that carries a header a proxy adds, `X-Forwarded-For` among them. A scraper that reaches the port itself, carrying none, is answered as before. If yours goes through the reverse proxy, or scrapes from an address the list you set names, it now gets a `404`: set `BORGO_METRICS_TOKEN` and send it as `Authorization: Bearer`, after which the token is the only rule. See [health and metrics](deploy.md#health-and-metrics).
+
+**The sign-in limit counts an IPv6 address by its /64.** Ten failed sign-ins a minute used to be per address, and one IPv6 customer line holds a /64 of them. Now the whole /64 shares one count, as an IPv4 address always did. Visitors on one IPv6 network — an office, a mobile carrier that hands a /64 to many — share an allowance they did not share before; `BORGO_LOGIN_ATTEMPTS` is the number to raise if that is your audience.
+
+**Every response carries `Cross-Origin-Opener-Policy: same-origin-allow-popups`.** A page of another origin that opens a page of your app no longer shares a window handle with it: `window.opener` is `null` on your side. Windows your own pages open are unaffected, which is why the value is not `same-origin`. An app that is meant to be opened as a popup by other sites, and answers them through `window.opener`, sets the header itself on that route — `unsafe-none` — since a header already on the response is left alone. See [security](security.md#security-headers).
+
+**An inbound `X-Request-Id` is replaced unless a trusted proxy sent it.** Every request on the public port now has an id, on the response and on the request your handler reads. A handler that read a client's own `X-Request-Id` header now reads borgo's, unless the peer is in `BORGO_TRUSTED_PROXIES` and the value is a plain id.
+
+**`/readyz` is the front's.** The path is answered before any page, as `/healthz` is. A page at `pages/readyz.tsx` is no longer reachable.
+
+**`borgo.Push` refuses the event name `__count`.** It is the relay's own event, sent when a topic's subscribers change, and a browser's publish of it was already dropped. A `Push` of it now returns an error where it used to be delivered.
+
+### Behaviour a page can run into
+
+**Every page is rendered inside an error boundary.** A page that throws while rendering in the browser used to leave an empty document; it now shows a notice with a reload button, or the page's own `ErrorBoundary` export, and the layouts stay. Two consequences. A boundary of your own placed in a layout no longer hears a page's rendering error, because borgo's is nearer to it: export `ErrorBoundary` from the page for what is shown, and register `onClientError` for what is reported. And an end-to-end test that waited for a blank page after a crash waits for `[data-borgo-error]` instead. See [a page that throws in the browser](pages-and-routing.md#a-page-that-throws-in-the-browser).
+
+**Focus moves to the heading after a client navigation.** The first `<h1>` in the rendered tree — or the first `<main>` — is focused once the new page is on screen, and the title is announced to screen readers. What can show: the browser's focus ring on that heading, a `tabindex="-1"` attribute on it that a DOM snapshot will now contain, and a visually hidden `#borgo-announcer` element at the end of `<body>`. Code that moved focus itself after a navigation runs beside this and should be removed or checked; there is no switch. A page in which an input already holds the focus is left alone. See [client navigation](client-navigation.md#what-a-navigation-tells-the-keyboard-and-the-screen-reader).
+
+**A tab open across a deploy loads its next page whole.** The props a client navigation fetches now carry the name of the build that made them, and a tab running another build hands the address to the browser instead of rendering new data with old components. The visitor sees one full page load, and state held in memory by a layout is lost with it, where before they saw a client transition that might have rendered wrongly. The `?__borgo=props` answer gained a `build` field for this; it is internal, and nothing should have been reading it.
+
+### Templates
+
+Nothing to take from a fresh scaffold. The generated `.borgo/client.tsx` changed — it hands React's `Component` to the runtime, for the boundary — and `bun run build` regenerates it.
+
+### Checklist
+
+- [ ] `bun run build`, and give any hand-built `LoaderContext` in tests a `once`
+- [ ] the Prometheus scraper reaches `/metrics` directly and from an address that is not a named proxy, or sends `BORGO_METRICS_TOKEN`
+- [ ] no page of yours is opened by another origin and reads `window.opener`
+- [ ] no handler relies on an `X-Request-Id` the client chose
+- [ ] no page lives at `/readyz`
+- [ ] error reporting that relied on a boundary in a layout moved to `onClientError`
+- [ ] the heading's focus ring after a navigation looks intended
+- [ ] behind a load balancer: its health check moved to `/readyz`, and `BORGO_SHUTDOWN_DELAY` covers its probe interval
+
 ## 1.0
 
 The first release under the [stability policy](api-stability.md). What the [API reference](api-reference.md) marks stable does not break within 1.x; what it marks provisional is new in this release and may still change in a minor, and each such change will be listed here.

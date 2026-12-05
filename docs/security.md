@@ -2,21 +2,35 @@
 
 What borgo does for you before you write a line, what it deliberately leaves to you, and how to change either. If you are the person who has to approve this framework for production, this is the page to read.
 
-The short version: borgo ships a locked-down default posture — security headers, a strict Content-Security-Policy, CSRF on form actions *and* on browser `/api/*` mutations, signed HttpOnly session cookies, bounded request bodies and timeouts — and it stays out of policy decisions like account lockout, rate limiting beyond sign-in, and TLS, which belong to your proxy and your product.
+The short version: borgo ships a locked-down default posture — security headers, a strict Content-Security-Policy, CSRF on form actions *and* on browser `/api/*` mutations, signed HttpOnly session cookies, bounded request bodies and timeouts — and it stays out of policy decisions like account lockout, which routes are rate limited, and TLS, which belong to your proxy and your product. For those it gives the pieces: a limiter to put on a route, a hook that is told of every sign-in.
 
 ## Security headers
 
-Every response on the public port leaves with three headers set, only where it does not already carry them — so you can override any of them per route. That is every response, by where it leaves and not by who wrote it: a rendered document, a static file, what an `/api/*` handler returns, and the front's own refusals — the `403` of a failed csrf check, the `413` over `BORGO_MAX_BODY`, the `503`/`504` of a render service that did not answer.
+Every response on the public port leaves with four headers set, only where it does not already carry them — so you can override any of them per route. That is every response, by where it leaves and not by who wrote it: a rendered document, a static file, what an `/api/*` handler returns, and the front's own refusals — the `403` of a failed csrf check, the `413` over `BORGO_MAX_BODY`, the `503`/`504` of a render service that did not answer.
 
 | Header | Value |
 | --- | --- |
 | `X-Content-Type-Options` | `nosniff` |
 | `Referrer-Policy` | `strict-origin-when-cross-origin` |
 | `X-Frame-Options` | `DENY` |
+| `Cross-Origin-Opener-Policy` | `same-origin-allow-popups` |
 
-With `SESSION_SECURE=1` there is a fourth, `Strict-Transport-Security: max-age=31536000`: that variable is what borgo is told about the site's scheme at startup, and a browser ignores the header over plain http anyway. It covers this host for a year and promises nothing about subdomains or the preload list — those are statements about names borgo does not know, and the proxy is where to make them; a value already on the response is left as it is.
+With `SESSION_SECURE=1` there is a fifth, `Strict-Transport-Security: max-age=31536000`: that variable is what borgo is told about the site's scheme at startup, and a browser ignores the header over plain http anyway. It covers this host for a year and promises nothing about subdomains or the preload list — those are statements about names borgo does not know, and the proxy is where to make them; a value already on the response is left as it is.
 
 `X-Frame-Options: DENY` means your app cannot be framed. If you deliberately embed it somewhere, replace the header (and the CSP's `frame-ancestors`) rather than dropping the whole set.
+
+`Cross-Origin-Opener-Policy`, new in 1.1, means a page of another origin that opens yours gets no handle on its window, and yours none on the opener: `window.opener` is `null` in a page of your app that another site opened. The value is `same-origin-allow-popups` and not `same-origin` because the stricter one would also cut the popup an OAuth sign-in opens off from the page that is waiting for it; windows your own pages open keep their handle. An app that is itself meant to be opened as a popup by other sites, and to answer through `window.opener`, sets the header on that route to `unsafe-none`: a value already on the response is left as it is.
+
+Two more headers are the operator's to say, and borgo sends neither by default:
+
+```bash
+BORGO_HSTS=0                                           # never send Strict-Transport-Security: the proxy sends its own
+BORGO_HSTS=1                                           # send it though SESSION_SECURE is unset
+BORGO_HSTS="max-age=63072000; includeSubDomains; preload"   # the whole value, as written
+BORGO_PERMISSIONS_POLICY="camera=(), microphone=(), geolocation=()"
+```
+
+`BORGO_HSTS` separates the header from the cookies. Unset, it follows `SESSION_SECURE` as before. A boolean turns it off or on by itself; the header's own value — `max-age=` and a number of seconds, then `includeSubDomains` and `preload` if wanted — is sent as written, which is how those two are said once you can promise them for the names involved. Anything else refuses the boot. `BORGO_PERMISSIONS_POLICY` is sent as a `Permissions-Policy` header, as written, on every response that carries none. It has no default: which browser features an app uses is the app's to say, and a guess would turn a camera or a map off in somebody's product. Both are dropped with the rest by `BORGO_SECURITY_HEADERS=0`.
 
 ## Content-Security-Policy
 
@@ -43,7 +57,7 @@ A [cached page](pages-and-routing.md#cached-pages) is one render served many tim
 ```bash
 BORGO_CSP=0                      # no CSP header at all, other headers stay
 BORGO_CSP="default-src 'self'; script-src 'self' {nonce} https://plausible.io"
-BORGO_SECURITY_HEADERS=0         # drop the CSP and the three static headers
+BORGO_SECURITY_HEADERS=0         # drop the CSP and every header of the section above
 ```
 
 A custom policy is used verbatim, with `{nonce}` replaced per request by ` 'nonce-<random>'`. Keep `{nonce}` in your `script-src` unless you also add `'unsafe-inline'` — without either, your own pages will not hydrate. Adding a third-party script is the common case:
@@ -154,6 +168,8 @@ Generate one properly:
 openssl rand -base64 48
 ```
 
+Replacing the key does not have to sign anybody out: `SESSION_SECRET_PREVIOUS` lists the keys that signed before, which still verify and never sign. [Rotating the session key](deploy.md#rotating-the-session-key) is the procedure, and it says when to skip the list — a key that leaked.
+
 ### Duplicate cookies are treated as no cookie
 
 If a request carries two valid `borgo_session` cookies - with the same value or not - borgo behaves as if there were none. Two `borgo_csrf` cookies with different values are none as well, and Go, the render service and the browser runtime all agree on it.
@@ -170,6 +186,9 @@ This defends against **cookie tossing**. A cookie on a sibling subdomain (`blog.
 | Reading a client's request headers | 5 s | `BORGO_READ_HEADER_TIMEOUT` |
 | Idle keep-alive connection | 2 m | `BORGO_IDLE_TIMEOUT` (duration; malformed is refused before the port binds — `borgo.Serve` exits naming the variable, `ServeContext` returns the error) |
 | A request body without progress, a response without a write | 60 s on the public port | `BORGO_READ_TIMEOUT`, `BORGO_WRITE_TIMEOUT` (duration, `0` disables) |
+| Api requests served at once | no limit | `BORGO_MAX_INFLIGHT` (a whole number; the next request is answered `503`) |
+| An api handler, from its first line to its last | no limit | `BORGO_HANDLER_TIMEOUT` (duration; the request's context is cancelled) |
+| Requests one client makes to one route | no limit | `borgo.Limit(most, per, key)` around the handler |
 
 Over the `Bind` cap the client gets a `413`; a missing or non-JSON `Content-Type` gets a `415`. Both come from `borgo.BindError`. Over `BORGO_MAX_BODY` the front answers its own `413` before your handler is reached, and it counts the bytes as they arrive — a body with no `Content-Length`, chunked, is cut at the same byte as one that declared its size, so the declaration is not what the limit reads. The render service applies the same number to the one body it reads itself, a form action's.
 
@@ -179,7 +198,77 @@ The deadlines a client meets are all on the public port, which is Go's, and they
 
 It used to be a page. The public port was bun's, and bun's `idleTimeout` bounds the wait for an inbound request's headers *and* body *and* the response write with one number — so the deadline that stopped a slowloris was the same one that cut an event stream. Switching it off left every body-reading path unbounded and did not come back: `server.timeout(req, 0)` disarms the connection, not the request, and bun re-arms one only when a next request **completes**, so a client that sent one `GET /healthz`, read the 200 and went silent held the socket until the process restarted. What borgo ran instead was a two-second sweep that re-armed a short fixed deadline for a request already fully received — measured, documented, and deleted in 0.30 with the listener it protected. If you are looking for `BORGO_FRONT_READ_TIMEOUT`, that is where it went.
 
-A hung render cannot take the front with it: past `BORGO_RENDER_TIMEOUT` the request answers `504` and the render's body is cancelled. A hung Go handler is now a hung handler in the process that answered the port, and no server deadline stops a handler that writes nothing: that is what your own context deadlines are for.
+A hung render cannot take the front with it: past `BORGO_RENDER_TIMEOUT` the request answers `504` and the render's body is cancelled. A hung Go handler is a hung handler in the process that answered the port, and by default no deadline stops one that writes nothing. `BORGO_HANDLER_TIMEOUT` is that deadline: when it passes the request's context is cancelled, and a handler that then wrote nothing is answered `503`. It reaches a handler through its context and no other way, so a query made without `r.Context()` runs on. `BORGO_MAX_INFLIGHT` bounds the other axis, how many handlers run at once. [Deploy](deploy.md#a-cap-on-requests-in-flight-and-a-time-for-a-handler) has both.
+
+## Rate limiting a route: borgo.Limit
+
+`borgo.Limit(most, per, key)` wraps a handler so that one key is answered at most `most` times in `per`. Past that it gets `429` with `Retry-After` and `{"error":"too many requests, retry in a moment"}` until the window is over, and the handler is not called:
+
+```go
+// one book per call: these two routes do not share a count
+var (
+	contactLimit = borgo.Limit(5, time.Minute, nil)
+	exportLimit  = borgo.Limit(3, time.Hour, bySession)
+)
+
+// counted by who is signed in; "" is not counted at all
+func bySession(r *http.Request) string {
+	me, ok := borgo.GetSession[Me](r)
+	if !ok {
+		return ""
+	}
+	return me.Username
+}
+
+func sendContact(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusAccepted) }
+func exportData(w http.ResponseWriter, r *http.Request)  { w.WriteHeader(http.StatusAccepted) }
+
+func init() {
+	borgo.Handle("POST /api/contact", contactLimit(sendContact))
+	borgo.Handle("POST /api/export", exportLimit(borgo.Authed(exportData)))
+}
+```
+
+- **The key says what a request is counted under.** `nil` is `borgo.ByClient`: the address `borgo.ClientIP` reads, behind the proxies you trust. A request whose key is `""` passes uncounted, so a key by session lets anonymous requests through — put `borgo.Authed` inside it, as above, or fall back to `borgo.ByClient(r)`.
+- **An IPv6 address is counted by its /64.** One customer line holds a whole /64, and counted by address it would hold eighteen quintillion separate allowances. The sign-in limit counts the same way since 1.1.
+- **The window is fixed.** It opens at a key's first request and lasts `per`; the `most`-th request in it is the last one answered.
+- **Each call to `Limit` is its own count.** Two routes wrapped by one value share it; two calls do not.
+- **It is this process's count.** With more than one instance behind a balancer each keeps its own, and the limit a client meets is the sum — see [more than one instance](more-than-one-instance.md#limits-counted-in-memory). A book holds at most 50,000 keys at a time.
+- **borgogen does not read through it.** `borgo.Authed(h)` keeps `h`'s generated types; a route mounted as `borgo.Limit(...)(h)` serves, and borgogen warns that its request and response types stay `unknown`. Where the types matter, apply the limit in [`api/middleware.go`](middleware-and-authorization.md#rate-limiting) and mount the handler bare.
+
+`Limit` panics when built with a count or a duration that is not positive, which is at startup.
+
+## An audit trail: Auth.OnEvent
+
+`borgo.Auth` is told nothing about who signed in unless the app asks. `OnEvent` is the asking: one function, called for every sign-in, failed sign-in, refused sign-in, sign-out and new account the `Auth`'s handlers see, with what happened, the username that was sent, the client's address and the time.
+
+```go
+// writeAudit stands for an insert into a table of yours
+func writeAudit(ctx context.Context, kind, username, client string, at time.Time) {}
+
+var audited = borgo.Auth[User]{
+	Lookup:    lookupUser,
+	Principal: func(u User) any { return Me{Username: u.Username} },
+	OnEvent: func(r *http.Request, e borgo.AuthEvent) {
+		writeAudit(r.Context(), string(e.Kind), e.Username, e.Client, e.At)
+	},
+}
+```
+
+| `Kind` | When | `Username` |
+| --- | --- | --- |
+| `borgo.AuthLogin` | a sign-in that set a session | as sent |
+| `borgo.AuthLoginFailed` | a wrong password, or a username nobody has | as sent |
+| `borgo.AuthLoginLimited` | refused with `429` before the body was read | empty |
+| `borgo.AuthLogout` | `LogoutHandler` ran | empty |
+| `borgo.AuthRegistered` | a new account, through `RegisterHandler` or `Signup` | as sent |
+
+- **Treat a failed username as data to store carefully, not to print.** It may be nobody's, and it may be a password typed in the wrong box. It is whatever the client sent, on its way to a log, so the event carries it cut to 256 bytes and with control characters replaced by spaces: it cannot write lines of its own there.
+- **It runs on the request's goroutine, before the response is written.** A slow hook is a slow sign-in: hand the event on and return. A hook that panics is logged, and the response is what it would have been.
+- **A sign-out does not say who.** `LogoutHandler` clears the cookie whatever it holds; a hook that wants the name reads the session itself, with `borgo.GetSession`, which still answers at that point.
+- **It sees these handlers and no others.** A session your own handler writes with `SetSession`, a password change, a revocation: those are your code, and your code writes its own line.
+
+This is the hook an audit log, a "new sign-in" mail or a lockout of your own hangs on. borgo still keeps no log itself.
 
 ## Realtime surface
 
@@ -193,12 +282,12 @@ What a socket may hold is your app's decision: `borgo.CanSubscribe` is asked for
 
 Deliberate omissions. Each is a policy decision that belongs to your app or your infrastructure, and pretending otherwise would be worse than the gap:
 
-- **No lockout, and no rate limiting beyond sign-in.** The login handler caps concurrent password hashing and sheds excess with `503` plus `Retry-After`, which stops a flood from starving the rest of the API, and it stops listening to an address after ten failed sign-ins in a minute (`BORGO_LOGIN_ATTEMPTS`), answering `429`. That covers one address guessing; a guesser spread over many, per-account lockout, and limits on every other route are yours — in the reverse proxy, or in [`api/middleware.go`](middleware-and-authorization.md#rate-limiting).
+- **No lockout, and no rate limit you did not ask for beyond sign-in.** The login handler caps concurrent password hashing and sheds excess with `503` plus `Retry-After`, which stops a flood from starving the rest of the API, and it stops listening to an address after ten failed sign-ins in a minute (`BORGO_LOGIN_ATTEMPTS`), answering `429`. That covers one address guessing; a guesser spread over many, per-account lockout, and which other routes are limited are yours — in the reverse proxy, with [`borgo.Limit`](#rate-limiting-a-route-borgolimit) on a route, or in [`api/middleware.go`](middleware-and-authorization.md#rate-limiting).
 - **No WAF, no bot detection, no captcha.**
 - **No TLS.** Terminate it at Caddy, nginx, or your load balancer. `borgo deploy init caddy` writes a config that gets you a certificate in three lines.
 - **No OAuth, no SSO, no 2FA, no email verification, no password reset.** `borgo.Auth` gives you the mechanics — hashing, session issuance, guards — over *your* user store. The policy is yours. See [auth and sessions](auth-and-sessions.md).
 - **No secret management.** `SESSION_SECRET` and friends come from the environment; use your platform's secret store.
-- **No audit log.** `/metrics` counts requests by route and status; it is not an audit trail.
+- **No audit log of its own.** `/metrics` counts requests by route and status; it is not an audit trail. [`Auth.OnEvent`](#an-audit-trail-authonevent) tells your code of every sign-in, and where that is written is yours.
 - **No dependency scanning of your app.** The framework itself has zero Go dependencies and a small npm surface, which is the part borgo can control.
 
 ## Before you go live
@@ -208,8 +297,8 @@ Deliberate omissions. Each is a policy decision that belongs to your app or your
 - `borgo.CanSubscribe` registered in `api/` if the app uses WebSocket topics — without one every subscription is refused — and deciding by the session, never by how hard a topic name is to guess.
 - CSRF left on (`BORGO_CSRF` unset in production), `<CsrfField />` in every `<form method="post">`, and `apiFetch` — not bare `fetch` — behind every browser `POST`/`PUT`/`PATCH`/`DELETE` to `/api/*`.
 - The default CSP kept, or a custom one that still nonces or allows your own scripts — load a page and check the browser console for violations.
-- Rate limiting configured in the proxy for `/login`, `/register` and anything expensive.
-- `/healthz` wired to your supervisor; `/metrics` exposed only on a private network if you enable it.
+- Rate limiting for `/register` and anything expensive: in the proxy, or `borgo.Limit` on the route.
+- `/healthz` wired to your monitor and `/readyz` to your balancer; if you enable `/metrics`, `BORGO_METRICS_TOKEN` set unless the port is reachable only from your own network.
 - A backup and restore you have actually tested for whatever `DB_PATH` points at.
 
 See [deploy](deploy.md) for the environment reference and the deployment layouts, and [auth and sessions](auth-and-sessions.md) for building login on top of this.

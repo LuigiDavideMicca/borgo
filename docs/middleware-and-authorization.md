@@ -163,7 +163,7 @@ A role removed in the database stays in a session cookie until the cookie expire
 
 ## Rate limiting
 
-One limit is borgo's own: `LoginHandler` stops listening to an address that has failed ten times in a minute — `BORGO_LOGIN_ATTEMPTS` changes the number, `0` turns it off — and answers it `429` with `Retry-After` until the minute is over, before reading the body and long before a hash. Every other limit is the app's, and `api/middleware.go` is where it goes, composed with the rest of the file. Here, accounts created per address:
+One limit is borgo's own: `LoginHandler` stops listening to an address that has failed ten times in a minute — `BORGO_LOGIN_ATTEMPTS` changes the number, `0` turns it off — and answers it `429` with `Retry-After` until the minute is over, before reading the body and long before a hash. Every other limit is the app's. For one route, `borgo.Limit(most, per, key)` around its handler is the whole of it — a fixed window per client, `429` with `Retry-After` past it; [security](security.md#rate-limiting-a-route-borgolimit) has its rules, one of which is that borgogen does not read a route's types through it. For a limit that spans routes, or that needs a rule `Limit` does not have, `api/middleware.go` is where it goes, composed with the rest of the file. Here, accounts created per address:
 
 ```go
 var logins = struct {
@@ -198,8 +198,8 @@ func limited(next http.Handler) http.Handler {
 
 - **The `Matcher` has to cover `/api/register`** for this to run at all - and every concern composed in this file runs on every path the `Matcher` covers, so each one checks the path it is about, as `limited` does: an `admin` check composed beside it would otherwise stand in front of every sign-up.
 - **The map starts over every minute**, so it cannot grow past one minute of distinct clients.
-- **`borgo.ClientIP(r)` is the address to count by**, not `r.RemoteAddr` and never the first entry of `X-Forwarded-For`. Behind a reverse proxy the peer is the proxy, and every client would share one budget; the header's first entry is whatever the client typed. `ClientIP` is the peer unless the peer is a proxy `BORGO_TRUSTED_PROXIES` believes, and then the last address in the header that is not one of them — the one your outermost proxy wrote. A form posted through a page's action counts the same: the front restates the address it saw on the api call the action makes.
-- **It is per process.** Several instances behind a load balancer each keep their own count.
+- **`borgo.ClientIP(r)` is the address to count by**, not `r.RemoteAddr` and never the first entry of `X-Forwarded-For`. `borgo.ByClient(r)` is the same address with an IPv6 one reduced to its /64, which is what borgo's own limits count by: a single IPv6 customer otherwise has a whole /64 of addresses to spend. Behind a reverse proxy the peer is the proxy, and every client would share one budget; the header's first entry is whatever the client typed. `ClientIP` is the peer unless the peer is a proxy `BORGO_TRUSTED_PROXIES` believes, and then the last address in the header that is not one of them — the one your outermost proxy wrote. A form posted through a page's action counts the same: the front restates the address it saw on the api call the action makes.
+- **It is per process.** Several instances behind a load balancer each keep their own count, as `borgo.Limit` and the sign-in limit do: see [more than one instance](more-than-one-instance.md#limits-counted-in-memory).
 
 ## Honest limits
 

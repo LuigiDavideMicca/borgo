@@ -1,6 +1,6 @@
 # Auth and sessions
 
-Mechanics, not policy: borgo gives you signed-cookie sessions, password hashing behind a swappable interface, ready-made login/logout/register handlers over a user provider *you* supply, guards for both sides of the bridge, and CSRF protection for form actions and for browser calls that change something through `/api/*`. It imposes no database, no user schema, and no OAuth opinion — those stay in your hands.
+Mechanics, not policy: borgo gives you signed-cookie sessions, password hashing behind a swappable interface, ready-made login/logout/register handlers over a user provider *you* supply, a hook that is told what those handlers saw, guards for both sides of the bridge, and CSRF protection for form actions and for browser calls that change something through `/api/*`. It imposes no database, no user schema, and no OAuth opinion — those stay in your hands.
 
 The complete flow — register, login, protected page, logout — is wired in `examples/tasks` (`api/users.go`, `pages/login.tsx`, `pages/register.tsx`, `pages/account.tsx`).
 
@@ -69,6 +69,28 @@ The same shape takes a role away: store the moment it changed, and every session
 
 Register the check in `init()`, beside your routes: after `Serve` it panics, as a late route does. Without a check nothing changes and nothing is paid.
 
+### A session that lasts while it is used
+
+A session lasts the `maxAge` it was written with, counted from the sign-in: seven days after it, somebody in the middle of their work is signed out. `borgo.RenewSession` is the other policy — a session that stays alive while somebody is using it and ends a fixed time after they stop. It writes the session again when the one the request carries was issued more than `olderThan` ago, lasting `maxAge` from this moment, and reports whether it wrote one. Call it from `api/middleware.go`, before the handler:
+
+```go
+func Middleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// an hour old or more: written again, to end eight hours from now
+		borgo.RenewSession[Me](w, r, time.Hour, 8*time.Hour)
+		next.ServeHTTP(w, r)
+	})
+}
+```
+
+`maxAge` is the idle timeout. `olderThan` is how often a cookie is written: well under `maxAge`, so a request does not carry a `Set-Cookie` every time, and not so close to it that a session can run out between two renewals. Give `Auth.MaxAge` the same eight hours, or the first session outlives the policy.
+
+- **`T` is the whole session.** The session is decoded into `T` and written back from it, so a field `T` does not declare is gone after the first renewal. Use the type your `Principal` returns.
+- **A renewal is a new session.** Its `IssuedAt` is the moment of the renewal, so a [revocation cutoff](#revoking-sessions) still works, and a limit on the time since sign-in needs that time stored in the session data: nothing else remembers it.
+- **A session `CheckSession` refuses is not renewed.** It is not read at all.
+- **It signs with the current key.** After a [key rotation](deploy.md#rotating-the-session-key) the sessions in use move to the new key by themselves, one renewal each.
+- **It has to run before the response starts**, since it sets a cookie. A session that cannot be written — no `SESSION_SECRET`, a cookie over 4 KB — is logged and reported as `false`.
+
 ## Password hashing
 
 `borgo.DefaultHasher()` returns PBKDF2-HMAC-SHA256 with OWASP parameters (600,000 iterations, 16-byte random salt), from the standard library's `crypto/pbkdf2`. The choice, honestly: argon2id is the state of the art, but it lives in `golang.org/x/crypto`, and the Go runtime's zero-dependency guarantee is part of what borgo is. PBKDF2 at these parameters is an OWASP-recommended configuration and FIPS-approved; if your threat model wants argon2id, the hasher is one small interface away:
@@ -81,6 +103,20 @@ type PasswordHasher interface {
 ```
 
 Set `Auth.Hasher` to your own implementation and nothing else changes. Hashes embed their parameters (`pbkdf2$600000$<salt>$<key>`), so stored passwords keep verifying if defaults evolve — within bounds: a stored hash asking for parameters far beyond the defaults is rejected outright, because deriving the key it demands is minutes of CPU per attempt.
+
+Verifying is not replacing: a hash made with yesterday's parameters keeps yesterday's cost until somebody stores a new one, and the only moment the password is known is a sign-in. `Auth.Rehash` is for that moment. When the stored hash verified and the hasher says it is out of date, `LoginHandler` hashes the verified password afresh and hands the new hash to your function:
+
+```go
+// saveHash stands for an update of the user's row
+func saveHash(ctx context.Context, username, hash string) error { return nil }
+
+var rehashing = borgo.Auth[User]{
+	Lookup: lookupUser,
+	Rehash: saveHash,
+}
+```
+
+"Out of date" is the hasher's word. A hasher that also has `NeedsRehash(hash string) bool` — the `borgo.Rehasher` interface — is asked, and the default one answers `true` for a PBKDF2 hash with fewer iterations than it makes today, and `false` for anything that is not a PBKDF2 hash, which is not its to judge. A hasher of your own that verifies two formats, the one you are leaving and the one you are moving to, says `true` for the old one and the table migrates as people sign in. Without `Rehash` old hashes keep verifying and are never replaced. An error from it is logged and the sign-in stands: the old hash is still there, and still right. The second hash runs in the same [slot](#password-hashing) as the verification, so a migration does not raise the number of hashes running at once.
 
 Hashing is deliberately expensive, which makes it a resource to protect. `LoginHandler` runs at most `max(1, GOMAXPROCS/2)` verifications at once — `BORGO_HASH_SLOTS` overrides that, read once at package init — and sheds the rest with `503` and a `Retry-After` after five seconds of queueing, so a burst of login attempts cannot starve every other route on the server. A failed lookup still runs a verification against a dummy hash — one built with *your* hasher, so swapping in argon2id does not reintroduce a timing oracle — which keeps "no such user" and "wrong password" indistinguishable in both the response and the clock.
 
@@ -128,9 +164,11 @@ func init() {
 }
 ```
 
-- `LoginHandler` decodes `{username, password}` (`borgo.Credentials`), verifies against the stored hash, starts the session and responds with the principal as JSON. Empty fields are a 400 before any lookup; wrong password and unknown user are both a 401 `{"error": "invalid credentials"}` — and a failed lookup still runs a hash verification, so usernames cannot be enumerated by timing. An address that fails ten times in a minute is answered `429` with `Retry-After` until the minute is over, before its body is read: `BORGO_LOGIN_ATTEMPTS` changes the number, and [rate limiting](middleware-and-authorization.md#rate-limiting) says what that does and does not cover.
+- `LoginHandler` decodes `{username, password}` (`borgo.Credentials`), verifies against the stored hash, starts the session and responds with the principal as JSON. Empty fields are a 400 before any lookup; wrong password and unknown user are both a 401 `{"error": "invalid credentials"}` — and a failed lookup still runs a hash verification, so usernames cannot be enumerated by timing. An address that fails ten times in a minute is answered `429` with `Retry-After` until the minute is over, before its body is read: `BORGO_LOGIN_ATTEMPTS` changes the number, and [rate limiting](middleware-and-authorization.md#rate-limiting) says what that does and does not cover. An IPv6 address is counted by its /64, since 1.1: one customer line holds a whole /64, and counted by address it had as many allowances as it cared to use.
 - `RegisterHandler` hashes the password, calls `Register`, starts the session, responds 201. `borgo.ErrUserExists` becomes a 409; with no `Register` configured the route answers 404.
 - `LogoutHandler` clears the cookie, responds 204.
+
+What these handlers see, they can tell: set `OnEvent` on the `Auth` and it is called for every sign-in, failed sign-in, sign-in refused by the limit, sign-out and new account, with the kind, the username as typed, the client's address and the time. It is where an audit log or a "new sign-in" mail starts; [security](security.md#an-audit-trail-authonevent) has the kinds and the rules.
 
 These routes are typed like the ones you write. `Principal` returns `any`, so the type is not in its signature; `borgogen` reads it where it is, in the source: the `Auth` declared as a package-level literal, and the values its `Principal` returns — or the user type itself when there is no `Principal`. `api("POST /api/login", ...)` then resolves to that shape, a union when `Principal` returns more than one type, and takes `borgo.Credentials` as its body. Where the source does not say, the response stays `unknown` rather than being guessed. That is when the `Auth` is built by a function or is exported, a return is already an interface, or the value is used in any way that could change its `Principal` - assigned to, copied, its address kept or handed to a function of yours. Keep it an unexported package-level `var`. Mounting its handlers and passing it to `borgo.Signup` are fine: those uses are read.
 
@@ -176,7 +214,7 @@ func saveAccount(ctx context.Context, a Account) error             { return nil 
 
 The answers are `RegisterHandler`'s, which is `Signup` over `Credentials` alone: an empty username or password is a 400 before any hashing, `ErrUserExists` a 409, a missing `SESSION_SECRET` a 500 before the store is written, too many parallel hashes a 503 with `Retry-After`; on success the session starts and the principal comes back with a 201. What the app validates beyond that it answers in its own words. Give the form a `Validate() error` method and it is asked before the password is hashed, so a refused form costs no PBKDF2; return `borgo.Refuse(status, body)` - from `Validate`, or from your register function for an email already registered - and that status and JSON body are the answer, `field` and all. Any other error from `Validate` is a `400` with its message; any other from register is a `500` `registration failed`. The typed bridge reads the form as the route's request type, so a misspelled field in `api("POST /api/register", { body })` fails `tsc`. Embedding by value is the way in, deliberately: a form that spelled its own `password` field would leave the framework hashing nothing, and a form that reaches `Credentials` through a pointer or an interface is refused when `Signup` is built, since a body of `null` would leave it nothing to call. A form holding a `borgo.File` is refused there too, and by borgogen: the body is JSON, which carries no upload, only fields the client wrote, so take an avatar in a route of its own that reads it with `borgo.BindMultipart`.
 
-Defaults: 7-day sessions (`MaxAge`), `DefaultHasher()` (`Hasher`), the user itself as principal (`Principal`). All three are fields, not policy — and `Hasher` is the only way to change hashing, deliberately: `DefaultHasher` is a function, so no code in the process can reassign the default out from under an `Auth` that did not ask for it.
+Defaults: 7-day sessions (`MaxAge`), `DefaultHasher()` (`Hasher`), the user itself as principal (`Principal`), no `Rehash` and no `OnEvent`. The first three are fields, not policy — and `Hasher` is the only way to change hashing, deliberately: `DefaultHasher` is a function, so no code in the process can reassign the default out from under an `Auth` that did not ask for it.
 
 ## Guarding api routes: borgo.Authed
 
@@ -284,10 +322,10 @@ A loader or an action calling `api("POST /api/logout")` needs nothing: that clie
 borgo gives you the mechanics. These remain your decisions, and none of them are hard — but nothing here will do them for you:
 
 - **Password policy.** Nothing enforces a minimum length or checks a breach list. `DefaultHasher()` makes a weak password expensive to crack, not safe.
-- **Lockout, and limits on anything but sign-in.** `LoginHandler` counts failures by address — ten a minute, `BORGO_LOGIN_ATTEMPTS` — and answers `429` past them, which slows one address guessing at any account. It does not count per account, on purpose: that is a way for anybody to lock somebody else out. A guesser with many addresses is a matter for your proxy or your own store, and so is every other route: [rate limiting](middleware-and-authorization.md#rate-limiting) has the recipe.
+- **Lockout, and limits on anything but sign-in.** `LoginHandler` counts failures by address — ten a minute, `BORGO_LOGIN_ATTEMPTS` — and answers `429` past them, which slows one address guessing at any account. It does not count per account, on purpose: that is a way for anybody to lock somebody else out. A guesser with many addresses is a matter for your proxy or your own store — `OnEvent` is where such a store hears of each failure — and every other route is limited only if you say so: [`borgo.Limit`](security.md#rate-limiting-a-route-borgolimit) on the route, or the recipe in [rate limiting](middleware-and-authorization.md#rate-limiting).
 - **Registration abuse.** No email verification, no captcha, no duplicate-signup throttling. `RegisterHandler` answers `409` on a taken username, which is an existence oracle you accept in exchange for a usable signup form — mask it if your threat model cannot.
-- **Password reset, email change, 2FA, OAuth, SSO.** All absent by design. They are product decisions with wildly different answers per app, and each needs a channel (email, TOTP, an identity provider) that borgo has no business owning.
-- **Session revocation is a check you write.** Sessions are self-contained signed cookies, so borgo keeps no list to delete from: without [`CheckSession`](#revoking-sessions) a stolen cookie is valid until it expires. The check is where you choose what revocation costs — a map, a cache, a query. Rotating `SESSION_SECRET` still logs everyone out at once.
+- **Password reset, email change, 2FA, OAuth, SSO.** All absent by design. They are product decisions with wildly different answers per app, and each needs a channel (email, TOTP, an identity provider) that borgo has no business owning. [Recipes](recipes.md#password-reset-by-mail) has a reset built from the pieces that are here.
+- **Session revocation is a check you write.** Sessions are self-contained signed cookies, so borgo keeps no list to delete from: without [`CheckSession`](#revoking-sessions) a stolen cookie is valid until it expires. The check is where you choose what revocation costs — a map, a cache, a query. Replacing `SESSION_SECRET` still logs everyone out at once, unless the old key is listed in `SESSION_SECRET_PREVIOUS`, which is how a key is [rotated](deploy.md#rotating-the-session-key) without doing so.
 
 The trade that buys: no session store, no lookup per request, and a server that can be restarted or replicated without anybody being logged out.
 

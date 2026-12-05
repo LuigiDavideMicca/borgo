@@ -140,6 +140,17 @@ The warning must always name the replacement and must be actionable without read
 
 Security fixes are the one exception, and a narrow one: if an API cannot be made safe without changing it, it changes in a patch, with the reason published. This has not happened and we would rather it did not.
 
+## Support policy
+
+What the sections above add up to, said once:
+
+- **A 1.x release keeps the documented API of the one before it.** What [the reference](api-reference.md) marks stable does not break before 2.0, so the upgrade from any 1.x to a later 1.x is the upgrade this page describes: additions, and deprecation warnings.
+- **Fixes land on the latest minor.** A bug fix or a security fix is a patch release of the current 1.x. Earlier minors are not patched separately, and do not need to be: moving to the latest minor is the non-breaking upgrade the first point promises, and [upgrading](upgrading.md) lists what each one can change.
+- **The four artifacts are supported at one version**, as [above](#one-version-number-four-artifacts): a mix of versions is not a configuration fixes are made for.
+- **Versions before 0.30 are not supported**, and reach a supported one through [0.30's guide](migration-0.30.md).
+
+This page makes no promise measured in time — no support window, no release schedule. The promises are about what a version number means.
+
 ## When borgo will not add what you need
 
 [VISION.md](../VISION.md) lists what is permanently out of scope — an ORM, a queue, email, a scheduler, a Redis abstraction, GraphQL, cloud SDKs, a CMS, a plugin system, magic configuration. That list is not going to shrink, so the question worth answering here is what you do instead.

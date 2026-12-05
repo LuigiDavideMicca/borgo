@@ -169,7 +169,7 @@ A locked-down default posture, not a checklist you assemble: security headers an
 
 ### Health checks and metrics
 
-The Go front answers `/healthz` with `{status, uptime, render}` — `render` is `"reachable"` or `"down"`, from a probe of the render service behind it, and `status` turns `"degraded"` while it is down. It answers `200` either way, so a monitor matches `"status":"ok"` in the body. Set `BORGO_METRICS=1` and `/metrics` serves Prometheus text: request counts by route pattern and status, a duration histogram by route pattern, and the process uptime, hand-rolled, zero dependencies. Deep dive: [deploy guide](docs/deploy.md#health-and-metrics).
+The Go front answers `/healthz` with `{status, uptime, render}` — `render` is `"reachable"` or `"down"`, from a probe of the render service behind it, and `status` turns `"degraded"` while it is down. It answers `200` either way, so a monitor matches `"status":"ok"` in the body. `/readyz` is the answer a load balancer reads by status: `200` when the render service is reachable and every check registered with `borgo.Ready` passes, `503` otherwise and from the moment the process is told to stop. Set `BORGO_METRICS=1` and `/metrics` serves Prometheus text: request counts by route pattern and status, a duration histogram by route pattern, and the process uptime, hand-rolled, zero dependencies. Deep dive: [deploy guide](docs/deploy.md#health-and-metrics).
 
 ## Architecture
 
