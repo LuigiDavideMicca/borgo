@@ -1,0 +1,202 @@
+package borgo
+
+import (
+	"log"
+	"net"
+	"net/http"
+	"runtime/debug"
+	"strconv"
+	"sync"
+	"time"
+)
+
+// ---------------------------------------------------------------------------
+// a limit an app can put on a route of its own
+
+// ByClient is the key Limit counts by when given none: who sent the request,
+// as ClientIP reads it, with an IPv6 address counted by its /64 - one
+// customer line holds a whole /64, and counted by address it would hold
+// eighteen quintillion separate allowances.
+func ByClient(r *http.Request) string { return clientKey(ClientIP(r)) }
+
+// clientKey is the address a limit is counted under
+func clientKey(address string) string {
+	ip := net.ParseIP(address)
+	if ip == nil || ip.To4() != nil {
+		return address
+	}
+	return ip.Mask(net.CIDRMask(64, 128)).String() + "/64"
+}
+
+// Limit wraps a handler so that one key is answered at most `most` times in
+// `per`; past that it gets 429 with Retry-After until the window is over.
+// key says what a request is counted under - ByClient when nil - and a
+// request it returns "" for is not counted.
+//
+//	borgo.Handle("POST /api/contact", borgo.Limit(5, time.Minute, nil)(sendContact))
+//	borgo.Handle("POST /api/export", borgo.Limit(3, time.Hour, byUser)(export))
+//
+// The count is this process's own: with more than one instance behind a
+// balancer each keeps its own, and the limit a client meets is the sum.
+// Each call to Limit is its own book: two routes wrapped by one value share
+// a count, two calls do not.
+func Limit(most int, per time.Duration, key func(*http.Request) string) func(http.HandlerFunc) http.HandlerFunc {
+	if most <= 0 || per <= 0 {
+		panic("borgo.Limit: a limit is a positive count in a positive duration")
+	}
+	if key == nil {
+		key = ByClient
+	}
+	book := &attemptLimiter{most: most, per: per, now: time.Now, book: map[string]*attemptWindow{}}
+	return func(next http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			k := key(r)
+			if k == "" {
+				next(w, r)
+				return
+			}
+			if wait := book.take(k); wait > 0 {
+				w.Header().Set("Retry-After", strconv.Itoa(int(wait/time.Second)+1))
+				writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many requests, retry in a moment"})
+				return
+			}
+			next(w, r)
+		}
+	}
+}
+
+// take counts one for the key, or reports how long it must wait: the check
+// and the count under one lock, so two requests cannot both take the last
+func (l *attemptLimiter) take(key string) time.Duration {
+	now := l.now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	w := l.book[key]
+	if w != nil && now.Before(w.until) {
+		if w.failed >= l.most {
+			return w.until.Sub(now)
+		}
+		w.failed++
+		return 0
+	}
+	if len(l.book) >= attemptBookCap {
+		for k, old := range l.book {
+			if !now.Before(old.until) {
+				delete(l.book, k)
+			}
+		}
+		if len(l.book) >= attemptBookCap {
+			l.book = map[string]*attemptWindow{}
+		}
+	}
+	l.book[key] = &attemptWindow{failed: 1, until: now.Add(l.per)}
+	return 0
+}
+
+// ---------------------------------------------------------------------------
+// a panic is somebody's alert
+
+var panicHook struct {
+	mu sync.RWMutex
+	f  func(r *http.Request, v any, stack []byte)
+}
+
+// OnPanic registers what is told when a handler panics, besides the log
+// line and the 500 borgo already writes: the place to send the error to
+// whatever pages somebody. One hook; a second call replaces the first. It
+// runs on the request's goroutine before the 500 is written, so it should
+// hand the error on and return.
+func OnPanic(f func(r *http.Request, v any, stack []byte)) {
+	panicHook.mu.Lock()
+	panicHook.f = f
+	panicHook.mu.Unlock()
+}
+
+// reportPanic calls the hook, which must not be able to turn one panic into
+// two
+func reportPanic(r *http.Request, v any, stack []byte) {
+	panicHook.mu.RLock()
+	f := panicHook.f
+	panicHook.mu.RUnlock()
+	if f == nil {
+		return
+	}
+	defer func() {
+		if again := recover(); again != nil {
+			log.Printf("borgo: the OnPanic hook panicked: %v\n%s", again, debug.Stack())
+		}
+	}()
+	f(r, v, stack)
+}
+
+// ---------------------------------------------------------------------------
+// what happened at the door
+
+// AuthEventKind names what an AuthEvent reports.
+type AuthEventKind string
+
+const (
+	// a sign-in that set a session
+	AuthLogin AuthEventKind = "login"
+	// a wrong password, or a username nobody has
+	AuthLoginFailed AuthEventKind = "login_failed"
+	// refused before the password was looked at: the address had used up
+	// its failures
+	AuthLoginLimited AuthEventKind = "login_limited"
+	AuthLogout       AuthEventKind = "logout"
+	// a new account, through RegisterHandler or Signup
+	AuthRegistered AuthEventKind = "registered"
+)
+
+// AuthEvent is what Auth.OnEvent is told. Username is what was typed, which
+// for a failure may be nobody's - and may be a password typed in the wrong
+// box: treat it as data to store carefully, not to print.
+type AuthEvent struct {
+	Kind     AuthEventKind
+	Username string
+	// the address ClientIP reads for the request
+	Client string
+	At     time.Time
+}
+
+func (a *Auth[U]) event(r *http.Request, kind AuthEventKind, username string) {
+	if a.OnEvent == nil {
+		return
+	}
+	defer func() {
+		if v := recover(); v != nil {
+			log.Printf("borgo: Auth.OnEvent panicked on %s: %v\n%s", kind, v, debug.Stack())
+		}
+	}()
+	a.OnEvent(r, AuthEvent{Kind: kind, Username: username, Client: ClientIP(r), At: time.Now()})
+}
+
+// ---------------------------------------------------------------------------
+// a session that lasts while it is used
+
+// RenewSession writes the session again when the one the request carries was
+// issued more than olderThan ago, so that it now lasts maxAge from this
+// moment: a session that stays alive while somebody is using it and ends
+// maxAge after they stop. It reports whether it wrote one. Called from the
+// app's middleware, on requests that mean somebody is there:
+//
+//	borgo.RenewSession[Me](w, r, time.Hour, 8*time.Hour)
+//
+// With maxAge as the idle timeout and olderThan well under it, a cookie is
+// written about once per olderThan and not on every request. A session
+// CheckSession refuses is not renewed: it is not read at all.
+func RenewSession[T any](w http.ResponseWriter, r *http.Request, olderThan, maxAge time.Duration) bool {
+	session, ok := GetSession[T](r)
+	if !ok {
+		return false
+	}
+	envelope, ok := verifiedEnvelope(r)
+	if !ok || time.Since(time.UnixMilli(envelope.Iat)) < olderThan {
+		return false
+	}
+	if err := SetSession(w, session, maxAge); err != nil {
+		log.Printf("borgo: RenewSession: %v", err)
+		return false
+	}
+	return true
+}

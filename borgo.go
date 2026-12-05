@@ -241,7 +241,9 @@ func recoverMiddleware(next http.Handler) http.Handler {
 			if v == http.ErrAbortHandler {
 				panic(v) // net/http's own signal to drop the response
 			}
-			log.Printf("borgo: panic serving %s %s: %v\n%s", r.Method, r.URL.Path, v, debug.Stack())
+			stack := debug.Stack()
+			log.Printf("borgo: panic serving %s %s: %v\n%s", r.Method, r.URL.Path, v, stack)
+			reportPanic(r, v, stack)
 			if !rw.wrote {
 				// the staged headers belong to the abandoned response: a
 				// Cache-Control would have a cdn hold the 500, a session cookie

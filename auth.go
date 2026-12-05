@@ -30,6 +30,28 @@ type PasswordHasher interface {
 	Verify(password, hash string) bool
 }
 
+// Rehasher is what a PasswordHasher may also be: one that can tell a hash it
+// would no longer produce - fewer rounds than today's, another algorithm -
+// from a current one. With it and Auth.Rehash, a user's hash is replaced the
+// next time they sign in, which is the only moment the password is known.
+// The default hasher is one: a hash with fewer iterations than it uses now
+// needs it.
+type Rehasher interface {
+	NeedsRehash(hash string) bool
+}
+
+// NeedsRehash reports a pbkdf2 hash made with fewer iterations than this
+// build makes them with. What is not a pbkdf2 hash at all is not this
+// hasher's to judge.
+func (pbkdf2Hasher) NeedsRehash(hash string) bool {
+	parts := strings.Split(hash, "$")
+	if len(parts) != 4 || parts[0] != "pbkdf2" {
+		return false
+	}
+	iterations, err := strconv.Atoi(parts[1])
+	return err == nil && iterations < pbkdf2Iterations
+}
+
 const (
 	pbkdf2Iterations = 600_000
 	pbkdf2SaltLen    = 16
@@ -160,6 +182,17 @@ type Auth[U any] struct {
 	// Hasher verifies (and, on register, creates) password hashes.
 	// Default: DefaultHasher().
 	Hasher PasswordHasher
+	// Rehash stores a new hash for a user whose stored one the Hasher says
+	// is out of date - see Rehasher. Optional: without it old hashes keep
+	// verifying and are never replaced. Called after a sign-in succeeded,
+	// with the password just verified hashed afresh; an error is logged and
+	// the sign-in stands.
+	Rehash func(ctx context.Context, username, hash string) error
+	// OnEvent is told of every sign-in, failure, refusal, sign-out and new
+	// account these handlers see: the audit log, the "new sign-in" mail, a
+	// lockout of the app's own. Optional. It runs on the request's
+	// goroutine, before the response is written.
+	OnEvent func(r *http.Request, e AuthEvent)
 
 	dummyOnce sync.Once
 	dummy     string
@@ -303,8 +336,10 @@ func (a *Auth[U]) LoginHandler(w http.ResponseWriter, r *http.Request) {
 	// before the body is read and long before a hash: an address that has
 	// used up its failures costs nothing more until its minute is over, and
 	// the right password waits with the wrong ones
-	from := ClientIP(r)
+	// by /64 for an IPv6 address: a customer line is a whole /64
+	from := ByClient(r)
 	if loginAttempts.refuseAttempt(w, from) {
+		a.event(r, AuthLoginLimited, "")
 		return
 	}
 	creds, ok := readCredentials(w, r)
@@ -327,15 +362,31 @@ func (a *Auth[U]) LoginHandler(w http.ResponseWriter, r *http.Request) {
 		hash = a.dummyHash()
 	}
 	var verified bool
-	if !WithHashSlot(w, r, func() { verified = a.hasher().Verify(creds.Password, hash) }) {
+	var renewed string
+	if !WithHashSlot(w, r, func() {
+		verified = a.hasher().Verify(creds.Password, hash)
+		// in the same slot: the one moment the password is known, and a
+		// second hash is the same work as the first
+		if verified && err == nil && a.Rehash != nil {
+			if judge, ok := a.hasher().(Rehasher); ok && judge.NeedsRehash(hash) {
+				renewed, _ = a.hasher().Hash(creds.Password)
+			}
+		}
+	}) {
 		return
 	}
 	if err != nil || !verified {
 		// counted by address, not by account: a count per account is a way
 		// for anybody to lock somebody else out
 		loginAttempts.failed(from)
+		a.event(r, AuthLoginFailed, creds.Username)
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid credentials"})
 		return
+	}
+	if renewed != "" {
+		if err := a.Rehash(r.Context(), creds.Username, renewed); err != nil {
+			log.Printf("borgo: Auth.Rehash for %q: %v - the old hash stays", creds.Username, err)
+		}
 	}
 	principal := a.principal(user)
 	if err := SetSession(w, principal, a.maxAge()); err != nil {
@@ -343,11 +394,13 @@ func (a *Auth[U]) LoginHandler(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "session write failed"})
 		return
 	}
+	a.event(r, AuthLogin, creds.Username)
 	writeJSON(w, http.StatusOK, principal)
 }
 
 // LogoutHandler clears the session cookie.
 func (a *Auth[U]) LogoutHandler(w http.ResponseWriter, r *http.Request) {
+	a.event(r, AuthLogout, "")
 	ClearSession(w)
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -470,6 +523,7 @@ func Signup[U any, S SignupForm](a *Auth[U], register func(ctx context.Context, 
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "session write failed"})
 			return
 		}
+		a.event(r, AuthRegistered, creds.Username)
 		writeJSON(w, http.StatusCreated, principal)
 	}
 }
