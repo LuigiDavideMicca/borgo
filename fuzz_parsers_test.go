@@ -22,6 +22,9 @@ func FuzzClientAddress(f *testing.F) {
 	f.Add("[::1]:4000", " , ,2001:db8::1 ,", "")
 	f.Add("10.0.0.2", "::ffff:10.0.0.1", "")
 	f.Add("", "", "")
+	// found by the fuzzer in ci: a hop written with a port, and an empty one
+	f.Add("10.0.0.2:4000", "0", "0.0.0.0:")
+	f.Add("10.0.0.2:4000", "198.51.100.7:51234", "")
 	_, private, _ := net.ParseCIDR("10.0.0.0/8")
 	_, loopback, _ := net.ParseCIDR("::1/128")
 	trusted := []*net.IPNet{private, loopback}
@@ -53,7 +56,13 @@ func FuzzClientAddress(f *testing.F) {
 		}
 		written := false
 		for _, hop := range strings.Split(first+","+second, ",") {
-			if strings.TrimSpace(hop) == got {
+			hop = strings.TrimSpace(hop)
+			// a gateway may write the client with its port, and it is read
+			// as that client
+			if host, _, err := net.SplitHostPort(hop); err == nil {
+				hop = host
+			}
+			if hop == got {
 				written = true
 			}
 		}
