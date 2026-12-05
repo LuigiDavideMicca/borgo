@@ -1,5 +1,32 @@
 # Changelog
 
+## [1.0.0](https://github.com/LuigiDavideMicca/borgo/compare/v0.30.0...v1.0.0) (2026-12-04)
+
+
+### ⚠ BREAKING CHANGES
+
+* `CSRF_COOKIE` and `browserEnv` are no longer exported from "borgo-framework". An app that imported CSRF_COOKIE reads the token with csrfCookieValue(document.cookie); browserEnv was only ever imported by generated code, which a build rewrites.
+
+### Features
+
+* a layout can have a loader ([f53874e](https://github.com/LuigiDavideMicca/borgo/commit/f53874ed15eb8bab3f6145e8d90bc0458cf537e8))
+* api() in the browser, the typed client where a page calls the api itself ([c8db34e](https://github.com/LuigiDavideMicca/borgo/commit/c8db34e53c2cbf23b506d496d9c53401b6539f21))
+* ApiError.json(), what the api wrote with its refusal ([988af76](https://github.com/LuigiDavideMicca/borgo/commit/988af761f77e19a90104d5e09956b49f21280a44))
+* navigate() and revalidate(), what the runtime already did for a link ([ed3e320](https://github.com/LuigiDavideMicca/borgo/commit/ed3e320d2ec6683a88f58b1c235c55d6af03c789))
+* subscribe says when it joined, and a handler's exception is the page's again ([1e0e8b2](https://github.com/LuigiDavideMicca/borgo/commit/1e0e8b205cfc0b4cb4ed1d0a740e638eb03a9562))
+* the root entry holds what an app writes by hand, and nothing else ([4264ce7](https://github.com/LuigiDavideMicca/borgo/commit/4264ce7b34a39a779fe0c4dfae46574b984eeed4))
+
+
+### Bug Fixes
+
+* a bare "#" link is left to the browser ([1bc8dce](https://github.com/LuigiDavideMicca/borgo/commit/1bc8dcef5f3b674bceb1fd459c14b2ce385233b1))
+* a page is stripped of its server code wherever the app directory is named from ([5a0f1cf](https://github.com/LuigiDavideMicca/borgo/commit/5a0f1cf1093055f3661b7e9789b6c5fbd1daddb9))
+* a rewritten page hydrates as the page that was rendered ([1fce36d](https://github.com/LuigiDavideMicca/borgo/commit/1fce36d527e52ddb862cfca6528a171f1a0b0780))
+* **dev:** children are stopped from the first moment, and the watcher's error is said ([c3675a8](https://github.com/LuigiDavideMicca/borgo/commit/c3675a8c450348744504bcab1371c88a4a1d0887))
+* **dev:** the session lock is taken, not checked and then written ([207a481](https://github.com/LuigiDavideMicca/borgo/commit/207a481aae62b86b74c2c0210beaf0014d9c3482))
+* subscribe spreads its reconnects ([b2424c2](https://github.com/LuigiDavideMicca/borgo/commit/b2424c295c7cf8ff366855647363f50b09703bd9))
+* what waits for a closed socket is bounded, and a page that cannot hydrate says so ([9eb3ecb](https://github.com/LuigiDavideMicca/borgo/commit/9eb3ecb16e426a678e71f97f6ffb7510e598ea0e))
+
 ## [0.30.0](https://github.com/LuigiDavideMicca/borgo/compare/v0.22.1...v0.30.0) (2026-10-26)
 
 
