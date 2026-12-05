@@ -47,3 +47,14 @@ test("after a client navigation the focus is on the new page's heading and its t
   // the heading took focus from code and is not a stop in the tab order
   expect(await page.evaluate(() => document.querySelector("h1")?.getAttribute("tabindex"))).toBe("-1");
 });
+
+// the render side: a loader that throws is still a 500 and a log line, and
+// now the app's collector hears of it too
+test("onServerError is told when a page fails on the server", async ({ page, request }) => {
+  await page.goto("/fragile");
+  const before = Number(await page.getByTestId("server-failures").textContent());
+  const failed = await request.get("/fragile?fail=1");
+  expect(failed.status()).toBe(500);
+  await page.goto("/fragile");
+  expect(Number(await page.getByTestId("server-failures").textContent())).toBe(before + 1);
+});

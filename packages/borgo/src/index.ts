@@ -194,7 +194,7 @@ export function subscribe(
   };
 }
 
-import { CSRF_COOKIE, clientNavigator, csrfRuntime, islandRegistry, setClientErrorHandler, unsafeMethod } from "./internal";
+import { CSRF_COOKIE, clientNavigator, csrfRuntime, islandRegistry, setClientErrorHandler, setServerErrorHandler, unsafeMethod } from "./internal";
 
 // Goes to a page from code, as a clicked link would: the loader's props are
 // fetched, the route's chunk loaded, the history entry pushed - or replaced -
@@ -368,7 +368,19 @@ export function registerServiceWorker(path = "/sw.js") {
 //
 //   onClientError((error) => report(error));
 //
-// On the server it does nothing: there, middleware.ts exports onError.
+// On the server it is never called: onServerError is the one for there.
 export function onClientError(handler: (error: unknown, info: unknown) => void) {
   setClientErrorHandler(handler);
+}
+
+// Told of what fails while a page is rendered on the server: a page or a
+// loader that threw, a stream that failed after its first byte. The log
+// line and the 500 are as before; this is the way to whatever collects
+// errors. Called once at the top of a module the server loads - the root
+// layout is the usual place - and it does nothing in the browser's bundle
+// beyond keeping a function nobody calls.
+//
+//   onServerError((error, { request }) => report(error, request?.url));
+export function onServerError(handler: (error: unknown, context: { request?: Request }) => void) {
+  setServerErrorHandler(handler);
 }

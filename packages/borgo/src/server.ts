@@ -21,7 +21,7 @@ import {
   serveIndexed,
   type AssetInfo,
 } from "./compress";
-import { registerCsrf, registerIslands } from "./internal";
+import { registerCsrf, registerIslands, reportServerError } from "./internal";
 import { appEnvMetas, envRefusal } from "./env-app";
 import { RENDER_ERRORED_HEADER, isrPolicyTable } from "./isr";
 import { overlayHtml } from "./overlay";
@@ -462,6 +462,7 @@ export async function serve({
               onError: (error: unknown) => {
                 failed.errored = true;
                 (renderOptions.onError ?? console.error)(error);
+                reportServerError(error, { request: req });
               },
             }
           : {}),
@@ -695,6 +696,7 @@ export async function serve({
     development: false,
     error(error) {
       console.error(error);
+      reportServerError(error);
       return secure(
         new Response("internal server error", {
           status: 500,
@@ -760,6 +762,7 @@ export async function serve({
           response = new Response(null, { status: 499 });
         } else {
           console.error(error);
+          reportServerError(error, { request: req });
           if (dev) {
             response = new Response(overlayHtml(error), {
               status: 500,

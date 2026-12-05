@@ -85,6 +85,21 @@ export function reportClientError(error: unknown, info: unknown) {
   }
 }
 
+// the same on the render side: a page or a loader that threw, a stream that
+// failed after its first byte, whatever the server's own net caught.
+// onServerError in index.ts sets it; server.ts calls it beside its log line
+let serverErrorHandler: ((error: unknown, context: { request?: Request }) => void) | null = null;
+export function setServerErrorHandler(handler: ((error: unknown, context: { request?: Request }) => void) | null) {
+  serverErrorHandler = handler;
+}
+export function reportServerError(error: unknown, context: { request?: Request } = {}) {
+  try {
+    serverErrorHandler?.(error, context);
+  } catch {
+    // a reporter that throws must not become the error it was told about
+  }
+}
+
 export function registerNavigator(next: ClientNavigator | null) {
   navigator = next;
 }

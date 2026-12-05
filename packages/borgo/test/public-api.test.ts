@@ -45,6 +45,7 @@ const ROOT_VALUES = [
   "next",
   // 1.1: told of what fails in the browser
   "onClientError",
+  "onServerError",
   "redirect",
   "rewrite",
   "registerServiceWorker",
@@ -68,7 +69,9 @@ const INTERNAL_VALUES = [
   "registerNavigator",
   // 1.1: the handler onClientError sets, and the runtime's way to it
   "reportClientError",
+  "reportServerError",
   "setClientErrorHandler",
+  "setServerErrorHandler",
   "unsafeMethod",
   "withCsrf",
 ].sort();
