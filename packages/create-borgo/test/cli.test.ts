@@ -1747,7 +1747,7 @@ describe("refusals", () => {
   // go.mod asks 1.27 - a green check followed by a hard `go mod tidy` failure
   test("the go floor the check enforces is the one the templates ship", async () => {
     const cliSource = await Bun.file(new URL("../src/cli.ts", import.meta.url)).text();
-    const goMod = await Bun.file(new URL("../templates/base/go.mod", import.meta.url)).text();
+    const goMod = await Bun.file(new URL("../templates/base/gomod", import.meta.url)).text();
     const floor = /const GO_MIN = \[(\d+), (\d+)\]/.exec(cliSource);
     const asked = /^go (\d+)\.(\d+)/m.exec(goMod);
     expect(floor).not.toBeNull();

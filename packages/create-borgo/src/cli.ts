@@ -351,6 +351,10 @@ renameSync(join(target, "gitignore"), join(target, ".gitignore"));
 renameSync(join(target, "dockerignore"), join(target, ".dockerignore"));
 // pregenerated api types, so the api client is typed before the first `dev` run
 renameSync(join(target, "_borgo"), join(target, ".borgo"));
+// a template's go.mod is not a go.mod until its placeholders are filled:
+// under that name, in this repository, it was a module file that no tool
+// could parse - the dependency graph tried, and failed, on every push
+renameSync(join(target, "gomod"), join(target, "go.mod"));
 
 const stamp = (dir: string) => {
   for (const entry of readdirSync(dir)) {
