@@ -58,3 +58,29 @@ test("onServerError is told when a page fails on the server", async ({ page, req
   await page.goto("/fragile");
   expect(Number(await page.getByTestId("server-failures").textContent())).toBe(before + 1);
 });
+
+// a deploy under an open tab: the next page's data comes from the new
+// build, the components in the tab are the old one's. The browser loads the
+// page whole instead of mixing the two
+test("props from another build make the browser load the page whole", async ({ page }) => {
+  await page.goto("/fragile");
+  await page.waitForTimeout(300);
+  // the same build: a client navigation, the window survives
+  await page.evaluate(() => ((window as any).__sameTab = true));
+  await page.click('nav a[href="/slow"]');
+  await expect(page.locator("h1")).toHaveText("Streaming SSR");
+  expect(await page.evaluate(() => (window as any).__sameTab)).toBe(true);
+
+  let seen = "";
+  await page.route(/__borgo=props/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    seen = body.build;
+    await route.fulfill({ response, json: { ...body, build: "client-fromthenextdeploy.js" } });
+  });
+  await page.click('nav a[href="/"]');
+  await page.waitForLoadState("load");
+  await expect.poll(() => page.evaluate(() => (window as any).__sameTab)).toBeUndefined();
+  expect(seen).toMatch(/^client-[a-z0-9]+\.js$/);
+  expect(new URL(page.url()).pathname).toBe("/");
+});

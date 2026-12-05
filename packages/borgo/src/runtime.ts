@@ -266,6 +266,9 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
     hydrate(initialRoute).catch(hydrationFailed);
   }
 
+  // the build this tab runs: its client entry, by the name the shell loaded it under
+  const ownBuild =
+    document.querySelector('script[src^="/assets/client"]')?.getAttribute("src")?.split("/").pop()?.split("?")[0] ?? "";
   const defaultTitle = window.__BORGO_TITLE__ || document.title;
   // the language the shell was written in: what a page with no lang of its own is in
   const defaultLang = window.__BORGO_LANG__ ?? "";
@@ -439,6 +442,11 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
       module = loaded;
       const data = await res.json();
       if (seq !== navSeq) return;
+      // a deploy happened under this tab: the data is the new build's, the
+      // components here are the old one's. The browser loads the page whole
+      if (typeof data.build === "string" && ownBuild && data.build !== ownBuild) {
+        throw new Error("a newer build is deployed");
+      }
       // the server rendered another page at this address: its props are that
       // page's, and so is the component. One the client has no entry for is
       // the browser's to load

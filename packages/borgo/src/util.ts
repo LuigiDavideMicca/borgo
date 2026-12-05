@@ -1357,6 +1357,11 @@ export async function runAction(
 export type PropsOptions = {
   runLoader: RunLoaderFn;
   sendJson: SendJsonFn;
+  // the build these props were made by: the name of its client entry,
+  // which carries a hash of the client code. A tab opened on the build
+  // before reads it and lets the browser load the new page whole, instead
+  // of handing new data to old components
+  build?: string;
 };
 
 // ?__borgo=props: the next page's loader data alone, never cached
@@ -1364,7 +1369,7 @@ export async function runPropsRequest(
   req: Request,
   route: Route,
   params: Record<string, string>,
-  { runLoader, sendJson }: PropsOptions,
+  { runLoader, sendJson, build }: PropsOptions,
 ): Promise<Response> {
   const apiCookies: string[] = [];
   const props = await runLoader(req, route, params, (c) => apiCookies.push(...c));
@@ -1379,7 +1384,7 @@ export async function runPropsRequest(
   }
   // route: the page these props are for, which a rewrite makes a different
   // one from the one the address matches
-  return withCookies(sendJson(req, { props, route: route.file }, noStore), apiCookies);
+  return withCookies(sendJson(req, { props, route: route.file, ...(build ? { build } : {}) }, noStore), apiCookies);
 }
 
 // regenerates .borgo/api-types.d.ts via go.mod's `tool` directive; build and

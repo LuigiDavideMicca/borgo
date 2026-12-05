@@ -525,7 +525,7 @@ export async function serve({
     sendJson,
     renderOverlay: overlayHtml,
   };
-  const propsOptions: PropsOptions = { runLoader, sendJson };
+  const propsOptions: PropsOptions = { runLoader, sendJson, build: dev ? undefined : assetNames["client.js"] };
 
   // the api is the go front's, in its own process: what reaches this one is
   // a page, a page's props, an action, an asset it still owns, or the dev
