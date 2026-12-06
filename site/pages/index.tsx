@@ -1,7 +1,7 @@
 import type { LoaderContext } from "borgo-framework";
 import { Island } from "borgo-framework";
 import { Scene } from "@/components/Scene";
-import { AUTHOR, AUTHOR_GITHUB, AUTHOR_SITE, CASE_STUDY, COMMAND, DESCRIPTION, PIAZZA, PIAZZA_REPO, REPO, SITE, seo } from "@/lib/site";
+import { AUTHOR, AUTHOR_GITHUB, AUTHOR_SITE, CASE_STUDY, COMMAND, DESCRIPTION, PIAZZA, PIAZZA_REPO, REPO, SITE, SPONSOR, seo } from "@/lib/site";
 
 export const head = () => seo("/", "borgo");
 
@@ -432,6 +432,45 @@ export default function Home({ version, status, quickstart, greetGo, ssr, drift 
           <p className="more" data-reveal>
             <a href="/docs/why">Every position, argued: why borgo works this way →</a>
           </p>
+        </div>
+      </section>
+
+      <section className="band tinted" aria-labelledby="sponsor-h" id="sponsor">
+        <div className="wrap split even">
+          <div>
+            <p className="eyebrow" data-reveal>
+              Sponsors
+            </p>
+            <h2 id="sponsor-h" data-reveal>
+              Free, and kept alive by whoever builds on it.
+            </h2>
+            <p className="sub" data-reveal>
+              borgo is MIT-licensed and will stay free. If your team builds on it, sponsoring it pays for the time that keeps it maintained: the releases, the
+              security fixes, the docs you are reading.
+            </p>
+            <p className="actions" data-reveal>
+              <a className="btn primary" href={SPONSOR} rel="noopener">
+                <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                  <path d="M8 14.2S1.6 10.4 1.6 5.9A3.3 3.3 0 0 1 8 4.6a3.3 3.3 0 0 1 6.4 1.3c0 4.5-6.4 8.3-6.4 8.3Z" fill="currentColor" />
+                </svg>
+                Sponsor borgo on GitHub
+              </a>
+              <a className="btn ghost" href={REPO} rel="noopener">
+                Or give it a star
+              </a>
+            </p>
+          </div>
+          <div className="sponsors" data-reveal>
+            <p className="sponsors-h">The sponsors</p>
+            <a className="sponsors-empty" href={SPONSOR} rel="noopener">
+              <span className="sponsors-seat" aria-hidden="true">
+                +
+              </span>
+              <span>
+                <b>Nobody yet.</b> Be the first, and your name goes here.
+              </span>
+            </a>
+          </div>
         </div>
       </section>
 

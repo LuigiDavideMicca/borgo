@@ -65,6 +65,12 @@ export function Nav({ version, here }: { version: string; here: string }) {
           <a href="/changelog" aria-current={at("/changelog")}>
             Changelog
           </a>
+          <a href="/#sponsor" className="nav-sponsor">
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+              <path d="M8 14.2S1.6 10.4 1.6 5.9A3.3 3.3 0 0 1 8 4.6a3.3 3.3 0 0 1 6.4 1.3c0 4.5-6.4 8.3-6.4 8.3Z" fill="currentColor" />
+            </svg>
+            Sponsor
+          </a>
           <a href={REPO} className="icon-link" aria-label="borgo on GitHub">
             <GitHubMark />
             <span className="only-menu">GitHub</span>
@@ -146,7 +152,7 @@ export function Footer({ version }: { version: string }) {
           <Out href={NPM_CREATE}>create-borgo on npm</Out>
           <Out href={GODOC}>Go reference</Out>
           <Out href={ISSUES}>Issues</Out>
-          <Out href={SPONSOR}>Sponsor</Out>
+          <Out href={SPONSOR}>Sponsor borgo</Out>
         </Col>
         <Col title="Built with borgo">
           <Out href={PIAZZA}>piazza, workspace chat</Out>
