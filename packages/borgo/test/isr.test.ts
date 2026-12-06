@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { normalizeTag, readIsrPolicy } from "../src/isr";
+import { isrPolicyTable, normalizeTag, readIsrPolicy } from "../src/isr";
 
 // What a page declares about being shareable is read in this process,
 // which imports the page module. The cache that acts on it is the go
@@ -36,6 +36,53 @@ describe("readIsrPolicy", () => {
     const badTags = readIsrPolicy({ revalidate: 60, tags: ["ok", ""] });
     expect(typeof badTags).toBe("string");
     expect(badTags as string).toContain("tags");
+  });
+});
+
+describe("readIsrPolicy: languages", () => {
+  test("a page that declares none has none: one copy for everybody", () => {
+    expect(readIsrPolicy({ revalidate: 60 })).toEqual({ seconds: 60, tags: [] });
+  });
+
+  test("the tags a page declares, lower case and each once", () => {
+    expect(readIsrPolicy({ revalidate: 60, languages: ["en", "IT", "it", "pt-BR", "zh-Hant-TW"] })).toEqual({
+      seconds: 60,
+      tags: [],
+      languages: ["en", "it", "pt-br", "zh-hant-tw"],
+    });
+    expect(readIsrPolicy({ revalidate: "manual", tags: ["posts"], languages: ["en"] })).toEqual({
+      seconds: "manual",
+      tags: ["posts"],
+      languages: ["en"],
+    });
+  });
+
+  test("what is not a list of language tags is refused by name, not cached under a guess", () => {
+    for (const languages of ["en", [], [""], ["en", 3], ["en_US"], ["en us"], ['"><script>'], ["it\u0001en"], Array.from({ length: 65 }, () => "en")]) {
+      const read = readIsrPolicy({ revalidate: 60, languages });
+      expect(typeof read, JSON.stringify(languages)?.slice(0, 40)).toBe("string");
+      expect(read as string).toContain("languages must be");
+    }
+  });
+
+  test("languages without revalidate is not a cached page", () => {
+    expect(readIsrPolicy({ languages: ["en", "it"] })).toBeNull();
+  });
+
+  test("the table the front reads carries them, and only for a page that has them", () => {
+    const table = isrPolicyTable(
+      [
+        { pattern: "/about", module: { revalidate: 300, languages: ["en", "it"] } },
+        { pattern: "/news", module: { revalidate: 300 } },
+        { pattern: "/wrong", module: { revalidate: 300, languages: ["not a tag"] } },
+      ],
+      () => {},
+    );
+    expect(table).toEqual([
+      { pattern: "/about", seconds: 300, tags: [], languages: ["en", "it"] },
+      { pattern: "/news", seconds: 300, tags: [] },
+      { pattern: "/wrong", seconds: null, tags: [] },
+    ]);
   });
 });
 

@@ -22,15 +22,25 @@
 // is fresh - or "manual": never stale by clock, dropped only by
 // borgo.Revalidate / borgo.RevalidateTag. `tags` names the data the page
 // depends on, so one RevalidateTag("posts") drops every page that declared it.
-export type IsrPolicy = { seconds: number | "manual"; tags: string[] };
+// `languages` is for a cached page written in more than one: the front
+// keeps one shared copy for each tag listed, serves a visitor the one their
+// browser asks for (the first, when it asks for none of them), and renders
+// each with `Accept-Language` set to that one tag.
+import { safeLang } from "./router";
+
+export type IsrPolicy = { seconds: number | "manual"; tags: string[]; languages?: string[] };
+
+// how many copies one address may hold; isr.go's maxPolicyLanguages
+const MAX_LANGUAGES = 64;
 
 // null: the page opted out (no revalidate export). a string: the page opted
 // in wrongly, and the reason is named - serving would hide the typo forever
 export function readIsrPolicy(module: {
   revalidate?: unknown;
   tags?: unknown;
+  languages?: unknown;
 }): IsrPolicy | string | null {
-  const { revalidate, tags } = module;
+  const { revalidate, tags, languages } = module;
   if (revalidate === undefined) return null;
   let seconds: number | "manual";
   if (revalidate === "manual") {
@@ -40,7 +50,19 @@ export function readIsrPolicy(module: {
   } else {
     return `revalidate must be a positive number of seconds or "manual", got ${JSON.stringify(revalidate)}`;
   }
-  if (tags === undefined) return { seconds, tags: [] };
+  let spoken: { languages?: string[] } = {};
+  if (languages !== undefined) {
+    if (
+      !Array.isArray(languages) ||
+      languages.length === 0 ||
+      languages.length > MAX_LANGUAGES ||
+      languages.some((tag) => typeof tag !== "string" || safeLang(tag) === null)
+    ) {
+      return `languages must be an array of 1 to ${MAX_LANGUAGES} language tags such as "en" or "pt-BR", got ${JSON.stringify(languages)}`;
+    }
+    spoken = { languages: [...new Set(languages.map((tag: string) => tag.toLowerCase()))] };
+  }
+  if (tags === undefined) return { seconds, tags: [], ...spoken };
   if (!Array.isArray(tags) || tags.some((t) => typeof t !== "string" || t.trim() === "")) {
     return `tags must be an array of non-empty strings, got ${JSON.stringify(tags)}`;
   }
@@ -48,7 +70,7 @@ export function readIsrPolicy(module: {
   // invalidation side: a page tagged " news " was stored under "news" and
   // RevalidateTag(" news ") - the spelling its author sees in their own
   // source - dropped 0, silently; NFD "café" against NFC "café" the same
-  return { seconds, tags: tags.map((t: string) => normalizeTag(t)) };
+  return { seconds, tags: tags.map((t: string) => normalizeTag(t)), ...spoken };
 }
 
 // the one spelling of a tag, on both sides of the bridge: what the page
@@ -58,14 +80,14 @@ export const normalizeTag = (tag: string): string => tag.trim().normalize("NFC")
 
 // a page as this file needs to see it: its url pattern and the module it
 // was imported from
-type RouteLike = { pattern: string; module: { revalidate?: unknown; tags?: unknown } };
+type RouteLike = { pattern: string; module: { revalidate?: unknown; tags?: unknown; languages?: unknown } };
 
 // what the render service declares to the go front, which owns the page
 // cache in the new topology: every route's policy, read once. an invalid
 // opt-in is reported by name here as it would have been by policyFor, and
 // travels as "not cacheable" - the typo must not be hidden by a cache it
 // never entered
-export type IsrPolicyEntry = { pattern: string; seconds: number | "manual" | null; tags: string[] };
+export type IsrPolicyEntry = { pattern: string; seconds: number | "manual" | null; tags: string[]; languages?: string[] };
 
 export function isrPolicyTable(
   routes: ReadonlyArray<RouteLike>,
@@ -90,7 +112,12 @@ export function isrPolicyTable(
       );
       return { pattern: route.pattern, seconds: null, tags: [] };
     }
-    return { pattern: route.pattern, seconds: read.seconds, tags: read.tags };
+    return {
+      pattern: route.pattern,
+      seconds: read.seconds,
+      tags: read.tags,
+      ...(read.languages ? { languages: read.languages } : {}),
+    };
   });
 }
 

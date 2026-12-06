@@ -25,6 +25,41 @@ const stampOf = (html: string) => {
   return m![1];
 };
 
+// a cached page in two languages: a copy for each, chosen by what the
+// browser asks for among the two the page declared
+test("a cached page in two languages keeps a copy for each", async ({ request }) => {
+  const ask = async (accept: string) => {
+    const res = await request.get("/news", { headers: { "Accept-Language": accept } });
+    expect(res.status()).toBe(200);
+    const html = await res.text();
+    return {
+      state: res.headers()["x-borgo-cache"],
+      spoken: res.headers()["content-language"],
+      vary: res.headers()["vary"] ?? "",
+      heading: /<h1 data-testid="newsroom">([^<]+)<\/h1>/.exec(html)?.[1],
+      lang: /<html[^>]* lang="([^"]+)"/.exec(html)?.[1],
+      title: /<title>([^<]+)<\/title>/.exec(html)?.[1],
+      stamp: stampOf(html),
+    };
+  };
+  const italian = await ask("it-IT,it;q=0.9,en;q=0.8");
+  expect(italian).toMatchObject({ spoken: "it", heading: "Redazione", lang: "it", title: "Notizie · borgo" });
+  expect(italian.vary.toLowerCase()).toContain("accept-language");
+  // another Italian browser, spelled otherwise: the very same copy
+  const again = await ask("it");
+  expect(again).toMatchObject({ state: "hit", heading: "Redazione", stamp: italian.stamp });
+  // an English one is not handed it
+  const english = await ask("en-GB,en;q=0.9");
+  expect(english).toMatchObject({ spoken: "en", heading: "Newsroom", lang: "en", title: "News · borgo" });
+  expect(english.stamp).not.toBe(italian.stamp);
+  // a language the page is not written in gets the first it declared
+  const german = await ask("de-DE,de;q=0.9");
+  expect(german).toMatchObject({ state: "hit", spoken: "en", heading: "Newsroom", stamp: english.stamp });
+  // and what a visitor sends chooses a copy and goes no further
+  const odd = await ask("it;q=0.9, <b>x</b>");
+  expect(odd).toMatchObject({ state: "hit", stamp: italian.stamp });
+});
+
 const snap = async (res: Res) => {
   expect(res.status()).toBe(200);
   return { state: res.headers()["x-borgo-cache"], stamp: stampOf(await res.text()) };

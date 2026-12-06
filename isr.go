@@ -65,6 +65,10 @@ type isrPolicy struct {
 	manual  bool
 	seconds float64
 	tags    []string
+	// the languages the page is written in, when it declares them: one
+	// shared copy is kept for each, and a visitor is served the one their
+	// browser asks for. Empty: one copy for everybody
+	languages []string
 }
 
 type policyEntry struct {
@@ -83,9 +87,10 @@ func parsePolicyTable(raw []byte) (boot string, entries []policyEntry, err error
 	var parsed struct {
 		Boot   json.RawMessage `json:"boot"`
 		Routes []struct {
-			Pattern string          `json:"pattern"`
-			Seconds json.RawMessage `json:"seconds"`
-			Tags    []string        `json:"tags"`
+			Pattern   string          `json:"pattern"`
+			Seconds   json.RawMessage `json:"seconds"`
+			Tags      []string        `json:"tags"`
+			Languages []string        `json:"languages"`
 		} `json:"routes"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
@@ -112,10 +117,115 @@ func parsePolicyTable(raw []byte) (boot string, entries []policyEntry, err error
 					e.policy.tags = append(e.policy.tags, t)
 				}
 			}
+			e.policy.languages = policyLanguages(r.Languages)
 		}
 		entries = append(entries, e)
 	}
 	return strings.Trim(string(parsed.Boot), `"`), entries, nil
+}
+
+// maxPolicyLanguages bounds how many copies one address can hold: the list
+// is the page's own, but a cache that keeps a copy per entry should not be
+// handed a thousand by a typo in a loop.
+const maxPolicyLanguages = 64
+
+// policyLanguages is the list a page declared, as the front will use it:
+// language tags only, lower case, each once. Anything else is dropped here -
+// what is kept becomes part of a cache key and of a header.
+func policyLanguages(declared []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, tag := range declared {
+		tag = strings.ToLower(strings.TrimSpace(tag))
+		if !languageTag(tag) || seen[tag] || len(out) == maxPolicyLanguages {
+			continue
+		}
+		seen[tag] = true
+		out = append(out, tag)
+	}
+	return out
+}
+
+// languageTag is safeLang's grammar in router.ts: letters, then groups of
+// letters and digits after hyphens, nothing longer than a tag is.
+func languageTag(tag string) bool {
+	if tag == "" || len(tag) > 35 {
+		return false
+	}
+	for n, part := range strings.Split(tag, "-") {
+		if part == "" || len(part) > 8 {
+			return false
+		}
+		for _, c := range part {
+			letter := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+			if !letter && (n == 0 || c < '0' || c > '9') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// acceptLanguageLimit is how much of an Accept-Language header is read: a
+// browser's is a few dozen bytes, and what is past this is not negotiated on.
+const acceptLanguageLimit = 512
+
+// negotiateLanguage picks, among the languages a page declared, the one a
+// browser asks for: by the order of its preferences, an exact tag before
+// the same language of another region, and the page's first language when
+// nothing it asks for is there. The answer is always one of the page's own
+// strings - a visitor's header chooses among them and is never stored.
+func negotiateLanguage(accept string, languages []string) string {
+	if len(languages) == 0 {
+		return ""
+	}
+	if len(accept) > acceptLanguageLimit {
+		accept = accept[:acceptLanguageLimit]
+	}
+	best, bestQ := "", -1.0
+	for _, part := range strings.Split(accept, ",") {
+		tag, params, _ := strings.Cut(part, ";")
+		tag = strings.ToLower(strings.TrimSpace(tag))
+		if tag == "" || tag == "*" {
+			continue
+		}
+		q := 1.0
+		if name, value, ok := strings.Cut(strings.TrimSpace(params), "="); ok && strings.TrimSpace(name) == "q" {
+			parsed, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+			if err != nil || parsed < 0 || parsed > 1 {
+				continue
+			}
+			q = parsed
+		}
+		if q == 0 || q <= bestQ {
+			continue
+		}
+		if match := matchLanguage(tag, languages); match != "" {
+			best, bestQ = match, q
+		}
+	}
+	if best == "" {
+		return languages[0]
+	}
+	return best
+}
+
+// matchLanguage: the tag itself, or else the page's first tag of the same
+// language - "pt-br" is served "pt", and "pt" is served "pt-br" when that
+// is the Portuguese the page has.
+func matchLanguage(tag string, languages []string) string {
+	for _, have := range languages {
+		if have == tag {
+			return have
+		}
+	}
+	primary, _, _ := strings.Cut(tag, "-")
+	for _, have := range languages {
+		if p, _, _ := strings.Cut(have, "-"); p == primary {
+			return have
+		}
+	}
+	return ""
 }
 
 // matchPattern is router.ts's, so the front and the render service agree on
@@ -369,6 +479,32 @@ func (c *pageCache) size() int { return c.order.Len() }
 // collide with another site's copy.
 const keyHostSep = "\x00"
 
+// keyLangSep separates the host from the language of a copy, for a page
+// kept in more than one. It sits in the host's half of the key, so what
+// reads the path out of a key - an invalidation by path above all - reads
+// the same path for every language and drops them together. Like the NUL,
+// no header and no url can carry it.
+const keyLangSep = "\x01"
+
+// languageKey is the key of the copy in one language.
+func languageKey(key, language string) string {
+	if language == "" {
+		return key
+	}
+	host, rest, ok := strings.Cut(key, keyHostSep)
+	if !ok {
+		return key
+	}
+	return host + keyLangSep + language + keyHostSep + rest
+}
+
+// keyLanguage reads the language back out of a key, "" for a page kept in one.
+func keyLanguage(key string) string {
+	host, _, _ := strings.Cut(key, keyHostSep)
+	_, language, _ := strings.Cut(host, keyLangSep)
+	return language
+}
+
 // cacheKey is the identity of a shared copy: scheme, host, path, query.
 func cacheKey(r *http.Request) string {
 	// the scheme too: a page that builds its public url from it rendered once
@@ -416,6 +552,9 @@ func keyPath(key string) string {
 // keyLabel renders a key for a human: "https://app.example/news?page=2".
 func keyLabel(key string) string {
 	if host, p, ok := strings.Cut(key, keyHostSep); ok {
+		if h, language, ok := strings.Cut(host, keyLangSep); ok {
+			return h + p + " [" + language + "]"
+		}
 		return host + p
 	}
 	return key
@@ -656,7 +795,15 @@ func (i *isr) handle(w http.ResponseWriter, r *http.Request, policy *isrPolicy) 
 	// visitor of the real host was then served (found by the verifier of this
 	// phase; the bun cache this replaced keyed on the host and the port of
 	// that property was what dropped it).
-	key := cacheKey(r)
+	// a page kept in more than one language: the copy is chosen by what the
+	// browser asks for, among the languages the page declared and no others
+	language := negotiateLanguage(r.Header.Get("Accept-Language"), policy.languages)
+	key := languageKey(cacheKey(r), language)
+	if language != "" {
+		// for a cache further out: this address has more than one answer
+		w.Header().Add("Vary", "Accept-Language")
+		w.Header().Set("Content-Language", language)
+	}
 	now := i.now()
 
 	i.mu.Lock()
@@ -719,6 +866,12 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 	meta := &flightMeta{tags: policy.tags, done: make(chan struct{})}
 	i.inflight[key] = meta
 	anon := anonymised(r)
+	if language := keyLanguage(key); language != "" {
+		// the one thing the render is told about who asked: which of the
+		// page's own languages this copy is in. One of the page's strings,
+		// never the visitor's header
+		anon.Header.Set("Accept-Language", language)
+	}
 	go func() {
 		// registered first so it runs LAST: after the unlock, and after the
 		// defer below closes done. It writes files and log lines, and doing

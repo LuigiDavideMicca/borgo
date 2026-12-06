@@ -101,6 +101,10 @@ export type PageModule = {
   // read at serve time
   revalidate?: number | "manual";
   tags?: string[];
+  // isr, for a page written in more than one language: one shared copy is
+  // kept per tag, a visitor is served the one their browser asks for, and
+  // each is rendered with Accept-Language set to its one tag
+  languages?: string[];
 };
 
 // a layout is a frame around the pages below it, and a frame is often data:

@@ -333,6 +333,27 @@ Dropping it is the api's side of the contract. The moment a Go handler writes th
 
 The shared property holds by construction, not by trust in your loader: a copy is refused — and the page served fresh per request, with one log line saying why — if the response was not a 200, set a cookie under any spelling, declared a `Vary` on anything but `Accept-Encoding` (a render saying its copy is not universal), or carries per-request bytes such as a `<CsrfField />` token. That last check is the same one `borgo export` runs; the one residue a live server handles rather than refuses is the CSP nonce, which every replay [re-mints](security.md#csp-on-cached-pages). Responses carry `X-Borgo-Cache: miss | hit | stale | bypass` so you can watch all of this from `curl`.
 
+A cached page written in more than one language declares them, and gets one shared copy for each:
+
+```tsx
+import type { Head, LoaderContext } from "borgo-framework";
+
+export const revalidate = 300;
+export const languages = ["en", "it", "pt-BR"];
+
+export async function loader({ request }: LoaderContext) {
+  // on a shared render this is exactly one of the tags above
+  const language = request.headers.get("accept-language") ?? "en";
+  return { language };
+}
+
+export const head = ({ language }: { language: string }): Head => ({ title: "About", lang: language });
+```
+
+The front chooses the copy from the visitor's `Accept-Language`: the tag itself, or else the page's tag of the same language (`pt` and `pt-PT` are served `pt-BR` when that is the Portuguese the page has), by the browser's order of preference, and the first tag of the list when it asks for none of them. The render of each copy is still a render as nobody, told one thing more: `Accept-Language` set to that copy's tag, one of the page's own strings and never the visitor's header. The answer carries `Content-Language` and `Vary: Accept-Language`. `borgo.Revalidate` and `borgo.RevalidateTag` drop every language of a page together.
+
+What it does not know is a choice kept somewhere else: a language a signed-in visitor picked in their settings is in their session, and a shared copy is rendered without one. A page that must follow that choice is not a page to share.
+
 In development every request renders fresh — the cache would fight the reload the dev channel just asked for. `borgo export` skips a `revalidate` page by name: a frozen file would honour neither the clock nor an invalidation, so the page asked for a server. Cached copies also survive a restart: they persist under `.borgo/cache/html`, keyed to the build that rendered them - each `borgo build` is a new key, so a source change served without one keeps the old copies. [Performance](performance.md#cached-pages-incremental-regeneration) has the mechanism end to end; the `tasks` example's `/news` page and its `api/tasks.go` handlers are the working pair.
 
 ## Error pages

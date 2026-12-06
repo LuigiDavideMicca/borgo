@@ -3,7 +3,6 @@ status: 200
 cache-control: private, no-store
 content-type: text/html; charset=utf-8
 vary: Accept-Encoding
-set-cookie: borgo_csrf={{TOKEN1}}; Path=/; SameSite=Lax; HttpOnly
 --- document ---
 <!doctype html>
 <html lang="en">

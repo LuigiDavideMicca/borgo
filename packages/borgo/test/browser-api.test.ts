@@ -53,10 +53,25 @@ describe("api, in the browser", () => {
     expect(sent[0].body).toBe('{"title":"a"}');
   });
 
-  // the failure direction: no cookie at all. The request still goes, with no
-  // header, and the proxy's 403 comes back as the error it is
-  test("with no csrf cookie the call is sent bare and the refusal is an ApiError", async () => {
+  // no cookie yet: the page that made the call rendered no form, so the
+  // server issued none. The browser issues itself the token and echoes it
+  test("with no csrf cookie yet the browser issues one and the call echoes it", async () => {
     g.document = { cookie: "" };
+    await untyped("POST /api/tasks", { body: {} });
+    const echoed = sent[0].headers["x-csrf-token"];
+    expect(echoed).toMatch(/^[0-9a-f]{32}$/);
+    expect((g.document as { cookie: string }).cookie).toStartWith(`borgo_csrf=${echoed}; Path=/; SameSite=Lax`);
+  });
+
+  // the failure direction: a browser that keeps no cookies. The request still
+  // goes, with no header, and the proxy's 403 comes back as the error it is
+  test("where no cookie can be kept the call is sent bare and the refusal is an ApiError", async () => {
+    g.document = {
+      get cookie() {
+        return "";
+      },
+      set cookie(_: string) {},
+    };
     answer = () => new Response('{"error":"csrf"}', { status: 403 });
     const failed = await untyped("POST /api/tasks", { body: {} }).catch((e: unknown) => e);
     expect(failed).toBeInstanceOf(ApiError);

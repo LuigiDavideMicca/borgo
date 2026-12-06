@@ -1,9 +1,10 @@
-import type { LoaderContext } from "borgo-framework";
+import type { Head, LoaderContext } from "borgo-framework";
 
-export const head = {
-  title: "News · borgo",
+export const head = ({ language }: { language: string }): Head => ({
+  title: language === "it" ? "Notizie · borgo" : "News · borgo",
+  lang: language,
   meta: [{ name: "description", content: "isr demo page for the borgo framework" }],
-};
+});
 
 // isr: rendered once as nobody, cached, served to everyone for a minute — or
 // until the api calls borgo.RevalidateTag("news"). the render stamp is how a
@@ -11,16 +12,24 @@ export const head = {
 // carry the same stamp.
 export const revalidate = 60;
 export const tags = ["news"];
+// in two languages: one shared copy for each. A visitor gets the one their
+// browser asks for, English when it asks for neither, and the copy is
+// rendered with Accept-Language set to that one tag and nothing else
+export const languages = ["en", "it"];
 
-export async function loader({ api }: LoaderContext) {
+export async function loader({ api, request }: LoaderContext) {
   const { tasks } = await api("GET /api/tasks");
-  return { count: (tasks ?? []).length, renderedAt: new Date().toISOString() };
+  // on a shared render this is "en" or "it"; under `borgo dev`, where
+  // nothing is cached, it is whatever the browser sent
+  const asked = (request.headers.get("accept-language") ?? "").toLowerCase();
+  const language = asked.startsWith("it") ? "it" : "en";
+  return { count: (tasks ?? []).length, renderedAt: new Date().toISOString(), language };
 }
 
-export default function News({ count, renderedAt }: { count: number; renderedAt: string }) {
+export default function News({ count, renderedAt, language }: { count: number; renderedAt: string; language: string }) {
   return (
     <main>
-      <h1>Newsroom</h1>
+      <h1 data-testid="newsroom">{language === "it" ? "Redazione" : "Newsroom"}</h1>
       <p>
         There {count === 1 ? "is" : "are"} <strong data-testid="count">{count}</strong> task
         {count === 1 ? "" : "s"} in the system — as of the last render.
