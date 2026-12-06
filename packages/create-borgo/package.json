@@ -4,7 +4,7 @@
   "description": "Scaffold a new borgo app: the self-hosted React framework - React SSR on Bun, API routes in Go, typed end to end.",
   "type": "module",
   "bin": {
-    "create-borgo": "./src/cli.ts"
+    "create-borgo": "src/cli.ts"
   },
   "files": [
     "src",
