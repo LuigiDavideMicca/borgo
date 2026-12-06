@@ -783,7 +783,11 @@ export function jsonResponse(req: Request, value: unknown, init: ResponseInit = 
   const accepted = pickEncoding(req.headers.get("accept-encoding"), ["gzip"]);
   if (accepted && Buffer.byteLength(payload) >= COMPRESS_MIN_BYTES) {
     headers.set("Content-Encoding", "gzip");
-    return new Response(gzipSync(payload), { ...init, headers });
+    // bun's own deflate call, not node:zlib's gzipSync: under bun that one
+    // builds and tears down a zlib stream object per call, which on a 1.6 kB
+    // payload was 179 us against 25. The same library at the same level; the
+    // bytes unzip to the same payload
+    return new Response(Bun.gzipSync(payload), { ...init, headers });
   }
   return new Response(payload, { ...init, headers });
 }
