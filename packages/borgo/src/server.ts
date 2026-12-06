@@ -37,7 +37,7 @@ import {
   prepareShell,
   renderPage as renderDocument,
   resolveSwitches,
-  INTERNAL_KEY_HEADER,
+  apiHopHeaders,
   internalKeyRejects,
   SHARED_RENDER_HEADER,
   BOOT_HEADER,
@@ -370,7 +370,7 @@ export async function serve({
     `http://${render ? "127.0.0.1" : "localhost"}:${process.env.API_PORT || 3501}`;
   const apiUrl = `${api}/api`;
   // what every call to the api carries besides the browser's cookies
-  const apiDefaults: Record<string, string> = render ? { [INTERNAL_KEY_HEADER]: switches.internalKey } : {};
+  const apiDefaults: Record<string, string> = render ? apiHopHeaders(switches.internalKey) : {};
 
   // dev restarts the api on every .go edit, so a refused connection is routine
   // there; in production it means the api is down, and holding every request

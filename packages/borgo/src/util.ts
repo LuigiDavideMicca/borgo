@@ -462,6 +462,18 @@ export const LOCALS_HEADER = "X-Borgo-Locals";
 // process (front.go, peerHeader)
 export const PEER_HEADER = "X-Borgo-Peer";
 
+// what every call from the render service to the go api carries, whoever
+// the page request came from: the boot key that opens the internal listener,
+// and a refusal of any content coding. bun's fetch asks for gzip, br and zstd
+// by itself, and the listener runs the routes through the same middleware as
+// the public port: a loader's answer of a kilobyte or more was deflated in
+// go and inflated here, on the thread that renders, to cross 127.0.0.1. The
+// public port goes on negotiating with the browser as it did. A loader that
+// names an Accept-Encoding of its own in opts.headers replaces this one
+export function apiHopHeaders(internalKey: string): Record<string, string> {
+  return { [INTERNAL_KEY_HEADER]: internalKey, "Accept-Encoding": "identity" };
+}
+
 // what a page request's api calls carry about its client: the peer the
 // front saw and the forwarded chain - only in render mode, where the front
 // wrote them; anywhere else they are whatever the client typed
