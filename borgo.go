@@ -4,6 +4,7 @@
 package borgo
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -95,12 +96,35 @@ func WriteJSON(w http.ResponseWriter, status int, v any) {
 	writeJSON(w, status, v)
 }
 
+// the buffers writeJSON encodes into. A response's bytes are copied by
+// whatever writes them, so the buffer is free again once Write has returned
+var jsonBuffers sync.Pool
+
+// a buffer that grew past this is dropped instead of parked: one large
+// response must not pin its size in the pool
+const jsonBufferKeep = 64 << 10
+
+func parkJSONBuffer(buf *bytes.Buffer) bool {
+	if buf.Cap() > jsonBufferKeep {
+		return false
+	}
+	buf.Reset()
+	jsonBuffers.Put(buf)
+	return true
+}
+
 // writeJSON is the one writer: JSON, Error, the Auth handlers and BindError
 // all end here
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
-	data, err := json.Marshal(v)
-	if err != nil {
+	buf, ok := jsonBuffers.Get().(*bytes.Buffer)
+	if !ok {
+		buf = new(bytes.Buffer)
+	}
+	// Encode writes what json.Marshal returns and the newline after it, into
+	// a buffer that is reused where Marshal made a slice per response
+	if err := json.NewEncoder(buf).Encode(v); err != nil {
+		parkJSONBuffer(buf)
 		// encoded before the status is committed: an unencodable value is a
 		// 500, not a 200 with a truncated body
 		log.Printf("borgo: a response does not encode as json: %v", err)
@@ -108,10 +132,11 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 		io.WriteString(w, `{"error":"response encoding failed"}`+"\n")
 		return
 	}
-	data = append(data, '\n')
-	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.Header().Set("Content-Length", strconv.Itoa(buf.Len()))
 	w.WriteHeader(status)
-	w.Write(data)
+	w.Write(buf.Bytes())
+	// not deferred: a write that panics leaves a buffer nobody else is handed
+	parkJSONBuffer(buf)
 }
 
 // JSON writes v as a JSON response with the given status code. Its type
