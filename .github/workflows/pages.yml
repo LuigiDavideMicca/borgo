@@ -1,13 +1,17 @@
 name: pages
 
 # publishes the benchmark page (bench/site, a borgo app) to github pages on
-# every push to main. the page is zero-javascript by design: nothing in the
+# a push to main that changes it. the page is zero-javascript by design: nothing in the
 # html references more than one stylesheet, though the export ships its usual
 # assets directory beside it.
 
 on:
   push:
     branches: [main]
+    # only when what the page is made of changed: a commit that touches
+    # nothing of it deployed the same page again, and each deploy is a
+    # chance for github's side of it to fail and mark that commit red
+    paths: ["bench/**", "packages/borgo/**", ".github/workflows/pages.yml"]
   workflow_dispatch:
 
 permissions:
@@ -26,7 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.again.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
 
@@ -78,5 +82,14 @@ jobs:
         with:
           path: bench/site/dist/site
 
+      # github answers "Deployment failed, try again later." often enough,
+      # above all for two pushes a minute apart, that the advice is taken
+      # here instead of by hand: the same artifact, once more, after a pause
       - id: deployment
+        uses: actions/deploy-pages@v5
+        continue-on-error: true
+      - if: steps.deployment.outcome == 'failure'
+        run: sleep 45
+      - id: again
+        if: steps.deployment.outcome == 'failure'
         uses: actions/deploy-pages@v5
