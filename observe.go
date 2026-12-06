@@ -79,6 +79,12 @@ func newRequestID() string {
 
 // identify gives the request its id, before anything else reads it
 func identify(w http.ResponseWriter, r *http.Request, trusted []*net.IPNet) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), requestIDKey{}, nameRequest(w, r, trusted)))
+}
+
+// nameRequest decides the id and writes it on both headers; the caller puts
+// it in the request's context, with whatever else it has to put there
+func nameRequest(w http.ResponseWriter, r *http.Request, trusted []*net.IPNet) string {
 	id := r.Header.Get(requestIDHeader)
 	if !validRequestID(id) || !peerTrusted(r.RemoteAddr, trusted) {
 		id = newRequestID()
@@ -87,7 +93,7 @@ func identify(w http.ResponseWriter, r *http.Request, trusted []*net.IPNet) *htt
 	// it on, and a handler that reads the header finds the same one
 	r.Header.Set(requestIDHeader, id)
 	w.Header().Set(requestIDHeader, id)
-	return r.WithContext(context.WithValue(r.Context(), requestIDKey{}, id))
+	return id
 }
 
 // boolEnv reads a switch with the ParseBool grammar, unset meaning off

@@ -453,23 +453,41 @@ func (c *formCleanup) add(f *multipart.Form) {
 	c.mu.Unlock()
 }
 
+// removeAll deletes what every form collected spilled to disk; nothing to do
+// on a nil collector, which is what a layer inside another's holds
+func (c *formCleanup) removeAll() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, f := range c.forms {
+		f.RemoveAll()
+	}
+}
+
+// collectForms gives a port's outermost layer its collector: the context to
+// copy the request with, and the collector whose removeAll it defers. Nil,
+// and the context as it came, when an outer layer already collects.
+func collectForms(ctx context.Context) (context.Context, *formCleanup) {
+	if _, ok := ctx.Value(formCleanupKey{}).(*formCleanup); ok {
+		return ctx, nil
+	}
+	c := &formCleanup{}
+	return context.WithValue(ctx, formCleanupKey{}, c), c
+}
+
 func withFormCleanup(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, c := collectForms(r.Context())
 		// an outer layer already collects: the request goes on as it is,
 		// since a copy loses what the mux writes on it - r.Pattern, which
 		// the front labels its counters with (found by the e2e)
-		if _, ok := r.Context().Value(formCleanupKey{}).(*formCleanup); ok {
+		if c == nil {
 			next.ServeHTTP(w, r)
 			return
 		}
-		c := &formCleanup{}
-		defer func() {
-			c.mu.Lock()
-			defer c.mu.Unlock()
-			for _, f := range c.forms {
-				f.RemoveAll()
-			}
-		}()
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), formCleanupKey{}, c)))
+		defer c.removeAll()
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }

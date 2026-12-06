@@ -127,11 +127,6 @@ type routeLabel struct{ pattern string }
 
 type routeLabelKey struct{}
 
-func withRouteLabel(r *http.Request) (*http.Request, *routeLabel) {
-	l := &routeLabel{}
-	return r.WithContext(context.WithValue(r.Context(), routeLabelKey{}, l)), l
-}
-
 func labelOf(r *http.Request) *routeLabel {
 	l, _ := r.Context().Value(routeLabelKey{}).(*routeLabel)
 	return l
@@ -184,11 +179,20 @@ func (s *statusWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 // observeRequests wraps the public handler: an id for the request, a label
 // the front sets, a status the writer learns, a duration, and in dev the
 // request line. With the access log on, a record when the request ends
+//
+// It is the outermost layer of the public port, so the collector of spilled
+// upload files is its to hold as well (bind_multipart.go): the three values
+// go into the context together and the request is copied once for them,
+// where each used to copy it for itself - a copy of an http.Request is the
+// larger part of what each cost.
 func observeRequests(m *metrics, dev bool, watch observation, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
-		r = identify(w, r, watch.trusted)
-		r, label := withRouteLabel(r)
+		ctx, forms := collectForms(r.Context())
+		defer forms.removeAll()
+		label := &routeLabel{}
+		ctx = context.WithValue(ctx, requestIDKey{}, nameRequest(w, r, watch.trusted))
+		r = r.WithContext(context.WithValue(ctx, routeLabelKey{}, label))
 		sw := &statusWriter{ResponseWriter: w}
 		inFlight.Add(1)
 		defer inFlight.Add(-1)

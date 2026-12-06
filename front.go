@@ -618,7 +618,9 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 	// authorship, not by path. The counters sit outside the headers, so a
 	// refusal the headers wrapper writes is counted too
 	// deadlines on progress, not on the whole exchange: front_deadlines.go
-	return withFormCleanup(observeRequests(opts.metrics, opts.dev, observation{trusted: opts.trusted, accessLog: opts.access}, opts.security.middleware(progressDeadlines(h))))
+	// observeRequests is the outermost layer, and collects the spilled
+	// upload files of the port as withFormCleanup does on the others
+	return observeRequests(opts.metrics, opts.dev, observation{trusted: opts.trusted, accessLog: opts.access}, opts.security.middleware(progressDeadlines(h)))
 }
 
 // proxyBufferSize is the size ReverseProxy allocates when it has no pool, so

@@ -159,32 +159,63 @@ func securityFromEnv() (*securityConfig, error) {
 	return cfg, nil
 }
 
+// the most headers apply can add: the static ones, hsts, the permissions
+// policy and the csp
+const securityHeadersMax = len(staticSecurity) + 3
+
+// absentHeaders adds a header where the response has none, as
+// `if h.Get(k) == "" { h.Set(k, v) }` does, for keys written here in their
+// canonical form - which Get and Set would otherwise fold again on every
+// response, to find them unchanged. The values of one response share one
+// backing array instead of a slice each: every header is a slice of
+// capacity one, so an Add by whoever comes after reallocates its own and
+// never writes into its neighbour.
+type absentHeaders struct {
+	h      http.Header
+	values []string
+}
+
+func (a *absentHeaders) add(canonicalKey, value string) {
+	if v := a.h[canonicalKey]; len(v) > 0 && v[0] != "" {
+		return
+	}
+	a.set(canonicalKey, value)
+}
+
+func (a *absentHeaders) set(canonicalKey, value string) {
+	if a.values == nil {
+		a.values = make([]string, 0, securityHeadersMax)
+	}
+	a.values = append(a.values, value)
+	n := len(a.values)
+	a.h[canonicalKey] = a.values[n-1 : n : n]
+}
+
 // apply adds what is absent. rfc 9110 §8.3.1: the media type is compared
 // case-insensitively, an action or loader guard may hand back TEXT/HTML.
 func (c *securityConfig) apply(h http.Header) {
 	if c == nil || !c.enabled {
 		return
 	}
+	absent := absentHeaders{h: h}
 	for _, kv := range staticSecurity {
-		if h.Get(kv[0]) == "" {
-			h.Set(kv[0], kv[1])
-		}
+		absent.add(kv[0], kv[1])
 	}
 	// a browser ignores it over plain http, so it is sent only where the
 	// deployment said the cookies are Secure: the first visit over https is
 	// then the last one a downgrade can intercept
-	if c.hsts && h.Get("Strict-Transport-Security") == "" {
-		h.Set("Strict-Transport-Security", c.hstsValue)
+	if c.hsts {
+		absent.add("Strict-Transport-Security", c.hstsValue)
 	}
-	if c.permissions != "" && h.Get("Permissions-Policy") == "" {
-		h.Set("Permissions-Policy", c.permissions)
+	if c.permissions != "" {
+		absent.add("Permissions-Policy", c.permissions)
 	}
 	if c.csp == "" || h.Get("Content-Security-Policy") != "" {
 		return
 	}
 	ct := strings.ToLower(h.Get("Content-Type"))
 	if strings.HasPrefix(ct, "text/html") || strings.HasPrefix(ct, "image/svg+xml") {
-		h.Set("Content-Security-Policy", c.csp)
+		absent.set("Content-Security-Policy", c.csp)
 	}
 }
 

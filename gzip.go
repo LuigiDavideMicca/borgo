@@ -53,13 +53,17 @@ func gzipMiddleware(next http.Handler) http.Handler {
 // speaks only for codings the header did not name (RFC 9110 12.5.3), so an
 // explicit gzip entry decides on its own, and a refusal wins wherever it
 // appears: "gzip, gzip;q=0" is a refusal.
+//
+// The header is walked where it stands: splitting it into slices was four
+// allocations a response between this and the two readers below, for lists
+// that are read once and dropped.
 func acceptsGzip(acceptEncoding string) bool {
 	var gzipYes, gzipNo, starYes, starNo bool
-	for _, part := range strings.Split(acceptEncoding, ",") {
-		params := strings.Split(part, ";")
+	for part := range strings.SplitSeq(acceptEncoding, ",") {
 		// coding names are case-insensitive (RFC 9110): "GZIP" must compress too
-		name := strings.TrimSpace(params[0])
-		refused := refusesCoding(params[1:])
+		name, params, parameterised := strings.Cut(part, ";")
+		name = strings.TrimSpace(name)
+		refused := parameterised && refusesCoding(params)
 		switch {
 		case strings.EqualFold(name, "gzip"):
 			gzipYes, gzipNo = gzipYes || !refused, gzipNo || refused
@@ -80,8 +84,8 @@ func acceptsGzip(acceptEncoding string) bool {
 
 // parameter names are case-insensitive too (RFC 9110 5.6.6): "gzip;Q=0" is a
 // refusal. Every parameter is read: "gzip;q=1;q=0" is a refusal as well.
-func refusesCoding(params []string) bool {
-	for _, param := range params {
+func refusesCoding(params string) bool {
+	for param := range strings.SplitSeq(params, ";") {
 		name, value, ok := strings.Cut(param, "=")
 		if !strings.EqualFold(strings.TrimSpace(name), "q") {
 			continue
@@ -229,7 +233,7 @@ func declaresEventStream(h http.Header) bool {
 			continue
 		}
 		for _, line := range lines {
-			for _, value := range strings.Split(line, ",") {
+			for value := range strings.SplitSeq(line, ",") {
 				mediaType, _, _ := strings.Cut(value, ";")
 				if strings.EqualFold(strings.TrimSpace(mediaType), "text/event-stream") {
 					return true
@@ -423,7 +427,7 @@ func (g *gzipResponseWriter) sendHeader() {
 // the wire, under both spellings). This guard can only repeat itself.
 func varyAcceptEncoding(h http.Header) {
 	for _, line := range h.Values("Vary") {
-		for _, field := range strings.Split(line, ",") {
+		for field := range strings.SplitSeq(line, ",") {
 			field = strings.TrimSpace(field)
 			if field == "*" || strings.EqualFold(field, "Accept-Encoding") {
 				return
