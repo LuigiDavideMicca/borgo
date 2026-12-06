@@ -289,6 +289,11 @@ export function foreignOrigin(req: Request): boolean {
     return true;
   }
   if (!from.host) return true;
+  // the same host over plain http is another origin, and only that direction
+  // is concluded: see foreignOrigin in csrf.go. The front states the scheme
+  // the browser used in X-Forwarded-Proto
+  const secure = (req.headers.get("x-forwarded-proto") ?? "").split(",")[0].trim().toLowerCase() === "https" || new URL(req.url).protocol === "https:";
+  if (from.protocol === "http:" && secure) return true;
   const asked = (req.headers.get("host") ?? new URL(req.url).host).toLowerCase();
   const port = from.protocol === "https:" ? ":443" : from.protocol === "http:" ? ":80" : "";
   const bare = (host: string) => (port && host.endsWith(port) ? host.slice(0, -port.length) : host);

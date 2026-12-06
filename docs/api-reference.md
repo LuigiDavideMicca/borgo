@@ -197,8 +197,8 @@ Both refuse an empty name. Under `borgo start` the cache is in the process the c
 | Export | What it is for | Stability |
 | --- | --- | --- |
 | `redirect(to: string, status = 303)` | Builds a redirect `Response` for a loader, an action or `middleware.ts`. | stable |
-| `languages` (a page export) | New in 1.2. With `revalidate`: the language tags a cached page is written in. One shared copy is kept for each, chosen by the visitor's `Accept-Language` and rendered with that header set to the copy's one tag. | provisional |
-| `notFound()` | New in 1.2. What a loader, a layout's loader or `middleware.ts` returns for an address that matched a route and names nothing: the visitor gets `pages/_404.tsx` with status 404, as for an address no route matches. | provisional |
+| `languages` (a page export) | New in 1.2. With `revalidate`: the language tags a cached page is written in. One shared copy is kept for each, chosen from the visitor's `Accept-Language` and rendered with that header set to that copy's tag. | provisional |
+| `notFound()` | New in 1.2. What a loader, a layout's loader or `middleware.ts` returns for an address that matched a route but names nothing: the visitor gets `pages/_404.tsx` with status 404, as for an address no route matches. | provisional |
 | `navigate(to: string \| URL, options?: { replace?: boolean }): Promise<void>` | Browser only. Goes to a page from code as a clicked link would: props fetched, chunk loaded, history pushed or replaced, nothing reloaded. Where there is no client navigation to take — a page with `hydrate = false`, a static export, another origin — the browser goes there itself. Throws for a destination that is not http(s). | provisional |
 | `revalidate(): Promise<void>` | Browser only. Runs the current page's loader again and renders what it returns in place, keeping scroll and the state of what stays mounted; reloads the page where nothing is hydrated. | provisional |
 | `next(init?)` | What `middleware.ts` returns to let the page through; `init.headers` are added to its response. | stable |

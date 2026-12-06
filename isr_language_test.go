@@ -2,6 +2,7 @@ package borgo
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -32,6 +33,10 @@ func TestNegotiateLanguagePicksAmongThePagesOwn(t *testing.T) {
 		{"*", "en"},                               // anything: the page's first
 		{"it;q=abc, zh", "zh"},                    // a weight that is no number is not a preference
 		{"it;q=7", "en"},                          // nor one out of range
+		{"it;q=NaN, zh;q=0.1", "zh"},              // nor NaN, which is neither below 0 nor above 1
+		{"zh;q=0.2, it;q=nan", "zh"},              // wherever it stands
+		{"it;x=y;q=0.1, zh;q=0.5", "zh"},          // the weight is found among other parameters
+		{"it;q=0.5;x=y, zh;q=0.1", "it"},          // and before them
 		{"<script>,\x00, zh-Hant-TW", "zh"},       // what is no tag matches nothing
 		{strings.Repeat("xx,", 400) + "it", "en"}, // past what is read, nothing is negotiated
 	}
@@ -166,6 +171,49 @@ func TestIsrInvalidationDropsEveryLanguage(t *testing.T) {
 	w, _ := serve(t, i, policy, "/about", "Accept-Language", "it")
 	if w.Header().Get(cacheStateHeader) != "miss" {
 		t.Errorf("after the drop: %q", w.Header().Get(cacheStateHeader))
+	}
+}
+
+// the language is negotiated once, in front of every way the page is
+// answered: a render for one visitor is asked in the same one tag
+func TestInPageLanguageTellsEveryRenderOneTag(t *testing.T) {
+	policy := &isrPolicy{manual: true, languages: []string{"en", "it"}}
+	r := httptest.NewRequest("GET", "/about", nil)
+	r.Header.Set("Accept-Language", "de-DE,de;q=0.9,it;q=0.8")
+	w := httptest.NewRecorder()
+	told := inPageLanguage(w, r, policy)
+	if got := told.Header.Get("Accept-Language"); got != "it" {
+		t.Errorf("the render is told %q, want the one tag negotiated", got)
+	}
+	if r.Header.Get("Accept-Language") != "de-DE,de;q=0.9,it;q=0.8" {
+		t.Error("the visitor's own request was rewritten in place")
+	}
+	if w.Header().Get("Content-Language") != "it" || len(w.Header().Values("Vary")) != 1 {
+		t.Errorf("the answer: %v", w.Header())
+	}
+	// passed on to the cache, which says it again: still said once
+	render, _ := countingRenderer(languagePage)
+	i := newIsr(render, nil, func(string) {})
+	i.handle(w, told, policy)
+	if got := w.Header().Values("Vary"); strings.Count(strings.Join(got, ","), "Accept-Language") != 1 || w.Header().Get("Content-Language") != "it" || w.Body.String() != "<html>asked: [it]</html>" {
+		t.Errorf("after the cache: Vary %q, %v, %q", got, w.Header().Get("Content-Language"), w.Body.String())
+	}
+	// a page in one language: the request as it came, and nothing said
+	plain := httptest.NewRecorder()
+	if same := inPageLanguage(plain, r, &isrPolicy{manual: true}); same != r || len(plain.Header()) != 0 {
+		t.Errorf("a page without languages was touched: %v", plain.Header())
+	}
+}
+
+func TestCacheHostDropsEveryControlByte(t *testing.T) {
+	if got := cacheHost("app.test\x01it\x00/x\x7f\x1f", "http"); got != "app.testitx" {
+		t.Errorf("cacheHost kept a control byte: %q", got)
+	}
+	// so no host can spell the language of a copy
+	r := httptest.NewRequest("GET", "/about", nil)
+	r.Host = "app.test\x01it"
+	if got := keyLanguage(cacheKey(r)); got != "" {
+		t.Errorf("a host chose a language: %q", got)
 	}
 }
 

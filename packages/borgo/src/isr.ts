@@ -56,7 +56,9 @@ export function readIsrPolicy(module: {
       !Array.isArray(languages) ||
       languages.length === 0 ||
       languages.length > MAX_LANGUAGES ||
-      languages.some((tag) => typeof tag !== "string" || safeLang(tag) === null)
+      // 35 bytes and subtags of at most 8: isr.go's languageTag, which is
+      // the side that keys on it
+      languages.some((tag) => typeof tag !== "string" || safeLang(tag) === null || tag.length > 35 || tag.split("-").some((part) => part.length > 8))
     ) {
       return `languages must be an array of 1 to ${MAX_LANGUAGES} language tags such as "en" or "pt-BR", got ${JSON.stringify(languages)}`;
     }

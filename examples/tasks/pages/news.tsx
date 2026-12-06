@@ -19,8 +19,9 @@ export const languages = ["en", "it"];
 
 export async function loader({ api, request }: LoaderContext) {
   const { tasks } = await api("GET /api/tasks");
-  // on a shared render this is "en" or "it"; under `borgo dev`, where
-  // nothing is cached, it is whatever the browser sent
+  // in production this is "en" or "it", whichever way the page is
+  // answered; under `borgo dev`, which has no front in between, it is
+  // whatever the browser sent
   const asked = (request.headers.get("accept-language") ?? "").toLowerCase();
   const language = asked.startsWith("it") ? "it" : "en";
   return { count: (tasks ?? []).length, renderedAt: new Date().toISOString(), language };

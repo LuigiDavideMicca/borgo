@@ -432,6 +432,11 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 			// form post to /api would be refused. Its own render mints one,
 			// and the copy serves it from the next request on (found by the
 			// verifier of phase 5)
+			// a page kept in more than one language is asked for in one of
+			// its own, whichever way it is answered: the cached copy, a
+			// render of the visitor's own, a copy the cache refused. The
+			// loader reads one tag everywhere but under `borgo dev`
+			r = inPageLanguage(w, r, policy)
 			if f.csrf && needsCsrfToken(r) {
 				r = markBypass(r)
 			} else {

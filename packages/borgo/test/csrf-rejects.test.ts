@@ -45,6 +45,10 @@ describe("foreignOrigin", () => {
     ["a host this one is a prefix of", { origin: "http://app.test.evil.example", host: "app.test" }, true],
     ["null: a sandboxed frame", { origin: "null", host: "app.test" }, true],
     ["not an address", { origin: "garbage", host: "app.test" }, true],
+    ["the default port of https", { origin: "https://app.test", host: "app.test:443" }, false],
+    ["the same host without tls, posting to the site with it", { origin: "http://app.test", host: "app.test", "x-forwarded-proto": "https" }, true],
+    ["the https site's own form", { origin: "https://app.test", host: "app.test", "x-forwarded-proto": "https" }, false],
+    ["behind a proxy that ends tls and does not say so", { origin: "https://app.test", host: "app.test", "x-forwarded-proto": "http" }, false],
   ];
   for (const [name, headers, want] of cases) {
     test(name, () => expect(foreignOrigin(from(headers))).toBe(want));

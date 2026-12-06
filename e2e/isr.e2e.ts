@@ -60,6 +60,25 @@ test("a cached page in two languages keeps a copy for each", async ({ request })
   expect(odd).toMatchObject({ state: "hit", stamp: italian.stamp });
 });
 
+// a render for one visitor - here a session whose token has to be issued,
+// which the cache steps aside for - is asked in the same one tag: the page
+// reads one of its own languages whichever way it is answered
+test("a page with languages rendered for one visitor is told the same one tag", async ({ playwright }) => {
+  const alone = await playwright.request.newContext({ baseURL: "http://localhost:3400" });
+  const res = await alone.get("/news", {
+    headers: { Cookie: "borgo_session=not-a-real-one", "Accept-Language": "de-DE,de;q=0.9,it;q=0.8" },
+  });
+  expect(res.status()).toBe(200);
+  const html = await res.text();
+  // not from the cache: this visitor's own render
+  expect(res.headers()["x-borgo-cache"]).toBe("bypass");
+  expect(/<h1 data-testid="newsroom">([^<]+)<\/h1>/.exec(html)?.[1]).toBe("Redazione");
+  expect(/<html[^>]* lang="([^"]+)"/.exec(html)?.[1]).toBe("it");
+  expect(res.headers()["content-language"]).toBe("it");
+  expect((res.headers()["vary"] ?? "").toLowerCase()).toContain("accept-language");
+  await alone.dispose();
+});
+
 const snap = async (res: Res) => {
   expect(res.status()).toBe(200);
   return { state: res.headers()["x-borgo-cache"], stamp: stampOf(await res.text()) };

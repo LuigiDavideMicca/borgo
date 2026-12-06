@@ -184,20 +184,27 @@ func negotiateLanguage(accept string, languages []string) string {
 	}
 	best, bestQ := "", -1.0
 	for _, part := range strings.Split(accept, ",") {
-		tag, params, _ := strings.Cut(part, ";")
-		tag = strings.ToLower(strings.TrimSpace(tag))
+		fields := strings.Split(part, ";")
+		tag := strings.ToLower(strings.TrimSpace(fields[0]))
 		if tag == "" || tag == "*" {
 			continue
 		}
-		q := 1.0
-		if name, value, ok := strings.Cut(strings.TrimSpace(params), "="); ok && strings.TrimSpace(name) == "q" {
-			parsed, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
-			if err != nil || parsed < 0 || parsed > 1 {
+		q, readable := 1.0, true
+		for _, param := range fields[1:] {
+			name, value, ok := strings.Cut(param, "=")
+			if !ok || strings.TrimSpace(name) != "q" {
 				continue
+			}
+			parsed, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+			// not (0 <= parsed <= 1) rather than its two halves: NaN is
+			// neither below 0 nor above 1
+			if err != nil || !(parsed >= 0 && parsed <= 1) {
+				readable = false
+				break
 			}
 			q = parsed
 		}
-		if q == 0 || q <= bestQ {
+		if !readable || q == 0 || q <= bestQ {
 			continue
 		}
 		if match := matchLanguage(tag, languages); match != "" {
@@ -208,6 +215,37 @@ func negotiateLanguage(accept string, languages []string) string {
 		return languages[0]
 	}
 	return best
+}
+
+// inPageLanguage is the request as a page with languages is to see it:
+// Accept-Language is the one tag negotiated for this visitor, and the answer
+// says which. A page without languages gets the request as it came.
+func inPageLanguage(w http.ResponseWriter, r *http.Request, policy *isrPolicy) *http.Request {
+	language := negotiateLanguage(r.Header.Get("Accept-Language"), policy.languages)
+	if language == "" {
+		return r
+	}
+	sayLanguage(w.Header(), language)
+	told := r.Clone(r.Context())
+	told.Header.Set("Accept-Language", language)
+	return told
+}
+
+// sayLanguage marks an answer as one of several: for a cache further out,
+// this address has more than one. Said once however many hands it passes.
+func sayLanguage(h http.Header, language string) {
+	if language == "" {
+		return
+	}
+	h.Set("Content-Language", language)
+	for _, line := range h.Values("Vary") {
+		for _, field := range strings.Split(line, ",") {
+			if field = strings.TrimSpace(field); field == "*" || strings.EqualFold(field, "Accept-Language") {
+				return
+			}
+		}
+	}
+	h.Add("Vary", "Accept-Language")
 }
 
 // matchLanguage: the tag itself, or else the page's first tag of the same
@@ -533,7 +571,8 @@ func cacheHost(host, scheme string) string {
 		host = strings.TrimSuffix(host, ":80")
 	}
 	return strings.Map(func(r rune) rune {
-		if r == 0 || r == '/' || r == '?' || r == '#' {
+		// every control byte, the two separators of a key among them
+		if r < 0x20 || r == 0x7f || r == '/' || r == '?' || r == '#' {
 			return -1
 		}
 		return r
@@ -799,11 +838,7 @@ func (i *isr) handle(w http.ResponseWriter, r *http.Request, policy *isrPolicy) 
 	// browser asks for, among the languages the page declared and no others
 	language := negotiateLanguage(r.Header.Get("Accept-Language"), policy.languages)
 	key := languageKey(cacheKey(r), language)
-	if language != "" {
-		// for a cache further out: this address has more than one answer
-		w.Header().Add("Vary", "Accept-Language")
-		w.Header().Set("Content-Language", language)
-	}
+	sayLanguage(w.Header(), language)
 	now := i.now()
 
 	i.mu.Lock()

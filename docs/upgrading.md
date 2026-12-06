@@ -20,18 +20,19 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 A minor under the [stability policy](api-stability.md). One thing an app can notice without asking for it:
 
-### The csrf cookie is issued when a page has a use for it
+### The CSRF cookie is issued to a browser that has a use for it
 
-Until 1.1 every page rendered for one visitor set `borgo_csrf`, the 404 page included. From 1.2 it is set with a document that renders a `<CsrfField />`, for a browser that holds a session, and by the browser itself when `apiFetch` first makes an unsafe call. A site without forms sets no cookie.
+Before 1.2 every page rendered for one visitor set `borgo_csrf`, the 404 page included. From 1.2 it is set with a document that renders a `<CsrfField />`, to a browser that holds a session, and by the browser itself the first time `apiFetch` or `api()` makes an unsafe call or a form is reached by a client navigation. A site without forms sets no cookie.
 
-What replaces the cookie for the visitor who holds none is [a check of the request's origin](security.md#a-form-from-another-origin): a form posted from another origin is refused with `403` on page routes and on `/api`, by the browser's own headers.
+What replaces the cookie for the visitor who holds none is [a check of the request's origin](security.md#a-form-from-another-origin): a form posted from another origin is refused with `403` on page routes and on `/api`, judged by the browser's own headers.
 
 What to check:
 
 - **Code that reads the cookie by hand.** `csrfCookieValue(document.cookie)` may now be empty on a page that rendered no `<CsrfField />`. `apiFetch` and `api()` issue the token when it is missing; a hand-rolled `fetch` that needs it should go through `apiFetch`.
-- **A form another site posts to you.** An identity provider's `form_post` response or a payment page's return is refused, where before it was refused only for a browser that held the cookie. Receive it on a `GET`.
-- **A proxy that rewrites `Host`.** Over plain http the check compares `Origin` with the host asked for: a proxy that passes another `Host` to the app makes the app's own forms look foreign. Over https the browser's `Sec-Fetch-Site` decides first and the proxy does not matter. `borgo deploy init` writes proxies that keep the host.
-- **A test that asserted the cookie** on a page without a form.
+- **A form another site posts to you.** An identity provider's `form_post` response or a payment page's return is refused, where before it was refused only for a browser that held the cookie. [The security guide](security.md#a-form-from-another-origin) lists the ways around it; the simplest is to have the third party return with a `GET`.
+- **A proxy that rewrites `Host`.** Over plain http the check compares `Origin` with the host asked for: a proxy that passes another `Host` to the app makes the app's own forms look foreign. Over https a current browser's `Sec-Fetch-Site` decides first and the proxy does not matter; Safari before 16.4 does not send it and falls back to the comparison. `borgo deploy init` writes proxies that keep the host.
+- **A form without a `<CsrfField />`.** It used to be refused after the first page view, cookie in hand. It now works for a visitor with no token and no session and is refused once they have either: add the field.
+- **A test that asserted the cookie** on a page without a form. It now fails.
 
 ## 1.1
 

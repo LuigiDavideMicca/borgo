@@ -68,7 +68,7 @@ BORGO_CSP="default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancesto
 
 ## CSRF protection
 
-One double-submit token, echoed back in two different places — because the two request shapes borgo serves have nothing in common. There is a single `borgo_csrf` cookie, and from 1.2 it is issued to a browser that has a use for it, not to every visitor of every page: with a document that renders a `<CsrfField />`, to a browser that holds a session, and by the browser itself the first time `apiFetch` makes an unsafe call or a form is reached by a client navigation. A site of pages nobody posts from sets no cookie at all. A page with `revalidate`, whose copy is shared, carries none either: a token frozen into a copy served to everyone would match nobody's cookie. This is the whole scope of what is then demanded back:
+One double-submit token, echoed back in two different places — because the two request shapes borgo serves have nothing in common. There is a single `borgo_csrf` cookie, and from 1.2 it is issued to a browser that has a use for it, not to every visitor of every page: with a document that renders a `<CsrfField />`, to a browser that holds a session, and by the browser itself the first time `apiFetch` or `api()` makes an unsafe call or a form is reached by a client navigation. A site of pages nobody posts from sets no cookie at all. A page with `revalidate`, whose copy is shared, carries none either: a token frozen into a copy served to everyone would match nobody's cookie. This is the whole scope of what is then demanded back:
 
 | Request | What must echo the token | Who attaches it |
 | --- | --- | --- |
@@ -76,7 +76,7 @@ One double-submit token, echoed back in two different places — because the two
 | `POST`, `PUT`, `PATCH` or `DELETE` to an `/api/*` route | the `X-CSRF-Token` request header | `apiFetch` |
 | `GET`, `HEAD`, `OPTIONS` — anywhere | nothing. Safe methods are never checked | — |
 
-Under the token there is a second check that needs no cookie: [a form posted from another origin is refused](#a-form-from-another-origin) by what the browser itself says of who posted it.
+Before the token check there is another, which needs no cookie: [a form posted from another origin is refused](#a-form-from-another-origin) on what the browser itself says about who posted it.
 
 Both checks run **before** your code does. The `/api` one reads no body at all: it compares a cookie with a header, and a rejected call never reaches your handler. The form one has to read the body, since the token is a field of it — after the `BORGO_MAX_BODY` cap has been applied — and a rejected form never reaches its action. Both answer `403`.
 
@@ -124,18 +124,23 @@ Everything else about it is `fetch`: same arguments, same return, safe methods p
 
 ### A form from another origin
 
-The token protects a browser that holds one. A visitor who has only read pages without forms holds none, and before 1.2 would have been issued one anyway, for this case alone: a page on another site posting a sign-in form into their browser, to sign them into an account that is not theirs.
+The token protects a browser that holds one. A visitor who has only read pages without forms holds none, and before 1.2 would have been issued one anyway, for this case alone: a page on another site posting a sign-in form through their browser, to sign them into an account that is not theirs.
 
-That case is closed without a cookie. A browser states who made a request in headers no page can set or change: `Sec-Fetch-Site`, sent over https and to `localhost`, and `Origin`, sent with every cross-origin post. borgo reads them on both paths before it looks for a token:
+That case is closed without a cookie. A browser states who made a request in headers no page can set or change: `Sec-Fetch-Site`, sent over https and to `localhost`, and `Origin`, sent with every cross-origin post. borgo reads them on page routes and on `/api` before it looks for a token:
 
-- `Sec-Fetch-Site: same-origin` or `none`: the page's own form, or an address typed in. Let through, to the token check.
+- `Sec-Fetch-Site: same-origin` or `none`: the page's own form, or an address typed in. Passed on to the token check.
 - `Sec-Fetch-Site` with any other value, `cross-site` and `same-site` (a sibling subdomain) alike: refused with `403`.
 - No `Sec-Fetch-Site`, as over plain http: the `Origin` must be the host that was asked for, or the request is refused. `Origin: null`, which a sandboxed frame sends, is refused.
+- The same host over plain `http`, posting to the site over `https`: refused. Anyone on the network can write that page.
 - Neither header: not a browser, and nothing is concluded. `curl` and a server-to-server caller are untouched.
+
+What is left open is narrow and worth knowing: a browser old enough to send neither header with a form post (no current browser does) is not told apart from `curl`, so a visitor using such a browser who holds no token is covered by `SameSite=Lax` alone, which does not stop a sibling subdomain. A form with a `<CsrfField />` is not in that case: the page that showed it issued the token.
 
 On `/api` this applies to what a form can send without a preflight, a `POST` of `multipart/form-data`, `application/x-www-form-urlencoded`, `text/plain` or no type; a JSON call from another origin is the preflight's to refuse, as before. On a page route it applies to every post.
 
-One consequence to know: a third party that answers by having the browser post a form to you, an identity provider's `form_post` or a payment page's return, is a form from another origin. Receive it on a `GET`, or behind a route of your own in front of the app; `BORGO_CSRF=0` switches off this check together with the token's.
+A form on a page route still needs its `<CsrfField />`. Without one it works for a visitor who holds neither a token nor a session, and is refused from the moment they hold either, which is easy to miss in a test that never signs in.
+
+One consequence to know: a third party that answers by having the browser post a form to you, an identity provider's `form_post` or a payment page's return, is a form from another origin. Have the third party return with a `GET` instead, or receive its post on a route of your own in front of the app; `BORGO_CSRF=0` switches off this check together with the token's.
 
 ### What arms the check, and what stays untouched
 

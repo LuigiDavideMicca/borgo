@@ -1,6 +1,7 @@
 package borgo
 
 import (
+	"context"
 	"net/http/httptest"
 	"testing"
 )
@@ -56,7 +57,7 @@ func TestApiCsrfRejectsMirrorsTheFrontServer(t *testing.T) {
 }
 
 // under the token: what the browser says of who made the request. The
-// same table as foreignOrigin's in csrf-rejects.test.ts
+// verdicts of foreignOrigin in csrf-rejects.test.ts, on the same cases
 func TestForeignOriginReadsTheBrowsersWord(t *testing.T) {
 	cases := []struct {
 		name, site, origin, host string
@@ -71,7 +72,8 @@ func TestForeignOriginReadsTheBrowsersWord(t *testing.T) {
 		{"Sec-Fetch-Site decides before Origin", "same-origin", "https://evil.test", "app.test", false},
 		{"same origin by Origin", "", "http://app.test", "app.test", false},
 		{"the default port written out", "", "http://app.test:80", "app.test", false},
-		{"the default port on the host's side", "", "https://app.test", "app.test:443", false},
+		{"the default port on the host's side", "", "http://app.test", "app.test:80", false},
+		{"the default port of https", "", "https://app.test", "app.test:443", false},
 		{"case is not a difference", "", "http://APP.test", "app.TEST", false},
 		{"another host", "", "http://evil.test", "app.test", true},
 		{"another port", "", "http://app.test:8080", "app.test", true},
@@ -130,6 +132,31 @@ func TestApiCsrfRejectsAFormAnotherOriginPosted(t *testing.T) {
 		if got := apiCsrfRejects(r); got != c.want {
 			t.Errorf("%s: rejects=%v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// the same host over plain http is another origin: whoever is on the
+// network writes that page. Only that direction is concluded
+func TestForeignOriginRefusesTheSameHostWithoutTls(t *testing.T) {
+	over := func(scheme, origin string) bool {
+		r := httptest.NewRequest("POST", "/api/x", nil)
+		r.Host = "app.test"
+		r.Header.Set("Origin", origin)
+		return foreignOrigin(r.WithContext(context.WithValue(r.Context(), schemeKey{}, scheme)))
+	}
+	if !over("https", "http://app.test") {
+		t.Error("an http page posting to the https site was read as the site's own")
+	}
+	if over("https", "https://app.test") {
+		t.Error("the https site's own form was refused")
+	}
+	// a proxy that ends tls without saying so: this side believes http of
+	// a page that was https, and it is the app's own form
+	if over("http", "https://app.test") {
+		t.Error("behind a proxy that ends tls the app's own form was refused")
+	}
+	if over("http", "http://app.test") {
+		t.Error("the http site's own form was refused")
 	}
 }
 

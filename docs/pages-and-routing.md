@@ -62,7 +62,7 @@ export async function loader({ api }: LoaderContext) {
 }
 ```
 
-`notFound()` is the answer for an address that has the shape of a route and names nothing: `/tasks/[id]` asked for a task that is not there.
+`notFound()` is the answer for an address that matched a route but names nothing: `/tasks/[id]` asked for a task that is not there.
 
 ```tsx
 import { ApiError, notFound, type LoaderContext } from "borgo-framework";
@@ -77,7 +77,7 @@ export async function loader({ api, params }: LoaderContext) {
 }
 ```
 
-The visitor gets [`pages/_404.tsx`](#error-pages) with status 404, exactly as for an address no route matches, and the page's component is never rendered with half its props. A client navigation that lands there is handed to the browser, which loads the 404 page at that address. Cookies set before the loader gave up are kept. A layout's loader and `middleware.ts` may return it too. Without a `_404.tsx` the answer is a plain-text 404. A page cached with `revalidate` that says `notFound()` is not stored: only a 200 is.
+The visitor gets [`pages/_404.tsx`](#error-pages) with status 404, exactly as for an address no route matches, and the page's component is never rendered with half its props. A client navigation that lands there is handed to the browser, which loads the 404 page at that address. Cookies set before the loader gave up are kept. A layout's loader and `middleware.ts` may return it too. Without a `_404.tsx` the answer is a plain-text 404. A page cached with `revalidate` whose loader returns `notFound()` is not stored: only a 200 is.
 
 This works identically on a full page load and on a client-side navigation: the runtime receives the redirect as data and follows it as a client navigation, so the guard cannot be bypassed by arriving through a link. It guards the loader only: a `POST` to the page runs its action with no loader in front of it. To guard every door of a page at once - document, props and action - use [`middleware.ts`](middleware-and-authorization.md). See [auth and sessions](auth-and-sessions.md) for the full pattern.
 
@@ -342,23 +342,25 @@ export const revalidate = 300;
 export const languages = ["en", "it", "pt-BR"];
 
 export async function loader({ request }: LoaderContext) {
-  // on a shared render this is exactly one of the tags above
-  const language = request.headers.get("accept-language") ?? "en";
+  // in production this is exactly one of the tags above; `borgo dev`
+  // passes on what the browser sent, so only the start is read here
+  const asked = (request.headers.get("accept-language") ?? "").toLowerCase();
+  const language = ["it", "pt-br"].find((tag) => asked.startsWith(tag.slice(0, 2))) ?? "en";
   return { language };
 }
 
 export const head = ({ language }: { language: string }): Head => ({ title: "About", lang: language });
 ```
 
-The front chooses the copy from the visitor's `Accept-Language`: the tag itself, or else the page's tag of the same language (`pt` and `pt-PT` are served `pt-BR` when that is the Portuguese the page has), by the browser's order of preference, and the first tag of the list when it asks for none of them. The render of each copy is still a render as nobody, told one thing more: `Accept-Language` set to that copy's tag, one of the page's own strings and never the visitor's header. The answer carries `Content-Language` and `Vary: Accept-Language`. `borgo.Revalidate` and `borgo.RevalidateTag` drop every language of a page together.
+The front chooses the copy from the visitor's `Accept-Language`: the tag itself, or else the page's tag of the same language (`pt` and `pt-PT` are served `pt-BR` when that is the Portuguese the page has), by the browser's order of preference, and the first tag in `languages` when the browser asks for none of them. The render of each copy is still a render as nobody, told one thing more: `Accept-Language` set to that copy's tag, one of the page's own strings and never the visitor's header. The loader reads the same single tag when the page is rendered for one visitor instead: a signed-in visitor whose token has to be issued, or a render the cache refused to share. Either way the answer carries `Content-Language` and `Vary: Accept-Language`. `borgo.Revalidate` and `borgo.RevalidateTag` drop every language of a page together.
 
-What it does not know is a choice kept somewhere else: a language a signed-in visitor picked in their settings is in their session, and a shared copy is rendered without one. A page that must follow that choice is not a page to share.
+What the cache does not know is a choice kept somewhere else: a language a signed-in visitor picked in their settings is in their session, and a shared copy is rendered without one. A page that must follow that choice is not a page to share.
 
 In development every request renders fresh — the cache would fight the reload the dev channel just asked for. `borgo export` skips a `revalidate` page by name: a frozen file would honour neither the clock nor an invalidation, so the page asked for a server. Cached copies also survive a restart: they persist under `.borgo/cache/html`, keyed to the build that rendered them - each `borgo build` is a new key, so a source change served without one keeps the old copies. [Performance](performance.md#cached-pages-incremental-regeneration) has the mechanism end to end; the `tasks` example's `/news` page and its `api/tasks.go` handlers are the working pair.
 
 ## Error pages
 
-- `pages/_404.tsx` renders unmatched routes with status 404, and the routes whose loader returned [`notFound()`](#a-loader-can-answer-instead-of-returning-props).
+- `pages/_404.tsx` renders unmatched routes, and routes whose loader returned [`notFound()`](#a-loader-can-answer-instead-of-returning-props), with status 404.
 - `pages/_500.tsx` renders server errors in production with status 500, without leaking the error.
 
 Both go through the normal layout chain, and both may have loaders. In development an SSR error renders as a readable overlay instead of `_500`, and the client runtime surfaces uncaught errors and unhandled rejections in the browser. If `_500` itself throws, the response degrades to a plain text 500 rather than a loop.

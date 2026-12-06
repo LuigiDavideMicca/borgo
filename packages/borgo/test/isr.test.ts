@@ -58,7 +58,9 @@ describe("readIsrPolicy: languages", () => {
   });
 
   test("what is not a list of language tags is refused by name, not cached under a guess", () => {
-    for (const languages of ["en", [], [""], ["en", 3], ["en_US"], ["en us"], ['"><script>'], ["it\u0001en"], Array.from({ length: 65 }, () => "en")]) {
+    // the last two pass a tag's grammar and are longer than the front keys on
+    const long = [["en-" + "abcdefgh-".repeat(4) + "x"], ["en-abcdefghi"]];
+    for (const languages of ["en", [], [""], ["en", 3], ["en_US"], ["en us"], ['"><script>'], ["it\u0001en"], Array.from({ length: 65 }, () => "en"), ...long]) {
       const read = readIsrPolicy({ revalidate: 60, languages });
       expect(typeof read, JSON.stringify(languages)?.slice(0, 40)).toBe("string");
       expect(read as string).toContain("languages must be");

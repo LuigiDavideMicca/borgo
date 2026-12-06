@@ -749,7 +749,10 @@ export async function serve({
       let response: Response;
       try {
         response = await handle(req, url);
-        if (response.headers.has(NOT_FOUND_HEADER)) {
+        // notFound() is a 404 with the mark: an answer of another status
+        // passed on from somewhere else, which happens to carry the header,
+        // is not one
+        if (response.headers.has(NOT_FOUND_HEADER) && response.status === 404) {
           // the copy the go front may share is asked for as one: its 404 is
           // rendered like it, for no visitor in particular
           const shared = Boolean(render) && req.headers.get(SHARED_RENDER_HEADER) === "1";
@@ -788,6 +791,13 @@ export async function serve({
             response = new Response("internal server error", { status: 500 });
           }
         }
+      }
+      // the mark is this process's own word to itself: whatever still carries
+      // it here - the error page's loader saying notFound(), an answer passed
+      // on from elsewhere - goes out without it
+      if (response.headers.has(NOT_FOUND_HEADER)) {
+        response = new Response(response.body, response);
+        response.headers.delete(NOT_FOUND_HEADER);
       }
       // authorship, not path: a path test for /api would also exempt every answer
       // borgo wrote on it (the 403 above, the 502, the 504), which went out bare.

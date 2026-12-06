@@ -152,6 +152,13 @@ func foreignOrigin(r *http.Request) bool {
 		// "null" among them: a sandboxed frame, a redirect across origins
 		return true
 	}
+	// the same host over plain http is another origin: whoever sits on the
+	// network writes that page. Only this direction is concluded - a proxy
+	// that ends tls and does not say so leaves this side believing http of
+	// a page that was https, and that is the app's own form
+	if strings.EqualFold(u.Scheme, "http") && requestScheme(r) == "https" {
+		return true
+	}
 	return !strings.EqualFold(withoutDefaultPort(u.Host, u.Scheme), withoutDefaultPort(r.Host, u.Scheme))
 }
 
