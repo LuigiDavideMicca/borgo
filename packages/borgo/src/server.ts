@@ -500,9 +500,13 @@ export async function serve({
   // serving paths, so one url cannot be pinned by one and revalidated by the
   // other; read in dev too, where an unseen chunk name simply revalidates
   const buildOutputs = readBuildOutputs();
-  const assetIndex: Map<string, AssetInfo> = dev
-    ? new Map()
-    : buildAssetIndex("public", undefined, buildOutputs);
+  // not behind the go front, which is the only place this process runs:
+  // public/ is the front's alone and it builds an index of its own
+  // (static.go), so the walk of public/ here - a stat and a content type per
+  // file, at every boot - filled a map whose one reader is the branch of
+  // handle that render mode never enters
+  const assetIndex: Map<string, AssetInfo> =
+    dev || render ? new Map() : buildAssetIndex("public", undefined, buildOutputs);
 
   const sendJson = (req: Request, value: unknown, init?: ResponseInit) => {
     const clean = redactJsonValue(value, pathNeedles, () =>
