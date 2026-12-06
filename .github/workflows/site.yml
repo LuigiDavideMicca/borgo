@@ -1,0 +1,97 @@
+name: site
+
+# borgo.luigimicca.com, a borgo app in site/, built on the published packages.
+# Its pages are made from docs/, the changelog and the newest benchmark run,
+# so a change to any of those is a change to the site.
+on:
+  push:
+    branches: [main]
+    paths: ["site/**", "docs/**", "bench/results/**", "packages/borgo/CHANGELOG.md", "packages/borgo/package.json", ".github/workflows/site.yml"]
+  pull_request:
+    paths: ["site/**", "docs/**", "bench/results/**", "packages/borgo/CHANGELOG.md", "packages/borgo/package.json", ".github/workflows/site.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: site-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: site/go.mod
+
+      - run: bun install --frozen-lockfile
+
+      # the generator fails on a link in the docs that leads nowhere, and the
+      # tests on one written by hand in a page
+      - name: content, and every link into it
+        run: |
+          bun scripts/content.ts
+          bun test scripts
+
+      - run: bun run build
+      - run: bunx tsc --noEmit -p .
+      - name: go
+        run: |
+          test -z "$(gofmt -l api main.go)"
+          go vet ./...
+
+  # What people are served is the image, and the image holds only what the
+  # Dockerfile leaves in it. It is built, started and asked for its pages
+  # before it is pushed anywhere.
+  image:
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v3
+      - name: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: site/Dockerfile
+          load: true
+          tags: borgo-site:ci
+          build-args: VERSION=${{ github.sha }}
+          cache-from: type=gha,scope=site
+          cache-to: type=gha,scope=site,mode=max
+
+      - name: the image serves its pages
+        run: |
+          docker run -d --name site -p 127.0.0.1:3900:3000 borgo-site:ci
+          for i in $(seq 1 60); do curl -fs http://127.0.0.1:3900/readyz > /dev/null && break; sleep 1; done
+          curl -fsS http://127.0.0.1:3900/readyz
+          for page in / /docs /docs/getting-started /docs/api-reference /showcase /benchmarks /changelog /sitemap.xml /search.json /robots.txt /og.png /favicon.svg /api/status; do
+            curl -fsS -o /dev/null "http://127.0.0.1:3900$page" || { echo "::error::$page did not answer"; exit 1; }
+          done
+          curl -fsS http://127.0.0.1:3900/docs/getting-started | grep -q '<h1>Getting started'
+          # a page that is not there is a 404 with the site's own page, and a
+          # form got wrong is a 422 that names the field
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3900/nothing-here)" = 404
+          curl -s -X POST -H 'Content-Type: application/json' -d '{"name":"","from":"here"}' http://127.0.0.1:3900/api/greet | grep -q '"name":"the gatekeeper needs a name"'
+      - if: failure()
+        run: docker logs site 2>&1 | tail -n 100 || true
+
+      - name: push
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          image=ghcr.io/luigidavidemicca/borgo-site
+          docker tag borgo-site:ci "$image:latest"
+          docker tag borgo-site:ci "$image:${{ github.sha }}"
+          docker push "$image:latest"
+          docker push "$image:${{ github.sha }}"
