@@ -199,6 +199,11 @@ export function splitLayoutData(props: Record<string, unknown>): {
 
 type Loaded = Record<string, unknown> | Response;
 
+// What notFound() marks its answer with. The server reads it on the way out
+// and answers with the app's own 404 page in its place: the header itself
+// never leaves the process.
+export const NOT_FOUND_HEADER = "X-Borgo-Not-Found";
+
 // a page's own answer, without a key of the layouts' name
 function ownProps(loaded: Loaded | null | undefined): Loaded {
   if (loaded instanceof Response) return loaded;

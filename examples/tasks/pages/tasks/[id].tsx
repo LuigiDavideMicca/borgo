@@ -1,31 +1,21 @@
-import { ApiError, type Head, type LoaderContext } from "borgo-framework";
+import { ApiError, notFound, type Head, type LoaderContext } from "borgo-framework";
 import type { Task } from "@/.borgo/api-types";
 
-export const head = (props: Record<string, unknown>): Head => {
-  const task = props.task as Task | null;
-  return { title: task ? `${task.title} · borgo tasks` : "Not found · borgo tasks" };
-};
+export const head = (props: { task: Task }): Head => ({ title: `${props.task.title} · borgo tasks` });
 
 export async function loader({ params, api }: LoaderContext) {
   try {
     const { task } = await api("GET /api/tasks/{id}", { params: { id: params.id } });
     return { task };
   } catch (error) {
-    if (error instanceof ApiError && error.status === 404) return { task: null };
+    // the address has the shape of a task's and names none: the visitor gets
+    // pages/_404.tsx and a 404, as for an address no route matches
+    if (error instanceof ApiError && error.status === 404) return notFound();
     throw error;
   }
 }
 
-export default function TaskDetail({ task }: { task: Task | null }) {
-  if (!task) {
-    return (
-      <main>
-        <h1>Task not found</h1>
-        <a href="/">Back home</a>
-      </main>
-    );
-  }
-
+export default function TaskDetail({ task }: { task: Task }) {
   return (
     <main>
       <h1>{task.title}</h1>

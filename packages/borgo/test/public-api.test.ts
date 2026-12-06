@@ -43,6 +43,8 @@ const ROOT_VALUES = [
   "navigate",
   // 0.30: what middleware.ts returns, beside redirect
   "next",
+  // 1.2: a loader's answer for an address that names nothing
+  "notFound",
   // 1.1: told of what fails in the browser
   "onClientError",
   "onServerError",

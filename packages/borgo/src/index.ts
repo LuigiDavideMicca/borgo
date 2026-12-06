@@ -16,6 +16,7 @@ export type {
   Route,
 } from "./router";
 export { ApiError } from "./api";
+import { NOT_FOUND_HEADER } from "./router";
 import { makeApiClient, type ApiClient, type ApiOptions } from "./api";
 // what a //borgo:export call throws when the Go function returned an error
 export { GoError } from "./go-call";
@@ -31,6 +32,13 @@ export interface ApiRoutes {}
 
 export const redirect = (to: string, status = 303) =>
   new Response(null, { status, headers: { Location: to } });
+
+// What a loader returns when the address matched a route and names nothing
+// after all: /docs/[slug] asked for a slug there is no page for. The visitor
+// gets pages/_404.tsx with a 404, as for an address no route matches; a
+// client navigation is handed to the browser, which loads that page.
+// Returned from a layout's loader or from middleware.ts it says the same.
+export const notFound = () => new Response(null, { status: 404, headers: { [NOT_FOUND_HEADER]: "1" } });
 
 // the go process relays {topic, event, data} between subscribers of a topic;
 // go pushes into the same topics via borgo.Push. "__count" is built in.

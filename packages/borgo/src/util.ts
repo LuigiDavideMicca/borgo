@@ -9,6 +9,7 @@ import { CSRF_FIELD, csrfCookieValue } from "./index";
 import { CSRF_COOKIE } from "./internal";
 import { withCsrf } from "./internal";
 import {
+  NOT_FOUND_HEADER,
   guardRoute,
   loadRoute,
   resolveHead,
@@ -808,6 +809,40 @@ export function withCookies(res: Response, cookies: string[]): Response {
   const headers = new Headers(res.headers);
   for (const c of cookies) headers.append("Set-Cookie", c);
   return new Response(res.body, { status: res.status, headers });
+}
+
+// The answer to a request one of whose doors said notFound(): a loader, a
+// layout's loader, middleware.ts. Each door of a page gets what an address
+// that matches no route gets there - the props a client navigation fetches
+// are told so and the browser loads the page whole, the document is the
+// app's 404 page. A form posted from a page in the browser has no page to
+// swap in: it is answered plainly, and the runtime reloads into the 404.
+// Cookies the door set on the way are kept: a loader that signed somebody
+// out before finding nothing has still signed them out.
+export async function answerNotFound(
+  req: Request,
+  url: URL,
+  said: Response,
+  doors: {
+    // the app's _404 rendered with these cookies, or null without one
+    page: ((cookies: string[]) => Promise<Response>) | null;
+    sendJson: (req: Request, value: unknown, init?: ResponseInit) => Response;
+  },
+): Promise<Response> {
+  const cookies = said.headers.getSetCookie();
+  void said.body?.cancel().catch(() => {});
+  const noStore = { "Cache-Control": "private, no-store" };
+  if (url.searchParams.get("__borgo") === "props") {
+    return withCookies(doors.sendJson(req, { notFound: true }, { status: 404, headers: noStore }), cookies);
+  }
+  const fromRuntime = req.method === "POST" && req.headers.get("x-borgo-action") === "1";
+  if (doors.page && !fromRuntime) {
+    const page = await doors.page(cookies);
+    // a 404 page whose own loader says notFound() has nothing left to say it with
+    if (!page.headers.has(NOT_FOUND_HEADER)) return page;
+    void page.body?.cancel().catch(() => {});
+  }
+  return withCookies(new Response("not found", { status: 404, headers: noStore }), cookies);
 }
 
 // dev client for a zero-js page: css swaps in place, anything else reloads.

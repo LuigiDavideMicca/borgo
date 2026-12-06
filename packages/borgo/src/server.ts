@@ -26,8 +26,9 @@ import { appEnvMetas, envRefusal } from "./env-app";
 import { RENDER_ERRORED_HEADER, isrPolicyTable } from "./isr";
 import { overlayHtml } from "./overlay";
 import { answerForDoor, decidePage, resolvePageMiddleware } from "./page-middleware";
-import { canonicalPath, makeRouteBoundary, matchRoute, safeDecode, splitLayoutData, type Route } from "./router";
+import { NOT_FOUND_HEADER, canonicalPath, makeRouteBoundary, matchRoute, safeDecode, splitLayoutData, type Route } from "./router";
 import {
+  answerNotFound,
   csrfRejects,
   forwardedClient,
   requestApiClient,
@@ -748,6 +749,15 @@ export async function serve({
       let response: Response;
       try {
         response = await handle(req, url);
+        if (response.headers.has(NOT_FOUND_HEADER)) {
+          // the copy the go front may share is asked for as one: its 404 is
+          // rendered like it, for no visitor in particular
+          const shared = Boolean(render) && req.headers.get(SHARED_RENDER_HEADER) === "1";
+          response = await answerNotFound(req, url, response, {
+            page: notFound ? (cookies) => renderPage(req, notFound, {}, 404, undefined, cookies, shared) : null,
+            sendJson,
+          });
+        }
         const added = middlewareHeaders.get(req);
         if (added) {
           response = new Response(response.body, response);

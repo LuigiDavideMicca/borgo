@@ -62,6 +62,23 @@ export async function loader({ api }: LoaderContext) {
 }
 ```
 
+`notFound()` is the answer for an address that has the shape of a route and names nothing: `/tasks/[id]` asked for a task that is not there.
+
+```tsx
+import { ApiError, notFound, type LoaderContext } from "borgo-framework";
+
+export async function loader({ api, params }: LoaderContext) {
+  try {
+    return await api("GET /api/tasks/{id}", { params: { id: params.id } });
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return notFound();
+    throw error;
+  }
+}
+```
+
+The visitor gets [`pages/_404.tsx`](#error-pages) with status 404, exactly as for an address no route matches, and the page's component is never rendered with half its props. A client navigation that lands there is handed to the browser, which loads the 404 page at that address. Cookies set before the loader gave up are kept. A layout's loader and `middleware.ts` may return it too. Without a `_404.tsx` the answer is a plain-text 404. A page cached with `revalidate` that says `notFound()` is not stored: only a 200 is.
+
 This works identically on a full page load and on a client-side navigation: the runtime receives the redirect as data and follows it as a client navigation, so the guard cannot be bypassed by arriving through a link. It guards the loader only: a `POST` to the page runs its action with no loader in front of it. To guard every door of a page at once - document, props and action - use [`middleware.ts`](middleware-and-authorization.md). See [auth and sessions](auth-and-sessions.md) for the full pattern.
 
 ## Layouts
@@ -320,7 +337,7 @@ In development every request renders fresh — the cache would fight the reload 
 
 ## Error pages
 
-- `pages/_404.tsx` renders unmatched routes with status 404.
+- `pages/_404.tsx` renders unmatched routes with status 404, and the routes whose loader returned [`notFound()`](#a-loader-can-answer-instead-of-returning-props).
 - `pages/_500.tsx` renders server errors in production with status 500, without leaking the error.
 
 Both go through the normal layout chain, and both may have loaders. In development an SSR error renders as a readable overlay instead of `_500`, and the client runtime surfaces uncaught errors and unhandled rejections in the browser. If `_500` itself throws, the response degrades to a plain text 500 rather than a loop.
