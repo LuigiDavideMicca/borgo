@@ -1,6 +1,6 @@
 import { AUTHOR, AUTHOR_SITE, REPO, seo } from "@/lib/site";
 
-const WORDS = "What borgo.luigimicca.com keeps about a visit: no cookie for reading, no analytics script, and an access log with shortened addresses, kept for about a month.";
+const WORDS = "What borgo.luigimicca.com keeps about a visit: no cookies for reading, no analytics script, and an access log with shortened IP addresses, kept for about a month.";
 
 export const head = () => seo("/privacy", "Privacy", WORDS);
 export const hydrate = false;
@@ -21,9 +21,9 @@ export default function Privacy() {
         <h2>What it does not do</h2>
         <ul>
           <li>
-            <strong>No cookie for reading.</strong> No page sets one, the 404 page included. There is one exception, and you choose it: sending the form at the
-            gate on the home page makes your browser keep <code>borgo_csrf</code>, a random value the framework uses to tell this site's own forms from
-            forged ones. It says nothing about you, is not written to the log, and ends when you close the browser.
+            <strong>No cookie for reading.</strong> No page sets one, not even the 404 page. There is one exception, and it is your choice: submitting the form
+            in the gate section of the home page makes your browser keep <code>borgo_csrf</code>, a random value the framework uses to tell this site's
+            own forms from forged ones. It says nothing about you, is not written to the log, and is deleted when you close the browser.
           </li>
           <li>
             <strong>No analytics script, and nothing from anybody else.</strong> Every file a page loads comes from this server: no fonts, scripts, images or
