@@ -1,0 +1,200 @@
+package borgo
+
+import (
+	"bytes"
+	"compress/gzip"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// what the replay compressed with before the writers were pooled: one writer
+// made for the call, the substituted page handed to it whole
+func gzipFreshWriter(b []byte) []byte {
+	var buf bytes.Buffer
+	zw, _ := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	zw.Write(b)
+	zw.Close()
+	return buf.Bytes()
+}
+
+func gunzip(t testing.TB, b []byte) string {
+	t.Helper()
+	zr, err := gzip.NewReader(bytes.NewReader(b))
+	if err != nil {
+		t.Fatalf("not gzip: %v", err)
+	}
+	out, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatalf("gzip does not read to its end: %v", err)
+	}
+	return string(out)
+}
+
+// the pooled writer, fed the page in pieces around each nonce, answers the
+// bytes the fresh writer answered when it was handed the substituted page
+// whole - on a writer that has already compressed something else, which is
+// what a pool hands out
+func TestIsrGzipReplayIsTheSubstitutedPageByteForByte(t *testing.T) {
+	long := strings.Repeat("<tr><td>1</td><td>Item 1</td></tr>", 4000)
+	cases := []struct{ name, body, old, fresh string }{
+		{"twice", `<html><script nonce="render1">a</script><script nonce="render1">b</script></html>`, "render1", "fresh1"},
+		{"first and last bytes", `render1<html></html>render1`, "render1", "0123456789abcdef"},
+		{"side by side", `<p>render1render1render1</p>`, "render1", "x"},
+		{"a key that overlaps itself", `<p>aaaaa</p>`, "aa", "b"},
+		{"absent from the body", `<html>no script</html>`, "render1", "fresh1"},
+		{"an empty body", ``, "render1", "fresh1"},
+		{"no key", `<html>stored without a nonce</html>`, "", ""},
+		{"a page past the deflate window", long + `<script nonce="render1">a</script>` + long + `<script nonce="render1">b</script>`, "render1", "fedcba9876543210fedcba9876543210"},
+	}
+	for round := 0; round < 2; round++ {
+		for _, c := range cases {
+			want := c.body
+			if c.old != "" {
+				want = strings.ReplaceAll(c.body, c.old, c.fresh)
+			}
+			buf := isrGzipBuffer()
+			gzipReplaced(buf, []byte(c.body), c.old, c.fresh)
+			if got := gunzip(t, buf.Bytes()); got != want {
+				t.Errorf("%s, round %d: unzips to %d bytes that are not the substituted page's %d", c.name, round, len(got), len(want))
+			}
+			if !bytes.Equal(buf.Bytes(), gzipFreshWriter([]byte(want))) {
+				t.Errorf("%s, round %d: the pooled writer's bytes are not the fresh writer's", c.name, round)
+			}
+			parkIsrGzipBuffer(buf)
+		}
+	}
+	// and the stored copy of a page without a nonce is its own bytes, not a
+	// view of a buffer the next call writes over
+	first := gzipBytes([]byte("<html>one</html>"))
+	second := gzipBytes([]byte("<html>two, and longer than the first</html>"))
+	if gunzip(t, first) != "<html>one</html>" || gunzip(t, second) != "<html>two, and longer than the first</html>" {
+		t.Error("a stored gzip copy changed when the next one was made")
+	}
+}
+
+func noncedEntry(nonce string, rows int) *cachedPage {
+	body := []byte("<!DOCTYPE html><html><head><title>x</title></head><body>" +
+		strings.Repeat("<tr><td>1</td><td>Item 1</td><td>beta</td><td>no</td></tr>", rows) +
+		`<script nonce="` + nonce + `">window.__PROPS__={}</script><script nonce="` + nonce + `" src="/assets/client.js"></script></body></html>`)
+	return &cachedPage{body: body, nonce: nonce, status: 200, storedAt: time.Now(), headers: [][2]string{
+		{"Content-Type", "text/html; charset=utf-8"},
+		{"Content-Security-Policy", "script-src 'self' 'nonce-" + nonce + "'"},
+		{"Vary", "Accept-Encoding"},
+	}}
+}
+
+// many replays of one stored page at once, each with a nonce of its own: a
+// writer or a buffer shared between two of them would put one visitor's
+// bytes, or half of them, in the other's response
+func TestIsrGzipReplaysAtOnceEachCarryTheirOwnNonce(t *testing.T) {
+	const stored = "0123456789abcdef0123456789abcdef"
+	entry := noncedEntry(stored, 150)
+	i := newIsr(nil, nil, func(string) {})
+	var mu sync.Mutex
+	next := 0
+	i.mint = func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		next++
+		return fmt.Sprintf("%032x", next)
+	}
+	var wg sync.WaitGroup
+	errs := make(chan string, 64)
+	for g := 0; g < 16; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for n := 0; n < 50; n++ {
+				r := httptest.NewRequest("GET", "/news", nil)
+				r.Header.Set("Accept-Encoding", "gzip, br")
+				w := httptest.NewRecorder()
+				i.respond(w, r, entry, "hit")
+				csp := w.Header().Get("Content-Security-Policy")
+				nonce := strings.TrimSuffix(strings.TrimPrefix(csp, "script-src 'self' 'nonce-"), "'")
+				if len(nonce) != 32 || nonce == stored {
+					errs <- "csp " + csp
+					return
+				}
+				if w.Header().Get("Content-Encoding") != "gzip" || w.Header().Get("Content-Length") != fmt.Sprint(w.Body.Len()) {
+					errs <- fmt.Sprintf("coding %q, length %q for %d bytes", w.Header().Get("Content-Encoding"), w.Header().Get("Content-Length"), w.Body.Len())
+					return
+				}
+				zr, err := gzip.NewReader(w.Body)
+				if err != nil {
+					errs <- err.Error()
+					return
+				}
+				html, err := io.ReadAll(zr)
+				if err != nil {
+					errs <- err.Error()
+					return
+				}
+				if want := strings.ReplaceAll(string(entry.body), stored, nonce); string(html) != want {
+					errs <- "a replay's body is not the stored page under the nonce its own csp names"
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for e := range errs {
+		t.Error(e)
+	}
+	// and the stored copy was read, never written
+	if strings.Count(string(entry.body), stored) != 2 {
+		t.Error("the stored page lost its substitution key")
+	}
+}
+
+// an identity client's replay is the same substitution with no coding
+func TestIsrIdentityReplayOfANoncedPage(t *testing.T) {
+	entry := noncedEntry("render1", 3)
+	i := newIsr(nil, nil, func(string) {})
+	i.mint = func() string { return "fresh1" }
+	w := httptest.NewRecorder()
+	i.respond(w, httptest.NewRequest("GET", "/news", nil), entry, "hit")
+	if w.Header().Get("Content-Encoding") != "" || w.Body.String() != strings.ReplaceAll(string(entry.body), "render1", "fresh1") {
+		t.Errorf("coding %q, body %q", w.Header().Get("Content-Encoding"), w.Body.String())
+	}
+	if !bytes.Contains(entry.body, []byte("render1")) {
+		t.Error("the stored page lost its substitution key")
+	}
+}
+
+// discardResponse is a response nobody reads, for the benchmarks: a recorder
+// would be measured along with what it records
+type discardResponse struct{ header http.Header }
+
+func (d *discardResponse) Header() http.Header         { return d.header }
+func (d *discardResponse) Write(p []byte) (int, error) { return len(p), nil }
+func (d *discardResponse) WriteHeader(int)             {}
+
+func benchIsrReplay(b *testing.B, entry *cachedPage, accept string) {
+	i := newIsr(nil, nil, func(string) {})
+	r := httptest.NewRequest("GET", "/news", nil)
+	if accept != "" {
+		r.Header.Set("Accept-Encoding", accept)
+	}
+	b.SetBytes(int64(len(entry.body)))
+	b.ReportAllocs()
+	for b.Loop() {
+		i.respond(&discardResponse{header: http.Header{}}, r, entry, "hit")
+	}
+}
+
+// a cache hit on an 8.8 kB page whose scripts carry a nonce, which in
+// production is every page that hydrates
+func BenchmarkIsrReplayNoncedGzip(b *testing.B) {
+	benchIsrReplay(b, noncedEntry("0123456789abcdef0123456789abcdef", 150), "gzip, br")
+}
+
+func BenchmarkIsrReplayNoncedIdentity(b *testing.B) {
+	benchIsrReplay(b, noncedEntry("0123456789abcdef0123456789abcdef", 150), "")
+}
