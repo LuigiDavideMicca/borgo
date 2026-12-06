@@ -51,6 +51,20 @@ const (
 	wsQueueFrames = 1 << 14
 )
 
+// What one write to the socket may carry when more than one frame is waiting.
+// The writer used to make one write call, and arm one deadline, for every
+// frame of a burst it had already taken whole; it now hands the kernel the
+// frames of a burst together, up to this much at a time. Small, so that the
+// two things a frame at a time gave are kept to within one burst: a close
+// decided while the writer is busy goes out after at most this, and a peer
+// that stops reading fails the write deadline over at most this - or over
+// one frame, when a single frame is larger, as before. The frame count
+// bounds the vector handed to the system call.
+const (
+	wsBurstBytes  = 16 << 10
+	wsBurstFrames = 256
+)
+
 var wsPingFrame = wsFrame(wsOpPing, nil)
 
 // the connection cannot be taken - HTTP/2, or a writer that hides it - and
@@ -66,6 +80,13 @@ type wsConn struct {
 	conn   net.Conn
 	src    io.Reader
 	timers wsTimers
+	// the socket is a tcp connection, which takes several buffers in one
+	// write call (writev, WSASend). Anything else - a pipe in a test - is
+	// written a frame at a time, as every socket was
+	vectored bool
+	// the frames of the burst being written, held here so the writer does
+	// not allocate a vector per burst; the writer's alone
+	burst net.Buffers
 
 	// frames waiting for the writer, which takes them all at once when wake
 	// says there are some. queued and pending count bytes and frames not yet
@@ -95,13 +116,15 @@ type wsConn struct {
 }
 
 func newWSConn(conn net.Conn, src io.Reader) *wsConn {
+	_, tcp := conn.(*net.TCPConn)
 	return &wsConn{
-		conn:   conn,
-		src:    src,
-		timers: wsTimers{ping: wsPingInterval, read: wsReadTimeout, write: wsWriteTimeout, grace: wsCloseGrace, quiet: wsDrainQuiet},
-		wake:   make(chan struct{}, 1),
-		pong:   make(chan []byte, 1),
-		quit:   make(chan struct{}),
+		conn:     conn,
+		vectored: tcp,
+		src:      src,
+		timers:   wsTimers{ping: wsPingInterval, read: wsReadTimeout, write: wsWriteTimeout, grace: wsCloseGrace, quiet: wsDrainQuiet},
+		wake:     make(chan struct{}, 1),
+		pong:     make(chan []byte, 1),
+		quit:     make(chan struct{}),
 	}
 }
 
@@ -204,11 +227,32 @@ func (c *wsConn) take() [][]byte {
 	return batch
 }
 
-func (c *wsConn) wrote(frame []byte) {
+func (c *wsConn) wrote(frame []byte) { c.wroteBurst(len(frame), 1) }
+
+// wroteBurst lets go of what one write carried: counted until it has gone out
+func (c *wsConn) wroteBurst(bytes, frames int) {
 	c.queueMu.Lock()
-	c.queued -= len(frame)
-	c.pending--
+	c.queued -= bytes
+	c.pending -= frames
 	c.queueMu.Unlock()
+}
+
+// burstOf is how many of the waiting frames the next write carries, and
+// their bytes: one on a socket that takes one buffer a write; otherwise as
+// many as fit the burst, in the order they were queued - always the first,
+// whatever its size, and none taken out of turn to fill the room left.
+func (c *wsConn) burstOf(batch [][]byte) (frames, bytes int) {
+	if !c.vectored {
+		return 1, len(batch[0])
+	}
+	for frames < len(batch) && frames < wsBurstFrames {
+		if frames > 0 && bytes+len(batch[frames]) > wsBurstBytes {
+			break
+		}
+		bytes += len(batch[frames])
+		frames++
+	}
+	return frames, bytes
 }
 
 type wsEnding int
@@ -354,19 +398,41 @@ func (c *wsConn) writeLoop(shutdown <-chan struct{}, written chan<- struct{}) {
 		case <-ping.C:
 			c.writeOrEnd(wsPingFrame)
 		case <-c.wake:
-			for _, frame := range c.take() {
-				if !c.writeOrEnd(frame) {
+			for batch := c.take(); len(batch) > 0; {
+				frames, bytes := c.burstOf(batch)
+				if !c.writeBurstOrEnd(batch[:frames]) {
 					break
 				}
-				c.wrote(frame)
-				// and a close decided in the middle of a burst is not kept
+				c.wroteBurst(bytes, frames)
+				// and a close decided in the middle of a batch is not kept
 				// waiting behind the rest of it
 				if c.ended() {
 					break
 				}
+				batch = batch[frames:]
 			}
 		}
 	}
+}
+
+// writeBurstOrEnd writes frames that follow each other in the queue in one
+// call, in their order, under one deadline; one frame is written as it
+// always was. The vector is consumed by the write: the caller counted its
+// bytes before.
+func (c *wsConn) writeBurstOrEnd(frames [][]byte) bool {
+	if len(frames) == 1 {
+		return c.writeOrEnd(frames[0])
+	}
+	c.conn.SetWriteDeadline(time.Now().Add(c.timers.write))
+	c.burst = frames
+	_, err := c.burst.WriteTo(c.conn)
+	c.burst = nil
+	if err == nil {
+		return true
+	}
+	c.conn.Close()
+	c.finish(nil)
+	return false
 }
 
 // writeOrEnd writes a frame, or ends the socket: gone, or not reading for a
