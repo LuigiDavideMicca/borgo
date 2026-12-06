@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.2.0](https://github.com/LuigiDavideMicca/borgo/compare/v1.1.0...v1.2.0) (2026-12-06)
+
+
+### Features
+
+* a cached page in more than one language keeps a copy for each ([8ac0afe](https://github.com/LuigiDavideMicca/borgo/commit/8ac0afeb99f0a450dd3731c6d19491545711f809))
+* notFound(), a loader's answer for an address that names nothing ([c63a825](https://github.com/LuigiDavideMicca/borgo/commit/c63a82557f04d96d182d07da9749f2e480f5ce3b))
+* the csrf cookie is issued to a browser with a use for it, and a form from another origin is refused without one ([24e2079](https://github.com/LuigiDavideMicca/borgo/commit/24e20796135adb903ad8594fc4604bb894f10045))
+
+
+### Bug Fixes
+
+* the bin of the two packages is named as npm writes it ([d7e1299](https://github.com/LuigiDavideMicca/borgo/commit/d7e129927f10dba3b4cce4149076601fdc02521a))
+* what a review of the 1.2 branch found, before it is released ([5f3feba](https://github.com/LuigiDavideMicca/borgo/commit/5f3feba3cb90203d66a9303f36060ddef552ed5c))
+
 ## [1.1.0](https://github.com/LuigiDavideMicca/borgo/compare/v1.0.0...v1.1.0) (2026-12-05)
 
 
