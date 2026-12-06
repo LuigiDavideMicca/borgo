@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.0](https://github.com/LuigiDavideMicca/borgo/compare/create-borgo-v1.1.0...create-borgo-v1.2.0) (2026-12-06)
+
+
+### Bug Fixes
+
+* the bin of the two packages is named as npm writes it ([d7e1299](https://github.com/LuigiDavideMicca/borgo/commit/d7e129927f10dba3b4cce4149076601fdc02521a))
+
 ## [1.1.0](https://github.com/LuigiDavideMicca/borgo/compare/create-borgo-v1.0.0...create-borgo-v1.1.0) (2026-12-05)
 
 
