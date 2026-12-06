@@ -1,5 +1,5 @@
 import type { Head, LoaderContext } from "borgo-framework";
-import { Island, redirect } from "borgo-framework";
+import { Island, notFound } from "borgo-framework";
 import { AUTHOR, AUTHOR_SITE, REPO, SITE, seo } from "@/lib/site";
 
 export const hydrate = false;
@@ -9,8 +9,9 @@ export const revalidate = 3600;
 export async function loader({ params }: LoaderContext) {
   const { docs, docGroups } = await import("@/content.gen");
   const at = docs.findIndex((d) => d.slug === params.slug);
-  // a page that is not in the docs: the index is where a reader can find it
-  if (at < 0) return redirect("/docs", 302);
+  // a page that is not in the docs is a page that is not there: the 404
+  // page, with a 404, which links to the index
+  if (at < 0) return notFound();
   const doc = docs[at];
   const link = (i: number) => (docs[i] ? { slug: docs[i].slug, title: docs[i].title } : null);
   const titles = new Map(docs.map((d) => [d.slug, d.title]));

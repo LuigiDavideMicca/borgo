@@ -40,10 +40,6 @@ borgo.luigimicca.com {
 		# written from the peer, never from what the client sent
 		header_up X-Real-IP {remote_host}
 		header_up X-Forwarded-For {remote_host}
-		# the site has no session and no form that needs a token, and says it
-		# sets no cookie: the one the framework mints with a page it renders
-		# for one visitor alone, its 404 among them, stops here
-		header_down -Set-Cookie
 	}
 	header {
 		Strict-Transport-Security "max-age=31536000"
