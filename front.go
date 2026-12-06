@@ -15,6 +15,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -579,6 +580,9 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			return nil
 		},
 		Transport: transport,
+		// the buffer a response body is copied through: without a pool
+		// ReverseProxy makes one of 32 KiB for every proxied response
+		BufferPool: proxyCopyBuffers,
 		// every write reaches the client as it is made. ReverseProxy already
 		// does that for a chunked response and an event stream, whatever
 		// this says; what -1 decides is a response that declares its length
@@ -598,6 +602,33 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 	// refusal the headers wrapper writes is counted too
 	// deadlines on progress, not on the whole exchange: front_deadlines.go
 	return withFormCleanup(observeRequests(opts.metrics, opts.dev, observation{trusted: opts.trusted, accessLog: opts.access}, opts.security.middleware(progressDeadlines(h))))
+}
+
+// proxyBufferSize is the size ReverseProxy allocates when it has no pool, so
+// a proxied body is read and written in the same pieces as before.
+const proxyBufferSize = 32 << 10
+
+// copyBuffers hands ReverseProxy the buffer it copies one response body
+// through and takes it back when the body has ended. A buffer is one
+// response's between Get and Put, and only the bytes just read into it are
+// ever written out of it. Held as array pointers, so parking one allocates
+// nothing.
+type copyBuffers struct{ pool sync.Pool }
+
+var proxyCopyBuffers = &copyBuffers{}
+
+func (c *copyBuffers) Get() []byte {
+	if b, ok := c.pool.Get().(*[proxyBufferSize]byte); ok {
+		return b[:]
+	}
+	return new([proxyBufferSize]byte)[:]
+}
+
+func (c *copyBuffers) Put(b []byte) {
+	// only what Get handed out: a slice of another size is not parked
+	if len(b) == proxyBufferSize {
+		c.pool.Put((*[proxyBufferSize]byte)(b))
+	}
 }
 
 // renderUnavailable answers for a render service that did not: the api is
