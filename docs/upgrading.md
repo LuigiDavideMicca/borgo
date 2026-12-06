@@ -16,6 +16,23 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 `bun run build` regenerates `.borgo/api-types.d.ts`; commit it. A type error after an upgrade is usually the upgrade telling you something, and the sections below say what.
 
+## 1.2
+
+A minor under the [stability policy](api-stability.md). One thing an app can notice without asking for it:
+
+### The csrf cookie is issued when a page has a use for it
+
+Until 1.1 every page rendered for one visitor set `borgo_csrf`, the 404 page included. From 1.2 it is set with a document that renders a `<CsrfField />`, for a browser that holds a session, and by the browser itself when `apiFetch` first makes an unsafe call. A site without forms sets no cookie.
+
+What replaces the cookie for the visitor who holds none is [a check of the request's origin](security.md#a-form-from-another-origin): a form posted from another origin is refused with `403` on page routes and on `/api`, by the browser's own headers.
+
+What to check:
+
+- **Code that reads the cookie by hand.** `csrfCookieValue(document.cookie)` may now be empty on a page that rendered no `<CsrfField />`. `apiFetch` and `api()` issue the token when it is missing; a hand-rolled `fetch` that needs it should go through `apiFetch`.
+- **A form another site posts to you.** An identity provider's `form_post` response or a payment page's return is refused, where before it was refused only for a browser that held the cookie. Receive it on a `GET`.
+- **A proxy that rewrites `Host`.** Over plain http the check compares `Origin` with the host asked for: a proxy that passes another `Host` to the app makes the app's own forms look foreign. Over https the browser's `Sec-Fetch-Site` decides first and the proxy does not matter. `borgo deploy init` writes proxies that keep the host.
+- **A test that asserted the cookie** on a page without a form.
+
 ## 1.1
 
 A minor under the [stability policy](api-stability.md): what 1.0 marked stable is unchanged, and everything this release adds is marked provisional in the [API reference](api-reference.md). No file an app is made of changes, and no environment variable an app already sets changes meaning.

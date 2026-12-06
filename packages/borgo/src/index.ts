@@ -272,6 +272,28 @@ export function csrfCookieValue(header: string | null): string {
   return value ?? "";
 }
 
+// The token of this browser, issued here when no page has issued one yet:
+// the server sets the cookie with the first document that has a use for it,
+// and a page that had none - a form reached by a client navigation, a call
+// to /api from a page without forms - asks here. A cookie a script can set
+// is one a script could always read: the double submit compares what the
+// request carries with what the browser holds, and a page of another
+// origin can do neither. Duplicates that disagree stay unreadable: which
+// of them to replace cannot be told from here.
+function browserCsrfToken(): string {
+  const held = csrfCookieValue(document.cookie);
+  if (held || hasCsrfCookie(document.cookie)) return held;
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  const token = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  document.cookie = `${CSRF_COOKIE}=${token}; Path=/; SameSite=Lax${location.protocol === "https:" ? "; Secure" : ""}`;
+  // read back: a browser that refuses cookies holds none, and the token is
+  // only worth echoing when it does
+  return csrfCookieValue(document.cookie);
+}
+
+const hasCsrfCookie = (header: string) =>
+  header.split(";").some((part) => part.indexOf("=") !== -1 && part.slice(0, part.indexOf("=")).trim() === CSRF_COOKIE);
+
 /**
  * `fetch` with borgo's CSRF header attached on unsafe methods: a plain
  * `fetch("/api/x", { method: "POST" })` from a hydrated page answers 403.
@@ -289,7 +311,7 @@ export function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<
   const sameOrigin =
     typeof location === "undefined" || new URL(request.url).origin === location.origin;
   if (sameOrigin && unsafeMethod(request.method) && !request.headers.has(CSRF_HEADER)) {
-    const token = typeof document === "undefined" ? "" : csrfCookieValue(document.cookie);
+    const token = typeof document === "undefined" ? "" : browserCsrfToken();
     if (token) request.headers.set(CSRF_HEADER, token);
   }
   return fetch(request);
@@ -326,8 +348,13 @@ export function CsrfField() {
   if (!runtime) {
     throw new Error("csrf runtime not registered - is the app on a current borgo build?");
   }
-  const { react, context } = runtime;
-  const token = react.useContext(context);
+  const { react, context, read } = runtime;
+  const given = react.useContext(context);
+  // on the server: this document has a use for the cookie
+  react.useContext(read)?.();
+  // in the browser, on a page the server issued no token with - it had no
+  // field, and this one was reached by a client navigation - one is issued now
+  const token = given || (typeof document === "undefined" ? "" : browserCsrfToken());
   return react.createElement("input", { type: "hidden", name: CSRF_FIELD, value: token });
 }
 

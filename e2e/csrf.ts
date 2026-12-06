@@ -9,6 +9,8 @@ import type { Page } from "@playwright/test";
 export async function csrfHeader(page: Page): Promise<Record<string, string>> {
   const cookies = await page.context().cookies();
   const token = cookies.find((c) => c.name === "borgo_csrf")?.value;
-  if (!token) throw new Error("no borgo_csrf cookie: visit a page before calling this");
+  // no cookie: this browser was shown no page with a use for one - no form
+  // field, no session - and a call with nothing to echo is not asked to
+  if (!token) return {};
   return { "X-CSRF-Token": token };
 }

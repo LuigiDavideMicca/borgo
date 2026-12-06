@@ -17,6 +17,8 @@ import {
 } from "./router";
 
 // the double-submit cookie was set by the response that carried this page
+// when the page had a use for it. A page that had none holds none, and a
+// field rendered here later issues one for itself (CsrfField)
 const csrfToken = () => csrfCookieValue(document.cookie);
 
 declare global {

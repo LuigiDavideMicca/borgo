@@ -112,12 +112,43 @@ describe("apiFetch", () => {
     expect(seen.map((r) => r.headers.get(CSRF_HEADER))).toEqual([null, null]);
   });
 
-  test("no token cookie, no header - and the call still goes out", async () => {
+  test("no token yet: the browser issues itself one, and echoes it", async () => {
     const seen = capture();
     cookie("theme=dark");
     const res = await apiFetch("http://app.test/api/logout", { method: "POST" });
     expect(res.status).toBe(200);
+    const echoed = seen[0].headers.get(CSRF_HEADER);
+    expect(echoed).toMatch(/^[0-9a-f]{32}$/);
+    const written = (globalThis as unknown as { document: { cookie: string } }).document.cookie;
+    expect(written).toBe(`borgo_csrf=${echoed}; Path=/; SameSite=Lax`);
+  });
+
+  test("a safe call issues nothing: reading a page's data leaves no cookie", async () => {
+    capture();
+    cookie("theme=dark");
+    await apiFetch("http://app.test/api/me");
+    expect((globalThis as unknown as { document: { cookie: string } }).document.cookie).toBe("theme=dark");
+  });
+
+  test("a browser that keeps no cookies: no header, and the call still goes out", async () => {
+    const seen = capture();
+    (globalThis as { document?: unknown }).document = {
+      get cookie() {
+        return "";
+      },
+      set cookie(_: string) {},
+    };
+    const res = await apiFetch("http://app.test/api/logout", { method: "POST" });
+    expect(res.status).toBe(200);
     expect(seen[0].headers.get(CSRF_HEADER)).toBe(null);
+  });
+
+  test("over https the cookie it issues is Secure", async () => {
+    capture();
+    cookie("");
+    (globalThis as { location?: unknown }).location = { origin: "https://app.test", protocol: "https:" };
+    await apiFetch("https://app.test/api/logout", { method: "POST" });
+    expect((globalThis as unknown as { document: { cookie: string } }).document.cookie).toMatch(/^borgo_csrf=[0-9a-f]{32}; Path=\/; SameSite=Lax; Secure$/);
   });
 
   test("conflicting duplicates read as absent here as well, not as a guess", async () => {

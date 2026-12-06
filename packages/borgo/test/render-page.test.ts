@@ -196,10 +196,107 @@ describe("renderPage: csrf token and cookies", () => {
     expect(res.headers.getSetCookie()).toEqual([]);
   });
 
-  test("a browser without a token gets one minted, with the given attributes", async () => {
+  // a fake react: withCsrf's tree is the token's provider around the
+  // provider of the function a <CsrfField /> calls when it reads the token
+  const fakeReact = () =>
+    registerCsrf({
+      createElement: ((type: unknown, props: unknown, ...children: unknown[]) => ({ type, props, children })) as never,
+      createContext: ((value: unknown) => ({ Provider: { ctx: true }, value })) as never,
+      useContext: (() => "") as never,
+    });
+  type Wrapped = { props: { value: string }; children: Array<{ props: { value: () => void } }> };
+  const readField = (element: unknown) => (element as Wrapped).children[0].props.value();
+
+  test("a page nobody posts from sets no cookie", async () => {
+    fakeReact();
     const res = await render(opts());
-    const cookies = res.headers.getSetCookie();
-    expect(cookies).toEqual(["borgo_csrf=t0; Path=/; SameSite=Lax"]);
+    expect(res.headers.getSetCookie()).toEqual([]);
+    expect(await res.text()).not.toContain("document.cookie");
+  });
+
+  test("a page that rendered a field gets the token minted, with the given attributes", async () => {
+    fakeReact();
+    const res = await render(
+      opts({
+        renderToStream: async (element) => {
+          readField(element);
+          return chunks("<h1>page</h1>");
+        },
+      }),
+    );
+    expect(res.headers.getSetCookie()).toEqual(["borgo_csrf=t0; Path=/; SameSite=Lax"]);
+    expect(await res.text()).not.toContain("document.cookie");
+  });
+
+  test("a session without a token gets one: its calls to /api echo it", async () => {
+    fakeReact();
+    const res = await render(opts(), { req: get({ cookie: "borgo_session=s" }) });
+    expect(res.headers.getSetCookie()).toEqual(["borgo_csrf=t0; Path=/; SameSite=Lax"]);
+  });
+
+  test("a session that began in this very response gets one too", async () => {
+    fakeReact();
+    const res = await render(
+      opts({
+        runLoader: async (_req, _route, _params, onSetCookie) => {
+          onSetCookie(["borgo_session=s1; HttpOnly"]);
+          return {};
+        },
+      }),
+    );
+    expect(res.headers.getSetCookie()).toEqual(["borgo_session=s1; HttpOnly", "borgo_csrf=t0; Path=/; SameSite=Lax"]);
+  });
+
+  test("a session that ended in this response is no session", async () => {
+    fakeReact();
+    const res = await render(
+      opts({
+        runLoader: async (_req, _route, _params, onSetCookie) => {
+          onSetCookie(["borgo_session=; Max-Age=0"]);
+          return {};
+        },
+      }),
+    );
+    expect(res.headers.getSetCookie()).toEqual(["borgo_session=; Max-Age=0"]);
+  });
+
+  test("a field read after the headers left sets the cookie from the document's end", async () => {
+    fakeReact();
+    const res = await render(
+      opts({
+        renderToStream: async (element) => ({
+          async *[Symbol.asyncIterator]() {
+            yield encoder.encode("<h1>shell</h1>");
+            // a suspense boundary resolving: its field is rendered now
+            readField(element);
+            yield encoder.encode("<form></form>");
+          },
+        }),
+      }),
+    );
+    expect(res.headers.getSetCookie()).toEqual([]);
+    const body = await res.text();
+    // t0 is the token, t1 the nonce of the page
+    expect(body).toContain('<script nonce="t1">document.cookie="borgo_csrf=t0; Path=/; SameSite=Lax"</script>');
+    expect(body.indexOf("document.cookie")).toBeGreaterThan(body.indexOf("<form></form>"));
+  });
+
+  test("a shared render that read a field sets nothing, by header or by script", async () => {
+    fakeReact();
+    const res = await render(
+      opts({
+        sharedRender: true,
+        renderToStream: async (element) => ({
+          async *[Symbol.asyncIterator]() {
+            readField(element);
+            yield encoder.encode("<h1>shell</h1>");
+            readField(element);
+          },
+        }),
+      }),
+    );
+    expect(res.headers.getSetCookie()).toEqual([]);
+    expect(await res.text()).not.toContain("document.cookie");
   });
 
   test("an existing token is reused: nothing is re-minted", async () => {
@@ -228,6 +325,7 @@ describe("renderPage: csrf token and cookies", () => {
       opts({
         renderToStream: async (element) => {
           wrapped = element as never;
+          readField(element);
           return chunks("<h1>page</h1>");
         },
       }),

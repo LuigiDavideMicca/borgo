@@ -587,10 +587,12 @@ const encoder = new TextEncoder();
 // pull-based: react is asked for the next chunk only when the consumer has
 // room, so a slow client throttles the render, and a client that goes away
 // ends it through the iterator's return()
+// tail may be a function: what closes the document can depend on what the
+// render did after the head was sent
 export function documentStream(
   head: string,
   chunks: AsyncIterable<Uint8Array>,
-  tail: string,
+  tail: string | (() => string),
 ): ReadableStream<Uint8Array> {
   const iterator = chunks[Symbol.asyncIterator]();
   let tailSent = false;
@@ -605,7 +607,7 @@ export function documentStream(
         if (!next.done) return controller.enqueue(next.value);
         if (!tailSent) {
           tailSent = true;
-          return controller.enqueue(encoder.encode(tail));
+          return controller.enqueue(encoder.encode(typeof tail === "function" ? tail() : tail));
         }
         controller.close();
       } catch (error) {

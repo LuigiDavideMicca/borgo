@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { csrfRejects, keysEqual } from "../src/util";
+import { csrfRejects, foreignOrigin, keysEqual } from "../src/util";
 
 const TOKEN = "deadbeefcafe4444aaaa000011112222";
 
@@ -23,6 +23,72 @@ const form = (fields: Record<string, string>) => {
 };
 
 const enforced = { enforced: true };
+
+// under the token: the browser's own word on who made the request
+describe("foreignOrigin", () => {
+  const from = (headers: Record<string, string>) => new Request("http://app.test/login", { method: "POST", headers });
+  const cases: Array<[string, Record<string, string>, boolean]> = [
+    ["no word at all: a client that is no browser", {}, false],
+    ["the page's own origin, by Sec-Fetch-Site", { "sec-fetch-site": "same-origin" }, false],
+    ["typed into the address bar", { "sec-fetch-site": "none" }, false],
+    ["another site", { "sec-fetch-site": "cross-site" }, true],
+    ["a sibling subdomain", { "sec-fetch-site": "same-site" }, true],
+    ["a value not known yet is not trusted", { "sec-fetch-site": "next-thing" }, true],
+    ["Sec-Fetch-Site decides before Origin", { "sec-fetch-site": "same-origin", origin: "https://evil.test" }, false],
+    ["without it, the same origin by Origin", { origin: "http://app.test", host: "app.test" }, false],
+    ["the default port written out", { origin: "http://app.test:80", host: "app.test" }, false],
+    ["the default port on the host's side", { origin: "http://app.test", host: "app.test:80" }, false],
+    ["case is not a difference", { origin: "http://APP.test", host: "app.TEST" }, false],
+    ["another host", { origin: "http://evil.test", host: "app.test" }, true],
+    ["another port", { origin: "http://app.test:8080", host: "app.test" }, true],
+    ["a sibling subdomain by Origin", { origin: "http://blog.app.test", host: "app.test" }, true],
+    ["a host this one is a prefix of", { origin: "http://app.test.evil.example", host: "app.test" }, true],
+    ["null: a sandboxed frame", { origin: "null", host: "app.test" }, true],
+    ["not an address", { origin: "garbage", host: "app.test" }, true],
+  ];
+  for (const [name, headers, want] of cases) {
+    test(name, () => expect(foreignOrigin(from(headers))).toBe(want));
+  }
+});
+
+describe("csrfRejects: a form another origin posted", () => {
+  test("is refused with no cookie at all: a visitor never issued a token is still covered", async () => {
+    const req = new Request("http://app.test/login", {
+      method: "POST",
+      headers: { "sec-fetch-site": "cross-site", "content-type": "application/x-www-form-urlencoded" },
+      body: "user=attacker",
+    });
+    expect(await csrfRejects(req, enforced)).toBe(true);
+  });
+
+  test("is refused even when it echoes a token: the cookie may be one it tossed", async () => {
+    const req = new Request("http://app.test/login", {
+      method: "POST",
+      headers: {
+        origin: "http://blog.app.test",
+        host: "app.test",
+        cookie: `borgo_csrf=${TOKEN}`,
+        "content-type": "application/x-www-form-urlencoded",
+      },
+      body: `__borgo_csrf=${TOKEN}`,
+    });
+    expect(await csrfRejects(req, enforced)).toBe(true);
+  });
+
+  test("the page's own form, with no cookie yet, goes through", async () => {
+    const req = new Request("http://app.test/login", {
+      method: "POST",
+      headers: { "sec-fetch-site": "same-origin", "content-type": "application/x-www-form-urlencoded" },
+      body: "user=me",
+    });
+    expect(await csrfRejects(req, enforced)).toBe(false);
+  });
+
+  test("switched off, nothing is asked of the origin either", async () => {
+    const req = new Request("http://app.test/login", { method: "POST", headers: { "sec-fetch-site": "cross-site" } });
+    expect(await csrfRejects(req, { enforced: false })).toBe(false);
+  });
+});
 
 describe("csrfRejects: who the check runs for", () => {
   test("disabled: nothing rejects, not even a naked cross-site post", async () => {

@@ -68,13 +68,15 @@ BORGO_CSP="default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancesto
 
 ## CSRF protection
 
-One double-submit token, echoed back in two different places — because the two request shapes borgo serves have nothing in common. The render service issues a single `borgo_csrf` cookie with every page it renders for one visitor, the 404 and 500 pages among them, to a browser that does not hold one yet. A page with `revalidate`, whose copy is shared, carries none: a token frozen into a copy served to everyone would match nobody's cookie. This is the whole scope of what it then demands back:
+One double-submit token, echoed back in two different places — because the two request shapes borgo serves have nothing in common. There is a single `borgo_csrf` cookie, and from 1.2 it is issued to a browser that has a use for it, not to every visitor of every page: with a document that renders a `<CsrfField />`, to a browser that holds a session, and by the browser itself the first time `apiFetch` makes an unsafe call or a form is reached by a client navigation. A site of pages nobody posts from sets no cookie at all. A page with `revalidate`, whose copy is shared, carries none either: a token frozen into a copy served to everyone would match nobody's cookie. This is the whole scope of what is then demanded back:
 
 | Request | What must echo the token | Who attaches it |
 | --- | --- | --- |
 | `POST` to a page route (a form action) | the `__borgo_csrf` field of the form body | `<CsrfField />` |
 | `POST`, `PUT`, `PATCH` or `DELETE` to an `/api/*` route | the `X-CSRF-Token` request header | `apiFetch` |
 | `GET`, `HEAD`, `OPTIONS` — anywhere | nothing. Safe methods are never checked | — |
+
+Under the token there is a second check that needs no cookie: [a form posted from another origin is refused](#a-form-from-another-origin) by what the browser itself says of who posted it.
 
 Both checks run **before** your code does. The `/api` one reads no body at all: it compares a cookie with a header, and a rejected call never reaches your handler. The form one has to read the body, since the token is a field of it — after the `BORGO_MAX_BODY` cap has been applied — and a rejected form never reaches its action. Both answer `403`.
 
@@ -119,6 +121,21 @@ Everything else about it is `fetch`: same arguments, same return, safe methods p
 **Loaders and actions need none of this.** Their `api` client and `apiUrl` address the api's internal listener — loopback, behind the key minted for this boot — and the header check guards the public port, not that listener, so a server-side `api("POST /api/login", …)` is not checked here and cannot start failing because of it. The form action that called it already passed the field check on the way in.
 
 **What you get for free when you write your own `POST /api/…`:** a Go handler mounted at an `/api` route is covered the moment a browser calls it, with no annotation and no per-route wiring — the check sits on the public port, not on the handler. The obligation that remains is the browser side: use `apiFetch`.
+
+### A form from another origin
+
+The token protects a browser that holds one. A visitor who has only read pages without forms holds none, and before 1.2 would have been issued one anyway, for this case alone: a page on another site posting a sign-in form into their browser, to sign them into an account that is not theirs.
+
+That case is closed without a cookie. A browser states who made a request in headers no page can set or change: `Sec-Fetch-Site`, sent over https and to `localhost`, and `Origin`, sent with every cross-origin post. borgo reads them on both paths before it looks for a token:
+
+- `Sec-Fetch-Site: same-origin` or `none`: the page's own form, or an address typed in. Let through, to the token check.
+- `Sec-Fetch-Site` with any other value, `cross-site` and `same-site` (a sibling subdomain) alike: refused with `403`.
+- No `Sec-Fetch-Site`, as over plain http: the `Origin` must be the host that was asked for, or the request is refused. `Origin: null`, which a sandboxed frame sends, is refused.
+- Neither header: not a browser, and nothing is concluded. `curl` and a server-to-server caller are untouched.
+
+On `/api` this applies to what a form can send without a preflight, a `POST` of `multipart/form-data`, `application/x-www-form-urlencoded`, `text/plain` or no type; a JSON call from another origin is the preflight's to refuse, as before. On a page route it applies to every post.
+
+One consequence to know: a third party that answers by having the browser post a form to you, an identity provider's `form_post` or a payment page's return, is a form from another origin. Receive it on a `GET`, or behind a route of your own in front of the app; `BORGO_CSRF=0` switches off this check together with the token's.
 
 ### What arms the check, and what stays untouched
 

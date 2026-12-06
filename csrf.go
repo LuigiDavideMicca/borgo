@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -23,6 +24,12 @@ import (
 // duplicate cookie: hence the check is armed by the cookie's PRESENCE, not
 // by a readable value, and an unreadable token refuses. No body is ever
 // read: a refused request costs the handler nothing.
+//
+// Under the token there is the browser's own word. The cookie is issued to a
+// browser that has a use for it - a page with a form field, a session - and
+// not to every visitor of every page, so a visitor may hold none: a post a
+// form can send, which the browser says another origin made, is refused
+// whether or not a token is there to compare (foreignOrigin).
 
 const (
 	csrfCookie = "borgo_csrf"
@@ -89,6 +96,13 @@ func apiCsrfRejects(r *http.Request) bool {
 	if !unsafeMethod(r.Method) {
 		return false
 	}
+	// a form on another origin, posted by a browser that says so: refused
+	// before the token is looked at, since a visitor who was never issued
+	// one would otherwise be nobody's to protect - a sign-in posted into
+	// their browser from elsewhere is the case
+	if r.Method == http.MethodPost && formSendable(r) && foreignOrigin(r) {
+		return true
+	}
 	expected, present := csrfCookieValue(r)
 	if !present {
 		// a cookie-less client is not a browser this page armed - unless it
@@ -111,6 +125,34 @@ func apiCsrfRejects(r *http.Request) bool {
 func needsCsrfToken(r *http.Request) bool {
 	_, present := csrfCookieValue(r)
 	return !present && hasSessionCookie(r)
+}
+
+// foreignOrigin reports whether the browser says a page of another origin
+// made this request. Sec-Fetch-Site is the browser's own statement and
+// cannot be set by a page; it is sent over https and to localhost. Without
+// it the Origin header is compared with the host asked for, which every
+// browser sends with a cross-origin post. Neither header: not a browser, or
+// one that says nothing, and nothing is concluded - a client with no
+// cookies has no authority to borrow.
+func foreignOrigin(r *http.Request) bool {
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "same-origin", "none":
+		return false
+	case "":
+	default:
+		// cross-site, same-site (a sibling subdomain), or a value not known yet
+		return true
+	}
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return false
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		// "null" among them: a sandboxed frame, a redirect across origins
+		return true
+	}
+	return !strings.EqualFold(withoutDefaultPort(u.Host, u.Scheme), withoutDefaultPort(r.Host, u.Scheme))
 }
 
 func hasSessionCookie(r *http.Request) bool {

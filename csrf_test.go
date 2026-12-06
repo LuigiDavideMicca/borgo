@@ -55,6 +55,84 @@ func TestApiCsrfRejectsMirrorsTheFrontServer(t *testing.T) {
 	}
 }
 
+// under the token: what the browser says of who made the request. The
+// same table as foreignOrigin's in csrf-rejects.test.ts
+func TestForeignOriginReadsTheBrowsersWord(t *testing.T) {
+	cases := []struct {
+		name, site, origin, host string
+		want                     bool
+	}{
+		{"no word at all", "", "", "app.test", false},
+		{"same origin by Sec-Fetch-Site", "same-origin", "", "app.test", false},
+		{"typed into the address bar", "none", "", "app.test", false},
+		{"another site", "cross-site", "", "app.test", true},
+		{"a sibling subdomain", "same-site", "", "app.test", true},
+		{"a value not known yet", "next-thing", "", "app.test", true},
+		{"Sec-Fetch-Site decides before Origin", "same-origin", "https://evil.test", "app.test", false},
+		{"same origin by Origin", "", "http://app.test", "app.test", false},
+		{"the default port written out", "", "http://app.test:80", "app.test", false},
+		{"the default port on the host's side", "", "https://app.test", "app.test:443", false},
+		{"case is not a difference", "", "http://APP.test", "app.TEST", false},
+		{"another host", "", "http://evil.test", "app.test", true},
+		{"another port", "", "http://app.test:8080", "app.test", true},
+		{"a sibling subdomain by Origin", "", "http://blog.app.test", "app.test", true},
+		{"a host this one is a prefix of", "", "http://app.test.evil.example", "app.test", true},
+		{"null", "", "null", "app.test", true},
+		{"not an address", "", "garbage", "app.test", true},
+	}
+	for _, c := range cases {
+		r := httptest.NewRequest("POST", "/api/x", nil)
+		r.Host = c.host
+		if c.site != "" {
+			r.Header.Set("Sec-Fetch-Site", c.site)
+		}
+		if c.origin != "" {
+			r.Header.Set("Origin", c.origin)
+		}
+		if got := foreignOrigin(r); got != c.want {
+			t.Errorf("%s: foreignOrigin=%v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// a visitor who was never issued a token is still covered: what a form on
+// another origin can post is refused by the browser's word alone, and what
+// it cannot post without a preflight is left to the preflight
+func TestApiCsrfRejectsAFormAnotherOriginPosted(t *testing.T) {
+	cases := []struct {
+		name, method, site, cookie, header, contentType string
+		want                                            bool
+	}{
+		{"a form from another site, no cookie", "POST", "cross-site", "", "", "application/x-www-form-urlencoded", true},
+		{"a form from a sibling subdomain, no cookie", "POST", "same-site", "", "", "multipart/form-data; boundary=x", true},
+		{"text/plain from another site", "POST", "cross-site", "", "", "text/plain", true},
+		{"no type from another site", "POST", "cross-site", "", "", "", true},
+		{"with a token it tossed and echoes: a form cannot set the header, and this is refused first", "POST", "same-site", "borgo_csrf=t", "t", "application/x-www-form-urlencoded", true},
+		{"json from another site is the preflight's to refuse", "POST", "cross-site", "", "", "application/json", false},
+		{"the page's own form, no cookie yet", "POST", "same-origin", "", "", "application/x-www-form-urlencoded", false},
+		{"a safe method from anywhere", "GET", "cross-site", "", "", "", false},
+		{"no word from the browser: a client that is none", "POST", "", "", "", "application/x-www-form-urlencoded", false},
+	}
+	for _, c := range cases {
+		r := httptest.NewRequest(c.method, "/api/x", nil)
+		if c.site != "" {
+			r.Header.Set("Sec-Fetch-Site", c.site)
+		}
+		if c.cookie != "" {
+			r.Header.Set("Cookie", c.cookie)
+		}
+		if c.header != "" {
+			r.Header.Set(csrfHeader, c.header)
+		}
+		if c.contentType != "" {
+			r.Header.Set("Content-Type", c.contentType)
+		}
+		if got := apiCsrfRejects(r); got != c.want {
+			t.Errorf("%s: rejects=%v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
 func TestCsrfEnforcedFollowsTheFrontServersRule(t *testing.T) {
 	for _, c := range []struct {
 		csrf, dev string

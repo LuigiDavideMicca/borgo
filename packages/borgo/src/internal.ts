@@ -31,13 +31,15 @@ export type CsrfReact = {
   useContext: typeof UseContext;
 };
 
-let runtime: { react: CsrfReact; context: Context<string> } | null = null;
+// context: the token. read: told when a <CsrfField /> reads it, so the
+// server knows a document has a use for the cookie; null in the browser
+let runtime: { react: CsrfReact; context: Context<string>; read: Context<(() => void) | null> } | null = null;
 
 // react is injected (like islands) so this package never bundles its own copy
 // null clears the registration: the server registers on every boot, so the
 // only caller that needs to unregister is a test asserting the bare path
 export function registerCsrf(react: CsrfReact | null) {
-  runtime = react ? { react, context: react.createContext("") } : null;
+  runtime = react ? { react, context: react.createContext(""), read: react.createContext<(() => void) | null>(null) } : null;
 }
 
 // what <CsrfField /> reads. null until something registers a react.
@@ -45,10 +47,11 @@ export function csrfRuntime() {
   return runtime;
 }
 
-export function withCsrf(element: ReactNode, token: string) {
+export function withCsrf(element: ReactNode, token: string, onRead?: () => void) {
   if (!runtime) return element;
-  const { react, context } = runtime;
-  return react.createElement(context.Provider, { value: token }, element);
+  const { react, context, read } = runtime;
+  const tree = onRead ? react.createElement(read.Provider, { value: onRead }, element) : element;
+  return react.createElement(context.Provider, { value: token }, tree);
 }
 
 // The double-submit cookie's name. Not on the root entry: borgo owns two

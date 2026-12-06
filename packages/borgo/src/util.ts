@@ -270,9 +270,38 @@ export type CsrfOptions = {
   enforced: boolean;
 };
 
+// What the browser says of who made a request: true when it says a page of
+// another origin did. The same reading as foreignOrigin in csrf.go - the two
+// halves give one verdict. Sec-Fetch-Site is the browser's own word and no
+// page can set it; where it is not sent (plain http, an old browser) the
+// Origin is compared with the host asked for. Neither: nothing is concluded.
+export function foreignOrigin(req: Request): boolean {
+  const site = req.headers.get("sec-fetch-site");
+  if (site === "same-origin" || site === "none") return false;
+  if (site) return true;
+  const origin = req.headers.get("origin");
+  if (!origin) return false;
+  let from: URL;
+  try {
+    from = new URL(origin);
+  } catch {
+    // "null" among them
+    return true;
+  }
+  if (!from.host) return true;
+  const asked = (req.headers.get("host") ?? new URL(req.url).host).toLowerCase();
+  const port = from.protocol === "https:" ? ":443" : from.protocol === "http:" ? ":80" : "";
+  const bare = (host: string) => (port && host.endsWith(port) ? host.slice(0, -port.length) : host);
+  return bare(from.host.toLowerCase()) !== bare(asked);
+}
+
 // double-submit token: a cross-site post cannot read the cookie to echo it
 export async function csrfRejects(req: Request, { enforced }: CsrfOptions): Promise<boolean> {
   if (!enforced) return false;
+  // under the token: a form another origin posted, by the browser's own
+  // word, is refused whether or not this visitor was ever issued a token.
+  // The cookie goes to a browser with a use for it, not to every visitor
+  if (foreignOrigin(req)) return true;
   const cookies = req.headers.get("cookie");
   // armed by token presence, not by a live session (login csrf) and not by a
   // readable value (a tossed duplicate must not switch the check off).
@@ -1103,11 +1132,18 @@ export async function renderPage(
   // nothing: a token frozen into a copy served to everyone matches nobody's
   // cookie, so the field renders empty and the cache's residue check refuses
   // the page rather than sharing a broken form that looks like a working one
-  const cookieToken = options.sharedRender ? "" : csrfCookieValue(req.headers.get("cookie"));
+  const cookieHeader = req.headers.get("cookie");
+  const cookieToken = options.sharedRender ? "" : csrfCookieValue(cookieHeader);
   const csrfToken = options.sharedRender ? "" : cookieToken || randomToken();
-  if (!cookieToken && !options.sharedRender) {
-    apiCookies.push(`${CSRF_COOKIE}=${csrfToken}; ${csrfCookieAttrs}`);
-  }
+  // The cookie is issued to a browser that has a use for it, and a page
+  // nobody posts from sets none. Three uses: a <CsrfField /> rendered into
+  // this document, which is told below; a session, whose calls to /api echo
+  // the token; and a token that cannot be read - duplicates that disagree -
+  // which a fresh one replaces. Under all three, a post from another origin
+  // is refused by the browser's own word (foreignOrigin), token or not
+  const csrf = { used: false, sent: false };
+  const unreadable = !cookieToken && hasCookie(cookieHeader, CSRF_COOKIE);
+  const mintable = !cookieToken && !options.sharedRender;
 
   // minted before the render: react's own suspense scripts need the nonce
   const nonce = security?.needsNonce ? randomToken() : "";
@@ -1117,7 +1153,7 @@ export async function renderPage(
   const propsJson = route.module.hydrate === false ? "" : redactText(scriptJson(props));
 
   const head = resolveHead(route.module, props);
-  const stream = await renderToStream(withCsrf(compose(route, props), csrfToken), {
+  const stream = await renderToStream(withCsrf(compose(route, props), csrfToken, () => (csrf.used = true)), {
     nonce: nonce || undefined,
     onError(error) {
       onError(error);
@@ -1150,8 +1186,26 @@ export async function renderPage(
     end = `${shell.endProps[0]}${tag}window.__PROPS__=${propsJson};window.__BORGO_ROUTE__=${scriptJson(route.file)}${shell.stateTail}${shell.endProps[1]}`;
   }
 
+  // the shell is rendered: a field in it has been read by now
+  const signedIn =
+    hasCookie(cookieHeader, "borgo_session") || apiCookies.some((cookie) => /^\s*borgo_session=[^;\s]/.test(cookie));
+  if (mintable && (csrf.used || signedIn || unreadable)) {
+    apiCookies.push(`${CSRF_COOKIE}=${csrfToken}; ${csrfCookieAttrs}`);
+    csrf.sent = true;
+  }
+  // A field under a suspense boundary is read after the headers have left.
+  // Its token still has to be the cookie's, or the browser that takes the
+  // page over would write another into the same field: the cookie is set by
+  // the document itself, at its end. A page that streams no such field pays
+  // nothing, and one whose script is refused is still covered by the
+  // browser's word on who posted
+  const lateCookie = () =>
+    mintable && csrf.used && !csrf.sent
+      ? `<script${nonce ? ` nonce="${nonce}"` : ""}>document.cookie=${scriptJson(`${CSRF_COOKIE}=${csrfToken}; ${csrfCookieAttrs}`)}</script>`
+      : "";
+
   // react-dom's bun build misbehaves under a manual reader pump
-  const body = documentStream(start, stream, end);
+  const body = documentStream(start, stream, () => lateCookie() + end);
 
   const headers = new Headers({
     "Content-Type": "text/html; charset=utf-8",
