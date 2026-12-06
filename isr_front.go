@@ -9,8 +9,8 @@ import (
 	"net/url"
 	"os"
 	"strconv"
-	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -29,10 +29,13 @@ import (
 // service queuing behind five thirty-second fetches, one at a time, because
 // each took the mutex and fetched for itself.
 type policySource struct {
-	mu       sync.Mutex
-	boot     string
-	entries  []policyEntry
-	loaded   bool
+	mu      sync.Mutex
+	boot    string
+	entries []policyEntry
+	loaded  bool
+	// the same table compiled for matching, and what every page request
+	// reads, without the lock: set where loaded is, nil whenever it is false
+	current  atomic.Pointer[routeTable]
 	inflight chan struct{}
 	failedAt time.Time
 	// said once per outage, not once per page request
@@ -46,15 +49,27 @@ const policyRetryAfter = time.Second
 // table returns the entries, loading them if nobody has; false while the
 // render service is not answering, in which case pages are served fresh
 func (p *policySource) table() ([]policyEntry, bool) {
+	t, ok := p.routes()
+	if !ok {
+		return nil, false
+	}
+	return t.entries, true
+}
+
+// routes is the table, compiled: a loaded one is one atomic read away
+func (p *policySource) routes() (*routeTable, bool) {
+	if t := p.current.Load(); t != nil {
+		return t, true
+	}
 	now := p.now
 	if now == nil {
 		now = time.Now
 	}
 	p.mu.Lock()
 	if p.loaded {
-		entries := p.entries
+		t := p.compiled()
 		p.mu.Unlock()
-		return entries, true
+		return t, true
 	}
 	if !p.failedAt.IsZero() && now().Sub(p.failedAt) < policyRetryAfter {
 		p.mu.Unlock()
@@ -65,9 +80,11 @@ func (p *policySource) table() ([]policyEntry, bool) {
 		p.mu.Unlock()
 		<-wait
 		p.mu.Lock()
-		entries, ok := p.entries, p.loaded
-		p.mu.Unlock()
-		return entries, ok
+		defer p.mu.Unlock()
+		if !p.loaded {
+			return nil, false
+		}
+		return p.compiled(), true
 	}
 	done := make(chan struct{})
 	p.inflight = done
@@ -97,28 +114,50 @@ func (p *policySource) table() ([]policyEntry, bool) {
 		return nil, false
 	}
 	p.boot, p.entries, p.loaded, p.failedAt, p.failedOnce = boot, entries, true, time.Time{}, false
+	// patterns are split here, once per table, not once per request
+	t := compileRoutes(boot, entries)
+	p.current.Store(t)
 	p.mu.Unlock()
 	close(done)
-	return entries, true
+	return t, true
 }
 
-// lookupPattern is the policy and the pattern a path matched, for the cache
-// and the counters: a page is a page whether or not it declared a policy
-func (p *policySource) lookupPattern(pathname string) (*isrPolicy, string, bool) {
-	entries, ok := p.table()
+// compiled is the loaded table's compiled form, made on the spot for a
+// source that was handed its entries without a fetch. Called with the lock
+// held and loaded true.
+func (p *policySource) compiled() *routeTable {
+	t := p.current.Load()
+	if t == nil {
+		t = compileRoutes(p.boot, p.entries)
+		p.current.Store(t)
+	}
+	return t
+}
+
+// pageRoute is one reading of the table for one request: whether the table
+// could be read at all, and the page the path is if it is one
+type pageRoute struct {
+	// the table was read: false while the render service is not answering
+	loaded bool
+	// a route claims the path
+	found   bool
+	pattern string
+	policy  *isrPolicy // nil: not cacheable
+}
+
+// resolve reads the table once and matches the path once. The front asks
+// three things of a page request - does a route own it, what is it counted
+// as, may it be cached - and all three are this one answer.
+func (p *policySource) resolve(pathname string) pageRoute {
+	t, ok := p.routes()
 	if !ok {
-		return nil, "", false
+		return pageRoute{}
 	}
-	pth := strings.TrimRight(pathname, "/")
-	if pth == "" {
-		pth = "/"
+	i, ok := t.match(pathname)
+	if !ok {
+		return pageRoute{loaded: true}
 	}
-	for _, e := range entries {
-		if matchPattern(e.pattern, pth) {
-			return e.policy, e.pattern, true
-		}
-	}
-	return nil, "", false
+	return pageRoute{loaded: true, found: true, pattern: t.entries[i].pattern, policy: t.entries[i].policy}
 }
 
 // owns: whether a route claims the path. A table not read yet - the render
@@ -126,17 +165,13 @@ func (p *policySource) lookupPattern(pathname string) (*isrPolicy, string, bool)
 // file would otherwise win until it is read, and a page served as the
 // public/ file of its name is the shadowing the rule exists to prevent
 // (found by the verifier of hunt 3's fixes)
-func (p *policySource) owns(pathname string) bool {
-	if _, ok := p.table(); !ok {
-		return true
-	}
-	_, _, ok := p.lookupPattern(pathname)
-	return ok
-}
+func (r pageRoute) owns() bool { return !r.loaded || r.found }
 
-func (p *policySource) lookup(pathname string) (*isrPolicy, bool) {
-	policy, _, ok := p.lookupPattern(pathname)
-	return policy, ok
+// lookupPattern is the policy and the pattern a path matched, for the cache
+// and the counters: a page is a page whether or not it declared a policy
+func (p *policySource) lookupPattern(pathname string) (*isrPolicy, string, bool) {
+	route := p.resolve(pathname)
+	return route.policy, route.pattern, route.found
 }
 
 // sawBoot is told the stamp every proxied response carried; a different
@@ -146,9 +181,15 @@ func (p *policySource) sawBoot(stamp string) {
 	if stamp == "" {
 		return
 	}
+	// the stamp the table was read under, which is every response's between
+	// two boots of the render service: nothing to invalidate, no lock taken
+	if t := p.current.Load(); t != nil && t.boot == stamp {
+		return
+	}
 	p.mu.Lock()
 	if p.loaded && stamp != p.boot {
 		p.loaded = false
+		p.current.Store(nil)
 	}
 	p.mu.Unlock()
 }

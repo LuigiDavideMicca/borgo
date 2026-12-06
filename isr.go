@@ -266,42 +266,125 @@ func matchLanguage(tag string, languages []string) string {
 	return ""
 }
 
-// matchPattern is router.ts's, so the front and the render service agree on
+// routeTable is the policy table as the render service declared it, with
+// every pattern split into its segments once, when the table is read. A page
+// request used to walk the table three times - does a route own the path,
+// which pattern labels it, which policy caches it - and each walk split
+// every pattern again, and the path again for every pattern: 180 allocations
+// a request at 30 routes.
+//
+// The rule is router.ts's, so the front and the render service agree on
 // which page a path is: same number of segments, ":param" takes a non-empty
-// segment, a static segment matches its plain or percent-encoded spelling.
-func matchPattern(pattern, path string) bool {
-	pp := strings.Split(pattern, "/")
-	sp := strings.Split(path, "/")
-	if len(pp) != len(sp) {
-		return false
-	}
-	for i := range pp {
-		if strings.HasPrefix(pp[i], ":") {
-			if sp[i] == "" {
-				return false
-			}
-			continue
-		}
-		if pp[i] == sp[i] {
-			continue
-		}
-		if decoded, err := url.PathUnescape(sp[i]); err == nil && pp[i] == decoded {
-			continue
-		}
-		return false
-	}
-	return true
+// segment, a static segment matches its plain or percent-encoded spelling,
+// and the first pattern in the table's order that matches is the page.
+type routeTable struct {
+	// the boot stamp the table was read under
+	boot    string
+	entries []policyEntry
+	routes  []routePattern
+	// the patterns of each length, in the table's order: a pattern matches
+	// only a path of as many segments, so the others are never looked at
+	bySegments map[int][]int
 }
 
-func matchPolicy(entries []policyEntry, pathname string) (*isrPolicy, bool) {
+type routePattern struct {
+	segments []string
+	// segments[i] is a ":param"
+	param []bool
+}
+
+func compileRoutes(boot string, entries []policyEntry) *routeTable {
+	t := &routeTable{boot: boot, entries: entries, routes: make([]routePattern, len(entries)), bySegments: map[int][]int{}}
+	for i, e := range entries {
+		segments := strings.Split(e.pattern, "/")
+		param := make([]bool, len(segments))
+		for k, segment := range segments {
+			param[k] = strings.HasPrefix(segment, ":")
+		}
+		t.routes[i] = routePattern{segments: segments, param: param}
+		t.bySegments[len(segments)] = append(t.bySegments[len(segments)], i)
+	}
+	return t
+}
+
+// what a path's segments are held in while it is matched, on the stack: a
+// deeper path than this is matched all the same, from the heap
+const routeDepth = 16
+
+// match is the first entry whose pattern the path matches, as an index into
+// entries. Trailing slashes are not part of a page's name.
+func (t *routeTable) match(pathname string) (int, bool) {
 	p := strings.TrimRight(pathname, "/")
 	if p == "" {
 		p = "/"
 	}
-	for _, e := range entries {
-		if matchPattern(e.pattern, p) {
-			return e.policy, true
+	var held [routeDepth]string
+	path := held[:0]
+	for {
+		at := strings.IndexByte(p, '/')
+		if at < 0 {
+			path = append(path, p)
+			break
 		}
+		path = append(path, p[:at])
+		p = p[at+1:]
+	}
+	candidates := t.bySegments[len(path)]
+	if len(candidates) == 0 {
+		return 0, false
+	}
+	// a segment is decoded at most once, however many patterns it is held
+	// against: 0 not tried, 1 decoded, 2 not percent-encoding
+	var decoded [routeDepth]string
+	var tried [routeDepth]uint8
+	for _, index := range candidates {
+		route := &t.routes[index]
+		matched := true
+		for i, segment := range route.segments {
+			if route.param[i] {
+				if path[i] == "" {
+					matched = false
+					break
+				}
+				continue
+			}
+			if segment == path[i] {
+				continue
+			}
+			// without a percent sign the decoded spelling is the plain one,
+			// which has just been compared
+			if strings.IndexByte(path[i], '%') < 0 {
+				matched = false
+				break
+			}
+			var plain string
+			var ok bool
+			if i < routeDepth {
+				if tried[i] == 0 {
+					tried[i] = 2
+					if d, err := url.PathUnescape(path[i]); err == nil {
+						decoded[i], tried[i] = d, 1
+					}
+				}
+				plain, ok = decoded[i], tried[i] == 1
+			} else if d, err := url.PathUnescape(path[i]); err == nil {
+				plain, ok = d, true
+			}
+			if !ok || segment != plain {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return index, true
+		}
+	}
+	return 0, false
+}
+
+func matchPolicy(entries []policyEntry, pathname string) (*isrPolicy, bool) {
+	if i, ok := compileRoutes("", entries).match(pathname); ok {
+		return entries[i].policy, true
 	}
 	return nil, false
 }

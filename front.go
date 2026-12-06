@@ -385,11 +385,17 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // came up empty; that probe served files this side had refused, so the rule
 // is applied here, against the route table the render service hands over
 // (found by hunt 3)
-func (f *front) routeOwns(cleaned string) bool {
+//
+// The table is read for a path that could be a page, and only then: a
+// request for /assets/app.js asks the render service nothing. The reading
+// is handed back, because the label and the cache below ask the same table
+// about the same path - read is false when it was not taken.
+func (f *front) routeOwns(cleaned string) (owned bool, route pageRoute, read bool) {
 	if f.policies == nil || strings.Contains(path.Base(cleaned), ".") {
-		return false
+		return false, pageRoute{}, false
 	}
-	return f.policies.owns(cleaned)
+	route = f.policies.resolve(cleaned)
+	return route.owns(), route, true
 }
 
 // serveGuarded is everything the app's middleware stands in front of: the
@@ -416,18 +422,29 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if f.assets != nil && !f.routeOwns(cleaned) && f.assets.tryServe(w, r) {
-		return
+	// one reading of the route table and one match of the path for the
+	// request, where there were three of each: taken by routeOwns when it
+	// has to ask, and otherwise once the path is known not to be a file
+	var route pageRoute
+	read := false
+	if f.assets != nil {
+		var owned bool
+		if owned, route, read = f.routeOwns(cleaned); !owned && f.assets.tryServe(w, r) {
+			return
+		}
+	}
+	if f.policies != nil {
+		if !read {
+			route = f.policies.resolve(cleaned)
+		}
+		if route.found {
+			setRouteLabel(r, route.pattern)
+		}
 	}
 	// a page that declared itself shareable: answered from the cache when
 	// it can be; bypass means this visitor gets their own render, marked
-	if f.policies != nil {
-		if _, pattern, ok := f.policies.lookupPattern(cleaned); ok {
-			setRouteLabel(r, pattern)
-		}
-	}
 	if f.isr != nil {
-		if policy, ok := f.policies.lookup(cleaned); ok && policy != nil {
+		if policy := route.policy; route.found && policy != nil {
 			// a session whose csrf cookie has ended with the browser
 			// session: a shared copy mints no token, and the page's next
 			// form post to /api would be refused. Its own render mints one,
