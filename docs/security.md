@@ -68,7 +68,7 @@ BORGO_CSP="default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancesto
 
 ## CSRF protection
 
-One double-submit token, echoed back in two different places — because the two request shapes borgo serves have nothing in common. The render service issues a single `borgo_csrf` cookie with every rendered page, and this is the whole scope of what it then demands back:
+One double-submit token, echoed back in two different places — because the two request shapes borgo serves have nothing in common. The render service issues a single `borgo_csrf` cookie with every page it renders for one visitor, the 404 and 500 pages among them, to a browser that does not hold one yet. A page with `revalidate`, whose copy is shared, carries none: a token frozen into a copy served to everyone would match nobody's cookie. This is the whole scope of what it then demands back:
 
 | Request | What must echo the token | Who attaches it |
 | --- | --- | --- |
