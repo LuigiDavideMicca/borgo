@@ -1,0 +1,14 @@
+{
+  "name": "borgo",
+  "short_name": "borgo",
+  "description": "The self-hosted React framework: React pages on Bun, API routes in Go, typed end to end.",
+  "start_url": "/",
+  "display": "browser",
+  "background_color": "#FBF6EC",
+  "theme_color": "#C06B45",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/icon-maskable.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

@@ -1,0 +1,15 @@
+# the context is the repository, less what no build reads and what a build makes
+.git
+**/node_modules
+**/dist
+**/.borgo
+**/public/assets
+**/test-results
+**/playwright-report
+**/*.exe
+**/*.db
+bench/.tools
+bench/results/spikes/**/*.json
+site/content.gen.ts
+site/public/search.json
+site/public/sitemap.xml

@@ -1,0 +1,55 @@
+package api
+
+import (
+	"net/http"
+	"runtime"
+	"time"
+
+	"github.com/LuigiDavideMicca/borgo"
+)
+
+// The strip under the hero is not a picture of a framework: it is this
+// process saying what it is and who is reading. One hub, and every open tab
+// of the site holds one stream of it.
+var pulse = borgo.NewSSEHub()
+
+var started = time.Now()
+
+// Beat is what the hub says every two seconds.
+type Beat struct {
+	// Here is how many tabs hold the stream right now, this one included.
+	Here int `json:"here"`
+	// Up is how long this process has been answering, in seconds.
+	Up int64 `json:"up"`
+}
+
+// Status is what a page's loader asks once, before the stream opens.
+type Status struct {
+	Borgo string `json:"borgo"`
+	Go    string `json:"go"`
+	Beat
+}
+
+func beat() Beat {
+	return Beat{Here: pulse.Subscribers(), Up: int64(time.Since(started).Seconds())}
+}
+
+//borgo:route GET /api/status
+func GetStatus(w http.ResponseWriter, r *http.Request) {
+	borgo.JSON(w, http.StatusOK, Status{Borgo: borgo.Version, Go: runtime.Version(), Beat: beat()})
+}
+
+//borgo:route GET /api/pulse
+func Pulse(w http.ResponseWriter, r *http.Request) {
+	pulse.ServeHTTP(w, r)
+}
+
+func init() {
+	go func() {
+		for range time.Tick(2 * time.Second) {
+			if pulse.Subscribers() > 0 {
+				pulse.Publish("beat", beat())
+			}
+		}
+	}()
+}

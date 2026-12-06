@@ -1,0 +1,26 @@
+# borgo.luigimicca.com on the machine it shares with piazza: one container
+# with no port of its own on the host. piazza's caddy already holds 80 and
+# 443 there, and reaches this one by name over the network they share; the
+# block it needs is in Caddyfile.snippet, beside this file.
+#
+#   docker compose pull && docker compose up -d
+services:
+  site:
+    image: ghcr.io/luigidavidemicca/borgo-site:latest
+    container_name: borgo-site
+    restart: unless-stopped
+    networks: [front]
+    healthcheck:
+      test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:3000/readyz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    # a site of pages and one small form: it should never need more
+    mem_limit: 384m
+
+networks:
+  front:
+    external: true
+    # the network piazza's compose project made
+    name: piazza_default

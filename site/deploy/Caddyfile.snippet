@@ -1,0 +1,14 @@
+# added to the Caddyfile of the caddy that holds 80 and 443 on the machine.
+# caddy obtains and renews the certificate by itself once the name's dns
+# points here.
+borgo.luigimicca.com {
+	reverse_proxy borgo-site:3000 {
+		# written from the peer, never from what the client sent
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-For {remote_host}
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+}

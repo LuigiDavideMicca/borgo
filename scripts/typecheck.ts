@@ -45,6 +45,10 @@ const outOfScope = [
     why: "not a workspace member, so a root install makes no bench/node_modules and this gate cannot run it. bench/tsconfig.json is gated by the 'bench harness' CI step instead (bun install --frozen-lockfile && bun run typecheck, from bench/); bench/apps/* are fixtures of competing frameworks and are gated by nothing, see bench/tsconfig.json for why",
   },
   {
+    pattern: "site/**",
+    why: "the site of borgo, an app of its own built on the published packages: not a workspace member, so a root install makes no site/node_modules and this gate cannot run it. site/tsconfig.json is gated by the 'site' workflow instead (bun install --frozen-lockfile in site/, then tsc -p site)",
+  },
+  {
     pattern: "cmd/borgogen/testdata/*/.borgo/api-types.d.ts",
     why: "33 golden borgogen outputs. they are assertions, not sources, and cannot share a program: all 33 augment `declare module borgo-framework` and they disagree. `go test ./cmd/borgogen` asserts each one byte for byte",
   },
