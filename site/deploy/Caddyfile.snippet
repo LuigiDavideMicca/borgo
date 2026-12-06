@@ -1,11 +1,49 @@
 # added to the Caddyfile of the caddy that holds 80 and 443 on the machine.
 # caddy obtains and renews the certificate by itself once the name's dns
-# points here.
+# points here. That caddy's global options give its own log, where a request
+# it could not pass on is written, the same cuts as the access log below.
 borgo.luigimicca.com {
+	# who came and what they asked for, kept for a month. Addresses are cut
+	# to their network and what identifies a person is dropped: it is there
+	# to count visits, not to follow anyone. /privacy says the same
+	log {
+		output file /data/logs/borgo-site.log {
+			# a new file every day, and none older than thirty days: without
+			# the daily turn a quiet month would stay in one file for ever
+			roll_interval 24h
+			roll_size 10MiB
+			roll_keep 40
+			roll_keep_for 720h
+		}
+		format filter {
+			wrap json
+			fields {
+				request>remote_ip ip_mask {
+					ipv4 24
+					ipv6 48
+				}
+				request>client_ip ip_mask {
+					ipv4 24
+					ipv6 48
+				}
+				request>uri regexp "\?.*" "?REDACTED"
+				request>headers>Referer regexp "\?.*" "?REDACTED"
+				request>headers>Cookie delete
+				request>headers>Authorization delete
+				request>headers>X-Forwarded-For delete
+				resp_headers>Set-Cookie delete
+				request>tls delete
+			}
+		}
+	}
 	reverse_proxy borgo-site:3000 {
 		# written from the peer, never from what the client sent
 		header_up X-Real-IP {remote_host}
 		header_up X-Forwarded-For {remote_host}
+		# the site has no session and no form that needs a token, and says it
+		# sets no cookie: the one the framework mints with a page it renders
+		# for one visitor alone, its 404 among them, stops here
+		header_down -Set-Cookie
 	}
 	header {
 		Strict-Transport-Security "max-age=31536000"

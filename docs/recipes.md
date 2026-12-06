@@ -329,3 +329,54 @@ func Sitemap(w http.ResponseWriter, r *http.Request) {
 ```
 
 A site whose pages are all files in `pages/` and never change between deploys can write `public/sitemap.xml` by hand, or from a script in its build, and skip the route.
+
+## Counting visits without following anyone
+
+borgo keeps no record of who visits. `BORGO_ACCESS_LOG=1` writes [one line per request](deploy.md#request-ids-and-logs) for whoever operates the app, with the client's address in it, and that is a tool for debugging, not for counting readers. If what you want is how many people came and to which pages, the reverse proxy is the better place, because it can cut what identifies a person before anything reaches the disk.
+
+This is the block [borgo's own site](https://borgo.luigimicca.com/privacy) and the public instance of piazza run with, in Caddy:
+
+```caddy
+example.com {
+	log {
+		output file /data/logs/access.log {
+			roll_interval 24h
+			roll_size 10MiB
+			roll_keep 40
+			roll_keep_for 720h
+		}
+		format filter {
+			wrap json
+			fields {
+				request>remote_ip ip_mask {
+					ipv4 24
+					ipv6 48
+				}
+				request>client_ip ip_mask {
+					ipv4 24
+					ipv6 48
+				}
+				request>uri regexp "\?.*" "?REDACTED"
+				request>headers>Referer regexp "\?.*" "?REDACTED"
+				request>headers>Cookie delete
+				request>headers>Authorization delete
+				request>headers>X-Forwarded-For delete
+				resp_headers>Set-Cookie delete
+				request>tls delete
+			}
+		}
+	}
+	reverse_proxy 127.0.0.1:3000
+}
+```
+
+What each part is for:
+
+- **`ip_mask`** cuts an address to its network before the line is written: the last byte of an IPv4 address, and all but the first 48 bits of an IPv6 one. Visits from one household or one office still count as one place; no line names a machine.
+- **The two `regexp` lines** remove what follows a `?`, in the address asked for and in the `Referer` header, which repeats the address of the page a request came from. Query strings carry search terms, tokens in links from emails, and whatever a form with `method="get"` was filled with.
+- **The `delete` lines** drop the cookie, the `Authorization` header and the forwarded address in both directions. A session cookie in a log is a session somebody else can use.
+- **`roll_interval 24h` with `roll_keep_for 720h`** starts a new file every day and deletes those older than thirty days. Without the daily turn the limit would not hold: Caddy deletes files it has rotated away, and a quiet site would keep a year in the one file it never filled.
+
+Caddy writes a request it could not pass on, the app restarting for instance, to its own log and not to this one, with the address in full. The same `format filter` in the global options, under `log default`, cuts that one too.
+
+Two things this does not do. It does not make the log anonymous: a network, a user-agent and a time are still about somebody, so the site's privacy page should say the log exists, what is in it and for how long. And it is not part of what `borgo deploy init caddy` writes: whether visits are counted is a decision of whoever runs the site, and a generated file is the wrong place to take it for them.

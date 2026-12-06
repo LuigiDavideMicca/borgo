@@ -442,11 +442,11 @@ export default function Home({ version, status, quickstart, greetGo, ssr, drift 
               Sponsors
             </p>
             <h2 id="sponsor-h" data-reveal>
-              Free, and kept alive by whoever builds on it.
+              Free. If you build on it, help keep it maintained.
             </h2>
             <p className="sub" data-reveal>
-              borgo is MIT-licensed and will stay free. If your team builds on it, sponsoring it pays for the time that keeps it maintained: the releases, the
-              security fixes, the docs you are reading.
+              borgo is free and MIT-licensed. If your team builds on it, sponsoring it pays for the time that keeps it maintained: the releases, the security
+              fixes, the docs.
             </p>
             <p className="actions" data-reveal>
               <a className="btn primary" href={SPONSOR} rel="noopener">

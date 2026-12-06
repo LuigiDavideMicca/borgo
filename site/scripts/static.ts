@@ -10,7 +10,7 @@ const out = join(import.meta.dir, "..", "public");
 
 writeFileSync(join(out, "search.json"), JSON.stringify(searchIndex));
 
-const pages = ["/", "/docs", ...docs.map((d) => `/docs/${d.slug}`), "/showcase", "/benchmarks", "/changelog"];
+const pages = ["/", "/docs", ...docs.map((d) => `/docs/${d.slug}`), "/showcase", "/benchmarks", "/changelog", "/privacy"];
 const weight = (p: string) => (p === "/" ? "1.0" : p === "/docs" || p === "/docs/getting-started" ? "0.9" : p.startsWith("/docs/") ? "0.7" : "0.6");
 writeFileSync(
   join(out, "sitemap.xml"),

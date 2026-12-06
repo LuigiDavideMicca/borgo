@@ -1667,6 +1667,12 @@ a.verdict:hover {
   margin-left: 0.3em;
   opacity: 0.55;
 }
+.foot-base a {
+  color: inherit;
+}
+.doc-plain {
+  padding-bottom: 5rem;
+}
 .foot-base {
   width: min(var(--wrap), 100% - 2.5rem);
   margin: 2.5rem auto 0;

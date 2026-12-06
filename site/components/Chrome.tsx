@@ -173,7 +173,7 @@ export function Footer({ version }: { version: string }) {
           This site is a borgo app, running borgo {version}: React pages rendered on Bun behind a Go binary, on one small server.
         </span>
         <span>
-          © {new Date().getUTCFullYear()} {AUTHOR}
+          <a href="/privacy">Privacy</a> · © {new Date().getUTCFullYear()} {AUTHOR}
         </span>
       </div>
     </footer>
