@@ -96,7 +96,7 @@ export const run = {
   "apps": [
     {
       "name": "astro",
-      "framework": "Astro 5 (node standalone adapter)",
+      "framework": "Astro 7 (node standalone adapter)",
       "language": "JavaScript (Astro + React island)",
       "runtime": "node",
       "notes": "Server output with the standalone Node adapter - self-hosted, like borgo. Every route sets `prerender = false`, because Astro's default would turn /page into a build-time static file and the scenario is per-request rendering. The React counter is an island (client:load), which is Astro's idiom; Astro therefore ships less client JS than the React frameworks here by design, not by accident. The shared dataset module is copied into src/lib at build time.",
@@ -258,7 +258,7 @@ export const run = {
     },
     {
       "name": "express",
-      "framework": "Express 4",
+      "framework": "Express 5",
       "language": "JavaScript",
       "runtime": "node",
       "notes": "Run on Node, which is where Express lives; running it on Bun would be a different product. ETag generation is disabled because none of the other implementations hash their bodies - leaving it on would charge Express for a feature the comparison does not ask for. Does not claim ssr-page.",

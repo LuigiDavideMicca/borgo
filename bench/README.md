@@ -325,10 +325,10 @@ first use unless you pass `--no-download`.
 | --- | --- | --- | --- |
 | `apps/borgo` | borgo (this repo) | implemented | all five |
 | `apps/nextjs` | Next.js 15, App Router, `next start` | implemented | all five |
-| `apps/astro` | Astro 5, standalone Node adapter | implemented | all five |
+| `apps/astro` | Astro 7, standalone Node adapter | implemented | all five |
 | `apps/hono` | Hono on Bun | implemented | all but `ssr-page` |
 | `apps/elysia` | Elysia on Bun | implemented | all but `ssr-page` |
-| `apps/express` | Express 4 on Node | implemented | all but `ssr-page` |
+| `apps/express` | Express 5 on Node | implemented | all but `ssr-page` |
 | `apps/fastify` | Fastify 5 on Node | implemented | all but `ssr-page` |
 | `apps/fresh` | Fresh on Deno | **stub** | none |
 

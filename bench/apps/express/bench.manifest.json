@@ -1,6 +1,6 @@
 {
   "name": "express",
-  "framework": "Express 4",
+  "framework": "Express 5",
   "language": "JavaScript",
   "runtime": "node",
   "status": "implemented",

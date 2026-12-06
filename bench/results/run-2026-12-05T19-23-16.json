@@ -102,7 +102,7 @@
       "app": "astro",
       "manifest": {
         "name": "astro",
-        "framework": "Astro 5 (node standalone adapter)",
+        "framework": "Astro 7 (node standalone adapter)",
         "language": "JavaScript (Astro + React island)",
         "runtime": "node",
         "status": "implemented",
@@ -1441,7 +1441,7 @@
       "app": "express",
       "manifest": {
         "name": "express",
-        "framework": "Express 4",
+        "framework": "Express 5",
         "language": "JavaScript",
         "runtime": "node",
         "status": "implemented",
@@ -5084,7 +5084,7 @@
       "app": "express",
       "manifest": {
         "name": "express",
-        "framework": "Express 4",
+        "framework": "Express 5",
         "language": "JavaScript",
         "runtime": "node",
         "status": "implemented",
@@ -6321,7 +6321,7 @@
       "app": "astro",
       "manifest": {
         "name": "astro",
-        "framework": "Astro 5 (node standalone adapter)",
+        "framework": "Astro 7 (node standalone adapter)",
         "language": "JavaScript (Astro + React island)",
         "runtime": "node",
         "status": "implemented",

@@ -1,6 +1,6 @@
 {
   "name": "astro",
-  "framework": "Astro 5 (node standalone adapter)",
+  "framework": "Astro 7 (node standalone adapter)",
   "language": "JavaScript (Astro + React island)",
   "runtime": "node",
   "status": "implemented",
