@@ -24,6 +24,7 @@ import {
 import { registerCsrf, registerIslands, reportServerError } from "./internal";
 import { appEnvMetas, envRefusal } from "./env-app";
 import type { I18n } from "./i18n";
+import type { CompiledRedirect } from "./redirects";
 import { i18nRuntime, pageLanguage, pagePayload, serverTranslator } from "./i18n-server";
 import { RENDER_ERRORED_HEADER, isrPolicyTable } from "./isr";
 import { overlayHtml } from "./overlay";
@@ -336,7 +337,7 @@ export async function serve({
   }
 
   const manifest = pathToFileURL(join(process.cwd(), ".borgo/routes.gen.tsx")).href;
-  const { routes, notFound, serverError, pageMiddleware, i18n } = (await import(manifest)) as {
+  const { routes, notFound, serverError, pageMiddleware, i18n, redirects } = (await import(manifest)) as {
     routes: Route[];
     notFound: Route | null;
     serverError: Route | null;
@@ -344,6 +345,8 @@ export async function serve({
     pageMiddleware?: unknown;
     // i18n.ts's i18n, in an app that has one
     i18n?: I18n;
+    // redirects.ts, checked at build: the go front answers it
+    redirects?: CompiledRedirect[];
   };
   // messages/<lang>.json, read once: a dev edit to one restarts this process
   const languages = i18n ? i18nRuntime(i18n, { dev }) : null;
@@ -764,7 +767,7 @@ export async function serve({
       // what the go front's page cache needs to know once per boot of this
       // process: which pages may be shared, for how long, under which tags
       if (render && url.pathname === ROUTES_PATH) {
-        return Response.json({ boot: bootStamp, routes: policyTable });
+        return Response.json({ boot: bootStamp, routes: policyTable, redirects: redirects ?? [] });
       }
       if (url.pathname === "/healthz") return secure(dropBody(healthz()));
       let response: Response;

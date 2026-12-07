@@ -28,6 +28,8 @@ export type { ApiClient, ApiOptions, ApiRequest, ApiResponse, ApiRouteKey } from
 export { defineEnv } from "./env";
 export { defineI18n } from "./i18n";
 export type { I18n, I18nConfig, Pathnames } from "./i18n";
+export { defineRedirects } from "./redirects";
+export type { Redirect, RedirectStatus } from "./redirects";
 export type { Messages, RichValues, Translate, TranslationValues } from "./messages";
 import { createTranslator, type Translate } from "./messages";
 export type { Env, EnvSchema, EnvSpec, EnvType } from "./env";

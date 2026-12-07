@@ -59,6 +59,8 @@ const ROOT_VALUES = [
   "defineI18n",
   "useLanguage",
   "useT",
+  // 1.3: redirects.ts, the table the go front answers before any page
+  "defineRedirects",
 ].sort();
 
 const INTERNAL_VALUES = [
