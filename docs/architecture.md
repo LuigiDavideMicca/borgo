@@ -193,6 +193,7 @@ The same endpoint is what hover prefetching warms. See [client navigation](clien
     islands-client.tsx        the smaller entry for zero-js pages that use islands
     build-mode                "dev", "production" or "export" - which build wrote public/assets
     build-incomplete          present while a build runs, and after one that died partway
+    cache/images/             the sizes of each image of images/, reused while its bytes and settings are unchanged
   api/
     borgo.gen.go              init() { borgo.Handle(...) } for every //borgo:route (borgogen)
   public/assets/
