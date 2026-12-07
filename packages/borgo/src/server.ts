@@ -352,6 +352,7 @@ export async function serve({
     createElement: React.createElement,
     createContext: React.createContext,
     useContext: React.useContext,
+    useSyncExternalStore: React.useSyncExternalStore,
   });
   // resolved once: a build landing under a running server sweeps the files
   // this document names, so a rebuild needs a restart

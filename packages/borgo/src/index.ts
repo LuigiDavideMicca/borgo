@@ -358,6 +358,25 @@ export function CsrfField() {
   return react.createElement("input", { type: "hidden", name: CSRF_FIELD, value: token });
 }
 
+// False while the page is rendered on the server and while the browser
+// hydrates it, true from then on - and at once in a component first mounted
+// after that, by a client navigation. For what the two sides cannot agree
+// on: a time in the visitor's own zone, a "3 minutes ago". Render what both
+// sides can, UTC, until it is true.
+//
+//   const hydrated = useHydrated();
+//   const shown = new Intl.DateTimeFormat("en", { timeStyle: "short", timeZone: hydrated ? undefined : "UTC" }).format(at);
+export function useHydrated(): boolean {
+  const react = csrfRuntime()?.react;
+  if (!react?.useSyncExternalStore) {
+    throw new Error("useHydrated() needs the react the app registers - run borgo build or borgo dev again");
+  }
+  return react.useSyncExternalStore(subscribeToNothing, hydratedHere, renderedOnServer);
+}
+const subscribeToNothing = () => () => {};
+const hydratedHere = () => true;
+const renderedOnServer = () => false;
+
 export type IslandProps = {
   name: string;
   props?: Record<string, unknown>;

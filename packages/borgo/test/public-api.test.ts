@@ -53,6 +53,8 @@ const ROOT_VALUES = [
   "registerServiceWorker",
   "revalidate",
   "subscribe",
+  // 1.3: what a time in the visitor's zone waits for (piazza's F27)
+  "useHydrated",
 ].sort();
 
 const INTERNAL_VALUES = [
