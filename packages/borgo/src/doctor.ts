@@ -752,6 +752,49 @@ export function checkDeps(d: DoctorEnv): Check | null {
   return { name, ok: true, detail: `borgo-framework ${framework}, react ${react}` };
 }
 
+// the kinds the build makes sizes of (images-build.ts); a hidden file is not read
+const RESIZED_IMAGE = /(^|\/)[^./][^/]*\.(jpe?g|png|webp|avif)$/i;
+
+export function checkImageEncoder(d: DoctorEnv): Check | null {
+  if (!d.exists("images")) return null;
+  const images = d.listTree("images").filter((p) => RESIZED_IMAGE.test(p)).length;
+  if (!images) return null;
+  const name = "images";
+  const installed = d.resolve("sharp/package.json");
+  if (!installed) {
+    return {
+      name,
+      ok: false,
+      detail: `images/ holds ${images} image${images === 1 ? "" : "s"} and sharp is not installed: the build makes no sizes, and a page that imports one fails it`,
+      fix: "bun add -d sharp",
+    };
+  }
+  return { name, ok: true, detail: `sharp ${pkgVersion(d, installed) ?? "installed"}` };
+}
+
+const CARD_EXPORT = /\bexport\s+(?:const|let|var|function|async\s+function)\s+card\b|\bexport\s*\{[^}]*\bcard\b[^}]*\}/;
+const withoutComments = (source: string) => source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+
+export function checkCardRenderer(d: DoctorEnv): Check | null {
+  if (!d.exists("pages")) return null;
+  const withCard = d
+    .listTree("pages")
+    .filter((p) => /\.[jt]sx?$/.test(p))
+    .find((p) => CARD_EXPORT.test(withoutComments(d.readFile(`pages/${p}`) ?? "")));
+  if (!withCard) return null;
+  const name = "social cards";
+  const missing = ["satori", "@resvg/resvg-wasm"].filter((pkg) => !d.resolve(`${pkg}/package.json`));
+  if (missing.length) {
+    return {
+      name,
+      ok: false,
+      detail: `pages/${withCard} exports a card, and ${missing.join(" and ")} ${missing.length === 1 ? "is" : "are"} not installed: the boot refuses`,
+      fix: "bun add satori @resvg/resvg-wasm",
+    };
+  }
+  return { name, ok: true, detail: "satori and @resvg/resvg-wasm installed" };
+}
+
 export async function runChecks(d: DoctorEnv): Promise<Check[]> {
   const results: Array<Check | null> = [
     // toolchain
@@ -771,6 +814,8 @@ export async function runChecks(d: DoctorEnv): Promise<Check[]> {
     checkApiTypes(d),
     checkNodeModules(d),
     checkDeps(d),
+    checkImageEncoder(d),
+    checkCardRenderer(d),
     checkWritable(d),
     checkPlaywright(d),
   ];

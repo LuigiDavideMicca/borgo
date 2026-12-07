@@ -6,7 +6,9 @@ import {
   checkBun,
   checkBunShim,
   checkSecondBun,
+  checkCardRenderer,
   checkDeps,
+  checkImageEncoder,
   checkEnginesBun,
   declaredFloor,
   checkDisk,
@@ -1180,5 +1182,55 @@ describe("residues of a doctor that was killed", () => {
     const swept = source.indexOf("sweepProbes(", answered);
     expect(swept).toBeGreaterThan(answered);
     expect(source.indexOf("return answer;", swept)).toBeGreaterThan(swept);
+  });
+});
+
+describe("the app's optional encoders", () => {
+  const app = (files: Record<string, string>, installed: string[]) =>
+    fakeEnv({
+      exists: (p) => p === "package.json" || p === "node_modules" || Object.keys(files).some((f) => f === p || f.startsWith(p + "/")),
+      listTree: (dir) => Object.keys(files).filter((f) => f.startsWith(dir + "/")).map((f) => f.slice(dir.length + 1)),
+      readFile: (p) => files[p] ?? null,
+      resolve: (spec) => (installed.some((name) => spec === `${name}/package.json`) ? `/app/node_modules/${spec}` : null),
+    });
+
+  test("images/ with an image and no sharp is named, with the cure", () => {
+    const r = checkImageEncoder(app({ "images/hero.JPG": "" }, []));
+    expect(r!.ok).toBe(false);
+    expect(r!.info).toBeFalsy();
+    expect(r!.detail).toContain("sharp");
+    expect(r!.fix).toBe("bun add -d sharp");
+    expect(checkImageEncoder(app({ "images/a/b.webp": "" }, []))!.ok).toBe(false);
+    expect(checkImageEncoder(app({ "images/hero.jpg": "" }, ["sharp"]))!.ok).toBe(true);
+  });
+
+  test("no images/, or one with no image the build reads, says nothing", () => {
+    expect(checkImageEncoder(app({}, []))).toBeNull();
+    expect(checkImageEncoder(app({ "images/logo.svg": "", "images/notes.txt": "", "images/.hidden.jpg": "" }, []))).toBeNull();
+    expect(checkImageEncoder(fakeEnv({ exists: (p) => p === "images" }))).toBeNull();
+  });
+
+  const card = `import { defineCard } from "borgo-framework";\nexport const card = defineCard({ render: () => null, alt: "x" });\n`;
+  test("a page or a layout exporting card without satori and resvg is named, with the cure", () => {
+    const cases: Array<Record<string, string>> = [{ "pages/a.tsx": card }, { "pages/blog/_layout.tsx": card }, { "pages/b.tsx": "const card = 1;\nexport { card };\n" }];
+    for (const files of cases) {
+      for (const installed of [[], ["satori"], ["@resvg/resvg-wasm"]]) {
+        const r = checkCardRenderer(app(files, installed));
+        expect(r!.ok).toBe(false);
+        expect(r!.fix).toBe("bun add satori @resvg/resvg-wasm");
+      }
+      expect(checkCardRenderer(app(files, ["satori", "@resvg/resvg-wasm"]))!.ok).toBe(true);
+    }
+  });
+
+  test("no page with a card says nothing", () => {
+    expect(checkCardRenderer(app({ "pages/a.tsx": "export const cards = 1;\n// export const card\nexport function Card() {}\n" }, []))).toBeNull();
+    expect(checkCardRenderer(app({}, []))).toBeNull();
+  });
+
+  test("both run with the other project checks", async () => {
+    const names = (await runChecks(app({ "images/hero.jpg": "", "pages/a.tsx": card }, []))).map((r) => r.name);
+    expect(names).toContain("images");
+    expect(names).toContain("social cards");
   });
 });
