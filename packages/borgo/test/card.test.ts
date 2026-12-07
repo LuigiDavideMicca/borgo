@@ -7,7 +7,7 @@ import { CARD_LIMITS, CARD_QUEUE, CardBusy, CardRefused, drawCard, imageDimensio
 import { answerCard, cardRoutes, type CardWiring } from "../src/card-routes";
 import { defineFont } from "../src/fonts";
 import { defineI18n } from "../src/i18n";
-import { compareRoutes, filePathToPattern, type Route } from "../src/router";
+import { compareRoutes, filePathToPattern, LAYOUT_DATA, type Route } from "../src/router";
 import { createTranslator } from "../src/messages";
 
 const ch = (code: number) => String.fromCharCode(code);
@@ -222,6 +222,73 @@ describe("cardRoutes", () => {
     ]);
     expect(policies({ card: card({ origin }), revalidate: "manual", tags: ["x"] })).toEqual([{ pattern: "/og/blog/:slug", module: { revalidate: "manual", tags: ["x"] }, anyHost: true }]);
     expect(policies({ card: card({ origin }) })).toEqual([{ pattern: "/og/blog/:slug", module: { revalidate: 3600, tags: undefined }, anyHost: true }]);
+  });
+});
+
+describe("a layout's card", () => {
+  const origin = "https://example.com";
+  const layout = (module: Record<string, unknown>) => ({ default: () => null, ...module }) as never;
+  const alt = (p: Record<string, unknown>) => String(p.name ?? p.title ?? "");
+  const props = { title: "Post", [LAYOUT_DATA]: [{ name: "Outer" }, { name: "Inner" }, null] };
+  const altOf = (cards: ReturnType<typeof cardRoutes>, r: Route, path: string) =>
+    cards.head(r, path, {}, props, ctx, {}).meta?.find((m) => m.property === "og:image:alt")?.content;
+
+  test("a page without a card of its own has the innermost layout's, drawn with that layout's props", () => {
+    const outer = layout({ card: card({ origin, alt }) });
+    const inner = layout({ card: card({ origin, alt }) });
+    const bare = layout({});
+    const post = route("blog/post.tsx", {}, { layouts: [outer, inner, bare] });
+    const cards = cardRoutes(wiring([post]));
+    expect(cards.any).toBe(true);
+    expect(altOf(cards, post, "/blog/post")).toBe("Inner");
+    expect(cards.resolve("/og/blog/post.png", "")).toMatchObject({ path: "/blog/post" });
+    expect(cards.policies).toEqual([{ pattern: "/og/blog/post.png", module: { revalidate: 3600, tags: undefined }, anyHost: true }]);
+    const outerOnly = route("about.tsx", {}, { layouts: [outer, bare] });
+    expect(altOf(cardRoutes(wiring([outerOnly])), outerOnly, "/about")).toBe("Outer");
+  });
+
+  test("a page's own card wins over its layouts'", () => {
+    const post = route("blog/post.tsx", { card: card({ origin, alt }) }, { layouts: [layout({ card: card({ origin, alt }) })] });
+    expect(altOf(cardRoutes(wiring([post])), post, "/blog/post")).toBe("Post");
+  });
+
+  test("no layout with a card, no card", () => {
+    const post = route("blog/post.tsx", {}, { layouts: [layout({}), layout({ loader: async () => ({}) })] });
+    const cards = cardRoutes(wiring([post]));
+    expect(cards.any).toBe(false);
+    expect(cards.head(post, "/blog/post", {}, props, ctx, {})).toEqual({});
+  });
+
+  test("a layout's card that is not defineCard's refuses the boot, naming the page under it", () => {
+    const post = route("blog/post.tsx", {}, { layouts: [layout({ card: { render: () => null, alt: "x" } })] });
+    expect(() => cardRoutes(wiring([post]))).toThrow(/the _layout\.tsx above pages\/blog\/post\.tsx: card is made with defineCard/);
+  });
+
+  test("a guarded page under a layout's card has none, and the boot says nothing of it", () => {
+    const frame = layout({ card: card({ origin, alt }) });
+    const account = route("account.tsx", {}, { layouts: [frame] });
+    const about = route("about.tsx", {}, { layouts: [frame] });
+    const w = wiring([account, about], { routeGuard: (p) => (p === "/account" ? "middleware.ts guards it" : null) });
+    const cards = cardRoutes(w);
+    expect(cards.resolve("/og/account.png", "")).toEqual({ missing: "the page here has no card" });
+    expect(cards.resolve("/og/about.png", "")).toMatchObject({ path: "/about" });
+    expect(w.lines).toEqual([]);
+  });
+
+  test("answerCard draws it with the layout's props", async () => {
+    const seen: unknown[] = [];
+    const frame = layout({ card: card({ origin, alt, render: (p) => (seen.push(p), el("div", { style: { width: 10, height: 10 } })) }) });
+    const post = route("blog/post.tsx", {}, { layouts: [frame] });
+    const cards = cardRoutes(wiring([post]));
+    const res = await answerCard(new Request("http://x/og/blog/post.png"), new URL("http://x/og/blog/post.png"), cards, {
+      runLoader: async () => ({ title: "Post", [LAYOUT_DATA]: [{ name: "Frame" }] }),
+      contextFor: () => ctx,
+      root: APP,
+      publicDir,
+      warn: () => {},
+    });
+    expect(res!.status).toBe(200);
+    expect(seen).toEqual([{ name: "Frame" }]);
   });
 });
 

@@ -86,7 +86,7 @@ What to check: `ls images/ images.ts`. Without the folder nothing changes. With 
 
 ### A page's `card` export is read
 
-A page that exports something named `card` - borgo did not read the name before 1.3 - has it taken as [its social card](social-cards.md): it must be made with `defineCard`, or the boot refuses naming the page, and it is taken out of the browser's bundle with `loader`. A page that exported a component called `card` for another page to import renames it.
+A page or a `_layout.tsx` that exports something named `card` - borgo did not read the name before 1.3 - has it taken as [its social card](social-cards.md), a layout's for every page under it without one of its own: it must be made with `defineCard`, or the boot refuses naming the page, and it is taken out of the browser's bundle with `loader`. A page that exported a component called `card` for another page to import renames it.
 
 With one such page, `/og.png` and every address under `/og/` are the cards': the render service answers them ahead of the router, and the boot refuses a page, a file of `public/` or a redirect without `override` there. Drawing them needs `satori` and `@resvg/resvg-wasm` in the app's `dependencies`; without them the boot says so.
 

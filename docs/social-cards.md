@@ -81,6 +81,38 @@ and `/og/tasks/7.png` is the card. `render` and `alt` are called with the page's
 
 `defineCard` refuses a malformed card where it is written. A page with a card and no origin anywhere refuses the boot, naming the page: the address in `og:image` is absolute - a crawler has no page to resolve a path against - and it is never built from the `Host` a request carried, which is a client's word.
 
+### A layout's card
+
+A `_layout.tsx` can export `card` too, and every page under it that exports none has it: one card for a whole section, as Next's `opengraph-image` in a folder. A page's own card wins, and between two layouts the inner one. A layout's card is drawn with that layout's props - what its loader returned, as the layout is rendered with them - and the same context, so `params` still names the page:
+
+```tsx
+// pages/blog/_layout.tsx
+import { defineCard, type LayoutProps } from "borgo-framework";
+import type { ReactNode } from "react";
+import { sans } from "@/fonts";
+
+export async function loader() {
+  return { section: "The blog" };
+}
+
+export const card = defineCard<{ section: string }>({
+  render: ({ section }) => (
+    <div style={{ width: "100%", height: "100%", display: "flex", alignItems: "center", justifyContent: "center", fontFamily: sans.family, fontSize: 96 }}>
+      {section}
+    </div>
+  ),
+  alt: ({ section }) => section,
+  fonts: [sans],
+  origin: "https://example.com",
+});
+
+export default function Blog({ children }: LayoutProps<typeof loader>): ReactNode {
+  return <section>{children}</section>;
+}
+```
+
+Each page still has a card of its own address, `/og/blog/hello.png`, cached on its own. A page under the layout that a guard covers has no card, as below, and the boot says nothing of it: the card was a default, not something the page asked for.
+
 ## What a card can draw
 
 The JSX is satori's: a subset of HTML and CSS - flexbox and grid, borders, gradients, shadows, transforms, `<img>`, inline `<svg>` - [listed in its documentation](https://github.com/vercel/satori#css). An element is a box: give a `<div>` with more than one child `display: "flex"`. Boxes are sized as a browser sizes them, `content-box`, so a frame with `width: "100%"` and a padding wants `boxSizing: "border-box"`, or it runs off the card. Function components are called; hooks, context and classes are not drawn.

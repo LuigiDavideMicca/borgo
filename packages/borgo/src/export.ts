@@ -17,7 +17,7 @@ import type { I18n } from "./i18n";
 import type { Robots } from "./robots";
 import type { Sitemap, SitemapContext } from "./sitemap";
 import { canonicalPath, matchRoute, type PrerenderParams, type Route } from "./router";
-import { cardPath, CARD_TYPE, isCard } from "./card";
+import { cardOf, cardPath, CARD_TYPE, isCard } from "./card";
 import { freePorts, frontTopology, goBinName, INTERNAL_KEY_HEADER, renderEnv, runBorgogen, withoutRenderEnv } from "./util";
 
 type ExportModule = Route["module"];
@@ -692,7 +692,7 @@ export async function exportSite(): Promise<number> {
     }
     // the card of every page written, at the address its og:image names
     for (const { path, route } of failures ? [] : pages) {
-      if (!isCard((route.module as { card?: unknown }).card)) continue;
+      if (!isCard(cardOf(route)?.card)) continue;
       const address = cardPath(canonicalPath(encodePath(path)));
       try {
         const res = await fetch(`${renderBase}${address}`, { headers: renderHeaders, redirect: "manual" });
