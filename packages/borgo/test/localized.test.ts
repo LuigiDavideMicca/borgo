@@ -50,6 +50,10 @@ describe("defineI18n refuses what would move every address", () => {
     [{ languages: ["en"], pathnames: { "/a": { fr: "/b" } } }, '"fr", which is not one of languages'],
     [{ languages: ["en"], pathnames: { a: "/b" } }, "must start with /"],
     [{ languages: ["en"], origin: "https://x.com/path" }, "must be a scheme and a host"],
+    [{ languages: ["en"], origin: "https://x.com?x=1" }, "must be a scheme and a host"],
+    [{ languages: ["en"], origin: "https://x.com#f" }, "must be a scheme and a host"],
+    [{ languages: ["en"], origin: "https://user:pw@x.com" }, "carries credentials"],
+    [{ languages: ["en"], origin: "https://X.com:443" }, "must be a scheme and a host"],
   ] as const)("%j", (config, message) => {
     expect(() => defineI18n(config as never)).toThrow(message);
   });
