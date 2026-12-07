@@ -100,8 +100,10 @@ func TestTheReaderRefusesWhatIsNotADatabase(t *testing.T) {
 		"record size 25":  swap("record_size\xa1\x18", "record_size\xa1\x19"),
 		"ip version 5":    swap("ip_version\xa1\x06", "ip_version\xa1\x05"),
 		"format 3":        swap("binary_format_major_version\xa1\x02", "binary_format_major_version\xa1\x03"),
-		"tree past data":  append(make([]byte, 0), append(good[:16], good[at:]...)...),
+		"tree past data":  append(bytes.Clone(good[:16]), good[at:]...),
 		"metadata scalar": append([]byte{}, append(append([]byte{}, mmdbMetadataMarker...), 0x41, 'x')...),
+		"an ASN database": swap("Rborgo-test-country", "LGeoLite2-ASN"),
+		"no type":         swap("Rborgo-test-country", "@"),
 	} {
 		if _, err := parseMmdb(file); err == nil {
 			t.Errorf("%s: read as a database", name)
@@ -161,6 +163,15 @@ func TestTheDatabaseIsReadAgainWhenTheFileChanges(t *testing.T) {
 			t.Fatal("a changed file was never read again")
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+
+	// a file of another kind is refused like a broken one
+	asn := bytes.Replace(writeTestMmdb(t, 24, 6, 0, []mmdbNet{{"203.0.113.0/24", map[string]any{"autonomous_system_number": uint32(64500)}}}), []byte("Rborgo-test-country"), []byte("LGeoLite2-ASN"), 1)
+	if err := os.WriteFile(path, asn, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.reload(); err == nil || g.country(ip) != "FR" {
+		t.Fatalf("an ASN database replaced the country one: %v", err)
 	}
 
 	if err := os.WriteFile(path, []byte("half a file"), 0o644); err != nil {

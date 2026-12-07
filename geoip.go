@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -92,6 +93,11 @@ func parseMmdb(file []byte) (*mmdb, error) {
 	}
 	if ipVersion != 4 && ipVersion != 6 {
 		return nil, fmt.Errorf("ip version %d, want 4 or 6", ipVersion)
+	}
+	// an ASN or an anonymous-IP file opens like a country one and answers
+	// nothing: refused, or a wrong download turns the country off unsaid
+	if k := strings.ToLower(kind); !strings.Contains(k, "country") && !strings.Contains(k, "city") && !strings.Contains(k, "enterprise") {
+		return nil, fmt.Errorf("database type %q has no country in it (want a Country, City or Enterprise database)", kind)
 	}
 	if nodes == 0 || nodes >= 1<<32 {
 		return nil, fmt.Errorf("node count %d", nodes)
