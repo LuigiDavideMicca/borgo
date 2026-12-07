@@ -54,6 +54,9 @@ func parseRedirects(raw []json.RawMessage) []redirectRule {
 		if strings.HasPrefix(e.To, "//") || strings.ContainsAny(e.To, "\\ \t\r\n") {
 			continue
 		}
+		if toHasDotSegment(e.To) {
+			continue
+		}
 		rules = append(rules, redirectRule{from: e.From, to: e.To, status: e.Status})
 	}
 	return rules
@@ -68,6 +71,22 @@ func parseRedirectTable(raw []byte) ([]redirectRule, error) {
 		return nil, err
 	}
 	return parseRedirects(parsed.Redirects), nil
+}
+
+// toHasDotSegment: a browser resolves /a/../b to /b, so such a to can send an
+// address back to itself
+func toHasDotSegment(to string) bool {
+	rest := to[len(redirectHost(to)):]
+	if cut := strings.IndexAny(rest, "?#"); cut >= 0 {
+		rest = rest[:cut]
+	}
+	for _, segment := range strings.Split(rest, "/") {
+		switch strings.ToLower(segment) {
+		case ".", "..", "%2e", "%2e%2e", ".%2e", "%2e.":
+			return true
+		}
+	}
+	return false
 }
 
 func compileRedirectTable(rules []redirectRule) *redirectTable {

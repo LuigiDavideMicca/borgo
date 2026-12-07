@@ -67,6 +67,10 @@ function checkEntry(r: Redirect, i: number): CompiledRedirect {
   const host = absolute ? to.replace(/^https?:\/\//i, "").split(/[/?#]/)[0]! : "";
   if (absolute && (host === "" || /[[\]@]/.test(host))) throw new Error(`${at}: to names no host a param cannot change - write the host literally, without [ ] or @`);
   const pathPart = to.split(/[?#]/)[0]!;
+  // a browser resolves them, so /a/../b is /b: a loop the chain walk would not see
+  if (pathPart.replace(/^https?:\/\/[^/]*/i, "").split("/").some((s) => /^(\.|%2e){1,2}$/i.test(s))) {
+    throw new Error(`${at}: to has a dot segment - write the address it resolves to`);
+  }
   if (/[[\]]/.test(to.slice(pathPart.length))) throw new Error(`${at}: params go in the path of to, not in its query or fragment`);
   for (const m of pathPart.matchAll(TO_PARAM)) {
     const name = (m[1] ?? m[2] ?? m[3])!;

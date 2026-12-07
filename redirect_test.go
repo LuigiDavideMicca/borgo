@@ -184,6 +184,10 @@ func TestATableThatCouldLeaveTheHostIsDropped(t *testing.T) {
 		raw("a", "/b", 308),
 		raw("/a", "/b c", 308),
 		json.RawMessage(`"not an object"`),
+		raw("/a", "/x/../a", 308),
+		raw("/a", "/./a", 308),
+		raw("/a", "https://example.com/x/%2E%2E/a", 308),
+		raw("/a", "/x/.%2e/a", 308),
 		raw("/kept", "/b", 308),
 	})
 	if len(got) != 1 || got[0].from != "/kept" {

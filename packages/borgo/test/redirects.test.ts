@@ -41,6 +41,10 @@ describe("each entry", () => {
     [r("/old/[slug]", "/new/[other]"), "to uses [other], which from does not name"],
     [r("/old/[slug]", "/new/[...slug]"), "keep the same form"],
     [r("/old/[...path]", "/new/[path]"), "keep the same form"],
+    [r("/b", "/a/../b"), "to has a dot segment"],
+    [r("/b", "/./b"), "to has a dot segment"],
+    [r("/c", "/x/%2e%2e/c"), "to has a dot segment"],
+    [r("/c", "https://example.com/x/%2E./c"), "to has a dot segment"],
     [r("/old", "/new", 303 as Redirect["status"]), "status must be 301, 302, 307 or 308"],
     [{ from: "/old", to: "/new" } as Redirect, "status must be 301"],
     [r("/old", "/new", 308, "yes" as unknown as boolean), "override is true or left out"],
@@ -63,6 +67,7 @@ describe("each entry", () => {
     r("/people/[name]", "https://example.com/team/[name]"),
     r("/café", "/coffee"),
     r("/feed.xml", "/rss.xml"),
+    r("/v1", "/v1.2/notes"),
   ])("%o is accepted", (entry) => {
     expect(defineRedirects([entry])).toEqual([entry]);
   });
