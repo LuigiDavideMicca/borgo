@@ -433,3 +433,31 @@ describe("readFonts", () => {
     });
   });
 });
+
+describe("readFonts, after the declarations", () => {
+  const APP_HOST = join(import.meta.dir, "../../../examples/tasks");
+  const run = async (source: string, check: (dir: string) => Promise<void>) => {
+    const dir = mkdtempSync(join(APP_HOST, "borgo-fonts-late-"));
+    try {
+      writeFileSync(join(dir, "fonts.ts"), source);
+      await check(dir);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const head = 'import { defineFont } from "borgo-framework";\nexport const sans = defineFont({ family: "Inter", src: [{ path: "fonts/a.woff2" }] });';
+
+  test("what fonts.ts prints after they are written is not read as them", async () => {
+    const { readFonts } = await import("../src/fonts-build");
+    await run(`${head}\nsetTimeout(() => console.log("late"), 0);\nprocess.on("exit", () => console.log("[bye]"));`, async (dir) => {
+      expect(await readFonts(dir)).toEqual([{ family: "Inter", src: [{ path: "fonts/a.woff2" }] }]);
+    });
+  });
+
+  test("a fonts.ts that never ends is stopped and named", async () => {
+    const { readFonts } = await import("../src/fonts-build");
+    await run(`${head}\nsetInterval(() => {}, 1000);`, async (dir) => {
+      await expect(readFonts(dir, 2_000)).rejects.toThrow(/fonts.ts did not finish in 2s/);
+    });
+  }, 15_000);
+});
