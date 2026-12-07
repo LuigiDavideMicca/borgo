@@ -130,15 +130,16 @@ func countryFromEnv(trusted []*net.IPNet) (*countryConfig, error) {
 	return c, nil
 }
 
-// borgo's own names, and the ones Go or a proxy takes off a request before
-// a handler could read them
+// borgo's own names, the ones Go or a proxy takes off a request before a
+// handler could read them, and the ones that already mean something else
 func unreadableHeader(name string) bool {
-	lower := strings.ToLower(name)
-	if strings.HasPrefix(lower, "x-borgo-") || strings.HasPrefix(lower, "proxy-") {
+	lower := strings.ReplaceAll(strings.ToLower(name), "_", "-")
+	if strings.HasPrefix(lower, "x-borgo-") || strings.HasPrefix(lower, "proxy-") || strings.HasPrefix(lower, "x-forwarded-") {
 		return true
 	}
 	switch lower {
-	case "host", "connection", "keep-alive", "te", "trailer", "transfer-encoding", "upgrade", "content-length":
+	case "host", "connection", "keep-alive", "te", "trailer", "transfer-encoding", "upgrade", "content-length",
+		"content-type", "cookie", "authorization", "expect", "forwarded", "x-real-ip", "x-request-id":
 		return true
 	}
 	return false
