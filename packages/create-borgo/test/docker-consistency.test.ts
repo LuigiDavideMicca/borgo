@@ -51,22 +51,14 @@ for (const dockerfile of [
 ]) {
   test(`${dockerfile.join("/")} copies middleware.ts and owns /data/uploads`, () => {
     const text = read(...dockerfile);
-    if (dockerfile[0] === "examples") {
-      // built from the repository root, with the workspace around it: its own
-      // list, which must name every file of the app root the render service imports
-      const list = /for d in ([^;]+); do \[ -e "\$d" \] && cp -r "\$d" \/out\/; done;/.exec(text)?.[1]?.split(" ");
-      expect(list).toBeDefined();
-      for (const file of ["islands", "lib", "middleware.ts", "i18n.ts", "messages", "redirects.ts", "fonts.ts", "fonts", "sitemap.ts", "robots.ts", "feeds.ts"]) {
-        expect(list, file).toContain(file);
-      }
-    } else {
-      // a template copies by what it leaves out: a list of what to take went
-      // stale the day an app added a directory, and middleware.ts was once
-      // the file it forgot. Nothing of the app is named here to be forgotten
-      expect(text).not.toContain("for d in islands");
-      expect(text).toContain("node_modules|api|main.go|go.mod|go.sum|Dockerfile|docker-compose.yml) ;; \\");
-      expect(text).toContain("*) cp -r \"$f\" /out/ ;; \\");
-    }
+    // copied by what is left out: a list of what to take went stale the day
+    // an app added a directory, and middleware.ts, then i18n.ts and
+    // redirects.ts, were files it forgot. Nothing of the app is named here.
+    // The example also leaves its go packages db/ and env/ behind
+    expect(text).not.toContain("for d in islands");
+    const leftOut = dockerfile[0] === "examples" ? "node_modules|api|db|env|main.go" : "node_modules|api|main.go";
+    expect(text).toContain(`${leftOut}|go.mod|go.sum|Dockerfile|docker-compose.yml) ;; \\`);
+    expect(text).toContain("*) cp -r \"$f\" /out/ ;; \\");
     expect(text).toContain("RUN mkdir -p /data/uploads && chown -R bun:bun /data");
   });
 }
