@@ -35,6 +35,9 @@ const (
 	// the most entries a map or an array of a record may have: a country
 	// record's largest is a map of names, a dozen languages
 	mmdbMaxEntries = 4096
+	// the values one lookup may walk past on its way to the country, nested
+	// ones included: a real record is a few hundred
+	mmdbLookupSteps = 4096
 )
 
 type mmdbBudget struct{ values, bytes int }
@@ -189,6 +192,7 @@ func (db *mmdb) country(ip net.IP) string {
 
 // path follows map keys from the value at offset to a string.
 func (db *mmdb) path(offset int, keys ...string) (string, error) {
+	steps := mmdbLookupSteps
 	for _, key := range keys {
 		found := false
 		var err error
@@ -210,14 +214,14 @@ func (db *mmdb) path(offset int, keys ...string) (string, error) {
 			if err != nil {
 				return "", err
 			}
-			if offset, err = mmdbSkip(db.data, offset, 0); err != nil {
+			if offset, err = mmdbSkip(db.data, offset, 0, &steps); err != nil {
 				return "", err
 			}
 			if name == key {
 				found = true
 				break
 			}
-			if offset, err = mmdbSkip(db.data, offset, 0); err != nil {
+			if offset, err = mmdbSkip(db.data, offset, 0, &steps); err != nil {
 				return "", err
 			}
 		}
@@ -316,8 +320,8 @@ func mmdbStringAt(data []byte, offset int) (string, int, error) {
 }
 
 // mmdbSkip is where the value at offset ends; a pointer ends after itself.
-func mmdbSkip(data []byte, offset, depth int) (int, error) {
-	if depth > mmdbMaxDepth || offset < 0 || offset >= len(data) {
+func mmdbSkip(data []byte, offset, depth int, steps *int) (int, error) {
+	if *steps--; *steps < 0 || depth > mmdbMaxDepth || offset < 0 || offset >= len(data) {
 		return 0, errMmdbMalformed
 	}
 	if data[offset]>>5 == mmdbPointer {
@@ -338,7 +342,7 @@ func mmdbSkip(data []byte, offset, depth int) (int, error) {
 			count *= 2
 		}
 		for range count {
-			if next, err = mmdbSkip(data, next, depth+1); err != nil {
+			if next, err = mmdbSkip(data, next, depth+1, steps); err != nil {
 				return 0, err
 			}
 		}

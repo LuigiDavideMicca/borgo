@@ -289,4 +289,21 @@ func TestARecordTooLargeToBeACountryIsNotWalked(t *testing.T) {
 	if got := db.country(net.ParseIP("203.0.113.1")); got != "" {
 		t.Errorf("a record of %d entries answered %q", mmdbMaxEntries+1, got)
 	}
+	// every container under the cap, nested to more values than a lookup
+	// walks (found by the verifier's third pass)
+	inner := make([]any, 64)
+	for i := range inner {
+		inner[i] = "x"
+	}
+	outer := make([]any, 128)
+	for i := range outer {
+		outer[i] = inner
+	}
+	nested := map[string]any{"a": outer, "country": map[string]any{"iso_code": "IT"}}
+	if db, err = parseMmdb(writeTestMmdb(t, 24, 6, 0, []mmdbNet{{"203.0.113.0/24", nested}})); err != nil {
+		t.Fatal(err)
+	}
+	if got := db.country(net.ParseIP("203.0.113.1")); got != "" {
+		t.Errorf("a record of %d nested values answered %q", 128*64, got)
+	}
 }
