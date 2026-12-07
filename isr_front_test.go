@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -619,5 +620,58 @@ func TestAPanickingPolicyFetchLetsItsWaitersGo(t *testing.T) {
 	now = now.Add(2 * policyRetryAfter)
 	if _, ok := p.table(); !ok || calls.Load() != 2 {
 		t.Errorf("after the retry window: read %v, %d fetches; want the table read on the second", ok, calls.Load())
+	}
+}
+
+// a cached page whose index.html has scripts of its own, as the render writes
+// it: every script, the shell's and the props', under the render's nonce. The
+// first response and every replay name one nonce in the header and on each
+func TestACachedPagesOwnScriptsCarryTheNonceOfEachResponse(t *testing.T) {
+	const rendered = "0123456789abcdef0123456789abcdef"
+	page := `<!doctype html><html><head><script nonce="` + rendered + `">window.theme=localStorage.theme</script></head>` +
+		`<body><div id="root"><h1>news</h1></div><script nonce="` + rendered + `">window.__PROPS__={}</script>` +
+		`<script nonce="` + rendered + `">console.log(1)</script>` +
+		`<script nonce="` + rendered + `" type="module" src="/assets/client.js"></script></body></html>`
+	renderer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(bootHeader, "1")
+		if r.URL.Path == routesPath {
+			json.NewEncoder(w).Encode(map[string]any{"boot": 1, "routes": []map[string]any{
+				{"pattern": "/news", "seconds": 60, "tags": []string{}},
+			}})
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Security-Policy", "script-src 'self' 'nonce-"+rendered+"'")
+		io.WriteString(w, page)
+	}))
+	defer renderer.Close()
+	u, _ := url.Parse(renderer.URL)
+	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: newIsr(nil, nil, func(string) {})}, u, testInternalKey, time.Second)
+	scriptRe := regexp.MustCompile(`<script\b[^>]*>`)
+	seen := map[string]bool{}
+	for i, want := range []string{"miss", "hit", "hit"} {
+		w := httptest.NewRecorder()
+		front.ServeHTTP(w, httptest.NewRequest("GET", "http://app.example/news", nil))
+		if got := w.Header().Get(cacheStateHeader); got != want {
+			t.Fatalf("response %d: %q, want %q", i, got, want)
+		}
+		m := cspNonceRe.FindStringSubmatch(w.Header().Get("Content-Security-Policy"))
+		if m == nil {
+			t.Fatalf("response %d names no nonce: %q", i, w.Header().Get("Content-Security-Policy"))
+		}
+		nonce := m[1]
+		if nonce == rendered || seen[nonce] {
+			t.Fatalf("response %d carries a nonce another response had: %q", i, nonce)
+		}
+		seen[nonce] = true
+		tags := scriptRe.FindAllString(w.Body.String(), -1)
+		if len(tags) != 4 {
+			t.Fatalf("response %d: %d scripts, want 4: %s", i, len(tags), w.Body.String())
+		}
+		for _, tag := range tags {
+			if !strings.Contains(tag, ` nonce="`+nonce+`"`) {
+				t.Errorf("response %d: %s does not carry the header's nonce %s", i, tag, nonce)
+			}
+		}
 	}
 }

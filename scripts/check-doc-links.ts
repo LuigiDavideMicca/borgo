@@ -194,29 +194,35 @@ mkdirSync(goScratch, { recursive: true });
 // repeated across files because the blank identifier never collides
 const GO_IMPORTS = `import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"log"
 	"net"
 	"net/http"
 	"path"
+	"strconv"
 	"sync"
 	"time"
 
 	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/jobs"
 )
 
 var (
 	_ = context.Background
+	_ = sql.ErrNoRows
 	_ = json.Marshal
 	_ = errors.New
 	_ = log.Printf
 	_ = net.SplitHostPort
 	_ = http.StatusOK
 	_ = path.Clean
+	_ = strconv.Itoa
 	_ = sync.Mutex{}
 	_ = time.Now
 	_ = borgo.Serve
+	_ = jobs.New
 )
 `;
 

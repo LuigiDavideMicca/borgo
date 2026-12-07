@@ -902,8 +902,10 @@ export const DEV_INLINE_CLIENT =
   "})()</script>";
 
 export type ShellParts = {
-  // everything before <!--app-->, untouched
+  // everything before <!--app-->, untouched but for the nonce slot of each
+  // <script>, which every part below may hold
   start: string;
+  scripts: boolean;
   // as text, not markup: the browser runtime assigns it to document.title
   title: string;
   // start split at </head>, with and without its <title>
@@ -961,6 +963,8 @@ export function resolveAssetUrls(shell: string, names: AssetNames): string {
   return resolved;
 }
 
+type TagAttr = { name: string; raw: string; value: string };
+
 // scanned once at boot so a render only concatenates strings
 // the state the browser is told the shell's language with, when it has one
 // The shell's <html> start tag, found and taken apart as a tag: past any
@@ -968,7 +972,7 @@ export function resolveAssetUrls(shell: string, names: AssetNames): string {
 // quote. Read with a pattern, a ">" inside a value ended the tag early and
 // a "lang=" inside another attribute's value was taken for the attribute
 // (found by the verifier of 1.1).
-export function htmlTag(start: string): { from: number; to: number; attrs: Array<{ name: string; raw: string; value: string }> } | null {
+export function htmlTag(start: string): { from: number; to: number; attrs: TagAttr[] } | null {
   let i = 0;
   for (;;) {
     const open = start.indexOf("<", i);
@@ -985,39 +989,81 @@ export function htmlTag(start: string): { from: number; to: number; attrs: Array
     }
     i = open + 1;
   }
-  const from = i;
-  i += 5;
-  const attrs: Array<{ name: string; raw: string; value: string }> = [];
+  const tag = readAttributes(start, i + 5);
+  return tag && { from: i, ...tag };
+}
+
+// the attributes of a start tag whose name ends at i, and where the tag ends
+function readAttributes(src: string, i: number): { to: number; attrs: TagAttr[] } | null {
+  const attrs: TagAttr[] = [];
   const space = (c: string) => c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\f";
-  while (i < start.length) {
-    while (i < start.length && (space(start[i]) || start[i] === "/")) i++;
-    if (i >= start.length) return null;
-    if (start[i] === ">") return { from, to: i + 1, attrs };
+  while (i < src.length) {
+    while (i < src.length && (space(src[i]) || src[i] === "/")) i++;
+    if (i >= src.length) return null;
+    if (src[i] === ">") return { to: i + 1, attrs };
     const at = i;
-    while (i < start.length && !space(start[i]) && start[i] !== "=" && start[i] !== ">" && start[i] !== "/") i++;
-    const name = start.slice(at, i).toLowerCase();
+    while (i < src.length && !space(src[i]) && src[i] !== "=" && src[i] !== ">" && src[i] !== "/") i++;
+    const name = src.slice(at, i).toLowerCase();
     let j = i;
-    while (j < start.length && space(start[j])) j++;
+    while (j < src.length && space(src[j])) j++;
     let value = "";
-    if (start[j] === "=") {
+    if (src[j] === "=") {
       j++;
-      while (j < start.length && space(start[j])) j++;
-      const quote = start[j];
+      while (j < src.length && space(src[j])) j++;
+      const quote = src[j];
       if (quote === '"' || quote === "'") {
-        const close = start.indexOf(quote, j + 1);
+        const close = src.indexOf(quote, j + 1);
         if (close < 0) return null;
-        value = start.slice(j + 1, close);
+        value = src.slice(j + 1, close);
         j = close + 1;
       } else {
         const begin = j;
-        while (j < start.length && !space(start[j]) && start[j] !== ">") j++;
-        value = start.slice(begin, j);
+        while (j < src.length && !space(src[j]) && src[j] !== ">") j++;
+        value = src.slice(begin, j);
       }
       i = j;
     }
-    attrs.push({ name, raw: start.slice(at, i), value });
+    attrs.push({ name, raw: src.slice(at, i), value });
   }
   return null;
+}
+
+// where a <script> of index.html takes the nonce of the render it is part of
+export const NONCE_SLOT = String.fromCharCode(1) + "borgo-nonce" + String.fromCharCode(1);
+
+// every <script> start tag of the shell, with the slot after its name. Read
+// as markup: a comment, and the text of a script, style, title or textarea,
+// hold no tag. A tag that names a nonce of its own keeps it, and gets none
+export function markShellScripts(html: string): string {
+  let out = "";
+  let i = 0;
+  const lower = html.toLowerCase();
+  while (i < html.length) {
+    const open = html.indexOf("<", i);
+    if (open < 0) break;
+    if (html.startsWith("<!--", open)) {
+      const close = html.indexOf("-->", open + 4);
+      const after = close < 0 ? html.length : close + 3;
+      out += html.slice(i, after);
+      i = after;
+      continue;
+    }
+    const element = /^<(script|style|title|textarea)(?=[\s/>])/i.exec(html.slice(open, open + 11))?.[1]?.toLowerCase();
+    if (!element) {
+      out += html.slice(i, open + 1);
+      i = open + 1;
+      continue;
+    }
+    const nameEnd = open + 1 + element.length;
+    const tag = readAttributes(html, nameEnd);
+    if (!tag) break;
+    const close = lower.indexOf("</" + element, tag.to);
+    const after = close < 0 ? html.length : close;
+    const slot = element === "script" && !tag.attrs.some((a) => a.name === "nonce") ? NONCE_SLOT : "";
+    out += html.slice(i, nameEnd) + slot + html.slice(nameEnd, after);
+    i = after;
+  }
+  return out + html.slice(i);
 }
 
 // the same shell with lang as the one language its <html> says
@@ -1044,6 +1090,7 @@ export function prepareShell(source: string, dev: boolean, names: AssetNames = {
       '<script type="module" src="/assets/refresh.js"></script>$1',
     );
   }
+  shell = markShellScripts(shell);
   const [start, end = ""] = shell.split("<!--app-->");
   // decoded once: downstream sees the title as data
   const title = decodeHtmlText(shell.match(/<title>(.*?)<\/title>/s)?.[1] ?? "");
@@ -1068,10 +1115,11 @@ export function prepareShell(source: string, dev: boolean, names: AssetNames = {
       .replace(PROPS_SLOT, dev ? DEV_INLINE_CLIENT : "")
       .replace(
         clientScriptRe,
-        islands ? `<script type="module" src="/assets/${islandsSrc}"></script>` : "",
+        islands ? `<script${NONCE_SLOT} type="module" src="/assets/${islandsSrc}"></script>` : "",
       );
   return {
     start,
+    scripts: shell.includes(NONCE_SLOT),
     title,
     head: splitAtHead(start),
     headNoTitle: splitAtHead(start.replace(/<title>.*?<\/title>/s, "")),
@@ -1177,11 +1225,15 @@ export async function renderPage(
     },
   });
 
-  let start = shell.start;
+  // filled before anything rendered joins the shell: a slot in rendered
+  // text must never become a nonce
+  const nonceAttr = nonce ? ` nonce="${nonce}"` : "";
+  const fill = shell.scripts ? (part: string) => part.replaceAll(NONCE_SLOT, nonceAttr) : (part: string) => part;
+  let start = fill(shell.start);
   const injected = redactText(headHtml(head));
   if (injected) {
     const [before, after] = head.title ? shell.headNoTitle : shell.head;
-    start = before + injected + after;
+    start = fill(before) + injected + fill(after);
   }
   // a page in a language of its own says so on <html>, in place of the
   // shell's: one attribute, whatever the shell wrote there
@@ -1193,14 +1245,14 @@ export async function renderPage(
   let end: string;
   if (route.module.hydrate === false) {
     // no props and no client script; islands get their own entry
-    end = route.islands ? shell.zeroJsEnd.islands : shell.zeroJsEnd.plain;
+    end = fill(route.islands ? shell.zeroJsEnd.islands : shell.zeroJsEnd.plain);
   } else {
     const tag = nonce ? `<script nonce="${nonce}">` : "<script>";
     // which page this document is, by its file: the address does not say -
     // middleware.ts may have rewritten it, and _404 and _500 answer at
     // addresses of other pages. The client hydrates what it is told was
     // rendered, not what it would have matched
-    end = `${shell.endProps[0]}${tag}window.__PROPS__=${propsJson};window.__BORGO_ROUTE__=${scriptJson(route.file)}${shell.stateTail}${shell.endProps[1]}`;
+    end = `${fill(shell.endProps[0])}${tag}window.__PROPS__=${propsJson};window.__BORGO_ROUTE__=${scriptJson(route.file)}${shell.stateTail}${fill(shell.endProps[1])}`;
   }
 
   // the shell is rendered: a field in it has been read by now

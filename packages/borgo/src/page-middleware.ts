@@ -138,6 +138,10 @@ export function patternsOverlap(routePattern: string, entry: string): boolean {
   return route.length === matcher.length;
 }
 
+// what puts a page behind middleware.ts: one entry of its matcher, or the
+// absence of a matcher, which guards every page
+export type PageGuard = { entry: string } | { everyPage: true };
+
 export type ResolvedPageMiddleware = {
   run: PageMiddleware;
   // the params of the first entry covering the path, or null when none does
@@ -148,6 +152,9 @@ export type ResolvedPageMiddleware = {
   // renders behind it. Conservative: a param or a catch-all in an entry can
   // name a path no page has, a static entry only when no route matches it
   guardsUnknown: (routePatterns: string[]) => boolean;
+  // the same two questions, answered with what guards it
+  guardOfRoute: (routePattern: string) => PageGuard | null;
+  guardOfUnknown: (routePatterns: string[]) => PageGuard | null;
 };
 
 // the module middleware.ts compiled to, checked once at boot: every mistake
@@ -171,6 +178,14 @@ export function resolvePageMiddleware(module: unknown): ResolvedPageMiddleware |
       return { entry: entry as string, match: compileMatcher(entry as string) };
     });
   }
+  const guardOf = (hit: ((c: { entry: string }) => boolean)): PageGuard | null => {
+    if (!compiled) return { everyPage: true };
+    const found = compiled.find(hit);
+    return found ? { entry: found.entry } : null;
+  };
+  const guardOfRoute = (routePattern: string) => guardOf((c) => patternsOverlap(routePattern, c.entry));
+  const guardOfUnknown = (routePatterns: string[]) =>
+    guardOf((c) => c.entry.includes(":") || !routePatterns.some((p) => patternsOverlap(p, c.entry)));
   return {
     run: m.middleware as PageMiddleware,
     covers: (pathname) => {
@@ -181,10 +196,10 @@ export function resolvePageMiddleware(module: unknown): ResolvedPageMiddleware |
       }
       return null;
     },
-    guardsRoute: (routePattern) => !compiled || compiled.some((c) => patternsOverlap(routePattern, c.entry)),
-    guardsUnknown: (routePatterns) =>
-      !compiled ||
-      compiled.some((c) => c.entry.includes(":") || !routePatterns.some((p) => patternsOverlap(p, c.entry))),
+    guardsRoute: (routePattern) => guardOfRoute(routePattern) !== null,
+    guardsUnknown: (routePatterns) => guardOfUnknown(routePatterns) !== null,
+    guardOfRoute,
+    guardOfUnknown,
   };
 }
 

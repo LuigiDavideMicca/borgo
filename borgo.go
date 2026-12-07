@@ -27,6 +27,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/LuigiDavideMicca/borgo/internal/stopping"
 )
 
 // Version is the version of the borgo module, the same number as the npm
@@ -637,20 +639,24 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 	go func() { errCh <- srv.Serve(ln) }()
 	select {
 	case err := <-errCh:
+		onShutdown()
+		shutdownAll(grace, srv)
 		return err
 	case <-ctx.Done():
 		if err := drain(delay, errCh); err != nil {
+			onShutdown()
+			shutdownAll(grace, srv)
 			return err
 		}
 		onShutdown()
-		shutdown(srv, grace)
+		shutdownAll(grace, srv)
 	case <-parentExited:
 		// on windows a force-killed supervisor delivers no signal. Nothing is
 		// drained for: whoever would have waited is gone
 		log.Print("borgo: parent process exited; shutting down")
 		draining.Store(true)
 		onShutdown()
-		shutdown(srv, grace)
+		shutdownAll(grace, srv)
 	}
 	return nil
 }
@@ -785,17 +791,7 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	errCh := make(chan error, 2)
 	go func() { errCh <- public.Serve(publicLn) }()
 	go func() { errCh <- internal.Serve(internalLn) }()
-	both := func() {
-		var wg sync.WaitGroup
-		for _, srv := range []*http.Server{public, internal} {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				shutdown(srv, grace)
-			}()
-		}
-		wg.Wait()
-	}
+	both := func() { shutdownAll(grace, public, internal) }
 	select {
 	case err := <-errCh:
 		// one listener down is the run down: half a front answers half
@@ -873,6 +869,26 @@ func watchParent(pid int) (<-chan struct{}, func()) {
 		}
 	}()
 	return ch, sync.OnceFunc(func() { close(stop) })
+}
+
+// shutdownAll shuts the servers down and stops what was added to
+// internal/stopping, a jobs.Queue among them, all at once and under the one
+// grace: the work a request left behind is given what the request was given
+func shutdownAll(grace time.Duration, servers ...*http.Server) {
+	var wg sync.WaitGroup
+	for _, srv := range servers {
+		wg.Go(func() { shutdown(srv, grace) })
+	}
+	wg.Go(func() {
+		ctx := context.Background()
+		if grace > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, grace)
+			defer cancel()
+		}
+		stopping.Run(ctx)
+	})
+	wg.Wait()
 }
 
 // shutdown stops accepting and lets in-flight requests finish; anything still
