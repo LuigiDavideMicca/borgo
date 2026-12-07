@@ -225,13 +225,14 @@ Both refuse an empty name. Under `borgo start` the cache is in the process the c
 | --- | --- | --- |
 | `ApiRoutes` | Empty interface the generated `.borgo/api-types.d.ts` augments with one entry per Go route. The seam of the typed bridge. | stable |
 | `WsEvents` | Empty interface mapping `"topic/event"` to a payload type. Filled by `borgo.Push` calls, or declared by hand for browser-published events. | stable |
-| `LoaderContext` | `{ request, params, api, apiUrl, session, locals, once }` handed to a page's `loader`. `once(key, load)`, new in 1.1 and provisional, gives every loader of the route that asks under one key the same promise: the first to ask starts the work. | stable |
+| `LoaderContext` | `{ request, params, api, apiUrl, session, locals, once }` handed to a page's `loader`. `once(key, load)`, new in 1.1 and provisional, gives every loader of the route that asks under one key the same promise: the first to ask starts the work. New in 1.3 and provisional: `LoaderContext<"/docs/[...slug]">` types `params` from the route as its file names it; the bare `LoaderContext` keeps every value a string. | stable |
+| `RouteParams<R>` | New in 1.3. The params of a route as its file names it: `RouteParams<"/docs/[...slug]">` is `{ slug: string[] }`, `[name]` a string, `[...name]` and `[[...name]]` a `string[]`. | provisional |
 | `Session` | The session Go verified, as loaders, actions and `middleware.ts` receive it. An app types it by augmenting the interface: `declare module "borgo-framework" { interface Session { userId: number } }`. | stable |
 | `Locals` | What `api/middleware.go` forwarded with `borgo.Forward`, typed the same way. | stable |
 | `PageMiddleware` | The type of `middleware.ts`'s `middleware`: `(request, { url, params, session, locals }) => next() \| rewrite() \| Response`, or a promise of one. | stable |
 | `PageMiddlewareContext` | The second argument of a `PageMiddleware`. | stable |
 | `MiddlewareResult` | What `next()` and `rewrite()` return. | stable |
-| `ActionContext` | The same shape without `once`, handed to a page's `action`. | stable |
+| `ActionContext` | The same shape without `once`, handed to a page's `action`. Takes the route like `LoaderContext`, since 1.3. | stable |
 | `PrerenderContext` | `{ api, apiUrl }` handed to `prerenderPaths` during `borgo export`. | stable |
 | `Head` | `{ title?, meta?, links?, lang? }`. New in 1.1: `lang`, the language tag written on `<html>` for this page, and `links`, the `<link>` elements that relate the page to others (`canonical`, `alternate`, `prev`, `next`, `author`, `license`, `help`, `me`) - one that loads something is dropped. Will grow optional fields; growth is additive. | stable |
 | `HeadContext` | `{ layouts }`, the second argument of a `head` function: what the layouts around the page loaded, outermost first, `null` for a layout without a loader. | provisional |
@@ -465,6 +466,7 @@ These are as much a public API as any function: an app depends on them, and chan
 | Path | Meaning | Stability |
 | --- | --- | --- |
 | `pages/**/*.tsx` | Routes. `index.tsx` → `/`, `[id].tsx` → `:id`. Static segments beat dynamic ones. | stable |
+| `pages/**/[...name].tsx`, `pages/**/[[...name]].tsx` | New in 1.3. Catch-all routes, the last segment only: one segment or more, and any number, as a `string[]`. Tried after every route without one ([catch-all routes](pages-and-routing.md#catch-all-routes)). | provisional |
 | `pages/**/_layout.tsx` | Layout for its directory and below; nests outermost-first. Must default-export a component taking `{ children }`. | stable |
 | `pages/_404.tsx`, `pages/_500.tsx` | Not-found and error pages. | stable |
 | `pages/**/_*.tsx` | Any file whose basename starts with `_` is special and is not routed. | stable |
@@ -493,7 +495,7 @@ These are as much a public API as any function: an app depends on them, and chan
 | `ErrorBoundary` | Component taking `{ error, reset }`, shown in place of the page when rendering it throws in the browser. The layouts stay. Without one, a plain notice with a reload button. | provisional |
 | `hydrate` | `true`, `false` or `"visible"`. **Must be a literal** — it is read from the source text without executing the module. | stable |
 | `prerender` | `true` opts a loader page into static export. | stable |
-| `prerenderPaths(ctx)` | Lists param sets for a dynamic route during export. | stable |
+| `prerenderPaths(ctx)` | Lists param sets for a dynamic route during export. A catch-all's value is a list of segments, since 1.3. | stable |
 | `revalidate` | Seconds a shared cached copy stays fresh - rendered with no session, and never for a page `middleware.ts` can reach, or `"manual"` for invalidation-only. Production only; a malformed value is named in the log and the page served fresh. | stable |
 | `tags` | Array of tag names `borgo.RevalidateTag` drops the page by. Read only beside `revalidate`. | stable |
 

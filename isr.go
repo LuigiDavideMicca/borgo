@@ -276,7 +276,8 @@ func matchLanguage(tag string, languages []string) string {
 // The rule is router.ts's, so the front and the render service agree on
 // which page a path is: same number of segments, ":param" takes a non-empty
 // segment, a static segment matches its plain or percent-encoded spelling,
-// and the first pattern in the table's order that matches is the page.
+// a last ":name+" takes one or more segments and ":name*" zero or more, and
+// the first pattern in the table's order that matches is the page.
 type routeTable struct {
 	// the boot stamp the table was read under
 	boot    string
@@ -285,24 +286,38 @@ type routeTable struct {
 	// the patterns of each length, in the table's order: a pattern matches
 	// only a path of as many segments, so the others are never looked at
 	bySegments map[int][]int
+	// the patterns ending in a catch-all, in the table's order: they match
+	// paths of any length from their prefix on
+	rests []int
 }
 
 type routePattern struct {
 	segments []string
 	// segments[i] is a ":param"
 	param []bool
+	// the last segment is a catch-all, left out of segments: '+' takes one
+	// segment or more, '*' any number
+	rest byte
 }
 
 func compileRoutes(boot string, entries []policyEntry) *routeTable {
 	t := &routeTable{boot: boot, entries: entries, routes: make([]routePattern, len(entries)), bySegments: map[int][]int{}}
 	for i, e := range entries {
 		segments := strings.Split(e.pattern, "/")
+		var rest byte
+		if last := segments[len(segments)-1]; len(last) > 2 && last[0] == ':' && (last[len(last)-1] == '+' || last[len(last)-1] == '*') {
+			rest, segments = last[len(last)-1], segments[:len(segments)-1]
+		}
 		param := make([]bool, len(segments))
 		for k, segment := range segments {
 			param[k] = strings.HasPrefix(segment, ":")
 		}
-		t.routes[i] = routePattern{segments: segments, param: param}
-		t.bySegments[len(segments)] = append(t.bySegments[len(segments)], i)
+		t.routes[i] = routePattern{segments: segments, param: param, rest: rest}
+		if rest != 0 {
+			t.rests = append(t.rests, i)
+		} else {
+			t.bySegments[len(segments)] = append(t.bySegments[len(segments)], i)
+		}
 	}
 	return t
 }
@@ -318,6 +333,7 @@ func (t *routeTable) match(pathname string) (int, bool) {
 	if p == "" {
 		p = "/"
 	}
+	root := p == "/"
 	var held [routeDepth]string
 	path := held[:0]
 	for {
@@ -330,58 +346,94 @@ func (t *routeTable) match(pathname string) (int, bool) {
 		p = p[at+1:]
 	}
 	candidates := t.bySegments[len(path)]
-	if len(candidates) == 0 {
+	if len(candidates) == 0 && len(t.rests) == 0 {
 		return 0, false
 	}
 	// a segment is decoded at most once, however many patterns it is held
 	// against: 0 not tried, 1 decoded, 2 not percent-encoding
 	var decoded [routeDepth]string
 	var tried [routeDepth]uint8
+	found, best := false, 0
 	for _, index := range candidates {
-		route := &t.routes[index]
-		matched := true
-		for i, segment := range route.segments {
-			if route.param[i] {
-				if path[i] == "" {
-					matched = false
-					break
-				}
-				continue
-			}
-			if segment == path[i] {
-				continue
-			}
-			// without a percent sign the decoded spelling is the plain one,
-			// which has just been compared
-			if strings.IndexByte(path[i], '%') < 0 {
-				matched = false
-				break
-			}
-			var plain string
-			var ok bool
-			if i < routeDepth {
-				if tried[i] == 0 {
-					tried[i] = 2
-					if d, err := url.PathUnescape(path[i]); err == nil {
-						decoded[i], tried[i] = d, 1
-					}
-				}
-				plain, ok = decoded[i], tried[i] == 1
-			} else if d, err := url.PathUnescape(path[i]); err == nil {
-				plain, ok = d, true
-			}
-			if !ok || segment != plain {
-				matched = false
-				break
-			}
+		if prefixMatches(&t.routes[index], path, &decoded, &tried) {
+			found, best = true, index
+			break
 		}
-		if matched {
+	}
+	for _, index := range t.rests {
+		if found && index > best {
+			break
+		}
+		route := &t.routes[index]
+		if len(path) < len(route.segments) {
+			continue
+		}
+		tail := path[len(route.segments):]
+		if root {
+			tail = nil
+		}
+		if len(tail) == 0 && route.rest == '+' {
+			continue
+		}
+		if prefixMatches(route, path, &decoded, &tried) && !restSegmentRefused(tail) {
 			return index, true
 		}
 	}
-	return 0, false
+	return best, found
 }
 
+// restSegmentRefused is router.ts's unsafeRestSegment over a catch-all's
+// segments: an empty one, a dot segment, or one whose decoding holds a
+// slash, a backslash or a NUL makes the address no page's
+func restSegmentRefused(tail []string) bool {
+	for _, s := range tail {
+		if d, err := url.PathUnescape(s); err == nil {
+			s = d
+		}
+		if s == "" || s == "." || s == ".." || strings.IndexFunc(s, func(r rune) bool { return r == '/' || r == 0 || r == 92 }) >= 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// prefixMatches holds a pattern's segments against the first segments of
+// the path; the caller has seen that the path has as many
+func prefixMatches(route *routePattern, path []string, decoded *[routeDepth]string, tried *[routeDepth]uint8) bool {
+	for i, segment := range route.segments {
+		if route.param[i] {
+			if path[i] == "" {
+				return false
+			}
+			continue
+		}
+		if segment == path[i] {
+			continue
+		}
+		// without a percent sign the decoded spelling is the plain one,
+		// which has just been compared
+		if strings.IndexByte(path[i], '%') < 0 {
+			return false
+		}
+		var plain string
+		var ok bool
+		if i < routeDepth {
+			if tried[i] == 0 {
+				tried[i] = 2
+				if d, err := url.PathUnescape(path[i]); err == nil {
+					decoded[i], tried[i] = d, 1
+				}
+			}
+			plain, ok = decoded[i], tried[i] == 1
+		} else if d, err := url.PathUnescape(path[i]); err == nil {
+			plain, ok = d, true
+		}
+		if !ok || segment != plain {
+			return false
+		}
+	}
+	return true
+}
 func matchPolicy(entries []policyEntry, pathname string) (*isrPolicy, bool) {
 	if i, ok := compileRoutes("", entries).match(pathname); ok {
 		return entries[i].policy, true

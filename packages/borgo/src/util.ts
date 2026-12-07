@@ -20,6 +20,7 @@ import {
   type Head,
   type LoaderContext,
   type Route,
+  type RouteParamValues,
 } from "./router";
 
 // length compared first, then constant-time on the bytes
@@ -1100,7 +1101,7 @@ export type RenderPageOptions = {
   runLoader: (
     req: Request,
     route: Route,
-    params: Record<string, string>,
+    params: RouteParamValues,
     onSetCookie: (cookies: string[]) => void,
   ) => Promise<LoaderResult>;
   // the page component wrapped in its layouts - serve() owns react
@@ -1120,7 +1121,7 @@ export type RenderPageOptions = {
 export async function renderPage(
   req: Request,
   route: Route,
-  params: Record<string, string>,
+  params: RouteParamValues,
   status: number,
   options: RenderPageOptions,
   extraProps?: Record<string, unknown>,
@@ -1268,12 +1269,12 @@ export function freshCookieRequest(req: Request, setCookies: string[]): Request 
 }
 
 // the match a request already did, handed on
-export type RouteMatch = { route: Route; params: Record<string, string> };
+export type RouteMatch = { route: Route; params: RouteParamValues };
 
 export type RunLoaderFn = (
   req: Request,
   route: Route,
-  params: Record<string, string>,
+  params: RouteParamValues,
   onSetCookie?: (cookies: string[]) => void,
 ) => Promise<LoaderResult>;
 
@@ -1304,7 +1305,7 @@ export function routeLoaders(wiring: {
 }): { runLoader: RunLoaderFn; runGuards: NonNullable<ActionOptions["runGuards"]> } {
   const { apiUrl, serverError, apiFor, sessionFor, localsFor } = wiring;
   const framed = (route: Route) => route.layouts.some((layout) => layout.loader);
-  const context = (req: Request, asked: Request, params: Record<string, string>, onSetCookie?: (cookies: string[]) => void): LoaderContext => ({
+  const context = (req: Request, asked: Request, params: RouteParamValues, onSetCookie?: (cookies: string[]) => void): LoaderContext<RouteParamValues> => ({
     request: asked,
     params,
     api: apiFor(asked, onSetCookie),
@@ -1331,7 +1332,7 @@ export function routeLoaders(wiring: {
 export type RenderPageFn = (
   req: Request,
   route: Route,
-  params: Record<string, string>,
+  params: RouteParamValues,
   status: number,
   extraProps?: Record<string, unknown>,
   extraCookies?: string[],
@@ -1362,7 +1363,7 @@ export type ActionOptions = {
   runGuards?: (
     req: Request,
     route: Route,
-    params: Record<string, string>,
+    params: RouteParamValues,
     onSetCookie?: (cookies: string[]) => void,
   ) => Promise<Response | null>;
   renderPage: RenderPageFn;
@@ -1546,7 +1547,7 @@ export type PropsOptions = {
 export async function runPropsRequest(
   req: Request,
   route: Route,
-  params: Record<string, string>,
+  params: RouteParamValues,
   { runLoader, sendJson, build }: PropsOptions,
 ): Promise<Response> {
   const apiCookies: string[] = [];

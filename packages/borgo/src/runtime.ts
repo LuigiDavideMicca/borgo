@@ -14,6 +14,7 @@ import {
   type Head,
   type LayoutModule,
   type PageModule,
+  type RouteParamValues,
 } from "./router";
 
 // the double-submit cookie was set by the response that carried this page
@@ -560,7 +561,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
     form: HTMLFormElement,
     submitter: HTMLElement | null,
     to: URL,
-    matched: { route: ClientRoute; params: Record<string, string> },
+    matched: { route: ClientRoute; params: RouteParamValues },
   ) {
     inFlight.add(form);
     try {
@@ -574,7 +575,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
     form: HTMLFormElement,
     submitter: HTMLElement | null,
     to: URL,
-    matched: { route: ClientRoute; params: Record<string, string> },
+    matched: { route: ClientRoute; params: RouteParamValues },
   ) {
     const seq = ++navSeq;
     const data = new FormData(form, submitter ?? undefined);

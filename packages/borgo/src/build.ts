@@ -17,7 +17,7 @@ import { APP_ENV_FILE, appEnvMetas, clientEnvDefine, clientEnvRefusal, envClient
 import { stampWorkerFile } from "./pwa";
 import { isReused, parentGone, processStart, readParent, selfStart, type StartToken } from "./parent-watch";
 import { matcherRefusal } from "./page-middleware";
-import { filePathToPattern } from "./router";
+import { compareRoutes, filePathToPattern, patternRefusal } from "./router";
 import { type AssetNames } from "./util";
 
 const outDir = "public/assets";
@@ -82,8 +82,22 @@ export function buildLeftUnfinished(path = incompletePath): boolean {
   return existsSync(path);
 }
 
-const dynamicSegments = (pattern: string) =>
-  pattern.split("/").filter((s) => s.startsWith(":")).length;
+// a catch-all before the last segment fails the build; two files claiming one
+// address, or a bracket the router reads as plain text, are said and built
+// as 1.2 built them
+export function refuseUnroutable(pages: Array<{ pattern: string; file: string }>, warn = console.warn): void {
+  const seen = new Map<string, string>();
+  for (const { pattern, file } of pages) {
+    const reason = patternRefusal(pattern);
+    if (reason?.startsWith("a [...")) throw new Error(`pages/${file}: ${reason}`);
+    if (reason) warn(`  ${c.terracotta(g.change)} pages/${file} routes ${pattern}, which ${reason}`);
+    // /docs/:slug+ and /docs/:path+ are one route spelled twice
+    const shape = pattern.replace(/:\w+/g, ":");
+    const other = seen.get(shape);
+    if (other) warn(`  ${c.terracotta(g.change)} pages/${file} and pages/${other} both route ${pattern} ${g.dot} only one of them is ever reached`);
+    else seen.set(shape, file);
+  }
+}
 
 // paths the front server answers before the route table is consulted
 const RESERVED_PREFIXES: Array<[string, string]> = [
@@ -753,11 +767,8 @@ export async function generateManifest(dev = false) {
   const pages = files
     .filter((f) => !special(f))
     .map((file) => ({ file, pattern: filePathToPattern(file) }))
-    .sort(
-      (a, b) =>
-        dynamicSegments(a.pattern) - dynamicSegments(b.pattern) ||
-        a.pattern.localeCompare(b.pattern),
-    );
+    .sort((a, b) => compareRoutes(a.pattern, b.pattern));
+  refuseUnroutable(pages);
 
   warnDeadRoutes(pages);
 

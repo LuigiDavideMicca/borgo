@@ -114,6 +114,8 @@ The conventions in the [reference](api-reference.md#file-conventions) are the fr
 
 Adding a new convention — a new special filename, a new optional page export — is a minor.
 
+A convention starts provisional, like an API, and is promoted when it has been used for real. Provisional since 1.3: [catch-all routes](pages-and-routing.md#catch-all-routes) (`[...name]` and `[[...name]]`, their order against each other, and the `string[]` a page receives). A file named with `[...name]` was routed as its literal text before 1.3, an address nobody typed; giving the name a meaning is a new convention, not a changed one.
+
 ## What the promise does not cover
 
 Deliberately outside the guarantee, in any release:

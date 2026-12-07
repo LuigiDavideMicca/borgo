@@ -8,7 +8,7 @@ import { inHiddenDirectory, isHiddenAsset } from "./compress";
 import { CSRF_FIELD } from "./index";
 import { CSRF_COOKIE } from "./internal";
 import { resolvePageMiddleware } from "./page-middleware";
-import type { Route } from "./router";
+import { matchRoute, type PrerenderParams, type Route } from "./router";
 import { freePorts, frontTopology, goBinName, INTERNAL_KEY_HEADER, renderEnv, runBorgogen, withoutRenderEnv } from "./util";
 
 type ExportModule = Route["module"];
@@ -65,8 +65,8 @@ export function goGuard(text: string | null): ((path: string) => boolean) | null
     });
 }
 
-// a path no route can match, for the 404 page's own render: the router has
-// no catch-all, so one segment deeper than the deepest route matches
+// a path no route can match, for the 404 page's own render: without a
+// catch-all, one segment deeper than the deepest route matches
 // nothing. A fixed name was matched by any top-level [slug] page, which
 // answered 200, and the export of every such app failed (found by hunt 3)
 export function notFoundProbe(patterns: string[]): string {
@@ -169,19 +169,33 @@ export function unsafeParamReason(raw: string): string | null {
 
 // a param that cannot survive the round trip back to a directory name is
 // rejected here, where the message can name the route and the param
-export function fillPattern(pattern: string, params: Record<string, string | number>): string {
-  return pattern.replace(/:(\w+)/g, (_, name) => {
-    const value = params[name];
-    if (value === undefined) {
-      throw new Error(`prerenderPaths for ${pattern}: missing param "${name}"`);
-    }
+export function fillPattern(pattern: string, params: PrerenderParams): string {
+  const one = (name: string, value: string | number) => {
     const raw = String(value);
     const reason = unsafeParamReason(raw);
     if (reason) {
       throw new Error(`prerenderPaths for ${pattern}: param "${name}" ${reason}`);
     }
     return encodeURIComponent(raw);
+  };
+  const filled = pattern.replace(/(\/?):(\w+)([+*]?)/g, (_, slash: string, name: string, rest: string) => {
+    const value = params[name];
+    if (value === undefined) {
+      throw new Error(`prerenderPaths for ${pattern}: missing param "${name}"`);
+    }
+    if (!rest) {
+      if (Array.isArray(value)) throw new Error(`prerenderPaths for ${pattern}: param "${name}" is one segment, not a list`);
+      return slash + one(name, value);
+    }
+    if (!Array.isArray(value)) {
+      throw new Error(`prerenderPaths for ${pattern}: param "${name}" is a catch-all, give it a list of segments`);
+    }
+    if (value.length === 0 && rest === "+") {
+      throw new Error(`prerenderPaths for ${pattern}: param "${name}" is [...${name}], which takes at least one segment`);
+    }
+    return value.length ? slash + value.map((v) => one(name, v)).join("/") : "";
   });
+  return filled || "/";
 }
 
 // segments decode on disk (posts/citt%C3%A0 -> posts/città): static servers
@@ -537,7 +551,15 @@ export async function exportSite(): Promise<number> {
     if (export404) {
       try {
         const res = await fetch(`${renderBase}${notFoundProbe(routes.map((r) => r.pattern))}`, { headers: renderHeaders, redirect: "manual" });
-        if (res.status !== 404) throw new Error(`responded ${res.status}`);
+        if (res.status !== 404) {
+          const probe = notFoundProbe(routes.map((r) => r.pattern));
+          const caught = matchRoute(probe, routes);
+          throw new Error(
+            caught
+              ? `responded ${res.status}: pages/${caught.route.file} answers every address under it, so 404.html is rendered at ${probe} - return notFound() from its loader for an address it does not know`
+              : `responded ${res.status}`,
+          );
+        }
         const html = await res.text();
         const residue = requestResidue(html);
         if (residue.length) throw noteRefusal("404", residue);

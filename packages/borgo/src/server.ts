@@ -26,7 +26,7 @@ import { appEnvMetas, envRefusal } from "./env-app";
 import { RENDER_ERRORED_HEADER, isrPolicyTable } from "./isr";
 import { overlayHtml } from "./overlay";
 import { answerForDoor, decidePage, resolvePageMiddleware } from "./page-middleware";
-import { NOT_FOUND_HEADER, canonicalPath, makeRouteBoundary, matchRoute, safeDecode, splitLayoutData, type Route } from "./router";
+import { NOT_FOUND_HEADER, canonicalPath, makeRouteBoundary, matchRoute, safeDecode, splitLayoutData, type Route, type RouteParamValues } from "./router";
 import {
   answerNotFound,
   csrfRejects,
@@ -442,7 +442,7 @@ export async function serve({
   const renderPage = (
     req: Request,
     route: Route,
-    params: Record<string, string>,
+    params: RouteParamValues,
     status: number,
     extraProps?: Record<string, unknown>,
     extraCookies: string[] = [],
@@ -843,7 +843,7 @@ export async function serve({
 
   console.log(`\n  ${banner(dev ? "dev" : "start")}\n`);
   for (const [pattern, file] of table) {
-    const colored = pattern.replace(/:(\w+)/g, (m) => c.terracotta(m));
+    const colored = pattern.replace(/:\w+[+*]?/g, (m) => c.terracotta(m));
     console.log(`  ${colored}${" ".repeat(width - pattern.length)}  ${c.dim(file)}`);
   }
   console.log(`\n  ${c.sage(g.ok)} ready in ${c.bold(fmtMs(ready))}`);

@@ -18,13 +18,19 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 ## 1.3
 
-A minor under the [stability policy](api-stability.md). One thing a deployment can notice without asking for it:
+A minor under the [stability policy](api-stability.md). One thing a deployment can notice without asking for it, and one a build can:
 
 ### The access log writes the route, not the address
 
 With `BORGO_ACCESS_LOG=1`, the `path` of a record is the address as the app's routes name it: `/invite/[token]` where it used to be `/invite/8f3a…`, because an address that carries a token put the token in the log. A file of `public/` keeps its name, and an address no route names keeps its first segment, `/wp-admin/[...]`. [Deploy](deploy.md#request-ids-and-logs) has the whole rule.
 
 What to check: a dashboard or a query that counted visits by the `path` field now sees one line per route where it saw one per address. That is what the `route` field already gave; the address itself is no longer written anywhere by borgo, and a reverse proxy's own log is where it is, if you need it.
+
+### A file named with `[...name]` is a catch-all
+
+`pages/docs/[...slug].tsx` and `pages/docs/[[...slug]].tsx` are [catch-all routes](pages-and-routing.md#catch-all-routes) now. Under 1.2 the same names were routed as the literal text, `/docs/[...slug]`, an address nobody types, so an app that has such a file was not serving it to anyone; from 1.3 the page answers every address under `/docs` that no other route takes, with `params.slug` a list. A catch-all anywhere but the last segment fails the build, and two files that route one address - `pages/a.tsx` beside `pages/a/index.tsx` - are a warning where they were silent: one of the two was never reached, then as now.
+
+What to check: `grep -rlF '[...' pages/` finds the files whose meaning changed. Nothing else routes differently: every route without a catch-all is tried in the order 1.2 tried it, before any catch-all.
 
 ## 1.2
 

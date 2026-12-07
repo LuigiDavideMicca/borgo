@@ -14,6 +14,7 @@ export type {
   PageModule,
   PrerenderContext,
   Route,
+  RouteParams,
 } from "./router";
 export { ApiError } from "./api";
 import { NOT_FOUND_HEADER } from "./router";
