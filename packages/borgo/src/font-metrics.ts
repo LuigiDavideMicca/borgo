@@ -47,6 +47,25 @@ const once = (seen: Set<string>, tag: string) => {
   seen.add(tag);
 };
 
+// A compressed stream is its declared bytes and no more: the decoders stop at
+// the stream's end and drop what follows, which is where bytes that are not
+// the font would ride. Every real stream, cut by its last byte, fails to decode
+function decodeWhole(raw: Uint8Array, decode: (raw: Uint8Array) => Uint8Array, what: string): Uint8Array {
+  let out: Uint8Array;
+  try {
+    out = decode(raw);
+  } catch (error) {
+    throw new Error(`${what} does not decompress: ${(error as Error).message}`);
+  }
+  let tail = false;
+  try {
+    decode(raw.subarray(0, raw.length - 1));
+    tail = raw.length > 0;
+  } catch {}
+  if (tail) throw new Error(`${what} has bytes after its compressed stream`);
+  return out;
+}
+
 const tagAt = (v: DataView, at: number) =>
   String.fromCharCode(v.getUint8(at), v.getUint8(at + 1), v.getUint8(at + 2), v.getUint8(at + 3));
 
@@ -72,26 +91,30 @@ function woffTables(bytes: Uint8Array, layout: Layout): Tables {
   const count = v.getUint16(12);
   const tables: Tables = new Map();
   if (v.getUint32(8) !== bytes.length) throw new Error(`it says it is ${v.getUint32(8)} bytes long and is ${bytes.length}`);
-  layout.ranges.push([0, 44 + count * 20], [v.getUint32(24), v.getUint32(28)], [v.getUint32(36), v.getUint32(40)]);
+  layout.ranges.push([0, 44 + count * 20]);
+  // a private block is anything at all, and a font served on the web has none
+  if (v.getUint32(40) !== 0) throw new Error("it has a private data block");
   // bounded in total, like woff2: each table declares its own size, up to 4 GiB
   let inflated = 0;
+  const inflate = (offset: number, compressed: number, original: number, what: string, stored = compressed >= original): Uint8Array => {
+    inflated += original;
+    if (inflated > MAX_SFNT) throw new Error(`its tables declare more than ${MAX_SFNT} bytes once inflated`);
+    const raw = view(bytes, offset, compressed);
+    layout.ranges.push([offset, compressed]);
+    const bytesOf = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+    const data = !stored
+      ? decodeWhole(bytesOf, (r) => new Uint8Array(inflateSync(r, { maxOutputLength: original })), what) : bytesOf;
+    if (data.length !== original) throw new Error(`${what} inflates to ${data.length} bytes, not the ${original} it declares`);
+    return data;
+  };
+  // metadata is always compressed, whatever its sizes say
+  if (v.getUint32(28) !== 0) inflate(v.getUint32(24), v.getUint32(28), v.getUint32(32), "its metadata", false);
   for (let i = 0; i < count; i++) {
     const at = 44 + i * 20;
     const tag = tagAt(v, at);
     once(layout.tags, tag);
-    const offset = v.getUint32(at + 4);
-    const compressed = v.getUint32(at + 8);
-    const original = v.getUint32(at + 12);
-    view(bytes, offset, compressed);
-    layout.ranges.push([offset, compressed]);
-    if (!WANTED.includes(tag)) continue;
-    inflated += original;
-    if (inflated > MAX_SFNT) throw new Error(`its tables declare more than ${MAX_SFNT} bytes once inflated`);
-    const raw = bytes.subarray(offset, offset + compressed);
-    if (raw.length !== compressed) throw new Error("a table runs past the end of the file");
-    const data = compressed < original ? new Uint8Array(inflateSync(raw, { maxOutputLength: original })) : raw;
-    if (data.length !== original) throw new Error(`the ${tag} table inflates to ${data.length} bytes, not the ${original} it declares`);
-    tables.set(tag, { data: view(data, 0, data.length), transformed: false });
+    const data = inflate(v.getUint32(at + 4), v.getUint32(at + 8), v.getUint32(at + 12), `the ${tag} table`);
+    if (WANTED.includes(tag)) tables.set(tag, { data: view(data, 0, data.length), transformed: false });
   }
   return tables;
 }
@@ -112,7 +135,7 @@ function woff2Tables(bytes: Uint8Array, layout: Layout): Tables {
   if (v.getUint32(8) !== bytes.length) throw new Error(`it says it is ${v.getUint32(8)} bytes long and is ${bytes.length}`);
   const sfntSize = v.getUint32(16);
   const compressedSize = v.getUint32(20);
-  layout.ranges.push([v.getUint32(28), v.getUint32(32)], [v.getUint32(40), v.getUint32(44)]);
+  if (v.getUint32(44) !== 0) throw new Error("it has a private data block");
   let at = 48;
   const base128 = (): number => {
     let value = 0;
@@ -147,9 +170,17 @@ function woff2Tables(bytes: Uint8Array, layout: Layout): Tables {
   }
   if (sfntSize > MAX_SFNT) throw new Error(`it declares ${sfntSize} bytes once decompressed`);
   layout.ranges.push([0, at + compressedSize]);
-  const stream = new Uint8Array(
-    brotliDecompressSync(view(bytes, at, compressedSize), { maxOutputLength: Math.max(sfntSize, 1) }),
-  );
+  const brotli = (raw: DataView, limit: number, what: string) =>
+    decodeWhole(new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength), (r) => new Uint8Array(brotliDecompressSync(r, { maxOutputLength: Math.max(limit, 1) })), what);
+  const stream = brotli(view(bytes, at, compressedSize), sfntSize, "the font");
+  const metaLength = v.getUint32(32);
+  if (metaLength !== 0) {
+    if (v.getUint32(36) > MAX_SFNT) throw new Error("its metadata declares more than it may hold");
+    layout.ranges.push([v.getUint32(28), metaLength]);
+    if (brotli(view(bytes, v.getUint32(28), metaLength), v.getUint32(36), "its metadata").length !== v.getUint32(36)) {
+      throw new Error("its metadata is not the size it declares");
+    }
+  }
   const tables: Tables = new Map();
   let offset = 0;
   for (const e of entries) {
@@ -215,15 +246,20 @@ function glyphLookup(cmap: DataView): (code: number) => number {
 // block holds is padding, and padding is zero. A font is copied whole into
 // public/assets, so a key appended to one would be served with it
 function checkLayout(bytes: Uint8Array, layout: Layout): void {
-  const covered = new Uint8Array(bytes.length);
-  for (const [offset, length] of layout.ranges) {
-    if (length === 0) continue;
+  // sorted and swept once: a fill per range was tables times bytes, a minute for 65535 tables
+  const ranges = layout.ranges.filter(([, length]) => length > 0).sort((a, b) => a[0] - b[0]);
+  let cursor = 0;
+  const padding = (to: number) => {
+    for (let i = cursor; i < to; i++) {
+      if (bytes[i] !== 0) throw new Error(`byte ${i} is in none of its tables - a font file holds the font and nothing else`);
+    }
+  };
+  for (const [offset, length] of ranges) {
     view(bytes, offset, length);
-    covered.fill(1, offset, offset + length);
+    if (offset > cursor) padding(offset);
+    cursor = Math.max(cursor, offset + length);
   }
-  for (let i = 0; i < bytes.length; i++) {
-    if (!covered[i] && bytes[i] !== 0) throw new Error(`byte ${i} is in none of its tables - a font file holds the font and nothing else`);
-  }
+  padding(bytes.length);
   const has = (tag: string) => layout.tags.has(tag);
   if (!has("maxp") || !((has("glyf") && has("loca")) || has("CFF ") || has("CFF2"))) {
     throw new Error("it has no glyphs: a font names maxp, and glyf and loca or CFF");

@@ -276,3 +276,94 @@ describe("a font file holds the font and nothing else", () => {
     expect(() => readFontMetrics(sfnt(cff, 0x4f54544f))).not.toThrow();
   });
 });
+
+describe("what a font's own blocks and streams may hold", () => {
+  const secret = new TextEncoder().encode("SESSION_SECRET=hunter2-hunter2-hunter2");
+  const { deflateSync, brotliCompressSync: brotli } = require("node:zlib") as typeof import("node:zlib");
+  // a woff of Inter's tables, each deflated, with a block or a tail of our choosing
+  const woffWith = (options: { tail?: string; meta?: Uint8Array; metaOriginal?: number; priv?: Uint8Array }) => {
+    const entries = [...woffTables(INTER_WOFF)].map(([tag, data]) => {
+      const deflated = new Uint8Array(deflateSync(data));
+      // stored as it is where deflating does not make it smaller, as the format says
+      const z = deflated.length < data.length ? deflated : data;
+      return { tag, data: tag === options.tail ? new Uint8Array(Buffer.concat([z, secret])) : z, original: data.length };
+    });
+    const font = woffOf(entries);
+    const blocks = [options.meta, options.priv].filter(Boolean) as Uint8Array[];
+    const out = new Uint8Array(Buffer.concat([font, ...blocks]));
+    const v = new DataView(out.buffer);
+    v.setUint32(8, out.length);
+    let at = font.length;
+    if (options.meta) {
+      v.setUint32(24, at);
+      v.setUint32(28, options.meta.length);
+      v.setUint32(32, options.metaOriginal ?? options.meta.length);
+      at += options.meta.length;
+    }
+    if (options.priv) {
+      v.setUint32(36, at);
+      v.setUint32(40, options.priv.length);
+    }
+    return out;
+  };
+
+  test("the same woff, rebuilt here, reads as the fixture does", () => {
+    expect(readFontMetrics(woffWith({}))).toEqual(readFontMetrics(INTER_WOFF));
+  });
+
+  test("a private block is refused", () => {
+    expect(() => readFontMetrics(woffWith({ priv: secret }))).toThrow(/private data block/);
+  });
+
+  test("metadata is a compressed stream of the size it declares, and nothing else", () => {
+    const xml = new TextEncoder().encode('<?xml version="1.0"?><metadata version="1.0"></metadata>');
+    expect(() => readFontMetrics(woffWith({ meta: new Uint8Array(deflateSync(xml)), metaOriginal: xml.length }))).not.toThrow();
+    expect(() => readFontMetrics(woffWith({ meta: secret }))).toThrow(/metadata/);
+    const tailed = new Uint8Array(Buffer.concat([deflateSync(xml), secret]));
+    expect(() => readFontMetrics(woffWith({ meta: tailed, metaOriginal: xml.length }))).toThrow(/its metadata has bytes after its compressed stream/);
+  });
+
+  test("bytes after a table's compressed stream are refused, a table read or not", () => {
+    for (const tag of ["cmap", "glyf", "name"]) {
+      expect(() => readFontMetrics(woffWith({ tail: tag })), tag).toThrow(new RegExp(`the ${tag} table has bytes after its compressed stream`));
+    }
+  });
+
+  test("bytes after a woff2's brotli stream are refused", () => {
+    const font = woff2(woffTables(INTER_WOFF));
+    const v = new DataView(font.buffer);
+    const compressed = v.getUint32(20);
+    const out = new Uint8Array(Buffer.concat([font, secret]));
+    const o = new DataView(out.buffer);
+    o.setUint32(8, out.length);
+    o.setUint32(20, compressed + secret.length);
+    expect(() => readFontMetrics(out)).toThrow(/the font has bytes after its compressed stream/);
+    const priv = new Uint8Array(Buffer.concat([font, secret]));
+    const p = new DataView(priv.buffer);
+    p.setUint32(8, priv.length);
+    p.setUint32(40, font.length);
+    p.setUint32(44, secret.length);
+    expect(() => readFontMetrics(priv)).toThrow(/private data block/);
+    expect(brotli).toBeDefined();
+  });
+
+  test("a directory of many tables over the same bytes is read in one pass", () => {
+    const ttf = sfnt(woffTables(INTER_WOFF));
+    const v = new DataView(ttf.buffer);
+    const count = 4000;
+    const out = new Uint8Array(12 + count * 16 + ttf.length);
+    const o = new DataView(out.buffer);
+    o.setUint32(0, 0x00010000);
+    o.setUint16(4, count);
+    for (let i = 0; i < count; i++) {
+      const at = 12 + i * 16;
+      out.set([65 + (i % 26), 65 + ((i / 26) % 26 | 0), 65 + ((i / 676) % 26 | 0), 65], at);
+      o.setUint32(at + 8, 0);
+      o.setUint32(at + 12, out.length);
+    }
+    expect(v.getUint16(4)).toBeGreaterThan(0);
+    const started = performance.now();
+    expect(() => readFontMetrics(out)).toThrow();
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+});
