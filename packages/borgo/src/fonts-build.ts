@@ -27,14 +27,18 @@ const contentHash = (bytes: Uint8Array | string): string => Bun.hash(bytes).toSt
 export async function readFonts(dir = process.cwd()): Promise<FontDeclaration[] | null> {
   const file = join(dir, "fonts.ts");
   if (!existsSync(file)) return null;
+  // after a marker: a console.log in fonts.ts or in what it imports shares this stdout
+  const marker = `borgo-fonts-${crypto.randomUUID()}`;
   const script =
     `const m = await import(${JSON.stringify(pathToFileURL(file).href)});` +
     `const fonts = Object.values(m).filter((v) => v && typeof v === "object" && v.declaration && typeof v.className === "string").map((v) => v.declaration);` +
-    `process.stdout.write(JSON.stringify(fonts));`;
+    `process.stdout.write(${JSON.stringify(marker)} + JSON.stringify(fonts));`;
   const proc = Bun.spawn([process.execPath, "-e", script], { cwd: dir, stdout: "pipe", stderr: "pipe" });
   const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
   if (code !== 0) throw new Error(`fonts.ts did not load:\n${err.trim()}`);
-  const fonts = JSON.parse(out || "[]") as FontDeclaration[];
+  const at = out.lastIndexOf(marker);
+  if (at < 0) throw new Error(`fonts.ts did not load: it ended without a word${out.trim() ? `, after printing ${out.trim().slice(0, 200)}` : ""}`);
+  const fonts = JSON.parse(out.slice(at + marker.length)) as FontDeclaration[];
   if (!fonts.length) throw new Error('fonts.ts exports no font - export const sans = defineFont({ ... }) from "borgo-framework"');
   return fonts;
 }
@@ -130,6 +134,8 @@ export async function planFonts(declarations: FontDeclaration[], root = process.
         }
         if (size === 0 || size > MAX_FONT_FILE) throw new Error(`${where} is ${size} bytes - a font file is between 1 byte and 32 MiB`);
         const bytes = new Uint8Array(await Bun.file(full).arrayBuffer());
+        // stat and read are two moments: the size checked is the size read
+        if (bytes.length !== size) throw new Error(`${where} changed while it was read`);
         const format = fontFormat(bytes);
         if (!format || !TYPES[ext]!.formats.includes(format)) {
           throw new Error(`${where} is not a ${ext.slice(1)} font${format ? ` - its bytes are ${format}` : ""}`);

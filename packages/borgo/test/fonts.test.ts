@@ -394,3 +394,38 @@ describe("a production build of an app with fonts.ts", () => {
     60_000,
   );
 });
+
+describe("readFonts", () => {
+  const APP_HOST = join(import.meta.dir, "../../../examples/tasks");
+  const withFontsTs = async (source: string, run: (dir: string) => Promise<void>) => {
+    const dir = mkdtempSync(join(APP_HOST, "borgo-fonts-read-"));
+    try {
+      writeFileSync(join(dir, "fonts.ts"), source);
+      await run(dir);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const font = 'export const sans = defineFont({ family: "Inter", src: [{ path: "fonts/a.woff2" }] });';
+  const imports = 'import { defineFont } from "borgo-framework";';
+
+  test("reads every font, whatever fonts.ts prints on the way", async () => {
+    const { readFonts } = await import("../src/fonts-build");
+    await withFontsTs([imports, 'console.log("loading fonts");', font, 'console.log("[1,2,3]");', "export const other = { className: 1 };"].join("\n"), async (dir) => {
+      expect(await readFonts(dir)).toEqual([{ family: "Inter", src: [{ path: "fonts/a.woff2" }] }]);
+    });
+  });
+
+  test("says what went wrong when fonts.ts gives nothing to read", async () => {
+    const { readFonts } = await import("../src/fonts-build");
+    await withFontsTs([imports, "export const nothing = 1;"].join("\n"), async (dir) => {
+      await expect(readFonts(dir)).rejects.toThrow(/exports no font/);
+    });
+    await withFontsTs([imports, font, 'console.log("bye"); process.exit(0);'].join("\n"), async (dir) => {
+      await expect(readFonts(dir)).rejects.toThrow(/ended without a word, after printing bye/);
+    });
+    await withFontsTs([imports, 'throw new Error("broken fonts.ts");'].join("\n"), async (dir) => {
+      await expect(readFonts(dir)).rejects.toThrow(/fonts.ts did not load:[^]*broken fonts.ts/);
+    });
+  });
+});
