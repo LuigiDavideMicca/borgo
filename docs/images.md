@@ -81,7 +81,7 @@ export const Thumbnail = () => <Image src={harbour} alt="" width={320} />;
 - **Check it.** A `.jpg`, `.jpeg`, `.png`, `.webp` or `.avif` whose bytes are that kind, still - one frame - at most 100 million pixels and 50 MiB. The size is read from the file's header and refused there, before a pixel is decoded: a few hundred bytes of PNG can claim 20000 × 20000 pixels and ask for gigabytes when decoded. Each refusal stops the build and names the file.
 - **Turn it.** A photo from a phone or a camera is often stored sideways with an EXIF tag saying how to hold it. The build turns the pixels and drops the tag, so `width` and `height` are the picture as it is seen.
 - **Strip it.** No output keeps the original's metadata: no EXIF, so no GPS position, camera or date; no XMP; no colour profile - the pixels are converted to sRGB.
-- **Make the sizes.** The ladder of widths is 64, 128, 256, 384, 640, 828, 1080, 1280, 1920 and 2560, the steps below the image's own width and then that width itself; an image wider than 2560 stops there. Each width is written in AVIF (quality 50), WebP (quality 75) and the fallback: a JPEG (quality 75, mozjpeg) for a JPEG, a PNG for a PNG, and for an AVIF or a WebP source a JPEG, or a PNG if it has transparency.
+- **Make the sizes.** The ladder of widths is 64, 128, 256, 384, 640, 828, 1080, 1280, 1920 and 2560, the steps below the image's own width and then that width itself; an image wider than 2560 stops there. Each width is written in AVIF (quality 50), WebP (quality 75) and the fallback: a JPEG (quality 75, mozjpeg) for a JPEG, a PNG for a PNG, and for an AVIF or a WebP source a JPEG, or a PNG if it has transparency. Those are the defaults; [`images.ts`](#the-widths-and-the-qualities) changes them.
 - **Name them by their bytes.** `harbour-1080-5lpgbcvv.jpg`, in `public/assets`. A changed image is new addresses, so every file is served `public, max-age=31536000, immutable` with its type, like every other output of the build, as long as the bytes on disk are the ones it recorded.
 
 A page's import becomes the record of those files, in the client bundle and in the render service alike, so the HTML the server writes and the one React hydrates are the same. Nothing of the image itself goes into a script.
@@ -89,6 +89,46 @@ A page's import becomes the record of those files, in the client bundle and in t
 **What it costs.** Measured on a development laptop with eight threads: a 3936 × 2216 camera JPEG of 1.7 MB became 30 files, 780 KB in all, in 5.8 seconds; the 1920-pixel version is 41 KB in AVIF, 53 KB in WebP and 91 KB in JPEG. The files are kept in `.borgo/cache/images`, under the hash of the image's bytes and of the settings, so the next build copies them in 25 milliseconds and only a new or changed image is made again. An image removed from `images/` is removed from the cache by the next build. A cached file is reused only if its bytes still hash to its name and begin as its kind's do, and an entry only under the image it was made from, so a disk that flips a byte or a copied folder makes the image again instead of publishing the damage. The cache is part of the working tree, like `images/` and the pages: it guards against accidents, not against someone who writes into it on purpose, who could as well change the image itself. `rm -rf .borgo/cache/images` makes every image again.
 
 The build's record of its outputs lists every file, so what holds for a chunk holds for them: a `borgo start` that finds one missing or of another length builds before it serves, and the next build deletes the files of an image you removed. They are not in the service worker's [precache list](pwa.md): a visitor's first page does not download every image of the app.
+
+## The widths and the qualities
+
+An `images.ts` at the app root, beside `images/`, sets the ladder and the encoders' settings for every image, and for the images of a folder:
+
+```ts
+import { defineImages } from "borgo-framework";
+
+export const images = defineImages({
+  widths: [320, 640, 960, 1280, 1920],
+  avif: { quality: 55 },
+  webp: { quality: 80 },
+  folders: {
+    // screenshots and diagrams: fine text that a low quality blurs
+    diagrams: { avif: { quality: 85 }, webp: { quality: 90 }, widths: [640, 1280] },
+  },
+});
+```
+
+| Setting | What it is | Default | Accepted |
+| --- | --- | --- | --- |
+| `widths` | The ladder, in pixels, narrowest first. An image is made at the steps below its own width and at its own width; one wider than the last step stops there. | `[64, 128, 256, 384, 640, 828, 1080, 1280, 1920, 2560]` | 1 to 16 whole numbers from 16 to 4096, each larger than the one before |
+| `avif.quality`, `avif.effort` | The AVIF encoder: quality, and how long it searches for a smaller file. | 50, 4 | 1 to 100, 0 to 9 |
+| `webp.quality`, `webp.effort` | The WebP encoder, the same two. | 75, 4 | 1 to 100, 0 to 6 |
+| `jpeg.quality` | The JPEG fallback, encoded with mozjpeg. | 75 | 1 to 100 |
+| `png.compressionLevel` | The PNG fallback, which is lossless: only its size and the time it takes change. | 9 | 0 to 9 |
+| `folders` | Settings for the images of a folder of `images/`, named from inside it - `"diagrams"`, `"team/portraits"` - over the ones above. | none | the settings above, one object per folder |
+
+Each setting left out keeps the one above it: an image of a folder takes the defaults, then what the top of `images.ts` sets, then what its folder sets, one value at a time. Only the deepest folder an image lies in applies: an image of `team/portraits/` takes the settings of `"team/portraits"` and not those of `"team"`.
+
+The file is checked where `defineImages` is called, and again by the build, which reads `images.ts` in a process of its own like [`redirects.ts`](pages-and-routing.md#redirects). A setting that is not one of these, a number out of its range or not whole, a ladder out of order or with a width twice, and a folder that holds no image of `images/` - a typo, or the same name in another case, which Linux tells apart - each stop the build and name the setting:
+
+```
+images.ts: images.widths goes from 1280 to 960 - list the widths narrowest first, each once
+images.ts: folders["Diagrams"] names no folder of images/ holding an image
+```
+
+The settings are part of the key each image is cached under, with the image's bytes and sharp's version: changing a quality makes again the images it applies to on the next build, and only those. Each width is three files per image, and a smaller ladder is fewer files and a faster first build; a width between two steps is served the next one up, so a ladder with wide gaps sends a screen more pixels than it shows.
+
+The settings are the build's, for every image they reach. There is no setting per import and none per request: a page that needs one image at another quality puts it in a folder of its own.
 
 ## The encoder
 
@@ -131,7 +171,7 @@ Every file is served from the app's own origin under `img-src 'self'`, and the b
 ## Limits
 
 - **Sizes for every image of the folder.** The build does not know which ones a page uses; an image nobody imports is still made and published. Keep in `images/` what the app shows.
-- **The ladder and the qualities are fixed** in 1.3, for every image. A diagram with fine text may look softer in AVIF at quality 50 than in its PNG; show it from `public/` with an `<img>`.
+- **Settings by folder, not by image.** The ladder and the qualities are set for all of `images/` and for each folder of it in [`images.ts`](#the-widths-and-the-qualities); an image that needs its own goes in a folder of its own.
 - **Still images.** An animated GIF or WebP is refused: serve it from `public/`, or as a video.
 - **No art direction.** One image per `<Image>`; a different crop for a phone is a second image and a `<picture>` of your own.
 - **No crop, no focal point.** The files keep the image's proportions; `object-fit` and `object-position` in CSS crop the box.

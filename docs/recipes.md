@@ -1254,7 +1254,8 @@ export const Portrait = () => <Image src={portrait} alt="The founder" sizes="(mi
 | `sizes` | `sizes`, the same attribute |
 | `priority`, or `preload` and `fetchPriority` | `priority`: eager, `fetchpriority="high"` and preloaded |
 | `loading`, `placeholder="blur"`, `blurDataURL` | `loading`, `placeholder="blur"`; the blurred pixels are made by the build for every opaque image |
-| `quality`, `deviceSizes`, `imageSizes`, `formats` | fixed in 1.3: AVIF quality 50, WebP and JPEG 75, widths 64 to 2560 |
+| `deviceSizes` and `imageSizes`, the default `quality` | `widths`, and `avif`, `webp` and `jpeg` qualities in [`images.ts`](images.md#the-widths-and-the-qualities), for all of `images/` or one folder; AVIF 50, WebP and JPEG 75, widths 64 to 2560 by default |
+| `quality` on one `<Image>`, `formats` | not in 1.3: the settings are the build's, by folder, and the formats are always AVIF and WebP |
 | `fill` | `width: 100%; height: 100%; object-fit: cover` on the image, in a box of your own |
 | `unoptimized` | an `<img>` with the file in `public/` |
 | `onLoad`, `className`, `style` | the same, passed to the `<img>` |
