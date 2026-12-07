@@ -292,6 +292,15 @@ test("generated go files are not watched", () => {
   expect(ignored.test("env/settings.go")).toBe(false);
 });
 
+// borgo font's passing files: the copy of fonts.ts it reads and the files it stages
+test("borgo font's staging and check files are not watched", () => {
+  expect(ignored.test(".fonts-12-abc.borgo-check.ts")).toBe(true);
+  expect(ignored.test("fonts/inter/a.woff2.12-abc.borgo-tmp")).toBe(true);
+  expect(ignored.test("fonts/inter/a.woff2.12-abc.borgo-bak")).toBe(true);
+  expect(ignored.test("fonts.ts")).toBe(false);
+  expect(ignored.test("lib/borgo-check.ts")).toBe(false);
+});
+
 // env.ts feeds both sides: the client define and the go env package
 test("env.ts rebuilds the pages and the api", () => {
   expect(rebuildSides("env.ts")).toEqual(["app", "api"]);

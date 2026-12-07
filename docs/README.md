@@ -22,7 +22,7 @@ CI compiles the examples on these pages against the real framework types — eve
 | [Security](security.md) | the default posture: headers, CSP and nonces, CSRF, cookie rules, limits and timeouts, and what borgo leaves to you |
 | [Dev experience](dev-experience.md) | fast refresh and its contract, styling and Tailwind, the error overlay, `borgo doctor` |
 | [Sitemap, robots.txt and feeds](sitemaps-and-feeds.md) | `sitemap.ts`, `robots.ts` and `feeds.ts`: a sitemap from the routes with `hreflang` alternates, split past the protocol's limits; `robots.txt`; RSS and Atom feeds per language, linked from the head; cached by the front and written by `borgo export` |
-| [Fonts](fonts.md) | `fonts.ts`: font files of the app, served under hashed names and preloaded, a fallback face fitted to each so the swap moves nothing, and no request to a font host |
+| [Fonts](fonts.md) | `fonts.ts`: font files of the app, served under hashed names and preloaded, a fallback face fitted to each so the swap moves nothing, and no request to a font host; `borgo font add` to download one |
 | [Images](images.md) | `images/` and `<Image>`: each image made at build into AVIF, WebP and its own kind at a ladder of widths, turned and stripped of its metadata, shown as a `<picture>` that reserves its box, lazy or fetched first |
 | [Testing your app](testing.md) | handlers, loaders and actions called from a test: `borgotest` and `borgo-framework/testing` |
 | [PWA](pwa.md) | manifest, service worker, the precache list, guarded registration |

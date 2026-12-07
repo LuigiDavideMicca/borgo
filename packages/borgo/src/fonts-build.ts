@@ -24,10 +24,11 @@ export type FontPlan = { files: PlannedFile[]; css: string; built: BuiltFonts };
 const contentHash = (bytes: Uint8Array | string): string => Bun.hash(bytes).toString(36).padStart(8, "0").slice(-8);
 
 // fonts.ts in a process of its own, like redirects.ts: every export defineFont made
-export async function readFonts(dir = process.cwd(), timeout = 30_000): Promise<FontDeclaration[] | null> {
+// name: a copy beside fonts.ts, read as the build would read it if it were fonts.ts
+export async function readFonts(dir = process.cwd(), timeout = 30_000, name = "fonts.ts"): Promise<FontDeclaration[] | null> {
   const read = await readAppModule(
     dir,
-    "fonts.ts",
+    name,
     `Object.values(m).filter((v) => v && typeof v === "object" && v.declaration && typeof v.className === "string").map((v) => v.declaration)`,
     timeout,
   );
@@ -36,6 +37,9 @@ export async function readFonts(dir = process.cwd(), timeout = 30_000): Promise<
   if (!fonts.length) throw new Error('fonts.ts exports no font - export const sans = defineFont({ ... }) from "borgo-framework"');
   return fonts;
 }
+
+// con.woff2 opens the console on windows, not a file: the stem before the first dot decides
+const WINDOWS_DEVICE = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]|conin\$|conout\$)(\.|$)/i;
 
 // A path of the app's own tree, as written: whatever it names is copied into
 // public/assets and served to anyone, so it never climbs out, never names a
@@ -52,6 +56,7 @@ export function fontSourceRefusal(path: string): string | null {
   // windows reads both as another name: PRIVAT~1 is .private, fonts. is fonts
   if (segments.some((s) => /~[0-9]/.test(s))) return "has a ~ and a digit, which windows reads as a short name for another";
   if (segments.some((s) => s.endsWith(".") || s.endsWith(" "))) return "has a segment ending in a dot or a space, which windows drops";
+  if (segments.some((s) => WINDOWS_DEVICE.test(s))) return "names a windows device, like con or nul, whatever its extension";
   if (segments.length > 1 && segments[0]!.toLowerCase() === "public" && segments[1]!.toLowerCase() === "assets") {
     return "is in public/assets, which the build writes and sweeps";
   }
