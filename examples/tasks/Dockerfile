@@ -26,7 +26,8 @@ RUN mkdir /out \
  && rm -rf /out/.borgo/cache \
  && cp -rL node_modules /out/node_modules \
  && rm -rf /out/node_modules/typescript /out/node_modules/@types /out/node_modules/.bin /out/node_modules/sharp \
-           /out/node_modules/borgo-framework/node_modules/typescript /out/node_modules/borgo-framework/node_modules/@types
+           /out/node_modules/borgo-framework/node_modules/typescript /out/node_modules/borgo-framework/node_modules/@types \
+ && bun /repo/scripts/runtime-deps.ts . /out/node_modules
 
 FROM oven/bun:1.4-slim
 WORKDIR /app
