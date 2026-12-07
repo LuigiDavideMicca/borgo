@@ -82,27 +82,32 @@ test("the box is reserved before a byte of the image arrives: nothing shifts", a
     await route.continue();
   });
   await page.addInitScript(() => {
-    (window as unknown as { shifts: number }).shifts = 0;
+    const w = window as unknown as { shifts: string[] };
+    w.shifts = [];
     new PerformanceObserver((list) => {
-      for (const entry of list.getEntries() as unknown as { value: number }[]) (window as unknown as { shifts: number }).shifts += entry.value;
+      for (const entry of list.getEntries() as unknown as { value: number; sources?: { node?: Node | null }[] }[]) {
+        const nodes = (entry.sources ?? []).map((s) => (s.node instanceof Element ? s.node.outerHTML.slice(0, 60) : String(s.node?.nodeName)));
+        w.shifts.push(`${entry.value} ${nodes.join(" | ")}`);
+      }
     }).observe({ type: "layout-shift", buffered: true });
   });
   await page.setViewportSize({ width: 800, height: 700 });
   await page.goto("/gallery", { waitUntil: "domcontentloaded" });
+  // the font's swap is the font's business (e2e/fonts.e2e.ts): only what the images do is counted
+  await page.evaluate(() => document.fonts.ready);
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const before = await page.evaluate(() => (window as unknown as { shifts: string[] }).shifts.length);
   const hero = page.locator("img.hero");
-  const before = await hero.boundingBox();
+  const box = await hero.boundingBox();
   const below = await page.locator("main.gallery > p").boundingBox();
   // the width the stylesheet gives it, the height from width and height
-  expect(before!.height).toBeCloseTo((before!.width * 1067) / 1600, 0);
+  expect(box!.height).toBeCloseTo((box!.width * 1067) / 1600, 0);
   release();
   await expect.poll(() => hero.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true);
-  // each width is rounded to whole pixels, so its proportions are a fraction of a pixel off the original's
-  const after = await hero.boundingBox();
-  const belowAfter = await page.locator("main.gallery > p").boundingBox();
-  expect(after!.width).toBe(before!.width);
-  expect(Math.abs(after!.height - before!.height)).toBeLessThan(0.5);
-  expect(Math.abs(belowAfter!.y - below!.y)).toBeLessThan(0.5);
-  expect(await page.evaluate(() => (window as unknown as { shifts: number }).shifts)).toBe(0);
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  expect(await hero.boundingBox()).toEqual(box);
+  expect(await page.locator("main.gallery > p").boundingBox()).toEqual(below);
+  expect(await page.evaluate((n) => (window as unknown as { shifts: string[] }).shifts.slice(n), before)).toEqual([]);
 });
 
 test("a client navigation renders the same picture the server did", async ({ page }) => {
