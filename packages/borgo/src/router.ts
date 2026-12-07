@@ -59,6 +59,9 @@ export type LoaderContext<P extends string | RouteParamValues = Record<string, s
   // messages - all of them, on the server
   lang?: string;
   t: Translate;
+  // the visitor's country, ISO 3166-1 alpha-2 in upper case, as the go front
+  // decided it (borgo.Country); "" when unknown, and in a cached page's copy
+  country: string;
 };
 export type ActionContext<P extends string | RouteParamValues = Record<string, string>> = {
   request: Request;
@@ -69,6 +72,7 @@ export type ActionContext<P extends string | RouteParamValues = Record<string, s
   locals: Locals;
   lang?: string;
   t: Translate;
+  country: string;
 };
 
 // lang is the language of this page, for the <html> element: a site in more

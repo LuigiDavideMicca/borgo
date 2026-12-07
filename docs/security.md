@@ -316,6 +316,15 @@ The shape of that refusal matters to whoever reads the client's log. A non-101 a
 
 What a socket may hold is your app's decision: `borgo.CanSubscribe` is asked for every topic at the handshake, with the session the front verified, and `borgo.CanPublish` for every message a browser publishes — see [who may hold a topic](realtime.md#who-may-hold-a-topic). A production relay with no `CanSubscribe` refuses every subscription and says so at startup, because a relay with no rule is a relay with the wrong rule. Go pushes to browsers with a call: `borgo.Push` publishes into the relay in its own process, so there is no endpoint to guard and no key to share. The push road of 0.2x — `/__borgo/publish`, `BORGO_PUSH_KEY`, `BORGO_PUSH_INSECURE` — is gone, and the two variables refuse the boot by name if still set.
 
+## The visitor's country
+
+A country is a fact about the visitor that the visitor must not be able to choose: a price, a notice the law asks for, a redirect. [`borgo.Country`](middleware-and-authorization.md#the-visitors-country) and the `country` of loaders are decided by the Go front under the rule it applies to `X-Forwarded-For`:
+
+- **`BORGO_COUNTRY_HEADER` is believed from a peer in `BORGO_TRUSTED_PROXIES` and from nobody else.** From anyone else it is the client's claim, and ignored. From a trusted peer it is believed as it arrives, so the proxy has to be one that writes it rather than passes it on: behind Cloudflare, the origin answers Cloudflare's ranges alone. A header sent twice is no country.
+- **Between the two halves it travels as `X-Borgo-Country`**, deleted from every request the public port receives before anything reads it, set by the front, and believed by the render service and the internal listener only behind the boot key.
+- **A cached copy carries no country.** The request a shared render is made from is built from four chosen headers, and neither name is among them.
+- **It is a hint, not a control.** A visitor behind a VPN or Tor is in the country of the exit, and a GeoIP file is wrong for some fraction of addresses. A decision with legal weight — who may buy, who may sign up — does not rest on it alone.
+
 ## What borgo does not do
 
 Deliberate omissions. Each is a policy decision that belongs to your app or your infrastructure, and pretending otherwise would be worse than the gap:

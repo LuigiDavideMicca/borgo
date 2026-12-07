@@ -205,7 +205,7 @@ func observeRequests(m *metrics, dev bool, watch observation, next http.Handler)
 		defer forms.removeAll()
 		label := &routeLabel{}
 		ctx = context.WithValue(ctx, requestIDKey{}, nameRequest(w, r, watch.trusted))
-		r = r.WithContext(context.WithValue(ctx, routeLabelKey{}, label))
+		r = withCountry(r.WithContext(context.WithValue(ctx, routeLabelKey{}, label)), watch.country)
 		sw := &statusWriter{ResponseWriter: w}
 		inFlight.Add(1)
 		defer inFlight.Add(-1)
@@ -223,7 +223,7 @@ func observeRequests(m *metrics, dev bool, watch observation, next http.Handler)
 			m.observe(label.pattern, status, elapsed.Seconds())
 		}
 		if watch.accessLog {
-			accessRecord(r, label, watch.names, status, sw.bytes, elapsed)
+			accessRecord(r, label, watch.names, status, sw.bytes, elapsed, watch.country.enabled())
 		}
 	})
 }
@@ -235,6 +235,8 @@ type observation struct {
 	accessLog bool
 	// the routes the access log names a path by
 	names *pathNames
+	// how the visitor's country is decided; nil decides none
+	country *countryConfig
 }
 
 // metricsHandler answers /metrics, out of the counters itself, to whoever

@@ -5,9 +5,12 @@ import { next, redirect, rewrite, type PageMiddleware } from "borgo-framework";
 // navigation fetches, and the page's action - all three - with the session go
 // already verified, so no page here asks the api who is signed in just to
 // decide whether to render
-export const matcher = ["/account", "/attach", "/walk", "/ramble"];
+export const matcher = ["/account", "/attach", "/walk", "/where", "/ramble"];
 
-export const middleware: PageMiddleware = (request, { session }) => {
+export const middleware: PageMiddleware = (request, { session, country }) => {
+  // the country the front decided, as the page's loader reads it:
+  // e2e/country.e2e.ts compares the two
+  if (new URL(request.url).pathname === "/where") return next({ headers: { "x-country": country || "unknown" } });
   // an address that answers with another page's document: the url stays
   // /walk, which has a page of its own, and the page is /steps.
   // e2e/nav.e2e.ts holds what the browser makes of it

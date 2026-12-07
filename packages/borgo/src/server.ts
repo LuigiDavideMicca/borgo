@@ -47,6 +47,7 @@ import {
   ROUTES_PATH,
   sessionFrom,
   localsFrom,
+  countryFrom,
   runAction,
   runPropsRequest,
   routeLoaders,
@@ -412,6 +413,9 @@ export async function serve({
     localsFor: (req) => localsFrom(req, render),
     languageFor: languages ? (req, route) => pageLanguage(languages, req, route) : undefined,
     translatorFor,
+    countryFor: (req) => countryFrom(req, render),
+    sharedRender: (req) => Boolean(render) && req.headers.get(SHARED_RENDER_HEADER) === "1",
+    warn: (line) => console.error(`  ${c.red(g.err)} ${line}`),
   });
 
   // defaults and env switches are documented on createSecurity; resolveSwitches
@@ -544,6 +548,7 @@ export async function serve({
     localsFor: (req) => localsFrom(req, render),
     languageFor: languages ? (req, route) => pageLanguage(languages, req, route) : undefined,
     translatorFor,
+    countryFor: (req) => countryFrom(req, render),
     runLoader,
     runGuards,
     renderPage,
@@ -610,6 +615,7 @@ export async function serve({
       const decision = await decidePage(pageMw, req, url, {
         session: sessionFrom(req, render),
         locals: localsFrom(req, render),
+        country: countryFrom(req, render),
       });
       if (decision.kind === "respond") return answerForDoor(req, url, decision.response, sendJson);
       pathname = decision.pathname;

@@ -464,6 +464,18 @@ export const LOCALS_HEADER = "X-Borgo-Locals";
 // api calls a loader or action makes so the api sees that client, not this
 // process (front.go, peerHeader)
 export const PEER_HEADER = "X-Borgo-Peer";
+// the visitor's country as the go front decided it (country.go), restated on
+// the api calls a loader or action makes
+export const COUNTRY_HEADER = "X-Borgo-Country";
+
+// the country a loader, an action and middleware.ts are told: believed only
+// in render mode, where the front set the header after deleting any client's
+// own; anything that is not two upper-case letters is no country
+export function countryFrom(req: Request, render: boolean): string {
+  if (!render) return "";
+  const value = req.headers.get(COUNTRY_HEADER) ?? "";
+  return /^[A-Z]{2}$/.test(value) ? value : "";
+}
 
 // what every call from the render service to the go api carries, whoever
 // the page request came from: the boot key that opens the internal listener,
@@ -485,7 +497,7 @@ export function forwardedClient(req: Request, render: boolean): Record<string, s
   const out: Record<string, string> = {};
   // and the id the front gave the request: a loader's api call is part of
   // the same request, and its log lines say so
-  for (const name of [PEER_HEADER, "X-Forwarded-For", "X-Forwarded-Proto", "X-Request-Id"]) {
+  for (const name of [PEER_HEADER, COUNTRY_HEADER, "X-Forwarded-For", "X-Forwarded-Proto", "X-Request-Id"]) {
     const value = req.headers.get(name);
     if (value) out[name] = value;
   }
@@ -1390,8 +1402,18 @@ export function routeLoaders(wiring: {
   // the language of the page, in an app with i18n.ts, and its messages
   languageFor?: (req: Request, route: Route) => string;
   translatorFor?: (lang: string) => Translate;
+  // the visitor's country (countryFrom); "" when absent
+  countryFor?: (req: Request) => string;
+  // whether the request is the go front's cache asking for the copy every
+  // visitor is served, and where to say that a loader read the country there
+  sharedRender?: (req: Request) => boolean;
+  warn?: (line: string) => void;
 }): { runLoader: RunLoaderFn; runGuards: NonNullable<ActionOptions["runGuards"]> } {
-  const { apiUrl, serverError, apiFor, sessionFor, localsFor, languageFor, translatorFor } = wiring;
+  const { apiUrl, serverError, apiFor, sessionFor, localsFor, languageFor, translatorFor, countryFor, sharedRender } = wiring;
+  const warn = wiring.warn ?? ((line: string) => console.error(line));
+  // said once per page: a shared copy is rendered for nobody, so the country
+  // it reads is "" for every visitor it is served to
+  const warnedShared = new Set<string>();
   const framed = (route: Route) => route.layouts.some((layout) => layout.loader);
   const context = (
     req: Request,
@@ -1401,7 +1423,9 @@ export function routeLoaders(wiring: {
     onSetCookie?: (cookies: string[]) => void,
   ): LoaderContext<RouteParamValues> => {
     const lang = languageFor?.(req, route);
-    return {
+    const country = countryFor?.(req) ?? "";
+    const shared = sharedRender?.(req) ?? false;
+    const ctx: LoaderContext<RouteParamValues> = {
       request: asked,
       params,
       api: apiFor(asked, onSetCookie),
@@ -1411,7 +1435,21 @@ export function routeLoaders(wiring: {
       once: onceFor(),
       ...(lang ? { lang } : {}),
       t: lang && translatorFor ? translatorFor(lang) : createTranslator(lang ?? "en", {}),
+      country,
     };
+    if (!shared) return ctx;
+    return Object.defineProperty(ctx, "country", {
+      enumerable: true,
+      get() {
+        if (!warnedShared.has(route.file)) {
+          warnedShared.add(route.file);
+          warn(
+            `pages/${route.file} read the visitor's country while rendering the copy the cache shares with every visitor: it is "" there. Decide by country in middleware.ts or api/middleware.go, or leave revalidate off this page`,
+          );
+        }
+        return country;
+      },
+    });
   };
   return {
     runLoader: (req, route, params, onSetCookie) =>
@@ -1460,6 +1498,8 @@ export type ActionOptions = {
   // the language of the page, in an app with i18n.ts, and its messages
   languageFor?: (req: Request, route: Route) => string;
   translatorFor?: (lang: string) => Translate;
+  // the visitor's country (countryFrom); "" when absent
+  countryFor?: (req: Request) => string;
   runLoader: RunLoaderFn;
   // the layouts' loaders alone, before an action: a Response refuses it
   runGuards?: (
@@ -1494,6 +1534,7 @@ export async function runAction(
     apiFor,
     sessionFor = () => null,
     localsFor = () => ({}),
+    countryFor = () => "",
     runLoader,
     runGuards,
     renderPage,
@@ -1550,6 +1591,7 @@ export async function runAction(
         session: sessionFor(req),
         locals: localsFor(req),
         ...actionLanguage(options, req, target.route),
+        country: countryFor(req),
       });
       if (result instanceof Response) {
         const location = result.headers.get("Location");

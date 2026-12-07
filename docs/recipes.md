@@ -489,7 +489,7 @@ export default function Unknown() {
 }
 ```
 
-**The visitor's language** for an address without one - `/` above all - is a `middleware.ts` that runs on those addresses only, so that every page under a language stays cacheable. A choice the visitor made wins, then the country a CDN in front reports, then the browser, then the default:
+**The visitor's language** for an address without one - `/` above all - is a `middleware.ts` that runs on those addresses only, so that every page under a language stays cacheable. A choice the visitor made wins, then the visitor's country, then the browser, then the default:
 
 ```ts
 // middleware.ts
@@ -502,14 +502,15 @@ const byCountry: Record<string, Language> = { IT: "it", SM: "it", VA: "it" };
 
 export const matcher = ["/"];
 
-export const middleware: PageMiddleware = (request) => {
+export const middleware: PageMiddleware = (request, { country = "" }) => {
   const chosen = /(?:^|;\s*)lang=([a-z-]+)/.exec(request.headers.get("cookie") ?? "")?.[1];
-  const country = byCountry[(request.headers.get("cf-ipcountry") ?? "").toUpperCase()];
   const browser = (request.headers.get("accept-language") ?? "").slice(0, 2).toLowerCase();
-  const lang = known(chosen) ? chosen : country ?? (known(browser) ? browser : i18n.defaultLanguage);
+  const lang = known(chosen) ? chosen : (byCountry[country] ?? (known(browser) ? browser : i18n.defaultLanguage));
   return redirect(i18n.href(lang, "/"), 307);
 };
 ```
+
+`country` is [the visitor's country](middleware-and-authorization.md#the-visitors-country) as the Go front decided it, the same on any host: from the header of the CDN in front when the request came through a proxy you trust - `BORGO_COUNTRY_HEADER=CF-IPCountry` behind Cloudflare - and from a GeoIP file on the machine when there is no CDN, or when it did not say - `BORGO_GEOIP_DB`, a [DB-IP Lite](middleware-and-authorization.md#a-geoip-database) file a cron job renews each month. Configure neither and it is `""`, and the browser decides. Never read the CDN's header from `request` yourself: a client that reaches the server around the CDN writes it too, and the front believes it only from a proxy `BORGO_TRUSTED_PROXIES` names.
 
 `307`, not `308`: the answer depends on who asks, and a permanent redirect is kept by the browser for good. A `Set-Cookie` the language switcher writes when a visitor picks a language is what makes the first line ever match.
 

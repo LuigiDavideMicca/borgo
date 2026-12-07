@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "@playwright/test";
 
 // the "app" project runs against a production build of examples/tasks; the
@@ -77,6 +78,10 @@ export default defineConfig({
       // the default cannot tell "the define shipped it" from "the browser
       // fell back", which is exactly the survival a mutation run found
       BORGO_PUBLIC_APP_NAME: "tasks-e2e",
+      // e2e/country.e2e.ts: the header a CDN in front writes, and a database
+      // of documentation and loopback ranges written by country_test.go
+      BORGO_COUNTRY_HEADER: "CF-IPCountry",
+      BORGO_GEOIP_DB: fileURLToPath(new URL("./testdata/geoip/borgo-test-country.mmdb", import.meta.url)),
     },
   },
 });

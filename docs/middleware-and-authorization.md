@@ -17,8 +17,8 @@ Loaders reach the api on its internal listener, and `api/middleware.go` guards t
 
 | Place | Written in | Stands in front of | Decides from |
 | --- | --- | --- | --- |
-| `api/middleware.go` | Go | api routes, public files, cached pages, pages, `/ws` handshakes, loaders' api calls | the request, `borgo.GetSession` |
-| `middleware.ts` | TypeScript | a page's document, the props a client navigation fetches, its form actions | `session`, `locals`, `params`, `url` |
+| `api/middleware.go` | Go | api routes, public files, cached pages, pages, `/ws` handshakes, loaders' api calls | the request, `borgo.GetSession`, [`borgo.Country`](#the-visitors-country) |
+| `middleware.ts` | TypeScript | a page's document, the props a client navigation fetches, its form actions | `session`, `locals`, `params`, `url`, `country` |
 | `borgo.CheckSession` | Go | every read of the session | when the session was issued, and its data |
 
 Which one: a rule about the api, or about everything the app serves, belongs in `api/middleware.go`. A rule about pages that wants the page's URL parameters or a redirect to a login page belongs in `middleware.ts`. A rule that takes a session away belongs in `CheckSession`. They compose — the Go middleware can decide a role once and [forward it](#handing-a-decision-on-with-value-forward) to `middleware.ts`.
@@ -201,11 +201,84 @@ func limited(next http.Handler) http.Handler {
 - **`borgo.ClientIP(r)` is the address to count by**, not `r.RemoteAddr` and never the first entry of `X-Forwarded-For`. `borgo.ByClient(r)` is the same address with an IPv6 one reduced to its /64, which is what borgo's own limits count by: a single IPv6 customer otherwise has a whole /64 of addresses to spend. Behind a reverse proxy the peer is the proxy, and every client would share one budget; the header's first entry is whatever the client typed. `ClientIP` is the peer unless the peer is a proxy `BORGO_TRUSTED_PROXIES` believes, and then the last address in the header that is not one of them — the one your outermost proxy wrote. A form posted through a page's action counts the same: the front restates the address it saw on the api call the action makes.
 - **It is per process.** Several instances behind a load balancer each keep their own count, as `borgo.Limit` and the sign-in limit do: see [more than one instance](more-than-one-instance.md#limits-counted-in-memory).
 
-## Honest limits
+## The visitor's country
 
-- **One of each.** One `api/middleware.go` middleware and one `middleware.ts`; composition happens inside them.
+A language to send a visitor to, a currency, a notice for one market: decisions that want to know where a request comes from. borgo decides it once per request, on the server, and hands it to every place above that decides. New in 1.3, and provisional.
+
+```go
+func prices(w http.ResponseWriter, r *http.Request) {
+	currency := "USD"
+	switch borgo.Country(r) {
+	case "IT", "DE", "FR", "ES":
+		currency = "EUR"
+	}
+	borgo.JSON(w, http.StatusOK, map[string]string{"currency": currency})
+}
+```
+
+```ts
+import { redirect, type PageMiddleware } from "borgo-framework";
+
+export const matcher = ["/"];
+
+export const middleware: PageMiddleware = (_request, { country }) =>
+  redirect(country === "IT" ? "/it" : "/en", 307);
+```
+
+- **Where it is read.** `borgo.Country(r)` in a Go handler and in `api/middleware.go`; `country` in the context of `middleware.ts`, of a loader and of an action. A handler a loader calls reads the country of the page request the call belongs to, as `ClientIP` reads its address.
+- **What it holds.** An ISO 3166-1 alpha-2 code in upper case — `IT`, `US` — or `""` when nothing configured can tell. A value that names no country is `""`: Cloudflare's `XX` (unknown) and `T1` (Tor), `ZZ`, `EU`, `AP`, and the codes ISO leaves to private use, `AA`, `QM` to `QZ` and `XA` to `XZ` — except `XK`, which Cloudflare and MaxMind both use for Kosovo and which is kept. A lower-case `it` is `IT`.
+- **Nothing configured, nothing decided.** Without the settings below, the country is `""` everywhere, and nothing is read or looked up.
+
+### Where the country comes from
+
+Two sources, set on the Go process, either or both:
+
+| Variable | What it does |
+| --- | --- |
+| `BORGO_COUNTRY_HEADER` | The header the CDN or proxy in front writes: `CF-IPCountry` behind Cloudflare, `CloudFront-Viewer-Country` behind CloudFront, `X-Vercel-IP-Country` behind Vercel, or the name you gave a header of your own — Fastly writes none by default, and a line of VCL such as `set req.http.X-Country = client.geo.country_code;` makes one. |
+| `BORGO_GEOIP_DB` | A GeoIP database file on this machine, `.mmdb`: [DB-IP Lite country](#a-geoip-database) or MaxMind's GeoLite2 Country. Looked up with the address `borgo.ClientIP` reads. |
+| `BORGO_COUNTRY_ORDER` | `header,geoip`, the default, or `geoip,header`: which source is asked first. The second answers when the first has nothing to say — no header, a header naming no country, an address the database does not have. |
+
+A header name borgo uses itself, `X-Borgo-…`, one a request never carries to a handler - `Host`, `Connection`, `Proxy-…` and the other hop-by-hop names - a blank value, or one that is not a header name, refuses the boot; so does a database file that is missing, cannot be read, or is not a country database (an ASN file, say), and an order that is neither of the two. `CheckEnv` reads the file as `Serve` does.
+
+**The header is believed only from a proxy you trust.** A request whose peer is not in `BORGO_TRUSTED_PROXIES` has its country header ignored, as its `X-Forwarded-For` is: anybody who reaches the port can write `CF-IPCountry: IT`. With a database configured as well, such a request is answered from the database. What the trusted proxy forwards is its business, so behind Cloudflare the origin must answer Cloudflare alone — the firewall allowing only [Cloudflare's ranges](https://www.cloudflare.com/ips/), or a tunnel — or a visitor who finds the origin's address sends their own header through your nginx. A proxy that writes the header itself from the client's address, Fastly's line above, has nothing to lock down.
+
+### A GeoIP database
+
+borgo reads the file and never downloads one: what reaches the machine, and when, is the operator's.
+
+- **DB-IP Lite country** needs no account. A new file is published each month at `https://download.db-ip.com/free/dbip-country-lite-YYYY-MM.mmdb.gz`, under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): the site that uses it says so, with a link — `<a href="https://db-ip.com">IP Geolocation by DB-IP</a>` on a page a visitor can reach, an about or a privacy page.
+- **GeoLite2 Country** is MaxMind's: free, behind an account and a license key, under the GeoLite2 End User License Agreement, which asks for its own attribution and for a file no older than thirty days. `geoipupdate`, MaxMind's tool, keeps it current.
+
+```bash
+# monthly, from cron: download beside the file in use, then rename over it
+month=$(date -u +%Y-%m)
+curl -fsSL "https://download.db-ip.com/free/dbip-country-lite-$month.mmdb.gz" | gunzip > /srv/app/geo/country.mmdb.new
+mv /srv/app/geo/country.mmdb.new /srv/app/geo/country.mmdb
+```
+
+The file is read whole at boot — a country file is a few megabytes — and read again when its size or modification time changes, looked at no more than every thirty seconds, so a renamed file is in use half a minute later with no restart. Rename the new file over the old one rather than writing into it: a file caught halfway is not read, the old one goes on answering, and the log says so once. The log never names an address or a country.
+
+### Cached pages and the country
+
+A [cached page](pages-and-routing.md#cached-pages) is rendered once, for nobody, and served to everybody: the copy's loader reads `country` as `""`, whoever the visitor is, and the render service logs once that the page did so. A page whose output depends on the country does not export `revalidate`, or decides elsewhere:
+
+- **in `middleware.ts`**, which a cached copy never skips, because a page its matcher reaches is [never shared](#middlewarets) — the redirect above, or a rewrite to the page of the right market;
+- **in `api/middleware.go`**, which runs before the cache answers;
+- **in the browser**, from an api route a component calls, when the page around it can be the same for every visitor.
+
+A redirect that depends on the country is a `307`, never a `308`: a permanent one is kept by the browser, and by every cache between it and the server, for a visitor whose country is not the one it was given for.
+
+### Where it goes, and where it does not
+
+The country is decided on the server, from what reached it, and the browser is never sent it: not in a header, not in the document — unless the app renders it. Between the two halves it travels under borgo's own name, set by the Go front after deleting any client's spelling of it, and believed by the render service and by the internal listener only behind the boot key, as the session is. With [`BORGO_ACCESS_LOG=1`](deploy.md#request-ids-and-logs) and a source configured, each record carries `country`, for counting visits by country.
+
+ One `api/middleware.go` middleware and one `middleware.ts`; composition happens inside them.
 - **`middleware.ts` never runs on `/api`.** The api is Go's, and its guard is `api/middleware.go`.
 - **`api/middleware.go` sees the `/ws` handshake, not the topics.** Which topics an accepted socket may hold is `borgo.CanSubscribe`'s decision, per topic and with the session — see [who may hold a topic](realtime.md#who-may-hold-a-topic).
 - **Exports skip the app's middleware by design**, and trust the render service that holds the key.
 - **What the examples keep in memory is per process** — the limiter's counts, a revocation cutoff. Several instances need a store they share.
 - **Forwarded values are capped at 16 KiB** in total, encoded.
+- **The country is a country.** Not a region, a city or a time zone: a country database answers nothing finer, and borgo reads nothing else from it. Not a language either — a visitor in Switzerland may want any of four.
+- **A cached copy is the same in every country.** There is no copy per country; the page decides in `middleware.ts` or is not cached.
+- **A database is judged by its label.** A file whose type names no country - an ASN file - is refused; one that calls itself a Country, City, Enterprise or Location database is believed, and if it holds no countries it answers `""` for everyone. Files of other vendors that write the MaxMind format under another label are refused.
