@@ -1994,7 +1994,7 @@ describe("installing and starting", () => {
     const steps = out.slice(out.indexOf("next steps"));
     expect(steps).toContain("cd app");
     expect(steps).toContain("bun install");
-    expect(steps).toMatch(/install go 1\.27\+/);
+    expect(steps).toMatch(/install go 1\.27\.4\+/);
   });
 
   test("--start carries its own install rather than starting on an empty tree", () => {
