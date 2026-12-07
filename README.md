@@ -92,7 +92,7 @@ export async function loader({ params, api }: LoaderContext) {
 export default function TaskDetail({ task }: { task: Task }) { /* ... */ }
 ```
 
-Layouts (`_layout.tsx`, nested), catch-all routes (`[...slug].tsx`, `[[...slug]].tsx`), per-page `head` exports, streaming SSR through Suspense, and custom `_404.tsx`/`_500.tsx` error pages round out the page model. Deep dive: [pages and routing](docs/pages-and-routing.md).
+Layouts (`_layout.tsx`, nested), catch-all routes (`[...slug].tsx`, `[[...slug]].tsx`), a redirect table the Go front answers before any render (`redirects.ts`), per-page `head` exports, streaming SSR through Suspense, and custom `_404.tsx`/`_500.tsx` error pages round out the page model. Deep dive: [pages and routing](docs/pages-and-routing.md).
 
 A site in several languages names them in `i18n.ts`: every page under `pages/[lang]/` is served once per language at a translated address, with its `hreflang` alternates, and `useT()` reads `messages/<lang>.json` in the shape next-intl reads. Deep dive: [a site in several languages](docs/i18n.md).
 

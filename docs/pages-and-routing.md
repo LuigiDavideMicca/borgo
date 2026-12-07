@@ -1,6 +1,6 @@
 # Pages and routing
 
-The page model everything else hangs off: how files become routes, how a page gets its data, how layouts nest, what `<head>` you control, how forms mutate, and what happens when something goes wrong.
+The page model everything else hangs off: how files become routes, how an old address reaches a new one, how a page gets its data, how layouts nest, what `<head>` you control, how forms mutate, and what happens when something goes wrong.
 
 ## Files are routes
 
@@ -56,6 +56,49 @@ A catch-all is tried after every route without one, a less specific one included
 **A site in several languages** keeps its pages under `pages/[lang]/` and names the languages in `i18n.ts`: each page is then routed once per language, at an address that can be translated - `/en/about`, `/it/chi-siamo` - and knows the language it is in. [A site in several languages](i18n.md) has all of it.
 
 A catch-all at the top of the tree - `pages/[[...all]].tsx`, or `pages/[lang]/[...rest].tsx` - answers addresses that would otherwise be a 404. Return [`notFound()`](#a-loader-can-answer-instead-of-returning-props) for one it does not know: the visitor then gets `_404.tsx`, and `borgo export`, which renders `404.html` at an address no page should know, depends on it. A catch-all anywhere but the last segment fails the build; two files routing the same address are a warning, as they were.
+
+## Redirects
+
+An address the app used to have - a route renamed, a section moved, a page that went elsewhere - is a line of `redirects.ts` at the app root. The go front answers it from the route table it already holds, behind `api/middleware.go` and before the page cache and the render service: a moved address costs one answer and no render.
+
+```ts
+// redirects.ts
+import { defineRedirects } from "borgo-framework";
+
+export const redirects = defineRedirects([
+  // a route renamed, its param carried over
+  { from: "/posts/[slug]", to: "/blog/[slug]", status: 301 },
+  // a section moved, every address under it
+  { from: "/docs/[...path]", to: "/guide/[...path]", status: 308 },
+  // the bare address too: [[...path]] takes none or more
+  { from: "/help/[[...path]]", to: "/guide/[[...path]]", status: 308 },
+  // somewhere else entirely
+  { from: "/status", to: "https://status.example.com", status: 302 },
+]);
+```
+
+- **`from`** is written as page files name an address: `[name]` takes one segment, `[...name]` one or more and `[[...name]]` any number, as the last segment only. It is matched like a page - a static segment before a `[param]`, a `[param]` before a catch-all, whatever order the list is in - against the decoded path, so `/café` matches `/caf%C3%A9` too.
+- **`to`** reuses the params of `from` in the same form, in its path only. Each value is put back as the segment it was, escaped: a param cannot carry a slash, a backslash or another host into the address it builds. A `to` is a path starting with one `/`, or an `http(s)` url whose host is written out - never a param - and may have a query and a fragment of its own.
+- **`status`** is `301`, `302`, `307` or `308`, with no default. `308` and `301` are permanent, and a browser remembers them without asking again: use `307` or `302` for a redirect that may change, such as one that depends on what exists today.
+- **The query string travels.** `/posts/hello?ref=mail` goes to `/blog/hello?ref=mail`, after the query of `to` when it has one.
+
+**The list can be computed.** `redirects.ts` runs when the app builds, in a process of its own, from the app root: a list read from content files is read again on every `borgo build`, and on every save of a `.ts` file under `borgo dev`.
+
+```ts
+// redirects.ts: a post that moved keeps its old address alive
+import { readdirSync } from "node:fs";
+import { defineRedirects } from "borgo-framework";
+
+const slugs = readdirSync("content/posts").map((file) => file.replace(/\.md$/, ""));
+
+export const redirects = defineRedirects(slugs.map((slug) => ({ from: `/articles/${slug}`, to: `/blog/${slug}`, status: 301 as const })));
+```
+
+**What the build refuses**, naming the entry: a `from` that is also the address of a page, unless the entry says `override: true` - the redirect wins, and it should be a decision; a `from` that is a file of `public/`, which would be served before the table is read; two entries for one address; a loop, `/a` to `/b` to `/a`, found by following a sample address of every entry; and a `from` under `/api`, `/__borgo`, `/healthz`, `/readyz`, `/metrics` or `/ws`. A page in one language only, sent to the language it exists in, is the case `override` is for - [the recipe](recipes.md#moving-addresses-redirectsts) has it.
+
+**Where it runs.** After [`api/middleware.go`](middleware-and-authorization.md#where-each-decision-runs), which guards every door the front has, and before `middleware.ts`, the page cache and the render service. A client navigation to a redirected address is told where to go as data, as for a loader's `redirect()`, and follows it without reloading the page. The access log writes the `from` it matched as `path` and `route`, and the `to` it sent the visitor to as `redirect`. [`borgo export`](deploy.md#static-export) writes the table as `_redirects` for a static host that reads one.
+
+A redirect that depends on the request - the visitor's language, a cookie, a session - is not a line of the table: it is `redirect()` from [`middleware.ts`](middleware-and-authorization.md) or from a loader.
 
 ## Loaders
 
