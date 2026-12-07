@@ -38,6 +38,12 @@ const view = (bytes: Uint8Array, offset: number, length: number): DataView => {
   return new DataView(bytes.buffer, bytes.byteOffset + offset, length);
 };
 
+// a tag twice is read twice: one deflate stream named forty times was inflated forty times
+const once = (seen: Set<string>, tag: string) => {
+  if (seen.has(tag)) throw new Error(`it names the ${tag} table twice`);
+  seen.add(tag);
+};
+
 const tagAt = (v: DataView, at: number) =>
   String.fromCharCode(v.getUint8(at), v.getUint8(at + 1), v.getUint8(at + 2), v.getUint8(at + 3));
 
@@ -45,9 +51,11 @@ function sfntTables(bytes: Uint8Array): Tables {
   const v = view(bytes, 0, bytes.length);
   const count = v.getUint16(4);
   const tables: Tables = new Map();
+  const seen = new Set<string>();
   for (let i = 0; i < count; i++) {
     const at = 12 + i * 16;
     const tag = tagAt(v, at);
+    once(seen, tag);
     if (WANTED.includes(tag)) tables.set(tag, { data: view(bytes, v.getUint32(at + 8), v.getUint32(at + 12)), transformed: false });
   }
   return tables;
@@ -58,13 +66,19 @@ function woffTables(bytes: Uint8Array): Tables {
   if (tagAt(v, 4) === "ttcf") throw new Error("a font collection is not one font");
   const count = v.getUint16(12);
   const tables: Tables = new Map();
+  const seen = new Set<string>();
+  // bounded in total, like woff2: each table declares its own size, up to 4 GiB
+  let inflated = 0;
   for (let i = 0; i < count; i++) {
     const at = 44 + i * 20;
     const tag = tagAt(v, at);
+    once(seen, tag);
     if (!WANTED.includes(tag)) continue;
     const offset = v.getUint32(at + 4);
     const compressed = v.getUint32(at + 8);
     const original = v.getUint32(at + 12);
+    inflated += original;
+    if (inflated > MAX_SFNT) throw new Error(`its tables declare more than ${MAX_SFNT} bytes once inflated`);
     const raw = bytes.subarray(offset, offset + compressed);
     if (raw.length !== compressed) throw new Error("a table runs past the end of the file");
     const data = compressed < original ? new Uint8Array(inflateSync(raw, { maxOutputLength: original })) : raw;
@@ -102,6 +116,7 @@ function woff2Tables(bytes: Uint8Array): Tables {
     throw new Error("a table length longer than five bytes");
   };
   const entries: { tag: string; length: number; transformed: boolean }[] = [];
+  const seen = new Set<string>();
   for (let i = 0; i < count; i++) {
     const flags = v.getUint8(at++);
     const index = flags & 0x3f;
@@ -113,6 +128,7 @@ function woff2Tables(bytes: Uint8Array): Tables {
       tag = KNOWN_TAGS[index] ?? "";
       if (!tag) throw new Error(`table index ${index} names no table`);
     }
+    once(seen, tag);
     const version = flags >> 6;
     const original = base128();
     // glyf and loca are transformed at version 0, every other table at any version but 0

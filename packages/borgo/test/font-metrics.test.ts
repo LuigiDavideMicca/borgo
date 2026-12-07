@@ -171,3 +171,56 @@ describe("readFontMetrics", () => {
     expect(o.lineGap).toBeCloseTo(100 / 1250, 12);
   });
 });
+
+// a woff whose directory is written by hand: entries may share bytes and lie about their size
+function woffOf(entries: { tag: string; data: Uint8Array; original: number }[]): Uint8Array {
+  const dirEnd = 44 + entries.length * 20;
+  const blobs = new Map<Uint8Array, number>();
+  let offset = dirEnd;
+  for (const e of entries) {
+    if (blobs.has(e.data)) continue;
+    blobs.set(e.data, offset);
+    offset += (e.data.length + 3) & ~3;
+  }
+  const out = new Uint8Array(offset);
+  const v = new DataView(out.buffer);
+  out.set([..."wOFF"].map((c) => c.charCodeAt(0)), 0);
+  v.setUint32(4, 0x00010000);
+  v.setUint32(8, offset);
+  v.setUint16(12, entries.length);
+  entries.forEach((e, i) => {
+    const at = 44 + i * 20;
+    out.set([...e.tag].map((c) => c.charCodeAt(0)), at);
+    v.setUint32(at + 4, blobs.get(e.data)!);
+    v.setUint32(at + 8, e.data.length);
+    v.setUint32(at + 12, e.original);
+  });
+  for (const [data, at] of blobs) out.set(data, at);
+  return out;
+}
+
+describe("a font that asks for more than it is", () => {
+  test("a woff's tables are bounded in total before anything is inflated", () => {
+    const { deflateSync } = require("node:zlib") as typeof import("node:zlib");
+    const zeros = new Uint8Array(deflateSync(new Uint8Array(64 * 1024 * 1024)));
+    const bomb = woffOf(["head", "hhea", "OS/2"].map((tag) => ({ tag, data: zeros, original: 64 * 1024 * 1024 })));
+    const started = performance.now();
+    expect(() => readFontMetrics(bomb)).toThrow(/more than 134217728 bytes once inflated/);
+    expect(performance.now() - started).toBeLessThan(2_000);
+    const huge = woffOf([{ tag: "head", data: zeros, original: 0xffffffff }]);
+    expect(() => readFontMetrics(huge)).toThrow(/once inflated/);
+  });
+
+  test("a table named twice is refused, in every container", () => {
+    const tables = woffTables(INTER_WOFF);
+    const twice = sfnt(tables);
+    const v = new DataView(twice.buffer);
+    // the second directory entry renamed to the first's tag
+    twice.set(twice.subarray(12, 16), 28);
+    expect(() => readFontMetrics(twice)).toThrow(/table twice/);
+    const cmap = tables.get("cmap")!;
+    const doubled = woffOf([{ tag: "cmap", data: cmap, original: cmap.length }, { tag: "cmap", data: cmap, original: cmap.length }]);
+    expect(() => readFontMetrics(doubled)).toThrow(/names the cmap table twice/);
+    expect(v.getUint16(4)).toBeGreaterThan(1);
+  });
+});
