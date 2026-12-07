@@ -226,6 +226,8 @@ export function versionAtLeast(version: string, min: string): boolean {
 // and the go directive of every module say the same numbers
 const MIN_BUN = "1.4.5";
 const MIN_GO = "1.27.4";
+// the peer range of react and react-dom in borgo-framework's package.json
+const MIN_REACT = "19.3.0";
 // enough for node_modules, a go build cache and the emitted bundle
 const MIN_FREE_BYTES = 512 * 1024 * 1024;
 
@@ -729,6 +731,14 @@ export function checkDeps(d: DoctorEnv): Check | null {
       ok: false,
       detail: `react ${react} and react-dom ${reactDom} differ`,
       fix: "align their versions in package.json, then bun install",
+    };
+  }
+  if (!versionAtLeast(react, MIN_REACT)) {
+    return {
+      name,
+      ok: false,
+      detail: `react ${react} is older than the required ${MIN_REACT}`,
+      fix: `bun add react@^${MIN_REACT} react-dom@^${MIN_REACT}`,
     };
   }
   if (d.exists("api") && !/cmd\/borgogen/.test(d.readFile("go.mod") ?? "")) {

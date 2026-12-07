@@ -924,8 +924,8 @@ describe("project checks", () => {
     const r = checkDeps(
       appFs({
         "borgo-framework/package.json": '{"version":"0.10.1"}',
-        "react/package.json": '{"version":"19.2.0"}',
-        "react-dom/package.json": '{"version":"19.2.0"}',
+        "react/package.json": '{"version":"19.3.1"}',
+        "react-dom/package.json": '{"version":"19.3.1"}',
         "go.mod": "module app\n\ngo 1.25.0\n",
       }),
     );
@@ -937,13 +937,39 @@ describe("project checks", () => {
     const r = checkDeps(
       appFs({
         "borgo-framework/package.json": '{"version":"0.10.1"}',
-        "react/package.json": '{"version":"19.2.0"}',
-        "react-dom/package.json": '{"version":"19.2.0"}',
+        "react/package.json": '{"version":"19.3.1"}',
+        "react-dom/package.json": '{"version":"19.3.1"}',
         "go.mod": "module app\n\ngo 1.25.0\n\ntool github.com/LuigiDavideMicca/borgo/cmd/borgogen\n",
       }),
     );
     expect(r!.ok).toBe(true);
     expect(r!.detail).toContain("borgo-framework 0.10.1");
+  });
+
+  // the floor is read from the peer range borgo-framework publishes, so the
+  // check cannot drift from what bun install would warn about
+  test("a react below the peer range fails, one at its floor passes", async () => {
+    const manifest = await Bun.file(new URL("../package.json", import.meta.url)).json();
+    const floor = /^\^(\d+)\.(\d+)\.(\d+)$/.exec(manifest.peerDependencies.react);
+    expect(floor).not.toBeNull();
+    expect(manifest.peerDependencies["react-dom"]).toBe(manifest.peerDependencies.react);
+    const [major, minor] = [Number(floor![1]), Number(floor![2])];
+    const withReact = (version: string) =>
+      checkDeps(
+        appFs({
+          "borgo-framework/package.json": '{"version":"1.3.0"}',
+          "react/package.json": `{"version":"${version}"}`,
+          "react-dom/package.json": `{"version":"${version}"}`,
+          "go.mod": "module app\n\ntool github.com/LuigiDavideMicca/borgo/cmd/borgogen\n",
+        }),
+      )!;
+    const below = `${major}.${minor - 1}.99`;
+    const old = withReact(below);
+    expect(old.ok).toBe(false);
+    expect(old.detail).toContain(`react ${below} is older than`);
+    expect(old.fix).toContain(`react@^${major}.${minor}`);
+    expect(withReact(`${major}.${minor}.${floor![3]}`).ok).toBe(true);
+    expect(withReact(`${major}.${minor + 1}.0`).ok).toBe(true);
   });
 });
 
