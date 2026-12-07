@@ -861,14 +861,24 @@ describe("reservedRoutes", () => {
     }
   });
 
+  // the go front takes /api and /__borgo themselves, not only what is under them
+  test("names a page at /api or /__borgo exactly", () => {
+    const dead = reservedRoutes([
+      { pattern: "/api", file: "api.tsx" },
+      { pattern: "/__borgo", file: "__borgo.tsx" },
+    ]);
+    expect(dead.map((d) => [d.pattern, d.owner])).toEqual([
+      ["/api", "proxied to the go api"],
+      ["/__borgo", "borgo's own dev and push endpoints"],
+    ]);
+  });
+
   test("leaves reachable routes alone, prefixes included", () => {
-    // "/api" has no trailing slash: server.ts proxies startsWith("/api/"), so
-    // this one really does reach the router
     expect(
       reservedRoutes([
         { pattern: "/", file: "index.tsx" },
-        { pattern: "/api", file: "api.tsx" },
         { pattern: "/apidocs", file: "apidocs.tsx" },
+        { pattern: "/__borgofake", file: "__borgofake.tsx" },
         { pattern: "/websocket", file: "websocket.tsx" },
         { pattern: "/health", file: "health.tsx" },
         { pattern: "/:slug", file: "[slug].tsx" },

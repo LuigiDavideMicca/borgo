@@ -20,7 +20,7 @@ export type Redirect = {
 export type CompiledRedirect = { from: string; to: string; status: RedirectStatus; override?: true };
 
 const STATUSES: readonly number[] = [301, 302, 307, 308];
-export const RESERVED_PATHS = ["/api", "/__borgo", "/healthz", "/readyz", "/metrics", "/ws"];
+export const RESERVED_PATHS = ["/api", "/__borgo", "/assets", "/healthz", "/readyz", "/metrics", "/ws"];
 const TO_PARAM = /\[\[\.\.\.(\w+)\]\]|\[\.\.\.(\w+)\]|\[(\w+)\]/g;
 
 const where = (i: number, r: { from?: unknown }) =>

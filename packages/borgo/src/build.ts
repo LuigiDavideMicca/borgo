@@ -110,10 +110,11 @@ export function refuseUnroutable(pages: Array<{ pattern: string; file: string }>
   }
 }
 
-// paths the front server answers before the route table is consulted
+// paths the front server answers before the route table is consulted, the
+// prefixes themselves included
 const RESERVED_PREFIXES: Array<[string, string]> = [
-  ["/api/", "proxied to the go api"],
-  ["/__borgo/", "borgo's own dev and push endpoints"],
+  ["/api", "proxied to the go api"],
+  ["/__borgo", "borgo's own dev and push endpoints"],
 ];
 const RESERVED_PATHS: Array<[string, string]> = [
   ["/ws", "the websocket endpoint"],
@@ -132,7 +133,7 @@ export function reservedRoutes(pages: Array<{ pattern: string; file: string }>):
   const dead: DeadRoute[] = [];
   for (const { pattern, file } of pages) {
     const exact = paths.find(([path]) => path === pattern);
-    const prefix = RESERVED_PREFIXES.find(([start]) => pattern.startsWith(start));
+    const prefix = RESERVED_PREFIXES.find(([start]) => pattern === start || pattern.startsWith(start + "/"));
     const owner = exact?.[1] ?? prefix?.[1];
     if (owner) dead.push({ pattern, file, owner });
   }

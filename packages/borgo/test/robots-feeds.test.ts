@@ -110,6 +110,7 @@ describe("feeds.ts", () => {
     [{ feeds: [feed({ path: "/en/[lang]/feed.xml" })] }, "names a param"],
     [{ feeds: [feed({ path: "/api/feed.xml" })] }, "is under /api, which is borgo's own"],
     [{ feeds: [feed({ path: "/[lang]/api/feed" })] }, "is under /api"],
+    [{ feeds: [feed({ path: "/assets/feed.xml" })] }, "is under /assets, which is borgo's own"],
     [{ feeds: [feed({ path: "/sitemap.xml" })] }, "is an address of sitemap.ts or robots.ts"],
     [{ feeds: [feed({ path: "/sitemaps/1.xml" })] }, "is an address of sitemap.ts"],
     [{ feeds: [feed({ path: "/" })] }, "is the home page"],
