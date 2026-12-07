@@ -534,15 +534,17 @@ export const unsafeRestSegment = (value: string) =>
 // are distinct urls, not aliases of "/foo" - collapsing them would give every
 // page a second address (and a "//host" path is a protocol-relative url the
 // moment it lands in an href). trailing slashes are stripped by the caller.
-function matchPattern(pattern: string, path: string): RouteParamValues | null {
+function matchPattern(pattern: string, path: string, last = true): RouteParamValues | null {
   const patternParts = pattern.split("/");
   const pathParts = path.split("/");
-  const rest = catchAll(patternParts[patternParts.length - 1]);
+  // only the last segment of the whole pattern is a catch-all: the prefix is
+  // matched again below, and its own last segment is a [param] there, as in isr.go
+  const rest = last ? catchAll(patternParts[patternParts.length - 1]) : null;
   if (rest) {
     const fixed = patternParts.length - 1;
     const tail = path === "/" ? [] : pathParts.slice(fixed);
     if (pathParts.length < fixed || (tail.length === 0 && !rest.optional)) return null;
-    const head = matchPattern(patternParts.slice(0, fixed).join("/") || "/", fixed === 1 ? "/" : pathParts.slice(0, fixed).join("/"));
+    const head = matchPattern(patternParts.slice(0, fixed).join("/") || "/", fixed === 1 ? "/" : pathParts.slice(0, fixed).join("/"), false);
     if (!head) return null;
     const values = tail.map(safeDecode);
     if (values.some(unsafeRestSegment)) return null;

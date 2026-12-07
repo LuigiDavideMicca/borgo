@@ -1,6 +1,6 @@
 {
   "about": "read by route_catchall_test.go and packages/borgo/test/router.test.ts: the go front and the render service must name the same page for every path, and the table order is the one compareRoutes sorts the patterns into",
-  "patterns": ["/","/docs","/docs/intro","/:lang/about","/docs/:slug","/docs/:slug/edit","/docs/api/:section+","/docs/:slug+","/files/:path*","/:lang/:rest+","/:all*"],
+  "patterns": ["/","/docs","/docs/intro","/:lang/about","/docs/:slug","/docs/:slug/edit","/docs/api/:section+","/m/:mid+/:tail*","/docs/:slug+","/files/:path*","/:lang/:rest+","/:all*"],
   "cases": [
     ["/","/",{}],
     ["/docs","/docs",{}],
@@ -34,6 +34,8 @@
     ["/en","/:all*",{"all":["en"]}],
     ["/docs/api","/docs/:slug",{"slug":"api"}],
     ["/files/a%2Fb",null,null],
-    ["/docs/%2e/x",null,null]
+    ["/docs/%2e/x",null,null],
+    ["/m/%5C/x","/m/:mid+/:tail*",{"mid+":"\\","tail":["x"]}],
+    ["/m/a","/m/:mid+/:tail*",{"mid+":"a","tail":[]}]
   ]
 }
