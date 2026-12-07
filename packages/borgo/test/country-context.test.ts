@@ -85,6 +85,20 @@ describe("loaders", () => {
     await wired.runLoader(stated(null), route(async () => ({})), {});
     expect(lines).toEqual([]);
   });
+
+  // each loader's context was a spread of the request's, and a spread reads every getter
+  test("a page under a layout with a loader, neither reading it, is not named", async () => {
+    const lines: string[] = [];
+    const wired = routeLoaders({ ...wiring, sharedRender: () => true, warn: (l) => lines.push(l) });
+    const quiet = async () => ({});
+    await wired.runLoader(stated(null), route(quiet, quiet), {});
+    await wired.runGuards(stated(null), route(quiet, quiet), {});
+    expect(lines).toEqual([]);
+    const seen: string[] = [];
+    await wired.runLoader(stated(null), route(quiet, async (c) => (seen.push(c.country), {})), {});
+    expect(seen).toEqual([""]);
+    expect(lines).toEqual([expect.stringContaining("pages/where.tsx")]);
+  });
 });
 
 describe("actions", () => {

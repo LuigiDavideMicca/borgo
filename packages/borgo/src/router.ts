@@ -257,11 +257,13 @@ function ownProps(loaded: Loaded | null | undefined): Loaded {
 }
 
 // each loader its own context: what one does to params is not what the
-// next one reads
-const contextFor = (ctx: LoaderContext<RouteParamValues>): LoaderContext<RouteParamValues> => ({
-  ...ctx,
-  params: Object.fromEntries(Object.entries(ctx.params).map(([k, v]) => [k, Array.isArray(v) ? [...v] : v])),
-});
+// next one reads. Copied by descriptor, not spread: a spread reads every
+// getter, and reading country on a shared render is what warns
+const contextFor = (ctx: LoaderContext<RouteParamValues>): LoaderContext<RouteParamValues> => {
+  const own = Object.defineProperties({}, Object.getOwnPropertyDescriptors(ctx)) as LoaderContext<RouteParamValues>;
+  own.params = Object.fromEntries(Object.entries(ctx.params).map(([k, v]) => [k, Array.isArray(v) ? [...v] : v]));
+  return own;
+};
 
 // started now, awaited later: a rejection nobody is waiting on yet must not
 // be an unhandled one, and a response nobody will read keeps its connection open
