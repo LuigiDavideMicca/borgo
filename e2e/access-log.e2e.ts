@@ -1,5 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, type APIResponse, type Page, type Response } from "@playwright/test";
@@ -180,4 +180,26 @@ test("the api, a probe and a redirect", async ({ request }) => {
   const moved = await request.get(base + "/todo", { maxRedirects: 0 });
   expect(moved.status()).toBe(308);
   expect(await recordOf(moved)).toMatchObject({ kind: "redirect" });
+});
+
+// the visit-count script of docs/recipes.md on the log the tests above
+// wrote: each page as many times as it came on screen, whatever fetched it
+test("the recipe counts each page that came on screen, once", async () => {
+  const recipes = readFileSync(join(process.cwd(), "docs", "recipes.md"), "utf8");
+  const script = /```ts\r?\n(\/\/ visits\.ts:[\s\S]*?)```/.exec(recipes)?.[1];
+  expect(script, "the visits.ts block of docs/recipes.md").toBeTruthy();
+  const dir = mkdtempSync(join(tmpdir(), "borgo-visits-"));
+  try {
+    writeFileSync(join(dir, "visits.ts"), script!);
+    const run = spawnSync("bun", ["visits.ts"], { cwd: dir, input: lines.join("\n") + "\n", encoding: "utf8", shell: process.platform === "win32" });
+    expect(run.status, run.stderr).toBe(0);
+    const perPage: Record<string, number> = {};
+    for (const row of run.stdout.trim().split("\n")) {
+      const [, path, , n] = row.split("\t");
+      perPage[path] = (perPage[path] ?? 0) + Number(n);
+    }
+    expect(perPage).toEqual({ "/": 2, "/slow": 3, "/hydration": 1, "/about": 1 });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

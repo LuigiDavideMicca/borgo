@@ -819,11 +819,11 @@ docker compose up -d staging
 
 borgo keeps no record of who visits, and sends nothing to anybody about them. There are three ways to count visits without adding a tracker that someone else runs: the access log borgo already writes, a counter of your own beside the app, and the proxy's log cut down before it is written. None of them sets a cookie.
 
-**From the access log.** With `BORGO_ACCESS_LOG=1` and `BORGO_LOG_FORMAT=json` every request is [one JSON line](deploy.md#request-ids-and-logs) on stderr, with the page as its route names it (`/blog/[slug]`, never the address), the status and, when a source is configured, [the country](middleware-and-authorization.md#the-visitors-country). That is enough to count pages per day and country, with a script that reads nothing else of the line:
+**From the access log.** With `BORGO_ACCESS_LOG=1` and `BORGO_LOG_FORMAT=json` every request is [one JSON line](deploy.md#request-ids-and-logs) on stderr, with the page as its route names it (`/blog/[slug]`, never the address), what kind of request it was, the status and, when a source is configured, [the country](middleware-and-authorization.md#the-visitors-country). That is enough to count page views per day and country, with a script that reads nothing else of the line:
 
 ```ts
 // visits.ts: docker compose logs --no-log-prefix app | bun visits.ts
-type Request = { time: string; msg: string; method: string; path: string; route: string; status: number; country?: string };
+type Request = { time: string; msg: string; method: string; path: string; kind?: string; status: number; country?: string };
 
 const counts = new Map<string, number>();
 for await (const line of console) {
@@ -834,16 +834,28 @@ for await (const line of console) {
   } catch {
     continue;
   }
-  // a page: its route starts with "/"; the api's is "GET /api/...", a file's is empty
-  if (r.msg !== "request" || r.method !== "GET" || !r.route?.startsWith("/")) continue;
-  if (r.status !== 200 && r.status !== 304) continue;
+  if (r.msg !== "request" || r.method !== "GET") continue;
+  // a page the browser loaded, or one the client runtime put on screen
+  const loaded = r.kind === "document" && (r.status === 200 || r.status === 304);
+  const shown = r.kind === "view" && r.status === 204;
+  if (!loaded && !shown) continue;
   const key = `${r.time.slice(0, 10)}\t${r.path}\t${r.country || "-"}`;
   counts.set(key, (counts.get(key) ?? 0) + 1);
 }
 for (const [key, n] of [...counts].sort()) console.log(`${key}\t${n}`);
 ```
 
-It prints one line per day, page and country with its count - `2026-12-07`, `/blog/[slug]`, `IT`, `42` - tab-separated, for a spreadsheet or `sort -k4 -n`. `journalctl -u app -o cat` feeds it the same way under systemd. Read the number for what it is, requests for a page: client navigation asks for the next page's data at the same address, so a visit of three pages is three lines, and so is a link hovered long enough to be fetched in advance and then not followed. It does not count people, and should not: the `client` field is in every line, and the script leaves it alone. The line is still in the log, though, which makes the log's own retention the thing to decide - `docker` keeps container logs until the container is removed unless `max-size` and `max-file` are set on its logging driver, and journald by its own limits.
+It prints one line per day, page and country with its count - `2026-12-07`, `/blog/[slug]`, `IT`, `42` - tab-separated, for a spreadsheet or `sort -k4 -n`. `journalctl -u app -o cat` feeds it the same way under systemd.
+
+What it counts, precisely, is a page coming on screen at an address. A `document` is a page the browser loaded whole: a first visit, a reload, a link opened in a new tab, a link to or from a page that ships no JavaScript, everything with JavaScript off. A `view` is the client runtime's note that it showed a page at an address other than the one on screen: a click, back and forward, `navigate()`, an action that redirects to another page. Not counted:
+
+- **A prefetch.** A link hovered, focused or touched has its page's data fetched in advance, logged as `prefetch`, and a link not followed is no view. A link that is followed is counted by its view, once, whether or not its data was fetched ahead. The same goes for a document the browser fetched on its own ahead of time (`Sec-Purpose: prefetch`): a page the browser prerendered and then showed is never asked for again, and is not counted.
+- **A page's data.** `props` is what a client navigation fetches; its view is the line that counts it, and counting both would count it twice.
+- **A refresh in place.** `revalidate()`, an action that comes back to its own page, a link to the page already on screen: no new address, no view. With JavaScript off the same action is a page load and is counted - the one place the two differ.
+- **The back-forward cache.** A page the browser restores from memory asks the server nothing, with or without JavaScript.
+- **A tab opened before the upgrade to 1.3.** Its runtime sends no note, so its client navigations are not counted until it loads a page again, and its prefetches are logged as `props`.
+
+A view and a document are both sent by the visitor's browser, which can send either or not: the count is what browsers reported, not people, and should not be people - the `client` field is in every line, and the script leaves it alone. The line is still in the log, though, which makes the log's own retention the thing to decide - `docker` keeps container logs until the container is removed unless `max-size` and `max-file` are set on its logging driver, and journald by its own limits.
 
 **Cut down before it is written.** If the counting is done from the reverse proxy's log instead, the proxy can take out what identifies a person before anything reaches the disk.
 
@@ -949,7 +961,7 @@ Then the tag in `index.html`, with the website id the dashboard gives when the s
 
 - **No change to the Content-Security-Policy.** The script comes from the site's own origin, and borgo [gives every script of `index.html` the nonce](security.md#your-own-scripts-in-indexhtml); what it sends goes to `/u/api/send`, under `connect-src 'self'`. Served from `stats.example.com` instead, the policy needs that host in both places: `BORGO_CSP="… connect-src 'self' https://stats.example.com; script-src 'self' {nonce} https://stats.example.com"`, the rest as [the default](security.md#changing-the-policy).
 - **`data-exclude-search`** keeps the query string out of what is sent - search terms, a token in a link from a letter. `data-do-not-track` honours the browser's setting.
-- **Client navigation is counted.** The tracker sees the address change and sends a page view, which is what the access log above cannot tell apart from a prefetch.
+- **Client navigation is counted.** The tracker sees the address change and sends a page view, as the runtime sends the access log its `view`.
 - **Events of your own** are `umami.track("signup")` or `umami.track("signup", { plan: "free" })` from a component, with `window.umami` declared for TypeScript.
 
 **What is lost, next to Vercel Analytics and Speed Insights.** Umami covers the analytics half: page views, visitors, referrers, countries, browsers and devices, events. What it does not run for you is the other half, Speed Insights: the Core Web Vitals measured in your visitors' browsers - LCP, INP, CLS, with FCP and TTFB - per page, as the 75th percentile the field data is judged by. The browser half of that is Google's [`web-vitals`](https://github.com/GoogleChrome/web-vitals) library, a few kilobytes, and a layout that reports once per document load:
