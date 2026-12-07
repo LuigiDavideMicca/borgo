@@ -72,6 +72,7 @@ func (l *attemptLimiter) take(key string) time.Duration {
 	now := l.now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	defer l.expire(now)
 	w := l.book[key]
 	if w != nil && now.Before(w.until) {
 		if w.failed >= l.most {
@@ -85,8 +86,55 @@ func (l *attemptLimiter) take(key string) time.Duration {
 		// rather than every count being forgotten to let it in
 		return l.per
 	}
-	l.book[key] = &attemptWindow{failed: 1, until: now.Add(l.per)}
+	l.open(key, now).failed = 1
 	return 0
+}
+
+// expireStep is how many ended windows one request lets go of at most: more
+// than the one it can add, so the book keeps up with any flood, and never
+// the whole book on one request's time
+const expireStep = 64
+
+// open starts a window for the key, with the lock held
+func (l *attemptLimiter) open(key string, now time.Time) *attemptWindow {
+	w := &attemptWindow{until: now.Add(l.per)}
+	l.book[key] = w
+	l.queue = append(l.queue, queuedWindow{key, w})
+	return w
+}
+
+// expire lets go of the oldest windows that are over, with the lock held. A
+// queued window the key no longer holds was replaced or evicted: dropped
+// from the queue, never deleting the window that replaced it.
+func (l *attemptLimiter) expire(now time.Time) {
+	for n := 0; n < expireStep && l.head < len(l.queue); n++ {
+		q := l.queue[l.head]
+		if now.Before(q.window.until) {
+			break
+		}
+		l.queue[l.head] = queuedWindow{}
+		l.head++
+		if l.book[q.key] == q.window {
+			delete(l.book, q.key)
+		}
+	}
+	if l.head >= 1024 && l.head*2 >= len(l.queue) {
+		l.queue = append(l.queue[:0], l.queue[l.head:]...)
+		l.head = 0
+	}
+}
+
+// requeue drops from the queue what the book no longer holds, after a sweep
+// of a full book: evicted keys would otherwise stay queued for a whole window
+func (l *attemptLimiter) requeue() {
+	kept := l.queue[:0]
+	for _, q := range l.queue[l.head:] {
+		if l.book[q.key] == q.window {
+			kept = append(kept, q)
+		}
+	}
+	clear(l.queue[len(kept):])
+	l.queue, l.head = kept, 0
 }
 
 // makeRoom is called with the lock held, before a key is added: whether
@@ -106,6 +154,7 @@ func (l *attemptLimiter) makeRoom(now time.Time) bool {
 		return false
 	}
 	l.swept = now
+	defer l.requeue()
 	for k, old := range l.book {
 		if !now.Before(old.until) {
 			delete(l.book, k)

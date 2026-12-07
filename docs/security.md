@@ -273,7 +273,7 @@ func init() {
 - **An IPv6 address is counted by its /64.** One customer line holds a whole /64, and counted by address it would hold eighteen quintillion separate allowances. The sign-in limit counts the same way since 1.1.
 - **The window is fixed.** It opens at a key's first request and lasts `per`; the `most`-th request in it is the last one answered.
 - **Each call to `Limit` is its own count.** Two routes wrapped by one value share it; two calls do not.
-- **It is this process's count.** With more than one instance behind a balancer each keeps its own, and the limit a client meets is the sum — see [more than one instance](more-than-one-instance.md#limits-counted-in-memory). A book holds at most 50,000 keys at a time.
+- **It is this process's count.** With more than one instance behind a balancer each keeps its own, and the limit a client meets is the sum — see [more than one instance](more-than-one-instance.md#limits-counted-in-memory). A key is forgotten once its window is over, and a book holds at most 50,000 keys at a time.
 - **borgogen does not read through it.** `borgo.Authed(h)` keeps `h`'s generated types; a route mounted as `borgo.Limit(...)(h)` serves, and borgogen warns that its request and response types stay `unknown`. Where the types matter, apply the limit in [`api/middleware.go`](middleware-and-authorization.md#rate-limiting) and mount the handler bare.
 
 `Limit` panics when built with a count or a duration that is not positive, which happens at startup.
