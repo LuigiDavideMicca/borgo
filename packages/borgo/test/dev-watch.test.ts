@@ -254,6 +254,12 @@ test("a changed file asks for the rebuild of the side that embeds it", () => {
   expect(watchedSide("style.scss")).toBe("css");
   expect(watchedSide("pages/index.tsx")).toBe("app");
   expect(watchedSide("index.html")).toBe("app");
+  // fonts.ts reads them at build, and the render service builds at boot
+  expect(watchedSide("fonts/inter-400.woff2")).toBe("app");
+  expect(watchedSide("fonts/Inter.TTF")).toBe("app");
+  expect(watchedSide("fonts/inter.woff")).toBe("app");
+  expect(watchedSide("fonts/inter.otf")).toBe("app");
+  expect(watchedSide("fonts/OFL.txt")).toBeNull();
   expect(watchedSide("README.md")).toBeNull();
   expect(watchedSide("notes.sqlite")).toBeNull();
   // the render service reads the messages at boot

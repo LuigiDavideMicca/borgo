@@ -75,12 +75,15 @@ switch (command) {
     console.log(`\n  ${banner("build")}\n`);
 
     if (!(await runBorgogen())) process.exit(1);
-    const { assets, names } = await build();
+    const { assets, names, fonts, preloaded } = await build();
     const rel = (p: string) => p.replaceAll("\\", "/").replace(/^.*?(public\/assets\/)/, "$1");
     for (const asset of assets.sort((a, b) => (a.kind === b.kind ? b.size - a.size : a.kind === "entry-point" ? -1 : 1))) {
       await assetLine(rel(asset.path), asset.kind === "entry-point" ? "entry (runtime + react)" : "");
     }
     if (names["style.css"]) await assetLine(`public/assets/${names["style.css"]}`);
+    for (const name of fonts) {
+      await assetLine(`public/assets/${name}`, name.endsWith(".css") ? "" : preloaded.includes(name) ? "font, preloaded" : "font");
+    }
 
     const bin = `dist/${goBinName()}`;
     const goBuild = Bun.spawn(["go", "build", "-o", bin, "."], {

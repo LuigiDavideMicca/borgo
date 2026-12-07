@@ -525,3 +525,78 @@ export const head = (props: { title: string }, { lang }: HeadContext): Head => (
   links: [{ rel: "canonical", href: i18n.origin + i18n.href(i18n.languages.find((l) => l === lang) ?? i18n.defaultLanguage, "/about") }],
 });
 ```
+
+## Fonts from Google Fonts, served by the app
+
+A site set in a Google font, with the files in the app and no request to Google when a page loads - what `next/font/google` does in Next.js, which downloads the files at build. Here you download them once, by hand, and the mechanisms are [fonts](fonts.md).
+
+**Get the files.** Fontsource publishes each Google font as an npm package, with its licence:
+
+```bash
+bun add -d @fontsource/inter
+mkdir -p fonts
+cp node_modules/@fontsource/inter/files/inter-latin-{400,700}-normal.woff2 fonts/
+cp node_modules/@fontsource/inter/LICENSE fonts/OFL.txt
+```
+
+The files are yours now, committed with the app; the package can go again with `bun remove @fontsource/inter`. Under the [SIL Open Font License](https://openfontlicense.org), which nearly every Google font is under, the licence has to travel with the files, which is what `fonts/OFL.txt` is for.
+
+**Declare the family.** A declaration of `next/font/google`:
+
+```ts no-check
+// app/fonts.ts, in Next.js
+import { Inter } from "next/font/google";
+
+export const sans = Inter({ subsets: ["latin"], weight: ["400", "700"], variable: "--font-sans", display: "swap" });
+```
+
+is, in borgo, one `src` entry per weight of each subset:
+
+```ts
+// fonts.ts
+import { defineFont } from "borgo-framework";
+
+export const sans = defineFont({
+  family: "Inter",
+  variable: "--font-sans",
+  display: "swap",
+  preload: true,
+  src: [
+    { path: "fonts/inter-latin-400-normal.woff2", weight: 400 },
+    { path: "fonts/inter-latin-700-normal.woff2", weight: 700, preload: false },
+  ],
+});
+```
+
+| `next/font` | `defineFont` |
+| --- | --- |
+| `subsets: ["latin", "latin-ext"]` | a file per subset, each with its `unicodeRange` - Fontsource's `400.css` has them ([subsets](fonts.md#subsets)) |
+| `weight`, `style` | a `src` entry per file, with its `weight` and `style`; one entry with `weight: "100 900"` for a variable font |
+| `display` | `display`, `"swap"` by default in both |
+| `preload` | `preload`, which is `true` by default in Next.js and `false` here: say which files the first screen needs |
+| `fallback`, `adjustFontFallback` | `fallback`, and `adjustFallback`, which names the system face to fit - `"Arial"`, `"Times New Roman"` or `"Courier New"` - or is `false`; left out, it follows the generic family `fallback` names |
+| `variable` | `variable`, set on `:root` by the build: there is no class to put on `<html>` for it |
+| `.className`, `.style` | `.className`, `.style` |
+
+**Use it.** In a stylesheet by its variable, the whole site at once:
+
+```scss
+body {
+  font-family: var(--font-sans);
+}
+```
+
+or on one element, from a page or a layout:
+
+```tsx
+import type { LayoutProps } from "borgo-framework";
+import { sans } from "@/fonts";
+
+export default function Layout({ children }: LayoutProps) {
+  return <div className={sans.className}>{children}</div>;
+}
+```
+
+With Tailwind v4, a variable called `--font-sans` is the one the `font-sans` utility reads, so the utility uses the font with nothing else to write ([with Tailwind](fonts.md#using-it)).
+
+**Check it.** View the source of a page: in the head, a `<link rel="preload" … as="font" crossorigin>` for the 400 file and the `fonts-<hash>.css` stylesheet. In the browser's network panel, filtered to fonts, the files come from your own origin, once each, and nothing goes to `fonts.googleapis.com` or `fonts.gstatic.com`.
