@@ -327,7 +327,7 @@ func (m ContactMessage) Validate() error {
 		bad["email"] = "an address we can answer, like name@example.com"
 	}
 	message := strings.TrimSpace(m.Message)
-	if message == "" || browserLength(message) > 5000 || hasControl(message, "\r\n\t") {
+	if message == "" || browserLength(m.Message) > 5000 || hasControl(message, "\r\n\t") {
 		bad["message"] = "a message, up to 5000 characters"
 	}
 	if !submissionShape.MatchString(m.Submission) {

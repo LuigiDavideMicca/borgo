@@ -65,7 +65,7 @@ func (m ContactMessage) Validate() error {
 	}
 	message := strings.TrimSpace(m.Message)
 	// a form posted without javascript sends each line break as two characters
-	if message == "" || browserLength(message) > 5000 || hasControl(message, "\r\n\t") {
+	if message == "" || browserLength(m.Message) > 5000 || hasControl(message, "\r\n\t") {
 		bad["message"] = "a message, up to 5000 characters"
 	}
 	if !submissionShape.MatchString(m.Submission) {
