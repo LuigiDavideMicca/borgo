@@ -112,6 +112,8 @@ describe("the record of an image", () => {
     expect(isStaticImage({ ...image, sources: [{ type: "image/jpeg", candidates: [] }] })).toBe(false);
     expect(isStaticImage({ ...image, sources: [{ type: "image/jpeg", candidates: [["/a.jpg"]] }] })).toBe(false);
     expect(isStaticImage({ ...image, blurDataURL: 7 })).toBe(false);
+    expect(isStaticImage({ ...image, width: 1e308 })).toBe(false);
+    expect(isStaticImage({ ...image, sources: [{ type: "image/jpeg", candidates: [["/a.jpg", Number.MAX_SAFE_INTEGER]] }] })).toBe(false);
   });
 
   test("readBuiltImages refuses a url or a key the build could not have written", () => {
@@ -137,7 +139,7 @@ describe("the record of an image", () => {
     expect(() => importedImage(images, join(root, "images", "logo.svg"), root)).toThrow("goes in public/");
     expect(() => importedImage(images, join(root, "images", "Hero.jpg"), root)).toThrow("images/ holds images/hero.jpg");
     expect(() => importedImage(images, join(root, "images", "other.jpg"), root)).toThrow("run borgo build again");
-    expect(() => importedImage(null, join(root, "images", "hero.jpg"), root)).toThrow("bun add -d sharp, then borgo build");
+    expect(() => importedImage(null, join(root, "images", "hero.jpg"), root)).toThrow("no readable record of images/");
   });
 
   test("the orientation turns the size, and the fallback is a kind every browser reads", () => {
@@ -325,12 +327,25 @@ describe("planImages", () => {
       expect(encoded).toBe(0);
       expect(second.images).toEqual(first.images);
 
-      // a cached file cut short is made again, not served
+      // a cached file cut short, or changed at the same length, is made again, not served
       const victim = second.files[0]!.from;
+      const good = readFileSync(victim);
       writeFileSync(victim, "x");
       const third = (await planImages(dir, cache, encoder))!;
-      expect(statSync(victim).size).toBeGreaterThan(1);
+      expect(readFileSync(victim).equals(good)).toBe(true);
       expect(third.images).toEqual(first.images);
+      writeFileSync(victim, Buffer.alloc(good.length, 0x42));
+      const fourth = (await planImages(dir, cache, encoder))!;
+      expect(readFileSync(victim).equals(good)).toBe(true);
+
+      // and a published file changed at the same length is written again
+      const out = join(dir, "public", "assets");
+      mkdirSync(out, { recursive: true });
+      writeImages(fourth, out);
+      const published = join(out, second.files[0]!.name);
+      writeFileSync(published, Buffer.alloc(good.length, 0x41));
+      writeImages(fourth, out);
+      expect(readFileSync(published).equals(good)).toBe(true);
 
       rmSync(join(dir, "images", "a.jpg"));
       await planImages(dir, cache, encoder);
@@ -398,7 +413,7 @@ describe("planImages", () => {
 
   test("refusals: too many pixels, the wrong kind, animated, empty, broken - each by name", async () => {
     const cases: [string, Uint8Array | string, string][] = [
-      ["images/bomb.png", bombPng(20000, 20000), "is 20000 x 20000, 400 million pixels - an image is at most 100 million"],
+      ["images/bomb.png", bombPng(20000, 20000), "is 20000 x 20000, 400000000 pixels - an image is at most 100000000"],
       ["images/fake.jpg", await sharp({ create: { width: 8, height: 8, channels: 3, background: "red" } }).png().toBuffer(), "is not a jpg image - its bytes are png"],
       ["images/page.png", "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'/>", "is not a png image"],
       ["images/empty.webp", "", "is 0 bytes"],

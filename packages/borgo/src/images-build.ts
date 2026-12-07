@@ -129,6 +129,15 @@ export function loadEncoder(root = process.cwd()): Encoder {
   }
 }
 
+// the name carries the hash of the bytes, and immutable is a promise about the bytes: a length is not enough
+function holdsItsHash(path: string, name: string): boolean {
+  try {
+    return name.split("-").pop()!.split(".")[0] === contentHash(new Uint8Array(readFileSync(path)));
+  } catch {
+    return false;
+  }
+}
+
 type Cached = { image: StaticImage; files: { name: string; size: number }[] };
 
 function readCached(dir: string): Cached | null {
@@ -136,7 +145,7 @@ function readCached(dir: string): Cached | null {
     const cached = JSON.parse(readFileSync(join(dir, "image.json"), "utf8")) as Cached;
     if (!isStaticImage(cached.image) || !Array.isArray(cached.files) || cached.files.length === 0) return null;
     for (const f of cached.files) {
-      if (typeof f.name !== "string" || !SAFE_FILE.test(f.name) || statSync(join(dir, f.name)).size !== f.size) return null;
+      if (typeof f.name !== "string" || !SAFE_FILE.test(f.name) || !holdsItsHash(join(dir, f.name), f.name)) return null;
     }
     return cached;
   } catch {
@@ -160,7 +169,7 @@ async function encodeImage(encoder: Encoder, path: string, bytes: Uint8Array, at
   }
   if (!meta.width || !meta.height) throw new Error(`${at} has no width and height`);
   if (meta.width * meta.height > MAX_IMAGE_PIXELS) {
-    throw new Error(`${at} is ${meta.width} x ${meta.height}, ${Math.round((meta.width * meta.height) / 1e6)} million pixels - an image is at most ${MAX_IMAGE_PIXELS / 1e6} million`);
+    throw new Error(`${at} is ${meta.width} x ${meta.height}, ${meta.width * meta.height} pixels - an image is at most ${MAX_IMAGE_PIXELS}`);
   }
   if ((meta.pages ?? 1) > 1) throw new Error(`${at} is animated, and the build makes still images - an animation goes in public/`);
 
@@ -251,8 +260,7 @@ export async function planImages(root = process.cwd(), cacheDir = join(root, ".b
 export function writeImages(plan: ImagePlan, dir: string): string[] {
   for (const file of plan.files) {
     const to = join(dir, file.name);
-    // the name is the content's hash: the same length there is the same file
-    if (existsSync(to) && statSync(to).size === statSync(file.from).size) continue;
+    if (holdsItsHash(to, file.name)) continue;
     copyFileSync(file.from, to);
   }
   return plan.files.map((f) => f.name);
@@ -291,7 +299,7 @@ export function importedImage(images: BuiltImages | null, path: string, root = p
   if (found) return found;
   const other = Object.keys(images ?? {}).find((k) => k.toLowerCase() === rel.toLowerCase());
   if (other) throw new Error(`${rel} is imported, and images/ holds ${other} - linux tells the two apart`);
-  if (!images) throw new Error(`${rel} is imported, and the last build made no sizes of images/ - with sharp installed it does: bun add -d sharp, then borgo build`);
+  if (!images) throw new Error(`${rel} is imported, and the build left no readable record of images/ - with sharp installed (bun add -d sharp), run borgo build`);
   throw new Error(`${rel} is imported, and the last build made no sizes of it - run borgo build again`);
 }
 

@@ -28,7 +28,8 @@ const TYPES: readonly string[] = ["image/avif", "image/webp", "image/jpeg", "ima
 export function isStaticImage(value: unknown): value is StaticImage {
   if (!value || typeof value !== "object") return false;
   const v = value as { src?: unknown; width?: unknown; height?: unknown; sources?: unknown; blurDataURL?: unknown };
-  const dimension = (n: unknown) => typeof n === "number" && Number.isInteger(n) && n > 0;
+  // a side of the largest image the build accepts is under a million pixels
+  const dimension = (n: unknown) => typeof n === "number" && Number.isInteger(n) && n > 0 && n < 1_000_000;
   const list = (a: unknown): a is unknown[] => Array.isArray(a) && a.length > 0;
   if (typeof v.src !== "string" || !dimension(v.width) || !dimension(v.height)) return false;
   if (v.blurDataURL !== undefined && typeof v.blurDataURL !== "string") return false;
