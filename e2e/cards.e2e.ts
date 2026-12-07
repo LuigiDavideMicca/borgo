@@ -59,9 +59,6 @@ test("a task's page names its card under i18n.ts's origin, and the card is a png
     expect(first.headers()["content-type"]).toBe("image/png");
     expect(first.headers()["x-content-type-options"]).toBe("nosniff");
     expect(png(await first.body())).toEqual({ width: 1200, height: 630 });
-    const again = await request.get(`/og/tasks/${id}.png`);
-    expect(again.headers()["x-borgo-cache"]).toBe("hit");
-    expect((await again.body()).equals(await first.body())).toBe(true);
     const head = await request.head(`/og/tasks/${id}.png`);
     expect(head.status()).toBe(200);
     expect(head.headers()["content-type"]).toBe("image/png");
@@ -91,6 +88,10 @@ test("each language has its card at its own address, drawn in it", async ({ requ
   expect(en["og:image:alt"]).toBe("Guide (en): start");
   expect(it["og:image:alt"]).toBe("Guida (it): start");
   const enPng = await (await request.get("/og/en/guide/start.png")).body();
+  // the guide's cards are dropped by no tag: a task card's copy would be, by any spec writing a task meanwhile
+  const again = await request.get("/og/en/guide/start.png");
+  expect(again.headers()["x-borgo-cache"]).toBe("hit");
+  expect((await again.body()).equals(enPng)).toBe(true);
   const itPng = await (await request.get("/og/it/guida/start.png")).body();
   expect(png(enPng)).toEqual({ width: 1200, height: 630 });
   expect(png(itPng)).toEqual({ width: 1200, height: 630 });
