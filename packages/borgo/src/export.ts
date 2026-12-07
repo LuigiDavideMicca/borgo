@@ -719,7 +719,7 @@ export async function exportSite(): Promise<number> {
     if (!failures && redirects?.length) {
       writeStaticRedirects(stageDir, redirects);
       console.log(
-        `  ${c.sage(g.ok)} ${"_redirects".padEnd(16)} ${c.dim(`${g.arrow} ${outDir}/_redirects ${g.dot} ${redirects.length} redirect${redirects.length > 1 ? "s" : ""}, for a host that reads the file - see docs/export`)}`,
+        `  ${c.sage(g.ok)} ${"_redirects".padEnd(16)} ${c.dim(`${g.arrow} ${outDir}/_redirects ${g.dot} ${redirects.length} redirect${redirects.length > 1 ? "s" : ""}, for a host that reads the file - see docs/deploy.md#static-export`)}`,
       );
     }
 
