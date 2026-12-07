@@ -23,7 +23,7 @@ const LOOPBACK = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):[0-9]{1,5}$/;
 export function fontOrigins(env: Record<string, string | undefined> = process.env): FontOrigins {
   const override = env.BORGO_FONT_SOURCE;
   if (override === undefined || override === "") return FONTSOURCE;
-  if (!LOOPBACK.test(override)) throw new FontSourceError(`BORGO_FONT_SOURCE is ${JSON.stringify(override)} - it can only name a test server on loopback, http://127.0.0.1:<port>`);
+  if (!LOOPBACK.test(override) || Number(override.slice(override.lastIndexOf(":") + 1)) > 65535) throw new FontSourceError(`BORGO_FONT_SOURCE is ${JSON.stringify(override)} - it can only name a test server on loopback, http://127.0.0.1:<port>`);
   return { api: override, cdn: override };
 }
 

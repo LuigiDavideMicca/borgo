@@ -24,8 +24,9 @@ export type FontPlan = { files: PlannedFile[]; css: string; built: BuiltFonts };
 const contentHash = (bytes: Uint8Array | string): string => Bun.hash(bytes).toString(36).padStart(8, "0").slice(-8);
 
 // fonts.ts in a process of its own, like redirects.ts: every export defineFont made
-export async function readFonts(dir = process.cwd(), timeout = 30_000): Promise<FontDeclaration[] | null> {
-  const file = join(dir, "fonts.ts");
+// name: a copy beside fonts.ts, read as the build would read it if it were fonts.ts
+export async function readFonts(dir = process.cwd(), timeout = 30_000, name = "fonts.ts"): Promise<FontDeclaration[] | null> {
+  const file = join(dir, name);
   if (!existsSync(file)) return null;
   // between two markers: fonts.ts and what it imports print on this stdout too, before and after
   const marker = `borgo-fonts-${crypto.randomUUID()}`;

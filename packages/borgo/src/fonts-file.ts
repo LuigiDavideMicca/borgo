@@ -72,13 +72,14 @@ export function addDeclaration(text: string | null, name: string, family: string
   if (usesName(text, name)) {
     return { ok: false, reason: `fonts.ts already has a ${name} - give the export another name with --name` };
   }
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
   let head = text;
   if (!IMPORTED.test(text)) {
     if (/\bdefineFont\b/.test(text)) return { ok: false, reason: "fonts.ts names defineFont other than by importing it from borgo-framework" };
-    head = `${IMPORT_LINE}\n${text}`;
+    const bom = text.startsWith(BOM) ? BOM : "";
+    head = `${bom}${IMPORT_LINE}${eol}${text.slice(bom.length)}`;
   }
-  const next = `${head.replace(/\s*$/, "")}\n\n${block}`;
-  if (!parses(next)) return { ok: false, reason: "fonts.ts would not parse with the declaration added" };
+  const next = `${head.replace(/\s*$/, "")}${eol}${eol}${block.replaceAll("\n", eol)}`;
   return { ok: true, text: next };
 }
 
@@ -108,6 +109,7 @@ function codeOnly(text: string): string {
 }
 
 const BACKSLASH = String.fromCharCode(92);
+const BOM = String.fromCharCode(0xfeff);
 
 const usesName = (text: string, name: string) => new RegExp(`(?<![\\w$])${escapeRegExp(name)}(?![\\w$])`).test(codeOnly(text));
 
@@ -142,17 +144,19 @@ function closingParen(text: string, open: number): number {
   return -1;
 }
 
-export type Removal =
-  | { ok: true; text: string; name: string; paths: string[]; empty: boolean }
-  | { ok: false; reason: string };
+// what is left holds no code: imports and comments at most
+export type Removal = { ok: true; text: string; name: string; empty: boolean } | { ok: false; reason: string };
 
 const START = /^(?:\/\/[^\n]*\n)?export\s+const\s+([A-Za-z_$][\w$]*)\s*=\s*defineFont\s*\(/gm;
 const FAMILY = /\bfamily\s*:\s*(["'])((?:(?!\1)[^\\\n])*)\1/g;
-const PATH = /\bpath\s*:\s*(["'])((?:(?!\1)[^\\\n])*)\1/g;
+// the comment declarationSource writes, and no comment of the user's that happens to name Fontsource
+const OWN_COMMENT = /^\/\/ .+ from Fontsource \(@fontsource(?:-variable)?\/[a-z0-9-]+\), [^:\n]+: \S+\/LICENSE\.txt\r?$/;
 
+// The text with the declaration cut out, for the caller to check by reading it
+// as the build would: this scanner does not know every corner of the language
 export function removeDeclaration(text: string, family: string): Removal {
   if (!parses(text)) return { ok: false, reason: "fonts.ts does not parse as it is" };
-  const found: { start: number; end: number; name: string; families: string[]; paths: string[] }[] = [];
+  const found: { start: number; end: number; name: string; families: string[] }[] = [];
   for (const m of text.matchAll(START)) {
     const open = m.index! + m[0].length - 1;
     const close = closingParen(text, open);
@@ -164,7 +168,7 @@ export function removeDeclaration(text: string, family: string): Removal {
     if (text[end] === "\n") end++;
     const body = text.slice(open, close + 1);
     const families = [...body.matchAll(FAMILY)].map((f) => f[2]!);
-    found.push({ start: m.index!, end, name: m[1]!, families, paths: [...body.matchAll(PATH)].map((p) => p[2]!) });
+    found.push({ start: m.index!, end, name: m[1]!, families });
   }
   const mine = found.filter((f) => f.families.some((name) => name.toLowerCase() === family.toLowerCase()));
   if (mine.length !== 1 || mine[0]!.families.length !== 1) {
@@ -179,17 +183,16 @@ export function removeDeclaration(text: string, family: string): Removal {
   // a comment line above it is borgo's own only when it says so
   let start = block.start;
   const first = text.slice(start, text.indexOf("\n", start));
-  if (first.startsWith("//") && !/\bfrom Fontsource\b/.test(first)) start = text.indexOf("\n", start) + 1;
-  let next = text.slice(0, start) + text.slice(block.end);
-  next = next.replace(/\n{3,}/g, "\n\n");
+  if (first.startsWith("//") && !OWN_COMMENT.test(first)) start = text.indexOf("\n", start) + 1;
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const next = (text.slice(0, start) + text.slice(block.end)).replace(/(?:\r?\n){3,}/g, eol + eol);
   if (usesName(next, block.name)) {
     return { ok: false, reason: `fonts.ts uses ${block.name} elsewhere - take the declaration out by hand` };
   }
   if (!parses(next)) return { ok: false, reason: "fonts.ts would not parse with the declaration taken out - take it out by hand" };
-  // what is left with no font in it fails the build: the file goes
-  const rest = next
-    .replace(IMPORTED, "")
-    .replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, "")
+  const rest = codeOnly(next)
+    .replace(/^\s*import\b[^;]*;?/gm, "")
+    .replace(BOM, "")
     .trim();
-  return { ok: true, text: next, name: block.name, paths: block.paths, empty: rest === "" };
+  return { ok: true, text: next, name: block.name, empty: rest === "" };
 }

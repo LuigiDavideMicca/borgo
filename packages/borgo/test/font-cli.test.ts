@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fontAdd, fontDirRefusal, fontList, fontRemove, nearFonts, parseFontArgv, rankFonts, licenceMismatch, type AddOptions } from "../src/font-cli";
+import { fontAdd, fontDirRefusal, fontList, fontRemove, nearFonts, parseFontArgv, rankFonts, licenceMismatch, writeAll, type AddOptions } from "../src/font-cli";
 import { fetchLimited, fontOrigins, FONTSOURCE, LIMITS, readCatalogueFont, readLicence, type CatalogueFont, type FontOrigins } from "../src/font-source";
 import { addDeclaration, declarationSource, exportNameFor, removeDeclaration } from "../src/fonts-file";
 import { planFonts, readFonts } from "../src/fonts-build";
@@ -88,6 +88,10 @@ describe("parseFontArgv", () => {
     ["PROGRA~1", /short name/],
     ["public/assets", /public\/assets/],
     ["node_modules/x", /node_modules/],
+    ["fonts/node_modules", /node_modules/],
+    ["fonts/a​b", /letters, digits/],
+    ["~", /letters, digits/],
+    ["fonts/．．", /letters, digits/],
     ["", /empty/],
     ["/", /empty|absolute/],
   ])("refuses the folder %j", (dir, why) => {
@@ -187,13 +191,13 @@ describe("removeDeclaration", () => {
   test("takes out the block borgo wrote with its comment, and nothing else", () => {
     const text = `${IMPORT}// the serif\n${OTHER}\n${BLOCK}`;
     const removal = removeDeclaration(text, "inter");
-    expect(removal).toEqual({ ok: true, text: `${IMPORT}// the serif\n${OTHER}\n`, name: "inter", paths: ["fonts/inter/inter-latin-400-normal.woff2"], empty: false });
+    expect(removal).toEqual({ ok: true, text: `${IMPORT}// the serif\n${OTHER}\n`, name: "inter", empty: false });
   });
 
   test("a comment of the user's above the block stays", () => {
     const text = `${IMPORT}// my favourite\nexport const sans = defineFont({ family: "Inter", src: [{ path: "fonts/i.woff2" }, { path: "fonts/j.woff2", weight: 700 }] });\n${OTHER}`;
     const removal = removeDeclaration(text, "Inter");
-    expect(removal).toEqual({ ok: true, text: `${IMPORT}// my favourite\n${OTHER}`, name: "sans", paths: ["fonts/i.woff2", "fonts/j.woff2"], empty: false });
+    expect(removal).toEqual({ ok: true, text: `${IMPORT}// my favourite\n${OTHER}`, name: "sans", empty: false });
   });
 
   test("the last family leaves a file with no font in it, to delete", () => {
@@ -204,7 +208,7 @@ describe("removeDeclaration", () => {
   test("parens and quotes inside strings and comments do not end the block", () => {
     const text = `${IMPORT}export const odd = defineFont({\n  // a ) in a comment /* and */ more\n  family: "Odd",\n  /* ) */ src: [{ path: "fonts/a(1).woff2" }, { path: 'fonts/b\\'.woff2' }],\n});\n${OTHER}`;
     const removal = removeDeclaration(text, "Odd");
-    expect(removal).toMatchObject({ ok: true, text: `${IMPORT}${OTHER}`, paths: ["fonts/a(1).woff2"] });
+    expect(removal).toMatchObject({ ok: true, text: `${IMPORT}${OTHER}` });
   });
 
   test.each([
@@ -299,7 +303,7 @@ describe("fontOrigins", () => {
     expect(fontOrigins({ BORGO_FONT_SOURCE: "http://127.0.0.1:5800" })).toEqual({ api: "http://127.0.0.1:5800", cdn: "http://127.0.0.1:5800" });
   });
 
-  test.each(["https://evil.example", "http://127.0.0.1.evil.example:80", "http://10.0.0.1:80", "http://127.0.0.1:80/x", "file:///etc", "http://localhost@evil.example:80"])(
+  test.each(["https://evil.example", "http://127.0.0.1.evil.example:80", "http://10.0.0.1:80", "http://127.0.0.1:80/x", "file:///etc", "http://localhost@evil.example:80", "http://127.0.0.1:65536"])(
     "refuses %s",
     (value) => {
       expect(() => fontOrigins({ BORGO_FONT_SOURCE: value })).toThrow(/loopback/);
@@ -405,7 +409,7 @@ describe("fetchLimited", () => {
 });
 
 function scratchApp(): string {
-  const dir = mkdtempSync(join(tmpdir(), "borgo-font-add-"));
+  const dir = mkdtempSync(join(APP_HOST, "borgo-font-add-"));
   writeFileSync(join(dir, "index.html"), "<html><head></head><body></body></html>");
   writeFileSync(join(dir, "package.json"), "{}");
   return dir;
@@ -661,7 +665,7 @@ describe("fontRemove", () => {
     try {
       await fontAdd(add({ weights: [400, 700] }), dir, origins);
       writeFileSync(join(dir, "fonts/keep.txt"), "mine");
-      const result = fontRemove("inter", false, dir);
+      const result = await fontRemove("inter", false, dir);
       expect(result).toEqual({
         name: "inter",
         removed: ["fonts/inter/inter-latin-400-normal.woff2", "fonts/inter/inter-latin-700-normal.woff2", "fonts/inter/LICENSE.txt"],
@@ -680,14 +684,14 @@ describe("fontRemove", () => {
       await fontAdd(add({ weights: [400] }), dir, origins);
       const fontsTs = readFileSync(join(dir, "fonts.ts"), "utf8");
       writeFileSync(join(dir, "fonts.ts"), `${fontsTs}\nexport const alias = defineFont({ family: "Inter Copy", src: [{ path: "fonts/inter/inter-latin-400-normal.woff2" }] });\n`);
-      const result = fontRemove("Inter", false, dir);
+      const result = await fontRemove("Inter", false, dir);
       expect(result.kept).toEqual(["fonts/inter/inter-latin-400-normal.woff2"]);
       expect(result.removed).toEqual([]);
       expect(result.fontsTs).toBe("updated");
       expect(existsSync(join(dir, "fonts/inter/LICENSE.txt"))).toBe(true);
       expect(readFileSync(join(dir, "fonts.ts"), "utf8")).not.toContain('family: "Inter",');
 
-      const kept = fontRemove("Inter Copy", true, dir);
+      const kept = await fontRemove("Inter Copy", true, dir);
       expect(kept.removed).toEqual([]);
       expect(existsSync(join(dir, "fonts/inter/inter-latin-400-normal.woff2"))).toBe(true);
       expect(existsSync(join(dir, "fonts.ts"))).toBe(false);
@@ -701,29 +705,252 @@ describe("fontRemove", () => {
     try {
       await fontAdd(add(), dir, origins);
       writeFileSync(join(dir, "fonts/inter/NOTES.md"), "mine");
-      expect(fontRemove("Inter", false, dir).removed).toEqual(["fonts/inter/inter-latin-wght-normal.woff2"]);
+      expect((await fontRemove("Inter", false, dir)).removed).toEqual(["fonts/inter/inter-latin-wght-normal.woff2"]);
       expect(readdirSync(join(dir, "fonts/inter")).sort()).toEqual(["LICENSE.txt", "NOTES.md"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  test("never deletes a path the build would refuse to read", () => {
+  test("never deletes a path the build would refuse to read", async () => {
     const dir = scratchApp();
     try {
       writeFileSync(join(dir, "secret.woff2"), "x");
       mkdirSync(join(dir, "fonts"));
       writeFileSync(
         join(dir, "fonts.ts"),
-        'import { defineFont } from "borgo-framework";\nexport const a = defineFont({ family: "A", src: [{ path: "fonts/../secret.woff2" }, { path: ".env" }, { path: "index.html" }] });\nexport const b = defineFont({ family: "B", src: [{ path: "fonts/b.woff2" }] });\n',
+        'import { defineFont } from "borgo-framework";\nexport const a = defineFont({ family: "A", src: [{ path: "fonts/../secret.woff2" }, { path: ".env", weight: 500 }, { path: "index.html", weight: 600 }] });\nexport const b = defineFont({ family: "B", src: [{ path: "fonts/b.woff2" }] });\n',
       );
-      const result = fontRemove("A", false, dir);
+      const result = await fontRemove("A", false, dir);
       expect(result.kept).toEqual(["fonts/../secret.woff2", ".env", "index.html"]);
       expect(existsSync(join(dir, "secret.woff2"))).toBe(true);
       expect(existsSync(join(dir, "index.html"))).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+// fonts.ts as people write it, and the edits that must never leave it broken or take what is not theirs
+describe("fonts.ts, as the build reads it", () => {
+  const IMPORT = 'import { defineFont } from "borgo-framework";\n';
+  const decl = (name: string, family: string, path: string) => `export const ${name} = defineFont({ family: ${JSON.stringify(family)}, src: [{ path: ${JSON.stringify(path)} }] });\n`;
+
+  const appWith = (fontsTs: string | Uint8Array, files: string[] = []): string => {
+    const dir = scratchApp();
+    writeFileSync(join(dir, "fonts.ts"), fontsTs);
+    for (const file of files) {
+      mkdirSync(join(dir, file, ".."), { recursive: true });
+      writeFileSync(join(dir, file), INTER_WOFF2);
+    }
+    return dir;
+  };
+
+  const buildReads = async (dir: string) => {
+    const declarations = await readFonts(dir);
+    if (declarations) await planFonts(declarations, dir);
+    return declarations?.map((d) => d.family) ?? null;
+  };
+
+  test("a fonts.ts with fonts of its own is updated, and the build reads them all", async () => {
+    const before = `${IMPORT}${decl("serif", "Literata", "fonts/l.woff2")}`;
+    const dir = appWith(before, ["fonts/l.woff2"]);
+    try {
+      expect((await fontAdd(add(), dir, origins)).fontsTs).toBe("updated");
+      expect(readFileSync(join(dir, "fonts.ts"), "utf8").startsWith(before.trimEnd())).toBe(true);
+      expect(await buildReads(dir)).toEqual(["Inter", "Literata"]);
+      await fontRemove("Inter", false, dir);
+      expect(readFileSync(join(dir, "fonts.ts"), "utf8")).toBe(`${before.trimEnd()}\n\n`);
+      expect(await buildReads(dir)).toEqual(["Literata"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("an add that would change what else the build reads is not written, and comes back to paste", async () => {
+    const before = `${IMPORT}export * from "./more";\n`;
+    const dir = appWith(before, ["fonts/o.woff2"]);
+    try {
+      writeFileSync(join(dir, "more.ts"), `${IMPORT}${decl("inter", "Other", "fonts/o.woff2")}`);
+      const result = await fontAdd(add(), dir, origins);
+      expect(result.fontsTs).toMatchObject({ reason: "the build would not read fonts.ts as it should with the declaration added" });
+      expect(readFileSync(join(dir, "fonts.ts"), "utf8")).toBe(before);
+      expect(await buildReads(dir)).toEqual(["Other"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test.each([
+    ["a template literal", `${IMPORT}export const sans = defineFont({ family: ${String.fromCharCode(96)}Inter${String.fromCharCode(96)}, src: [{ path: "fonts/i.woff2" }] });\n`],
+    ["a constant", `${IMPORT}const F = "Inter";\nexport const sans = defineFont({ family: F, src: [{ path: "fonts/i.woff2" }] });\n`],
+  ])("a family already declared through %s is refused before anything is downloaded", async (_, fontsTs) => {
+    const dir = appWith(fontsTs, ["fonts/i.woff2"]);
+    try {
+      await expect(fontAdd(add(), dir, origins)).rejects.toThrow(/already declares Inter/);
+      expect(mode.requests.filter((r) => r.includes("/files/"))).toEqual([]);
+      expect(readFileSync(join(dir, "fonts.ts"), "utf8")).toBe(fontsTs);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a fonts.ts that is not utf-8 keeps its bytes, and the declaration comes back to paste", async () => {
+    const bytes = new Uint8Array([...new TextEncoder().encode(`${IMPORT}// caf`), 0xe9, 10, ...new TextEncoder().encode(decl("serif", "Literata", "fonts/l.woff2"))]);
+    const dir = appWith(bytes, ["fonts/l.woff2"]);
+    try {
+      const result = await fontAdd(add(), dir, origins);
+      expect(result.fontsTs).toMatchObject({ reason: "fonts.ts is not utf-8" });
+      expect(new Uint8Array(readFileSync(join(dir, "fonts.ts")))).toEqual(bytes);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("crlf line endings and a byte order mark are kept, and the result is what the build reads", async () => {
+    const BOM = String.fromCharCode(0xfeff);
+    const before = `${BOM}// my fonts\r\nexport const weights = [400];\r\n`;
+    const dir = appWith(before);
+    try {
+      await fontAdd(add(), dir, origins);
+      const after = readFileSync(join(dir, "fonts.ts"), "utf8");
+      expect(after.startsWith(`${BOM}import { defineFont } from "borgo-framework";\r\n// my fonts\r\n`)).toBe(true);
+      expect(after.replaceAll("\r\n", "")).not.toContain("\n");
+      expect(await buildReads(dir)).toEqual(["Inter"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("the last font with other code beside it is not taken out: a fonts.ts that exports no font fails the build", async () => {
+    const before = `${IMPORT}const unused = 1;\n${decl("inter", "Inter", "fonts/inter/a.woff2")}`;
+    const dir = appWith(before, ["fonts/inter/a.woff2"]);
+    try {
+      await expect(fontRemove("Inter", false, dir)).rejects.toThrow(/only font, and fonts.ts has other code/);
+      expect(readFileSync(join(dir, "fonts.ts"), "utf8")).toBe(before);
+      expect(existsSync(join(dir, "fonts/inter/a.woff2"))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("the last font beside imports and comments only takes fonts.ts with it", async () => {
+    const dir = appWith(`${IMPORT}import type { FontDeclaration } from "borgo-framework";\n/* fonts */\n${decl("inter", "Inter", "fonts/inter/a.woff2")}`, ["fonts/inter/a.woff2"]);
+    try {
+      expect((await fontRemove("Inter", false, dir)).fontsTs).toBe("deleted");
+      expect(existsSync(join(dir, "fonts.ts"))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test.each([
+    ["in other capitals", "fonts/inter/A.woff2", decl("mono", "Mono", "fonts/inter/a.woff2")],
+    ["built from two strings", "fonts/inter/a.woff2", 'export const mono = defineFont({ family: "Mono", src: [{ path: "fonts/inter/" + "a.woff2" }] });\n'],
+  ])("a file another family names %s is kept", async (_, mine, other) => {
+    const dir = appWith(`${IMPORT}${decl("inter", "Inter", mine)}${other}`, ["fonts/inter/a.woff2", mine]);
+    try {
+      const result = await fontRemove("Inter", false, dir);
+      expect(result.removed).toEqual([]);
+      expect(existsSync(join(dir, "fonts/inter/a.woff2"))).toBe(true);
+      expect(await buildReads(dir)).toEqual(["Mono"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a cut the scanner gets wrong is refused, with nothing written or deleted", async () => {
+    const before = [
+      IMPORT,
+      'const OTHER = "Other";\n',
+      'export const inter = defineFont({ family: "Inter", src: [{ path: "fonts/inter/a.woff2" }], fallback: ["sans-serif"].filter((f) => !/\\/\\//.test(f)) });\n',
+      'export const other = defineFont({ family: OTHER, src: [{ path: "fonts/other/b.woff2" }] });\n',
+      "export const re = /[))//]/;\n",
+    ].join("");
+    const dir = appWith(before, ["fonts/inter/a.woff2", "fonts/other/b.woff2"]);
+    try {
+      expect(before).toContain(`/${String.fromCharCode(92)}/${String.fromCharCode(92)}//`);
+      await expect(fontRemove("Inter", false, dir)).rejects.toThrow(/cannot (take Inter out of fonts.ts for certain|find the declaration of Inter whole)|does not parse/);
+      expect(readFileSync(join(dir, "fonts.ts"), "utf8")).toBe(before);
+      expect(existsSync(join(dir, "fonts/inter/a.woff2"))).toBe(true);
+      expect(existsSync(join(dir, "fonts/other/b.woff2"))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a path written in a comment of the declaration is not a file of it, and a comment of the user's naming Fontsource stays", async () => {
+    const before = `${IMPORT}// copied from Fontsource and patched, do not lose this note\nexport const inter = defineFont({ family: "Inter", src: [{ path: "fonts/inter/a.woff2" /* was path: "fonts/keep/k.woff2" */ }] });\n${decl("mono", "Mono", "fonts/mono/m.woff2")}`;
+    const dir = appWith(before, ["fonts/inter/a.woff2", "fonts/keep/k.woff2", "fonts/mono/m.woff2"]);
+    try {
+      expect((await fontRemove("Inter", false, dir)).removed).toEqual(["fonts/inter/a.woff2"]);
+      expect(existsSync(join(dir, "fonts/keep/k.woff2"))).toBe(true);
+      expect(readFileSync(join(dir, "fonts.ts"), "utf8")).toContain("// copied from Fontsource and patched, do not lose this note\n");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a path of the declaration that is a folder is refused before fonts.ts is touched", async () => {
+    const before = `${IMPORT}${decl("inter", "Inter", "fonts/inter/a.woff2")}${decl("mono", "Mono", "fonts/mono/m.woff2")}`;
+    const dir = appWith(before, ["fonts/mono/m.woff2"]);
+    try {
+      mkdirSync(join(dir, "fonts/inter/a.woff2"), { recursive: true });
+      await expect(fontRemove("Inter", false, dir)).rejects.toThrow(/fonts\/inter\/a.woff2 is not a file/);
+      expect(readFileSync(join(dir, "fonts.ts"), "utf8")).toBe(before);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a folder where a file goes is refused before any file is written, even with --force", async () => {
+    const dir = scratchApp();
+    try {
+      mkdirSync(join(dir, "fonts/inter/LICENSE.txt"), { recursive: true });
+      await expect(fontAdd(add({ weights: [400, 700], force: true }), dir, origins)).rejects.toThrow(/fonts\/inter\/LICENSE.txt is there and is not a file/);
+      expect(tree(dir)).toEqual(["index.html", "package.json"]);
+      expect(readdirSync(join(dir, "fonts/inter"))).toEqual(["LICENSE.txt"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a write that fails half way takes back what it had written, and the folders it made", async () => {
+    const dir = scratchApp();
+    try {
+      // a file where a folder must go: the licence cannot be staged after the fonts were
+      writeAll(dir, [{ path: "fonts/new/a.woff2", bytes: "a" }]);
+      writeFileSync(join(dir, "fonts/blocked"), "a file");
+      expect(() => writeAll(dir, [{ path: "fonts/other/x.woff2", bytes: "x" }, { path: "fonts/blocked/LICENSE.txt", bytes: "l" }])).toThrow(/could not write fonts\/blocked\/LICENSE.txt/);
+      expect(existsSync(join(dir, "fonts/other"))).toBe(false);
+      expect(tree(dir)).toEqual(["fonts/blocked", "fonts/new/a.woff2", "index.html", "package.json"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test.skipIf(process.platform !== "win32")("a read-only fonts.ts fails the add with every file taken back", async () => {
+    const before = `${IMPORT}${decl("serif", "Literata", "fonts/l.woff2")}`;
+    const dir = appWith(before, ["fonts/l.woff2"]);
+    try {
+      chmodSync(join(dir, "fonts.ts"), 0o444);
+      await expect(fontAdd(add(), dir, origins)).rejects.toThrow(/could not write fonts.ts/);
+      expect(tree(dir)).toEqual(["fonts.ts", "fonts/l.woff2", "index.html", "package.json"]);
+      expect(readFileSync(join(dir, "fonts.ts"), "utf8")).toBe(before);
+    } finally {
+      chmodSync(join(dir, "fonts.ts"), 0o644);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("search and suggestions print no name the shell would read as a command", async () => {
+    const fonts = [
+      readCatalogueFont({ ...catalogueFont(), id: "inter-x", family: "Inter`id`x" })!,
+      readCatalogueFont({ ...catalogueFont(), id: "intr", family: "Intr $(calc.exe)" })!,
+      readCatalogueFont({ ...catalogueFont(), id: "inter", family: "Inter" })!,
+    ];
+    expect(rankFonts(fonts, "inter").map((f) => f.family)).toEqual(["Inter"]);
+    expect(nearFonts(fonts, "intre").map((f) => f.family)).toEqual(["Inter"]);
   });
 });
 
