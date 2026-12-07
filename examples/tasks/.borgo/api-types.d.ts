@@ -17,6 +17,10 @@ export interface AttachmentView {
   type: string;
 }
 
+export interface Where {
+  country: string;
+}
+
 export interface Me {
   id: number;
   username: string;
@@ -87,6 +91,7 @@ declare module "borgo-framework" {
   interface ApiRoutes {
     "POST /api/attachments": { response: AttachmentView; request: AttachmentForm$Request; multipart: true };
     "GET /api/attachments/{key}": { response: unknown };
+    "GET /api/country": { response: Where };
     "GET /api/events": { response: unknown };
     "POST /api/login": { response: Me; request: Credentials$Request };
     "POST /api/logout": { response: unknown };
