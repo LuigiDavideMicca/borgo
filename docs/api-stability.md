@@ -14,10 +14,10 @@ borgo ships as four things that must agree:
 | --- | --- | --- |
 | `github.com/LuigiDavideMicca/borgo` | the repository root | resolves the `vX.Y.Z` git tag |
 | `borgo-framework` | `packages/borgo` | npm, same `X.Y.Z` |
-| `create-borgo` | `packages/create-borgo` | npm, same `X.Y.Z`, linked |
+| `create-borgo` | `packages/create-borgo` | npm, same `X.Y.Z` |
 | the `borgo` CLI | `bin` of `borgo-framework` | same package, so the same version |
 
-They move together. release-please maintains a release PR from conventional commits, merging it tags `vX.Y.Z`, and both npm packages publish from that tag with linked versions; the Go module resolves the same tag because it lives at the repository root. There is no combination of "Go module 1.4 with `borgo-framework` 1.2" that we test or support.
+They move together. release-please maintains one release PR from conventional commits, which writes the one version into both `package.json` files and `borgo.Version`; merging it tags `vX.Y.Z`, and both npm packages are published from that tag; the Go module resolves the same tag because it lives at the repository root. There is no combination of "Go module 1.4 with `borgo-framework` 1.2" that we test or support.
 
 The practical consequence: **a breaking change to any one of the four is a major bump for all four.** A Go-only rename does not get to be cheap because the npm packages were untouched.
 
