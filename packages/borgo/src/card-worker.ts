@@ -7,6 +7,8 @@ type Paths = { satori: string; resvg: string; wasm: string };
 type Job = {
   id: number;
   paths: Paths;
+  // tests: a slow load, which a restarted worker can have on a busy machine
+  loadDelay?: number;
   tree: unknown;
   width: number;
   height: number;
@@ -38,9 +40,11 @@ async function load(paths: Paths): Promise<Renderer> {
 self.onmessage = async (event: MessageEvent<Job>) => {
   const job = event.data;
   try {
-    renderer ??= load(job.paths);
+    renderer ??= Bun.sleep(job.loadDelay ?? 0).then(() => load(job.paths));
     renderer.catch(() => (renderer = null));
     const r = await renderer;
+    // the clock of the draw starts here: a worker started afresh loads satori and the wasm first
+    self.postMessage({ id: job.id, started: true });
     const faces = job.fonts.map(({ key, ...font }) => {
       const key2 = `${key}|${font.name}|${font.weight}|${font.style}`;
       if (!fonts.has(key2)) fonts.set(key2, font);

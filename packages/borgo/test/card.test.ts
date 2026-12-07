@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cardPagePath, cardPath, cardPatterns, checkCard, defineCard, withCardMetas, type Card } from "../src/card";
-import { CARD_LIMITS, CARD_QUEUE, CardBusy, CardRefused, drawCard, imageDimensions, plainCard, publicPathRefusal, rendererPaths, setCardTimeout } from "../src/card-render";
+import { CARD_LIMITS, CARD_QUEUE, CardBusy, CardRefused, drawCard, imageDimensions, plainCard, publicPathRefusal, rendererPaths, setCardLoadDelay, setCardTimeout } from "../src/card-render";
 import { answerCard, cardRoutes, type CardWiring } from "../src/card-routes";
 import { defineFont } from "../src/fonts";
 import { defineI18n } from "../src/i18n";
@@ -415,6 +415,22 @@ describe("drawCard", () => {
       setCardTimeout(8_000);
     }
     expect(pngSize(await drawCard(card, {}, ctx2, where))).toEqual([1200, 630]);
+  });
+
+  test("the stop is timed from the draw, not from the load of a worker started afresh", async () => {
+    const card = defineCard({ render: () => frame("Hello") as never, alt: "x", fonts: [inter] });
+    // a draw this short stops the warm worker; the next one starts cold, its load made slower than the draw is allowed
+    setCardTimeout(1);
+    try {
+      expect(drawCard(card, {}, ctx2, where)).rejects.toThrow(/was stopped/);
+      await Bun.sleep(50);
+      setCardLoadDelay(400);
+      setCardTimeout(200);
+      expect(pngSize(await drawCard(card, {}, ctx2, where))).toEqual([1200, 630]);
+    } finally {
+      setCardTimeout(8_000);
+      setCardLoadDelay(0);
+    }
   });
 
   test(`past ${CARD_QUEUE} waiting, a card is told to come back rather than queued`, async () => {

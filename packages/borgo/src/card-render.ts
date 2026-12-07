@@ -284,7 +284,11 @@ export const CARD_TIMEOUT_MS = 8_000;
 let timeoutMs = CARD_TIMEOUT_MS;
 // for tests
 export const setCardTimeout = (ms: number) => void (timeoutMs = ms);
-type Pending = { resolve: (png: Uint8Array) => void; reject: (error: Error) => void };
+let loadDelay = 0;
+export const setCardLoadDelay = (ms: number) => void (loadDelay = ms);
+type Pending = { resolve: (png: Uint8Array) => void; reject: (error: Error) => void; started: () => void };
+// loading satori and the wasm in a fresh worker, before a draw is timed
+const LOAD_TIMEOUT_MS = 30_000;
 let worker: Worker | null = null;
 const pending = new Map<number, Pending>();
 let nextJob = 0;
@@ -292,9 +296,10 @@ let nextJob = 0;
 function drawer(): Worker {
   if (worker) return worker;
   const w = new Worker(new URL("./card-worker.ts", import.meta.url).href);
-  w.onmessage = (event: MessageEvent<{ id: number; png?: Uint8Array; error?: string }>) => {
+  w.onmessage = (event: MessageEvent<{ id: number; png?: Uint8Array; error?: string; started?: boolean }>) => {
     const job = pending.get(event.data.id);
     if (!job) return;
+    if (event.data.started) return job.started();
     pending.delete(event.data.id);
     if (event.data.png) job.resolve(event.data.png);
     else job.reject(new Error(event.data.error ?? "the drawing failed"));
@@ -316,12 +321,16 @@ function stopDrawer(error: Error) {
 function drawn(job: Record<string, unknown>, transfer: Transferable[]): Promise<Uint8Array> {
   const id = ++nextJob;
   return new Promise<Uint8Array>((resolve, reject) => {
-    const timer = setTimeout(() => stopDrawer(new CardRefused(`the card took over ${timeoutMs / 1000}s to draw and was stopped`)), timeoutMs);
+    let timer = setTimeout(() => stopDrawer(new Error(`the card renderer did not load in ${LOAD_TIMEOUT_MS / 1000}s`)), LOAD_TIMEOUT_MS);
     pending.set(id, {
       resolve: (png) => (clearTimeout(timer), resolve(png)),
       reject: (error) => (clearTimeout(timer), reject(error)),
+      started: () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => stopDrawer(new CardRefused(`the card took over ${timeoutMs / 1000}s to draw and was stopped`)), timeoutMs);
+      },
     });
-    drawer().postMessage({ ...job, id }, transfer);
+    drawer().postMessage({ ...job, id, loadDelay }, transfer);
   });
 }
 
