@@ -46,9 +46,25 @@ The interesting part is `script-src`. Server-rendered pages carry their loader p
 
 In development the policy uses `'unsafe-inline'` instead of a nonce, because the dev client and the error overlay inject scripts outside the render.
 
+### Your own scripts in index.html
+
+Every `<script>` tag of `index.html` carries the response's nonce too, inline or with a `src`, so a script of your own works under the default policy without `'unsafe-inline'` - the classic one sets a theme before the first paint:
+
+```html
+<head>
+  <script>document.documentElement.dataset.theme = localStorage.theme ?? "light"</script>
+</head>
+```
+
+The page is served as `<script nonce="…">`, with the value the `Content-Security-Policy` header names, fresh for each response. Because the client entry carries it as well, a stricter policy of your own, `BORGO_CSP="script-src {nonce} 'strict-dynamic'; …"`, loads the app too. The tags are found as markup: a `<script>` inside a comment, or inside the text of another script, a `<title>`, a `<style>` or a `<textarea>`, is not a tag and is left alone. A tag that already names a `nonce` keeps it and gets none - borgo cannot know what you meant by it, and a fixed value is refused by the policy anyway. With no nonce to give - in development, with `BORGO_CSP=0`, or with `BORGO_SECURITY_HEADERS=0` - the file is served as it was written.
+
 ### CSP on cached pages
 
-A [cached page](pages-and-routing.md#cached-pages) is one render served many times, and a nonce shared across responses is no nonce at all — anyone can read it off the page and inject a script that names it, which is exactly what the header exists to block. `borgo export` refuses a nonce for that reason: a file cannot change. A live server can, so it re-mints instead: the cached copy keeps the nonce its render produced as a substitution key — a value that never ships, not even on the first response — and every replay swaps a fresh one into the body and the `Content-Security-Policy` header together. Each response a cached page produces therefore carries a nonce as unpredictable as a fresh render's, and a page nonced by anything other than borgo's own render is refused from the cache rather than guessed at.
+A [cached page](pages-and-routing.md#cached-pages) is one render served many times, and a nonce shared across responses is no nonce at all — anyone can read it off the page and inject a script that names it, which is exactly what the header exists to block. `borgo export` refuses a nonce for that reason: a file cannot change. A live server can, so it re-mints instead: the cached copy keeps the nonce its render produced as a substitution key — a value that never ships, not even on the first response — and every replay swaps a fresh one into the body and the `Content-Security-Policy` header together. Each response a cached page produces therefore carries a nonce as unpredictable as a fresh render's, and a page nonced by anything other than borgo's own render is refused from the cache rather than guessed at. The scripts of `index.html` are part of the render and take the fresh nonce with the rest.
+
+### CSP on an exported site
+
+`borgo export` renders with no policy, so its files carry no nonce at all - not on the props script of a hydrated page, and not on the scripts of `index.html`. A static host sends whatever header you configure there, and a policy of `script-src 'self'` blocks every inline script, the props included, so the pages do not hydrate. Allow them by hash - `'sha256-…'` of each inline script's text, which for the props differs per page - or with `'unsafe-inline'`, or keep the scripts of `index.html` in files under `public/`. A nonce is not an answer here: one written into a file is the same for every visitor, and a value anyone can read off the page allows whatever they inject.
 
 `style-src` keeps `'unsafe-inline'` in both modes: React writes inline styles, and so does almost every component library.
 

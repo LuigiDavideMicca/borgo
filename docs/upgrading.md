@@ -18,13 +18,17 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 ## 1.3
 
-A minor under the [stability policy](api-stability.md). One thing a deployment can notice without asking for it:
+A minor under the [stability policy](api-stability.md). Two things a deployment can notice without asking for it:
 
 ### The access log writes the route, not the address
 
 With `BORGO_ACCESS_LOG=1`, the `path` of a record is the address as the app's routes name it: `/invite/[token]` where it used to be `/invite/8f3a…`, because an address that carries a token put the token in the log. A file of `public/` keeps its name, and an address no route names keeps its first segment, `/wp-admin/[...]`. [Deploy](deploy.md#request-ids-and-logs) has the whole rule.
 
 What to check: a dashboard or a query that counted visits by the `path` field now sees one line per route where it saw one per address. That is what the `route` field already gave; the address itself is no longer written anywhere by borgo, and a reverse proxy's own log is where it is, if you need it.
+
+### The scripts of index.html carry the nonce
+
+Every `<script>` tag in `index.html` is served with the response's CSP nonce, the client entry included, so an inline script of your own runs under the default policy. A document's bytes change by one attribute per script tag; a test that compared a rendered page byte for byte, or a policy that allowed an inline script of `index.html` by its hash, still works - a hash is computed over the script's text, not its tag. See [your own scripts in index.html](security.md#your-own-scripts-in-indexhtml).
 
 ## 1.2
 
