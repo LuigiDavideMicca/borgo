@@ -639,9 +639,13 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 	go func() { errCh <- srv.Serve(ln) }()
 	select {
 	case err := <-errCh:
+		onShutdown()
+		shutdownAll(grace, srv)
 		return err
 	case <-ctx.Done():
 		if err := drain(delay, errCh); err != nil {
+			onShutdown()
+			shutdownAll(grace, srv)
 			return err
 		}
 		onShutdown()

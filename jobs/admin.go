@@ -124,6 +124,9 @@ func Scrub(s string) string {
 	})
 	s = mailRe.ReplaceAllString(s, "…@$1")
 	s = tokenRe.ReplaceAllString(s, "…")
+	// postgres refuses a NUL and invalid UTF-8 in text: the failure would not
+	// be written at all
+	s = strings.ReplaceAll(strings.ToValidUTF8(s, string(utf8.RuneError)), string(rune(0)), "")
 	s = strings.Join(strings.Fields(s), " ")
 	if utf8.RuneCountInString(s) > 500 {
 		s = string([]rune(s)[:500]) + "…"

@@ -605,3 +605,77 @@ func TestOldJobsAreSwept(t *testing.T) {
 		return keys == "new-dead,new-done"
 	})
 }
+
+// an error Postgres would refuse as text is written, and the job retried
+func TestAnErrorWithANulIsWrittenAndRetried(t *testing.T) {
+	db := database(t)
+	q := quick(db)
+	var tries atomic.Int32
+	q.Register(jobs.Kind{Name: "fetch", Attempts: 2, Backoff: 10 * time.Millisecond, Run: func(context.Context, jobs.Job) error {
+		tries.Add(1)
+		return errors.New("upstream said " + string(rune(0)) + string([]byte{0xff}) + " and stopped")
+	}})
+	q.Enqueue(context.Background(), db, "fetch", "x", "")
+	start(t, q)
+	eventually(t, "it dies after its two attempts", func() bool { return read(t, db, "fetch", "x").state == "dead" })
+	if r := read(t, db, "fetch", "x"); tries.Load() != 2 || !strings.HasPrefix(r.lastError, "upstream said") {
+		t.Fatalf("%d tries: %+v", tries.Load(), r)
+	}
+}
+
+// a claim the database is still answering when Stop is called: what it
+// claimed is given back uncounted, and nothing of it runs
+func TestAClaimInFlightWhenStoppedIsGivenBack(t *testing.T) {
+	db := database(t)
+	if _, err := db.Exec(`create function slow_claim() returns trigger language plpgsql as $$
+		begin if new.state = 'running' and old.state = 'ready' then perform pg_sleep(1); end if; return new; end $$;
+		create trigger slow_claim before update on borgo_jobs for each row execute function slow_claim()`); err != nil {
+		t.Fatal(err)
+	}
+	q := quick(db)
+	var ran atomic.Int32
+	q.Register(jobs.Kind{Name: "mail", Attempts: 3, Run: func(context.Context, jobs.Job) error { ran.Add(1); return nil }})
+	q.Enqueue(context.Background(), db, "mail", "x", "")
+	if err := q.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the claim is under way", func() bool {
+		var n int
+		db.QueryRow(`select count(*) from pg_stat_activity where query like '%update borgo_jobs j set state%' and state = 'active' and pid <> pg_backend_pid()`).Scan(&n)
+		return n > 0
+	})
+	stop, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	q.Stop(stop)
+	if r := read(t, db, "mail", "x"); r.state != "ready" || r.attempts != 0 || ran.Load() != 0 {
+		t.Fatalf("after Stop: %+v, run %d times", r, ran.Load())
+	}
+}
+
+// a second Stop while the first waits for the runs waits too
+func TestASecondStopWaitsForTheFirst(t *testing.T) {
+	db := database(t)
+	q := quick(db)
+	started := make(chan struct{})
+	var finished atomic.Bool
+	q.Register(jobs.Kind{Name: "slow", Run: func(context.Context, jobs.Job) error {
+		close(started)
+		time.Sleep(500 * time.Millisecond)
+		finished.Store(true)
+		return nil
+	}})
+	q.Enqueue(context.Background(), db, "slow", "x", "")
+	if err := q.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	done := make(chan bool, 2)
+	for range 2 {
+		go func() { q.Stop(context.Background()); done <- finished.Load() }()
+	}
+	for range 2 {
+		if !<-done {
+			t.Fatal("a Stop returned before the run it waited on had finished")
+		}
+	}
+}

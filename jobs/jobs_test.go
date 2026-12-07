@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // The queue against Postgres is tested in jobs/pgtest, a module of its own so
@@ -351,5 +352,23 @@ func TestTheDocsShowTheSchema(t *testing.T) {
 	doc := strings.ReplaceAll(string(raw), "\r\n", "\n")
 	if !strings.Contains(doc, "```sql\n"+Schema+"```\n") {
 		t.Error("docs/jobs.md does not show jobs.Schema as it is")
+	}
+}
+
+// postgres refuses NUL and invalid UTF-8 in text: an error that held either
+// was never written, and the job sat running until its hold ran out
+func TestScrubWritesTextPostgresTakes(t *testing.T) {
+	for _, in := range []string{
+		"upstream said " + string(rune(0)) + " and stopped",
+		"bad body: " + string([]byte{0xff, 0xfe, 0x41}),
+		string(rune(0)),
+	} {
+		got := Scrub(in)
+		if !utf8.ValidString(got) || strings.ContainsRune(got, 0) {
+			t.Errorf("Scrub(%q) = %q", in, got)
+		}
+	}
+	if got := Scrub("bad body: " + string([]byte{0xff}) + "x"); got != "bad body: "+string(utf8.RuneError)+"x" {
+		t.Errorf("an invalid byte: %q", got)
 	}
 }

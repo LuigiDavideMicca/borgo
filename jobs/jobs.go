@@ -118,6 +118,8 @@ type Queue struct {
 	mu       sync.Mutex
 	started  bool
 	stopping bool
+	// closed when the first Stop has returned, for a second one to wait on
+	stopped  chan struct{}
 	running  map[int64]*run
 	loop     chan struct{}
 	stopLoop context.CancelFunc
@@ -255,6 +257,7 @@ func (q *Queue) Start(ctx context.Context) error {
 		return fmt.Errorf("jobs: the borgo_jobs table cannot be read - apply jobs.Schema in a migration first: %w", err)
 	}
 	q.started = true
+	q.stopped = make(chan struct{})
 	loopCtx, cancel := context.WithCancel(context.Background())
 	q.stopLoop = cancel
 	q.runs, q.cancelRuns = context.WithCancel(context.Background())
@@ -271,10 +274,19 @@ func (q *Queue) Start(ctx context.Context) error {
 // Stop, or before Start, does nothing.
 func (q *Queue) Stop(ctx context.Context) {
 	q.mu.Lock()
-	if !q.started || q.stopping {
+	if !q.started {
 		q.mu.Unlock()
 		return
 	}
+	if q.stopping {
+		q.mu.Unlock()
+		select {
+		case <-q.stopped:
+		case <-ctx.Done():
+		}
+		return
+	}
+	defer close(q.stopped)
 	q.stopping = true
 	q.stopLoop()
 	q.unhook()
@@ -366,7 +378,11 @@ func (q *Queue) claim(ctx context.Context, w *worker, n int) {
 	// held past the run's own deadline: a run is stopped by its context well
 	// before another process may take the job from it
 	hold := w.Timeout + 30*time.Second
-	rows, err := q.db.QueryContext(ctx,
+	// not on the loop's context: Stop cancelling it between the commit and
+	// the read left jobs claimed that nothing ran
+	claimCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	rows, err := q.db.QueryContext(claimCtx,
 		`update borgo_jobs j set state = 'running', attempts = j.attempts + 1, claim = $3,
 		        locked_until = now() + make_interval(secs => $4), updated_at = now()
 		  where j.id in (select id from borgo_jobs where state = 'ready' and kind = $1 and run_at <= now()
@@ -379,14 +395,33 @@ func (q *Queue) claim(ctx context.Context, w *worker, n int) {
 		return
 	}
 	var got []Job
+	unread := false
 	for rows.Next() {
 		j := Job{Kind: w.Name}
-		if rows.Scan(&j.ID, &j.Key, &j.Payload, &j.Attempt) == nil {
-			j.Final = j.Attempt >= w.Attempts
-			got = append(got, j)
+		if err := rows.Scan(&j.ID, &j.Key, &j.Payload, &j.Attempt); err != nil {
+			unread = true
+			continue
 		}
+		j.Final = j.Attempt >= w.Attempts
+		got = append(got, j)
+	}
+	if rows.Err() != nil {
+		unread = true
 	}
 	rows.Close()
+	q.mu.Lock()
+	stopping := q.stopping
+	q.mu.Unlock()
+	// claimed while the queue was told to stop, or not all read back: given
+	// back whole, uncounted, and none of it run here
+	if stopping || unread {
+		if unread {
+			q.Logf("borgo jobs: claim %s: the claimed rows could not be read; given back", w.Name)
+		}
+		q.write(`update borgo_jobs set state = 'ready', attempts = greatest(attempts - 1, 0), claim = null, locked_until = null,
+		                updated_at = now() where claim = $1 and state = 'running'`, claim)
+		return
+	}
 	for _, j := range got {
 		runCtx, cancel := context.WithTimeout(q.runs, w.Timeout)
 		q.mu.Lock()
