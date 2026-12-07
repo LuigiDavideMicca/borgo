@@ -69,6 +69,7 @@ func TestContactMailRefusesALineBreakInAHeader(t *testing.T) {
 		{Name: "Ada", Email: "ada@example.com\r\nBcc: victim@example.net", Message: "x"},
 		{Name: "Ada\x00", Email: "ada@example.com", Message: "x"},
 		{Name: "=?utf-8?q?x=0D=0ABcc:_victim@example.net?=", Email: "ada@example.com", Message: "x"},
+		{Name: "Ada" + string(rune(0x2028)) + "Bcc: victim@example.net", Email: "ada@example.com", Message: "x"},
 	} {
 		if raw, err := contactMail(siteFrom, siteTo, "contact-k", l, time.Now()); err == nil {
 			t.Fatalf("%q was written:\n%s", l.Name+" "+l.Email, raw)

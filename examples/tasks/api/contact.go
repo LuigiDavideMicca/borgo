@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/LuigiDavideMicca/borgo"
@@ -36,12 +37,26 @@ func ascii(s string) bool {
 	return !strings.ContainsFunc(s, func(r rune) bool { return r < 0x21 || r > 0x7e })
 }
 
+// U+2028 and U+2029: encoded in a header, and still a line break to a reader that decodes it
+func lineSeparator(s string) bool {
+	return strings.ContainsFunc(s, func(r rune) bool { return unicode.In(r, unicode.Zl, unicode.Zp) })
+}
+
+// as the browser's maxlength counts: in UTF-16 units, a line break once
+func browserLength(s string) int {
+	n := 0
+	for _, r := range s {
+		n += utf16.RuneLen(r)
+	}
+	return n - strings.Count(s, "\r\n")
+}
+
 func (m ContactMessage) Validate() error {
 	bad := borgo.Invalid{}
 	name := strings.TrimSpace(m.Name)
 	// a line break would be a header of its own in the letter, and an encoded
 	// word is read back by a mail client as text of the visitor's choosing
-	if name == "" || utf8.RuneCountInString(name) > 100 || hasControl(name, "") || strings.Contains(name, "=?") {
+	if name == "" || utf8.RuneCountInString(name) > 100 || hasControl(name, "") || lineSeparator(name) || strings.Contains(name, "=?") {
 		bad["name"] = "your name, on one line, up to 100 characters"
 	}
 	email := strings.TrimSpace(m.Email)
@@ -49,9 +64,8 @@ func (m ContactMessage) Validate() error {
 		bad["email"] = "an address we can answer, like name@example.com"
 	}
 	message := strings.TrimSpace(m.Message)
-	// counted as the browser's maxlength counts, a line break one character:
-	// a form posted without javascript sends each as two
-	if message == "" || utf8.RuneCountInString(message)-strings.Count(message, "\r\n") > 5000 || hasControl(message, "\r\n\t") {
+	// a form posted without javascript sends each line break as two characters
+	if message == "" || browserLength(message) > 5000 || hasControl(message, "\r\n\t") {
 		bad["message"] = "a message, up to 5000 characters"
 	}
 	if !submissionShape.MatchString(m.Submission) {

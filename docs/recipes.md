@@ -300,12 +300,26 @@ func ascii(s string) bool {
 	return !strings.ContainsFunc(s, func(r rune) bool { return r < 0x21 || r > 0x7e })
 }
 
+// U+2028 and U+2029: encoded in a header, and still a line break to a reader that decodes it
+func lineSeparator(s string) bool {
+	return strings.ContainsFunc(s, func(r rune) bool { return unicode.In(r, unicode.Zl, unicode.Zp) })
+}
+
+// as the browser's maxlength counts: in UTF-16 units, a line break once
+func browserLength(s string) int {
+	n := 0
+	for _, r := range s {
+		n += utf16.RuneLen(r)
+	}
+	return n - strings.Count(s, "\r\n")
+}
+
 func (m ContactMessage) Validate() error {
 	bad := borgo.Invalid{}
 	name := strings.TrimSpace(m.Name)
 	// a line break would be a header of its own in the letter, and an encoded
 	// word is read back by a mail client as text of the visitor's choosing
-	if name == "" || utf8.RuneCountInString(name) > 100 || hasControl(name, "") || strings.Contains(name, "=?") {
+	if name == "" || utf8.RuneCountInString(name) > 100 || hasControl(name, "") || lineSeparator(name) || strings.Contains(name, "=?") {
 		bad["name"] = "your name, on one line, up to 100 characters"
 	}
 	email := strings.TrimSpace(m.Email)
@@ -313,8 +327,7 @@ func (m ContactMessage) Validate() error {
 		bad["email"] = "an address we can answer, like name@example.com"
 	}
 	message := strings.TrimSpace(m.Message)
-	// a line break counted once, as the browser's maxlength counts it
-	if message == "" || utf8.RuneCountInString(message)-strings.Count(message, "\r\n") > 5000 || hasControl(message, "\r\n\t") {
+	if message == "" || browserLength(message) > 5000 || hasControl(message, "\r\n\t") {
 		bad["message"] = "a message, up to 5000 characters"
 	}
 	if !submissionShape.MatchString(m.Submission) {
@@ -371,7 +384,7 @@ func init() {
 }
 ```
 
-**The letter.** Built by hand, because every header of it is a place a visitor's text could become a header of its own. The rules: the envelope - who it is from, who it goes to - is the site's alone, so the form cannot be used to send mail to anybody else; the visitor's address is in `Reply-To`, so answering is one click; no header value carries a control character or an encoded word (`=?…?=`, which a mail client decodes into whatever it spells, a line break included), checked again here whatever the route let through; and what is not ASCII is encoded, which also keeps a long name inside the 998 characters a line may have.
+**The letter.** Built by hand, because every header of it is a place a visitor's text could become a header of its own. The rules: the envelope - who it is from, who it goes to - is the site's alone, so the form cannot be used to send mail to anybody else; the visitor's address is in `Reply-To`, so answering is one click; no header value carries a control character, a Unicode line separator (U+2028, U+2029, which some mail libraries read as a line break once decoded) or an encoded word (`=?…?=`, which a mail client decodes into whatever it spells, a line break included), checked again here whatever the route let through; and what is not ASCII is encoded, which also keeps a long name inside the 998 characters a line may have.
 
 ```go
 // smtpMailer sends through one mail server over STARTTLS. From and To are
@@ -387,8 +400,8 @@ func headerSafe(values ...string) error {
 		if strings.ContainsFunc(v, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
 			return fmt.Errorf("a header would carry a control character: %q", v)
 		}
-		if strings.Contains(v, "=?") {
-			return fmt.Errorf("a header would carry an encoded word of the visitor's: %q", v)
+		if lineSeparator(v) || strings.Contains(v, "=?") {
+			return fmt.Errorf("a header would carry a line separator or an encoded word of the visitor's: %q", v)
 		}
 	}
 	return nil

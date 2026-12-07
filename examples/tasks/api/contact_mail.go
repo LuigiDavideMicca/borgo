@@ -57,8 +57,8 @@ func headerSafe(values ...string) error {
 		if strings.ContainsFunc(v, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
 			return fmt.Errorf("a header would carry a control character: %q", v)
 		}
-		if strings.Contains(v, "=?") {
-			return fmt.Errorf("a header would carry an encoded word of the visitor's: %q", v)
+		if lineSeparator(v) || strings.Contains(v, "=?") {
+			return fmt.Errorf("a header would carry a line separator or an encoded word of the visitor's: %q", v)
 		}
 	}
 	return nil

@@ -109,9 +109,9 @@ func TestContactRefusesWhatWouldBreakTheLetter(t *testing.T) {
 		"submission": {"submission": "short"},
 	}
 	more := map[string][]string{
-		"name":    {"", "Ada\nBcc: x@example.net", "Ada\x00", strings.Repeat("a", 101), "=?utf-8?q?x=0D=0ABcc:_evil@example.net?="},
+		"name":    {"", "Ada\nBcc: x@example.net", "Ada\x00", strings.Repeat("a", 101), "=?utf-8?q?x=0D=0ABcc:_evil@example.net?=", "a" + string(rune(0x2028)) + "Bcc: evil@example.net", "a" + string(rune(0x2029)) + "b"},
 		"email":   {"Ada <ada@example.com>", "ada@example.com, eve@example.net", "àda@example.com", "ada", "<ada@example.com>", "=?utf-8?q?evil?=@example.com"},
-		"message": {"", "hi\x1b[31m", strings.Repeat("a", 5001)},
+		"message": {"", "hi\x1b[31m", strings.Repeat("a", 5001), strings.Repeat(string(rune(0x1F600)), 2501)},
 	}
 	for field, values := range more {
 		for i, v := range values {

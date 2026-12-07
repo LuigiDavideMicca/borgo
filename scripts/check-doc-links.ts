@@ -215,6 +215,7 @@ const GO_IMPORTS = `import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/LuigiDavideMicca/borgo"
@@ -234,6 +235,7 @@ var (
 	_ = regexp.MustCompile
 	_ = strings.Cut
 	_ = unicode.IsControl
+	_ = utf16.RuneLen
 	_ = utf8.RuneLen
 	_ = sql.ErrNoRows
 	_ = json.Marshal
