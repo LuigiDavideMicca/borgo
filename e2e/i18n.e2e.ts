@@ -66,12 +66,16 @@ test("the messages are the page's language, in the document and nothing more", a
   expect(html).toContain("<p class=\"hello\">Ciao <!-- -->Ada<!-- -->, <em>bentornato</em>.</p>");
   expect(html).toContain("Ancora nessun compito");
   expect(html).toContain("<title>Benvenuti · borgo tasks</title>");
-  const sent = /<script type="application\/json" id="borgo-i18n">([^<]*)<\/script>/.exec(html)?.[1] ?? "";
+  // nonced like every script of the document
+  const csp = (await request.get("/it")).headers()["content-security-policy"] ?? "";
+  expect(csp).toContain("'nonce-");
+  expect(html).toMatch(/<script type="application\/json" id="borgo-i18n" nonce="[^"]+">/);
+  const sent = /<script type="application\/json" id="borgo-i18n"[^>]*>([^<]*)<\/script>/.exec(html)?.[1] ?? "";
   expect(sent).toContain("Benvenuti");
   expect(sent).not.toContain("Welcome");
   // a page that names its namespaces ships those alone
   const guide = await (await request.get("/it/guida/a")).text();
-  const narrowed = /id="borgo-i18n">([^<]*)</.exec(guide)?.[1] ?? "";
+  const narrowed = /id="borgo-i18n"[^>]*>([^<]*)</.exec(guide)?.[1] ?? "";
   expect(narrowed).toContain("Guida");
   expect(narrowed).not.toContain("Benvenuti");
   expect(guide).toContain("<title>Guida</title>");
