@@ -60,7 +60,8 @@ export type Feeds = FeedsConfig;
 export const LANG_SEGMENT = "/[lang]";
 
 // addresses borgo answers itself whenever the files that declare them exist
-export const OWN_FILE_PATHS = ["/sitemap.xml", "/robots.txt"];
+export const SITEMAP_PATH = "/sitemap.xml";
+export const ROBOTS_PATH = "/robots.txt";
 export const SITEMAP_PARTS_DIR = "/sitemaps";
 
 export function feedPathRefusal(path: unknown): string | null {
@@ -73,7 +74,7 @@ export function feedPathRefusal(path: unknown): string | null {
   if (rest === "/") return "is the home page";
   const reserved = RESERVED_PATHS.find((r) => rest === r || rest.startsWith(r + "/") || p === r || p.startsWith(r + "/"));
   if (reserved) return `is under ${reserved}, which is borgo's own`;
-  if (OWN_FILE_PATHS.includes(p) || p === SITEMAP_PARTS_DIR || p.startsWith(SITEMAP_PARTS_DIR + "/")) return "is an address of sitemap.ts or robots.ts";
+  if (p === SITEMAP_PATH || p === ROBOTS_PATH || p === SITEMAP_PARTS_DIR || p.startsWith(SITEMAP_PARTS_DIR + "/")) return "is an address of sitemap.ts or robots.ts";
   return null;
 }
 

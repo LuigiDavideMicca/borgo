@@ -412,15 +412,18 @@ export function safeDecode(s: string): string {
   }
 }
 
+// [id] -> :id, [...slug] -> :slug+, [[...slug]] -> :slug*: the router's spelling
+// of a file name's params
+export const bracketsToParams = (path: string): string =>
+  path
+    .replace(/\[\[\.\.\.(\w+)\]\]/g, ":$1*")
+    .replace(/\[\.\.\.(\w+)\]/g, ":$1+")
+    .replace(/\[(\w+)\]/g, ":$1");
+
 // pages/index.tsx -> /, pages/about.tsx -> /about, pages/tasks/[id].tsx -> /tasks/:id,
 // pages/docs/[...slug].tsx -> /docs/:slug+, pages/docs/[[...slug]].tsx -> /docs/:slug*
 export function filePathToPattern(file: string): string {
-  const cleaned = file
-    .replace(/\.tsx$/, "")
-    .replace(/\[\[\.\.\.(\w+)\]\]/g, ":$1*")
-    .replace(/\[\.\.\.(\w+)\]/g, ":$1+")
-    .replace(/\[(\w+)\]/g, ":$1")
-    .replace(/(^|\/)index$/, "");
+  const cleaned = bracketsToParams(file.replace(/\.tsx$/, "")).replace(/(^|\/)index$/, "");
   return "/" + cleaned.replace(/^\//, "");
 }
 

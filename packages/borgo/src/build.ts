@@ -24,7 +24,7 @@ import { refuseSiteFileConflicts } from "./metadata-routes";
 import { checkSitemapShape, type Sitemap } from "./sitemap";
 import { checkRobotsShape, type Robots } from "./robots";
 import { checkFeedsShape, type Feeds } from "./feeds";
-import { planFonts, readBuiltFonts, readFonts, writeFonts, type BuiltFonts } from "./fonts-build";
+import { contentHash, planFonts, readBuiltFonts, readFonts, writeFonts, type BuiltFonts } from "./fonts-build";
 import { imageImportPlugin, planImages, readBuiltImages, writeImages, type BuiltImages } from "./images-build";
 import { checkImagesConfig, type ImagesConfig } from "./images-config";
 import { localizeRoutes, type LocalizedRoute } from "./localized";
@@ -1315,10 +1315,6 @@ export function entryOutputNames(files: readonly string[]): AssetNames {
   }
   return names;
 }
-
-// the same shape bun gives a chunk
-const contentHash = (bytes: ArrayBuffer): string =>
-  Bun.hash(bytes).toString(36).padStart(8, "0").slice(-8);
 
 // renamed, not copied: two files with the same bytes under different names is
 // the state where the sweep deletes the one the document uses. A build that

@@ -1,7 +1,7 @@
 // The redirect table: redirects.ts at the app root exports one, the build
 // checks it against the pages and hands it to the go front, which answers it
 // after the files of public/ and before any cached copy or render.
-import { catchAll, compareRoutes, matchRoute } from "./router";
+import { bracketsToParams, catchAll, compareRoutes, matchRoute } from "./router";
 
 export type RedirectStatus = 301 | 302 | 307 | 308;
 
@@ -40,10 +40,7 @@ function checkEntry(r: Redirect, i: number): CompiledRedirect {
   }
   if (from.split("/").some((s) => s.startsWith(":"))) throw new Error(`${at}: a segment starting with : - params are written [name]`);
   if (from.includes("%")) throw new Error(`${at}: from is written decoded - /café, not /caf%C3%A9 - and the front matches either spelling`);
-  const pattern = from
-    .replace(/\[\[\.\.\.(\w+)\]\]/g, ":$1*")
-    .replace(/\[\.\.\.(\w+)\]/g, ":$1+")
-    .replace(/\[(\w+)\]/g, ":$1");
+  const pattern = bracketsToParams(from);
   const segments = pattern.split("/");
   if (segments.some((s) => s.includes("[") || s.includes("]") || s.includes("..."))) {
     throw new Error(`${at}: from has a bracket the router does not read - [name], [...name] and [[...name]] are the three forms`);

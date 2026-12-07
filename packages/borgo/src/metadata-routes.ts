@@ -3,7 +3,7 @@
 // and the bytes. Absolute addresses are written under an origin the app
 // declared, never under the Host a request carried.
 import type { FeedAuthor, FeedDeclaration, FeedItem, Feeds } from "./feeds";
-import { checkFeedAuthor, LANG_SEGMENT } from "./feeds";
+import { checkFeedAuthor, LANG_SEGMENT, ROBOTS_PATH, SITEMAP_PATH } from "./feeds";
 import { localizedPath, type I18n, type RouteI18n } from "./i18n";
 import { keyToPattern } from "./localized";
 import { atomXml, encodePath, robotsText, rssXml, sitemapFiles, SITEMAP_LIMITS, xmlEscape, type ResolvedItem, type SitemapUrl } from "./metadata-xml";
@@ -12,8 +12,7 @@ import type { Robots } from "./robots";
 import { canonicalPath, compareRoutes, matchRoute, safeLang } from "./router";
 import { CHANGE_FREQUENCIES, type Sitemap, type SitemapContext, type SitemapEntry } from "./sitemap";
 
-export const SITEMAP_PATH = "/sitemap.xml";
-export const ROBOTS_PATH = "/robots.txt";
+export { ROBOTS_PATH, SITEMAP_PATH };
 // the parts of a sitemap over one file's limits: /sitemaps/1.xml, /sitemaps/2.xml;
 // every address of one segment under /sitemaps/ is the sitemap's
 export const SITEMAP_PART_PATTERN = "/sitemaps/:part";

@@ -7,6 +7,8 @@ import { createRequire } from "node:module";
 import { basename, extname, join, relative, sep } from "node:path";
 import type { BunPlugin } from "bun";
 import { c, fmtMs, g } from "./colors";
+import { slugOf } from "./fonts";
+import { contentHash } from "./fonts-build";
 import { blurBox, isStaticImage, type ImageCandidate, type ImageSource, type StaticImage } from "./images";
 import { DEFAULT_IMAGE_SETTINGS, settingsFor, type ImagesConfig, type ResolvedImageSettings } from "./images-config";
 
@@ -57,9 +59,6 @@ type SharpPipeline = {
 };
 export type Sharp = (input: Uint8Array, options?: { limitInputPixels?: number | false }) => SharpPipeline;
 type Encoder = { sharp: Sharp; version: string };
-
-const contentHash = (bytes: Uint8Array | string): string => Bun.hash(bytes).toString(36).padStart(8, "0").slice(-8);
-const slugOf = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "image";
 
 // the widths a file is made at: the ladder below its own width, and its own
 export function variantWidths(width: number, ladder: readonly number[] = DEFAULT_IMAGE_SETTINGS.widths): number[] {
@@ -194,7 +193,7 @@ async function encodeImage(encoder: Encoder, path: string, bytes: Uint8Array, at
   const kinds: Kind[] = ["avif", "webp", fallback];
   const widths = variantWidths(size.width, settings.widths);
   const options = encoderOptions(settings);
-  const slug = slugOf(basename(path, extname(path)));
+  const slug = slugOf(basename(path, extname(path))) || "image";
   const files: { name: string; bytes: Uint8Array }[] = [];
   const encode = async (k: Kind, width: number): Promise<ImageCandidate> => {
     // rotate() with no angle is the exif orientation; every encoder drops the metadata unless asked to keep it

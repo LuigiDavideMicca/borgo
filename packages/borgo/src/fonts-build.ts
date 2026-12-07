@@ -21,7 +21,8 @@ export type BuiltFonts = { stylesheet: string; preload: { file: string; type: st
 type PlannedFile = { name: string; bytes: Uint8Array };
 export type FontPlan = { files: PlannedFile[]; css: string; built: BuiltFonts };
 
-const contentHash = (bytes: Uint8Array | string): string => Bun.hash(bytes).toString(36).padStart(8, "0").slice(-8);
+// the same shape bun gives a chunk; the images and the stylesheet are named by it too
+export const contentHash = (bytes: Uint8Array | ArrayBuffer | string): string => Bun.hash(bytes).toString(36).padStart(8, "0").slice(-8);
 
 // fonts.ts in a process of its own, like redirects.ts: every export defineFont made
 // name: a copy beside fonts.ts, read as the build would read it if it were fonts.ts
