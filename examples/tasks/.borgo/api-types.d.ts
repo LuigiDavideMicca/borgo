@@ -91,6 +91,7 @@ declare module "borgo-framework" {
   interface ApiRoutes {
     "POST /api/attachments": { response: AttachmentView; request: AttachmentForm$Request; multipart: true };
     "GET /api/attachments/{key}": { response: unknown };
+    "POST /api/contact": { response: unknown };
     "GET /api/country": { response: Where };
     "GET /api/events": { response: unknown };
     "POST /api/login": { response: Me; request: Credentials$Request };

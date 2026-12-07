@@ -2,6 +2,7 @@ package borgo
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"regexp"
@@ -60,6 +61,29 @@ type securityConfig struct {
 	// default: which browser features an app uses is the app's to say, and
 	// a guess would turn a camera or a map off in somebody's product
 	permissions string
+	// BORGO_NOINDEX: a deployment search engines are not to list, a staging
+	// copy or a preview. Apart from enabled: BORGO_SECURITY_HEADERS=0 must not
+	// put one in an index
+	noindex bool
+}
+
+// what /robots.txt answers under BORGO_NOINDEX, whatever public/ holds: the
+// production file names the production sitemap
+const noindexRobots = "User-agent: *\nDisallow: /\n"
+
+func noindexFromEnv() (bool, error) {
+	v := os.Getenv("BORGO_NOINDEX")
+	if v == "" {
+		return false, nil
+	}
+	if err := envTextRefusal("BORGO_NOINDEX", v); err != nil {
+		return false, err
+	}
+	on, err := strconv.ParseBool(v)
+	if err != nil {
+		return false, fmt.Errorf(`borgo: BORGO_NOINDEX: invalid value %q (want "1"/"true" or "0"/"false"; unset means search engines may list the site)`, v)
+	}
+	return on, nil
 }
 
 // the header's whole grammar, as far as an operator writes it
@@ -112,6 +136,10 @@ func cspSetting() (policy string, enabled bool, err error) {
 // securityFromEnv reads BORGO_SECURITY_HEADERS and BORGO_CSP once, before a
 // port is bound: unset and empty keep every header, unreadable refuses.
 func securityFromEnv() (*securityConfig, error) {
+	noindex, err := noindexFromEnv()
+	if err != nil {
+		return nil, err
+	}
 	if v := os.Getenv("BORGO_SECURITY_HEADERS"); v != "" {
 		if err := envTextRefusal("BORGO_SECURITY_HEADERS", v); err != nil {
 			return nil, err
@@ -121,7 +149,7 @@ func securityFromEnv() (*securityConfig, error) {
 			return nil, fmt.Errorf(`borgo: BORGO_SECURITY_HEADERS: invalid value %q (want "1"/"true" or "0"/"false"; unset means every header on)`, v)
 		}
 		if !on {
-			return &securityConfig{enabled: false}, nil
+			return &securityConfig{enabled: false, noindex: noindex}, nil
 		}
 	}
 	policy, enabled, err := cspSetting()
@@ -130,7 +158,7 @@ func securityFromEnv() (*securityConfig, error) {
 	}
 	// a SESSION_SECURE that does not parse is refused where sessions read it
 	secure, _ := sessionSecure()
-	cfg := &securityConfig{enabled: true, hsts: secure, hstsValue: hstsValue}
+	cfg := &securityConfig{enabled: true, hsts: secure, hstsValue: hstsValue, noindex: noindex}
 	// BORGO_HSTS says it apart from the cookies: off behind a proxy that
 	// sends its own, on where https ends before a SESSION_SECURE nobody set,
 	// or the whole value - includeSubDomains, preload - when the operator
@@ -194,7 +222,19 @@ func (a *absentHeaders) set(canonicalKey, value string) {
 // apply adds what is absent. rfc 9110 §8.3.1: the media type is compared
 // case-insensitively, an action or loader guard may hand back TEXT/HTML.
 func (c *securityConfig) apply(h http.Header) {
-	if c == nil || !c.enabled {
+	if c == nil {
+		return
+	}
+	if c.noindex {
+		// set, not added: the operator's word for the deployment wins over a page's
+		for k := range h {
+			if k != "X-Robots-Tag" && strings.EqualFold(k, "X-Robots-Tag") {
+				delete(h, k)
+			}
+		}
+		h["X-Robots-Tag"] = []string{"noindex, nofollow"}
+	}
+	if !c.enabled {
 		return
 	}
 	absent := absentHeaders{h: h}
@@ -222,11 +262,23 @@ func (c *securityConfig) apply(h http.Header) {
 // secureMiddleware applies the config to every response the wrapped handler
 // commits, at the moment its headers are decided.
 func (c *securityConfig) middleware(next http.Handler) http.Handler {
-	if c == nil || !c.enabled {
+	if c == nil || (!c.enabled && !c.noindex) {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		next.ServeHTTP(&securedWriter{ResponseWriter: w, cfg: c}, r)
+		sw := &securedWriter{ResponseWriter: w, cfg: c}
+		// any case: on a disk that ignores it, /ROBOTS.TXT is the production file
+		if c.noindex && strings.EqualFold(r.URL.Path, "/robots.txt") && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+			sw.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			sw.Header().Set("Cache-Control", "no-cache")
+			sw.Header().Set("Content-Length", strconv.Itoa(len(noindexRobots)))
+			sw.WriteHeader(http.StatusOK)
+			if r.Method == http.MethodGet {
+				io.WriteString(sw, noindexRobots)
+			}
+			return
+		}
+		next.ServeHTTP(sw, r)
 	})
 }
 
@@ -248,6 +300,13 @@ func (s *securedWriter) commit() {
 }
 
 func (s *securedWriter) WriteHeader(code int) {
+	// a 1xx is not the response, and the reverse proxy clears the map after
+	// passing one on: applied then, nothing would reach the response itself
+	// a 101 is the final answer to net/http, and the last one this writer sees
+	if code >= 100 && code < 200 && code != http.StatusSwitchingProtocols {
+		s.ResponseWriter.WriteHeader(code)
+		return
+	}
 	s.commit()
 	s.ResponseWriter.WriteHeader(code)
 }
