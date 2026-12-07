@@ -31,7 +31,7 @@ export type CardRoutes = {
   // the head of a document, with its card's metas when it has one
   head(route: Route, pathname: string, head: Head, props: Record<string, unknown>, context: Omit<HeadContext, "layouts">, params: RouteParamValues): Head;
   // the page a card address names, or why there is none
-  resolve(pathname: string, search: string): { route: Route; params: RouteParamValues; card: Card; path: string } | { missing: string } | null;
+  resolve(pathname: string, search: string): { route: Route; params: RouteParamValues; card: Card; path: string; origin: string } | { missing: string } | null;
 };
 
 const contextOf = (props: Record<string, unknown>, context: Omit<HeadContext, "layouts">, params: RouteParamValues): [Record<string, unknown>, CardContext] => {
@@ -132,7 +132,7 @@ export function cardRoutes(w: CardWiring): CardRoutes {
       const entry = hit ? cards.get(hit.route) : undefined;
       if (!hit || !entry) return { missing: "the page here has no card" };
       if (w.pathGuard(decoded(path))) return { missing: "api/middleware.go guards the page" };
-      return { route: hit.route, params: hit.params, card: entry.card, path };
+      return { route: hit.route, params: hit.params, card: entry.card, path, origin: entry.origin };
     },
   };
 }
@@ -155,7 +155,8 @@ export async function answerCard(req: Request, url: URL, cards: CardRoutes, w: C
   if (!found) return null;
   if (req.method !== "GET" && req.method !== "HEAD") return text("method not allowed", 405, { Allow: "GET, HEAD" });
   if ("missing" in found) return text(`not found: ${found.missing}`, 404);
-  const asked = new Request(new URL(found.path, url));
+  // at the origin, not at the Host this request named: nothing of who asked reaches the loader
+  const asked = new Request(found.origin + found.path);
   try {
     const loaded = await w.runLoader(asked, found.route, found.params);
     if (loaded instanceof Response) return text("not found: the page's loader answered this address with no document", 404);

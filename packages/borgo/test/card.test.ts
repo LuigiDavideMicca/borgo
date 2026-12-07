@@ -249,7 +249,7 @@ describe("answerCard", () => {
     expect(res!.status).toBe(404);
     expect(seen).toHaveLength(1);
     expect([...seen[0]!.headers.keys()]).toEqual([]);
-    expect(new URL(seen[0]!.url).pathname).toBe("/blog/x");
+    expect(seen[0]!.url).toBe("https://example.com/blog/x");
   });
 
   test("a card answers GET and HEAD only", async () => {

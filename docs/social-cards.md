@@ -102,7 +102,7 @@ The JSX is satori's: a subset of HTML and CSS - flexbox and grid, borders, gradi
 
 At `/og.png` for `/`, and at `/og` and the page's path and `.png` for any other: `/og/blog/hello.png`, `/og/it/progetti/borgo.png`. `/og/` is the cards' in an app that has one - an address there names a card or is a `404` - so a page, a file of `public/` or a redirect without `override` under it refuses the boot. A query is a `404`: a card has one address, and a query would be one more copy to draw for every spelling of it.
 
-The card is drawn **as nobody**: the page's loader runs on a request of its own, with no cookie, no session, no country and nothing else of whoever asked. A page whose loader answers that request with a redirect or a 404 - a page only a signed-in user sees - has no card: its address is a `404`.
+The card is drawn **as nobody**: the page's loader runs on a request of its own, at the card's origin, with no cookie, no session, no country and nothing else of whoever asked - not even the `Host` it was asked under. A page whose loader answers that request with a redirect or a 404 - a page only a signed-in user sees - has no card: its address is a `404`.
 
 The go front caches a card as it caches a page: under the card's `revalidate` and `tags`, the page's when the card has none, and an hour when neither has. `borgo.RevalidateTag` and `borgo.Revalidate("/og/blog/*")` drop them. In development every card is drawn on every request.
 
