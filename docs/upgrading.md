@@ -62,7 +62,7 @@ What to check: `ls i18n.ts`. Without the file nothing changes, and `pages/[lang]
 
 ### A redirects.ts at the root is read
 
-An app with a file named `redirects.ts` at its root - borgo did not read one before 1.3 - has it imported by `borgo build` and `borgo dev`, and its `redirects` export is now [a redirect table](pages-and-routing.md#redirects) the go front answers. A file of that name kept for another purpose, a table a `middleware.ts` read for instance, fails the build with a message saying what the export must be: rename it, or move its entries to the new shape, `{ from, to, status }`, and delete the middleware that served them.
+An app with a file named `redirects.ts` at its root - borgo did not read one before 1.3 - has it imported by `borgo build`, `borgo dev` and `borgo export`, and its `redirects` export is now [a redirect table](pages-and-routing.md#redirects) the go front answers. A file of that name kept for another purpose, a table a `middleware.ts` read for instance, fails the build with a message saying what the export must be: rename it, or move its entries to the new shape, `{ from, to, status }`, and delete the middleware that served them.
 
 What to check: `ls redirects.ts`. Without the file nothing changes, and the route table the front reads from the render service carries an empty list.
 
