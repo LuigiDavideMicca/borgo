@@ -284,8 +284,35 @@ switch (command) {
     process.exit(deployInit(parsed.target, parsed.force));
   }
 
+  case "i18n": {
+    const args = process.argv.slice(3).filter((arg) => arg !== "--tailwind");
+    console.log(`\n  ${banner("i18n")}\n`);
+    if (args.length !== 1 || args[0] !== "check") {
+      console.log(`  ${c.red(g.err)} ${args[0] ? `unknown subcommand "${args[0]}"` : "missing subcommand"}`);
+      console.log(`  usage: borgo i18n check\n`);
+      process.exit(1);
+    }
+    const { readI18n } = await import("./build");
+    const { checkMessageFiles } = await import("./i18n-server");
+    const config = await framed(readI18n);
+    if (!config) {
+      console.log(`  ${c.red(g.err)} no i18n.ts here - it names the languages whose messages are checked\n`);
+      process.exit(1);
+    }
+    const problems = checkMessageFiles(config);
+    const width = Math.max(0, ...problems.map((p) => p.key.length));
+    for (const p of problems) console.log(`  ${c.red(g.err)} ${p.lang.padEnd(6)} ${p.key.padEnd(width)}  ${c.dim(p.problem)}`);
+    const files = config.languages.map((l) => `messages/${l}.json`).join(", ");
+    console.log(
+      problems.length
+        ? `\n  ${c.red(g.err)} ${problems.length} problem(s) against ${config.defaultLanguage}\n`
+        : `  ${c.sage(g.ok)} ${files} have the same keys and placeholders\n`,
+    );
+    process.exit(problems.length ? 1 : 0);
+  }
+
   default: {
-    console.log(`\n  ${banner()}\n\n  usage: borgo <dev|build|start|export|deploy|pwa|doctor>\n`);
+    console.log(`\n  ${banner()}\n\n  usage: borgo <dev|build|start|export|deploy|pwa|doctor|i18n>\n`);
     // the banner answers --help and --version, which must not exit 1
     process.exit(!command || /^(-h|--help|-v|--version)$/.test(command) ? 0 : 1);
   }

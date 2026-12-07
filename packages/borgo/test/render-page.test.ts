@@ -466,6 +466,18 @@ describe("renderPage: the scripts of index.html", () => {
     }
   });
 
+  test("the language data an i18n app writes carries the nonce too, on a hydrated page and an islands page", async () => {
+    const i18n = () => ({ lang: "it", version: "v1", messages: { a: "b" } });
+    for (const [module, islands] of [[{}, false], [{ hydrate: false }, true]] as const) {
+      const res = await render(opts({ shell: prepareShell(OWN, false), i18n }), { route: route(module, { islands }) });
+      const body = await res.text();
+      const named = res.headers.get("Content-Security-Policy")!.match(/'nonce-([^']+)'/)![1];
+      expect(body).toContain(`<script type="application/json" id="borgo-i18n" nonce="${named}">`);
+      expect(nonces(body).length).toBe(scripts(body));
+      expect(new Set(nonces(body))).toEqual(new Set([named]));
+    }
+  });
+
   test("with no nonce to give, the shell comes out as it was written", async () => {
     for (const o of [opts({ shell: prepareShell(OWN, false), security: null }), opts({ shell: prepareShell(OWN, true) }, true)]) {
       const body = await (await render(o)).text();

@@ -119,11 +119,19 @@ func (a apiPattern) named() string {
 	return b.String()
 }
 
-// pageNamed writes a page pattern, /invite/:token, as /invite/[token]
+// pageNamed writes a page pattern as its file names it: /invite/:token as
+// /invite/[token], /docs/:slug+ as /docs/[...slug], /docs/:slug* as
+// /docs/[[...slug]]
 func pageNamed(pattern string) string {
 	segments := strings.Split(pattern, "/")
 	for i, s := range segments {
-		if strings.HasPrefix(s, ":") {
+		switch {
+		case !strings.HasPrefix(s, ":"):
+		case strings.HasSuffix(s, "+"):
+			segments[i] = "[..." + s[1:len(s)-1] + "]"
+		case strings.HasSuffix(s, "*"):
+			segments[i] = "[[..." + s[1:len(s)-1] + "]]"
+		default:
 			segments[i] = "[" + s[1:] + "]"
 		}
 	}

@@ -1,5 +1,6 @@
 import type { ComponentType, ReactNode } from "react";
 import type { ApiClient } from "./api";
+import { createTranslator, type Translate } from "./messages";
 
 // api is the typed client for the go routes; apiUrl is the raw base url
 // (e.g. http://localhost:3501/api) for anything the client doesn't cover.
@@ -25,9 +26,22 @@ export interface Locals {
   [key: string]: unknown;
 }
 
-export type LoaderContext = {
+type Segments<R extends string> = R extends `${infer A}/${infer B}` ? A | Segments<B> : R;
+type ParamName<S extends string> = S extends `[[...${infer N}]]` ? N : S extends `[...${infer N}]` ? N : S extends `[${infer N}]` ? N : never;
+
+// the params of a page, from its route as its file names it:
+// RouteParams<"/docs/[...slug]"> is { slug: string[] }
+export type RouteParams<R extends string> = {
+  [S in Segments<R> as ParamName<S>]: S extends `[...${string}` | `[[...${string}` ? string[] : string;
+};
+
+// LoaderContext<"/docs/[...slug]"> types params from the route; a bare
+// LoaderContext keeps the 1.2 shape, every value a string
+type ParamsOf<P> = P extends string ? RouteParams<P> : P;
+
+export type LoaderContext<P extends string | RouteParamValues = Record<string, string>> = {
   request: Request;
-  params: Record<string, string>;
+  params: ParamsOf<P>;
   api: ApiClient;
   apiUrl: string;
   session: Session | null;
@@ -41,14 +55,20 @@ export type LoaderContext = {
   //
   //   const view = await once("workspace", () => api("GET /api/w/{slug}", { params }));
   once: <T>(key: string, load: () => T | Promise<T>) => Promise<T>;
+  // in an app with i18n.ts: the language the page is rendered in, and its
+  // messages - all of them, on the server
+  lang?: string;
+  t: Translate;
 };
-export type ActionContext = {
+export type ActionContext<P extends string | RouteParamValues = Record<string, string>> = {
   request: Request;
-  params: Record<string, string>;
+  params: ParamsOf<P>;
   api: ApiClient;
   apiUrl: string;
   session: Session | null;
   locals: Locals;
+  lang?: string;
+  t: Translate;
 };
 
 // lang is the language of this page, for the <html> element: a site in more
@@ -67,7 +87,17 @@ export const safeLang = (lang: unknown): string | null =>
 // layouts around it loaded, outermost first, null for one without a loader.
 // A title that names the frame - "People · Acme" - reads it here, without
 // the page's loader fetching the name again for the title alone.
-export type HeadContext = { layouts: Array<Record<string, unknown> | null> };
+// lang and alternates, in an app with i18n.ts: the language the page is in,
+// and its address in each language (with "x-default") when it is under
+// pages/[lang]/
+export type HeadContext = {
+  layouts: Array<Record<string, unknown> | null>;
+  lang?: string;
+  alternates?: Record<string, string>;
+  // the messages the page ships, so that the title read on the server is
+  // the one read after a client navigation
+  t: Translate;
+};
 
 export type HydrateMode = boolean | "visible";
 
@@ -76,12 +106,17 @@ export type HydrateMode = boolean | "visible";
 export type PrerenderContext = {
   api: ApiClient;
   apiUrl: string;
+  // a page under pages/[lang]/ is asked once per language, and told which
+  lang?: string;
 };
+
+// a prerenderPaths entry: a value per param, a list for a catch-all
+export type PrerenderParams = Record<string, string | number | Array<string | number>>;
 
 export type PageModule = {
   default: ComponentType<any>;
-  loader?: (ctx: LoaderContext) => Promise<Record<string, unknown> | Response>;
-  action?: (ctx: ActionContext) => Promise<Response | Record<string, unknown>>;
+  loader?: (ctx: LoaderContext<any>) => Promise<Record<string, unknown> | Response>;
+  action?: (ctx: ActionContext<any>) => Promise<Response | Record<string, unknown>>;
   head?: Head | ((props: any, context: HeadContext) => Head);
   // What is shown in place of the page when rendering it throws in the
   // browser: the layouts around it stay, and reset renders the page again.
@@ -92,9 +127,7 @@ export type PageModule = {
   // static export: a page with a loader opts in with `prerender = true`; a
   // dynamic route lists its param sets with prerenderPaths
   prerender?: boolean;
-  prerenderPaths?: (
-    ctx: PrerenderContext,
-  ) => Array<Record<string, string | number>> | Promise<Array<Record<string, string | number>>>;
+  prerenderPaths?: (ctx: PrerenderContext) => PrerenderParams[] | Promise<PrerenderParams[]>;
   // isr: seconds a shared copy stays fresh, or "manual" for a page dropped
   // only by borgo.Revalidate / borgo.RevalidateTag; tags name the data the
   // page depends on. same grammar family as prerender: a flag on the module,
@@ -105,6 +138,9 @@ export type PageModule = {
   // kept per tag, a visitor is served the one their browser asks for, and
   // each is rendered with Accept-Language set to its one tag
   languages?: string[];
+  // in an app with i18n.ts: the namespaces of messages/<lang>.json the
+  // browser is sent for this page, all of them when absent
+  messages?: string[];
 };
 
 // a layout is a frame around the pages below it, and a frame is often data:
@@ -114,7 +150,7 @@ export type PageModule = {
 // children; a page never sees it.
 export type LayoutModule = {
   default: ComponentType<any>;
-  loader?: (ctx: LoaderContext) => Promise<Record<string, unknown> | Response>;
+  loader?: (ctx: LoaderContext<any>) => Promise<Record<string, unknown> | Response>;
 };
 
 // the props of a layout whose loader is L:
@@ -218,7 +254,10 @@ function ownProps(loaded: Loaded | null | undefined): Loaded {
 
 // each loader its own context: what one does to params is not what the
 // next one reads
-const contextFor = (ctx: LoaderContext): LoaderContext => ({ ...ctx, params: { ...ctx.params } });
+const contextFor = (ctx: LoaderContext<RouteParamValues>): LoaderContext<RouteParamValues> => ({
+  ...ctx,
+  params: Object.fromEntries(Object.entries(ctx.params).map(([k, v]) => [k, Array.isArray(v) ? [...v] : v])),
+});
 
 // started now, awaited later: a rejection nobody is waiting on yet must not
 // be an unhandled one, and a response nobody will read keeps its connection open
@@ -251,7 +290,7 @@ function dropped(running: Promise<unknown> | null) {
 // or answers there leaves the page rendered without its layouts.
 export async function loadRoute(
   route: Route,
-  ctx: LoaderContext,
+  ctx: LoaderContext<RouteParamValues>,
   { bare = false }: { bare?: boolean } = {},
 ): Promise<Loaded> {
   const page = route.module.loader;
@@ -292,7 +331,7 @@ export async function loadRoute(
 // something: a form action runs before any loader, and a layout that turns
 // the signed-out away has to turn them away from the action too. Null when
 // every layout lets the request through.
-export async function guardRoute(route: Route, ctx: LoaderContext): Promise<Response | null> {
+export async function guardRoute(route: Route, ctx: LoaderContext<RouteParamValues>): Promise<Response | null> {
   const frames = route.layouts.map((layout) => (layout.loader ? started(() => layout.loader!(contextFor(ctx))) : null));
   for (let i = 0; i < frames.length; i++) {
     let loaded: Loaded | null | undefined;
@@ -316,6 +355,10 @@ export type Route = {
   module: PageModule;
   layouts: LayoutModule[];
   islands?: boolean;
+  // a route of pages/[lang]/: its language and the key its address was made from
+  i18n?: { lang: string; key: string };
+  // params its address fixes rather than reads: the language, a pathnames key's
+  fixed?: Record<string, string>;
 };
 
 // percent-encodings of unreserved characters are aliases of the plain
@@ -363,29 +406,79 @@ export function safeDecode(s: string): string {
   }
 }
 
-// pages/index.tsx -> /, pages/about.tsx -> /about, pages/tasks/[id].tsx -> /tasks/:id
+// pages/index.tsx -> /, pages/about.tsx -> /about, pages/tasks/[id].tsx -> /tasks/:id,
+// pages/docs/[...slug].tsx -> /docs/:slug+, pages/docs/[[...slug]].tsx -> /docs/:slug*
 export function filePathToPattern(file: string): string {
   const cleaned = file
     .replace(/\.tsx$/, "")
+    .replace(/\[\[\.\.\.(\w+)\]\]/g, ":$1*")
+    .replace(/\[\.\.\.(\w+)\]/g, ":$1+")
     .replace(/\[(\w+)\]/g, ":$1")
     .replace(/(^|\/)index$/, "");
   return "/" + cleaned.replace(/^\//, "");
 }
 
-export function matchRoute<R extends { pattern: string }>(pathname: string, routes: R[]) {
-  const path = pathname.replace(/\/+$/, "") || "/";
-  for (const route of routes) {
-    const params = matchPattern(route.pattern, path);
-    if (params) return { route, params };
+// what a page receives for its segments: a string for [param], a list for
+// [...rest] and [[...rest]]
+export type RouteParamValues = Record<string, string | string[]>;
+
+// the name of a catch-all segment, and whether it may match nothing
+export function catchAll(segment: string | undefined): { name: string; optional: boolean } | null {
+  const m = segment ? /^:(\w+)([+*])$/.exec(segment) : null;
+  return m ? { name: m[1]!, optional: m[2] === "*" } : null;
+}
+
+// why a page's pattern cannot be routed, or null: a catch-all anywhere but
+// last would leave the segments after it unmatchable
+export function patternRefusal(pattern: string): string | null {
+  const segments = pattern.split("/");
+  const at = segments.findIndex((s) => /[+*]$/.test(s) && s.startsWith(":"));
+  if (at >= 0 && at !== segments.length - 1) return "a [...param] or [[...param]] segment must be the last one";
+  if (segments.some((s) => s.includes("[") || s.includes("]") || s.includes("..."))) {
+    return "has a bracket the router does not read: [name], [...name] and [[...name]] are the three forms, and the name is letters, digits and _";
   }
   return null;
 }
 
-export function resolveHead(module: PageModule, props: Record<string, unknown>): Head {
+// The order a request tries the routes in: every route without a catch-all
+// first, in the order 1.2 tried them, so no app's existing routes change
+// hands; then the catch-alls, compared segment by segment from the left -
+// a static segment before a [param], a [param] before [...rest], [...rest]
+// before [[...rest]]. Catch-alls last as a block, not ranked among the
+// others: mixing the two rules makes an order with cycles in it.
+const segmentRank = (s: string) => (!s.startsWith(":") ? 0 : !catchAll(s) ? 1 : catchAll(s)!.optional ? 3 : 2);
+
+export function compareRoutes(a: string, b: string): number {
+  const restA = catchAll(a.split("/").pop());
+  const restB = catchAll(b.split("/").pop());
+  if (!restA !== !restB) return restA ? 1 : -1;
+  if (restA && restB) {
+    const sa = a.split("/");
+    const sb = b.split("/");
+    for (let i = 0; i < Math.min(sa.length, sb.length); i++) {
+      const by = segmentRank(sa[i]!) - segmentRank(sb[i]!);
+      if (by) return by;
+    }
+    return sb.length - sa.length || a.localeCompare(b);
+  }
+  const dynamic = (p: string) => p.split("/").filter((s) => s.startsWith(":")).length;
+  return dynamic(a) - dynamic(b) || a.localeCompare(b);
+}
+
+export function matchRoute<R extends { pattern: string; fixed?: Record<string, string> }>(pathname: string, routes: R[]) {
+  const path = pathname.replace(/\/+$/, "") || "/";
+  for (const route of routes) {
+    const params = matchPattern(route.pattern, path);
+    if (params) return { route, params: route.fixed ? { ...route.fixed, ...params } : params };
+  }
+  return null;
+}
+
+export function resolveHead(module: PageModule, props: Record<string, unknown>, context: Partial<Omit<HeadContext, "layouts">> = {}): Head {
   // the page's head is told the page's props, as its component is, and
   // beside them what the layouts loaded
   const { page, layouts } = splitLayoutData(props);
-  const head = typeof module.head === "function" ? module.head(page, { layouts }) : module.head;
+  const head = typeof module.head === "function" ? module.head(page, { t: context.t ?? createTranslator(context.lang ?? "en", {}), ...context, layouts }) : module.head;
   return head ?? {};
 }
 
@@ -430,16 +523,36 @@ export function safeHeadLink(link: Record<string, unknown>): Array<[string, stri
   return safeHeadAttrs({ ...link, rel, href });
 }
 
+// a catch-all is a list of segments, and an element that is not one - empty,
+// a dot segment, a %2F that decoded to a slash - would let ["a/b"] and
+// ["a", "b"] or a "..", name the same page: the address matches no route.
+// isr.go's restSegmentRefused is the same rule
+export const unsafeRestSegment = (value: string) =>
+  value === "" || value === "." || value === ".." || /[\/\\\x00]/.test(value);
+
 // segments are compared without collapsing empty ones: "//foo" and "/a//b"
 // are distinct urls, not aliases of "/foo" - collapsing them would give every
 // page a second address (and a "//host" path is a protocol-relative url the
 // moment it lands in an href). trailing slashes are stripped by the caller.
-function matchPattern(pattern: string, path: string) {
+function matchPattern(pattern: string, path: string, last = true): RouteParamValues | null {
   const patternParts = pattern.split("/");
   const pathParts = path.split("/");
+  // only the last segment of the whole pattern is a catch-all: the prefix is
+  // matched again below, and its own last segment is a [param] there, as in isr.go
+  const rest = last ? catchAll(patternParts[patternParts.length - 1]) : null;
+  if (rest) {
+    const fixed = patternParts.length - 1;
+    const tail = path === "/" ? [] : pathParts.slice(fixed);
+    if (pathParts.length < fixed || (tail.length === 0 && !rest.optional)) return null;
+    const head = matchPattern(patternParts.slice(0, fixed).join("/") || "/", fixed === 1 ? "/" : pathParts.slice(0, fixed).join("/"), false);
+    if (!head) return null;
+    const values = tail.map(safeDecode);
+    if (values.some(unsafeRestSegment)) return null;
+    return { ...head, [rest.name]: values } as RouteParamValues;
+  }
   if (patternParts.length !== pathParts.length) return null;
 
-  const params: Record<string, string> = {};
+  const params: RouteParamValues = {};
   for (let i = 0; i < patternParts.length; i++) {
     if (patternParts[i].startsWith(":")) {
       // an empty segment ("/a//2") is not a value for a param

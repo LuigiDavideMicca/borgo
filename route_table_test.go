@@ -18,9 +18,35 @@ import (
 // scanPattern is the matcher the front ran before the table was compiled,
 // kept here word for word as the rule the compiled one is held to: it split
 // the pattern and the path on every call, for every entry of the table.
-func scanPattern(pattern, path string) bool {
+func scanPattern(pattern, path string) bool { return scanPatternAt(pattern, path, true) }
+
+func scanPatternAt(pattern, path string, last bool) bool {
 	pp := strings.Split(pattern, "/")
 	sp := strings.Split(path, "/")
+	// 1.3's catch-all, written out plainly beside the rule it extends: the
+	// prefix by the rule above, then every remaining segment a real one
+	if final := pp[len(pp)-1]; last && len(final) > 2 && final[0] == ':' && (strings.HasSuffix(final, "+") || strings.HasSuffix(final, "*")) {
+		prefix := pp[:len(pp)-1]
+		if len(sp) < len(prefix) {
+			return false
+		}
+		tail := sp[len(prefix):]
+		if path == "/" {
+			tail = nil
+		}
+		if len(tail) == 0 && strings.HasSuffix(final, "+") {
+			return false
+		}
+		for _, s := range tail {
+			if d, err := url.PathUnescape(s); err == nil {
+				s = d
+			}
+			if s == "" || s == "." || s == ".." || strings.Contains(s, "/") || strings.Contains(s, string(rune(92))) || strings.Contains(s, string(rune(0))) {
+				return false
+			}
+		}
+		return scanPatternAt(strings.Join(prefix, "/"), strings.Join(sp[:len(prefix)], "/"), false)
+	}
 	if len(pp) != len(sp) {
 		return false
 	}
@@ -72,9 +98,9 @@ func agreeOn(t testing.TB, entries []policyEntry, table *routeTable, pathname st
 
 // the spellings a segment arrives in: plain, encoded in either case, encoded
 // when it need not be, an escape that is not one, a param's marker, nothing
-var patternSegments = []string{"", "news", "docs", "città", "a b", "a+b", ":slug", ":id", ":", "x:y", "%41", "100%", "a.b", "é"}
+var patternSegments = []string{"", "news", "docs", "città", "a b", "a+b", ":slug", ":id", ":", "x:y", "%41", "100%", "a.b", "é", ":rest+", ":all*", ":+", "x*"}
 var pathSegments = []string{"", "news", "docs", "città", "citt%C3%A0", "citt%c3%a0", "a b", "a%20b", "a+b", "a%2Bb", "%6Eews", "%6eews", "n%65ws",
-	"%", "%zz", "%4", "100%", "100%25", "%41", "A", "%2541", ":slug", "%3Aslug", "x:y", "a.b", "a%2Eb", "é", "%C3%A9", "%E9", "anything", "42"}
+	"%", "%zz", "%4", "100%", "100%25", "%41", "A", "%2541", ":slug", "%3Aslug", "x:y", "a.b", "a%2Eb", "é", "%C3%A9", "%E9", "anything", "42", ".", "..", "%2E%2E", "%2F", "%5C", "%00"}
 
 func randomPattern(rng *rand.Rand) string {
 	n := rng.Intn(5)

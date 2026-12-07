@@ -9,6 +9,8 @@
 // is not for you: nothing here is covered by the stability promise and it may
 // change, or vanish, in any release.
 import type { ComponentType, Context, ReactNode } from "react";
+import type { I18nPayload } from "./i18n";
+import { registerFragment } from "./messages";
 import type {
   createContext as CreateContext,
   createElement as CreateElement,
@@ -32,17 +34,33 @@ export type CsrfReact = {
   useContext: typeof UseContext;
   // what useHydrated reads; absent from an entry generated before 1.3
   useSyncExternalStore?: typeof UseSyncExternalStore;
+  // what t.rich keys the nodes of a tag with; absent from an entry generated before 1.3
+  Fragment?: unknown;
 };
 
 // context: the token. read: told when a <CsrfField /> reads it, so the
 // server knows a document has a use for the cookie; null in the browser
-let runtime: { react: CsrfReact; context: Context<string>; read: Context<(() => void) | null> } | null = null;
+// i18n: the page's language, its messages and its alternates, for useT and useLanguage
+let runtime: {
+  react: CsrfReact;
+  context: Context<string>;
+  read: Context<(() => void) | null>;
+  i18n: Context<I18nPayload | null>;
+} | null = null;
 
 // react is injected (like islands) so this package never bundles its own copy
 // null clears the registration: the server registers on every boot, so the
 // only caller that needs to unregister is a test asserting the bare path
 export function registerCsrf(react: CsrfReact | null) {
-  runtime = react ? { react, context: react.createContext(""), read: react.createContext<(() => void) | null>(null) } : null;
+  runtime = react
+    ? {
+        react,
+        context: react.createContext(""),
+        read: react.createContext<(() => void) | null>(null),
+        i18n: react.createContext<I18nPayload | null>(null),
+      }
+    : null;
+  registerFragment(react?.Fragment ?? null);
 }
 
 // what <CsrfField /> reads. null until something registers a react.
@@ -55,6 +73,12 @@ export function withCsrf(element: ReactNode, token: string, onRead?: () => void)
   const { react, context, read } = runtime;
   const tree = onRead ? react.createElement(read.Provider, { value: onRead }, element) : element;
   return react.createElement(context.Provider, { value: token }, tree);
+}
+
+// the page's language for what renders under it; a page outside an i18n app passes null
+export function withI18n(element: ReactNode, payload: I18nPayload | null) {
+  if (!runtime || !payload) return element;
+  return runtime.react.createElement(runtime.i18n.Provider, { value: payload }, element);
 }
 
 // The double-submit cookie's name. Not on the root entry: borgo owns two

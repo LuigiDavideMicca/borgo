@@ -710,7 +710,7 @@ describe("generateManifest", () => {
       expect(entry).not.toContain('from "borgo-framework";');
       // the calls must still be there: a correct import of nothing is worse
       expect(entry).toContain("registerIslands(islands, createElement);");
-      expect(entry).toContain("registerCsrf({ createElement, createContext, useContext, useSyncExternalStore });");
+      expect(entry).toContain("registerCsrf({ createElement, createContext, useContext, useSyncExternalStore, Fragment });");
     },
   );
 
@@ -2048,6 +2048,23 @@ describe("renameUnsafeChunks", () => {
     // the bracket: the chunk 404s and hydration dies
     expect(readFileSync(entry, "utf8")).toContain("./chunk-abc123.js");
     expect(readFileSync(entry, "utf8")).not.toContain("[name]");
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("a catch-all page's chunk loses the dots a static server reads as a hidden file", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "borgo-chunks-"));
+    const rest = join(dir, "...slug-k1m2n3.js");
+    const optional = join(dir, "[...path]-p4q5r6.js");
+    const entry = join(dir, "client.js");
+    writeFileSync(rest, "export const a = 1;\n");
+    writeFileSync(optional, "export const b = 1;\n");
+    writeFileSync(entry, 'const a = () => import("./...slug-k1m2n3.js");\nconst b = () => import("./[...path]-p4q5r6.js");\n');
+
+    await renameUnsafeChunks([rest, optional, entry]);
+
+    expect(existsSync(join(dir, "slug-k1m2n3.js"))).toBe(true);
+    expect(existsSync(join(dir, "path-p4q5r6.js"))).toBe(true);
+    expect(readFileSync(entry, "utf8")).toBe('const a = () => import("./slug-k1m2n3.js");\nconst b = () => import("./path-p4q5r6.js");\n');
     rmSync(dir, { recursive: true, force: true });
   });
 

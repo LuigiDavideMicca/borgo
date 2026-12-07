@@ -19,8 +19,11 @@
 // Nothing here runs in an app: it is imported by tests alone.
 import type { ApiClient } from "./api";
 import { ApiError } from "./api";
-import type { ActionContext, LoaderContext } from "./router";
+import type { ActionContext, LoaderContext, RouteParamValues } from "./router";
 import { onceFor } from "./util";
+import { createTranslator, type Messages } from "./messages";
+// the parity borgo i18n check runs, for an app's own test of its files
+export { messageParity } from "./messages";
 
 // what an api route answers in a test: a value, or a function of what the
 // loader sent - its path params, its query, its body
@@ -33,7 +36,10 @@ export type ContextInit = {
   // a body for an action: FormData, a string, or anything Request takes
   body?: BodyInit;
   headers?: Record<string, string>;
-  params?: Record<string, string>;
+  params?: RouteParamValues;
+  // the page's language, and the messages its t() reads
+  lang?: string;
+  messages?: Messages;
   // who is signed in; nobody when absent
   session?: Record<string, unknown> | null;
   locals?: Record<string, unknown>;
@@ -48,7 +54,9 @@ export type ContextInit = {
 // the calls a context's api received, in order, for a test that checks them
 export type Calls = Array<{ route: string; params?: Record<string, unknown>; query?: Record<string, unknown>; body?: unknown }>;
 
-export function loaderContext(init: ContextInit = {}): LoaderContext & { calls: Calls } {
+export function loaderContext<P extends string | RouteParamValues = Record<string, string>>(
+  init: ContextInit = {},
+): LoaderContext<P> & { calls: Calls } {
   const calls: Calls = [];
   const answers = init.api ?? {};
   const api = (async (route: string, opts?: { params?: Record<string, unknown>; query?: Record<string, unknown>; body?: unknown }) => {
@@ -65,12 +73,14 @@ export function loaderContext(init: ContextInit = {}): LoaderContext & { calls: 
   const method = init.method ?? (init.body === undefined ? "GET" : "POST");
   return {
     request: new Request(url, { method, body: init.body, headers: init.headers }),
-    params: init.params ?? {},
+    params: (init.params ?? {}) as LoaderContext<P>["params"],
     api,
     apiUrl: "http://localhost",
     session: (init.session ?? null) as LoaderContext["session"],
     locals: (init.locals ?? {}) as LoaderContext["locals"],
     once: onceFor(),
+    ...(init.lang ? { lang: init.lang } : {}),
+    t: createTranslator(init.lang ?? "en", init.messages ?? {}),
     calls,
   };
 }
@@ -78,7 +88,9 @@ export function loaderContext(init: ContextInit = {}): LoaderContext & { calls: 
 // The same for an action: a form, posted.
 //
 //   const data = await action(actionContext({ form: { title: "x" }, session: { userId: 7 }, api: { "POST /api/tasks": {} } }));
-export function actionContext(init: ContextInit & { form?: Record<string, string | string[]> } = {}): ActionContext & { calls: Calls } {
+export function actionContext<P extends string | RouteParamValues = Record<string, string>>(
+  init: ContextInit & { form?: Record<string, string | string[]> } = {},
+): ActionContext<P> & { calls: Calls } {
   let body = init.body;
   if (init.form) {
     const form = new FormData();
@@ -87,7 +99,7 @@ export function actionContext(init: ContextInit & { form?: Record<string, string
     }
     body = form;
   }
-  return loaderContext({ ...init, body, method: init.method ?? "POST" }) as unknown as ActionContext & { calls: Calls };
+  return loaderContext({ ...init, body, method: init.method ?? "POST" }) as unknown as ActionContext<P> & { calls: Calls };
 }
 
 // a refusal of the api, for an answer: refused(404, { error: "no such task" })

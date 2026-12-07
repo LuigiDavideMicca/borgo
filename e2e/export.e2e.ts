@@ -171,6 +171,10 @@ test("export writes the exportable pages and explains the skips", () => {
 
   expect(existsSync(join(siteDir, "exp-static", "index.html"))).toBe(true);
   expect(existsSync(join(siteDir, "exp-dyn", "2", "index.html"))).toBe(true);
+  // a page under pages/[lang]/ is a file per language, at its translated address
+  expect(readFileSync(join(siteDir, "it", "chi-siamo", "index.html"), "utf8")).toContain('<html lang="it">');
+  expect(existsSync(join(siteDir, "en", "about", "index.html"))).toBe(true);
+  expect(out).toMatch(/\/it\/guida\/:slug\+ +skipped . exports `revalidate`/);
   // an exported page names content-hashed assets, and a static host has
   // nothing to resolve a name with: whatever the html says must be on disk
   const html = readFileSync(join(siteDir, "exp-data", "index.html"), "utf8");

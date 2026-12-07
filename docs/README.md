@@ -11,6 +11,7 @@ CI compiles the examples on these pages against the real framework types — eve
 | [Architecture](architecture.md) | which process answers the port and why, the watchdog between the two, what happens at boot, a request through both, what the build produces and refuses, code generation, the dev loop |
 | [Pages and routing](pages-and-routing.md) | pages and loaders, layouts, `<head>` management, streaming SSR, form actions, cached pages, error pages |
 | [The typed bridge](typed-bridge.md) | Go API routes, borgogen, typed request bodies, type overrides, honest limits |
+| [A site in several languages](i18n.md) | `i18n.ts`: the languages, translated addresses under `pages/[lang]/`, the page's language, `hreflang` alternates, links and a language switcher; messages per language with `useT()`, and `borgo i18n check` |
 | [Client navigation and hydration](client-navigation.md) | client-side transitions, prefetching, scroll restoration, code splitting, hydration modes, islands |
 | [Realtime](realtime.md) | server-sent events, WebSocket topics and who may hold them (`borgo.CanSubscribe`), typed event payloads, `borgo.SSEHub` and `borgo.Push` |
 | [Auth and sessions](auth-and-sessions.md) | signed-cookie sessions, password hashing, `borgo.Auth`, guards on both sides of the bridge, revoking sessions |

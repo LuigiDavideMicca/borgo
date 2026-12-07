@@ -92,7 +92,9 @@ export async function loader({ params, api }: LoaderContext) {
 export default function TaskDetail({ task }: { task: Task }) { /* ... */ }
 ```
 
-Layouts (`_layout.tsx`, nested), per-page `head` exports, streaming SSR through Suspense, and custom `_404.tsx`/`_500.tsx` error pages round out the page model. Deep dive: [pages and routing](docs/pages-and-routing.md).
+Layouts (`_layout.tsx`, nested), catch-all routes (`[...slug].tsx`, `[[...slug]].tsx`), per-page `head` exports, streaming SSR through Suspense, and custom `_404.tsx`/`_500.tsx` error pages round out the page model. Deep dive: [pages and routing](docs/pages-and-routing.md).
+
+A site in several languages names them in `i18n.ts`: every page under `pages/[lang]/` is served once per language at a translated address, with its `hreflang` alternates, and `useT()` reads `messages/<lang>.json` in the shape next-intl reads. Deep dive: [a site in several languages](docs/i18n.md).
 
 ### API routes and the typed bridge
 
@@ -255,6 +257,7 @@ Honest comparison with the frameworks a borgo adopter would otherwise pick. ✓ 
 | Form actions | ✓ | ✓ | ✓ | ✓ |
 | SSE + WebSockets first-class | ✓ typed event payloads | bring your own | ✓ Nitro | bring your own |
 | Static export | ✓ `borgo export` | ✓ | ✓ | ✓ |
+| Translated routes and messages | ✓ `i18n.ts`, `useT()`, hreflang written for you | ✓ next-intl (library) | ✓ @nuxtjs/i18n (module) | library |
 | Health endpoint + metrics | ✓ built-in, opt-in Prometheus | DIY | DIY | DIY |
 | Sessions/auth | ✓ signed cookie, hashing, login helpers, CSRF | libraries | modules | libraries |
 | Security headers + CSP by default | ✓ nonced, overridable | DIY | modules | DIY |

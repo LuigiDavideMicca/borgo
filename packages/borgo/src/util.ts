@@ -7,7 +7,9 @@ import { writeGoEnv } from "./env-go";
 import { documentStream, gzipStream, pickEncoding } from "./compress";
 import { CSRF_FIELD, csrfCookieValue } from "./index";
 import { CSRF_COOKIE } from "./internal";
-import { withCsrf } from "./internal";
+import { localizeHead, type I18nPayload } from "./i18n";
+import { createTranslator, type Translate } from "./messages";
+import { withCsrf, withI18n } from "./internal";
 import {
   NOT_FOUND_HEADER,
   guardRoute,
@@ -20,6 +22,7 @@ import {
   type Head,
   type LoaderContext,
   type Route,
+  type RouteParamValues,
 } from "./router";
 
 // length compared first, then constant-time on the bytes
@@ -1133,6 +1136,30 @@ export function prepareShell(source: string, dev: boolean, names: AssetNames = {
 
 export type LoaderResult = Record<string, unknown> | Response;
 
+// the messages the page ships, not every one the server holds: the title a
+// client navigation reads must be the one the document was written with
+const headContextOf = (language: I18nPayload | null) =>
+  language
+    ? {
+        lang: language.lang,
+        t: createTranslator(language.lang, language.messages ?? {}),
+        ...(language.alternates ? { alternates: language.alternates } : {}),
+      }
+    : {};
+
+function actionLanguage(options: ActionOptions, req: Request, route: Route): { lang?: string; t: Translate } {
+  const lang = options.languageFor?.(req, route);
+  return { ...(lang ? { lang } : {}), t: lang && options.translatorFor ? options.translatorFor(lang) : createTranslator(lang ?? "en", {}) };
+}
+
+// the page's language for the browser, where the runtime and the islands
+// read it: json, which a content security policy does not run
+export const I18N_SCRIPT_ID = "borgo-i18n";
+// the nonce of the response, like every other script of the document,
+// json or not: a policy that names the nonce is read the same on every tag
+const i18nScript = (language: I18nPayload, nonceAttr: string) =>
+  `<script type="application/json" id="${I18N_SCRIPT_ID}"${nonceAttr}>${scriptJson(language)}</script>`;
+
 export type RenderPageOptions = {
   dev: boolean;
   shell: ShellParts;
@@ -1148,7 +1175,7 @@ export type RenderPageOptions = {
   runLoader: (
     req: Request,
     route: Route,
-    params: Record<string, string>,
+    params: RouteParamValues,
     onSetCookie: (cookies: string[]) => void,
   ) => Promise<LoaderResult>;
   // the page component wrapped in its layouts - serve() owns react
@@ -1160,6 +1187,9 @@ export type RenderPageOptions = {
   ) => Promise<AsyncIterable<Uint8Array>>;
   // the local-path redaction, over the props json and the head alike
   redactText?: (text: string) => string;
+  // the page's language, in an app with i18n.ts: on <html>, in the head's
+  // alternates, and handed to the browser for what renders there
+  i18n?: (req: Request, route: Route, params: RouteParamValues, held?: string | null) => I18nPayload | null;
   // injectable for tests
   randomToken?: () => string;
   onError?: (value: unknown) => void;
@@ -1168,7 +1198,7 @@ export type RenderPageOptions = {
 export async function renderPage(
   req: Request,
   route: Route,
-  params: Record<string, string>,
+  params: RouteParamValues,
   status: number,
   options: RenderPageOptions,
   extraProps?: Record<string, unknown>,
@@ -1217,8 +1247,9 @@ export async function renderPage(
   // render already in flight would be walked to the end for nobody
   const propsJson = route.module.hydrate === false ? "" : redactText(scriptJson(props));
 
-  const head = resolveHead(route.module, props);
-  const stream = await renderToStream(withCsrf(compose(route, props), csrfToken, () => (csrf.used = true)), {
+  const language = options.i18n?.(req, route, params) ?? null;
+  const head = localizeHead(resolveHead(route.module, props, headContextOf(language)), language);
+  const stream = await renderToStream(withCsrf(withI18n(compose(route, props), language), csrfToken, () => (csrf.used = true)), {
     nonce: nonce || undefined,
     onError(error) {
       onError(error);
@@ -1242,17 +1273,20 @@ export async function renderPage(
     start = withHtmlLang(start, lang);
   }
 
+  // what renders in the browser is told the language too: the islands of a
+  // page without a bundle, and the page that hydrates
+  const said = language && (route.module.hydrate !== false || route.islands) ? i18nScript(language, nonceAttr) : "";
   let end: string;
   if (route.module.hydrate === false) {
     // no props and no client script; islands get their own entry
-    end = fill(route.islands ? shell.zeroJsEnd.islands : shell.zeroJsEnd.plain);
+    end = said + fill(route.islands ? shell.zeroJsEnd.islands : shell.zeroJsEnd.plain);
   } else {
     const tag = nonce ? `<script nonce="${nonce}">` : "<script>";
     // which page this document is, by its file: the address does not say -
     // middleware.ts may have rewritten it, and _404 and _500 answer at
     // addresses of other pages. The client hydrates what it is told was
     // rendered, not what it would have matched
-    end = `${fill(shell.endProps[0])}${tag}window.__PROPS__=${propsJson};window.__BORGO_ROUTE__=${scriptJson(route.file)}${shell.stateTail}${fill(shell.endProps[1])}`;
+    end = `${said}${fill(shell.endProps[0])}${tag}window.__PROPS__=${propsJson};window.__BORGO_ROUTE__=${scriptJson(route.file)}${shell.stateTail}${fill(shell.endProps[1])}`;
   }
 
   // the shell is rendered: a field in it has been read by now
@@ -1320,12 +1354,12 @@ export function freshCookieRequest(req: Request, setCookies: string[]): Request 
 }
 
 // the match a request already did, handed on
-export type RouteMatch = { route: Route; params: Record<string, string> };
+export type RouteMatch = { route: Route; params: RouteParamValues };
 
 export type RunLoaderFn = (
   req: Request,
   route: Route,
-  params: Record<string, string>,
+  params: RouteParamValues,
   onSetCookie?: (cookies: string[]) => void,
 ) => Promise<LoaderResult>;
 
@@ -1353,29 +1387,43 @@ export function routeLoaders(wiring: {
   apiFor: (req: Request, onSetCookie?: (cookies: string[]) => void) => ApiClient;
   sessionFor: (req: Request) => LoaderContext["session"];
   localsFor: (req: Request) => LoaderContext["locals"];
+  // the language of the page, in an app with i18n.ts, and its messages
+  languageFor?: (req: Request, route: Route) => string;
+  translatorFor?: (lang: string) => Translate;
 }): { runLoader: RunLoaderFn; runGuards: NonNullable<ActionOptions["runGuards"]> } {
-  const { apiUrl, serverError, apiFor, sessionFor, localsFor } = wiring;
+  const { apiUrl, serverError, apiFor, sessionFor, localsFor, languageFor, translatorFor } = wiring;
   const framed = (route: Route) => route.layouts.some((layout) => layout.loader);
-  const context = (req: Request, asked: Request, params: Record<string, string>, onSetCookie?: (cookies: string[]) => void): LoaderContext => ({
-    request: asked,
-    params,
-    api: apiFor(asked, onSetCookie),
-    apiUrl,
-    session: sessionFor(req),
-    locals: localsFor(req),
-    once: onceFor(),
-  });
+  const context = (
+    req: Request,
+    asked: Request,
+    route: Route,
+    params: RouteParamValues,
+    onSetCookie?: (cookies: string[]) => void,
+  ): LoaderContext<RouteParamValues> => {
+    const lang = languageFor?.(req, route);
+    return {
+      request: asked,
+      params,
+      api: apiFor(asked, onSetCookie),
+      apiUrl,
+      session: sessionFor(req),
+      locals: localsFor(req),
+      once: onceFor(),
+      ...(lang ? { lang } : {}),
+      t: lang && translatorFor ? translatorFor(lang) : createTranslator(lang ?? "en", {}),
+    };
+  };
   return {
     runLoader: (req, route, params, onSetCookie) =>
       route.module.loader || framed(route)
         ? // _500 is rendered without its layouts when one of them is what failed
-          loadRoute(route, context(req, req, params, onSetCookie), { bare: route === serverError })
+          loadRoute(route, context(req, req, route, params, onSetCookie), { bare: route === serverError })
         : Promise.resolve({}),
     // a layout's loader is heard before a form action runs, on a request of
     // its own: the action's body is the action's to read
     runGuards: (req, route, params, onSetCookie) =>
       framed(route)
-        ? guardRoute(route, context(req, new Request(req.url, { headers: req.headers }), params, onSetCookie))
+        ? guardRoute(route, context(req, new Request(req.url, { headers: req.headers }), route, params, onSetCookie))
         : Promise.resolve(null),
   };
 }
@@ -1383,7 +1431,7 @@ export function routeLoaders(wiring: {
 export type RenderPageFn = (
   req: Request,
   route: Route,
-  params: Record<string, string>,
+  params: RouteParamValues,
   status: number,
   extraProps?: Record<string, unknown>,
   extraCookies?: string[],
@@ -1409,12 +1457,15 @@ export type ActionOptions = {
   sessionFor?: (req: Request) => ActionContext["session"];
   // what the go middleware forwarded (localsFrom); absent is nothing forwarded
   localsFor?: (req: Request) => ActionContext["locals"];
+  // the language of the page, in an app with i18n.ts, and its messages
+  languageFor?: (req: Request, route: Route) => string;
+  translatorFor?: (lang: string) => Translate;
   runLoader: RunLoaderFn;
   // the layouts' loaders alone, before an action: a Response refuses it
   runGuards?: (
     req: Request,
     route: Route,
-    params: Record<string, string>,
+    params: RouteParamValues,
     onSetCookie?: (cookies: string[]) => void,
   ) => Promise<Response | null>;
   renderPage: RenderPageFn;
@@ -1498,6 +1549,7 @@ export async function runAction(
         apiUrl,
         session: sessionFor(req),
         locals: localsFor(req),
+        ...actionLanguage(options, req, target.route),
       });
       if (result instanceof Response) {
         const location = result.headers.get("Location");
@@ -1592,14 +1644,15 @@ export type PropsOptions = {
   // before reads it and lets the browser load the new page whole, instead
   // of handing new data to old components
   build?: string;
+  i18n?: RenderPageOptions["i18n"];
 };
 
 // ?__borgo=props: the next page's loader data alone, never cached
 export async function runPropsRequest(
   req: Request,
   route: Route,
-  params: Record<string, string>,
-  { runLoader, sendJson, build }: PropsOptions,
+  params: RouteParamValues,
+  { runLoader, sendJson, build, i18n }: PropsOptions,
 ): Promise<Response> {
   const apiCookies: string[] = [];
   const props = await runLoader(req, route, params, (c) => apiCookies.push(...c));
@@ -1614,7 +1667,12 @@ export async function runPropsRequest(
   }
   // route: the page these props are for, which a rewrite makes a different
   // one from the one the address matches
-  return withCookies(sendJson(req, { props, route: route.file, ...(build ? { build } : {}) }, noStore), apiCookies);
+  // the version of the messages this tab holds: the same version is not sent twice
+  const language = i18n?.(req, route, params, new URL(req.url).searchParams.get("__borgo_i18n")) ?? null;
+  return withCookies(
+    sendJson(req, { props, route: route.file, ...(build ? { build } : {}), ...(language ? { i18n: language } : {}) }, noStore),
+    apiCookies,
+  );
 }
 
 // regenerates .borgo/api-types.d.ts via go.mod's `tool` directive; build and

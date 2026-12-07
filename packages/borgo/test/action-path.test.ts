@@ -1046,7 +1046,7 @@ describe("runPropsRequest", () => {
   });
 
   test("the route and its params reach the loader untouched", async () => {
-    let seen: [Route, Record<string, string>] | null = null;
+    let seen: [Route, Record<string, string | string[]>] | null = null;
     const r = route({}, { pattern: "/tasks/:id", file: "tasks/[id].tsx" });
     await runPropsRequest(get(), r, { id: "7" }, propsOpts({
       runLoader: async (_req, rt, params) => {

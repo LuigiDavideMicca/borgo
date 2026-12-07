@@ -55,6 +55,10 @@ const ROOT_VALUES = [
   "subscribe",
   // 1.3: what a time in the visitor's zone waits for (piazza's F27)
   "useHydrated",
+  // 1.3: a site in more than one language - i18n.ts, and a language switcher
+  "defineI18n",
+  "useLanguage",
+  "useT",
 ].sort();
 
 const INTERNAL_VALUES = [
@@ -78,6 +82,8 @@ const INTERNAL_VALUES = [
   "setServerErrorHandler",
   "unsafeMethod",
   "withCsrf",
+  // 1.3: the language of the page, for what renders under it
+  "withI18n",
 ].sort();
 
 describe("root entry: borgo-framework", () => {

@@ -16,7 +16,7 @@
 // It never runs on /api: go answers the api itself, and asking this process
 // for permission on every api call would put back the hop the go front
 // removed. A matcher that names /api or /__borgo is refused, not ignored.
-import type { Locals, Session } from "./router";
+import { catchAll, type Locals, type Session } from "./router";
 
 export type MiddlewareResult = {
   readonly __borgoMiddleware: "next" | "rewrite";
@@ -132,9 +132,12 @@ export function patternsOverlap(routePattern: string, entry: string): boolean {
     if (m.startsWith(":") && m.endsWith("*")) return true;
     const r = route[i];
     if (r === undefined) return false;
+    // a catch-all page reaches every depth from here on
+    if (catchAll(r)) return true;
     if (r.startsWith(":") || m.startsWith(":")) continue;
     if (r !== m) return false;
   }
+  if (route.length === matcher.length + 1 && catchAll(route[matcher.length])?.optional) return true;
   return route.length === matcher.length;
 }
 

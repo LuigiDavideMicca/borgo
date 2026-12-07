@@ -241,6 +241,9 @@ Both refuse an empty name. Under `borgo start` the cache is in the process the c
 | `CSRF_FIELD` (`"__borgo_csrf"`) | The hidden form field name, for a page form action. | stable |
 | `CSRF_HEADER` (`"X-CSRF-Token"`) | The header name, for an unsafe `/api/*` request. | stable |
 | `csrfCookieValue(header)` | Reads the CSRF token from a cookie header, treating conflicting duplicates as absent. Promoted from provisional in 0.21 — see [finding 4](#duplicated-apis). | stable |
+| `defineI18n(config)` | New in 1.3. Declares, in `i18n.ts`, the site's `languages`, its `defaultLanguage`, the `pathnames` translated per language (next-intl's shape) and the `origin` alternates are written under. Refuses a malformed table where it is written. Returns the configuration with `href(lang, key, params?)`, the address of a page in a language, typed by the keys ([a site in several languages](i18n.md)). | provisional |
+| `useLanguage()` | New in 1.3. A React hook, in an app with `i18n.ts`: `{ lang, alternates }`, the language the page is rendered in and its address in every language with `x-default`, on the server and in the browser, in a page and in an island. For a language switcher. | provisional |
+| `useT(namespace?)` | New in 1.3. A React hook, in an app with `i18n.ts`: `t(key, values)` over `messages/<lang>.json` of the page's language - `{name}`, `{n, number}`, `{d, date}`, `plural` and `select` - with `t.rich`, `t.raw` and `t.has`. On the server and in the browser, in a page and in an island; a key the file lacks is shown as itself ([messages](i18n.md#messages)). | provisional |
 | `defineEnv(schema, runtimeEnv?)` | Declares the app's [typed environment](environment.md) in `env.ts`: validated before the server binds, typed at the call site, client values allowlisted into the bundle by the `BORGO_PUBLIC_` prefix. | stable |
 | `onClientError(handler: (error: unknown, info: unknown) => void)` | Registers the handler that is told of a failure React meets in the browser on a hydrated page: a page that threw while rendering and was caught by its boundary, an error nothing caught, an error React recovered from. One handler; a second call replaces the first. A handler that throws is ignored. | provisional |
 | `onServerError(handler: (error: unknown, context: { request?: Request }) => void)` | Registers the handler that is told of a failure while a page is rendered on the server: a page or a loader that threw, a stream that failed after its first byte. The log line and the `500` are unchanged. One handler; a handler that throws is ignored. | provisional |
@@ -251,16 +254,19 @@ Both refuse an empty name. Under `borgo start` the cache is in the process the c
 | --- | --- | --- |
 | `ApiRoutes` | Empty interface the generated `.borgo/api-types.d.ts` augments with one entry per Go route. The seam of the typed bridge. | stable |
 | `WsEvents` | Empty interface mapping `"topic/event"` to a payload type. Filled by `borgo.Push` calls, or declared by hand for browser-published events. | stable |
-| `LoaderContext` | `{ request, params, api, apiUrl, session, locals, once }` handed to a page's `loader`. `once(key, load)`, new in 1.1 and provisional, gives every loader of the route that asks under one key the same promise: the first to ask starts the work. | stable |
+| `LoaderContext` | `{ request, params, api, apiUrl, session, locals, once }` handed to a page's `loader`. `once(key, load)`, new in 1.1 and provisional, gives every loader of the route that asks under one key the same promise: the first to ask starts the work. New in 1.3 and provisional: `LoaderContext<"/docs/[...slug]">` types `params` from the route as its file names it; the bare `LoaderContext` keeps every value a string; `lang`, the page's language in an app with `i18n.ts`; and `t`, every message of it, keys shown as themselves where there are none. | stable |
+| `RouteParams<R>` | New in 1.3. The params of a route as its file names it: `RouteParams<"/docs/[...slug]">` is `{ slug: string[] }`, `[name]` a string, `[...name]` and `[[...name]]` a `string[]`. | provisional |
 | `Session` | The session Go verified, as loaders, actions and `middleware.ts` receive it. An app types it by augmenting the interface: `declare module "borgo-framework" { interface Session { userId: number } }`. | stable |
 | `Locals` | What `api/middleware.go` forwarded with `borgo.Forward`, typed the same way. | stable |
 | `PageMiddleware` | The type of `middleware.ts`'s `middleware`: `(request, { url, params, session, locals }) => next() \| rewrite() \| Response`, or a promise of one. | stable |
 | `PageMiddlewareContext` | The second argument of a `PageMiddleware`. | stable |
 | `MiddlewareResult` | What `next()` and `rewrite()` return. | stable |
-| `ActionContext` | The same shape without `once`, handed to a page's `action`. | stable |
-| `PrerenderContext` | `{ api, apiUrl }` handed to `prerenderPaths` during `borgo export`. | stable |
+| `ActionContext` | The same shape without `once`, handed to a page's `action`. Takes the route like `LoaderContext`, since 1.3. | stable |
+| `PrerenderContext` | `{ api, apiUrl }` handed to `prerenderPaths` during `borgo export`. New in 1.3: `lang`, for a page under `pages/[lang]/`, which is asked once per language. | stable |
 | `Head` | `{ title?, meta?, links?, lang? }`. New in 1.1: `lang`, the language tag written on `<html>` for this page, and `links`, the `<link>` elements that relate the page to others (`canonical`, `alternate`, `prev`, `next`, `author`, `license`, `help`, `me`) - one that loads something is dropped. Will grow optional fields; growth is additive. | stable |
-| `HeadContext` | `{ layouts }`, the second argument of a `head` function: what the layouts around the page loaded, outermost first, `null` for a layout without a loader. | provisional |
+| `HeadContext` | `{ layouts }`, the second argument of a `head` function: what the layouts around the page loaded, outermost first, `null` for a layout without a loader. New in 1.3: `t`, over the messages the page ships, and in an app with `i18n.ts` `lang`, and `alternates` for a page under `pages/[lang]/`. | provisional |
+| `I18n`, `I18nConfig`, `Pathnames` | New in 1.3. What `defineI18n` takes and returns. | provisional |
+| `Translate`, `Messages`, `TranslationValues`, `RichValues` | New in 1.3. The type of `t`, of a language's file, and of the values `t` and `t.rich` fill a message with. | provisional |
 | `HydrateMode` | `boolean \| "visible"`. | stable |
 | `Channel<T>` | `{ publish(...), close() }` returned by `subscribe`. | stable |
 | `SubscribeOptions` | `{ onRefused?, onOpen? }`, the third argument of `subscribe`. | stable |
@@ -442,6 +448,7 @@ Run from an app root — the directory holding `pages/`.
 | `borgo deploy init <caddy\|nginx\|systemd\|compose>` | Writes a deploy config. | stable |
 | `borgo pwa init` | Writes `public/manifest.webmanifest` and a service worker. | stable |
 | `borgo doctor` | Runs sixteen checks over the toolchain (bun, a bun shim shadowing it, a second bun in `~/.bun/bin` that is not the one on `PATH`, an `engines.bun` range in `package.json` borgo cannot read as a minimum, go, node, docker), the machine (both ports, disk space) and the project (api binary, generated types, `node_modules`, app deps, write access, playwright browsers). Checks that do not apply return nothing; informational ones (node, docker, the shim, second-bun and `engines.bun` notes) report without affecting the exit code. | stable |
+| `borgo i18n check` | New in 1.3. Compares every language's `messages/<lang>.json` with the default language's: keys and array positions, `{placeholders}` and `<tags>`, messages `t()` cannot read. Exits 1 on any. | provisional |
 | `borgo` / `borgo --help` / `-h` / `--version` / `-v` | Banner and usage; exits 0. An unknown command exits 1. | stable |
 
 | Flag | Applies to | What it does | Stability |
@@ -491,6 +498,9 @@ These are as much a public API as any function: an app depends on them, and chan
 | Path | Meaning | Stability |
 | --- | --- | --- |
 | `pages/**/*.tsx` | Routes. `index.tsx` → `/`, `[id].tsx` → `:id`. Static segments beat dynamic ones. | stable |
+| `pages/**/[...name].tsx`, `pages/**/[[...name]].tsx` | New in 1.3. Catch-all routes, the last segment only: one segment or more, and any number, as a `string[]`. Tried after every route without one ([catch-all routes](pages-and-routing.md#catch-all-routes)). | provisional |
+| `i18n.ts`, `pages/[lang]/**` | New in 1.3. With `i18n.ts` exporting `i18n = defineI18n(...)`, every page under `pages/[lang]/` is routed once per language at its translated address, fixed to that language. Without `i18n.ts`, `[lang]` is a param like any other. | provisional |
+| `messages/<lang>.json` | New in 1.3. The messages of each language of `i18n.ts`, in next-intl's shape. Read by the render service at boot; a file that is not JSON refuses it. | provisional |
 | `pages/**/_layout.tsx` | Layout for its directory and below; nests outermost-first. Must default-export a component taking `{ children }`. | stable |
 | `pages/_404.tsx`, `pages/_500.tsx` | Not-found and error pages. | stable |
 | `pages/**/_*.tsx` | Any file whose basename starts with `_` is special and is not routed. | stable |
@@ -519,9 +529,10 @@ These are as much a public API as any function: an app depends on them, and chan
 | `ErrorBoundary` | Component taking `{ error, reset }`, shown in place of the page when rendering it throws in the browser. The layouts stay. Without one, a plain notice with a reload button. | provisional |
 | `hydrate` | `true`, `false` or `"visible"`. **Must be a literal** — it is read from the source text without executing the module. | stable |
 | `prerender` | `true` opts a loader page into static export. | stable |
-| `prerenderPaths(ctx)` | Lists param sets for a dynamic route during export. | stable |
+| `prerenderPaths(ctx)` | Lists param sets for a dynamic route during export. A catch-all's value is a list of segments, since 1.3. | stable |
 | `revalidate` | Seconds a shared cached copy stays fresh - rendered with no session, and never for a page `middleware.ts` can reach, or `"manual"` for invalidation-only. Production only; a malformed value is named in the log and the page served fresh. | stable |
 | `tags` | Array of tag names `borgo.RevalidateTag` drops the page by. Read only beside `revalidate`. | stable |
+| `messages` | New in 1.3, in an app with `i18n.ts`: the namespaces of `messages/<lang>.json` the browser is sent for this page, and its components render with. All of them when absent. | provisional |
 
 ### Go directives
 

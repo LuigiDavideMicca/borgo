@@ -1,0 +1,14 @@
+{
+  "welcome": {
+    "title": "Welcome",
+    "count": "{count, plural, =0 {No tasks yet} one {# task} other {# tasks}}",
+    "hello": "Hello {name}, <em>welcome back</em>."
+  },
+  "nav": {
+    "about": "About",
+    "guide": "Guide"
+  },
+  "about": {
+    "steps": ["Write", "Build", "Ship"]
+  }
+}

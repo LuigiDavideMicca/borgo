@@ -13,8 +13,49 @@ React components in `pages/`, routed by file name. There is no route configurati
 | `pages/tasks/index.tsx` | `/tasks` |
 | `pages/tasks/[id].tsx` | `/tasks/:id` |
 | `pages/orgs/[org]/members/[id].tsx` | `/orgs/:org/members/:id` |
+| `pages/docs/[...slug].tsx` | `/docs/a`, `/docs/a/b`, ... |
+| `pages/docs/[[...slug]].tsx` | `/docs`, `/docs/a`, `/docs/a/b`, ... |
 
-A `[param]` segment matches exactly one path segment; there are no catch-all or optional segments. Trailing slashes are ignored when matching, so `/tasks/` and `/tasks` are the same route. **A leading underscore means "not a route."** Every file in `pages/` whose basename starts with `_` is excluded from the route table; three of them are then given a job instead — `_layout.tsx` wraps its directory, `_404.tsx` and `_500.tsx` become the error pages. Any other `_`-prefixed file is simply never served: `pages/_helpers.tsx` builds and ships nothing, silently. The rule is on the *basename*, not the directory, so an underscore on a folder hides nothing: `pages/_components/Button.tsx` has a plain basename and becomes a live route at `/_components/Button`. Put shared components in `components/`, outside `pages/` entirely.
+A `[param]` segment matches exactly one path segment; `[...param]` and `[[...param]]` match the rest of the path, as described in [catch-all routes](#catch-all-routes). Trailing slashes are ignored when matching, so `/tasks/` and `/tasks` are the same route. **A leading underscore means "not a route."** Every file in `pages/` whose basename starts with `_` is excluded from the route table; three of them are then given a job instead — `_layout.tsx` wraps its directory, `_404.tsx` and `_500.tsx` become the error pages. Any other `_`-prefixed file is simply never served: `pages/_helpers.tsx` builds and ships nothing, silently. The rule is on the *basename*, not the directory, so an underscore on a folder hides nothing: `pages/_components/Button.tsx` has a plain basename and becomes a live route at `/_components/Button`. Put shared components in `components/`, outside `pages/` entirely.
+
+### Catch-all routes
+
+`[...slug]` as the last segment of a file's name takes one segment or more; `[[...slug]]` takes any number, none included. The page receives them as a list, each segment decoded on its own:
+
+```tsx
+import type { LoaderContext } from "borgo-framework";
+
+// pages/docs/[...slug].tsx: /docs/guide/install gives ["guide", "install"]
+export async function loader({ params }: LoaderContext<"/docs/[...slug]">) {
+  return { path: params.slug.join("/") };
+}
+
+export default function Doc({ path }: { path: string }) {
+  return <h1>{path}</h1>;
+}
+```
+
+`LoaderContext<"/docs/[...slug]">` types `params` from the route as its file names it: a string for `[name]`, a `string[]` for `[...name]` and `[[...name]]`. A bare `LoaderContext` keeps every value a string, as before; `ActionContext` takes the route the same way, and `RouteParams<"/docs/[...slug]">` is the params alone.
+
+**Which page answers.** Every route without a catch-all is tried first, in the order it always was: fewer `[param]` segments first, so `/tasks/new` before `/tasks/[id]`. The catch-alls come after, compared segment by segment from the left: a static segment before a `[param]`, a `[param]` before `[...rest]`, `[...rest]` before `[[...rest]]`, and at equal ranks the longer route first. With these files:
+
+| File | Answers |
+| --- | --- |
+| `pages/docs/index.tsx` | `/docs` |
+| `pages/docs/intro.tsx` | `/docs/intro` |
+| `pages/docs/[slug].tsx` | `/docs/anything` |
+| `pages/docs/[...slug].tsx` | `/docs/a/b`, `/docs/a/b/c` |
+| `pages/[[...all]].tsx` | `/`, `/about`, `/x/y`: everything else |
+
+A catch-all is tried after every route without one, a less specific one included: `pages/[lang]/about.tsx` answers `/docs/about` before `pages/docs/[...slug].tsx` is asked. Ranking the two kinds together segment by segment would have moved routes an app already has from one page to another, so they are two blocks, in this order.
+
+**What a catch-all never receives.** An element is a segment and nothing else: an empty one (`/docs/a//b`), a dot segment (`.`, `..`, or their encodings), and one that decodes to a slash, a backslash or a NUL make the address match no route at all, on the go front and in the render service alike. `params.slug.join("/")` cannot climb out of where you put it.
+
+**The rest of borgo reads them as routes like the others.** A [cached page](#cached-pages) keeps one copy per address, and `borgo.Revalidate("/docs/*")` drops them all. [`borgo export`](deploy.md#static-export) asks `prerenderPaths` for lists: `{ slug: ["guide", "install"] }`, and `{ slug: [] }` for the bare address of a `[[...slug]]`. A `middleware.ts` entry `/docs/:rest*` covers every address under `/docs`, the bare one included. The access log names the address by its file, `/docs/[...slug]`. Client navigation and prefetch match exactly as the server does.
+
+**A site in several languages** keeps its pages under `pages/[lang]/` and names the languages in `i18n.ts`: each page is then routed once per language, at an address that can be translated - `/en/about`, `/it/chi-siamo` - and knows the language it is in. [A site in several languages](i18n.md) has all of it.
+
+A catch-all at the top of the tree - `pages/[[...all]].tsx`, or `pages/[lang]/[...rest].tsx` - answers addresses that would otherwise be a 404. Return [`notFound()`](#a-loader-can-answer-instead-of-returning-props) for one it does not know: the visitor then gets `_404.tsx`, and `borgo export`, which renders `404.html` at an address no page should know, depends on it. A catch-all anywhere but the last segment fails the build; two files routing the same address are a warning, as they were.
 
 ## Loaders
 

@@ -401,12 +401,13 @@ describe("head is told what the layouts loaded", () => {
       { q: 1, [LAYOUT_DATA]: [null, { name: "Acme" }] },
     );
     expect(head).toEqual({ title: "People · Acme" });
-    expect(seen).toEqual([{ q: 1 }, { layouts: [null, { name: "Acme" }] }]);
+    expect(seen[0]).toEqual({ q: 1 });
+    expect(seen[1]).toMatchObject({ layouts: [null, { name: "Acme" }] });
   });
 
   test("a route with no layout data has an empty list, not undefined", () => {
     let told: unknown;
     resolveHead({ default: Page, head: (_props, context) => ((told = context), {}) }, { q: 1 });
-    expect(told).toEqual({ layouts: [] });
+    expect((told as { layouts: unknown }).layouts).toEqual([]);
   });
 });

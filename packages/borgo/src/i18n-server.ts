@@ -1,0 +1,151 @@
+// The render service's half of i18n: the messages read from messages/ at
+// boot, the language of the page being rendered, and what the browser is
+// told about it.
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { routeAlternates, type I18n, type I18nPayload, type RouteI18n } from "./i18n";
+import { createTranslator, messageParity, shippedMessages, type Messages, type ParityProblem, type Translate } from "./messages";
+import type { RouteParamValues } from "./router";
+
+export type I18nRuntime = {
+  config: I18n;
+  messages: Record<string, Messages>;
+  // a version per language and set of namespaces, computed once
+  versions: Map<string, string>;
+  missing?: (key: string, why: string) => void;
+};
+
+// messages/<lang>.json for every language i18n.ts names. A file that is not
+// JSON refuses the boot, naming it: a site that boots with one language's
+// messages silently empty shows keys to every visitor of that language.
+// A language without a file has none, and every key shows as itself.
+export function readMessages(dir: string, languages: readonly string[], warn: (line: string) => void = console.warn): Record<string, Messages> {
+  const out: Record<string, Messages> = {};
+  for (const lang of languages) {
+    const file = join(dir, `${lang}.json`);
+    if (!existsSync(file)) {
+      if (existsSync(dir)) warn(`  borgo i18n: ${file} does not exist - every message of ${lang} shows as its key`);
+      out[lang] = {};
+      continue;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(readFileSync(file, "utf8"));
+    } catch (error) {
+      throw new Error(`${file} is not JSON: ${error instanceof Error ? error.message : error}`);
+    }
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(`${file} must hold an object of messages`);
+    out[lang] = parsed as Messages;
+  }
+  return out;
+}
+
+export function i18nRuntime(config: I18n, { dir = "messages", dev = false }: { dir?: string; dev?: boolean } = {}): I18nRuntime {
+  const said = new Set<string>();
+  return {
+    config,
+    messages: readMessages(dir, config.languages),
+    versions: new Map(),
+    missing: dev
+      ? (key, why) => {
+          if (said.has(key)) return;
+          said.add(key);
+          console.warn(`  borgo i18n: ${key}: ${why}`);
+        }
+      : undefined,
+  };
+}
+
+// The language a page is rendered in: the one its address is in; then, for
+// a page outside pages/[lang]/ - _404.tsx under /es/..., a page of its own -
+// the first segment of the address when it is a language; then the copy a
+// page with `languages` was asked for; then the default.
+export function pageLanguage(runtime: I18nRuntime, req: Request, route: { i18n?: RouteI18n; module: { languages?: unknown } }): string {
+  const { languages, defaultLanguage } = runtime.config;
+  if (route.i18n) return route.i18n.lang;
+  const first = new URL(req.url).pathname.split("/")[1]?.toLowerCase() ?? "";
+  if ((languages as readonly string[]).includes(first)) return first;
+  const declared = route.module.languages;
+  if (Array.isArray(declared) && declared.length) {
+    const asked = (req.headers.get("accept-language") ?? "").toLowerCase();
+    const tags = declared.map((t) => String(t).toLowerCase());
+    const chosen = negotiate(asked, tags) ?? tags[0]!;
+    return closest(chosen, languages) ?? defaultLanguage;
+  }
+  return defaultLanguage;
+}
+
+// the browser's order of preference, first match wins: the tag itself, or
+// the same language of another region. In production the go front has
+// already replaced the header with the one tag of the copy being rendered
+function negotiate(header: string, tags: string[]): string | null {
+  const wanted = header
+    .split(",")
+    .map((part) => {
+      const [tag = "", ...params] = part.split(";");
+      const q = params.map((p) => p.trim()).find((p) => p.startsWith("q="));
+      return { tag: tag.trim(), q: q ? Number(q.slice(2)) : 1 };
+    })
+    .filter((w) => w.tag && w.tag !== "*" && w.q > 0)
+    .sort((a, b) => b.q - a.q);
+  for (const { tag } of wanted) {
+    const hit = closest(tag, tags);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function closest(tag: string, among: readonly string[]): string | null {
+  if (among.includes(tag)) return tag;
+  const primary = tag.split("-")[0];
+  return among.find((t) => t.split("-")[0] === primary) ?? null;
+}
+
+// What the document or the props carry about the page's language. The
+// messages go unless the browser said it holds this version already.
+export function pagePayload(
+  runtime: I18nRuntime,
+  lang: string,
+  route: { i18n?: RouteI18n; module?: { messages?: unknown } },
+  params: RouteParamValues,
+  held?: string | null,
+): I18nPayload {
+  const namespaces = route.module?.messages;
+  const id = `${lang}|${Array.isArray(namespaces) ? namespaces.join(",") : "*"}`;
+  const messages = shippedMessages(runtime.messages[lang] ?? {}, namespaces);
+  let version = runtime.versions.get(id);
+  if (!version) {
+    version = Bun.hash(`${lang}\n${JSON.stringify(messages)}`).toString(36);
+    runtime.versions.set(id, version);
+  }
+  return {
+    lang,
+    version,
+    ...(held === version ? {} : { messages }),
+    ...(route.i18n ? { alternates: routeAlternates(runtime.config, route.i18n, params), origin: runtime.config.origin } : {}),
+  };
+}
+
+// the t() of a loader and an action: every message of the language, on the server only
+export function serverTranslator(runtime: I18nRuntime, lang: string): Translate {
+  return createTranslator(lang, runtime.messages[lang] ?? {}, { missing: runtime.missing });
+}
+
+// borgo i18n check: every language's file against the default language's
+export function checkMessageFiles(config: I18n, dir = "messages"): ParityProblem[] {
+  const problems: ParityProblem[] = [];
+  const files: Record<string, Messages> = {};
+  for (const lang of config.languages) {
+    if (!existsSync(join(dir, `${lang}.json`))) {
+      problems.push({ lang, key: `${dir}/${lang}.json`, problem: "does not exist" });
+      continue;
+    }
+    try {
+      files[lang] = readMessages(dir, [lang])[lang]!;
+    } catch (error) {
+      problems.push({ lang, key: `${dir}/${lang}.json`, problem: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  if (!files[config.defaultLanguage]) return problems;
+  return [...problems, ...messageParity(files, config.defaultLanguage)];
+}

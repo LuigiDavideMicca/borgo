@@ -129,6 +129,8 @@ export function watchedSide(file: string): "api" | "css" | "app" | null {
   if (/\.(go|sql)$/.test(file)) return "api";
   if (/\.(scss|css)$/.test(file)) return "css";
   if (/\.(tsx?|html)$/.test(file)) return "app";
+  // messages/<lang>.json are read by the render service at boot
+  if (/^messages[\\/][^\\/]+\.json$/.test(file)) return "app";
   return null;
 }
 
