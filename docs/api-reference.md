@@ -541,7 +541,7 @@ These are as much a public API as any function: an app depends on them, and chan
 | `index.html` | The SSR shell. | stable |
 | `style.scss` | Compiled to `public/assets/style.css` when present. | stable |
 | `style.css` | Tailwind entry, used only with `--tailwind`. | stable |
-| `.borgo/` | Generated: `api-types.d.ts`, `routes.gen.tsx`, `client-routes.gen.ts`, `islands.gen.ts`, `client.tsx`, `islands-client.tsx`, `refresh.ts` (dev only), `build-mode`, `build-incomplete` (present only while a build is running, or after one that died), `build-output.json`, `middleware.json`, the `build.lock` and `dev.lock` files, and the dev api binary. Everything but `api-types.d.ts` is gitignored by the templates. | internal |
+| `.borgo/` | Generated: `api-types.d.ts`, `routes.gen.tsx`, `client-routes.gen.ts`, `islands.gen.ts`, `client.tsx`, `islands-client.tsx`, `refresh.ts` (dev only), `build-mode`, `build-incomplete` (present only while a build is running, or after one that died), `build-output.json`, `middleware.json`, the `build.lock` and `dev.lock` files, the dev api binary, and since 1.3 `cache/images`, the sizes the build made of `images/`. Everything but `api-types.d.ts` is gitignored by the templates. | internal |
 | `dist/` | `borgo build` output (the Go binary), `borgo export` output (`dist/site/`), and the source maps of a build that asked for them (`dist/sourcemaps/`). | stable |
 
 ### Page module exports
