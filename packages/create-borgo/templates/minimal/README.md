@@ -6,8 +6,8 @@ This is the `minimal` template — one page, one Go route, nothing else. Scaffol
 
 ## Prerequisites
 
-- [Bun](https://bun.sh) >= 1.4
-- [Go](https://go.dev) >= 1.27
+- [Bun](https://bun.sh) >= 1.4.5
+- [Go](https://go.dev) >= 1.27.4
 
 ## Setup
 

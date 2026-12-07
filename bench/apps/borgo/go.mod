@@ -1,6 +1,6 @@
 module benchborgo
 
-go 1.27.0
+go 1.27.4
 
 require github.com/LuigiDavideMicca/borgo v0.0.0
 
