@@ -383,7 +383,25 @@ func charge(w http.ResponseWriter, r *http.Request) {
 
 Two switches, both off unless set:
 
-- **`BORGO_ACCESS_LOG=1`** writes one record per request when it ends: `request_id`, `method`, `path`, `route` (the pattern the metrics use), `status`, `bytes`, `duration_ms` and `client` (what `borgo.ClientIP` reads), `country` (what [`borgo.Country`](middleware-and-authorization.md#the-visitors-country) decided, when `BORGO_COUNTRY_HEADER` or `BORGO_GEOIP_DB` is set), and for an answer of [`redirects.ts`](pages-and-routing.md#redirects) `redirect`, the `to` of the entry as the file writes it. Never the query, and the path as the app's routes name it, so that a token in either stays out of the log: a request for `/invite/8f3a…` is written `/invite/[token]`, one for `/api/files/42` is written `/api/files/[id]`, whatever answered it — the page, a `405`, a redirect to the canonical spelling, a refusal of `api/middleware.go`. A file of `public/` is written as it was asked for. An address no route names keeps its first segment only, `/wp-admin/[...]`, because the rest is something a client typed and nothing the app gave out; while the render service has not yet handed the front its table of pages, an address outside `/api` is written `/[...]`.
+- **`BORGO_ACCESS_LOG=1`** writes one record per request when it ends: `request_id`, `method`, `path`, `route` (the pattern the metrics use), `kind` (what the request was, below), `status`, `bytes`, `duration_ms` and `client` (what `borgo.ClientIP` reads), `country` (what [`borgo.Country`](middleware-and-authorization.md#the-visitors-country) decided, when `BORGO_COUNTRY_HEADER` or `BORGO_GEOIP_DB` is set), and for an answer of [`redirects.ts`](pages-and-routing.md#redirects) `redirect`, the `to` of the entry as the file writes it. Never the query, and the path as the app's routes name it, so that a token in either stays out of the log: a request for `/invite/8f3a…` is written `/invite/[token]`, one for `/api/files/42` is written `/api/files/[id]`, whatever answered it — the page, a `405`, a redirect to the canonical spelling, a refusal of `api/middleware.go`. A file of `public/` is written as it was asked for. An address no route names keeps its first segment only, `/wp-admin/[...]`, because the rest is something a client typed and nothing the app gave out; while the render service has not yet handed the front its table of pages, an address outside `/api` is written `/[...]`.
+
+  `kind` is one of eleven names, decided by the shape of the request and by what answered it, never by anything personal:
+
+  | `kind` | the request |
+  |---|---|
+  | `document` | a `GET` or `HEAD` of a page's address: the page, a copy from the cache, a not-found page, or whatever the app's middleware answered in its place |
+  | `props` | the client runtime asking for a page's data, `?__borgo=props`, to navigate to it |
+  | `prefetch` | the same asked ahead of a click that may not come - a link hovered, focused or touched, marked `X-Borgo-Prefetch: 1` - or a document the browser fetched ahead on its own, `Sec-Purpose: prefetch` |
+  | `view` | the client runtime's note that it put a page on screen at a new address, `GET /page?__borgo=view`; answered `204` by the front with nothing rendered, `404` for an address that is no page |
+  | `action` | any other method to a page's address: a form, sent in place or by the browser |
+  | `api` | anything under `/api`, and every request of an api served alone |
+  | `websocket` | `/ws`, when the relay answers it |
+  | `asset` | a file of `public/` or of the build |
+  | `redirect` | an answer of `redirects.ts`, or the redirect to a page's one spelling |
+  | `monitor` | `/healthz`, `/readyz`, `/metrics` |
+  | `other` | anything else: an address refused before it was routed, a name the two processes keep between themselves |
+
+  A page view is a `document` answered `200` or `304`, or a `view` answered `204`; [counting visits](recipes.md#counting-visits-without-following-anyone) says exactly what that leaves out. The kind of a request for a page - the first five - is decided before the app's middleware runs, so a refusal of it - a redirect to `/login` - keeps the kind of what was refused, and the `status` says it was refused.
 - **`BORGO_LOG_FORMAT=json`** makes every line the Go process writes through `log` or `slog` — borgo's own, the app's, `borgo.Log(r)`, the access log — one JSON object per line on stderr. `text`, the default, leaves logging as the app set it up. Any other value refuses the boot.
 
 Three things about their reach. An api served alone is observed as the front's public port is: each request gets its id, and both switches apply. The call a loader or an action makes to the api arrives on the internal listener carrying the id of the page request it belongs to, so `RequestID` in a handler reached that way is the page request's, and what `borgo.Log(r)` writes there carries it. And the render service's own output — the stack of a page that threw — is not reformatted by `BORGO_LOG_FORMAT`; [`onServerError`](pages-and-routing.md#reporting-errors) is how those reach a collector.

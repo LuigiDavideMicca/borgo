@@ -59,6 +59,8 @@ Links scrolled into the viewport get their route chunk prefetched. Hovering, foc
 
 Prefetched props are kept for ten seconds, consumed by the navigation that follows, and dropped whenever a form action mutates something — so a hover-then-click usually renders with zero waiting, and never renders data the mutation just invalidated. The cache is bounded, and anything evicted has its response body cancelled rather than left dangling.
 
+The props asked for ahead carry `X-Borgo-Prefetch: 1`, and once a navigation has put a page on screen at a new address the runtime sends `GET /that/page?__borgo=view` - the path without its query, answered `204` by the go front with nothing rendered. The two are how the [access log](deploy.md#request-ids-and-logs) tells a page somebody went to from a link somebody's pointer crossed, including the click that rendered props a hover had already fetched.
+
 By design, props arrive as one JSON payload fetched in parallel with the chunk: loader data is not streamed on client navigations. Streaming applies to the initial server render, where it matters most.
 
 ## Scroll restoration
