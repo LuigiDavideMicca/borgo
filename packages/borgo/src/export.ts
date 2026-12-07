@@ -16,6 +16,7 @@ import type { I18n } from "./i18n";
 import type { Robots } from "./robots";
 import type { Sitemap, SitemapContext } from "./sitemap";
 import { canonicalPath, matchRoute, type PrerenderParams, type Route } from "./router";
+import { cardPath, CARD_TYPE, isCard } from "./card";
 import { freePorts, frontTopology, goBinName, INTERNAL_KEY_HEADER, renderEnv, runBorgogen, withoutRenderEnv } from "./util";
 
 type ExportModule = Route["module"];
@@ -253,6 +254,9 @@ export function outputPath(path: string): string {
   const dir = path.replace(/^\/+/, "").replace(/\/+$/, "").split("/").map(decode).join("/");
   return `${dir}/index.html`;
 }
+
+// a card's file, its segments decoded as a page's are: og/blog/città.png
+export const cardFile = (address: string): string => outputPath(address).slice(0, -"/index.html".length);
 
 // BORGO_STATIC compiles the ?__borgo=props path out of the bundle: a static
 // host answers that url with the html document and a 200, so res.json() throws
@@ -682,6 +686,23 @@ export async function exportSite(): Promise<number> {
         failures++;
         failed.push("404");
         console.log(`  ${c.red(g.err)} ${"404".padEnd(16)} ${error instanceof Error ? error.message : error}`);
+      }
+    }
+    // the card of every page written, at the address its og:image names
+    for (const { path, route } of failures ? [] : pages) {
+      if (!isCard((route.module as { card?: unknown }).card)) continue;
+      const address = cardPath(canonicalPath(encodePath(path)));
+      try {
+        const res = await fetch(`${renderBase}${address}`, { headers: renderHeaders, redirect: "manual" });
+        if (res.status !== 200 || res.headers.get("content-type") !== CARD_TYPE) throw new Error(`responded ${res.status}: ${(await res.text()).slice(0, 200)}`);
+        const target = join(stageDir, cardFile(address));
+        mkdirSync(dirname(target), { recursive: true });
+        await Bun.write(target, new Uint8Array(await res.arrayBuffer()));
+        console.log(`  ${c.sage(g.ok)} ${address.padEnd(16)} ${c.dim(`${g.arrow} ${outDir}${decode(address)} ${g.dot} the card of ${path}`)}`);
+      } catch (error) {
+        failures++;
+        failed.push(address);
+        console.log(`  ${c.red(g.err)} ${address.padEnd(16)} ${error instanceof Error ? error.message : error}`);
       }
     }
     if (!failures && (sitemap || robots || feeds)) {
