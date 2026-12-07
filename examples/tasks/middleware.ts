@@ -5,7 +5,7 @@ import { next, redirect, rewrite, type PageMiddleware } from "borgo-framework";
 // navigation fetches, and the page's action - all three - with the session go
 // already verified, so no page here asks the api who is signed in just to
 // decide whether to render
-export const matcher = ["/account", "/attach", "/walk", "/ramble", "/where"];
+export const matcher = ["/account", "/attach", "/walk", "/where", "/ramble"];
 
 export const middleware: PageMiddleware = (request, { session, country }) => {
   // the country the front decided, as the page's loader reads it:
