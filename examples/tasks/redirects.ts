@@ -1,0 +1,16 @@
+import { defineRedirects } from "borgo-framework";
+
+// the addresses this app used to have, answered by the go front before any
+// render; e2e/redirects.e2e.ts holds what a browser makes of them
+const englishOnly = ["install"];
+
+export const redirects = defineRedirects([
+  // a route renamed: /todo/7 is /tasks/7 now, and the list is the home page
+  { from: "/todo", to: "/", status: 308 },
+  { from: "/todo/[id]", to: "/tasks/[id]", status: 301 },
+  // a section moved, every address under it
+  { from: "/handbook/[...slug]", to: "/en/guide/[...slug]", status: 308 },
+  // a list computed when the build runs: a guide page not translated yet goes
+  // to the english one, for now. Under pages/[lang]/ it is a page's address too
+  ...englishOnly.map((slug) => ({ from: `/it/manuale/${slug}`, to: `/en/guide/${slug}`, status: 307 as const, override: true })),
+]);
