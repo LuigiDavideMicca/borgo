@@ -26,7 +26,7 @@ import { registerCsrf, registerIslands, reportServerError } from "./internal";
 import { appEnvMetas, envRefusal } from "./env-app";
 import type { I18n } from "./i18n";
 import type { CompiledRedirect } from "./redirects";
-import { feedLinks, siteFileRoutes } from "./metadata-routes";
+import { feedLinks, policyRoutes, siteFileRoutes } from "./metadata-routes";
 import type { Sitemap } from "./sitemap";
 import type { Robots } from "./robots";
 import type { Feeds } from "./feeds";
@@ -529,7 +529,7 @@ export async function serve({
   // pages it may share, for how long, under which tags. An invalid opt-in is
   // named here, once, in the process that imports the page module
   const policyTable = isrPolicyTable(
-    [...routes, ...siteFiles.policies],
+    policyRoutes(routes, siteFiles.policies),
     (line) => console.error(`  ${c.red(g.err)} ${line}`),
     (pattern) => pageMw?.guardsRoute(pattern) ?? false,
   );

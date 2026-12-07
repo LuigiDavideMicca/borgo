@@ -59,6 +59,12 @@ test("the front keeps the sitemap until the next build, and a Host the request n
   const first = await (await request.get("/sitemap.xml")).text();
   const again = await request.get("/sitemap.xml");
   expect(again.headers()["x-borgo-cache"]).toBe("hit");
+  // under the feed's own policy, not that of pages/[lang]/[...rest].tsx, which a
+  // table with the feeds after the pages gave it: that page is never cached
+  for (const feed of ["/it/guide/feed.xml", "/en/guide/feed.xml", "/robots.txt"]) {
+    await request.get(feed);
+    expect((await request.get(feed)).headers()["x-borgo-cache"], feed).toBe("hit");
+  }
   for (const path of ["/sitemap.xml", "/robots.txt", "/en/guide/feed.xml", "/changes.xml"]) {
     const honest = await raw(baseURL!, path, {});
     const forged: Array<Record<string, string>> = [

@@ -14,7 +14,8 @@ import { CHANGE_FREQUENCIES, type Sitemap, type SitemapContext, type SitemapEntr
 
 export const SITEMAP_PATH = "/sitemap.xml";
 export const ROBOTS_PATH = "/robots.txt";
-// the parts of a sitemap over one file's limits: /sitemaps/1.xml, /sitemaps/2.xml
+// the parts of a sitemap over one file's limits: /sitemaps/1.xml, /sitemaps/2.xml;
+// every address of one segment under /sitemaps/ is the sitemap's
 export const SITEMAP_PART_PATTERN = "/sitemaps/:part";
 const PART = /^\/sitemaps\/([1-9][0-9]{0,8})\.xml$/;
 
@@ -344,8 +345,12 @@ export function siteFileRoutes(files: SiteFiles, limits = SITEMAP_LIMITS): SiteF
       if (path === ROBOTS_PATH && robots !== null) return async () => reply(robots, ROBOTS_TYPE);
       if (files.sitemap) {
         if (path === SITEMAP_PATH) return (context) => sitemapAnswer(null, context);
-        const part = PART.exec(path);
-        if (part) return (context) => sitemapAnswer(Number(part[1]), context);
+        // a 404 too, never a page's: the front caches all of /sitemaps/:part under the sitemap's policy
+        if (/^\/sitemaps\/[^/]+$/.test(path)) {
+          const part = PART.exec(path);
+          if (!part) return async () => reply("not found", ROBOTS_TYPE, 404);
+          return (context) => sitemapAnswer(Number(part[1]), context);
+        }
       }
       const feed = feeds.get(path);
       if (feed) {
@@ -355,6 +360,13 @@ export function siteFileRoutes(files: SiteFiles, limits = SITEMAP_LIMITS): SiteF
       return null;
     },
   };
+}
+
+// the policy table the go front reads: the pages and these addresses in the
+// router's order. The front takes the first entry a path matches, and these
+// appended after a [slug] or a catch-all were cached under that page's policy
+export function policyRoutes<R extends { pattern: string }, S extends { pattern: string }>(routes: readonly R[], siteFiles: readonly S[]): Array<R | S> {
+  return [...routes, ...siteFiles].sort((a, b) => compareRoutes(a.pattern, b.pattern));
 }
 
 // every address these files answer at, for the build's checks: the
@@ -389,7 +401,7 @@ export function refuseSiteFileConflicts(
   for (const path of siteFilePaths(files)) {
     if (seen.has(path)) throw new Error(`feeds.ts: ${path} is the address of two feeds`);
     seen.add(path);
-    const label = path === SITEMAP_PART_PATTERN ? "/sitemaps/<n>.xml" : path;
+    const label = path === SITEMAP_PART_PATTERN ? "/sitemaps/<name>, every one of which is sitemap.ts's," : path;
     if (path === SITEMAP_PART_PATTERN ? publicDirHolds("/sitemaps") : isPublicFile(path)) {
       throw new Error(`${owner(path)}: public${path === SITEMAP_PART_PATTERN ? "/sitemaps/" : path} is a file too, and a file of public/ is served first - delete it, or ${owner(path)}`);
     }

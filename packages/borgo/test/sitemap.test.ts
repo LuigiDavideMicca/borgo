@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { generateManifest } from "../src/build";
 import { defineI18n } from "../src/i18n";
 import { localizeRoutes } from "../src/localized";
-import { refuseSiteFileConflicts, siteFileRoutes, sitemapUrls, type SiteFiles } from "../src/metadata-routes";
+import { policyRoutes, refuseSiteFileConflicts, siteFileRoutes, sitemapUrls, type SiteFiles } from "../src/metadata-routes";
 import { encodePath, sitemapFiles, xmlCdata, xmlChars, xmlEscape } from "../src/metadata-xml";
 import { compileRedirects } from "../src/redirects";
 import { compareRoutes, filePathToPattern } from "../src/router";
@@ -345,9 +345,11 @@ describe("the answers", () => {
     expect(parseXml(await (await two.match("/sitemap.xml")!(context)).text()).name).toBe("sitemapindex");
     expect(children(parseXml(await (await two.match("/sitemaps/2.xml")!(context)).text()), "url")).toHaveLength(1);
     expect((await two.match("/sitemaps/3.xml")!(context)).status).toBe(404);
-    expect(two.match("/sitemaps/0.xml")).toBeNull();
-    expect(two.match("/sitemaps/01.xml")).toBeNull();
-    expect(two.match("/sitemaps/x.xml")).toBeNull();
+    // every address of one segment under /sitemaps/ is the sitemap's: a 404, never a page's
+    for (const path of ["/sitemaps/0.xml", "/sitemaps/01.xml", "/sitemaps/x.xml", "/sitemaps/about"]) {
+      expect((await two.match(path)!(context)).status, path).toBe(404);
+    }
+    expect(two.match("/sitemaps/a/b")).toBeNull();
     const one = files([{ path: "/blog/a" }]);
     expect((await one.match("/sitemaps/1.xml")!(context)).status).toBe(404);
   });
@@ -380,6 +382,24 @@ describe("the answers", () => {
   });
 });
 
+describe("the policy table the front reads", () => {
+  test("in the router's order: a [slug], a catch-all or a page of pages/[lang]/ never comes before these addresses", () => {
+    const routes = pages("index.tsx", "[slug].tsx", "[...all].tsx", "a/[b].tsx", "docs/[x]/[y].tsx");
+    const site = siteFileRoutes({ routes, sitemap: defineSitemap({ origin: "https://example.com" }), robots: { rules: {} }, feeds: { origin: "https://example.com", feeds: [{ path: "/en/blog/feed.xml", title: "x", items: () => [] }] } });
+    expect(policyRoutes(routes, site.policies).map((r) => r.pattern)).toEqual([
+      "/",
+      "/en/blog/feed.xml",
+      "/robots.txt",
+      "/sitemap.xml",
+      "/:slug",
+      "/a/:b",
+      "/sitemaps/:part",
+      "/docs/:x/:y",
+      "/:all+",
+    ]);
+  });
+});
+
 describe("the build's checks", () => {
   const base = (more: Partial<SiteFiles>): SiteFiles => ({ routes: pages("index.tsx", "[slug].tsx", "docs/[...path].tsx"), ...more });
   const sitemap = defineSitemap({ origin: "https://example.com" });
@@ -400,7 +420,7 @@ describe("the build's checks", () => {
 
   test("a page written for the address fails the build", () => {
     expect(() => refuseSiteFileConflicts({ routes: pages("sitemap.xml.tsx"), sitemap }, none, none)).toThrow("/sitemap.xml is also the address of a page");
-    expect(() => refuseSiteFileConflicts({ routes: pages("sitemaps/[n].tsx"), sitemap }, none, none)).toThrow("/sitemaps/<n>.xml is also the address of a page (/sitemaps/:n)");
+    expect(() => refuseSiteFileConflicts({ routes: pages("sitemaps/[n].tsx"), sitemap }, none, none)).toThrow("every one of which is sitemap.ts's, is also the address of a page (/sitemaps/:n)");
     expect(() => refuseSiteFileConflicts({ routes: pages("sitemaps/3.xml.tsx"), sitemap }, none, none)).toThrow("is also the address of a page");
   });
 
