@@ -51,18 +51,25 @@ const GENERIC = new Set([
 ]);
 // written into css and html unescaped: nothing that can close a string, a rule or a tag
 const SAFE_NAME = /^[\p{L}\p{N}][\p{L}\p{N} _-]*$/u;
-const UNICODE_RANGE = /^U\+[0-9A-F?]{1,6}(-[0-9A-F]{1,6})?(\s*,\s*U\+[0-9A-F?]{1,6}(-[0-9A-F]{1,6})?)*$/i;
+// one range: U+0041, U+0000-00FF, or a wildcard U+4?? on its own - a wildcard
+// with a range, U+4??-4FF, is css the browser drops
+const RANGE_PART = /^U\+(?:([0-9A-F]{1,6})(?:-([0-9A-F]{1,6}))?|([0-9A-F]{0,5}\?{1,6}))$/i;
 const VARIABLE = /^--[A-Za-z][A-Za-z0-9-]*$/;
 
-// each range inside unicode and in order: U+FFFFFF and U+0100-00FF are dropped by the browser
-function rangeIsUnicode(range: string): boolean {
-  if (!UNICODE_RANGE.test(range.trim())) return false;
-  return range.split(",").every((part) => {
-    const [low, high] = part.trim().slice(2).split("-") as [string, string?];
-    const from = parseInt(low.replaceAll("?", "0"), 16);
-    const to = parseInt((high ?? low).replaceAll("?", "F"), 16);
-    return to <= 0x10ffff && from <= to;
-  });
+// each range inside unicode and in order, as code points: null where the browser would drop it
+export function unicodeRanges(range: string): [number, number][] | null {
+  const ranges: [number, number][] = [];
+  for (const part of range.split(",")) {
+    const m = RANGE_PART.exec(part.trim());
+    if (!m) return null;
+    const [, low, high, wild] = m;
+    if (wild && wild.length > 6) return null;
+    const from = parseInt(wild ? wild.replaceAll("?", "0") : low!, 16);
+    const to = parseInt(wild ? wild.replaceAll("?", "F") : (high ?? low)!, 16);
+    if (to > 0x10ffff || from > to) return null;
+    ranges.push([from, to]);
+  }
+  return ranges;
 }
 
 export const slugOf = (name: string): string =>
@@ -120,12 +127,12 @@ export function checkFont(d: FontDeclaration): void {
     if (typeof s.path !== "string" || s.path === "") throw new Error(`${where}: path is the file, relative to the app root`);
     checkWeight(s.weight, where);
     if (s.style !== undefined && s.style !== "normal" && s.style !== "italic") throw new Error(`${where}: style is "normal" or "italic"`);
-    if (s.unicodeRange !== undefined && (typeof s.unicodeRange !== "string" || !rangeIsUnicode(s.unicodeRange))) {
+    if (s.unicodeRange !== undefined && (typeof s.unicodeRange !== "string" || !unicodeRanges(s.unicodeRange))) {
       throw new Error(`${where}: unicodeRange is a list like "U+0000-00FF, U+0131"`);
     }
     if (s.preload !== undefined && typeof s.preload !== "boolean") throw new Error(`${where}: preload is true or false`);
   });
-  const faces = src.map((s) => `${String(s.weight ?? 400).trim().replace(/\s+/g, " ")}/${s.style ?? "normal"}/${s.unicodeRange?.replace(/\s+/g, "").toUpperCase() ?? ""}`);
+  const faces = src.map((s) => `${String(s.weight ?? 400).trim().replace(/\s+/g, " ")}/${s.style ?? "normal"}/${s.unicodeRange ? JSON.stringify(unicodeRanges(s.unicodeRange)) : ""}`);
   const twice = faces.findIndex((f, i) => faces.indexOf(f) !== i);
   if (twice >= 0) throw new Error(`${at} src[${twice}]: the same weight, style and unicodeRange as src[${faces.indexOf(faces[twice]!)}] - one file per face`);
   if (display !== undefined && !DISPLAYS.includes(display)) throw new Error(`${at}: display is one of ${DISPLAYS.join(", ")}`);
