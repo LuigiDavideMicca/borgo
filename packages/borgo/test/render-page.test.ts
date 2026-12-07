@@ -4,7 +4,9 @@ import { registerCsrf } from "../src/internal";
 import type { PageModule, Route } from "../src/router";
 import {
   DEV_INLINE_CLIENT,
+  NONCE_SLOT,
   createSecurity,
+  markShellScripts,
   prepareShell,
   renderPage,
   withCookies,
@@ -416,6 +418,117 @@ describe("renderPage: nonce and csp", () => {
   });
 });
 
+describe("renderPage: the scripts of index.html", () => {
+  const OWN =
+    "<!doctype html><html><head><title>Shell</title>" +
+    "<script>window.theme=localStorage.theme</script>" +
+    '<script type="application/ld+json">{"@type":"Thing"}</script></head>' +
+    '<body><div id="root"><!--app--></div><!--props-->' +
+    "<script>console.log(1)</script>" +
+    '<script type="module" src="/assets/client.js"></script></body></html>';
+  const nonces = (body: string) => [...body.matchAll(/<script\b[^>]*?\snonce="([^"]*)"/g)].map((m) => m[1]);
+  const scripts = (body: string) => body.match(/<script\b/g)?.length ?? 0;
+
+  test("every script of the shell carries the nonce the csp names", async () => {
+    const res = await render(opts({ shell: prepareShell(OWN, false) }));
+    const body = await res.text();
+    const csp = res.headers.get("Content-Security-Policy")!;
+    const named = csp.match(/'nonce-([^']+)'/)![1];
+    // four of the shell, one of the props
+    expect(scripts(body)).toBe(5);
+    expect(nonces(body)).toEqual([named, named, named, named, named]);
+    expect(body).toContain(`<script nonce="${named}">window.theme=localStorage.theme</script>`);
+    expect(body).toContain(`<script nonce="${named}">console.log(1)</script>`);
+    expect(body).not.toContain(NONCE_SLOT);
+  });
+
+  test("each render its own nonce, in the shell as in the header", async () => {
+    const o = opts({ shell: prepareShell(OWN, false) });
+    const first = await render(o);
+    const second = await render(o);
+    const a = nonces(await first.text());
+    const b = nonces(await second.text());
+    expect(new Set(a).size).toBe(1);
+    expect(new Set(b).size).toBe(1);
+    expect(a[0]).not.toBe(b[0]);
+    expect(second.headers.get("Content-Security-Policy")).toContain(`'nonce-${b[0]}'`);
+  });
+
+  test("a zero-js page and an islands page nonce the shell's scripts too", async () => {
+    for (const islands of [false, true]) {
+      const res = await render(opts({ shell: prepareShell(OWN, false) }), {
+        route: route({ hydrate: false }, { islands }),
+      });
+      const body = await res.text();
+      const named = res.headers.get("Content-Security-Policy")!.match(/'nonce-([^']+)'/)![1];
+      expect(nonces(body).length).toBe(scripts(body));
+      expect(new Set(nonces(body))).toEqual(new Set([named]));
+    }
+  });
+
+  test("the language data an i18n app writes carries the nonce too, on a hydrated page and an islands page", async () => {
+    const i18n = () => ({ lang: "it", version: "v1", messages: { a: "b" } });
+    for (const [module, islands] of [[{}, false], [{ hydrate: false }, true]] as const) {
+      const res = await render(opts({ shell: prepareShell(OWN, false), i18n }), { route: route(module, { islands }) });
+      const body = await res.text();
+      const named = res.headers.get("Content-Security-Policy")!.match(/'nonce-([^']+)'/)![1];
+      expect(body).toContain(`<script type="application/json" id="borgo-i18n" nonce="${named}">`);
+      expect(nonces(body).length).toBe(scripts(body));
+      expect(new Set(nonces(body))).toEqual(new Set([named]));
+    }
+  });
+
+  test("with no nonce to give, the shell comes out as it was written", async () => {
+    for (const o of [opts({ shell: prepareShell(OWN, false), security: null }), opts({ shell: prepareShell(OWN, true) }, true)]) {
+      const body = await (await render(o)).text();
+      expect(body).not.toContain("nonce=");
+      expect(body).not.toContain(NONCE_SLOT);
+      expect(body).toContain("<script>window.theme=localStorage.theme</script>");
+    }
+  });
+
+  test("a slot spelled in a title the page computed is text, never a nonce", async () => {
+    const res = await render(opts({ shell: prepareShell(OWN, false) }), {
+      route: route({ head: () => ({ title: `x<script${NONCE_SLOT}>` }) }),
+    });
+    const body = await res.text();
+    const named = res.headers.get("Content-Security-Policy")!.match(/'nonce-([^']+)'/)![1];
+    expect(body.split(named).length - 1).toBe(5);
+  });
+});
+
+describe("markShellScripts", () => {
+  const marked = (html: string) => markShellScripts(html).replaceAll(NONCE_SLOT, "|");
+
+  test("a script tag, any case, any attributes, is marked once", () => {
+    expect(marked('<SCRIPT defer src="/a.js"></SCRIPT><script>1</script>')).toBe('<SCRIPT| defer src="/a.js"></SCRIPT><script|>1</script>');
+  });
+
+  test("what only looks like a tag is left alone", () => {
+    expect(marked("<!-- <script>x</script> --><p>a</p>")).toBe("<!-- <script>x</script> --><p>a</p>");
+    expect(marked('<script>document.write("<script>y</" + "script>")</script>')).toBe(
+      '<script|>document.write("<script>y</" + "script>")</script>',
+    );
+    expect(marked("<title><script>t</script></title><textarea><script></textarea><style>a{}</style>")).toBe(
+      "<title><script>t</script></title><textarea><script></textarea><style>a{}</style>",
+    );
+    expect(marked("<scripts></scripts><noscripted>")).toBe("<scripts></scripts><noscripted>");
+  });
+
+  test("a > inside a quoted attribute does not end the tag", () => {
+    expect(marked('<script data-x="a>b">1</script>')).toBe('<script| data-x="a>b">1</script>');
+  });
+
+  test("a script that names a nonce of its own keeps it and gets no slot", () => {
+    expect(marked('<script nonce="mine">1</script>')).toBe('<script nonce="mine">1</script>');
+  });
+
+  test("an unterminated tag or comment is kept as written", () => {
+    expect(marked('<script data-x="a')).toBe('<script data-x="a');
+    expect(marked("<!-- <script>")).toBe("<!-- <script>");
+  });
+});
+
 describe("renderPage: head injection", () => {
   test("a page title replaces the shell's, and only in the document", async () => {
     const res = await render(opts(), { route: route({ head: { title: "Page Title" } }) });
@@ -465,7 +578,7 @@ describe("renderPage: hydrate=false and islands", () => {
   test("islands swap the client entry for the islands entry", async () => {
     const res = await render(opts(), { route: route({ hydrate: false }, { islands: true }) });
     const body = await res.text();
-    expect(body).toContain('<script type="module" src="/assets/islands-client.js"></script>');
+    expect(body).toContain('<script nonce="t1" type="module" src="/assets/islands-client.js"></script>');
     expect(body).not.toContain('src="/assets/client.js"');
     expect(body).not.toContain("window.__PROPS__");
   });
@@ -524,7 +637,7 @@ describe("prepareShell", () => {
     expect(s.head[1].startsWith("</head>")).toBe(true);
     expect(s.headNoTitle[0]).not.toContain("<title>");
     expect(s.endProps[0]).toBe("</div>");
-    expect(s.endProps[1].startsWith('<script type="module" src="/assets/client.js">')).toBe(true);
+    expect(s.endProps[1].startsWith(`<script${NONCE_SLOT} type="module" src="/assets/client.js">`)).toBe(true);
     expect(s.stateTail).toBe(';window.__BORGO_TITLE__="Shell"</script>');
   });
 
@@ -532,7 +645,7 @@ describe("prepareShell", () => {
     const s = prepareShell(SHELL, false);
     expect(s.zeroJsEnd.plain).toBe("</div></body></html>");
     expect(s.zeroJsEnd.islands).toBe(
-      '</div><script type="module" src="/assets/islands-client.js"></script></body></html>',
+      `</div><script${NONCE_SLOT} type="module" src="/assets/islands-client.js"></script></body></html>`,
     );
   });
 
@@ -611,7 +724,7 @@ describe("prepareShell", () => {
     const s = prepareShell(SHELL, false, HASHED);
     expect(s.zeroJsEnd.plain).toBe("</div></body></html>");
     expect(s.zeroJsEnd.islands).toBe(
-      '</div><script type="module" src="/assets/islands-client-p5d0n9ga.js"></script></body></html>',
+      `</div><script${NONCE_SLOT} type="module" src="/assets/islands-client-p5d0n9ga.js"></script></body></html>`,
     );
   });
 

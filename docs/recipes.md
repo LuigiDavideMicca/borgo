@@ -66,7 +66,7 @@ func main() {
 - **The job has to honour its context.** `jobs.Wait()` waits for as long as a run takes to notice that `ctx` ended; pass `ctx` to every query and outgoing call the job makes. The supervisor's stop grace covers the server's shutdown and the job's last run together.
 - **It runs in every instance.** With [more than one](more-than-one-instance.md), each has its own ticker and the job runs once per instance per interval. Make the job safe to run twice, or let the database decide who runs it — a row claimed in a transaction, an advisory lock.
 - **Under `borgo dev` it restarts with the binary**, on every Go change, and runs at once each time.
-- **It is not a queue.** Nothing is kept between runs, and work that must survive a restart belongs in a table the job reads.
+- **It is not a queue.** Nothing is kept between runs. Work that must survive a restart, be retried, or run once across instances belongs in [package `jobs`](jobs.md), a queue in Postgres.
 
 ## Password reset by mail
 
@@ -202,7 +202,7 @@ func newToken() (token, digest string, err error) {
 - **`Redeem` and `SetPassword` belong in one transaction** where the store has them: as written, a password that fails to save has still spent the link.
 - **A token is 32 random bytes, so SHA-256 is enough.** A password needs a slow hash because it can be guessed; a random token cannot, and a plain digest lets the row be found by it.
 - **A reset should end the sessions that came before it.** Record the moment in the cutoff your [`CheckSession`](auth-and-sessions.md#revoking-sessions) reads, as "log out everywhere" does: whoever knew the old password is otherwise still signed in.
-- **The mail is sent on the request here**, which makes a request for a real account slower than one for nobody, and that difference can be measured. Hand the send to a goroutine or a job once the reset matters to somebody.
+- **The mail is sent on the request here**, which makes a request for a real account slower than one for nobody, and that difference can be measured. Hand the send to a [job](jobs.md) once the reset matters to somebody: enqueued with the request's row, it is retried when the mail provider is down, and the answer takes the same time either way.
 - **Both routes are wrapped in `borgo.Limit`**, so borgogen leaves their types `unknown` and warns: [why](security.md#rate-limiting-a-route-borgolimit). The limit counts per instance.
 - **The page that opens the link** reads `token` from its URL in a loader and posts it back with the new password; `error.fields()` on the `ApiError` holds what `Validate` or the expired link said.
 

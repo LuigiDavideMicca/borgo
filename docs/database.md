@@ -321,6 +321,10 @@ func main() {
 
 Two instances booting at once may both try the same migration. SQLite lets one write at a time: the second waits for the first's lock, up to the five-second busy timeout, and then either finds the work done and the name recorded - failing on the `schema_migrations` primary key, or on the table that now exists - or gives up with `database is locked`. Either way it rolls back and exits, and restarted it finds the migration recorded and boots. With SQLite there is one machine and one file, so this is a rolling restart at most. With Postgres behind several instances, the cleaner shape is a migration step that runs once per deploy - the same binary with a flag that calls `db.Open` and exits - before the new instances start.
 
+## Tables borgo names
+
+borgo creates no table and runs no migration of its own. One package of the module needs a table: [package `jobs`](jobs.md), the background job queue, works on `borgo_jobs`, whose text is `jobs.Schema`. It is a migration of yours, copied into `db/migrations/` like any other, so that it is in the history the runner checks and a later borgo cannot change a table under you; `Start` refuses, naming `jobs.Schema`, when the table is not there. The queue is Postgres's: the runner above is SQLite's, and needs the adaptations its comment names before it applies a Postgres migration.
+
 ## Tests
 
 Test against a database the test owns: a file in `t.TempDir()`, not `:memory:`. An in-memory SQLite database belongs to one connection, and `database/sql` keeps a pool of them, so a second connection sees an empty database. The template's `db/migrate_test.go` does this, applying migrations from an `fstest.MapFS`.
