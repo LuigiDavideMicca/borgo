@@ -17,6 +17,8 @@ import {
   exportApiEnv,
   exportSummary,
   goGuard,
+  guarded404Reason,
+  guardedPageReason,
   notFoundProbe,
   fillPattern,
   freePorts,
@@ -35,6 +37,7 @@ import { buildDefine } from "../src/build";
 import { buildAssetIndex } from "../src/compress";
 import { matchRoute, type Route } from "../src/router";
 import { propsPathEnabled } from "../src/runtime";
+import { resolvePageMiddleware } from "../src/page-middleware";
 
 const route = (pattern: string, module: Record<string, unknown>, islands = false): Route =>
   ({ pattern, file: pattern + ".tsx", module, layouts: [], islands }) as unknown as Route;
@@ -66,7 +69,7 @@ describe("planExport", () => {
   // a static host runs no middleware, so a guarded page frozen into a file
   // would reach everyone the guard turns away - loader or not, prerender or not
   test("a page middleware.ts guards skips with the reason", () => {
-    const guarded = (p: string) => p === "/attach" || p === "/account";
+    const guarded = (p: string) => (p === "/attach" || p === "/account" ? { entry: p } : null);
     const { plans, skipped } = planExport(
       [
         route("/attach", { default: page }),
@@ -78,17 +81,77 @@ describe("planExport", () => {
     );
     expect(plans.map((p) => p.route.pattern)).toEqual(["/about"]);
     expect(skipped).toEqual([
-      { pattern: "/attach", reason: "guarded by middleware.ts - serve it with borgo start" },
-      { pattern: "/account", reason: "guarded by middleware.ts - serve it with borgo start" },
+      { pattern: "/attach", reason: guardedPageReason({ entry: "/attach" }) },
+      { pattern: "/account", reason: guardedPageReason({ entry: "/account" }) },
     ]);
   });
 
   test("a 404 page the guard can reach skips, and exports otherwise", () => {
     const notFound = route("/_404", { default: page });
-    const guarded = planExport([route("/about", { default: page })], notFound, () => false, true);
+    const guarded = planExport([route("/about", { default: page })], notFound, () => null, { entry: "/w/:slug" });
     expect(guarded.export404).toBe(false);
-    expect(guarded.skipped).toEqual([{ pattern: "404", reason: "guarded by middleware.ts - serve it with borgo start" }]);
-    expect(planExport([route("/about", { default: page })], notFound, () => false, false).export404).toBe(true);
+    expect(guarded.skipped).toEqual([{ pattern: "404", reason: guarded404Reason({ entry: "/w/:slug" }) }]);
+    expect(planExport([route("/about", { default: page })], notFound, () => null, null).export404).toBe(true);
+  });
+
+  // what the skip says is what happened and what to do: the matcher entry
+  // that did it, that a static host serves the file past the guard, and the
+  // way out - the case of a real app whose 404 read as "guarded by
+  // middleware.ts" with nothing on the page guarded at all
+  describe("the reason names the matcher and the way out", () => {
+    const routes = [
+      route("/", { default: page }),
+      route("/app", { default: page }),
+      route("/settings", { default: page }),
+      route("/w/:slug", { default: page, prerenderPaths: () => [] }),
+    ];
+    const notFound = route("/_404", { default: page });
+    const planWith = (matcher?: string[]) => {
+      const mw = resolvePageMiddleware({ middleware: () => undefined, ...(matcher ? { matcher } : {}) })!;
+      const patterns = routes.map((r) => r.pattern);
+      return planExport(routes, notFound, (p) => mw.guardOfRoute(p), mw.guardOfUnknown(patterns));
+    };
+    const reasonOf = (plan: ReturnType<typeof planExport>, pattern: string) =>
+      plan.skipped.find((s) => s.pattern === pattern)?.reason ?? "";
+
+    test("a page names the entry that guards it", () => {
+      const plan = planWith(["/app", "/settings", "/w/:slug/:path*"]);
+      expect(plan.plans.map((p) => p.route.pattern)).toEqual(["/"]);
+      expect(reasonOf(plan, "/app")).toBe(
+        'middleware.ts guards it, through the matcher entry "/app": a static host would serve the file to every visitor without running the guard - serve it with borgo start',
+      );
+      expect(reasonOf(plan, "/settings")).toContain('the matcher entry "/settings"');
+      expect(reasonOf(plan, "/w/:slug")).toContain('the matcher entry "/w/:slug/:path*"');
+    });
+
+    test("the 404 names the entry that reaches it, and what a static host does instead", () => {
+      const reason = reasonOf(planWith(["/app", "/settings", "/w/:slug/:path*"]), "404");
+      expect(reason).toBe(
+        "middleware.ts's matcher entry \"/w/:slug/:path*\" covers addresses that may have no page, or a loader that answers 404: " +
+          "borgo start runs the guard before the 404 page there, and a static host would serve 404.html without it. " +
+          "No 404.html is written, so the host's own not-found page answers every missing address - serve the app with borgo start to keep the guard",
+      );
+      expect(reason).not.toContain('"/app"');
+    });
+
+    test("a static entry with no page under it names the entry, and says it can go", () => {
+      const reason = reasonOf(planWith(["/app", "/billing"]), "404");
+      expect(reason).toStartWith(`middleware.ts's matcher names "/billing", and no page answers there: `);
+      expect(reason).toEndWith(', or take "/billing" out of the matcher');
+    });
+
+    test("no matcher says so, for a page and for the 404", () => {
+      const plan = planWith();
+      expect(plan.plans).toEqual([]);
+      expect(reasonOf(plan, "/")).toStartWith("middleware.ts has no matcher, so it guards every page: ");
+      expect(reasonOf(plan, "404")).toStartWith("middleware.ts has no matcher, so it guards every address");
+    });
+
+    test("a matcher of pages alone leaves the 404 exported", () => {
+      const plan = planWith(["/app", "/settings"]);
+      expect(plan.export404).toBe(true);
+      expect(reasonOf(plan, "404")).toBe("");
+    });
   });
 
   test("a loader without prerender skips with the reason", () => {
@@ -865,6 +928,7 @@ test("exportSite asks the go cover and renders the 404 at the probe", () => {
   expect(site).toContain("if (dynamic || !goGuarded(route.pattern)) return true;");
   expect(site).toContain("if (goGuarded?.(decode(path))) {");
   expect(site).toContain("if (export404 && goGuarded(probe)) {");
+  expect(site).toContain('skipped.push({ pattern: "404", reason: unread ? GO_GUARD_UNREAD : GO_GUARDED_404 });');
   expect(site).toContain("fetch(`${renderBase}${notFoundProbe(routes.map((r) => r.pattern))}`");
   expect(site).not.toContain("/__borgo-export-404-probe`");
 });

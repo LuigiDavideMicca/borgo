@@ -7,7 +7,7 @@ import { banner, c, fmtMs, g } from "./colors";
 import { inHiddenDirectory, isHiddenAsset } from "./compress";
 import { CSRF_FIELD } from "./index";
 import { CSRF_COOKIE } from "./internal";
-import { resolvePageMiddleware } from "./page-middleware";
+import { resolvePageMiddleware, type PageGuard } from "./page-middleware";
 import type { Route } from "./router";
 import { freePorts, frontTopology, goBinName, INTERNAL_KEY_HEADER, renderEnv, runBorgogen, withoutRenderEnv } from "./util";
 
@@ -74,14 +74,47 @@ export function notFoundProbe(patterns: string[]): string {
   return "/" + Array.from({ length: depth }, () => "__borgo-export-404-probe").join("/");
 }
 
+const quoted = (entry: string) => JSON.stringify(entry);
+
+export function guardedPageReason(guard: PageGuard): string {
+  const by =
+    "entry" in guard
+      ? `middleware.ts guards it, through the matcher entry ${quoted(guard.entry)}`
+      : "middleware.ts has no matcher, so it guards every page";
+  return `${by}: a static host would serve the file to every visitor without running the guard - serve it with borgo start`;
+}
+
+// the 404 page is not guarded itself: an address the guard covers and no
+// page answers meets the guard first, under borgo start, and 404.html alone
+// on a static host
+export function guarded404Reason(guard: PageGuard): string {
+  let by = "middleware.ts has no matcher, so it guards every address, those no page answers included";
+  let fix = "";
+  if ("entry" in guard && guard.entry.includes(":")) {
+    by = `middleware.ts's matcher entry ${quoted(guard.entry)} covers addresses that may have no page, or a loader that answers 404`;
+  } else if ("entry" in guard) {
+    by = `middleware.ts's matcher names ${quoted(guard.entry)}, and no page answers there`;
+    fix = `, or take ${quoted(guard.entry)} out of the matcher`;
+  }
+  return (
+    `${by}: borgo start runs the guard before the 404 page there, and a static host would serve 404.html without it. ` +
+    `No 404.html is written, so the host's own not-found page answers every missing address - serve the app with borgo start to keep the guard${fix}`
+  );
+}
+
+export const GO_GUARDED_PAGE = "guarded by api/middleware.go - a static host would serve the file without running it; serve it with borgo start";
+export const GO_GUARDED_404 =
+  "api/middleware.go's Matcher covers addresses no page answers: borgo start runs it before the 404 page there, and a static host would serve 404.html without it. " +
+  "No 404.html is written, so the host's own not-found page answers every missing address - serve the app with borgo start to keep the guard";
+
 // a _404 page exports as 404.html even when no regular page is exportable
-// guarded: whether middleware.ts can run for a page of the pattern;
-// guarded404: whether it can run for a path no page answers
+// guarded: what puts a page of the pattern behind middleware.ts, if anything;
+// guarded404: what puts a path no page answers behind it
 export function planExport(
   routes: Route[],
   notFound: Route | null = null,
-  guarded: (pattern: string) => boolean = () => false,
-  guarded404 = false,
+  guarded: (pattern: string) => PageGuard | null = () => null,
+  guarded404: PageGuard | null = null,
 ): ExportPlan {
   const plan: ExportPlan = { plans: [], skipped: [], needApi: false, export404: false };
   for (const route of routes) {
@@ -89,8 +122,9 @@ export function planExport(
     const dynamic = route.pattern.includes(":");
     // a static host runs no middleware: the frozen copy would be served to
     // everyone the guard was there to turn away
-    if (guarded(route.pattern)) {
-      plan.skipped.push({ pattern: route.pattern, reason: "guarded by middleware.ts - serve it with borgo start" });
+    const guard = guarded(route.pattern);
+    if (guard) {
+      plan.skipped.push({ pattern: route.pattern, reason: guardedPageReason(guard) });
       continue;
     }
     // a page that asked to be re-rendered on a clock or on invalidation is
@@ -122,7 +156,7 @@ export function planExport(
   }
   const notFoundModule = notFound?.module as ExportModule | undefined;
   if (notFoundModule && guarded404) {
-    plan.skipped.push({ pattern: "404", reason: "guarded by middleware.ts - serve it with borgo start" });
+    plan.skipped.push({ pattern: "404", reason: guarded404Reason(guarded404) });
   } else if (notFoundModule) {
     const loads = Boolean(notFoundModule.loader) || notFound!.layouts.some((layout) => layout.loader);
     plan.export404 = !loads || notFoundModule.prerender === true;
@@ -350,16 +384,15 @@ export async function exportSite(): Promise<number> {
   const planned = planExport(
     routes,
     notFound,
-    (pattern) => pageMw?.guardsRoute(pattern) ?? false,
-    pageMw?.guardsUnknown(routes.map((r) => r.pattern)) ?? false,
+    (pattern) => pageMw?.guardOfRoute(pattern) ?? null,
+    pageMw?.guardOfUnknown(routes.map((r) => r.pattern)) ?? null,
   );
   const { skipped, needApi } = planned;
   let { plans, export404 } = planned;
   const cover = existsSync(".borgo/middleware.json") ? readFileSync(".borgo/middleware.json", "utf8") : null;
   const goGuarded = goGuard(cover);
-  const goReason = cover?.includes('"covers":"unknown"')
-    ? GO_GUARD_UNREAD
-    : "guarded by api/middleware.go - serve it with borgo start";
+  const unread = cover?.includes('"covers":"unknown"');
+  const goReason = unread ? GO_GUARD_UNREAD : GO_GUARDED_PAGE;
   const decode = (path: string) => {
     try {
       return decodeURIComponent(path);
@@ -376,7 +409,7 @@ export async function exportSite(): Promise<number> {
     const probe = notFoundProbe(routes.map((r) => r.pattern));
     if (export404 && goGuarded(probe)) {
       export404 = false;
-      skipped.push({ pattern: "404", reason: goReason });
+      skipped.push({ pattern: "404", reason: unread ? GO_GUARD_UNREAD : GO_GUARDED_404 });
     }
   }
 
