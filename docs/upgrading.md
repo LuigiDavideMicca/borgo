@@ -18,7 +18,7 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 ## 1.3
 
-A minor under the [stability policy](api-stability.md). It adds [package `jobs`](jobs.md), a background job queue on Postgres, provisional, which changes nothing for an app that does not import it, and [the visitor's country](middleware-and-authorization.md#the-visitors-country), which is `""` everywhere until a source is configured, and [`BORGO_NOINDEX`](recipes.md#a-staging-copy-of-the-app) for a copy search engines are not to list, which does nothing unset; and [`borgo font`](fonts.md#downloading-a-font), a command that downloads a font into the app when you run it - a build still fetches nothing. It raises the three floors, which every machine and image that builds an app has to meet; three things a deployment can notice without asking for it, seven a build can, and one `borgo dev` does differently:
+A minor under the [stability policy](api-stability.md). It adds [package `jobs`](jobs.md), a background job queue on Postgres, provisional, which changes nothing for an app that does not import it, and [the visitor's country](middleware-and-authorization.md#the-visitors-country), which is `""` everywhere until a source is configured, and [`BORGO_NOINDEX`](recipes.md#a-staging-copy-of-the-app) for a copy search engines are not to list, which does nothing unset; and [`borgo font`](fonts.md#downloading-a-font), a command that downloads a font into the app when you run it - a build still fetches nothing. It raises the three floors, which every machine and image that builds an app has to meet; three things a deployment can notice without asking for it, eight a build can, and one `borgo dev` does differently:
 
 ### The floors move to Bun 1.4.5, Go 1.27.4 and React 19.3
 
@@ -83,6 +83,14 @@ What to check: `ls sitemap.ts robots.ts feeds.ts`. Without the files nothing cha
 An app with a folder named `images/` at its root - borgo did not read one before 1.3 - has every `.jpg`, `.jpeg`, `.png`, `.webp` and `.avif` in it made by `borgo build`, `borgo dev` and `borgo export` into [the sizes `<Image>` shows](images.md), about thirty files per image in `public/assets`, with [sharp](images.md#the-encoder) as a dev dependency. Without sharp the build warns and goes on; with it, a file of the folder that is not a still image of its kind, larger than 100 million pixels or 50 MiB, or a symbolic link, stops the build by name. An image imported from a page was refused by the build before 1.3, beside its page or anywhere else; it is still refused anywhere but `images/`, now with a message saying where it goes.
 
 What to check: `ls images/ images.ts`. Without the folder nothing changes. With one the app keeps for another purpose, move it, or expect the warning and, once sharp is installed, its files published under `/assets/`. An `images.ts` at the root is read by the build as well, for [the widths and the qualities](images.md#the-widths-and-the-qualities): one that does not export `images = defineImages(...)` stops the build, so a file of that name the app keeps for something else is renamed. A Dockerfile from a template before 1.3 copies `.borgo` into the runtime image, and with it the build's cache of sizes, files that are already in `public/assets`: add `&& rm -rf /out/.borgo/cache` after the copy, as the 1.3 templates do.
+
+### A page's `card` export is read
+
+A page that exports something named `card` - borgo did not read the name before 1.3 - has it taken as [its social card](social-cards.md): it must be made with `defineCard`, or the boot refuses naming the page, and it is taken out of the browser's bundle with `loader`. A page that exported a component called `card` for another page to import renames it.
+
+With one such page, `/og.png` and every address under `/og/` are the cards': the render service answers them ahead of the router, and the boot refuses a page, a file of `public/` or a redirect without `override` there. Drawing them needs `satori` and `@resvg/resvg-wasm` in the app's `dependencies`; without them the boot says so.
+
+What to check: `grep -rlE "export (const|function) card" pages/`. Without a card nothing changes: no address is taken and no meta is written.
 
 ### A context built by hand needs `t` and `country`
 

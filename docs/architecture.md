@@ -103,6 +103,7 @@ And the render service's, behind it:
     +-- POST /__borgo/dev/css  dev only: recompile the css in place
     +-- /__borgo/routes .... which pages may be shared, and under which tags
     +-- /healthz ........... this process alone, for the front's probe
+    +-- /og.png, /og/*.png . a page's social card, drawn as nobody
     |
     +-- POST + a page with an action ..... form action
     +-- GET|HEAD + ?__borgo=props ........ loader data as json

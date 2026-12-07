@@ -27,7 +27,17 @@
   },
   "peerDependencies": {
     "react": "^19.3.0",
-    "react-dom": "^19.3.0"
+    "react-dom": "^19.3.0",
+    "@resvg/resvg-wasm": "^2.6.2",
+    "satori": ">=0.64.0"
+  },
+  "peerDependenciesMeta": {
+    "@resvg/resvg-wasm": {
+      "optional": true
+    },
+    "satori": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@types/bun": "^1.4.5",
