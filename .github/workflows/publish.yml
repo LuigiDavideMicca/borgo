@@ -3,9 +3,8 @@ name: publish
 # npm trusted publishing (oidc): no tokens, provenance attached. both
 # packages publish from the borgo release tag, borgo first so a scaffold
 # of create-borgo can always resolve the borgo-framework of its version.
+# Run by hand only: never add a release, tag or push trigger.
 on:
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
       tag:
@@ -18,14 +17,11 @@ permissions:
 
 jobs:
   publish:
-    # only the plain vX.Y.Z tag: the create-borgo-v* releases of 1.2 and
-    # earlier are not published again
-    if: github.event_name == 'workflow_dispatch' || !startsWith(github.event.release.tag_name, 'create-borgo')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          ref: ${{ inputs.tag }}
 
       - uses: actions/setup-node@v6
         with:
@@ -38,7 +34,7 @@ jobs:
       # would publish the wrong bits, so it fails loudly before npm is touched
       - name: package versions match the tag
         run: |
-          tag="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.release.tag_name }}"
+          tag="${{ inputs.tag }}"
           version="${tag#v}"
           for pkg in packages/borgo packages/create-borgo; do
             actual="$(node -p "require('./$pkg/package.json').version")"

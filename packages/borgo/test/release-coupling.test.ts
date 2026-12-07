@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compileCss } from "../src/build";
@@ -123,5 +123,41 @@ describe("the tailwind path and the version that ships it", () => {
       // would freeze every scaffold on whatever was current when it was typed
       expect(raw).toContain('"borgo-framework": "{{version}}"');
     }
+  });
+});
+
+function workflowTriggers(yaml: string): string[] {
+  const lines = yaml.split(/\r?\n/);
+  const start = lines.findIndex((line) => /^"?on"?:/.test(line));
+  if (start < 0) return [];
+  const inline = lines[start].replace(/^"?on"?:\s*/, "").replace(/#.*/, "").trim();
+  if (inline) return inline.replace(/[[\]]/g, "").split(",").map((s) => s.trim()).filter(Boolean);
+  const keys: string[] = [];
+  for (const line of lines.slice(start + 1)) {
+    if (/^\S/.test(line)) break;
+    const key = line.match(/^ {2}([\w-]+):/);
+    if (key) keys.push(key[1]);
+  }
+  return keys;
+}
+
+describe("npm publishing", () => {
+  test("only a workflow run by hand publishes to npm", () => {
+    const dir = join(repo, ".github/workflows");
+    const publishing = readdirSync(dir)
+      .filter((name) => /\.ya?ml$/.test(name))
+      .map((name) => ({ name, yaml: readFileSync(join(dir, name), "utf8") }))
+      .filter(({ yaml }) => /\b(npm|bun|pnpm|yarn)\s+publish\b/.test(yaml));
+    // an empty list would pass the loop below by reading nothing
+    expect(publishing.map(({ name }) => name)).toEqual(["publish.yml"]);
+    for (const { yaml } of publishing) expect(workflowTriggers(yaml)).toEqual(["workflow_dispatch"]);
+  });
+
+  test("workflowTriggers reads both forms of on:", () => {
+    expect(workflowTriggers("on:\n  release:\n    types: [published]\n  workflow_dispatch:\njobs:\n")).toEqual([
+      "release",
+      "workflow_dispatch",
+    ]);
+    expect(workflowTriggers("on: [push, workflow_dispatch]\n")).toEqual(["push", "workflow_dispatch"]);
   });
 });
