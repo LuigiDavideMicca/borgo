@@ -228,7 +228,7 @@ export function versionAtLeast(version: string, min: string): boolean {
 // releases apart, and 1.4 honours pathToFileURL's `windows` option that 1.3
 // ignored, which is a hand-rolled branch this codebase no longer carries
 const MIN_BUN = "1.4.0";
-const MIN_GO = "1.27";
+const MIN_GO = "1.27.4";
 // enough for node_modules, a go build cache and the emitted bundle
 const MIN_FREE_BYTES = 512 * 1024 * 1024;
 
@@ -549,7 +549,9 @@ export function checkPlaywright(d: DoctorEnv): Check | null {
 export function checkGo(d: DoctorEnv): Check {
   const name = "go";
   const found = d.which("go");
-  const required = d.readFile("go.mod")?.match(/^go\s+(\d+(?:\.\d+){0,2})/m)?.[1] ?? MIN_GO;
+  // as with bun, a go.mod below borgo's floor does not lower it
+  const declared = d.readFile("go.mod")?.match(/^go\s+(\d+(?:\.\d+){0,2})/m)?.[1];
+  const required = declared && versionAtLeast(declared, MIN_GO) ? declared : MIN_GO;
   if (!found) {
     return { name, ok: false, detail: "not found on PATH", fix: `install go >= ${required}: https://go.dev/dl` };
   }

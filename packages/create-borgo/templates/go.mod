@@ -4,4 +4,4 @@
 // repository root stops at a directory that has a go.mod of its own.
 module github.com/LuigiDavideMicca/borgo/packages/create-borgo/templates
 
-go 1.27.0
+go 1.27.4
