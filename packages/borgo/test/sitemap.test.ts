@@ -387,17 +387,18 @@ describe("the answers", () => {
 });
 
 describe("the policy table the front reads", () => {
-  test("in the router's order: a [slug], a catch-all or a page of pages/[lang]/ never comes before these addresses", () => {
-    const routes = pages("index.tsx", "[slug].tsx", "[...all].tsx", "a/[b].tsx", "docs/[x]/[y].tsx");
+  test("these addresses first, as the render service answers them before its router: no page that could match one comes before it", () => {
+    const routes = pages("index.tsx", "[slug].tsx", "[...all].tsx", "a/[b].tsx", "docs/[x]/[y].tsx", "[x]/1.xml.tsx");
     const site = siteFileRoutes({ routes, sitemap: defineSitemap({ origin: "https://example.com" }), robots: { rules: {} }, feeds: { origin: "https://example.com", feeds: [{ path: "/en/blog/feed.xml", title: "x", items: () => [] }] } });
     expect(policyRoutes(routes, site.policies).map((r) => r.pattern)).toEqual([
-      "/",
-      "/en/blog/feed.xml",
       "/robots.txt",
       "/sitemap.xml",
-      "/:slug",
-      "/a/:b",
       "/sitemaps/:part",
+      "/en/blog/feed.xml",
+      "/",
+      "/:slug",
+      "/:x/1.xml",
+      "/a/:b",
       "/docs/:x/:y",
       "/:all+",
     ]);

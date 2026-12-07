@@ -370,11 +370,11 @@ export function siteFileRoutes(files: SiteFiles, limits = SITEMAP_LIMITS): SiteF
   };
 }
 
-// the policy table the go front reads: the pages and these addresses in the
-// router's order. The front takes the first entry a path matches, and these
-// appended after a [slug] or a catch-all were cached under that page's policy
+// the policy table the go front reads: these addresses first, as the render
+// service answers them ahead of its router. The front takes the first entry a
+// path matches, and a page that could match one decided its policy otherwise
 export function policyRoutes<R extends { pattern: string }, S extends { pattern: string }>(routes: readonly R[], siteFiles: readonly S[]): Array<R | S> {
-  return [...routes, ...siteFiles].sort((a, b) => compareRoutes(a.pattern, b.pattern));
+  return [...siteFiles, ...routes];
 }
 
 // every address these files answer at, for the build's checks: the
