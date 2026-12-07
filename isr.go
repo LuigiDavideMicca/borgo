@@ -69,6 +69,9 @@ type isrPolicy struct {
 	// shared copy is kept for each, and a visitor is served the one their
 	// browser asks for. Empty: one copy for everybody
 	languages []string
+	// the answer does not depend on the Host asked (a social card, drawn at
+	// its page's origin): one copy for every host
+	anyHost bool
 }
 
 type policyEntry struct {
@@ -91,6 +94,7 @@ func parsePolicyTable(raw []byte) (boot string, entries []policyEntry, err error
 			Seconds   json.RawMessage `json:"seconds"`
 			Tags      []string        `json:"tags"`
 			Languages []string        `json:"languages"`
+			AnyHost   bool            `json:"anyHost"`
 		} `json:"routes"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
@@ -118,6 +122,7 @@ func parsePolicyTable(raw []byte) (boot string, entries []policyEntry, err error
 				}
 			}
 			e.policy.languages = policyLanguages(r.Languages)
+			e.policy.anyHost = r.AnyHost
 		}
 		entries = append(entries, e)
 	}
@@ -680,14 +685,18 @@ func keyLanguage(key string) string {
 	return language
 }
 
-// cacheKey is the identity of a shared copy: scheme, host, path, query.
-func cacheKey(r *http.Request) string {
+// cacheKey is the identity of a shared copy: scheme, host, path, query; the
+// path and query alone for an answer no host changes.
+func cacheKey(r *http.Request, anyHost bool) string {
 	// the scheme too: a page that builds its public url from it rendered once
 	// for http and was served to https visitors (found by hunt 3)
 	scheme := requestScheme(r)
 	// the path as written, in its one spelling: decoded, an escaped "?" would
 	// read as the start of the query and share a key with it
 	key := scheme + "://" + cacheHost(r.Host, scheme) + keyHostSep + canonicalPath(r.URL.EscapedPath())
+	if anyHost {
+		key = keyHostSep + canonicalPath(r.URL.EscapedPath())
+	}
 	if r.URL.RawQuery != "" {
 		key += "?" + r.URL.RawQuery
 	}
@@ -974,7 +983,7 @@ func (i *isr) handle(w http.ResponseWriter, r *http.Request, policy *isrPolicy) 
 	// a page kept in more than one language: the copy is chosen by what the
 	// browser asks for, among the languages the page declared and no others
 	language := negotiateLanguage(r.Header.Get("Accept-Language"), policy.languages)
-	key := languageKey(cacheKey(r), language)
+	key := languageKey(cacheKey(r, policy.anyHost), language)
 	sayLanguage(w.Header(), language)
 	now := i.now()
 

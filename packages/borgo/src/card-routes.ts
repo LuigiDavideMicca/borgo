@@ -27,7 +27,8 @@ export type CardWiring = {
 
 export type CardRoutes = {
   any: boolean;
-  policies: Array<{ pattern: string; module: { revalidate?: unknown; tags?: unknown } }>;
+  // anyHost: a card is drawn at its page's origin, whatever Host asked
+  policies: Array<{ pattern: string; module: { revalidate?: unknown; tags?: unknown }; anyHost: true }>;
   // the head of a document, with its card's metas when it has one
   head(route: Route, pathname: string, head: Head, props: Record<string, unknown>, context: Omit<HeadContext, "layouts">, params: RouteParamValues): Head;
   // the page a card address names, or why there is none
@@ -89,7 +90,7 @@ export function cardRoutes(w: CardWiring): CardRoutes {
       : page.revalidate !== undefined
         ? { revalidate: page.revalidate, tags: card.tags ?? page.tags }
         : { revalidate: CARD_REVALIDATE, tags: card.tags };
-    for (const pattern of cardPatterns(route.pattern)) policies.push({ pattern, module });
+    for (const pattern of cardPatterns(route.pattern)) policies.push({ pattern, module, anyHost: true });
   }
 
   const decoded = (path: string) => {

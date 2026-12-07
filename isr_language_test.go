@@ -212,14 +212,14 @@ func TestCacheHostDropsEveryControlByte(t *testing.T) {
 	// so no host can spell the language of a copy
 	r := httptest.NewRequest("GET", "/about", nil)
 	r.Host = "app.test\x01it"
-	if got := keyLanguage(cacheKey(r)); got != "" {
+	if got := keyLanguage(cacheKey(r, false)); got != "" {
 		t.Errorf("a host chose a language: %q", got)
 	}
 }
 
 func TestLanguageKeyKeepsThePathWhereItIsRead(t *testing.T) {
 	r, _ := http.NewRequest("GET", "http://app.test/docs/intro?x=1", nil)
-	plain := cacheKey(r)
+	plain := cacheKey(r, false)
 	in := languageKey(plain, "it")
 	if in == plain || keyLanguage(in) != "it" || keyLanguage(plain) != "" {
 		t.Fatalf("keys: %q %q", plain, in)
@@ -235,7 +235,7 @@ func TestLanguageKeyKeepsThePathWhereItIsRead(t *testing.T) {
 	}
 	// two hosts and two languages are four copies
 	other, _ := http.NewRequest("GET", "http://other.test/docs/intro?x=1", nil)
-	seen := map[string]bool{in: true, languageKey(plain, "en"): true, languageKey(cacheKey(other), "it"): true, plain: true}
+	seen := map[string]bool{in: true, languageKey(plain, "en"): true, languageKey(cacheKey(other, false), "it"): true, plain: true}
 	if len(seen) != 4 {
 		t.Errorf("keys collide: %d distinct of 4", len(seen))
 	}

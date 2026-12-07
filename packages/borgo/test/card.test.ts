@@ -218,10 +218,10 @@ describe("cardRoutes", () => {
   test("a card is cached under its own policy, else its page's, else an hour", () => {
     const policies = (module: Record<string, unknown>) => cardRoutes(wiring([route("blog/[slug].tsx", module)])).policies;
     expect(policies({ card: card({ origin, revalidate: 60, tags: ["posts"] }), revalidate: "manual", tags: ["x"] })).toEqual([
-      { pattern: "/og/blog/:slug", module: { revalidate: 60, tags: ["posts"] } },
+      { pattern: "/og/blog/:slug", module: { revalidate: 60, tags: ["posts"] }, anyHost: true },
     ]);
-    expect(policies({ card: card({ origin }), revalidate: "manual", tags: ["x"] })).toEqual([{ pattern: "/og/blog/:slug", module: { revalidate: "manual", tags: ["x"] } }]);
-    expect(policies({ card: card({ origin }) })).toEqual([{ pattern: "/og/blog/:slug", module: { revalidate: 3600, tags: undefined } }]);
+    expect(policies({ card: card({ origin }), revalidate: "manual", tags: ["x"] })).toEqual([{ pattern: "/og/blog/:slug", module: { revalidate: "manual", tags: ["x"] }, anyHost: true }]);
+    expect(policies({ card: card({ origin }) })).toEqual([{ pattern: "/og/blog/:slug", module: { revalidate: 3600, tags: undefined }, anyHost: true }]);
   });
 });
 

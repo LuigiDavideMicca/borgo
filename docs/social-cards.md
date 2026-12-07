@@ -104,7 +104,7 @@ At `/og.png` for `/`, and at `/og` and the page's path and `.png` for any other:
 
 The card is drawn **as nobody**: the page's loader runs on a request of its own, at the card's origin, with no cookie, no session, no country and nothing else of whoever asked - not even the `Host` it was asked under. A page whose loader answers that request with a redirect or a 404 - a page only a signed-in user sees - has no card: its address is a `404`.
 
-The go front caches a card as it caches a page: under the card's `revalidate` and `tags`, the page's when the card has none, and an hour when neither has. `borgo.RevalidateTag` and `borgo.Revalidate("/og/blog/*")` drop them. In development every card is drawn on every request.
+The go front caches a card as it caches a page: under the card's `revalidate` and `tags`, the page's when the card has none, and an hour when neither has. Unlike a page's, a card's copy is one for every `Host` it is asked under, since nothing of the `Host` reaches the drawing. `borgo.RevalidateTag` and `borgo.Revalidate("/og/blog/*")` drop them. In development every card is drawn on every request.
 
 ## Guards
 
@@ -124,6 +124,5 @@ A page of `pages/[lang]/` has a card per language at its address in that languag
 - **A card's address does not change with its content.** Platforms keep a card they fetched for days, by its address; a card redrawn after `RevalidateTag` reaches them when their copy expires, or when they are asked to fetch it again.
 - **One card per page.** `twitter:image` is the same image; a page that wants another writes `og:image`, `twitter:card` or `twitter:image` in its own `head`, and borgo's metas step aside for each it finds.
 - **A card draws what its loader accepts.** A `[slug]` or catch-all page whose loader answers any address - echoing the slug into a title - has a card for any address too, drawn with that text on the site's own domain. Answer `notFound()` for what the page does not know. A loader that reads `07`, `7.0` and `7` as one id has a card at each, each a copy of its own in the cache: refuse the other spellings.
-- **One copy per host.** The front keeps a copy per `Host` a card is asked under, as it does for a page, though the card is the same; a client that names many hosts has it drawn for each.
 - **The cache holds 512 copies**, cards and pages together; a site with more cards than that draws the least recent again.
 - **No animated images, no video**; an SVG of `public/` is drawn as resvg draws it, external references left out.
