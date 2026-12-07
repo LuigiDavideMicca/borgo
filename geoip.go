@@ -26,6 +26,9 @@ const (
 	// how deep a value may nest before the file is called malformed: a
 	// country record is three levels deep
 	mmdbMaxDepth = 32
+	// what the metadata may decode to, counted per value: a pointer may name
+	// a map already decoded, so a few hundred bytes can describe millions
+	mmdbMetadataValues = 10000
 )
 
 const (
@@ -67,7 +70,8 @@ func parseMmdb(file []byte) (*mmdb, error) {
 	}
 	markerAt := from + at
 	meta := file[markerAt+len(mmdbMetadataMarker):]
-	value, _, err := mmdbDecode(meta, 0, 0)
+	budget := mmdbMetadataValues
+	value, _, err := mmdbDecode(meta, 0, 0, &budget)
 	if err != nil {
 		return nil, fmt.Errorf("metadata: %w", err)
 	}
@@ -325,7 +329,10 @@ func mmdbSkip(data []byte, offset, depth int) (int, error) {
 // mmdbDecode is the whole value at offset, for the metadata: maps, arrays,
 // strings, unsigned integers as uint64 and booleans; anything else is kept
 // as its bytes.
-func mmdbDecode(data []byte, offset, depth int) (any, int, error) {
+func mmdbDecode(data []byte, offset, depth int, budget *int) (any, int, error) {
+	if *budget--; *budget < 0 {
+		return nil, 0, errors.New("metadata decodes to too many values")
+	}
 	if depth > mmdbMaxDepth || offset < 0 || offset >= len(data) {
 		return nil, 0, errMmdbMalformed
 	}
@@ -334,7 +341,7 @@ func mmdbDecode(data []byte, offset, depth int) (any, int, error) {
 		if err != nil || target >= len(data) || data[target]>>5 == mmdbPointer {
 			return nil, 0, errMmdbMalformed
 		}
-		value, _, err := mmdbDecode(data, target, depth+1)
+		value, _, err := mmdbDecode(data, target, depth+1, budget)
 		return value, next, err
 	}
 	typ, size, next, err := mmdbControl(data, offset)
@@ -348,7 +355,7 @@ func mmdbDecode(data []byte, offset, depth int) (any, int, error) {
 		}
 		m := make(map[string]any, size)
 		for range size {
-			key, after, err := mmdbDecode(data, next, depth+1)
+			key, after, err := mmdbDecode(data, next, depth+1, budget)
 			if err != nil {
 				return nil, 0, err
 			}
@@ -356,7 +363,7 @@ func mmdbDecode(data []byte, offset, depth int) (any, int, error) {
 			if !ok {
 				return nil, 0, errMmdbMalformed
 			}
-			if m[name], next, err = mmdbDecode(data, after, depth+1); err != nil {
+			if m[name], next, err = mmdbDecode(data, after, depth+1, budget); err != nil {
 				return nil, 0, err
 			}
 		}
@@ -368,7 +375,7 @@ func mmdbDecode(data []byte, offset, depth int) (any, int, error) {
 		list := make([]any, 0, size)
 		for range size {
 			var item any
-			if item, next, err = mmdbDecode(data, next, depth+1); err != nil {
+			if item, next, err = mmdbDecode(data, next, depth+1, budget); err != nil {
 				return nil, 0, err
 			}
 			list = append(list, item)

@@ -181,3 +181,38 @@ func TestTheDatabaseIsReadAgainWhenTheFileChanges(t *testing.T) {
 		t.Errorf("the log names an address or a country: %s", buf.String())
 	}
 }
+
+// a chain of maps whose every value points at the next: a few hundred bytes
+// that decode to fan^levels values (found by the verifier of this feature)
+func metadataBomb(levels, fan int) []byte {
+	entry := 4
+	mapLen := 1 + fan*entry
+	var meta []byte
+	for lvl := range levels {
+		if lvl == levels-1 {
+			meta = append(meta, 0x41, 'z')
+			break
+		}
+		meta = append(meta, byte(mmdbMap<<5|fan))
+		next := (lvl + 1) * mapLen
+		for k := range fan {
+			meta = append(meta, 0x41, byte('a'+k), byte(0x20|(next>>8)&7), byte(next))
+		}
+	}
+	return append(append(make([]byte, 64), mmdbMetadataMarker...), meta...)
+}
+
+func TestMetadataThatMultipliesIsRefused(t *testing.T) {
+	for _, c := range []struct{ levels, fan int }{{10, 8}, {16, 10}} {
+		done := make(chan error, 1)
+		go func() { _, err := parseMmdb(metadataBomb(c.levels, c.fan)); done <- err }()
+		select {
+		case err := <-done:
+			if err == nil || !strings.Contains(err.Error(), "too many values") {
+				t.Errorf("levels %d fan %d: %v", c.levels, c.fan, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("levels %d fan %d: still decoding after 5s", c.levels, c.fan)
+		}
+	}
+}
