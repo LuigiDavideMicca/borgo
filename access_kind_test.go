@@ -174,8 +174,7 @@ func TestAnAPIServedAloneSaysWhatEachRequestWas(t *testing.T) {
 }
 
 // The runtime's note of a page it showed is answered by the front alone:
-// no render, nothing cached on the way, and a 404 for an address that is
-// no page, so a forged note for one is not counted as a view
+// no render and nothing cached on the way, for any address a page could be
 func TestAViewNoteIsAnsweredWithoutARender(t *testing.T) {
 	buf := captured(t)
 	var renders int32
@@ -193,8 +192,8 @@ func TestAViewNoteIsAnsweredWithoutARender(t *testing.T) {
 		{"GET", "/blog/x?__borgo=view", http.StatusNoContent, kindView, false},
 		{"HEAD", "/blog/x?__borgo=view", http.StatusNoContent, kindView, false},
 		{"GET", "/en/blog/x?__borgo=view&from=nav", http.StatusNoContent, kindView, false},
-		{"GET", "/no-such-page?__borgo=view", http.StatusNotFound, kindView, false},
-		{"GET", "/old?__borgo=view", http.StatusNotFound, kindView, false},
+		{"GET", "/no-such-page?__borgo=view", http.StatusNoContent, kindView, false},
+		{"GET", "/old?__borgo=view", http.StatusNoContent, kindView, false},
 		{"GET", "/api/hello?__borgo=view", http.StatusOK, kindAPI, false},
 		{"POST", "/blog/x?__borgo=view", http.StatusOK, kindAction, true},
 		{"GET", "/blog/x?__borgo=props&__borgo=view", http.StatusOK, kindProps, true},

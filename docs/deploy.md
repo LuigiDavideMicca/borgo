@@ -392,7 +392,7 @@ Two switches, both off unless set:
   | `document` | a `GET` or `HEAD` of a page's address: the page, a copy from the cache, a not-found page, or whatever the app's middleware answered in its place |
   | `props` | the client runtime asking for a page's data, `?__borgo=props`, to navigate to it |
   | `prefetch` | the same asked ahead of a click that may not come - a link hovered, focused or touched, marked `X-Borgo-Prefetch: 1` - or a document the browser fetched ahead on its own, `Sec-Purpose: prefetch` |
-  | `view` | the client runtime's note that it put a page on screen at a new address, `GET /page?__borgo=view`; answered `204` by the front with nothing rendered, `404` for an address that is no page |
+  | `view` | the client runtime's note that it put a page on screen at a new address, `GET /page?__borgo=view`; answered `204` by the front with nothing rendered, for any address a page could be at - a rewrite of `middleware.ts` shows a page where the table of pages has none, so the front does not check |
   | `action` | any other method to a page's address: a form, sent in place or by the browser |
   | `api` | anything under `/api`, and every request of an api served alone |
   | `websocket` | `/ws`, when the relay answers it |

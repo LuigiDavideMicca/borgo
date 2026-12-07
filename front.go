@@ -459,15 +459,12 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 			setRouteLabel(r, route.pattern)
 		}
 	}
-	// the runtime's note of a page it showed: nothing to render, nothing to
-	// answer but whether the address is a page
+	// the runtime's note of a page it showed: nothing to render. Not checked
+	// against the page table: a rewrite of middleware.ts shows a page at an
+	// address the table has no entry for, and the note is the only line of it
 	if viewNote(r) {
 		w.Header().Set("Cache-Control", "no-store")
-		if route.owns() {
-			w.WriteHeader(http.StatusNoContent)
-		} else {
-			w.WriteHeader(http.StatusNotFound)
-		}
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	// redirects.ts, read with the table just consulted: behind the app's
