@@ -46,6 +46,9 @@ export type PageMiddlewareContext = {
   params: Record<string, string>;
   session: Session | null;
   locals: Locals;
+  // the visitor's country, as loaders see it; optional so a test that builds
+  // this context by hand still compiles, and always set by borgo
+  country?: string;
 };
 
 export type PageMiddleware = (
@@ -225,11 +228,17 @@ export async function decidePage(
   mw: ResolvedPageMiddleware,
   request: Request,
   url: URL,
-  facts: { session: Session | null; locals: Locals },
+  facts: { session: Session | null; locals: Locals; country?: string },
 ): Promise<MiddlewareDecision> {
   const params = mw.covers(url.pathname);
   if (!params) return { kind: "continue", pathname: url.pathname, headers: {} };
-  const result: unknown = await mw.run(request, { url, params, session: facts.session, locals: facts.locals });
+  const result: unknown = await mw.run(request, {
+    url,
+    params,
+    session: facts.session,
+    locals: facts.locals,
+    country: facts.country ?? "",
+  });
   if (result instanceof Response) return { kind: "respond", response: result };
   if (result !== null && typeof result === "object" && "__borgoMiddleware" in result) {
     const r = result as MiddlewareResult;

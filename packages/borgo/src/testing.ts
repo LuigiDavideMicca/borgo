@@ -43,6 +43,8 @@ export type ContextInit = {
   // who is signed in; nobody when absent
   session?: Record<string, unknown> | null;
   locals?: Record<string, unknown>;
+  // the visitor's country, "IT"; "" when absent
+  country?: string;
   // the answers of the api routes the loader calls, by route. A route that
   // is called and not listed fails the test with its name: a loader that
   // starts calling another route should say so. An Error as an answer, or
@@ -81,6 +83,7 @@ export function loaderContext<P extends string | RouteParamValues = Record<strin
     once: onceFor(),
     ...(init.lang ? { lang: init.lang } : {}),
     t: createTranslator(init.lang ?? "en", init.messages ?? {}),
+    country: init.country ?? "",
     calls,
   };
 }
