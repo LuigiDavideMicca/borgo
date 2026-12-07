@@ -475,11 +475,11 @@ export async function fontAdd(options: AddOptions, root = process.cwd(), origins
   if (!edit.ok && /already (declares|has a)/.test(edit.reason)) throw new FontSourceError(edit.reason);
   // the family as the build would read it, however fonts.ts spells it
   let current: FontDeclaration[] = [];
-  if (raw && edit.ok) {
+  if (raw && before !== null) {
     try {
       current = await readDeclarations(root);
     } catch (error) {
-      edit = { ok: false, reason: `fonts.ts does not load as it is: ${firstLine(error)}` };
+      if (edit.ok) edit = { ok: false, reason: `fonts.ts does not load as it is: ${firstLine(error)}` };
     }
     if (current.some((d) => d.family.toLowerCase() === font.family.toLowerCase())) {
       throw new FontSourceError(`fonts.ts already declares ${font.family} - borgo font remove "${font.family}" first`);
@@ -664,8 +664,8 @@ export async function fontRemove(family: string, keepFiles: boolean, root = proc
   const removal = removeDeclaration(text, family);
   if (!removal.ok) throw new FontSourceError(removal.reason);
   const byHand = `borgo cannot take ${family} out of fonts.ts for certain - take it out by hand`;
-  // a fonts.ts that exports no font fails the build: it goes only when nothing else is in it
-  if (!rest.length && !removal.empty) throw new FontSourceError(`${family} is the only font, and fonts.ts has other code: one that exports no font fails the build - take it out by hand`);
+  // the file's own reading and the build's must agree on whether a font is left
+  if (removal.empty !== (rest.length === 0)) throw new FontSourceError(byHand);
   if (rest.length) {
     try {
       if (canonical(await readDeclarations(root, removal.text)) !== canonical(rest)) throw new Error(byHand);

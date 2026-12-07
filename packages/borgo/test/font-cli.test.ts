@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fontAdd, fontDirRefusal, fontList, fontRemove, nearFonts, parseFontArgv, rankFonts, licenceMismatch, writeAll, type AddOptions } from "../src/font-cli";
 import { fetchLimited, fontOrigins, FONTSOURCE, LIMITS, readCatalogueFont, readLicence, type CatalogueFont, type FontOrigins } from "../src/font-source";
-import { addDeclaration, declarationSource, exportNameFor, removeDeclaration } from "../src/fonts-file";
+import { addDeclaration, declarationSource, exportNameFor, isData, removeDeclaration } from "../src/fonts-file";
 import { planFonts, readFonts } from "../src/fonts-build";
 
 const FIXTURES = join(import.meta.dir, "fixtures/fonts");
@@ -126,33 +126,41 @@ const BLOCK = declarationSource(
 );
 
 describe("fonts.ts, edited", () => {
+  const IMPORT = 'import { defineFont } from "borgo-framework";\n\n';
+  const OTHER = 'export const serif = defineFont({ family: "Literata", src: [{ path: "fonts/literata.woff2" }] });\n';
+  const BS = String.fromCharCode(92);
+  const BT = String.fromCharCode(96);
+
   test("a new fonts.ts imports defineFont and declares the family", () => {
     const edit = addDeclaration(null, "inter", "Inter", BLOCK);
     expect(edit).toEqual({ ok: true, text: `import { defineFont } from "borgo-framework";\n\n${BLOCK}` });
   });
 
   test("an existing one keeps every byte it had, and gets the declaration at the end", () => {
-    const before = 'import { defineFont } from "borgo-framework";\n\n// mine\nexport const serif = defineFont({ family: "Literata", src: [{ path: "fonts/l.woff2" }] });\n';
+    const before = `${IMPORT}// mine\n${OTHER}`;
     const edit = addDeclaration(before, "inter", "Inter", BLOCK);
-    expect(edit.ok).toBe(true);
-    const text = edit.ok ? edit.text : "";
-    expect(text.startsWith(before.trimEnd())).toBe(true);
-    expect(text).toBe(`${before.trimEnd()}\n\n${BLOCK}`);
+    expect(edit).toEqual({ ok: true, text: `${before.trimEnd()}\n\n${BLOCK}` });
   });
 
-  test("an import of its own is added only when nothing names defineFont", () => {
-    const before = 'export const weights = [400, 700];\n';
-    const edit = addDeclaration(before, "inter", "Inter", BLOCK);
-    expect(edit.ok && edit.text).toBe(`import { defineFont } from "borgo-framework";\n${before.trimEnd()}\n\n${BLOCK}`);
+  test("an import of its own is added when the file has none, under a hashbang", () => {
+    expect(addDeclaration("// fonts of the site\n", "inter", "Inter", BLOCK)).toEqual({ ok: true, text: `import { defineFont } from "borgo-framework";\n// fonts of the site\n\n${BLOCK}` });
+    const edit = addDeclaration("#!/usr/bin/env bun\n// fonts\n", "inter", "Inter", BLOCK);
+    expect(edit.ok && edit.text.startsWith('#!/usr/bin/env bun\nimport { defineFont } from "borgo-framework";\n// fonts\n')).toBe(true);
   });
 
   test.each([
-    ['import { defineFont as df } from "borgo-framework";\nexport const a = df({ family: "A", src: [{ path: "fonts/a.woff2" }] });\n', /other than by importing/],
-    ['import * as borgo from "borgo-framework";\nconst defineFont = borgo.defineFont;\n', /other than by importing/],
-    ['import { defineFont } from "borgo-framework";\nexport const sans = defineFont({ family: "Inter", src: [{ path: "fonts/a.woff2" }] });\n', /already declares Inter/],
-    ['import { defineFont } from "borgo-framework";\nexport const sans = defineFont({ family: \'inter\', src: [{ path: "fonts/a.woff2" }] });\n', /already declares Inter/],
-    ['import { defineFont } from "borgo-framework";\nconst inter = 1;\n', /already has a inter/],
-    ['import { defineFont } from "borgo-framework";\nexport const x = defineFont({', /does not parse/],
+    ['import { defineFont as df } from "borgo-framework";\nexport const a = df({ family: "A", src: [{ path: "fonts/a.woff2" }] });\n', /has code besides/],
+    ['import * as borgo from "borgo-framework";\nconst defineFont = borgo.defineFont;\n', /has code besides/],
+    [`${IMPORT}export const sans = defineFont({ family: "Inter", src: [{ path: "fonts/a.woff2" }] });\n`, /already declares Inter/],
+    [`${IMPORT}export const sans = defineFont({ family: 'inter', src: [{ path: "fonts/a.woff2" }] });\n`, /already declares Inter/],
+    [`${IMPORT}export const inter = defineFont({ family: "Roboto", src: [{ path: "fonts/a.woff2" }] });\n`, /already has a inter/],
+    ['import { defineFont, inter } from "borgo-framework";\n', /already has a inter/],
+    [`${IMPORT}export const x = defineFont({`, /does not parse/],
+    [`${IMPORT}const inter = 1;\n`, /has code besides/],
+    [`${IMPORT}(globalThis as any)["int" + "er"] = 1;\n`, /has code besides/],
+    [`${IMPORT}export type Inter = number;\n`, /has code besides/],
+    [`${IMPORT}import "./setup";\n`, /imports other modules/],
+    [`${IMPORT}export * from "./theme";\n`, /imports other modules/],
   ])("is left alone when %#", (before, why) => {
     const edit = addDeclaration(before, "inter", "Inter", BLOCK);
     expect(edit.ok).toBe(false);
@@ -178,78 +186,81 @@ describe("fonts.ts, edited", () => {
 
   test("a family name is written as a string, never as code", () => {
     const block = declarationSource("x", { family: 'A"); process.exit(1); ("', src: [{ path: "fonts/a.woff2" }] }, "c\n// evil");
-    expect(block).toContain('family: "A\\"); process.exit(1); (\\"",');
+    expect(block).toContain(`family: "A${BS}"); process.exit(1); (${BS}"",`);
     expect(block.split("\n").filter((l) => l.startsWith("//"))).toHaveLength(1);
     const separator = declarationSource("x", { family: "A", src: [{ path: "fonts/a.woff2" }] }, `c${String.fromCharCode(0x2028)}globalThis.pwned = 1${String.fromCharCode(0x2029)}x`);
     expect(separator.split("\n")[0]).toBe("// c globalThis.pwned = 1 x");
+  });
+
+  test("plain data is data, and anything that runs or names a binding is not", () => {
+    for (const ok of ['{ family: "A", src: [{ path: "a", weight: 400, preload: true }], fallback: ["serif"] }', "{ 'a': -1.5e3, b: null, c: [], }", "[1, 2, 3]"]) {
+      expect(isData(ok), ok).toBe(true);
+    }
+    for (const no of ["{ a: b }", "{ a: f() }", "{ ...x }", "{ a: /x/ }", `{ a: ${BT}x${BT} }`, "{ [a]: 1 }", "{ a: 1 + 1 }", "{ a: undefined }", "{ a: 1 } + 1", '{ a: "x" ', "{ get a() { return 1; } }"]) {
+      expect(isData(no), no).toBe(false);
+    }
   });
 });
 
 describe("removeDeclaration", () => {
   const OTHER = 'export const serif = defineFont({ family: "Literata", src: [{ path: "fonts/literata.woff2" }] });\n';
   const IMPORT = 'import { defineFont } from "borgo-framework";\n\n';
+  const BS = String.fromCharCode(92);
+  const BT = String.fromCharCode(96);
+  const CR = String.fromCharCode(13);
 
   test("takes out the block borgo wrote with its comment, and nothing else", () => {
     const text = `${IMPORT}// the serif\n${OTHER}\n${BLOCK}`;
-    const removal = removeDeclaration(text, "inter");
-    expect(removal).toEqual({ ok: true, text: `${IMPORT}// the serif\n${OTHER}`, name: "inter", empty: false });
-    const between = removeDeclaration(`${IMPORT}${OTHER}\n${BLOCK}\nexport const x = 1;\n`, "inter");
-    expect(between).toMatchObject({ ok: true, text: `${IMPORT}${OTHER}\nexport const x = 1;\n` });
+    expect(removeDeclaration(text, "inter")).toEqual({ ok: true, text: `${IMPORT}// the serif\n${OTHER}`, name: "inter", empty: false });
+    const between = removeDeclaration(`${IMPORT}${OTHER}\n${BLOCK}\n// after\n`, "inter");
+    expect(between).toMatchObject({ ok: true, text: `${IMPORT}${OTHER}\n// after\n` });
   });
 
-  test("a comment of the user's above the block stays", () => {
+  test("a comment of the user's above the block stays, a lookalike of borgo's own too", () => {
     const text = `${IMPORT}// my favourite\nexport const sans = defineFont({ family: "Inter", src: [{ path: "fonts/i.woff2" }, { path: "fonts/j.woff2", weight: 700 }] });\n${OTHER}`;
-    const removal = removeDeclaration(text, "Inter");
-    expect(removal).toEqual({ ok: true, text: `${IMPORT}// my favourite\n${OTHER}`, name: "sans", empty: false });
+    expect(removeDeclaration(text, "Inter")).toEqual({ ok: true, text: `${IMPORT}// my favourite\n${OTHER}`, name: "sans", empty: false });
+    const lookalike = `${IMPORT}// copied from Fontsource and patched\n${BLOCK}${OTHER}`;
+    expect(removeDeclaration(lookalike, "Inter")).toMatchObject({ ok: true, text: `${IMPORT}// copied from Fontsource and patched\n${OTHER}` });
   });
 
   test("the last family leaves a file with no font in it, to delete", () => {
-    const removal = removeDeclaration(`${IMPORT}${BLOCK}`, "Inter");
-    expect(removal).toMatchObject({ ok: true, empty: true });
-    expect(removeDeclaration(`${IMPORT}import "./setup";\n${BLOCK}`, "Inter")).toMatchObject({ ok: true, empty: false });
-  });
-
-  test("add keeps a hashbang first, and leaves a file that reaches names at runtime", () => {
-    const edit = addDeclaration("#!/usr/bin/env bun\nexport const w = [400];\n", "inter", "Inter", BLOCK);
-    expect(edit.ok && edit.text.startsWith('#!/usr/bin/env bun\nimport { defineFont } from "borgo-framework";\nexport const w = [400];\n')).toBe(true);
-    const global = addDeclaration('(globalThis as any)["int" + "er"] = 1;\n', "inter", "Inter", BLOCK);
-    expect(global).toMatchObject({ ok: false, reason: expect.stringMatching(/reaches names at runtime/) });
+    expect(removeDeclaration(`${IMPORT}${BLOCK}`, "Inter")).toMatchObject({ ok: true, empty: true });
+    expect(removeDeclaration(`${IMPORT}import type { Font } from "borgo-framework";\n/* fonts */\n${BLOCK}`, "Inter")).toMatchObject({ ok: true, empty: true });
   });
 
   test("parens and quotes inside strings and comments do not end the block", () => {
-    const text = `${IMPORT}export const odd = defineFont({\n  // a ) in a comment /* and */ more\n  family: "Odd",\n  /* ) */ src: [{ path: "fonts/a(1).woff2" }, { path: 'fonts/b\\'.woff2' }],\n});\n${OTHER}`;
-    const removal = removeDeclaration(text, "Odd");
-    expect(removal).toMatchObject({ ok: true, text: `${IMPORT}${OTHER}` });
+    const text = `${IMPORT}export const odd = defineFont({\n  // a ) in a comment /* and */ more\n  family: "Odd",\n  /* ) */ src: [{ path: "fonts/a(1).woff2" }, { path: 'fonts/b${BS}'.woff2' }],\n});\n${OTHER}`;
+    expect(removeDeclaration(text, "Odd")).toMatchObject({ ok: true, text: `${IMPORT}${OTHER}` });
   });
 
+  // every file with something besides imports from borgo-framework, comments and
+  // declarations of plain data is refused whole: none of these is read for meaning
   test.each([
-    ["absent", `${IMPORT}${OTHER}`, "Inter", /does not declare Inter/],
-    ["in a template literal", `${IMPORT}export const t = defineFont({ family: "Inter", src: [{ path: \`fonts/i.woff2\` }] });\n`, "Inter", /cannot find the declaration of Inter whole/],
-    ["built by hand", `${IMPORT}const d = { family: "Inter", src: [{ path: "fonts/i.woff2" }] };\nexport const sans = defineFont(d);\n`, "Inter", /cannot find the declaration of Inter whole/],
-    ["used again below", `${IMPORT}${BLOCK}export const both = [inter];\n`, "Inter", /uses inter elsewhere/],
-    ["broken", `${IMPORT}${BLOCK}export const x = (`, "Inter", /does not parse/],
-    ["one of two in a declaration", `${IMPORT}export const two = defineFont({ family: "Inter", src: [{ path: "fonts/i.woff2" }], ...{ family: "Roboto" } });\n`, "Inter", /cannot find the declaration of Inter whole/],
-    ["declared beside another const", `${IMPORT}export const sans = defineFont({ family: "Inter", src: [{ path: "fonts/i.woff2" }] }), weights = [400];\n`, "Inter", /would not parse with the declaration taken out/],
-    ["with code hidden in a comment that looks like borgo's", `${IMPORT}// Inter 5.2.5 from Fontsource (@fontsource/inter), OFL-1.1${String.fromCharCode(13)}export const brand = "#f00";${String.fromCharCode(13)}// x: fonts/inter/LICENSE.txt\nexport const sans = defineFont({ family: "Inter", src: [{ path: "fonts/i.woff2" }] });\n`, "Inter", /cannot take Inter out of fonts.ts for certain/],
-    ["after a line whose // is inside a template literal", `import { defineFont } from "borgo-framework"\nexport const script = () => ${String.fromCharCode(96)}document.title = 1; // set${String.fromCharCode(96)}\nexport const sans = defineFont({ family: "Inter", src: [{ path: "fonts/i.woff2" }] })\n(() => { console.log("ready") })()\n`, "Inter", /cannot take Inter out of fonts.ts for certain/],
-    ["before a type assertion", `import { defineFont } from "borgo-framework"\nexport const n = 1\nexport const sans = defineFont({ family: "Inter", src: [{ path: "fonts/i.woff2" }] })\n<Object>Object\n`, "Inter", /cannot take Inter out of fonts.ts for certain/],
-    ["followed by code the declaration's value runs into", `${IMPORT}export const sans = defineFont({ family: "Inter", src: [{ path: "fonts/i.woff2" }] })\n[0].map(String)\n`, "Inter", /cannot take Inter out of fonts.ts for certain/],
-    ["used by an escaped name", `${IMPORT}${BLOCK}export function pick() { return ${String.fromCharCode(92)}u0069nter; }\n`, "Inter", /uses inter elsewhere/],
-    ["used by a braced escaped name", `${IMPORT}${BLOCK}export function pick() { return ${String.fromCharCode(92)}u{69}nter; }\n`, "Inter", /uses inter elsewhere/],
-    ["used by a long braced escaped name", `${IMPORT}${BLOCK}export function pick() { return ${String.fromCharCode(92)}u{0000069}nter; }\n`, "Inter", /uses inter elsewhere/],
-    ["used inside a template with an apostrophe", `${IMPORT}${BLOCK}export const greet = () => ${String.fromCharCode(96)}it's \${inter.family}${String.fromCharCode(96)};\n`, "Inter", /uses inter elsewhere/],
-    ["used after a regex with a quote in it", `${IMPORT}${BLOCK}export const r = /"/; export const pick = () => inter;\n`, "Inter", /uses inter elsewhere/],
-    ["used after an escaped quote", `${IMPORT}${BLOCK}export const q = "${String.fromCharCode(92)}u0022"; export const pick = () => inter;\n`, "Inter", /uses inter elsewhere/],
-    ["used after a string with a quote in it", `${IMPORT}${BLOCK}export const q = "a${String.fromCharCode(92)}"b"; export const pick = () => inter; export const z = "x";\n`, "Inter", /uses inter elsewhere/],
-    ["reached by eval", `${IMPORT}${BLOCK}export const pick = () => eval("int" + "er");\n`, "Inter", /reaches names at runtime/],
-    ["reached by a dynamic import", `${IMPORT}${BLOCK}export const pick = () => import(${String.fromCharCode(96)}./fonts${String.fromCharCode(96)});\n`, "Inter", /reaches names at runtime/],
-    ["reached through an import of fonts.js", `${IMPORT}import * as me from "./fonts.js";\n${BLOCK}export const pick = () => (me as any)["int" + "er"];\n`, "Inter", /imports itself/],
-    ["reached through an import from the folder above", `${IMPORT}import * as me from "../app/fonts";\n${BLOCK}export const pick = () => me;\n`, "Inter", /imports itself/],
-    ["shadowing a star export", `${IMPORT}${BLOCK}export * from "./theme";\n`, "Inter", /export \*/],
-    ["reached through an import of fonts.ts itself", `${IMPORT}import * as self from "./fonts";\n${BLOCK}export const pick = () => self["inter"];\n`, "Inter", /imports itself/],
-    ["cut through a regex literal", `${IMPORT}export const n = 10;\nexport const sans = defineFont({ family: "Inter", src: [{ path: "fonts/i.woff2", weight: /${String.fromCharCode(92)}(/.test("") ? 700 : 400 }] });\nexport const k = /${String.fromCharCode(92)})x/g;\n`, "Inter", /cannot take Inter out of fonts.ts for certain/],
-  ])("leaves fonts.ts alone when the family is %s", (_, text, family, why) => {
-    const removal = removeDeclaration(text, family);
+    ["absent", `${IMPORT}${OTHER}`, /does not declare Inter/],
+    ["broken", `${IMPORT}${BLOCK}export const x = (`, /does not parse/],
+    ["in a template literal", `${IMPORT}export const t = defineFont({ family: "Inter", src: [{ path: ${BT}fonts/i.woff2${BT} }] });\n`, /has code besides/],
+    ["built by hand", `${IMPORT}const d = { family: "Inter", src: [{ path: "fonts/i.woff2" }] };\nexport const sans = defineFont(d);\n`, /has code besides/],
+    ["used again below", `${IMPORT}${BLOCK}export const both = [inter];\n`, /has code besides/],
+    ["one of two in a declaration", `${IMPORT}export const two = defineFont({ family: "Inter", src: [{ path: "fonts/i.woff2" }], ...{ family: "Roboto" } });\n`, /has code besides/],
+    ["declared beside another const", `${IMPORT}export const sans = defineFont({ family: "Inter", src: [{ path: "fonts/i.woff2" }] }), weights = [400];\n`, /has code besides/],
+    ["with code hidden in a comment that looks like borgo's", `${IMPORT}// Inter 5.2.5 from Fontsource (@fontsource/inter), OFL-1.1${CR}export const brand = "#f00";${CR}// x: fonts/inter/LICENSE.txt\nexport const sans = defineFont({ family: "Inter", src: [{ path: "fonts/i.woff2" }] });\n`, /has code besides/],
+    ["before a call it would join", `import { defineFont } from "borgo-framework"\nexport const sans = defineFont({ family: "Inter", src: [{ path: "fonts/i.woff2" }] })\n(() => { console.log("ready") })()\n`, /has code besides/],
+    ["typed", `${IMPORT}export const sans: object = defineFont({ family: "Inter", src: [{ path: "fonts/i.woff2" }] });\n`, /has code besides/],
+    ["used by an escaped name", `${IMPORT}${BLOCK}export function pick() { return ${BS}u0069nter; }\n`, /has code besides/],
+    ["used inside a template with an apostrophe", `${IMPORT}${BLOCK}export const greet = () => ${BT}it's ${"$"}{inter.family}${BT};\n`, /has code besides/],
+    ["used after a regex with a quote in it", `${IMPORT}${BLOCK}export const f = () => /"/.source - inter - "x";\n`, /has code besides/],
+    ["used only in a type", `${IMPORT}${BLOCK}export type Inter = typeof inter;\n`, /has code besides/],
+    ["reached by eval", `${IMPORT}${BLOCK}export const pick = () => eval("int" + "er");\n`, /has code besides/],
+    ["shadowing a star export", `${IMPORT}${BLOCK}export * from "./theme";\n`, /imports other modules/],
+    ["reached through an import of fonts.ts itself", `${IMPORT}import * as self from "./fonts.ts?x=1";\n${BLOCK}`, /imports other modules/],
+    ["beside a module run for its effects", `${IMPORT}import {} from "./setup";\n${BLOCK}`, /imports other modules/],
+    ["after a string continued over a crlf", `${IMPORT}import { defineFont as a } from "borgo-framework${BS}${CR}\n"; console.log(42); export const brand = 1\n${BLOCK}`, /has code besides|does not parse/],
+    ["declared only inside a comment", `${IMPORT}/*\nexport const sans = defineFont({ family: "Inter", src: [{ path: "fonts/i.woff2" }] });\n*/\n${OTHER}`, /has code besides/],
+    ["with a call in its data",`${IMPORT}export const sans = defineFont({ family: "Inter", src: [{ path: "fonts/i.woff2", weight: Math.max(400) }] });\n`, /has code besides/],
+    ["with a second family key in its data", `${IMPORT}export const sans = defineFont({ family: "Inter", src: [{ path: "fonts/i.woff2", family: "Other" }] });\n`, /has code besides/],
+    ["with a regex in its data",`${IMPORT}export const sans = defineFont({ family: "Inter", src: [{ path: "fonts/i.woff2", weight: /${BS}(/.test("") ? 700 : 400 }] });\nexport const k = /${BS})x/g;\n`, /has code besides/],
+  ])("leaves fonts.ts alone when the family is %s", (_, text, why) => {
+    const removal = removeDeclaration(text, "Inter");
     expect(removal.ok).toBe(false);
     expect(removal.ok ? "" : removal.reason).toMatch(why);
   });
@@ -596,14 +607,14 @@ describe("fontAdd, against a fake source", () => {
   test("a fonts.ts saved while the files download is not overwritten", async () => {
     const dir = scratchApp();
     try {
-      writeFileSync(join(dir, "fonts.ts"), "export const a = 1;\n");
+      writeFileSync(join(dir, "fonts.ts"), "// a\n");
       mode.fileBytes = () => {
-        writeFileSync(join(dir, "fonts.ts"), "export const a = 2;\n");
+        writeFileSync(join(dir, "fonts.ts"), "// b\n");
         return INTER_WOFF2;
       };
       const result = await fontAdd(add(), dir, origins);
       expect(result.fontsTs).toMatchObject({ reason: "fonts.ts changed while the files were downloaded" });
-      expect(readFileSync(join(dir, "fonts.ts"), "utf8")).toBe("export const a = 2;\n");
+      expect(readFileSync(join(dir, "fonts.ts"), "utf8")).toBe("// b\n");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -668,10 +679,11 @@ describe("fontAdd, against a fake source", () => {
     try {
       writeFileSync(join(dir, "fonts.ts"), 'import { defineFont } from "borgo-framework";\nexport const sans = defineFont({ family: "Inter", src: [{ path: "fonts/i.woff2" }] });\n');
       await expect(fontAdd(add(), dir, origins)).rejects.toThrow(/already declares Inter/);
-      writeFileSync(join(dir, "fonts.ts"), "export const inter = 1;\n");
+      const named = 'import { defineFont } from "borgo-framework";\nexport const inter = defineFont({ family: "Roboto", src: [{ path: "fonts/r.woff2" }] });\n';
+      writeFileSync(join(dir, "fonts.ts"), named);
       await expect(fontAdd(add(), dir, origins)).rejects.toThrow(/already has a inter - give the export another name with --name/);
       expect(mode.requests.filter((r) => r.includes("/files/"))).toEqual([]);
-      expect(readFileSync(join(dir, "fonts.ts"), "utf8")).toBe("export const inter = 1;\n");
+      expect(readFileSync(join(dir, "fonts.ts"), "utf8")).toBe(named);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -684,7 +696,7 @@ describe("fontAdd, against a fake source", () => {
       writeFileSync(join(dir, "fonts.ts"), mine);
       const result = await fontAdd(add(), dir, origins);
       expect(readFileSync(join(dir, "fonts.ts"), "utf8")).toBe(mine);
-      expect(result.fontsTs).toMatchObject({ reason: expect.stringMatching(/other than by importing/), snippet: expect.stringContaining("export const inter = defineFont({") });
+      expect(result.fontsTs).toMatchObject({ reason: expect.stringMatching(/has code besides/), snippet: expect.stringContaining("export const inter = defineFont({") });
       expect(existsSync(join(dir, "fonts/inter/inter-latin-wght-normal.woff2"))).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -806,7 +818,7 @@ describe("fonts.ts, as the build reads it", () => {
     try {
       writeFileSync(join(dir, "more.ts"), `${IMPORT}${decl("inter", "Other", "fonts/o.woff2")}`);
       const result = await fontAdd(add(), dir, origins);
-      expect(result.fontsTs).toMatchObject({ reason: expect.stringMatching(/re-exports another module with export \*/) });
+      expect(result.fontsTs).toMatchObject({ reason: expect.stringMatching(/imports other modules/) });
       expect(readFileSync(join(dir, "fonts.ts"), "utf8")).toBe(before);
       expect(await buildReads(dir)).toEqual(["Other"]);
     } finally {
@@ -818,7 +830,7 @@ describe("fonts.ts, as the build reads it", () => {
     const before = `import { defineFont } from "borgo-framework"\n\nexport const brand = { primary: "#ff0000" }\nexport function greet(name: string) { return "hi " + name }\n\nexport const inter = defineFont({ family: "Inter", src: [{ path: "fonts/inter/a.woff2" }] })\n`;
     const dir = appWith(before, ["fonts/inter/a.woff2"]);
     try {
-      await expect(fontRemove("Inter", false, dir)).rejects.toThrow(/only font, and fonts.ts has other code/);
+      await expect(fontRemove("Inter", false, dir)).rejects.toThrow(/has code besides/);
       expect(readFileSync(join(dir, "fonts.ts"), "utf8")).toBe(before);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -836,7 +848,7 @@ describe("fonts.ts, as the build reads it", () => {
   });
 
   test("blank lines inside the rest of fonts.ts survive a remove", async () => {
-    const banner = "export const banner = " + String.fromCharCode(96) + "one\n\n\n\nfive" + String.fromCharCode(96) + ";\n";
+    const banner = "/* one\n\n\n\nfive */\n";
     const dir = appWith(`${IMPORT}${banner}${decl("serif", "Literata", "fonts/l.woff2")}\n\n${decl("inter", "Inter", "fonts/inter/a.woff2")}`, ["fonts/l.woff2", "fonts/inter/a.woff2"]);
     try {
       await fontRemove("Inter", false, dir);
@@ -886,8 +898,8 @@ describe("fonts.ts, as the build reads it", () => {
 
   const U2028 = String.fromCharCode(0x2028);
   test.each([
-    ["code after a line separator in a comment", `${IMPORT}${decl("inter", "Inter", "fonts/inter/a.woff2")}// brand colours${U2028}export const brand = "#f00";\n`, /only font, and fonts.ts has other code/],
-    ["code after a comment ended by a lone cr", `${IMPORT}// my helpers\rexport const brand = "#f00";\n${decl("inter", "Inter", "fonts/inter/a.woff2")}`, /only font, and fonts.ts has other code|cannot take Inter out/],
+    ["code after a line separator in a comment", `${IMPORT}${decl("inter", "Inter", "fonts/inter/a.woff2")}// brand colours${U2028}export const brand = "#f00";\n`, /has code besides/],
+    ["code after a comment ended by a lone cr", `${IMPORT}// my helpers\rexport const brand = "#f00";\n${decl("inter", "Inter", "fonts/inter/a.woff2")}`, /has code besides/],
   ])("the last font is not taken out with %s", async (_, before, why) => {
     const dir = appWith(before, ["fonts/inter/a.woff2"]);
     try {
@@ -905,7 +917,7 @@ describe("fonts.ts, as the build reads it", () => {
   ])("a family with %s is left for the user to take out", async (_, before) => {
     const dir = appWith(before, ["fonts/l.woff2", "fonts/inter/a.woff2"]);
     try {
-      await expect(fontRemove("Inter", false, dir)).rejects.toThrow(/cannot take Inter out of fonts.ts for certain|would not parse with the declaration taken out/);
+      await expect(fontRemove("Inter", false, dir)).rejects.toThrow(/has code besides/);
       expect(readFileSync(join(dir, "fonts.ts"), "utf8")).toBe(before);
       expect(existsSync(join(dir, "fonts/inter/a.woff2"))).toBe(true);
     } finally {
@@ -974,7 +986,7 @@ describe("fonts.ts, as the build reads it", () => {
 
   test("crlf line endings and a byte order mark are kept, and the result is what the build reads", async () => {
     const BOM = String.fromCharCode(0xfeff);
-    const before = `${BOM}// my fonts\r\nexport const weights = [400];\r\n`;
+    const before = `${BOM}// my fonts\r\n/* weights: 400 */\r\n`;
     const dir = appWith(before);
     try {
       await fontAdd(add(), dir, origins);
@@ -991,7 +1003,7 @@ describe("fonts.ts, as the build reads it", () => {
     const before = `${IMPORT}const unused = 1;\n${decl("inter", "Inter", "fonts/inter/a.woff2")}`;
     const dir = appWith(before, ["fonts/inter/a.woff2"]);
     try {
-      await expect(fontRemove("Inter", false, dir)).rejects.toThrow(/only font, and fonts.ts has other code/);
+      await expect(fontRemove("Inter", false, dir)).rejects.toThrow(/has code besides/);
       expect(readFileSync(join(dir, "fonts.ts"), "utf8")).toBe(before);
       expect(existsSync(join(dir, "fonts/inter/a.woff2"))).toBe(true);
     } finally {
@@ -1011,7 +1023,6 @@ describe("fonts.ts, as the build reads it", () => {
 
   test.each([
     ["in other capitals", "fonts/inter/A.woff2", decl("mono", "Mono", "fonts/inter/a.woff2")],
-    ["built from two strings", "fonts/inter/a.woff2", 'export const mono = defineFont({ family: "Mono", src: [{ path: "fonts/inter/" + "a.woff2" }] });\n'],
   ])("a file another family names %s is kept", async (_, mine, other) => {
     const dir = appWith(`${IMPORT}${decl("inter", "Inter", mine)}${other}`, ["fonts/inter/a.woff2", mine]);
     try {
@@ -1035,7 +1046,7 @@ describe("fonts.ts, as the build reads it", () => {
     const dir = appWith(before, ["fonts/inter/a.woff2", "fonts/other/b.woff2"]);
     try {
       expect(before).toContain(`/${String.fromCharCode(92)}/${String.fromCharCode(92)}//`);
-      await expect(fontRemove("Inter", false, dir)).rejects.toThrow(/cannot (take Inter out of fonts.ts for certain|find the declaration of Inter whole)|does not parse/);
+      await expect(fontRemove("Inter", false, dir)).rejects.toThrow(/has code besides/);
       expect(readFileSync(join(dir, "fonts.ts"), "utf8")).toBe(before);
       expect(existsSync(join(dir, "fonts/inter/a.woff2"))).toBe(true);
       expect(existsSync(join(dir, "fonts/other/b.woff2"))).toBe(true);

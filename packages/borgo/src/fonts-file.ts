@@ -37,27 +37,6 @@ const printed = (text: string): string | null => {
 
 const parses = (text: string): boolean => printed(text) !== null;
 
-// the code as printed, comments gone, with strings that can only be paths emptied:
-// a name is looked for here, including inside any other string, since self["inter"] is a use
-const references = (text: string): string | null => printed(text)?.replace(/"[A-Za-z0-9/._ -]*"/g, '""') ?? null;
-
-// a file whose names can be reached other than by plain identifier is not edited: a
-// name built at runtime, a star export a declaration shadows, the file importing itself
-const reachesAround = (text: string): string | null => {
-  const code = references(text);
-  if (code === null) return "fonts.ts does not parse as it is";
-  if (/\bexport\s*\*/.test(code)) return "fonts.ts re-exports another module with export *, whose names a declaration of its own can shadow";
-  if (/\b(?:eval|Function|globalThis|window|global|require)\b|\bimport\s*\(/.test(code)) return "fonts.ts reaches names at runtime (eval, globalThis, a dynamic import)";
-  let imports: { path: string }[] = [];
-  try {
-    imports = new Bun.Transpiler({ loader: "ts" }).scan(text).imports;
-  } catch {
-    return "fonts.ts does not parse as it is";
-  }
-  if (imports.some((i) => /^(?:\.{1,2}\/|@\/)(?:.*\/)?fonts(?:\.[cm]?[jt]sx?)?$/.test(i.path))) return "fonts.ts imports itself";
-  return null;
-};
-
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 export function declarationSource(name: string, d: FontDeclaration, comment: string): string {
@@ -92,11 +71,15 @@ export function addDeclaration(text: string | null, name: string, family: string
   if (text === null) return { ok: true, text: `${IMPORT_LINE}\n\n${block}` };
   if (!parses(text)) return { ok: false, reason: "fonts.ts does not parse as it is" };
   if (declaresFamily(text, family)) return { ok: false, reason: `fonts.ts already declares ${family} - borgo font remove "${family}" first` };
-  if (usesName(text, name)) {
+  const shape = readShape(text);
+  if ("reason" in shape) return { ok: false, reason: shape.reason };
+  if (shape.blocks.some((b) => b.family.toLowerCase() === family.toLowerCase())) {
+    return { ok: false, reason: `fonts.ts already declares ${family} - borgo font remove "${family}" first` };
+  }
+  const imported = codeOnly(text).match(IMPORT_STATEMENT) ?? [];
+  if (shape.blocks.some((b) => b.name === name) || imported.some((i) => new RegExp(`(?<![\\w$])${escapeRegExp(name)}(?![\\w$])`).test(i))) {
     return { ok: false, reason: `fonts.ts already has a ${name} - give the export another name with --name` };
   }
-  const around = reachesAround(text);
-  if (around) return { ok: false, reason: around };
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
   let head = text;
   const bom = text.startsWith(BOM) ? BOM : "";
@@ -108,6 +91,8 @@ export function addDeclaration(text: string | null, name: string, family: string
     head = `${bom}${bang}${bang && !bang.endsWith("\n") ? eol : ""}${IMPORT_LINE}${eol}${body.slice(bang.length)}`;
   }
   const next = `${head.replace(/\s*$/, "")}${eol}${eol}${block.replaceAll("\n", eol)}`;
+  const after = readShape(next);
+  if ("reason" in after) return { ok: false, reason: "fonts.ts would not read as it should with the declaration added" };
   return { ok: true, text: next };
 }
 
@@ -142,12 +127,6 @@ const BOM = String.fromCharCode(0xfeff);
 // on codeOnly's output, where every string is its quotes around blanks
 // a bare import "./setup" runs code, so it is not one of these
 const IMPORT_STATEMENT = /\bimport\s+(?:type\s+)?(?:(?:[A-Za-z_$][\w$]*\s*,\s*)?(?:\{[^}]*\}|\*\s*as\s+[A-Za-z_$][\w$]*)|[A-Za-z_$][\w$]*)\s*from\s*(["'])\s*\1\s*;?/g;
-
-// on the printed code, where comments are gone and escapes in names are decoded
-const usesName = (text: string, name: string) => {
-  const code = references(text);
-  return code === null || new RegExp(`(?<![\\w$])${escapeRegExp(name)}(?![\\w$])`).test(code);
-};
 
 // the end of the call that opens at `open`, skipping strings and comments; -1
 // where the text has what this scanner does not read: a template literal
@@ -185,66 +164,130 @@ function closingParen(text: string, open: number): number {
 export type Removal = { ok: true; text: string; name: string; empty: boolean } | { ok: false; reason: string };
 
 const START = /^(?:\/\/[^\n]*\n)?export\s+const\s+([A-Za-z_$][\w$]*)\s*=\s*defineFont\s*\(/gm;
-const FAMILY = /\bfamily\s*:\s*(["'])((?:(?!\1)[^\\\n])*)\1/g;
+const FAMILY = /\bfamily\s*:\s*"([^"\\]*)"/g;
 // the comment declarationSource writes, and no comment of the user's that happens to name Fontsource
-const OWN_COMMENT = /^\/\/ .+ from Fontsource \(@fontsource(?:-variable)?\/[a-z0-9-]+\), [^:\r\n\p{Zl}\p{Zp}]+: \S+\/LICENSE\.txt\r?$/u;
+const OWN_COMMENT = /^\/\/ [^\r\n\p{Zl}\p{Zp}]+ from Fontsource \(@fontsource(?:-variable)?\/[a-z0-9-]+\), [^:\r\n\p{Zl}\p{Zp}]+: \S+\/LICENSE\.txt\r?$/u;
+const PRINTED_DECLARATION = /^export const ([A-Za-z_$][\w$]*) = defineFont\(([\s\S]*)\);\n$/;
 
-// The text with the declaration cut out, for the caller to check by reading it
-// as the build would: this scanner does not know every corner of the language
-export function removeDeclaration(text: string, family: string): Removal {
-  if (!parses(text)) return { ok: false, reason: "fonts.ts does not parse as it is" };
-  const found: { start: number; declStart: number; end: number; name: string; families: string[] }[] = [];
+// a literal of plain data as the transpiler prints it: objects, arrays, strings,
+// numbers, true, false, null - nothing that runs or names a binding
+export function isData(code: string): boolean {
+  let i = 0;
+  const space = () => {
+    while (i < code.length && /\s/.test(code[i]!)) i++;
+  };
+  const string = (): boolean => {
+    const quote = code[i];
+    if (quote !== '"' && quote !== "'") return false;
+    for (i++; i < code.length && code[i] !== quote; i++) {
+      if (code[i] === BACKSLASH) i++;
+      else if (code[i] === "\n") return false;
+    }
+    return code[i++] === quote;
+  };
+  const value = (): boolean => {
+    space();
+    const ch = code[i];
+    if (ch === '"' || ch === "'") return string();
+    if (ch === "{" || ch === "[") {
+      const close = ch === "{" ? "}" : "]";
+      i++;
+      for (;;) {
+        space();
+        if (code[i] === close) return i++, true;
+        if (ch === "{") {
+          if (code[i] === '"' || code[i] === "'") {
+            if (!string()) return false;
+          } else {
+            const key = /^[A-Za-z_$][\w$]*/.exec(code.slice(i));
+            if (!key) return false;
+            i += key[0].length;
+          }
+          space();
+          if (code[i++] !== ":") return false;
+        }
+        if (!value()) return false;
+        space();
+        if (code[i] === ",") i++;
+        else if (code[i] !== close) return false;
+      }
+    }
+    const word = /^(?:-?[0-9]+(?:\.[0-9]+)?(?:e[+-]?[0-9]+)?|true|false|null)(?![\w$])/.exec(code.slice(i));
+    if (!word) return false;
+    i += word[0].length;
+    return true;
+  };
+  const ok = value();
+  space();
+  return ok && i === code.length;
+}
+
+type Block = { start: number; declStart: number; end: number; name: string; family: string };
+
+// A fonts.ts borgo edits is one it can read whole: imports from borgo-framework,
+// comments, and `export const name = defineFont({ ... })` whose argument is data.
+// Any other code and nothing is edited - a guess at what code means was each time
+// one more way to change it unseen
+export function readShape(text: string): { blocks: Block[] } | { reason: string } {
+  const other = { reason: "fonts.ts has code besides its font declarations" };
+  const whole = printed(text);
+  if (whole === null) return { reason: "fonts.ts does not parse as it is" };
+  let imports: { path: string }[];
+  try {
+    imports = new Bun.Transpiler({ loader: "ts" }).scan(text).imports;
+  } catch {
+    return { reason: "fonts.ts does not parse as it is" };
+  }
+  if (imports.some((i) => i.path !== "borgo-framework")) return { reason: "fonts.ts imports other modules" };
+  const blocks: Block[] = [];
+  let residual = "";
+  let at = 0;
   for (const m of text.matchAll(START)) {
-    const open = m.index! + m[0].length - 1;
-    const close = closingParen(text, open);
-    if (close < 0) continue;
+    const declStart = m.index! + m[0].search(/export\s+const/);
+    const close = closingParen(text, m.index! + m[0].length - 1);
+    if (close < 0) return other;
     let end = close + 1;
     if (text[end] === ";") end++;
     while (text[end] === " " || text[end] === "\t") end++;
     if (text[end] === "\r") end++;
     if (text[end] === "\n") end++;
-    const body = text.slice(open, close + 1);
-    const families = [...body.matchAll(FAMILY)].map((f) => f[2]!);
-    found.push({ start: m.index!, declStart: m.index! + m[0].search(/export\s+const/), end, name: m[1]!, families });
+    const decl = PRINTED_DECLARATION.exec(printed(text.slice(declStart, end)) ?? "");
+    if (!decl || decl[1] !== m[1] || !isData(decl[2]!)) return other;
+    const families = [...decl[2]!.matchAll(FAMILY)].map((f) => f[1]!);
+    if (families.length !== 1) return other;
+    blocks.push({ start: m.index!, declStart, end, name: m[1]!, family: families[0]! });
+    residual += text.slice(at, declStart) + "\n";
+    at = end;
   }
-  const mine = found.filter((f) => f.families.some((name) => name.toLowerCase() === family.toLowerCase()));
-  if (mine.length !== 1 || mine[0]!.families.length !== 1) {
-    return {
-      ok: false,
-      reason: declaresFamily(text, family)
-        ? `borgo cannot find the declaration of ${family} whole in fonts.ts - take it out by hand`
-        : `fonts.ts does not declare ${family}`,
-    };
+  residual += text.slice(at);
+  // nothing runs besides the declarations, and nothing is declared for the types either
+  if (printed(residual)?.replace(/^import (?:type )?(?:\{[^}]*\}|\* as [\w$]+|[\w$]+(?:, \{[^}]*\})?) from "borgo-framework";\n/gm, "") !== "") return other;
+  if (codeOnly(residual.replace(BOM, "")).replace(IMPORT_STATEMENT, "").replace(/^#![^\n]*/, "").trim() !== "") return other;
+  if ((whole.match(/\bdefineFont\(/g) ?? []).length !== blocks.length) return other;
+  return { blocks };
+}
+
+export function removeDeclaration(text: string, family: string): Removal {
+  const shape = readShape(text);
+  if ("reason" in shape) {
+    return { ok: false, reason: declaresFamily(text, family) ? `${shape.reason} - take ${family} out by hand` : `fonts.ts does not declare ${family}` };
   }
+  const mine = shape.blocks.filter((b) => b.family.toLowerCase() === family.toLowerCase());
+  if (mine.length !== 1) return { ok: false, reason: mine.length ? `fonts.ts declares ${family} more than once - take it out by hand` : `fonts.ts does not declare ${family}` };
   const block = mine[0]!;
   // a comment line above it is borgo's own only when it says so
   let start = block.start;
-  const first = text.slice(start, text.indexOf("\n", start));
-  if (first.startsWith("//") && !OWN_COMMENT.test(first)) start = text.indexOf("\n", start) + 1;
-  // blank lines closed up at the cut only: a template literal elsewhere keeps its own
+  const first = text.slice(start, block.declStart);
+  if (start < block.declStart && !OWN_COMMENT.test(first.replace(/\n$/, ""))) start = block.declStart;
+  // blank lines closed up at the cut only
   const left = text.slice(0, start);
   let right = text.slice(block.end);
   while (/(?:\r?\n){2}$/.test(left) && /^\r?\n/.test(right)) right = right.replace(/^\r?\n/, "");
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
   const next = right === "" ? left.replace(/(?:\r?\n)+$/, eol) : left + right;
-  const byHand = { ok: false as const, reason: `borgo cannot take ${family} out of fonts.ts for certain - take it out by hand` };
-  if (!parses(next)) return { ok: false, reason: "fonts.ts would not parse with the declaration taken out - take it out by hand" };
-  if (usesName(next, block.name)) {
-    return { ok: false, reason: `fonts.ts uses ${block.name} elsewhere - take the declaration out by hand` };
+  const after = readShape(next);
+  if ("reason" in after) {
+    return { ok: false, reason: `borgo cannot take ${family} out of fonts.ts for certain - take it out by hand` };
   }
-  const around = reachesAround(text);
-  if (around) return { ok: false, reason: `${around} - take ${family} out by hand` };
-  // what the parser makes of it, not what this scanner made of it: the cut is the
-  // declaration and nothing else, it falls where statements meet, and closing the
-  // gap joins no statement to another, as a line without a semicolon would
-  const cut = text.slice(start, block.end);
-  const declaration = printed(text.slice(block.declStart, block.end));
-  if (declaration === null || printed(cut) !== declaration) return byHand;
-  if (printed(text) !== printed(`${left}\n;\n${cut}\n;\n${right}`)) return byHand;
-  if (printed(next) !== printed(`${left}\n;\n${right}`)) return byHand;
-  // whole import statements only: a pattern that runs to the next ; swallows code written without them
-  const rest = codeOnly(next.replace(BOM, ""))
-    .replace(IMPORT_STATEMENT, "")
-    .trim();
-  return { ok: true, text: next, name: block.name, empty: rest === "" };
+  return { ok: true, text: next, name: block.name, empty: after.blocks.length === 0 };
 }
