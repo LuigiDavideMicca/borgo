@@ -1,6 +1,6 @@
 // The redirect table: redirects.ts at the app root exports one, the build
 // checks it against the pages and hands it to the go front, which answers it
-// before any file, cached copy or render.
+// after the files of public/ and before any cached copy or render.
 import { catchAll, compareRoutes, matchRoute } from "./router";
 
 export type RedirectStatus = 301 | 302 | 307 | 308;
