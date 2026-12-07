@@ -2211,7 +2211,7 @@ function appTranspile(
   const roots = appRoots();
   const pageTranspiler = new Bun.Transpiler({
     loader: "tsx",
-    exports: { eliminate: ["loader", "action", "prerender", "prerenderPaths"] },
+    exports: { eliminate: ["loader", "action", "prerender", "prerenderPaths", "card"] },
     trimUnusedImports: true,
     treeShaking: true,
     autoImportJSX: true,

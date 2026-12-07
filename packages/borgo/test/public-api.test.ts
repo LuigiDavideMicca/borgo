@@ -71,6 +71,8 @@ const ROOT_VALUES = [
   "defineSitemap",
   "defineRobots",
   "defineFeeds",
+  // 1.3: a page's social card, drawn from JSX
+  "defineCard",
 ].sort();
 
 const INTERNAL_VALUES = [

@@ -81,11 +81,17 @@ test.beforeAll(async () => {
   writeFileSync(
     dynPage,
     [
-      'import type { LoaderContext } from "borgo-framework";',
+      'import { defineCard, type LoaderContext } from "borgo-framework";',
+      'import { sans } from "@/fonts";',
       "",
       "export const hydrate = false;",
       "export const prerender = true;",
       'export const prerenderPaths = () => [{ id: "1" }, { id: "2" }];',
+      "export const card = defineCard<{ id: string }>({",
+      '  render: ({ id }) => <div style={{ display: "flex", width: "100%", height: "100%", fontFamily: "Inter", fontSize: 96 }}>{"EXP-DYN-" + id}</div>,',
+      '  alt: ({ id }) => "the card of " + id,',
+      "  fonts: [sans],",
+      "});",
       "",
       "export async function loader({ params }: LoaderContext) {",
       "  return { id: params.id };",
@@ -229,6 +235,24 @@ test("the fonts of fonts.ts ship with the export, and an exported page renders i
   await page.goto(`${base}/exp-static/`);
   await page.evaluate(() => document.fonts.ready);
   expect(await page.evaluate(() => document.fonts.check("16px Inter"))).toBe(true);
+});
+
+test("the card of an exported page ships as the file its og:image names", async ({ request }) => {
+  for (const id of ["1", "2"]) {
+    const html = readFileSync(join(siteDir, "exp-dyn", id, "index.html"), "utf8");
+    expect(html).toContain(`<meta property="og:image" content="https://example.com/og/exp-dyn/${id}.png"`);
+    expect(html).toContain(`<meta property="og:image:alt" content="the card of ${id}"`);
+    const res = await request.get(`${base}/og/exp-dyn/${id}.png`);
+    expect(res.status()).toBe(200);
+    expect(res.headers()["content-type"]).toBe("image/png");
+    const body = await res.body();
+    expect(body.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+    expect([body.readUInt32BE(16), body.readUInt32BE(20)]).toEqual([1200, 630]);
+  }
+  expect(out).toContain("dist/site/og/exp-dyn/1.png");
+  expect(out).toContain("the card of /exp-dyn/1");
+  // a page with no card has none written beside it
+  expect(existsSync(join(siteDir, "og", "exp-static.png"))).toBe(false);
 });
 
 test("the sizes of images/ ship with the export, and an exported page shows them", async ({ page }) => {

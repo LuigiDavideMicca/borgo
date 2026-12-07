@@ -43,6 +43,8 @@ export { defineFeeds } from "./feeds";
 export type { FeedAuthor, FeedContext, FeedDeclaration, FeedItem, Feeds, FeedsConfig } from "./feeds";
 export { defineFont } from "./fonts";
 export type { FallbackFont, Font, FontDeclaration, FontDisplay, FontSource, FontStyle } from "./fonts";
+export { defineCard } from "./card";
+export type { Card, CardContext, CardDeclaration, CardSize } from "./card";
 export type { Messages, RichValues, Translate, TranslationValues } from "./messages";
 import { createTranslator, type Translate } from "./messages";
 export type { Env, EnvSchema, EnvSpec, EnvType } from "./env";

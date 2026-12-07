@@ -545,4 +545,7 @@ jobs:
           done
           if [ -z "$ok" ]; then docker logs borgo-tasks; exit 1; fi
           curl -fs http://localhost:3000/ > /dev/null
+          # a card is drawn by packages the runtime stage has to carry: satori's own
+          # were left behind once, and the image answered every card 500
+          curl -fs -o card.png http://localhost:3000/og/en/guide/start.png && head -c 8 card.png | od -An -tx1 | grep -q "89 50 4e 47 0d 0a 1a 0a" || { docker logs borgo-tasks; exit 1; }
           docker rm -f borgo-tasks
