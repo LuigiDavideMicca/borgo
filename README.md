@@ -32,7 +32,7 @@ Every position above is argued, with its bill attached, in [why borgo works this
 
 ## Quickstart
 
-Prerequisites: [Bun](https://bun.sh) >= 1.4, [Go](https://go.dev) >= 1.27.
+Prerequisites: [Bun](https://bun.sh) >= 1.4.5, [Go](https://go.dev) >= 1.27.4. Apps use React 19.3 or newer.
 
 ```bash
 bunx create-borgo@latest my-app

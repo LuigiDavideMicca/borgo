@@ -40,7 +40,7 @@ describe("the go env package", () => {
     const dir = mkdtempSync(join(tmpdir(), "borgo-envgo-"));
     writeFileSync(
       join(dir, "go.mod"),
-      ["module envapp", "", "go 1.27.0", "", "require github.com/LuigiDavideMicca/borgo v0.0.0", "", `replace github.com/LuigiDavideMicca/borgo => ${repo}`, ""].join("\n"),
+      ["module envapp", "", "go 1.27.4", "", "require github.com/LuigiDavideMicca/borgo v0.0.0", "", `replace github.com/LuigiDavideMicca/borgo => ${repo}`, ""].join("\n"),
     );
     mkdirSync(join(dir, "env"));
     writeFileSync(join(dir, "env", "env.gen.go"), source);

@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative } from "node:path";
-import { pathToFileURL } from "node:url";
+import { readAppModule } from "./app-module";
 import { c, g } from "./colors";
 import { NO_BUILD_OUTPUTS, precompressAssets, type BuildOutputs } from "./compress";
 import { APP_ENV_FILE, appEnvMetas, clientEnvDefine, clientEnvRefusal, envClientShim } from "./env-app";
@@ -742,13 +742,9 @@ export function refuseApiMatchers(source: string): void {
 // an edit to it must not be handed the module the first build imported, and
 // bun keeps a module once loaded whatever query the specifier carries
 export async function readI18n(dir = process.cwd()): Promise<I18n | null> {
-  const file = join(dir, "i18n.ts");
-  if (!existsSync(file)) return null;
-  const script = `const m = await import(${JSON.stringify(pathToFileURL(file).href)}); process.stdout.write(JSON.stringify(m.i18n ?? null));`;
-  const proc = Bun.spawn([process.execPath, "-e", script], { cwd: dir, stdout: "pipe", stderr: "pipe" });
-  const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-  if (code !== 0) throw new Error(`i18n.ts did not load:\n${err.trim()}`);
-  const config = JSON.parse(out || "null") as I18n | null;
+  const read = await readAppModule(dir, "i18n.ts", "m.i18n ?? null");
+  if (!read) return null;
+  const config = read.value as I18n | null;
   if (!config || typeof config !== "object" || !Array.isArray(config.languages)) {
     throw new Error('i18n.ts must export const i18n = defineI18n({ languages: [...] }) from "borgo-framework"');
   }
@@ -759,13 +755,9 @@ export async function readI18n(dir = process.cwd()): Promise<I18n | null> {
 // redirects.ts at the app root, read like i18n.ts: in a process of its own,
 // so a list computed from content files is computed again on every build
 export async function readRedirects(dir = process.cwd()): Promise<Redirect[] | null> {
-  const file = join(dir, "redirects.ts");
-  if (!existsSync(file)) return null;
-  const script = `const m = await import(${JSON.stringify(pathToFileURL(file).href)}); process.stdout.write(JSON.stringify(m.redirects ?? null));`;
-  const proc = Bun.spawn([process.execPath, "-e", script], { cwd: dir, stdout: "pipe", stderr: "pipe" });
-  const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-  if (code !== 0) throw new Error(`redirects.ts did not load:\n${err.trim()}`);
-  const entries = JSON.parse(out || "null") as Redirect[] | null;
+  const read = await readAppModule(dir, "redirects.ts", "m.redirects ?? null");
+  if (!read) return null;
+  const entries = read.value as Redirect[] | null;
   if (!Array.isArray(entries)) throw new Error('redirects.ts must export const redirects = defineRedirects([...]) from "borgo-framework"');
   return entries;
 }

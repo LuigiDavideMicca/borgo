@@ -1,6 +1,10 @@
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "@playwright/test";
 
+// e2e/contact.e2e.ts listens here as the mail server; set before the workers
+// start, so they read the port the server was given
+process.env.BORGO_E2E_SMTP_PORT ??= "3925";
+
 // the "app" project runs against a production build of examples/tasks; the
 // "dev" project (fast refresh) starts its own dev server from the spec and
 // runs after, so the two builds never race over public/assets
@@ -82,6 +86,15 @@ export default defineConfig({
       // of documentation and loopback ranges written by country_test.go
       BORGO_COUNTRY_HEADER: "CF-IPCountry",
       BORGO_GEOIP_DB: fileURLToPath(new URL("./testdata/geoip/borgo-test-country.mmdb", import.meta.url)),
+      // e2e/contact.e2e.ts: the contact form queues its letters on the Postgres
+      // BORGO_E2E_DATABASE_URL names - CI has one, and the spec fails there
+      // without it - and sends them through the spec's fake mail server. Under its
+      // own name: the specs that boot servers of their own pass process.env on
+      ...(process.env.BORGO_E2E_DATABASE_URL ? { DATABASE_URL: process.env.BORGO_E2E_DATABASE_URL } : {}),
+      SMTP_HOST: "127.0.0.1",
+      SMTP_PORT: process.env.BORGO_E2E_SMTP_PORT,
+      CONTACT_FROM: "site@example.com",
+      CONTACT_TO: "owner@example.com",
     },
   },
 });

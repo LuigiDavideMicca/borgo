@@ -23,6 +23,27 @@ type Server struct {
 	// a number, default 30000
 	HTTP_TIMEOUT_MS float64
 
+	// a url, optional: nil when unset
+	DATABASE_URL *string
+
+	// a string, optional: nil when unset
+	SMTP_HOST *string
+
+	// a port, default 587
+	SMTP_PORT int
+
+	// a string, optional: nil when unset
+	SMTP_USERNAME *string
+
+	// a string, optional: nil when unset
+	SMTP_PASSWORD *string
+
+	// a string, optional: nil when unset
+	CONTACT_FROM *string
+
+	// a string, optional: nil when unset
+	CONTACT_TO *string
+
 	// a string, optional: nil when unset
 	ENV_SENTINEL *string
 }
@@ -31,6 +52,13 @@ var vars = []borgo.EnvVar{
 	{Name: "DB_PATH", Type: "string", Default: "tasks.db"},
 	{Name: "UPLOADS_DIR", Type: "string", Default: "uploads"},
 	{Name: "HTTP_TIMEOUT_MS", Type: "number", Default: float64(30000)},
+	{Name: "DATABASE_URL", Type: "url", Optional: true},
+	{Name: "SMTP_HOST", Type: "string", Optional: true},
+	{Name: "SMTP_PORT", Type: "port", Default: 587},
+	{Name: "SMTP_USERNAME", Type: "string", Optional: true},
+	{Name: "SMTP_PASSWORD", Type: "string", Optional: true},
+	{Name: "CONTACT_FROM", Type: "string", Optional: true},
+	{Name: "CONTACT_TO", Type: "string", Optional: true},
 	{Name: "ENV_SENTINEL", Type: "string", Optional: true},
 }
 
@@ -44,6 +72,25 @@ func Load() (Server, error) {
 	s.DB_PATH = v["DB_PATH"].(string)
 	s.UPLOADS_DIR = v["UPLOADS_DIR"].(string)
 	s.HTTP_TIMEOUT_MS = v["HTTP_TIMEOUT_MS"].(float64)
+	if x, ok := v["DATABASE_URL"].(string); ok {
+		s.DATABASE_URL = &x
+	}
+	if x, ok := v["SMTP_HOST"].(string); ok {
+		s.SMTP_HOST = &x
+	}
+	s.SMTP_PORT = v["SMTP_PORT"].(int)
+	if x, ok := v["SMTP_USERNAME"].(string); ok {
+		s.SMTP_USERNAME = &x
+	}
+	if x, ok := v["SMTP_PASSWORD"].(string); ok {
+		s.SMTP_PASSWORD = &x
+	}
+	if x, ok := v["CONTACT_FROM"].(string); ok {
+		s.CONTACT_FROM = &x
+	}
+	if x, ok := v["CONTACT_TO"].(string); ok {
+		s.CONTACT_TO = &x
+	}
 	if x, ok := v["ENV_SENTINEL"].(string); ok {
 		s.ENV_SENTINEL = &x
 	}

@@ -29,14 +29,31 @@ jobs:
           # nobody keeps: 0.21 shipped after weeks of green on a stable that
           # was two minors past what the module admits
           - column: go-floor
-            go: "1.27"
-            bun: 1.4.0
+            go: "1.27.4"
+            bun: 1.4.5
           # what users actually install today; go1.27 moving encoding/json
           # under a green tree is why this column and the floor are both here
           - column: go-latest
             go: stable
             bun: 1.4.5
     name: ci (${{ matrix.column }})
+    # the contact form of the example sends its letters from a queue of
+    # package jobs, which is Postgres: e2e/contact.e2e.ts fails without it
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: borgo
+          POSTGRES_DB: borgo
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      BORGO_E2E_DATABASE_URL: postgres://postgres:borgo@127.0.0.1:5432/borgo?sslmode=disable
     steps:
       - uses: actions/checkout@v7
 

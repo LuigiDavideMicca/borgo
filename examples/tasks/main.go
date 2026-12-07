@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"log"
 	"os"
 
 	"github.com/LuigiDavideMicca/borgo"
@@ -15,5 +17,8 @@ func main() {
 	}
 	db.Connect()
 	db.Migrate(&api.Task{}, &api.User{}, &api.Attachment{})
+	if err := api.StartContact(context.Background()); err != nil {
+		log.Fatal(err)
+	}
 	borgo.Serve()
 }

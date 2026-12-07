@@ -61,13 +61,14 @@ Breaking:
 - Changing the shape of `LoaderContext`, `ActionContext` or `PrerenderContext` in a way that invalidates existing loaders.
 - Narrowing an accepted type, or widening a returned one, such that a previously compiling app stops compiling. **A change that turns green `tsc` red is breaking, even if the runtime behaviour is identical.**
 - Removing an entry from `exports` in `package.json`.
-- Raising the minimum Bun or React version. `engines.bun` and `peerDependencies` are part of the contract.
+- Raising the minimum Bun or React version to a new major, or the Go module's `go` directive to a new Go minor. `engines.bun`, `peerDependencies` and the `go` directive are part of the contract.
 
 Not breaking:
 
 - Adding an export, an optional property, or a new overload that accepts strictly more — `subscribe` gaining an optional third argument (`{ onRefused }`) is the model: every existing call still compiles.
 - Changing anything reachable only through `borgo-framework/internal`, `/router`, `/runtime`, `/refresh-runtime` or `/package.json`, all of which are internal. `/internal` most of all: it exists because generated code has to import `registerCsrf`, `registerIslands` and `withCsrf` from somewhere, and its name is the whole disclaimer.
 - Making an inferred type *more* precise, where the extra precision only rejects code that was already wrong. (This one is a judgement call. If it turns real apps red, it is breaking regardless of who was right.)
+- Raising a floor inside the major: Bun within 1.x, React within 19, Go within its current minor. The new floor is a release the CI floor column runs, [upgrading](upgrading.md) names it with what to do, and `borgo doctor` names a machine that is short of it. 1.3 is the first minor to do this: Bun 1.4.5, React 19.3, Go 1.27.4.
 
 ### The CLI
 

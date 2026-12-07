@@ -262,6 +262,19 @@ describe("borgo build reads i18n.ts", () => {
     expect(await Bun.file(join(dir, ".borgo/routes.gen.tsx")).text()).toContain('pattern: "/it/su-di-me"');
   });
 
+  test("an i18n.ts that prints is read all the same", async () => {
+    const other = mkdtempSync(join(tmpdir(), "borgo-localized-print-"));
+    try {
+      await Bun.write(
+        join(other, "i18n.ts"),
+        'console.log("languages");\nexport const i18n = { languages: ["en", "it"] };\nconsole.log(JSON.stringify({ languages: ["xx"] }));\n',
+      );
+      expect((await readI18n(other))?.languages).toEqual(["en", "it"]);
+    } finally {
+      rmSync(other, { recursive: true, force: true });
+    }
+  });
+
   test("an i18n.ts that exports no i18n fails the build with the line to write", async () => {
     const other = mkdtempSync(join(tmpdir(), "borgo-localized-bad-"));
     try {

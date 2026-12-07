@@ -1107,15 +1107,16 @@ func apiOnlyHandler(security *securityConfig, maxBody int64, app *appMiddleware,
 			api.ServeHTTP(w, r)
 		})
 	}
-	guarded := security.middleware(progressDeadlines(guardRequests(limitBody(maxBody, withSessionOnce(withAppMiddleware(app, routed))))))
+	guarded := progressDeadlines(guardRequests(limitBody(maxBody, withSessionOnce(withAppMiddleware(app, routed)))))
 	// honoured only behind the internal key, which this shape has none of:
 	// dropped all the same, so the app reads the header the same way in
 	// both shapes - absent (found by the verifier of phase 7)
-	return withFormCleanup(refuseSlashAlias(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	// the headers outside the slash refusal, as on the front: its 400 is an answer of this port too
+	return withFormCleanup(security.middleware(refuseSlashAlias(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Header.Del(peerHeader)
 		r.Header.Del(countryHeader)
 		guarded.ServeHTTP(w, r)
-	})))
+	}))))
 }
 
 // internalHandler is the loaders' way in. The app's middleware guards it as

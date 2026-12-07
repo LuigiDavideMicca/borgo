@@ -222,6 +222,23 @@ describe("redirects.ts at build", () => {
     await expect(readRedirects(dir)).rejects.toThrow("content folder missing");
   });
 
+  test("a file that prints, before and after the list, is read all the same", async () => {
+    const dir = app({
+      "redirects.ts": [
+        'console.log("reading content");',
+        'export const redirects = [{ from: "/old", to: "/new", status: 308 }];',
+        'console.log("[1,2,3]");',
+        "setTimeout(() => console.log('late'), 10);",
+      ].join("\n"),
+    });
+    expect(await readRedirects(dir)).toEqual([{ from: "/old", to: "/new", status: 308 }]);
+  });
+
+  test("a file that ends the process before it is read says so, with what it printed", async () => {
+    const dir = app({ "redirects.ts": 'console.log("bye"); process.exit(0);' });
+    await expect(readRedirects(dir)).rejects.toThrow("redirects.ts did not load: it ended without a word, after printing bye");
+  });
+
   test("a file that exports no list fails the build saying what to export", async () => {
     const dir = app({ "redirects.ts": "export const redirect = [];" });
     await expect(readRedirects(dir)).rejects.toThrow("redirects.ts must export const redirects");

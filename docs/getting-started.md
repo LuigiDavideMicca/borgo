@@ -1,6 +1,6 @@
 # Getting started
 
-Build one feature on a real app, end to end: a board where signed-in users share links, stored in a database, typed from Go to React, guarded, limited by a setting, and live across browsers. Follow it top to bottom and you will have touched every convention borgo has. It takes about half an hour, and you need [Bun](https://bun.sh) 1.4+ and [Go](https://go.dev) 1.27+.
+Build one feature on a real app, end to end: a board where signed-in users share links, stored in a database, typed from Go to React, guarded, limited by a setting, and live across browsers. Follow it top to bottom and you will have touched every convention borgo has. It takes about half an hour, and you need [Bun](https://bun.sh) 1.4.5+ and [Go](https://go.dev) 1.27.4+.
 
 ## Scaffold
 
