@@ -119,6 +119,8 @@ export type I18nPayload = {
   alternates?: Record<string, string>;
   // what the head's alternates are written under: i18n.ts's origin
   origin?: string;
+  // the feeds of feeds.ts in this language, as head links
+  feeds?: Array<Record<string, string>>;
 };
 
 // the alternates of a localized route: every language's address of the same
@@ -148,6 +150,10 @@ export function localizeHead(head: Head, payload: I18nPayload | null): Head {
       ...(head.links ?? []),
       ...Object.entries(payload.alternates).map(([hreflang, path]) => ({ rel: "alternate", hreflang, href: origin + path })),
     ];
+  }
+  if (payload.feeds?.length) {
+    const written = new Set((out.links ?? []).map((l) => String(l.href ?? "")));
+    out.links = [...(out.links ?? []), ...payload.feeds.filter((f) => !written.has(String(f.href)))];
   }
   return out;
 }

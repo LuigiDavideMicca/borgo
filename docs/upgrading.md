@@ -18,7 +18,7 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 ## 1.3
 
-A minor under the [stability policy](api-stability.md). It adds [package `jobs`](jobs.md), a background job queue on Postgres, provisional, which changes nothing for an app that does not import it, and [the visitor's country](middleware-and-authorization.md#the-visitors-country), which is `""` everywhere until a source is configured, and [`BORGO_NOINDEX`](recipes.md#a-staging-copy-of-the-app) for a copy search engines are not to list, which does nothing unset. It raises the three floors, which every machine and image that builds an app has to meet; three things a deployment can notice without asking for it, and five a build can:
+A minor under the [stability policy](api-stability.md). It adds [package `jobs`](jobs.md), a background job queue on Postgres, provisional, which changes nothing for an app that does not import it, and [the visitor's country](middleware-and-authorization.md#the-visitors-country), which is `""` everywhere until a source is configured, and [`BORGO_NOINDEX`](recipes.md#a-staging-copy-of-the-app) for a copy search engines are not to list, which does nothing unset. It raises the three floors, which every machine and image that builds an app has to meet; three things a deployment can notice without asking for it, and six a build can:
 
 ### The floors move to Bun 1.4.5, Go 1.27.4 and React 19.3
 
@@ -67,6 +67,12 @@ What to check: `ls redirects.ts`. Without the file nothing changes, and the rout
 An app with a file named `fonts.ts` at its root - borgo did not read one before 1.3 - has it imported by `borgo build`, `borgo dev` and `borgo export`, and each of its exports that [`defineFont`](fonts.md) made is a family the build copies, links and preloads. A `fonts.ts` that exports none of them fails the build with a message saying what it must export: an app that kept something else under that name, a list of families its own components read for instance, renames it or moves it to `defineFont`.
 
 What to check: `ls fonts.ts`. Without the file nothing changes: no file is added to `public/assets` and no link to a page.
+
+### A sitemap.ts, robots.ts or feeds.ts at the root is read
+
+An app with a file named `sitemap.ts`, `robots.ts` or `feeds.ts` at its root - borgo did not read them before 1.3 - has it imported by `borgo build`, `borgo dev` and `borgo export`, and its `sitemap`, `robots` or `feeds` export is now [answered at `/sitemap.xml`, `/robots.txt` or the feed's path](sitemaps-and-feeds.md), ahead of the pages: a `[slug]` page or a catch-all that answered `/robots.txt` before no longer does. A file of that name kept for another purpose - a script that wrote `public/sitemap.xml` at build, say - fails the build saying what it must export; rename it. The build also refuses `public/sitemap.xml` beside `sitemap.ts`, `public/robots.txt` beside `robots.ts`, a page written for one of these addresses and a redirect from one without `override`. With `feeds.ts`, every document gets a `<link rel="alternate">` per feed of its language in its head.
+
+What to check: `ls sitemap.ts robots.ts feeds.ts`. Without the files nothing changes: `public/robots.txt` is served as before, and no page gains a link.
 
 ### A context built by hand needs `country`
 

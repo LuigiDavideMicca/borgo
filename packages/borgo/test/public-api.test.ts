@@ -63,6 +63,10 @@ const ROOT_VALUES = [
   "defineRedirects",
   // 1.3: fonts.ts, the families the app serves itself
   "defineFont",
+  // 1.3: sitemap.ts, robots.ts and feeds.ts, the files the render service answers for crawlers and readers
+  "defineSitemap",
+  "defineRobots",
+  "defineFeeds",
 ].sort();
 
 const INTERNAL_VALUES = [
