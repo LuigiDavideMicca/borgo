@@ -48,6 +48,8 @@ In development the policy uses `'unsafe-inline'` instead of a nonce, because the
 
 The [fonts](fonts.md) of `fonts.ts` need nothing added to it: their files and their stylesheet are the app's own, under `font-src 'self'` and `style-src 'self'`, and nothing on a page asks a font host for anything.
 
+The [images](images.md) of `images/` need nothing added either: their files are the app's own, under `img-src 'self'`, and the blurred placeholder is a `data:` URL in a `style` attribute, under `img-src data:` and the `'unsafe-inline'` of `style-src`. A policy without `data:` loses the blur, never the image. What the build publishes of a photo is its pixels: EXIF, XMP and the colour profile are dropped from every file it writes, so a phone picture's GPS position, camera and date do not leave the machine it was built on. And nothing in the server fetches or decodes an image a request names - there is no resizing endpoint, so no URL to turn into a proxy into the app's network, and no decoder of hostile files in production; the build refuses an image over 100 million pixels on its header, before decoding it.
+
 ### Your own scripts in index.html
 
 Every `<script>` tag of `index.html` carries the response's nonce too, inline or with a `src`, so a script of your own works under the default policy without `'unsafe-inline'` - the classic one sets a theme before the first paint:
