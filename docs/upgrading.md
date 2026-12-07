@@ -18,7 +18,7 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 ## 1.3
 
-A minor under the [stability policy](api-stability.md). It adds [package `jobs`](jobs.md), a background job queue on Postgres, provisional, which changes nothing for an app that does not import it, and [the visitor's country](middleware-and-authorization.md#the-visitors-country), which is `""` everywhere until a source is configured, and [`BORGO_NOINDEX`](recipes.md#a-staging-copy-of-the-app) for a copy search engines are not to list, which does nothing unset; and [`borgo font`](fonts.md#downloading-a-font), a command that downloads a font into the app when you run it - a build still fetches nothing. It raises the three floors, which every machine and image that builds an app has to meet; three things a deployment can notice without asking for it, and seven a build can:
+A minor under the [stability policy](api-stability.md). It adds [package `jobs`](jobs.md), a background job queue on Postgres, provisional, which changes nothing for an app that does not import it, and [the visitor's country](middleware-and-authorization.md#the-visitors-country), which is `""` everywhere until a source is configured, and [`BORGO_NOINDEX`](recipes.md#a-staging-copy-of-the-app) for a copy search engines are not to list, which does nothing unset; and [`borgo font`](fonts.md#downloading-a-font), a command that downloads a font into the app when you run it - a build still fetches nothing. It raises the three floors, which every machine and image that builds an app has to meet; three things a deployment can notice without asking for it, seven a build can, and one `borgo dev` does differently:
 
 ### The floors move to Bun 1.4.5, Go 1.27.4 and React 19.3
 
@@ -44,17 +44,21 @@ Once a client navigation has put a page on screen at a new address, the runtime 
 
 What to check: the note goes through `api/middleware.go` like the page's props do, so a rate limit or a counter of its own there sees one more request per navigation; and a proxy's log, or a dashboard built on borgo's, sees a `204` per page view where there was none. A count of visits made from the access log counted a client navigation's props, a hover never followed and a form's refresh in place as visits: [counting visits](recipes.md#counting-visits-without-following-anyone) counts `document` and `view` instead, and says what that leaves out.
 
+### The scripts of index.html carry the nonce
+
+Every `<script>` tag in `index.html` is served with the response's CSP nonce, the client entry included, so an inline script of your own runs under the default policy. A document's bytes change by one attribute per script tag; a test that compared a rendered page byte for byte, or a policy that allowed an inline script of `index.html` by its hash, still works - a hash is computed over the script's text, not its tag. See [your own scripts in index.html](security.md#your-own-scripts-in-indexhtml).
+
 ### A file named with `[...name]` is a catch-all
 
 `pages/docs/[...slug].tsx` and `pages/docs/[[...slug]].tsx` are [catch-all routes](pages-and-routing.md#catch-all-routes) now. Under 1.2 the same names were routed as the literal text, `/docs/[...slug]`, an address nobody types, so an app that has such a file was not serving it to anyone; from 1.3 the page answers every address under `/docs` that no other route takes, with `params.slug` a list. A catch-all anywhere but the last segment fails the build, and two files that route one address - `pages/a.tsx` beside `pages/a/index.tsx` - are a warning where they were silent: one of the two was never reached, then as now.
 
-An app with an `i18n.ts` at its root - borgo did not read one before 1.3 - has every page under `pages/[lang]/` routed once per language: `/:lang/about` becomes `/en/about` and `/it/about`, and any other first segment is a 404. Without the file, `pages/[lang]/` is a param as it was. With it, `messages/<lang>.json` are read at boot - a file that is not JSON refuses the boot - and a page that hydrates carries its language's messages in the document.
-
 What to check: `grep -rlF '[...' pages/` finds the files whose meaning changed. Nothing else routes differently: every route without a catch-all is tried in the order 1.2 tried it, before any catch-all.
 
-### The scripts of index.html carry the nonce
+### An i18n.ts at the root is read
 
-Every `<script>` tag in `index.html` is served with the response's CSP nonce, the client entry included, so an inline script of your own runs under the default policy. A document's bytes change by one attribute per script tag; a test that compared a rendered page byte for byte, or a policy that allowed an inline script of `index.html` by its hash, still works - a hash is computed over the script's text, not its tag. See [your own scripts in index.html](security.md#your-own-scripts-in-indexhtml).
+An app with a file named `i18n.ts` at its root - borgo did not read one before 1.3 - has it imported by `borgo build`, `borgo dev` and `borgo export`, and every page under `pages/[lang]/` routed once per language: `/:lang/about` becomes `/en/about` and `/it/about`, and any other first segment is a 404. With it, `messages/<lang>.json` are read at boot - a file that is not JSON refuses the boot - and a page that hydrates carries its language's messages in the document. A file of that name kept for another purpose fails the build with a message saying what it must export, `i18n = defineI18n(...)`: rename it.
+
+What to check: `ls i18n.ts`. Without the file nothing changes, and `pages/[lang]/` is a param as it was.
 
 ### A redirects.ts at the root is read
 
