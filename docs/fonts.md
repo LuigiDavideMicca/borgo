@@ -2,6 +2,72 @@
 
 What this covers: the typefaces an app serves itself. You put the font files in the app and declare each family once in `fonts.ts`; the build copies the files under content-hashed names, writes their `@font-face` rules, fits a fallback face to each font so the page does not move when the font arrives, and puts the preloads and the stylesheet in the head of every document - rendered, zero-JS, error page and `borgo export` alike. No request leaves for Google or any other host when the page loads. New in 1.3 and [provisional](api-stability.md#what-the-promise-does-not-cover): the job `next/font` does in Next.js.
 
+## Downloading a font
+
+`borgo font add` gets a family from [Fontsource](https://fontsource.org) - every Google font and a few hundred others - and does what the rest of this page describes by hand: the files into `fonts/<family>/`, the licence beside them, and a `defineFont` export at the end of `fonts.ts`, which it creates if there is none.
+
+```bash
+bunx borgo font add Inter --variable --font-sans --preload
+```
+
+```text
+  ⌂ borgo v1.3.0 font
+
+  Inter 5.3.1 · sans-serif · OFL-1.1 · @fontsource-variable/inter
+
+  ✓ fonts/inter/inter-latin-wght-normal.woff2    47.1 kB  100-900 variable normal latin preload
+  ✓ fonts/inter/LICENSE.txt                       4.4 kB  OFL-1.1, keep it beside the files
+  ✓ fonts.ts                                              created: export const inter
+
+  use it
+    import { inter } from "@/fonts";   className={inter.className}
+    body { font-family: var(--font-sans); }
+
+  downloaded once, now: the files are the app's, commit them. The build serves them and fetches nothing.
+```
+
+and `fonts.ts` holds:
+
+```ts
+// fonts.ts
+import { defineFont } from "borgo-framework";
+
+// Inter 5.3.1 from Fontsource (@fontsource-variable/inter), OFL-1.1: fonts/inter/LICENSE.txt
+export const inter = defineFont({
+  family: "Inter",
+  variable: "--font-sans",
+  src: [
+    { path: "fonts/inter/inter-latin-wght-normal.woff2", weight: "100 900", unicodeRange: "U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD", preload: true },
+  ],
+  fallback: ["sans-serif"],
+});
+```
+
+The family is its name as Fontsource lists it, quoted or not: `borgo font add IBM Plex Sans` works, and a name it does not know is answered with the ones it might have been - `Interr` with `Inter`.
+
+| Option | What it picks | Default |
+| --- | --- | --- |
+| `--weights 400,700` | One file per weight. `variable` is the variable font: one file per style and subset for every weight, declared with the range of its weight axis. | the variable font when the family has one, else the weight nearest 400 |
+| `--styles normal,italic` | One file per style. | `normal` |
+| `--subsets latin,latin-ext` | One file per subset, each declared with its [`unicodeRange`](#subsets). | the family's own default, `latin` for most |
+| `--preload` | Marks one file [`preload`](#preload): the upright nearest 400 of the first subset, the one most of a first screen is set in. | none |
+| `--variable --font-sans` | The custom property, and so the class. | `--font-` and the family |
+| `--name sans` | The name of the export. | the family in camelCase, `ibmPlexSans` |
+| `--dir fonts` | The folder; each family goes in a folder of its own inside it. | `fonts` |
+| `--force` | Replaces a file already there with other bytes, which is refused otherwise. | off |
+
+`fonts.ts` is edited only where nothing of yours can be lost: the declaration goes at the end, with an import of `defineFont` at the top if the file has none, and the rest of the file stays as it was, byte for byte. When that cannot be done for certain - `defineFont` imported under another name, or a file that does not parse - the files are still downloaded, `fonts.ts` is left untouched, and the declaration is printed to paste where you want it. A family `fonts.ts` already declares, or a name it already uses for something else, is refused before anything is downloaded: `--name` gives the export another.
+
+The other three:
+
+- `borgo font search <query>` lists the families whose name holds the query, or of a category - `borgo font search mono`, `borgo font search serif` - with their weights, whether they come variable, their subsets and their licence.
+- `borgo font list` lists the families of `fonts.ts`, each file with its size or as missing, and the licence beside them, or a warning that there is none.
+- `borgo font remove <family>` takes the family's export out of `fonts.ts` - deleting the file if no font is left in it, since a `fonts.ts` that exports none fails the build - and deletes its files, and its folder when only the licence is left in it. A file another declaration names is kept, and so are the files with `--keep-files`. It touches only a declaration it can find whole, written as `export const name = defineFont({ ... })`; anything else it leaves to you, saying so.
+
+**When it runs.** Only when you run it. `borgo build`, `borgo dev`, `borgo export` and the server never fetch a font, or anything else: the files are the app's from then on, committed with it, and a build on a machine with no network gives the same output.
+
+**What it trusts.** Two hosts, over HTTPS, and no other: `api.fontsource.org` for the catalogue, and `cdn.jsdelivr.net` for the files and the licence of the npm packages `@fontsource/<family>` and `@fontsource-variable/<family>` at one version, the same for all of them. It follows no redirect, takes at most 8 MiB a file, 64 MiB a family and 256 KiB a licence, and gives each request 30 seconds. Every name that becomes part of a path is held to letters, digits and dashes, and the path to [the rules of the build](#what-a-path-may-name); every file is read by the same check as the build before any is written, and if one fails nothing is written - no file, no licence, no `fonts.ts`. Nothing it downloads is run. Behind a proxy, set `HTTPS_PROXY`; offline, the command says so, and the files can still be [had by hand](#where-the-files-come-from).
+
 ## Declaring a family
 
 A file at the app root, beside `index.html`:
@@ -142,11 +208,12 @@ borgo does not cut a font into subsets itself: that takes a font toolchain, and 
 
 A font is software with a licence, and the ones Google Fonts serves are almost all under the [SIL Open Font License](https://openfontlicense.org), which lets you copy the files into your app and serve them, as long as the licence travels with them. Keep its text beside the files - `fonts/OFL.txt` - and do not sell the font on its own.
 
-- **Fontsource.** Every Google font, and some others, as an npm package: `bun add -d @fontsource/inter`, then copy `node_modules/@fontsource/inter/files/inter-latin-400-normal.woff2` and its `LICENSE` into `fonts/`. The package's `400.css` lists each subset's file with its `unicode-range`. A `path` may also point into `node_modules` directly, if the package is in `dependencies` where your production build runs.
+- **`borgo font add`.** [Above](#downloading-a-font): the files, the licence and the declaration in one command.
+- **Fontsource, by hand.** Every Google font, and some others, as an npm package: `bun add -d @fontsource/inter`, then copy `node_modules/@fontsource/inter/files/inter-latin-400-normal.woff2` and its `LICENSE` into `fonts/`. The package's `400.css` lists each subset's file with its `unicode-range`. A `path` may also point into `node_modules` directly, if the package is in `dependencies` where your production build runs.
 - **The font's own repository.** Most Google fonts are developed on GitHub, and [google/fonts](https://github.com/google/fonts) has every one, with its licence, under `ofl/<name>/` - variable `.ttf` files, which you can serve as they are or convert to `.woff2`, a third of the size, with `woff2_compress` from [google/woff2](https://github.com/google/woff2).
 - **google-webfonts-helper.** A site that packs the `.woff2` files of a Google font in the weights and subsets you pick, with the CSS for them.
 
-Once, at development time, by you: nothing in borgo fetches a font. [Recipes](recipes.md#fonts-from-google-fonts-served-by-the-app) has the whole move from `next/font/google`.
+Once, at development time, by you: nothing in borgo fetches a font but `borgo font add`, when you run it. [Recipes](recipes.md#fonts-from-google-fonts-served-by-the-app) has the whole move from `next/font/google`.
 
 ## What a path may name
 

@@ -129,6 +129,7 @@ Run these through Bun (`bun run dev`) or directly (`bunx borgo dev`).
 | `borgo export` | prerenders exportable pages into `dist/site/` — see [static export](deploy.md#static-export) |
 | `borgo deploy init <target>` | writes a deploy config: `caddy`, `nginx`, `systemd` or `compose` — see [deploy](deploy.md#borgo-deploy-init) |
 | `borgo pwa init` | writes `public/manifest.webmanifest` and a working `public/sw.js` — see [PWA](pwa.md) |
+| `borgo font add <family>` | downloads a font from Fontsource into `fonts/`, with its licence, and declares it in `fonts.ts`; `borgo font search`, `list` and `remove` beside it — see [fonts](fonts.md#downloading-a-font) |
 | `borgo doctor` | environment diagnosis, exit 1 on any failing check that is not informational |
 
 Flags:
