@@ -58,6 +58,13 @@ describe("defineFont", () => {
     [{ src: [{ path: "a.woff2", weight: "400;color:red" }] }, /weight/],
     [{ src: [{ path: "a.woff2", style: "oblique" as never }] }, /style/],
     [{ src: [{ path: "a.woff2", unicodeRange: "U+0000-00FF;}" }] }, /unicodeRange/],
+    [{ src: [{ path: "a.woff2", unicodeRange: "U+FFFFFF" }] }, /unicodeRange/],
+    [{ src: [{ path: "a.woff2", unicodeRange: "U+0000-00FF, U+0100-00FF" }] }, /unicodeRange/],
+    [{ src: [{ path: "a.woff2", weight: "0x64" }] }, /weight/],
+    [{ src: [{ path: "a.woff2", weight: "4e2" }] }, /weight/],
+    [{ src: [{ path: "a.woff2", weight: "100.0" }] }, /weight/],
+    [{ src: [{ path: "a.woff2", weight: "0400" }] }, /weight/],
+    [{ src: [{ path: "a.woff2", weight: "100 0b1" }] }, /weight/],
     [{ src: [{ path: "a.woff2" }, { path: "b.woff2", weight: 400 }] }, /one file per face/],
     [{ display: "fast" as never }, /display/],
     [{ preload: "yes" as never }, /preload/],
@@ -75,6 +82,7 @@ describe("defineFont", () => {
     expect(() =>
       checkFont(decl({ src: [{ path: "a.woff2", unicodeRange: "U+0000-00FF" }, { path: "b.woff2", unicodeRange: "U+0100-024F" }] })),
     ).not.toThrow();
+    expect(() => checkFont(decl({ src: [{ path: "a.woff2", unicodeRange: "U+4??, U+10FFFF" }, { path: "b.woff2", weight: "1000" }] }))).not.toThrow();
     expect(() => checkFont(decl({ src: [{ path: "a.woff2", weight: "100 900" }, { path: "b.woff2", weight: "100  900" }] }))).toThrow(/one file per face/);
   });
 });

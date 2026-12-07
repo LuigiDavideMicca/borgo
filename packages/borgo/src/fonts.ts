@@ -54,6 +54,17 @@ const SAFE_NAME = /^[\p{L}\p{N}][\p{L}\p{N} _-]*$/u;
 const UNICODE_RANGE = /^U\+[0-9A-F?]{1,6}(-[0-9A-F]{1,6})?(\s*,\s*U\+[0-9A-F?]{1,6}(-[0-9A-F]{1,6})?)*$/i;
 const VARIABLE = /^--[A-Za-z][A-Za-z0-9-]*$/;
 
+// each range inside unicode and in order: U+FFFFFF and U+0100-00FF are dropped by the browser
+function rangeIsUnicode(range: string): boolean {
+  if (!UNICODE_RANGE.test(range.trim())) return false;
+  return range.split(",").every((part) => {
+    const [low, high] = part.trim().slice(2).split("-") as [string, string?];
+    const from = parseInt(low.replaceAll("?", "0"), 16);
+    const to = parseInt((high ?? low).replaceAll("?", "F"), 16);
+    return to <= 0x10ffff && from <= to;
+  });
+}
+
 export const slugOf = (name: string): string =>
   name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
 
@@ -66,7 +77,9 @@ function checkWeight(weight: unknown, at: string): void {
   if (weight === undefined) return;
   if (typeof weight === "number" && one(weight)) return;
   if (typeof weight === "string") {
-    const parts = weight.trim().split(/\s+/).map(Number);
+    // digits only: Number() also reads 0x64 and 4e2, which css does not
+    const words = weight.trim().split(/\s+/);
+    const parts = words.every((w) => /^[1-9][0-9]{0,3}$/.test(w)) ? words.map(Number) : [NaN];
     if (parts.length === 1 && one(parts[0]!)) return;
     if (parts.length === 2 && one(parts[0]!) && one(parts[1]!) && parts[0]! <= parts[1]!) return;
   }
@@ -107,7 +120,7 @@ export function checkFont(d: FontDeclaration): void {
     if (typeof s.path !== "string" || s.path === "") throw new Error(`${where}: path is the file, relative to the app root`);
     checkWeight(s.weight, where);
     if (s.style !== undefined && s.style !== "normal" && s.style !== "italic") throw new Error(`${where}: style is "normal" or "italic"`);
-    if (s.unicodeRange !== undefined && (typeof s.unicodeRange !== "string" || !UNICODE_RANGE.test(s.unicodeRange.trim()))) {
+    if (s.unicodeRange !== undefined && (typeof s.unicodeRange !== "string" || !rangeIsUnicode(s.unicodeRange))) {
       throw new Error(`${where}: unicodeRange is a list like "U+0000-00FF, U+0131"`);
     }
     if (s.preload !== undefined && typeof s.preload !== "boolean") throw new Error(`${where}: preload is true or false`);
