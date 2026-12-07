@@ -1,8 +1,8 @@
 // fonts.ts at build: every file checked and copied under its content hash,
 // one stylesheet of @font-face rules, and the head that links them.
-import { existsSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { basename, extname, join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { readAppModule } from "./app-module";
 import { FALLBACK_FACES, fallbackOverrides, fontFormat, readFontMetrics, type FontFormat, type FontMetrics } from "./font-metrics";
 import { checkFont, fallbackFamily, fallbackFor, fontStack, slugOf, variableOf, type FontDeclaration } from "./fonts";
 
@@ -25,22 +25,14 @@ const contentHash = (bytes: Uint8Array | string): string => Bun.hash(bytes).toSt
 
 // fonts.ts in a process of its own, like redirects.ts: every export defineFont made
 export async function readFonts(dir = process.cwd(), timeout = 30_000): Promise<FontDeclaration[] | null> {
-  const file = join(dir, "fonts.ts");
-  if (!existsSync(file)) return null;
-  // between two markers: fonts.ts and what it imports print on this stdout too, before and after
-  const marker = `borgo-fonts-${crypto.randomUUID()}`;
-  const script =
-    `const m = await import(${JSON.stringify(pathToFileURL(file).href)});` +
-    `const fonts = Object.values(m).filter((v) => v && typeof v === "object" && v.declaration && typeof v.className === "string").map((v) => v.declaration);` +
-    `process.stdout.write(${JSON.stringify(marker)} + JSON.stringify(fonts) + ${JSON.stringify(marker)});`;
-  // a timer left running in fonts.ts would hold the build forever
-  const proc = Bun.spawn([process.execPath, "-e", script], { cwd: dir, stdout: "pipe", stderr: "pipe", timeout });
-  const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-  if (proc.signalCode) throw new Error(`fonts.ts did not finish in ${timeout / 1000}s - a timer or a connection left open in it, or in what it imports, keeps it running`);
-  if (code !== 0) throw new Error(`fonts.ts did not load:\n${err.trim()}`);
-  const parts = out.split(marker);
-  if (parts.length !== 3) throw new Error(`fonts.ts did not load: it ended without a word${out.trim() ? `, after printing ${out.trim().slice(0, 200)}` : ""}`);
-  const fonts = JSON.parse(parts[1]!) as FontDeclaration[];
+  const read = await readAppModule(
+    dir,
+    "fonts.ts",
+    `Object.values(m).filter((v) => v && typeof v === "object" && v.declaration && typeof v.className === "string").map((v) => v.declaration)`,
+    timeout,
+  );
+  if (!read) return null;
+  const fonts = read.value as FontDeclaration[];
   if (!fonts.length) throw new Error('fonts.ts exports no font - export const sans = defineFont({ ... }) from "borgo-framework"');
   return fonts;
 }
