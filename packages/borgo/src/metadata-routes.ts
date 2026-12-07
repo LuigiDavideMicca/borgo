@@ -49,18 +49,26 @@ type Listed = { meta: Meta } & ({ langs: Map<string, string> } | { path: string;
 
 const hasControl = (s: string) => [...s].some((ch) => ch.charCodeAt(0) < 0x20 || ch.charCodeAt(0) === 0x7f);
 
+// a date both formats can write: a real day of the calendar - 2026-02-31 is
+// not one, and Date would move it to March - and a year of four digits
+function checkedDate(value: unknown): Date | null {
+  const d = value instanceof Date ? value : typeof value === "string" ? new Date(value) : null;
+  if (!d || Number.isNaN(d.getTime()) || d.getUTCFullYear() < 1 || d.getUTCFullYear() > 9999) return null;
+  const day = typeof value === "string" ? /^(\d{4})-(\d{2})-(\d{2})/.exec(value) : null;
+  if (day) {
+    const [y, m, dd] = [Number(day[1]), Number(day[2]), Number(day[3])];
+    const check = new Date(Date.UTC(2000, m - 1, dd));
+    check.setUTCFullYear(y);
+    if (check.getUTCMonth() !== m - 1 || check.getUTCDate() !== dd) return null;
+  }
+  return d;
+}
+
 // a lastmod in the W3C datetime the protocol reads: a date as written, anything else as UTC
 function lastmodOf(value: unknown, at: string): string {
-  if (value instanceof Date) {
-    if (Number.isNaN(value.getTime())) throw new Error(`${at}: lastModified is an invalid Date`);
-    return value.toISOString();
-  }
-  if (typeof value === "string") {
-    if (/^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value))) return value;
-    const t = Date.parse(value);
-    if (!Number.isNaN(t)) return new Date(t).toISOString();
-  }
-  throw new Error(`${at}: lastModified ${JSON.stringify(value)} is not a date - a Date, 2026-12-07 or an ISO time`);
+  const d = checkedDate(value);
+  if (!d) throw new Error(`${at}: lastModified ${value instanceof Date ? "is an invalid Date" : `${JSON.stringify(value)} is not a date`} - a Date, 2026-12-07 or an ISO time, years 1 to 9999`);
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : d.toISOString();
 }
 
 function metaOf(entry: SitemapEntry, at: string): Meta {
@@ -223,8 +231,8 @@ const textOf = (value: FeedDeclaration["title"] | undefined, lang: string | unde
 };
 
 function dateOf(value: unknown, at: string): Date {
-  const d = value instanceof Date ? value : typeof value === "string" ? new Date(value) : null;
-  if (!d || Number.isNaN(d.getTime())) throw new Error(`${at} ${JSON.stringify(value)} is not a date`);
+  const d = checkedDate(value);
+  if (!d) throw new Error(`${at} ${JSON.stringify(value)} is not a date, years 1 to 9999`);
   return d;
 }
 

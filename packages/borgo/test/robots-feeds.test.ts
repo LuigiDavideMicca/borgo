@@ -209,6 +209,8 @@ describe("feeds.ts", () => {
     [{ url: "javascript:alert(1)" }, "a path or an http(s) address"],
     [{ date: "someday" }, "is not a date"],
     [{ updated: "never" }, "is not a date"],
+    [{ date: "2026-02-30" }, "is not a date"],
+    [{ date: new Date(-8.64e15) }, "years 1 to 9999"],
     [{ summary: 3 as never }, "summary is a string"],
     [{ author: { name: "" } }, "is a name, or { name"],
     [{ id: "" }, "id is a non-empty string"],

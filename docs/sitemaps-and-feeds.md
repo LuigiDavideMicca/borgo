@@ -24,7 +24,7 @@ export const sitemap = defineSitemap({
 `/sitemap.xml` then lists, under the origin:
 
 - **every page without a param**, in the order of the route table - `/`, `/about`, `/contact` - less those `exclude` names and less an address [`redirects.ts`](pages-and-routing.md#redirects) answers. `exclude` takes addresses as page files name them: `/login`, `/docs/[...path]`, `/account/[[...rest]]` for `/account` and everything under it. `routes: false` turns the list off.
-- **what `entries()` returns**, after them. An entry is `{ path, lastModified?, changeFrequency?, priority? }`: `path` a path of the site, written as you would type it (`/blog/città` and `/blog/citt%C3%A0` are the same address), `lastModified` a `Date` or a date string, `changeFrequency` one of `always`, `hourly`, `daily`, `weekly`, `monthly`, `yearly`, `never`, `priority` from `0.0` to `1.0`. An entry for an address the first list already has replaces it in place, which is how a page without params gets a `priority`.
+- **what `entries()` returns**, after them. An entry is `{ path, lastModified?, changeFrequency?, priority? }`: `path` a path of the site, written as you would type it (`/blog/città` and `/blog/citt%C3%A0` are the same address), `lastModified` a `Date` or a date string (a day of the calendar, years 1 to 9999), `changeFrequency` one of `always`, `hourly`, `daily`, `weekly`, `monthly`, `yearly`, `never`, `priority` from `0.0` to `1.0`. An entry for an address the first list already has replaces it in place, which is how a page without params gets a `priority`.
 
 `entries()` is called with `{ api, apiUrl }`: the typed api client a loader has, calling as nobody - no cookie, no session. Nothing of the request that asked for the sitemap reaches it.
 
