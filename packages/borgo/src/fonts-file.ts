@@ -164,49 +164,63 @@ function closingParen(text: string, open: number): number {
 export type Removal = { ok: true; text: string; name: string; empty: boolean } | { ok: false; reason: string };
 
 const START = /^(?:\/\/[^\n]*\n)?export\s+const\s+([A-Za-z_$][\w$]*)\s*=\s*defineFont\s*\(/gm;
-const FAMILY = /\bfamily\s*:\s*"([^"\\]*)"/g;
 // the comment declarationSource writes, and no comment of the user's that happens to name Fontsource
 const OWN_COMMENT = /^\/\/ [^\r\n\p{Zl}\p{Zp}]+ from Fontsource \(@fontsource(?:-variable)?\/[a-z0-9-]+\), [^:\r\n\p{Zl}\p{Zp}]+: \S+\/LICENSE\.txt\r?$/u;
 const PRINTED_DECLARATION = /^export const ([A-Za-z_$][\w$]*) = defineFont\(([\s\S]*)\);\n$/;
 
 // a literal of plain data as the transpiler prints it: objects, arrays, strings,
-// numbers, true, false, null - nothing that runs or names a binding
-export function isData(code: string): boolean {
+// numbers, true, false, null - nothing that runs or names a binding. The family
+// is the top-level `family` key, when it is a plain string
+export function readData(code: string): { family: string | null } | null {
   let i = 0;
+  let family: string | null = null;
+  let families = 0;
   const space = () => {
     while (i < code.length && /\s/.test(code[i]!)) i++;
   };
-  const string = (): boolean => {
+  const string = (): string | null => {
     const quote = code[i];
-    if (quote !== '"' && quote !== "'") return false;
+    const from = i;
+    if (quote !== '"' && quote !== "'") return null;
     for (i++; i < code.length && code[i] !== quote; i++) {
       if (code[i] === BACKSLASH) i++;
-      else if (code[i] === "\n") return false;
+      else if (code[i] === "\n") return null;
     }
-    return code[i++] === quote;
+    if (code[i++] !== quote) return null;
+    return code.slice(from, i);
   };
-  const value = (): boolean => {
+  const value = (depth: number): boolean => {
     space();
     const ch = code[i];
-    if (ch === '"' || ch === "'") return string();
+    if (ch === '"' || ch === "'") return string() !== null;
     if (ch === "{" || ch === "[") {
       const close = ch === "{" ? "}" : "]";
       i++;
       for (;;) {
         space();
         if (code[i] === close) return i++, true;
+        let key = "";
         if (ch === "{") {
           if (code[i] === '"' || code[i] === "'") {
-            if (!string()) return false;
+            const quoted = string();
+            if (quoted === null) return false;
+            key = quoted.slice(1, -1);
           } else {
-            const key = /^[A-Za-z_$][\w$]*/.exec(code.slice(i));
-            if (!key) return false;
-            i += key[0].length;
+            const word = /^[A-Za-z_$][\w$]*/.exec(code.slice(i));
+            if (!word) return false;
+            key = word[0];
+            i += key.length;
           }
           space();
           if (code[i++] !== ":") return false;
         }
-        if (!value()) return false;
+        if (ch === "{" && depth === 0 && key === "family") {
+          families++;
+          space();
+          const literal = /^"([^"\\\n]*)"/.exec(code.slice(i));
+          family = literal ? literal[1]! : null;
+        }
+        if (!value(depth + 1)) return false;
         space();
         if (code[i] === ",") i++;
         else if (code[i] !== close) return false;
@@ -217,33 +231,70 @@ export function isData(code: string): boolean {
     i += word[0].length;
     return true;
   };
-  const ok = value();
+  const ok = value(0);
   space();
-  return ok && i === code.length;
+  if (!ok || i !== code.length) return null;
+  return { family: families === 1 ? family : null };
 }
 
+export const isData = (code: string): boolean => readData(code) !== null;
+
 type Block = { start: number; declStart: number; end: number; name: string; family: string };
+
+// what a gap between declarations may print as: an import of borgo-framework
+// that binds defineFont to itself, if it names it at all
+const IMPORT_PRINTED = /^import (?:type )?\{([^}]*)\} from "borgo-framework";$/;
+
+function gapImports(printedGap: string): string[] | null {
+  const names: string[] = [];
+  for (const line of printedGap.split("\n")) {
+    if (line === "") continue;
+    const m = IMPORT_PRINTED.exec(line);
+    if (!m) return null;
+    for (const spec of m[1]!.split(",").map((s) => s.trim()).filter(Boolean)) {
+      const [imported, local = imported] = spec.replace(/^type\s+/, "").split(/\s+as\s+/);
+      if ((local === "defineFont" || imported === "defineFont") && local !== imported) return null;
+      names.push(local!);
+    }
+  }
+  return names;
+}
 
 // A fonts.ts borgo edits is one it can read whole: imports from borgo-framework,
 // comments, and `export const name = defineFont({ ... })` whose argument is data.
 // Any other code and nothing is edited - a guess at what code means was each time
-// one more way to change it unseen
-export function readShape(text: string): { blocks: Block[] } | { reason: string } {
+// one more way to change it unseen. Every piece is printed on its own and the pieces
+// must print the whole file: a comment opened in one piece and closed in another fails
+export function readShape(text: string): { blocks: Block[]; imports: string[] } | { reason: string } {
   const other = { reason: "fonts.ts has code besides its font declarations" };
   const whole = printed(text);
   if (whole === null) return { reason: "fonts.ts does not parse as it is" };
-  let imports: { path: string }[];
-  try {
-    imports = new Bun.Transpiler({ loader: "ts" }).scan(text).imports;
-  } catch {
-    return { reason: "fonts.ts does not parse as it is" };
-  }
-  if (imports.some((i) => i.path !== "borgo-framework")) return { reason: "fonts.ts imports other modules" };
   const blocks: Block[] = [];
-  let residual = "";
+  const imports: string[] = [];
+  let expected = "";
   let at = 0;
+  const gap = (piece: string): boolean => {
+    const p = printed(piece);
+    if (p === null) return false;
+    const names = gapImports(p);
+    if (!names) return false;
+    // type-only imports print as nothing: every import statement written must be of borgo-framework
+    // the hashbang blanked, not cut: a match's index must still point into the piece
+    const code = codeOnly(piece.replace(BOM, "")).replace(/^#![^\n]*/, (bang) => " ".repeat(bang.length));
+    let rest = code;
+    for (const m of code.matchAll(IMPORT_STATEMENT)) {
+      const written = piece.replace(BOM, "").slice(m.index!, m.index! + m[0].length);
+      if (!/["']borgo-framework["']/.test(written)) return false;
+      rest = rest.replace(m[0], "");
+    }
+    if (rest.trim() !== "") return false;
+    imports.push(...names);
+    expected += p;
+    return true;
+  };
   for (const m of text.matchAll(START)) {
     const declStart = m.index! + m[0].search(/export\s+const/);
+    if (declStart < at) return other;
     const close = closingParen(text, m.index! + m[0].length - 1);
     if (close < 0) return other;
     let end = close + 1;
@@ -251,20 +302,19 @@ export function readShape(text: string): { blocks: Block[] } | { reason: string 
     while (text[end] === " " || text[end] === "\t") end++;
     if (text[end] === "\r") end++;
     if (text[end] === "\n") end++;
-    const decl = PRINTED_DECLARATION.exec(printed(text.slice(declStart, end)) ?? "");
-    if (!decl || decl[1] !== m[1] || !isData(decl[2]!)) return other;
-    const families = [...decl[2]!.matchAll(FAMILY)].map((f) => f[1]!);
-    if (families.length !== 1) return other;
-    blocks.push({ start: m.index!, declStart, end, name: m[1]!, family: families[0]! });
-    residual += text.slice(at, declStart) + "\n";
+    if (!gap(text.slice(at, declStart))) return other;
+    const p = printed(text.slice(declStart, end)) ?? "";
+    const decl = PRINTED_DECLARATION.exec(p);
+    const data = decl && decl[1] === m[1] ? readData(decl[2]!) : null;
+    if (!data?.family) return other;
+    blocks.push({ start: m.index!, declStart, end, name: m[1]!, family: data.family });
+    expected += p;
     at = end;
   }
-  residual += text.slice(at);
-  // nothing runs besides the declarations, and nothing is declared for the types either
-  if (printed(residual)?.replace(/^import (?:type )?(?:\{[^}]*\}|\* as [\w$]+|[\w$]+(?:, \{[^}]*\})?) from "borgo-framework";\n/gm, "") !== "") return other;
-  if (codeOnly(residual.replace(BOM, "")).replace(IMPORT_STATEMENT, "").replace(/^#![^\n]*/, "").trim() !== "") return other;
-  if ((whole.match(/\bdefineFont\(/g) ?? []).length !== blocks.length) return other;
-  return { blocks };
+  if (!gap(text.slice(at))) return other;
+  if (whole !== expected) return other;
+  if (blocks.length && !imports.includes("defineFont")) return other;
+  return { blocks, imports };
 }
 
 export function removeDeclaration(text: string, family: string): Removal {
