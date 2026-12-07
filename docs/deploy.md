@@ -186,6 +186,8 @@ location ~ ^/projects/([^/]+)$ { return 308 /work/$1$is_args$args; }
 
 The [fonts](fonts.md) of `fonts.ts` are in `dist/site/assets` with the chunks, under names that change with their bytes, and every exported page links them: a host can serve all of `/assets/` with a year of `Cache-Control`.
 
+So are the sizes of the [images](images.md) of `images/`, every file each exported page's `<picture>` names, under the same kind of name.
+
 An exported site is pages only: [form actions](pages-and-routing.md#form-actions), [SSE and WebSocket topics](realtime.md) need the running borgo servers (`borgo start`). Which pages ship JavaScript is the page's own `hydrate` choice — see [hydration modes](client-navigation.md#partial-hydration).
 
 ## Caching

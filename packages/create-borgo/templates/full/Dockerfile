@@ -27,6 +27,7 @@ RUN mkdir /out \
         *) cp -r "$f" /out/ ;; \
       esac; \
     done \
+ && rm -rf /out/.borgo/cache \
  && cd /out && bun install --production
 
 FROM oven/bun:1.4-slim

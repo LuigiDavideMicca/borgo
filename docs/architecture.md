@@ -203,6 +203,7 @@ The same endpoint is what hover prefetching warms. See [client navigation](clien
     style-<hash>.css          compiled from style.scss, or from tailwind
     fonts-<hash>.css          the @font-face rules of fonts.ts, and its fitted fallbacks
     <font>-<hash>.woff2       each font file fonts.ts names, copied under its hash
+    <image>-<w>-<hash>.avif   each image of images/ at each width, and its .webp and fallback
     *.gz  *.br                precompressed siblings of everything compressible
     precache.json             the hashed asset list a service worker precaches, plus a stamp
   dist/
