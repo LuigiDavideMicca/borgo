@@ -62,7 +62,8 @@ export async function fetchLimited(url: string, origins: FontOrigins, max: numbe
   }
   if (res.status >= 300 && res.status < 400) {
     await res.body?.cancel();
-    throw new FontSourceError(`${url} answered with a redirect${res.headers.get("location") ? ` to ${res.headers.get("location")}` : ""} - borgo follows none`, res.status);
+    const location = (res.headers.get("location") ?? "").replace(/[^ -~]/g, "?").slice(0, 200);
+    throw new FontSourceError(`${url} answered with a redirect${location ? ` to ${location}` : ""} - borgo follows none`, res.status);
   }
   if (!res.ok) {
     await res.body?.cancel();

@@ -74,9 +74,9 @@ export function addDeclaration(text: string | null, name: string, family: string
   }
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
   let head = text;
-  if (!IMPORTED.test(text)) {
+  const bom = text.startsWith(BOM) ? BOM : "";
+  if (!IMPORTED.test(text.slice(bom.length))) {
     if (/\bdefineFont\b/.test(text)) return { ok: false, reason: "fonts.ts names defineFont other than by importing it from borgo-framework" };
-    const bom = text.startsWith(BOM) ? BOM : "";
     head = `${bom}${IMPORT_LINE}${eol}${text.slice(bom.length)}`;
   }
   const next = `${head.replace(/\s*$/, "")}${eol}${eol}${block.replaceAll("\n", eol)}`;
@@ -110,6 +110,8 @@ function codeOnly(text: string): string {
 
 const BACKSLASH = String.fromCharCode(92);
 const BOM = String.fromCharCode(0xfeff);
+// on codeOnly's output, where every string is its quotes around blanks
+const IMPORT_STATEMENT = /\bimport\s+(?:type\s+)?(?:(?:[A-Za-z_$][\w$]*\s*,\s*)?(?:\{[^}]*\}|\*\s*as\s+[A-Za-z_$][\w$]*)|[A-Za-z_$][\w$]*)\s*from\s*(["'])\s*\1\s*;?|\bimport\s*(["'])\s*\2\s*;?/g;
 
 const usesName = (text: string, name: string) => new RegExp(`(?<![\\w$])${escapeRegExp(name)}(?![\\w$])`).test(codeOnly(text));
 
@@ -184,15 +186,19 @@ export function removeDeclaration(text: string, family: string): Removal {
   let start = block.start;
   const first = text.slice(start, text.indexOf("\n", start));
   if (first.startsWith("//") && !OWN_COMMENT.test(first)) start = text.indexOf("\n", start) + 1;
+  // blank lines closed up at the cut only: a template literal elsewhere keeps its own
+  const left = text.slice(0, start);
+  let right = text.slice(block.end);
+  while (/(?:\r?\n){2}$/.test(left) && /^\r?\n/.test(right)) right = right.replace(/^\r?\n/, "");
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
-  const next = (text.slice(0, start) + text.slice(block.end)).replace(/(?:\r?\n){3,}/g, eol + eol);
+  const next = right === "" ? left.replace(/(?:\r?\n)+$/, eol) : left + right;
   if (usesName(next, block.name)) {
     return { ok: false, reason: `fonts.ts uses ${block.name} elsewhere - take the declaration out by hand` };
   }
   if (!parses(next)) return { ok: false, reason: "fonts.ts would not parse with the declaration taken out - take it out by hand" };
-  const rest = codeOnly(next)
-    .replace(/^\s*import\b[^;]*;?/gm, "")
-    .replace(BOM, "")
+  // whole import statements only: a pattern that runs to the next ; swallows code written without them
+  const rest = codeOnly(next.replace(BOM, ""))
+    .replace(IMPORT_STATEMENT, "")
     .trim();
   return { ok: true, text: next, name: block.name, empty: rest === "" };
 }

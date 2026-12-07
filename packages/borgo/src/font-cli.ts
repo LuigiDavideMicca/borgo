@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { banner, c, g } from "./colors";
 import { fontSourceRefusal, planFonts, readFonts } from "./fonts-build";
-import { checkFont, slugOf, unicodeRanges, type FontDeclaration, type FontSource, type FontStyle } from "./fonts";
+import { checkFont, slugOf, unicodeRanges, variableOf, type FontDeclaration, type FontSource, type FontStyle } from "./fonts";
 import { addDeclaration, declarationSource, exportNameFor, removeDeclaration, usableExportName, type Edit } from "./fonts-file";
 import {
   fetchCatalogue,
@@ -144,6 +144,7 @@ export function fontDirRefusal(dir: string): string | null {
   const refusal = fontSourceRefusal(`${trimmed}/font.woff2`);
   if (refusal) return refusal.replace(/ - name the file from the app root$/, "");
   if (trimmed.split("/").some((s) => s.toLowerCase() === "node_modules")) return "is in node_modules, which an install replaces";
+  if (trimmed.split("/")[0]!.toLowerCase() === "dist") return "is in dist, which the build writes";
   // no invisible character or lookalike dot in a folder the user will look for
   if (trimmed.split("/").some((s) => !/^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(s))) return "is a name of letters, digits, ., _ and - per folder";
   return null;
@@ -389,14 +390,26 @@ export function writeAll(root: string, writes: { path: string; bytes: Uint8Array
 // fonts.ts as the build reads it; text, when given, read in its place from a copy beside it
 export async function readDeclarations(root: string, text?: string): Promise<FontDeclaration[]> {
   const name = text === undefined ? "fonts.ts" : `.fonts-${process.pid}-${Date.now().toString(36)}.borgo-check.ts`;
-  if (text !== undefined) writeFileSync(join(root, name), text, { flag: "wx" });
+  const clean = () => {
+    if (text !== undefined) rmSync(join(root, name), { force: true });
+  };
+  // a ctrl-c while the copy is read must not leave it in the app
+  const interrupted = () => {
+    clean();
+    process.exit(130);
+  };
+  if (text !== undefined) {
+    writeFileSync(join(root, name), text, { flag: "wx" });
+    process.once("SIGINT", interrupted);
+  }
   try {
     return (await readFonts(root, 30_000, name)) ?? [];
   } catch (error) {
     if (/exports no font/.test((error as Error).message)) return [];
     throw error;
   } finally {
-    if (text !== undefined) rmSync(join(root, name), { force: true });
+    process.off("SIGINT", interrupted);
+    clean();
   }
 }
 
@@ -451,6 +464,9 @@ export async function fontAdd(options: AddOptions, root = process.cwd(), origins
     if (current.some((d) => d.family.toLowerCase() === font.family.toLowerCase())) {
       throw new FontSourceError(`fonts.ts already declares ${font.family} - borgo font remove "${font.family}" first`);
     }
+    const variable = variableOf(plan.declaration);
+    const taken = current.find((d) => variableOf(d) === variable);
+    if (taken) throw new FontSourceError(`${variable} is already the variable of ${taken.family} - give this one another with --variable, or remove ${taken.family} first`);
   }
 
   const { fonts, licence } = await download(plan, origins, progress);
@@ -607,6 +623,7 @@ export type RemoveResult = { name: string; removed: string[]; kept: string[]; fo
 export async function fontRemove(family: string, keepFiles: boolean, root = process.cwd()): Promise<RemoveResult> {
   const fontsPath = join(root, "fonts.ts");
   if (!existsSync(fontsPath)) throw new FontSourceError("there is no fonts.ts here");
+  if (!isFile(fontsPath)) throw new FontSourceError("fonts.ts is not a file");
   const text = decodeUtf8(new Uint8Array(readFileSync(fontsPath)));
   if (text === null) throw new FontSourceError("fonts.ts is not utf-8 - take the declaration out by hand");
   let current: FontDeclaration[];
@@ -644,13 +661,29 @@ export async function fontRemove(family: string, keepFiles: boolean, root = proc
       }
     }
   }
-  if (removal.empty && !rest.length) rmSync(fontsPath);
-  else writeAtomic(fontsPath, removal.text);
+  // every file moved aside before fonts.ts changes: one held open by another program stops it all, nothing changed
+  const tag = `${process.pid}-${Date.now().toString(36)}`;
+  const aside: { path: string; full: string; bak: string }[] = [];
+  let step = "";
+  try {
+    for (const path of doomed) {
+      step = path;
+      const full = join(root, path);
+      renameSync(full, `${full}.${tag}.borgo-bak`);
+      aside.push({ path, full, bak: `${full}.${tag}.borgo-bak` });
+    }
+    step = "fonts.ts";
+    if (removal.empty && !rest.length) rmSync(fontsPath);
+    else writeAtomic(fontsPath, removal.text);
+  } catch (error) {
+    for (const a of aside.reverse()) renameSync(a.bak, a.full);
+    throw new FontSourceError(`could not remove ${step}: ${(error as { code?: string }).code ?? (error as Error).message} - nothing was changed`);
+  }
 
   const removed: string[] = [];
-  for (const path of doomed) {
-    rmSync(join(root, path));
-    removed.push(path);
+  for (const a of aside) {
+    rmSync(a.bak, { force: true });
+    removed.push(a.path);
   }
   // a folder left with nothing but its licence goes with it
   for (const dir of new Set(doomed.map((p) => dirname(p)))) {
@@ -669,6 +702,8 @@ export async function fontRemove(family: string, keepFiles: boolean, root = proc
     }
     try {
       rmdirSync(full);
+      // and the fonts folder above it, when that was all it held
+      if (dir.includes("/") && readdirSync(dirname(full)).length === 0) rmdirSync(dirname(full));
     } catch {
       // not empty after all: left as it is
     }
@@ -785,7 +820,11 @@ export async function fontCommand(argv: readonly string[]): Promise<number> {
         return matches.length ? 0 : 1;
       }
       case "list":
-        printList(await fontList());
+        try {
+          printList(await fontList());
+        } catch (error) {
+          throw new FontSourceError(firstLine(error));
+        }
         return 0;
       case "remove": {
         const result = await fontRemove(parsed.family, parsed.keepFiles);
