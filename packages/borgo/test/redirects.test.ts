@@ -1,9 +1,10 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateManifest, readRedirects } from "../src/build";
-import { compileRedirects, defineRedirects, fillTarget, patternsIntersect, type Redirect } from "../src/redirects";
+import { writeStaticRedirects } from "../src/export";
+import { compileRedirects, defineRedirects, fillTarget, patternsIntersect, staticHostRedirects, type Redirect } from "../src/redirects";
 
 const r = (from: string, to: string, status: Redirect["status"] = 308, override?: boolean): Redirect => ({
   from,
@@ -266,3 +267,40 @@ describe("borgo build writes the table for the front", () => {
   }, 30_000);
 });
 
+describe("borgo export writes _redirects", () => {
+  const table = compileRedirects(
+    [
+      r("/old", "/new"),
+      r("/blog/[slug]", "/articles/[slug]", 301),
+      r("/docs/[...path]", "/guide/[...path]"),
+      r("/wiki/[[...path]]", "/guide/[[...path]]", 302),
+      r("/it/blog/hello", "/en/blog/hello", 307, true),
+      r("/café", "https://example.com/über"),
+    ],
+    ["/en/blog/:slug", "/it/blog/:slug"],
+  );
+
+  test("in the format static hosts read, a redirect over a page forced", () => {
+    expect(staticHostRedirects(table).split("\n")).toEqual([
+      "/caf%C3%A9 https://example.com/%C3%BCber 308",
+      "/it/blog/hello /en/blog/hello 307!",
+      "/old /new 308",
+      "/blog/:slug /articles/:slug 301",
+      "/docs/* /guide/:splat 308",
+      "/wiki /guide 302",
+      "/wiki/* /guide/:splat 302",
+      "",
+    ]);
+  });
+
+  test("ahead of the _redirects the app ships in public/", () => {
+    const dir = mkdtempSync(join(tmpdir(), "borgo-export-redirects-"));
+    try {
+      writeFileSync(join(dir, "_redirects"), "/mine /theirs 302\n");
+      writeStaticRedirects(dir, [{ from: "/old", to: "/new", status: 308 }]);
+      expect(readFileSync(join(dir, "_redirects"), "utf8")).toBe("/old /new 308\n/mine /theirs 302\n");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

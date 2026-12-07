@@ -198,3 +198,21 @@ export function compileRedirects(
   return ordered.map(({ r }) => r);
 }
 
+// The table in the _redirects format static hosts read (Netlify, Cloudflare
+// Pages): a param as :name, a catch-all as * and :splat, and a redirect over a
+// page forced with !, since those hosts serve an existing file first.
+export function staticHostRedirects(table: readonly CompiledRedirect[]): string {
+  const lines = table.flatMap((r) => {
+    const rest = catchAll(r.from.split("/").pop());
+    const from = r.from
+      .split("/")
+      .map((s) => (catchAll(s) ? "*" : s.startsWith(":") ? s : encodeURI(s)))
+      .join("/");
+    const to = r.to.replace(TO_PARAM, (...m: string[]) => (m[3] ? `:${m[3]}` : ":splat"));
+    const line = (f: string, t: string) => `${f} ${encodeURI(t).replace(/%25/g, "%")} ${r.status}${r.override ? "!" : ""}`;
+    // the host's * needs a segment after the slash; [[...name]] also names the prefix alone
+    const bare = rest?.optional ? [line(from.slice(0, -2) || "/", fillTarget(r.to, { [rest.name]: [] }))] : [];
+    return [...bare, line(from, to)];
+  });
+  return lines.join("\n") + "\n";
+}
