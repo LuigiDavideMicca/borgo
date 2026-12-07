@@ -123,13 +123,24 @@ func (m *metrics) render(now time.Time) string {
 // routeLabel is what the front decided a request was, for the counters: an
 // api pattern, a page pattern, or nothing - assets, the health and metrics
 // endpoints stay out of the counters, as they did on the bun side
-type routeLabel struct{ pattern string }
+type routeLabel struct {
+	pattern string
+	// answered with a file of public/, whose name is no secret
+	file bool
+}
 
 type routeLabelKey struct{}
 
 func labelOf(r *http.Request) *routeLabel {
 	l, _ := r.Context().Value(routeLabelKey{}).(*routeLabel)
 	return l
+}
+
+// markFile says the response was a file of public/
+func markFile(r *http.Request) {
+	if l := labelOf(r); l != nil {
+		l.file = true
+	}
 }
 
 // setRouteLabel records the pattern the front matched; a request that
@@ -210,7 +221,7 @@ func observeRequests(m *metrics, dev bool, watch observation, next http.Handler)
 			m.observe(label.pattern, status, elapsed.Seconds())
 		}
 		if watch.accessLog {
-			accessRecord(r, label.pattern, status, sw.bytes, elapsed)
+			accessRecord(r, label, watch.names, status, sw.bytes, elapsed)
 		}
 	})
 }
@@ -220,6 +231,8 @@ func observeRequests(m *metrics, dev bool, watch observation, next http.Handler)
 type observation struct {
 	trusted   []*net.IPNet
 	accessLog bool
+	// the routes the access log names a path by
+	names *pathNames
 }
 
 // metricsHandler answers /metrics, out of the counters itself, to whoever

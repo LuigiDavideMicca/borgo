@@ -292,14 +292,15 @@ func TestTheInternalListenerAndAnApiAloneAreGuardedToo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	code := strings.ReplaceAll(string(src), "\r\n", "\n")
+	// gofmt's alignment of a literal is not what is asserted
+	code := strings.Join(strings.Fields(string(src)), " ")
 	for _, want := range []string{
 		"internal.Handler = internalHandler(key, app, api, pokes)",
 		"apiOnlyHandler(security, maxBody, registeredMiddleware(), mux, relay))",
-		"app:      app,",
-		"ws:       relay,",
+		"app: app,",
+		"ws: relay,",
 		"pokes = devCh.pokes()",
-		"devCh:    devCh,",
+		"devCh: devCh,",
 	} {
 		if !strings.Contains(code, want) {
 			t.Errorf("borgo.go no longer contains %q", want)

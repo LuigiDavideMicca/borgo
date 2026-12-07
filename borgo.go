@@ -622,7 +622,11 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 	if err := applyLogFormat(); err != nil {
 		return err
 	}
-	srv.Handler = observeRequests(nil, false, observation{trusted: processTrust(), accessLog: accessLog}, apiOnlyHandler(security, maxBody, registeredMiddleware(), mux, relay))
+	watch := observation{trusted: processTrust(), accessLog: accessLog}
+	if accessLog {
+		watch.names = newPathNames(patterns, nil)
+	}
+	srv.Handler = observeRequests(nil, false, watch, apiOnlyHandler(security, maxBody, registeredMiddleware(), mux, relay))
 	// armed before anything can connect, dropped however this run ends
 	defer armStreamShutdown(srv)()
 	printStartup(patterns, port)
@@ -757,18 +761,19 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 		pokes = devCh.pokes()
 	}
 	public.Handler = newFrontHandler(api, frontOptions{
-		csrf:     csrf,
-		security: security,
-		maxBody:  maxBody,
-		trusted:  trusted,
-		assets:   newAssetIndexLogged(outputs, dev),
-		isr:      pages,
-		metrics:  counters,
-		access:   accessLog,
-		dev:      dev,
-		app:      app,
-		ws:       relay,
-		devCh:    devCh,
+		csrf:        csrf,
+		security:    security,
+		maxBody:     maxBody,
+		trusted:     trusted,
+		assets:      newAssetIndexLogged(outputs, dev),
+		isr:         pages,
+		metrics:     counters,
+		access:      accessLog,
+		apiPatterns: patterns,
+		dev:         dev,
+		app:         app,
+		ws:          relay,
+		devCh:       devCh,
 	}, renderer, key, renderTimeout)
 	internal.Handler = internalHandler(key, app, api, pokes)
 	defer armStreamShutdown(public)()
