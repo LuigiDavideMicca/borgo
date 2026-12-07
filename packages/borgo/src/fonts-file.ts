@@ -1,0 +1,195 @@
+// fonts.ts edited by `borgo font`: a declaration added at the end, or one it
+// can find whole taken out. Anything it cannot edit for certain is left as it
+// is, and the caller prints what to paste instead.
+import type { FontDeclaration } from "./fonts";
+
+export type Edit = { ok: true; text: string } | { ok: false; reason: string };
+
+const IMPORT_LINE = 'import { defineFont } from "borgo-framework";';
+const IMPORTED = /^import\s*\{[^}]*\bdefineFont\b(?!\s+as\b)[^}]*\}\s*from\s*["']borgo-framework["'];?[ \t]*$/m;
+
+const RESERVED = new Set(
+  ("break case catch class const continue debugger default delete do else enum export extends false finally for function if " +
+    "import in instanceof new null return super switch this throw true try typeof var void while with yield let static " +
+    "implements interface package private protected public await async of arguments eval undefined NaN Infinity defineFont")
+    .split(" "),
+);
+
+export const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/;
+
+export const usableExportName = (name: string) => IDENTIFIER.test(name) && !RESERVED.has(name);
+
+// ibm-plex-sans is ibmPlexSans; a name a const cannot take gets a prefix
+export function exportNameFor(id: string): string {
+  const camel = id.replace(/-([a-z0-9])/g, (_, c: string) => c.toUpperCase()).replace(/[^A-Za-z0-9_$]/g, "");
+  if (!camel || /^[0-9]/.test(camel) || RESERVED.has(camel)) return `font${camel.charAt(0).toUpperCase()}${camel.slice(1)}`;
+  return camel;
+}
+
+const parses = (text: string): boolean => {
+  try {
+    new Bun.Transpiler({ loader: "ts" }).transformSync(text);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+export function declarationSource(name: string, d: FontDeclaration, comment: string): string {
+  const files = d.src.map((s) => {
+    const parts = [`path: ${JSON.stringify(s.path)}`];
+    if (s.weight !== undefined) parts.push(`weight: ${JSON.stringify(s.weight)}`);
+    if (s.style && s.style !== "normal") parts.push(`style: ${JSON.stringify(s.style)}`);
+    if (s.unicodeRange) parts.push(`unicodeRange: ${JSON.stringify(s.unicodeRange)}`);
+    if (s.preload) parts.push("preload: true");
+    return `    { ${parts.join(", ")} },`;
+  });
+  return [
+    // u+2028 ends a line comment as a newline does
+    `// ${comment.replace(/[\r\n\p{Zl}\p{Zp}]+/gu, " ")}`,
+    `export const ${name} = defineFont({`,
+    `  family: ${JSON.stringify(d.family)},`,
+    ...(d.variable ? [`  variable: ${JSON.stringify(d.variable)},`] : []),
+    "  src: [",
+    ...files,
+    "  ],",
+    ...(d.fallback ? [`  fallback: ${JSON.stringify(d.fallback).replace(/,/g, ", ")},`] : []),
+    "});",
+    "",
+  ].join("\n");
+}
+
+export const declaresFamily = (text: string, family: string): boolean =>
+  new RegExp(`\\bfamily\\s*:\\s*(["'])${escapeRegExp(family)}\\1`, "i").test(text);
+
+// null text is a fonts.ts that does not exist yet
+export function addDeclaration(text: string | null, name: string, family: string, block: string): Edit {
+  if (text === null) return { ok: true, text: `${IMPORT_LINE}\n\n${block}` };
+  if (!parses(text)) return { ok: false, reason: "fonts.ts does not parse as it is" };
+  if (declaresFamily(text, family)) return { ok: false, reason: `fonts.ts already declares ${family} - borgo font remove "${family}" first` };
+  if (usesName(text, name)) {
+    return { ok: false, reason: `fonts.ts already has a ${name} - give the export another name with --name` };
+  }
+  let head = text;
+  if (!IMPORTED.test(text)) {
+    if (/\bdefineFont\b/.test(text)) return { ok: false, reason: "fonts.ts names defineFont other than by importing it from borgo-framework" };
+    head = `${IMPORT_LINE}\n${text}`;
+  }
+  const next = `${head.replace(/\s*$/, "")}\n\n${block}`;
+  if (!parses(next)) return { ok: false, reason: "fonts.ts would not parse with the declaration added" };
+  return { ok: true, text: next };
+}
+
+// the text with every string and comment blanked: a name inside a path is not a use of it
+function codeOnly(text: string): string {
+  let out = "";
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === '"' || ch === "'") {
+      let j = i + 1;
+      while (j < text.length && text[j] !== ch && text[j] !== "\n") j += text[j] === BACKSLASH ? 2 : 1;
+      j = Math.min(j, text.length);
+      out += ch + " ".repeat(j - i - 1) + (text[j] ?? "");
+      i = j;
+      continue;
+    }
+    if (ch === "/" && (text[i + 1] === "/" || text[i + 1] === "*")) {
+      const end = text[i + 1] === "/" ? text.indexOf("\n", i) : text.indexOf("*/", i + 2) + 2;
+      const stop = end <= i ? text.length : end;
+      out += " ".repeat(stop - i);
+      i = stop - 1;
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+const BACKSLASH = String.fromCharCode(92);
+
+const usesName = (text: string, name: string) => new RegExp(`(?<![\\w$])${escapeRegExp(name)}(?![\\w$])`).test(codeOnly(text));
+
+// the end of the call that opens at `open`, skipping strings and comments; -1
+// where the text has what this scanner does not read: a template literal
+function closingParen(text: string, open: number): number {
+  let depth = 0;
+  for (let i = open; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === '"' || ch === "'") {
+      for (i++; i < text.length && text[i] !== ch; i++) {
+        if (text[i] === "\\") i++;
+        else if (text[i] === "\n") return -1;
+      }
+      continue;
+    }
+    if (ch === "`") return -1;
+    if (ch === "/" && text[i + 1] === "/") {
+      i = text.indexOf("\n", i);
+      if (i < 0) return -1;
+      continue;
+    }
+    if (ch === "/" && text[i + 1] === "*") {
+      i = text.indexOf("*/", i + 2);
+      if (i < 0) return -1;
+      i++;
+      continue;
+    }
+    if (ch === "(") depth++;
+    if (ch === ")" && --depth === 0) return i;
+  }
+  return -1;
+}
+
+export type Removal =
+  | { ok: true; text: string; name: string; paths: string[]; empty: boolean }
+  | { ok: false; reason: string };
+
+const START = /^(?:\/\/[^\n]*\n)?export\s+const\s+([A-Za-z_$][\w$]*)\s*=\s*defineFont\s*\(/gm;
+const FAMILY = /\bfamily\s*:\s*(["'])((?:(?!\1)[^\\\n])*)\1/g;
+const PATH = /\bpath\s*:\s*(["'])((?:(?!\1)[^\\\n])*)\1/g;
+
+export function removeDeclaration(text: string, family: string): Removal {
+  if (!parses(text)) return { ok: false, reason: "fonts.ts does not parse as it is" };
+  const found: { start: number; end: number; name: string; families: string[]; paths: string[] }[] = [];
+  for (const m of text.matchAll(START)) {
+    const open = m.index! + m[0].length - 1;
+    const close = closingParen(text, open);
+    if (close < 0) continue;
+    let end = close + 1;
+    if (text[end] === ";") end++;
+    while (text[end] === " " || text[end] === "\t") end++;
+    if (text[end] === "\r") end++;
+    if (text[end] === "\n") end++;
+    const body = text.slice(open, close + 1);
+    const families = [...body.matchAll(FAMILY)].map((f) => f[2]!);
+    found.push({ start: m.index!, end, name: m[1]!, families, paths: [...body.matchAll(PATH)].map((p) => p[2]!) });
+  }
+  const mine = found.filter((f) => f.families.some((name) => name.toLowerCase() === family.toLowerCase()));
+  if (mine.length !== 1 || mine[0]!.families.length !== 1) {
+    return {
+      ok: false,
+      reason: declaresFamily(text, family)
+        ? `borgo cannot find the declaration of ${family} whole in fonts.ts - take it out by hand`
+        : `fonts.ts does not declare ${family}`,
+    };
+  }
+  const block = mine[0]!;
+  // a comment line above it is borgo's own only when it says so
+  let start = block.start;
+  const first = text.slice(start, text.indexOf("\n", start));
+  if (first.startsWith("//") && !/\bfrom Fontsource\b/.test(first)) start = text.indexOf("\n", start) + 1;
+  let next = text.slice(0, start) + text.slice(block.end);
+  next = next.replace(/\n{3,}/g, "\n\n");
+  if (usesName(next, block.name)) {
+    return { ok: false, reason: `fonts.ts uses ${block.name} elsewhere - take the declaration out by hand` };
+  }
+  if (!parses(next)) return { ok: false, reason: "fonts.ts would not parse with the declaration taken out - take it out by hand" };
+  // what is left with no font in it fails the build: the file goes
+  const rest = next
+    .replace(IMPORTED, "")
+    .replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, "")
+    .trim();
+  return { ok: true, text: next, name: block.name, paths: block.paths, empty: rest === "" };
+}
