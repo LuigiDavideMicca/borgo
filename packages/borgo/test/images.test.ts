@@ -20,7 +20,6 @@ import {
 import {
   MAX_IMAGE_PIXELS,
   NoEncoder,
-  WIDTHS,
   fallbackKind,
   importedImage,
   listImages,
@@ -32,6 +31,7 @@ import {
   writeImages,
   type Sharp,
 } from "../src/images-build";
+import { DEFAULT_IMAGE_SETTINGS } from "../src/images-config";
 
 const repo = join(import.meta.dir, "..", "..", "..");
 const encoder = () => loadEncoder(repo);
@@ -56,8 +56,8 @@ describe("the widths and the srcset", () => {
     expect(variantWidths(640)).toEqual([64, 128, 256, 384, 640]);
     expect(variantWidths(50)).toEqual([50]);
     // wider than the ladder: the ladder, never the 6000 pixels of the original
-    expect(variantWidths(6000)).toEqual([...WIDTHS]);
-    expect(variantWidths(2560)).toEqual([...WIDTHS]);
+    expect(variantWidths(6000)).toEqual([...DEFAULT_IMAGE_SETTINGS.widths]);
+    expect(variantWidths(2560)).toEqual([...DEFAULT_IMAGE_SETTINGS.widths]);
   });
 
   test("with sizes, every file and its width", () => {

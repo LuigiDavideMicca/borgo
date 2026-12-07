@@ -33,6 +33,8 @@ export { defineRedirects } from "./redirects";
 export type { Redirect, RedirectStatus } from "./redirects";
 export { Image } from "./images";
 export type { ImageCandidate, ImageProps, ImageSource, StaticImage } from "./images";
+export { defineImages } from "./images-config";
+export type { ImageSettings, ImagesConfig } from "./images-config";
 export { defineSitemap } from "./sitemap";
 export type { ChangeFrequency, Sitemap, SitemapConfig, SitemapContext, SitemapEntry } from "./sitemap";
 export { defineRobots } from "./robots";

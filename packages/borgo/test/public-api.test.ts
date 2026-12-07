@@ -65,6 +65,8 @@ const ROOT_VALUES = [
   "defineFont",
   // 1.3: an image of images/, as a <picture> of the sizes the build made
   "Image",
+  // 1.3: images.ts, the widths and qualities the build makes images/ with
+  "defineImages",
   // 1.3: sitemap.ts, robots.ts and feeds.ts, the files the render service answers for crawlers and readers
   "defineSitemap",
   "defineRobots",

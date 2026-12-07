@@ -26,6 +26,7 @@ import { checkRobotsShape, type Robots } from "./robots";
 import { checkFeedsShape, type Feeds } from "./feeds";
 import { planFonts, readBuiltFonts, readFonts, writeFonts, type BuiltFonts } from "./fonts-build";
 import { imageImportPlugin, planImages, readBuiltImages, writeImages, type BuiltImages } from "./images-build";
+import { checkImagesConfig, type ImagesConfig } from "./images-config";
 import { localizeRoutes, type LocalizedRoute } from "./localized";
 import { compareRoutes, filePathToPattern, patternRefusal } from "./router";
 import { type AssetNames } from "./util";
@@ -765,6 +766,17 @@ export async function readRedirects(dir = process.cwd()): Promise<Redirect[] | n
   const entries = read.value as Redirect[] | null;
   if (!Array.isArray(entries)) throw new Error('redirects.ts must export const redirects = defineRedirects([...]) from "borgo-framework"');
   return entries;
+}
+
+// images.ts, read like redirects.ts: the settings the build makes images/ with
+export async function readImagesConfig(dir = process.cwd()): Promise<ImagesConfig | null> {
+  const read = await readAppModule(dir, "images.ts", "m.images ?? null");
+  if (!read) return null;
+  if (!read.value || typeof read.value !== "object" || Array.isArray(read.value)) {
+    throw new Error('images.ts must export const images = defineImages({ ... }) from "borgo-framework"');
+  }
+  // again here: defineImages is what refuses a malformed setting, and an object built by hand skipped it
+  return checkImagesConfig(read.value, "images.ts: images");
 }
 
 // sitemap.ts, robots.ts and feeds.ts, read like redirects.ts: their data,
@@ -1683,7 +1695,7 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
   // read and measured before the bundle, written after it: a refused font fails the build early
   const fontDeclarations = await readFonts();
   const fontPlan = fontDeclarations ? await planFonts(fontDeclarations) : null;
-  const imagePlan = await planImages();
+  const imagePlan = await planImages(process.cwd(), undefined, undefined, await readImagesConfig());
 
   // read before the bundle, swept after it succeeds: swept first, one parse
   // error took the last good build with it

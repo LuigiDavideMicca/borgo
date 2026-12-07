@@ -8,21 +8,21 @@ import { basename, extname, join, relative, sep } from "node:path";
 import type { BunPlugin } from "bun";
 import { c, fmtMs, g } from "./colors";
 import { blurBox, isStaticImage, type ImageCandidate, type ImageSource, type StaticImage } from "./images";
+import { DEFAULT_IMAGE_SETTINGS, settingsFor, type ImagesConfig, type ResolvedImageSettings } from "./images-config";
 
 export const IMAGE_DIR = "images";
 // a 12000 x 8000 photograph is 96 million; a few bytes of png can claim billions
 export const MAX_IMAGE_PIXELS = 100_000_000;
 export const MAX_IMAGE_BYTES = 50 * 1024 * 1024;
-export const WIDTHS: readonly number[] = [64, 128, 256, 384, 640, 828, 1080, 1280, 1920, 2560];
-// raised when what an encoder is asked changes: the cache key carries it
-const SETTINGS = {
-  version: 1,
-  avif: { quality: 50, effort: 4 },
-  webp: { quality: 75, effort: 4 },
-  jpeg: { quality: 75, mozjpeg: true },
-  png: { compressionLevel: 9, adaptiveFiltering: true },
+// raised when what an encoder is asked changes beyond the settings: the cache key carries it
+const ENCODER_VERSION = 1;
+const encoderOptions = (s: ResolvedImageSettings) => ({
+  avif: s.avif,
+  webp: s.webp,
+  jpeg: { ...s.jpeg, mozjpeg: true },
+  png: { ...s.png, adaptiveFiltering: true },
   blur: { quality: 40 },
-} as const;
+});
 
 type Kind = "jpeg" | "png" | "webp" | "avif";
 const KINDS: Record<string, { kind: Kind; formats: string[] }> = {
@@ -62,10 +62,10 @@ const contentHash = (bytes: Uint8Array | string): string => Bun.hash(bytes).toSt
 const slugOf = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "image";
 
 // the widths a file is made at: the ladder below its own width, and its own
-export function variantWidths(width: number): number[] {
-  const max = WIDTHS[WIDTHS.length - 1]!;
-  if (width > max) return [...WIDTHS];
-  return [...WIDTHS.filter((w) => w < width), width];
+export function variantWidths(width: number, ladder: readonly number[] = DEFAULT_IMAGE_SETTINGS.widths): number[] {
+  const max = ladder[ladder.length - 1]!;
+  if (width > max) return [...ladder];
+  return [...ladder.filter((w) => w < width), width];
 }
 
 // the size an image is seen at: orientations 5 to 8 turn it a quarter
@@ -168,7 +168,7 @@ function readCached(dir: string, key: string): Cached | null {
   }
 }
 
-async function encodeImage(encoder: Encoder, path: string, bytes: Uint8Array, at: string): Promise<{ image: StaticImage; files: { name: string; bytes: Uint8Array }[] }> {
+async function encodeImage(encoder: Encoder, path: string, bytes: Uint8Array, at: string, settings: ResolvedImageSettings): Promise<{ image: StaticImage; files: { name: string; bytes: Uint8Array }[] }> {
   const { sharp } = encoder;
   const open = () => sharp(bytes, { limitInputPixels: MAX_IMAGE_PIXELS });
   let meta: SharpMeta;
@@ -192,13 +192,14 @@ async function encodeImage(encoder: Encoder, path: string, bytes: Uint8Array, at
   const size = orientedSize(meta);
   const fallback = fallbackKind(kind, meta.hasAlpha ?? false);
   const kinds: Kind[] = ["avif", "webp", fallback];
-  const widths = variantWidths(size.width);
+  const widths = variantWidths(size.width, settings.widths);
+  const options = encoderOptions(settings);
   const slug = slugOf(basename(path, extname(path)));
   const files: { name: string; bytes: Uint8Array }[] = [];
   const encode = async (k: Kind, width: number): Promise<ImageCandidate> => {
     // rotate() with no angle is the exif orientation; every encoder drops the metadata unless asked to keep it
     const p = open().rotate().resize({ width });
-    const out = new Uint8Array(await (k === "avif" ? p.avif(SETTINGS.avif) : k === "webp" ? p.webp(SETTINGS.webp) : k === "jpeg" ? p.jpeg(SETTINGS.jpeg) : p.png(SETTINGS.png)).toBuffer());
+    const out = new Uint8Array(await (k === "avif" ? p.avif(options.avif) : k === "webp" ? p.webp(options.webp) : k === "jpeg" ? p.jpeg(options.jpeg) : p.png(options.png)).toBuffer());
     const name = `${slug}-${width}-${contentHash(out)}.${EXT_OF[k]}`;
     files.push({ name, bytes: out });
     return [`/assets/${name}`, width];
@@ -212,7 +213,7 @@ async function encodeImage(encoder: Encoder, path: string, bytes: Uint8Array, at
   let blurDataURL: string | undefined;
   if (!meta.hasAlpha) {
     const box = blurBox(size.width, size.height);
-    const tiny = await open().rotate().resize({ width: box.width, height: box.height, fit: "fill" }).webp(SETTINGS.blur).toBuffer();
+    const tiny = await open().rotate().resize({ width: box.width, height: box.height, fit: "fill" }).webp(options.blur).toBuffer();
     blurDataURL = `data:image/webp;base64,${Buffer.from(tiny).toString("base64")}`;
   }
   const last = sources[sources.length - 1]!.candidates;
@@ -222,8 +223,19 @@ async function encodeImage(encoder: Encoder, path: string, bytes: Uint8Array, at
 
 // every image of images/, from the cache when its bytes and the settings are
 // the ones it was made with. Entries this build did not use are removed
-export async function planImages(root = process.cwd(), cacheDir = join(root, ".borgo", "cache", "images"), load: (root: string) => Encoder = loadEncoder): Promise<ImagePlan | null> {
+export async function planImages(
+  root = process.cwd(),
+  cacheDir = join(root, ".borgo", "cache", "images"),
+  load: (root: string) => Encoder = loadEncoder,
+  config: ImagesConfig | null = null,
+): Promise<ImagePlan | null> {
   const paths = listImages(root);
+  for (const folder of Object.keys(config?.folders ?? {})) {
+    // a folder named with a typo, or in another case, would leave its images at the defaults in silence
+    if (!paths.some((p) => p.startsWith(`${IMAGE_DIR}/${folder}/`))) {
+      throw new Error(`images.ts: folders[${JSON.stringify(folder)}] names no folder of images/ holding an image`);
+    }
+  }
   if (paths.length === 0) return null;
   let encoder: Encoder;
   try {
@@ -234,7 +246,6 @@ export async function planImages(root = process.cwd(), cacheDir = join(root, ".b
     console.warn(`  ${c.yellow("!")} images/ holds ${paths.length} image${paths.length === 1 ? "" : "s"} and this app has no sharp to make their sizes ${c.dim(`${g.dot} importing one fails: bun add -d sharp`)}`);
     return null;
   }
-  const settings = contentHash(JSON.stringify({ ...SETTINGS, sharp: encoder.version }));
   const images: BuiltImages = {};
   const files = new Map<string, PlannedFile>();
   const used = new Set<string>();
@@ -247,12 +258,14 @@ export async function planImages(root = process.cwd(), cacheDir = join(root, ".b
     if (size === 0 || size > MAX_IMAGE_BYTES) throw new Error(`${at} is ${size} bytes - an image is between 1 byte and ${MAX_IMAGE_BYTES / 1024 / 1024} MiB`);
     const bytes = new Uint8Array(await Bun.file(full).arrayBuffer());
     if (bytes.length !== size) throw new Error(`${at} changed while it was read`);
-    const key = `${new Bun.CryptoHasher("sha256").update(bytes).digest("hex").slice(0, 32)}-${settings}`;
+    const settings = settingsFor(config, path);
+    const settingsKey = contentHash(JSON.stringify({ version: ENCODER_VERSION, ...encoderOptions(settings), widths: settings.widths, sharp: encoder.version }));
+    const key = `${new Bun.CryptoHasher("sha256").update(bytes).digest("hex").slice(0, 32)}-${settingsKey}`;
     used.add(key);
     const dir = join(cacheDir, key);
     let cached = readCached(dir, key);
     if (!cached) {
-      const made1 = await encodeImage(encoder, path, bytes, at);
+      const made1 = await encodeImage(encoder, path, bytes, at, settings);
       rmSync(dir, { recursive: true, force: true });
       mkdirSync(dir, { recursive: true });
       for (const f of made1.files) writeFileSync(join(dir, f.name), f.bytes);
