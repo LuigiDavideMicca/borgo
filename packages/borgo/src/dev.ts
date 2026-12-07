@@ -67,7 +67,7 @@ export function createContentDedup(read: (file: string) => Uint8Array | Buffer) 
   };
 }
 // output dirs are ignored only at the root: an app dir sharing a name stays watched
-export const ignored = /(^|[\\/])(node_modules|\.git)([\\/]|$)|^(\.borgo|public|dist)([\\/]|$)|(borgo|env)\.gen\.go$/;
+export const ignored = /(^|[\\/])(node_modules|\.git)([\\/]|$)|^(\.borgo|public|dist)([\\/]|$)|(borgo|env)\.gen\.go$|\.borgo-(check\.ts|tmp|bak)$/;
 
 // The app's own write targets, read from .gitignore: an app that stores
 // uploads, a sqlite file or a cache inside its own directory storms this

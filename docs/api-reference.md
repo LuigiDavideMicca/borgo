@@ -443,6 +443,7 @@ The five `BORGO_*_TIMEOUT` entries of 1.0, and `BORGO_HANDLER_TIMEOUT` and `BORG
 | `BORGO_DEV` | Set by the dev loop for `serve-entry.ts`. | internal |
 | `BORGO_DEBUG` | `1` is the `--debug` flag for a build that has no command line. Read by the build alone, and only `1` — it is not one of the boolean switches above. | internal |
 | `BORGO_FORCE_PROMPT` | Test hook: forces `create-borgo`'s interactive path. | internal |
+| `BORGO_FONT_SOURCE` | Test hook: an `http://127.0.0.1:<port>` server `borgo font` asks instead of Fontsource. Anything but a loopback origin is refused. | internal |
 | `BORGO_SPAWN_TIMEOUT_MS` | Test hook: overrides the deadlines `create-borgo` gives the tools it spawns. | internal |
 | `NODE_ENV` | A build-time `define` in client bundles; on the server, React picks its production or development build by it when first loaded, so `borgo start` sets `production` when it is unset, re-execing to do it. | internal |
 
@@ -463,6 +464,7 @@ Run from an app root — the directory holding `pages/`.
 | `borgo deploy init <caddy\|nginx\|systemd\|compose>` | Writes a deploy config. | stable |
 | `borgo pwa init` | Writes `public/manifest.webmanifest` and a service worker. | stable |
 | `borgo doctor` | Runs sixteen checks over the toolchain (bun, a bun shim shadowing it, a second bun in `~/.bun/bin` that is not the one on `PATH`, an `engines.bun` range in `package.json` borgo cannot read as a minimum, go, node, docker), the machine (both ports, disk space) and the project (api binary, generated types, `node_modules`, app deps, write access, playwright browsers). Checks that do not apply return nothing; informational ones (node, docker, the shim, second-bun and `engines.bun` notes) report without affecting the exit code. | stable |
+| `borgo font add <family>`, `borgo font search <query>`, `borgo font list`, `borgo font remove <family>` | New in 1.3. Downloads a family from Fontsource - the files of `@fontsource/<id>` or `@fontsource-variable/<id>` from `cdn.jsdelivr.net`, the catalogue from `api.fontsource.org`, no other host - into `fonts/<id>/` with its licence, and appends its `defineFont` export to `fonts.ts`; searches the catalogue; lists the families of `fonts.ts` and their files; takes one out with its files. `add` takes `--weights 400,700` or `variable`, `--styles`, `--subsets`, `--preload`, `--variable <--name>`, `--name`, `--dir` and `--force`; `remove` takes `--keep-files`. Exits 1 on a refusal, a source it cannot reach, or a file the build would not serve, having written nothing. Never run by a build. See [downloading a font](fonts.md#downloading-a-font). | provisional |
 | `borgo i18n check` | New in 1.3. Compares every language's `messages/<lang>.json` with the default language's: keys and array positions, `{placeholders}` and `<tags>`, messages `t()` cannot read. Exits 1 on any. | provisional |
 | `borgo` / `borgo --help` / `-h` / `--version` / `-v` | Banner and usage; exits 0. An unknown command exits 1. | stable |
 

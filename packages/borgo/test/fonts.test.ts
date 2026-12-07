@@ -98,6 +98,10 @@ describe("fontSourceRefusal", () => {
     "public/fonts/inter.woff",
     "node_modules/@fontsource/inter/files/inter-latin-400-normal.woff2",
     "inter.otf",
+    "fonts/console.woff2",
+    "fonts/con-latin-400-normal.woff2",
+    "fonts/com10.woff2",
+    "fonts/nullable.ttf",
   ])("takes %s", (path) => {
     expect(fontSourceRefusal(path)).toBeNull();
   });
@@ -133,6 +137,12 @@ describe("fontSourceRefusal", () => {
     ["public/assets./x.woff2", /dot or a space/],
     ["fonts /x.woff2", /dot or a space/],
     ["fonts/x.woff2.", /dot or a space/],
+    ["fonts/con.woff2", /windows device/],
+    ["fonts/NUL.woff2", /windows device/],
+    ["aux/inter.woff2", /windows device/],
+    ["fonts/com1.tar.woff2", /windows device/],
+    ["fonts/LPT9.ttf", /windows device/],
+    ["fonts/conin$.woff2", /windows device/],
   ])("refuses %j", (path, why) => {
     expect(fontSourceRefusal(path)).toMatch(why);
   });
