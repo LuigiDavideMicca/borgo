@@ -95,30 +95,32 @@ func countryCode(v string) string {
 	return code
 }
 
-// countryFromEnv reads the three variables; load false checks the database
-// file exists without reading it, for CheckEnv.
-func countryFromEnv(trusted []*net.IPNet, load bool) (*countryConfig, error) {
+// countryFromEnv reads the three variables. A value that is set and says
+// nothing - blank, a name Go keeps out of the headers - is refused, never
+// read as unset.
+func countryFromEnv(trusted []*net.IPNet) (*countryConfig, error) {
 	c := &countryConfig{trusted: trusted}
-	if name := strings.TrimSpace(os.Getenv("BORGO_COUNTRY_HEADER")); name != "" {
-		if !headerToken(name) || strings.HasPrefix(strings.ToLower(name), "x-borgo-") {
-			return nil, fmt.Errorf("borgo: BORGO_COUNTRY_HEADER: %q is not a header name a proxy can write (CF-IPCountry, CloudFront-Viewer-Country, X-Vercel-IP-Country...)", name)
+	if raw := os.Getenv("BORGO_COUNTRY_HEADER"); raw != "" {
+		name := strings.TrimSpace(raw)
+		if !headerToken(name) || unreadableHeader(name) {
+			return nil, fmt.Errorf("borgo: BORGO_COUNTRY_HEADER: %q is not a header name a proxy can write (CF-IPCountry, CloudFront-Viewer-Country, X-Vercel-IP-Country...)", raw)
 		}
 		c.header = http.CanonicalHeaderKey(name)
 	}
-	switch order := strings.ReplaceAll(os.Getenv("BORGO_COUNTRY_ORDER"), " ", ""); strings.ToLower(order) {
-	case "", "header,geoip":
-	case "geoip,header":
-		c.geoFirst = true
-	default:
-		return nil, fmt.Errorf(`borgo: BORGO_COUNTRY_ORDER: invalid value %q (want "header,geoip" or "geoip,header"; unset means header,geoip)`, os.Getenv("BORGO_COUNTRY_ORDER"))
+	if raw := os.Getenv("BORGO_COUNTRY_ORDER"); raw != "" {
+		parts := strings.Split(raw, ",")
+		for i := range parts {
+			parts[i] = strings.ToLower(strings.TrimSpace(parts[i]))
+		}
+		switch strings.Join(parts, ",") {
+		case "header,geoip":
+		case "geoip,header":
+			c.geoFirst = true
+		default:
+			return nil, fmt.Errorf(`borgo: BORGO_COUNTRY_ORDER: invalid value %q (want "header,geoip" or "geoip,header"; unset means header,geoip)`, raw)
+		}
 	}
 	if path := os.Getenv("BORGO_GEOIP_DB"); path != "" {
-		if !load {
-			if _, err := os.Stat(path); err != nil {
-				return nil, fmt.Errorf("borgo: BORGO_GEOIP_DB: %w", err)
-			}
-			return c, nil
-		}
 		geo, err := openGeoDB(path)
 		if err != nil {
 			return nil, fmt.Errorf("borgo: BORGO_GEOIP_DB: %s: %w", path, err)
@@ -126,6 +128,20 @@ func countryFromEnv(trusted []*net.IPNet, load bool) (*countryConfig, error) {
 		c.geo = geo
 	}
 	return c, nil
+}
+
+// borgo's own names, and the ones Go or a proxy takes off a request before
+// a handler could read them
+func unreadableHeader(name string) bool {
+	lower := strings.ToLower(name)
+	if strings.HasPrefix(lower, "x-borgo-") || strings.HasPrefix(lower, "proxy-") {
+		return true
+	}
+	switch lower {
+	case "host", "connection", "keep-alive", "te", "trailer", "transfer-encoding", "upgrade", "content-length":
+		return true
+	}
+	return false
 }
 
 func headerToken(name string) bool {
@@ -151,7 +167,7 @@ func processCountry() *countryConfig {
 	}
 	countryEnvOnce.Do(func() {
 		// unreadable settings decide no country, never a guessed one
-		countryEnv, _ = countryFromEnv(processTrust(), true)
+		countryEnv, _ = countryFromEnv(processTrust())
 	})
 	return countryEnv
 }

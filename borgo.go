@@ -623,7 +623,7 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 	if err := applyLogFormat(); err != nil {
 		return err
 	}
-	country, err := countryFromEnv(processTrust(), true)
+	country, err := countryFromEnv(processTrust())
 	if err != nil {
 		return err
 	}
@@ -754,7 +754,7 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	if err := applyLogFormat(); err != nil {
 		return err
 	}
-	country, err := countryFromEnv(trusted, true)
+	country, err := countryFromEnv(trusted)
 	if err != nil {
 		return err
 	}
@@ -976,7 +976,7 @@ func CheckEnv() error {
 	if _, err := accessLogEnabled(); err != nil {
 		return err
 	}
-	if _, err := countryFromEnv(nil, false); err != nil {
+	if _, err := countryFromEnv(nil); err != nil {
 		return err
 	}
 	if _, err := envDuration("BORGO_SHUTDOWN_DELAY", 0); err != nil {

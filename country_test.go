@@ -113,11 +113,19 @@ func TestCountrySettingsGrammar(t *testing.T) {
 		{"", "header,geoip,header", "", false},
 		{"", "", filepath.Join(t.TempDir(), "missing.mmdb"), false},
 		{"", "", broken, false},
+		{"   ", "", "", false},
+		{"Host", "", "", false},
+		{"connection", "", "", false},
+		{"Proxy-Authorization", "", "", false},
+		{"", "  ", "", false},
+		{"", "h e a d e r , g e o i p", "", false},
+		{"", " geoip , header ", "", true},
+		{"", "", t.TempDir(), false},
 	} {
 		t.Setenv("BORGO_COUNTRY_HEADER", tc.header)
 		t.Setenv("BORGO_COUNTRY_ORDER", tc.order)
 		t.Setenv("BORGO_GEOIP_DB", tc.db)
-		conf, err := countryFromEnv(nil, true)
+		conf, err := countryFromEnv(nil)
 		if (err == nil) != tc.ok {
 			t.Errorf("%q %q %q: error %v", tc.header, tc.order, tc.db, err)
 		}
@@ -128,12 +136,16 @@ func TestCountrySettingsGrammar(t *testing.T) {
 			t.Errorf("%q: no database", tc.db)
 		}
 	}
-	// CheckEnv refuses a missing file without reading a present one
+	// CheckEnv refuses what Serve would, a file that is not a database included
 	t.Setenv("BORGO_COUNTRY_HEADER", "")
 	t.Setenv("BORGO_COUNTRY_ORDER", "")
 	t.Setenv("BORGO_GEOIP_DB", filepath.Join(t.TempDir(), "missing.mmdb"))
 	if err := CheckEnv(); err == nil || !strings.Contains(err.Error(), "BORGO_GEOIP_DB") {
 		t.Errorf("CheckEnv with a missing database: %v", err)
+	}
+	t.Setenv("BORGO_GEOIP_DB", broken)
+	if err := CheckEnv(); err == nil || !strings.Contains(err.Error(), "BORGO_GEOIP_DB") {
+		t.Errorf("CheckEnv with a file that is not a database: %v", err)
 	}
 	t.Setenv("BORGO_GEOIP_DB", "")
 	t.Setenv("BORGO_COUNTRY_ORDER", "header")
