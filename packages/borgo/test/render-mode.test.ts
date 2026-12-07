@@ -94,7 +94,7 @@ describe("render mode is wired where it must be", () => {
   // it may share, and this side renders it and drains it, so the
   // errored-render mark can travel as a header on a finished document
   test("a shared render is drained here, and no cache is left to answer from", () => {
-    const shared = server.indexOf('req.headers.get(SHARED_RENDER_HEADER) === "1"');
+    const shared = server.indexOf('if (render && req.headers.get(SHARED_RENDER_HEADER) === "1") {');
     expect(shared).toBeGreaterThan(-1);
     const branch = server.slice(shared, shared + 900);
     expect(branch).toContain("const html = await res.text();");
