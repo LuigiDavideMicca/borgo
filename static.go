@@ -465,6 +465,16 @@ func (ix *assetIndex) linkStaysInside(p string) bool {
 	return !isHiddenAsset(relURL) && !inHiddenDirectory(relURL)
 }
 
+// has is whether tryServe would find a file for the path. Production reads
+// the index only: a file added to public/ after boot does not beat a catch-all.
+func (ix *assetIndex) has(p string) bool {
+	if ix.dev {
+		_, _, ok := ix.liveFile(p)
+		return ok
+	}
+	return ix.lookup(p) != nil
+}
+
 func (ix *assetIndex) lookup(url string) *assetInfo {
 	if info := ix.byURL[url]; info != nil || !ix.folds {
 		return info

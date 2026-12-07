@@ -55,7 +55,7 @@ A catch-all is tried after every route without one, a less specific one included
 
 **A site in several languages** keeps its pages under `pages/[lang]/` and names the languages in `i18n.ts`: each page is then routed once per language, at an address that can be translated - `/en/about`, `/it/chi-siamo` - and knows the language it is in. [A site in several languages](i18n.md) has all of it.
 
-A catch-all at the top of the tree - `pages/[[...all]].tsx`, or `pages/[lang]/[...rest].tsx` - answers addresses that would otherwise be a 404. Return [`notFound()`](#a-loader-can-answer-instead-of-returning-props) for one it does not know: the visitor then gets `_404.tsx`, and `borgo export`, which renders `404.html` at an address no page should know, depends on it. A catch-all anywhere but the last segment fails the build; two files routing the same address are a warning, as they were.
+A catch-all at the top of the tree - `pages/[[...all]].tsx`, or `pages/[lang]/[...rest].tsx` - answers addresses that would otherwise be a 404 - but not a file of `public/`, which is served before any catch-all, so `public/.well-known/apple-app-site-association` is still the file. Return [`notFound()`](#a-loader-can-answer-instead-of-returning-props) for one it does not know: the visitor then gets `_404.tsx`, and `borgo export`, which renders `404.html` at an address no page should know, depends on it. A catch-all anywhere but the last segment fails the build; two files routing the same address are a warning, as they were.
 
 ## Redirects
 
