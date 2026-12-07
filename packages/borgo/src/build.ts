@@ -120,9 +120,7 @@ const RESERVED_PATHS: Array<[string, string]> = [
   ["/healthz", "the health probe"],
   ["/readyz", "the readiness probe"],
 ];
-// the same function the server's switches use, not the variable name: /metrics
-// is only claimed with BORGO_METRICS=1
-const METRICS_PATH: [string, string] = ["/metrics", "the metrics endpoint (BORGO_METRICS=1)"];
+const METRICS_PATH: [string, string] = ["/metrics", "the metrics endpoint"];
 
 export type DeadRoute = { pattern: string; file: string; owner: string };
 
