@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -138,6 +139,75 @@ func applyLogFormat() error {
 	return nil
 }
 
+// What the access log says a request was. The names are the log's API:
+// renamed, a dashboard that counts them reads zero without an error.
+const (
+	kindDocument  = "document"
+	kindProps     = "props"
+	kindPrefetch  = "prefetch"
+	kindView      = "view"
+	kindAction    = "action"
+	kindAPI       = "api"
+	kindWebSocket = "websocket"
+	kindAsset     = "asset"
+	kindRedirect  = "redirect"
+	kindMonitor   = "monitor"
+	kindOther     = "other"
+)
+
+// pageKind is what a request for a page's address was, by its shape alone:
+// decided before the app's middleware, so a refusal of it keeps the kind
+func pageKind(r *http.Request) string {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return kindAction
+	}
+	// the first value, decoded, as the render service reads it
+	switch r.URL.Query().Get("__borgo") {
+	case "props":
+		if r.Header.Get(prefetchHeader) == "1" {
+			return kindPrefetch
+		}
+		return kindProps
+	case "view":
+		return kindView
+	}
+	if speculative(r.Header) {
+		return kindPrefetch
+	}
+	return kindDocument
+}
+
+// viewNote is the client runtime saying it put a page on screen: GET
+// /page?__borgo=view, answered by the front without a render
+func viewNote(r *http.Request) bool {
+	return pageKind(r) == kindView
+}
+
+// prefetchHeader is how the client runtime marks the props it asks for on
+// hover, focus or touch, before anybody has clicked
+const prefetchHeader = "X-Borgo-Prefetch"
+
+// speculative: a document the browser fetched ahead of a navigation that
+// may not happen, by <link rel="prefetch"> or speculation rules
+func speculative(h http.Header) bool {
+	for _, value := range h.Values("Sec-Purpose") {
+		for _, item := range strings.Split(value, ",") {
+			token, _, _ := strings.Cut(item, ";")
+			if strings.TrimSpace(token) == "prefetch" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (l *routeLabel) loggedKind() string {
+	if l.kind == "" {
+		return kindOther
+	}
+	return l.kind
+}
+
 // accessRecord is what the access log says of one request. Never the query,
 // and the path as the routes name it (access_path.go): a token in either is
 // not something to keep in a log.
@@ -147,6 +217,7 @@ func accessRecord(r *http.Request, label *routeLabel, names *pathNames, status i
 		slog.String("method", r.Method),
 		slog.String("path", loggedPath(r.URL.Path, label, names)),
 		slog.String("route", label.pattern),
+		slog.String("kind", label.loggedKind()),
 		slog.Int("status", status),
 		slog.Int64("bytes", bytes),
 		slog.Float64("duration_ms", float64(elapsed.Microseconds())/1000),

@@ -18,7 +18,7 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 ## 1.3
 
-A minor under the [stability policy](api-stability.md). It adds [package `jobs`](jobs.md), a background job queue on Postgres, provisional, which changes nothing for an app that does not import it, and [the visitor's country](middleware-and-authorization.md#the-visitors-country), which is `""` everywhere until a source is configured, and [`BORGO_NOINDEX`](recipes.md#a-staging-copy-of-the-app) for a copy search engines are not to list, which does nothing unset. It raises the three floors, which every machine and image that builds an app has to meet; two things a deployment can notice without asking for it, and six a build can:
+A minor under the [stability policy](api-stability.md). It adds [package `jobs`](jobs.md), a background job queue on Postgres, provisional, which changes nothing for an app that does not import it, and [the visitor's country](middleware-and-authorization.md#the-visitors-country), which is `""` everywhere until a source is configured, and [`BORGO_NOINDEX`](recipes.md#a-staging-copy-of-the-app) for a copy search engines are not to list, which does nothing unset. It raises the three floors, which every machine and image that builds an app has to meet; three things a deployment can notice without asking for it, and six a build can:
 
 ### The floors move to Bun 1.4.5, Go 1.27.4 and React 19.3
 
@@ -37,6 +37,12 @@ What to do: `bun upgrade`, install Go 1.27.4 or newer, and `bun add react@^19.3 
 With `BORGO_ACCESS_LOG=1`, the `path` of a record is the address as the app's routes name it: `/invite/[token]` where it used to be `/invite/8f3a…`, because an address that carries a token put the token in the log. A file of `public/` keeps its name, and an address no route names keeps its first segment, `/wp-admin/[...]`. [Deploy](deploy.md#request-ids-and-logs) has the whole rule.
 
 What to check: a dashboard or a query that counted visits by the `path` field now sees one line per route where it saw one per address. That is what the `route` field already gave; the address itself is no longer written anywhere by borgo, and a reverse proxy's own log is where it is, if you need it.
+
+### A client navigation sends one more request, and the log says what each was
+
+Once a client navigation has put a page on screen at a new address, the runtime sends `GET /that/page?__borgo=view`, which the go front answers `204` without rendering, and the props it fetches on hover carry `X-Borgo-Prefetch: 1`. Each record of the access log has a new field, `kind` - `document`, `props`, `prefetch`, `view`, `action`, `api`, `websocket`, `asset`, `redirect`, `monitor` or `other` - [listed in Deploy](deploy.md#request-ids-and-logs).
+
+What to check: the note goes through `api/middleware.go` like the page's props do, so a rate limit or a counter of its own there sees one more request per navigation; and a proxy's log, or a dashboard built on borgo's, sees a `204` per page view where there was none. A count of visits made from the access log counted a client navigation's props, a hover never followed and a form's refresh in place as visits: [counting visits](recipes.md#counting-visits-without-following-anyone) counts `document` and `view` instead, and says what that leaves out.
 
 ### A file named with `[...name]` is a catch-all
 
