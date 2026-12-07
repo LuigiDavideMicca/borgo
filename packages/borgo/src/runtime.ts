@@ -407,6 +407,12 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
     });
   }
 
+  // the page view the access log counts: the props this page was rendered
+  // from may have been fetched on hover and never asked for again
+  function noteView(to: URL) {
+    fetch(to.pathname + "?__borgo=view", { cache: "no-store", keepalive: true }).catch(() => {});
+  }
+
   function prefetch(to: URL, withProps: boolean) {
     const matched = matchRoute(to.pathname, routes);
     if (!matched) return;
@@ -578,6 +584,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
     // told a screen reader, and the keyboard was still on the link that was
     // clicked, in a page that is gone. Not for the same page shown again
     if (moved && arrivedAt !== renderedUrl && !to.hash) afterRender(() => seq === navSeq && arrive());
+    if (arrivedAt !== renderedUrl) noteView(to);
     const key = entryKey;
     afterRender(() => {
       if (seq !== navSeq) return;

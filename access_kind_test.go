@@ -112,6 +112,7 @@ func TestARefusalOfTheAppsMiddlewareKeepsTheKind(t *testing.T) {
 		{"GET", "/blog/x", nil, kindDocument},
 		{"GET", "/blog/x?__borgo=props", nil, kindProps},
 		{"GET", "/blog/x?__borgo=props", map[string]string{"X-Borgo-Prefetch": "1"}, kindPrefetch},
+		{"GET", "/blog/x?__borgo=view", nil, kindView},
 		{"POST", "/blog/x", nil, kindAction},
 		{"GET", "/api/hello", nil, kindAPI},
 	})
@@ -170,4 +171,84 @@ func TestAnAPIServedAloneSaysWhatEachRequestWas(t *testing.T) {
 	// without a relay /ws is a path like any other
 	h = observeRequests(nil, false, observation{accessLog: true}, apiOnlyHandler(&securityConfig{}, 0, nil, mux, nil))
 	kindsLogged(t, h, []kindCase{{"GET", "/ws", nil, kindAPI}})
+}
+
+// The runtime's note of a page it showed is answered by the front alone:
+// no render, nothing cached on the way, and a 404 for an address that is
+// no page, so a forged note for one is not counted as a view
+func TestAViewNoteIsAnsweredWithoutARender(t *testing.T) {
+	buf := captured(t)
+	var renders int32
+	front := newFrontHandler(apiUnderTest(), frontOptions{access: true, trusted: trustAll}, redirectRenderer(t, &renders), testInternalKey, time.Second)
+	front.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/blog/warm", nil))
+	atomic.StoreInt32(&renders, 0)
+	buf.Reset()
+
+	cases := []struct {
+		method, target string
+		status         int
+		kind           string
+		rendered       bool
+	}{
+		{"GET", "/blog/x?__borgo=view", http.StatusNoContent, kindView, false},
+		{"HEAD", "/blog/x?__borgo=view", http.StatusNoContent, kindView, false},
+		{"GET", "/en/blog/x?__borgo=view&from=nav", http.StatusNoContent, kindView, false},
+		{"GET", "/no-such-page?__borgo=view", http.StatusNotFound, kindView, false},
+		{"GET", "/old?__borgo=view", http.StatusNotFound, kindView, false},
+		{"GET", "/api/hello?__borgo=view", http.StatusOK, kindAPI, false},
+		{"POST", "/blog/x?__borgo=view", http.StatusOK, kindAction, true},
+		{"GET", "/blog/x?__borgo=props&__borgo=view", http.StatusOK, kindProps, true},
+		{"GET", "/blog/x?__borgo=view&__borgo=props", http.StatusNoContent, kindView, false},
+	}
+	for _, c := range cases {
+		before := atomic.LoadInt32(&renders)
+		w := httptest.NewRecorder()
+		front.ServeHTTP(w, httptest.NewRequest(c.method, c.target, nil))
+		if w.Code != c.status {
+			t.Errorf("%s %s answered %d, want %d", c.method, c.target, w.Code, c.status)
+		}
+		if rendered := atomic.LoadInt32(&renders) != before; rendered != c.rendered {
+			t.Errorf("%s %s rendered: %v, want %v", c.method, c.target, rendered, c.rendered)
+		}
+		if c.kind == kindView {
+			if cc := w.Header().Get("Cache-Control"); cc != "no-store" {
+				t.Errorf("%s %s: Cache-Control %q", c.method, c.target, cc)
+			}
+			if w.Body.Len() != 0 {
+				t.Errorf("%s %s: a body %q", c.method, c.target, w.Body.String())
+			}
+		}
+	}
+	var logged []map[string]any
+	for _, rec := range records(t, buf) {
+		if rec["msg"] == "request" {
+			logged = append(logged, rec)
+		}
+	}
+	if len(logged) != len(cases) {
+		t.Fatalf("want %d records, got %d:\n%s", len(cases), len(logged), buf.String())
+	}
+	for i, c := range cases {
+		if logged[i]["kind"] != c.kind || logged[i]["status"] != float64(c.status) {
+			t.Errorf("%s %s logged %v %v", c.method, c.target, logged[i]["kind"], logged[i]["status"])
+		}
+	}
+	if logged[0]["route"] != "/blog/:slug" || logged[0]["path"] != "/blog/[slug]" {
+		t.Errorf("a view is named by the page it is of: %v", logged[0])
+	}
+}
+
+// while the page table is unread the front cannot say the address is no
+// page, and the runtime only notes pages it rendered
+func TestAViewNoteBeforeThePageTableIsRead(t *testing.T) {
+	renderer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "starting", http.StatusServiceUnavailable)
+	}))
+	defer renderer.Close()
+	front := frontWith(t, renderer, frontOptions{trusted: trustAll})
+	w := httptest.NewRecorder()
+	front.ServeHTTP(w, httptest.NewRequest("GET", "/blog/x?__borgo=view", nil))
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("answered %d", w.Code)
+	}
 }

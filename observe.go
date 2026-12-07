@@ -145,6 +145,7 @@ const (
 	kindDocument  = "document"
 	kindProps     = "props"
 	kindPrefetch  = "prefetch"
+	kindView      = "view"
 	kindAction    = "action"
 	kindAPI       = "api"
 	kindWebSocket = "websocket"
@@ -161,16 +162,25 @@ func pageKind(r *http.Request) string {
 		return kindAction
 	}
 	// the first value, decoded, as the render service reads it
-	if r.URL.Query().Get("__borgo") == "props" {
+	switch r.URL.Query().Get("__borgo") {
+	case "props":
 		if r.Header.Get(prefetchHeader) == "1" {
 			return kindPrefetch
 		}
 		return kindProps
+	case "view":
+		return kindView
 	}
 	if speculative(r.Header) {
 		return kindPrefetch
 	}
 	return kindDocument
+}
+
+// viewNote is the client runtime saying it put a page on screen: GET
+// /page?__borgo=view, answered by the front without a render
+func viewNote(r *http.Request) bool {
+	return pageKind(r) == kindView
 }
 
 // prefetchHeader is how the client runtime marks the props it asks for on
