@@ -265,6 +265,9 @@ test("a changed file asks for the rebuild of the side that embeds it", () => {
   expect(watchedSide("api/notes.go")).toBe("api");
   expect(watchedSide("style.scss")).toBe("css");
   expect(watchedSide("pages/index.tsx")).toBe("app");
+  expect(watchedSide("images/hero.jpg")).toBe("app");
+  expect(watchedSide("images\\trips\\boat.WEBP")).toBe("app");
+  expect(watchedSide("pages/photo.jpg")).toBe(null);
   expect(watchedSide("index.html")).toBe("app");
   // fonts.ts reads them at build, and the render service builds at boot
   expect(watchedSide("fonts/inter-400.woff2")).toBe("app");

@@ -343,6 +343,9 @@ func newAssetIndex(root string, outputs buildOutputs, dev bool) *assetIndex {
 		budget -= v.recorded
 	}
 	base := filepath.ToSlash(root)
+	// images wait for everything else: a gallery's photographs filling the
+	// budget sent the chunks every page needs to disk
+	var first, images []*assetVariant
 	// in the walk's order, not map order: the budget is first come first
 	// served, and ranging over the map meant WHICH outputs were held in
 	// memory changed between two boots of the same build - two identical
@@ -358,7 +361,6 @@ func newAssetIndex(root string, outputs buildOutputs, dev bool) *assetIndex {
 		info := &assetInfo{compressible: isCompressiblePath(u), contentType: assetType(u)}
 		info.identity = assetVariant{path: u}
 		info.identity.recorded, info.identity.pinnedOK = outputs.recordedSize(u)
-		load(&info.identity)
 		if info.compressible {
 			for _, enc := range [][2]string{{"br", ".br"}, {"gzip", ".gz"}} {
 				if _, ok := files[u+enc[1]]; !ok {
@@ -366,9 +368,16 @@ func newAssetIndex(root string, outputs buildOutputs, dev bool) *assetIndex {
 				}
 				v := assetVariant{path: u + enc[1], encoding: enc[0]}
 				v.recorded, v.pinnedOK = outputs.recordedSize(u + enc[1])
-				load(&v)
 				info.variants = append(info.variants, v)
 			}
+		}
+		queue := &first
+		if strings.HasPrefix(info.contentType, "image/") {
+			queue = &images
+		}
+		*queue = append(*queue, &info.identity)
+		for i := range info.variants {
+			*queue = append(*queue, &info.variants[i])
 		}
 		url := strings.TrimPrefix(u, base)
 		ix.byURL[url] = info
@@ -380,6 +389,9 @@ func newAssetIndex(root string, outputs buildOutputs, dev bool) *assetIndex {
 				}
 			}
 		}
+	}
+	for _, v := range append(first, images...) {
+		load(v)
 	}
 	return ix
 }

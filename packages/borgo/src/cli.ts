@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import {
   buildAssets,
   debugEnabled,
+  readBuildImages,
   rebuildBeforeServing,
   reportBuildFailure,
   warnDeadRoutes,
@@ -12,6 +13,7 @@ import {
 } from "./build";
 import { banner, c, fmtMs, g } from "./colors";
 import { parseInitArgv, unknownArg } from "./deploy";
+import { registerImageImports } from "./images-build";
 import { goBinName, runBorgogen, startEnv, startNeedsReexec } from "./util";
 
 const command = process.argv[2];
@@ -236,6 +238,8 @@ switch (command) {
       });
     }
 
+    // before any page is imported: a module is loaded once, and an image loaded without it is a path
+    registerImageImports(readBuildImages);
     // `borgo build` printed these on a machine this operator may never have seen
     try {
       const manifest = pathToFileURL(join(process.cwd(), ".borgo/routes.gen.tsx")).href;

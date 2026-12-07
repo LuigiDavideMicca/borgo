@@ -122,6 +122,10 @@ test.beforeAll(async () => {
     ".svg": "image/svg+xml",
     ".json": "application/json",
     ".woff2": "font/woff2",
+    ".avif": "image/avif",
+    ".webp": "image/webp",
+    ".jpg": "image/jpeg",
+    ".png": "image/png",
   };
   statik = http
     .createServer((req, res) => {
@@ -225,6 +229,19 @@ test("the fonts of fonts.ts ship with the export, and an exported page renders i
   await page.goto(`${base}/exp-static/`);
   await page.evaluate(() => document.fonts.ready);
   expect(await page.evaluate(() => document.fonts.check("16px Inter"))).toBe(true);
+});
+
+test("the sizes of images/ ship with the export, and an exported page shows them", async ({ page }) => {
+  for (const file of ["gallery/index.html", "about/index.html"]) {
+    const html = readFileSync(join(siteDir, file), "utf8");
+    const urls = [...html.matchAll(/\/assets\/(?:harbour|mark)-[a-z0-9-]+\.(?:avif|webp|jpg|png)/g)].map((m) => m[0]);
+    expect(urls.length, file).toBeGreaterThan(3);
+    for (const url of urls) expect(existsSync(join(siteDir, url.slice(1))), url).toBe(true);
+  }
+  await page.goto(`${base}/gallery/`);
+  const hero = page.locator("img.hero");
+  await expect.poll(() => hero.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true);
+  expect(await hero.evaluate((img: HTMLImageElement) => img.currentSrc)).toMatch(/\/assets\/harbour-[0-9]+-[a-z0-9]{8}\.avif$/);
 });
 
 test("a _404 page exports as 404.html for static hosts", () => {

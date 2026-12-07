@@ -23,8 +23,9 @@ RUN mkdir /out \
         *) cp -r "$f" /out/ ;; \
       esac; \
     done \
+ && rm -rf /out/.borgo/cache \
  && cp -rL node_modules /out/node_modules \
- && rm -rf /out/node_modules/typescript /out/node_modules/@types /out/node_modules/.bin \
+ && rm -rf /out/node_modules/typescript /out/node_modules/@types /out/node_modules/.bin /out/node_modules/sharp \
            /out/node_modules/borgo-framework/node_modules/typescript /out/node_modules/borgo-framework/node_modules/@types
 
 FROM oven/bun:1.4-slim

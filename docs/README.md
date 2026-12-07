@@ -23,11 +23,12 @@ CI compiles the examples on these pages against the real framework types — eve
 | [Dev experience](dev-experience.md) | fast refresh and its contract, styling and Tailwind, the error overlay, `borgo doctor` |
 | [Sitemap, robots.txt and feeds](sitemaps-and-feeds.md) | `sitemap.ts`, `robots.ts` and `feeds.ts`: a sitemap from the routes with `hreflang` alternates, split past the protocol's limits; `robots.txt`; RSS and Atom feeds per language, linked from the head; cached by the front and written by `borgo export` |
 | [Fonts](fonts.md) | `fonts.ts`: font files of the app, served under hashed names and preloaded, a fallback face fitted to each so the swap moves nothing, and no request to a font host; `borgo font add` to download one |
+| [Images](images.md) | `images/` and `<Image>`: each image made at build into AVIF, WebP and its own kind at a ladder of widths, turned and stripped of its metadata, shown as a `<picture>` that reserves its box, lazy or fetched first |
 | [Testing your app](testing.md) | handlers, loaders and actions called from a test: `borgotest` and `borgo-framework/testing` |
 | [PWA](pwa.md) | manifest, service worker, the precache list, guarded registration |
 | [Deploy](deploy.md) | Docker, compose, reverse proxy, systemd, static export, caching, health, readiness and metrics, logs, shutdown, rotating the session key, environment reference |
 | [More than one instance](more-than-one-instance.md) | what a process keeps to itself — the relay, the page cache, limits, uploads — and what to do about each behind a load balancer; rolling deploys |
-| [Recipes](recipes.md) | a background job, a password reset by mail, a route another origin may call, file storage beyond local disk, canonical addresses, robots, a sitemap and a feed (from Next's `sitemap.ts` and `robots.ts`), an access log that counts visits and follows nobody, a Google font served by the app |
+| [Recipes](recipes.md) | a background job, a password reset by mail, a route another origin may call, file storage beyond local disk, canonical addresses, robots, a sitemap and a feed (from Next's `sitemap.ts` and `robots.ts`), an access log that counts visits and follows nobody, a Google font served by the app, images from `next/image` |
 | [Performance](performance.md) | the mechanisms: work moved out of the request path, revalidation, compression, backpressure — and what borgo does not optimize |
 | [FAQ and troubleshooting](faq-and-troubleshooting.md) | the questions people ask, and symptoms with their one-line fixes |
 | [API reference](api-reference.md) | every public Go and TypeScript export, environment variable, CLI flag and file convention, each with a stability marker |
