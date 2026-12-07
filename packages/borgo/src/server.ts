@@ -8,6 +8,7 @@ import {
   compileCss,
   needsBuild,
   readAssetNames,
+  readBuildFonts,
   readBuildOutputs,
   reportBuildFailure,
 } from "./build";
@@ -25,6 +26,7 @@ import { registerCsrf, registerIslands, reportServerError } from "./internal";
 import { appEnvMetas, envRefusal } from "./env-app";
 import type { I18n } from "./i18n";
 import type { CompiledRedirect } from "./redirects";
+import { fontHeadHtml, withFontHead } from "./fonts-build";
 import { i18nRuntime, pageLanguage, pagePayload, serverTranslator } from "./i18n-server";
 import { RENDER_ERRORED_HEADER, isrPolicyTable } from "./isr";
 import { overlayHtml } from "./overlay";
@@ -371,7 +373,13 @@ export async function serve({
   });
   // resolved once: a build landing under a running server sweeps the files
   // this document names, so a rebuild needs a restart
-  const shell = prepareShell(await Bun.file("index.html").text(), dev, assetNames);
+  const source = await Bun.file("index.html").text();
+  const fontHead = fontHeadHtml(readBuildFonts());
+  const withFonts = withFontHead(source, fontHead);
+  if (withFonts === null) {
+    console.error(`  ${c.yellow("!")} index.html has no </head>, so the fonts of fonts.ts are linked from no page ${c.dim(`${g.dot} add <head>...</head> to it`)}`);
+  }
+  const shell = prepareShell(withFonts ?? source, dev, assetNames);
 
   // render mode: the public port is the go front's, this process binds
   // loopback and the api is the front's own loopback listener - written as
