@@ -193,24 +193,48 @@ mkdirSync(goScratch, { recursive: true });
 // blank bindings keep an unused import from failing the build and can be
 // repeated across files because the blank identifier never collides
 const GO_IMPORTS = `import (
+	"bytes"
 	"context"
+	"crypto/tls"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
+	"mime"
+	"mime/quotedprintable"
 	"net"
 	"net/http"
+	"net/mail"
+	"net/smtp"
+	"net/textproto"
 	"path"
+	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/LuigiDavideMicca/borgo"
 	"github.com/LuigiDavideMicca/borgo/jobs"
 )
 
 var (
+	_ = bytes.NewBuffer
 	_ = context.Background
+	_ = tls.Dial
+	_ = fmt.Sprintf
+	_ = mime.QEncoding
+	_ = quotedprintable.NewWriter
+	_ = mail.ParseAddress
+	_ = smtp.NewClient
+	_ = textproto.Error{}
+	_ = regexp.MustCompile
+	_ = strings.Cut
+	_ = unicode.IsControl
+	_ = utf8.RuneLen
 	_ = sql.ErrNoRows
 	_ = json.Marshal
 	_ = errors.New
