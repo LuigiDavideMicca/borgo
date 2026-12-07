@@ -184,6 +184,32 @@ New in 1.1. See [deploy](deploy.md#health-and-metrics) for what each is for.
 
 Both refuse an empty name. Under `borgo start` the cache is in the process the call runs in, and the call drops the copies there directly; under `borgo dev`, where nothing is cached, it changes nothing. See [cached pages](pages-and-routing.md#cached-pages).
 
+### Background jobs: package `jobs`
+
+`github.com/LuigiDavideMicca/borgo/jobs`, new in 1.3: a queue on Postgres, through `database/sql` with whatever driver the app opened. See [background jobs](jobs.md). All of it is provisional, the shape of `borgo_jobs` included: a change to `Schema` comes with the migration to write.
+
+| Symbol | What it is for | Stability |
+| --- | --- | --- |
+| `Schema` | The `borgo_jobs` table and its indexes, as SQL, for a migration of the app's own. | provisional |
+| `New(db *sql.DB) *Queue` | A queue on `db`, nothing registered. | provisional |
+| `Queue` | Fields read at `Start`: `Poll` (1 s), `Reap` (1 min), `KeepDone` (7 days), `KeepDead` (30 days), `Logf` (`log.Printf`), and `Seal` and `Open`, both or neither, which turn a payload into what is stored and back. | provisional |
+| `(*Queue).Register(k Kind)` | Adds a kind. Panics on no `Name` or no `Run`, a name twice, and after `Start`. | provisional |
+| `Kind{Name, Concurrency, Attempts, Backoff, MaxBackoff, Timeout, Run}` | One kind of work. Zero values mean 1, 5, 10 s, 1 h and 1 min. | provisional |
+| `Job{ID, Kind, Key, Payload, Attempt, Final}` | What `Run` is given: the payload opened, the run's number from 1, and whether it is the last. | provisional |
+| `(*Queue).Enqueue(ctx, ex Executor, kind, key, payload string) (bool, error)` | Writes a job, in `ex`'s transaction when `ex` is one; `false` when the kind already has the key. Refuses an empty key, and an unregistered kind with `ErrUnknownKind`, before writing. Wakes the queue when `ex` is the `*sql.DB`. | provisional |
+| `Executor` | `ExecContext`: a `*sql.DB`, `*sql.Tx` or `*sql.Conn`. | provisional |
+| `ErrUnknownKind` | `Enqueue`'s refusal of a kind nobody registered. | provisional |
+| `(*Queue).Wake()` | Look for work now: after the commit of a transaction that enqueued. | provisional |
+| `(*Queue).Start(ctx) error` | Refuses no kinds, a `Seal` without an `Open` or the reverse, and a table that cannot be read; then claims and runs until `Stop`, or until `Serve` or `ServeContext` shuts down, which stops it after `BORGO_SHUTDOWN_DELAY`, within `BORGO_SHUTDOWN_TIMEOUT`. | provisional |
+| `(*Queue).Stop(ctx)` | Claims nothing more, waits for the runs until `ctx` is done, then cancels them and, two seconds later, gives back what has not finished, uncounted. Safe to call twice. | provisional |
+| `Permanent(err) error`, `IsPermanent(err) bool` | Marks a run's error as one a retry would repeat: the job is dead at once. | provisional |
+| `Backoff(base, max time.Duration, attempt int) time.Duration` | The wait after a failed attempt: `base` doubled per attempt after the first, at most `max`, then from half of that to all of it at random. | provisional |
+| `(*Queue).Counts(ctx) ([]Count, error)`, `Count{Kind, State, N}` | How many jobs each kind has in each state. | provisional |
+| `(*Queue).Dead(ctx, limit int) ([]Dead, error)`, `Dead{ID, Kind, Key, Attempts, LastError, CreatedAt, DiedAt}` | The dead jobs, the latest first, without their payload. | provisional |
+| `(*Queue).Retry(ctx, id int64) (bool, error)` | A dead job's attempts again, from now; `false` for an id that is not a dead job. | provisional |
+| `(*Queue).Discard(ctx, id int64) (bool, error)` | Deletes a dead job and frees its key; `false` for an id that is not a dead job. | provisional |
+| `Scrub(s string) string` | What of an error is written: addresses cut to scheme and host, mailboxes to their domain, runs of 24 letters and digits taken out, whitespace folded, 500 characters. | provisional |
+
 ### Not exported, but worth knowing
 
 `bindLimit` (1 MB), `sessionCookie` (`"borgo_session"`), `sessionCookieMaxLen` (4096), `gzipMinBytes` (1024), `sseWriteTimeout` (10 s), the PBKDF2 parameters, `hashSlots` (`max(1, GOMAXPROCS/2)` unless `BORGO_HASH_SLOTS` overrides it) and `hashWait` (5 s) are all unexported constants and variables. They are *behaviour* users can observe, so they are covered by [api stability](api-stability.md) as behaviour, but there is no symbol to import.
@@ -371,7 +397,7 @@ Read at runtime unless noted. Defaults in parentheses.
 | `BORGO_IDLE_TIMEOUT` (`2m`) | Idle keep-alive reclaim, on both listeners. | stable |
 | `BORGO_READ_TIMEOUT` (`60s` on the public port) | How long a request body may go without progress. Every read of the body moves the deadline forward, so an upload that keeps arriving is never cut and one that goes silent is. `0` turns it off; an api served alone defaults to `0`. | stable |
 | `BORGO_WRITE_TIMEOUT` (`60s` on the public port) | How long a response may go without a write. Every write moves the deadline forward, so a streaming render or a large file going to a slow link is never cut, and a client that stops reading is. An event stream clears it at its first byte and keeps its own: `SSE` bounds each of its writes at 10 seconds. `0` turns it off; an api served alone defaults to `0`. | stable |
-| `BORGO_SHUTDOWN_TIMEOUT` (`10s`) | Grace period for in-flight requests; `0` waits indefinitely. | stable |
+| `BORGO_SHUTDOWN_TIMEOUT` (`10s`) | Grace period for in-flight requests, and since 1.3 for the runs of a started `jobs.Queue`; `0` waits indefinitely. | stable |
 | `BORGO_MAX_SOCKETS` (`10000`) | WebSocket connections the relay holds at once. Past it a handshake is answered 503 with `Retry-After`, before `CanSubscribe` is asked. `0` means no limit; a value that is not a whole number is refused by `CheckEnv`. | provisional |
 | `BORGO_MAX_STREAMS` (`10000`) | Event streams `borgo.SSE` holds at once. Past it `SSE` answers 503 with `Retry-After` and returns `ErrTooManyStreams`. `0` means no limit. | provisional |
 | `BORGO_LOGIN_ATTEMPTS` (`10`) | Failed sign-ins `LoginHandler` takes from one address in a minute before answering 429. `0` turns the limit off, for an app that counts its own. A value that is not a whole number, or is negative, is refused by `CheckEnv`. | provisional |

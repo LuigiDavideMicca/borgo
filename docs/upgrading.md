@@ -18,7 +18,7 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 ## 1.3
 
-A minor under the [stability policy](api-stability.md). Two things a deployment can notice without asking for it:
+A minor under the [stability policy](api-stability.md). It adds [package `jobs`](jobs.md), a background job queue on Postgres, provisional, which changes nothing for an app that does not import it. Two things a deployment can notice without asking for it:
 
 ### The access log writes the route, not the address
 
@@ -29,6 +29,10 @@ What to check: a dashboard or a query that counted visits by the `path` field no
 ### The scripts of index.html carry the nonce
 
 Every `<script>` tag in `index.html` is served with the response's CSP nonce, the client entry included, so an inline script of your own runs under the default policy. A document's bytes change by one attribute per script tag; a test that compared a rendered page byte for byte, or a policy that allowed an inline script of `index.html` by its hash, still works - a hash is computed over the script's text, not its tag. See [your own scripts in index.html](security.md#your-own-scripts-in-indexhtml).
+
+### Adopting the job queue
+
+An app that wants it copies `jobs.Schema` into a migration of its own, registers its kinds and calls `Start` before `borgo.Serve`; [background jobs](jobs.md) has the rest. Postgres only. A program that stopped its queue itself after `ServeContext` returned may keep the call: `Stop` after the shutdown has stopped the queue does nothing.
 
 ## 1.2
 

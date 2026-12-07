@@ -126,7 +126,7 @@ Deliberately outside the guarantee, in any release:
 - **Timing and internal tuning.** Pool sizes, buffer thresholds, the hash-slot count, backoff schedules, prefetch delays and cache TTLs in the client runtime. Documented defaults for *user-visible* behaviour — `Bind`'s 1 MB, the 7-day session, the timeouts with environment variables — are covered.
 - **Dependencies' own APIs.** React, Bun and Go's standard library are yours to track; borgo pins ranges but does not re-promise their surfaces.
 - **The example app, the templates' application code, and anything under `examples/`.** Templates are a starting point, not a library.
-- **Provisional APIs**, by definition. They are shipped and supported, but a minor may change them with a migration note.
+- **Provisional APIs**, by definition. They are shipped and supported, but a minor may change them with a migration note. Package `jobs`, new in 1.3, is provisional whole, and so is the shape of its `borgo_jobs` table: a minor that changes `jobs.Schema` says, in [upgrading](upgrading.md), which migration to write.
 
 ## Deprecation policy
 
