@@ -18,7 +18,7 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 ## 1.3
 
-A minor under the [stability policy](api-stability.md). It adds [package `jobs`](jobs.md), a background job queue on Postgres, provisional, which changes nothing for an app that does not import it, and [the visitor's country](middleware-and-authorization.md#the-visitors-country), which is `""` everywhere until a source is configured, and [`BORGO_NOINDEX`](recipes.md#a-staging-copy-of-the-app) for a copy search engines are not to list, which does nothing unset; and [`borgo font`](fonts.md#downloading-a-font), a command that downloads a font into the app when you run it - a build still fetches nothing. It raises the three floors, which every machine and image that builds an app has to meet; three things a deployment can notice without asking for it, and eight a build can:
+A minor under the [stability policy](api-stability.md). It adds [package `jobs`](jobs.md), a background job queue on Postgres, provisional, which changes nothing for an app that does not import it, and [the visitor's country](middleware-and-authorization.md#the-visitors-country), which is `""` everywhere until a source is configured, and [`BORGO_NOINDEX`](recipes.md#a-staging-copy-of-the-app) for a copy search engines are not to list, which does nothing unset; and [`borgo font`](fonts.md#downloading-a-font), a command that downloads a font into the app when you run it - a build still fetches nothing. It raises the three floors, which every machine and image that builds an app has to meet; three things a deployment can notice without asking for it, eight a build can, and one `borgo dev` does differently:
 
 ### The floors move to Bun 1.4.5, Go 1.27.4 and React 19.3
 
@@ -44,21 +44,25 @@ Once a client navigation has put a page on screen at a new address, the runtime 
 
 What to check: the note goes through `api/middleware.go` like the page's props do, so a rate limit or a counter of its own there sees one more request per navigation; and a proxy's log, or a dashboard built on borgo's, sees a `204` per page view where there was none. A count of visits made from the access log counted a client navigation's props, a hover never followed and a form's refresh in place as visits: [counting visits](recipes.md#counting-visits-without-following-anyone) counts `document` and `view` instead, and says what that leaves out.
 
-### A file named with `[...name]` is a catch-all
-
-`pages/docs/[...slug].tsx` and `pages/docs/[[...slug]].tsx` are [catch-all routes](pages-and-routing.md#catch-all-routes) now. Under 1.2 the same names were routed as the literal text, `/docs/[...slug]`, an address nobody types, so an app that has such a file was not serving it to anyone; from 1.3 the page answers every address under `/docs` that no other route takes, with `params.slug` a list. A catch-all anywhere but the last segment fails the build, and two files that route one address - `pages/a.tsx` beside `pages/a/index.tsx` - are a warning where they were silent: one of the two was never reached, then as now.
-
-An app with an `i18n.ts` at its root - borgo did not read one before 1.3 - has every page under `pages/[lang]/` routed once per language: `/:lang/about` becomes `/en/about` and `/it/about`, and any other first segment is a 404. Without the file, `pages/[lang]/` is a param as it was. With it, `messages/<lang>.json` are read at boot - a file that is not JSON refuses the boot - and a page that hydrates carries its language's messages in the document.
-
-What to check: `grep -rlF '[...' pages/` finds the files whose meaning changed. Nothing else routes differently: every route without a catch-all is tried in the order 1.2 tried it, before any catch-all.
-
 ### The scripts of index.html carry the nonce
 
 Every `<script>` tag in `index.html` is served with the response's CSP nonce, the client entry included, so an inline script of your own runs under the default policy. A document's bytes change by one attribute per script tag; a test that compared a rendered page byte for byte, or a policy that allowed an inline script of `index.html` by its hash, still works - a hash is computed over the script's text, not its tag. See [your own scripts in index.html](security.md#your-own-scripts-in-indexhtml).
 
+### A file named with `[...name]` is a catch-all
+
+`pages/docs/[...slug].tsx` and `pages/docs/[[...slug]].tsx` are [catch-all routes](pages-and-routing.md#catch-all-routes) now. Under 1.2 the same names were routed as the literal text, `/docs/[...slug]`, an address nobody types, so an app that has such a file was not serving it to anyone; from 1.3 the page answers every address under `/docs` that no other route takes, with `params.slug` a list. A catch-all anywhere but the last segment fails the build, and two files that route one address - `pages/a.tsx` beside `pages/a/index.tsx` - are a warning where they were silent: one of the two was never reached, then as now.
+
+What to check: `grep -rlF '[...' pages/` finds the files whose meaning changed. Nothing else routes differently: every route without a catch-all is tried in the order 1.2 tried it, before any catch-all.
+
+### An i18n.ts at the root is read
+
+An app with a file named `i18n.ts` at its root - borgo did not read one before 1.3 - has it imported by `borgo build`, `borgo dev` and `borgo export`, and every page under `pages/[lang]/` routed once per language: `/:lang/about` becomes `/en/about` and `/it/about`, and any other first segment is a 404. With it, `messages/<lang>.json` are read at boot - a file that is not JSON refuses the boot - and a page that hydrates carries its language's messages in the document. A file of that name kept for another purpose fails the build with a message saying what it must export, `i18n = defineI18n(...)`: rename it.
+
+What to check: `ls i18n.ts`. Without the file nothing changes, and `pages/[lang]/` is a param as it was.
+
 ### A redirects.ts at the root is read
 
-An app with a file named `redirects.ts` at its root - borgo did not read one before 1.3 - has it imported by `borgo build` and `borgo dev`, and its `redirects` export is now [a redirect table](pages-and-routing.md#redirects) the go front answers. A file of that name kept for another purpose, a table a `middleware.ts` read for instance, fails the build with a message saying what the export must be: rename it, or move its entries to the new shape, `{ from, to, status }`, and delete the middleware that served them.
+An app with a file named `redirects.ts` at its root - borgo did not read one before 1.3 - has it imported by `borgo build`, `borgo dev` and `borgo export`, and its `redirects` export is now [a redirect table](pages-and-routing.md#redirects) the go front answers. A file of that name kept for another purpose, a table a `middleware.ts` read for instance, fails the build with a message saying what the export must be: rename it, or move its entries to the new shape, `{ from, to, status }`, and delete the middleware that served them.
 
 What to check: `ls redirects.ts`. Without the file nothing changes, and the route table the front reads from the render service carries an empty list.
 
@@ -82,15 +86,15 @@ What to check: `ls images/ images.ts`. Without the folder nothing changes. With 
 
 ### A page's `card` export is read
 
-A page that exports something named `card` - borgo did not read the name before 1.3 - has it taken as [its social card](social-cards.md): it must be made with `defineCard`, or the boot refuses naming the page, and it is taken out of the browser's bundle with `loader`. A page that exported a component called `card` for another page to import renames it.
+A page or a `_layout.tsx` that exports something named `card` - borgo did not read the name before 1.3 - has it taken as [its social card](social-cards.md), a layout's for every page under it without one of its own: it must be made with `defineCard`, or the boot refuses naming the page, and it is taken out of the browser's bundle with `loader`. A page that exported a component called `card` for another page to import renames it.
 
 With one such page, `/og.png` and every address under `/og/` are the cards': the render service answers them ahead of the router, and the boot refuses a page, a file of `public/` or a redirect without `override` there. Drawing them needs `satori` and `@resvg/resvg-wasm` in the app's `dependencies`; without them the boot says so.
 
 What to check: `grep -rlE "export (const|function) card" pages/`. Without a card nothing changes: no address is taken and no meta is written.
 
-### A context built by hand needs `country`
+### A context built by hand needs `t` and `country`
 
-`LoaderContext` and `ActionContext` gained `country`, the visitor's country, as they gained `t`. A loader is untouched; a test that hands one an object literal typed `LoaderContext` no longer compiles until the literal has both. `loaderContext()` and `actionContext()` from `borgo-framework/testing` fill them, `country` with `""` or the one given: `loaderContext({ country: "IT" })`. `PageMiddlewareContext` has it too, optional, so a test that calls `middleware` with a context of its own compiles as it did.
+`LoaderContext` and `ActionContext` gained `t`, a page's messages, and `country`, the visitor's country. A loader is untouched; a test that hands one an object literal typed `LoaderContext` no longer compiles until the literal has both. `loaderContext()` and `actionContext()` from `borgo-framework/testing` fill them, `country` with `""` or the one given: `loaderContext({ country: "IT" })`. `PageMiddlewareContext` has it too, optional, so a test that calls `middleware` with a context of its own compiles as it did. `HeadContext`, the second argument of a `head` function, gained `t` too: a test that calls `head` with a context of its own gives it one, `loaderContext().t` for instance.
 
 A request that reaches the public port with a header named `X-Borgo-Country` has it deleted before anything reads it, as `X-Borgo-Peer` always was: it is the name the front states the country under.
 

@@ -179,7 +179,7 @@ export const feeds = defineFeeds({
 
 **In the head.** Every document links the feeds of its language - `<link rel="alternate" type="application/rss+xml" title="La guida" href="https://example.com/it/guide/feed.xml">` - and a client navigation to a page in another language swaps them; a feed of no language is linked from every page. `head: false` leaves a feed out of the head.
 
-A feed's path is a fixed address - `[lang]` as its first segment is the one param it takes - outside borgo's own prefixes (`/api`, `/__borgo`, `/healthz`, `/readyz`, `/metrics`, `/ws`) and other than the sitemap's and `robots.txt`'s. Give it an extension, `.xml`: on a static host the extension is what decides the content type.
+A feed's path is a fixed address - `[lang]` as its first segment is the one param it takes - outside borgo's own prefixes (`/api`, `/__borgo`, `/assets`, `/healthz`, `/readyz`, `/metrics`, `/ws`) and other than the sitemap's and `robots.txt`'s. Give it an extension, `.xml`: on a static host the extension is what decides the content type.
 
 ## Where they are answered
 

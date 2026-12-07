@@ -675,3 +675,54 @@ func TestACachedPagesOwnScriptsCarryTheNonceOfEachResponse(t *testing.T) {
 		}
 	}
 }
+
+// a card is drawn at its page's origin, not at the Host asked: a copy per Host
+// was the same png drawn again for every spelling a client sent. Only an entry
+// the render service marks anyHost is shared; a page at /og/ without it is not
+func TestACardIsOneCopyWhateverTheHost(t *testing.T) {
+	var shared int32
+	renderer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(bootHeader, "1")
+		if r.URL.Path == routesPath {
+			json.NewEncoder(w).Encode(map[string]any{"boot": 1, "routes": []map[string]any{
+				{"pattern": "/og/posts/:slug", "seconds": 3600, "tags": []string{}, "anyHost": true},
+				{"pattern": "/og/plain/:slug", "seconds": 3600, "tags": []string{}},
+			}})
+			return
+		}
+		atomic.AddInt32(&shared, 1)
+		w.Header().Set("Content-Type", "image/png")
+		io.WriteString(w, "\x89PNG card "+r.URL.Path)
+	}))
+	defer renderer.Close()
+	u, _ := url.Parse(renderer.URL)
+	pages := newIsr(nil, nil, func(string) {})
+	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, isr: pages}, u, testInternalKey, time.Second)
+	get := func(host, target string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", "http://"+host+target, nil)
+		req.Host = host
+		w := httptest.NewRecorder()
+		front.ServeHTTP(w, req)
+		return w
+	}
+
+	if w := get("app.example", "/og/posts/a.png"); w.Code != 200 || w.Header().Get(cacheStateHeader) != "miss" {
+		t.Fatalf("priming: %d %q", w.Code, w.Header().Get(cacheStateHeader))
+	}
+	for _, host := range []string{"www.app.example", "203.0.113.7:8080", "app.example"} {
+		if w := get(host, "/og/posts/a.png"); w.Header().Get(cacheStateHeader) != "hit" || w.Body.String() != "\x89PNG card /og/posts/a.png" {
+			t.Errorf("%s: %q %q, want the one copy", host, w.Header().Get(cacheStateHeader), w.Body.String())
+		}
+	}
+	if got := atomic.LoadInt32(&shared); got != 1 {
+		t.Errorf("drawn %d times, want once", got)
+	}
+	if dropped := pages.invalidatePath("/og/posts/a.png"); dropped != 1 {
+		t.Errorf("revalidate dropped %d copies, want 1", dropped)
+	}
+
+	get("app.example", "/og/plain/a.png")
+	if state := get("other.example", "/og/plain/a.png").Header().Get(cacheStateHeader); state != "miss" {
+		t.Errorf("an entry not marked anyHost was shared across hosts: %q", state)
+	}
+}

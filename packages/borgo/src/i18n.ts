@@ -4,6 +4,7 @@
 // nothing here imports react or touches the disk.
 import type { Messages } from "./messages";
 import { safeLang, type Head, type RouteParams } from "./router";
+import { originRefusal } from "./sitemap";
 
 // --- the configuration --------------------------------------------------------
 
@@ -63,7 +64,9 @@ export function defineI18n<const L extends string, const P extends Pathnames<L> 
     }
   }
   const origin = (config.origin ?? "").replace(/\/+$/, "");
-  if (origin && !/^https?:\/\/[^/\s]+$/.test(origin)) throw new Error(`defineI18n: origin ${JSON.stringify(config.origin)} must be a scheme and a host, https://example.com`);
+  // the sitemap and the feeds fall back to it, and refuse it no differently
+  const refusal = config.origin === undefined || config.origin === "" ? null : originRefusal(config.origin);
+  if (refusal) throw new Error(`defineI18n: origin ${refusal}`);
   const i18n: I18n<L, P> = {
     languages,
     defaultLanguage,

@@ -257,11 +257,13 @@ function ownProps(loaded: Loaded | null | undefined): Loaded {
 }
 
 // each loader its own context: what one does to params is not what the
-// next one reads
-const contextFor = (ctx: LoaderContext<RouteParamValues>): LoaderContext<RouteParamValues> => ({
-  ...ctx,
-  params: Object.fromEntries(Object.entries(ctx.params).map(([k, v]) => [k, Array.isArray(v) ? [...v] : v])),
-});
+// next one reads. Copied by descriptor, not spread: a spread reads every
+// getter, and reading country on a shared render is what warns
+const contextFor = (ctx: LoaderContext<RouteParamValues>): LoaderContext<RouteParamValues> => {
+  const own = Object.defineProperties({}, Object.getOwnPropertyDescriptors(ctx)) as LoaderContext<RouteParamValues>;
+  own.params = Object.fromEntries(Object.entries(ctx.params).map(([k, v]) => [k, Array.isArray(v) ? [...v] : v]));
+  return own;
+};
 
 // started now, awaited later: a rejection nobody is waiting on yet must not
 // be an unhandled one, and a response nobody will read keeps its connection open
@@ -410,15 +412,18 @@ export function safeDecode(s: string): string {
   }
 }
 
+// [id] -> :id, [...slug] -> :slug+, [[...slug]] -> :slug*: the router's spelling
+// of a file name's params
+export const bracketsToParams = (path: string): string =>
+  path
+    .replace(/\[\[\.\.\.(\w+)\]\]/g, ":$1*")
+    .replace(/\[\.\.\.(\w+)\]/g, ":$1+")
+    .replace(/\[(\w+)\]/g, ":$1");
+
 // pages/index.tsx -> /, pages/about.tsx -> /about, pages/tasks/[id].tsx -> /tasks/:id,
 // pages/docs/[...slug].tsx -> /docs/:slug+, pages/docs/[[...slug]].tsx -> /docs/:slug*
 export function filePathToPattern(file: string): string {
-  const cleaned = file
-    .replace(/\.tsx$/, "")
-    .replace(/\[\[\.\.\.(\w+)\]\]/g, ":$1*")
-    .replace(/\[\.\.\.(\w+)\]/g, ":$1+")
-    .replace(/\[(\w+)\]/g, ":$1")
-    .replace(/(^|\/)index$/, "");
+  const cleaned = bracketsToParams(file.replace(/\.tsx$/, "")).replace(/(^|\/)index$/, "");
   return "/" + cleaned.replace(/^\//, "");
 }
 

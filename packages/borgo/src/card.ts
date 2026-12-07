@@ -5,7 +5,7 @@
 import type { ReactElement } from "react";
 import type { Font } from "./fonts";
 import { readIsrPolicy } from "./isr";
-import type { Head, HeadContext, RouteParamValues } from "./router";
+import type { Head, HeadContext, Route, RouteParamValues } from "./router";
 import { originRefusal } from "./sitemap";
 
 export type CardContext = HeadContext & { params: RouteParamValues };
@@ -96,6 +96,17 @@ export function cardPatterns(pattern: string): string[] {
   }
   if (last.startsWith(":")) return [`${CARD_PREFIX}${pattern}`];
   return [cardPath(pattern)];
+}
+
+// the page's own card, else the innermost layout's above it
+export function cardOf(route: Route): { card: unknown; layout: number | null } | null {
+  const own = (route.module as { card?: unknown }).card;
+  if (own !== undefined) return { card: own, layout: null };
+  for (let i = route.layouts.length - 1; i >= 0; i--) {
+    const card = (route.layouts[i] as { card?: unknown } | undefined)?.card;
+    if (card !== undefined) return { card, layout: i };
+  }
+  return null;
 }
 
 export function cardOrigin(card: Card, ...declared: Array<string | undefined | null>): string | null {

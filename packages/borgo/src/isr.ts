@@ -82,14 +82,14 @@ export const normalizeTag = (tag: string): string => tag.trim().normalize("NFC")
 
 // a page as this file needs to see it: its url pattern and the module it
 // was imported from
-type RouteLike = { pattern: string; module: { revalidate?: unknown; tags?: unknown; languages?: unknown } };
+type RouteLike = { pattern: string; module: { revalidate?: unknown; tags?: unknown; languages?: unknown }; anyHost?: boolean };
 
 // what the render service declares to the go front, which owns the page
 // cache in the new topology: every route's policy, read once. an invalid
 // opt-in is reported by name here as it would have been by policyFor, and
 // travels as "not cacheable" - the typo must not be hidden by a cache it
 // never entered
-export type IsrPolicyEntry = { pattern: string; seconds: number | "manual" | null; tags: string[]; languages?: string[] };
+export type IsrPolicyEntry = { pattern: string; seconds: number | "manual" | null; tags: string[]; languages?: string[]; anyHost?: true };
 
 export function isrPolicyTable(
   routes: ReadonlyArray<RouteLike>,
@@ -119,6 +119,7 @@ export function isrPolicyTable(
       seconds: read.seconds,
       tags: read.tags,
       ...(read.languages ? { languages: read.languages } : {}),
+      ...(route.anyHost ? { anyHost: true as const } : {}),
     };
   });
 }

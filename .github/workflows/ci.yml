@@ -57,11 +57,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # two buns, as there are two gos: the floor engines.bun declares, on the
-      # column that runs the floors, and the one people install today on the
-      # other. The floor is the lockfile's resolver too - 1.3.0 was measured
-      # unable to install this workspace from its own lockfile - and the tip
-      # is covered by the scheduled bun-latest job below
+      # the bun of each column: the floor engines.bun declares on both today,
+      # since 1.4.5 is also what people install. The floor is the lockfile's
+      # resolver too - 1.3.0 was measured unable to install this workspace from
+      # its own lockfile - and the tip is covered by the scheduled bun-latest
+      # job below
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ matrix.bun }}

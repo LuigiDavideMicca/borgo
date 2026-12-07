@@ -2,16 +2,12 @@
 // language and per address, with the address translated by pathnames. Read
 // by the build, which writes the routes out; nothing here runs per request.
 import type { I18n } from "./i18n";
-import { compareRoutes, filePathToPattern, matchRoute } from "./router";
+import { bracketsToParams, compareRoutes, filePathToPattern, matchRoute } from "./router";
 
 export const LOCALIZED_DIR = "[lang]";
 
 // /work/[slug] -> /work/:slug, the router's spelling of a key
-export const keyToPattern = (key: string) =>
-  key
-    .replace(/\[\[\.\.\.(\w+)\]\]/g, ":$1*")
-    .replace(/\[\.\.\.(\w+)\]/g, ":$1+")
-    .replace(/\[(\w+)\]/g, ":$1");
+export const keyToPattern = bracketsToParams;
 
 export type PageFile = { file: string; pattern: string };
 

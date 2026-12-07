@@ -95,7 +95,7 @@ If the *build* is what broke, the fallback server serves the overlay and the fro
 
 `bunx borgo doctor` diagnoses the environment — the class of problem that is never in your code:
 
-Sixteen checks, in three groups. A check that has nothing to say about your app — no `package.json`, no `api/`, no playwright dependency, a filesystem that will not report free space — is skipped rather than reported as passing.
+Eighteen checks, in three groups. A check that has nothing to say about your app — no `package.json`, no `api/`, no playwright dependency, a filesystem that will not report free space — is skipped rather than reported as passing.
 
 | Check | Group | What it catches |
 | --- | --- | --- |
@@ -103,7 +103,7 @@ Sixteen checks, in three groups. A check that has nothing to say about your app 
 | bun on PATH | toolchain | a `.cmd`/`.bat`/`.ps1` shim resolving ahead of a real `bun.exe` that is also installed — *informational* |
 | a second bun | toolchain | a second bun in `~/.bun` that npm bin shims execute even when a newer bun is first on `PATH` — below the floor it is a failure naming the shims that run it; merely different but healthy is a note |
 | engines.bun | toolchain | an `engines.bun` range borgo cannot read as a minimum, so the bun check fell back to borgo's own floor — *informational*, and only shown when that happens |
-| go | toolchain | missing, or older than your `go.mod` requires |
+| go | toolchain | missing, or older than borgo's floor or your `go.mod`'s `go` line, whichever is higher |
 | node | toolchain | present or not, and its version — borgo needs none, so this is purely *informational* |
 | docker | toolchain | not installed, or installed with an unreachable daemon — *informational* |
 | port 3000 (front) | machine | `PORT` already in use, naming the process and its pid |
@@ -113,6 +113,8 @@ Sixteen checks, in three groups. A check that has nothing to say about your app 
 | api types | project | `.borgo/api-types.d.ts` missing, or stale against your `api/*.go` |
 | node_modules | project | missing or not installed |
 | app deps | project | `borgo-framework`, `react` and `react-dom` present and consistent, `react` no older than the peer range borgo-framework declares, and `go.mod` carrying the `borgogen` tool directive |
+| images | project | `images/` holds an image the build makes sizes of and `sharp` is not installed: the build makes none, and a page that imports one fails it |
+| social cards | project | a page or a `_layout.tsx` exports `card` and `satori` or `@resvg/resvg-wasm` is not installed: the boot refuses |
 | write access | project | `.borgo`, `public/assets` or `dist` not writable — a read-only checkout, a synced folder, an antivirus |
 | playwright | project | playwright is a dependency but no browsers are installed |
 
@@ -130,6 +132,7 @@ Run these through Bun (`bun run dev`) or directly (`bunx borgo dev`).
 | `borgo export` | prerenders exportable pages into `dist/site/` — see [static export](deploy.md#static-export) |
 | `borgo deploy init <target>` | writes a deploy config: `caddy`, `nginx`, `systemd` or `compose` — see [deploy](deploy.md#borgo-deploy-init) |
 | `borgo pwa init` | writes `public/manifest.webmanifest` and a working `public/sw.js` — see [PWA](pwa.md) |
+| `borgo i18n check` | compares every language's `messages/<lang>.json` with the default language's, exit 1 on any difference — see [checking the files](i18n.md#checking-the-files) |
 | `borgo font add <family>` | downloads a font from Fontsource into `fonts/`, with its licence, and declares it in `fonts.ts`; `borgo font search`, `list` and `remove` beside it — see [fonts](fonts.md#downloading-a-font) |
 | `borgo doctor` | environment diagnosis, exit 1 on any failing check that is not informational |
 

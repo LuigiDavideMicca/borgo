@@ -25,6 +25,8 @@ describe("each entry", () => {
     [r("/api", "/x"), "/api is borgo's own"],
     [r("/__borgo/routes", "/x"), "/__borgo is borgo's own"],
     [r("/healthz", "/x"), "/healthz is borgo's own"],
+    [r("/assets/app.js", "/x"), "/assets is borgo's own"],
+    [r("/assets", "/x"), "/assets is borgo's own"],
     [r("/caf%C3%A9", "/x"), "written decoded"],
     [r("/:slug", "/x"), "params are written [name]"],
     [r("/a/[...rest]/b", "/x"), "must be the last one"],

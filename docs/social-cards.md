@@ -81,6 +81,38 @@ and `/og/tasks/7.png` is the card. `render` and `alt` are called with the page's
 
 `defineCard` refuses a malformed card where it is written. A page with a card and no origin anywhere refuses the boot, naming the page: the address in `og:image` is absolute - a crawler has no page to resolve a path against - and it is never built from the `Host` a request carried, which is a client's word.
 
+### A layout's card
+
+A `_layout.tsx` can export `card` too, and every page under it that exports none has it: one card for a whole section, as Next's `opengraph-image` in a folder. A page's own card wins, and between two layouts the inner one. A layout's card is drawn with that layout's props - what its loader returned, as the layout is rendered with them - and the same context, so `params` still names the page:
+
+```tsx
+// pages/blog/_layout.tsx
+import { defineCard, type LayoutProps } from "borgo-framework";
+import type { ReactNode } from "react";
+import { sans } from "@/fonts";
+
+export async function loader() {
+  return { section: "The blog" };
+}
+
+export const card = defineCard<{ section: string }>({
+  render: ({ section }) => (
+    <div style={{ width: "100%", height: "100%", display: "flex", alignItems: "center", justifyContent: "center", fontFamily: sans.family, fontSize: 96 }}>
+      {section}
+    </div>
+  ),
+  alt: ({ section }) => section,
+  fonts: [sans],
+  origin: "https://example.com",
+});
+
+export default function Blog({ children }: LayoutProps<typeof loader>): ReactNode {
+  return <section>{children}</section>;
+}
+```
+
+Each page still has a card of its own address, `/og/blog/hello.png`, cached on its own. A page under the layout that a guard covers has no card, as below, and the boot says nothing of it: the card was a default, not something the page asked for.
+
 ## What a card can draw
 
 The JSX is satori's: a subset of HTML and CSS - flexbox and grid, borders, gradients, shadows, transforms, `<img>`, inline `<svg>` - [listed in its documentation](https://github.com/vercel/satori#css). An element is a box: give a `<div>` with more than one child `display: "flex"`. Boxes are sized as a browser sizes them, `content-box`, so a frame with `width: "100%"` and a padding wants `boxSizing: "border-box"`, or it runs off the card. Function components are called; hooks, context and classes are not drawn.
@@ -104,7 +136,7 @@ At `/og.png` for `/`, and at `/og` and the page's path and `.png` for any other:
 
 The card is drawn **as nobody**: the page's loader runs on a request of its own, at the card's origin, with no cookie, no session, no country and nothing else of whoever asked - not even the `Host` it was asked under. A page whose loader answers that request with a redirect or a 404 - a page only a signed-in user sees - has no card: its address is a `404`.
 
-The go front caches a card as it caches a page: under the card's `revalidate` and `tags`, the page's when the card has none, and an hour when neither has. `borgo.RevalidateTag` and `borgo.Revalidate("/og/blog/*")` drop them. In development every card is drawn on every request.
+The go front caches a card as it caches a page: under the card's `revalidate` and `tags`, the page's when the card has none, and an hour when neither has. Unlike a page's, a card's copy is one for every `Host` it is asked under, since nothing of the `Host` reaches the drawing. `borgo.RevalidateTag` and `borgo.Revalidate("/og/blog/*")` drop them. In development every card is drawn on every request.
 
 ## Guards
 
@@ -124,6 +156,5 @@ A page of `pages/[lang]/` has a card per language at its address in that languag
 - **A card's address does not change with its content.** Platforms keep a card they fetched for days, by its address; a card redrawn after `RevalidateTag` reaches them when their copy expires, or when they are asked to fetch it again.
 - **One card per page.** `twitter:image` is the same image; a page that wants another writes `og:image`, `twitter:card` or `twitter:image` in its own `head`, and borgo's metas step aside for each it finds.
 - **A card draws what its loader accepts.** A `[slug]` or catch-all page whose loader answers any address - echoing the slug into a title - has a card for any address too, drawn with that text on the site's own domain. Answer `notFound()` for what the page does not know. A loader that reads `07`, `7.0` and `7` as one id has a card at each, each a copy of its own in the cache: refuse the other spellings.
-- **One copy per host.** The front keeps a copy per `Host` a card is asked under, as it does for a page, though the card is the same; a client that names many hosts has it drawn for each.
 - **The cache holds 512 copies**, cards and pages together; a site with more cards than that draws the least recent again.
 - **No animated images, no video**; an SVG of `public/` is drawn as resvg draws it, external references left out.

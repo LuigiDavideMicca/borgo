@@ -24,7 +24,7 @@ import { refuseSiteFileConflicts } from "./metadata-routes";
 import { checkSitemapShape, type Sitemap } from "./sitemap";
 import { checkRobotsShape, type Robots } from "./robots";
 import { checkFeedsShape, type Feeds } from "./feeds";
-import { planFonts, readBuiltFonts, readFonts, writeFonts, type BuiltFonts } from "./fonts-build";
+import { contentHash, planFonts, readBuiltFonts, readFonts, writeFonts, type BuiltFonts } from "./fonts-build";
 import { imageImportPlugin, planImages, readBuiltImages, writeImages, type BuiltImages } from "./images-build";
 import { checkImagesConfig, type ImagesConfig } from "./images-config";
 import { localizeRoutes, type LocalizedRoute } from "./localized";
@@ -110,19 +110,18 @@ export function refuseUnroutable(pages: Array<{ pattern: string; file: string }>
   }
 }
 
-// paths the front server answers before the route table is consulted
+// paths the front server answers before the route table is consulted, the
+// prefixes themselves included
 const RESERVED_PREFIXES: Array<[string, string]> = [
-  ["/api/", "proxied to the go api"],
-  ["/__borgo/", "borgo's own dev and push endpoints"],
+  ["/api", "proxied to the go api"],
+  ["/__borgo", "borgo's own dev and push endpoints"],
 ];
 const RESERVED_PATHS: Array<[string, string]> = [
   ["/ws", "the websocket endpoint"],
   ["/healthz", "the health probe"],
   ["/readyz", "the readiness probe"],
 ];
-// the same function the server's switches use, not the variable name: /metrics
-// is only claimed with BORGO_METRICS=1
-const METRICS_PATH: [string, string] = ["/metrics", "the metrics endpoint (BORGO_METRICS=1)"];
+const METRICS_PATH: [string, string] = ["/metrics", "the metrics endpoint"];
 
 export type DeadRoute = { pattern: string; file: string; owner: string };
 
@@ -134,7 +133,7 @@ export function reservedRoutes(pages: Array<{ pattern: string; file: string }>):
   const dead: DeadRoute[] = [];
   for (const { pattern, file } of pages) {
     const exact = paths.find(([path]) => path === pattern);
-    const prefix = RESERVED_PREFIXES.find(([start]) => pattern.startsWith(start));
+    const prefix = RESERVED_PREFIXES.find(([start]) => pattern === start || pattern.startsWith(start + "/"));
     const owner = exact?.[1] ?? prefix?.[1];
     if (owner) dead.push({ pattern, file, owner });
   }
@@ -379,7 +378,10 @@ export function caseOnlyMismatches(
 
 // `Style.scss` compiles on windows; on linux cssSource finds no source, the
 // build drops the stylesheet, exits 0 and the site ships unstyled
-export const CONVENTIONAL_PATHS = ["index.html", "style.scss", "style.css", "pages", "islands", "public"];
+export const CONVENTIONAL_PATHS = [
+  "index.html", "style.scss", "style.css", "pages", "islands", "public", "images", "messages",
+  "env.ts", "middleware.ts", "i18n.ts", "redirects.ts", "fonts.ts", "images.ts", "sitemap.ts", "robots.ts", "feeds.ts",
+];
 
 export function miscasedConventions(
   root = ".",
@@ -1313,10 +1315,6 @@ export function entryOutputNames(files: readonly string[]): AssetNames {
   }
   return names;
 }
-
-// the same shape bun gives a chunk
-const contentHash = (bytes: ArrayBuffer): string =>
-  Bun.hash(bytes).toString(36).padStart(8, "0").slice(-8);
 
 // renamed, not copied: two files with the same bytes under different names is
 // the state where the sweep deletes the one the document uses. A build that

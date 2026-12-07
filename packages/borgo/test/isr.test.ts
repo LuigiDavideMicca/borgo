@@ -86,6 +86,24 @@ describe("readIsrPolicy: languages", () => {
       { pattern: "/wrong", seconds: null, tags: [] },
     ]);
   });
+
+  // a card is drawn at its page's origin, so the front keeps one copy for every Host
+  test("anyHost reaches the table for a cached entry, and only there", () => {
+    const table = isrPolicyTable(
+      [
+        { pattern: "/og/a", module: { revalidate: 60 }, anyHost: true },
+        { pattern: "/og/b", module: {}, anyHost: true },
+        { pattern: "/c", module: { revalidate: 60 } },
+      ],
+      () => {},
+      (pattern) => pattern === "/og/guarded",
+    );
+    expect(table).toEqual([
+      { pattern: "/og/a", seconds: 60, tags: [], anyHost: true },
+      { pattern: "/og/b", seconds: null, tags: [] },
+      { pattern: "/c", seconds: 60, tags: [] },
+    ]);
+  });
 });
 
 describe("normalizeTag", () => {

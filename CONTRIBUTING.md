@@ -51,7 +51,7 @@ docs/                    the user documentation. Every snippet in it is compiled
 e2e/                     playwright specs, named *.e2e.ts so `bun test` does not collect them
                          (it cannot run them), run against a production build of examples/tasks.
 scripts/                 check-doc-links.ts — the docs gate.
-.github/workflows        ci.yml (everything below), release-please.yml, publish.yml.
+.github/workflows        ci.yml (everything below), release-please.yml, publish.yml (run by hand).
 ```
 
 Two rules follow from the layout. **No package an app links into its binary may import anything outside the standard library** — that is the promise "zero deps" is shorthand for, and it is about the *runtime*, not about `go.mod`. `golang.org/x/tools` is in `go.mod` because `cmd/borgogen` lives in this module and needs it; it is a build-time tool, so nothing it imports reaches a deployed api binary. A new requirement is acceptable only if `cmd/borgogen` is the only thing that imports it; anything the root package needs must come from the standard library. And `packages/borgo` is the only package apps import, so its `exports` map is the whole public TypeScript surface; see docs/api-reference.md before adding to it.
@@ -128,7 +128,7 @@ Two hard rules on commits:
 
 release-please knows one package, the repository root, and gives it one version: the Go module's, `borgo-framework`'s, `create-borgo`'s, and the `borgo` CLI's that ships as `borgo-framework`'s `bin` (see docs/api-stability.md). The release PR writes it into `packages/borgo/package.json`, `packages/create-borgo/package.json` and the `Version` line of `borgo.go` (the `extra-files` of `release-please-config.json`), and the entry into `packages/borgo/CHANGELOG.md`. Commits that touch only `site/`, `bench/`, `examples/` or `.github/` are left out of it. Do not bump versions by hand: `TestVersionMatchesManifest` and `release-coupling.test.ts` fail the build when a file disagrees with `.release-please-manifest.json`.
 
-Merging the release PR tags `vX.Y.Z` — the tag the Go module resolves, because it lives at the repository root — and makes one GitHub release of that name. It publishes nothing to npm: the two packages are published by hand, from that tag.
+Merging the release PR tags `vX.Y.Z` — the tag the Go module resolves, because it lives at the repository root — and makes one GitHub release of that name. It publishes nothing to npm, and neither does publishing that GitHub release: the maintainer publishes the two packages by hand from that tag, `borgo-framework` first, either with `npm publish` in `packages/borgo` and then `packages/create-borgo`, or by running the `publish` workflow from the Actions tab with the tag as its input. The workflow has no other trigger.
 
 ## What a mergeable change looks like
 

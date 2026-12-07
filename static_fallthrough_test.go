@@ -40,6 +40,48 @@ func TestARouteBeatsAnExtensionlessFile(t *testing.T) {
 	}
 }
 
+// a catch-all answers the addresses no page and no file was written for:
+// a root [[...all]] hid .well-known/apple-app-site-association, which has
+// no extension, behind the page
+func TestAFileOfPublicBeatsACatchAll(t *testing.T) {
+	for _, dev := range []bool{false, true} {
+		root := filepath.Join(t.TempDir(), "public")
+		os.MkdirAll(filepath.Join(root, ".well-known"), 0o755)
+		os.MkdirAll(filepath.Join(root, "docs"), 0o755)
+		os.WriteFile(filepath.Join(root, ".well-known", "apple-app-site-association"), []byte(`{"applinks":{}}`), 0o644)
+		os.WriteFile(filepath.Join(root, "docs", "LICENSE"), []byte("the license"), 0o644)
+		os.WriteFile(filepath.Join(root, "news"), []byte("SHADOW FILE"), 0o644)
+		renderer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == routesPath {
+				json.NewEncoder(w).Encode(map[string]any{"boot": 1, "routes": []map[string]any{
+					{"pattern": "/news", "seconds": nil, "tags": []string{}},
+					{"pattern": "/docs/:slug+", "seconds": nil, "tags": []string{}},
+					{"pattern": "/:all*", "seconds": nil, "tags": []string{}},
+				}})
+				return
+			}
+			io.WriteString(w, "<html>page "+r.URL.Path+"</html>")
+		}))
+		u, _ := url.Parse(renderer.URL)
+		front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, assets: newAssetIndex(root, buildOutputs{}, dev)}, u, testInternalKey, time.Second)
+		want := map[string]string{
+			"/.well-known/apple-app-site-association": `{"applinks":{}}`,
+			"/docs/LICENSE":       "the license",
+			"/docs/guide":         "<html>page /docs/guide</html>",
+			"/anything/else":      "<html>page /anything/else</html>",
+			"/.well-known/absent": "<html>page /.well-known/absent</html>",
+			// a page of its own name still beats the file
+			"/news": "<html>page /news</html>",
+		}
+		for target, body := range want {
+			if w := agreementGet(front, target); w.Code != 200 || w.Body.String() != body {
+				t.Errorf("dev=%v %s: %d %q, want %q", dev, target, w.Code, w.Body.String(), body)
+			}
+		}
+		renderer.Close()
+	}
+}
+
 // a build that changed only a loader wrote the same hashed names, so the
 // persisted copies of the old build loaded and served as hits (found by
 // hunt 3): every build records its own id, and the id is part of the key

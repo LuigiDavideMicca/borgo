@@ -1,7 +1,7 @@
 // The cards of the pages, as the render service serves them: which pages have
 // one, the policies the go front caches them under, the metas a document
 // names its card with, and the answer at /og/<path>.png.
-import { cardOrigin, cardPagePath, cardPath, cardPatterns, CARD_PREFIX, CARD_REVALIDATE, CARD_SIZE, CARD_TYPE, checkCard, isCard, withCardMetas, type Card, type CardContext } from "./card";
+import { cardOf, cardOrigin, cardPagePath, cardPath, cardPatterns, CARD_PREFIX, CARD_REVALIDATE, CARD_SIZE, CARD_TYPE, checkCard, isCard, withCardMetas, type Card, type CardContext } from "./card";
 import { CardBusy, CardRefused, drawCard } from "./card-render";
 import type { I18n } from "./i18n";
 import { encodePath } from "./metadata-xml";
@@ -9,7 +9,8 @@ import { patternsIntersect, type CompiledRedirect } from "./redirects";
 import { canonicalPath, matchRoute, splitLayoutData, type Head, type HeadContext, type Route, type RouteParamValues } from "./router";
 import type { Sitemap } from "./sitemap";
 
-type CardRoute = { route: Route; card: Card; origin: string };
+// layout: the index in route.layouts of the layout whose card it is, null for the page's own
+type CardRoute = { route: Route; card: Card; origin: string; layout: number | null };
 
 export type CardWiring = {
   routes: readonly Route[];
@@ -27,16 +28,23 @@ export type CardWiring = {
 
 export type CardRoutes = {
   any: boolean;
-  policies: Array<{ pattern: string; module: { revalidate?: unknown; tags?: unknown } }>;
+  // anyHost: a card is drawn at its page's origin, whatever Host asked
+  policies: Array<{ pattern: string; module: { revalidate?: unknown; tags?: unknown }; anyHost: true }>;
   // the head of a document, with its card's metas when it has one
   head(route: Route, pathname: string, head: Head, props: Record<string, unknown>, context: Omit<HeadContext, "layouts">, params: RouteParamValues): Head;
   // the page a card address names, or why there is none
-  resolve(pathname: string, search: string): { route: Route; params: RouteParamValues; card: Card; path: string; origin: string } | { missing: string } | null;
+  resolve(pathname: string, search: string): { route: Route; params: RouteParamValues; card: Card; layout: number | null; path: string; origin: string } | { missing: string } | null;
 };
 
 const contextOf = (props: Record<string, unknown>, context: Omit<HeadContext, "layouts">, params: RouteParamValues): [Record<string, unknown>, CardContext] => {
   const { page, layouts } = splitLayoutData(props);
   return [page, { ...context, layouts, params }];
+};
+
+// a layout's card is drawn with that layout's props, as the layout is rendered with them
+const cardProps = (layout: number | null, props: Record<string, unknown>, context: Omit<HeadContext, "layouts">, params: RouteParamValues): [Record<string, unknown>, CardContext] => {
+  const [page, ctx] = contextOf(props, context, params);
+  return [layout === null ? page : (ctx.layouts[layout] ?? {}), ctx];
 };
 
 export function cardAlt(card: Card, props: Record<string, unknown>, context: CardContext): string {
@@ -48,19 +56,21 @@ export function cardAlt(card: Card, props: Record<string, unknown>, context: Car
 export function cardRoutes(w: CardWiring): CardRoutes {
   const cards = new Map<Route, CardRoute>();
   for (const route of w.routes) {
-    const card = (route.module as { card?: unknown }).card;
-    if (card === undefined) continue;
-    const at = `pages/${route.file}: card`;
+    const found = cardOf(route);
+    if (!found) continue;
+    const { card, layout } = found;
+    const at = layout === null ? `pages/${route.file}: card` : `the _layout.tsx above pages/${route.file}: card`;
     if (!isCard(card)) throw new Error(`${at} is made with defineCard from "borgo-framework"`);
     checkCard(card, at);
     const origin = cardOrigin(card, w.i18n?.origin, w.sitemap?.origin);
     if (!origin) throw new Error(`${at}: a card is named by an absolute address - set origin in its defineCard, in i18n.ts or in sitemap.ts`);
     const guard = w.routeGuard(route.pattern);
     if (guard) {
-      w.warn(`pages/${route.file} has a card and ${guard}: no card is served for it, since a card is drawn and cached without running the guard`);
+      // a layout's card is a default: the guarded pages under it simply have none
+      if (layout === null) w.warn(`pages/${route.file} has a card and ${guard}: no card is served for it, since a card is drawn and cached without running the guard`);
       continue;
     }
-    cards.set(route, { route, card, origin });
+    cards.set(route, { route, card, origin, layout });
   }
 
   if (cards.size) {
@@ -89,7 +99,7 @@ export function cardRoutes(w: CardWiring): CardRoutes {
       : page.revalidate !== undefined
         ? { revalidate: page.revalidate, tags: card.tags ?? page.tags }
         : { revalidate: CARD_REVALIDATE, tags: card.tags };
-    for (const pattern of cardPatterns(route.pattern)) policies.push({ pattern, module });
+    for (const pattern of cardPatterns(route.pattern)) policies.push({ pattern, module, anyHost: true });
   }
 
   const decoded = (path: string) => {
@@ -112,7 +122,7 @@ export function cardRoutes(w: CardWiring): CardRoutes {
       // a middleware.ts rewrite renders this page at another page's address
       if (matchRoute(path, w.routes as Route[])?.route !== route || w.pathGuard(decoded(path))) return head;
       try {
-        const [page, ctx] = contextOf(props, context, params);
+        const [page, ctx] = cardProps(entry.layout, props, context, params);
         return withCardMetas(head, entry.origin + cardPath(path), entry.card.size ?? CARD_SIZE, cardAlt(entry.card, page, ctx));
       } catch (error) {
         if (!warned.has(route.file)) {
@@ -132,7 +142,7 @@ export function cardRoutes(w: CardWiring): CardRoutes {
       const entry = hit ? cards.get(hit.route) : undefined;
       if (!hit || !entry) return { missing: "the page here has no card" };
       if (w.pathGuard(decoded(path))) return { missing: "api/middleware.go guards the page" };
-      return { route: hit.route, params: hit.params, card: entry.card, path, origin: entry.origin };
+      return { route: hit.route, params: hit.params, card: entry.card, layout: entry.layout, path, origin: entry.origin };
     },
   };
 }
@@ -173,7 +183,7 @@ export async function answerCard(req: Request, url: URL, cards: CardRoutes, w: C
   try {
     const loaded = await w.runLoader(asked, found.route, found.params);
     if (loaded instanceof Response) return text("not found: the page's loader answered this address with no document", 404);
-    const [page, context] = contextOf(loaded, w.contextFor(asked, found.route, found.params), found.params);
+    const [page, context] = cardProps(found.layout, loaded, w.contextFor(asked, found.route, found.params), found.params);
     const png = await drawCard(found.card, page, context, { root: w.root, publicDir: w.publicDir });
     return new Response(png as Uint8Array<ArrayBuffer>, { headers: { "Content-Type": CARD_TYPE } });
   } catch (error) {

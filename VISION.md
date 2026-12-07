@@ -81,7 +81,7 @@ Startup prints the mounted route table. `borgo build` prints every asset with it
 The following will not be added to borgo's core:
 
 - **An ORM.** Use `database/sql`, `sqlc`, GORM, whatever fits. The core imposes no database and no schema, which is what lets `borgo.Auth` be mechanics rather than policy.
-- **A job queue.**
+- **A job broker.** 1.3 ships [package `jobs`](docs/jobs.md), and it is meant to stay small: rows of a table in the app's own Postgres, enqueued in the transaction of the change that causes them, claimed with `FOR UPDATE SKIP LOCKED`, retried with a growing wait, stopped with the server, run at least once. It is a package an app imports or does not - the root package knows nothing of it - built on `database/sql` alone, and provisional. What stays out: a broker or a server of its own, any database but Postgres, schedules, priorities, ordering, rate limits, exactly-once runs and workflows of steps.
 - **Email sending.**
 - **A scheduler / cron.**
 - **A Redis abstraction.**
@@ -100,7 +100,7 @@ A feature belongs in borgo's core only if it does at least one of these:
 2. **Materially improves the developer experience** — it eliminates a whole class of mistakes or a whole category of boilerplate, not one afternoon of typing.
 3. **Is fundamental to the full-stack model** — it lives on the seam between Bun and Go, where an external library cannot reach: the typed bridge, session cookies both halves can verify, the WebSocket relay, CSRF that spans an SSR render and a form post.
 
-Anything else is a library someone can write, publish and version on their own schedule — and should. That is not a rejection of the idea; it is a statement about where it belongs. An app that needs a queue is better served by a queue library that does nothing else than by a queue that ships inside a web framework and moves at the framework's release cadence.
+Anything else is a library someone can write, publish and version on their own schedule — and should. That is not a rejection of the idea; it is a statement about where it belongs. An app that needs more of a queue than `jobs` does - a broker, priorities, a schedule - is better served by a queue library that does nothing else than by a queue that ships inside a web framework and moves at the framework's release cadence.
 
 The list above is not a mood. It is what keeps principles 1, 4, 6 and 7 affordable. Every item on it, added, would be a permanent tax on the ones that make borgo worth using.
 

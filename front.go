@@ -412,6 +412,11 @@ func (f *front) routeOwns(cleaned string) (owned bool, route pageRoute, read boo
 		return false, pageRoute{}, false
 	}
 	route = f.policies.resolve(cleaned)
+	// a catch-all is for the addresses nothing was written for, and a file of
+	// public/ was: .well-known/apple-app-site-association under [[...all]]
+	if route.catchAll && f.assets.has(cleaned) {
+		return false, route, true
+	}
 	return route.owns(), route, true
 }
 

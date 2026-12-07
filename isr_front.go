@@ -146,7 +146,9 @@ type pageRoute struct {
 	// a route claims the path
 	found   bool
 	pattern string
-	policy  *isrPolicy // nil: not cacheable
+	// the pattern ends in [...name] or [[...name]]
+	catchAll bool
+	policy   *isrPolicy // nil: not cacheable
 }
 
 // resolve reads the table once and matches the path once. The front asks
@@ -161,7 +163,7 @@ func (p *policySource) resolve(pathname string) pageRoute {
 	if !ok {
 		return pageRoute{loaded: true}
 	}
-	return pageRoute{loaded: true, found: true, pattern: t.entries[i].pattern, policy: t.entries[i].policy}
+	return pageRoute{loaded: true, found: true, pattern: t.entries[i].pattern, policy: t.entries[i].policy, catchAll: t.routes[i].rest != 0}
 }
 
 // owns: whether a route claims the path. A table not read yet - the render
