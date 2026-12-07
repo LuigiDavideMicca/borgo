@@ -131,6 +131,8 @@ export function watchedSide(file: string): "api" | "css" | "app" | null {
   if (/\.(tsx?|html)$/.test(file)) return "app";
   // fonts.ts's files are read by the build the render service runs at boot
   if (/\.(woff2?|ttf|otf)$/i.test(file)) return "app";
+  // images/ is made into sizes by the build
+  if (/^images[\\/].+\.(jpe?g|png|webp|avif)$/i.test(file)) return "app";
   // messages/<lang>.json are read by the render service at boot
   if (/^messages[\\/][^\\/]+\.json$/.test(file)) return "app";
   return null;

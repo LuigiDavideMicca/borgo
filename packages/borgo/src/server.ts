@@ -9,6 +9,7 @@ import {
   needsBuild,
   readAssetNames,
   readBuildFonts,
+  readBuildImages,
   readBuildOutputs,
   reportBuildFailure,
 } from "./build";
@@ -27,6 +28,7 @@ import { appEnvMetas, envRefusal } from "./env-app";
 import type { I18n } from "./i18n";
 import type { CompiledRedirect } from "./redirects";
 import { fontHeadHtml, withFontHead } from "./fonts-build";
+import { registerImageImports } from "./images-build";
 import { i18nRuntime, pageLanguage, pagePayload, serverTranslator } from "./i18n-server";
 import { RENDER_ERRORED_HEADER, isrPolicyTable } from "./isr";
 import { overlayHtml } from "./overlay";
@@ -77,6 +79,7 @@ import {
 const appRequire = createRequire(join(process.cwd(), "package.json"));
 const React = appRequire("react") as typeof import("react");
 const { renderToReadableStream } = appRequire("react-dom/server") as typeof import("react-dom/server");
+const { preload } = appRequire("react-dom") as typeof import("react-dom");
 
 const RouteBoundary = makeRouteBoundary(React.Component as never, React.createElement);
 
@@ -339,6 +342,7 @@ export async function serve({
     }
   }
 
+  registerImageImports(readBuildImages);
   const manifest = pathToFileURL(join(process.cwd(), ".borgo/routes.gen.tsx")).href;
   const { routes, notFound, serverError, pageMiddleware, i18n, redirects } = (await import(manifest)) as {
     routes: Route[];
@@ -370,6 +374,7 @@ export async function serve({
     useContext: React.useContext,
     useSyncExternalStore: React.useSyncExternalStore,
     Fragment: React.Fragment,
+    preload,
   });
   // resolved once: a build landing under a running server sweeps the files
   // this document names, so a rebuild needs a restart

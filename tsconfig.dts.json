@@ -52,6 +52,7 @@
   //     augment the same module with disagreeing members; see tsconfig.json
   "include": [
     "packages/borgo/src/ambient.d.ts",
+    "packages/borgo/src/images-modules.d.ts",
     "examples/tasks/ws-events.d.ts",
     "examples/tasks/.borgo/api-types.d.ts",
     "packages/create-borgo/templates/full/ws-events.d.ts"

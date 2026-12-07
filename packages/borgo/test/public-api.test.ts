@@ -63,6 +63,8 @@ const ROOT_VALUES = [
   "defineRedirects",
   // 1.3: fonts.ts, the families the app serves itself
   "defineFont",
+  // 1.3: an image of images/, as a <picture> of the sizes the build made
+  "Image",
 ].sort();
 
 const INTERNAL_VALUES = [

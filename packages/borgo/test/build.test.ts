@@ -710,7 +710,8 @@ describe("generateManifest", () => {
       expect(entry).not.toContain('from "borgo-framework";');
       // the calls must still be there: a correct import of nothing is worse
       expect(entry).toContain("registerIslands(islands, createElement);");
-      expect(entry).toContain("registerCsrf({ createElement, createContext, useContext, useSyncExternalStore, Fragment });");
+      expect(entry).toContain("registerCsrf({ createElement, createContext, useContext, useSyncExternalStore, Fragment, preload });");
+      expect(entry).toContain('import { preload } from "react-dom";');
     },
   );
 
@@ -3231,8 +3232,8 @@ describe("the build refuses a file referenced beside its own source", () => {
       const cwd = process.cwd();
       try {
         app(dir, {
-          "pages/index.tsx": 'import logo from "./logo.png";\nexport default () => <img src={logo} />;\n',
-          "pages/logo.png": "PNG",
+          "pages/index.tsx": 'import intro from "./intro.mp4";\nexport default () => <video src={intro} />;\n',
+          "pages/intro.mp4": "MP4",
         });
         process.chdir(dir);
         let thrown: unknown = null;
@@ -3242,7 +3243,7 @@ describe("the build refuses a file referenced beside its own source", () => {
           thrown = error;
         }
         expect(thrown).toBeInstanceOf(AssetChannelRefused);
-        expect((thrown as AssetChannelRefused).lines.join("\n")).toContain("logo-");
+        expect((thrown as AssetChannelRefused).lines.join("\n")).toContain("intro-");
         // the second half of the repair: the next boot must not find a tree
         // that looks finished
         expect(buildLeftUnfinished()).toBe(true);

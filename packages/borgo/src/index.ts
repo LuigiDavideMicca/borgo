@@ -1,3 +1,4 @@
+/// <reference path="./images-modules.d.ts" />
 // the application-facing api: only what an app writes by hand, and only what
 // is browser-safe (pages import this into the client bundle). Anything whose
 // caller is generated code belongs on "borgo-framework/internal", not here.
@@ -30,6 +31,8 @@ export { defineI18n } from "./i18n";
 export type { I18n, I18nConfig, Pathnames } from "./i18n";
 export { defineRedirects } from "./redirects";
 export type { Redirect, RedirectStatus } from "./redirects";
+export { Image } from "./images";
+export type { ImageCandidate, ImageProps, ImageSource, StaticImage } from "./images";
 export { defineFont } from "./fonts";
 export type { FallbackFont, Font, FontDeclaration, FontDisplay, FontSource, FontStyle } from "./fonts";
 export type { Messages, RichValues, Translate, TranslationValues } from "./messages";

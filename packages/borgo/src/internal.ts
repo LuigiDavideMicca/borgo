@@ -17,6 +17,7 @@ import type {
   useContext as UseContext,
   useSyncExternalStore as UseSyncExternalStore,
 } from "react";
+import type { preload as Preload } from "react-dom";
 
 // which methods the /api csrf check covers, in one place: the browser helper
 // that attaches the token and the front server that demands it have to name
@@ -36,6 +37,8 @@ export type CsrfReact = {
   useSyncExternalStore?: typeof UseSyncExternalStore;
   // what t.rich keys the nodes of a tag with; absent from an entry generated before 1.3
   Fragment?: unknown;
+  // react-dom's, for <Image priority>; absent from an entry generated before 1.3
+  preload?: typeof Preload;
 };
 
 // context: the token. read: told when a <CsrfField /> reads it, so the

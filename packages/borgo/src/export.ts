@@ -2,7 +2,8 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, r
 import { dirname, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import { makeApiClient } from "./api";
-import { buildAssets, reportBuildFailure } from "./build";
+import { buildAssets, readBuildImages, reportBuildFailure } from "./build";
+import { registerImageImports } from "./images-build";
 import { banner, c, fmtMs, g } from "./colors";
 import { inHiddenDirectory, isHiddenAsset } from "./compress";
 import { CSRF_FIELD } from "./index";
@@ -397,6 +398,7 @@ export async function exportSite(): Promise<number> {
     return 1;
   }
 
+  registerImageImports(readBuildImages);
   const manifest = pathToFileURL(join(process.cwd(), ".borgo/routes.gen.tsx")).href;
   const { routes, notFound, pageMiddleware, redirects } = (await import(manifest)) as {
     routes: Route[];
