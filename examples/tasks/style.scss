@@ -187,3 +187,16 @@ footer {
   font-size: 0.85rem;
   border-top: 1px solid rgba($ink, 0.12);
 }
+
+.gallery {
+  .hero {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+
+  // past the distance chromium starts a lazy image at, 3000px and more
+  .spacer {
+    height: 8000px;
+  }
+}
