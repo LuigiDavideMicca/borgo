@@ -49,7 +49,8 @@ Anything else - `className`, `style`, `id`, `onLoad`, a `data-` attribute - goes
   <source type="image/avif" srcset="/assets/harbour-64-x30v04wh.avif 64w, …, /assets/harbour-1600-j1qcm7d3.avif 1600w" sizes="(min-width: 48rem) 42rem, 100vw">
   <source type="image/webp" srcset="/assets/harbour-64-1jg242oz.webp 64w, …" sizes="(min-width: 48rem) 42rem, 100vw">
   <img alt="Hills over a harbour at dusk" loading="eager" fetchpriority="high" width="1600" height="1067"
-       sizes="(min-width: 48rem) 42rem, 100vw" srcset="/assets/harbour-64-gsvggbwq.jpg 64w, …" src="/assets/harbour-1080-5lpgbcvv.jpg">
+       sizes="(min-width: 48rem) 42rem, 100vw" srcset="/assets/harbour-64-gsvggbwq.jpg 64w, …" src="/assets/harbour-1080-5lpgbcvv.jpg"
+       style="aspect-ratio:1600 / 1067">
 </picture>
 ```
 
@@ -65,7 +66,7 @@ export const Thumbnail = () => <Image src={harbour} alt="" width={320} />;
 // <source type="image/avif" srcset="/assets/harbour-384-….avif 1x, /assets/harbour-640-….avif 2x">
 ```
 
-**Nothing jumps.** `width` and `height` are always written. A browser reserves the box from them before a byte of the image has arrived, so the text below it is where it will stay - as long as the stylesheet does not fix the height: give a responsive image `width: 100%; height: auto` (or `max-width: 100%; height: auto`), and the box keeps the image's proportions at any width.
+**Nothing jumps.** `width` and `height` are always written, and the same two numbers as the `<img>`'s `aspect-ratio`. A browser reserves the box from them before a byte of the image has arrived, and keeps it when the file lands - each file's height is rounded to whole pixels, so its own proportions are a fraction of a pixel off, which Chrome counts as a layout shift without the style - so the text below it is where it will stay - as long as the stylesheet does not fix the height: give a responsive image `width: 100%; height: auto` (or `max-width: 100%; height: auto`), and the box keeps the image's proportions at any width.
 
 **Lazy below the fold.** Every image is `loading="lazy"` and `decoding="async"` unless it is `priority`: the browser fetches it when it comes near the viewport, and decodes it off the main thread.
 

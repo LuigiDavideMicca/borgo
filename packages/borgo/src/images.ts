@@ -114,9 +114,11 @@ export function Image(props: ImageProps) {
   const h = runtime.react.createElement;
   const fallback = src.sources[src.sources.length - 1]!;
   const blur = placeholder === "blur" ? blurBackground(src) : null;
-  const imgStyle: CSSProperties | undefined = blur
-    ? { backgroundImage: blur, backgroundSize: "cover", backgroundPosition: "50% 50%", backgroundRepeat: "no-repeat", color: "transparent", ...style }
-    : style;
+  // each file's height is rounded to whole pixels, so its own ratio is a fraction of a pixel off: the box keeps the one it reserved
+  const ratio: CSSProperties = { aspectRatio: `${size.width} / ${size.height}` };
+  const imgStyle: CSSProperties = blur
+    ? { ...ratio, backgroundImage: blur, backgroundSize: "cover", backgroundPosition: "50% 50%", backgroundRepeat: "no-repeat", color: "transparent", ...style }
+    : { ...ratio, ...style };
 
   if (priority) {
     const first = src.sources[0]!;
@@ -152,7 +154,7 @@ export function Image(props: ImageProps) {
       ...(responsive ? { sizes } : {}),
       srcSet: srcsetFor(fallback.candidates, size.width, responsive),
       src: fallbackSrc(fallback.candidates, size.width, responsive),
-      ...(imgStyle ? { style: imgStyle } : {}),
+      style: imgStyle,
     }),
   );
 }

@@ -22,7 +22,7 @@ test("a page's image is a <picture> of avif, webp and jpeg, every file served im
 test("a page that ships no javascript renders its image all the same", async ({ request }) => {
   const html = await (await request.get("/about")).text();
   expect(html).toMatch(/<picture><source type="image\/avif" srcSet="\/assets\/mark-64-[a-z0-9]{8}\.avif 1x, \/assets\/mark-128-[a-z0-9]{8}\.avif 2x"\/>/);
-  expect(html).toMatch(/<img alt="borgo&#x27;s mark" loading="lazy" decoding="async" width="64" height="64" srcSet="[^"]+" src="\/assets\/mark-64-[a-z0-9]{8}\.png"\/>/);
+  expect(html).toMatch(/<img alt="borgo&#x27;s mark" loading="lazy" decoding="async" width="64" height="64" srcSet="[^"]+" src="\/assets\/mark-64-[a-z0-9]{8}\.png" style="aspect-ratio:64 \/ 64"\/>/);
 });
 
 test("the priority image is preloaded and fetched first, the others wait for the scroll", async ({ page }) => {

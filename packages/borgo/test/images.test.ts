@@ -202,6 +202,10 @@ describe("<Image>", () => {
   test("placeholder blur puts the blurred pixels behind the image, and only then", () => {
     expect(render({ src: image, alt: "", placeholder: "blur" })).toContain("background-image:url(&quot;data:image/svg+xml");
     expect(render({ src: image, alt: "" })).not.toContain("background-image");
+    // the ratio of the box it reserved, not of whichever file arrives
+    expect(render({ src: image, alt: "" })).toContain('style="aspect-ratio:1600 / 900"');
+    expect(render({ src: image, alt: "", width: 100 })).toContain("aspect-ratio:100 / 56");
+    expect(render({ src: image, alt: "", style: { aspectRatio: "1" } })).toContain('style="aspect-ratio:1"');
     const { blurDataURL: _, ...opaque } = image;
     expect(render({ src: opaque, alt: "", placeholder: "blur" })).not.toContain("background-image");
     // the author's style wins
