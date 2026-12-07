@@ -316,9 +316,9 @@ func TestAPageRequestReadsTheRouteTableOnce(t *testing.T) {
 // reader in between sees one whole table or the other
 func TestRouteTableIsReplacedUnderItsReaders(t *testing.T) {
 	var boot atomic.Int32
-	p := &policySource{fetch: func() (string, []policyEntry, error) {
+	p := &policySource{fetch: func() (string, []policyEntry, []redirectRule, error) {
 		n := boot.Load()
-		return fmt.Sprintf("b%d", n), []policyEntry{{pattern: fmt.Sprintf("/v%d/:slug", n)}, {pattern: "/always"}}, nil
+		return fmt.Sprintf("b%d", n), []policyEntry{{pattern: fmt.Sprintf("/v%d/:slug", n)}, {pattern: "/always"}}, nil, nil
 	}}
 	if route := p.resolve("/v0/x"); !route.loaded || !route.found || route.pattern != "/v0/:slug" {
 		t.Fatalf("the first table: %+v", route)
@@ -376,7 +376,7 @@ func TestRouteTableIsReplacedUnderItsReaders(t *testing.T) {
 		t.Errorf("the old boot's page is still a page: %+v", route)
 	}
 	// a source that cannot read its table claims every path and names none
-	down := &policySource{fetch: func() (string, []policyEntry, error) { return "", nil, fmt.Errorf("down") }}
+	down := &policySource{fetch: func() (string, []policyEntry, []redirectRule, error) { return "", nil, nil, fmt.Errorf("down") }}
 	captureLog(t, func() {
 		if route := down.resolve("/news"); route.loaded || route.found || !route.owns() {
 			t.Errorf("an unread table: %+v, owns %v", route, route.owns())

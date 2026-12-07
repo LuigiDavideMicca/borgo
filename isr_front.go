@@ -32,7 +32,9 @@ type policySource struct {
 	mu      sync.Mutex
 	boot    string
 	entries []policyEntry
-	loaded  bool
+	// redirects.ts, declared with the table
+	redirects []redirectRule
+	loaded    bool
 	// the same table compiled for matching, and what every page request
 	// reads, without the lock: set where loaded is, nil whenever it is false
 	current  atomic.Pointer[routeTable]
@@ -40,7 +42,7 @@ type policySource struct {
 	failedAt time.Time
 	// said once per outage, not once per page request
 	failedOnce bool
-	fetch      func() (boot string, entries []policyEntry, err error)
+	fetch      func() (boot string, entries []policyEntry, redirects []redirectRule, err error)
 	now        func() time.Time
 }
 
@@ -92,7 +94,7 @@ func (p *policySource) routes() (*routeTable, bool) {
 
 	// a fetch that panics is a fetch that failed: left to unwind, inflight
 	// was never closed and every request waiting on it waited for good
-	boot, entries, err := func() (boot string, entries []policyEntry, err error) {
+	boot, entries, redirects, err := func() (boot string, entries []policyEntry, redirects []redirectRule, err error) {
 		defer func() {
 			if r := recover(); r != nil {
 				err = fmt.Errorf("reading them panicked: %v", r)
@@ -113,9 +115,10 @@ func (p *policySource) routes() (*routeTable, bool) {
 		close(done)
 		return nil, false
 	}
-	p.boot, p.entries, p.loaded, p.failedAt, p.failedOnce = boot, entries, true, time.Time{}, false
+	p.boot, p.entries, p.redirects, p.loaded, p.failedAt, p.failedOnce = boot, entries, redirects, true, time.Time{}, false
 	// patterns are split here, once per table, not once per request
 	t := compileRoutes(boot, entries)
+	t.redirects = compileRedirectTable(redirects)
 	p.current.Store(t)
 	p.mu.Unlock()
 	close(done)
@@ -129,6 +132,7 @@ func (p *policySource) compiled() *routeTable {
 	t := p.current.Load()
 	if t == nil {
 		t = compileRoutes(p.boot, p.entries)
+		t.redirects = compileRedirectTable(p.redirects)
 		p.current.Store(t)
 	}
 	return t
@@ -234,25 +238,30 @@ func newRenderClient(renderer *url.URL, key string, transport http.RoundTripper,
 	return &renderClient{renderer: renderer, key: key, client: client, table: table, forward: forward}
 }
 
-func (c *renderClient) policies() (string, []policyEntry, error) {
+func (c *renderClient) policies() (string, []policyEntry, []redirectRule, error) {
 	req, err := http.NewRequest(http.MethodGet, c.renderer.String()+routesPath, nil)
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	req.Header.Set(internalKeyHeader, c.key)
 	res, err := c.table.Do(req)
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	defer res.Body.Close()
 	if res.StatusCode != 200 {
-		return "", nil, fmt.Errorf("%s answered %d", routesPath, res.StatusCode)
+		return "", nil, nil, fmt.Errorf("%s answered %d", routesPath, res.StatusCode)
 	}
 	raw, err := io.ReadAll(io.LimitReader(res.Body, 4<<20))
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
-	return parsePolicyTable(raw)
+	boot, entries, err := parsePolicyTable(raw)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	redirects, err := parseRedirectTable(raw)
+	return boot, entries, redirects, err
 }
 
 // shared renders one page as nobody. The request arrives anonymised - no

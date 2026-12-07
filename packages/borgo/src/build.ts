@@ -19,6 +19,7 @@ import { stampWorkerFile } from "./pwa";
 import { isReused, parentGone, processStart, readParent, selfStart, type StartToken } from "./parent-watch";
 import { matcherRefusal } from "./page-middleware";
 import { defineI18n, type I18n } from "./i18n";
+import { compileRedirects, type Redirect } from "./redirects";
 import { localizeRoutes, type LocalizedRoute } from "./localized";
 import { compareRoutes, filePathToPattern, patternRefusal } from "./router";
 import { type AssetNames } from "./util";
@@ -754,6 +755,20 @@ export async function readI18n(dir = process.cwd()): Promise<I18n | null> {
   return defineI18n(config);
 }
 
+// redirects.ts at the app root, read like i18n.ts: in a process of its own,
+// so a list computed from content files is computed again on every build
+export async function readRedirects(dir = process.cwd()): Promise<Redirect[] | null> {
+  const file = join(dir, "redirects.ts");
+  if (!existsSync(file)) return null;
+  const script = `const m = await import(${JSON.stringify(pathToFileURL(file).href)}); process.stdout.write(JSON.stringify(m.redirects ?? null));`;
+  const proc = Bun.spawn([process.execPath, "-e", script], { cwd: dir, stdout: "pipe", stderr: "pipe" });
+  const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+  if (code !== 0) throw new Error(`redirects.ts did not load:\n${err.trim()}`);
+  const entries = JSON.parse(out || "null") as Redirect[] | null;
+  if (!Array.isArray(entries)) throw new Error('redirects.ts must export const redirects = defineRedirects([...]) from "borgo-framework"');
+  return entries;
+}
+
 export async function generateManifest(dev = false) {
   if (!existsSync("pages")) {
     throw new Error("no pages/ directory here - run borgo from the app root (the folder holding pages/)");
@@ -801,6 +816,10 @@ export async function generateManifest(dev = false) {
     (p.i18n ? `, i18n: ${JSON.stringify(p.i18n)}` : "") + (p.fixed ? `, fixed: ${JSON.stringify(p.fixed)}` : "");
 
   warnDeadRoutes(pages);
+  const redirectEntries = await readRedirects();
+  const redirects = redirectEntries
+    ? compileRedirects(redirectEntries, pages.map((p) => p.pattern), (path) => existsSync(`public${path}`) && statSync(`public${path}`).isFile())
+    : null;
 
   const layoutName = (dir: string) => `layout${layoutDirs.indexOf(dir)}`;
   const chainFor = (file: string) => layoutsFor(file).map(layoutName).join(", ");
@@ -846,6 +865,7 @@ export async function generateManifest(dev = false) {
       ? "export const pageMiddleware: unknown = pageMiddlewareModule;"
       : "export const pageMiddleware: unknown = null;",
     ...(i18n ? ["export const i18n: unknown = i18nConfig;"] : []),
+    ...(redirects ? [`export const redirects: unknown = ${JSON.stringify(redirects)};`] : []),
     "",
   ].join("\n");
   await writeIfChanged(`${genDir}/routes.gen.tsx`, manifest);

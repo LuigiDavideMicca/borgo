@@ -9,7 +9,7 @@ A request on the public port meets them in this order:
 1. The Go front answers its own names first: `/healthz`, `/readyz`, `/metrics`, and a `404` for the names the two processes use between themselves. No middleware runs on these — a middleware that answered a health probe `403` would restart the container in a loop.
 2. A page path with a second spelling is redirected to its one spelling (`/app/` to `/app`, dot segments and doubled slashes resolved). `/api` is exempt.
 3. **`api/middleware.go`** runs, for the paths its `Matcher` covers: before the `/api/*` handlers, the public files, the page cache and the render service. A WebSocket handshake on `/ws` passes through it as well.
-4. The request is answered: by the api handler in the same process, a file, a cached page, or the render service.
+4. The request is answered: by the api handler in the same process, a file, a line of [`redirects.ts`](pages-and-routing.md#redirects), a cached page, or the render service.
 5. In the render service, **`middleware.ts`** runs for the pages its `matcher` covers, before the page's action, its loader and its document.
 6. Every read of the session along the way — `borgo.GetSession`, `borgo.Authed`, the `session` handed to `middleware.ts` and to loaders — first passes **`borgo.CheckSession`**, when the app registered one.
 

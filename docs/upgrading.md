@@ -18,7 +18,7 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 ## 1.3
 
-A minor under the [stability policy](api-stability.md). It adds [package `jobs`](jobs.md), a background job queue on Postgres, provisional, which changes nothing for an app that does not import it. Two things a deployment can notice without asking for it, and two a build can:
+A minor under the [stability policy](api-stability.md). It adds [package `jobs`](jobs.md), a background job queue on Postgres, provisional, which changes nothing for an app that does not import it. Two things a deployment can notice without asking for it, and three a build can:
 
 ### The access log writes the route, not the address
 
@@ -37,6 +37,12 @@ What to check: `grep -rlF '[...' pages/` finds the files whose meaning changed. 
 ### The scripts of index.html carry the nonce
 
 Every `<script>` tag in `index.html` is served with the response's CSP nonce, the client entry included, so an inline script of your own runs under the default policy. A document's bytes change by one attribute per script tag; a test that compared a rendered page byte for byte, or a policy that allowed an inline script of `index.html` by its hash, still works - a hash is computed over the script's text, not its tag. See [your own scripts in index.html](security.md#your-own-scripts-in-indexhtml).
+
+### A redirects.ts at the root is read
+
+An app with a file named `redirects.ts` at its root - borgo did not read one before 1.3 - has it imported by `borgo build` and `borgo dev`, and its `redirects` export is now [a redirect table](pages-and-routing.md#redirects) the go front answers. A file of that name kept for another purpose, a table a `middleware.ts` read for instance, fails the build with a message saying what the export must be: rename it, or move its entries to the new shape, `{ from, to, status }`, and delete the middleware that served them.
+
+What to check: `ls redirects.ts`. Without the file nothing changes, and the route table the front reads from the render service carries an empty list.
 
 ### Adopting the job queue
 

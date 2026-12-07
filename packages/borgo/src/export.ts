@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import { makeApiClient } from "./api";
@@ -8,6 +8,7 @@ import { inHiddenDirectory, isHiddenAsset } from "./compress";
 import { CSRF_FIELD } from "./index";
 import { CSRF_COOKIE } from "./internal";
 import { resolvePageMiddleware, type PageGuard } from "./page-middleware";
+import { staticHostRedirects, type CompiledRedirect } from "./redirects";
 import { matchRoute, type PrerenderParams, type Route } from "./router";
 import { freePorts, frontTopology, goBinName, INTERNAL_KEY_HEADER, renderEnv, runBorgogen, withoutRenderEnv } from "./util";
 
@@ -374,6 +375,14 @@ export async function removeScratchBin(
   return false;
 }
 
+// redirects.ts as a static host reads it, ahead of a _redirects the app
+// ships in public/: the first line that matches wins there too
+export function writeStaticRedirects(dir: string, table: readonly CompiledRedirect[]): void {
+  const file = join(dir, "_redirects");
+  const own = existsSync(file) ? readFileSync(file, "utf8") : "";
+  writeFileSync(file, staticHostRedirects(table) + own);
+}
+
 export async function exportSite(): Promise<number> {
   const t0 = performance.now();
   console.log(`\n  ${banner("export")}\n`);
@@ -389,10 +398,11 @@ export async function exportSite(): Promise<number> {
   }
 
   const manifest = pathToFileURL(join(process.cwd(), ".borgo/routes.gen.tsx")).href;
-  const { routes, notFound, pageMiddleware } = (await import(manifest)) as {
+  const { routes, notFound, pageMiddleware, redirects } = (await import(manifest)) as {
     routes: Route[];
     notFound: Route | null;
     pageMiddleware?: unknown;
+    redirects?: CompiledRedirect[];
   };
   const pageMw = resolvePageMiddleware(pageMiddleware ?? null);
   const planned = planExport(
@@ -616,6 +626,13 @@ export async function exportSite(): Promise<number> {
     if (existsSync("public")) {
       ({ assets, precompressed } = countAssets("public"));
       if (!failures) copyPublic("public", stageDir);
+    }
+
+    if (!failures && redirects?.length) {
+      writeStaticRedirects(stageDir, redirects);
+      console.log(
+        `  ${c.sage(g.ok)} ${"_redirects".padEnd(16)} ${c.dim(`${g.arrow} ${outDir}/_redirects ${g.dot} ${redirects.length} redirect${redirects.length > 1 ? "s" : ""}, for a host that reads the file - see docs/export`)}`,
+      );
     }
 
     // only now: what is in dist/site is the last export that rendered whole

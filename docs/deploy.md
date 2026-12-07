@@ -173,6 +173,13 @@ server {
 }
 ```
 
+[`redirects.ts`](pages-and-routing.md#redirects) is written as `dist/site/_redirects`, in the format Netlify and Cloudflare Pages read: `/blog/:slug /articles/:slug 301`, a catch-all as `*` and `:splat`, an entry with `override` forced with `!` since those hosts serve an existing file first. A `_redirects` of your own in `public/` is kept, after the table. Check on your host that the query string is carried, and that a `[...name]` - one segment or more - is not also matched by the bare prefix, which `*` may be. A host that reads no such file needs the table written in its own terms; for nginx, a `location` per entry:
+
+```nginx
+location = /about-us { return 308 /about$is_args$args; }
+location ~ ^/projects/([^/]+)$ { return 308 /work/$1$is_args$args; }
+```
+
 An exported site is pages only: [form actions](pages-and-routing.md#form-actions), [SSE and WebSocket topics](realtime.md) need the running borgo servers (`borgo start`). Which pages ship JavaScript is the page's own `hydrate` choice — see [hydration modes](client-navigation.md#partial-hydration).
 
 ## Caching
@@ -372,7 +379,7 @@ func charge(w http.ResponseWriter, r *http.Request) {
 
 Two switches, both off unless set:
 
-- **`BORGO_ACCESS_LOG=1`** writes one record per request when it ends: `request_id`, `method`, `path`, `route` (the pattern the metrics use), `status`, `bytes`, `duration_ms` and `client` (what `borgo.ClientIP` reads). Never the query, and the path as the app's routes name it, so that a token in either stays out of the log: a request for `/invite/8f3a…` is written `/invite/[token]`, one for `/api/files/42` is written `/api/files/[id]`, whatever answered it — the page, a `405`, a redirect to the canonical spelling, a refusal of `api/middleware.go`. A file of `public/` is written as it was asked for. An address no route names keeps its first segment only, `/wp-admin/[...]`, because the rest is something a client typed and nothing the app gave out; while the render service has not yet handed the front its table of pages, an address outside `/api` is written `/[...]`.
+- **`BORGO_ACCESS_LOG=1`** writes one record per request when it ends: `request_id`, `method`, `path`, `route` (the pattern the metrics use), `status`, `bytes`, `duration_ms` and `client` (what `borgo.ClientIP` reads), and for an answer of [`redirects.ts`](pages-and-routing.md#redirects) `redirect`, the `to` of the entry as the file writes it. Never the query, and the path as the app's routes name it, so that a token in either stays out of the log: a request for `/invite/8f3a…` is written `/invite/[token]`, one for `/api/files/42` is written `/api/files/[id]`, whatever answered it — the page, a `405`, a redirect to the canonical spelling, a refusal of `api/middleware.go`. A file of `public/` is written as it was asked for. An address no route names keeps its first segment only, `/wp-admin/[...]`, because the rest is something a client typed and nothing the app gave out; while the render service has not yet handed the front its table of pages, an address outside `/api` is written `/[...]`.
 - **`BORGO_LOG_FORMAT=json`** makes every line the Go process writes through `log` or `slog` — borgo's own, the app's, `borgo.Log(r)`, the access log — one JSON object per line on stderr. `text`, the default, leaves logging as the app set it up. Any other value refuses the boot.
 
 Three things about their reach. An api served alone is observed as the front's public port is: each request gets its id, and both switches apply. The call a loader or an action makes to the api arrives on the internal listener carrying the id of the page request it belongs to, so `RequestID` in a handler reached that way is the page request's, and what `borgo.Log(r)` writes there carries it. And the render service's own output — the stack of a page that threw — is not reformatted by `BORGO_LOG_FORMAT`; [`onServerError`](pages-and-routing.md#reporting-errors) is how those reach a collector.

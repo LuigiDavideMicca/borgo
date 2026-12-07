@@ -194,6 +194,15 @@ test("a _404 page exports as 404.html for static hosts", () => {
   expect(html).toContain("Nothing lives at this address");
 });
 
+test("redirects.ts is written as _redirects for a static host", () => {
+  expect(out).toContain("dist/site/_redirects");
+  const lines = readFileSync(join(siteDir, "_redirects"), "utf8").trim().split(/\r?\n/);
+  expect(lines).toContain("/todo / 308");
+  expect(lines).toContain("/todo/:id /tasks/:id 301");
+  expect(lines).toContain("/handbook/* /en/guide/:splat 308");
+  expect(lines).toContain("/it/manuale/install /en/guide/install 307!");
+});
+
 test("the summary lists 404.html apart and counts assets logically", () => {
   const summary = out.match(/exported (\d+) pages \+ 404\.html \+ (\d+) assets \(with (\d+) precompressed variants\)/);
   expect(summary).not.toBeNull();

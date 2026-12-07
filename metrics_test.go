@@ -198,10 +198,10 @@ func TestObserveRequestsUnwrapsForTheResponseController(t *testing.T) {
 func TestPolicySourceFetchesOnceAndRemembersAFailure(t *testing.T) {
 	var fetches int32
 	now := time.Now()
-	p := &policySource{now: func() time.Time { return now }, fetch: func() (string, []policyEntry, error) {
+	p := &policySource{now: func() time.Time { return now }, fetch: func() (string, []policyEntry, []redirectRule, error) {
 		atomic.AddInt32(&fetches, 1)
 		time.Sleep(30 * time.Millisecond)
-		return "", nil, errors.New("hung")
+		return "", nil, nil, errors.New("hung")
 	}}
 	started := time.Now()
 	done := make(chan bool, 5)
@@ -223,9 +223,9 @@ func TestPolicySourceFetchesOnceAndRemembersAFailure(t *testing.T) {
 	}
 	// after it, one more, and a table that now answers is kept
 	now = now.Add(2 * time.Second)
-	p.fetch = func() (string, []policyEntry, error) {
+	p.fetch = func() (string, []policyEntry, []redirectRule, error) {
 		atomic.AddInt32(&fetches, 1)
-		return "b1", []policyEntry{{pattern: "/x"}}, nil
+		return "b1", []policyEntry{{pattern: "/x"}}, nil, nil
 	}
 	if _, pattern, ok := p.lookupPattern("/x"); !ok || pattern != "/x" || atomic.LoadInt32(&fetches) != 2 {
 		t.Errorf("after the memo: ok=%v pattern=%q fetches=%d", ok, pattern, fetches)
