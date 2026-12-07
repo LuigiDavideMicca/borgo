@@ -248,6 +248,12 @@ func (s *securedWriter) commit() {
 }
 
 func (s *securedWriter) WriteHeader(code int) {
+	// a 1xx is not the response, and the reverse proxy clears the map after
+	// passing one on: applied then, nothing would reach the response itself
+	if code >= 100 && code < 200 {
+		s.ResponseWriter.WriteHeader(code)
+		return
+	}
 	s.commit()
 	s.ResponseWriter.WriteHeader(code)
 }
