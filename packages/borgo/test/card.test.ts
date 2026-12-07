@@ -252,6 +252,19 @@ describe("answerCard", () => {
     expect(seen[0]!.url).toBe("https://example.com/blog/x");
   });
 
+  test("a card that failed is not drawn again at once: its loader is not run for a minute", async () => {
+    const broken = route("broken.tsx", { card: card({ origin, render: () => { throw new Error("boom"); } }) });
+    const cards = cardRoutes(wiring([broken]));
+    let runs = 0;
+    const lines: string[] = [];
+    const wire = { runLoader: async () => (runs++, {}), contextFor: () => ctx, root: APP, publicDir, warn: (l: string) => lines.push(l) };
+    const ask = () => answerCard(new Request("http://x/og/broken.png"), new URL("http://x/og/broken.png"), cards, wire);
+    expect((await ask())!.status).toBe(500);
+    expect((await ask())!.status).toBe(500);
+    expect(runs).toBe(1);
+    expect(lines).toEqual([expect.stringContaining("pages/broken.tsx: the card of /broken was not drawn - it threw: boom")]);
+  });
+
   test("a card answers GET and HEAD only", async () => {
     const cards = cardRoutes(wiring([route("a.tsx", { card: card({ origin }) })]));
     const res = await answerCard(new Request("http://x/og/a.png", { method: "POST" }), new URL("http://x/og/a.png"), cards, {} as never);

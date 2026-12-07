@@ -145,6 +145,16 @@ export type CardAnswerWiring = {
   warn: (line: string) => void;
 };
 
+// a card that failed is not drawn again for a minute: the front caches no 500, and every
+// request would run the loader and the drawing again
+const FAILURE_MEMORY_MS = 60_000;
+const recentFailures = new Map<string, number>();
+const remember = (key: string) => {
+  recentFailures.delete(key);
+  recentFailures.set(key, Date.now());
+  if (recentFailures.size > 512) recentFailures.delete(recentFailures.keys().next().value!);
+};
+
 const text = (body: string, status: number, headers: Record<string, string> = {}) =>
   new Response(body, { status, headers: { "Content-Type": "text/plain; charset=utf-8", ...headers } });
 
@@ -157,6 +167,9 @@ export async function answerCard(req: Request, url: URL, cards: CardRoutes, w: C
   if ("missing" in found) return text(`not found: ${found.missing}`, 404);
   // at the origin, not at the Host this request named: nothing of who asked reaches the loader
   const asked = new Request(found.origin + found.path);
+  const key = found.origin + found.path;
+  const failed = recentFailures.get(key);
+  if (failed !== undefined && Date.now() - failed < FAILURE_MEMORY_MS) return text("the card was not drawn", 500);
   try {
     const loaded = await w.runLoader(asked, found.route, found.params);
     if (loaded instanceof Response) return text("not found: the page's loader answered this address with no document", 404);
@@ -165,6 +178,7 @@ export async function answerCard(req: Request, url: URL, cards: CardRoutes, w: C
     return new Response(png as Uint8Array<ArrayBuffer>, { headers: { "Content-Type": CARD_TYPE } });
   } catch (error) {
     if (error instanceof CardBusy) return text("busy drawing other cards", 503, { "Retry-After": "1" });
+    remember(key);
     w.warn(`pages/${found.route.file}: the card of ${found.path} was not drawn - ${error instanceof CardRefused ? "" : "it threw: "}${(error as Error).message}`);
     return text("the card was not drawn", 500);
   }
