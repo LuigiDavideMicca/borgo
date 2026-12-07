@@ -592,13 +592,13 @@ func TestAPanickingPolicyFetchLetsItsWaitersGo(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	p := &policySource{now: func() time.Time { return now }}
-	p.fetch = func() (string, []policyEntry, error) {
+	p.fetch = func() (string, []policyEntry, []redirectRule, error) {
 		if calls.Add(1) == 1 {
 			close(entered)
 			<-release
 			panic("the table was not what it should be")
 		}
-		return "boot", []policyEntry{}, nil
+		return "boot", []policyEntry{}, nil, nil
 	}
 	answers := make(chan bool, 3)
 	go func() { _, ok := p.table(); answers <- ok }()

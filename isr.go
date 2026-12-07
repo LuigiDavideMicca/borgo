@@ -289,6 +289,8 @@ type routeTable struct {
 	// the patterns ending in a catch-all, in the table's order: they match
 	// paths of any length from their prefix on
 	rests []int
+	// redirects.ts, matched by the same rule; nil when there is none
+	redirects *redirectTable
 }
 
 type routePattern struct {

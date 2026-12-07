@@ -443,6 +443,12 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 		if route.found {
 			setRouteLabel(r, route.pattern)
 		}
+		// redirects.ts, read with the table just consulted: behind the app's
+		// middleware like every door, ahead of the cache and the render, so a
+		// moved address costs this answer and nothing more
+		if f.serveRedirect(w, r) {
+			return
+		}
 	}
 	// a page that declared itself shareable: answered from the cache when
 	// it can be; bypass means this visitor gets their own render, marked

@@ -142,7 +142,7 @@ func applyLogFormat() error {
 // and the path as the routes name it (access_path.go): a token in either is
 // not something to keep in a log.
 func accessRecord(r *http.Request, label *routeLabel, names *pathNames, status int, bytes int64, elapsed time.Duration) {
-	slog.LogAttrs(r.Context(), slog.LevelInfo, "request",
+	attrs := []slog.Attr{
 		slog.String("request_id", RequestID(r)),
 		slog.String("method", r.Method),
 		slog.String("path", loggedPath(r.URL.Path, label, names)),
@@ -151,5 +151,9 @@ func accessRecord(r *http.Request, label *routeLabel, names *pathNames, status i
 		slog.Int64("bytes", bytes),
 		slog.Float64("duration_ms", float64(elapsed.Microseconds())/1000),
 		slog.String("client", ClientIP(r)),
-	)
+	}
+	if label.redirect != "" {
+		attrs = append(attrs, slog.String("redirect", label.redirect))
+	}
+	slog.LogAttrs(r.Context(), slog.LevelInfo, "request", attrs...)
 }

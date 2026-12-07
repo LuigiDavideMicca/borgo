@@ -127,6 +127,8 @@ type routeLabel struct {
 	pattern string
 	// answered with a file of public/, whose name is no secret
 	file bool
+	// answered from redirects.ts: the to it was sent to, as the table writes it
+	redirect string
 }
 
 type routeLabelKey struct{}
