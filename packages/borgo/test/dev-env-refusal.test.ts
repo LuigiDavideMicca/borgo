@@ -1,0 +1,138 @@
+import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import type { Subprocess } from "bun";
+
+setDefaultTimeout(300_000);
+
+const repo = join(import.meta.dir, "..", "..", "..");
+const cli = join(repo, "packages", "borgo", "src", "cli.ts");
+
+// a one-page app beside the example's dependencies: what borgo dev runs is
+// the real go build, the real api and the real render service
+function fixture(): string {
+  const dir = mkdtempSync(join(tmpdir(), "borgo-dev-env-"));
+  dirs.push(dir);
+  writeFileSync(
+    join(dir, "go.mod"),
+    ["module devenv", "", "go 1.27.4", "", "require github.com/LuigiDavideMicca/borgo v0.0.0", "", `replace github.com/LuigiDavideMicca/borgo => ${repo.replaceAll("\\", "/")}`, ""].join("\n"),
+  );
+  writeFileSync(join(dir, "main.go"), 'package main\n\nimport "github.com/LuigiDavideMicca/borgo"\n\nfunc main() { borgo.Serve() }\n');
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "devenv", private: true, type: "module" }));
+  writeFileSync(
+    join(dir, "index.html"),
+    '<!DOCTYPE html><html><head><link rel="stylesheet" href="/assets/style.css" /></head><body><div id="root"><!--app--></div><!--props--><script type="module" src="/assets/client.js"></script></body></html>',
+  );
+  writeFileSync(join(dir, "style.scss"), "body { margin: 0; }\n");
+  mkdirSync(join(dir, "pages"));
+  writeFileSync(join(dir, "pages", "index.tsx"), "export default function Home() { return <h1>env fixed</h1>; }\n");
+  writeFileSync(join(dir, ".gitignore"), ".env\nnode_modules\n");
+  // each to where the example resolves it, really: its links are relative,
+  // and read through a link of their own they would point into the temp dir
+  mkdirSync(join(dir, "node_modules"));
+  for (const name of ["react", "react-dom", "borgo-framework"]) {
+    const resolved = realpathSync(dirname(Bun.resolveSync(`${name}/package.json`, join(repo, "examples", "tasks"))));
+    symlinkSync(resolved, join(dir, "node_modules", name), "junction");
+  }
+  return dir;
+}
+
+const procs: Subprocess[] = [];
+const dirs: string[] = [];
+afterAll(async () => {
+  for (const proc of procs) {
+    proc.kill();
+    await proc.exited;
+  }
+  for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+});
+
+function session(dir: string, ports: [string, string, string]) {
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !k.startsWith("BORGO_")) env[k] = v;
+  const proc = Bun.spawn([process.execPath, cli, "dev"], {
+    cwd: dir,
+    env: { ...env, PORT: ports[0], API_PORT: ports[1], BORGO_RENDER_PORT: ports[2], BORGO_HOST: "127.0.0.1", NO_COLOR: "1" },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  procs.push(proc);
+  const s = { output: "", waitFor: async (_what: RegExp, _ms: number) => {} };
+  const read = async (stream: ReadableStream<Uint8Array>) => {
+    const decoder = new TextDecoder();
+    for await (const chunk of stream) s.output += decoder.decode(chunk);
+  };
+  void read(proc.stdout as ReadableStream<Uint8Array>);
+  void read(proc.stderr as ReadableStream<Uint8Array>);
+  s.waitFor = async (what: RegExp, ms: number) => {
+    const deadline = Date.now() + ms;
+    while (!what.test(s.output)) {
+      if (Date.now() > deadline) throw new Error(`borgo dev never printed ${what}; it printed:\n${s.output}`);
+      if (proc.exitCode !== null) throw new Error(`borgo dev exited (${proc.exitCode}):\n${s.output}`);
+      await Bun.sleep(100);
+    }
+  };
+  return s;
+}
+
+test("borgo dev says the app is not running while the environment refuses the api, and starts it once .env is fixed", async () => {
+  const dir = fixture();
+  const port = "5960";
+  writeFileSync(join(dir, ".env"), "BORGO_LOGIN_ATTEMPTS=lots\n");
+  const s = session(dir, [port, "5961", "5962"]);
+
+  await s.waitFor(/BORGO_LOGIN_ATTEMPTS: invalid value "lots"/, 240_000);
+  await s.waitFor(/the app is not running/, 30_000);
+  // the render service would have printed it within this time, as it did
+  await Bun.sleep(8_000);
+  expect(s.output).not.toMatch(/ready in/);
+  expect(s.output).not.toMatch(/exited on its own/);
+  expect(s.output).toMatch(/\.env/);
+  await expect(fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(2_000) })).rejects.toThrow();
+
+  // a page saved meanwhile does not start the render service behind nothing
+  writeFileSync(join(dir, "pages", "index.tsx"), "export default function Home() { return <h1>env fixed</h1>; }\n// saved\n");
+  await s.waitFor(/not running until the api starts/, 30_000);
+  await Bun.sleep(5_000);
+  expect(s.output).not.toMatch(/ready in/);
+
+  writeFileSync(join(dir, ".env"), "BORGO_LOGIN_ATTEMPTS=5\n");
+  await s.waitFor(/ready in/, 120_000);
+  const page = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(10_000) });
+  expect(page.status).toBe(200);
+  expect(await page.text()).toContain("env fixed");
+
+  // the same binary under a changed environment is restarted, not kept
+  const refusals = () => s.output.match(/the app is not running: the api refused to start/g)?.length ?? 0;
+  expect(refusals()).toBe(1);
+  writeFileSync(join(dir, ".env"), "BORGO_LOGIN_ATTEMPTS=again\n");
+  await s.waitFor(/BORGO_LOGIN_ATTEMPTS: invalid value "again"/, 60_000);
+  const deadline = Date.now() + 30_000;
+  while (refusals() < 2 && Date.now() < deadline) await Bun.sleep(100);
+  expect(refusals()).toBe(2);
+});
+
+// a validator is javascript: only the render service runs it, so the go
+// front starts and the render service is the one that refuses - in dev by
+// serving its error in place of every page
+test("a render service the environment refuses is named, and started once .env is fixed", async () => {
+  const dir = fixture();
+  const port = "5963";
+  writeFileSync(
+    join(dir, "env.ts"),
+    'import { defineEnv } from "borgo-framework";\n\nexport const env = defineEnv({\n  server: {\n    GREETING: { validate: (raw: string) => { if (raw !== "hello") throw new Error("say hello"); return raw; } },\n  },\n});\n',
+  );
+  writeFileSync(join(dir, ".env"), "GREETING=bye\n");
+  const s = session(dir, [port, "5964", "5965"]);
+
+  await s.waitFor(/the render service could not start/, 240_000);
+  expect(s.output).toMatch(/GREETING/);
+  expect(s.output).not.toMatch(/ready in/);
+  expect(s.output).not.toMatch(/exited on its own/);
+
+  writeFileSync(join(dir, ".env"), "GREETING=hello\n");
+  await s.waitFor(/ready in/, 120_000);
+  const page = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(10_000) });
+  expect(page.status).toBe(200);
+});
