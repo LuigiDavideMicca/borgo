@@ -138,14 +138,15 @@ func applyLogFormat() error {
 	return nil
 }
 
-// accessRecord is what the access log says of one request. The path and not
-// the query: a token in a query string is not something to keep in a log.
-func accessRecord(r *http.Request, route string, status int, bytes int64, elapsed time.Duration) {
+// accessRecord is what the access log says of one request. Never the query,
+// and the path as the routes name it (access_path.go): a token in either is
+// not something to keep in a log.
+func accessRecord(r *http.Request, label *routeLabel, names *pathNames, status int, bytes int64, elapsed time.Duration) {
 	slog.LogAttrs(r.Context(), slog.LevelInfo, "request",
 		slog.String("request_id", RequestID(r)),
 		slog.String("method", r.Method),
-		slog.String("path", r.URL.Path),
-		slog.String("route", route),
+		slog.String("path", loggedPath(r.URL.Path, label, names)),
+		slog.String("route", label.pattern),
 		slog.Int("status", status),
 		slog.Int64("bytes", bytes),
 		slog.Float64("duration_ms", float64(elapsed.Microseconds())/1000),

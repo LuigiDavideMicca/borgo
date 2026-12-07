@@ -10,6 +10,10 @@ permissions:
   pull-requests: write
 
 jobs:
+  # one package, the repository root: the release PR writes the version into
+  # both package.json files and borgo.go (release-please-config.json), and the
+  # merge tags vX.Y.Z and makes one github release. It publishes nothing to
+  # npm: that is done by hand
   release-please:
     runs-on: ubuntu-latest
     steps:
@@ -18,45 +22,3 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
-  # release-please owns the two package.json files and the manifest; the go
-  # constant lives at the repository root, where its generic updater refuses
-  # to reach ("illegal pathing characters"), and an on-push trigger on the
-  # release branch never fires because release-please pushes that branch with
-  # GITHUB_TOKEN, whose pushes start no workflows. So the sync runs here, in
-  # the same run that just touched the branch: read the branch's manifest,
-  # align the one constant, push the correction back. Refusals are loud, and
-  # TestVersionMatchesReleaseManifest stays as the net - if this job is ever
-  # skipped wrongly, the release pr's own ci goes red on that test instead of
-  # main going red after the merge.
-  sync-go-version:
-    needs: release-please
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      # not gated on the action's outputs: prs_created stays false on a run
-      # that leaves an already-open pr untouched, and a skip on the wrong
-      # guess costs a red release pr. the branch itself is the truth - when
-      # it is not there, this is a no-op that says so
-      - name: align borgo.go with the branch manifest
-        run: |
-          if ! git fetch origin release-please--branches--main 2>/dev/null; then
-            echo "no release branch open - nothing to sync"; exit 0
-          fi
-          git checkout -B release-please--branches--main FETCH_HEAD
-          want="$(node -p 'require("./.release-please-manifest.json")["packages/borgo"]')"
-          if [ -z "$want" ] || [ "$want" = "undefined" ]; then
-            echo "::error::no packages/borgo entry in the manifest"; exit 1
-          fi
-          sed -i "s/^const Version = \"[0-9][^\"]*\"/const Version = \"$want\"/" borgo.go
-          if ! grep -q "^const Version = \"$want\"" borgo.go; then
-            echo "::error::borgo.go does not carry const Version = \"$want\" after the edit"; exit 1
-          fi
-          if git diff --quiet -- borgo.go; then
-            echo "borgo.go already at $want"; exit 0
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add borgo.go
-          git commit -m "chore: borgo.Version = $want"
-          git push origin HEAD:release-please--branches--main

@@ -307,6 +307,28 @@ export const hydrate = "visible";  // hydrate when the marked section scrolls in
 
 `hydrate = false` pages are pure server-rendered HTML; individual interactive pieces can still be `<Island>` components. See [client navigation and hydration](client-navigation.md#partial-hydration).
 
+### A time in the visitor's zone
+
+The server renders a time in its own zone and the browser in the visitor's, and the two disagree on the first paint: React reports a hydration mismatch, and the visitor sees the time jump. There is no zone to read from the request. `useHydrated()` is `false` on the server and while the browser hydrates, and `true` from then on, so the first paint is what both sides can agree on and the visitor's own zone comes right after:
+
+```tsx
+import { useHydrated } from "borgo-framework";
+
+export function Time({ at }: { at: string }) {
+  const hydrated = useHydrated();
+  const shown = new Intl.DateTimeFormat("en", {
+    dateStyle: "medium",
+    timeStyle: "short",
+    // UTC on the server and in the first render of the browser, the visitor's own zone after
+    timeZone: hydrated ? undefined : "UTC",
+    timeZoneName: hydrated ? undefined : "short",
+  }).format(new Date(at));
+  return <time dateTime={at}>{shown}</time>;
+}
+```
+
+Name the locale too, as above: the server's default and the browser's are not the same either. A component first mounted after hydration — on a page reached by a client navigation — gets `true` at once and renders the visitor's zone straight away. The same holds for anything else the two sides cannot agree on: "3 minutes ago", a random id, the window's width.
+
 ## Cached pages
 
 A page that is the same for every visitor can say so, and stop rendering per request. Two things decide whether it really is cached: the copy is rendered as nobody - no session, no cookies - so a loader that reads `session` serves everyone the logged-out page; and a page `middleware.ts` can reach is never cached, so a matcher-less `middleware.ts` turns caching off for every page:

@@ -30,12 +30,11 @@ import (
 )
 
 // Version is the version of the borgo module, the same number as the npm
-// packages and the git tag of the release. Bumped by hand in the release PR:
-// release-please cannot reach the repository root from packages/borgo, and a
-// root package entry would claim the tag packages/borgo already owns.
+// packages and the git tag of the release. The release PR sets it: the
+// marker below names the line to release-please-config.json's extra-files.
 // TestVersionMatchesManifest fails the build when this disagrees with
 // .release-please-manifest.json.
-const Version = "1.2.0"
+const Version = "1.2.0" // x-release-please-version
 
 var (
 	// init() registers on one goroutine, but an app may register lazily
@@ -622,7 +621,11 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 	if err := applyLogFormat(); err != nil {
 		return err
 	}
-	srv.Handler = observeRequests(nil, false, observation{trusted: processTrust(), accessLog: accessLog}, apiOnlyHandler(security, maxBody, registeredMiddleware(), mux, relay))
+	watch := observation{trusted: processTrust(), accessLog: accessLog}
+	if accessLog {
+		watch.names = newPathNames(patterns, nil)
+	}
+	srv.Handler = observeRequests(nil, false, watch, apiOnlyHandler(security, maxBody, registeredMiddleware(), mux, relay))
 	// armed before anything can connect, dropped however this run ends
 	defer armStreamShutdown(srv)()
 	printStartup(patterns, port)
@@ -757,18 +760,19 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 		pokes = devCh.pokes()
 	}
 	public.Handler = newFrontHandler(api, frontOptions{
-		csrf:     csrf,
-		security: security,
-		maxBody:  maxBody,
-		trusted:  trusted,
-		assets:   newAssetIndexLogged(outputs, dev),
-		isr:      pages,
-		metrics:  counters,
-		access:   accessLog,
-		dev:      dev,
-		app:      app,
-		ws:       relay,
-		devCh:    devCh,
+		csrf:        csrf,
+		security:    security,
+		maxBody:     maxBody,
+		trusted:     trusted,
+		assets:      newAssetIndexLogged(outputs, dev),
+		isr:         pages,
+		metrics:     counters,
+		access:      accessLog,
+		apiPatterns: patterns,
+		dev:         dev,
+		app:         app,
+		ws:          relay,
+		devCh:       devCh,
 	}, renderer, key, renderTimeout)
 	internal.Handler = internalHandler(key, app, api, pokes)
 	defer armStreamShutdown(public)()

@@ -125,9 +125,9 @@ Two hard rules on commits:
 - **One deliverable per commit.** A commit should be revertible on its own.
 - **No AI attribution.** No `Co-Authored-By` for an assistant, no generated-with trailers, no tool names in the message. The commit log is a record of what changed and why, and nothing else.
 
-Merging the release PR tags `vX.Y.Z` and publishes both npm packages with linked versions; the Go module resolves the same tag because it lives at the repository root. One version number across the four things that must agree — the Go module, the two npm packages, and the `borgo` CLI that ships as `borgo-framework`'s `bin` (see docs/api-stability.md). Do not bump versions by hand.
+release-please knows one package, the repository root, and gives it one version: the Go module's, `borgo-framework`'s, `create-borgo`'s, and the `borgo` CLI's that ships as `borgo-framework`'s `bin` (see docs/api-stability.md). The release PR writes it into `packages/borgo/package.json`, `packages/create-borgo/package.json` and the `Version` line of `borgo.go` (the `extra-files` of `release-please-config.json`), and the entry into `packages/borgo/CHANGELOG.md`. Commits that touch only `site/`, `bench/`, `examples/` or `.github/` are left out of it. Do not bump versions by hand: `TestVersionMatchesManifest` and `release-coupling.test.ts` fail the build when a file disagrees with `.release-please-manifest.json`.
 
-The one exception is `Version` in `borgo.go`, which release-please cannot reach: it resolves `extra-files` relative to a package's own path, and giving the repository root a package entry would have it claim the same tag `packages/borgo` already owns. So the release PR needs one extra commit setting that constant to the version the PR is cutting. You cannot forget silently — `TestVersionMatchesManifest` reads `.release-please-manifest.json` and fails the build when they disagree, naming the value it expected.
+Merging the release PR tags `vX.Y.Z` — the tag the Go module resolves, because it lives at the repository root — and makes one GitHub release of that name. It publishes nothing to npm: the two packages are published by hand, from that tag.
 
 ## What a mergeable change looks like
 

@@ -264,6 +264,8 @@ type frontOptions struct {
 	metrics *metrics
 	// BORGO_ACCESS_LOG: one record per request, when it ends
 	access bool
+	// the api's patterns, which the access log names an /api path by
+	apiPatterns []string
 	// the request line, printed in dev only
 	dev bool
 	// api/middleware.go; nil when the app has none
@@ -430,6 +432,7 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 	if f.assets != nil {
 		var owned bool
 		if owned, route, read = f.routeOwns(cleaned); !owned && f.assets.tryServe(w, r) {
+			markFile(r)
 			return
 		}
 	}
@@ -620,7 +623,11 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 	// deadlines on progress, not on the whole exchange: front_deadlines.go
 	// observeRequests is the outermost layer, and collects the spilled
 	// upload files of the port as withFormCleanup does on the others
-	return observeRequests(opts.metrics, opts.dev, observation{trusted: opts.trusted, accessLog: opts.access}, opts.security.middleware(progressDeadlines(h)))
+	watch := observation{trusted: opts.trusted, accessLog: opts.access}
+	if opts.access {
+		watch.names = newPathNames(opts.apiPatterns, policies.current.Load)
+	}
+	return observeRequests(opts.metrics, opts.dev, watch, opts.security.middleware(progressDeadlines(h)))
 }
 
 // proxyBufferSize is the size ReverseProxy allocates when it has no pool, so

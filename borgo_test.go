@@ -50,11 +50,11 @@ func TestVersionMatchesManifest(t *testing.T) {
 	if err := json.Unmarshal(raw, &manifest); err != nil {
 		t.Fatal(err)
 	}
-	// the go module is the repository root and is tagged with the same tag as
-	// packages/borgo (include-component-in-tag: false), so that is its version
-	want, ok := manifest["packages/borgo"]
-	if !ok {
-		t.Fatalf("no packages/borgo entry in the release manifest: %v", manifest)
+	// one package, the repository root, tagged vX.Y.Z: the go module's tag,
+	// and the version of both npm packages
+	want, ok := manifest["."]
+	if !ok || len(manifest) != 1 {
+		t.Fatalf("the release manifest must hold the repository root and nothing else: %v", manifest)
 	}
 	if Version != want {
 		t.Fatalf("borgo.Version = %q, release manifest says %q; bump the constant in borgo.go with the release", Version, want)

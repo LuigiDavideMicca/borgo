@@ -710,7 +710,7 @@ describe("generateManifest", () => {
       expect(entry).not.toContain('from "borgo-framework";');
       // the calls must still be there: a correct import of nothing is worse
       expect(entry).toContain("registerIslands(islands, createElement);");
-      expect(entry).toContain("registerCsrf({ createElement, createContext, useContext });");
+      expect(entry).toContain("registerCsrf({ createElement, createContext, useContext, useSyncExternalStore });");
     },
   );
 

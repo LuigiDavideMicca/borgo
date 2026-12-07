@@ -123,7 +123,7 @@ func TestTheAccessLogWritesOneRecordPerRequest(t *testing.T) {
 		t.Errorf("the standard logger comes out through the same handler: %v", recs[1])
 	}
 	access := recs[2]
-	if access["msg"] != "request" || access["request_id"] != id || access["method"] != "GET" || access["path"] != "/orders/7" ||
+	if access["msg"] != "request" || access["request_id"] != id || access["method"] != "GET" || access["path"] != "/orders/[...]" ||
 		access["status"] != float64(402) || access["bytes"] != float64(2) || access["client"] != "203.0.113.9" {
 		t.Errorf("the access record: %v", access)
 	}

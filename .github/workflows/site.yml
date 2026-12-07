@@ -75,10 +75,12 @@ jobs:
           docker run -d --name site -p 127.0.0.1:3900:3000 borgo-site:ci
           for i in $(seq 1 60); do curl -fs http://127.0.0.1:3900/readyz > /dev/null && break; sleep 1; done
           curl -fsS http://127.0.0.1:3900/readyz
-          for page in / /docs /docs/getting-started /docs/api-reference /showcase /benchmarks /changelog /sitemap.xml /search.json /robots.txt /og.png /favicon.svg /api/status; do
+          for page in / /docs /docs/getting-started /docs/api-reference /showcase /benchmarks /changelog /sitemap.xml /search.json /robots.txt /og.png /favicon.svg /favicon.ico /api/status; do
             curl -fsS -o /dev/null "http://127.0.0.1:3900$page" || { echo "::error::$page did not answer"; exit 1; }
           done
           curl -fsS http://127.0.0.1:3900/docs/getting-started | grep -q '<h1>Getting started'
+          # browsers and crawlers ask for /favicon.ico whatever the head names
+          test "$(curl -fsS -o /dev/null -w '%{content_type}' http://127.0.0.1:3900/favicon.ico)" = image/x-icon
           # a page that is not there is a 404 with the site's own page, and a
           # form got wrong is a 422 that names the field
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3900/nothing-here)" = 404

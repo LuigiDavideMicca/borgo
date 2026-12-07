@@ -79,15 +79,39 @@ describe("the tailwind path and the version that ships it", () => {
     const manifest = JSON.parse(
       readFileSync(join(repo, ".release-please-manifest.json"), "utf8"),
     ) as Record<string, string>;
-    expect(manifest["packages/borgo"]).toBe(readPkg("packages/borgo/package.json").version);
-    expect(manifest["packages/create-borgo"]).toBe(
-      readPkg("packages/create-borgo/package.json").version,
-    );
-    // and the two entries must be caret-compatible with each other, which is
-    // what the templates rely on
-    expect(caretReaches(`^${manifest["packages/create-borgo"]}`, manifest["packages/borgo"])).toBe(
-      true,
-    );
+    // one version for the module, the framework and the scaffolder
+    expect(Object.keys(manifest)).toEqual(["."]);
+    expect(manifest["."]).toBe(readPkg("packages/borgo/package.json").version);
+    expect(manifest["."]).toBe(readPkg("packages/create-borgo/package.json").version);
+  });
+
+  // one release-please package, so one version, one tag and one github
+  // release: two packages meant a create-borgo at its own version unless the
+  // release PR was told otherwise, and a second release nobody wanted. Every
+  // file that carries the version is one the release PR writes
+  test("the release PR writes the version into every file that carries it", () => {
+    const config = JSON.parse(readFileSync(join(repo, "release-please-config.json"), "utf8")) as {
+      packages: Record<string, { "release-type": string; "include-component-in-tag": boolean; "changelog-path": string; "extra-files": Array<{ type: string; path: string; jsonpath?: string }> }>;
+      plugins?: unknown;
+    };
+    expect(Object.keys(config.packages)).toEqual(["."]);
+    expect(config.plugins).toBeUndefined();
+    const root = config.packages["."];
+    expect(root["include-component-in-tag"]).toBe(false);
+    expect(root["changelog-path"]).toBe("packages/borgo/CHANGELOG.md");
+    const written = root["extra-files"].map((f) => `${f.type}:${f.path}:${f.jsonpath ?? ""}`).sort();
+    expect(written).toEqual([
+      "generic:borgo.go:",
+      "json:packages/borgo/package.json:$.version",
+      "json:packages/create-borgo/package.json:$.version",
+    ]);
+    // the generic updater rewrites the lines that carry its marker, and only those
+    const marked = readFileSync(join(repo, "borgo.go"), "utf8")
+      .split(String.fromCharCode(10))
+      .map((line) => line.trimEnd())
+      .filter((line) => line.includes("x-release-please-version"));
+    const version = readPkg("packages/borgo/package.json").version;
+    expect(marked).toEqual(['const Version = "' + version + '" // x-release-please-version']);
   });
 
   test("the templates depend on the framework through that caret, not a pin", () => {

@@ -13,6 +13,7 @@ import type {
   createContext as CreateContext,
   createElement as CreateElement,
   useContext as UseContext,
+  useSyncExternalStore as UseSyncExternalStore,
 } from "react";
 
 // which methods the /api csrf check covers, in one place: the browser helper
@@ -29,6 +30,8 @@ export type CsrfReact = {
   createElement: typeof CreateElement;
   createContext: typeof CreateContext;
   useContext: typeof UseContext;
+  // what useHydrated reads; absent from an entry generated before 1.3
+  useSyncExternalStore?: typeof UseSyncExternalStore;
 };
 
 // context: the token. read: told when a <CsrfField /> reads it, so the
