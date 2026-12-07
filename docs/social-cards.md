@@ -96,7 +96,7 @@ The JSX is satori's: a subset of HTML and CSS - flexbox and grid, borders, gradi
 
 `url()` in a style - `backgroundImage: "url(/paper.png)"` - is held to the same two, and `url(#id)` inside an inline SVG is its own. An `http(s)` address is refused: a card that fetched what its data named would make the server fetch any address a user could write into a title or an avatar field. Read such an image in the loader, check it, and pass it on as `data:`.
 
-**Refused**, so the card is a `500` with the reason in the log and the page untouched: `<style>`, `<script>`, `<link>`, `<iframe>`, `<object>` and `dangerouslySetInnerHTML`; more than 10,000 characters of text, 2,000 elements or 64 levels of nesting; an image over 4 MiB or 4096 x 4096 pixels by its header, or images over 8 MiB or twice that many pixels together. A card is drawn in about 30 ms on the render service's own thread, one at a time; past 16 waiting the answer is `503` with `Retry-After: 1`.
+**Refused**, so the card is a `500` with the reason in the log and the page untouched: `<style>`, `<script>`, `<link>`, `<iframe>`, `<object>` and `dangerouslySetInnerHTML`; more than 2,000 characters of text, 2,000 elements or 64 levels of nesting; an image over 4 MiB or 4096 x 4096 pixels by its header, or images over 8 MiB or twice that many pixels together. A card is drawn in a worker of its own, so the pages the render service is rendering meanwhile do not wait for it: about 30 ms for a card of Latin text, up to a third of a second for 2,000 characters of a script its fonts do not cover. One card is drawn at a time; past 16 waiting the answer is `503` with `Retry-After: 1`, and a card not drawn in 8 seconds is stopped.
 
 ## Where a card is served
 
@@ -123,5 +123,7 @@ A page of `pages/[lang]/` has a card per language at its address in that languag
 - **After a client navigation** the head the runtime writes has no card: the card is the server's. A crawler reads the document it fetched, which has it.
 - **A card's address does not change with its content.** Platforms keep a card they fetched for days, by its address; a card redrawn after `RevalidateTag` reaches them when their copy expires, or when they are asked to fetch it again.
 - **One card per page.** `twitter:image` is the same image; a page that wants another writes `og:image`, `twitter:card` or `twitter:image` in its own `head`, and borgo's metas step aside for each it finds.
+- **A card draws what its loader accepts.** A `[slug]` or catch-all page whose loader answers any address - echoing the slug into a title - has a card for any address too, drawn with that text on the site's own domain. Answer `notFound()` for what the page does not know. A loader that reads `07`, `7.0` and `7` as one id has a card at each, each a copy of its own in the cache: refuse the other spellings.
+- **One copy per host.** The front keeps a copy per `Host` a card is asked under, as it does for a page, though the card is the same; a client that names many hosts has it drawn for each.
 - **The cache holds 512 copies**, cards and pages together; a site with more cards than that draws the least recent again.
 - **No animated images, no video**; an SVG of `public/` is drawn as resvg draws it, external references left out.

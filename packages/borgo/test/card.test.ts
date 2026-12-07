@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cardPagePath, cardPath, cardPatterns, checkCard, defineCard, withCardMetas, type Card } from "../src/card";
-import { CARD_LIMITS, CARD_QUEUE, CardBusy, CardRefused, drawCard, imageDimensions, plainCard, publicPathRefusal, rendererPaths } from "../src/card-render";
+import { CARD_LIMITS, CARD_QUEUE, CardBusy, CardRefused, drawCard, imageDimensions, plainCard, publicPathRefusal, rendererPaths, setCardTimeout } from "../src/card-render";
 import { answerCard, cardRoutes, type CardWiring } from "../src/card-routes";
 import { defineFont } from "../src/fonts";
 import { defineI18n } from "../src/i18n";
@@ -331,7 +331,7 @@ describe("plainCard", () => {
   });
 
   test("past the limits a card is refused, never drawn slowly", () => {
-    refused(el("div", {}, "x".repeat(CARD_LIMITS.text + 1)), /over 10000 characters/);
+    refused(el("div", {}, "x".repeat(CARD_LIMITS.text + 1)), new RegExp(`over ${CARD_LIMITS.text} characters`));
     expect(() => plain(el("div", {}, "x".repeat(CARD_LIMITS.text)))).not.toThrow();
     refused(el("div", {}, Array.from({ length: CARD_LIMITS.elements }, () => el("span"))), /over 2000 elements/);
     let deep: unknown = "x";
@@ -378,6 +378,30 @@ describe("drawCard", () => {
   test("text with no font is a refusal that names the cure", async () => {
     const card = defineCard({ render: () => frame("Hello") as never, alt: "x" });
     expect(drawCard(card, {}, ctx2, where)).rejects.toThrow(/names no font - fonts: \[sans\]/);
+  });
+
+  test("a card is drawn off this thread: a timer set meanwhile fires before the card is done", async () => {
+    // a script the font does not cover is the slow case: ~0.3 s for the most text a card may hold
+    const slow = String.fromCharCode(0x915, 0x94d).repeat(CARD_LIMITS.text / 2);
+    const card = defineCard({ render: () => frame(slow) as never, alt: "x", fonts: [inter] });
+    await drawCard(card, {}, ctx2, where);
+    const order: string[] = [];
+    const drawing = drawCard(card, {}, ctx2, where).then(() => order.push("card"));
+    await new Promise((r) => setTimeout(r, 20)).then(() => order.push("timer"));
+    await drawing;
+    expect(order).toEqual(["timer", "card"]);
+  });
+
+  test("a card that will not finish is stopped, and the next one is drawn", async () => {
+    const card = defineCard({ render: () => frame("Hello") as never, alt: "x", fonts: [inter] });
+    setCardTimeout(1);
+    try {
+      expect(drawCard(card, {}, ctx2, where)).rejects.toThrow(/took over 0.001s to draw and was stopped/);
+      await Bun.sleep(50);
+    } finally {
+      setCardTimeout(8_000);
+    }
+    expect(pngSize(await drawCard(card, {}, ctx2, where))).toEqual([1200, 630]);
   });
 
   test(`past ${CARD_QUEUE} waiting, a card is told to come back rather than queued`, async () => {

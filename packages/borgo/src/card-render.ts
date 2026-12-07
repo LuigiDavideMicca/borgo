@@ -13,8 +13,8 @@ import { CARD_SIZE, type Card, type CardContext } from "./card";
 export const CARD_LIMITS = {
   elements: 2_000,
   depth: 64,
-  // characters of text, all of it: 10,000 lays out in ~15 ms, 1,000,000 took 344
-  text: 10_000,
+  // characters of text, all of it: 2,000 of a script the font lacks took ~0.3 s, latin ~30 ms
+  text: 2_000,
   imageBytes: 4 * 1024 * 1024,
   imagesBytes: 8 * 1024 * 1024,
   // decoded pixels of one image, and of all of them
@@ -238,7 +238,7 @@ export function plainCard(node: unknown, source: ImageSource, budget: Budget = {
 
 // --- fonts -------------------------------------------------------------------
 
-type SatoriFont = { name: string; data: Uint8Array; weight: number; style: "normal" | "italic" };
+type SatoriFont = { key: string; name: string; data: Uint8Array; weight: number; style: "normal" | "italic" };
 
 const fontFiles = new Map<string, Uint8Array>();
 
@@ -259,20 +259,13 @@ export function cardFonts(fonts: readonly Font[], root: string): SatoriFont[] {
       }
       // a variable font, "100 900", is drawn at its default instance
       const weight = Number(String(s.weight ?? 400).trim().split(/\s+/)[0]);
-      out.push({ name: font.family, data, weight, style: s.style ?? "normal" });
+      out.push({ key: s.path, name: font.family, data, weight, style: s.style ?? "normal" });
     }
   }
   return out;
 }
 
 // --- the renderer ------------------------------------------------------------
-
-type Renderer = {
-  satori: (element: unknown, options: Record<string, unknown>) => Promise<string>;
-  png: (svg: string) => Uint8Array;
-};
-
-let loaded: Promise<Renderer> | null = null;
 
 export function rendererPaths(root: string): { satori: string; resvg: string; wasm: string } | null {
   const appRequire = createRequire(join(root, "package.json"));
@@ -285,29 +278,54 @@ export function rendererPaths(root: string): { satori: string; resvg: string; wa
   }
 }
 
-function loadRenderer(root: string): Promise<Renderer> {
-  loaded ??= (async () => {
-    const paths = rendererPaths(root);
-    if (!paths) throw new Error(RENDERER_MISSING);
-    const satoriModule = (await import(paths.satori)) as { default: unknown };
-    // the cjs build, which require.resolve names, arrives as { default: { default } }
-    const satori = typeof satoriModule.default === "function" ? satoriModule.default : (satoriModule.default as { default: unknown }).default;
-    if (typeof satori !== "function") throw new Error(`satori at ${paths.satori} exports no function`);
-    const resvg = (await import(paths.resvg)) as {
-      initWasm: (wasm: Uint8Array) => Promise<void>;
-      Resvg: new (svg: string, options?: Record<string, unknown>) => { render(): { asPng(): Uint8Array } };
-    };
-    await resvg.initWasm(new Uint8Array(await Bun.file(paths.wasm).arrayBuffer()));
-    return {
-      satori: satori as Renderer["satori"],
-      png: (svg) => new resvg.Resvg(svg, { font: { loadSystemFonts: false } }).render().asPng(),
-    };
-  })();
-  loaded.catch(() => (loaded = null));
-  return loaded;
+// the drawing runs in a worker: the render service stays free for pages
+// while a card is drawn, and a card that will not finish is stopped
+export const CARD_TIMEOUT_MS = 8_000;
+let timeoutMs = CARD_TIMEOUT_MS;
+// for tests
+export const setCardTimeout = (ms: number) => void (timeoutMs = ms);
+type Pending = { resolve: (png: Uint8Array) => void; reject: (error: Error) => void };
+let worker: Worker | null = null;
+const pending = new Map<number, Pending>();
+let nextJob = 0;
+
+function drawer(): Worker {
+  if (worker) return worker;
+  const w = new Worker(new URL("./card-worker.ts", import.meta.url).href);
+  w.onmessage = (event: MessageEvent<{ id: number; png?: Uint8Array; error?: string }>) => {
+    const job = pending.get(event.data.id);
+    if (!job) return;
+    pending.delete(event.data.id);
+    if (event.data.png) job.resolve(event.data.png);
+    else job.reject(new Error(event.data.error ?? "the drawing failed"));
+  };
+  w.onerror = (event) => stopDrawer(new Error(`the card worker failed: ${(event as ErrorEvent).message ?? event}`));
+  // a worker left alone must not hold the process open
+  (w as unknown as { unref(): void }).unref();
+  worker = w;
+  return w;
 }
 
-// one card at a time, a few waiting: each is ~30 ms of this thread
+function stopDrawer(error: Error) {
+  worker?.terminate();
+  worker = null;
+  for (const job of pending.values()) job.reject(error);
+  pending.clear();
+}
+
+function drawn(job: Record<string, unknown>, transfer: Transferable[]): Promise<Uint8Array> {
+  const id = ++nextJob;
+  return new Promise<Uint8Array>((resolve, reject) => {
+    const timer = setTimeout(() => stopDrawer(new CardRefused(`the card took over ${timeoutMs / 1000}s to draw and was stopped`)), timeoutMs);
+    pending.set(id, {
+      resolve: (png) => (clearTimeout(timer), resolve(png)),
+      reject: (error) => (clearTimeout(timer), reject(error)),
+    });
+    drawer().postMessage({ ...job, id }, transfer);
+  });
+}
+
+// one card at a time, a few waiting
 export const CARD_QUEUE = 16;
 let drawing: Promise<unknown> = Promise.resolve();
 let waiting = 0;
@@ -321,22 +339,20 @@ export async function drawCard(
   where: { root: string; publicDir: string },
 ): Promise<Uint8Array> {
   if (waiting >= CARD_QUEUE) throw new CardBusy(`${waiting} cards are waiting to be drawn`);
+  const paths = rendererPaths(where.root);
+  if (!paths) throw new Error(RENDERER_MISSING);
+  const tree = plainCard(card.render(props, context), { publicDir: where.publicDir });
+  if (tree.length !== 1 || typeof tree[0] === "string") throw new CardRefused("render returns one element, the card's frame");
+  const size = card.size ?? CARD_SIZE;
+  const fonts = cardFonts(card.fonts ?? [], where.root);
   waiting++;
   const turn = drawing.then(async () => {
-    const renderer = await loadRenderer(where.root);
-    const tree = plainCard(card.render(props, context), { publicDir: where.publicDir });
-    if (tree.length !== 1 || typeof tree[0] === "string") throw new CardRefused("render returns one element, the card's frame");
-    const size = card.size ?? CARD_SIZE;
-    const fonts = cardFonts(card.fonts ?? [], where.root);
-    let svg: string;
     try {
-      svg = await renderer.satori(tree[0], { width: size.width, height: size.height, fonts });
+      return await drawn({ paths, tree: tree[0], width: size.width, height: size.height, fonts: fonts.map((f) => ({ ...f, data: f.data.slice() })) }, []);
     } catch (error) {
-      const message = (error as Error).message ?? String(error);
-      if (!fonts.length && /font/i.test(message)) throw new CardRefused("the card draws text and names no font - fonts: [sans], a family of fonts.ts");
+      if (!fonts.length && /font/i.test((error as Error).message)) throw new CardRefused("the card draws text and names no font - fonts: [sans], a family of fonts.ts");
       throw error;
     }
-    return renderer.png(svg);
   });
   drawing = turn.catch(() => {});
   try {
