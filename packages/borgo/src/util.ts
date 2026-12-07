@@ -1202,6 +1202,8 @@ export type RenderPageOptions = {
   // the page's language, in an app with i18n.ts: on <html>, in the head's
   // alternates, and handed to the browser for what renders there
   i18n?: (req: Request, route: Route, params: RouteParamValues, held?: string | null) => I18nPayload | null;
+  // the page's card, named in its head
+  cardHead?: (req: Request, route: Route, head: Head, props: Record<string, unknown>, language: I18nPayload | null, params: RouteParamValues) => Head;
   // injectable for tests
   randomToken?: () => string;
   onError?: (value: unknown) => void;
@@ -1260,7 +1262,8 @@ export async function renderPage(
   const propsJson = route.module.hydrate === false ? "" : redactText(scriptJson(props));
 
   const language = options.i18n?.(req, route, params) ?? null;
-  const head = localizeHead(resolveHead(route.module, props, headContextOf(language)), language);
+  const localized = localizeHead(resolveHead(route.module, props, headContextOf(language)), language);
+  const head = options.cardHead && status === 200 ? options.cardHead(req, route, localized, props, language, params) : localized;
   const stream = await renderToStream(withCsrf(withI18n(compose(route, props), language), csrfToken, () => (csrf.used = true)), {
     nonce: nonce || undefined,
     onError(error) {

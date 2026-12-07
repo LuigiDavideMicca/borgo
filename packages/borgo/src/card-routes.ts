@@ -1,0 +1,170 @@
+// The cards of the pages, as the render service serves them: which pages have
+// one, the policies the go front caches them under, the metas a document
+// names its card with, and the answer at /og/<path>.png.
+import { cardOrigin, cardPagePath, cardPath, cardPatterns, CARD_PREFIX, CARD_REVALIDATE, CARD_SIZE, CARD_TYPE, checkCard, isCard, withCardMetas, type Card, type CardContext } from "./card";
+import { CardBusy, CardRefused, drawCard } from "./card-render";
+import type { I18n } from "./i18n";
+import { encodePath } from "./metadata-xml";
+import { patternsIntersect, type CompiledRedirect } from "./redirects";
+import { canonicalPath, matchRoute, splitLayoutData, type Head, type HeadContext, type Route, type RouteParamValues } from "./router";
+import type { Sitemap } from "./sitemap";
+
+type CardRoute = { route: Route; card: Card; origin: string };
+
+export type CardWiring = {
+  routes: readonly Route[];
+  i18n?: I18n | null;
+  sitemap?: Sitemap | null;
+  redirects?: readonly CompiledRedirect[] | null;
+  // why no card is served for a page of this pattern, or null
+  routeGuard: (pattern: string) => string | null;
+  // whether api/middleware.go covers this page path, decoded
+  pathGuard: (path: string) => boolean;
+  isPublicFile: (path: string) => boolean;
+  publicDirHolds: (dir: string) => boolean;
+  warn: (line: string) => void;
+};
+
+export type CardRoutes = {
+  any: boolean;
+  policies: Array<{ pattern: string; module: { revalidate?: unknown; tags?: unknown } }>;
+  // the head of a document, with its card's metas when it has one
+  head(route: Route, pathname: string, head: Head, props: Record<string, unknown>, context: Omit<HeadContext, "layouts">, params: RouteParamValues): Head;
+  // the page a card address names, or why there is none
+  resolve(pathname: string, search: string): { route: Route; params: RouteParamValues; card: Card; path: string } | { missing: string } | null;
+};
+
+const contextOf = (props: Record<string, unknown>, context: Omit<HeadContext, "layouts">, params: RouteParamValues): [Record<string, unknown>, CardContext] => {
+  const { page, layouts } = splitLayoutData(props);
+  return [page, { ...context, layouts, params }];
+};
+
+export function cardAlt(card: Card, props: Record<string, unknown>, context: CardContext): string {
+  const alt = typeof card.alt === "function" ? card.alt(props, context) : card.alt;
+  if (typeof alt !== "string" || alt.trim() === "") throw new Error("alt returned no text");
+  return alt;
+}
+
+export function cardRoutes(w: CardWiring): CardRoutes {
+  const cards = new Map<Route, CardRoute>();
+  for (const route of w.routes) {
+    const card = (route.module as { card?: unknown }).card;
+    if (card === undefined) continue;
+    const at = `pages/${route.file}: card`;
+    if (!isCard(card)) throw new Error(`${at} is made with defineCard from "borgo-framework"`);
+    checkCard(card, at);
+    const origin = cardOrigin(card, w.i18n?.origin, w.sitemap?.origin);
+    if (!origin) throw new Error(`${at}: a card is named by an absolute address - set origin in its defineCard, in i18n.ts or in sitemap.ts`);
+    const guard = w.routeGuard(route.pattern);
+    if (guard) {
+      w.warn(`pages/${route.file} has a card and ${guard}: no card is served for it, since a card is drawn and cached without running the guard`);
+      continue;
+    }
+    cards.set(route, { route, card, origin });
+  }
+
+  if (cards.size) {
+    if (w.isPublicFile(cardPath("/")) || w.publicDirHolds(CARD_PREFIX)) {
+      throw new Error(`public/og.png or public/og/ holds files, and ${CARD_PREFIX}/ is the address of the cards of the pages - move them`);
+    }
+    for (const route of w.routes) {
+      const head = route.pattern.split("/")[1] ?? "";
+      if (route.pattern === `${CARD_PREFIX}.png` || (head === CARD_PREFIX.slice(1) && route.pattern !== CARD_PREFIX)) {
+        throw new Error(`pages/${route.file} answers under ${CARD_PREFIX}/, which is the address of the cards of the pages - one address, one answer`);
+      }
+    }
+    for (const redirect of w.redirects ?? []) {
+      if (redirect.override) continue;
+      if (patternsIntersect(redirect.from, `${CARD_PREFIX}/:rest+`) || patternsIntersect(redirect.from, cardPath("/"))) {
+        throw new Error(`redirects.ts sends ${redirect.from} elsewhere, and ${CARD_PREFIX}/ is the address of the cards of the pages - say so with override: true, or drop it`);
+      }
+    }
+  }
+
+  const policies: CardRoutes["policies"] = [];
+  for (const { route, card } of cards.values()) {
+    const page = route.module as { revalidate?: unknown; tags?: unknown };
+    const module = card.revalidate !== undefined
+      ? { revalidate: card.revalidate, tags: card.tags }
+      : page.revalidate !== undefined
+        ? { revalidate: page.revalidate, tags: card.tags ?? page.tags }
+        : { revalidate: CARD_REVALIDATE, tags: card.tags };
+    for (const pattern of cardPatterns(route.pattern)) policies.push({ pattern, module });
+  }
+
+  const decoded = (path: string) => {
+    try {
+      return decodeURIComponent(path);
+    } catch {
+      return path;
+    }
+  };
+  // said once per page: a card that cannot say what it shows is a document without one
+  const warned = new Set<string>();
+
+  return {
+    any: cards.size > 0,
+    policies,
+    head(route, pathname, head, props, context, params) {
+      const entry = cards.get(route);
+      if (!entry) return head;
+      const path = canonicalPath(encodePath(pathname)).replace(/(.)\/+$/, "$1");
+      // a middleware.ts rewrite renders this page at another page's address
+      if (matchRoute(path, w.routes as Route[])?.route !== route || w.pathGuard(decoded(path))) return head;
+      try {
+        const [page, ctx] = contextOf(props, context, params);
+        return withCardMetas(head, entry.origin + cardPath(path), entry.card.size ?? CARD_SIZE, cardAlt(entry.card, page, ctx));
+      } catch (error) {
+        if (!warned.has(route.file)) {
+          warned.add(route.file);
+          w.warn(`pages/${route.file}: its card is named by no document - ${(error as Error).message}`);
+        }
+        return head;
+      }
+    },
+    resolve(pathname, search) {
+      if (!cards.size || (pathname !== cardPath("/") && !pathname.startsWith(`${CARD_PREFIX}/`))) return null;
+      // one copy per card: a query would be a new copy, drawn again, for every spelling
+      if (search) return { missing: "a card's address has no query" };
+      const path = cardPagePath(pathname);
+      if (!path) return { missing: "no card is named here" };
+      const hit = matchRoute(path, w.routes as Route[]);
+      const entry = hit ? cards.get(hit.route) : undefined;
+      if (!hit || !entry) return { missing: "the page here has no card" };
+      if (w.pathGuard(decoded(path))) return { missing: "api/middleware.go guards the page" };
+      return { route: hit.route, params: hit.params, card: entry.card, path };
+    },
+  };
+}
+
+export type CardAnswerWiring = {
+  runLoader: (req: Request, route: Route, params: RouteParamValues) => Promise<Record<string, unknown> | Response>;
+  contextFor: (req: Request, route: Route, params: RouteParamValues) => Omit<HeadContext, "layouts">;
+  root: string;
+  publicDir: string;
+  warn: (line: string) => void;
+};
+
+const text = (body: string, status: number, headers: Record<string, string> = {}) =>
+  new Response(body, { status, headers: { "Content-Type": "text/plain; charset=utf-8", ...headers } });
+
+// the card at its address, drawn as nobody: the page's loader runs on a
+// request of its own, with no cookie, no session and nothing of who asked
+export async function answerCard(req: Request, url: URL, cards: CardRoutes, w: CardAnswerWiring): Promise<Response | null> {
+  const found = cards.resolve(url.pathname, url.search);
+  if (!found) return null;
+  if (req.method !== "GET" && req.method !== "HEAD") return text("method not allowed", 405, { Allow: "GET, HEAD" });
+  if ("missing" in found) return text(`not found: ${found.missing}`, 404);
+  const asked = new Request(new URL(found.path, url));
+  try {
+    const loaded = await w.runLoader(asked, found.route, found.params);
+    if (loaded instanceof Response) return text("not found: the page's loader answered this address with no document", 404);
+    const [page, context] = contextOf(loaded, w.contextFor(asked, found.route, found.params), found.params);
+    const png = await drawCard(found.card, page, context, { root: w.root, publicDir: w.publicDir });
+    return new Response(png as Uint8Array<ArrayBuffer>, { headers: { "Content-Type": CARD_TYPE } });
+  } catch (error) {
+    if (error instanceof CardBusy) return text("busy drawing other cards", 503, { "Retry-After": "1" });
+    w.warn(`pages/${found.route.file}: the card of ${found.path} was not drawn - ${error instanceof CardRefused ? "" : "it threw: "}${(error as Error).message}`);
+    return text("the card was not drawn", 500);
+  }
+}

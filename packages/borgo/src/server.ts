@@ -1,5 +1,10 @@
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
+import { answerCard, cardRoutes } from "./card-routes";
+import { RENDERER_MISSING, rendererPaths } from "./card-render";
+import { goGuard } from "./export";
+import { createTranslator } from "./messages";
 import { pathToFileURL } from "node:url";
 import { API_RETRIES } from "./api";
 import {
@@ -24,7 +29,7 @@ import {
 } from "./compress";
 import { registerCsrf, registerIslands, reportServerError } from "./internal";
 import { appEnvMetas, envRefusal } from "./env-app";
-import type { I18n } from "./i18n";
+import type { I18n, I18nPayload } from "./i18n";
 import type { CompiledRedirect } from "./redirects";
 import { feedLinks, policyRoutes, siteFileRoutes } from "./metadata-routes";
 import type { Sitemap } from "./sitemap";
@@ -35,7 +40,7 @@ import { i18nRuntime, pageLanguage, pagePayload, serverTranslator } from "./i18n
 import { RENDER_ERRORED_HEADER, isrPolicyTable } from "./isr";
 import { overlayHtml } from "./overlay";
 import { answerForDoor, decidePage, resolvePageMiddleware } from "./page-middleware";
-import { NOT_FOUND_HEADER, canonicalPath, makeRouteBoundary, matchRoute, safeDecode, splitLayoutData, type Route, type RouteParamValues } from "./router";
+import { NOT_FOUND_HEADER, canonicalPath, makeRouteBoundary, matchRoute, safeDecode, splitLayoutData, type Head, type Route, type RouteParamValues } from "./router";
 import {
   answerNotFound,
   csrfRejects,
@@ -369,6 +374,29 @@ export async function serve({
   const translatorFor = languages ? (lang: string) => serverTranslator(languages, lang) : undefined;
   // checked once, here: a middleware.ts that would guard nothing refuses the boot
   const pageMw = resolvePageMiddleware(pageMiddleware ?? null);
+  const goCovers = goGuard(existsSync(".borgo/middleware.json") ? readFileSync(".borgo/middleware.json", "utf8") : null);
+  const isPublicFile = (path: string) => existsSync(`public${path}`) && statSync(`public${path}`).isFile();
+  const cards = cardRoutes({
+    routes,
+    i18n,
+    sitemap,
+    redirects,
+    routeGuard: (pattern) =>
+      pageMw?.guardsRoute(pattern)
+        ? "middleware.ts guards it"
+        : goCovers?.(`/${crypto.randomUUID()}`)
+          ? "api/middleware.go has no Matcher that borgo can read, so it may guard every page"
+          : null,
+    pathGuard: (path) => goCovers?.(path) ?? false,
+    isPublicFile,
+    publicDirHolds: (dir) => existsSync(`public${dir}`) && readdirSync(`public${dir}`).length > 0,
+    warn: (line) => console.error(`  ${c.yellow("!")} ${line}`),
+  });
+  if (cards.any && !rendererPaths(process.cwd())) throw new Error(`borgo: ${RENDERER_MISSING}`);
+  const cardContext = (language: { lang: string; alternates?: Record<string, string> } | null) => ({
+    ...(language ? { lang: language.lang, ...(language.alternates ? { alternates: language.alternates } : {}) } : {}),
+    t: language && translatorFor ? translatorFor(language.lang) : createTranslator(language?.lang ?? "en", {}),
+  });
   const islandsManifest = pathToFileURL(join(process.cwd(), ".borgo/islands.gen.ts")).href;
   const { islands } = (await import(islandsManifest)) as {
     islands: Record<string, import("react").ComponentType<any>>;
@@ -474,6 +502,12 @@ export async function serve({
     runLoader,
     compose: composeElement,
     i18n: i18nFor,
+    ...(cards.any
+      ? {
+          cardHead: (req: Request, route: Route, head: Head, props: Record<string, unknown>, language: I18nPayload | null, params: RouteParamValues) =>
+            cards.head(route, new URL(req.url).pathname, head, props, cardContext(language), params),
+        }
+      : {}),
     // replaced per render below, the only place the page being rendered is known
     renderToStream: (element, init) =>
       renderToReadableStream(element, init) as unknown as Promise<AsyncIterable<Uint8Array>>,
@@ -529,7 +563,7 @@ export async function serve({
   // pages it may share, for how long, under which tags. An invalid opt-in is
   // named here, once, in the process that imports the page module
   const policyTable = isrPolicyTable(
-    policyRoutes(routes, siteFiles.policies),
+    policyRoutes(routes, [...siteFiles.policies, ...cards.policies]),
     (line) => console.error(`  ${c.red(g.err)} ${line}`),
     (pattern) => pageMw?.guardsRoute(pattern) ?? false,
   );
@@ -648,6 +682,16 @@ export async function serve({
         return new Response("method not allowed", { status: 405, headers: { Allow: "GET, HEAD" } });
       }
       return siteFile({ api: requestApiClient(api, { ...apiDefaults }, null, undefined, apiRetries), apiUrl });
+    }
+    if (cards.any) {
+      const card = await answerCard(req, new URL(pathname + url.search, url), cards, {
+        runLoader: (asked, route, params) => runLoader(asked, route, params, () => {}),
+        contextFor: (asked, route, params) => cardContext(i18nFor(asked, route, params)),
+        root: process.cwd(),
+        publicDir: "public",
+        warn: (line) => console.error(`  ${c.red(g.err)} ${line}`),
+      });
+      if (card) return card;
     }
 
     if (req.method === "POST") {
