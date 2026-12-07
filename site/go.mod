@@ -1,6 +1,6 @@
 module site
 
-go 1.27.0
+go 1.27.4
 
 tool github.com/LuigiDavideMicca/borgo/cmd/borgogen
 

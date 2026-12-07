@@ -800,10 +800,10 @@ ${layouts[template]}
   included
 ${included}`);
 
-// what the templates' go.mod actually asks for: 0.22 moved every scaffold to
-// go 1.27.0, and a floor below it let go 1.25 pass this check green and then
-// fail hard at `go mod tidy` - the check exists to say it FIRST
-const GO_MIN = [1, 27] as const;
+// what the templates' go.mod actually asks for, to the patch: a floor below it
+// let an older go pass this check green and then fail hard at `go mod tidy` -
+// the check exists to say it FIRST
+const GO_MIN = [1, 27, 4] as const;
 const goCheck = (): { ok: true; version: string } | { ok: false; reason: string } => {
   let probe;
   try {
@@ -826,11 +826,12 @@ const goCheck = (): { ok: true; version: string } | { ok: false; reason: string 
       reason: `go version exited ${probe.exitCode}${said ? ` ${dot} ${said.slice(0, 110)}` : ""}`,
     };
   }
-  const found = probe.stdout.toString().match(/go(\d+)\.(\d+)(?:\.\d+)?/);
+  const found = probe.stdout.toString().match(/go(\d+)\.(\d+)(?:\.(\d+))?/);
   if (!found) return { ok: false, reason: "could not read the go version" };
-  const [major, minor] = [Number(found[1]), Number(found[2])];
-  const version = `${major}.${minor}`;
-  if (major > GO_MIN[0] || (major === GO_MIN[0] && minor >= GO_MIN[1])) return { ok: true, version };
+  const have = [Number(found[1]), Number(found[2]), Number(found[3] ?? 0)];
+  const version = have.join(".");
+  const first = have.findIndex((part, i) => part !== GO_MIN[i]);
+  if (first === -1 || have[first]! > GO_MIN[first]!) return { ok: true, version };
   return { ok: false, reason: `go ${version} is older than ${GO_MIN.join(".")}` };
 };
 
