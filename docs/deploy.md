@@ -175,6 +175,8 @@ server {
 }
 ```
 
+[`sitemap.ts`, `robots.ts` and `feeds.ts`](sitemaps-and-feeds.md#borgo-export) are written as `dist/site/sitemap.xml`, `robots.txt` and each feed at its path; an address the sitemap lists that the export has no page for is left out of it, and said.
+
 [`redirects.ts`](pages-and-routing.md#redirects) is written as `dist/site/_redirects`, in the format Netlify and Cloudflare Pages read: `/blog/:slug /articles/:slug 301`, a catch-all as `*` and `:splat`, an entry with `override` forced with `!` since those hosts serve an existing file first. A `_redirects` of your own in `public/` is kept, after the table. Check on your host that the query string is carried, and that a `[...name]` - one segment or more - is not also matched by the bare prefix, which `*` may be. A host that reads no such file needs the table written in its own terms; for nginx, a `location` per entry:
 
 ```nginx
@@ -453,7 +455,7 @@ These are borgo's own variables. Your application's variables get the same disci
 | `BORGO_CSP` | unset | `0` drops the CSP alone and `1` keeps borgo's own; any other value replaces the policy, with `{nonce}` substituted per request. A single bare word is refused at startup |
 | `BORGO_HSTS` | follows `SESSION_SECURE` | `0`/`false` never sends `Strict-Transport-Security`; `1`/`true` sends `max-age=31536000` even without `SESSION_SECURE`; the header's own value, `max-age=<seconds>` with `; includeSubDomains` and `; preload` if wanted, is sent as written. Anything else is refused at startup — see [security](security.md#security-headers) |
 | `BORGO_PERMISSIONS_POLICY` | unset | sent as written in a `Permissions-Policy` header on every response that carries none. Unset, no such header. A control character in the value is refused at startup |
-| `BORGO_NOINDEX` | unset | `1`/`true` for a deployment search engines are not to list, a staging copy or a preview: every response on the public port carries `X-Robots-Tag: noindex, nofollow`, replacing one the app set, and `/robots.txt` answers `Disallow: /` whatever `public/` holds. Independent of `BORGO_SECURITY_HEADERS`; not applied by `borgo export`. A value that is not a boolean is refused at startup - see [a staging copy](recipes.md#a-staging-copy-of-the-app) |
+| `BORGO_NOINDEX` | unset | `1`/`true` for a deployment search engines are not to list, a staging copy or a preview: every response on the public port carries `X-Robots-Tag: noindex, nofollow`, replacing one the app set, and `/robots.txt` answers `Disallow: /` whatever `public/` or `robots.ts` holds. Independent of `BORGO_SECURITY_HEADERS`; not applied by `borgo export`. A value that is not a boolean is refused at startup - see [a staging copy](recipes.md#a-staging-copy-of-the-app) |
 | `BORGO_MAX_BODY` | `33554432` (32 MB) | most either half will read of a request body, in bytes, counted as it arrives; `0` means no limit |
 | `BORGO_RENDER_TIMEOUT` | `30s` | how long the front waits for the render service's response headers before answering `504`. The body is then unbounded, so streaming renders and websockets are not cut |
 | `BORGO_WS_ALLOW_NO_ORIGIN` | unset | `1`/`true` admits websocket clients that send no `Origin` header. Browsers always send one, so this is for non-browser clients — and it re-admits **every** originless caller with them, which is the whole hole it opens. Read by the Go front since 0.30, with the grammar of every other boolean: anything else refuses the boot |
