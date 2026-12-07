@@ -1,0 +1,140 @@
+package borgo
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+type kindCase struct {
+	method, target string
+	header         map[string]string
+	kind           string
+}
+
+// kindsLogged sends each request through handler and reads back the kind
+// of the one record each wrote, in order
+func kindsLogged(t *testing.T, handler http.Handler, cases []kindCase) {
+	t.Helper()
+	buf := captured(t)
+	for _, c := range cases {
+		r := httptest.NewRequest(c.method, c.target, nil)
+		for k, v := range c.header {
+			r.Header.Set(k, v)
+		}
+		handler.ServeHTTP(httptest.NewRecorder(), r)
+	}
+	var logged []map[string]any
+	for _, rec := range records(t, buf) {
+		if rec["msg"] == "request" {
+			logged = append(logged, rec)
+		}
+	}
+	if len(logged) != len(cases) {
+		t.Fatalf("want one record per request, %d, got %d:\n%s", len(cases), len(logged), buf.String())
+	}
+	for i, c := range cases {
+		if logged[i]["kind"] != c.kind {
+			t.Errorf("%s %s %v: kind %v, want %q (status %v)", c.method, c.target, c.header, logged[i]["kind"], c.kind, logged[i]["status"])
+		}
+	}
+}
+
+// a front with a page table, a redirect table, public/, a relay and
+// metrics: every door a request can be answered by
+func kindFront(t *testing.T, app *appMiddleware) http.Handler {
+	t.Helper()
+	var renders int32
+	renderer := redirectRenderer(t, &renders)
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "logo.svg"), []byte("<svg/>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ws := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusSwitchingProtocols) })
+	front := newFrontHandler(apiUnderTest(), frontOptions{
+		access: true, trusted: trustAll, app: app, ws: ws,
+		metrics: newMetrics(time.Now()), assets: newAssetIndex(root, buildOutputs{}, false),
+		apiPatterns: []string{"GET /api/hello", "POST /api/tasks"},
+	}, renderer, testInternalKey, time.Second)
+	// the tables are read by the first request that could be a page
+	front.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/blog/warm", nil))
+	return front
+}
+
+func TestTheAccessLogSaysWhatEachRequestWas(t *testing.T) {
+	front := kindFront(t, nil)
+	kindsLogged(t, front, []kindCase{
+		{"GET", "/blog/x", nil, kindDocument},
+		{"HEAD", "/blog/x", nil, kindDocument},
+		{"GET", "/no-such-page", nil, kindDocument},
+		{"GET", "/blog/x?__borgo=other", nil, kindDocument},
+		{"GET", "/blog/x?__borgo=props", nil, kindProps},
+		{"GET", "/blog/x?page=2&__borgo=props&__borgo_i18n=v1", nil, kindProps},
+		{"GET", "/blog/x?%5F_borgo=props", nil, kindProps},
+		{"GET", "/blog/x?__borgo=PROPS", nil, kindDocument},
+		{"POST", "/blog/x", nil, kindAction},
+		{"POST", "/blog/x", map[string]string{"X-Borgo-Action": "1"}, kindAction},
+		{"POST", "/blog/x?__borgo=props", nil, kindAction},
+		{"DELETE", "/blog/x", nil, kindAction},
+		{"GET", "/api/hello", nil, kindAPI},
+		{"POST", "/api/tasks", nil, kindAPI},
+		{"GET", "/api/nothing", nil, kindAPI},
+		{"GET", "/api/hello?__borgo=props", nil, kindAPI},
+		{"GET", "/ws", nil, kindWebSocket},
+		{"GET", "/logo.svg", nil, kindAsset},
+		{"GET", "/old", nil, kindRedirect},
+		{"GET", "/old?__borgo=props", nil, kindRedirect},
+		{"POST", "/old", map[string]string{"X-Borgo-Action": "1"}, kindRedirect},
+		{"GET", "/blog/x/", nil, kindRedirect},
+		{"GET", "/healthz", nil, kindMonitor},
+		{"GET", "/readyz", nil, kindMonitor},
+		{"GET", "/metrics", nil, kindMonitor},
+		{"GET", "/__borgo/routes", nil, kindOther},
+		{"GET", "/x/%2e%2e/api/hello", nil, kindOther},
+	})
+}
+
+// the app's middleware answering in the request's place does not change
+// what the request was
+func TestARefusalOfTheAppsMiddlewareKeepsTheKind(t *testing.T) {
+	refuse := &appMiddleware{wrap: func(http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "/login", http.StatusSeeOther)
+		})
+	}}
+	front := kindFront(t, refuse)
+	kindsLogged(t, front, []kindCase{
+		{"GET", "/blog/x", nil, kindDocument},
+		{"GET", "/blog/x?__borgo=props", nil, kindProps},
+		{"POST", "/blog/x", nil, kindAction},
+		{"GET", "/api/hello", nil, kindAPI},
+	})
+}
+
+func TestAnAPIServedAloneSaysWhatEachRequestWas(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/hello", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") })
+	mux.HandleFunc("GET /healthz", healthz)
+	var upgraded atomic.Int32
+	ws := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { upgraded.Add(1) })
+	h := observeRequests(nil, false, observation{accessLog: true}, apiOnlyHandler(&securityConfig{}, 0, nil, mux, ws))
+	kindsLogged(t, h, []kindCase{
+		{"GET", "/api/hello", nil, kindAPI},
+		{"GET", "/api/hello?__borgo=props", nil, kindAPI},
+		{"GET", "/elsewhere", nil, kindAPI},
+		{"GET", "/healthz", nil, kindMonitor},
+		{"GET", "/ws", nil, kindWebSocket},
+		{"GET", "/x/%2e%2e/api/hello", nil, kindOther},
+	})
+	if upgraded.Load() != 1 {
+		t.Fatal("the relay was not reached")
+	}
+	// without a relay /ws is a path like any other
+	h = observeRequests(nil, false, observation{accessLog: true}, apiOnlyHandler(&securityConfig{}, 0, nil, mux, nil))
+	kindsLogged(t, h, []kindCase{{"GET", "/ws", nil, kindAPI}})
+}

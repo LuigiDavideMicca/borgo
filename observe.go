@@ -138,6 +138,40 @@ func applyLogFormat() error {
 	return nil
 }
 
+// What the access log says a request was. The names are the log's API:
+// renamed, a dashboard that counts them reads zero without an error.
+const (
+	kindDocument  = "document"
+	kindProps     = "props"
+	kindAction    = "action"
+	kindAPI       = "api"
+	kindWebSocket = "websocket"
+	kindAsset     = "asset"
+	kindRedirect  = "redirect"
+	kindMonitor   = "monitor"
+	kindOther     = "other"
+)
+
+// pageKind is what a request for a page's address was, by its shape alone:
+// decided before the app's middleware, so a refusal of it keeps the kind
+func pageKind(r *http.Request) string {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return kindAction
+	}
+	// the first value, decoded, as the render service reads it
+	if r.URL.Query().Get("__borgo") == "props" {
+		return kindProps
+	}
+	return kindDocument
+}
+
+func (l *routeLabel) loggedKind() string {
+	if l.kind == "" {
+		return kindOther
+	}
+	return l.kind
+}
+
 // accessRecord is what the access log says of one request. Never the query,
 // and the path as the routes name it (access_path.go): a token in either is
 // not something to keep in a log.
@@ -147,6 +181,7 @@ func accessRecord(r *http.Request, label *routeLabel, names *pathNames, status i
 		slog.String("method", r.Method),
 		slog.String("path", loggedPath(r.URL.Path, label, names)),
 		slog.String("route", label.pattern),
+		slog.String("kind", label.loggedKind()),
 		slog.Int("status", status),
 		slog.Int64("bytes", bytes),
 		slog.Float64("duration_ms", float64(elapsed.Microseconds())/1000),

@@ -129,6 +129,8 @@ type routeLabel struct {
 	file bool
 	// answered from redirects.ts: the to it was sent to, as the table writes it
 	redirect string
+	// what the request was, for the access log; empty is kindOther
+	kind string
 }
 
 type routeLabelKey struct{}
@@ -142,6 +144,14 @@ func labelOf(r *http.Request) *routeLabel {
 func markFile(r *http.Request) {
 	if l := labelOf(r); l != nil {
 		l.file = true
+		l.kind = kindAsset
+	}
+}
+
+// setKind records what the request was; the last one set is the one logged
+func setKind(r *http.Request, kind string) {
+	if l := labelOf(r); l != nil {
+		l.kind = kind
 	}
 }
 

@@ -1115,6 +1115,14 @@ func apiOnlyHandler(security *securityConfig, maxBody int64, app *appMiddleware,
 	return withFormCleanup(security.middleware(refuseSlashAlias(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Header.Del(peerHeader)
 		r.Header.Del(countryHeader)
+		switch cleaned := path.Clean(r.URL.Path); {
+		case cleaned == "/healthz" || cleaned == "/readyz":
+			setKind(r, kindMonitor)
+		case ws != nil && cleaned == "/ws":
+			setKind(r, kindWebSocket)
+		default:
+			setKind(r, kindAPI)
+		}
 		guarded.ServeHTTP(w, r)
 	}))))
 }
