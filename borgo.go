@@ -623,7 +623,12 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 	if err := applyLogFormat(); err != nil {
 		return err
 	}
-	watch := observation{trusted: processTrust(), accessLog: accessLog}
+	country, err := countryFromEnv(processTrust(), true)
+	if err != nil {
+		return err
+	}
+	countrySettings.Store(country)
+	watch := observation{trusted: processTrust(), accessLog: accessLog, country: country}
 	if accessLog {
 		watch.names = newPathNames(patterns, nil)
 	}
@@ -749,6 +754,11 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	if err := applyLogFormat(); err != nil {
 		return err
 	}
+	country, err := countryFromEnv(trusted, true)
+	if err != nil {
+		return err
+	}
+	countrySettings.Store(country)
 	var counters *metrics
 	if metricsOn {
 		counters = newMetrics(startTime)
@@ -779,6 +789,7 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 		app:         app,
 		ws:          relay,
 		devCh:       devCh,
+		country:     country,
 	}, renderer, key, renderTimeout)
 	internal.Handler = internalHandler(key, app, api, pokes)
 	defer armStreamShutdown(public)()
@@ -965,6 +976,9 @@ func CheckEnv() error {
 	if _, err := accessLogEnabled(); err != nil {
 		return err
 	}
+	if _, err := countryFromEnv(nil, false); err != nil {
+		return err
+	}
 	if _, err := envDuration("BORGO_SHUTDOWN_DELAY", 0); err != nil {
 		return err
 	}
@@ -1099,6 +1113,7 @@ func apiOnlyHandler(security *securityConfig, maxBody int64, app *appMiddleware,
 	// both shapes - absent (found by the verifier of phase 7)
 	return withFormCleanup(refuseSlashAlias(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Header.Del(peerHeader)
+		r.Header.Del(countryHeader)
 		guarded.ServeHTTP(w, r)
 	})))
 }

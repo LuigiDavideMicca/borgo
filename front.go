@@ -224,7 +224,7 @@ func requireInternalKey(key string, next http.Handler) http.Handler {
 				r.RemoteAddr = peer
 			}
 		}
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(w, withStatedCountry(r))
 	})
 }
 
@@ -274,6 +274,8 @@ type frontOptions struct {
 	ws http.Handler
 	// borgo dev's fast-refresh channel, answered on /__borgo/dev; nil in production
 	devCh *devChannel
+	// BORGO_COUNTRY_HEADER and BORGO_GEOIP_DB; nil decides no country
+	country *countryConfig
 }
 
 // front is the public handler: the api and the files in-process, the rest
@@ -321,6 +323,7 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// sending it is answered as if it had not, before any middleware or
 	// handler reads it (found by the verifier of phase 7)
 	r.Header.Del(peerHeader)
+	r.Header.Del(countryHeader)
 	if slashAlias(r) {
 		http.Error(w, "an encoded segment that steps up the path is refused", http.StatusBadRequest)
 		return
@@ -550,6 +553,9 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			pr.Out.Header.Del(sharedRenderHeader)
 			pr.Out.Header.Set(internalKeyHeader, key)
 			pr.Out.Header.Set(peerHeader, pr.In.RemoteAddr)
+			if country := Country(pr.In); country != "" {
+				pr.Out.Header.Set(countryHeader, country)
+			}
 			if data, ok := sessionData(pr.In); ok {
 				pr.Out.Header.Set(sessionHeader, base64.RawURLEncoding.EncodeToString(data))
 			}
@@ -629,7 +635,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 	// deadlines on progress, not on the whole exchange: front_deadlines.go
 	// observeRequests is the outermost layer, and collects the spilled
 	// upload files of the port as withFormCleanup does on the others
-	watch := observation{trusted: opts.trusted, accessLog: opts.access}
+	watch := observation{trusted: opts.trusted, accessLog: opts.access, country: opts.country}
 	if opts.access {
 		watch.names = newPathNames(opts.apiPatterns, policies.current.Load)
 	}
