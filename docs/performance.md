@@ -95,6 +95,8 @@ That page ships HTML and CSS. The props are not serialized at all — not sent a
 
 **Prefetching is budgeted.** Links scrolled into view get their route chunk prefetched — the chunk only, because that is a static file and prefetching it costs the server nothing. Loader props are prefetched on a *settled* hover (a short intent delay, so a pointer crossing a long list does not fire one loader per anchor it passes) and immediately on focus or touch, which are deliberate already. Prefetched props live in a small cache with a short TTL and a hard entry cap, and an entry that is evicted without being used has its response body cancelled — an abandoned prefetch would otherwise hold its socket open until the tab closed. A form submission clears the whole cache, because a mutation invalidates any loader data prefetched before it.
 
+**Fonts arrive with the document and move nothing when they land.** The files of [`fonts.ts`](fonts.md) are served from the app under hashed names, cached for a year, and the ones marked `preload` are requested from the head, beside the stylesheet, instead of after the browser has found a node set in them. Until a font arrives the text is drawn in a system face the build has scaled and given the font's line box, measured from the font file itself, so the swap does not reflow the page: the layout shift a web font costs is the one a page usually pays for nothing.
+
 ## Realtime
 
 **An SSE hub renders each frame once.** `Publish` encodes the event and its JSON payload into wire bytes a single time, then hands the same byte slice to every subscriber's channel. The cost of a broadcast is one encode plus one channel send per subscriber, not one encode per subscriber.
@@ -181,7 +183,7 @@ The list below is where borgo will lose, and to whom.
 
 **Rendered documents are not cached unless the page opts in.** A document without a `revalidate` export goes out `private, no-store`, because it embeds the props of whoever asked for it — the [page cache](#cached-pages-incremental-regeneration) exists only for pages that declared themselves shareable, and it lives in your server's memory, not at an edge. A framework that serves a prerendered page from a CDN edge still beats borgo on a cacheable marketing page; `borgo export` for the genuinely static, `revalidate` for the shared-but-live, and `borgo.Cache` on API routes are the answers, and none of them is a CDN.
 
-**No image or font pipeline.** No resizing, no format negotiation, no font subsetting. The build is one `Bun.build` call and stays that way. Put a CDN, an image proxy or `vips` in front if you need it.
+**No image pipeline, and fonts as given.** No resizing, no format negotiation. The build is one `Bun.build` call and stays that way. Put a CDN, an image proxy or `vips` in front if you need it. [Fonts](fonts.md) are served as the files you give it: a `.ttf` is not converted to `.woff2` and nothing is cut into subsets.
 
 **The page route table is a linear scan.** The render service walks the route array splitting path segments until something matches. The Go front, which asks the same table whether a path is a page, under which pattern it is counted and whether it may be cached, reads it once per request from a compiled copy — every pattern split when the table arrives, patterns grouped by their number of segments — but within one depth it is still a walk in the table's order. Perfectly fine at the scale a `pages/` directory reaches; a framework with a compiled radix trie wins on an app with a thousand routes.
 

@@ -21,11 +21,12 @@ CI compiles the examples on these pages against the real framework types — eve
 | [Environment](environment.md) | the app's variables declared once, typed reads, boot refusal, the server/client wall |
 | [Security](security.md) | the default posture: headers, CSP and nonces, CSRF, cookie rules, limits and timeouts, and what borgo leaves to you |
 | [Dev experience](dev-experience.md) | fast refresh and its contract, styling and Tailwind, the error overlay, `borgo doctor` |
+| [Fonts](fonts.md) | `fonts.ts`: font files of the app, served under hashed names and preloaded, a fallback face fitted to each so the swap moves nothing, and no request to a font host |
 | [Testing your app](testing.md) | handlers, loaders and actions called from a test: `borgotest` and `borgo-framework/testing` |
 | [PWA](pwa.md) | manifest, service worker, the precache list, guarded registration |
 | [Deploy](deploy.md) | Docker, compose, reverse proxy, systemd, static export, caching, health, readiness and metrics, logs, shutdown, rotating the session key, environment reference |
 | [More than one instance](more-than-one-instance.md) | what a process keeps to itself — the relay, the page cache, limits, uploads — and what to do about each behind a load balancer; rolling deploys |
-| [Recipes](recipes.md) | a background job, a password reset by mail, a route another origin may call, file storage beyond local disk, canonical addresses, robots and a sitemap, an access log that counts visits and follows nobody |
+| [Recipes](recipes.md) | a background job, a password reset by mail, a route another origin may call, file storage beyond local disk, canonical addresses, robots and a sitemap, an access log that counts visits and follows nobody, a Google font served by the app |
 | [Performance](performance.md) | the mechanisms: work moved out of the request path, revalidation, compression, backpressure — and what borgo does not optimize |
 | [FAQ and troubleshooting](faq-and-troubleshooting.md) | the questions people ask, and symptoms with their one-line fixes |
 | [API reference](api-reference.md) | every public Go and TypeScript export, environment variable, CLI flag and file convention, each with a stability marker |

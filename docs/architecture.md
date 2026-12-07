@@ -62,7 +62,7 @@ The long sequence is the render service's. `serve()` in `packages/borgo/src/serv
 
 **3. Register the islands and the CSRF runtime.** `.borgo/islands.gen.ts` maps island names to components. React is passed in at registration rather than imported by the framework package, so a linked checkout can never introduce a second copy of React and break hooks.
 
-**4. Prepare the shell.** `index.html` is read once and cut into the pieces a render concatenates: everything before `<!--app-->`, that prefix split again at `</head>` (with and without its `<title>`), the tail split at `<!--props-->`, and two prebuilt zero-JS tails for pages that opt out of hydration. Injecting a page's `<head>` is then a three-string join instead of a rewrite of the whole shell.
+**4. Prepare the shell.** `index.html` is read once, the links of [`fonts.ts`](fonts.md) go in before its `</head>`, and it is cut into the pieces a render concatenates: everything before `<!--app-->`, that prefix split again at `</head>` (with and without its `<title>`), the tail split at `<!--props-->`, and two prebuilt zero-JS tails for pages that opt out of hydration. Injecting a page's `<head>` is then a three-string join instead of a rewrite of the whole shell.
 
 **5. Resolve the environment.** The render port and the boot key, the API base URL, the maximum body an action may read, the security header and CSP policy, whether CSRF is enforced on form actions. Each is read once here, not per request; the body limit and the CSRF check on `/api` are the front's, read once there. The full list is in the [environment reference](deploy.md#environment-reference).
 
@@ -200,6 +200,8 @@ The same endpoint is what hover prefetching warms. See [client navigation](clien
     islands-client-<hash>.js  entry: island hydration only (when islands/ exists)
     <page>-<hash>.js          one chunk per hydrated page, content-hashed
     style-<hash>.css          compiled from style.scss, or from tailwind
+    fonts-<hash>.css          the @font-face rules of fonts.ts, and its fitted fallbacks
+    <font>-<hash>.woff2       each font file fonts.ts names, copied under its hash
     *.gz  *.br                precompressed siblings of everything compressible
     precache.json             the hashed asset list a service worker precaches, plus a stamp
   dist/

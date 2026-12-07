@@ -18,7 +18,7 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 ## 1.3
 
-A minor under the [stability policy](api-stability.md). It adds [package `jobs`](jobs.md), a background job queue on Postgres, provisional, which changes nothing for an app that does not import it, and [the visitor's country](middleware-and-authorization.md#the-visitors-country), which is `""` everywhere until a source is configured. Two things a deployment can notice without asking for it, and four a build can:
+A minor under the [stability policy](api-stability.md). It adds [package `jobs`](jobs.md), a background job queue on Postgres, provisional, which changes nothing for an app that does not import it, and [the visitor's country](middleware-and-authorization.md#the-visitors-country), which is `""` everywhere until a source is configured. Two things a deployment can notice without asking for it, and five a build can:
 
 ### The access log writes the route, not the address
 
@@ -43,6 +43,12 @@ Every `<script>` tag in `index.html` is served with the response's CSP nonce, th
 An app with a file named `redirects.ts` at its root - borgo did not read one before 1.3 - has it imported by `borgo build` and `borgo dev`, and its `redirects` export is now [a redirect table](pages-and-routing.md#redirects) the go front answers. A file of that name kept for another purpose, a table a `middleware.ts` read for instance, fails the build with a message saying what the export must be: rename it, or move its entries to the new shape, `{ from, to, status }`, and delete the middleware that served them.
 
 What to check: `ls redirects.ts`. Without the file nothing changes, and the route table the front reads from the render service carries an empty list.
+
+### A fonts.ts at the root is read
+
+An app with a file named `fonts.ts` at its root - borgo did not read one before 1.3 - has it imported by `borgo build`, `borgo dev` and `borgo export`, and each of its exports that [`defineFont`](fonts.md) made is a family the build copies, links and preloads. A `fonts.ts` that exports none of them fails the build with a message saying what it must export: an app that kept something else under that name, a list of families its own components read for instance, renames it or moves it to `defineFont`.
+
+What to check: `ls fonts.ts`. Without the file nothing changes: no file is added to `public/assets` and no link to a page.
 
 ### A context built by hand needs `country`
 

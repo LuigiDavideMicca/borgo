@@ -28,7 +28,7 @@ File-based React pages server-rendered by Bun, API routes written in Go. You get
 - **Self-hosted, by conviction.** Any VPS, container host or bare-metal box. React, SSR, typed APIs, WebSockets, streaming and Docker — without depending on Vercel, Cloudflare or Netlify.
 - **You can read the whole thing.** Roughly thirty thousand lines of TypeScript and Go, comments included, with the reasoning threaded through them — a comment line for every three or four of code, saying why rather than what. Most of what makes Next-style frameworks pleasant is conventions, not machinery — and conventions are cheap.
 
-Every position above is argued, with its bill attached, in [why borgo works this way](docs/why.md). Everything else you expect is here and is a file convention — layouts, streaming SSR, form actions that work with JavaScript off, typed SSE and WebSockets, sessions and auth, a typed environment schema, PWA plumbing, a nonced CSP by default, health checks and metrics — each with a paragraph below and a deep-dive page in [docs/](docs/README.md).
+Every position above is argued, with its bill attached, in [why borgo works this way](docs/why.md). Everything else you expect is here and is a file convention — layouts, streaming SSR, form actions that work with JavaScript off, typed SSE and WebSockets, sessions and auth, a typed environment schema, PWA plumbing, self-hosted fonts that do not move the page when they load, a nonced CSP by default, health checks and metrics — each with a paragraph below and a deep-dive page in [docs/](docs/README.md).
 
 ## Quickstart
 
@@ -265,7 +265,8 @@ Honest comparison with the frameworks a borgo adopter would otherwise pick. ✓ 
 | React Server Components | — | ✓ | n/a | n/a |
 | ISR (cached pages + on-demand invalidation) | ✓ `revalidate`/`tags` + `borgo.RevalidateTag` from Go | ✓ | ✓ | ✓ |
 | Edge / serverless targets | — | ✓ | ✓ | ✓ |
-| Image/font optimization | — | ✓ | ✓ | — |
+| Self-hosted fonts, fallback fitted to the font | ✓ `fonts.ts` | ✓ `next/font` | ✓ `@nuxt/fonts` (module) | library |
+| Image optimization | — | ✓ | ✓ | — |
 | Plugin ecosystem | — | ✓ | ✓ | ✓ |
 | Deploy story | one box: Docker/compose/systemd, generated configs | Vercel or DIY | many presets | many presets |
 | Framework size | small enough to read: the whole thing, codegen and cli tooling included, is about thirty thousand lines of Go and TypeScript | large | large | medium |
@@ -295,7 +296,7 @@ Everything here is a deliberate choice, with the reason attached:
 
 - **No React Server Components.** Loaders returning serialized props are the model: they cover data-on-the-server with a runtime small enough to read. RSC needs deep bundler/runtime integration that would be most of the framework's weight for one feature — [the argument, its costs, and what would reopen it](docs/why.md#why-no-react-server-components).
 - **No edge or serverless targets.** borgo is self-hosted by conviction — one box, two processes, a reverse proxy. Pages that declare `revalidate` are rendered once and shared with on-demand invalidation from Go — ISR economics without the edge — and `borgo export` covers the fully static case; what borgo will not do is deploy you to someone else's runtime.
-- **No image/font optimization pipeline.** The build is one `Bun.build` call and stays that way; put a CDN or `vips` in front if you need it.
+- **No image optimization pipeline.** The build is one `Bun.build` call and stays that way; put a CDN or `vips` in front if you need it. Fonts are the one kind of file it does more for: [`fonts.ts`](docs/fonts.md) serves the files you give it under hashed names, preloads them and fits a fallback to them, and converts or subsets nothing.
 - **No plugin system.** The framework is small enough that the extension mechanism is reading the source and changing it.
 - **Loader data is not streamed on client navigations** — one JSON payload, fetched in parallel with the route chunk (and usually prefetched on hover). Streaming applies to initial SSR, where it matters most.
 - **Auth is mechanics, not policy.** Signed cookie, hashing, login/logout/register handlers and CSRF for actions are provided; the user store, its schema, OAuth and everything beyond username/password stay in your hands.

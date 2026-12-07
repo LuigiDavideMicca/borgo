@@ -46,6 +46,8 @@ The interesting part is `script-src`. Server-rendered pages carry their loader p
 
 In development the policy uses `'unsafe-inline'` instead of a nonce, because the dev client and the error overlay inject scripts outside the render.
 
+The [fonts](fonts.md) of `fonts.ts` need nothing added to it: their files and their stylesheet are the app's own, under `font-src 'self'` and `style-src 'self'`, and nothing on a page asks a font host for anything.
+
 ### Your own scripts in index.html
 
 Every `<script>` tag of `index.html` carries the response's nonce too, inline or with a `src`, so a script of your own works under the default policy without `'unsafe-inline'` - the classic one sets a theme before the first paint:
