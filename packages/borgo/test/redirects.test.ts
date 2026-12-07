@@ -123,6 +123,18 @@ describe("loops", () => {
     expect(() => compileRedirects(entries, [])).toThrow(message);
   });
 
+  test.each([
+    [[r("/docs/[...p]", "/docs/x/[...p]")], "never ends - /docs/[...p] sends its own addresses back to itself"],
+    [[r("/d/[[...p]]", "/d/[[...p]]/x")], "never ends - /d/[[...p]]"],
+    [[r("/a/[x]", "/b/[x]/y"), r("/b/[...p]", "/a/[...p]")], "never ends"],
+  ])("%o grows the address on every hop", (entries, message) => {
+    expect(() => compileRedirects(entries, [])).toThrow(message);
+  });
+
+  test("an entry that sends one address on, and is reached once, is no loop", () => {
+    expect(compileRedirects([r("/a/[x]", "/b/[x]"), r("/b/[x]", "/c/[x]")], [])).toHaveLength(2);
+  });
+
   test("a chain that ends is not a loop", () => {
     expect(compileRedirects([r("/a", "/b"), r("/b", "/c")], [])).toHaveLength(2);
   });

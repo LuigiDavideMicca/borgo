@@ -186,7 +186,10 @@ export function compileRedirects(
   for (const start of ordered) {
     let path = sampleOf(start.pattern);
     const chain: string[] = [path];
-    for (let hop = 0; hop <= ordered.length; hop++) {
+    const used = new Set<unknown>();
+    for (let hop = 0; ; hop++) {
+      // never reached while the check below holds: a chain visits each entry once at most
+      if (hop > ordered.length) throw new Error(`redirects: ${chain.join(" -> ")} -> ... never ends`);
       const hit = matchRoute(path, ordered);
       if (!hit) break;
       const next = fillTarget(hit.route.to, hit.params);
@@ -196,6 +199,11 @@ export function compileRedirects(
       if (chain.indexOf(nextPath) < chain.length - 1) {
         throw new Error(`redirects: ${chain.join(" -> ")} is a loop - a browser would follow it until it gives up`);
       }
+      // the same entry twice on one chain: /docs/[...p] to /docs/x/[...p] grows the address forever
+      if (used.has(hit.route)) {
+        throw new Error(`redirects: ${chain.join(" -> ")} -> ... never ends - ${hit.route.r.from.replace(/:(\w+)\+/, "[...$1]").replace(/:(\w+)\*/, "[[...$1]]").replace(/:(\w+)/g, "[$1]")} sends its own addresses back to itself`);
+      }
+      used.add(hit.route);
       path = nextPath;
     }
   }
