@@ -53,7 +53,9 @@ for (const dockerfile of [
     const text = read(...dockerfile);
     if (dockerfile[0] === "examples") {
       // built from the repository root, with the workspace around it: its own list
-      expect(text).toContain("for d in islands components lib middleware.ts; do [ -e \"$d\" ] && cp -r \"$d\" /out/; done;");
+      // and every root file the build or the render service reads is in it
+      const list = text.match(/for d in ([^;]+); do \[ -e "\$d" \] && cp -r "\$d" \/out\/; done;/)?.[1].split(" ") ?? [];
+      for (const file of ["middleware.ts", "i18n.ts", "messages", "redirects.ts", "fonts.ts", "fonts"]) expect(list).toContain(file);
     } else {
       // a template copies by what it leaves out: a list of what to take went
       // stale the day an app added a directory, and middleware.ts was once
