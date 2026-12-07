@@ -39,16 +39,19 @@ func ascii(s string) bool {
 func (m ContactMessage) Validate() error {
 	bad := borgo.Invalid{}
 	name := strings.TrimSpace(m.Name)
-	// a line break here would be a header of its own in the letter
-	if name == "" || utf8.RuneCountInString(name) > 100 || hasControl(name, "") {
+	// a line break would be a header of its own in the letter, and an encoded
+	// word is read back by a mail client as text of the visitor's choosing
+	if name == "" || utf8.RuneCountInString(name) > 100 || hasControl(name, "") || strings.Contains(name, "=?") {
 		bad["name"] = "your name, on one line, up to 100 characters"
 	}
 	email := strings.TrimSpace(m.Email)
-	if addr, err := mail.ParseAddress(email); err != nil || addr.Name != "" || addr.Address != email || len(email) > 254 || !ascii(email) {
+	if addr, err := mail.ParseAddress(email); err != nil || addr.Name != "" || addr.Address != email || len(email) > 254 || !ascii(email) || strings.Contains(email, "=?") {
 		bad["email"] = "an address we can answer, like name@example.com"
 	}
 	message := strings.TrimSpace(m.Message)
-	if message == "" || utf8.RuneCountInString(message) > 5000 || hasControl(message, "\r\n\t") {
+	// counted as the browser's maxlength counts, a line break one character:
+	// a form posted without javascript sends each as two
+	if message == "" || utf8.RuneCountInString(message)-strings.Count(message, "\r\n") > 5000 || hasControl(message, "\r\n\t") {
 		bad["message"] = "a message, up to 5000 characters"
 	}
 	if !submissionShape.MatchString(m.Submission) {
@@ -78,13 +81,14 @@ func SendContact(w http.ResponseWriter, r *http.Request) {
 		borgo.BindError(w, err)
 		return
 	}
-	// before the validation: a bot is answered as a person is, and learns nothing
-	if m.Website != "" {
-		w.WriteHeader(http.StatusAccepted)
-		return
-	}
 	if err := m.Validate(); err != nil {
 		borgo.BindError(w, err)
+		return
+	}
+	// after the validation: a bot is answered as a person with the same fields
+	// is, and the trap cannot be told from the other fields by its answer
+	if m.Website != "" {
+		w.WriteHeader(http.StatusAccepted)
 		return
 	}
 	if contactOutbox == nil {

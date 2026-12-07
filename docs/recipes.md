@@ -210,7 +210,7 @@ func newToken() (token, digest string, err error) {
 
 A form anyone may fill in, which sends its owner a letter: the page and its action, a Go route that decides what is a message and what is not, and a [job](jobs.md) that sends the letter by mail, retried until the mail server takes it. It works with JavaScript off, keeps the message no longer than it takes to send it, and gives a bot nothing to aim at but a limit. The example app has all of it running, [`pages/contact.tsx`](../examples/tasks/pages/contact.tsx) and [`api/contact.go`](../examples/tasks/api/contact.go) beside [`api/contact_mail.go`](../examples/tasks/api/contact_mail.go), and the e2e drives it with JavaScript on and off.
 
-The pieces that are borgo's: the [form action](pages-and-routing.md#form-actions), `borgo.BindValid` and `borgo.Invalid`, `borgo.Limit`, and package `jobs`. The parts that are yours: a Postgres for the queue (`jobs` does not run on SQLite), and a mail server that will relay for your own address.
+The pieces that are borgo's: the [form action](pages-and-routing.md#form-actions), `borgo.Bind` and `borgo.Invalid`, `borgo.Limit`, and package `jobs`. The parts that are yours: a Postgres for the queue (`jobs` does not run on SQLite), and a mail server that will relay for your own address.
 
 **The page.** A form with a hidden id the loader makes, so that the same form sent twice is one letter, and a field people never see:
 
@@ -233,6 +233,7 @@ export async function action({ request, api }: ActionContext): Promise<Sent | Re
   } catch (error) {
     if (!(error instanceof ApiError)) throw error;
     if (error.status === 422) return { fields: error.fields(), values };
+    if (error.status === 413) return { error: "The message is too long to send.", values };
     if (error.status === 429) return { error: "Too many messages from your address: try again in an hour.", values };
     return { error: "The message was not sent: try again in a moment.", values };
   }
@@ -275,7 +276,7 @@ export default function Contact({ submission, sent, actionData }: { submission: 
 }
 ```
 
-With JavaScript on the form is sent in place and the redirect is a client navigation; with it off the browser posts, the action runs the same, and the redirect is a page load. The redirect is what makes a reload of the thank-you page harmless; the id is what makes a second click, or a retry after a dropped connection, harmless. The trap goes along to the api as it came: the page does not decide what a bot is, because a bot can post to `/api/contact` without the page.
+With JavaScript on the form is sent in place and the redirect is a client navigation; with it off the browser posts, the action runs the same, and the redirect is a page load. The redirect is what makes a reload of the thank-you page harmless; the id is what makes a second click, or a retry after a dropped connection, harmless. The trap goes along to the api as it came: the page does not decide what a bot is, because a bot can post to `/api/contact` without the page. The api looks at it after the other fields, so a bot gets the answer a person with the same fields gets - a `422` for a wrong one - and cannot find the trap by comparing answers.
 
 **The route.** Everything a message has to be is checked here, where a client that skips the page meets it too:
 
@@ -302,16 +303,18 @@ func ascii(s string) bool {
 func (m ContactMessage) Validate() error {
 	bad := borgo.Invalid{}
 	name := strings.TrimSpace(m.Name)
-	// a line break in a name would be a header of its own in the letter
-	if name == "" || utf8.RuneCountInString(name) > 100 || hasControl(name, "") {
+	// a line break would be a header of its own in the letter, and an encoded
+	// word is read back by a mail client as text of the visitor's choosing
+	if name == "" || utf8.RuneCountInString(name) > 100 || hasControl(name, "") || strings.Contains(name, "=?") {
 		bad["name"] = "your name, on one line, up to 100 characters"
 	}
 	email := strings.TrimSpace(m.Email)
-	if a, err := mail.ParseAddress(email); err != nil || a.Name != "" || a.Address != email || len(email) > 254 || !ascii(email) {
+	if a, err := mail.ParseAddress(email); err != nil || a.Name != "" || a.Address != email || len(email) > 254 || !ascii(email) || strings.Contains(email, "=?") {
 		bad["email"] = "an address we can answer, like name@example.com"
 	}
 	message := strings.TrimSpace(m.Message)
-	if message == "" || utf8.RuneCountInString(message) > 5000 || hasControl(message, "\r\n\t") {
+	// a line break counted once, as the browser's maxlength counts it
+	if message == "" || utf8.RuneCountInString(message)-strings.Count(message, "\r\n") > 5000 || hasControl(message, "\r\n\t") {
 		bad["message"] = "a message, up to 5000 characters"
 	}
 	if !submissionShape.MatchString(m.Submission) {
@@ -340,13 +343,14 @@ func sendContact(w http.ResponseWriter, r *http.Request) {
 		borgo.BindError(w, err)
 		return
 	}
-	// before the validation: a bot is answered as a person is, and learns nothing
-	if m.Website != "" {
-		w.WriteHeader(http.StatusAccepted)
-		return
-	}
 	if err := m.Validate(); err != nil {
 		borgo.BindError(w, err)
+		return
+	}
+	// after the validation: a bot is answered as a person with the same fields
+	// is, so the answer does not point at the trap
+	if m.Website != "" {
+		w.WriteHeader(http.StatusAccepted)
 		return
 	}
 	payload, err := json.Marshal(contactLetter{strings.TrimSpace(m.Name), strings.TrimSpace(m.Email), strings.TrimSpace(m.Message)})
@@ -367,7 +371,7 @@ func init() {
 }
 ```
 
-**The letter.** Built by hand, because every header of it is a place a visitor's text could become a header of its own. The rules: the envelope - who it is from, who it goes to - is the site's alone, so the form cannot be used to send mail to anybody else; the visitor's address is in `Reply-To`, so answering is one click; no header value carries a control character, checked again here whatever the route let through; and what is not ASCII is encoded, which also keeps a long name inside the 998 characters a line may have.
+**The letter.** Built by hand, because every header of it is a place a visitor's text could become a header of its own. The rules: the envelope - who it is from, who it goes to - is the site's alone, so the form cannot be used to send mail to anybody else; the visitor's address is in `Reply-To`, so answering is one click; no header value carries a control character or an encoded word (`=?…?=`, which a mail client decodes into whatever it spells, a line break included), checked again here whatever the route let through; and what is not ASCII is encoded, which also keeps a long name inside the 998 characters a line may have.
 
 ```go
 // smtpMailer sends through one mail server over STARTTLS. From and To are
@@ -382,6 +386,9 @@ func headerSafe(values ...string) error {
 	for _, v := range values {
 		if strings.ContainsFunc(v, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
 			return fmt.Errorf("a header would carry a control character: %q", v)
+		}
+		if strings.Contains(v, "=?") {
+			return fmt.Errorf("a header would carry an encoded word of the visitor's: %q", v)
 		}
 	}
 	return nil
@@ -539,12 +546,12 @@ What to know about it:
 
 - **Port 587 with STARTTLS, which is required.** Without it the letter is refused before anything is sent, so a password never crosses the network in the clear and neither does the message; a certificate that does not verify for `SMTP_HOST` is refused the same way. The example app lets a mail server on loopback off this rule, for its tests. Port 465, TLS from the first byte, is `tls.Dial` in place of the dialer and no `StartTLS`.
 - **Not an open relay.** The recipient is `CONTACT_TO` and the sender `CONTACT_FROM`, whatever the form says; the visitor's address appears in `Reply-To` and in the body, and the route has refused it if it was not one address alone. Sending *as* the visitor - their address in `From` - is what an open relay looks like, and the receiving server's DMARC check would put it in spam besides.
-- **A line break is never a header.** The route refuses a control character in the name and the address, and `contactMail` refuses one again in every header value it writes, so a hole in one is not a hole. The body is quoted-printable, so nothing in a message can end the letter early either.
+- **A line break is never a header.** The route refuses a control character or an encoded word in the name and the address, and `contactMail` refuses both again in every header value it writes, so a hole in one is not a hole. Nothing in a message ends the letter early either: a line that is a lone dot is sent doubled by `net/smtp`, as SMTP requires, and read back as one.
 - **Once per form, at least once per letter.** The key, `contact-<the form's id>`, makes a resent form the same job: [`Enqueue`](jobs.md#enqueue-with-the-change-that-causes-it) writes nothing the second time. A run that dies after the mail server took the letter and before the job was marked done sends it again on the retry; the `Message-ID` is the job's key, which is what a mail client that drops duplicates reads.
 - **What gets through the trap.** The hidden field stops the bots that fill every field they find. The limit, five an hour per address (an IPv6 address counted by its /64), is what is left for the rest, and it counts the bots the trap caught too. A determined sender with many addresses gets five letters an hour from each: for that, a challenge - a proof-of-work or a provider's captcha checked in `sendContact` - goes before `Enqueue`. The limit is per instance: [more than one](more-than-one-instance.md#limits-counted-in-memory). `borgo.Limit` costs the route its generated types, which this route does not miss: its one caller is the action.
 - **A browser's autofill.** Some fill a field named `website` for a visitor who saved one, and the visitor is then thanked and nothing is sent. `autoComplete="off"` keeps most of them off it; a name no form uses for anything real keeps the rest.
 
-**What is kept, and for how long.** The message is in the `borgo_jobs` row until it is sent; then the queue empties the payload and keeps the key for a week, so that the same form sent again in that time is still one letter. A letter the mail server never takes is dead after its ten attempts, two to four hours after the first, and is kept with its message for an admin to read the error and retry, a week here; seal the payload ([what a job carries](jobs.md#what-a-job-carries)) to keep it out of a backup in readable form. Nothing else is stored: no table of messages, and the limit's count of addresses is in memory and gone within the hour. What the access log keeps, with `BORGO_ACCESS_LOG=1`, is a line for the post to `/contact` with the client's address, and no field of the form. The letter itself then lives in a mailbox, for as long as you keep it: that is the retention to state on the privacy page, beside the form. The example app says under its form what happens to a message, which is the least a visitor is owed.
+**What is kept, and for how long.** The message is in the `borgo_jobs` row until it is sent; then the queue empties the payload and keeps the key for a week, so that the same form sent again in that time is still one letter. A letter the mail server never takes is dead after its ten attempts, two to four hours after the first, and is kept with its message for an admin to read the error and retry, a week here; seal the payload ([what a job carries](jobs.md#what-a-job-carries)) to keep it out of a backup in readable form. Nothing else is stored: no table of messages, and the limit's count of addresses is kept in the process's memory, never written down, and gone when it restarts - not when the hour is over: `borgo.Limit` forgets an address it has seen only when its book of 50,000 is full. What the access log keeps, with `BORGO_ACCESS_LOG=1`, is a line for the post to `/contact`, or to `/api/contact` from a client that skips the page, with the client's address, and no field of the form. The letter itself then lives in a mailbox, for as long as you keep it: that is the retention to state on the privacy page, beside the form. The example app says under its form what happens to a message, which is the least a visitor is owed.
 
 ## A route another origin may call
 

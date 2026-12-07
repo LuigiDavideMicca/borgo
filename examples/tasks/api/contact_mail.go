@@ -50,12 +50,15 @@ func (m smtpMailer) run(ctx context.Context, j jobs.Job) error {
 	return m.deliver(ctx, msg)
 }
 
-// a header value carries no line break of the visitor's; the only ones in
-// the letter's head are the folds written here
+// a header value carries no line break of the visitor's, written or encoded;
+// the only ones in the letter's head are the folds written here
 func headerSafe(values ...string) error {
 	for _, v := range values {
 		if strings.ContainsFunc(v, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
 			return fmt.Errorf("a header would carry a control character: %q", v)
+		}
+		if strings.Contains(v, "=?") {
+			return fmt.Errorf("a header would carry an encoded word of the visitor's: %q", v)
 		}
 	}
 	return nil

@@ -31,7 +31,7 @@ const (
 
 func TestContactMailHeadersHoldWhatTheVisitorWrote(t *testing.T) {
 	// four bytes a letter, each written =XX: past 998 on one line unless folded
-	name := "Zoë " + strings.Repeat(string(rune(0x1F600)), 250) + ` "quoted" <angle> ?= =?`
+	name := "Zoë " + strings.Repeat(string(rune(0x1F600)), 250) + ` "quoted" <angle> ?`
 	raw, err := contactMail(siteFrom, siteTo, "contact-"+testSubmission, contactLetter{Name: name, Email: "zoe@example.org", Message: "line one\n.\nline three é"}, time.Unix(0, 0))
 	if err != nil {
 		t.Fatal(err)
@@ -68,6 +68,7 @@ func TestContactMailRefusesALineBreakInAHeader(t *testing.T) {
 		{Name: "Ada\nBcc: victim@example.net", Email: "ada@example.com", Message: "x"},
 		{Name: "Ada", Email: "ada@example.com\r\nBcc: victim@example.net", Message: "x"},
 		{Name: "Ada\x00", Email: "ada@example.com", Message: "x"},
+		{Name: "=?utf-8?q?x=0D=0ABcc:_victim@example.net?=", Email: "ada@example.com", Message: "x"},
 	} {
 		if raw, err := contactMail(siteFrom, siteTo, "contact-k", l, time.Now()); err == nil {
 			t.Fatalf("%q was written:\n%s", l.Name+" "+l.Email, raw)

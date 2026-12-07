@@ -20,6 +20,7 @@ export async function action({ request, api }: ActionContext): Promise<Sent | Re
   } catch (error) {
     if (!(error instanceof ApiError)) throw error;
     if (error.status === 422) return { fields: error.fields(), values };
+    if (error.status === 413) return { error: "The message is too long to send.", values };
     if (error.status === 429) return { error: "Too many messages from your address: try again in an hour.", values };
     if (error.status === 503) return { error: "The contact form is not set up on this server.", values };
     return { error: "The message was not sent: try again in a moment.", values };
@@ -75,7 +76,7 @@ export default function Contact({ submission, sent, actionData }: { submission: 
           {actionData?.error ?? fields.submission}
         </p>
       )}
-      <p>What you write is sent to us by mail and kept by the server only until it has been sent.</p>
+      <p>What you write is sent to us by mail. The server keeps it until it has been sent, and for a week if it could not be.</p>
     </main>
   );
 }

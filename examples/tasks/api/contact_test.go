@@ -68,16 +68,35 @@ func TestContactEnqueuesOneLetterUnderTheSubmission(t *testing.T) {
 func TestContactTrapIsAnsweredAsAPersonAndSendsNothing(t *testing.T) {
 	got := withOutbox(t, nil)
 	for _, m := range []map[string]string{
-		{"name": "Ada", "email": "ada@example.com", "message": "hi", "website": "http://spam.example", "submission": testSubmission},
-		// a bot's other fields are not looked at: no 422 tells it what a person would fix
-		{"name": "", "email": "nope", "message": "", "website": "x", "submission": ""},
+		{"name": "Ada", "email": "ada@example.com", "message": "hi", "submission": testSubmission},
+		{"name": "", "email": "nope", "message": "", "submission": ""},
 	} {
-		if w := postContact(t, SendContact, "192.0.2.2", m); w.Code != http.StatusAccepted {
-			t.Fatalf("trap answered %d: %s", w.Code, w.Body)
+		person := postContact(t, SendContact, "192.0.2.2", m)
+		m["website"] = "http://spam.example"
+		bot := postContact(t, SendContact, "192.0.2.2", m)
+		// the same fields get the same answer, trap or not: the answer does not point at it
+		if bot.Code != person.Code || bot.Body.String() != person.Body.String() {
+			t.Fatalf("a person got %d %s, the bot %d %s", person.Code, person.Body, bot.Code, bot.Body)
 		}
 	}
-	if len(*got) != 0 {
-		t.Fatalf("the trap enqueued %+v", *got)
+	if len(*got) != 1 {
+		t.Fatalf("enqueued %+v: the person's letter alone", *got)
+	}
+}
+
+func TestContactMessageCountsALineBreakOnce(t *testing.T) {
+	got := withOutbox(t, nil)
+	m := goodMessage()
+	m["message"] = strings.Repeat("ab\r\n", 1600) + "end"
+	if w := postContact(t, SendContact, "192.0.2.6", m); w.Code != http.StatusAccepted {
+		t.Fatalf("4803 characters as the browser counts them: %d %s", w.Code, w.Body)
+	}
+	m["message"] = strings.Repeat("abc\r\n", 1300)
+	if w := postContact(t, SendContact, "192.0.2.6", m); w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("5200 characters: %d", w.Code)
+	}
+	if len(*got) != 1 {
+		t.Fatalf("enqueued %d", len(*got))
 	}
 }
 
@@ -90,8 +109,8 @@ func TestContactRefusesWhatWouldBreakTheLetter(t *testing.T) {
 		"submission": {"submission": "short"},
 	}
 	more := map[string][]string{
-		"name":    {"", "Ada\nBcc: x@example.net", "Ada\x00", strings.Repeat("a", 101)},
-		"email":   {"Ada <ada@example.com>", "ada@example.com, eve@example.net", "àda@example.com", "ada", "<ada@example.com>"},
+		"name":    {"", "Ada\nBcc: x@example.net", "Ada\x00", strings.Repeat("a", 101), "=?utf-8?q?x=0D=0ABcc:_evil@example.net?="},
+		"email":   {"Ada <ada@example.com>", "ada@example.com, eve@example.net", "àda@example.com", "ada", "<ada@example.com>", "=?utf-8?q?evil?=@example.com"},
 		"message": {"", "hi\x1b[31m", strings.Repeat("a", 5001)},
 	}
 	for field, values := range more {
