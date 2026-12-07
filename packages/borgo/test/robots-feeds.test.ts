@@ -1,4 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { writeSiteFiles } from "../src/export";
 import { defineFeeds, type FeedDeclaration, type FeedItem } from "../src/feeds";
 import { defineI18n, localizeHead } from "../src/i18n";
 import { pagePayload } from "../src/i18n-server";
@@ -286,6 +290,78 @@ describe("a feed per language", () => {
       { pattern: "/en/feed.xml", module: { revalidate: 600, tags: ["posts"] } },
       { pattern: "/it/feed.xml", module: { revalidate: 600, tags: ["posts"] } },
     ]);
+  });
+});
+
+describe("borgo export writes them", () => {
+  const i18n = defineI18n({ languages: ["en", "it"], origin: "https://example.com" });
+  const routes = [
+    { pattern: "/" },
+    { pattern: "/en/about", i18n: { lang: "en", key: "/about" }, fixed: { lang: "en" } },
+    { pattern: "/it/about", i18n: { lang: "it", key: "/about" }, fixed: { lang: "it" } },
+    { pattern: "/en/blog/:slug", i18n: { lang: "en", key: "/blog/[slug]" }, fixed: { lang: "en" } },
+    { pattern: "/it/blog/:slug", i18n: { lang: "it", key: "/blog/[slug]" }, fixed: { lang: "it" } },
+  ];
+  const files = (more: Partial<SiteFiles> = {}): SiteFiles => ({
+    routes,
+    i18n,
+    sitemap: defineSitemap({ entries: () => [{ path: "/blog/a" }] }),
+    robots: defineRobots({ rules: { allow: "/" } }),
+    feeds: defineFeeds({ feeds: [feed({ path: "/[lang]/feed.xml" })] }),
+    ...more,
+  });
+  const dirs: string[] = [];
+  afterAll(() => {
+    for (const d of dirs) rmSync(d, { recursive: true, force: true });
+  });
+  const scratch = () => {
+    const d = mkdtempSync(join(tmpdir(), "borgo-site-files-"));
+    dirs.push(d);
+    return d;
+  };
+
+  test("the files at their addresses, and an address without a page left out of the sitemap and of the alternates, said", async () => {
+    const dir = scratch();
+    const exported = new Set(["/", "/en/about", "/it/about", "/en/blog/a"]);
+    const { written, skipped } = await writeSiteFiles(dir, files(), context, exported, () => null);
+    expect(written.map((w) => w.path)).toEqual(["/robots.txt", "/sitemap.xml", "/en/feed.xml", "/it/feed.xml"]);
+    expect(skipped).toEqual([{ pattern: "/sitemap.xml", reason: "leaves out /it/blog/a: this export has no page there" }]);
+    const urls = children(parseXml(readFileSync(join(dir, "sitemap.xml"), "utf8")), "url");
+    expect(urls.map((u) => child(u, "loc")!.text)).toEqual([
+      "https://example.com/",
+      "https://example.com/en/about",
+      "https://example.com/it/about",
+      "https://example.com/en/blog/a",
+    ]);
+    expect(children(urls[1]!, "xhtml:link")).toHaveLength(3);
+    expect(children(urls[3]!, "xhtml:link")).toHaveLength(0);
+    expect(readFileSync(join(dir, "robots.txt"), "utf8")).toContain("Sitemap: https://example.com/sitemap.xml");
+    expect(parseXml(readFileSync(join(dir, "it", "feed.xml"), "utf8")).name).toBe("rss");
+  });
+
+  test("a sitemap over one file's limits is written as an index and its parts", async () => {
+    const dir = scratch();
+    const many = Array.from({ length: 50_001 }, (_, i) => ({ path: `/p${i}` }));
+    const exported = new Set(many.map((m) => m.path));
+    const { written } = await writeSiteFiles(
+      dir,
+      { routes: [{ pattern: "/:slug" }], sitemap: defineSitemap({ origin: "https://example.com", entries: () => many }) },
+      context,
+      exported,
+      () => null,
+    );
+    expect(written.map((w) => w.path)).toEqual(["/sitemap.xml", "/sitemaps/1.xml", "/sitemaps/2.xml"]);
+    expect(children(parseXml(readFileSync(join(dir, "sitemap.xml"), "utf8")), "sitemap").map((s) => child(s, "loc")!.text)).toEqual([
+      "https://example.com/sitemaps/1.xml",
+      "https://example.com/sitemaps/2.xml",
+    ]);
+  });
+
+  test("a file middleware.ts guards is skipped, as a guarded page is", async () => {
+    const dir = scratch();
+    const { written, skipped } = await writeSiteFiles(dir, files({ sitemap: null, feeds: null }), context, new Set(), (p) => (p === "/robots.txt" ? "guarded" : null));
+    expect(written).toEqual([]);
+    expect(skipped).toEqual([{ pattern: "/robots.txt", reason: "guarded" }]);
   });
 });
 
