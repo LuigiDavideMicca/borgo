@@ -1,5 +1,7 @@
 # Changelog
 
+From 1.3.0 on, create-borgo is released with borgo-framework, at the same version, and what changes in it is written in [borgo-framework's changelog](https://github.com/LuigiDavideMicca/borgo/blob/main/packages/borgo/CHANGELOG.md).
+
 ## [1.2.0](https://github.com/LuigiDavideMicca/borgo/compare/create-borgo-v1.1.0...create-borgo-v1.2.0) (2026-12-06)
 
 

@@ -1,4 +1,3 @@
 {
-  "packages/borgo": "1.2.0",
-  "packages/create-borgo": "1.2.0"
+  ".": "1.2.0"
 }
