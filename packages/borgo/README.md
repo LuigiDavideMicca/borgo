@@ -30,6 +30,7 @@ This package is the Bun/TypeScript core: SSR render service, file-based router, 
 - `borgo deploy init <caddy|nginx|systemd|compose>` — writes the deploy guide's config for the project
 - `borgo pwa init` — writes `public/manifest.webmanifest` and a working service worker
 - `borgo doctor` — diagnoses the environment, one actionable fix per failing check
+- `borgo i18n check` — compares every language's `messages/<lang>.json` with the default language's, and exits 1 on a difference
 - `borgo font add <family>` — downloads a font from Fontsource into the app, with its licence, and declares it in `fonts.ts`; `search`, `list` and `remove` beside it
 
 `deploy init` and `pwa init` never overwrite a file that already exists; pass `--force` when you want them to.
