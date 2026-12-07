@@ -442,7 +442,8 @@ const canonical = (declarations: FontDeclaration[]): string =>
 // the line that says what broke, out of a child's stack dump
 const firstLine = (error: unknown) => {
   const lines = (error as Error).message.split("\n");
-  return (lines.find((l) => l.startsWith("error: ")) ?? lines[0]!).replace(/^error: /, "");
+  const said = lines.find((l) => l.startsWith("error: "));
+  return said ? said.replace(/^error: /, "") : lines.map((l) => l.trim()).filter(Boolean).slice(0, 2).join(" ");
 };
 
 const decodeUtf8 = (bytes: Uint8Array): string | null => {

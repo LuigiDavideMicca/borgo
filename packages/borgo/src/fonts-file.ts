@@ -26,13 +26,22 @@ export function exportNameFor(id: string): string {
   return camel;
 }
 
-const parses = (text: string): boolean => {
+// the code as the transpiler prints it: comments, spacing and semicolons the parser inferred made one form
+const printed = (text: string): string | null => {
   try {
-    new Bun.Transpiler({ loader: "ts" }).transformSync(text);
-    return true;
+    return new Bun.Transpiler({ loader: "ts" }).transformSync(text);
   } catch {
-    return false;
+    return null;
   }
+};
+
+const parses = (text: string): boolean => printed(text) !== null;
+
+// names the text and the modules around it can reach other than by plain identifier
+const reachesAround = (text: string): string | null => {
+  if (/\bexport\s*\*/.test(codeOnly(text))) return "fonts.ts re-exports another module with export *, whose names a declaration of its own can shadow";
+  if (/\b(?:from|import)\s*\(?\s*["'](?:\.\/|@\/)fonts(?:\.ts)?["']/.test(text)) return "fonts.ts imports itself";
+  return null;
 };
 
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -72,6 +81,8 @@ export function addDeclaration(text: string | null, name: string, family: string
   if (usesName(text, name)) {
     return { ok: false, reason: `fonts.ts already has a ${name} - give the export another name with --name` };
   }
+  const around = reachesAround(text);
+  if (around) return { ok: false, reason: around };
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
   let head = text;
   const bom = text.startsWith(BOM) ? BOM : "";
@@ -114,7 +125,13 @@ const BOM = String.fromCharCode(0xfeff);
 // on codeOnly's output, where every string is its quotes around blanks
 const IMPORT_STATEMENT = /\bimport\s+(?:type\s+)?(?:(?:[A-Za-z_$][\w$]*\s*,\s*)?(?:\{[^}]*\}|\*\s*as\s+[A-Za-z_$][\w$]*)|[A-Za-z_$][\w$]*)\s*from\s*(["'])\s*\1\s*;?|\bimport\s*(["'])\s*\2\s*;?/g;
 
-const usesName = (text: string, name: string) => new RegExp(`(?<![\\w$])${escapeRegExp(name)}(?![\\w$])`).test(codeOnly(text));
+// inter is inter to the parser: escapes in identifiers decoded first
+const unescaped = (text: string) =>
+  text.replace(new RegExp(`${BACKSLASH}${BACKSLASH}u(?:\\{([0-9a-fA-F]{1,6})\\}|([0-9a-fA-F]{4}))`, "g"), (_, a: string | undefined, b: string | undefined) =>
+    String.fromCodePoint(Math.min(parseInt(a ?? b!, 16), 0x10ffff)),
+  );
+
+const usesName = (text: string, name: string) => new RegExp(`(?<![\\w$])${escapeRegExp(name)}(?![\\w$])`).test(codeOnly(unescaped(text)));
 
 // the end of the call that opens at `open`, skipping strings and comments; -1
 // where the text has what this scanner does not read: a template literal
@@ -154,13 +171,13 @@ export type Removal = { ok: true; text: string; name: string; empty: boolean } |
 const START = /^(?:\/\/[^\n]*\n)?export\s+const\s+([A-Za-z_$][\w$]*)\s*=\s*defineFont\s*\(/gm;
 const FAMILY = /\bfamily\s*:\s*(["'])((?:(?!\1)[^\\\n])*)\1/g;
 // the comment declarationSource writes, and no comment of the user's that happens to name Fontsource
-const OWN_COMMENT = /^\/\/ .+ from Fontsource \(@fontsource(?:-variable)?\/[a-z0-9-]+\), [^:\n]+: \S+\/LICENSE\.txt\r?$/;
+const OWN_COMMENT = /^\/\/ .+ from Fontsource \(@fontsource(?:-variable)?\/[a-z0-9-]+\), [^:\r\n\p{Zl}\p{Zp}]+: \S+\/LICENSE\.txt\r?$/u;
 
 // The text with the declaration cut out, for the caller to check by reading it
 // as the build would: this scanner does not know every corner of the language
 export function removeDeclaration(text: string, family: string): Removal {
   if (!parses(text)) return { ok: false, reason: "fonts.ts does not parse as it is" };
-  const found: { start: number; end: number; name: string; families: string[] }[] = [];
+  const found: { start: number; declStart: number; end: number; name: string; families: string[] }[] = [];
   for (const m of text.matchAll(START)) {
     const open = m.index! + m[0].length - 1;
     const close = closingParen(text, open);
@@ -172,7 +189,7 @@ export function removeDeclaration(text: string, family: string): Removal {
     if (text[end] === "\n") end++;
     const body = text.slice(open, close + 1);
     const families = [...body.matchAll(FAMILY)].map((f) => f[2]!);
-    found.push({ start: m.index!, end, name: m[1]!, families });
+    found.push({ start: m.index!, declStart: m.index! + m[0].search(/export\s+const/), end, name: m[1]!, families });
   }
   const mine = found.filter((f) => f.families.some((name) => name.toLowerCase() === family.toLowerCase()));
   if (mine.length !== 1 || mine[0]!.families.length !== 1) {
@@ -199,12 +216,16 @@ export function removeDeclaration(text: string, family: string): Removal {
   }
   const byHand = { ok: false as const, reason: `borgo cannot take ${family} out of fonts.ts for certain - take it out by hand` };
   if (!parses(next)) return { ok: false, reason: "fonts.ts would not parse with the declaration taken out - take it out by hand" };
-  // the cut is one whole statement: a scan thrown off by a regex literal ends inside one
-  if (!parses(text.slice(block.start, block.end))) return byHand;
-  // a line without a semicolon before the cut joins the code after it when that starts like this
-  const tail = codeOnly(left).trimEnd();
-  const head = codeOnly(right).trimStart();
-  if (tail && !tail.endsWith(";") && /^[[(`+\-/*,.?]/.test(head)) return byHand;
+  const around = reachesAround(text);
+  if (around) return { ok: false, reason: `${around} - take ${family} out by hand` };
+  // what the parser makes of it, not what this scanner made of it: the cut is the
+  // declaration and nothing else, it falls where statements meet, and closing the
+  // gap joins no statement to another, as a line without a semicolon would
+  const cut = text.slice(start, block.end);
+  const declaration = printed(text.slice(block.declStart, block.end));
+  if (declaration === null || printed(cut) !== declaration) return byHand;
+  if (printed(text) !== printed(`${left}\n;\n${cut}\n;\n${right}`)) return byHand;
+  if (printed(next) !== printed(`${left}\n;\n${right}`)) return byHand;
   // whole import statements only: a pattern that runs to the next ; swallows code written without them
   const rest = codeOnly(next.replace(BOM, ""))
     .replace(IMPORT_STATEMENT, "")

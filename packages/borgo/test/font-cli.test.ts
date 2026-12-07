@@ -222,6 +222,14 @@ describe("removeDeclaration", () => {
     ["broken", `${IMPORT}${BLOCK}export const x = (`, "Inter", /does not parse/],
     ["one of two in a declaration", `${IMPORT}export const two = defineFont({ family: "Inter", src: [{ path: "fonts/i.woff2" }], ...{ family: "Roboto" } });\n`, "Inter", /cannot find the declaration of Inter whole/],
     ["declared beside another const", `${IMPORT}export const sans = defineFont({ family: "Inter", src: [{ path: "fonts/i.woff2" }] }), weights = [400];\n`, "Inter", /would not parse with the declaration taken out/],
+    ["with code hidden in a comment that looks like borgo's", `${IMPORT}// Inter 5.2.5 from Fontsource (@fontsource/inter), OFL-1.1${String.fromCharCode(13)}export const brand = "#f00";${String.fromCharCode(13)}// x: fonts/inter/LICENSE.txt\nexport const sans = defineFont({ family: "Inter", src: [{ path: "fonts/i.woff2" }] });\n`, "Inter", /cannot take Inter out of fonts.ts for certain/],
+    ["after a line whose // is inside a template literal", `import { defineFont } from "borgo-framework"\nexport const script = () => ${String.fromCharCode(96)}window.x = 1; // set${String.fromCharCode(96)}\nexport const sans = defineFont({ family: "Inter", src: [{ path: "fonts/i.woff2" }] })\n(() => { (globalThis as any).ready = true })()\n`, "Inter", /cannot take Inter out of fonts.ts for certain/],
+    ["before a type assertion", `import { defineFont } from "borgo-framework"\nexport const n = 1\nexport const sans = defineFont({ family: "Inter", src: [{ path: "fonts/i.woff2" }] })\n<Object>Object\n`, "Inter", /cannot take Inter out of fonts.ts for certain/],
+    ["followed by code the declaration's value runs into", `${IMPORT}export const sans = defineFont({ family: "Inter", src: [{ path: "fonts/i.woff2" }] })\n[0].map(String)\n`, "Inter", /cannot take Inter out of fonts.ts for certain/],
+    ["used by an escaped name", `${IMPORT}${BLOCK}export function pick() { return ${String.fromCharCode(92)}u0069nter; }\n`, "Inter", /uses inter elsewhere/],
+    ["used by a braced escaped name", `${IMPORT}${BLOCK}export function pick() { return ${String.fromCharCode(92)}u{69}nter; }\n`, "Inter", /uses inter elsewhere/],
+    ["shadowing a star export", `${IMPORT}${BLOCK}export * from "./theme";\n`, "Inter", /export \*/],
+    ["reached through an import of fonts.ts itself", `${IMPORT}import * as self from "./fonts";\n${BLOCK}export const pick = () => self["inter"];\n`, "Inter", /imports itself/],
     ["cut through a regex literal", `${IMPORT}export const n = 10;\nexport const sans = defineFont({ family: "Inter", src: [{ path: "fonts/i.woff2", weight: /${String.fromCharCode(92)}(/.test("") ? 700 : 400 }] });\nexport const k = /${String.fromCharCode(92)})x/g;\n`, "Inter", /cannot take Inter out of fonts.ts for certain/],
   ])("leaves fonts.ts alone when the family is %s", (_, text, family, why) => {
     const removal = removeDeclaration(text, family);
@@ -781,7 +789,7 @@ describe("fonts.ts, as the build reads it", () => {
     try {
       writeFileSync(join(dir, "more.ts"), `${IMPORT}${decl("inter", "Other", "fonts/o.woff2")}`);
       const result = await fontAdd(add(), dir, origins);
-      expect(result.fontsTs).toMatchObject({ reason: "the build would not read fonts.ts as it should with the declaration added" });
+      expect(result.fontsTs).toMatchObject({ reason: expect.stringMatching(/re-exports another module with export \*/) });
       expect(readFileSync(join(dir, "fonts.ts"), "utf8")).toBe(before);
       expect(await buildReads(dir)).toEqual(["Other"]);
     } finally {
@@ -862,7 +870,7 @@ describe("fonts.ts, as the build reads it", () => {
   const U2028 = String.fromCharCode(0x2028);
   test.each([
     ["code after a line separator in a comment", `${IMPORT}${decl("inter", "Inter", "fonts/inter/a.woff2")}// brand colours${U2028}export const brand = "#f00";\n`, /only font, and fonts.ts has other code/],
-    ["code after a comment ended by a lone cr", `${IMPORT}// my helpers\rexport const brand = "#f00";\n${decl("inter", "Inter", "fonts/inter/a.woff2")}`, /only font, and fonts.ts has other code/],
+    ["code after a comment ended by a lone cr", `${IMPORT}// my helpers\rexport const brand = "#f00";\n${decl("inter", "Inter", "fonts/inter/a.woff2")}`, /only font, and fonts.ts has other code|cannot take Inter out/],
   ])("the last font is not taken out with %s", async (_, before, why) => {
     const dir = appWith(before, ["fonts/inter/a.woff2"]);
     try {
