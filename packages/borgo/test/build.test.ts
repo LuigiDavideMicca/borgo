@@ -2852,12 +2852,10 @@ describe("bundleSources", () => {
   });
 });
 
-// MEASURED: `import logo from "./logo.png"` makes the bundler emit and copy
-// public/assets/logo-<hash>.png and rewrite the reference to "./logo-<hash>.png"
-// - a document-relative url, so from /tasks/42 the browser asks for
-// /tasks/logo-<hash>.png and gets 404, and from / it asks for /logo-<hash>.png
-// and gets 404 too. The file only ever exists under /assets/. An imported
-// stylesheet is worse: it is emitted and nothing links it at all.
+// `import font from "./inter.woff2"` makes the bundler copy public/assets/inter-<hash>.woff2
+// and rewrite the reference to the document-relative "./inter-<hash>.woff2": a 404
+// from every page. An imported stylesheet is emitted and linked by nothing. An image
+// never gets here since 1.3: the images/ plugin takes every image import first.
 describe("bundledAssetNames", () => {
   test("only what the bundler emitted for an import, by name", () => {
     expect(
