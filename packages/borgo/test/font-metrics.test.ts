@@ -56,14 +56,15 @@ const base128 = (n: number): number[] => {
 
 // a woff2 written here, so the branches no real file in the fixtures takes are
 // taken: a transformed hmtx, and a tag spelled out instead of indexed
-function woff2(tables: Map<string, Uint8Array>, options: { transformHmtx?: boolean; spellOut?: string; sfntSize?: number; flavor?: string } = {}) {
-  const KNOWN: Record<string, number> = { cmap: 0, head: 1, hhea: 2, hmtx: 3, maxp: 4, "OS/2": 6 };
+function woff2(tables: Map<string, Uint8Array>, options: { transformHmtx?: boolean; spellOut?: string; sfntSize?: number; flavor?: string; tail?: Uint8Array } = {}) {
+  const KNOWN: Record<string, number> = { cmap: 0, head: 1, hhea: 2, hmtx: 3, maxp: 4, "OS/2": 6, glyf: 10, loca: 11 };
   const numberOfHMetrics = new DataView(tables.get("hhea")!.buffer).getUint16(34);
   const directory: number[] = [];
   const stream: Uint8Array[] = [];
   for (const [tag, data] of tables) {
     let body = data;
-    let version = 0;
+    // glyf and loca as they are: version 3 is their null transform
+    let version = tag === "glyf" || tag === "loca" ? 3 : 0;
     if (tag === "hmtx" && options.transformHmtx) {
       const v = new DataView(data.buffer, data.byteOffset, data.byteLength);
       body = new Uint8Array(1 + numberOfHMetrics * 2);
@@ -77,10 +78,10 @@ function woff2(tables: Map<string, Uint8Array>, options: { transformHmtx?: boole
     directory.push(index | (version << 6));
     if (index === 63) directory.push(...[...tag].map((c) => c.charCodeAt(0)));
     directory.push(...base128(data.length));
-    if (version !== 0) directory.push(...base128(body.length));
+    if (version === 1) directory.push(...base128(body.length));
     stream.push(body);
   }
-  const joined = Buffer.concat(stream);
+  const joined = Buffer.concat([...stream, options.tail ?? new Uint8Array(0)]);
   const compressed = brotliCompressSync(joined);
   const header = new Uint8Array(48);
   const h = new DataView(header.buffer);
@@ -89,7 +90,9 @@ function woff2(tables: Map<string, Uint8Array>, options: { transformHmtx?: boole
   h.setUint16(12, stream.length);
   h.setUint32(16, options.sfntSize ?? joined.length);
   h.setUint32(20, compressed.length);
-  return new Uint8Array(Buffer.concat([header, Uint8Array.from(directory), compressed]));
+  const out = new Uint8Array(Buffer.concat([header, Uint8Array.from(directory), compressed]));
+  new DataView(out.buffer).setUint32(8, out.length);
+  return out;
 }
 
 const INTER = { unitsPerEm: 2048, ascent: 1984, descent: -494, lineGap: 0 };
@@ -222,5 +225,54 @@ describe("a font that asks for more than it is", () => {
     const doubled = woffOf([{ tag: "cmap", data: cmap, original: cmap.length }, { tag: "cmap", data: cmap, original: cmap.length }]);
     expect(() => readFontMetrics(doubled)).toThrow(/names the cmap table twice/);
     expect(v.getUint16(4)).toBeGreaterThan(1);
+  });
+});
+
+describe("a font file holds the font and nothing else", () => {
+  const secret = new TextEncoder().encode("\nSESSION_SECRET=hunter2-hunter2-hunter2\n");
+  const glued = (font: Uint8Array) => new Uint8Array(Buffer.concat([font, secret]));
+
+  test("bytes appended to a font are refused, in every container", () => {
+    expect(() => readFontMetrics(glued(INTER_WOFF2))).toThrow(/bytes long/);
+    expect(() => readFontMetrics(glued(INTER_WOFF))).toThrow(/bytes long/);
+    expect(() => readFontMetrics(glued(sfnt(woffTables(INTER_WOFF))))).toThrow(/in none of its tables/);
+    // inside the compressed stream, after the last table
+    expect(() => readFontMetrics(woff2(woffTables(INTER_WOFF), { tail: secret }))).toThrow(/its tables take [0-9]+ bytes of a stream of/);
+    // the length fields rewritten to match: the bytes are still nobody's
+    for (const font of [INTER_WOFF, woff2(woffTables(INTER_WOFF))]) {
+      const out = glued(font);
+      new DataView(out.buffer).setUint32(8, out.length);
+      expect(() => readFontMetrics(out)).toThrow(/in none of its tables/);
+    }
+  });
+
+  test("bytes between two tables are refused unless they are padding", () => {
+    const tables = woffTables(INTER_WOFF);
+    const ttf = sfnt(tables);
+    const v = new DataView(ttf.buffer);
+    const count = v.getUint16(4);
+    // the first table moved four bytes on, into a file four bytes longer
+    const moved = new Uint8Array(ttf.length + 4);
+    const first = v.getUint32(12 + 8);
+    moved.set(ttf.subarray(0, first), 0);
+    moved.set(ttf.subarray(first), first + 4);
+    const m = new DataView(moved.buffer);
+    for (let i = 0; i < count; i++) m.setUint32(12 + i * 16 + 8, v.getUint32(12 + i * 16 + 8) + 4);
+    expect(readFontMetrics(moved)).toEqual(readFontMetrics(ttf));
+    moved.set(secret.subarray(0, 4), first);
+    expect(() => readFontMetrics(moved)).toThrow(/byte \d+ is in none of its tables/);
+  });
+
+  test("a font without glyphs is not a font, however well its metrics read", () => {
+    for (const drop of ["maxp", "glyf", "loca"]) {
+      const tables = woffTables(INTER_WOFF);
+      tables.delete(drop);
+      expect(() => readFontMetrics(sfnt(tables)), drop).toThrow(/no glyphs/);
+    }
+    const cff = woffTables(INTER_WOFF);
+    cff.set("CFF ", cff.get("glyf")!);
+    cff.delete("glyf");
+    cff.delete("loca");
+    expect(() => readFontMetrics(sfnt(cff, 0x4f54544f))).not.toThrow();
   });
 });

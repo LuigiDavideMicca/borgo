@@ -219,6 +219,7 @@ describe("planFonts", () => {
       "fonts/dir.woff2/x": "x",
       "fonts/inter.ttf": INTER_WOFF2,
       "fonts/real.woff2": INTER_WOFF2,
+      "fonts/glued.woff2": new Uint8Array(Buffer.concat([INTER_WOFF2, Buffer.from(" SESSION_SECRET=do-not-publish-me ")])),
     });
     const linked = (name: string, target: string) => {
       try {
@@ -231,6 +232,7 @@ describe("planFonts", () => {
     try {
       const plan = (path: string) => planFonts([decl({ src: [{ path }] })], dir);
       await expect(plan("fonts/env.woff2")).rejects.toThrow(/is not a woff2 font/);
+      await expect(plan("fonts/glued.woff2")).rejects.toThrow(/"fonts\/glued\.woff2" cannot be read as a font: it says it is/);
       await expect(plan("fonts/woff-named-woff2.woff2")).rejects.toThrow(/is not a woff2 font - its bytes are woff/);
       await expect(plan("fonts/inter.ttf")).rejects.toThrow(/is not a ttf font - its bytes are woff2/);
       await expect(plan("fonts/empty.woff2")).rejects.toThrow(/0 bytes/);

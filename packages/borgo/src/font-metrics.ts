@@ -31,6 +31,9 @@ export function fontFormat(bytes: Uint8Array): FontFormat | null {
 
 type Tables = Map<string, { data: DataView; transformed: boolean }>;
 
+// where each part of the file sits, and every table the font names
+type Layout = { ranges: [number, number][]; tags: Set<string> };
+
 const WANTED = ["head", "hhea", "OS/2", "cmap", "hmtx"];
 
 const view = (bytes: Uint8Array, offset: number, length: number): DataView => {
@@ -47,36 +50,41 @@ const once = (seen: Set<string>, tag: string) => {
 const tagAt = (v: DataView, at: number) =>
   String.fromCharCode(v.getUint8(at), v.getUint8(at + 1), v.getUint8(at + 2), v.getUint8(at + 3));
 
-function sfntTables(bytes: Uint8Array): Tables {
+function sfntTables(bytes: Uint8Array, layout: Layout): Tables {
   const v = view(bytes, 0, bytes.length);
   const count = v.getUint16(4);
   const tables: Tables = new Map();
-  const seen = new Set<string>();
+  layout.ranges.push([0, 12 + count * 16]);
   for (let i = 0; i < count; i++) {
     const at = 12 + i * 16;
     const tag = tagAt(v, at);
-    once(seen, tag);
-    if (WANTED.includes(tag)) tables.set(tag, { data: view(bytes, v.getUint32(at + 8), v.getUint32(at + 12)), transformed: false });
+    once(layout.tags, tag);
+    const data = view(bytes, v.getUint32(at + 8), v.getUint32(at + 12));
+    layout.ranges.push([v.getUint32(at + 8), v.getUint32(at + 12)]);
+    if (WANTED.includes(tag)) tables.set(tag, { data, transformed: false });
   }
   return tables;
 }
 
-function woffTables(bytes: Uint8Array): Tables {
+function woffTables(bytes: Uint8Array, layout: Layout): Tables {
   const v = view(bytes, 0, bytes.length);
   if (tagAt(v, 4) === "ttcf") throw new Error("a font collection is not one font");
   const count = v.getUint16(12);
   const tables: Tables = new Map();
-  const seen = new Set<string>();
+  if (v.getUint32(8) !== bytes.length) throw new Error(`it says it is ${v.getUint32(8)} bytes long and is ${bytes.length}`);
+  layout.ranges.push([0, 44 + count * 20], [v.getUint32(24), v.getUint32(28)], [v.getUint32(36), v.getUint32(40)]);
   // bounded in total, like woff2: each table declares its own size, up to 4 GiB
   let inflated = 0;
   for (let i = 0; i < count; i++) {
     const at = 44 + i * 20;
     const tag = tagAt(v, at);
-    once(seen, tag);
-    if (!WANTED.includes(tag)) continue;
+    once(layout.tags, tag);
     const offset = v.getUint32(at + 4);
     const compressed = v.getUint32(at + 8);
     const original = v.getUint32(at + 12);
+    view(bytes, offset, compressed);
+    layout.ranges.push([offset, compressed]);
+    if (!WANTED.includes(tag)) continue;
     inflated += original;
     if (inflated > MAX_SFNT) throw new Error(`its tables declare more than ${MAX_SFNT} bytes once inflated`);
     const raw = bytes.subarray(offset, offset + compressed);
@@ -97,12 +105,14 @@ const KNOWN_TAGS = [
   "mort", "morx", "opbd", "prop", "trak", "Zapf", "Silf", "Glat", "Gloc", "Feat", "Sill",
 ];
 
-function woff2Tables(bytes: Uint8Array): Tables {
+function woff2Tables(bytes: Uint8Array, layout: Layout): Tables {
   const v = view(bytes, 0, bytes.length);
   if (tagAt(v, 4) === "ttcf") throw new Error("a font collection is not one font");
   const count = v.getUint16(12);
+  if (v.getUint32(8) !== bytes.length) throw new Error(`it says it is ${v.getUint32(8)} bytes long and is ${bytes.length}`);
   const sfntSize = v.getUint32(16);
   const compressedSize = v.getUint32(20);
+  layout.ranges.push([v.getUint32(28), v.getUint32(32)], [v.getUint32(40), v.getUint32(44)]);
   let at = 48;
   const base128 = (): number => {
     let value = 0;
@@ -116,7 +126,6 @@ function woff2Tables(bytes: Uint8Array): Tables {
     throw new Error("a table length longer than five bytes");
   };
   const entries: { tag: string; length: number; transformed: boolean }[] = [];
-  const seen = new Set<string>();
   for (let i = 0; i < count; i++) {
     const flags = v.getUint8(at++);
     const index = flags & 0x3f;
@@ -128,7 +137,7 @@ function woff2Tables(bytes: Uint8Array): Tables {
       tag = KNOWN_TAGS[index] ?? "";
       if (!tag) throw new Error(`table index ${index} names no table`);
     }
-    once(seen, tag);
+    once(layout.tags, tag);
     const version = flags >> 6;
     const original = base128();
     // glyf and loca are transformed at version 0, every other table at any version but 0
@@ -137,6 +146,7 @@ function woff2Tables(bytes: Uint8Array): Tables {
     entries.push({ tag, length, transformed });
   }
   if (sfntSize > MAX_SFNT) throw new Error(`it declares ${sfntSize} bytes once decompressed`);
+  layout.ranges.push([0, at + compressedSize]);
   const stream = new Uint8Array(
     brotliDecompressSync(view(bytes, at, compressedSize), { maxOutputLength: Math.max(sfntSize, 1) }),
   );
@@ -146,6 +156,7 @@ function woff2Tables(bytes: Uint8Array): Tables {
     if (WANTED.includes(e.tag)) tables.set(e.tag, { data: view(stream, offset, e.length), transformed: e.transformed });
     offset += e.length;
   }
+  if (offset !== stream.length) throw new Error(`its tables take ${offset} bytes of a stream of ${stream.length}`);
   return tables;
 }
 
@@ -200,10 +211,30 @@ function glyphLookup(cmap: DataView): (code: number) => number {
   };
 }
 
+// Every byte of the file is the font's: a byte that no table, header or
+// block holds is padding, and padding is zero. A font is copied whole into
+// public/assets, so a key appended to one would be served with it
+function checkLayout(bytes: Uint8Array, layout: Layout): void {
+  const covered = new Uint8Array(bytes.length);
+  for (const [offset, length] of layout.ranges) {
+    if (length === 0) continue;
+    view(bytes, offset, length);
+    covered.fill(1, offset, offset + length);
+  }
+  for (let i = 0; i < bytes.length; i++) {
+    if (!covered[i] && bytes[i] !== 0) throw new Error(`byte ${i} is in none of its tables - a font file holds the font and nothing else`);
+  }
+  const has = (tag: string) => layout.tags.has(tag);
+  if (!has("maxp") || !((has("glyf") && has("loca")) || has("CFF ") || has("CFF2"))) {
+    throw new Error("it has no glyphs: a font names maxp, and glyf and loca or CFF");
+  }
+}
+
 function readTables(bytes: Uint8Array, format: FontFormat): Tables {
-  if (format === "woff2") return woff2Tables(bytes);
-  if (format === "woff") return woffTables(bytes);
-  return sfntTables(bytes);
+  const layout: Layout = { ranges: [], tags: new Set() };
+  const tables = format === "woff2" ? woff2Tables(bytes, layout) : format === "woff" ? woffTables(bytes, layout) : sfntTables(bytes, layout);
+  checkLayout(bytes, layout);
+  return tables;
 }
 
 // null when the font cannot say: a symbol cmap, a missing letter, a table cut short
