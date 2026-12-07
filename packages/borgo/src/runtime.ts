@@ -751,9 +751,11 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
       history.pushState({ __borgo: entryKey }, "", to.pathname + to.search);
     }
     currentRoute = matched.route;
+    const arrivedAt = renderedUrl;
     renderedUrl = to.pathname + to.search;
     root.render(compose(createElement, matched.route, module, props));
     applyHead(localizeHead(resolveHead(module, props, headContext(pageLanguage())), pageLanguage()));
+    if (arrivedAt !== renderedUrl) noteView(to);
     afterRender(() => {
       if (seq !== navSeq) return;
       if (!samePage) scrollTo(0, 0);

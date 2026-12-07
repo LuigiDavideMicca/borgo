@@ -172,6 +172,25 @@ test("a link to a page that ships no javascript is a page load", async ({ page }
   expect(await recordOf(await load)).toMatchObject({ kind: "document", path: "/about", status: 200 });
 });
 
+// a form sent in place whose action answers with data, at another page's
+// address: that page is now on screen there, and is a view
+test("a form that answers with another page in place is a view", async ({ page }) => {
+  await page.goto(base + "/slow");
+  await page.waitForTimeout(300);
+  const action = asked(page, (u, m) => m === "POST" && u.pathname === "/contact");
+  const viewed = asked(page, (u) => u.pathname === "/contact" && query(u, "__borgo") === "view");
+  await page.evaluate(() => {
+    const token = document.cookie.split("; ").find((c) => c.startsWith("__borgo_csrf="))?.split("=")[1] ?? "";
+    const form = Object.assign(document.createElement("form"), { method: "post", action: "/contact" });
+    form.innerHTML = `<input type="hidden" name="__borgo_csrf" value="${token}"><input name="name" value=""><button>send</button>`;
+    document.querySelector("main")!.append(form);
+    form.querySelector("button")!.click();
+  });
+  expect(await recordOf(await action)).toMatchObject({ kind: "action", path: "/contact", status: 200 });
+  await expect(page).toHaveURL(base + "/contact");
+  expect(await recordOf(await viewed)).toMatchObject({ kind: "view", path: "/contact", status: 204 });
+});
+
 test("the api, a probe and a redirect", async ({ request }) => {
   const api = await request.get(base + "/api/tasks");
   expect(await recordOf(api)).toMatchObject({ kind: "api", path: "/api/tasks", status: 200 });
@@ -198,7 +217,7 @@ test("the recipe counts each page that came on screen, once", async () => {
       const [, path, , n] = row.split("\t");
       perPage[path] = (perPage[path] ?? 0) + Number(n);
     }
-    expect(perPage).toEqual({ "/": 2, "/slow": 3, "/hydration": 1, "/about": 1 });
+    expect(perPage).toEqual({ "/": 2, "/slow": 4, "/hydration": 1, "/about": 1, "/contact": 1 });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
