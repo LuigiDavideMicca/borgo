@@ -167,7 +167,7 @@ async function encodeImage(encoder: Encoder, path: string, bytes: Uint8Array, at
   const kind = KINDS[ext]!.kind;
   const size = orientedSize(meta);
   const fallback = fallbackKind(kind, meta.hasAlpha ?? false);
-  const kinds: Kind[] = fallback === "webp" ? ["avif", "webp"] : ["avif", "webp", fallback];
+  const kinds: Kind[] = ["avif", "webp", fallback];
   const widths = variantWidths(size.width);
   const slug = slugOf(basename(path, extname(path)));
   const files: { name: string; bytes: Uint8Array }[] = [];
