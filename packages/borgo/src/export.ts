@@ -9,7 +9,13 @@ import { CSRF_FIELD } from "./index";
 import { CSRF_COOKIE } from "./internal";
 import { resolvePageMiddleware, type PageGuard } from "./page-middleware";
 import { staticHostRedirects, type CompiledRedirect } from "./redirects";
-import { matchRoute, type PrerenderParams, type Route } from "./router";
+import { ROBOTS_PATH, SITEMAP_PART_PATTERN, SITEMAP_PATH, siteFilePaths, siteFileRoutes, siteOrigin, sitemapUrls, type SiteFiles } from "./metadata-routes";
+import { encodePath, sitemapFiles } from "./metadata-xml";
+import type { Feeds } from "./feeds";
+import type { I18n } from "./i18n";
+import type { Robots } from "./robots";
+import type { Sitemap, SitemapContext } from "./sitemap";
+import { canonicalPath, matchRoute, type PrerenderParams, type Route } from "./router";
 import { freePorts, frontTopology, goBinName, INTERNAL_KEY_HEADER, renderEnv, runBorgogen, withoutRenderEnv } from "./util";
 
 type ExportModule = Route["module"];
@@ -383,6 +389,63 @@ export function writeStaticRedirects(dir: string, table: readonly CompiledRedire
   writeFileSync(file, staticHostRedirects(table) + own);
 }
 
+// sitemap.ts, robots.ts and feeds.ts as files of the export, written by the
+// code the render service answers them with. An address the sitemap lists and
+// this export has no page for is left out of it, and said, as a skipped page is
+export async function writeSiteFiles(
+  dir: string,
+  files: SiteFiles,
+  context: SitemapContext,
+  exported: ReadonlySet<string>,
+  guarded: (path: string) => string | null,
+): Promise<{ written: Array<{ path: string; note: string }>; skipped: Array<{ pattern: string; reason: string }> }> {
+  const written: Array<{ path: string; note: string }> = [];
+  const skipped: Array<{ pattern: string; reason: string }> = [];
+  const write = (path: string, body: string, note: string) => {
+    const target = join(dir, ...path.split("/").filter(Boolean).map((s) => decodeURIComponent(s)));
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, body);
+    written.push({ path, note });
+  };
+  const routes = siteFileRoutes(files);
+  for (const path of siteFilePaths(files)) {
+    const reason = guarded(path);
+    if (reason) {
+      skipped.push({ pattern: path, reason });
+      continue;
+    }
+    if (path === SITEMAP_PART_PATTERN) continue;
+    if (path === SITEMAP_PATH) {
+      const sitemap = files.sitemap!;
+      const origin = siteOrigin(sitemap.origin, files.i18n)!;
+      const ours = (href: string) => href === origin || href.startsWith(origin + "/");
+      const here = (href: string) => exported.has(href.slice(origin.length) || "/");
+      const listed = sitemapUrls(files, sitemap.entries ? await sitemap.entries(context) : []);
+      const missing = listed.filter((u) => !here(u.loc)).map((u) => u.loc.slice(origin.length));
+      const urls = listed.filter((u) => here(u.loc)).map((u) => {
+        const kept = u.alternates?.filter(([, href]) => !ours(href) || here(href));
+        if (!u.alternates || kept!.length === u.alternates.length) return u;
+        const { alternates: _, ...rest } = u;
+        // one language left has nothing to point to
+        return kept!.filter(([lang]) => lang !== "x-default").length > 1 ? { ...rest, alternates: kept! } : rest;
+      });
+      if (missing.length) {
+        skipped.push({
+          pattern: SITEMAP_PATH,
+          reason: `leaves out ${missing.slice(0, 5).join(", ")}${missing.length > 5 ? ` and ${missing.length - 5} more` : ""}: this export has no page there`,
+        });
+      }
+      const { index, parts } = sitemapFiles(urls, (n) => `${origin}/sitemaps/${n}.xml`);
+      write(SITEMAP_PATH, index ?? parts[0]!, `${urls.length} address${urls.length === 1 ? "" : "es"}${index ? `, an index of ${parts.length} files` : ""}`);
+      if (index) parts.forEach((part, i) => write(`/sitemaps/${i + 1}.xml`, part, "a part of the sitemap"));
+      continue;
+    }
+    const res = await routes.match(path)!(context);
+    write(path, await res.text(), path === ROBOTS_PATH ? "robots.ts" : "a feed of feeds.ts");
+  }
+  return { written, skipped };
+}
+
 export async function exportSite(): Promise<number> {
   const t0 = performance.now();
   console.log(`\n  ${banner("export")}\n`);
@@ -398,11 +461,15 @@ export async function exportSite(): Promise<number> {
   }
 
   const manifest = pathToFileURL(join(process.cwd(), ".borgo/routes.gen.tsx")).href;
-  const { routes, notFound, pageMiddleware, redirects } = (await import(manifest)) as {
+  const { routes, notFound, pageMiddleware, redirects, i18n, sitemap, robots, feeds } = (await import(manifest)) as {
     routes: Route[];
     notFound: Route | null;
     pageMiddleware?: unknown;
     redirects?: CompiledRedirect[];
+    i18n?: I18n;
+    sitemap?: Sitemap;
+    robots?: Robots;
+    feeds?: Feeds;
   };
   const pageMw = resolvePageMiddleware(pageMiddleware ?? null);
   const planned = planExport(
@@ -615,6 +682,25 @@ export async function exportSite(): Promise<number> {
         failures++;
         failed.push("404");
         console.log(`  ${c.red(g.err)} ${"404".padEnd(16)} ${error instanceof Error ? error.message : error}`);
+      }
+    }
+    if (!failures && (sitemap || robots || feeds)) {
+      const exported = new Set(pages.map((p) => canonicalPath(encodePath(p.path))));
+      const goWord = (path: string) => (goGuarded?.(path) ? goReason : null);
+      const mwWord = (pattern: string) => {
+        const guard = pageMw?.guardOfRoute(pattern);
+        return guard ? guardedPageReason(guard) : null;
+      };
+      try {
+        const site = await writeSiteFiles(stageDir, { routes, i18n, sitemap, robots, feeds, redirects }, { api, apiUrl }, exported, (path) => mwWord(path) ?? goWord(path));
+        skipped.push(...site.skipped);
+        for (const { path, note } of site.written) {
+          console.log(`  ${c.sage(g.ok)} ${path.padEnd(16)} ${c.dim(`${g.arrow} ${outDir}${path} ${g.dot} ${note}`)}`);
+        }
+      } catch (error) {
+        failures++;
+        failed.push("site files");
+        console.log(`  ${c.red(g.err)} ${"site files".padEnd(16)} ${error instanceof Error ? error.message : error}`);
       }
     }
     for (const s of skipped) {

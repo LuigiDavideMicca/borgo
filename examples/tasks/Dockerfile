@@ -13,10 +13,17 @@ ENV CGO_ENABLED=0
 WORKDIR /repo/examples/tasks
 RUN bun run build
 
+# everything the render service reads at run time, chosen by what is left
+# out, as the create-borgo templates choose it: a list of what to take went
+# stale twice. What stays behind is Go's, compiled into dist/
 RUN mkdir /out \
- && cp -r package.json tsconfig.json env.ts index.html public pages .borgo dist /out/ \
- && for d in islands components lib middleware.ts i18n.ts messages redirects.ts fonts.ts fonts; do [ -e "$d" ] && cp -r "$d" /out/; done; \
-    cp -rL node_modules /out/node_modules \
+ && for f in * .borgo; do \
+      case "$f" in \
+        node_modules|api|db|env|main.go|go.mod|go.sum|Dockerfile|docker-compose.yml) ;; \
+        *) cp -r "$f" /out/ ;; \
+      esac; \
+    done \
+ && cp -rL node_modules /out/node_modules \
  && rm -rf /out/node_modules/typescript /out/node_modules/@types /out/node_modules/.bin \
            /out/node_modules/borgo-framework/node_modules/typescript /out/node_modules/borgo-framework/node_modules/@types
 

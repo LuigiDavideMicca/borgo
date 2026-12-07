@@ -181,6 +181,30 @@ The token is for the attacker `SameSite` says nothing about: a **same-site, cros
 
 A second layer sits behind the `/api` one and is worth knowing about: `borgo.Bind` requires `Content-Type: application/json` and rejects anything else — including a request with no `Content-Type` at all, which matters because an empty-type `Blob` is a CORS-safelisted body that earns no preflight. So a handler that calls `Bind` was never reachable by a cross-site simple form post in the first place. A handler that does *not* call `Bind` — a body-less `POST /api/logout`, say — had nothing, which is exactly why the check above is on the public port and not in `Bind`. See [the typed bridge](typed-bridge.md) for what `Bind` accepts.
 
+### An app with no pages
+
+The check runs where pages render, under `borgo start` and `borgo dev`. An api-only app - Go serving alone, with no render service behind it - runs **no CSRF check**: nothing there mints the token, so demanding it back would refuse every unsafe request instead of protecting one. What still holds is the rest of this section: `SameSite=Lax` keeps the session cookie off a cross-*site* post, and `Bind` refuses anything but JSON. What does not is the same-site, cross-origin case: a form on a sibling subdomain can post to a handler that does not call `Bind` - a body-less `POST`, a `BindMultipart` upload - and the browser sends the session cookie with it.
+
+An app whose callers send a bearer token has nothing to add: no browser attaches that token on its own. One that signs a browser in with the session cookie asks every unsafe request for a header a form cannot send, in `api/middleware.go`, and has its client send it:
+
+```go
+func Middleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+		default:
+			if r.Header.Get("X-Requested-With") == "" {
+				http.Error(w, "missing X-Requested-With", http.StatusForbidden)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+```
+
+Its value does not matter, only that the request carries it: another origin cannot add a header of its own without a CORS approval, and borgo gives none. An app that adds CORS for a front end on another origin approves that origin by name, never whatever `Origin` a request carries - an approval echoed back to anyone hands them this header too.
+
 ## Cookies and sessions
 
 Session cookies are signed with HMAC-SHA256 over a payload that includes the expiry, so neither the data nor its lifetime can be edited by the holder. Attributes:
@@ -273,7 +297,7 @@ func init() {
 - **An IPv6 address is counted by its /64.** One customer line holds a whole /64, and counted by address it would hold eighteen quintillion separate allowances. The sign-in limit counts the same way since 1.1.
 - **The window is fixed.** It opens at a key's first request and lasts `per`; the `most`-th request in it is the last one answered.
 - **Each call to `Limit` is its own count.** Two routes wrapped by one value share it; two calls do not.
-- **It is this process's count.** With more than one instance behind a balancer each keeps its own, and the limit a client meets is the sum — see [more than one instance](more-than-one-instance.md#limits-counted-in-memory). A book holds at most 50,000 keys at a time.
+- **It is this process's count.** With more than one instance behind a balancer each keeps its own, and the limit a client meets is the sum — see [more than one instance](more-than-one-instance.md#limits-counted-in-memory). A key is forgotten once its window is over, and a book holds at most 50,000 keys at a time.
 - **borgogen does not read through it.** `borgo.Authed(h)` keeps `h`'s generated types; a route mounted as `borgo.Limit(...)(h)` serves, and borgogen warns that its request and response types stay `unknown`. Where the types matter, apply the limit in [`api/middleware.go`](middleware-and-authorization.md#rate-limiting) and mount the handler bare.
 
 `Limit` panics when built with a count or a duration that is not positive, which happens at startup.

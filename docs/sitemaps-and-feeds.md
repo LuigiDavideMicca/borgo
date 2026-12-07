@@ -1,0 +1,212 @@
+# Sitemap, robots.txt and feeds
+
+What this covers: the files a site hands to crawlers and to feed readers. `sitemap.ts` lists the site's addresses, from the pages it has and the entries it adds, with the `hreflang` alternates of every language filled in; `robots.ts` writes `/robots.txt`; `feeds.ts` writes RSS 2.0 and Atom feeds, one per language if the site has several, and links them from the head of every page. The render service answers them, the go front caches them as it caches a page, and `borgo export` writes them as files. New in 1.3 and [provisional](api-stability.md#what-the-promise-does-not-cover): the job of `app/sitemap.ts`, `app/robots.ts` and a hand-written feed route in Next.js.
+
+Each is a file at the app root, beside `index.html`, and each is optional: without it nothing changes, and a `robots.txt` of `public/` is served as it was.
+
+## The sitemap
+
+```ts
+// sitemap.ts
+import { defineSitemap } from "borgo-framework";
+
+export const sitemap = defineSitemap({
+  origin: "https://example.com",
+  exclude: ["/login", "/account/[[...rest]]"],
+  entries: async ({ api }) => {
+    const { tasks } = await api("GET /api/tasks");
+    return (tasks ?? []).map((task) => ({ path: `/tasks/${task.ID}`, changeFrequency: "weekly" as const }));
+  },
+  revalidate: 3600,
+});
+```
+
+`/sitemap.xml` then lists, under the origin:
+
+- **every page without a param**, in the order of the route table - `/`, `/about`, `/contact` - less those `exclude` names and less an address [`redirects.ts`](pages-and-routing.md#redirects) answers. `exclude` takes addresses as page files name them: `/login`, `/docs/[...path]`, `/account/[[...rest]]` for `/account` and everything under it. `routes: false` turns the list off.
+- **what `entries()` returns**, after them. An entry is `{ path, lastModified?, changeFrequency?, priority? }`: `path` a path of the site, written as you would type it (`/blog/città` and `/blog/citt%C3%A0` are the same address), `lastModified` a `Date`, a day as `2026-12-07` or an ISO time with its zone, `2026-12-07T10:00:00Z` (a day of the calendar, years 1 to 9999; any other spelling is refused, since `Date` would read it in the server's zone), `changeFrequency` one of `always`, `hourly`, `daily`, `weekly`, `monthly`, `yearly`, `never`, `priority` from `0.0` to `1.0`. An entry for an address the first list already has replaces it in place, which is how a page without params gets a `priority`.
+
+`entries()` is called with `{ api, apiUrl }`: the typed api client a loader has, calling as nobody - no cookie, no session. Nothing of the request that asked for the sitemap reaches it.
+
+| Field | What it is | Default |
+| --- | --- | --- |
+| `origin` | `https://example.com`, what every address is written under: a scheme and a host, nothing else. | `origin` of `i18n.ts` |
+| `routes` | The pages without a param, listed on their own. | `true` |
+| `exclude` | Addresses left out of that list. | none |
+| `entries` | `(context) => entries`, async or not. | none |
+| `revalidate`, `tags` | As a [cached page](pages-and-routing.md#cached-pages)'s: how long the front keeps the answer, and the tags that drop it. | computed on every request |
+
+The build refuses, naming the entry: an `origin` that is not a scheme and a host, no origin here or in `i18n.ts`, a malformed `exclude`. `entries()` is checked each time it runs, and a bad entry is a `500` for the sitemap with the reason in the log, never a sitemap with the entry quietly dropped: a path with a query, a fragment or a dot segment, a path no page answers, the same address twice, a date that is not one, a `priority` out of range. Behind the front's cache, a regeneration that fails keeps the last good copy serving; with no copy yet, the front stops trying to share one and every request computes the sitemap afresh - under `"manual"` until a `Revalidate` or `RevalidateTag` names it. One hostile title or slug in the data is enough for that, by design: check what users write before it reaches `entries()`.
+
+### In several languages
+
+On a site with [`i18n.ts`](i18n.md), a page of `pages/[lang]/` is listed once per language, each at its translated address, each naming all of them and `x-default`:
+
+```xml
+<url><loc>https://example.com/it/chi-siamo</loc>
+  <xhtml:link rel="alternate" hreflang="en" href="https://example.com/en/about"/>
+  <xhtml:link rel="alternate" hreflang="it" href="https://example.com/it/chi-siamo"/>
+  <xhtml:link rel="alternate" hreflang="x-default" href="https://example.com/en/about"/>
+</url>
+```
+
+An entry names such a page without its language, as `i18n.href` names it, and says which languages it exists in. An article written in two of three languages is listed in those two, each pointing at the other:
+
+```ts
+// sitemap.ts
+import { defineSitemap } from "borgo-framework";
+
+const posts = [
+  { slug: "hello", languages: ["en", "it"] as const, updated: "2026-11-30" },
+  { slug: "solo", languages: ["it"] as const, updated: "2026-12-02" },
+];
+
+export const sitemap = defineSitemap({
+  entries: () =>
+    posts.map((post) => ({ path: `/guide/${post.slug}`, languages: [...post.languages], lastModified: post.updated })),
+});
+
+```
+
+The rules, which are Google's:
+
+- `languages` absent is every language of `i18n.ts`; a language outside it is refused.
+- `x-default` is the address in the default language, and only when the page exists in it.
+- A page in one language has no alternates: there is nothing to point to.
+- An entry written with its language, `/en/guide/hello`, is refused: it would come out as `/en/en/guide/hello`. A page outside `pages/[lang]/` is written as itself, and takes `alternates: { de: "https://example.de/..." }` by hand if it has versions somewhere else.
+- When a path could be a page of `pages/[lang]/` and a page outside it, the more specific route names it; a tie is the localized one.
+
+### Large sites
+
+The protocol allows 50,000 addresses or 50 MiB to a file. Past either, `/sitemap.xml` is a sitemap index naming `/sitemaps/1.xml`, `/sitemaps/2.xml` and so on - every address of one segment under `/sitemaps/` is the sitemap's, a part or a `404`, and the build refuses a page or a file there - each a part of the list, each with the newest `lastModified` of its addresses. Every part comes from the same `entries()`, called again: an index read under one revalidation and a part under the next can disagree for that window, as two pages of any list can.
+
+## robots.txt
+
+```ts
+// robots.ts
+import { defineRobots } from "borgo-framework";
+
+export const robots = defineRobots({
+  rules: [
+    { userAgent: "*", allow: "/", disallow: ["/account", "/api/"] },
+    { userAgent: ["GPTBot", "CCBot"], disallow: "/" },
+  ],
+});
+```
+
+```text
+User-Agent: *
+Allow: /
+Disallow: /account
+Disallow: /api/
+
+User-Agent: GPTBot
+User-Agent: CCBot
+Disallow: /
+
+Sitemap: https://example.com/sitemap.xml
+```
+
+Next's shape and output, line for line: `rules` one group or a list of them, each `{ userAgent?, allow?, disallow?, crawlDelay? }`; `sitemap`, absolute addresses, or `false`; `host`. The sitemap of `sitemap.ts` is named under its origin unless `sitemap` says otherwise. A user agent is a crawler's name - letters, digits, `-`, `_` - or `*`; a path starts with `/` or `*`; a space, a `#` or a control character in either is refused where the file is written, since it would end a line or start a comment.
+
+The file is read once per boot and the front keeps the answer until the next build. **`BORGO_NOINDEX` comes first**: on a [staging copy](recipes.md#a-staging-copy-of-the-app) the front answers `/robots.txt` with `Disallow: /` before the render service is asked, whatever `robots.ts` says.
+
+## Feeds
+
+```ts
+// feeds.ts
+import { defineFeeds } from "borgo-framework";
+
+export const feeds = defineFeeds({
+  origin: "https://example.com",
+  feeds: [
+    {
+      path: "/blog/feed.xml",
+      title: "The blog",
+      description: "Notes on building things",
+      link: "/blog",
+      items: async ({ api }) => {
+        const { tasks } = await api("GET /api/tasks");
+        return (tasks ?? []).map((task) => ({ title: task.title, url: `/tasks/${task.ID}`, date: task.CreatedAt }));
+      },
+      revalidate: 600,
+    },
+  ],
+});
+```
+
+A feed is RSS 2.0 unless it says `format: "atom"`. It takes `title` and `description`, strings or functions of `{ lang }`; `link`, the page it is the feed of, `/` when absent; `author`, a name or `{ name, email?, url? }`, for every item that names none; `items`, called as `entries()` is; `head`; `revalidate` and `tags`. An item is:
+
+| Field | What it is |
+| --- | --- |
+| `title` | Plain text, required. |
+| `url` | A path of the site, written under the origin, or an `http(s)` address. |
+| `date` | When it was published: a `Date`, `2026-12-07` or an ISO time with its zone, as `lastModified` is. |
+| `updated` | When it last changed; Atom's `<updated>`, `date` when absent. |
+| `summary` | Plain text: RSS's `<description>`, Atom's `<summary>`. |
+| `content` | The whole item as HTML: RSS's `<content:encoded>`, Atom's `<content type="html">`. Write its links and images with absolute addresses: a reader has no page to resolve a path against, and borgo does not rewrite your HTML. |
+| `author` | A name, or `{ name, email?, url? }`. RSS's `<author>` is an email address, so a name alone goes in `<dc:creator>`. |
+| `id` | Stable across a change of `url`: the RSS `<guid>`, the Atom `<id>`, which Atom wants as a URI - `tag:example.com,2026:post-1`. The `url` when absent. |
+
+Every text is escaped as XML, a character XML 1.0 cannot carry - a control character, a lone surrogate - is replaced with `U+FFFD`, and HTML content goes in a CDATA section that a `]]>` in it cannot end. An Atom feed needs an author for every entry, on the feed or on each item, and the feed is refused without one.
+
+**One feed per language.** A `path` that starts with `/[lang]` is a feed in each language of `i18n.ts`, `items` called with `lang`:
+
+```ts
+// feeds.ts
+import { defineFeeds } from "borgo-framework";
+import { i18n } from "@/i18n";
+
+const guide = [{ slug: "start", date: "2026-12-07", title: { en: "Getting started", it: "Per cominciare" } }];
+
+export const feeds = defineFeeds({
+  feeds: [
+    {
+      path: "/[lang]/guide/feed.xml",
+      title: ({ lang }) => (lang === "it" ? "La guida" : "The guide"),
+      items: ({ lang }) => {
+        const language = (lang ?? i18n.defaultLanguage) as (typeof i18n.languages)[number];
+        return guide.map((page) => ({
+          title: page.title[language],
+          url: i18n.href(language, "/guide/[...slug]", { slug: [page.slug] }),
+          date: page.date,
+        }));
+      },
+    },
+  ],
+});
+```
+
+**In the head.** Every document links the feeds of its language - `<link rel="alternate" type="application/rss+xml" title="La guida" href="https://example.com/it/guide/feed.xml">` - and a client navigation to a page in another language swaps them; a feed of no language is linked from every page. `head: false` leaves a feed out of the head.
+
+A feed's path is a fixed address - `[lang]` as its first segment is the one param it takes - outside borgo's own prefixes (`/api`, `/__borgo`, `/healthz`, `/readyz`, `/metrics`, `/ws`) and other than the sitemap's and `robots.txt`'s. Give it an extension, `.xml`: on a static host the extension is what decides the content type.
+
+## Where they are answered
+
+The render service answers `/sitemap.xml`, `/sitemaps/<n>.xml`, `/robots.txt` and every feed after [`middleware.ts`](middleware-and-authorization.md) and before the router: a `[slug]` page or a catch-all steps aside for them, as it would for a file of `public/`. A `GET` or a `HEAD`; anything else is a `405`. The content types are `application/xml`, `text/plain`, `application/rss+xml` and `application/atom+xml`, each with `charset=utf-8`.
+
+Each address is declared to the go front as a page is, with the `revalidate` and `tags` of its file - `robots.txt` as `"manual"` - so with `revalidate` the front answers from its cache, a `RevalidateTag("posts")` from Go drops the sitemap and the feed that declared `posts`, and the access log names the address by its route. Without `revalidate`, the sitemap and the feeds are computed on every request, as a page without it is rendered on every request. Under `borgo dev` nothing is cached.
+
+**The origin is declared, never read from the request.** Every absolute address is written under `origin` of the file, or of `i18n.ts`: not the `Host` a request carried, not `X-Forwarded-Host`, not `Forwarded`. A copy of the site reached under another name - a staging host, an IP address, a header a client made up - answers the same bytes, and the front's cached copy is the same for everybody.
+
+## What the build refuses
+
+The same address answered twice is a build error, as two redirects for one address are:
+
+- a file of `public/` at one of these addresses - `public/sitemap.xml` beside `sitemap.ts`, `public/robots.txt` beside `robots.ts`, anything in `public/sitemaps/`;
+- a page written for the address, `pages/sitemap.xml.tsx`, or one of a single segment under `/sitemaps/`, `pages/sitemaps/[n].tsx` or `pages/sitemaps/about.tsx`;
+- a redirect from it, unless it says `override: true`, and then the redirect wins;
+- two feeds at one address, and a feed path under `/[lang]` on a site without `i18n.ts`;
+- a file at the root named `sitemap.ts`, `robots.ts` or `feeds.ts` that exports no `sitemap`, `robots` or `feeds`.
+
+## borgo export
+
+`borgo export` writes `sitemap.xml` (with its parts over the limits), `robots.txt` and the feeds into `dist/site`, from the same code. A static host has nothing at an address the export did not write, so an address the sitemap lists without an exported page - a page with a loader and no `prerender`, a cached one, a guarded one - is left out of it and out of the alternates of the others, and the export says which; a sitemap written for `borgo start` exports without a second version of it. A file `middleware.ts` or `api/middleware.go` guards is skipped, as a guarded page is.
+
+## Limits
+
+- **A query in a sitemap address** is refused: a sitemap lists pages, and a query is a page's state. Pagination that is a path, `/blog/page/2`, is fine.
+- **Images, videos and news** extensions of the sitemap protocol are not written.
+- **JSON Feed** is not written; RSS and Atom are what readers and platforms import.
+- **HTML in `content` is not rewritten**: relative links stay relative.
+- **One origin per file.** A site served under two hosts lists the one it declares; that is the point of declaring it.

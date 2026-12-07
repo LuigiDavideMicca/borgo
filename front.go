@@ -344,6 +344,9 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// the front's own endpoints: out of the counters, like on the bun side
+	if cleaned == "/healthz" || cleaned == "/readyz" || cleaned == "/metrics" {
+		setKind(r, kindMonitor)
+	}
 	if cleaned == "/healthz" {
 		f.health.ServeHTTP(w, r)
 		return
@@ -361,6 +364,14 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.metrics.ServeHTTP(w, r)
 		return
 	}
+	switch {
+	case inProcess(cleaned):
+		setKind(r, kindAPI)
+	case f.ws != nil && cleaned == "/ws":
+		setKind(r, kindWebSocket)
+	default:
+		setKind(r, pageKind(r))
+	}
 	// one spelling per page, before anything routes, caches or counts on it.
 	// The render service applies the same rule (canonicalPath in router.ts),
 	// and it applying it ALONE is what let one request for an alias turn the
@@ -368,6 +379,7 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// comes before the app's middleware, whose matcher must see one spelling
 	if !inProcess(cleaned) {
 		if redirectToCanonical(w, r, canonicalPath(r.URL.EscapedPath())) {
+			setKind(r, kindRedirect)
 			return
 		}
 		// this side decides on the decoded path, and the render service
@@ -446,12 +458,20 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 		if route.found {
 			setRouteLabel(r, route.pattern)
 		}
-		// redirects.ts, read with the table just consulted: behind the app's
-		// middleware like every door, ahead of the cache and the render, so a
-		// moved address costs this answer and nothing more
-		if f.serveRedirect(w, r) {
-			return
-		}
+	}
+	// the runtime's note of a page it showed: nothing to render. Not checked
+	// against the page table: a rewrite of middleware.ts shows a page at an
+	// address the table has no entry for, and the note is the only line of it
+	if viewNote(r) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	// redirects.ts, read with the table just consulted: behind the app's
+	// middleware like every door, ahead of the cache and the render, so a
+	// moved address costs this answer and nothing more
+	if f.policies != nil && f.serveRedirect(w, r) {
+		return
 	}
 	// a page that declared itself shareable: answered from the cache when
 	// it can be; bypass means this visitor gets their own render, marked

@@ -564,7 +564,7 @@ What to know about it:
 - **What gets through the trap.** The hidden field stops the bots that fill every field they find. The limit, five an hour per address (an IPv6 address counted by its /64), is what is left for the rest, and it counts the bots the trap caught too. A determined sender with many addresses gets five letters an hour from each: for that, a challenge - a proof-of-work or a provider's captcha checked in `sendContact` - goes before `Enqueue`. The limit is per instance: [more than one](more-than-one-instance.md#limits-counted-in-memory). `borgo.Limit` costs the route its generated types, which this route does not miss: its one caller is the action.
 - **A browser's autofill.** Some fill a field named `website` for a visitor who saved one, and the visitor is then thanked and nothing is sent. `autoComplete="off"` keeps most of them off it; a name no form uses for anything real keeps the rest.
 
-**What is kept, and for how long.** The message is in the `borgo_jobs` row until it is sent; then the queue empties the payload and keeps the key for a week, so that the same form sent again in that time is still one letter. A letter the mail server never takes is dead after its ten attempts, two to four hours after the first, and is kept with its message for an admin to read the error and retry, a week here; seal the payload ([what a job carries](jobs.md#what-a-job-carries)) to keep it out of a backup in readable form. Nothing else is stored: no table of messages, and the limit's count of addresses is kept in the process's memory, never written down, and gone when it restarts - not when the hour is over: `borgo.Limit` forgets an address it has seen only when its book of 50,000 is full. What the access log keeps, with `BORGO_ACCESS_LOG=1`, is a line for the post to `/contact`, or to `/api/contact` from a client that skips the page, with the client's address, and no field of the form. The letter itself then lives in a mailbox, for as long as you keep it: that is the retention to state on the privacy page, beside the form. The example app says under its form what happens to a message, which is the least a visitor is owed.
+**What is kept, and for how long.** The message is in the `borgo_jobs` row until it is sent; then the queue empties the payload and keeps the key for a week, so that the same form sent again in that time is still one letter. A letter the mail server never takes is dead after its ten attempts, two to four hours after the first, and is kept with its message for an admin to read the error and retry, a week here; seal the payload ([what a job carries](jobs.md#what-a-job-carries)) to keep it out of a backup in readable form. Nothing else is stored: no table of messages, and the limit's count of addresses is kept in the process's memory, never written down, and let go of once the hour it counts is over, or sooner if the process restarts. What the access log keeps, with `BORGO_ACCESS_LOG=1`, is a line for the post to `/contact`, or to `/api/contact` from a client that skips the page, with the client's address, and no field of the form. The letter itself then lives in a mailbox, for as long as you keep it: that is the retention to state on the privacy page, beside the form. The example app says under its form what happens to a message, which is the least a visitor is owed.
 
 ## A route another origin may call
 
@@ -637,9 +637,9 @@ For an object store — S3 and the like — `Uploads` does not apply to the stor
 
 One arrangement keeps the first two: let `Save` take the upload as it does now — the file it writes is `Dir/<Key>` — then copy that file to the store under the same key and `Remove` the local one. The sniffed type and the size are in the `Stored` it returned. Serving is then entirely the app's, with the headers above.
 
-## Being found: canonical addresses, robots, a sitemap
+## Being found: canonical addresses, robots, a sitemap, a feed
 
-Three things a public site owes a search engine, none of which needs anything of borgo beyond what a page and a route already are.
+Four things a public site owes search engines and readers. The canonical address is a page's own `head`; the other three are files at the app root, on [their own page](sitemaps-and-feeds.md).
 
 **The canonical address** of a page, and the same page in other languages, are [`links` in its `head`](pages-and-routing.md#the-page-head): written on the server, kept in step by client navigation.
 
@@ -658,37 +658,40 @@ export const head = (props: { post: { slug: string; title: string } }): Head => 
 
 Write the canonical address in full, with the scheme and the host people should arrive at: a path would be resolved against whichever host the page was reached by, which is the thing a canonical address exists to settle.
 
-**`robots.txt`** is a file: put it in `public/`, and it is served from the root.
+**`robots.txt`** is `robots.ts`, and it names the sitemap by itself:
 
-```text
-User-agent: *
-Disallow: /account
-Sitemap: https://example.com/api/sitemap.xml
+```ts
+// robots.ts
+import { defineRobots } from "borgo-framework";
+
+export const robots = defineRobots({ rules: { userAgent: "*", allow: "/", disallow: ["/account", "/api/"] } });
 ```
 
-**A sitemap** that lists what is in the database is a route. Go routes live under `/api`, and a sitemap may live anywhere on the host as long as `robots.txt` names it, as the line above does: that line is what lets it list addresses outside its own directory.
+A `robots.txt` in `public/` still works, and is what a site without `robots.ts` serves; the build refuses the two together.
 
-```go no-check
-//borgo:route GET /api/sitemap.xml
-func Sitemap(w http.ResponseWriter, r *http.Request) {
-	posts, err := db.PublishedPosts(r.Context())
-	if err != nil {
-		http.Error(w, "the sitemap could not be read", http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
-	// the same for everybody, so a proxy may keep it for an hour
-	borgo.Cache(w, time.Hour)
-	fmt.Fprint(w, `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">`)
-	for _, p := range posts {
-		fmt.Fprintf(w, "<url><loc>https://example.com/blog/%s</loc><lastmod>%s</lastmod></url>",
-			url.PathEscape(p.Slug), p.UpdatedAt.UTC().Format("2006-01-02"))
-	}
-	fmt.Fprint(w, "</urlset>")
-}
+**A sitemap** is `sitemap.ts`: the pages without params are in it already, and `entries()` adds what is in the database, through the api, as a loader would. With `revalidate`, the go front keeps it, and the `RevalidateTag` that a new post fires drops it with the pages that list posts:
+
+```ts
+// sitemap.ts
+import { defineSitemap } from "borgo-framework";
+
+export const sitemap = defineSitemap({
+  origin: "https://example.com",
+  exclude: ["/login", "/register", "/account"],
+  entries: async ({ api }) => {
+    const { tasks } = await api("GET /api/tasks");
+    return (tasks ?? []).map((task) => ({ path: `/tasks/${task.ID}` }));
+  },
+  revalidate: 3600,
+  tags: ["tasks"],
+});
 ```
 
-A site whose pages are all files in `pages/` and never change between deploys can write `public/sitemap.xml` by hand, or from a script in its build, and skip the route.
+On a site in several languages, every page of `pages/[lang]/` is listed once per language with its `hreflang` alternates, and an entry says which languages a post exists in - [in several languages](sitemaps-and-feeds.md#in-several-languages).
+
+**A feed** is `feeds.ts`, RSS or Atom, linked from the head of every page: [feeds](sitemaps-and-feeds.md#feeds).
+
+**From Next.js.** `app/sitemap.ts` returns `MetadataRoute.Sitemap`; its entries become `entries()` with `url` written as `path` - the origin is said once - and `alternates.languages` replaced by `languages`, since the addresses of each language are borgo's to compute from `i18n.ts`. A list of the static pages written by hand is not needed: they are listed already, and an entry for one replaces it with its `priority`. `app/robots.ts` moves as it is: the same `rules`, `sitemap` and `host`, and the same output. A route handler that writes RSS by hand - `app/[locale]/blog/rss.xml/route.ts` - becomes a declaration of `feeds.ts` with `path: "/[lang]/blog/rss.xml"`, its escaping and its CDATA borgo's; `export const dynamic = "force-static"` is `revalidate: "manual"`, computed once per build. A link the layout wrote to the feed is no longer needed.
 
 ## A staging copy of the app
 
@@ -819,11 +822,11 @@ docker compose up -d staging
 
 borgo keeps no record of who visits, and sends nothing to anybody about them. There are three ways to count visits without adding a tracker that someone else runs: the access log borgo already writes, a counter of your own beside the app, and the proxy's log cut down before it is written. None of them sets a cookie.
 
-**From the access log.** With `BORGO_ACCESS_LOG=1` and `BORGO_LOG_FORMAT=json` every request is [one JSON line](deploy.md#request-ids-and-logs) on stderr, with the page as its route names it (`/blog/[slug]`, never the address), the status and, when a source is configured, [the country](middleware-and-authorization.md#the-visitors-country). That is enough to count pages per day and country, with a script that reads nothing else of the line:
+**From the access log.** With `BORGO_ACCESS_LOG=1` and `BORGO_LOG_FORMAT=json` every request is [one JSON line](deploy.md#request-ids-and-logs) on stderr, with the page as its route names it (`/blog/[slug]`, never the address), what kind of request it was, the status and, when a source is configured, [the country](middleware-and-authorization.md#the-visitors-country). That is enough to count page views per day and country, with a script that reads nothing else of the line:
 
 ```ts
 // visits.ts: docker compose logs --no-log-prefix app | bun visits.ts
-type Request = { time: string; msg: string; method: string; path: string; route: string; status: number; country?: string };
+type Request = { time: string; msg: string; method: string; path: string; kind?: string; status: number; country?: string };
 
 const counts = new Map<string, number>();
 for await (const line of console) {
@@ -834,16 +837,28 @@ for await (const line of console) {
   } catch {
     continue;
   }
-  // a page: its route starts with "/"; the api's is "GET /api/...", a file's is empty
-  if (r.msg !== "request" || r.method !== "GET" || !r.route?.startsWith("/")) continue;
-  if (r.status !== 200 && r.status !== 304) continue;
+  if (r.msg !== "request" || r.method !== "GET") continue;
+  // a page the browser loaded, or one the client runtime put on screen
+  const loaded = r.kind === "document" && (r.status === 200 || r.status === 304);
+  const shown = r.kind === "view" && r.status === 204;
+  if (!loaded && !shown) continue;
   const key = `${r.time.slice(0, 10)}\t${r.path}\t${r.country || "-"}`;
   counts.set(key, (counts.get(key) ?? 0) + 1);
 }
 for (const [key, n] of [...counts].sort()) console.log(`${key}\t${n}`);
 ```
 
-It prints one line per day, page and country with its count - `2026-12-07`, `/blog/[slug]`, `IT`, `42` - tab-separated, for a spreadsheet or `sort -k4 -n`. `journalctl -u app -o cat` feeds it the same way under systemd. Read the number for what it is, requests for a page: client navigation asks for the next page's data at the same address, so a visit of three pages is three lines, and so is a link hovered long enough to be fetched in advance and then not followed. It does not count people, and should not: the `client` field is in every line, and the script leaves it alone. The line is still in the log, though, which makes the log's own retention the thing to decide - `docker` keeps container logs until the container is removed unless `max-size` and `max-file` are set on its logging driver, and journald by its own limits.
+It prints one line per day, page and country with its count - `2026-12-07`, `/blog/[slug]`, `IT`, `42` - tab-separated, for a spreadsheet or `sort -k4 -n`. `journalctl -u app -o cat` feeds it the same way under systemd.
+
+What it counts, precisely, is a page coming on screen at an address. A `document` is a page the browser loaded whole: a first visit, a reload, a link opened in a new tab, a link to or from a page that ships no JavaScript, everything with JavaScript off. A `view` is the client runtime's note that it showed a page at an address other than the one on screen: a click, back and forward, `navigate()`, an action that redirects to another page, or answers with another page at its own address. Not counted:
+
+- **A prefetch.** A link hovered, focused or touched has its page's data fetched in advance, logged as `prefetch`, and a link not followed is no view. A link that is followed is counted by its view, once, whether or not its data was fetched ahead. The same goes for a document the browser fetched on its own ahead of time (`Sec-Purpose: prefetch`): a page the browser prerendered and then showed is never asked for again, and is not counted.
+- **A page's data.** `props` is what a client navigation fetches; its view is the line that counts it, and counting both would count it twice.
+- **A refresh in place.** `revalidate()`, an action that comes back to its own page, a link to the page already on screen: no new address, no view. With JavaScript off the same action is a page load and is counted. The two also differ the other way round: a form sent in place to another page's address, whose action answers with data, is a view with JavaScript and an `action` without it.
+- **The back-forward cache.** A page the browser restores from memory asks the server nothing, with or without JavaScript.
+- **A tab opened before the upgrade to 1.3.** Its runtime sends no note, so its client navigations are not counted until it loads a page again, and its prefetches are logged as `props`.
+
+A view and a document are both sent by the visitor's browser, which can send either or not: the count is what browsers reported, not people, and should not be people - the `client` field is in every line, and the script leaves it alone. The line is still in the log, though, which makes the log's own retention the thing to decide - `docker` keeps container logs until the container is removed unless `max-size` and `max-file` are set on its logging driver, and journald by its own limits.
 
 **Cut down before it is written.** If the counting is done from the reverse proxy's log instead, the proxy can take out what identifies a person before anything reaches the disk.
 
@@ -949,7 +964,7 @@ Then the tag in `index.html`, with the website id the dashboard gives when the s
 
 - **No change to the Content-Security-Policy.** The script comes from the site's own origin, and borgo [gives every script of `index.html` the nonce](security.md#your-own-scripts-in-indexhtml); what it sends goes to `/u/api/send`, under `connect-src 'self'`. Served from `stats.example.com` instead, the policy needs that host in both places: `BORGO_CSP="… connect-src 'self' https://stats.example.com; script-src 'self' {nonce} https://stats.example.com"`, the rest as [the default](security.md#changing-the-policy).
 - **`data-exclude-search`** keeps the query string out of what is sent - search terms, a token in a link from a letter. `data-do-not-track` honours the browser's setting.
-- **Client navigation is counted.** The tracker sees the address change and sends a page view, which is what the access log above cannot tell apart from a prefetch.
+- **Client navigation is counted.** The tracker sees the address change and sends a page view, as the runtime sends the access log its `view`.
 - **Events of your own** are `umami.track("signup")` or `umami.track("signup", { plan: "free" })` from a component, with `window.umami` declared for TypeScript.
 
 **What is lost, next to Vercel Analytics and Speed Insights.** Umami covers the analytics half: page views, visitors, referrers, countries, browsers and devices, events. What it does not run for you is the other half, Speed Insights: the Core Web Vitals measured in your visitors' browsers - LCP, INP, CLS, with FCP and TTFB - per page, as the 75th percentile the field data is judged by. The browser half of that is Google's [`web-vitals`](https://github.com/GoogleChrome/web-vitals) library, a few kilobytes, and a layout that reports once per document load:

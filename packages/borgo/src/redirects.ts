@@ -20,7 +20,7 @@ export type Redirect = {
 export type CompiledRedirect = { from: string; to: string; status: RedirectStatus; override?: true };
 
 const STATUSES: readonly number[] = [301, 302, 307, 308];
-const RESERVED = ["/api", "/__borgo", "/healthz", "/readyz", "/metrics", "/ws"];
+export const RESERVED_PATHS = ["/api", "/__borgo", "/healthz", "/readyz", "/metrics", "/ws"];
 const TO_PARAM = /\[\[\.\.\.(\w+)\]\]|\[\.\.\.(\w+)\]|\[(\w+)\]/g;
 
 const where = (i: number, r: { from?: unknown }) =>
@@ -35,7 +35,7 @@ function checkEntry(r: Redirect, i: number): CompiledRedirect {
   if (from !== "/" && (from.endsWith("/") || from.includes("//"))) throw new Error(`${at}: from has an empty segment - write it as /a/b, with no doubled or trailing slash`);
   if (/[?#\\\s\u0000-\u001f\u007f]/.test(from)) throw new Error(`${at}: from is a path only - no query, fragment, backslash, space or control character`);
   if (from.split("/").some((s) => s === "." || s === "..")) throw new Error(`${at}: from has a dot segment`);
-  if (RESERVED.some((p) => from === p || from.startsWith(p + "/"))) {
+  if (RESERVED_PATHS.some((p) => from === p || from.startsWith(p + "/"))) {
     throw new Error(`${at}: ${from.split("/").slice(0, 2).join("/")} is borgo's own and is never redirected`);
   }
   if (from.split("/").some((s) => s.startsWith(":"))) throw new Error(`${at}: a segment starting with : - params are written [name]`);

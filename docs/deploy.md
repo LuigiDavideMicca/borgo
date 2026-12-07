@@ -175,6 +175,8 @@ server {
 }
 ```
 
+[`sitemap.ts`, `robots.ts` and `feeds.ts`](sitemaps-and-feeds.md#borgo-export) are written as `dist/site/sitemap.xml`, `robots.txt` and each feed at its path; an address the sitemap lists that the export has no page for is left out of it, and said.
+
 [`redirects.ts`](pages-and-routing.md#redirects) is written as `dist/site/_redirects`, in the format Netlify and Cloudflare Pages read: `/blog/:slug /articles/:slug 301`, a catch-all as `*` and `:splat`, an entry with `override` forced with `!` since those hosts serve an existing file first. A `_redirects` of your own in `public/` is kept, after the table. Check on your host that the query string is carried, and that a `[...name]` - one segment or more - is not also matched by the bare prefix, which `*` may be. A host that reads no such file needs the table written in its own terms; for nginx, a `location` per entry:
 
 ```nginx
@@ -383,7 +385,25 @@ func charge(w http.ResponseWriter, r *http.Request) {
 
 Two switches, both off unless set:
 
-- **`BORGO_ACCESS_LOG=1`** writes one record per request when it ends: `request_id`, `method`, `path`, `route` (the pattern the metrics use), `status`, `bytes`, `duration_ms` and `client` (what `borgo.ClientIP` reads), `country` (what [`borgo.Country`](middleware-and-authorization.md#the-visitors-country) decided, when `BORGO_COUNTRY_HEADER` or `BORGO_GEOIP_DB` is set), and for an answer of [`redirects.ts`](pages-and-routing.md#redirects) `redirect`, the `to` of the entry as the file writes it. Never the query, and the path as the app's routes name it, so that a token in either stays out of the log: a request for `/invite/8f3a…` is written `/invite/[token]`, one for `/api/files/42` is written `/api/files/[id]`, whatever answered it — the page, a `405`, a redirect to the canonical spelling, a refusal of `api/middleware.go`. A file of `public/` is written as it was asked for. An address no route names keeps its first segment only, `/wp-admin/[...]`, because the rest is something a client typed and nothing the app gave out; while the render service has not yet handed the front its table of pages, an address outside `/api` is written `/[...]`.
+- **`BORGO_ACCESS_LOG=1`** writes one record per request when it ends: `request_id`, `method`, `path`, `route` (the pattern the metrics use), `kind` (what the request was, below), `status`, `bytes`, `duration_ms` and `client` (what `borgo.ClientIP` reads), `country` (what [`borgo.Country`](middleware-and-authorization.md#the-visitors-country) decided, when `BORGO_COUNTRY_HEADER` or `BORGO_GEOIP_DB` is set), and for an answer of [`redirects.ts`](pages-and-routing.md#redirects) `redirect`, the `to` of the entry as the file writes it. Never the query, and the path as the app's routes name it, so that a token in either stays out of the log: a request for `/invite/8f3a…` is written `/invite/[token]`, one for `/api/files/42` is written `/api/files/[id]`, whatever answered it — the page, a `405`, a redirect to the canonical spelling, a refusal of `api/middleware.go`. A file of `public/` is written as it was asked for. An address no route names keeps its first segment only, `/wp-admin/[...]`, because the rest is something a client typed and nothing the app gave out; while the render service has not yet handed the front its table of pages, an address outside `/api` is written `/[...]`.
+
+  `kind` is one of eleven names, decided by the shape of the request and by what answered it, never by anything personal:
+
+  | `kind` | the request |
+  |---|---|
+  | `document` | a `GET` or `HEAD` of a page's address: the page, a copy from the cache, a not-found page, or whatever the app's middleware answered in its place |
+  | `props` | the client runtime asking for a page's data, `?__borgo=props`, to navigate to it |
+  | `prefetch` | the same asked ahead of a click that may not come - a link hovered, focused or touched, marked `X-Borgo-Prefetch: 1` - or a document the browser fetched ahead on its own, `Sec-Purpose: prefetch` |
+  | `view` | the client runtime's note that it put a page on screen at a new address, `GET /page?__borgo=view`; answered `204` by the front with nothing rendered, for any address a page could be at - a rewrite of `middleware.ts` shows a page where the table of pages has none, so the front does not check |
+  | `action` | any other method to a page's address: a form, sent in place or by the browser |
+  | `api` | anything under `/api`, and every request of an api served alone |
+  | `websocket` | `/ws`, when the relay answers it |
+  | `asset` | a file of `public/` or of the build |
+  | `redirect` | an answer of `redirects.ts`, or the redirect to a page's one spelling |
+  | `monitor` | `/healthz`, `/readyz`, `/metrics` |
+  | `other` | anything else: an address refused before it was routed, a name the two processes keep between themselves |
+
+  A page view is a `document` answered `200` or `304`, or a `view` answered `204`; [counting visits](recipes.md#counting-visits-without-following-anyone) says exactly what that leaves out. The kind of a request for a page - the first five - is decided before the app's middleware runs, so a refusal of it - a redirect to `/login` - keeps the kind of what was refused, and the `status` says it was refused.
 - **`BORGO_LOG_FORMAT=json`** makes every line the Go process writes through `log` or `slog` — borgo's own, the app's, `borgo.Log(r)`, the access log — one JSON object per line on stderr. `text`, the default, leaves logging as the app set it up. Any other value refuses the boot.
 
 Three things about their reach. An api served alone is observed as the front's public port is: each request gets its id, and both switches apply. The call a loader or an action makes to the api arrives on the internal listener carrying the id of the page request it belongs to, so `RequestID` in a handler reached that way is the page request's, and what `borgo.Log(r)` writes there carries it. And the render service's own output — the stack of a page that threw — is not reformatted by `BORGO_LOG_FORMAT`; [`onServerError`](pages-and-routing.md#reporting-errors) is how those reach a collector.
@@ -453,7 +473,7 @@ These are borgo's own variables. Your application's variables get the same disci
 | `BORGO_CSP` | unset | `0` drops the CSP alone and `1` keeps borgo's own; any other value replaces the policy, with `{nonce}` substituted per request. A single bare word is refused at startup |
 | `BORGO_HSTS` | follows `SESSION_SECURE` | `0`/`false` never sends `Strict-Transport-Security`; `1`/`true` sends `max-age=31536000` even without `SESSION_SECURE`; the header's own value, `max-age=<seconds>` with `; includeSubDomains` and `; preload` if wanted, is sent as written. Anything else is refused at startup — see [security](security.md#security-headers) |
 | `BORGO_PERMISSIONS_POLICY` | unset | sent as written in a `Permissions-Policy` header on every response that carries none. Unset, no such header. A control character in the value is refused at startup |
-| `BORGO_NOINDEX` | unset | `1`/`true` for a deployment search engines are not to list, a staging copy or a preview: every response on the public port carries `X-Robots-Tag: noindex, nofollow`, replacing one the app set, and `/robots.txt` answers `Disallow: /` whatever `public/` holds. Independent of `BORGO_SECURITY_HEADERS`; not applied by `borgo export`. A value that is not a boolean is refused at startup - see [a staging copy](recipes.md#a-staging-copy-of-the-app) |
+| `BORGO_NOINDEX` | unset | `1`/`true` for a deployment search engines are not to list, a staging copy or a preview: every response on the public port carries `X-Robots-Tag: noindex, nofollow`, replacing one the app set, and `/robots.txt` answers `Disallow: /` whatever `public/` or `robots.ts` holds. Independent of `BORGO_SECURITY_HEADERS`; not applied by `borgo export`. A value that is not a boolean is refused at startup - see [a staging copy](recipes.md#a-staging-copy-of-the-app) |
 | `BORGO_MAX_BODY` | `33554432` (32 MB) | most either half will read of a request body, in bytes, counted as it arrives; `0` means no limit |
 | `BORGO_RENDER_TIMEOUT` | `30s` | how long the front waits for the render service's response headers before answering `504`. The body is then unbounded, so streaming renders and websockets are not cut |
 | `BORGO_WS_ALLOW_NO_ORIGIN` | unset | `1`/`true` admits websocket clients that send no `Origin` header. Browsers always send one, so this is for non-browser clients — and it re-admits **every** originless caller with them, which is the whole hole it opens. Read by the Go front since 0.30, with the grammar of every other boolean: anything else refuses the boot |

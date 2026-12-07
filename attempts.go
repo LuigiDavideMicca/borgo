@@ -100,6 +100,15 @@ type attemptLimiter struct {
 	book map[string]*attemptWindow
 	// when a full book was last gone through: not again within the second
 	swept time.Time
+	// the windows in the order they end, which is the order they began:
+	// queue[head:] is what is left to let go of
+	queue []queuedWindow
+	head  int
+}
+
+type queuedWindow struct {
+	key    string
+	window *attemptWindow
 }
 
 // loginAttempts is the process's one book of failed sign-ins, by address
@@ -152,13 +161,13 @@ func (l *attemptLimiter) failed(key string) {
 	now := l.now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	defer l.expire(now)
 	w := l.book[key]
 	if w == nil || !now.Before(w.until) {
 		if !l.makeRoom(now) {
 			return
 		}
-		w = &attemptWindow{until: now.Add(l.per)}
-		l.book[key] = w
+		w = l.open(key, now)
 	}
 	w.failed++
 }

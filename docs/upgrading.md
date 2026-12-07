@@ -18,7 +18,7 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 ## 1.3
 
-A minor under the [stability policy](api-stability.md). It adds [package `jobs`](jobs.md), a background job queue on Postgres, provisional, which changes nothing for an app that does not import it, and [the visitor's country](middleware-and-authorization.md#the-visitors-country), which is `""` everywhere until a source is configured, and [`BORGO_NOINDEX`](recipes.md#a-staging-copy-of-the-app) for a copy search engines are not to list, which does nothing unset; and [`borgo font`](fonts.md#downloading-a-font), a command that downloads a font into the app when you run it - a build still fetches nothing. It raises the three floors, which every machine and image that builds an app has to meet; two things a deployment can notice without asking for it, and five a build can:
+A minor under the [stability policy](api-stability.md). It adds [package `jobs`](jobs.md), a background job queue on Postgres, provisional, which changes nothing for an app that does not import it, and [the visitor's country](middleware-and-authorization.md#the-visitors-country), which is `""` everywhere until a source is configured, and [`BORGO_NOINDEX`](recipes.md#a-staging-copy-of-the-app) for a copy search engines are not to list, which does nothing unset; and [`borgo font`](fonts.md#downloading-a-font), a command that downloads a font into the app when you run it - a build still fetches nothing. It raises the three floors, which every machine and image that builds an app has to meet; three things a deployment can notice without asking for it, and six a build can:
 
 ### The floors move to Bun 1.4.5, Go 1.27.4 and React 19.3
 
@@ -37,6 +37,12 @@ What to do: `bun upgrade`, install Go 1.27.4 or newer, and `bun add react@^19.3 
 With `BORGO_ACCESS_LOG=1`, the `path` of a record is the address as the app's routes name it: `/invite/[token]` where it used to be `/invite/8f3a…`, because an address that carries a token put the token in the log. A file of `public/` keeps its name, and an address no route names keeps its first segment, `/wp-admin/[...]`. [Deploy](deploy.md#request-ids-and-logs) has the whole rule.
 
 What to check: a dashboard or a query that counted visits by the `path` field now sees one line per route where it saw one per address. That is what the `route` field already gave; the address itself is no longer written anywhere by borgo, and a reverse proxy's own log is where it is, if you need it.
+
+### A client navigation sends one more request, and the log says what each was
+
+Once a client navigation has put a page on screen at a new address, the runtime sends `GET /that/page?__borgo=view`, which the go front answers `204` without rendering, and the props it fetches on hover carry `X-Borgo-Prefetch: 1`. Each record of the access log has a new field, `kind` - `document`, `props`, `prefetch`, `view`, `action`, `api`, `websocket`, `asset`, `redirect`, `monitor` or `other` - [listed in Deploy](deploy.md#request-ids-and-logs).
+
+What to check: the note goes through `api/middleware.go` like the page's props do, so a rate limit or a counter of its own there sees one more request per navigation; and a proxy's log, or a dashboard built on borgo's, sees a `204` per page view where there was none. A count of visits made from the access log counted a client navigation's props, a hover never followed and a form's refresh in place as visits: [counting visits](recipes.md#counting-visits-without-following-anyone) counts `document` and `view` instead, and says what that leaves out.
 
 ### A file named with `[...name]` is a catch-all
 
@@ -62,11 +68,21 @@ An app with a file named `fonts.ts` at its root - borgo did not read one before 
 
 What to check: `ls fonts.ts`. Without the file nothing changes: no file is added to `public/assets` and no link to a page.
 
+### A sitemap.ts, robots.ts or feeds.ts at the root is read
+
+An app with a file named `sitemap.ts`, `robots.ts` or `feeds.ts` at its root - borgo did not read them before 1.3 - has it imported by `borgo build`, `borgo dev` and `borgo export`, and its `sitemap`, `robots` or `feeds` export is now [answered at `/sitemap.xml`, `/robots.txt` or the feed's path](sitemaps-and-feeds.md), ahead of the pages: a `[slug]` page or a catch-all that answered `/robots.txt` before no longer does. A file of that name kept for another purpose - a script that wrote `public/sitemap.xml` at build, say - fails the build saying what it must export; rename it. The build also refuses `public/sitemap.xml` beside `sitemap.ts`, `public/robots.txt` beside `robots.ts`, a page written for one of these addresses and a redirect from one without `override`. With `feeds.ts`, every document gets a `<link rel="alternate">` per feed of its language in its head.
+
+What to check: `ls sitemap.ts robots.ts feeds.ts`. Without the files nothing changes: `public/robots.txt` is served as before, and no page gains a link.
+
 ### A context built by hand needs `country`
 
 `LoaderContext` and `ActionContext` gained `country`, the visitor's country, as they gained `t`. A loader is untouched; a test that hands one an object literal typed `LoaderContext` no longer compiles until the literal has both. `loaderContext()` and `actionContext()` from `borgo-framework/testing` fill them, `country` with `""` or the one given: `loaderContext({ country: "IT" })`. `PageMiddlewareContext` has it too, optional, so a test that calls `middleware` with a context of its own compiles as it did.
 
 A request that reaches the public port with a header named `X-Borgo-Country` has it deleted before anything reads it, as `X-Borgo-Peer` always was: it is the name the front states the country under.
+
+### borgo dev reads the env files again
+
+`borgo dev` restarts the Go front and the render service when `.env`, `.env.local` or `.env.development` changes, with the variables read again; under 1.2 an edit there reached nothing until the session was restarted, and a malformed value left the app down under a "ready" line. Now a process that refuses to start is named as the reason the app is not running, nothing says "ready" until it is, and the save that fixes it starts it. A variable the shell set still wins over the files, as it does in Bun, and the session says so when it hides an edit. Nothing to change: a script that rewrites an env file while a session runs now restarts that session's two processes.
 
 ### Adopting the visitor's country
 

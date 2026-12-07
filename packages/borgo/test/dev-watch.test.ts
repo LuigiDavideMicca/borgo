@@ -4,7 +4,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { StartToken } from "../src/parent-watch";
-import { createChangeBatcher, createContentDedup, gitignoredMatcher, ignored, readDevLock, rebuildSides, watchedSide, watchIgnores } from "../src/dev";
+import {
+  applyEnvFiles,
+  createChangeBatcher,
+  createContentDedup,
+  envFileOwnership,
+  gitignoredMatcher,
+  ignored,
+  readDevLock,
+  readEnvFiles,
+  rebuildSides,
+  watchedSide,
+  watchIgnores,
+} from "../src/dev";
 import { propsPathEnabled } from "../src/runtime";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -314,5 +326,62 @@ describe("the watcher honours the app's .gitignore", () => {
     const dev = readFileSync(join(import.meta.dir, "../src/dev.ts"), "utf8");
     expect(dev).toContain("if (file && watchIgnores(file, gitignored)) return;");
     expect(dev).toContain('if (file === ".gitignore") gitignored = readGitignore();');
+  });
+});
+
+// bun reads the env files once, when borgo dev starts: a fixed .env reached
+// nothing until the session was restarted, and a malformed one left the app
+// down under a "ready" banner
+describe("the env files", () => {
+  test("are watched, and rebuild through the environment, even when .gitignore names them", () => {
+    for (const name of [".env", ".env.local", ".env.development", ".env.production"]) {
+      expect(watchedSide(name)).toBe("env");
+      expect(rebuildSides(name)).toEqual(["env"]);
+      expect(watchIgnores(name, gitignoredMatcher(".env\n.env.*\n"))).toBe(false);
+    }
+    expect(watchedSide(".env.example")).toBeNull();
+    expect(watchedSide("api/.env")).toBeNull();
+    expect(watchedSide("my.env")).toBeNull();
+  });
+
+  test("a variable the files hold is changed, one they dropped is removed, the shell's is left alone", () => {
+    const env: Record<string, string | undefined> = { A: "1", B: "2", SHELL_SET: "from-shell", KEEP: "k" };
+    const owned = envFileOwnership(env, { A: "1", B: "2", SHELL_SET: "from-file", KEEP: "k" });
+    expect([...owned].sort()).toEqual(["A", "B", "KEEP"]);
+    const { changed, shadowed } = applyEnvFiles(env, owned, { A: "10", SHELL_SET: "edited", KEEP: "k", NEW: "n" });
+    expect(env).toEqual({ A: "10", SHELL_SET: "from-shell", KEEP: "k", NEW: "n" });
+    expect(changed).toEqual(["A", "B", "NEW"]);
+    expect(shadowed).toEqual(["SHELL_SET"]);
+    expect([...owned].sort()).toEqual(["A", "KEEP", "NEW"]);
+    // read again unchanged: nothing to restart for
+    expect(applyEnvFiles(env, owned, { A: "10", KEEP: "k", NEW: "n" }).changed).toEqual([]);
+    // dropped, then back: the files' again, not mistaken for the shell's
+    applyEnvFiles(env, owned, { A: "10", KEEP: "k" });
+    expect(env.NEW).toBeUndefined();
+    expect(applyEnvFiles(env, owned, { A: "10", KEEP: "k", NEW: "again" }).changed).toEqual(["NEW"]);
+    expect(env.NEW).toBe("again");
+  });
+
+  test("are read as bun reads them: its precedence, its expansion, the shell's values kept out", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "borgo-envfiles-"));
+    try {
+      writeFileSync(join(dir, ".env"), 'A=base\nB="two words"\nC=${A}-x\nD=${HOME_ISH}/d\nSHELL_SET=file\n');
+      writeFileSync(join(dir, ".env.local"), "A=local\n");
+      const shell = { PATH: process.env.PATH, SYSTEMROOT: process.env.SYSTEMROOT, HOME_ISH: "/home/me", SHELL_SET: "shell" };
+      const env: Record<string, string | undefined> = { ...shell, A: "local", B: "two words", C: "local-x", D: "/home/me/d" };
+      const files = await readEnvFiles(dir, env, new Set());
+      expect(files).toEqual({ A: "local", B: "two words", C: "local-x", D: "/home/me/d", SHELL_SET: "file" });
+      const owned = envFileOwnership(env, files);
+      expect([...owned].sort()).toEqual(["A", "B", "C", "D"]);
+
+      writeFileSync(join(dir, ".env.local"), "");
+      writeFileSync(join(dir, ".env"), "A=edited\nC=${A}-y\nSHELL_SET=file2\n");
+      const { changed, shadowed } = applyEnvFiles(env, owned, await readEnvFiles(dir, env, owned));
+      expect(changed).toEqual(["A", "B", "C", "D"]);
+      expect(shadowed).toEqual(["SHELL_SET"]);
+      expect(env).toEqual({ ...shell, A: "edited", C: "edited-y" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
