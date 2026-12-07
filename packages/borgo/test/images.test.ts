@@ -338,6 +338,31 @@ describe("planImages", () => {
       const fourth = (await planImages(dir, cache, encoder))!;
       expect(readFileSync(victim).equals(good)).toBe(true);
 
+      // an entry copied under another image's key, or naming a file it does not hold, is made again
+      const entries = readdirSync(cache);
+      const [ka, kb] = entries.map((e) => join(cache, e));
+      const recordA = readFileSync(join(ka!, "image.json"), "utf8");
+      writeFileSync(join(kb!, "image.json"), recordA);
+      for (const f of JSON.parse(recordA).files) writeFileSync(join(kb!, f.name), readFileSync(join(ka!, f.name)));
+      const swapped = (await planImages(dir, cache, encoder))!;
+      expect(swapped.images).toEqual(first.images);
+      const record = JSON.parse(readFileSync(join(ka!, "image.json"), "utf8"));
+      record.image.sources[0].candidates[0][0] = "/assets/gone-64-zzzzzzzz.avif";
+      writeFileSync(join(ka!, "image.json"), JSON.stringify(record));
+      expect((await planImages(dir, cache, encoder))!.images).toEqual(first.images);
+
+      // a file of another kind under a name whose hash it holds is not trusted either
+      const html = new TextEncoder().encode("<html><script>alert(1)</script></html>");
+      const planted = `planted-64-${Bun.hash(html).toString(36).padStart(8, "0").slice(-8)}.png`;
+      writeFileSync(join(ka!, planted), html);
+      const withPlant = JSON.parse(readFileSync(join(ka!, "image.json"), "utf8"));
+      withPlant.files.push({ name: planted, size: html.length });
+      withPlant.image.sources[2].candidates[0][0] = `/assets/${planted}`;
+      writeFileSync(join(ka!, "image.json"), JSON.stringify(withPlant));
+      const replanned = (await planImages(dir, cache, encoder))!;
+      expect(replanned.images).toEqual(first.images);
+      expect(replanned.files.some((f) => f.name === planted)).toBe(false);
+
       // and a published file changed at the same length is written again
       const out = join(dir, "public", "assets");
       mkdirSync(out, { recursive: true });
@@ -468,4 +493,16 @@ describe("planImages", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+test("isKindOf knows the first bytes of each kind the build writes", async () => {
+  const { isKindOf } = await import("../src/images-build");
+  const base = sharp({ create: { width: 4, height: 4, channels: 3, background: "red" } });
+  for (const [ext, make] of [["jpg", () => base.clone().jpeg()], ["png", () => base.clone().png()], ["webp", () => base.clone().webp()], ["avif", () => base.clone().avif()]] as const) {
+    const bytes = new Uint8Array(await make().toBuffer());
+    expect(isKindOf(bytes, ext), ext).toBe(true);
+    for (const other of ["jpg", "png", "webp", "avif"].filter((e) => e !== ext)) expect(isKindOf(bytes, other), `${ext} as ${other}`).toBe(false);
+  }
+  expect(isKindOf(new TextEncoder().encode("<html>"), "png")).toBe(false);
+  expect(isKindOf(new Uint8Array(0), "jpg")).toBe(false);
 });

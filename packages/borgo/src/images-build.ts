@@ -132,21 +132,36 @@ export function loadEncoder(root = process.cwd()): Encoder {
 // the name carries the hash of the bytes, and immutable is a promise about the bytes: a length is not enough
 function holdsItsHash(path: string, name: string): boolean {
   try {
-    return name.split("-").pop()!.split(".")[0] === contentHash(new Uint8Array(readFileSync(path)));
+    const bytes = new Uint8Array(readFileSync(path));
+    return name.split("-").pop()!.split(".")[0] === contentHash(bytes) && isKindOf(bytes, extname(name).slice(1));
   } catch {
     return false;
   }
 }
 
-type Cached = { image: StaticImage; files: { name: string; size: number }[] };
+// the first bytes of each kind the build writes: a file in the cache that is not one is not published as one
+export function isKindOf(bytes: Uint8Array, ext: string): boolean {
+  const at = (offset: number, text: string) => [...text].every((ch, i) => bytes[offset + i] === ch.charCodeAt(0));
+  if (ext === "jpg") return bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  if (ext === "png") return bytes[0] === 0x89 && at(1, "PNG");
+  if (ext === "webp") return at(0, "RIFF") && at(8, "WEBP");
+  if (ext === "avif") return at(4, "ftyp") && (at(8, "avif") || at(8, "avis"));
+  return false;
+}
 
-function readCached(dir: string): Cached | null {
+// key: the entry's own directory name, so an entry copied under another image's key is not that image
+type Cached = { key: string; image: StaticImage; files: { name: string; size: number }[] };
+
+function readCached(dir: string, key: string): Cached | null {
   try {
     const cached = JSON.parse(readFileSync(join(dir, "image.json"), "utf8")) as Cached;
-    if (!isStaticImage(cached.image) || !Array.isArray(cached.files) || cached.files.length === 0) return null;
+    if (cached.key !== key || !isStaticImage(cached.image) || !Array.isArray(cached.files) || cached.files.length === 0) return null;
     for (const f of cached.files) {
       if (typeof f.name !== "string" || !SAFE_FILE.test(f.name) || !holdsItsHash(join(dir, f.name), f.name)) return null;
     }
+    const listed = new Set(cached.files.map((f) => `/assets/${f.name}`));
+    const named = [cached.image.src, ...cached.image.sources.flatMap((s) => s.candidates.map(([url]) => url))];
+    if (!named.every((url) => listed.has(url))) return null;
     return cached;
   } catch {
     return null;
@@ -235,13 +250,13 @@ export async function planImages(root = process.cwd(), cacheDir = join(root, ".b
     const key = `${new Bun.CryptoHasher("sha256").update(bytes).digest("hex").slice(0, 32)}-${settings}`;
     used.add(key);
     const dir = join(cacheDir, key);
-    let cached = readCached(dir);
+    let cached = readCached(dir, key);
     if (!cached) {
       const made1 = await encodeImage(encoder, path, bytes, at);
       rmSync(dir, { recursive: true, force: true });
       mkdirSync(dir, { recursive: true });
       for (const f of made1.files) writeFileSync(join(dir, f.name), f.bytes);
-      cached = { image: made1.image, files: made1.files.map((f) => ({ name: f.name, size: f.bytes.length })) };
+      cached = { key, image: made1.image, files: made1.files.map((f) => ({ name: f.name, size: f.bytes.length })) };
       writeFileSync(join(dir, "image.json"), JSON.stringify(cached));
       made++;
     }
