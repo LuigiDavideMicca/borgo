@@ -10,7 +10,7 @@ export const redirects = defineRedirects([
   { from: "/todo/[id]", to: "/tasks/[id]", status: 301 },
   // a section moved, every address under it
   { from: "/handbook/[...slug]", to: "/en/guide/[...slug]", status: 308 },
-  // a list computed when the build runs: a guide page not translated yet goes
-  // to the english one, for now. Under pages/[lang]/ it is a page's address too
+  // a list computed when the build runs: old addresses under /it/manuale sent
+  // to the english guide. pages/[lang]/[...rest].tsx answers them too, hence override
   ...englishOnly.map((slug) => ({ from: `/it/manuale/${slug}`, to: `/en/guide/${slug}`, status: 307 as const, override: true })),
 ]);
