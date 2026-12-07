@@ -206,6 +206,14 @@ describe("removeDeclaration", () => {
   test("the last family leaves a file with no font in it, to delete", () => {
     const removal = removeDeclaration(`${IMPORT}${BLOCK}`, "Inter");
     expect(removal).toMatchObject({ ok: true, empty: true });
+    expect(removeDeclaration(`${IMPORT}import "./setup";\n${BLOCK}`, "Inter")).toMatchObject({ ok: true, empty: false });
+  });
+
+  test("add keeps a hashbang first, and leaves a file that reaches names at runtime", () => {
+    const edit = addDeclaration("#!/usr/bin/env bun\nexport const w = [400];\n", "inter", "Inter", BLOCK);
+    expect(edit.ok && edit.text.startsWith('#!/usr/bin/env bun\nimport { defineFont } from "borgo-framework";\nexport const w = [400];\n')).toBe(true);
+    const global = addDeclaration('(globalThis as any)["int" + "er"] = 1;\n', "inter", "Inter", BLOCK);
+    expect(global).toMatchObject({ ok: false, reason: expect.stringMatching(/reaches names at runtime/) });
   });
 
   test("parens and quotes inside strings and comments do not end the block", () => {
@@ -223,11 +231,20 @@ describe("removeDeclaration", () => {
     ["one of two in a declaration", `${IMPORT}export const two = defineFont({ family: "Inter", src: [{ path: "fonts/i.woff2" }], ...{ family: "Roboto" } });\n`, "Inter", /cannot find the declaration of Inter whole/],
     ["declared beside another const", `${IMPORT}export const sans = defineFont({ family: "Inter", src: [{ path: "fonts/i.woff2" }] }), weights = [400];\n`, "Inter", /would not parse with the declaration taken out/],
     ["with code hidden in a comment that looks like borgo's", `${IMPORT}// Inter 5.2.5 from Fontsource (@fontsource/inter), OFL-1.1${String.fromCharCode(13)}export const brand = "#f00";${String.fromCharCode(13)}// x: fonts/inter/LICENSE.txt\nexport const sans = defineFont({ family: "Inter", src: [{ path: "fonts/i.woff2" }] });\n`, "Inter", /cannot take Inter out of fonts.ts for certain/],
-    ["after a line whose // is inside a template literal", `import { defineFont } from "borgo-framework"\nexport const script = () => ${String.fromCharCode(96)}window.x = 1; // set${String.fromCharCode(96)}\nexport const sans = defineFont({ family: "Inter", src: [{ path: "fonts/i.woff2" }] })\n(() => { (globalThis as any).ready = true })()\n`, "Inter", /cannot take Inter out of fonts.ts for certain/],
+    ["after a line whose // is inside a template literal", `import { defineFont } from "borgo-framework"\nexport const script = () => ${String.fromCharCode(96)}document.title = 1; // set${String.fromCharCode(96)}\nexport const sans = defineFont({ family: "Inter", src: [{ path: "fonts/i.woff2" }] })\n(() => { console.log("ready") })()\n`, "Inter", /cannot take Inter out of fonts.ts for certain/],
     ["before a type assertion", `import { defineFont } from "borgo-framework"\nexport const n = 1\nexport const sans = defineFont({ family: "Inter", src: [{ path: "fonts/i.woff2" }] })\n<Object>Object\n`, "Inter", /cannot take Inter out of fonts.ts for certain/],
     ["followed by code the declaration's value runs into", `${IMPORT}export const sans = defineFont({ family: "Inter", src: [{ path: "fonts/i.woff2" }] })\n[0].map(String)\n`, "Inter", /cannot take Inter out of fonts.ts for certain/],
     ["used by an escaped name", `${IMPORT}${BLOCK}export function pick() { return ${String.fromCharCode(92)}u0069nter; }\n`, "Inter", /uses inter elsewhere/],
     ["used by a braced escaped name", `${IMPORT}${BLOCK}export function pick() { return ${String.fromCharCode(92)}u{69}nter; }\n`, "Inter", /uses inter elsewhere/],
+    ["used by a long braced escaped name", `${IMPORT}${BLOCK}export function pick() { return ${String.fromCharCode(92)}u{0000069}nter; }\n`, "Inter", /uses inter elsewhere/],
+    ["used inside a template with an apostrophe", `${IMPORT}${BLOCK}export const greet = () => ${String.fromCharCode(96)}it's \${inter.family}${String.fromCharCode(96)};\n`, "Inter", /uses inter elsewhere/],
+    ["used after a regex with a quote in it", `${IMPORT}${BLOCK}export const r = /"/; export const pick = () => inter;\n`, "Inter", /uses inter elsewhere/],
+    ["used after an escaped quote", `${IMPORT}${BLOCK}export const q = "${String.fromCharCode(92)}u0022"; export const pick = () => inter;\n`, "Inter", /uses inter elsewhere/],
+    ["used after a string with a quote in it", `${IMPORT}${BLOCK}export const q = "a${String.fromCharCode(92)}"b"; export const pick = () => inter; export const z = "x";\n`, "Inter", /uses inter elsewhere/],
+    ["reached by eval", `${IMPORT}${BLOCK}export const pick = () => eval("int" + "er");\n`, "Inter", /reaches names at runtime/],
+    ["reached by a dynamic import", `${IMPORT}${BLOCK}export const pick = () => import(${String.fromCharCode(96)}./fonts${String.fromCharCode(96)});\n`, "Inter", /reaches names at runtime/],
+    ["reached through an import of fonts.js", `${IMPORT}import * as me from "./fonts.js";\n${BLOCK}export const pick = () => (me as any)["int" + "er"];\n`, "Inter", /imports itself/],
+    ["reached through an import from the folder above", `${IMPORT}import * as me from "../app/fonts";\n${BLOCK}export const pick = () => me;\n`, "Inter", /imports itself/],
     ["shadowing a star export", `${IMPORT}${BLOCK}export * from "./theme";\n`, "Inter", /export \*/],
     ["reached through an import of fonts.ts itself", `${IMPORT}import * as self from "./fonts";\n${BLOCK}export const pick = () => self["inter"];\n`, "Inter", /imports itself/],
     ["cut through a regex literal", `${IMPORT}export const n = 10;\nexport const sans = defineFont({ family: "Inter", src: [{ path: "fonts/i.woff2", weight: /${String.fromCharCode(92)}(/.test("") ? 700 : 400 }] });\nexport const k = /${String.fromCharCode(92)})x/g;\n`, "Inter", /cannot take Inter out of fonts.ts for certain/],

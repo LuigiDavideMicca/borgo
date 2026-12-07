@@ -37,10 +37,24 @@ const printed = (text: string): string | null => {
 
 const parses = (text: string): boolean => printed(text) !== null;
 
-// names the text and the modules around it can reach other than by plain identifier
+// the code as printed, comments gone, with strings that can only be paths emptied:
+// a name is looked for here, including inside any other string, since self["inter"] is a use
+const references = (text: string): string | null => printed(text)?.replace(/"[A-Za-z0-9/._ -]*"/g, '""') ?? null;
+
+// a file whose names can be reached other than by plain identifier is not edited: a
+// name built at runtime, a star export a declaration shadows, the file importing itself
 const reachesAround = (text: string): string | null => {
-  if (/\bexport\s*\*/.test(codeOnly(text))) return "fonts.ts re-exports another module with export *, whose names a declaration of its own can shadow";
-  if (/\b(?:from|import)\s*\(?\s*["'](?:\.\/|@\/)fonts(?:\.ts)?["']/.test(text)) return "fonts.ts imports itself";
+  const code = references(text);
+  if (code === null) return "fonts.ts does not parse as it is";
+  if (/\bexport\s*\*/.test(code)) return "fonts.ts re-exports another module with export *, whose names a declaration of its own can shadow";
+  if (/\b(?:eval|Function|globalThis|window|global|require)\b|\bimport\s*\(/.test(code)) return "fonts.ts reaches names at runtime (eval, globalThis, a dynamic import)";
+  let imports: { path: string }[] = [];
+  try {
+    imports = new Bun.Transpiler({ loader: "ts" }).scan(text).imports;
+  } catch {
+    return "fonts.ts does not parse as it is";
+  }
+  if (imports.some((i) => /^(?:\.{1,2}\/|@\/)(?:.*\/)?fonts(?:\.[cm]?[jt]sx?)?$/.test(i.path))) return "fonts.ts imports itself";
   return null;
 };
 
@@ -88,7 +102,10 @@ export function addDeclaration(text: string | null, name: string, family: string
   const bom = text.startsWith(BOM) ? BOM : "";
   if (!IMPORTED.test(text.slice(bom.length))) {
     if (/\bdefineFont\b/.test(text)) return { ok: false, reason: "fonts.ts names defineFont other than by importing it from borgo-framework" };
-    head = `${bom}${IMPORT_LINE}${eol}${text.slice(bom.length)}`;
+    // under a hashbang, which must stay the first line
+    const body = text.slice(bom.length);
+    const bang = body.startsWith("#!") ? body.slice(0, body.indexOf("\n") + 1 || body.length) : "";
+    head = `${bom}${bang}${bang && !bang.endsWith("\n") ? eol : ""}${IMPORT_LINE}${eol}${body.slice(bang.length)}`;
   }
   const next = `${head.replace(/\s*$/, "")}${eol}${eol}${block.replaceAll("\n", eol)}`;
   return { ok: true, text: next };
@@ -123,15 +140,14 @@ function codeOnly(text: string): string {
 const BACKSLASH = String.fromCharCode(92);
 const BOM = String.fromCharCode(0xfeff);
 // on codeOnly's output, where every string is its quotes around blanks
-const IMPORT_STATEMENT = /\bimport\s+(?:type\s+)?(?:(?:[A-Za-z_$][\w$]*\s*,\s*)?(?:\{[^}]*\}|\*\s*as\s+[A-Za-z_$][\w$]*)|[A-Za-z_$][\w$]*)\s*from\s*(["'])\s*\1\s*;?|\bimport\s*(["'])\s*\2\s*;?/g;
+// a bare import "./setup" runs code, so it is not one of these
+const IMPORT_STATEMENT = /\bimport\s+(?:type\s+)?(?:(?:[A-Za-z_$][\w$]*\s*,\s*)?(?:\{[^}]*\}|\*\s*as\s+[A-Za-z_$][\w$]*)|[A-Za-z_$][\w$]*)\s*from\s*(["'])\s*\1\s*;?/g;
 
-// inter is inter to the parser: escapes in identifiers decoded first
-const unescaped = (text: string) =>
-  text.replace(new RegExp(`${BACKSLASH}${BACKSLASH}u(?:\\{([0-9a-fA-F]{1,6})\\}|([0-9a-fA-F]{4}))`, "g"), (_, a: string | undefined, b: string | undefined) =>
-    String.fromCodePoint(Math.min(parseInt(a ?? b!, 16), 0x10ffff)),
-  );
-
-const usesName = (text: string, name: string) => new RegExp(`(?<![\\w$])${escapeRegExp(name)}(?![\\w$])`).test(codeOnly(unescaped(text)));
+// on the printed code, where comments are gone and escapes in names are decoded
+const usesName = (text: string, name: string) => {
+  const code = references(text);
+  return code === null || new RegExp(`(?<![\\w$])${escapeRegExp(name)}(?![\\w$])`).test(code);
+};
 
 // the end of the call that opens at `open`, skipping strings and comments; -1
 // where the text has what this scanner does not read: a template literal
@@ -211,11 +227,11 @@ export function removeDeclaration(text: string, family: string): Removal {
   while (/(?:\r?\n){2}$/.test(left) && /^\r?\n/.test(right)) right = right.replace(/^\r?\n/, "");
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
   const next = right === "" ? left.replace(/(?:\r?\n)+$/, eol) : left + right;
+  const byHand = { ok: false as const, reason: `borgo cannot take ${family} out of fonts.ts for certain - take it out by hand` };
+  if (!parses(next)) return { ok: false, reason: "fonts.ts would not parse with the declaration taken out - take it out by hand" };
   if (usesName(next, block.name)) {
     return { ok: false, reason: `fonts.ts uses ${block.name} elsewhere - take the declaration out by hand` };
   }
-  const byHand = { ok: false as const, reason: `borgo cannot take ${family} out of fonts.ts for certain - take it out by hand` };
-  if (!parses(next)) return { ok: false, reason: "fonts.ts would not parse with the declaration taken out - take it out by hand" };
   const around = reachesAround(text);
   if (around) return { ok: false, reason: `${around} - take ${family} out by hand` };
   // what the parser makes of it, not what this scanner made of it: the cut is the
