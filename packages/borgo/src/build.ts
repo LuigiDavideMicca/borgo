@@ -1333,8 +1333,10 @@ export async function renameUnsafeChunks(paths: string[]): Promise<Map<string, s
     const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
     const dir = path.slice(0, slash + 1);
     const file = path.slice(slash + 1);
-    if (!/[[\]]/.test(file)) continue;
-    const safe = file.replace(/\[name\]/g, "chunk").replace(/[[\]]/g, "");
+    // a catch-all page, [...slug].tsx, is named ...slug-<hash>.js: a hidden
+    // file, which the front's static server refuses to serve
+    if (!/[[\]]/.test(file) && !file.startsWith(".")) continue;
+    const safe = file.replace(/\[name\]/g, "chunk").replace(/[[\]]/g, "").replace(/^\.+/, "");
     renameSync(path, dir + safe);
     renamed.set(path, dir + safe);
   }
