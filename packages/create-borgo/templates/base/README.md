@@ -6,8 +6,8 @@ This is the `base` template — a small tour of the framework: a loader-backed p
 
 ## Prerequisites
 
-- [Bun](https://bun.sh) >= 1.4
-- [Go](https://go.dev) >= 1.27
+- [Bun](https://bun.sh) >= 1.4.5
+- [Go](https://go.dev) >= 1.27.4
 
 ## Setup
 

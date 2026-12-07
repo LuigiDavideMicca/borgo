@@ -18,7 +18,19 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 ## 1.3
 
-A minor under the [stability policy](api-stability.md). It adds [package `jobs`](jobs.md), a background job queue on Postgres, provisional, which changes nothing for an app that does not import it, and [the visitor's country](middleware-and-authorization.md#the-visitors-country), which is `""` everywhere until a source is configured. Two things a deployment can notice without asking for it, and five a build can:
+A minor under the [stability policy](api-stability.md). It adds [package `jobs`](jobs.md), a background job queue on Postgres, provisional, which changes nothing for an app that does not import it, and [the visitor's country](middleware-and-authorization.md#the-visitors-country), which is `""` everywhere until a source is configured. It raises the three floors, which every machine and image that builds an app has to meet; two things a deployment can notice without asking for it, and five a build can:
+
+### The floors move to Bun 1.4.5, Go 1.27.4 and React 19.3
+
+`borgo-framework` declares `engines.bun` `>=1.4.5` and the peer range `^19.3.0` for `react` and `react-dom`; the Go module's directive is `go 1.27.4`. All three stay inside the major the app already runs, as the [stability policy](api-stability.md#the-npm-packages) allows a minor to do, and the CI floor column runs exactly these versions.
+
+What they bring to an app:
+
+- **Go 1.27.2 to 1.27.4** are security releases for code an api runs: six `net/http` server fixes in 1.27.2 (HTTP/2 crash and memory and CPU exhaustion, a desync after `CONNECT`, no limit on the ranges of a `Range` header) and a `mime/multipart` header limit bypass that `Bind`'s multipart parsing reaches; the distrust of the eMudhra intermediates in `crypto/x509` in 1.27.3; and in 1.27.4 a race in `http.MaxBytesReader`, the reader `Bind` caps every body with. [Go release history](https://go.dev/doc/devel/release).
+- **Bun 1.4.1 to 1.4.5**: a streamed response is cancelled when the client goes away, malformed `Range` headers are refused, `fetch()` checks TLS against the address rather than a `Host` header (1.4.1); a pipelined batch is answered in one write, an idle server uses far less CPU, file bytes are no longer sent ahead of the headers on Linux, and stricter TLS name matching (1.4.3); `idleTimeout: 0`, which borgo's render service sets for its streams, means never again instead of about 256 seconds (1.4.4); and 1.4.5 is a security release (BoringSSL, llhttp, TLS, DNS). [Bun's blog](https://bun.com/blog).
+- **React 19.1 to 19.3**: suspense boundaries revealed in batches while a page streams, as on the client, and held for fonts still loading (19.2); no false hydration mismatch on `nonce` attributes, which borgo puts on every script of the document (19.3); and `<Activity>`, `useEffectEvent` and `browser()` for your components. [React's changelog](https://github.com/facebook/react/blob/main/CHANGELOG.md).
+
+What to do: `bun upgrade`, install Go 1.27.4 or newer, and `bun add react@^19.3 react-dom@^19.3`; then `go get github.com/LuigiDavideMicca/borgo@latest && go mod tidy` raises the `go` line of your `go.mod` by itself. `bunx borgo doctor` names whichever of the three is short. A Dockerfile from a borgo template builds on `golang:1.27` and `oven/bun:1.4-slim`, tags that already point at these releases, but a machine that pulled them earlier keeps its old copy: build once with `docker build --pull`. The `golang` images set `GOTOOLCHAIN=local`, so a stale one stops at `go: go.mod requires go >= 1.27.4` instead of fetching a newer Go.
 
 ### The access log writes the route, not the address
 
