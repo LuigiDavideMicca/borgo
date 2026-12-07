@@ -747,7 +747,7 @@ staging.example.com {
 }
 ```
 
-The browser asks once and sends the credentials with every request to the host after that. The app sees an `Authorization` header it does not read; its own sign-in works as on production, behind it. `basic_auth` is the directive's name from Caddy 2.8; before it, `basicauth`. In nginx it is `auth_basic` and a file `htpasswd` writes. The password is the only thing keeping staging private: share it as you would any other, and change it when someone leaves.
+The browser asks once and sends the credentials with every request to the host after that. A crawler gets `401` for every address, `/robots.txt` included: behind the password, `noindex` and `Disallow` are for the day the password is shared or taken away. The app sees an `Authorization` header it does not read; its own sign-in works as on production, behind it. `basic_auth` is the directive's name from Caddy 2.8; before it, `basicauth`. In nginx it is `auth_basic` and a file `htpasswd` writes. The password is the only thing keeping staging private: share it as you would any other, and change it when someone leaves.
 
 **Deploying a branch to it.** CI builds the image as it does for production, tags it with the commit, and has the server run that tag in the `staging` service. A push to a branch named `staging`, in GitHub Actions:
 
@@ -756,6 +756,11 @@ name: staging
 on:
   push:
     branches: [staging]
+
+# one deploy at a time: two pushes would race on the server's .env
+concurrency:
+  group: staging
+  cancel-in-progress: false
 
 jobs:
   deploy:
@@ -793,13 +798,17 @@ set -eu
 tag="$SSH_ORIGINAL_COMMAND"
 case "$tag" in *[!0-9a-f]* | "") echo "not a commit: $tag" >&2; exit 1 ;; esac
 cd /srv/app
+# pulled before anything names it: a commit with no image stops here
+STAGING_TAG="$tag" docker compose pull staging
+# kept in .env, which compose reads, so a later `docker compose up` runs the same tag;
+# rewritten whole, so a file without a final newline is not glued to the new line
 touch .env
-# kept in .env, which compose reads, so a later `docker compose up` runs the same tag
-sed -i '/^STAGING_TAG=/d' .env && echo "STAGING_TAG=$tag" >> .env
-docker compose pull staging
+{ grep -v '^STAGING_TAG=' .env || true; printf 'STAGING_TAG=%s\n' "$tag"; } > .env.next
+mv .env.next .env
 docker compose up -d staging
 ```
 
+- **A private repository's image is private too.** An image pushed with `GITHUB_TOKEN` takes the repository's visibility, so the server pulls it after a `docker login ghcr.io` once, with a token that can read packages and nothing else.
 - **`docker compose up -d staging` touches nothing else.** Production keeps running whatever its own tag says, and is deployed by its own job, from `main`.
 - **The host key is a secret of the repository**, written to `known_hosts`, so the job talks to your server and no other; `ssh-keyscan` from the job itself would believe whoever answered.
 - **The key for staging is not the key for production**, and with `command=` and `restrict` it cannot open a shell, forward a port or run anything but the script, whatever CI is made to send.
