@@ -15,7 +15,7 @@ CI compiles the examples on these pages against the real framework types — eve
 | [Client navigation and hydration](client-navigation.md) | client-side transitions, prefetching, scroll restoration, code splitting, hydration modes, islands |
 | [Realtime](realtime.md) | server-sent events, WebSocket topics and who may hold them (`borgo.CanSubscribe`), typed event payloads, `borgo.SSEHub` and `borgo.Push` |
 | [Auth and sessions](auth-and-sessions.md) | signed-cookie sessions, password hashing, `borgo.Auth`, guards on both sides of the bridge, revoking sessions |
-| [Middleware and authorization](middleware-and-authorization.md) | `api/middleware.go`, `middleware.ts`, `borgo.Forward` and `//borgo:export`: where each decision runs, what it stands in front of, and rate limiting |
+| [Middleware and authorization](middleware-and-authorization.md) | `api/middleware.go`, `middleware.ts`, `borgo.Forward` and `//borgo:export`: where each decision runs, what it stands in front of, rate limiting, and the visitor's country (`borgo.Country`) from a CDN header or a GeoIP file |
 | [The database](database.md) | a driver, a migration runner the `full` template scaffolds, where it runs, several instances, tests |
 | [Background jobs](jobs.md) | work done after the request, kept in Postgres: kinds, retries with backoff, enqueueing in the transaction of the change, shutdown, several instances, dead jobs for an admin page |
 | [Environment](environment.md) | the app's variables declared once, typed reads, boot refusal, the server/client wall |
