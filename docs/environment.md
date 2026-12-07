@@ -81,7 +81,7 @@ func main() {
 
 - **Server values** are read on the machine that runs, at boot. Change the environment, restart, done.
 - **Client values** are read on the machine that *builds*, and frozen. A `BORGO_PUBLIC_` value changed on the server without a rebuild does not reach the browser — and since the server render reads the live environment while the hydrating client reads the frozen one, letting them drift also earns you React's hydration mismatch warning. Treat client values as build inputs, because that is what they are.
-- `.env` files work because [bun loads them](https://bun.sh/docs/runtime/env) before borgo runs; borgo adds no loader of its own.
+- `.env` files work because [bun loads them](https://bun.sh/docs/runtime/env) before borgo runs; borgo adds no loader of its own. `borgo dev` has a Bun read them again when one changes, and restarts both halves with the result ([dev experience](dev-experience.md)).
 
 ## What this is not
 

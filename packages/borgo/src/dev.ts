@@ -106,14 +106,6 @@ export function gitignoredMatcher(text: string): (file: string) => boolean {
   };
 }
 
-// what the watcher never rebuilds for: borgo's own outputs, and what the
-// app's .gitignore names. The matcher existed and nothing called it, while
-// the template's .gitignore promised the watcher never rebuilt on an upload
-// (found by hunt 3)
-export function watchIgnores(file: string, gitignored: (file: string) => boolean): boolean {
-  return ignored.test(file) || gitignored(file);
-}
-
 function readGitignore(): (file: string) => boolean {
   try {
     return gitignoredMatcher(readFileSync(".gitignore", "utf8"));
@@ -122,10 +114,100 @@ function readGitignore(): (file: string) => boolean {
   }
 }
 
+// the files bun reads into the environment at the app's root, whichever
+// NODE_ENV picks among them
+export const ENV_FILE = /^\.env(\.(local|development|production|test))?$/;
+
+// what the watcher never rebuilds for: borgo's own outputs, and what the
+// app's .gitignore names (found by hunt 3) - except the env files, which a
+// .gitignore names as it should and which are watched all the same
+export function watchIgnores(file: string, gitignored: (file: string) => boolean): boolean {
+  if (ENV_FILE.test(file)) return false;
+  return ignored.test(file) || gitignored(file);
+}
+
+// what the app's env files hold, read by a bun started in the same directory
+// with `base` as its environment - bun's own parser, precedence and
+// expansion, not a second reading of the format that could disagree with it.
+// Against the same bun without the files: windows adds variables of its own
+// to an environment that lacks them
+async function envFileValues(cwd: string, base: Record<string, string>): Promise<Record<string, string>> {
+  const probe = async (flags: string[]) => {
+    // after a marker: a preload of the app's bunfig.toml may print first
+    const proc = Bun.spawn([process.execPath, ...flags, "-e", "process.stdout.write('\\0' + JSON.stringify(process.env))"], {
+      cwd,
+      env: base,
+      stdout: "pipe",
+      stderr: "ignore",
+    });
+    const text = await new Response(proc.stdout).text();
+    await proc.exited;
+    const at = text.lastIndexOf("\0");
+    if (at < 0) throw new Error("a bun started to read them printed nothing");
+    return JSON.parse(text.slice(at + 1)) as Record<string, string>;
+  };
+  const [read, without] = await Promise.all([probe([]), probe(["--no-env-file"])]);
+  const values: Record<string, string> = {};
+  for (const [name, value] of Object.entries(read)) if (without[name] !== value) values[name] = value;
+  return values;
+}
+
+const defined = (env: Record<string, string | undefined>) =>
+  Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined));
+
+// the env files' variables as bun would read them into `env`: their names
+// first, from an environment that names none of them, then their values with
+// the rest of `env` there for what they expand. `owned` are the names `env`
+// holds from the files, which the files may take away
+export async function readEnvFiles(cwd: string, env: Record<string, string | undefined>, owned: Set<string>): Promise<Record<string, string>> {
+  const minimal: Record<string, string> = {};
+  for (const name of ["PATH", "Path", "SYSTEMROOT", "SystemRoot", "NODE_ENV"]) if (env[name] !== undefined) minimal[name] = env[name]!;
+  const names = Object.keys(await envFileValues(cwd, minimal));
+  const base = defined(env);
+  for (const name of [...names, ...owned]) delete base[name];
+  return envFileValues(cwd, base);
+}
+
+// which of the env files' variables `env` holds from them: the ones whose
+// value is the files'. Another value is the shell's, which wins over the
+// files in bun and keeps winning here
+export function envFileOwnership(env: Record<string, string | undefined>, files: Record<string, string>): Set<string> {
+  return new Set(Object.keys(files).filter((name) => env[name] === files[name]));
+}
+
+// the env files read again, applied to `env` as bun applies them at start:
+// a variable the shell set is left as it is, one the files dropped is
+// removed. Names only in what it returns - a value may be a secret
+export function applyEnvFiles(
+  env: Record<string, string | undefined>,
+  owned: Set<string>,
+  files: Record<string, string>,
+): { changed: string[]; shadowed: string[] } {
+  const changed: string[] = [];
+  const shadowed: string[] = [];
+  for (const name of owned) {
+    if (name in files) continue;
+    delete env[name];
+    owned.delete(name);
+    changed.push(name);
+  }
+  for (const [name, value] of Object.entries(files)) {
+    if (!owned.has(name) && env[name] !== undefined) {
+      if (env[name] !== value) shadowed.push(name);
+      continue;
+    }
+    if (env[name] !== value) changed.push(name);
+    env[name] = value;
+    owned.add(name);
+  }
+  return { changed: changed.sort(), shadowed: shadowed.sort() };
+}
+
 // which rebuild a changed file asks for. A .sql file is go's: migrations
 // are embedded into the binary, so a new one applies only once the api is
 // rebuilt (found by the verifier of phase 6)
-export function watchedSide(file: string): "api" | "css" | "app" | null {
+export function watchedSide(file: string): "api" | "css" | "app" | "env" | null {
+  if (ENV_FILE.test(file)) return "env";
   if (/\.(go|sql)$/.test(file)) return "api";
   if (/\.(scss|css)$/.test(file)) return "css";
   if (/\.(tsx?|html)$/.test(file)) return "app";
@@ -138,7 +220,7 @@ export function watchedSide(file: string): "api" | "css" | "app" | null {
 
 // every rebuild a changed file asks for: env.ts is the pages' environment
 // and the source of the go side's env package, so it rebuilds both
-export function rebuildSides(file: string): ("api" | "css" | "app")[] {
+export function rebuildSides(file: string): ("api" | "css" | "app" | "env")[] {
   const side = watchedSide(file);
   if (!side) return [];
   return file === "env.ts" ? [side, "api"] : [side];
@@ -211,6 +293,13 @@ export async function dev() {
   // against ~180 processes created in the 2 s poll gap, and a wrong identity
   // check would kill a healthy session instead
   watchParent(process.ppid, () => process.exit(0));
+
+  // read before this process sets anything of its own, and beside the first
+  // go build rather than in front of it
+  const envAtStart = { ...process.env };
+  const envOwned = readEnvFiles(process.cwd(), envAtStart, new Set())
+    .then((files) => envFileOwnership(envAtStart, files))
+    .catch(() => new Set<string>());
 
   const goBin = `.borgo/${goBinName()}`;
   const goNext = `.borgo/next-${goBinName()}`;
@@ -356,10 +445,19 @@ export async function dev() {
 
   const dedup = createContentDedup(readFileSync);
 
+  // a process that exits before it answers refused to start: what it printed
+  // is the reason, and until a save fixes it nothing serves the app
+  const notRunning = (who: string, code: number | string | null, retriedOn: string) =>
+    console.error(
+      `  ${c.red(g.err)} the app is not running: the ${who} refused to start (exit ${code}) - fix what it says above.\n` +
+        `  ${c.dim(`${g.dot} borgo dev starts it again when you save ${retriedOn}`)}`,
+    );
+  const apiFiles = ".env, env.ts, or a .go or .sql file";
+
   // build to a scratch name while the old api keeps serving; windows can hold
-  // the old file briefly after exit
+  // the old file briefly after exit. True when an api is running afterwards
   let liveGoHash = "";
-  const startGo = async () => {
+  const startGo = async (force = false): Promise<boolean> => {
     // checked like the cli's build checks it: a borgogen-only failure with
     // a clean go build restarted the api with STALE types - the drift the
     // generator exists to make impossible. the api keeps serving; the types
@@ -372,16 +470,21 @@ export async function dev() {
       stderr: "inherit",
     });
     if ((await build.exited) !== 0) {
-      console.error(`  ${c.red(g.err)} go build failed, the previous api keeps serving...`);
-      return;
+      console.error(
+        goProc
+          ? `  ${c.red(g.err)} go build failed, the previous api keeps serving...`
+          : `  ${c.red(g.err)} go build failed - the app is not running until it builds`,
+      );
+      return goProc !== null;
     }
     // a torn read at event time poisons the source-hash dedup; go builds are
-    // deterministic, so the binary is the reliable dedup
+    // deterministic, so the binary is the reliable dedup. A changed
+    // environment restarts the same binary
     const nextHash = String(Bun.hash(readFileSync(goNext)));
-    if (nextHash === liveGoHash && goProc && goProc.exitCode === null) {
+    if (!force && nextHash === liveGoHash && goProc && goProc.exitCode === null) {
       // silence after "rebuilding api" read as a hang: say why nothing follows
       console.error(`  ${c.dim(`${g.dot} api binary unchanged - the running api keeps serving`)}`);
-      return;
+      return true;
     }
     liveGoHash = nextHash;
     // dropping the reference before the kill marks this exit as ours
@@ -403,7 +506,7 @@ export async function dev() {
             `  ${c.red(g.err)} cannot replace ${goBin}: a stale api process still holds it.\n` +
               `  kill it (its name is "${goBinName().replace(/\.exe$/, "")}") and save again — the api is down until then.`,
           );
-          return;
+          return false;
         }
         await Bun.sleep(100);
       }
@@ -423,6 +526,7 @@ export async function dev() {
       },
     });
     goProc = proc;
+    let booting = true;
     // without this a go front that dies on its own leaves the port dark in silence
     proc.exited.then((code) => {
       if (goProc !== proc) return;
@@ -433,17 +537,28 @@ export async function dev() {
       // (measured). the stale-binary path above forgets for the same reason
       dedup.forget();
       liveGoHash = "";
+      // an exit before it answered is a refusal, said once below
+      if (booting) return;
       console.error(
-        `  ${c.red(g.err)} the go front exited on its own (${code}) - the page is down until you save a file the api is built from (.go, .sql or env.ts) to rebuild and restart it`,
+        `  ${c.red(g.err)} the go front exited on its own (${code}) - the page is down until you save ${apiFiles} to rebuild and restart it`,
       );
     });
     const ready = await apiReady(proc);
-    if (!ready) console.error(`  ${c.red(g.err)} api is not answering on :${apiPort}`);
+    booting = false;
+    if (!ready) {
+      if (proc.exitCode !== null || proc.signalCode !== null) {
+        await proc.exited;
+        notRunning("api", proc.exitCode ?? proc.signalCode, apiFiles);
+        return false;
+      }
+      console.error(`  ${c.red(g.err)} api is not answering on :${apiPort}`);
+    }
     if (reload && ready) await notifyGo("reload");
+    return goProc === proc;
   };
 
   // a restart for a clean module graph; the browser hot-applies on reconnect
-  const startFront = async (changed?: string[]) => {
+  const startFront = async (changed?: string[]): Promise<boolean> => {
     // detached BEFORE the kill, as the api's restart does: the exit handler
     // below asks "am I still the render service?", and while frontProc still
     // pointed at the process being replaced the answer was yes - so every
@@ -471,6 +586,7 @@ export async function dev() {
       },
     });
     frontProc = proc;
+    let booting = true;
     // symmetric with the api's own-exit notice: the front dying on its own
     // was 28 seconds of silence under a "ready" banner (measured), healed
     // only by the next edit. the dedup forgets for the same reason the api
@@ -479,6 +595,7 @@ export async function dev() {
       if (frontProc !== proc) return;
       frontProc = null;
       dedup.forget();
+      if (booting) return;
       console.error(
         `  ${c.red(g.err)} the render service exited on its own (${code}) - pages answer 503 until you save any page or style to restart it`,
       );
@@ -486,14 +603,36 @@ export async function dev() {
     // the fs noise of the boot must land inside the busy window
     const deadline = Date.now() + 30_000;
     let exited = false;
+    let answered = false;
+    let fallback = false;
     proc.exited.then(() => (exited = true));
     while (Date.now() < deadline && !exited) {
       try {
-        await fetch(`${renderBase}/healthz`, { headers: renderHeaders, redirect: "manual", signal: AbortSignal.timeout(1_000) });
+        const res = await fetch(`${renderBase}/healthz`, { headers: renderHeaders, redirect: "manual", signal: AbortSignal.timeout(1_000) });
+        answered = true;
+        fallback = res.headers.has("x-borgo-fallback");
         break;
       } catch {}
       await Bun.sleep(100);
     }
+    booting = false;
+    const retriedOn = ".env, env.ts, a page or a style";
+    if (!answered && exited) {
+      await proc.exited;
+      notRunning("render service", proc.exitCode ?? proc.signalCode, retriedOn);
+      return false;
+    }
+    // serve() threw and serve-entry answers with its error instead: no banner
+    // was printed, and the next boot that works must print it
+    if (fallback) {
+      console.error(
+        `  ${c.red(g.err)} the render service could not start - every page shows the error above.\n` +
+          `  ${c.dim(`${g.dot} borgo dev starts it again when you save ${retriedOn}`)}`,
+      );
+      return true;
+    }
+    reload = true;
+    return true;
   };
 
   // a front server parked on a build error cannot hot-swap: restart it. A
@@ -504,17 +643,52 @@ export async function dev() {
     if (res?.ok) await notifyGo("css");
   };
 
-  await startGo();
-  await startFront();
-  reload = true;
+  // the render service prints "ready": it is started only once the go front
+  // it stands behind is running
+  if (await startGo()) await startFront();
 
   let queue = Promise.resolve();
   let busy = 0;
 
-  const rebuild: Record<string, (files: string[]) => Promise<void>> = {
-    api: () => startGo(),
-    css: (files) => swapCss(files),
-    app: (files) => startFront(files),
+  const waitingForApi = () =>
+    console.error(`  ${c.dim(`${g.dot} the app is not running until the api starts - save ${apiFiles} once it is fixed`)}`);
+
+  const rebuild: Record<string, (files: string[]) => Promise<unknown>> = {
+    api: async () => {
+      if ((await startGo()) && !frontProc) await startFront();
+    },
+    css: async (files) => {
+      if (frontProc) return swapCss(files);
+      if (goProc) return startFront(files);
+      waitingForApi();
+    },
+    app: async (files) => {
+      if (goProc) return startFront(files);
+      // env.ts rebuilds the api next, which starts the render service too
+      if (!files.includes("env.ts")) waitingForApi();
+    },
+    // bun read the env files into this process when it started: read again,
+    // they reach the next api and render service
+    env: async () => {
+      const owned = await envOwned;
+      let files: Record<string, string>;
+      try {
+        files = await readEnvFiles(process.cwd(), process.env, owned);
+      } catch (error) {
+        console.error(`  ${c.red(g.err)} the env files could not be read again: ${error instanceof Error ? error.message : error} - restart borgo dev to pick them up`);
+        return;
+      }
+      const { changed, shadowed } = applyEnvFiles(process.env, owned, files);
+      for (const name of shadowed) {
+        console.error(`  ${c.yellow("!")} ${name} is set in the shell that started borgo dev, which wins over the env files`);
+      }
+      if (!changed.length && goProc && frontProc) {
+        console.error(`  ${c.dim(`${g.dot} no variable changed - nothing restarts`)}`);
+        return;
+      }
+      if (changed.length) console.log(`  ${c.dim(`${g.dot} environment: ${changed.join(", ")} changed`)}`);
+      if (await startGo(true)) await startFront();
+    },
   };
 
   const schedule = createChangeBatcher(100, (side, files) => {
