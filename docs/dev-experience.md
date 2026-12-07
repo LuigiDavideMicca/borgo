@@ -103,7 +103,7 @@ Sixteen checks, in three groups. A check that has nothing to say about your app 
 | bun on PATH | toolchain | a `.cmd`/`.bat`/`.ps1` shim resolving ahead of a real `bun.exe` that is also installed — *informational* |
 | a second bun | toolchain | a second bun in `~/.bun` that npm bin shims execute even when a newer bun is first on `PATH` — below the floor it is a failure naming the shims that run it; merely different but healthy is a note |
 | engines.bun | toolchain | an `engines.bun` range borgo cannot read as a minimum, so the bun check fell back to borgo's own floor — *informational*, and only shown when that happens |
-| go | toolchain | missing, or older than your `go.mod` requires |
+| go | toolchain | missing, or older than borgo's floor or your `go.mod`'s `go` line, whichever is higher |
 | node | toolchain | present or not, and its version — borgo needs none, so this is purely *informational* |
 | docker | toolchain | not installed, or installed with an unreachable daemon — *informational* |
 | port 3000 (front) | machine | `PORT` already in use, naming the process and its pid |
