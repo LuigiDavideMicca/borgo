@@ -256,6 +256,11 @@ test("a changed file asks for the rebuild of the side that embeds it", () => {
   expect(watchedSide("index.html")).toBe("app");
   expect(watchedSide("README.md")).toBeNull();
   expect(watchedSide("notes.sqlite")).toBeNull();
+  // the render service reads the messages at boot
+  expect(watchedSide("messages/it.json")).toBe("app");
+  expect(watchedSide("messages" + String.fromCharCode(92) + "it.json")).toBe("app");
+  expect(watchedSide("data/it.json")).toBeNull();
+  expect(watchedSide("messages/deep/it.json")).toBeNull();
 });
 
 // what the build writes itself never rebuilds anything: env/env.gen.go is

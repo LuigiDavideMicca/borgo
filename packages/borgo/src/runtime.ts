@@ -3,6 +3,7 @@ import type { createElement as CreateElement } from "react";
 import type { hydrateRoot as HydrateRoot, Root } from "react-dom/client";
 import { CSRF_FIELD, csrfCookieValue } from "./index";
 import { localizeHead, type I18nPayload } from "./i18n";
+import { createTranslator, type Messages } from "./messages";
 import { registerNavigator, reportClientError, withCsrf, withI18n } from "./internal";
 import {
   matchRoute,
@@ -116,6 +117,9 @@ export function mountIslands({ createElement, hydrateRoot, islands }: MountIslan
 // and replaced by each client navigation's props. Null in an app without
 // i18n.ts, and on a page that ships nothing to the browser.
 let language: I18nPayload | null | undefined;
+// every version of the messages this tab has been sent: a navigation back to
+// a language it held is answered without them
+const heldMessages = new Map<string, Messages>();
 
 export function pageLanguage(): I18nPayload | null {
   if (language === undefined) {
@@ -125,12 +129,31 @@ export function pageLanguage(): I18nPayload | null {
     } catch {
       language = null;
     }
+    if (language?.version && language.messages) heldMessages.set(language.version, language.messages);
   }
   return language;
 }
 
+// a props answer's language, its messages restored from what the tab holds;
+// null when it names a version this tab was never sent, and the page has to load whole
+export function adoptLanguage(said: I18nPayload): I18nPayload | null {
+  if (said.messages) {
+    if (said.version) heldMessages.set(said.version, said.messages);
+    return said;
+  }
+  if (!said.version) return said;
+  const held = heldMessages.get(said.version);
+  return held ? { ...said, messages: held } : null;
+}
+
 const headContext = (payload: I18nPayload | null) =>
-  payload ? { lang: payload.lang, ...(payload.alternates ? { alternates: payload.alternates } : {}) } : {};
+  payload
+    ? {
+        lang: payload.lang,
+        t: createTranslator(payload.lang, payload.messages ?? {}),
+        ...(payload.alternates ? { alternates: payload.alternates } : {}),
+      }
+    : {};
 
 // never handed to location.assign: "javascript:" executes in the page's origin
 export function redirectUrl(raw: string): URL | null {
@@ -378,7 +401,8 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
 
   function fetchProps(to: URL) {
     const sep = to.search ? "&" : "?";
-    return fetch(to.pathname + to.search + sep + "__borgo=props", {
+    const held = pageLanguage()?.version;
+    return fetch(to.pathname + to.search + sep + "__borgo=props" + (held ? `&__borgo_i18n=${encodeURIComponent(held)}` : ""), {
       headers: { Accept: "application/json" },
     });
   }
@@ -518,7 +542,11 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
         return;
       }
       props = asProps(data.props);
-      if (data.i18n && typeof data.i18n === "object") language = data.i18n as I18nPayload;
+      if (data.i18n && typeof data.i18n === "object") {
+        const adopted = adoptLanguage(data.i18n as I18nPayload);
+        if (!adopted) throw new Error("the page's messages are not held here");
+        language = adopted;
+      }
     } catch {
       if (seq !== navSeq) return;
       browserGoes(to.href);

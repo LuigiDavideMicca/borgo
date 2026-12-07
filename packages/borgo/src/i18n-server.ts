@@ -1,14 +1,59 @@
-// The render service's half of i18n: the language of the page being
-// rendered, and what the browser is told about it.
+// The render service's half of i18n: the messages read from messages/ at
+// boot, the language of the page being rendered, and what the browser is
+// told about it.
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { routeAlternates, type I18n, type I18nPayload, type RouteI18n } from "./i18n";
+import { createTranslator, messageParity, shippedMessages, type Messages, type ParityProblem, type Translate } from "./messages";
 import type { RouteParamValues } from "./router";
 
 export type I18nRuntime = {
   config: I18n;
+  messages: Record<string, Messages>;
+  // a version per language and set of namespaces, computed once
+  versions: Map<string, string>;
+  missing?: (key: string, why: string) => void;
 };
 
-export function i18nRuntime(config: I18n): I18nRuntime {
-  return { config };
+// messages/<lang>.json for every language i18n.ts names. A file that is not
+// JSON refuses the boot, naming it: a site that boots with one language's
+// messages silently empty shows keys to every visitor of that language.
+// A language without a file has none, and every key shows as itself.
+export function readMessages(dir: string, languages: readonly string[], warn: (line: string) => void = console.warn): Record<string, Messages> {
+  const out: Record<string, Messages> = {};
+  for (const lang of languages) {
+    const file = join(dir, `${lang}.json`);
+    if (!existsSync(file)) {
+      if (existsSync(dir)) warn(`  borgo i18n: ${file} does not exist - every message of ${lang} shows as its key`);
+      out[lang] = {};
+      continue;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(readFileSync(file, "utf8"));
+    } catch (error) {
+      throw new Error(`${file} is not JSON: ${error instanceof Error ? error.message : error}`);
+    }
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(`${file} must hold an object of messages`);
+    out[lang] = parsed as Messages;
+  }
+  return out;
+}
+
+export function i18nRuntime(config: I18n, { dir = "messages", dev = false }: { dir?: string; dev?: boolean } = {}): I18nRuntime {
+  const said = new Set<string>();
+  return {
+    config,
+    messages: readMessages(dir, config.languages),
+    versions: new Map(),
+    missing: dev
+      ? (key, why) => {
+          if (said.has(key)) return;
+          said.add(key);
+          console.warn(`  borgo i18n: ${key}: ${why}`);
+        }
+      : undefined,
+  };
 }
 
 // The language a page is rendered in: the one its address is in; then, for
@@ -56,10 +101,51 @@ function closest(tag: string, among: readonly string[]): string | null {
   return among.find((t) => t.split("-")[0] === primary) ?? null;
 }
 
-// what the document or the props carry about the page's language
-export function pagePayload(runtime: I18nRuntime, lang: string, route: { i18n?: RouteI18n }, params: RouteParamValues): I18nPayload {
+// What the document or the props carry about the page's language. The
+// messages go unless the browser said it holds this version already.
+export function pagePayload(
+  runtime: I18nRuntime,
+  lang: string,
+  route: { i18n?: RouteI18n; module?: { messages?: unknown } },
+  params: RouteParamValues,
+  held?: string | null,
+): I18nPayload {
+  const namespaces = route.module?.messages;
+  const id = `${lang}|${Array.isArray(namespaces) ? namespaces.join(",") : "*"}`;
+  const messages = shippedMessages(runtime.messages[lang] ?? {}, namespaces);
+  let version = runtime.versions.get(id);
+  if (!version) {
+    version = Bun.hash(`${lang}\n${JSON.stringify(messages)}`).toString(36);
+    runtime.versions.set(id, version);
+  }
   return {
     lang,
+    version,
+    ...(held === version ? {} : { messages }),
     ...(route.i18n ? { alternates: routeAlternates(runtime.config, route.i18n, params), origin: runtime.config.origin } : {}),
   };
+}
+
+// the t() of a loader and an action: every message of the language, on the server only
+export function serverTranslator(runtime: I18nRuntime, lang: string): Translate {
+  return createTranslator(lang, runtime.messages[lang] ?? {}, { missing: runtime.missing });
+}
+
+// borgo i18n check: every language's file against the default language's
+export function checkMessageFiles(config: I18n, dir = "messages"): ParityProblem[] {
+  const problems: ParityProblem[] = [];
+  const files: Record<string, Messages> = {};
+  for (const lang of config.languages) {
+    if (!existsSync(join(dir, `${lang}.json`))) {
+      problems.push({ lang, key: `${dir}/${lang}.json`, problem: "does not exist" });
+      continue;
+    }
+    try {
+      files[lang] = readMessages(dir, [lang])[lang]!;
+    } catch (error) {
+      problems.push({ lang, key: `${dir}/${lang}.json`, problem: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  if (!files[config.defaultLanguage]) return problems;
+  return [...problems, ...messageParity(files, config.defaultLanguage)];
 }

@@ -167,7 +167,8 @@ describe("the language of a page", () => {
     let seen: unknown;
     const module = { default: () => null, head: (_: unknown, ctx: unknown) => ((seen = ctx), {}) } as unknown as PageModule;
     resolveHead(module, {}, { lang: "es", alternates: { es: "/es" } });
-    expect(seen).toEqual({ layouts: [], lang: "es", alternates: { es: "/es" } });
+    expect(seen).toMatchObject({ layouts: [], lang: "es", alternates: { es: "/es" } });
+    expect(typeof (seen as { t: unknown }).t).toBe("function");
   });
 });
 
@@ -194,6 +195,13 @@ describe("a localized page through renderPage and the props", () => {
     expect(html).toContain('<html lang="it">');
     expect(html).toContain('<link rel="alternate" hreflang="es" href="https://luigimicca.com/es/sobre-mi"');
     expect(html).toContain('<script type="application/json" id="borgo-i18n">{"lang":"it"');
+  });
+
+  test("head's t reads the messages the page ships", async () => {
+    const o = options();
+    const withMessages: RenderPageOptions = { ...o, i18n: (req, r, params) => ({ ...o.i18n!(req, r, params)!, messages: { about: { title: "Chi siamo" } } }) };
+    const res = await renderPage(new Request("http://x/it/chi-siamo"), route({ head: (_: unknown, { t }: { t: (k: string) => string }) => ({ title: t("about.title") }) } as never), { lang: "it" }, 200, withMessages);
+    expect(await res.text()).toContain("<title>Chi siamo</title>");
   });
 
   test("a page that ships nothing to the browser tells it nothing, unless its islands are there to read it", async () => {

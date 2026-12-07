@@ -404,6 +404,8 @@ export const i18n = defineI18n({
 });
 ```
 
+**The messages** move as they are: `messages/en.json`, `messages/es.json` and `messages/it.json` are read by `useT()`, `getTranslations({ namespace })` in a page is the loader's `t` or `head`'s, `t.rich` and `t.raw` are there under the same names, and the parity test becomes `borgo i18n check` in CI.
+
 **The pages** move from `app/[locale]/` to `pages/[lang]/`, one file per page as before: `app/[locale]/services/page.tsx` is `pages/[lang]/services/index.tsx`, `app/[locale]/work/[slug]/page.tsx` is `pages/[lang]/work/[slug].tsx`, and the layout of `app/[locale]/layout.tsx` is `pages/[lang]/_layout.tsx`. `generateStaticParams` is `prerenderPaths`, asked once per language with `lang` in its context, for a static export; for a server, `revalidate = "manual"` keeps one shared copy per address.
 
 **Nothing found under a language** is a catch-all that answers nothing, so the visitor gets `_404.tsx` in that language - the language of an address's first segment is the 404's:

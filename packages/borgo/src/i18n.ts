@@ -2,6 +2,7 @@
 // addresses (i18n.ts at the app root, defineI18n), the language of a page
 // and its alternates. Shared by the server, the build and the browser:
 // nothing here imports react or touches the disk.
+import type { Messages } from "./messages";
 import { safeLang, type Head, type RouteParams } from "./router";
 
 // --- the configuration --------------------------------------------------------
@@ -107,10 +108,13 @@ export function localizedPath(i18n: I18n, lang: string, key: string, params: Rec
 export type RouteI18n = { lang: string; key: string };
 
 // What the server tells the browser about the page's language: the language,
-// and the same page in the other languages. In the document and in a client
-// navigation's props.
+// the messages it ships and a version naming them, and the same page in the
+// other languages. In the document and in a client navigation's props, which
+// leave the messages out when the browser holds that version already.
 export type I18nPayload = {
   lang: string;
+  version?: string;
+  messages?: Messages;
   // language -> path, for a localized route; with "x-default"
   alternates?: Record<string, string>;
   // what the head's alternates are written under: i18n.ts's origin

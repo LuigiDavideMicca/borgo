@@ -21,6 +21,9 @@ import type { ApiClient } from "./api";
 import { ApiError } from "./api";
 import type { ActionContext, LoaderContext, RouteParamValues } from "./router";
 import { onceFor } from "./util";
+import { createTranslator, type Messages } from "./messages";
+// the parity borgo i18n check runs, for an app's own test of its files
+export { messageParity } from "./messages";
 
 // what an api route answers in a test: a value, or a function of what the
 // loader sent - its path params, its query, its body
@@ -34,6 +37,9 @@ export type ContextInit = {
   body?: BodyInit;
   headers?: Record<string, string>;
   params?: RouteParamValues;
+  // the page's language, and the messages its t() reads
+  lang?: string;
+  messages?: Messages;
   // who is signed in; nobody when absent
   session?: Record<string, unknown> | null;
   locals?: Record<string, unknown>;
@@ -73,6 +79,8 @@ export function loaderContext<P extends string | RouteParamValues = Record<strin
     session: (init.session ?? null) as LoaderContext["session"],
     locals: (init.locals ?? {}) as LoaderContext["locals"],
     once: onceFor(),
+    ...(init.lang ? { lang: init.lang } : {}),
+    t: createTranslator(init.lang ?? "en", init.messages ?? {}),
     calls,
   };
 }

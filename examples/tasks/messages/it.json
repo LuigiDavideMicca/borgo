@@ -1,0 +1,14 @@
+{
+  "welcome": {
+    "title": "Benvenuti",
+    "count": "{count, plural, =0 {Ancora nessun compito} one {# compito} other {# compiti}}",
+    "hello": "Ciao {name}, <em>bentornato</em>."
+  },
+  "nav": {
+    "about": "Chi siamo",
+    "guide": "Guida"
+  },
+  "about": {
+    "steps": ["Scrivi", "Costruisci", "Pubblica"]
+  }
+}

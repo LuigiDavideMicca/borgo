@@ -8,6 +8,7 @@ import { documentStream, gzipStream, pickEncoding } from "./compress";
 import { CSRF_FIELD, csrfCookieValue } from "./index";
 import { CSRF_COOKIE } from "./internal";
 import { localizeHead, type I18nPayload } from "./i18n";
+import { createTranslator, type Translate } from "./messages";
 import { withCsrf, withI18n } from "./internal";
 import {
   NOT_FOUND_HEADER,
@@ -1087,8 +1088,21 @@ export function prepareShell(source: string, dev: boolean, names: AssetNames = {
 
 export type LoaderResult = Record<string, unknown> | Response;
 
+// the messages the page ships, not every one the server holds: the title a
+// client navigation reads must be the one the document was written with
 const headContextOf = (language: I18nPayload | null) =>
-  language ? { lang: language.lang, ...(language.alternates ? { alternates: language.alternates } : {}) } : {};
+  language
+    ? {
+        lang: language.lang,
+        t: createTranslator(language.lang, language.messages ?? {}),
+        ...(language.alternates ? { alternates: language.alternates } : {}),
+      }
+    : {};
+
+function actionLanguage(options: ActionOptions, req: Request, route: Route): { lang?: string; t: Translate } {
+  const lang = options.languageFor?.(req, route);
+  return { ...(lang ? { lang } : {}), t: lang && options.translatorFor ? options.translatorFor(lang) : createTranslator(lang ?? "en", {}) };
+}
 
 // the page's language for the browser, where the runtime and the islands
 // read it: json, which a content security policy does not run
@@ -1124,7 +1138,7 @@ export type RenderPageOptions = {
   redactText?: (text: string) => string;
   // the page's language, in an app with i18n.ts: on <html>, in the head's
   // alternates, and handed to the browser for what renders there
-  i18n?: (req: Request, route: Route, params: RouteParamValues) => I18nPayload | null;
+  i18n?: (req: Request, route: Route, params: RouteParamValues, held?: string | null) => I18nPayload | null;
   // injectable for tests
   randomToken?: () => string;
   onError?: (value: unknown) => void;
@@ -1318,10 +1332,11 @@ export function routeLoaders(wiring: {
   apiFor: (req: Request, onSetCookie?: (cookies: string[]) => void) => ApiClient;
   sessionFor: (req: Request) => LoaderContext["session"];
   localsFor: (req: Request) => LoaderContext["locals"];
-  // the language of the page, in an app with i18n.ts
+  // the language of the page, in an app with i18n.ts, and its messages
   languageFor?: (req: Request, route: Route) => string;
+  translatorFor?: (lang: string) => Translate;
 }): { runLoader: RunLoaderFn; runGuards: NonNullable<ActionOptions["runGuards"]> } {
-  const { apiUrl, serverError, apiFor, sessionFor, localsFor, languageFor } = wiring;
+  const { apiUrl, serverError, apiFor, sessionFor, localsFor, languageFor, translatorFor } = wiring;
   const framed = (route: Route) => route.layouts.some((layout) => layout.loader);
   const context = (
     req: Request,
@@ -1329,16 +1344,20 @@ export function routeLoaders(wiring: {
     route: Route,
     params: RouteParamValues,
     onSetCookie?: (cookies: string[]) => void,
-  ): LoaderContext<RouteParamValues> => ({
-    request: asked,
-    params,
-    api: apiFor(asked, onSetCookie),
-    apiUrl,
-    session: sessionFor(req),
-    locals: localsFor(req),
-    once: onceFor(),
-    ...(languageFor ? { lang: languageFor(req, route) } : {}),
-  });
+  ): LoaderContext<RouteParamValues> => {
+    const lang = languageFor?.(req, route);
+    return {
+      request: asked,
+      params,
+      api: apiFor(asked, onSetCookie),
+      apiUrl,
+      session: sessionFor(req),
+      locals: localsFor(req),
+      once: onceFor(),
+      ...(lang ? { lang } : {}),
+      t: lang && translatorFor ? translatorFor(lang) : createTranslator(lang ?? "en", {}),
+    };
+  };
   return {
     runLoader: (req, route, params, onSetCookie) =>
       route.module.loader || framed(route)
@@ -1383,8 +1402,9 @@ export type ActionOptions = {
   sessionFor?: (req: Request) => ActionContext["session"];
   // what the go middleware forwarded (localsFrom); absent is nothing forwarded
   localsFor?: (req: Request) => ActionContext["locals"];
-  // the language of the page, in an app with i18n.ts
+  // the language of the page, in an app with i18n.ts, and its messages
   languageFor?: (req: Request, route: Route) => string;
+  translatorFor?: (lang: string) => Translate;
   runLoader: RunLoaderFn;
   // the layouts' loaders alone, before an action: a Response refuses it
   runGuards?: (
@@ -1474,7 +1494,7 @@ export async function runAction(
         apiUrl,
         session: sessionFor(req),
         locals: localsFor(req),
-        ...(options.languageFor ? { lang: options.languageFor(req, target.route) } : {}),
+        ...actionLanguage(options, req, target.route),
       });
       if (result instanceof Response) {
         const location = result.headers.get("Location");
@@ -1592,7 +1612,8 @@ export async function runPropsRequest(
   }
   // route: the page these props are for, which a rewrite makes a different
   // one from the one the address matches
-  const language = i18n?.(req, route, params) ?? null;
+  // the version of the messages this tab holds: the same version is not sent twice
+  const language = i18n?.(req, route, params, new URL(req.url).searchParams.get("__borgo_i18n")) ?? null;
   return withCookies(
     sendJson(req, { props, route: route.file, ...(build ? { build } : {}), ...(language ? { i18n: language } : {}) }, noStore),
     apiCookies,

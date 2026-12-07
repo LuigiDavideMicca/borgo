@@ -1,5 +1,6 @@
 import type { ComponentType, ReactNode } from "react";
 import type { ApiClient } from "./api";
+import { createTranslator, type Translate } from "./messages";
 
 // api is the typed client for the go routes; apiUrl is the raw base url
 // (e.g. http://localhost:3501/api) for anything the client doesn't cover.
@@ -54,8 +55,10 @@ export type LoaderContext<P extends string | RouteParamValues = Record<string, s
   //
   //   const view = await once("workspace", () => api("GET /api/w/{slug}", { params }));
   once: <T>(key: string, load: () => T | Promise<T>) => Promise<T>;
-  // in an app with i18n.ts: the language the page is rendered in
+  // in an app with i18n.ts: the language the page is rendered in, and its
+  // messages - all of them, on the server
   lang?: string;
+  t: Translate;
 };
 export type ActionContext<P extends string | RouteParamValues = Record<string, string>> = {
   request: Request;
@@ -65,6 +68,7 @@ export type ActionContext<P extends string | RouteParamValues = Record<string, s
   session: Session | null;
   locals: Locals;
   lang?: string;
+  t: Translate;
 };
 
 // lang is the language of this page, for the <html> element: a site in more
@@ -90,6 +94,9 @@ export type HeadContext = {
   layouts: Array<Record<string, unknown> | null>;
   lang?: string;
   alternates?: Record<string, string>;
+  // the messages the page ships, so that the title read on the server is
+  // the one read after a client navigation
+  t: Translate;
 };
 
 export type HydrateMode = boolean | "visible";
@@ -131,6 +138,9 @@ export type PageModule = {
   // kept per tag, a visitor is served the one their browser asks for, and
   // each is rendered with Accept-Language set to its one tag
   languages?: string[];
+  // in an app with i18n.ts: the namespaces of messages/<lang>.json the
+  // browser is sent for this page, all of them when absent
+  messages?: string[];
 };
 
 // a layout is a frame around the pages below it, and a frame is often data:
@@ -464,11 +474,11 @@ export function matchRoute<R extends { pattern: string; fixed?: Record<string, s
   return null;
 }
 
-export function resolveHead(module: PageModule, props: Record<string, unknown>, context: Omit<HeadContext, "layouts"> = {}): Head {
+export function resolveHead(module: PageModule, props: Record<string, unknown>, context: Partial<Omit<HeadContext, "layouts">> = {}): Head {
   // the page's head is told the page's props, as its component is, and
   // beside them what the layouts loaded
   const { page, layouts } = splitLayoutData(props);
-  const head = typeof module.head === "function" ? module.head(page, { ...context, layouts }) : module.head;
+  const head = typeof module.head === "function" ? module.head(page, { t: context.t ?? createTranslator(context.lang ?? "en", {}), ...context, layouts }) : module.head;
   return head ?? {};
 }
 

@@ -10,6 +10,7 @@
 // change, or vanish, in any release.
 import type { ComponentType, Context, ReactNode } from "react";
 import type { I18nPayload } from "./i18n";
+import { registerFragment } from "./messages";
 import type {
   createContext as CreateContext,
   createElement as CreateElement,
@@ -33,11 +34,13 @@ export type CsrfReact = {
   useContext: typeof UseContext;
   // what useHydrated reads; absent from an entry generated before 1.3
   useSyncExternalStore?: typeof UseSyncExternalStore;
+  // what t.rich keys the nodes of a tag with; absent from an entry generated before 1.3
+  Fragment?: unknown;
 };
 
 // context: the token. read: told when a <CsrfField /> reads it, so the
 // server knows a document has a use for the cookie; null in the browser
-// i18n: the page's language and its alternates, for useLanguage
+// i18n: the page's language, its messages and its alternates, for useT and useLanguage
 let runtime: {
   react: CsrfReact;
   context: Context<string>;
@@ -57,6 +60,7 @@ export function registerCsrf(react: CsrfReact | null) {
         i18n: react.createContext<I18nPayload | null>(null),
       }
     : null;
+  registerFragment(react?.Fragment ?? null);
 }
 
 // what <CsrfField /> reads. null until something registers a react.

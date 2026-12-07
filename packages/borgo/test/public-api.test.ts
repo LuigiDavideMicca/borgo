@@ -58,6 +58,7 @@ const ROOT_VALUES = [
   // 1.3: a site in more than one language - i18n.ts, and a language switcher
   "defineI18n",
   "useLanguage",
+  "useT",
 ].sort();
 
 const INTERNAL_VALUES = [

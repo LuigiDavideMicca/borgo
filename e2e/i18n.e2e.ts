@@ -60,3 +60,39 @@ test("an island on a page without a bundle is told the language", async ({ page 
   await expect(page.locator(".language-badge")).toHaveText("it");
   await expect(page.locator(".language-badge")).toHaveAttribute("data-alternates", "3");
 });
+
+test("the messages are the page's language, in the document and nothing more", async ({ request }) => {
+  const html = await (await request.get("/it")).text();
+  expect(html).toContain("<p class=\"hello\">Ciao <!-- -->Ada<!-- -->, <em>bentornato</em>.</p>");
+  expect(html).toContain("Ancora nessun compito");
+  expect(html).toContain("<title>Benvenuti · borgo tasks</title>");
+  const sent = /<script type="application\/json" id="borgo-i18n">([^<]*)<\/script>/.exec(html)?.[1] ?? "";
+  expect(sent).toContain("Benvenuti");
+  expect(sent).not.toContain("Welcome");
+  // a page that names its namespaces ships those alone
+  const guide = await (await request.get("/it/guida/a")).text();
+  const narrowed = /id="borgo-i18n">([^<]*)</.exec(guide)?.[1] ?? "";
+  expect(narrowed).toContain("Guida");
+  expect(narrowed).not.toContain("Benvenuti");
+  expect(guide).toContain("<title>Guida</title>");
+});
+
+test("a client navigation to another language brings its messages, and back needs none", async ({ page }) => {
+  const asked: string[] = [];
+  page.on("request", (r) => r.url().includes("__borgo=props") && asked.push(r.url()));
+  await page.goto("/en");
+  await expect(page.locator("p.hello")).toHaveText("Hello Ada, welcome back.");
+  await page.locator("a.switch").click();
+  await expect(page.locator("p.hello")).toHaveText("Ciao Ada, bentornato.");
+  await expect(page.locator("p.hello em")).toHaveText("bentornato");
+  await expect(page.locator("p.count")).toHaveText("Ancora nessun compito");
+  await page.locator("a.switch").click();
+  await expect(page.locator("p.hello")).toHaveText("Hello Ada, welcome back.");
+  await expect(page).toHaveTitle("Welcome · borgo tasks");
+  expect(asked.every((url) => url.includes("__borgo_i18n="))).toBe(true);
+});
+
+test("an island reads the messages of a page that ships no bundle", async ({ page }) => {
+  await page.goto("/it/chi-siamo");
+  await expect(page.locator(".language-badge")).toHaveAttribute("data-steps", "Scrivi,Costruisci,Pubblica");
+});
