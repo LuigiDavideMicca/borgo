@@ -116,6 +116,15 @@ main {
     color: #a4442c;
   }
 
+  // the contact form's trap: off the page for people, there for a bot that reads the markup
+  .contact-trap {
+    position: absolute;
+    left: -10000px;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+
   .clear-all {
     background: none;
     border: 1px solid rgba($ink, 0.2);
