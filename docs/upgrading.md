@@ -80,6 +80,10 @@ What to check: `ls sitemap.ts robots.ts feeds.ts`. Without the files nothing cha
 
 A request that reaches the public port with a header named `X-Borgo-Country` has it deleted before anything reads it, as `X-Borgo-Peer` always was: it is the name the front states the country under.
 
+### borgo dev reads the env files again
+
+`borgo dev` restarts the Go front and the render service when `.env`, `.env.local` or `.env.development` changes, with the variables read again; under 1.2 an edit there reached nothing until the session was restarted, and a malformed value left the app down under a "ready" line. Now a process that refuses to start is named as the reason the app is not running, nothing says "ready" until it is, and the save that fixes it starts it. A variable the shell set still wins over the files, as it does in Bun, and the session says so when it hides an edit. Nothing to change: a script that rewrites an env file while a session runs now restarts that session's two processes.
+
 ### Adopting the visitor's country
 
 Behind a CDN that reports it, name its header: `BORGO_COUNTRY_HEADER=CF-IPCountry` behind Cloudflare, and the CDN's addresses in `BORGO_TRUSTED_PROXIES` unless the default covers the hop in front of borgo. Without one, or as well, `BORGO_GEOIP_DB` names a country database the machine keeps current — [how to get one](middleware-and-authorization.md#a-geoip-database), and its attribution. Code that read `CF-IPCountry` or `X-Vercel-IP-Country` from the request itself reads `country`, or `borgo.Country(r)` in Go: the header a client can send is the one the front believes only from a proxy.

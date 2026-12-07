@@ -261,3 +261,92 @@ func TestTheAttemptBookDoesNotGrowWithoutEnd(t *testing.T) {
 		t.Fatalf("the book grew to %d, over its cap of %d", len(l.book), attemptBookCap)
 	}
 }
+
+// a window that is over is let go of by the requests that follow, not kept
+// until the book is full or the process restarts
+func TestAnAddressIsForgottenOnceItsWindowIsOver(t *testing.T) {
+	for _, path := range []string{"take", "failed"} {
+		t.Run(path, func(t *testing.T) {
+			l := &attemptLimiter{most: 3, per: time.Minute, book: map[string]*attemptWindow{}}
+			now := time.Unix(1_800_000_000, 0)
+			l.now = func() time.Time { return now }
+			count := l.failed
+			if path == "take" {
+				count = func(key string) { l.take(key) }
+			}
+			for i := 0; i < 1000; i++ {
+				count("old-" + strconv.Itoa(i))
+			}
+			l.failed("held")
+			l.failed("held")
+			l.failed("held")
+			now = now.Add(2 * time.Minute)
+			for i := 0; i < 1000; i++ {
+				count("new-" + strconv.Itoa(i))
+			}
+			if len(l.book) != 1000 {
+				t.Fatalf("a minute after their windows were over the book still holds %d keys, want the 1000 new ones", len(l.book))
+			}
+			if l.wait("held") > 0 {
+				t.Fatal("a key whose window is over is still being held")
+			}
+		})
+	}
+}
+
+// a flood of addresses never seen twice costs what one window of them costs,
+// however long it goes on
+func TestAFloodOfAddressesStaysWithinOneWindow(t *testing.T) {
+	l := &attemptLimiter{most: 1, per: time.Second, book: map[string]*attemptWindow{}}
+	now := time.Unix(1_800_000_000, 0)
+	l.now = func() time.Time { return now }
+	most := 0
+	for i := 0; i < 200_000; i++ {
+		now = now.Add(time.Millisecond)
+		if i%2 == 0 {
+			l.take("flood-" + strconv.Itoa(i))
+		} else {
+			l.failed("flood-" + strconv.Itoa(i))
+		}
+		most = max(most, len(l.book))
+	}
+	if most > 1001 {
+		t.Fatalf("a thousand addresses a second over one-second windows grew the book to %d", most)
+	}
+	if len(l.queue) > 2*most+1024 {
+		t.Fatalf("the book holds %d but its order of expiry %d, %d of them let go of", len(l.book), len(l.queue), l.head)
+	}
+}
+
+// letting go of an ended window must not let go of the one that replaced it
+func TestAWindowThatEndedDoesNotTakeItsSuccessorWithIt(t *testing.T) {
+	l := &attemptLimiter{most: 1, per: time.Minute, book: map[string]*attemptWindow{}}
+	now := time.Unix(1_800_000_000, 0)
+	l.now = func() time.Time { return now }
+	l.take("a")
+	now = now.Add(2 * time.Minute)
+	if l.take("a") > 0 {
+		t.Fatal("a key was refused in a new window")
+	}
+	if l.take("a") <= 0 {
+		t.Fatal("a key past its limit in its new window was let through: the ended window took the new one with it")
+	}
+}
+
+// keys evicted from a full book leave its queue too, rather than waiting
+// there for a whole window
+func TestEvictedKeysLeaveTheQueue(t *testing.T) {
+	l := &attemptLimiter{most: 2, per: time.Hour, book: map[string]*attemptWindow{}}
+	now := time.Unix(1_800_000_000, 0)
+	l.now = func() time.Time { return now }
+	for i := 0; i < attemptBookCap; i++ {
+		l.take("first-" + strconv.Itoa(i))
+	}
+	now = now.Add(2 * time.Second)
+	for i := 0; i < attemptBookCap; i++ {
+		l.take("second-" + strconv.Itoa(i))
+	}
+	if queued := len(l.queue) - l.head; queued > len(l.book) {
+		t.Fatalf("the book holds %d keys and its queue %d", len(l.book), queued)
+	}
+}
