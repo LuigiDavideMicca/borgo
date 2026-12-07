@@ -787,7 +787,35 @@ docker compose up -d staging
 
 ## Counting visits without following anyone
 
-borgo keeps no record of who visits. `BORGO_ACCESS_LOG=1` writes [one line per request](deploy.md#request-ids-and-logs) for whoever operates the app, with the client's address in it, and that is a tool for debugging, not for counting readers. If what you want is how many people came and to which pages, the reverse proxy is the better place, because it can cut what identifies a person before anything reaches the disk.
+borgo keeps no record of who visits, and sends nothing to anybody about them. There are three ways to count visits without adding a tracker that someone else runs: the access log borgo already writes, a counter of your own beside the app, and the proxy's log cut down before it is written. None of them sets a cookie.
+
+**From the access log.** With `BORGO_ACCESS_LOG=1` and `BORGO_LOG_FORMAT=json` every request is [one JSON line](deploy.md#request-ids-and-logs) on stderr, with the page as its route names it (`/blog/[slug]`, never the address), the status and, when a source is configured, [the country](middleware-and-authorization.md#the-visitors-country). That is enough to count pages per day and country, with a script that reads nothing else of the line:
+
+```ts
+// visits.ts: docker compose logs --no-log-prefix app | bun visits.ts
+type Request = { time: string; msg: string; method: string; path: string; route: string; status: number; country?: string };
+
+const counts = new Map<string, number>();
+for await (const line of console) {
+  if (!line.startsWith("{")) continue;
+  let r: Request;
+  try {
+    r = JSON.parse(line);
+  } catch {
+    continue;
+  }
+  // a page: its route starts with "/"; the api's is "GET /api/...", a file's is empty
+  if (r.msg !== "request" || r.method !== "GET" || !r.route?.startsWith("/")) continue;
+  if (r.status !== 200 && r.status !== 304) continue;
+  const key = `${r.time.slice(0, 10)}\t${r.path}\t${r.country || "-"}`;
+  counts.set(key, (counts.get(key) ?? 0) + 1);
+}
+for (const [key, n] of [...counts].sort()) console.log(`${key}\t${n}`);
+```
+
+It prints one line per day, page and country with its count - `2026-12-07`, `/blog/[slug]`, `IT`, `42` - tab-separated, for a spreadsheet or `sort -k4 -n`. `journalctl -u app -o cat` feeds it the same way under systemd. Read the number for what it is, requests for a page: client navigation asks for the next page's data at the same address, so a visit of three pages is three lines, and so is a link hovered long enough to be fetched in advance and then not followed. It does not count people, and should not: the `client` field is in every line, and the script leaves it alone. The line is still in the log, though, which makes the log's own retention the thing to decide - `docker` keeps container logs until the container is removed unless `max-size` and `max-file` are set on its logging driver, and journald by its own limits.
+
+**Cut down before it is written.** If the counting is done from the reverse proxy's log instead, the proxy can take out what identifies a person before anything reaches the disk.
 
 This is the block [borgo's own site](https://borgo.luigimicca.com/privacy) and the public instance of piazza run with, in Caddy:
 
@@ -835,6 +863,98 @@ What each part is for:
 Caddy writes a request it could not pass on, the app restarting for instance, to its own log and not to this one, with the address in full. The same `format filter` in the global options, under `log default`, cuts that one too.
 
 Two things this does not do. It does not make the log anonymous: a network, a user-agent and a time are still about somebody, so the site's privacy page should say the log exists, what is in it and for how long. And it is not part of what `borgo deploy init caddy` writes: whether visits are counted is a decision of whoever runs the site, and a generated file is the wrong place to take it for them.
+
+**A counter of your own: Umami.** For what a log cannot say - where visitors came from, which browser, how long they stayed, an event of your own such as a signup - [Umami](https://umami.is) is an open-source counter that runs beside the app, on a Postgres of its own, and per its documentation sets no cookie. Its image is `ghcr.io/umami-software/umami`; with the app's compose file:
+
+```yaml
+services:
+  umami:
+    image: ghcr.io/umami-software/umami:latest
+    environment:
+      DATABASE_URL: postgresql://umami:${UMAMI_DB_PASSWORD}@umami-db:5432/umami
+      APP_SECRET: ${UMAMI_APP_SECRET} # openssl rand -hex 32
+    ports:
+      - "127.0.0.1:3100:3000"
+    depends_on:
+      - umami-db
+    restart: unless-stopped
+
+  umami-db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: umami
+      POSTGRES_USER: umami
+      POSTGRES_PASSWORD: ${UMAMI_DB_PASSWORD}
+    volumes:
+      - umami-db:/var/lib/postgresql/data
+    restart: unless-stopped
+
+volumes:
+  umami-db:
+```
+
+The two secrets live in the `.env` beside the compose file, never in it. The dashboard gets a host of its own, and the site lends Umami one path of its own origin, `/u/`, for the tracker and what it sends:
+
+```caddy
+stats.example.com {
+	reverse_proxy 127.0.0.1:3100
+}
+
+example.com {
+	# the tracker and its endpoint, under the site's own origin
+	handle_path /u/* {
+		reverse_proxy 127.0.0.1:3100
+	}
+	handle {
+		reverse_proxy 127.0.0.1:3000
+	}
+}
+```
+
+Then the tag in `index.html`, with the website id the dashboard gives when the site is added:
+
+```html
+<script defer src="/u/script.js" data-website-id="<the id>" data-host-url="https://example.com/u" data-do-not-track="true" data-exclude-search="true"></script>
+```
+
+- **No change to the Content-Security-Policy.** The script comes from the site's own origin, and borgo [gives every script of `index.html` the nonce](security.md#your-own-scripts-in-indexhtml); what it sends goes to `/u/api/send`, under `connect-src 'self'`. Served from `stats.example.com` instead, the policy needs that host in both places: `BORGO_CSP="… connect-src 'self' https://stats.example.com; script-src 'self' {nonce} https://stats.example.com"`, the rest as [the default](security.md#changing-the-policy).
+- **`data-exclude-search`** keeps the query string out of what is sent - search terms, a token in a link from a letter. `data-do-not-track` honours the browser's setting.
+- **Client navigation is counted.** The tracker sees the address change and sends a page view, which is what the access log above cannot tell apart from a prefetch.
+- **Events of your own** are `umami.track("signup")` or `umami.track("signup", { plan: "free" })` from a component, with `window.umami` declared for TypeScript.
+
+**What is lost, next to Vercel Analytics and Speed Insights.** Umami covers the analytics half: page views, visitors, referrers, countries, browsers and devices, events. What it does not run for you is the other half, Speed Insights: the Core Web Vitals measured in your visitors' browsers - LCP, INP, CLS, with FCP and TTFB - per page, as the 75th percentile the field data is judged by. The browser half of that is Google's [`web-vitals`](https://github.com/GoogleChrome/web-vitals) library, a few kilobytes, and a layout that reports once per document load:
+
+```tsx no-check
+// pages/_layout.tsx
+import { useEffect, type ReactNode } from "react";
+import { onCLS, onFCP, onINP, onLCP, onTTFB, type Metric } from "web-vitals";
+
+declare global {
+  interface Window {
+    umami?: { track: (name: string, data?: Record<string, string | number>) => void };
+  }
+}
+
+function report(metric: Metric) {
+  window.umami?.track("web-vitals", {
+    metric: metric.name,
+    value: Math.round(metric.name === "CLS" ? metric.value * 1000 : metric.value),
+    rating: metric.rating,
+    page: location.pathname,
+  });
+}
+
+export default function Layout({ children }: { children: ReactNode }) {
+  useEffect(() => {
+    for (const on of [onCLS, onFCP, onINP, onLCP, onTTFB]) on(report);
+  }, []);
+  return <>{children}</>;
+}
+```
+
+In Umami the event's data is there to filter and break down; the 75th percentile per page is a query of yours on its database, or an export. Without Umami the same callback can send to a route of the app: `apiFetch("/api/vitals", { method: "POST", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify(...) })` - `apiFetch` and not `navigator.sendBeacon`, which cannot carry the [CSRF header](security.md#api-routes) a browser holding a token is asked for - and a handler that checks the five names and a plausible number, wrapped in `borgo.Limit`, and logs one line, which a script like the one above aggregates. Two limits either way: the values are for full page loads, not for client navigations, as the library measures them; and they come from the visitors whose browsers report them, Chromium's for INP and LCP.
+
+**Privacy, carefully.** A counter that sets no cookie and stores nothing on the visitor's device is outside the rule that makes most cookie banners necessary in the EU, which is about storing and reading on the device. That is not the end of it: Umami sees each visitor's address to place them in a country and tell visits apart, and the access log keeps it in the `client` field; both are personal data under the GDPR, which wants a lawful basis, a privacy page that says what is collected and for how long, and logs that are deleted on time. Whether a site needs a banner depends on everything else on it - an embedded video, a font from another host, a chat widget each bring their own. This is a description of how the pieces behave, not legal advice; the answer for a particular site is its owner's, or their lawyer's.
 
 ## Moving addresses: redirects.ts
 
