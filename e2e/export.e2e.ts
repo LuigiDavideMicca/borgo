@@ -4,6 +4,7 @@ import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync
 import http from "node:http";
 import { createServer, type AddressInfo } from "node:net";
 import { extname, join } from "node:path";
+import { child, children, parseXml } from "../packages/borgo/test/xml-wellformed";
 
 const appDir = join(process.cwd(), "examples", "tasks");
 const cli = join(process.cwd(), "packages", "borgo", "src", "cli.ts");
@@ -191,6 +192,25 @@ test("export writes the exportable pages and explains the skips", () => {
   // the compressed siblings ride along
   const entry = urls.find((u) => /\/assets\/client-.*\.js$/.test(u))!;
   expect(existsSync(join(siteDir, entry.slice(1) + ".gz"))).toBe(true);
+});
+
+test("sitemap.xml, robots.txt and the feeds ship as files, the sitemap naming only pages the export wrote", () => {
+  const urls = children(parseXml(readFileSync(join(siteDir, "sitemap.xml"), "utf8")), "url");
+  const locs = urls.map((u) => child(u, "loc")!.text);
+  expect(locs).toContain("https://example.com/exp-static");
+  expect(locs).toContain("https://example.com/it/chi-siamo");
+  for (const loc of locs) {
+    const path = decodeURIComponent(new URL(loc).pathname);
+    expect(existsSync(join(siteDir, path === "/" ? "index.html" : join(path, "index.html"))), loc).toBe(true);
+  }
+  // the guide is cached by revalidate, so not exported, and its address is left out
+  expect(locs.some((l) => l.includes("/guide/") || l.includes("/guida/"))).toBe(false);
+  expect(out).toMatch(/\/sitemap\.xml +skipped . leaves out .*this export has no page there/);
+  const about = urls.find((u) => child(u, "loc")!.text === "https://example.com/en/about")!;
+  expect(children(about, "xhtml:link").map((l) => l.attrs.hreflang)).toEqual(["en", "it", "x-default"]);
+  expect(readFileSync(join(siteDir, "robots.txt"), "utf8").endsWith("Sitemap: https://example.com/sitemap.xml\n")).toBe(true);
+  expect(child(child(parseXml(readFileSync(join(siteDir, "it", "guide", "feed.xml"), "utf8")), "channel")!, "title")!.text).toBe("La guida");
+  expect(parseXml(readFileSync(join(siteDir, "changes.xml"), "utf8")).name).toBe("feed");
 });
 
 test("the fonts of fonts.ts ship with the export, and an exported page renders in them", async ({ page }) => {

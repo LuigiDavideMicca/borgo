@@ -637,9 +637,9 @@ For an object store — S3 and the like — `Uploads` does not apply to the stor
 
 One arrangement keeps the first two: let `Save` take the upload as it does now — the file it writes is `Dir/<Key>` — then copy that file to the store under the same key and `Remove` the local one. The sniffed type and the size are in the `Stored` it returned. Serving is then entirely the app's, with the headers above.
 
-## Being found: canonical addresses, robots, a sitemap
+## Being found: canonical addresses, robots, a sitemap, a feed
 
-Three things a public site owes a search engine, none of which needs anything of borgo beyond what a page and a route already are.
+Four things a public site owes search engines and readers. The canonical address is a page's own `head`; the other three are files at the app root, on [their own page](sitemaps-and-feeds.md).
 
 **The canonical address** of a page, and the same page in other languages, are [`links` in its `head`](pages-and-routing.md#the-page-head): written on the server, kept in step by client navigation.
 
@@ -658,37 +658,40 @@ export const head = (props: { post: { slug: string; title: string } }): Head => 
 
 Write the canonical address in full, with the scheme and the host people should arrive at: a path would be resolved against whichever host the page was reached by, which is the thing a canonical address exists to settle.
 
-**`robots.txt`** is a file: put it in `public/`, and it is served from the root.
+**`robots.txt`** is `robots.ts`, and it names the sitemap by itself:
 
-```text
-User-agent: *
-Disallow: /account
-Sitemap: https://example.com/api/sitemap.xml
+```ts
+// robots.ts
+import { defineRobots } from "borgo-framework";
+
+export const robots = defineRobots({ rules: { userAgent: "*", allow: "/", disallow: ["/account", "/api/"] } });
 ```
 
-**A sitemap** that lists what is in the database is a route. Go routes live under `/api`, and a sitemap may live anywhere on the host as long as `robots.txt` names it, as the line above does: that line is what lets it list addresses outside its own directory.
+A `robots.txt` in `public/` still works, and is what a site without `robots.ts` serves; the build refuses the two together.
 
-```go no-check
-//borgo:route GET /api/sitemap.xml
-func Sitemap(w http.ResponseWriter, r *http.Request) {
-	posts, err := db.PublishedPosts(r.Context())
-	if err != nil {
-		http.Error(w, "the sitemap could not be read", http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
-	// the same for everybody, so a proxy may keep it for an hour
-	borgo.Cache(w, time.Hour)
-	fmt.Fprint(w, `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">`)
-	for _, p := range posts {
-		fmt.Fprintf(w, "<url><loc>https://example.com/blog/%s</loc><lastmod>%s</lastmod></url>",
-			url.PathEscape(p.Slug), p.UpdatedAt.UTC().Format("2006-01-02"))
-	}
-	fmt.Fprint(w, "</urlset>")
-}
+**A sitemap** is `sitemap.ts`: the pages without params are in it already, and `entries()` adds what is in the database, through the api, as a loader would. With `revalidate`, the go front keeps it, and the `RevalidateTag` that a new post fires drops it with the pages that list posts:
+
+```ts
+// sitemap.ts
+import { defineSitemap } from "borgo-framework";
+
+export const sitemap = defineSitemap({
+  origin: "https://example.com",
+  exclude: ["/login", "/register", "/account"],
+  entries: async ({ api }) => {
+    const { tasks } = await api("GET /api/tasks");
+    return (tasks ?? []).map((task) => ({ path: `/tasks/${task.ID}` }));
+  },
+  revalidate: 3600,
+  tags: ["tasks"],
+});
 ```
 
-A site whose pages are all files in `pages/` and never change between deploys can write `public/sitemap.xml` by hand, or from a script in its build, and skip the route.
+On a site in several languages, every page of `pages/[lang]/` is listed once per language with its `hreflang` alternates, and an entry says which languages a post exists in - [in several languages](sitemaps-and-feeds.md#in-several-languages).
+
+**A feed** is `feeds.ts`, RSS or Atom, linked from the head of every page: [feeds](sitemaps-and-feeds.md#feeds).
+
+**From Next.js.** `app/sitemap.ts` returns `MetadataRoute.Sitemap`; its entries become `entries()` with `url` written as `path` - the origin is said once - and `alternates.languages` replaced by `languages`, since the addresses of each language are borgo's to compute from `i18n.ts`. A list of the static pages written by hand is not needed: they are listed already, and an entry for one replaces it with its `priority`. `app/robots.ts` moves as it is: the same `rules`, `sitemap` and `host`, and the same output. A route handler that writes RSS by hand - `app/[locale]/blog/rss.xml/route.ts` - becomes a declaration of `feeds.ts` with `path: "/[lang]/blog/rss.xml"`, its escaping and its CDATA borgo's; `export const dynamic = "force-static"` is `revalidate: "manual"`, computed once per build. A link the layout wrote to the feed is no longer needed.
 
 ## A staging copy of the app
 

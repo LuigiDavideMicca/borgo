@@ -27,6 +27,10 @@ import { registerCsrf, registerIslands, reportServerError } from "./internal";
 import { appEnvMetas, envRefusal } from "./env-app";
 import type { I18n } from "./i18n";
 import type { CompiledRedirect } from "./redirects";
+import { feedLinks, policyRoutes, siteFileRoutes } from "./metadata-routes";
+import type { Sitemap } from "./sitemap";
+import type { Robots } from "./robots";
+import type { Feeds } from "./feeds";
 import { fontHeadHtml, withFontHead } from "./fonts-build";
 import { registerImageImports } from "./images-build";
 import { i18nRuntime, pageLanguage, pagePayload, serverTranslator } from "./i18n-server";
@@ -344,7 +348,7 @@ export async function serve({
 
   registerImageImports(readBuildImages);
   const manifest = pathToFileURL(join(process.cwd(), ".borgo/routes.gen.tsx")).href;
-  const { routes, notFound, serverError, pageMiddleware, i18n, redirects } = (await import(manifest)) as {
+  const { routes, notFound, serverError, pageMiddleware, i18n, redirects, sitemap, robots, feeds } = (await import(manifest)) as {
     routes: Route[];
     notFound: Route | null;
     serverError: Route | null;
@@ -354,9 +358,15 @@ export async function serve({
     i18n?: I18n;
     // redirects.ts, checked at build: the go front answers it
     redirects?: CompiledRedirect[];
+    // sitemap.ts, robots.ts and feeds.ts, answered here and cached by the front
+    sitemap?: Sitemap;
+    robots?: Robots;
+    feeds?: Feeds;
   };
+  const siteFiles = siteFileRoutes({ routes, i18n, sitemap, robots, feeds, redirects });
+  const feedHead = feedLinks({ routes, i18n, feeds });
   // messages/<lang>.json, read once: a dev edit to one restarts this process
-  const languages = i18n ? i18nRuntime(i18n, { dev }) : null;
+  const languages = i18n ? i18nRuntime(i18n, { dev, feeds: feedHead.byLanguage }) : null;
   // what the page being rendered is told of its language, and the browser with it
   const i18nFor = (req: Request, route: Route, params: RouteParamValues, held?: string | null) =>
     languages ? pagePayload(languages, pageLanguage(languages, req, route), route, params, held) : null;
@@ -380,9 +390,9 @@ export async function serve({
   // this document names, so a rebuild needs a restart
   const source = await Bun.file("index.html").text();
   const fontHead = fontHeadHtml(readBuildFonts());
-  const withFonts = withFontHead(source, fontHead);
+  const withFonts = withFontHead(source, fontHead + feedHead.shell);
   if (withFonts === null) {
-    console.error(`  ${c.yellow("!")} index.html has no </head>, so the fonts of fonts.ts are linked from no page ${c.dim(`${g.dot} add <head>...</head> to it`)}`);
+    console.error(`  ${c.yellow("!")} index.html has no </head>, so the fonts of fonts.ts and the feeds of feeds.ts are linked from no page ${c.dim(`${g.dot} add <head>...</head> to it`)}`);
   }
   const shell = prepareShell(withFonts ?? source, dev, assetNames);
 
@@ -524,7 +534,7 @@ export async function serve({
   // pages it may share, for how long, under which tags. An invalid opt-in is
   // named here, once, in the process that imports the page module
   const policyTable = isrPolicyTable(
-    routes,
+    policyRoutes(routes, siteFiles.policies),
     (line) => console.error(`  ${c.red(g.err)} ${line}`),
     (pattern) => pageMw?.guardsRoute(pattern) ?? false,
   );
@@ -633,6 +643,16 @@ export async function serve({
       if (decision.kind === "respond") return answerForDoor(req, url, decision.response, sendJson);
       pathname = decision.pathname;
       if (Object.keys(decision.headers).length > 0) middlewareHeaders.set(req, decision.headers);
+    }
+
+    // behind middleware.ts like a page, ahead of the router: a [slug] page
+    // or a catch-all steps aside for them, as it would for a file
+    const siteFile = siteFiles.match(pathname);
+    if (siteFile) {
+      if (req.method !== "GET" && req.method !== "HEAD") {
+        return new Response("method not allowed", { status: 405, headers: { Allow: "GET, HEAD" } });
+      }
+      return siteFile({ api: requestApiClient(api, { ...apiDefaults }, null, undefined, apiRetries), apiUrl });
     }
 
     if (req.method === "POST") {
