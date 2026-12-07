@@ -51,6 +51,9 @@ export function fontSourceRefusal(path: string): string | null {
   if (segments.some((s) => s === "")) return "has an empty segment";
   if (segments.some((s) => s === "." || s === "..")) return "has a . or .. segment - name the file from the app root";
   if (segments.some((s) => s.startsWith("."))) return "names a hidden file or directory";
+  // windows reads both as another name: PRIVAT~1 is .private, fonts. is fonts
+  if (segments.some((s) => /~[0-9]/.test(s))) return "has a ~ and a digit, which windows reads as a short name for another";
+  if (segments.some((s) => s.endsWith(".") || s.endsWith(" "))) return "has a segment ending in a dot or a space, which windows drops";
   if (segments.length > 1 && segments[0]!.toLowerCase() === "public" && segments[1]!.toLowerCase() === "assets") {
     return "is in public/assets, which the build writes and sweeps";
   }

@@ -115,6 +115,12 @@ describe("fontSourceRefusal", () => {
     ["fonts/inter", /not a \.woff2/],
     [".env.woff2", /hidden/],
     ["env.woff2.txt", /not a \.woff2/],
+    ["PRIVAT~1/hidden.woff2", /short name/],
+    ["fonts/INTER-~2.WOF", /short name/],
+    ["public./assets/x.woff2", /dot or a space/],
+    ["public/assets./x.woff2", /dot or a space/],
+    ["fonts /x.woff2", /dot or a space/],
+    ["fonts/x.woff2.", /dot or a space/],
   ])("refuses %j", (path, why) => {
     expect(fontSourceRefusal(path)).toMatch(why);
   });
