@@ -1,8 +1,8 @@
 name: publish
 
 # npm trusted publishing (oidc): no tokens, provenance attached. both
-# packages publish from the borgo release tag, borgo first so create-borgo
-# can always resolve its linked version.
+# packages publish from the borgo release tag, borgo first so a scaffold
+# of create-borgo can always resolve the borgo-framework of its version.
 on:
   release:
     types: [published]
@@ -18,8 +18,8 @@ permissions:
 
 jobs:
   publish:
-    # the linked create-borgo release fires its own event; publish once, from
-    # the plain vX.Y.Z tag
+    # only the plain vX.Y.Z tag: the create-borgo-v* releases of 1.2 and
+    # earlier are not published again
     if: github.event_name == 'workflow_dispatch' || !startsWith(github.event.release.tag_name, 'create-borgo')
     runs-on: ubuntu-latest
     steps:
@@ -34,7 +34,7 @@ jobs:
 
       - run: npm install -g npm@latest
 
-      # both packages carry the same linked version; a tag/package mismatch
+      # both packages carry the release's one version; a tag/package mismatch
       # would publish the wrong bits, so it fails loudly before npm is touched
       - name: package versions match the tag
         run: |
