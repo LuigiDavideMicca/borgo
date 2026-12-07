@@ -222,13 +222,12 @@ export function versionAtLeast(version: string, min: string): boolean {
   return true;
 }
 
-// the floor is the version the suite actually runs on, not a hope - 1.3.0
-// was measured unable to even install this workspace. it sits at 1.4 by
-// decision, not drift: one requirements change in 0.22 instead of two
-// releases apart, and 1.4 honours pathToFileURL's `windows` option that 1.3
-// ignored, which is a hand-rolled branch this codebase no longer carries
-const MIN_BUN = "1.4.0";
-const MIN_GO = "1.27";
+// the floors are the versions the ci floor column runs, not a hope: engines.bun
+// and the go directive of every module say the same numbers
+const MIN_BUN = "1.4.5";
+const MIN_GO = "1.27.4";
+// the peer range of react and react-dom in borgo-framework's package.json
+const MIN_REACT = "19.3.0";
 // enough for node_modules, a go build cache and the emitted bundle
 const MIN_FREE_BYTES = 512 * 1024 * 1024;
 
@@ -250,7 +249,7 @@ const packageJson = (d: DoctorEnv): Record<string, unknown> | null => {
 
 // the comparators that put a floor under a range; a ceiling or a form with no
 // single floor is refused by name rather than read for the first number in it
-export const SUPPORTED_RANGES = ">=1.4.0, >1.4.0, ^1.4.0, ~1.4.0 or 1.4.0, optionally followed by an upper bound";
+export const SUPPORTED_RANGES = ">=1.4.5, >1.4.5, ^1.4.5, ~1.4.5 or 1.4.5, optionally followed by an upper bound";
 
 // the lowest version a range admits, or null when it declares no floor we read:
 // a ceiling like "<1.5.0" must not become a requirement nobody wrote. hyphen
@@ -549,7 +548,9 @@ export function checkPlaywright(d: DoctorEnv): Check | null {
 export function checkGo(d: DoctorEnv): Check {
   const name = "go";
   const found = d.which("go");
-  const required = d.readFile("go.mod")?.match(/^go\s+(\d+(?:\.\d+){0,2})/m)?.[1] ?? MIN_GO;
+  // as with bun, a go.mod below borgo's floor does not lower it
+  const declared = d.readFile("go.mod")?.match(/^go\s+(\d+(?:\.\d+){0,2})/m)?.[1];
+  const required = declared && versionAtLeast(declared, MIN_GO) ? declared : MIN_GO;
   if (!found) {
     return { name, ok: false, detail: "not found on PATH", fix: `install go >= ${required}: https://go.dev/dl` };
   }
@@ -730,6 +731,14 @@ export function checkDeps(d: DoctorEnv): Check | null {
       ok: false,
       detail: `react ${react} and react-dom ${reactDom} differ`,
       fix: "align their versions in package.json, then bun install",
+    };
+  }
+  if (!versionAtLeast(react, MIN_REACT)) {
+    return {
+      name,
+      ok: false,
+      detail: `react ${react} is older than the required ${MIN_REACT}`,
+      fix: `bun add react@^${MIN_REACT} react-dom@^${MIN_REACT}`,
     };
   }
   if (d.exists("api") && !/cmd\/borgogen/.test(d.readFile("go.mod") ?? "")) {

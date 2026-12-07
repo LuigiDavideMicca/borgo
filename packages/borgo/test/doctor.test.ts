@@ -106,11 +106,11 @@ describe("checkBun", () => {
       fakeEnv({
         platform: "win32",
         which: () => "C:\\Users\\x\\.bun\\bin\\bun.exe",
-        exec: () => ({ code: 0, out: "1.4.0\n" }),
+        exec: () => ({ code: 0, out: "1.4.5\n" }),
       }),
     );
     expect(r.ok).toBe(true);
-    expect(r.detail).toContain("1.4.0");
+    expect(r.detail).toContain("1.4.5");
   });
 
   test("too old", () => {
@@ -153,8 +153,8 @@ describe("checkBun", () => {
       });
 
     test("the app's engines.bun raises the floor", () => {
-      expect(bunMinimum(withEngines({ bun: ">=1.4.2" }))).toEqual({
-        min: "1.4.2",
+      expect(bunMinimum(withEngines({ bun: ">=1.4.7" }))).toEqual({
+        min: "1.4.7",
         source: "package.json engines.bun",
       });
     });
@@ -173,7 +173,7 @@ describe("checkBun", () => {
     test("a ceiling is not a floor", () => {
       for (const range of ["<1.5.0", "<=1.4.9", "<2"]) {
         const got = bunMinimum(withEngines({ bun: range }));
-        expect(`${range}: ${got.min} from ${got.source}`).toBe(`${range}: 1.4.0 from borgo`);
+        expect(`${range}: ${got.min} from ${got.source}`).toBe(`${range}: 1.4.5 from borgo`);
         expect(got.unreadable).toContain(range);
       }
     });
@@ -211,46 +211,46 @@ describe("checkBun", () => {
       expect(note.info).toBe(true);
       expect(isFailure(note)).toBe(false);
       expect(note.detail).toContain('"<1.5.0"');
-      expect(note.detail).toContain("1.4.0");
-      expect(note.fix).toContain(">=1.4.0");
+      expect(note.detail).toContain("1.4.5");
+      expect(note.fix).toContain(">=1.4.5");
       // nothing to say about a range it reads, or about an app that declares none
-      expect(checkEnginesBun(withEngines({ bun: ">=1.4.2" }))).toBeNull();
+      expect(checkEnginesBun(withEngines({ bun: ">=1.4.7" }))).toBeNull();
       expect(checkEnginesBun(fakeEnv())).toBeNull();
     });
 
     test("a machine on a bun the app excluded is not failed by the ceiling", () => {
       const d = withEngines({ bun: "<1.5.0" });
-      expect(checkBun({ ...d, exec: () => ({ code: 0, out: "1.4.0\n" }) }).ok).toBe(true);
+      expect(checkBun({ ...d, exec: () => ({ code: 0, out: "1.4.5\n" }) }).ok).toBe(true);
     });
 
     // an app may ask for a newer bun than borgo does; asking for an older one
     // is not a relaxation it gets to grant itself: `"bun": "^1.2"` would put a
     // green tick next to a bun that `borgo build` fails on
     test("a floor below borgo's own is raised, not honoured", () => {
-      expect(bunMinimum(withEngines({ bun: "^1.2" }))).toEqual({ min: "1.4.0", source: "borgo" });
-      expect(bunMinimum(withEngines({ bun: ">=1.0.0" })).min).toBe("1.4.0");
+      expect(bunMinimum(withEngines({ bun: "^1.2" }))).toEqual({ min: "1.4.5", source: "borgo" });
+      expect(bunMinimum(withEngines({ bun: ">=1.0.0" })).min).toBe("1.4.5");
       // borgo's own floor exactly: either source is honest, the number is what matters
-      expect(bunMinimum(withEngines({ bun: "1.4.0" })).min).toBe("1.4.0");
+      expect(bunMinimum(withEngines({ bun: "1.4.5" })).min).toBe("1.4.5");
     });
 
     test("a bun below borgo's floor fails even when the app declares less", () => {
       const d = withEngines({ bun: "^1.2" });
       const r = checkBun({ ...d, exec: () => ({ code: 0, out: "1.2.9\n" }) });
       expect(r.ok).toBe(false);
-      expect(r.detail).toContain("1.4.0");
+      expect(r.detail).toContain("1.4.5");
     });
 
     test("a bun that satisfies borgo but not the app is flagged as too old", () => {
-      const d = withEngines({ bun: ">=1.4.2" });
-      const r = checkBun({ ...d, exec: () => ({ code: 0, out: "1.3.14\n" }) });
+      const d = withEngines({ bun: ">=1.4.7" });
+      const r = checkBun({ ...d, exec: () => ({ code: 0, out: "1.4.6\n" }) });
       expect(r.ok).toBe(false);
-      expect(r.detail).toContain("older than the required 1.4.2");
+      expect(r.detail).toContain("older than the required 1.4.7");
       expect(r.detail).toContain("package.json engines.bun");
     });
 
     test("and the same bun passes once the app asks for less", () => {
       const d = withEngines({ bun: ">=1.3.0" });
-      expect(checkBun({ ...d, exec: () => ({ code: 0, out: "1.4.0\n" }) }).ok).toBe(true);
+      expect(checkBun({ ...d, exec: () => ({ code: 0, out: "1.4.5\n" }) }).ok).toBe(true);
     });
   });
 });
@@ -276,9 +276,9 @@ describe("checkBunShim", () => {
   });
 
   test("and the version check still runs through the shim", () => {
-    const r = checkBun(shimmed({ exec: () => ({ code: 0, out: "1.4.0\n" }) }));
+    const r = checkBun(shimmed({ exec: () => ({ code: 0, out: "1.4.5\n" }) }));
     expect(r.ok).toBe(true);
-    expect(r.detail).toContain("1.4.0");
+    expect(r.detail).toContain("1.4.5");
   });
 
   test("a real bun.exe on PATH says nothing", () => {
@@ -311,7 +311,7 @@ describe("checkSecondBun", () => {
       exists: (p) => p === "C:\\Users\\x\\.bun\\bin\\bun.exe",
       exec: (cmd) => ({
         code: 0,
-        out: cmd[0].includes(".bun") ? `${shimVersion}\n` : "1.4.2\n",
+        out: cmd[0].includes(".bun") ? `${shimVersion}\n` : "1.4.7\n",
       }),
       ...over,
     });
@@ -325,16 +325,16 @@ describe("checkSecondBun", () => {
   });
 
   test("two healthy but different versions are a note", () => {
-    const r = checkSecondBun(twoBuns("1.4.0"));
+    const r = checkSecondBun(twoBuns("1.4.5"));
     expect(r!.ok).toBe(false);
     expect(r!.info).toBe(true);
     expect(isFailure(r!)).toBe(false);
-    expect(r!.detail).toContain("1.4.0");
-    expect(r!.detail).toContain("1.4.2");
+    expect(r!.detail).toContain("1.4.5");
+    expect(r!.detail).toContain("1.4.7");
   });
 
   test("equal versions, or one bun only, say nothing", () => {
-    expect(checkSecondBun(twoBuns("1.4.2"))).toBeNull();
+    expect(checkSecondBun(twoBuns("1.4.7"))).toBeNull();
     expect(checkSecondBun(fakeEnv({ env: { USERPROFILE: "C:\\Users\\x" } }))).toBeNull();
     // PATH resolving to the ~/.bun copy itself is one install, not two
     expect(
@@ -526,7 +526,7 @@ describe("the exit code contract", () => {
     const results = await runChecks(
       fakeEnv({
         which: (cmd) => (cmd === "node" || cmd === "docker" ? null : "/usr/bin/tool"),
-        exec: (cmd) => ({ code: 0, out: cmd[0] === "go" ? "go version go1.27.1 linux/amd64" : "1.4.0" }),
+        exec: (cmd) => ({ code: 0, out: cmd[0] === "go" ? "go version go1.27.4 linux/amd64" : "1.4.5" }),
       }),
     );
     const notes = results.filter((r) => !r.ok && r.info);
@@ -538,7 +538,7 @@ describe("the exit code contract", () => {
     const results = await runChecks(
       fakeEnv({
         which: (cmd) => (cmd === "docker" ? null : cmd === "bun" ? null : "/usr/bin/tool"),
-        exec: () => ({ code: 0, out: "go version go1.27.1 linux/amd64" }),
+        exec: () => ({ code: 0, out: "go version go1.27.4 linux/amd64" }),
       }),
     );
     expect(results.filter(isFailure).map((r) => r.name)).toEqual(["bun"]);
@@ -555,19 +555,39 @@ describe("checkGo", () => {
   test("older than the app's go.mod requirement", () => {
     const r = checkGo(
       fakeEnv({
-        exec: () => ({ code: 0, out: "go version go1.24.1 linux/amd64" }),
-        readFile: (p) => (p === "go.mod" ? "module app\n\ngo 1.25.0\n" : null),
+        exec: () => ({ code: 0, out: "go version go1.27.9 linux/amd64" }),
+        readFile: (p) => (p === "go.mod" ? "module app\n\ngo 1.28.0\n" : null),
       }),
     );
     expect(r.ok).toBe(false);
-    expect(r.detail).toContain("go1.24.1");
-    expect(r.detail).toContain("1.25.0");
+    expect(r.detail).toContain("go1.27.9");
+    expect(r.detail).toContain("1.28.0");
+  });
+
+  test("a go.mod below borgo's floor is checked against the floor", () => {
+    const r = checkGo(
+      fakeEnv({
+        exec: () => ({ code: 0, out: "go version go1.27.3 linux/amd64" }),
+        readFile: (p) => (p === "go.mod" ? "module app\n\ngo 1.27.0\n" : null),
+      }),
+    );
+    expect(r.ok).toBe(false);
+    expect(r.detail).toContain("go1.27.3");
+    expect(r.detail).toContain("1.27.4");
+  });
+
+  test("one patch short of the floor", () => {
+    const r = checkGo(fakeEnv({ exec: () => ({ code: 0, out: "go version go1.27.3 windows/amd64" }) }));
+    expect(r.ok).toBe(false);
+    expect(r.detail).toContain("1.27.4");
   });
 
   test("recent enough", () => {
-    const r = checkGo(fakeEnv({ exec: () => ({ code: 0, out: "go version go1.27.1 windows/amd64" }) }));
-    expect(r.ok).toBe(true);
-    expect(r.detail).toContain("go1.27.1");
+    for (const v of ["1.27.4", "1.27.10", "1.28.0"]) {
+      const r = checkGo(fakeEnv({ exec: () => ({ code: 0, out: `go version go${v} windows/amd64` }) }));
+      expect(`${v}: ${r.ok}`).toBe(`${v}: true`);
+      expect(r.detail).toContain(`go${v}`);
+    }
   });
 });
 
@@ -904,8 +924,8 @@ describe("project checks", () => {
     const r = checkDeps(
       appFs({
         "borgo-framework/package.json": '{"version":"0.10.1"}',
-        "react/package.json": '{"version":"19.2.0"}',
-        "react-dom/package.json": '{"version":"19.2.0"}',
+        "react/package.json": '{"version":"19.3.1"}',
+        "react-dom/package.json": '{"version":"19.3.1"}',
         "go.mod": "module app\n\ngo 1.25.0\n",
       }),
     );
@@ -917,13 +937,39 @@ describe("project checks", () => {
     const r = checkDeps(
       appFs({
         "borgo-framework/package.json": '{"version":"0.10.1"}',
-        "react/package.json": '{"version":"19.2.0"}',
-        "react-dom/package.json": '{"version":"19.2.0"}',
+        "react/package.json": '{"version":"19.3.1"}',
+        "react-dom/package.json": '{"version":"19.3.1"}',
         "go.mod": "module app\n\ngo 1.25.0\n\ntool github.com/LuigiDavideMicca/borgo/cmd/borgogen\n",
       }),
     );
     expect(r!.ok).toBe(true);
     expect(r!.detail).toContain("borgo-framework 0.10.1");
+  });
+
+  // the floor is read from the peer range borgo-framework publishes, so the
+  // check cannot drift from what bun install would warn about
+  test("a react below the peer range fails, one at its floor passes", async () => {
+    const manifest = await Bun.file(new URL("../package.json", import.meta.url)).json();
+    const floor = /^\^(\d+)\.(\d+)\.(\d+)$/.exec(manifest.peerDependencies.react);
+    expect(floor).not.toBeNull();
+    expect(manifest.peerDependencies["react-dom"]).toBe(manifest.peerDependencies.react);
+    const [major, minor] = [Number(floor![1]), Number(floor![2])];
+    const withReact = (version: string) =>
+      checkDeps(
+        appFs({
+          "borgo-framework/package.json": '{"version":"1.3.0"}',
+          "react/package.json": `{"version":"${version}"}`,
+          "react-dom/package.json": `{"version":"${version}"}`,
+          "go.mod": "module app\n\ntool github.com/LuigiDavideMicca/borgo/cmd/borgogen\n",
+        }),
+      )!;
+    const below = `${major}.${minor - 1}.99`;
+    const old = withReact(below);
+    expect(old.ok).toBe(false);
+    expect(old.detail).toContain(`react ${below} is older than`);
+    expect(old.fix).toContain(`react@^${major}.${minor}`);
+    expect(withReact(`${major}.${minor}.${floor![3]}`).ok).toBe(true);
+    expect(withReact(`${major}.${minor + 1}.0`).ok).toBe(true);
   });
 });
 

@@ -1748,11 +1748,11 @@ describe("refusals", () => {
   test("the go floor the check enforces is the one the templates ship", async () => {
     const cliSource = await Bun.file(new URL("../src/cli.ts", import.meta.url)).text();
     const goMod = await Bun.file(new URL("../templates/base/gomod", import.meta.url)).text();
-    const floor = /const GO_MIN = \[(\d+), (\d+)\]/.exec(cliSource);
-    const asked = /^go (\d+)\.(\d+)/m.exec(goMod);
+    const floor = /const GO_MIN = \[(\d+), (\d+), (\d+)\]/.exec(cliSource);
+    const asked = /^go (\d+\.\d+\.\d+)\s*$/m.exec(goMod);
     expect(floor).not.toBeNull();
     expect(asked).not.toBeNull();
-    expect(`${floor![1]}.${floor![2]}`).toBe(`${asked![1]}.${asked![2]}`);
+    expect(floor!.slice(1).join(".")).toBe(asked![1]!);
   });
 
   test("a non-empty directory is never overwritten", () => {
@@ -1955,6 +1955,28 @@ describe("installing and starting", () => {
     },
   );
 
+  // the floor is a patch release: a go one patch short is refused, and the
+  // parts compare as numbers, so 1.27.10 is not read as older than 1.27.4
+  test.if(process.platform !== "win32")("the go check compares to the patch", () => {
+    const tooOld = "older than 1.27.4";
+    const said = (version: string) => {
+      const dir = join(cwd, `.go-${version}`);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "go"), `#!/bin/sh\necho "go version go${version} linux/amd64"\n`);
+      chmodSync(join(dir, "go"), 0o755);
+      rmSync(join(cwd, "app"), { recursive: true, force: true });
+      return withoutToolchain(["app", "--install", "--no-start"], { PATH: dir }).out;
+    };
+    expect(said("1.27.3")).toContain(`go 1.27.3 is ${tooOld}`);
+    expect(said("1.26.11")).toContain(`go 1.26.11 is ${tooOld}`);
+    for (const fine of ["1.27.4", "1.27.10", "1.28.0", "1.28rc1", "2.0.0"]) {
+      const out = said(fine);
+      expect(`${fine}: ${out.includes(tooOld)}`).toBe(`${fine}: false`);
+      expect(out).not.toContain("go is not on PATH");
+      expect(out).not.toContain("could not read the go version");
+    }
+  });
+
   test("--install reports a missing go toolchain instead of throwing", () => {
     const { code, out } = withoutToolchain(["app", "--install", "--no-start"]);
     expect(out).toContain("go is not on PATH");
@@ -1972,7 +1994,7 @@ describe("installing and starting", () => {
     const steps = out.slice(out.indexOf("next steps"));
     expect(steps).toContain("cd app");
     expect(steps).toContain("bun install");
-    expect(steps).toMatch(/install go 1\.27\+/);
+    expect(steps).toMatch(/install go 1\.27\.4\+/);
   });
 
   test("--start carries its own install rather than starting on an empty tree", () => {
