@@ -1,0 +1,406 @@
+// /sitemap.xml, /robots.txt and the feeds, as the render service answers
+// them: the addresses they live at, what each says to the go front's cache,
+// and the bytes. Absolute addresses are written under an origin the app
+// declared, never under the Host a request carried.
+import type { FeedAuthor, FeedDeclaration, FeedItem, Feeds } from "./feeds";
+import { checkFeedAuthor, LANG_SEGMENT } from "./feeds";
+import { localizedPath, type I18n, type RouteI18n } from "./i18n";
+import { keyToPattern } from "./localized";
+import { atomXml, encodePath, robotsText, rssXml, sitemapFiles, SITEMAP_LIMITS, xmlEscape, type ResolvedItem, type SitemapUrl } from "./metadata-xml";
+import { patternsIntersect, type CompiledRedirect } from "./redirects";
+import type { Robots } from "./robots";
+import { canonicalPath, compareRoutes, matchRoute, safeLang } from "./router";
+import { CHANGE_FREQUENCIES, type Sitemap, type SitemapContext, type SitemapEntry } from "./sitemap";
+
+export const SITEMAP_PATH = "/sitemap.xml";
+export const ROBOTS_PATH = "/robots.txt";
+// the parts of a sitemap over one file's limits: /sitemaps/1.xml, /sitemaps/2.xml
+export const SITEMAP_PART_PATTERN = "/sitemaps/:part";
+const PART = /^\/sitemaps\/([1-9][0-9]{0,8})\.xml$/;
+
+export const SITEMAP_TYPE = "application/xml; charset=utf-8";
+export const ROBOTS_TYPE = "text/plain; charset=utf-8";
+const FEED_TYPE = { rss: "application/rss+xml", atom: "application/atom+xml" } as const;
+
+type RouteInfo = { pattern: string; i18n?: RouteI18n; fixed?: Record<string, string> };
+
+export type SiteFiles = {
+  routes: readonly RouteInfo[];
+  i18n?: I18n | null;
+  sitemap?: Sitemap | null;
+  robots?: Robots | null;
+  feeds?: Feeds | null;
+  redirects?: readonly CompiledRedirect[] | null;
+};
+
+// the origin a file writes its addresses under: its own, else i18n.ts's
+export function siteOrigin(own: string | undefined, i18n: I18n | null | undefined): string | null {
+  const origin = (own ?? i18n?.origin ?? "").replace(/\/+$/, "");
+  return origin || null;
+}
+
+const absolute = (origin: string, path: string) => origin + canonicalPath(encodePath(path));
+
+// --- the sitemap -------------------------------------------------------------
+
+type Meta = Pick<SitemapUrl, "lastmod" | "changefreq" | "priority">;
+type Listed = { meta: Meta } & ({ langs: Map<string, string> } | { path: string; alternates?: Array<[string, string]> });
+
+const hasControl = (s: string) => [...s].some((ch) => ch.charCodeAt(0) < 0x20 || ch.charCodeAt(0) === 0x7f);
+
+// a lastmod in the W3C datetime the protocol reads: a date as written, anything else as UTC
+function lastmodOf(value: unknown, at: string): string {
+  if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) throw new Error(`${at}: lastModified is an invalid Date`);
+    return value.toISOString();
+  }
+  if (typeof value === "string") {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value))) return value;
+    const t = Date.parse(value);
+    if (!Number.isNaN(t)) return new Date(t).toISOString();
+  }
+  throw new Error(`${at}: lastModified ${JSON.stringify(value)} is not a date - a Date, 2026-12-07 or an ISO time`);
+}
+
+function metaOf(entry: SitemapEntry, at: string): Meta {
+  const meta: Meta = {};
+  if (entry.lastModified !== undefined) meta.lastmod = lastmodOf(entry.lastModified, at);
+  if (entry.changeFrequency !== undefined) {
+    if (!CHANGE_FREQUENCIES.includes(entry.changeFrequency)) throw new Error(`${at}: changeFrequency is one of ${CHANGE_FREQUENCIES.join(", ")}`);
+    meta.changefreq = entry.changeFrequency;
+  }
+  if (entry.priority !== undefined) {
+    if (typeof entry.priority !== "number" || !(entry.priority >= 0 && entry.priority <= 1)) throw new Error(`${at}: priority is a number from 0.0 to 1.0`);
+    meta.priority = entry.priority;
+  }
+  return meta;
+}
+
+function pathRefusal(path: unknown): string | null {
+  if (typeof path !== "string" || !path.startsWith("/") || path.startsWith("//")) return "path must be a path of the site, starting with one /";
+  if (/[?#\\]/.test(path) || hasControl(path)) return "path is a path only - no query, fragment, backslash or control character";
+  if (path.split("/").some((s) => s === "." || s === ".." || /^(%2e){1,2}$/i.test(s) || /^\.%2e$|^%2e\.$/i.test(s))) return "path has a dot segment";
+  return null;
+}
+
+// every <url> of the sitemap, in the order of the pages, then of entries()
+export function sitemapUrls(files: SiteFiles, entries: unknown): SitemapUrl[] {
+  const sitemap = files.sitemap;
+  if (!sitemap) return [];
+  const i18n = files.i18n ?? null;
+  const origin = siteOrigin(sitemap.origin, i18n);
+  if (!origin) throw new Error("sitemap.ts: no origin - set origin in sitemap.ts or in i18n.ts");
+  if (!Array.isArray(entries)) throw new Error("sitemap.ts: entries() must return a list of { path, ... }");
+  const excludes = (sitemap.exclude ?? []).map((a) => ({ pattern: keyToPattern(a) }));
+  const redirected = (files.redirects ?? []).map((r) => ({ pattern: r.from }));
+  const listed = new Map<string, Listed>();
+  const idOf = (kind: "k" | "p", path: string) => `${kind}:${canonicalPath(encodePath(path))}`;
+
+  if (sitemap.routes !== false) {
+    for (const route of files.routes) {
+      if (route.pattern.includes(":") || matchRoute(route.pattern, redirected)) continue;
+      if (matchRoute(route.pattern, excludes)) continue;
+      if (route.i18n) {
+        if (matchRoute(route.i18n.key, excludes)) continue;
+        const id = idOf("k", route.i18n.key);
+        const entry = listed.get(id) ?? { meta: {}, langs: new Map<string, string>() };
+        (entry as { langs: Map<string, string> }).langs.set(route.i18n.lang, route.pattern);
+        listed.set(id, entry);
+      } else {
+        listed.set(idOf("p", route.pattern), { meta: {}, path: route.pattern });
+      }
+    }
+  }
+
+  const own = files.routes.filter((r) => !r.i18n);
+  const localizedAddresses = files.routes.filter((r) => r.i18n);
+  const keys = i18n
+    ? [...new Set(localizedAddresses.map((r) => r.i18n!.key))].map((key) => ({ key, pattern: keyToPattern(key) })).sort((a, b) => compareRoutes(a.pattern, b.pattern))
+    : [];
+  const seen = new Set<string>();
+  entries.forEach((raw, i) => {
+    const entry = raw as SitemapEntry;
+    const at = `sitemap.ts: entries()[${i}]${typeof entry?.path === "string" ? ` (${JSON.stringify(entry.path)})` : ""}`;
+    if (!entry || typeof entry !== "object") throw new Error(`${at} is not an object { path, ... }`);
+    const why = pathRefusal(entry.path);
+    if (why) throw new Error(`${at}: ${why}`);
+    const meta = metaOf(entry, at);
+    if (entry.languages !== undefined && !i18n) throw new Error(`${at}: languages names the languages of a page of pages/[lang]/, and there is no i18n.ts`);
+    if (entry.languages !== undefined && entry.alternates !== undefined) throw new Error(`${at}: languages and alternates both - languages for a page of pages/[lang]/, alternates for any other`);
+    const keyHit = i18n && entry.alternates === undefined ? matchRoute(entry.path, keys) : null;
+    const ownHit = entry.languages === undefined ? matchRoute(entry.path, own) : null;
+    // an address with its language in it would come out as /en/en/...
+    const full = i18n ? matchRoute(entry.path, localizedAddresses) : null;
+    const moreSpecific = (a: string, b: { route: { pattern: string } } | null) => !b || compareRoutes(a, b.route.pattern) < 0;
+    if (full && moreSpecific(full.route.pattern, keyHit) && moreSpecific(full.route.pattern, ownHit)) {
+      throw new Error(`${at}: ${entry.path} is an address in ${full.route.i18n!.lang} - name the page without its language, as i18n.href does, and list its languages`);
+    }
+    // the more specific of the two names the page; a tie is the localized one
+    const localized = keyHit && (!ownHit || compareRoutes(keyHit.route.pattern, ownHit.route.pattern) <= 0);
+    let id: string;
+    let record: Listed;
+    if (localized) {
+      const langs = entry.languages ?? i18n!.languages;
+      if (!Array.isArray(langs) || langs.length === 0) throw new Error(`${at}: languages is a list of at least one of ${i18n!.languages.join(", ")}`);
+      for (const lang of langs) {
+        if (!i18n!.languages.includes(lang)) throw new Error(`${at}: languages names ${JSON.stringify(lang)}, which is not one of i18n.ts's ${i18n!.languages.join(", ")}`);
+      }
+      if (new Set(langs).size !== langs.length) throw new Error(`${at}: languages names a language twice`);
+      const params = keyHit!.params as Record<string, string | string[]>;
+      id = idOf("k", entry.path);
+      record = { meta, langs: new Map(langs.map((lang) => [lang, localizedPath(i18n!, lang, keyHit!.route.key, params)])) };
+    } else {
+      if (entry.languages !== undefined) throw new Error(`${at}: languages is for a page of pages/[lang]/, and ${entry.path} names none - write it without its language`);
+      if (!ownHit) throw new Error(`${at}: ${entry.path} is the address of no page`);
+      id = idOf("p", entry.path);
+      record = { meta, path: entry.path, ...(entry.alternates !== undefined ? { alternates: alternatesOf(entry.alternates, origin, at) } : {}) };
+    }
+    if (seen.has(id)) throw new Error(`${at}: ${entry.path} is listed twice`);
+    seen.add(id);
+    listed.set(id, record);
+  });
+
+  const urls: SitemapUrl[] = [];
+  for (const record of listed.values()) {
+    if ("path" in record) {
+      urls.push({ loc: absolute(origin, record.path), ...record.meta, ...(record.alternates ? { alternates: record.alternates } : {}) });
+      continue;
+    }
+    const langs = i18n!.languages.filter((lang) => record.langs.has(lang));
+    // a page in one language has nothing to point to
+    let alternates: Array<[string, string]> | undefined;
+    if (langs.length > 1) {
+      alternates = langs.map((lang) => [lang, absolute(origin, record.langs.get(lang)!)]);
+      if (record.langs.has(i18n!.defaultLanguage)) alternates.push(["x-default", absolute(origin, record.langs.get(i18n!.defaultLanguage)!)]);
+    }
+    for (const lang of langs) urls.push({ loc: absolute(origin, record.langs.get(lang)!), ...record.meta, ...(alternates ? { alternates } : {}) });
+  }
+  return urls;
+}
+
+function alternatesOf(value: unknown, origin: string, at: string): Array<[string, string]> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${at}: alternates is { hreflang: path or address }`);
+  return Object.entries(value as Record<string, unknown>).map(([lang, href]) => {
+    if (lang !== "x-default" && !safeLang(lang)) throw new Error(`${at}: alternates key ${JSON.stringify(lang)} is not a language tag or x-default`);
+    return [lang, hrefOf(href, origin, `${at}: alternates.${lang}`)];
+  });
+}
+
+// a path of the site under the origin, or an http(s) address as it is
+function hrefOf(value: unknown, origin: string, at: string): string {
+  if (typeof value === "string" && /^https?:\/\//i.test(value)) {
+    if (/\s/.test(value) || hasControl(value)) throw new Error(`${at} has a space or a control character`);
+    try {
+      return new URL(value).href;
+    } catch {
+      throw new Error(`${at} ${JSON.stringify(value)} is not an address`);
+    }
+  }
+  const why = pathRefusal(value);
+  if (why) throw new Error(`${at}: ${why.replace(/^path/, "a path or an http(s) address")}`);
+  return absolute(origin, value as string);
+}
+
+// --- feeds -----------------------------------------------------------------------
+
+export type FeedAddress = { path: string; feed: FeedDeclaration; lang?: string };
+
+// every address a feed answers at: one, or one per language
+export function feedAddresses(feeds: Feeds | null | undefined, i18n: I18n | null | undefined): FeedAddress[] {
+  return (feeds?.feeds ?? []).flatMap((feed) => {
+    if (!feed.path.startsWith(LANG_SEGMENT + "/")) return [{ path: feed.path, feed }];
+    if (!i18n) throw new Error(`feeds.ts: ${feed.path} is one feed per language, and there is no i18n.ts to name them`);
+    return i18n.languages.map((lang) => ({ path: `/${lang}${feed.path.slice(LANG_SEGMENT.length)}`, feed, lang }));
+  });
+}
+
+const textOf = (value: FeedDeclaration["title"] | undefined, lang: string | undefined, at: string, required: boolean): string | undefined => {
+  const text = typeof value === "function" ? value({ ...(lang ? { lang } : {}) }) : value;
+  if (text === undefined && !required) return undefined;
+  if (typeof text !== "string" || text.trim() === "") throw new Error(`${at} is empty`);
+  return text;
+};
+
+function dateOf(value: unknown, at: string): Date {
+  const d = value instanceof Date ? value : typeof value === "string" ? new Date(value) : null;
+  if (!d || Number.isNaN(d.getTime())) throw new Error(`${at} ${JSON.stringify(value)} is not a date`);
+  return d;
+}
+
+export function resolveItems(raw: unknown, origin: string, format: "rss" | "atom", at: string): ResolvedItem[] {
+  if (!Array.isArray(raw)) throw new Error(`${at}: items() must return a list of { title, url, date }`);
+  return raw.map((value, i) => {
+    const item = value as FeedItem;
+    const where = `${at}: items()[${i}]`;
+    if (!item || typeof item !== "object") throw new Error(`${where} is not an object { title, url, date }`);
+    if (typeof item.title !== "string" || item.title.trim() === "") throw new Error(`${where}: title is empty`);
+    const url = hrefOf(item.url, origin, `${where}: url`);
+    if (item.id !== undefined) {
+      if (typeof item.id !== "string" || item.id.trim() === "" || hasControl(item.id)) throw new Error(`${where}: id is a non-empty string`);
+      // atom:id is an IRI: tag:example.com,2026:post-1, urn:uuid:..., an address
+      if (format === "atom" && !/^[A-Za-z][A-Za-z0-9+.-]*:[^\s]+$/.test(item.id)) throw new Error(`${where}: id ${JSON.stringify(item.id)} is not a URI, which Atom requires - tag:example.com,2026:post-1, or leave it out for the url`);
+    }
+    for (const name of ["summary", "content"] as const) {
+      if (item[name] !== undefined && typeof item[name] !== "string") throw new Error(`${where}: ${name} is a string`);
+    }
+    checkFeedAuthor(item.author, `${where}: author`);
+    return {
+      title: item.title,
+      url,
+      id: item.id ?? url,
+      idIsUrl: item.id === undefined,
+      date: dateOf(item.date, `${where}: date`),
+      ...(item.updated !== undefined ? { updated: dateOf(item.updated, `${where}: updated`) } : {}),
+      ...(item.summary !== undefined ? { summary: item.summary } : {}),
+      ...(item.content !== undefined ? { content: item.content } : {}),
+      ...(item.author !== undefined ? { author: item.author as FeedAuthor } : {}),
+    };
+  });
+}
+
+export async function feedBody(address: FeedAddress, origin: string, context: SitemapContext, now = new Date()): Promise<string> {
+  const { feed, lang } = address;
+  const at = `feeds.ts: ${address.path}`;
+  const format = feed.format ?? "rss";
+  const items = resolveItems(await feed.items({ ...context, ...(lang ? { lang } : {}) }), origin, format, at);
+  if (format === "atom" && !feed.author && items.some((i) => !i.author)) {
+    throw new Error(`${at}: an Atom feed names an author for every entry - set author on the feed, or on every item`);
+  }
+  const link = (feed.link ?? (lang ? "/[lang]" : "/")).replace("[lang]", lang ?? "");
+  const channel = {
+    format,
+    title: textOf(feed.title, lang, `${at}: title`, true)!,
+    description: textOf(feed.description, lang, `${at}: description`, false),
+    link: hrefOf(link, origin, `${at}: link`),
+    self: absolute(origin, address.path),
+    ...(lang ? { lang } : {}),
+    ...(feed.author ? { author: feed.author } : {}),
+  };
+  return format === "atom" ? atomXml(channel, items, now) : rssXml(channel, items, now);
+}
+
+// <link rel="alternate"> for the documents: the feeds of one language, for
+// the page's head, and those of none, written once into the shell
+export function feedLinks(files: SiteFiles): { shell: string; byLanguage: Record<string, Array<Record<string, string>>> } {
+  const origin = siteOrigin(files.feeds?.origin, files.i18n);
+  const byLanguage: Record<string, Array<Record<string, string>>> = {};
+  let shell = "";
+  if (!files.feeds || !origin) return { shell, byLanguage };
+  for (const address of feedAddresses(files.feeds, files.i18n)) {
+    if (address.feed.head === false) continue;
+    const link = {
+      rel: "alternate",
+      type: FEED_TYPE[address.feed.format ?? "rss"],
+      title: textOf(address.feed.title, address.lang, `feeds.ts: ${address.path}: title`, true)!,
+      href: absolute(origin, address.path),
+    };
+    if (address.lang) (byLanguage[address.lang] ??= []).push(link);
+    else shell += `<link rel="alternate" type="${link.type}" title="${xmlEscape(link.title)}" href="${xmlEscape(link.href)}">`;
+  }
+  return { shell, byLanguage };
+}
+
+// --- the routes --------------------------------------------------------------------
+
+export type SiteFileRoutes = {
+  // for the go front's policy table, as pages are declared
+  policies: Array<{ pattern: string; module: { revalidate?: unknown; tags?: unknown } }>;
+  // what answers the address, or null when it is not one of these
+  match(pathname: string): ((context: SitemapContext) => Promise<Response>) | null;
+};
+
+export function siteFileRoutes(files: SiteFiles, limits = SITEMAP_LIMITS): SiteFileRoutes {
+  const policies: SiteFileRoutes["policies"] = [];
+  const sitemapOrigin = files.sitemap ? siteOrigin(files.sitemap.origin, files.i18n) : null;
+  if (files.sitemap && !sitemapOrigin) throw new Error("sitemap.ts: no origin - set origin in sitemap.ts or in i18n.ts");
+  const feedOrigin = files.feeds ? siteOrigin(files.feeds.origin, files.i18n) : null;
+  if (files.feeds && !feedOrigin) throw new Error("feeds.ts: no origin - set origin in feeds.ts or in i18n.ts");
+  const robots = files.robots ? robotsText(files.robots, sitemapOrigin ? sitemapOrigin + SITEMAP_PATH : null) : null;
+  const feeds = new Map(feedAddresses(files.feeds, files.i18n).map((a) => [canonicalPath(encodePath(a.path)), a]));
+
+  if (robots !== null) policies.push({ pattern: ROBOTS_PATH, module: { revalidate: "manual" } });
+  if (files.sitemap) {
+    const { revalidate, tags } = files.sitemap;
+    policies.push({ pattern: SITEMAP_PATH, module: { revalidate, tags } }, { pattern: SITEMAP_PART_PATTERN, module: { revalidate, tags } });
+  }
+  for (const [, address] of feeds) policies.push({ pattern: address.path, module: { revalidate: address.feed.revalidate, tags: address.feed.tags } });
+
+  const reply = (body: string, type: string, status = 200) => new Response(body, { status, headers: { "Content-Type": type } });
+
+  const sitemapAnswer = async (part: number | null, context: SitemapContext) => {
+    const sitemap = files.sitemap!;
+    const entries = sitemap.entries ? await sitemap.entries(context) : [];
+    const urls = sitemapUrls(files, entries);
+    const { index, parts } = sitemapFiles(urls, (n) => `${sitemapOrigin}/sitemaps/${n}.xml`, limits);
+    if (part === null) return reply(index ?? parts[0]!, SITEMAP_TYPE);
+    if (index === null || part > parts.length) return reply("not found", ROBOTS_TYPE, 404);
+    return reply(parts[part - 1]!, SITEMAP_TYPE);
+  };
+
+  return {
+    policies,
+    match(pathname) {
+      const path = canonicalPath(encodePath(pathname));
+      if (path === ROBOTS_PATH && robots !== null) return async () => reply(robots, ROBOTS_TYPE);
+      if (files.sitemap) {
+        if (path === SITEMAP_PATH) return (context) => sitemapAnswer(null, context);
+        const part = PART.exec(path);
+        if (part) return (context) => sitemapAnswer(Number(part[1]), context);
+      }
+      const feed = feeds.get(path);
+      if (feed) {
+        const type = `${FEED_TYPE[feed.feed.format ?? "rss"]}; charset=utf-8`;
+        return async (context) => reply(await feedBody(feed, feedOrigin!, context), type);
+      }
+      return null;
+    },
+  };
+}
+
+// every address these files answer at, for the build's checks: the
+// sitemap's parts as their pattern
+export function siteFilePaths(files: SiteFiles): string[] {
+  return [
+    ...(files.robots ? [ROBOTS_PATH] : []),
+    ...(files.sitemap ? [SITEMAP_PATH, SITEMAP_PART_PATTERN] : []),
+    ...feedAddresses(files.feeds, files.i18n).map((a) => a.path),
+  ];
+}
+
+// The build's refusals: an address one of these files answers at that a page,
+// a file of public/ or a redirect would also answer at. A page that merely
+// could match - a [slug] or a catch-all - steps aside for them, as it would
+// for a file; a page written for that very address is a conflict.
+export function refuseSiteFileConflicts(
+  files: SiteFiles,
+  isPublicFile: (path: string) => boolean,
+  publicDirHolds: (dir: string) => boolean,
+): void {
+  if (files.sitemap && !siteOrigin(files.sitemap.origin, files.i18n)) {
+    throw new Error("sitemap.ts: no origin - every address of a sitemap is absolute: set origin in sitemap.ts, or in i18n.ts");
+  }
+  if (files.feeds && !siteOrigin(files.feeds.origin, files.i18n)) {
+    throw new Error("feeds.ts: no origin - every address of a feed is absolute: set origin in feeds.ts, or in i18n.ts");
+  }
+  const owner = (path: string) =>
+    path === ROBOTS_PATH ? "robots.ts" : path === SITEMAP_PATH || path === SITEMAP_PART_PATTERN ? "sitemap.ts" : "feeds.ts";
+  const seen = new Set<string>();
+  const shape = (p: string) => p.replace(/:\w+/g, ":");
+  for (const path of siteFilePaths(files)) {
+    if (seen.has(path)) throw new Error(`feeds.ts: ${path} is the address of two feeds`);
+    seen.add(path);
+    const label = path === SITEMAP_PART_PATTERN ? "/sitemaps/<n>.xml" : path;
+    if (path === SITEMAP_PART_PATTERN ? publicDirHolds("/sitemaps") : isPublicFile(path)) {
+      throw new Error(`${owner(path)}: public${path === SITEMAP_PART_PATTERN ? "/sitemaps/" : path} is a file too, and a file of public/ is served first - delete it, or ${owner(path)}`);
+    }
+    for (const route of files.routes) {
+      const exact = shape(route.pattern) === shape(path) || (!route.pattern.includes(":") && patternsIntersect(route.pattern, path));
+      if (exact) throw new Error(`${owner(path)}: ${label} is also the address of a page (${route.pattern}) - one address, one answer`);
+    }
+    for (const redirect of files.redirects ?? []) {
+      if (!redirect.override && patternsIntersect(redirect.from, path)) {
+        throw new Error(`${owner(path)}: redirects.ts sends ${label} elsewhere (from ${redirect.from}) - the redirect would win, so say so with override: true, or drop it`);
+      }
+    }
+  }
+}

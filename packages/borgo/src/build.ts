@@ -20,6 +20,10 @@ import { isReused, parentGone, processStart, readParent, selfStart, type StartTo
 import { matcherRefusal } from "./page-middleware";
 import { defineI18n, type I18n } from "./i18n";
 import { compileRedirects, type Redirect } from "./redirects";
+import { refuseSiteFileConflicts } from "./metadata-routes";
+import { checkSitemapShape, type Sitemap } from "./sitemap";
+import { checkRobotsShape, type Robots } from "./robots";
+import { checkFeedsShape, type Feeds } from "./feeds";
 import { planFonts, readBuiltFonts, readFonts, writeFonts, type BuiltFonts } from "./fonts-build";
 import { localizeRoutes, type LocalizedRoute } from "./localized";
 import { compareRoutes, filePathToPattern, patternRefusal } from "./router";
@@ -762,6 +766,26 @@ export async function readRedirects(dir = process.cwd()): Promise<Redirect[] | n
   return entries;
 }
 
+// sitemap.ts, robots.ts and feeds.ts, read like redirects.ts: their data,
+// the functions in them dropped. The render service imports the modules
+export async function readSiteFiles(dir = process.cwd()): Promise<{ sitemap: Sitemap | null; robots: Robots | null; feeds: Feeds | null }> {
+  const read = async <T>(file: string, name: string, define: string, check: (value: Record<string, unknown>) => void): Promise<T | null> => {
+    const module = await readAppModule(dir, file, `m.${name} ?? null`);
+    if (!module) return null;
+    const value = module.value;
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      throw new Error(`${file} must export const ${name} = ${define}({ ... }) from "borgo-framework"`);
+    }
+    check(value as Record<string, unknown>);
+    return value as T;
+  };
+  return {
+    sitemap: await read<Sitemap>("sitemap.ts", "sitemap", "defineSitemap", checkSitemapShape),
+    robots: await read<Robots>("robots.ts", "robots", "defineRobots", checkRobotsShape),
+    feeds: await read<Feeds>("feeds.ts", "feeds", "defineFeeds", checkFeedsShape),
+  };
+}
+
 export async function generateManifest(dev = false) {
   if (!existsSync("pages")) {
     throw new Error("no pages/ directory here - run borgo from the app root (the folder holding pages/)");
@@ -814,6 +838,13 @@ export async function generateManifest(dev = false) {
     ? compileRedirects(redirectEntries, pages.map((p) => p.pattern), (path) => existsSync(`public${path}`) && statSync(`public${path}`).isFile())
     : null;
 
+  const site = await readSiteFiles();
+  refuseSiteFileConflicts(
+    { ...site, i18n, routes: pages, redirects },
+    (path) => existsSync(`public${path}`) && statSync(`public${path}`).isFile(),
+    (dir) => existsSync(`public${dir}`) && readdirSync(`public${dir}`).length > 0,
+  );
+
   const layoutName = (dir: string) => `layout${layoutDirs.indexOf(dir)}`;
   const chainFor = (file: string) => layoutsFor(file).map(layoutName).join(", ");
   const layoutImports = layoutDirs.map(
@@ -845,6 +876,9 @@ export async function generateManifest(dev = false) {
     ...(files.includes("_500.tsx") ? ['import * as serverErrorPage from "../pages/_500";'] : []),
     ...(hasMiddleware ? ['import * as pageMiddlewareModule from "../middleware";'] : []),
     ...(i18n ? ['import { i18n as i18nConfig } from "../i18n";'] : []),
+    ...(site.sitemap ? ['import { sitemap as sitemapConfig } from "../sitemap";'] : []),
+    ...(site.robots ? ['import { robots as robotsConfig } from "../robots";'] : []),
+    ...(site.feeds ? ['import { feeds as feedsConfig } from "../feeds";'] : []),
     "",
     "export const routes: Route[] = [",
     ...pages.map(
@@ -859,6 +893,9 @@ export async function generateManifest(dev = false) {
       : "export const pageMiddleware: unknown = null;",
     ...(i18n ? ["export const i18n: unknown = i18nConfig;"] : []),
     ...(redirects ? [`export const redirects: unknown = ${JSON.stringify(redirects)};`] : []),
+    ...(site.sitemap ? ["export const sitemap: unknown = sitemapConfig;"] : []),
+    ...(site.robots ? ["export const robots: unknown = robotsConfig;"] : []),
+    ...(site.feeds ? ["export const feeds: unknown = feedsConfig;"] : []),
     "",
   ].join("\n");
   await writeIfChanged(`${genDir}/routes.gen.tsx`, manifest);

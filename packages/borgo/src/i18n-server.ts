@@ -13,6 +13,8 @@ export type I18nRuntime = {
   // a version per language and set of namespaces, computed once
   versions: Map<string, string>;
   missing?: (key: string, why: string) => void;
+  // the <link rel="alternate"> of feeds.ts's feeds in each language
+  feeds?: Record<string, Array<Record<string, string>>>;
 };
 
 // messages/<lang>.json for every language i18n.ts names. A file that is not
@@ -40,10 +42,14 @@ export function readMessages(dir: string, languages: readonly string[], warn: (l
   return out;
 }
 
-export function i18nRuntime(config: I18n, { dir = "messages", dev = false }: { dir?: string; dev?: boolean } = {}): I18nRuntime {
+export function i18nRuntime(
+  config: I18n,
+  { dir = "messages", dev = false, feeds }: { dir?: string; dev?: boolean; feeds?: Record<string, Array<Record<string, string>>> } = {},
+): I18nRuntime {
   const said = new Set<string>();
   return {
     config,
+    ...(feeds ? { feeds } : {}),
     messages: readMessages(dir, config.languages),
     versions: new Map(),
     missing: dev
@@ -123,6 +129,7 @@ export function pagePayload(
     version,
     ...(held === version ? {} : { messages }),
     ...(route.i18n ? { alternates: routeAlternates(runtime.config, route.i18n, params), origin: runtime.config.origin } : {}),
+    ...(runtime.feeds?.[lang]?.length ? { feeds: runtime.feeds[lang] } : {}),
   };
 }
 
