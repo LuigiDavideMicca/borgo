@@ -120,6 +120,7 @@ test.beforeAll(async () => {
     ".css": "text/css",
     ".svg": "image/svg+xml",
     ".json": "application/json",
+    ".woff2": "font/woff2",
   };
   statik = http
     .createServer((req, res) => {
@@ -186,6 +187,24 @@ test("export writes the exportable pages and explains the skips", () => {
   // the compressed siblings ride along
   const entry = urls.find((u) => /\/assets\/client-.*\.js$/.test(u))!;
   expect(existsSync(join(siteDir, entry.slice(1) + ".gz"))).toBe(true);
+});
+
+test("the fonts of fonts.ts ship with the export, and an exported page renders in them", async ({ page }) => {
+  for (const file of ["exp-static/index.html", "exp-data/index.html", "404.html"]) {
+    const html = readFileSync(join(siteDir, file), "utf8");
+    const head = html.slice(0, html.indexOf("</head>"));
+    const preload = head.match(/<link rel="preload" href="(\/assets\/inter-latin-400-normal-[a-z0-9]{8}\.woff2)" as="font" type="font\/woff2" crossorigin>/);
+    const sheet = head.match(/<link rel="stylesheet" href="(\/assets\/fonts-[a-z0-9]{8}\.css)">/);
+    expect(preload, file).toBeTruthy();
+    expect(sheet, file).toBeTruthy();
+    expect(readFileSync(join(siteDir, preload![1]!.slice(1))).equals(readFileSync(join(appDir, "fonts", "inter-latin-400-normal.woff2")))).toBe(true);
+    for (const url of readFileSync(join(siteDir, sheet![1]!.slice(1)), "utf8").matchAll(/url\((\/assets\/[^)]+)\)/g)) {
+      expect(existsSync(join(siteDir, url[1]!.slice(1))), url[1]).toBe(true);
+    }
+  }
+  await page.goto(`${base}/exp-static/`);
+  await page.evaluate(() => document.fonts.ready);
+  expect(await page.evaluate(() => document.fonts.check("16px Inter"))).toBe(true);
 });
 
 test("a _404 page exports as 404.html for static hosts", () => {
