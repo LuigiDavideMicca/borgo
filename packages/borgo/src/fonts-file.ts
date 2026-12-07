@@ -97,7 +97,8 @@ function codeOnly(text: string): string {
       continue;
     }
     if (ch === "/" && (text[i + 1] === "/" || text[i + 1] === "*")) {
-      const end = text[i + 1] === "/" ? text.indexOf("\n", i) : text.indexOf("*/", i + 2) + 2;
+      // a line comment ends at cr, u+2028 and u+2029 as well as at a newline
+      const end = text[i + 1] === "/" ? text.slice(i).search(/[\r\n\p{Zl}\p{Zp}]/u) + i : text.indexOf("*/", i + 2) + 2;
       const stop = end <= i ? text.length : end;
       out += " ".repeat(stop - i);
       i = stop - 1;
@@ -130,8 +131,9 @@ function closingParen(text: string, open: number): number {
     }
     if (ch === "`") return -1;
     if (ch === "/" && text[i + 1] === "/") {
-      i = text.indexOf("\n", i);
-      if (i < 0) return -1;
+      const stop = text.slice(i).search(/[\r\n\p{Zl}\p{Zp}]/u);
+      if (stop < 0) return -1;
+      i += stop;
       continue;
     }
     if (ch === "/" && text[i + 1] === "*") {
@@ -195,7 +197,14 @@ export function removeDeclaration(text: string, family: string): Removal {
   if (usesName(next, block.name)) {
     return { ok: false, reason: `fonts.ts uses ${block.name} elsewhere - take the declaration out by hand` };
   }
+  const byHand = { ok: false as const, reason: `borgo cannot take ${family} out of fonts.ts for certain - take it out by hand` };
   if (!parses(next)) return { ok: false, reason: "fonts.ts would not parse with the declaration taken out - take it out by hand" };
+  // the cut is one whole statement: a scan thrown off by a regex literal ends inside one
+  if (!parses(text.slice(block.start, block.end))) return byHand;
+  // a line without a semicolon before the cut joins the code after it when that starts like this
+  const tail = codeOnly(left).trimEnd();
+  const head = codeOnly(right).trimStart();
+  if (tail && !tail.endsWith(";") && /^[[(`+\-/*,.?]/.test(head)) return byHand;
   // whole import statements only: a pattern that runs to the next ; swallows code written without them
   const rest = codeOnly(next.replace(BOM, ""))
     .replace(IMPORT_STATEMENT, "")

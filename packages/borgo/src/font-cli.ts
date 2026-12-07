@@ -1,8 +1,8 @@
 // `borgo font`: a family downloaded into the app once, at development time,
 // and declared in fonts.ts. Nothing here runs in a build or a server.
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
 import { banner, c, g } from "./colors";
 import { fontSourceRefusal, planFonts, readFonts } from "./fonts-build";
 import { checkFont, slugOf, unicodeRanges, variableOf, type FontDeclaration, type FontSource, type FontStyle } from "./fonts";
@@ -331,6 +331,24 @@ const isFile = (path: string) => {
   }
 };
 
+// lowercase real path, links resolved, or "" when there is none
+const realOf = (path: string): string => {
+  try {
+    return realpathSync(path).toLowerCase();
+  } catch {
+    return "";
+  }
+};
+
+// the path, or the part of it that exists, resolves inside the app: a link in it may not lead out
+const insideApp = (root: string, path: string): boolean => {
+  let at = path;
+  while (!existsSync(at) && dirname(at) !== at) at = dirname(at);
+  const real = realOf(at);
+  const home = realOf(root);
+  return real === home || real.startsWith(home + sep.toLowerCase());
+};
+
 const failure = (what: string, error: unknown) => new FontSourceError(`could not write ${what}: ${(error as { code?: string }).code ?? (error as Error).message}`);
 
 // every file staged beside its place, then put in place: a failure on any of
@@ -350,6 +368,7 @@ export function writeAll(root: string, writes: { path: string; bytes: Uint8Array
     for (const { path, bytes } of writes) {
       const full = join(root, path);
       if (existsSync(full) && !isFile(full)) throw new FontSourceError(`${path} is there and is not a file - move it`);
+      if (!insideApp(root, full)) throw new FontSourceError(`${path} leads out of the app through a link - give --dir a folder of the app`);
       try {
         mkdirs(dirname(full));
         writeFileSync(`${full}.${tag}.borgo-tmp`, bytes, { flag: "wx" });
@@ -624,7 +643,13 @@ export async function fontRemove(family: string, keepFiles: boolean, root = proc
   const fontsPath = join(root, "fonts.ts");
   if (!existsSync(fontsPath)) throw new FontSourceError("there is no fonts.ts here");
   if (!isFile(fontsPath)) throw new FontSourceError("fonts.ts is not a file");
-  const text = decodeUtf8(new Uint8Array(readFileSync(fontsPath)));
+  let bytes: Uint8Array;
+  try {
+    bytes = new Uint8Array(readFileSync(fontsPath));
+  } catch (error) {
+    throw new FontSourceError(`could not read fonts.ts: ${(error as { code?: string }).code ?? (error as Error).message}`);
+  }
+  const text = decodeUtf8(bytes);
   if (text === null) throw new FontSourceError("fonts.ts is not utf-8 - take the declaration out by hand");
   let current: FontDeclaration[];
   try {
@@ -648,16 +673,31 @@ export async function fontRemove(family: string, keepFiles: boolean, root = proc
     }
   }
 
-  // the files as the build reads them; a file another family names, in any spelling, stays
-  const others = new Set(rest.flatMap((d) => d.src.map((s) => s.path.toLowerCase())));
+  // the files as the build reads them; a file another family names, in any spelling or through a link, stays
+  const others = new Set(rest.flatMap((d) => d.src.flatMap((s) => [s.path.toLowerCase(), realOf(join(root, s.path))])));
+  others.delete("");
   const doomed: string[] = [];
   const kept: string[] = [];
   if (!keepFiles) {
     for (const path of new Set(gone.flatMap((d) => d.src.map((s) => s.path)))) {
-      if (fontSourceRefusal(path) || others.has(path.toLowerCase())) kept.push(path);
-      else if (existsSync(join(root, path))) {
-        if (!isFile(join(root, path))) throw new FontSourceError(`${path} is not a file - take ${family} out by hand`);
+      const full = join(root, path);
+      if (fontSourceRefusal(path) || others.has(path.toLowerCase()) || (existsSync(full) && (others.has(realOf(full)) || !insideApp(root, full)))) kept.push(path);
+      else if (existsSync(full)) {
+        if (!isFile(full)) throw new FontSourceError(`${path} is not a file - take ${family} out by hand`);
         doomed.push(path);
+      }
+    }
+    // a folder left with nothing but its licence goes with it, in the same move
+    for (const dir of new Set(doomed.map((p) => dirname(p)))) {
+      let names: string[];
+      try {
+        names = readdirSync(join(root, dir));
+      } catch {
+        continue;
+      }
+      const left = names.filter((name) => !doomed.includes(`${dir}/${name}`));
+      if (left.length && left.every((name) => /^(licen[cs]e|ofl)[^/]*\.txt$/i.test(name) && isFile(join(root, dir, name)))) {
+        doomed.push(...left.map((name) => `${dir}/${name}`));
       }
     }
   }
@@ -685,21 +725,8 @@ export async function fontRemove(family: string, keepFiles: boolean, root = proc
     rmSync(a.bak, { force: true });
     removed.push(a.path);
   }
-  // a folder left with nothing but its licence goes with it
   for (const dir of new Set(doomed.map((p) => dirname(p)))) {
     const full = join(root, dir);
-    let names: string[];
-    try {
-      names = readdirSync(full);
-    } catch {
-      continue;
-    }
-    const licences = names.filter((name) => /^(licen[cs]e|ofl)[^/]*\.txt$/i.test(name));
-    if (names.length !== licences.length) continue;
-    for (const name of licences) {
-      rmSync(join(full, name));
-      removed.push(`${dir}/${name}`);
-    }
     try {
       rmdirSync(full);
       // and the fonts folder above it, when that was all it held

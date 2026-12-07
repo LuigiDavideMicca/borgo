@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fontAdd, fontDirRefusal, fontList, fontRemove, nearFonts, parseFontArgv, rankFonts, licenceMismatch, writeAll, type AddOptions } from "../src/font-cli";
@@ -222,6 +222,7 @@ describe("removeDeclaration", () => {
     ["broken", `${IMPORT}${BLOCK}export const x = (`, "Inter", /does not parse/],
     ["one of two in a declaration", `${IMPORT}export const two = defineFont({ family: "Inter", src: [{ path: "fonts/i.woff2" }], ...{ family: "Roboto" } });\n`, "Inter", /cannot find the declaration of Inter whole/],
     ["declared beside another const", `${IMPORT}export const sans = defineFont({ family: "Inter", src: [{ path: "fonts/i.woff2" }] }), weights = [400];\n`, "Inter", /would not parse with the declaration taken out/],
+    ["cut through a regex literal", `${IMPORT}export const n = 10;\nexport const sans = defineFont({ family: "Inter", src: [{ path: "fonts/i.woff2", weight: /${String.fromCharCode(92)}(/.test("") ? 700 : 400 }] });\nexport const k = /${String.fromCharCode(92)})x/g;\n`, "Inter", /cannot take Inter out of fonts.ts for certain/],
   ])("leaves fonts.ts alone when the family is %s", (_, text, family, why) => {
     const removal = removeDeclaration(text, family);
     expect(removal.ok).toBe(false);
@@ -847,12 +848,75 @@ describe("fonts.ts, as the build reads it", () => {
     const before = `${IMPORT}${decl("serif", "Literata", "fonts/l.woff2")}${decl("inter", "Inter", "fonts/inter/a.woff2")}`;
     const dir = appWith(before, ["fonts/l.woff2", "fonts/inter/a.woff2"]);
     try {
+      writeFileSync(join(dir, "fonts/inter/LICENSE.txt"), OFL);
       chmodSync(join(dir, "fonts.ts"), 0o444);
       await expect(fontRemove("Inter", false, dir)).rejects.toThrow(/could not remove fonts.ts: .* nothing was changed/);
-      expect(tree(dir)).toEqual(["fonts.ts", "fonts/inter/a.woff2", "fonts/l.woff2", "index.html", "package.json"]);
+      expect(tree(dir)).toEqual(["fonts.ts", "fonts/inter/LICENSE.txt", "fonts/inter/a.woff2", "fonts/l.woff2", "index.html", "package.json"]);
       expect(readFileSync(join(dir, "fonts.ts"), "utf8")).toBe(before);
     } finally {
       chmodSync(join(dir, "fonts.ts"), 0o644);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  const U2028 = String.fromCharCode(0x2028);
+  test.each([
+    ["code after a line separator in a comment", `${IMPORT}${decl("inter", "Inter", "fonts/inter/a.woff2")}// brand colours${U2028}export const brand = "#f00";\n`, /only font, and fonts.ts has other code/],
+    ["code after a comment ended by a lone cr", `${IMPORT}// my helpers\rexport const brand = "#f00";\n${decl("inter", "Inter", "fonts/inter/a.woff2")}`, /only font, and fonts.ts has other code/],
+  ])("the last font is not taken out with %s", async (_, before, why) => {
+    const dir = appWith(before, ["fonts/inter/a.woff2"]);
+    try {
+      await expect(fontRemove("Inter", false, dir)).rejects.toThrow(why);
+      expect(readFileSync(join(dir, "fonts.ts"), "utf8")).toBe(before);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test.each([
+    ["code after it that would join the line before", `import { defineFont } from "borgo-framework"\n${decl("serif", "Literata", "fonts/l.woff2").replace(";", "")}export const greet = (name: string) => "hi " + name\nexport const inter = defineFont({ family: "Inter", src: [{ path: "fonts/inter/a.woff2" }] });\n["a", "b"].forEach((n) => n)\n`],
+    ["a regex literal inside it", `${IMPORT}${decl("serif", "Literata", "fonts/l.woff2")}export const n = 10\nexport const inter = defineFont({ family: "Inter", src: [{ path: "fonts/inter/a.woff2", weight: /${String.fromCharCode(92)}(/.test("") ? 700 : 400 }] })\nexport const brand = "#f00"\nexport const re = /${String.fromCharCode(92)})/i\n`],
+    ["a regex literal inside it, and semicolons", `${IMPORT}${decl("serif", "Literata", "fonts/l.woff2")}export const n = 10;\nexport const inter = defineFont({ family: "Inter", src: [{ path: "fonts/inter/a.woff2", weight: /${String.fromCharCode(92)}(/.test("") ? 700 : 400 }] });\nexport const brand = "#f00";\nexport const k = /${String.fromCharCode(92)})/ / 2;\n`],
+  ])("a family with %s is left for the user to take out", async (_, before) => {
+    const dir = appWith(before, ["fonts/l.woff2", "fonts/inter/a.woff2"]);
+    try {
+      await expect(fontRemove("Inter", false, dir)).rejects.toThrow(/cannot take Inter out of fonts.ts for certain|would not parse with the declaration taken out/);
+      expect(readFileSync(join(dir, "fonts.ts"), "utf8")).toBe(before);
+      expect(existsSync(join(dir, "fonts/inter/a.woff2"))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a link out of the app is followed neither to write nor to delete", async () => {
+    const outside = mkdtempSync(join(tmpdir(), "borgo-font-outside-"));
+    const dir = scratchApp();
+    try {
+      symlinkSync(outside, join(dir, "fonts"), "junction");
+      await expect(fontAdd(add(), dir, origins)).rejects.toThrow(/leads out of the app through a link/);
+      expect(readdirSync(outside)).toEqual([]);
+      rmSync(join(dir, "fonts"));
+      mkdirSync(join(outside, "inter"));
+      writeFileSync(join(outside, "inter/a.woff2"), INTER_WOFF2);
+      mkdirSync(join(dir, "fonts"));
+      symlinkSync(join(outside, "inter"), join(dir, "fonts/inter"), "junction");
+      writeFileSync(join(dir, "fonts/l.woff2"), INTER_WOFF2);
+      writeFileSync(join(dir, "fonts.ts"), `${IMPORT}${decl("serif", "Literata", "fonts/l.woff2")}${decl("inter", "Inter", "fonts/inter/a.woff2")}`);
+      expect((await fontRemove("Inter", false, dir)).kept).toEqual(["fonts/inter/a.woff2"]);
+      expect(existsSync(join(outside, "inter/a.woff2"))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  test("a file another family reaches through a link inside the app is kept", async () => {
+    const dir = appWith(`${IMPORT}${decl("serif", "Literata", "alias/a.woff2")}${decl("inter", "Inter", "fonts/inter/a.woff2")}`, ["fonts/inter/a.woff2"]);
+    try {
+      symlinkSync(join(dir, "fonts/inter"), join(dir, "alias"), "junction");
+      expect((await fontRemove("Inter", false, dir)).kept).toEqual(["fonts/inter/a.woff2"]);
+      expect(await buildReads(dir)).toEqual(["Literata"]);
+    } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
