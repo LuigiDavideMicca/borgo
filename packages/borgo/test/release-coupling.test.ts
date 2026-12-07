@@ -68,7 +68,7 @@ describe("the tailwind path and the version that ships it", () => {
     const framework = readPkg("packages/borgo/package.json").version;
     const scaffolder = readPkg("packages/create-borgo/package.json").version;
     // create-borgo stamps `^{{version}}` with its OWN version into the template
-    // package.json, so the two must stay on the same 0.x minor. Publishing a
+    // package.json, so the two must stay on the same minor. Publishing a
     // framework minor without the matching create-borgo means every new
     // scaffold silently installs the previous framework - and with it, a
     // `--tailwind` that cannot find the tool the scaffolder just installed.

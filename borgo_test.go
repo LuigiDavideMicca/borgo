@@ -39,8 +39,9 @@ func TestHealthz(t *testing.T) {
 	}
 }
 
-// Version is bumped by hand, so its one failure mode is drifting from the
-// release manifest, which is the source of truth for both halves.
+// Version is written by the release PR, an extra file of release-please's,
+// so its one failure mode is drifting from the release manifest, which is the
+// source of truth for both halves.
 func TestVersionMatchesManifest(t *testing.T) {
 	raw, err := os.ReadFile(".release-please-manifest.json")
 	if err != nil {
