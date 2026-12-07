@@ -801,10 +801,11 @@ cd /srv/app
 # pulled before anything names it: a commit with no image stops here
 STAGING_TAG="$tag" docker compose pull staging
 # kept in .env, which compose reads, so a later `docker compose up` runs the same tag;
-# rewritten whole, so a file without a final newline is not glued to the new line
+# rewritten whole, so a file without a final newline is not glued to the new line,
+# and in place, so it keeps its owner and its mode
 touch .env
 { grep -v '^STAGING_TAG=' .env || true; printf 'STAGING_TAG=%s\n' "$tag"; } > .env.next
-mv .env.next .env
+cat .env.next > .env && rm .env.next
 docker compose up -d staging
 ```
 
