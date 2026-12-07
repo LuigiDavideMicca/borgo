@@ -572,6 +572,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			res.Header.Del(internalKeyHeader)
 			res.Header.Del(sessionHeader)
 			res.Header.Del(localsHeader)
+			res.Header.Del(countryHeader)
 			// a proxied event stream ends with the server, like borgo.SSE's
 			// own: Shutdown waits for every active request, and this one is a
 			// ReverseProxy copy loop no latch reached, so with

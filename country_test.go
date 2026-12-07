@@ -282,3 +282,23 @@ func TestTheAccessLogCarriesTheCountry(t *testing.T) {
 		t.Errorf("without a source the record still names a country: %v", recs[0])
 	}
 }
+
+// the name is between the two halves: an answer of the render service that
+// carries it does not hand it to the browser
+func TestTheCountryIsNeverOnAResponse(t *testing.T) {
+	renderer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(countryHeader, r.Header.Get(countryHeader))
+		w.WriteHeader(200)
+	}))
+	defer renderer.Close()
+	u, _ := url.Parse(renderer.URL)
+	conf := &countryConfig{header: "Cf-Ipcountry", trusted: trustAll}
+	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, country: conf}, u, testInternalKey, time.Second)
+	r := httptest.NewRequest(http.MethodGet, "/about", nil)
+	r.Header.Set("CF-IPCountry", "IT")
+	w := httptest.NewRecorder()
+	front.ServeHTTP(w, r)
+	if got := w.Header().Values(countryHeader); w.Code != 200 || len(got) != 0 {
+		t.Errorf("%d, the browser was handed %q", w.Code, got)
+	}
+}
