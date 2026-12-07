@@ -133,3 +133,62 @@ func TestNoindexRobotsTurnsEveryCrawlerAway(t *testing.T) {
 		t.Errorf("a post to /robots.txt is the app's to answer: %q", reached)
 	}
 }
+
+func TestNoindexWhereTheFirstRoundMissedIt(t *testing.T) {
+	t.Setenv("BORGO_SECURITY_HEADERS", "")
+	t.Setenv("BORGO_NOINDEX", "1")
+	cfg, err := securityFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := cfg.middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/upgrade":
+			// net/http's final answer, the last this writer sees
+			w.Header().Set("Upgrade", "example")
+			w.WriteHeader(http.StatusSwitchingProtocols)
+		case "/lower":
+			w.Header()["x-robots-tag"] = []string{"index"}
+			w.Write([]byte("lower"))
+		default:
+			w.Write([]byte("the production file"))
+		}
+	}))
+	w := httptest.NewRecorder()
+	app.ServeHTTP(w, httptest.NewRequest("GET", "/upgrade", nil))
+	if w.Header().Get("X-Robots-Tag") != "noindex, nofollow" || w.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Errorf("a 101: %v", w.Header())
+	}
+	w = httptest.NewRecorder()
+	app.ServeHTTP(w, httptest.NewRequest("GET", "/lower", nil))
+	n := 0
+	for k, v := range w.Header() {
+		if strings.EqualFold(k, "X-Robots-Tag") {
+			n += len(v)
+		}
+	}
+	if n != 1 || w.Header().Get("X-Robots-Tag") != "noindex, nofollow" {
+		t.Errorf("a key in another case: %v", w.Header())
+	}
+	for _, spelling := range []string{"/ROBOTS.TXT", "/Robots.txt", "/robots.TXT"} {
+		w = httptest.NewRecorder()
+		app.ServeHTTP(w, httptest.NewRequest("GET", spelling, nil))
+		if w.Body.String() != noindexRobots {
+			t.Errorf("%s: %q", spelling, w.Body)
+		}
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("api")) })
+	api := httptest.NewServer(apiOnlyHandler(cfg, 1<<20, nil, mux, nil))
+	defer api.Close()
+	req, _ := http.NewRequest("GET", api.URL+"/api/x/..%2Ftasks", nil)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusBadRequest || res.Header.Get("X-Robots-Tag") != "noindex, nofollow" {
+		t.Errorf("an api alone, its slash refusal: %d %v", res.StatusCode, res.Header)
+	}
+}

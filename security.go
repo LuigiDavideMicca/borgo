@@ -227,6 +227,11 @@ func (c *securityConfig) apply(h http.Header) {
 	}
 	if c.noindex {
 		// set, not added: the operator's word for the deployment wins over a page's
+		for k := range h {
+			if k != "X-Robots-Tag" && strings.EqualFold(k, "X-Robots-Tag") {
+				delete(h, k)
+			}
+		}
 		h["X-Robots-Tag"] = []string{"noindex, nofollow"}
 	}
 	if !c.enabled {
@@ -262,7 +267,8 @@ func (c *securityConfig) middleware(next http.Handler) http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sw := &securedWriter{ResponseWriter: w, cfg: c}
-		if c.noindex && r.URL.Path == "/robots.txt" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		// any case: on a disk that ignores it, /ROBOTS.TXT is the production file
+		if c.noindex && strings.EqualFold(r.URL.Path, "/robots.txt") && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 			sw.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			sw.Header().Set("Cache-Control", "no-cache")
 			sw.Header().Set("Content-Length", strconv.Itoa(len(noindexRobots)))
@@ -296,7 +302,8 @@ func (s *securedWriter) commit() {
 func (s *securedWriter) WriteHeader(code int) {
 	// a 1xx is not the response, and the reverse proxy clears the map after
 	// passing one on: applied then, nothing would reach the response itself
-	if code >= 100 && code < 200 {
+	// a 101 is the final answer to net/http, and the last one this writer sees
+	if code >= 100 && code < 200 && code != http.StatusSwitchingProtocols {
 		s.ResponseWriter.WriteHeader(code)
 		return
 	}
