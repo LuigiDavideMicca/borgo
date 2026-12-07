@@ -281,3 +281,4 @@ The country is decided on the server, from what reached it, and the browser is n
 - **Forwarded values are capped at 16 KiB** in total, encoded.
 - **The country is a country.** Not a region, a city or a time zone: a country database answers nothing finer, and borgo reads nothing else from it. Not a language either — a visitor in Switzerland may want any of four.
 - **A cached copy is the same in every country.** There is no copy per country; the page decides in `middleware.ts` or is not cached.
+- **A database is judged by its label.** A file whose type names no country - an ASN file - is refused; one that calls itself a Country, City, Enterprise or Location database is believed, and if it holds no countries it answers `""` for everyone. Files of other vendors that write the MaxMind format under another label are refused.
