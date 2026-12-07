@@ -20,6 +20,7 @@ import { isReused, parentGone, processStart, readParent, selfStart, type StartTo
 import { matcherRefusal } from "./page-middleware";
 import { defineI18n, type I18n } from "./i18n";
 import { compileRedirects, type Redirect } from "./redirects";
+import { planFonts, readBuiltFonts, readFonts, writeFonts, type BuiltFonts } from "./fonts-build";
 import { localizeRoutes, type LocalizedRoute } from "./localized";
 import { compareRoutes, filePathToPattern, patternRefusal } from "./router";
 import { type AssetNames } from "./util";
@@ -972,7 +973,7 @@ export async function generateManifest(dev = false) {
 }
 
 export type Asset = { path: string; kind: "entry-point" | "chunk" | string; size: number };
-export type BuildResult = { assets: Asset[]; chunkMap: Record<string, string>; names: AssetNames };
+export type BuildResult = { assets: Asset[]; chunkMap: Record<string, string>; names: AssetNames; fonts: string[]; preloaded: string[] };
 
 // hashed over content, not names: a dev build names its entries client.js and
 // islands-client.js whatever they contain, and the precache is keyed on this
@@ -1112,6 +1113,15 @@ export async function compileCss(dev = false): Promise<boolean> {
       `${c.bold("--tailwind")} ${c.dim(`${g.dot} public/assets/${kept} left as the last build wrote it`)}`,
   );
   return false;
+}
+
+// fonts.ts as the last build linked it, or null
+export function readBuildFonts(path = inventoryPath): BuiltFonts | null {
+  try {
+    return readBuiltFonts((JSON.parse(readFileSync(path, "utf8")) as { fonts?: unknown }).fonts);
+  } catch {
+    return null;
+  }
 }
 
 // hashed chunks are not guessed: they come from the inventory. client.js and
@@ -1294,13 +1304,14 @@ export async function writeBuildInventory(
   vouched: { dir: string; sizes: Record<string, number> } | null = null,
   path = inventoryPath,
   entries: AssetNames = {},
+  fonts: BuiltFonts | null = null,
 ) {
   const hashed: Record<string, number> = {};
   for (const name of Object.keys(vouched?.sizes ?? {}).sort()) hashed[name] = vouched!.sizes[name];
   // one per build: the page cache keys its persisted copies to it, and the
   // hashed names alone do not move when only a loader changed - loaders are
   // stripped from the client chunks (found by hunt 3)
-  const body = { files: [...new Set(files)].sort(), dir: vouched?.dir ?? "", hashed, entries, build: crypto.randomUUID() };
+  const body = { files: [...new Set(files)].sort(), dir: vouched?.dir ?? "", hashed, entries, ...(fonts ? { fonts } : {}), build: crypto.randomUUID() };
   await Bun.write(path, JSON.stringify(body) + "\n");
 }
 
@@ -1627,6 +1638,9 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
   const lastNames = readAssetNames();
   const wroteCss = await compileCss(dev);
   const stylesheet = await emittedStylesheet(dev, lastNames["style.css"], outDir, wroteCss);
+  // read and measured before the bundle, written after it: a refused font fails the build early
+  const fontDeclarations = await readFonts();
+  const fontPlan = fontDeclarations ? await planFonts(fontDeclarations) : null;
 
   // read before the bundle, swept after it succeeds: swept first, one parse
   // error took the last good build with it
@@ -1708,9 +1722,10 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
 
   const named = (p: string) => p.replaceAll("\\", "/").split("/").pop()!;
   const emitted = assets.map((a) => named(a.path));
-  // the stylesheet is not the bundler's: swept, recorded and vouched for alongside its output
-  const written = stylesheet ? [...emitted, stylesheet] : emitted;
-  const hashed = hashedOutputNames(result.outputs, outPath);
+  const fontFiles = fontPlan ? await writeFonts(fontPlan, outDir) : [];
+  // the stylesheet and the fonts are not the bundler's: swept, recorded and vouched for alongside its output
+  const written = [...emitted, ...(stylesheet ? [stylesheet] : []), ...fontFiles];
+  const hashed = [...hashedOutputNames(result.outputs, outPath), ...fontFiles];
   if (stylesheet && stylesheet !== "style.css") hashed.push(stylesheet);
   // entry-point artifacts only: splitting also emits a shared chunk named
   // client-<hash>.js, and a document sent to that one hydrates nothing
@@ -1727,6 +1742,7 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
     // the emitted name: cache.addAll rejects as a whole on one missing url, and
     // a worker that never installs never replaces the one holding the previous deploy
     if (stylesheet) files.push(`/assets/${stylesheet}`);
+    for (const name of fontFiles) files.push(`/assets/${name}`);
     files.sort();
     const stamp = await precacheStamp(outDir, files);
     await Bun.write(`${outDir}/precache.json`, JSON.stringify({ stamp, assets: files }));
@@ -1747,6 +1763,7 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
     { dir: outDir, sizes: recordedOutputSizes(outDir, vouchable) },
     inventoryPath,
     names,
+    fontPlan?.built ?? null,
   );
   await Bun.write(buildModePath, buildModeFor(dev));
 
@@ -1775,7 +1792,7 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
       }
     }
   }
-  return { assets, chunkMap, names };
+  return { assets, chunkMap, names, fonts: fontFiles, preloaded: fontPlan?.built.preload.map((p) => p.file) ?? [] };
 }
 
 // the two passes below ask textual questions of emitted code, and a string

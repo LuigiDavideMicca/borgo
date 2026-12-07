@@ -1,0 +1,141 @@
+// fonts.ts at the app root: each defineFont there is a family the app serves
+// itself. The build copies its files under content-hashed names, writes the
+// @font-face rules and a fallback face fitted to the font's metrics, and puts
+// the preloads and the stylesheet in the head of every document.
+
+export type FontDisplay = "auto" | "block" | "swap" | "fallback" | "optional";
+export type FontStyle = "normal" | "italic";
+export type FallbackFont = "Arial" | "Times New Roman" | "Courier New";
+
+export type FontSource = {
+  // a font file of the app, relative to the app root: fonts/inter-400.woff2
+  path: string;
+  // 400, or "100 900" for a variable font
+  weight?: number | string;
+  style?: FontStyle;
+  // the characters this file covers, for a family split in subsets: "U+0000-00FF, U+0131"
+  unicodeRange?: string;
+  // overrides the font's preload for this file
+  preload?: boolean;
+};
+
+export type FontDeclaration = {
+  family: string;
+  src: FontSource[];
+  display?: FontDisplay;
+  // a <link rel="preload"> for every file, unless the file says otherwise
+  preload?: boolean;
+  // after the fitted fallback in the stack: system-ui, sans-serif
+  fallback?: string[];
+  // the system face fitted to the font so the swap moves nothing, or false
+  adjustFallback?: FallbackFont | false;
+  // the custom property holding the stack; the class is its name without the dashes
+  variable?: string;
+};
+
+export type Font = {
+  family: string;
+  // a class setting font-family, in the build's stylesheet
+  className: string;
+  // a custom property on :root holding the same stack
+  variable: string;
+  style: { fontFamily: string };
+  declaration: FontDeclaration;
+};
+
+const DISPLAYS: readonly string[] = ["auto", "block", "swap", "fallback", "optional"];
+const FALLBACKS: readonly string[] = ["Arial", "Times New Roman", "Courier New"];
+const GENERIC = new Set([
+  "serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui", "ui-serif", "ui-sans-serif",
+  "ui-monospace", "ui-rounded", "math", "emoji", "fangsong", "-apple-system", "BlinkMacSystemFont",
+]);
+// written into css and html unescaped: nothing that can close a string, a rule or a tag
+const SAFE_NAME = /^[\p{L}\p{N}][\p{L}\p{N} _-]*$/u;
+const UNICODE_RANGE = /^U\+[0-9A-F?]{1,6}(-[0-9A-F]{1,6})?(\s*,\s*U\+[0-9A-F?]{1,6}(-[0-9A-F]{1,6})?)*$/i;
+const VARIABLE = /^--[A-Za-z][A-Za-z0-9-]*$/;
+
+export const slugOf = (name: string): string =>
+  name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+
+const quoted = (name: string) => (GENERIC.has(name) ? name : `'${name}'`);
+
+export const fallbackFamily = (family: string) => `${family} Fallback`;
+
+function checkWeight(weight: unknown, at: string): void {
+  const one = (w: number) => Number.isInteger(w) && w >= 1 && w <= 1000;
+  if (weight === undefined) return;
+  if (typeof weight === "number" && one(weight)) return;
+  if (typeof weight === "string") {
+    const parts = weight.trim().split(/\s+/).map(Number);
+    if (parts.length === 1 && one(parts[0]!)) return;
+    if (parts.length === 2 && one(parts[0]!) && one(parts[1]!) && parts[0]! <= parts[1]!) return;
+  }
+  throw new Error(`${at}: weight is a number from 1 to 1000, or a range "100 900" for a variable font`);
+}
+
+export function fallbackFor(d: FontDeclaration): FallbackFont | false {
+  if (d.adjustFallback !== undefined) return d.adjustFallback;
+  const stack = d.fallback ?? [];
+  if (stack.some((f) => f === "monospace" || f === "ui-monospace")) return "Courier New";
+  if (stack.some((f) => f === "serif" || f === "ui-serif")) return "Times New Roman";
+  return "Arial";
+}
+
+const GENERIC_OF: Record<FallbackFont, string> = { Arial: "sans-serif", "Times New Roman": "serif", "Courier New": "monospace" };
+
+export function fontStack(d: FontDeclaration): string {
+  const adjust = fallbackFor(d);
+  const rest = d.fallback ?? [adjust ? GENERIC_OF[adjust] : "sans-serif"];
+  return [d.family, ...(adjust ? [fallbackFamily(d.family)] : []), ...rest].map(quoted).join(", ");
+}
+
+export const variableOf = (d: FontDeclaration): string => d.variable ?? `--font-${slugOf(d.family)}`;
+
+// the shape of a declaration, where fonts.ts is written; what needs the files is checked at build
+export function checkFont(d: FontDeclaration): void {
+  if (!d || typeof d !== "object") throw new Error("defineFont: pass { family, src: [{ path, weight, style }] }");
+  const { family, src, display, preload, fallback, adjustFallback, variable } = d;
+  if (typeof family !== "string" || !SAFE_NAME.test(family) || family.trim() !== family) {
+    throw new Error(`defineFont: family ${JSON.stringify(family)} is a name of letters, digits, spaces, - and _`);
+  }
+  const at = `defineFont(${JSON.stringify(family)})`;
+  if (GENERIC.has(family.toLowerCase())) throw new Error(`${at}: ${family} is a generic family, which a font cannot be named`);
+  if (!Array.isArray(src) || src.length === 0) throw new Error(`${at}: src lists the font's files, at least one`);
+  src.forEach((s, i) => {
+    const where = `${at} src[${i}]`;
+    if (!s || typeof s !== "object") throw new Error(`${where}: an entry is { path, weight, style }`);
+    if (typeof s.path !== "string" || s.path === "") throw new Error(`${where}: path is the file, relative to the app root`);
+    checkWeight(s.weight, where);
+    if (s.style !== undefined && s.style !== "normal" && s.style !== "italic") throw new Error(`${where}: style is "normal" or "italic"`);
+    if (s.unicodeRange !== undefined && (typeof s.unicodeRange !== "string" || !UNICODE_RANGE.test(s.unicodeRange.trim()))) {
+      throw new Error(`${where}: unicodeRange is a list like "U+0000-00FF, U+0131"`);
+    }
+    if (s.preload !== undefined && typeof s.preload !== "boolean") throw new Error(`${where}: preload is true or false`);
+  });
+  const faces = src.map((s) => `${String(s.weight ?? 400).trim().replace(/\s+/g, " ")}/${s.style ?? "normal"}/${s.unicodeRange?.replace(/\s+/g, "").toUpperCase() ?? ""}`);
+  const twice = faces.findIndex((f, i) => faces.indexOf(f) !== i);
+  if (twice >= 0) throw new Error(`${at} src[${twice}]: the same weight, style and unicodeRange as src[${faces.indexOf(faces[twice]!)}] - one file per face`);
+  if (display !== undefined && !DISPLAYS.includes(display)) throw new Error(`${at}: display is one of ${DISPLAYS.join(", ")}`);
+  if (preload !== undefined && typeof preload !== "boolean") throw new Error(`${at}: preload is true or false`);
+  if (fallback !== undefined) {
+    if (!Array.isArray(fallback) || fallback.some((f) => typeof f !== "string" || (!GENERIC.has(f) && (!SAFE_NAME.test(f) || f.trim() !== f)))) {
+      throw new Error(`${at}: fallback is a list of family names, like ["system-ui", "sans-serif"]`);
+    }
+  }
+  if (adjustFallback !== undefined && adjustFallback !== false && !FALLBACKS.includes(adjustFallback)) {
+    throw new Error(`${at}: adjustFallback is "Arial", "Times New Roman", "Courier New" or false`);
+  }
+  if (variable !== undefined && (typeof variable !== "string" || !VARIABLE.test(variable))) {
+    throw new Error(`${at}: variable is a custom property name, like --font-sans`);
+  }
+  if (variable === undefined && !slugOf(family)) throw new Error(`${at}: the family has no latin letter to name its variable after - give one, like variable: "--font-sans"`);
+}
+
+// A family the app serves itself. Import it where it is used: className and
+// style set the family, and variable is a custom property for stylesheets
+export function defineFont(declaration: FontDeclaration): Font {
+  checkFont(declaration);
+  const variable = variableOf(declaration);
+  const fontFamily = fontStack(declaration);
+  return { family: declaration.family, className: variable.slice(2), variable, style: { fontFamily }, declaration };
+}

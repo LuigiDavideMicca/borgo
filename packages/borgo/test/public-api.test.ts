@@ -61,6 +61,8 @@ const ROOT_VALUES = [
   "useT",
   // 1.3: redirects.ts, the table the go front answers before any page
   "defineRedirects",
+  // 1.3: fonts.ts, the families the app serves itself
+  "defineFont",
 ].sort();
 
 const INTERNAL_VALUES = [
