@@ -24,7 +24,7 @@ export const sitemap = defineSitemap({
 `/sitemap.xml` then lists, under the origin:
 
 - **every page without a param**, in the order of the route table - `/`, `/about`, `/contact` - less those `exclude` names and less an address [`redirects.ts`](pages-and-routing.md#redirects) answers. `exclude` takes addresses as page files name them: `/login`, `/docs/[...path]`, `/account/[[...rest]]` for `/account` and everything under it. `routes: false` turns the list off.
-- **what `entries()` returns**, after them. An entry is `{ path, lastModified?, changeFrequency?, priority? }`: `path` a path of the site, written as you would type it (`/blog/città` and `/blog/citt%C3%A0` are the same address), `lastModified` a `Date` or a date string (a day of the calendar, years 1 to 9999), `changeFrequency` one of `always`, `hourly`, `daily`, `weekly`, `monthly`, `yearly`, `never`, `priority` from `0.0` to `1.0`. An entry for an address the first list already has replaces it in place, which is how a page without params gets a `priority`.
+- **what `entries()` returns**, after them. An entry is `{ path, lastModified?, changeFrequency?, priority? }`: `path` a path of the site, written as you would type it (`/blog/città` and `/blog/citt%C3%A0` are the same address), `lastModified` a `Date`, a day as `2026-12-07` or an ISO time with its zone, `2026-12-07T10:00:00Z` (a day of the calendar, years 1 to 9999; any other spelling is refused, since `Date` would read it in the server's zone), `changeFrequency` one of `always`, `hourly`, `daily`, `weekly`, `monthly`, `yearly`, `never`, `priority` from `0.0` to `1.0`. An entry for an address the first list already has replaces it in place, which is how a page without params gets a `priority`.
 
 `entries()` is called with `{ api, apiUrl }`: the typed api client a loader has, calling as nobody - no cookie, no session. Nothing of the request that asked for the sitemap reaches it.
 
@@ -141,7 +141,7 @@ A feed is RSS 2.0 unless it says `format: "atom"`. It takes `title` and `descrip
 | --- | --- |
 | `title` | Plain text, required. |
 | `url` | A path of the site, written under the origin, or an `http(s)` address. |
-| `date` | When it was published: a `Date` or a date string. |
+| `date` | When it was published: a `Date`, `2026-12-07` or an ISO time with its zone, as `lastModified` is. |
 | `updated` | When it last changed; Atom's `<updated>`, `date` when absent. |
 | `summary` | Plain text: RSS's `<description>`, Atom's `<summary>`. |
 | `content` | The whole item as HTML: RSS's `<content:encoded>`, Atom's `<content type="html">`. Write its links and images with absolute addresses: a reader has no page to resolve a path against, and borgo does not rewrite your HTML. |

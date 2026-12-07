@@ -49,9 +49,13 @@ type Listed = { meta: Meta } & ({ langs: Map<string, string> } | { path: string;
 
 const hasControl = (s: string) => [...s].some((ch) => ch.charCodeAt(0) < 0x20 || ch.charCodeAt(0) === 0x7f);
 
+const ISO_DAY_OR_TIME = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2}))?$/;
+
 // a date both formats can write: a real day of the calendar - 2026-02-31 is
 // not one, and Date would move it to March - and a year of four digits
 function checkedDate(value: unknown): Date | null {
+  // a Date, a day or an ISO time, and nothing Date would read in the server's zone or roll over
+  if (typeof value === "string" && !ISO_DAY_OR_TIME.test(value)) return null;
   const d = value instanceof Date ? value : typeof value === "string" ? new Date(value) : null;
   if (!d || Number.isNaN(d.getTime()) || d.getUTCFullYear() < 1 || d.getUTCFullYear() > 9999) return null;
   const day = typeof value === "string" ? /^(\d{4})-(\d{2})-(\d{2})/.exec(value) : null;
@@ -67,7 +71,7 @@ function checkedDate(value: unknown): Date | null {
 // a lastmod in the W3C datetime the protocol reads: a date as written, anything else as UTC
 function lastmodOf(value: unknown, at: string): string {
   const d = checkedDate(value);
-  if (!d) throw new Error(`${at}: lastModified ${value instanceof Date ? "is an invalid Date" : `${JSON.stringify(value)} is not a date`} - a Date, 2026-12-07 or an ISO time, years 1 to 9999`);
+  if (!d) throw new Error(`${at}: lastModified ${value instanceof Date ? "is an invalid Date" : `${JSON.stringify(value)} is not a date`} - a Date, 2026-12-07 or an ISO time with its zone, 2026-12-07T10:00:00Z, years 1 to 9999`);
   return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : d.toISOString();
 }
 
@@ -232,7 +236,7 @@ const textOf = (value: FeedDeclaration["title"] | undefined, lang: string | unde
 
 function dateOf(value: unknown, at: string): Date {
   const d = checkedDate(value);
-  if (!d) throw new Error(`${at} ${JSON.stringify(value)} is not a date, years 1 to 9999`);
+  if (!d) throw new Error(`${at} ${JSON.stringify(value)} is not a date - a Date, 2026-12-07 or an ISO time with its zone, years 1 to 9999`);
   return d;
 }
 

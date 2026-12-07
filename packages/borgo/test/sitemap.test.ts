@@ -154,6 +154,9 @@ describe("the addresses of a site in one language", () => {
     [[{ path: "/about", lastModified: "2026-02-30T10:00:00Z" }], "is not a date"],
     [[{ path: "/about", lastModified: new Date(8.64e15) }], "years 1 to 9999"],
     [[{ path: "/about", lastModified: "275760-09-13" }], "is not a date"],
+    ...["2026/02/31", "Feb 31 2026", "Tue, 31 Feb 2026 00:00:00 GMT", " 2026-02-01", "2026-2-1", "2026-02", "2026", "1", "10000-01-01", "+002026-02-01", "2026-12-07T10:00:00"].map(
+      (lastModified) => [[{ path: "/about", lastModified }], "is not a date"] as [SitemapEntry[], string],
+    ),
     [[{ path: "/about", priority: 2 }], "priority is a number from 0.0 to 1.0"],
     [[{ path: "/about", priority: Number.NaN }], "priority is a number"],
     [[{ path: "/about", changeFrequency: "sometimes" }], "changeFrequency is one of"],
