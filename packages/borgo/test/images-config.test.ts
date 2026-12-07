@@ -223,7 +223,7 @@ describe("planImages with images.ts", () => {
         { avif: { quality: 90 }, jpeg: { quality: 90 }, png: { compressionLevel: 1 } },
       ] as ImagesConfig[]) {
         const plan = (await planImages(dir, cache, encoder, config))!;
-        expect(plan.images["images/a.jpg"]!.sources[0]!.candidates.map(([, w]) => w), JSON.stringify(config)).toEqual(config.widths ?? [64, 128, 256, 384, 400]);
+        expect(plan.images["images/a.jpg"]!.sources[0]!.candidates.map(([, w]) => w), JSON.stringify(config)).toEqual([...(config.widths ?? [64, 128, 256, 384, 400])]);
         const key = readdirSync(cache)[0]!;
         expect(keys.has(key), JSON.stringify(config)).toBe(false);
         keys.add(key);
