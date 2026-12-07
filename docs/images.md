@@ -135,4 +135,4 @@ Every file is served from the app's own origin under `img-src 'self'`, and the b
 - **Still images.** An animated GIF or WebP is refused: serve it from `public/`, or as a video.
 - **No art direction.** One image per `<Image>`; a different crop for a phone is a second image and a `<picture>` of your own.
 - **No crop, no focal point.** The files keep the image's proportions; `object-fit` and `object-position` in CSS crop the box.
-- **The front holds up to 64 MiB of the build's hashed outputs in memory**, in the order of their names; past that, files are served from disk, still for a year. An app with many large images reaches it sooner.
+- **The front holds up to 64 MiB of the build's hashed outputs in memory**: the chunks, stylesheets and fonts first, then the images in the order of their names. Past that, files are served from disk, still for a year, so an app with many large images serves some of them from disk - never its code.

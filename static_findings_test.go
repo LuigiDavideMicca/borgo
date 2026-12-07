@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"compress/gzip"
 	"os"
+	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -131,5 +133,48 @@ func TestStaticSpendsTheBudgetInNameOrder(t *testing.T) {
 		if len(held) != 1 || held[0] != "/assets/m1.png" {
 			t.Fatalf("boot %d held %v in memory, want only the first by name", boot, held)
 		}
+	}
+}
+
+// A gallery's photographs sort before the chunks by name and filled the
+// budget, so every page's javascript was read from disk per request. What is
+// held is decided by kind first: images only once everything else is in.
+func TestStaticHoldsCodeBeforeImages(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "public")
+	os.MkdirAll(filepath.Join(root, "assets"), 0o755)
+	outputs := buildOutputs{dir: filepath.ToSlash(filepath.Join(root, "assets")), sizes: map[string]int64{}}
+	body := bytes.Repeat([]byte("b"), 100)
+	for _, name := range []string{"a-photo-1.avif", "b-photo-2.jpg", "client-abc12345.js", "style-abc12345.css", "z-photo-3.webp"} {
+		os.WriteFile(filepath.Join(root, "assets", name), body, 0o644)
+		outputs.sizes[name] = int64(len(body))
+	}
+
+	saved := memoryBudget
+	defer func() { memoryBudget = saved }()
+
+	held := func() []string {
+		ix := newAssetIndex(root, outputs, false)
+		var names []string
+		for url, info := range ix.byURL {
+			if info.identity.data != nil {
+				names = append(names, path.Base(url))
+			}
+		}
+		sort.Strings(names)
+		return names
+	}
+	memoryBudget = 2 * int64(len(body))
+	if got := held(); strings.Join(got, ",") != "client-abc12345.js,style-abc12345.css" {
+		t.Errorf("with room for two, held %v; want the chunk and the stylesheet", got)
+	}
+	// the rest of the budget still goes to images, in name order
+	memoryBudget = 3 * int64(len(body))
+	if got := held(); strings.Join(got, ",") != "a-photo-1.avif,client-abc12345.js,style-abc12345.css" {
+		t.Errorf("with room for three, held %v; want the first image by name after the code", got)
+	}
+	// and an image is served whole from disk when it is not held
+	ix := newAssetIndex(root, outputs, false)
+	if w, _ := get(t, ix, "/assets/z-photo-3.webp"); !bytes.Equal(w.Body.Bytes(), body) {
+		t.Error("an image outside the budget was not served from disk")
 	}
 }
