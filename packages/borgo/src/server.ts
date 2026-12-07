@@ -23,6 +23,8 @@ import {
 } from "./compress";
 import { registerCsrf, registerIslands, reportServerError } from "./internal";
 import { appEnvMetas, envRefusal } from "./env-app";
+import type { I18n } from "./i18n";
+import { i18nRuntime, pageLanguage, pagePayload } from "./i18n-server";
 import { RENDER_ERRORED_HEADER, isrPolicyTable } from "./isr";
 import { overlayHtml } from "./overlay";
 import { answerForDoor, decidePage, resolvePageMiddleware } from "./page-middleware";
@@ -334,13 +336,19 @@ export async function serve({
   }
 
   const manifest = pathToFileURL(join(process.cwd(), ".borgo/routes.gen.tsx")).href;
-  const { routes, notFound, serverError, pageMiddleware } = (await import(manifest)) as {
+  const { routes, notFound, serverError, pageMiddleware, i18n } = (await import(manifest)) as {
     routes: Route[];
     notFound: Route | null;
     serverError: Route | null;
     // middleware.ts, or null; a manifest written before 0.30 has no such export
     pageMiddleware?: unknown;
+    // i18n.ts's i18n, in an app that has one
+    i18n?: I18n;
   };
+  const languages = i18n ? i18nRuntime(i18n) : null;
+  // what the page being rendered is told of its language, and the browser with it
+  const i18nFor = (req: Request, route: Route, params: RouteParamValues) =>
+    languages ? pagePayload(languages, pageLanguage(languages, req, route), route, params) : null;
   // checked once, here: a middleware.ts that would guard nothing refuses the boot
   const pageMw = resolvePageMiddleware(pageMiddleware ?? null);
   const islandsManifest = pathToFileURL(join(process.cwd(), ".borgo/islands.gen.ts")).href;
@@ -396,6 +404,7 @@ export async function serve({
     apiFor,
     sessionFor: (req) => sessionFrom(req, render),
     localsFor: (req) => localsFrom(req, render),
+    languageFor: languages ? (req, route) => pageLanguage(languages, req, route) : undefined,
   });
 
   // defaults and env switches are documented on createSecurity; resolveSwitches
@@ -435,6 +444,7 @@ export async function serve({
     csrfCookieAttrs,
     runLoader,
     compose: composeElement,
+    i18n: i18nFor,
     // replaced per render below, the only place the page being rendered is known
     renderToStream: (element, init) =>
       renderToReadableStream(element, init) as unknown as Promise<AsyncIterable<Uint8Array>>,
@@ -525,13 +535,14 @@ export async function serve({
     apiFor,
     sessionFor: (req) => sessionFrom(req, render),
     localsFor: (req) => localsFrom(req, render),
+    languageFor: languages ? (req, route) => pageLanguage(languages, req, route) : undefined,
     runLoader,
     runGuards,
     renderPage,
     sendJson,
     renderOverlay: overlayHtml,
   };
-  const propsOptions: PropsOptions = { runLoader, sendJson, build: dev ? undefined : assetNames["client.js"] };
+  const propsOptions: PropsOptions = { runLoader, sendJson, build: dev ? undefined : assetNames["client.js"], i18n: i18nFor };
 
   // the api is the go front's, in its own process: what reaches this one is
   // a page, a page's props, an action, an asset it still owns, or the dev

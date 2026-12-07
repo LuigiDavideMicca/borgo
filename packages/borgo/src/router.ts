@@ -54,6 +54,8 @@ export type LoaderContext<P extends string | RouteParamValues = Record<string, s
   //
   //   const view = await once("workspace", () => api("GET /api/w/{slug}", { params }));
   once: <T>(key: string, load: () => T | Promise<T>) => Promise<T>;
+  // in an app with i18n.ts: the language the page is rendered in
+  lang?: string;
 };
 export type ActionContext<P extends string | RouteParamValues = Record<string, string>> = {
   request: Request;
@@ -62,6 +64,7 @@ export type ActionContext<P extends string | RouteParamValues = Record<string, s
   apiUrl: string;
   session: Session | null;
   locals: Locals;
+  lang?: string;
 };
 
 // lang is the language of this page, for the <html> element: a site in more
@@ -80,7 +83,14 @@ export const safeLang = (lang: unknown): string | null =>
 // layouts around it loaded, outermost first, null for one without a loader.
 // A title that names the frame - "People · Acme" - reads it here, without
 // the page's loader fetching the name again for the title alone.
-export type HeadContext = { layouts: Array<Record<string, unknown> | null> };
+// lang and alternates, in an app with i18n.ts: the language the page is in,
+// and its address in each language (with "x-default") when it is under
+// pages/[lang]/
+export type HeadContext = {
+  layouts: Array<Record<string, unknown> | null>;
+  lang?: string;
+  alternates?: Record<string, string>;
+};
 
 export type HydrateMode = boolean | "visible";
 
@@ -89,6 +99,8 @@ export type HydrateMode = boolean | "visible";
 export type PrerenderContext = {
   api: ApiClient;
   apiUrl: string;
+  // a page under pages/[lang]/ is asked once per language, and told which
+  lang?: string;
 };
 
 // a prerenderPaths entry: a value per param, a list for a catch-all
@@ -333,6 +345,10 @@ export type Route = {
   module: PageModule;
   layouts: LayoutModule[];
   islands?: boolean;
+  // a route of pages/[lang]/: its language and the key its address was made from
+  i18n?: { lang: string; key: string };
+  // params its address fixes rather than reads: the language, a pathnames key's
+  fixed?: Record<string, string>;
 };
 
 // percent-encodings of unreserved characters are aliases of the plain
@@ -439,20 +455,20 @@ export function compareRoutes(a: string, b: string): number {
   return dynamic(a) - dynamic(b) || a.localeCompare(b);
 }
 
-export function matchRoute<R extends { pattern: string }>(pathname: string, routes: R[]) {
+export function matchRoute<R extends { pattern: string; fixed?: Record<string, string> }>(pathname: string, routes: R[]) {
   const path = pathname.replace(/\/+$/, "") || "/";
   for (const route of routes) {
     const params = matchPattern(route.pattern, path);
-    if (params) return { route, params };
+    if (params) return { route, params: route.fixed ? { ...route.fixed, ...params } : params };
   }
   return null;
 }
 
-export function resolveHead(module: PageModule, props: Record<string, unknown>): Head {
+export function resolveHead(module: PageModule, props: Record<string, unknown>, context: Omit<HeadContext, "layouts"> = {}): Head {
   // the page's head is told the page's props, as its component is, and
   // beside them what the layouts loaded
   const { page, layouts } = splitLayoutData(props);
-  const head = typeof module.head === "function" ? module.head(page, { layouts }) : module.head;
+  const head = typeof module.head === "function" ? module.head(page, { ...context, layouts }) : module.head;
   return head ?? {};
 }
 

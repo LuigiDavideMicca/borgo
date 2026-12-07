@@ -2,7 +2,8 @@
 import type { createElement as CreateElement } from "react";
 import type { hydrateRoot as HydrateRoot, Root } from "react-dom/client";
 import { CSRF_FIELD, csrfCookieValue } from "./index";
-import { registerNavigator, reportClientError, withCsrf } from "./internal";
+import { localizeHead, type I18nPayload } from "./i18n";
+import { registerNavigator, reportClientError, withCsrf, withI18n } from "./internal";
 import {
   matchRoute,
   resolveHead,
@@ -41,6 +42,8 @@ export type ClientRoute = {
   hydrate: true | "visible";
   load: () => Promise<ClientPageModule>;
   layouts: LayoutModule[];
+  // a route of pages/[lang]/: the params its address fixes
+  fixed?: Record<string, string>;
 };
 
 function showOverlay(title: string, detail: string) {
@@ -94,7 +97,7 @@ export function mountIslands({ createElement, hydrateRoot, islands }: MountIslan
       // one unreadable marker must not stop the rest of the page
       continue;
     }
-    const hydrate = () => hydrateRoot(el, withCsrf(createElement(component, props), csrfToken()));
+    const hydrate = () => hydrateRoot(el, withCsrf(withI18n(createElement(component, props), pageLanguage()), csrfToken()));
     if (el.getAttribute("data-borgo-client") === "visible") {
       const observer = new IntersectionObserver((entries) => {
         if (entries.some((e) => e.isIntersecting)) {
@@ -108,6 +111,26 @@ export function mountIslands({ createElement, hydrateRoot, islands }: MountIslan
     }
   }
 }
+
+// What the server said of the page's language, read once from the document
+// and replaced by each client navigation's props. Null in an app without
+// i18n.ts, and on a page that ships nothing to the browser.
+let language: I18nPayload | null | undefined;
+
+export function pageLanguage(): I18nPayload | null {
+  if (language === undefined) {
+    const said = document.getElementById("borgo-i18n")?.textContent;
+    try {
+      language = said ? (JSON.parse(said) as I18nPayload) : null;
+    } catch {
+      language = null;
+    }
+  }
+  return language;
+}
+
+const headContext = (payload: I18nPayload | null) =>
+  payload ? { lang: payload.lang, ...(payload.alternates ? { alternates: payload.alternates } : {}) } : {};
 
 // never handed to location.assign: "javascript:" executes in the page's origin
 export function redirectUrl(raw: string): URL | null {
@@ -200,7 +223,7 @@ function compose(
   for (let i = bare ? -1 : route.layouts.length - 1; i >= 0; i--) {
     element = createElement(route.layouts[i].default, layouts[i] ?? null, element);
   }
-  return withCsrf(element, csrfToken());
+  return withCsrf(withI18n(element, pageLanguage()), csrfToken());
 }
 
 export function mount({ createElement, hydrateRoot, Component, routes, notFound }: MountOptions) {
@@ -495,6 +518,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
         return;
       }
       props = asProps(data.props);
+      if (data.i18n && typeof data.i18n === "object") language = data.i18n as I18nPayload;
     } catch {
       if (seq !== navSeq) return;
       browserGoes(to.href);
@@ -521,7 +545,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
     renderedUrl = to.pathname + to.search;
     shown++;
     root.render(compose(createElement, matched.route, module, props));
-    applyHead(resolveHead(module, props));
+    applyHead(localizeHead(resolveHead(module, props, headContext(pageLanguage())), pageLanguage()));
     // a new page was put on screen without the browser loading one: nothing
     // told a screen reader, and the keyboard was still on the link that was
     // clicked, in a page that is gone. Not for the same page shown again
@@ -694,7 +718,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
     currentRoute = matched.route;
     renderedUrl = to.pathname + to.search;
     root.render(compose(createElement, matched.route, module, props));
-    applyHead(resolveHead(module, props));
+    applyHead(localizeHead(resolveHead(module, props, headContext(pageLanguage())), pageLanguage()));
     afterRender(() => {
       if (seq !== navSeq) return;
       if (!samePage) scrollTo(0, 0);
@@ -924,7 +948,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
         // before the new module renders against existing fibers
         (globalThis as { $RefreshRuntime$?: { performReactRefresh: () => void } }).$RefreshRuntime$?.performReactRefresh();
         root.render(compose(createElement, route, module, props));
-        applyHead(resolveHead(module, props));
+        applyHead(localizeHead(resolveHead(module, props, headContext(pageLanguage())), pageLanguage()));
       } catch {
         // a rapid next edit restarts the server mid-apply and kills these
         // fetches: its welcome message gets a chance to take over first

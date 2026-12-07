@@ -1,0 +1,149 @@
+// A site in more than one language: the languages and the translated
+// addresses (i18n.ts at the app root, defineI18n), the language of a page
+// and its alternates. Shared by the server, the build and the browser:
+// nothing here imports react or touches the disk.
+import { safeLang, type Head, type RouteParams } from "./router";
+
+// --- the configuration --------------------------------------------------------
+
+// next-intl's pathnames, as they are: an address as the pages under
+// pages/[lang]/ name it, and the address of each language. A string is the
+// same address in every language; a language left out keeps the key.
+export type Pathnames<L extends string> = Record<string, string | Partial<Record<L, string>>>;
+
+export type I18nConfig<L extends string = string, P extends Pathnames<L> = Pathnames<L>> = {
+  languages: readonly L[];
+  // the language of a page that names none, and the x-default alternate;
+  // the first of languages when absent
+  defaultLanguage?: L;
+  pathnames?: P;
+  // https://example.com: alternates are written as absolute addresses, which
+  // search engines want for hreflang. Without it they are paths of the site
+  origin?: string;
+};
+
+export type I18n<L extends string = string, P extends Pathnames<L> = Pathnames<L>> = {
+  readonly languages: readonly L[];
+  readonly defaultLanguage: L;
+  readonly pathnames: P;
+  readonly origin: string;
+  // the address of a page in a language, from its key: an address as the
+  // pages under pages/[lang]/ name it, a key of pathnames or any other
+  //   i18n.href("es", "/work/[slug]", { slug: "ferry" }) -> /es/proyectos/ferry
+  href<K extends (keyof P & string) | (string & {})>(lang: L, key: K, params?: RouteParams<K & string>): string;
+};
+
+const KEY_PARAM = /\[\[\.\.\.(\w+)\]\]|\[\.\.\.(\w+)\]|\[(\w+)\]/g;
+
+// the configuration, checked: a mistake here moves every address of the
+// site, so it fails where it is written instead of in a 404 later
+export function defineI18n<const L extends string, const P extends Pathnames<L> = {}>(config: I18nConfig<L, P>): I18n<L, P> {
+  const languages = [...config.languages];
+  if (languages.length === 0) throw new Error("defineI18n: languages is empty - list the languages of the site, the default first");
+  for (const lang of languages) {
+    if (typeof lang !== "string" || !safeLang(lang) || lang !== lang.toLowerCase()) {
+      throw new Error(`defineI18n: ${JSON.stringify(lang)} is not a language tag in lower case, such as "en" or "pt-br" - it is the first segment of every address`);
+    }
+  }
+  if (new Set(languages).size !== languages.length) throw new Error("defineI18n: a language is listed twice");
+  const defaultLanguage = (config.defaultLanguage ?? languages[0]) as L;
+  if (!languages.includes(defaultLanguage)) throw new Error(`defineI18n: defaultLanguage ${JSON.stringify(defaultLanguage)} is not one of languages`);
+  const pathnames = (config.pathnames ?? {}) as P;
+  for (const [key, value] of Object.entries(pathnames)) {
+    const wanted = paramShape(key);
+    if (!key.startsWith("/")) throw new Error(`defineI18n: pathnames key ${JSON.stringify(key)} must start with /`);
+    const each = typeof value === "string" ? Object.fromEntries(languages.map((l) => [l, value])) : value;
+    for (const [lang, path] of Object.entries(each as Record<string, string>)) {
+      if (!languages.includes(lang as L)) throw new Error(`defineI18n: pathnames[${JSON.stringify(key)}] names ${JSON.stringify(lang)}, which is not one of languages`);
+      if (typeof path !== "string" || !path.startsWith("/")) throw new Error(`defineI18n: pathnames[${JSON.stringify(key)}].${lang} must be a path starting with /`);
+      if (paramShape(path) !== wanted) {
+        throw new Error(`defineI18n: pathnames[${JSON.stringify(key)}].${lang} is ${JSON.stringify(path)} - it must have the params of the key, ${wanted || "none"}`);
+      }
+    }
+  }
+  const origin = (config.origin ?? "").replace(/\/+$/, "");
+  if (origin && !/^https?:\/\/[^/\s]+$/.test(origin)) throw new Error(`defineI18n: origin ${JSON.stringify(config.origin)} must be a scheme and a host, https://example.com`);
+  const i18n: I18n<L, P> = {
+    languages,
+    defaultLanguage,
+    pathnames,
+    origin,
+    href: (lang, key, params) => localizedPath(i18n as I18n, lang, key, (params ?? {}) as Record<string, string | string[]>),
+  };
+  return i18n;
+}
+
+// the params of a path, as a comparable string: "slug" and "...rest"
+function paramShape(path: string): string {
+  return [...path.matchAll(KEY_PARAM)]
+    .map((m) => (m[1] ? `[[...${m[1]}]]` : m[2] ? `[...${m[2]}]` : m[3]!))
+    .sort()
+    .join(",");
+}
+
+// the address of a key in a language, its params filled
+export function localizedPath(i18n: I18n, lang: string, key: string, params: Record<string, string | string[]>): string {
+  const entry = i18n.pathnames[key];
+  const template = entry === undefined ? key : typeof entry === "string" ? entry : ((entry as Record<string, string>)[lang] ?? key);
+  const filled = template.replace(KEY_PARAM, (_, optional?: string, rest?: string, one?: string) => {
+    const name = (optional ?? rest ?? one)!;
+    const value = params[name];
+    if (one) {
+      if (typeof value !== "string" || value === "") throw new Error(`href: ${key} needs the param "${name}"`);
+      return encodeURIComponent(value);
+    }
+    const list = Array.isArray(value) ? value : value === undefined ? [] : [value];
+    if (rest && list.length === 0) throw new Error(`href: ${key} needs at least one segment in "${name}"`);
+    return list.map((v) => encodeURIComponent(v)).join("/");
+  });
+  const path = filled.replace(/\/{2,}/g, "/").replace(/(.)\/$/, "$1");
+  return `/${lang}${path === "/" ? "" : path}`;
+}
+
+// --- the page's language, as the server and the browser both hold it ------------
+
+// what a localized route carries: the language it answers in, and the key
+// its address was made from
+export type RouteI18n = { lang: string; key: string };
+
+// What the server tells the browser about the page's language: the language,
+// and the same page in the other languages. In the document and in a client
+// navigation's props.
+export type I18nPayload = {
+  lang: string;
+  // language -> path, for a localized route; with "x-default"
+  alternates?: Record<string, string>;
+  // what the head's alternates are written under: i18n.ts's origin
+  origin?: string;
+};
+
+// the alternates of a localized route: every language's address of the same
+// page, and x-default, the default language's
+export function routeAlternates(i18n: I18n, route: RouteI18n, params: Record<string, string | string[]>): Record<string, string> {
+  const own: Record<string, string | string[]> = {};
+  for (const [k, v] of Object.entries(params)) if (k !== "lang") own[k] = v;
+  const out: Record<string, string> = {};
+  for (const lang of i18n.languages) out[lang] = localizedPath(i18n, lang, route.key, own);
+  out["x-default"] = out[i18n.defaultLanguage]!;
+  return out;
+}
+
+// --- the head ---------------------------------------------------------------------
+
+// The head of a page in a language: its lang on <html> unless it names one,
+// and for a localized route an alternate per language and an x-default,
+// unless the page wrote its own - a page that knows it exists in fewer
+// languages says so with its own links, and the automatic ones step aside.
+export function localizeHead(head: Head, payload: I18nPayload | null): Head {
+  if (!payload) return head;
+  const out: Head = { ...head, lang: head.lang ?? payload.lang };
+  const own = (head.links ?? []).some((l) => String(l.rel ?? "").toLowerCase() === "alternate" && l.hreflang !== undefined);
+  if (payload.alternates && !own) {
+    const origin = payload.origin ?? "";
+    out.links = [
+      ...(head.links ?? []),
+      ...Object.entries(payload.alternates).map(([hreflang, path]) => ({ rel: "alternate", hreflang, href: origin + path })),
+    ];
+  }
+  return out;
+}

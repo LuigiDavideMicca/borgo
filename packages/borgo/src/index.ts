@@ -26,6 +26,8 @@ export { next, rewrite } from "./page-middleware";
 export type { MiddlewareResult, PageMiddleware, PageMiddlewareContext } from "./page-middleware";
 export type { ApiClient, ApiOptions, ApiRequest, ApiResponse, ApiRouteKey } from "./api";
 export { defineEnv } from "./env";
+export { defineI18n } from "./i18n";
+export type { I18n, I18nConfig, Pathnames } from "./i18n";
 export type { Env, EnvSchema, EnvSpec, EnvType } from "./env";
 
 // filled in by the generated .borgo/api-types.d.ts through declaration merging
@@ -377,6 +379,20 @@ export function useHydrated(): boolean {
 const subscribeToNothing = () => () => {};
 const hydratedHere = () => true;
 const renderedOnServer = () => false;
+
+// The language the page is in, and its address in every language with
+// "x-default" - empty for a page outside pages/[lang]/. For a language
+// switcher: each link goes to the same page in another language, not to its home.
+//
+//   const { lang, alternates } = useLanguage();
+//   <a href={alternates.it} hrefLang="it">Italiano</a>
+export function useLanguage(): { lang: string; alternates: Record<string, string> } {
+  const runtime = csrfRuntime();
+  if (!runtime) throw new Error("useLanguage() needs the react the app registers - run borgo build or borgo dev again");
+  const payload = runtime.react.useContext(runtime.i18n);
+  if (!payload) throw new Error('useLanguage() is for an app with i18n.ts: export const i18n = defineI18n({ languages: [...] })');
+  return { lang: payload.lang, alternates: payload.alternates ?? {} };
+}
 
 export type IslandProps = {
   name: string;

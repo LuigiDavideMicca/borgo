@@ -215,6 +215,8 @@ Both refuse an empty name. Under `borgo start` the cache is in the process the c
 | `CSRF_FIELD` (`"__borgo_csrf"`) | The hidden form field name, for a page form action. | stable |
 | `CSRF_HEADER` (`"X-CSRF-Token"`) | The header name, for an unsafe `/api/*` request. | stable |
 | `csrfCookieValue(header)` | Reads the CSRF token from a cookie header, treating conflicting duplicates as absent. Promoted from provisional in 0.21 — see [finding 4](#duplicated-apis). | stable |
+| `defineI18n(config)` | New in 1.3. Declares, in `i18n.ts`, the site's `languages`, its `defaultLanguage`, the `pathnames` translated per language (next-intl's shape) and the `origin` alternates are written under. Refuses a malformed table where it is written. Returns the configuration with `href(lang, key, params?)`, the address of a page in a language, typed by the keys ([a site in several languages](i18n.md)). | provisional |
+| `useLanguage()` | New in 1.3. A React hook, in an app with `i18n.ts`: `{ lang, alternates }`, the language the page is rendered in and its address in every language with `x-default`, on the server and in the browser, in a page and in an island. For a language switcher. | provisional |
 | `defineEnv(schema, runtimeEnv?)` | Declares the app's [typed environment](environment.md) in `env.ts`: validated before the server binds, typed at the call site, client values allowlisted into the bundle by the `BORGO_PUBLIC_` prefix. | stable |
 | `onClientError(handler: (error: unknown, info: unknown) => void)` | Registers the handler that is told of a failure React meets in the browser on a hydrated page: a page that threw while rendering and was caught by its boundary, an error nothing caught, an error React recovered from. One handler; a second call replaces the first. A handler that throws is ignored. | provisional |
 | `onServerError(handler: (error: unknown, context: { request?: Request }) => void)` | Registers the handler that is told of a failure while a page is rendered on the server: a page or a loader that threw, a stream that failed after its first byte. The log line and the `500` are unchanged. One handler; a handler that throws is ignored. | provisional |
@@ -233,9 +235,10 @@ Both refuse an empty name. Under `borgo start` the cache is in the process the c
 | `PageMiddlewareContext` | The second argument of a `PageMiddleware`. | stable |
 | `MiddlewareResult` | What `next()` and `rewrite()` return. | stable |
 | `ActionContext` | The same shape without `once`, handed to a page's `action`. Takes the route like `LoaderContext`, since 1.3. | stable |
-| `PrerenderContext` | `{ api, apiUrl }` handed to `prerenderPaths` during `borgo export`. | stable |
+| `PrerenderContext` | `{ api, apiUrl }` handed to `prerenderPaths` during `borgo export`. New in 1.3: `lang`, for a page under `pages/[lang]/`, which is asked once per language. | stable |
 | `Head` | `{ title?, meta?, links?, lang? }`. New in 1.1: `lang`, the language tag written on `<html>` for this page, and `links`, the `<link>` elements that relate the page to others (`canonical`, `alternate`, `prev`, `next`, `author`, `license`, `help`, `me`) - one that loads something is dropped. Will grow optional fields; growth is additive. | stable |
-| `HeadContext` | `{ layouts }`, the second argument of a `head` function: what the layouts around the page loaded, outermost first, `null` for a layout without a loader. | provisional |
+| `HeadContext` | `{ layouts }`, the second argument of a `head` function: what the layouts around the page loaded, outermost first, `null` for a layout without a loader. New in 1.3, in an app with `i18n.ts`: `lang`, and `alternates` for a page under `pages/[lang]/`. | provisional |
+| `I18n`, `I18nConfig`, `Pathnames` | New in 1.3. What `defineI18n` takes and returns. | provisional |
 | `HydrateMode` | `boolean \| "visible"`. | stable |
 | `Channel<T>` | `{ publish(...), close() }` returned by `subscribe`. | stable |
 | `SubscribeOptions` | `{ onRefused?, onOpen? }`, the third argument of `subscribe`. | stable |
@@ -467,6 +470,7 @@ These are as much a public API as any function: an app depends on them, and chan
 | --- | --- | --- |
 | `pages/**/*.tsx` | Routes. `index.tsx` → `/`, `[id].tsx` → `:id`. Static segments beat dynamic ones. | stable |
 | `pages/**/[...name].tsx`, `pages/**/[[...name]].tsx` | New in 1.3. Catch-all routes, the last segment only: one segment or more, and any number, as a `string[]`. Tried after every route without one ([catch-all routes](pages-and-routing.md#catch-all-routes)). | provisional |
+| `i18n.ts`, `pages/[lang]/**` | New in 1.3. With `i18n.ts` exporting `i18n = defineI18n(...)`, every page under `pages/[lang]/` is routed once per language at its translated address, fixed to that language. Without `i18n.ts`, `[lang]` is a param like any other. | provisional |
 | `pages/**/_layout.tsx` | Layout for its directory and below; nests outermost-first. Must default-export a component taking `{ children }`. | stable |
 | `pages/_404.tsx`, `pages/_500.tsx` | Not-found and error pages. | stable |
 | `pages/**/_*.tsx` | Any file whose basename starts with `_` is special and is not routed. | stable |

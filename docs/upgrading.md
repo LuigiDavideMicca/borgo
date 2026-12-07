@@ -18,7 +18,7 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 ## 1.3
 
-A minor under the [stability policy](api-stability.md). One thing a deployment can notice without asking for it, and one a build can:
+A minor under the [stability policy](api-stability.md). One thing a deployment can notice without asking for it, and two a build can:
 
 ### The access log writes the route, not the address
 
@@ -29,6 +29,8 @@ What to check: a dashboard or a query that counted visits by the `path` field no
 ### A file named with `[...name]` is a catch-all
 
 `pages/docs/[...slug].tsx` and `pages/docs/[[...slug]].tsx` are [catch-all routes](pages-and-routing.md#catch-all-routes) now. Under 1.2 the same names were routed as the literal text, `/docs/[...slug]`, an address nobody types, so an app that has such a file was not serving it to anyone; from 1.3 the page answers every address under `/docs` that no other route takes, with `params.slug` a list. A catch-all anywhere but the last segment fails the build, and two files that route one address - `pages/a.tsx` beside `pages/a/index.tsx` - are a warning where they were silent: one of the two was never reached, then as now.
+
+An app with an `i18n.ts` at its root - borgo did not read one before 1.3 - has every page under `pages/[lang]/` routed once per language: `/:lang/about` becomes `/en/about` and `/it/about`, and any other first segment is a 404. Without the file, `pages/[lang]/` is a param as it was.
 
 What to check: `grep -rlF '[...' pages/` finds the files whose meaning changed. Nothing else routes differently: every route without a catch-all is tried in the order 1.2 tried it, before any catch-all.
 

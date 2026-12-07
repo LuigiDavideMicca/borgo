@@ -493,7 +493,7 @@ export async function exportSite(): Promise<number> {
         pages.push({ path: route.pattern, route });
         continue;
       }
-      const sets = await route.module.prerenderPaths!({ api, apiUrl });
+      const sets = await route.module.prerenderPaths!({ api, apiUrl, ...(route.i18n ? { lang: route.i18n.lang } : {}) });
       for (const params of sets) {
         const path = fillPattern(route.pattern, params);
         if (seenPaths.has(path)) continue;
