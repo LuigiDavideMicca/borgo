@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -93,17 +94,18 @@ func TestTheReaderRefusesWhatIsNotADatabase(t *testing.T) {
 		return bytes.Replace(bytes.Clone(good), []byte(from), []byte(to), 1)
 	}
 	for name, file := range map[string][]byte{
-		"empty":           nil,
-		"no marker":       good[:at],
-		"no metadata":     good[:at+len(mmdbMetadataMarker)],
-		"text":            []byte("country,iso\nItaly,IT\n"),
-		"record size 25":  swap("record_size\xa1\x18", "record_size\xa1\x19"),
-		"ip version 5":    swap("ip_version\xa1\x06", "ip_version\xa1\x05"),
-		"format 3":        swap("binary_format_major_version\xa1\x02", "binary_format_major_version\xa1\x03"),
-		"tree past data":  append(bytes.Clone(good[:16]), good[at:]...),
-		"metadata scalar": append([]byte{}, append(append([]byte{}, mmdbMetadataMarker...), 0x41, 'x')...),
-		"an ASN database": swap("Rborgo-test-country", "LGeoLite2-ASN"),
-		"no type":         swap("Rborgo-test-country", "@"),
+		"empty":                nil,
+		"no marker":            good[:at],
+		"no metadata":          good[:at+len(mmdbMetadataMarker)],
+		"text":                 []byte("country,iso\nItaly,IT\n"),
+		"record size 25":       swap("record_size\xa1\x18", "record_size\xa1\x19"),
+		"ip version 5":         swap("ip_version\xa1\x06", "ip_version\xa1\x05"),
+		"format 3":             swap("binary_format_major_version\xa1\x02", "binary_format_major_version\xa1\x03"),
+		"tree past data":       append(bytes.Clone(good[:16]), good[at:]...),
+		"metadata scalar":      append([]byte{}, append(append([]byte{}, mmdbMetadataMarker...), 0x41, 'x')...),
+		"an ASN database":      swap("Rborgo-test-country", "LGeoLite2-ASN"),
+		"no type":              swap("Rborgo-test-country", "@"),
+		"a word inside a word": swap("Rborgo-test-country", "Lvelocity-asn"),
 	} {
 		if _, err := parseMmdb(file); err == nil {
 			t.Errorf("%s: read as a database", name)
@@ -225,5 +227,66 @@ func TestMetadataThatMultipliesIsRefused(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatalf("levels %d fan %d: still decoding after 5s", c.levels, c.fan)
 		}
+	}
+}
+
+func TestTheLabelIsReadAWordAtATime(t *testing.T) {
+	for kind, want := range map[string]bool{
+		"GeoLite2-Country": true, "GEOIP2-COUNTRY": true, "DBIP-Country-Lite": true, "GeoLite2-City": true,
+		"DBIP-City-Lite": true, "GeoIP2-Enterprise": true, "DBIP-Location-ISP": true, "borgo-test-country": true,
+		"GeoLite2-ASN": false, "GeoIP2-Anonymous-IP": false, "velocity-asn": false, "countryside-asn": false, "": false,
+	} {
+		if countryKind(kind) != want {
+			t.Errorf("%q: %v", kind, !want)
+		}
+	}
+}
+
+// a few hundred kilobytes that a pointer repeats thousands of times, and a
+// record of millions of entries: neither is decoded or walked whole
+// (found by the verifier of this feature)
+func TestLongValuesAreNotMultiplied(t *testing.T) {
+	const count, size = 4900, 100000
+	at := 4 + count*3
+	q := at - 2048
+	extra := count - 285
+	meta := []byte{30, byte(mmdbArray - 7), byte(extra >> 8), byte(extra)}
+	for range count {
+		meta = append(meta, 0x28|byte(q>>16)&7, byte(q>>8), byte(q))
+	}
+	n := size - 65821
+	meta = append(meta, 0x5f, byte(n>>16), byte(n>>8), byte(n))
+	meta = append(meta, bytes.Repeat([]byte{'s'}, size)...)
+	file := append(append(make([]byte, 64), mmdbMetadataMarker...), meta...)
+	if _, err := parseMmdb(file); err == nil || !strings.Contains(err.Error(), "too many bytes") {
+		t.Errorf("an array of %d pointers at one string of %d bytes: %v", count, size, err)
+	}
+}
+
+func TestARecordTooLargeToBeACountryIsNotWalked(t *testing.T) {
+	names := map[string]any{}
+	for i := range mmdbMaxEntries + 1 {
+		names[strconv.Itoa(i)] = "x"
+	}
+	db, err := parseMmdb(writeTestMmdb(t, 24, 6, 0, []mmdbNet{{"203.0.113.0/24", map[string]any{
+		"continent": map[string]any{"names": names},
+		"country":   map[string]any{"iso_code": "IT"},
+	}}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := db.country(net.ParseIP("203.0.113.1")); got != "" {
+		t.Errorf("a record with a map of %d entries answered %q", mmdbMaxEntries+1, got)
+	}
+	// the record itself that large, its country after every other key
+	record := map[string]any{"country": map[string]any{"iso_code": "IT"}}
+	for i := range mmdbMaxEntries {
+		record[strconv.Itoa(i)] = "x"
+	}
+	if db, err = parseMmdb(writeTestMmdb(t, 24, 6, 0, []mmdbNet{{"203.0.113.0/24", record}})); err != nil {
+		t.Fatal(err)
+	}
+	if got := db.country(net.ParseIP("203.0.113.1")); got != "" {
+		t.Errorf("a record of %d entries answered %q", mmdbMaxEntries+1, got)
 	}
 }

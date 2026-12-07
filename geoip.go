@@ -27,10 +27,17 @@ const (
 	// how deep a value may nest before the file is called malformed: a
 	// country record is three levels deep
 	mmdbMaxDepth = 32
-	// what the metadata may decode to, counted per value: a pointer may name
-	// a map already decoded, so a few hundred bytes can describe millions
+	// what the metadata may decode to: a pointer may name a value already
+	// decoded, so a few hundred bytes can describe millions of values, or
+	// one long string thousands of times
 	mmdbMetadataValues = 10000
+	mmdbMetadataBytes  = 1 << 20
+	// the most entries a map or an array of a record may have: a country
+	// record's largest is a map of names, a dozen languages
+	mmdbMaxEntries = 4096
 )
+
+type mmdbBudget struct{ values, bytes int }
 
 const (
 	mmdbPointer   = 1
@@ -71,8 +78,7 @@ func parseMmdb(file []byte) (*mmdb, error) {
 	}
 	markerAt := from + at
 	meta := file[markerAt+len(mmdbMetadataMarker):]
-	budget := mmdbMetadataValues
-	value, _, err := mmdbDecode(meta, 0, 0, &budget)
+	value, _, err := mmdbDecode(meta, 0, 0, &mmdbBudget{mmdbMetadataValues, mmdbMetadataBytes})
 	if err != nil {
 		return nil, fmt.Errorf("metadata: %w", err)
 	}
@@ -96,7 +102,7 @@ func parseMmdb(file []byte) (*mmdb, error) {
 	}
 	// an ASN or an anonymous-IP file opens like a country one and answers
 	// nothing: refused, or a wrong download turns the country off unsaid
-	if k := strings.ToLower(kind); !strings.Contains(k, "country") && !strings.Contains(k, "city") && !strings.Contains(k, "enterprise") {
+	if !countryKind(kind) {
 		return nil, fmt.Errorf("database type %q has no country in it (want a Country, City or Enterprise database)", kind)
 	}
 	if nodes == 0 || nodes >= 1<<32 {
@@ -122,6 +128,19 @@ func parseMmdb(file []byte) (*mmdb, error) {
 		db.ipv4Start = node
 	}
 	return db, nil
+}
+
+// countryKind reads the database's own label, a word at a time: GeoLite2-
+// Country, DBIP-City-Lite, GeoIP2-Enterprise, DBIP-Location-ISP. A file
+// labelled one of them that holds no country still answers ""
+func countryKind(kind string) bool {
+	for _, word := range strings.FieldsFunc(strings.ToLower(kind), func(r rune) bool { return r == '-' || r == '_' || r == ' ' || r == '.' }) {
+		switch word {
+		case "country", "city", "enterprise", "location":
+			return true
+		}
+	}
+	return false
 }
 
 func (db *mmdb) record(node uint32, bit int) uint32 {
@@ -178,7 +197,7 @@ func (db *mmdb) path(offset int, keys ...string) (string, error) {
 			return "", err
 		}
 		typ, size, next, err := mmdbControl(db.data, offset)
-		if err != nil || typ != mmdbMap {
+		if err != nil || typ != mmdbMap || size > mmdbMaxEntries {
 			return "", errMmdbMalformed
 		}
 		offset = next
@@ -311,6 +330,9 @@ func mmdbSkip(data []byte, offset, depth int) (int, error) {
 	}
 	switch typ {
 	case mmdbMap, mmdbArray:
+		if size > mmdbMaxEntries {
+			return 0, errMmdbMalformed
+		}
 		count := size
 		if typ == mmdbMap {
 			count *= 2
@@ -335,8 +357,8 @@ func mmdbSkip(data []byte, offset, depth int) (int, error) {
 // mmdbDecode is the whole value at offset, for the metadata: maps, arrays,
 // strings, unsigned integers as uint64 and booleans; anything else is kept
 // as its bytes.
-func mmdbDecode(data []byte, offset, depth int, budget *int) (any, int, error) {
-	if *budget--; *budget < 0 {
+func mmdbDecode(data []byte, offset, depth int, budget *mmdbBudget) (any, int, error) {
+	if budget.values--; budget.values < 0 {
 		return nil, 0, errors.New("metadata decodes to too many values")
 	}
 	if depth > mmdbMaxDepth || offset < 0 || offset >= len(data) {
@@ -396,6 +418,9 @@ func mmdbDecode(data []byte, offset, depth int, budget *int) (any, int, error) {
 		return nil, 0, errMmdbMalformed
 	}
 	payload := data[next : next+size]
+	if budget.bytes -= size; budget.bytes < 0 {
+		return nil, 0, errors.New("metadata decodes to too many bytes")
+	}
 	switch typ {
 	case mmdbString:
 		return string(payload), next + size, nil
