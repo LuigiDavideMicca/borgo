@@ -379,7 +379,10 @@ export function caseOnlyMismatches(
 
 // `Style.scss` compiles on windows; on linux cssSource finds no source, the
 // build drops the stylesheet, exits 0 and the site ships unstyled
-export const CONVENTIONAL_PATHS = ["index.html", "style.scss", "style.css", "pages", "islands", "public"];
+export const CONVENTIONAL_PATHS = [
+  "index.html", "style.scss", "style.css", "pages", "islands", "public", "images", "messages",
+  "env.ts", "middleware.ts", "i18n.ts", "redirects.ts", "fonts.ts", "images.ts", "sitemap.ts", "robots.ts", "feeds.ts",
+];
 
 export function miscasedConventions(
   root = ".",

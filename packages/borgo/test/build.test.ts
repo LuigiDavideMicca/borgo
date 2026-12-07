@@ -2477,6 +2477,15 @@ describe("miscasedConventions", () => {
     ]);
   });
 
+  // readAppModule opens them by name: on linux a Redirects.ts is no redirect table at all
+  test("the files and folders of the app root that borgo reads are reported the same way", () => {
+    expect(miscasedConventions(rootWith(["Redirects.ts", "Sitemap.ts", "Images", "pages"])).map((m) => m.expected).sort()).toEqual([
+      "images",
+      "redirects.ts",
+      "sitemap.ts",
+    ]);
+  });
+
   test("the exact spelling is never reported", () => {
     expect(miscasedConventions(rootWith(["index.html", "style.scss", "pages", "public"]))).toEqual([]);
   });
