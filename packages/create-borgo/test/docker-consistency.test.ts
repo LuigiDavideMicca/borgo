@@ -60,5 +60,7 @@ for (const dockerfile of [
     expect(text).toContain(`${leftOut}|go.mod|go.sum|Dockerfile|docker-compose.yml) ;; \\`);
     expect(text).toContain("*) cp -r \"$f\" /out/ ;; \\");
     expect(text).toContain("RUN mkdir -p /data/uploads && chown -R bun:bun /data");
+    // the build's cache of image sizes: what it holds is in public/assets already
+    expect(text).toContain(" && rm -rf /out/.borgo/cache \\");
   });
 }
