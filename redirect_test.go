@@ -134,6 +134,12 @@ func TestARedirectReachesAClientNavigationAsData(t *testing.T) {
 		t.Fatalf("props body %q (%v)", w.Body.String(), err)
 	}
 
+	w = httptest.NewRecorder()
+	front.ServeHTTP(w, httptest.NewRequest("GET", "/people/ana?%5F_borgo=props&a=1&__borgo%5Fi18n=v2", nil))
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body["redirect"] != "https://team.example.com/ana?a=1" {
+		t.Fatalf("an encoded __borgo was carried to the target: %q (%v)", w.Body.String(), err)
+	}
+
 	req := httptest.NewRequest("POST", "/old", strings.NewReader("a=1"))
 	req.Header.Set("X-Borgo-Action", "1")
 	w = httptest.NewRecorder()

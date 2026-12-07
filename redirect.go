@@ -249,6 +249,10 @@ func withoutBorgoQuery(query string) string {
 	kept := make([]string, 0, 4)
 	for _, pair := range strings.Split(query, "&") {
 		name, _, _ := strings.Cut(pair, "=")
+		// decoded, as the props check and the render service read it: %5F_borgo is __borgo
+		if decoded, err := url.QueryUnescape(name); err == nil {
+			name = decoded
+		}
 		if name == "__borgo" || name == "__borgo_i18n" {
 			continue
 		}
