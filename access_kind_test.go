@@ -111,9 +111,42 @@ func TestARefusalOfTheAppsMiddlewareKeepsTheKind(t *testing.T) {
 	kindsLogged(t, front, []kindCase{
 		{"GET", "/blog/x", nil, kindDocument},
 		{"GET", "/blog/x?__borgo=props", nil, kindProps},
+		{"GET", "/blog/x?__borgo=props", map[string]string{"X-Borgo-Prefetch": "1"}, kindPrefetch},
 		{"POST", "/blog/x", nil, kindAction},
 		{"GET", "/api/hello", nil, kindAPI},
 	})
+}
+
+// props asked for on hover are marked by the runtime; a document the
+// browser fetched speculatively is marked by the browser. Neither is a page
+// somebody went to
+func TestAPrefetchIsToldApartFromANavigation(t *testing.T) {
+	front := kindFront(t, nil)
+	marked := map[string]string{"X-Borgo-Prefetch": "1"}
+	purpose := func(v string) map[string]string { return map[string]string{"Sec-Purpose": v} }
+	kindsLogged(t, front, []kindCase{
+		{"GET", "/blog/x?__borgo=props", marked, kindPrefetch},
+		{"GET", "/blog/x?__borgo=props&__borgo_i18n=v1", marked, kindPrefetch},
+		{"GET", "/blog/x?__borgo=props", map[string]string{"X-Borgo-Prefetch": "0"}, kindProps},
+		{"GET", "/blog/x?__borgo=props", map[string]string{"X-Borgo-Prefetch": ""}, kindProps},
+		{"GET", "/blog/x?__borgo=props", map[string]string{"X-Borgo-Prefetch": "true"}, kindProps},
+		{"GET", "/blog/x", marked, kindDocument},
+		{"POST", "/blog/x?__borgo=props", marked, kindAction},
+		{"GET", "/old?__borgo=props", marked, kindRedirect},
+		{"GET", "/api/hello", marked, kindAPI},
+		{"GET", "/blog/x", purpose("prefetch"), kindPrefetch},
+		{"GET", "/blog/x", purpose("prefetch;prerender"), kindPrefetch},
+		{"GET", "/blog/x", purpose("prefetch;anonymous-client-ip"), kindPrefetch},
+		{"GET", "/blog/x", purpose("anonymous, prefetch"), kindPrefetch},
+		{"GET", "/blog/x", purpose("Prefetch"), kindDocument},
+		{"GET", "/blog/x", purpose("prefetched"), kindDocument},
+		{"GET", "/blog/x", purpose(""), kindDocument},
+		{"POST", "/blog/x", purpose("prefetch"), kindAction},
+		{"GET", "/logo.svg", purpose("prefetch"), kindAsset},
+	})
+	if !speculative(http.Header{"Sec-Purpose": {"anonymous", "prefetch"}}) {
+		t.Error("a purpose on the second of two header lines was not read")
+	}
 }
 
 func TestAnAPIServedAloneSaysWhatEachRequestWas(t *testing.T) {

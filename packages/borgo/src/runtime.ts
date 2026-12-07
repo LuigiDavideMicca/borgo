@@ -399,11 +399,11 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
     propsCache.clear();
   }
 
-  function fetchProps(to: URL) {
+  function fetchProps(to: URL, ahead = false) {
     const sep = to.search ? "&" : "?";
     const held = pageLanguage()?.version;
     return fetch(to.pathname + to.search + sep + "__borgo=props" + (held ? `&__borgo_i18n=${encodeURIComponent(held)}` : ""), {
-      headers: { Accept: "application/json" },
+      headers: ahead ? { Accept: "application/json", "X-Borgo-Prefetch": "1" } : { Accept: "application/json" },
     });
   }
 
@@ -421,7 +421,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
       propsCache.delete(cacheKey);
       drainProps(hit);
     }
-    const promise = fetchProps(to);
+    const promise = fetchProps(to, true);
     promise.catch(() => {});
     propsCache.set(cacheKey, { promise, time: performance.now() });
     trimProps();

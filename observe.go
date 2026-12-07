@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -143,6 +144,7 @@ func applyLogFormat() error {
 const (
 	kindDocument  = "document"
 	kindProps     = "props"
+	kindPrefetch  = "prefetch"
 	kindAction    = "action"
 	kindAPI       = "api"
 	kindWebSocket = "websocket"
@@ -160,9 +162,33 @@ func pageKind(r *http.Request) string {
 	}
 	// the first value, decoded, as the render service reads it
 	if r.URL.Query().Get("__borgo") == "props" {
+		if r.Header.Get(prefetchHeader) == "1" {
+			return kindPrefetch
+		}
 		return kindProps
 	}
+	if speculative(r.Header) {
+		return kindPrefetch
+	}
 	return kindDocument
+}
+
+// prefetchHeader is how the client runtime marks the props it asks for on
+// hover, focus or touch, before anybody has clicked
+const prefetchHeader = "X-Borgo-Prefetch"
+
+// speculative: a document the browser fetched ahead of a navigation that
+// may not happen, by <link rel="prefetch"> or speculation rules
+func speculative(h http.Header) bool {
+	for _, value := range h.Values("Sec-Purpose") {
+		for _, item := range strings.Split(value, ",") {
+			token, _, _ := strings.Cut(item, ";")
+			if strings.TrimSpace(token) == "prefetch" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (l *routeLabel) loggedKind() string {
