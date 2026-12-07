@@ -84,9 +84,9 @@ An app with a folder named `images/` at its root - borgo did not read one before
 
 What to check: `ls images/ images.ts`. Without the folder nothing changes. With one the app keeps for another purpose, move it, or expect the warning and, once sharp is installed, its files published under `/assets/`. An `images.ts` at the root is read by the build as well, for [the widths and the qualities](images.md#the-widths-and-the-qualities): one that does not export `images = defineImages(...)` stops the build, so a file of that name the app keeps for something else is renamed. A Dockerfile from a template before 1.3 copies `.borgo` into the runtime image, and with it the build's cache of sizes, files that are already in `public/assets`: add `&& rm -rf /out/.borgo/cache` after the copy, as the 1.3 templates do.
 
-### A context built by hand needs `country`
+### A context built by hand needs `t` and `country`
 
-`LoaderContext` and `ActionContext` gained `country`, the visitor's country, as they gained `t`. A loader is untouched; a test that hands one an object literal typed `LoaderContext` no longer compiles until the literal has both. `loaderContext()` and `actionContext()` from `borgo-framework/testing` fill them, `country` with `""` or the one given: `loaderContext({ country: "IT" })`. `PageMiddlewareContext` has it too, optional, so a test that calls `middleware` with a context of its own compiles as it did.
+`LoaderContext` and `ActionContext` gained `t`, a page's messages, and `country`, the visitor's country. A loader is untouched; a test that hands one an object literal typed `LoaderContext` no longer compiles until the literal has both. `loaderContext()` and `actionContext()` from `borgo-framework/testing` fill them, `country` with `""` or the one given: `loaderContext({ country: "IT" })`. `PageMiddlewareContext` has it too, optional, so a test that calls `middleware` with a context of its own compiles as it did. `HeadContext`, the second argument of a `head` function, gained `t` too: a test that calls `head` with a context of its own gives it one, `loaderContext().t` for instance.
 
 A request that reaches the public port with a header named `X-Borgo-Country` has it deleted before anything reads it, as `X-Borgo-Peer` always was: it is the name the front states the country under.
 
