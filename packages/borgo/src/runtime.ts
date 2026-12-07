@@ -399,12 +399,18 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
     propsCache.clear();
   }
 
-  function fetchProps(to: URL) {
+  function fetchProps(to: URL, ahead = false) {
     const sep = to.search ? "&" : "?";
     const held = pageLanguage()?.version;
     return fetch(to.pathname + to.search + sep + "__borgo=props" + (held ? `&__borgo_i18n=${encodeURIComponent(held)}` : ""), {
-      headers: { Accept: "application/json" },
+      headers: ahead ? { Accept: "application/json", "X-Borgo-Prefetch": "1" } : { Accept: "application/json" },
     });
+  }
+
+  // the page view the access log counts: the props this page was rendered
+  // from may have been fetched on hover and never asked for again
+  function noteView(to: URL) {
+    fetch(to.pathname + "?__borgo=view", { cache: "no-store", keepalive: true }).catch(() => {});
   }
 
   function prefetch(to: URL, withProps: boolean) {
@@ -421,7 +427,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
       propsCache.delete(cacheKey);
       drainProps(hit);
     }
-    const promise = fetchProps(to);
+    const promise = fetchProps(to, true);
     promise.catch(() => {});
     propsCache.set(cacheKey, { promise, time: performance.now() });
     trimProps();
@@ -578,6 +584,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
     // told a screen reader, and the keyboard was still on the link that was
     // clicked, in a page that is gone. Not for the same page shown again
     if (moved && arrivedAt !== renderedUrl && !to.hash) afterRender(() => seq === navSeq && arrive());
+    if (arrivedAt !== renderedUrl) noteView(to);
     const key = entryKey;
     afterRender(() => {
       if (seq !== navSeq) return;
@@ -744,9 +751,11 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
       history.pushState({ __borgo: entryKey }, "", to.pathname + to.search);
     }
     currentRoute = matched.route;
+    const arrivedAt = renderedUrl;
     renderedUrl = to.pathname + to.search;
     root.render(compose(createElement, matched.route, module, props));
     applyHead(localizeHead(resolveHead(module, props, headContext(pageLanguage())), pageLanguage()));
+    if (arrivedAt !== renderedUrl) noteView(to);
     afterRender(() => {
       if (seq !== navSeq) return;
       if (!samePage) scrollTo(0, 0);

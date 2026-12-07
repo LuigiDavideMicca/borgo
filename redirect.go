@@ -284,6 +284,7 @@ func (f *front) serveRedirect(w http.ResponseWriter, r *http.Request) bool {
 	setRouteLabel(r, rule.from)
 	if l := labelOf(r); l != nil {
 		l.redirect = rule.to
+		l.kind = kindRedirect
 	}
 	action := r.Method == http.MethodPost && r.Header.Get("X-Borgo-Action") == "1"
 	if props || action {
