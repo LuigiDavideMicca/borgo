@@ -18,7 +18,7 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 ## 1.3
 
-A minor under the [stability policy](api-stability.md). It adds [package `jobs`](jobs.md), a background job queue on Postgres, provisional, which changes nothing for an app that does not import it, and [the visitor's country](middleware-and-authorization.md#the-visitors-country), which is `""` everywhere until a source is configured, and [`BORGO_NOINDEX`](recipes.md#a-staging-copy-of-the-app) for a copy search engines are not to list, which does nothing unset; and [`borgo font`](fonts.md#downloading-a-font), a command that downloads a font into the app when you run it - a build still fetches nothing. It raises the three floors, which every machine and image that builds an app has to meet; three things a deployment can notice without asking for it, and six a build can:
+A minor under the [stability policy](api-stability.md). It adds [package `jobs`](jobs.md), a background job queue on Postgres, provisional, which changes nothing for an app that does not import it, and [the visitor's country](middleware-and-authorization.md#the-visitors-country), which is `""` everywhere until a source is configured, and [`BORGO_NOINDEX`](recipes.md#a-staging-copy-of-the-app) for a copy search engines are not to list, which does nothing unset; and [`borgo font`](fonts.md#downloading-a-font), a command that downloads a font into the app when you run it - a build still fetches nothing. It raises the three floors, which every machine and image that builds an app has to meet; three things a deployment can notice without asking for it, and seven a build can:
 
 ### The floors move to Bun 1.4.5, Go 1.27.4 and React 19.3
 
@@ -73,6 +73,14 @@ What to check: `ls fonts.ts`. Without the file nothing changes: no file is added
 An app with a file named `sitemap.ts`, `robots.ts` or `feeds.ts` at its root - borgo did not read them before 1.3 - has it imported by `borgo build`, `borgo dev` and `borgo export`, and its `sitemap`, `robots` or `feeds` export is now [answered at `/sitemap.xml`, `/robots.txt` or the feed's path](sitemaps-and-feeds.md), ahead of the pages: a `[slug]` page or a catch-all that answered `/robots.txt` before no longer does. A file of that name kept for another purpose - a script that wrote `public/sitemap.xml` at build, say - fails the build saying what it must export; rename it. The build also refuses `public/sitemap.xml` beside `sitemap.ts`, `public/robots.txt` beside `robots.ts`, a page written for one of these addresses and a redirect from one without `override`. With `feeds.ts`, every document gets a `<link rel="alternate">` per feed of its language in its head.
 
 What to check: `ls sitemap.ts robots.ts feeds.ts`. Without the files nothing changes: `public/robots.txt` is served as before, and no page gains a link.
+
+### A page's `card` export is read
+
+A page that exports something named `card` - borgo did not read the name before 1.3 - has it taken as [its social card](social-cards.md): it must be made with `defineCard`, or the boot refuses naming the page, and it is taken out of the browser's bundle with `loader`. A page that exported a component called `card` for another page to import renames it.
+
+With one such page, `/og.png` and every address under `/og/` are the cards': the render service answers them ahead of the router, and the boot refuses a page, a file of `public/` or a redirect without `override` there. Drawing them needs `satori` and `@resvg/resvg-wasm` in the app's `dependencies`; without them the boot says so.
+
+What to check: `grep -rlE "export (const|function) card" pages/`. Without a card nothing changes: no address is taken and no meta is written.
 
 ### A context built by hand needs `country`
 
