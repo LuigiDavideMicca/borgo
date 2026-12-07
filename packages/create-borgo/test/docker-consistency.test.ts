@@ -56,7 +56,7 @@ for (const dockerfile of [
       // list, which must name every file of the app root the render service imports
       const list = /for d in ([^;]+); do \[ -e "\$d" \] && cp -r "\$d" \/out\/; done;/.exec(text)?.[1]?.split(" ");
       expect(list).toBeDefined();
-      for (const file of ["islands", "lib", "middleware.ts", "i18n.ts", "messages", "redirects.ts", "fonts.ts", "fonts"]) {
+      for (const file of ["islands", "lib", "middleware.ts", "i18n.ts", "messages", "redirects.ts", "fonts.ts", "fonts", "sitemap.ts", "robots.ts", "feeds.ts"]) {
         expect(list, file).toContain(file);
       }
     } else {

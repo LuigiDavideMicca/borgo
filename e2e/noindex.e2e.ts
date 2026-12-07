@@ -53,7 +53,7 @@ test.afterAll(async () => {
   rmSync(join(appDir, "e2e-noindex.db"), { force: true });
 });
 
-const answers = ["/", "/about", "/logo.svg", "/api/tasks", "/api/nothing-here", "/no-such-page", "/todo", "/healthz", "/contact"];
+const answers = ["/", "/about", "/logo.svg", "/api/tasks", "/api/nothing-here", "/no-such-page", "/todo", "/healthz", "/contact", "/sitemap.xml", "/en/guide/feed.xml"];
 
 test("every answer says noindex: pages, files, the api, a 404, a redirect", async () => {
   for (const path of answers) {
@@ -64,6 +64,7 @@ test("every answer says noindex: pages, files, the api, a 404, a redirect", asyn
   expect(redirect.status).toBe(308);
 });
 
+// the example has a robots.ts, and it does not get a word in
 test("robots.txt turns every crawler away", async () => {
   const res = await fetch(base + "/robots.txt");
   expect(res.status).toBe(200);
