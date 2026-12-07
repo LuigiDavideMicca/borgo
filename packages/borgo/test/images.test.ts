@@ -19,6 +19,7 @@ import {
 } from "../src/images";
 import {
   MAX_IMAGE_PIXELS,
+  NoEncoder,
   WIDTHS,
   fallbackKind,
   importedImage,
@@ -136,7 +137,7 @@ describe("the record of an image", () => {
     expect(() => importedImage(images, join(root, "images", "logo.svg"), root)).toThrow("goes in public/");
     expect(() => importedImage(images, join(root, "images", "Hero.jpg"), root)).toThrow("images/ holds images/hero.jpg");
     expect(() => importedImage(images, join(root, "images", "other.jpg"), root)).toThrow("run borgo build again");
-    expect(() => importedImage(null, join(root, "images", "hero.jpg"), root)).toThrow("run borgo build again");
+    expect(() => importedImage(null, join(root, "images", "hero.jpg"), root)).toThrow("bun add -d sharp, then borgo build");
   });
 
   test("the orientation turns the size, and the fallback is a kind every browser reads", () => {
@@ -425,6 +426,17 @@ describe("planImages", () => {
       }
     }
   }, 60_000);
+
+  test("an images/ without sharp builds, warned, and makes no plan: it is importing an image that fails", async () => {
+    const dir = app({ "images/a.jpg": await phonePhoto() });
+    try {
+      expect(await planImages(dir, join(dir, ".cache"), () => { throw new NoEncoder(); })).toBeNull();
+      // any other failure to load sharp is not swallowed
+      await expect(planImages(dir, join(dir, ".cache"), () => { throw new Error("libvips is broken"); })).rejects.toThrow("libvips is broken");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   test("an app without sharp is told how to add it", () => {
     const dir = mkdtempSync(join(tmpdir(), "borgo-nosharp-"));

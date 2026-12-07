@@ -104,6 +104,13 @@ export function listImages(root = process.cwd()): string[] {
   return found;
 }
 
+export class NoEncoder extends Error {
+  constructor() {
+    super("images/ holds images, and the build makes their sizes with sharp, which this app does not have - bun add -d sharp");
+    this.name = "NoEncoder";
+  }
+}
+
 export function loadEncoder(root = process.cwd()): Encoder {
   const require = createRequire(join(root, "package.json"));
   try {
@@ -116,7 +123,7 @@ export function loadEncoder(root = process.cwd()): Encoder {
   } catch (error) {
     const code = (error as { code?: string }).code;
     if (code === "MODULE_NOT_FOUND" || code === "ERR_MODULE_NOT_FOUND") {
-      throw new Error("images/ holds images, and the build makes their sizes with sharp, which this app does not have - bun add -d sharp");
+      throw new NoEncoder();
     }
     throw new Error(`sharp could not be loaded: ${(error as Error).message}`);
   }
@@ -194,7 +201,15 @@ async function encodeImage(encoder: Encoder, path: string, bytes: Uint8Array, at
 export async function planImages(root = process.cwd(), cacheDir = join(root, ".borgo", "cache", "images"), load: (root: string) => Encoder = loadEncoder): Promise<ImagePlan | null> {
   const paths = listImages(root);
   if (paths.length === 0) return null;
-  const encoder = load(root);
+  let encoder: Encoder;
+  try {
+    encoder = load(root);
+  } catch (error) {
+    if (!(error instanceof NoEncoder)) throw error;
+    // an images/ kept for something else must not stop a build: importing one of its files does
+    console.warn(`  ${c.yellow("!")} images/ holds ${paths.length} image${paths.length === 1 ? "" : "s"} and this app has no sharp to make their sizes ${c.dim(`${g.dot} importing one fails: bun add -d sharp`)}`);
+    return null;
+  }
   const settings = contentHash(JSON.stringify({ ...SETTINGS, sharp: encoder.version }));
   const images: BuiltImages = {};
   const files = new Map<string, PlannedFile>();
@@ -276,6 +291,7 @@ export function importedImage(images: BuiltImages | null, path: string, root = p
   if (found) return found;
   const other = Object.keys(images ?? {}).find((k) => k.toLowerCase() === rel.toLowerCase());
   if (other) throw new Error(`${rel} is imported, and images/ holds ${other} - linux tells the two apart`);
+  if (!images) throw new Error(`${rel} is imported, and the last build made no sizes of images/ - with sharp installed it does: bun add -d sharp, then borgo build`);
   throw new Error(`${rel} is imported, and the last build made no sizes of it - run borgo build again`);
 }
 
