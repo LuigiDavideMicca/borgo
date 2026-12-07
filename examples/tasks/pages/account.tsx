@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { CsrfField, redirect, subscribe, type ActionContext, type LoaderContext } from "borgo-framework";
+import { CsrfField, defineCard, redirect, subscribe, type ActionContext, type LoaderContext } from "borgo-framework";
 import type { Me } from "@/.borgo/api-types";
 
 export const head = { title: "Account · borgo tasks" };
@@ -11,6 +11,10 @@ export const head = { title: "Account · borgo tasks" };
 export async function loader({ session }: LoaderContext) {
   return { me: session as unknown as Me };
 }
+
+// middleware.ts guards this page, so no card is served for it: a card is
+// drawn and cached without the guard. e2e/cards.e2e.ts holds that
+export const card = defineCard({ render: () => <div>secret</div>, alt: "an account" });
 
 // logout is a classic form post, so it works without client javascript
 export async function action({ api }: ActionContext) {

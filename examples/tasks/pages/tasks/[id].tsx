@@ -1,5 +1,7 @@
-import { ApiError, notFound, type Head, type LoaderContext } from "borgo-framework";
+import { ApiError, defineCard, notFound, type Head, type LoaderContext } from "borgo-framework";
 import type { Task } from "@/.borgo/api-types";
+import { sans } from "@/fonts";
+import { CardFrame } from "@/lib/card";
 
 export const head = (props: { task: Task }): Head => ({ title: `${props.task.title} · borgo tasks` });
 
@@ -14,6 +16,15 @@ export async function loader({ params, api }: LoaderContext) {
     throw error;
   }
 }
+
+// the image a link to the task shows where it is shared, drawn from the
+// loader's own props: /og/tasks/<id>.png, dropped when a task changes
+export const card = defineCard<{ task: Task }>({
+  render: ({ task }) => <CardFrame kicker="borgo tasks" title={task.title} />,
+  alt: ({ task }) => `The task ${task.title}`,
+  fonts: [sans],
+  tags: ["news"],
+});
 
 export default function TaskDetail({ task }: { task: Task }) {
   return (
