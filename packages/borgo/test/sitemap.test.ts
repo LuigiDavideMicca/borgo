@@ -73,6 +73,7 @@ describe("defineSitemap", () => {
     [{ exclude: ["/a?b"] }, "no query"],
     [{ exclude: ["/a/../b"] }, "dot segment"],
     [{ exclude: ["/a/[...b]/c"] }, "must be the last one"],
+    [{ exclude: ["/a/[[...b]]/c"] }, "must be the last one"],
     [{ exclude: ["/a/[b"] }, "bracket the router does not read"],
     [{ routes: "no" }, "routes is true, false"],
     [{ entries: [] }, "entries is a function"],

@@ -72,8 +72,8 @@ export function addressPatternRefusal(address: unknown): string | null {
   if (segments.some((s) => s === "." || s === "..")) return "has a dot segment";
   const bare = address.replace(/\[\[\.\.\.\w+\]\]|\[\.\.\.\w+\]|\[\w+\]/g, "");
   if (/[[\]]/.test(bare)) return "has a bracket the router does not read - [name], [...name] and [[...name]] are the three forms";
-  const rest = segments.findIndex((s) => s.startsWith("[..."));
-  if (rest >= 0 && rest !== segments.length - 1) return "a [...param] segment must be the last one";
+  const rest = segments.findIndex((s) => s.startsWith("[...") || s.startsWith("[[..."));
+  if (rest >= 0 && rest !== segments.length - 1) return "a [...param] or [[...param]] segment must be the last one";
   return null;
 }
 
