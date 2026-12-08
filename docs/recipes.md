@@ -1340,3 +1340,153 @@ export const card = defineCard<{ post: { title: string } }>({
 **One difference in the drawing.** The satori inside `next/og` sizes a box with its padding inside its width; the one `bun add` installs sizes it as a browser does, the padding added. A frame of `width: "100%"` with a `padding` runs past the card's edge - its second half off the image - until it says `boxSizing: "border-box"`, as above.
 
 **Check it.** View the source of a post: `og:image` names `https://<origin>/og/<lang>/blog/<slug>.png` and `og:image:alt` the post. Open that address: the card, `image/png`, 1200 by 630. A second request says `X-Borgo-Cache: hit`. Then paste the address of the post into a platform's preview tool.
+
+## A blog or docs from scripts/content.ts
+
+A site that carries its own `scripts/content.ts` - read the Markdown with `marked`, colour the code with highlight.js, give the headings GitHub's ids, collect a table of contents, check the links, write a search index, print it all into a `content.gen.ts` the pages import, run before `borgo dev` and `borgo build` - and the same site with a [`content.ts`](content.md), where the build does all of it.
+
+**Before.** The script, the generated module, and the package scripts that run it first:
+
+```json
+"scripts": {
+  "dev": "bun scripts/content.ts && borgo dev",
+  "build": "bun scripts/content.ts && borgo build"
+}
+```
+
+```tsx no-check
+export async function loader({ params }: LoaderContext) {
+  const { docs } = await import("@/content.gen");
+  const doc = docs.find((d) => d.slug === params.slug);
+  if (!doc) return notFound();
+  return { doc };
+}
+```
+
+**After.** One file at the root:
+
+```ts no-check
+// content.ts
+import { defineContent, type CollectionsOf } from "borgo-framework";
+
+const REPO = "https://github.com/me/project";
+
+export const content = defineContent({
+  collections: {
+    docs: {
+      dir: "../docs",
+      exclude: ["README.md"],
+      url: "/docs/[slug]",
+      search: true,
+      // a link to a file of the repository that is no page of the docs goes to GitHub
+      link: ({ path }) => `${REPO}/blob/main/${path.replace(/^\.\.\//, "")}`,
+    },
+  },
+});
+
+declare module "borgo-framework" {
+  interface ContentCollections extends CollectionsOf<typeof content> {}
+}
+```
+
+```tsx no-check
+// pages/docs/[slug].tsx
+import { content, notFound, type LoaderContext } from "borgo-framework";
+
+export async function loader({ params }: LoaderContext<"/docs/[slug]">) {
+  const doc = content.getEntry("docs", params.slug);
+  if (!doc) return notFound();
+  return { doc: { title: doc.title, description: doc.excerpt, minutes: doc.minutes, html: doc.html, toc: doc.toc }, search: content.searchIndex("docs") };
+}
+```
+
+The package scripts go back to `borgo dev` and `borgo build`, and `content.gen.ts`, the script and its dependencies on `marked` go; `highlight.js` stays, as a dev dependency the build loads.
+
+| `scripts/content.ts` | `content.ts` |
+| --- | --- |
+| `readdirSync` of the folder, a `.md` filter | `dir`, and `exclude` for what is not a page |
+| the title from the `#` heading, the description from the first paragraph | `title` and `excerpt`, the frontmatter's when it has them |
+| github-slugger ids, an anchor in each heading, a `toc` of `##` and `###` | the same ids and anchor, and `toc` |
+| `hljs.registerLanguage` per language, `<pre class="code" data-lang>` | every language of highlight.js, the same `<pre class="code" data-lang>` |
+| a list of the links to check, a `throw` at the end | every link inside the site checked, all the problems listed at their file and line |
+| a relative link to a file of the repository, rewritten to GitHub | `link`, called for every relative link that names no entry |
+| a raw-HTML allowlist in the `html` renderer | `html: ["details", "summary", "kbd"]`, attributes checked too |
+| `<div class="table-wrap">` around a table | the same class, with `tabindex="0"` |
+| `minutes` at 220 words | `minutes` at 220 words, code included |
+| a `searchIndex` array served from `/search.json` | `search: true`: one file under `/assets` per language, named by its hash - the island takes its address from the loader instead of a fixed path |
+| the reading order and the groups of the sidebar | the order is `sort`'s; a grouping of the app's own stays in the app, over `getCollection` |
+
+What a site keeps: data that is not Markdown - a version read from a `package.json`, a benchmark's JSON - is not content, and stays in the code that reads it. A changelog of one file, cut into releases by its `##` headings, is one entry: its `toc` is the releases.
+
+**Check it.** `borgo build` prints `content · docs 30`; break a link in a page, build again, and the build stops at that file and line. View the source of a page: the headings carry their ids and anchors, the code its `hljs-` classes.
+
+## A Markdown blog from Next.js
+
+A blog of Markdown files in Next.js - `content/blog/{locale}/{slug}.md`, frontmatter read with `gray-matter`, rendered with `marked` or MDX, next-intl for the languages, `generateStaticParams` for the pages - and the same blog with [`content.ts`](content.md).
+
+**The files stay where they are.** `content/blog/en/hello.md`, `content/blog/it/hello.md`: the folder is the language, and the same file name in two folders is the same post translated - the rule a next-intl blog already follows for its `hreflang`. A folder starting with `_`, `_drafts/`, is left out.
+
+**The frontmatter gets a schema.** What `lib/blog.ts` checked by hand - a title, a description, a date, a topic of a list - is a schema, and a post that fails it stops the build at its line instead of vanishing from the list:
+
+```ts
+// content.ts
+import { defineContent } from "borgo-framework";
+import { z } from "zod";
+
+export const content = defineContent({
+  collections: {
+    blog: {
+      dir: "content/blog",
+      languages: true,
+      url: "/blog/[slug]",
+      // the ids lib/blog.ts gave the headings: #perche, not #perché
+      headingIds: "ascii",
+      schema: z.object({
+        title: z.string(),
+        seoTitle: z.string().optional(),
+        description: z.string(),
+        date: z.iso.date(),
+        updated: z.iso.date().optional(),
+        tags: z.array(z.string()).default([]),
+        topic: z.enum(["frontend-architecture", "security", "regulation"]),
+      }),
+      sort: (a, b) => b.data.date.localeCompare(a.data.date),
+    },
+  },
+});
+```
+
+```ts no-check
+// content.ts, below: the entries' data, typed for every loader
+declare module "borgo-framework" {
+  interface ContentCollections extends CollectionsOf<typeof content> {}
+}
+```
+
+**The pages read the collection.** `generateStaticParams` and `getPost(locale, slug)` become a loader; the page lives under `pages/[lang]/`, and [`i18n.ts`](i18n.md) translates its address - `"/blog/[slug]": { it: "/diario/[slug]" }` - for the links between posts too:
+
+```tsx no-check
+// pages/[lang]/blog/[slug].tsx
+import { content, notFound, type Head, type LoaderContext } from "borgo-framework";
+
+export async function loader({ params, lang }: LoaderContext<"/[lang]/blog/[slug]">) {
+  const post = content.getEntry("blog", params.slug, { lang });
+  if (!post) return notFound();
+  const related = content.getCollection("blog", { lang }).filter((p) => p.slug !== post.slug && p.data.topic === post.data.topic).slice(0, 3);
+  return { post: { title: post.title, date: post.data.date, html: post.html, toc: post.toc, minutes: post.minutes }, related: related.map((p) => ({ url: p.url!, title: p.title })) };
+}
+```
+
+| Next.js | here |
+| --- | --- |
+| `gray-matter`, and a check of each field in `lib/blog.ts` | `schema`, any Standard Schema: zod, valibot, arktype |
+| `marked` with a renderer for heading ids and code figures | the build's renderer: `headingIds: "ascii"` for the ids a `slugify` that strips accents gave (`normalize("NFKD")`, every other run a `-`, a second heading `-2`), `toc`, `ts title="app.ts"` as a `<figure class="code">` with its caption |
+| `readingMinutes` from a word count | `minutes` |
+| `getPostLocales(slug)` for `hreflang` | `alternates`, and `content.sitemap("blog")`, which lists each post in the languages it is written in |
+| `app/[locale]/blog/rss.xml/route.ts` | one feed in `feeds.ts`: `items: ({ lang }) => content.feed("blog", { lang, origin: "https://example.com" })` |
+| `generateStaticParams` | `prerenderPaths` for `borgo export`, from `content.getCollection("blog", { lang })`; under `borgo start`, a `revalidate` |
+| `next/image` for a post's picture | `![](./picture.jpg)` beside the Markdown, made by the image build |
+| MDX's components inside the prose | not in Markdown: the page renders `html` and puts its components beside it |
+| the `mtime` cache of parsed posts | nothing to cache: the build renders each post once |
+
+**Check it.** `borgo build` prints `content · blog 44`. Open a post in each language: with `headingIds: "ascii"` its `<h2 id>` and `<h3 id>` are the ones the Next.js site wrote, so a link to a section from a search result or another site still lands; leave it out and the ids are GitHub's, `#perché` where the old site had `#perche`. A `####` heading has an id too, which the old site gave none, numbered apart so it moves none of theirs. The translation is in `alternates`.

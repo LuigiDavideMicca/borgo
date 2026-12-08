@@ -58,6 +58,12 @@ What to check: a CI step that counted on the build failing over a missing origin
 
 What to check: in an app with no `api/`, the next build changes the committed `.borgo/api-types.d.ts`; commit it, and a `tsc` error where a loader called a route nothing serves is the point. New apps get `bun run typecheck`, which is `go tool borgogen && tsc --noEmit`, so a committed copy older than the Go cannot hide a type error; an existing app can add the same script.
 
+### A content.ts at the root is read
+
+An app with a file named `content.ts` beside `index.html` has it run by `borgo build`, `borgo dev` and `borgo export`, as [Markdown collections](content.md): it must export `content = defineContent({ collections })`, every Markdown file of its folders is rendered, and a frontmatter, a link or an image that does not hold stops the build. Up to 1.3 a file of that name was the app's own business, imported by whoever imported it.
+
+What to check: an app that already has a `content.ts` for something else - a hand-written content module, as the borgo site's `content.gen.ts` once was - renames it before upgrading, or the build refuses it for not exporting `content`. `borgo-framework` gains one dependency, `marked`, which has none of its own; `highlight.js` is an optional peer the build loads when the app has it. `borgo dev` now also restarts the render service when a `.md` file or an image of a collection's folder changes.
+
 ### borgo doctor checks the bun borgo runs on, and dev and start name one below the floor
 
 `borgo doctor` has a nineteenth check, `render bun`: the version and path of the bun it is itself running on, which is the one `borgo dev` spawns the render service with (`process.execPath`) and `borgo start` serves pages on. It fails when that bun is below the floor, whatever `bun --version` answers in the shell, and notes when the two differ. On Windows a bin shim could run `~/.bun/bin/bun.exe` at 1.4.2 while the shell's `bun` was an npm shim at 1.4.5, and every check passed. `borgo dev` and `borgo start` print one line at boot in that case, and carry on. The `--tailwind` build of an app with only `@tailwindcss/cli` runs it with the same bun, not the first one `PATH` names.

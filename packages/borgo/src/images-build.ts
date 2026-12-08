@@ -44,7 +44,9 @@ const RESIZED = /\.(jpe?g|png|webp|avif)$/i;
 // path relative to the app root, with /: images/hero.jpg
 export type BuiltImages = Record<string, StaticImage>;
 type PlannedFile = { name: string; from: string };
-export type ImagePlan = { files: PlannedFile[]; images: BuiltImages };
+// images: those of images/, which a page imports; extra: those the build was
+// handed besides - the images beside content.ts's Markdown - by their path from the root
+export type ImagePlan = { files: PlannedFile[]; images: BuiltImages; extra: BuiltImages };
 
 type SharpMeta = { width?: number; height?: number; format?: string; orientation?: number; pages?: number; hasAlpha?: boolean };
 type SharpPipeline = {
@@ -227,14 +229,17 @@ export async function planImages(
   cacheDir = join(root, ".borgo", "cache", "images"),
   load: (root: string) => Encoder = loadEncoder,
   config: ImagesConfig | null = null,
+  extraPaths: readonly string[] = [],
 ): Promise<ImagePlan | null> {
-  const paths = listImages(root);
+  const own = listImages(root);
   for (const folder of Object.keys(config?.folders ?? {})) {
     // a folder named with a typo, or in another case, would leave its images at the defaults in silence
-    if (!paths.some((p) => p.startsWith(`${IMAGE_DIR}/${folder}/`))) {
+    if (!own.some((p) => p.startsWith(`${IMAGE_DIR}/${folder}/`))) {
       throw new Error(`images.ts: folders[${JSON.stringify(folder)}] names no folder of images/ holding an image`);
     }
   }
+  const extra = new Set(extraPaths.filter((p) => !own.includes(p)));
+  const paths = [...own, ...extra];
   if (paths.length === 0) return null;
   let encoder: Encoder;
   try {
@@ -242,10 +247,11 @@ export async function planImages(
   } catch (error) {
     if (!(error instanceof NoEncoder)) throw error;
     // an images/ kept for something else must not stop a build: importing one of its files does
-    console.warn(`  ${c.yellow("!")} images/ holds ${paths.length} image${paths.length === 1 ? "" : "s"} and this app has no sharp to make their sizes ${c.dim(`${g.dot} importing one fails: bun add -d sharp`)}`);
+    if (own.length > 0) console.warn(`  ${c.yellow("!")} images/ holds ${own.length} image${own.length === 1 ? "" : "s"} and this app has no sharp to make their sizes ${c.dim(`${g.dot} importing one fails: bun add -d sharp`)}`);
     return null;
   }
   const images: BuiltImages = {};
+  const extraImages: BuiltImages = {};
   const files = new Map<string, PlannedFile>();
   const used = new Set<string>();
   let made = 0;
@@ -257,7 +263,8 @@ export async function planImages(
     if (size === 0 || size > MAX_IMAGE_BYTES) throw new Error(`${at} is ${size} bytes - an image is between 1 byte and ${MAX_IMAGE_BYTES / 1024 / 1024} MiB`);
     const bytes = new Uint8Array(await Bun.file(full).arrayBuffer());
     if (bytes.length !== size) throw new Error(`${at} changed while it was read`);
-    const settings = settingsFor(config, path);
+    // the folders of images.ts are folders of images/: an image elsewhere takes the settings of the top
+    const settings = settingsFor(extra.has(path) ? (config ? { ...config, folders: undefined } : null) : config, path);
     const settingsKey = contentHash(JSON.stringify({ version: ENCODER_VERSION, ...encoderOptions(settings), widths: settings.widths, sharp: encoder.version }));
     const key = `${new Bun.CryptoHasher("sha256").update(bytes).digest("hex").slice(0, 32)}-${settingsKey}`;
     used.add(key);
@@ -272,7 +279,7 @@ export async function planImages(
       writeFileSync(join(dir, "image.json"), JSON.stringify(cached));
       made++;
     }
-    images[path] = cached.image;
+    (extra.has(path) ? extraImages : images)[path] = cached.image;
     for (const f of cached.files) files.set(f.name, { name: f.name, from: join(dir, f.name) });
   }
   try {
@@ -281,7 +288,7 @@ export async function planImages(
   if (made > 0) {
     console.log(`  ${c.sage(g.ok)} made the sizes of ${made} image${made === 1 ? "" : "s"} in ${c.bold(fmtMs(performance.now() - started))} ${c.dim(`${g.dot} kept in .borgo/cache/images for the next build`)}`);
   }
-  return { files: [...files.values()], images };
+  return { files: [...files.values()], images, extra: extraImages };
 }
 
 export function writeImages(plan: ImagePlan, dir: string): string[] {
