@@ -257,7 +257,10 @@ async function readConfig(root: string): Promise<{ origin: string | null; key: s
   const { sitemap } = await readSiteFiles(root);
   if (!sitemap) return { origin: null, key: null };
   const i18n = await readI18n(root);
-  const origin = (sitemap.origin ?? i18n?.origin ?? "").replace(/\/+$/, "") || null;
+  // the sitemap's own chain: sitemap.ts, then i18n.ts, then BORGO_ORIGIN of
+  // this shell - the origin the deployed sitemap was written under
+  const { runtimeOrigin, siteOrigin } = await import("./metadata-routes");
+  const origin = siteOrigin(sitemap.origin, i18n, runtimeOrigin());
   return { origin, key: sitemap.indexNow?.key ?? null };
 }
 
@@ -285,7 +288,7 @@ export async function indexNow(argv: readonly string[], run: IndexNowRun = {}): 
   if (!config.key) return fail("sitemap.ts names no IndexNow key - add indexNow: { key } to defineSitemap, deploy, then run this");
   const keyWhy = indexNowKeyRefusal(config.key);
   if (keyWhy) return fail(`sitemap.ts: indexNow.key ${keyWhy}`);
-  if (!config.origin) return fail("no origin - set origin in sitemap.ts or in i18n.ts");
+  if (!config.origin) return fail("no origin - set origin in sitemap.ts or in i18n.ts, or BORGO_ORIGIN in this shell as where the app runs");
   const originWhy = originRefusal(config.origin);
   if (originWhy) return fail(`origin ${originWhy}`);
   const { origin, key } = config as { origin: string; key: string };

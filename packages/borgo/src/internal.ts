@@ -44,11 +44,14 @@ export type CsrfReact = {
 // context: the token. read: told when a <CsrfField /> reads it, so the
 // server knows a document has a use for the cookie; null in the browser
 // i18n: the page's language, its messages and its alternates, for useT and useLanguage
+// island: told when an <Island> renders, so the server knows a page that
+// ships no bundle needs the islands entry; null in the browser
 let runtime: {
   react: CsrfReact;
   context: Context<string>;
   read: Context<(() => void) | null>;
   i18n: Context<I18nPayload | null>;
+  island: Context<(() => void) | null>;
 } | null = null;
 
 // react is injected (like islands) so this package never bundles its own copy
@@ -61,6 +64,7 @@ export function registerCsrf(react: CsrfReact | null) {
         context: react.createContext(""),
         read: react.createContext<(() => void) | null>(null),
         i18n: react.createContext<I18nPayload | null>(null),
+        island: react.createContext<(() => void) | null>(null),
       }
     : null;
   registerFragment(react?.Fragment ?? null);
@@ -82,6 +86,15 @@ export function withCsrf(element: ReactNode, token: string, onRead?: () => void)
 export function withI18n(element: ReactNode, payload: I18nPayload | null) {
   if (!runtime || !payload) return element;
   return runtime.react.createElement(runtime.i18n.Provider, { value: payload }, element);
+}
+
+// told of every <Island> that renders under element. What the render
+// actually drew decides whether a page that ships no bundle gets the islands
+// entry: an island inside a component, a component of a component or a
+// layout is found where reading the page's own source could not find it
+export function withIslandWatch(element: ReactNode, onIsland: () => void) {
+  if (!runtime) return element;
+  return runtime.react.createElement(runtime.island.Provider, { value: onIsland }, element);
 }
 
 // The double-submit cookie's name. Not on the root entry: borgo owns two

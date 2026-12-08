@@ -76,10 +76,10 @@ and `/og/tasks/7.png` is the card. `render` and `alt` are called with the page's
 | `alt` | What the card shows, for whoever cannot see it: a string or `(props, context) => string`. | required |
 | `size` | `{ width, height }`, whole pixels from 1 to 4096. | `1200 x 630` |
 | `fonts` | Families of [`fonts.ts`](fonts.md) the text is drawn in. | none: a card with text needs one |
-| `origin` | `https://example.com`, what the address in the head is written under. | `origin` of `i18n.ts`, then of `sitemap.ts` |
+| `origin` | `https://example.com`, what the address in the head is written under. | `origin` of `i18n.ts`, then of `sitemap.ts`, then [`BORGO_ORIGIN`](sitemaps-and-feeds.md#an-origin-known-only-where-the-app-runs) |
 | `revalidate`, `tags` | How long the front keeps a card, and the tags that drop it, as a [cached page](pages-and-routing.md#cached-pages)'s. | the page's, else an hour |
 
-`defineCard` refuses a malformed card where it is written. A page with a card and no origin anywhere refuses the boot, naming the page: the address in `og:image` is absolute - a crawler has no page to resolve a path against - and it is never built from the `Host` a request carried, which is a client's word.
+`defineCard` refuses a malformed card where it is written. A page with a card and no origin anywhere - not in the card, `i18n.ts`, `sitemap.ts` or `BORGO_ORIGIN` - refuses the boot, naming the page and what to set: the address in `og:image` is absolute - a crawler has no page to resolve a path against - and it is never built from the `Host` a request carried, which is a client's word.
 
 ### A layout's card
 

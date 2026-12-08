@@ -260,3 +260,30 @@ describe("reading what the network sends", () => {
     expect(signals[0]).toBeInstanceOf(AbortSignal);
   });
 });
+
+describe("the origin borgo indexnow sends under", () => {
+  test("the sitemap's chain: sitemap.ts, then i18n.ts, then BORGO_ORIGIN of the shell", async () => {
+    const { indexNow } = await import("../src/indexnow");
+    const dir = scratch();
+    await Bun.write(join(dir, "sitemap.ts"), `export const sitemap = { indexNow: { key: "${KEY}" } };`);
+    const saved = process.env.BORGO_ORIGIN;
+    const seen: string[] = [];
+    const fetcher = async (url: string) => {
+      seen.push(url);
+      return new Response("not found", { status: 404 });
+    };
+    try {
+      process.env.BORGO_ORIGIN = "https://hosted.example";
+      const lines: string[] = [];
+      expect(await indexNow(["--dry-run"], { root: dir, fetcher, log: (l) => lines.push(l) })).toBe(1);
+      expect(seen[0]).toBe(`https://hosted.example/${KEY}.txt`);
+      delete process.env.BORGO_ORIGIN;
+      const none: string[] = [];
+      expect(await indexNow([], { root: dir, fetcher, log: (l) => none.push(l) })).toBe(1);
+      expect(none.join(" ")).toContain("or BORGO_ORIGIN in this shell");
+    } finally {
+      if (saved === undefined) delete process.env.BORGO_ORIGIN;
+      else process.env.BORGO_ORIGIN = saved;
+    }
+  });
+});

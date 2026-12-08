@@ -32,7 +32,7 @@ import { registerCsrf, registerIslands, reportServerError } from "./internal";
 import { appEnvMetas, envRefusal } from "./env-app";
 import type { I18n, I18nPayload } from "./i18n";
 import type { CompiledRedirect } from "./redirects";
-import { feedLinks, policyRoutes, siteFileRoutes } from "./metadata-routes";
+import { feedLinks, ORIGIN_ENV, policyRoutes, runtimeOrigin, siteFileRoutes } from "./metadata-routes";
 import type { Sitemap } from "./sitemap";
 import type { Robots } from "./robots";
 import type { Llms } from "./llms";
@@ -370,10 +370,22 @@ export async function serve({
     feeds?: Feeds;
     llms?: Llms;
   };
-  const siteFiles = siteFileRoutes({ routes, i18n, sitemap, robots, feeds, llms, redirects });
-  const feedHead = feedLinks({ routes, i18n, feeds });
+  // BORGO_ORIGIN: the origin of last resort for the sitemap, the feeds, the
+  // cards, the alternates and llms.txt, for an app whose address is known only
+  // where it runs. From the environment alone, never from a request's Host
+  const origin = runtimeOrigin();
+  // a declared origin is the app's word and wins: said, so a host who set
+  // BORGO_ORIGIN is not left wondering why it changed nothing
+  const declared = [["i18n.ts", i18n?.origin], ["sitemap.ts", sitemap?.origin], ["feeds.ts", feeds?.origin], ["llms.ts", llms?.origin]].filter(
+    (pair): pair is [string, string] => !!pair[1] && pair[1].replace(/\/+$/, "") !== origin,
+  );
+  if (origin && declared.length) {
+    console.error(`  ${c.yellow("!")} ${ORIGIN_ENV} is ${origin}, and ${declared.map(([file, o]) => `${file} declares ${o}`).join(", ")} ${g.dot} a declared origin wins where it is given`);
+  }
+  const siteFiles = siteFileRoutes({ routes, i18n, sitemap, robots, feeds, llms, redirects, origin });
+  const feedHead = feedLinks({ routes, i18n, feeds, origin });
   // messages/<lang>.json, read once: a dev edit to one restarts this process
-  const languages = i18n ? i18nRuntime(i18n, { dev, feeds: feedHead.byLanguage }) : null;
+  const languages = i18n ? i18nRuntime(i18n, { dev, feeds: feedHead.byLanguage, origin }) : null;
   // what the page being rendered is told of its language, and the browser with it
   const i18nFor = (req: Request, route: Route, params: RouteParamValues, held?: string | null) =>
     languages ? pagePayload(languages, pageLanguage(languages, req, route, render), route, params, held) : null;
@@ -387,6 +399,7 @@ export async function serve({
     i18n,
     sitemap,
     redirects,
+    origin,
     routeGuard: (pattern) =>
       pageMw?.guardsRoute(pattern)
         ? "middleware.ts guards it"

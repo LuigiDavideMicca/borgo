@@ -30,14 +30,14 @@ export const sitemap = defineSitemap({
 
 | Field | What it is | Default |
 | --- | --- | --- |
-| `origin` | `https://example.com`, what every address is written under: a scheme and a host, nothing else. | `origin` of `i18n.ts` |
+| `origin` | `https://example.com`, what every address is written under: a scheme and a host, nothing else. | `origin` of `i18n.ts`, then [`BORGO_ORIGIN`](#an-origin-known-only-where-the-app-runs) |
 | `routes` | The pages without a param, listed on their own. | `true` |
 | `exclude` | Addresses left out of that list. | none |
 | `entries` | `(context) => entries`, async or not. | none |
 | `revalidate`, `tags` | As a [cached page](pages-and-routing.md#cached-pages)'s: how long the front keeps the answer, and the tags that drop it. | computed on every request |
 | `indexNow` | `{ key }`: the key served at `/<key>.txt`, for [`borgo indexnow`](#indexnow). | none |
 
-The build refuses, naming the entry: an `origin` that is not a scheme and a host, no origin here or in `i18n.ts`, a malformed `exclude`. `entries()` is checked each time it runs, and a bad entry is a `500` for the sitemap with the reason in the log, never a sitemap with the entry quietly dropped: a path with a query, a fragment or a dot segment, a path no page answers, the same address twice, a date that is not one, a `priority` out of range. Behind the front's cache, a regeneration that fails keeps the last good copy serving; with no copy yet, the front stops trying to share one and every request computes the sitemap afresh - under `"manual"` until a `Revalidate` or `RevalidateTag` names it. One hostile title or slug in the data is enough for that, by design: check what users write before it reaches `entries()`.
+The build refuses, naming the entry: an `origin` that is not a scheme and a host, a malformed `exclude`. With no origin here or in `i18n.ts` the build passes and says so, and the app boots only where [`BORGO_ORIGIN`](#an-origin-known-only-where-the-app-runs) is set. `entries()` is checked each time it runs, and a bad entry is a `500` for the sitemap with the reason in the log, never a sitemap with the entry quietly dropped: a path with a query, a fragment or a dot segment, a path no page answers, the same address twice, a date that is not one, a `priority` out of range. Behind the front's cache, a regeneration that fails keeps the last good copy serving; with no copy yet, the front stops trying to share one and every request computes the sitemap afresh - under `"manual"` until a `Revalidate` or `RevalidateTag` names it. One hostile title or slug in the data is enough for that, by design: check what users write before it reaches `entries()`.
 
 ### In several languages
 
@@ -105,7 +105,7 @@ borgo indexnow --dry-run   # what would be sent, sending nothing
 borgo indexnow --all       # every address of the sitemap
 ```
 
-The command reads `sitemap.ts` for the origin and the key, checks that `<origin>/<key>.txt` answers the key - a key the site does not serve yet makes every address sent with it refused, so the command stops instead - and reads the sitemap the site serves now, `<origin>/sitemap.xml` and its parts, keeping only addresses of the origin and following no redirect. What changed is an address it has not sent before, or one whose `lastModified` moved since: it remembers what it sent, with the `lastModified` it had, in `.borgo/indexnow.json`, so the machine that runs it after each deploy is the one that remembers. The addresses go to `https://api.indexnow.org/indexnow` in batches of 10,000, one `POST` each; `--endpoint https://www.bing.com/indexnow` names another engine's, which shares them all the same. A batch the endpoint refuses stops the rest, saying why, and is sent again next time.
+The command reads `sitemap.ts` for the key, and the origin as the sitemap is written under it - `sitemap.ts`'s, then `i18n.ts`'s, then `BORGO_ORIGIN` of the shell it runs in - checks that `<origin>/<key>.txt` answers the key - a key the site does not serve yet makes every address sent with it refused, so the command stops instead - and reads the sitemap the site serves now, `<origin>/sitemap.xml` and its parts, keeping only addresses of the origin and following no redirect. What changed is an address it has not sent before, or one whose `lastModified` moved since: it remembers what it sent, with the `lastModified` it had, in `.borgo/indexnow.json`, so the machine that runs it after each deploy is the one that remembers. The addresses go to `https://api.indexnow.org/indexnow` in batches of 10,000, one `POST` each; `--endpoint https://www.bing.com/indexnow` names another engine's, which shares them all the same. A batch the endpoint refuses stops the rest, saying why, and is sent again next time.
 
 Nothing runs it for you: not a build, not `borgo start`, not an export. A step after the deploy in CI that runs `borgo indexnow` is the usual place, and the only network calls are the ones that command makes, to the origin and to the endpoint.
 
@@ -253,7 +253,7 @@ Every task has an address of its own, and the api is documented at /docs/api.
 | `details` | More prose before the sections: paragraphs and lists, no heading. | none |
 | `sections` | A list of `{ title, links }`, or a function of `{ api, apiUrl }` returning one, async or not. A link is `{ title, url, description?, content? }`. | required |
 | `full` | Also `/llms-full.txt`: every link of every section as a `###` heading, its address, its description and its `content`, the text it leads to, as markdown. | `false` |
-| `origin` | `https://example.com`, what a path is written under. | `origin` of `sitemap.ts`, then of `i18n.ts` |
+| `origin` | `https://example.com`, what a path is written under. | `origin` of `sitemap.ts`, then of `i18n.ts`, then [`BORGO_ORIGIN`](#an-origin-known-only-where-the-app-runs) |
 | `revalidate`, `tags` | As a [cached page](pages-and-routing.md#cached-pages)'s. | computed on every request |
 
 A link's `url` is a path of the site, written under the origin, or an `http(s)` address; a section named `Optional` is llmstxt.org's for the links a reader with little room may skip. The sections are not the pages: a page has no title borgo could read without rendering it, so what is listed, and in what words, is what `sections` returns - the pages the site wants read first, from the api as `entries()` reads them for the sitemap.
@@ -266,7 +266,19 @@ The render service answers `/sitemap.xml`, `/sitemaps/<n>.xml`, `/robots.txt`, e
 
 Each address is declared to the go front as a page is, with the `revalidate` and `tags` of its file - `robots.txt` as `"manual"` - so with `revalidate` the front answers from its cache, a `RevalidateTag("posts")` from Go drops the sitemap and the feed that declared `posts`, and the access log names the address by its route. Without `revalidate`, the sitemap and the feeds are computed on every request, as a page without it is rendered on every request. Under `borgo dev` nothing is cached.
 
-**The origin is declared, never read from the request.** Every absolute address is written under `origin` of the file, or of `i18n.ts` (`llms.ts` asks `sitemap.ts` first): not the `Host` a request carried, not `X-Forwarded-Host`, not `Forwarded`. A copy of the site reached under another name - a staging host, an IP address, a header a client made up - answers the same bytes, and the front's cached copy is the same for everybody.
+**The origin is declared, never read from the request.** Every absolute address is written under `origin` of the file, or of `i18n.ts`, or of `BORGO_ORIGIN` - `llms.ts` asks `sitemap.ts` after its own, then the same two: not the `Host` a request carried, not `X-Forwarded-Host`, not `Forwarded`. A copy of the site reached under another name - a staging host, an IP address, a header a client made up - answers the same bytes, and the front's cached copy is the same for everybody.
+
+### An origin known only where the app runs
+
+An app that other people host - a product each of them runs under a domain of their own - cannot write its origin into `sitemap.ts`: the build does not know it. It leaves `origin` out, and whoever runs it sets `BORGO_ORIGIN`:
+
+```bash
+BORGO_ORIGIN=https://forum.example.org bunx borgo start
+```
+
+`BORGO_ORIGIN` is read by the render service once, at boot, from its environment, and is the origin of last resort: of `sitemap.ts`, `feeds.ts`, `llms.ts`, `robots.txt`'s `Sitemap:` line, the [cards](social-cards.md) and the `hreflang` alternates of [`i18n.ts`](i18n.md), wherever none of them declares one. A declared origin wins, and when one differs from `BORGO_ORIGIN` the boot says so in one line. The value is a scheme and a host, as `origin` is - `https://example.com`, a port if it is not the default, no path, no query, no credentials, lower case - and anything else refuses the boot, naming the variable: `BORGO_ORIGIN: "https://example.com/app" must be a scheme and a host only, written as "https://example.com" - no path, query, upper case or default port`. A trailing `/` is dropped.
+
+A build with a `sitemap.ts`, a `feeds.ts` or an `llms.ts` that names no origin, in an app whose `i18n.ts` names none either, passes and says `sitemap.ts names no origin, nor does i18n.ts - the app boots only where BORGO_ORIGIN is set`. A boot without it refuses, naming the file and what to set, as does a page with a card and no origin from any of them. Nothing of a request is consulted at any point: the variable is the deployment's word, as the declared origin is the app's. `borgo export` reads it too.
 
 ## What the build refuses
 
@@ -289,4 +301,4 @@ The same address answered twice is a build error, as two redirects for one addre
 - **Images, videos and news** extensions of the sitemap protocol are not written.
 - **JSON Feed** is not written; RSS and Atom are what readers and platforms import.
 - **HTML in `content` is not rewritten**: relative links stay relative.
-- **One origin per file.** A site served under two hosts lists the one it declares; that is the point of declaring it.
+- **One origin per file.** A site served under two hosts lists the one it declares, or the one `BORGO_ORIGIN` names; that is the point of declaring it.

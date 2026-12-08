@@ -20,7 +20,7 @@ import { isReused, parentGone, processStart, readParent, selfStart, type StartTo
 import { matcherRefusal } from "./page-middleware";
 import { defineI18n, type I18n } from "./i18n";
 import { compileRedirects, type Redirect } from "./redirects";
-import { refuseSiteFileConflicts } from "./metadata-routes";
+import { ORIGIN_ENV, originsNeeded, refuseSiteFileConflicts, runtimeOrigin } from "./metadata-routes";
 import { checkSitemapShape, type Sitemap } from "./sitemap";
 import { checkRobotsShape, type Robots } from "./robots";
 import { checkLlmsShape, type Llms } from "./llms";
@@ -729,9 +729,6 @@ export function warnAssetCase(root = ".", pub = join(root, "public")): number {
   return total;
 }
 
-// read statically, like hydrate
-const islandRe = /<Island[\s/>]/;
-
 // The build refuses what the boot refuses, for the entries it can read: a
 // literal matcher entry that names /api or /__borgo, or is no matcher at all.
 // The boot is the authority - it checks the value middleware.ts exports - and
@@ -862,6 +859,10 @@ export async function generateManifest(dev = false) {
     (path) => existsSync(`public${path}`) && statSync(`public${path}`).isFile(),
     (dir) => existsSync(`public${dir}`) && readdirSync(`public${dir}`).length > 0,
   );
+  // a file whose origin is given where the app runs: built, and said once
+  for (const file of originsNeeded({ ...site, i18n, routes: pages, origin: runtimeOrigin() })) {
+    console.warn(`  ${c.terracotta(g.change)} ${file} names no origin, nor does i18n.ts ${g.dot} the app boots only where ${ORIGIN_ENV} is set, https://example.com`);
+  }
 
   const layoutName = (dir: string) => `layout${layoutDirs.indexOf(dir)}`;
   const chainFor = (file: string) => layoutsFor(file).map(layoutName).join(", ");
@@ -869,15 +870,9 @@ export async function generateManifest(dev = false) {
     (dir) => `import * as ${layoutName(dir)} from "../pages/${dir ? dir + "/" : ""}_layout";`,
   );
 
-  const usesIslands = (file: string) =>
-    islandRe.test(sources.get(file) ?? "") ||
-    layoutsFor(file).some((dir) =>
-      islandRe.test(sources.get(dir ? `${dir}/_layout.tsx` : "_layout.tsx") ?? ""),
-    );
-
   const specialRoute = (file: string, name: string) =>
     files.includes(file)
-      ? `export const ${name}: Route | null = { pattern: "*", file: ${JSON.stringify(file)}, module: ${name}Page, layouts: [${chainFor(file)}], islands: ${usesIslands(file)} };`
+      ? `export const ${name}: Route | null = { pattern: "*", file: ${JSON.stringify(file)}, module: ${name}Page, layouts: [${chainFor(file)}] };`
       : `export const ${name}: Route | null = null;`;
 
   // middleware.ts at the root of the app: imported by this server manifest
@@ -902,7 +897,7 @@ export async function generateManifest(dev = false) {
     "export const routes: Route[] = [",
     ...pages.map(
       (p) =>
-        `  { pattern: ${JSON.stringify(p.pattern)}, file: ${JSON.stringify(p.file)}, module: ${moduleOf.get(p.file)}, layouts: [${chainFor(p.file)}], islands: ${usesIslands(p.file)}${localizedFields(p)} },`,
+        `  { pattern: ${JSON.stringify(p.pattern)}, file: ${JSON.stringify(p.file)}, module: ${moduleOf.get(p.file)}, layouts: [${chainFor(p.file)}]${localizedFields(p)} },`,
     ),
     "];",
     specialRoute("_404.tsx", "notFound"),
@@ -1071,7 +1066,8 @@ async function compileTailwind(dev: boolean) {
     const args = ["x", "@tailwindcss/cli", "-i", "style.css", "-o", `${outDir}/style.css`];
     if (!dev) args.push("--minify");
     // tailwind logs its banner to stderr even on success: only the exit code decides
-    const proc = Bun.spawn(["bun", ...args], { stdout: "ignore", stderr: "pipe" });
+    // the bun that runs this build, not the first one PATH names: they can differ
+    const proc = Bun.spawn([process.execPath, ...args], { stdout: "ignore", stderr: "pipe" });
     const stderr = await new Response(proc.stderr).text();
     if ((await proc.exited) !== 0) throw new Error(`tailwind failed:\n${stderr.trim()}`);
     return;

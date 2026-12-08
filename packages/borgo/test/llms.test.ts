@@ -6,7 +6,7 @@ import { writeSiteFiles } from "../src/export";
 import { defineFeeds } from "../src/feeds";
 import { defineI18n } from "../src/i18n";
 import { defineLlms, type LlmsConfig } from "../src/llms";
-import { LLMS_TYPE, refuseSiteFileConflicts, siteFileRoutes, siteFilePaths, type SiteFiles } from "../src/metadata-routes";
+import { LLMS_TYPE, originsNeeded, refuseSiteFileConflicts, siteFileRoutes, siteFilePaths, type SiteFiles } from "../src/metadata-routes";
 import { defineSitemap } from "../src/sitemap";
 
 const ch = (code: number) => String.fromCharCode(code);
@@ -101,14 +101,22 @@ describe("llms.ts", () => {
     expect(calls).toBe(1);
   });
 
-  test("the origin is its own, else sitemap.ts's, else i18n.ts's, and never the request's", async () => {
+  test("the origin is its own, else sitemap.ts's, else i18n.ts's, else BORGO_ORIGIN's, and never the request's", async () => {
     const { origin: _, ...noOrigin } = base;
     const fromSitemap = await answer({ routes, llms: defineLlms(noOrigin), sitemap: defineSitemap({ origin: "https://sitemap.example" }) }, "/llms.txt");
     expect(fromSitemap!.body).toContain("(https://sitemap.example/docs/start)");
     const fromI18n = await answer({ routes, llms: defineLlms(noOrigin), i18n: defineI18n({ languages: ["en"], origin: "https://i18n.example" }) }, "/llms.txt");
     expect(fromI18n!.body).toContain("(https://i18n.example/docs/start)");
-    expect(() => siteFileRoutes({ routes, llms: defineLlms(noOrigin) })).toThrow(/llms.ts: no origin/);
-    expect(() => refuseSiteFileConflicts({ routes, llms: defineLlms(noOrigin) }, () => false, () => false)).toThrow(/llms.ts: no origin/);
+    const fromRuntime = await answer({ routes, llms: defineLlms(noOrigin), i18n: defineI18n({ languages: ["en"] }), origin: "https://hosted.example" }, "/llms.txt");
+    expect(fromRuntime!.body).toContain("(https://hosted.example/docs/start)");
+    // a declared origin wins over BORGO_ORIGIN, at every step of the chain
+    const declared = await answer({ routes, llms: defineLlms(noOrigin), sitemap: defineSitemap({ origin: "https://sitemap.example" }), origin: "https://hosted.example" }, "/llms.txt");
+    expect(declared!.body).toContain("(https://sitemap.example/docs/start)");
+    // none anywhere: the boot refuses, naming BORGO_ORIGIN; the build only says so
+    expect(() => siteFileRoutes({ routes, llms: defineLlms(noOrigin) })).toThrow(/llms.ts: no origin - .* or BORGO_ORIGIN where the app runs/);
+    expect(originsNeeded({ routes, llms: defineLlms(noOrigin) })).toEqual(["llms.ts"]);
+    expect(originsNeeded({ routes, llms: defineLlms(noOrigin), origin: "https://hosted.example" })).toEqual([]);
+    expect(() => refuseSiteFileConflicts({ routes, llms: defineLlms(noOrigin) }, () => false, () => false)).not.toThrow();
   });
 
   test("declared to the front with its own policy, both files", () => {

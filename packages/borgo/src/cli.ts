@@ -167,6 +167,12 @@ switch (command) {
     const { watchParent } = await import("./parent-watch");
     watchParent(supervisor, () => process.exit(0), 2_000, "BORGO_SUPERVISOR_PID")?.unref();
 
+    // this process is the render service: a bun below the floor is named
+    // here, where a bin shim's bun would otherwise run unnoticed
+    const { renderBunWarning } = await import("./doctor");
+    const oldBun = renderBunWarning();
+    if (oldBun) console.error(`  ${c.yellow("!")} ${oldBun}`);
+
     // the go binary answers the public port, this process is its render
     // service, and the boot key travels from here to both halves
     const { frontTopology, goFrontEnv, renderEnv, resolveRenderPort, withoutRenderEnv } = await import("./util");

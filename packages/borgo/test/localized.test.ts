@@ -2,7 +2,11 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createContext, createElement, useContext } from "react";
+import { renderToString } from "react-dom/server";
 import { generateManifest, readI18n } from "../src/build";
+import { Island } from "../src/index";
+import { registerCsrf, registerIslands } from "../src/internal";
 import { defineI18n, localizeHead } from "../src/i18n";
 import { i18nRuntime, pageLanguage, pagePayload } from "../src/i18n-server";
 import { localizeRoutes } from "../src/localized";
@@ -167,6 +171,16 @@ describe("the language of a page", () => {
     expect(localizeHead({ title: "t" }, null)).toEqual({ title: "t" });
   });
 
+  test("with no origin in i18n.ts the alternates are written under BORGO_ORIGIN, and i18n.ts's wins over it", () => {
+    const { origin: _, ...rest } = site;
+    const bare = defineI18n({ ...rest, origin: undefined });
+    const given = pagePayload(i18nRuntime(bare, { origin: "https://piazza.example" }), "it", { i18n: { lang: "it", key: "/about" } }, { lang: "it" });
+    expect(localizeHead({}, given).links).toContainEqual({ rel: "alternate", hreflang: "es", href: "https://piazza.example/es/sobre-mi" });
+    const declared = pagePayload(i18nRuntime(site, { origin: "https://piazza.example" }), "it", { i18n: { lang: "it", key: "/about" } }, { lang: "it" });
+    expect(declared.origin).toBe("https://luigimicca.com");
+    expect(pagePayload(i18nRuntime(bare), "it", { i18n: { lang: "it", key: "/about" } }, { lang: "it" }).origin).toBe("");
+  });
+
   test("a head function is told the language and the alternates", () => {
     let seen: unknown;
     const module = { default: () => null, head: (_: unknown, ctx: unknown) => ((seen = ctx), {}) } as unknown as PageModule;
@@ -210,7 +224,24 @@ describe("a localized page through renderPage and the props", () => {
 
   test("a page that ships nothing to the browser tells it nothing, unless its islands are there to read it", async () => {
     expect(await doc(route({ hydrate: false }))).not.toContain('id="borgo-i18n"');
-    expect(await doc(route({ hydrate: false }, { islands: true }))).toContain('id="borgo-i18n"');
+    // an island drawn by the render is what gives the page a script to read it
+    registerCsrf({ createElement, createContext, useContext });
+    registerIslands({ Toggle: () => createElement("button", null, "theme") }, createElement);
+    try {
+      const drawn: RenderPageOptions = {
+        ...options(),
+        compose: () => createElement(Island, { name: "Toggle" }),
+        renderToStream: async (element) => {
+          renderToString(element as never);
+          return { async *[Symbol.asyncIterator]() {} };
+        },
+      };
+      const html = await (await renderPage(new Request("http://x/it/chi-sono"), route({ hydrate: false }), { lang: "it" }, 200, drawn)).text();
+      expect(html).toContain('id="borgo-i18n"');
+      expect(html).toContain("islands-client");
+    } finally {
+      registerCsrf(null);
+    }
   });
 
   test("a client navigation's props carry the language", async () => {
@@ -251,7 +282,7 @@ describe("borgo build reads i18n.ts", () => {
 
   test("one entry per language, one import per file, and the configuration for the server", async () => {
     const manifest = await Bun.file(join(dir, ".borgo/routes.gen.tsx")).text();
-    expect(manifest).toContain('{ pattern: "/it/chi-sono", file: "[lang]/about.tsx", module: page1, layouts: [layout0], islands: false, i18n: {"lang":"it","key":"/about"}, fixed: {"lang":"it"} }');
+    expect(manifest).toContain('{ pattern: "/it/chi-sono", file: "[lang]/about.tsx", module: page1, layouts: [layout0], i18n: {"lang":"it","key":"/about"}, fixed: {"lang":"it"} }');
     expect(manifest).toContain('{ pattern: "/en/about", file: "[lang]/about.tsx", module: page1,');
     expect(manifest.match(/import \* as page1 /g)).toHaveLength(1);
     expect(manifest).toContain('import { i18n as i18nConfig } from "../i18n";');

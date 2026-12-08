@@ -7,7 +7,8 @@
     "build": "borgo build",
     "start": "borgo start",
     "export": "borgo export",
-    "doctor": "borgo doctor"
+    "doctor": "borgo doctor",
+    "typecheck": "go tool borgogen && tsc --noEmit"
   },
   "dependencies": {
     "borgo-framework": "{{version}}",

@@ -41,7 +41,6 @@ const route = (loader: Route["module"]["loader"], layout?: Route["layouts"][numb
   file: "where.tsx",
   module: { default: () => null, loader },
   layouts: layout ? [{ default: () => null, loader: layout }] : [],
-  islands: false,
 });
 
 describe("loaders", () => {
