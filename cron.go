@@ -2,6 +2,9 @@ package borgo
 
 import (
 	"context"
+	"fmt"
+	"os"
+	"strconv"
 	"sync"
 	"time"
 
@@ -63,6 +66,17 @@ func startCrons() error {
 	crons.mu.Unlock()
 	if len(jobs) == 0 {
 		return nil
+	}
+	// BORGO_CRON=0: a process that serves and runs no schedule - the api
+	// borgo export runs for its loaders, or an instance kept out of them
+	if v := os.Getenv("BORGO_CRON"); v != "" {
+		on, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf(`borgo: BORGO_CRON: invalid value %q (want "1"/"true" or "0"/"false"; unset means on)`, v)
+		}
+		if !on {
+			return nil
+		}
 	}
 	s := cron.New()
 	for _, j := range jobs {

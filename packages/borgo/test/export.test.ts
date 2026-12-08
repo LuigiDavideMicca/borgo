@@ -887,6 +887,7 @@ describe("hunting round 2: the exporter's params and paths", () => {
 test("the export's api is a plain api on loopback", () => {
   const env = exportApiEnv({ BORGO_RENDER_URL: "http://127.0.0.1:9", PATH: "/bin" }, 4501, 4000);
   expect(env.BORGO_API_LOOPBACK).toBe("1");
+  expect(env.BORGO_CRON).toBe("0");
   expect(env.BORGO_RENDER_URL).toBe("");
   expect(env.API_PORT).toBe("4501");
   expect(env.PORT).toBe("4000");

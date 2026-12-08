@@ -50,6 +50,24 @@ func TestCronRefusesAtRegistrationWhatWouldNeverRun(t *testing.T) {
 	panics("a name twice", func() { Cron("@hourly", "report", run) })
 }
 
+func TestBorgoCronZeroRunsNoSchedule(t *testing.T) {
+	cleanCrons(t)
+	Cron("@every 1s", "never-here", func(context.Context) error { return nil })
+	t.Setenv("BORGO_CRON", "0")
+	if err := startCrons(); err != nil {
+		t.Fatal(err)
+	}
+	servingEnded()
+	if strings.Contains(renderGauges(), `name="never-here"`) {
+		t.Error("BORGO_CRON=0 started the job")
+	}
+	t.Setenv("BORGO_CRON", "nope")
+	if err := startCrons(); err == nil || !strings.Contains(err.Error(), "BORGO_CRON") {
+		t.Errorf("%v", err)
+	}
+	servingEnded()
+}
+
 func TestServeContextRunsTheCronJobsAndStopsThem(t *testing.T) {
 	cleanCrons(t)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

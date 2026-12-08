@@ -83,6 +83,10 @@ The zone's rules come from the system's time zone database, which a `scratch` or
 
 On the nights the clocks change, a time that does not exist - 02:30 on the night the clock jumps from 02:00 to 03:00 - runs at 03:00, the end of the gap, once; a time that happens twice - 02:30 on the night the clock goes back - runs at its first, once. A schedule whose hour field is `*` is read on the clock that never jumps instead: `30 * * * *` runs every hour of a real day, the hour that is skipped skipped and the hour that is repeated twice.
 
+## Turning it off in a process
+
+`BORGO_CRON=0` makes a process serve as before and start none of the jobs registered: an instance kept out of the schedule, where a store is not wanted. `borgo export` sets it on the api it runs for the pages' loaders, so that an export never runs the app's schedule. Any other value that is not a boolean refuses the boot.
+
 ## Overlap
 
 A time comes while the run before it is still going. What happens is the job's `Overlap`:
