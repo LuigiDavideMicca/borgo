@@ -26,6 +26,9 @@ const SHELL =
 
 const ROOT = process.platform === "win32" ? "C:\\srv\\app" : "/srv/app";
 const needles = process.platform === "win32" ? [ROOT, ROOT.replaceAll("\\", "/"), "file:///C:/srv/app"] : ["file:///srv/app"];
+// what of the root a page can leak and have redacted: on linux the bare path
+// is no needle, by the limit local-path.test.ts declares, only its file url
+const LEAK = process.platform === "win32" ? ROOT : `file://${ROOT}`;
 
 const Toggle = () => createElement("button", null, "theme");
 registerCsrf({ createElement, createContext, useContext });
@@ -86,7 +89,7 @@ const headersOf = (res: Response) => {
 
 const pages: Record<string, () => ReactNode> = {
   "a plain page": () => createElement("main", null, createElement("h1", null, "hello"), createElement("p", null, "a".repeat(3000))),
-  "a page carrying the machine's path": () => createElement("main", null, `see ${ROOT}/pages/x.tsx and ${ROOT}lication and ${ROOT}`),
+  "a page carrying the machine's path": () => createElement("main", null, `see ${LEAK}/pages/x.tsx and ${LEAK}lication and ${LEAK}`),
   "a page with a csrf field and an island": () =>
     createElement("form", null, createElement(CsrfField), createElement(Island, { name: "Toggle" } as never)),
 };
@@ -115,7 +118,7 @@ describe("a complete document is one body", () => {
     const body = await res.text();
     expect(body).toContain("[redacted]/pages/x.tsx");
     // a name that only begins like the root is not the root
-    expect(body).toContain(`${ROOT}lication`);
+    expect(body).toContain(`${LEAK}lication`);
     expect(body).toContain("and [redacted]</main>");
   });
 
