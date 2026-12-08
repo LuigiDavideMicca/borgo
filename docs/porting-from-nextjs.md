@@ -10,7 +10,7 @@ A recipe for one kind of app: a public site in several languages built on Next.j
 | next-intl's `defineRouting`: `locales`, `defaultLocale`, `localePrefix: 'always'`, `pathnames` | [`i18n.ts`](i18n.md): `languages`, `defaultLanguage`, `pathnames` in the same shape | The `pathnames` object moves as it is |
 | `proxy.ts`: the switcher's cookie, then the country (`CF-IPCountry`), then `en`, for every address without a language | `i18n.ts`'s [`detect`](i18n.md#an-address-with-no-language-in-it): `cookie: "NEXT_LOCALE"`, `detect: { order: ["cookie", "country"], countries: { IT: "it", … } }` | `proxy.ts` goes. `/about` goes to `/it/chi-sono`, the translated address, where the proxy sent it to `/it/about` for next-intl to redirect again |
 | `localeDetection: false`, `localeCookie: false` | `detect` reads the cookie and never writes it | The switcher keeps writing `NEXT_LOCALE`; nothing else does |
-| `alternateLinks: false`, `hreflang` per page in `generateMetadata` | the [alternates](i18n.md#the-alternates) every page of `pages/[lang]/` gets, `x-default` the default language's | A post in fewer languages writes its own alternates in `head`, and the automatic ones step aside |
+| `alternateLinks: false`, `hreflang` per page in `generateMetadata` | the [alternates](i18n.md#the-alternates) every page of `pages/[lang]/` gets, `x-default` the address with no language under `detect`, as next-intl writes it | A post in fewer languages writes its own alternates in `head`, and the automatic ones step aside |
 | `getTranslations`, `useTranslations`, `messages/*.json` | [`useT()`](i18n.md#messages), `t` in the loader's and `head`'s context; the files move as they are | `borgo i18n check` in CI compares them |
 | `redirects()` in `next.config.ts`, computed from `content/blog` | [`redirects.ts`](pages-and-routing.md#redirects), run at build from the app root | An untranslated post's address in a language it lacks is a line each, `override: true`, as [the recipe](recipes.md#moving-addresses-redirectsts) has it |
 | `headers()`: HSTS, `nosniff`, `X-Frame-Options`, a CSP with `'unsafe-inline'` because of Next's inline scripts | borgo's [headers](security.md#security-headers) and a [nonce on every script](security.md#content-security-policy), by default | `'unsafe-inline'` goes from `script-src`. HSTS is `SESSION_SECURE`, or the reverse proxy's |
@@ -84,6 +84,6 @@ Next serves a page's card at the page's address plus `/opengraph-image`, often w
 
 ## What does not move
 
-- **Speed Insights** - the Core Web Vitals of real visitors - has no borgo counterpart in this page's table; a visit counter that records them, or the field data of the search engine, is the place for them.
+- **Speed Insights** - the Core Web Vitals of real visitors - is, since 1.4, `BORGO_VITALS`.
 - **`@view-transition { navigation: auto }`** in the stylesheet works between documents, which is every navigation of a page with `hydrate = false`; a client navigation between hydrated pages swaps the page in place.
 - **The Vercel platform**: preview deployments, the edge network, its firewall. borgo is [deployed](deploy.md) where you run it, [behind a CDN](cdn.md) if you want one.

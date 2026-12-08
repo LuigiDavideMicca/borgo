@@ -171,7 +171,7 @@ The access log names the site of every request in `site`, beside `route` and `co
 
 ## The page cache and a CDN
 
-A cached page is kept in one copy per site: the copy's key is the scheme, the `Host` and the path, and a host is one site's. Every shared answer of a site carries the tag `site:<id>`, beside the page's own tags, in the page cache and in the `Surrogate-Key`, `Cache-Tag` and `CDN-Tag` headers a CDN purges by:
+A cached page is kept in one copy per site: the copy's key is the site and the path, not the `Host`, so every name of a site shares one copy - `www.` and the bare name alike. The copy is rendered under the site's origin, its `Host` and `X-Forwarded-Proto` the origin's, so whichever name asked first leaves nothing of itself in it: a loader that builds an address from the request builds the site's. A visitor's own render, never shared, keeps the name they asked under. Every shared answer of a site carries the tag `site:<id>`, beside the page's own tags, in the page cache and in the `Surrogate-Key`, `Cache-Tag` and `CDN-Tag` headers a CDN purges by:
 
 ```go no-check
 borgo.RevalidateTag("site:react") // every cached copy of the react site, here and at the CDN
@@ -211,6 +211,7 @@ The smart-state family - a site for the family and one per framework - ran one c
 ## Honest limits
 
 - **One route table.** Every site has every page; a page that belongs to some says so in its loader. Sites with nothing in common are better as apps of their own.
+- **Under `borgo dev`, the very first request** - before the front has read the route table, when it has no site file of an earlier build - is answered `421` on a name that is no loopback one; the next is not.
 - **An edit to the names of `sites.ts` under `borgo dev`** reaches the front with the route table the next time the render service starts, which an edit does; a production front reads them once, at boot.
 - **One `index.html`** for every site: what differs per site in the head - a favicon, a theme colour - is the page's or the layout's `head`, read from `site.data`.
 - **`borgo export`** writes one site, `BORGO_SITE`'s or the default's: a static host serves one name per directory.

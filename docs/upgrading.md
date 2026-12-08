@@ -142,7 +142,7 @@ What to check: an app that already has a `sites.ts` of its own exporting `sites`
 
 ### An i18n.ts may send an address with no language to one
 
-`detect` in `i18n.ts`, under `localePrefix: "always"`, sends [an address with no language in it](i18n.md#an-address-with-no-language-in-it) - `/about`, `/` - to the same page in the visitor's language, by the cookie, the country and `Accept-Language`, with a `307`. Without it those addresses answer as in 1.3: a page of their own, or a 404. `cookie` is now taken under `"always"` too, as the cookie `detect` reads; without `detect` it is refused as before.
+`detect` in `i18n.ts`, under `localePrefix: "always"`, sends [an address with no language in it](i18n.md#an-address-with-no-language-in-it) - `/about`, `/` - to the same page in the visitor's language, by the cookie, the country and `Accept-Language`, with a `307`. Without it those addresses answer as in 1.3: a page of their own, or a 404. `cookie` is now taken under `"always"` too, as the cookie `detect` reads; without `detect` it is refused as before. With `detect`, a page's `x-default` alternate, in the head and in the sitemap, is the address with no language - `/about` - as next-intl writes it; without it, the default language's as before.
 
 What to check: an app that adopts it can delete the root page and the `middleware.ts` that sent `/` to a language by hand.
 
