@@ -483,6 +483,15 @@ jobs:
           go vet ./...
           go test -race -count=1 ./...
 
+      # limitpg's store decides a limit in one statement on the database's
+      # clock: only a Postgres can say that two instances never both take
+      # the last request of a window
+      - name: shared limit tests on postgres, race detector
+        working-directory: limitpg/pgtest
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+
   # a vulnerability in the toolchain or in the one dependency reaches every
   # app built on borgo. On the schedule, beside bun-latest: an advisory
   # published overnight must not turn somebody's unrelated pull request red
