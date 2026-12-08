@@ -32,6 +32,7 @@ import { registerCsrf, registerIslands, reportServerError } from "./internal";
 import { appEnvMetas, envRefusal } from "./env-app";
 import type { I18n, I18nPayload } from "./i18n";
 import type { CompiledRedirect } from "./redirects";
+import { routeCsp } from "./csp";
 import { feedLinks, ORIGIN_ENV, policyRoutes, runtimeOrigin, siteFileRoutes } from "./metadata-routes";
 import type { Sitemap } from "./sitemap";
 import type { Robots } from "./robots";
@@ -410,6 +411,9 @@ export async function serve({
     warn: (line) => console.error(`  ${c.yellow("!")} ${line}`),
   });
   if (cards.any && !rendererPaths(process.cwd())) throw new Error(`borgo: ${RENDERER_MISSING}`);
+  // each page's additions to the policy, with its layouts': a mistake
+  // refuses the boot naming the file, before a port is bound
+  for (const route of [...routes, notFound, serverError]) if (route) routeCsp(route);
   const cardContext = (language: { lang: string; alternates?: Record<string, string> } | null) => ({
     ...(language ? { lang: language.lang, ...(language.alternates ? { alternates: language.alternates } : {}) } : {}),
     t: language && translatorFor ? translatorFor(language.lang) : createTranslator(language?.lang ?? "en", {}),

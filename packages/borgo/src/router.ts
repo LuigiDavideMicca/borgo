@@ -1,3 +1,4 @@
+import type { Csp } from "./csp";
 import type { ComponentType, ReactNode } from "react";
 import type { ApiClient } from "./api";
 import { createTranslator, type Translate } from "./messages";
@@ -145,6 +146,8 @@ export type PageModule = {
   // in an app with i18n.ts: the namespaces of messages/<lang>.json the
   // browser is sent for this page, all of them when absent
   messages?: string[];
+  // sources this page's documents add to the content security policy (csp.ts)
+  csp?: Csp;
 };
 
 // a layout is a frame around the pages below it, and a frame is often data:
@@ -155,6 +158,8 @@ export type PageModule = {
 export type LayoutModule = {
   default: ComponentType<any>;
   loader?: (ctx: LoaderContext<any>) => Promise<Record<string, unknown> | Response>;
+  // sources the documents of every page under it add to the policy
+  csp?: Csp;
 };
 
 // the props of a layout whose loader is L:

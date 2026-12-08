@@ -28,6 +28,8 @@ declare global {
   interface Window {
     __PROPS__?: Record<string, unknown>;
     __BORGO_ROUTE__?: string;
+    // the page's additions to the policy this document was served under, when it has any
+    __BORGO_CSP__?: string;
     __BORGO_TITLE__?: string;
     __BORGO_LANG__?: string;
     __BORGO_DEV__?: number;
@@ -546,6 +548,13 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
         }
         navigate(dest, push, keepScroll, hops + 1, arriving);
         return;
+      }
+      // a policy is the document's, and a document cannot widen the one it
+      // was served under: a page that adds to it - an embed, a widget - is
+      // loaded whole, and so is a page that adds less than this one, which
+      // would otherwise run under sources it never asked for
+      if ((typeof data.csp === "string" ? data.csp : "") !== (window.__BORGO_CSP__ ?? "")) {
+        throw new Error("the page is served under another policy");
       }
       props = asProps(data.props);
       if (data.i18n && typeof data.i18n === "object") {

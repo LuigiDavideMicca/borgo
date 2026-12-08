@@ -20,6 +20,7 @@ import { isReused, parentGone, processStart, readParent, selfStart, type StartTo
 import { matcherRefusal } from "./page-middleware";
 import { defineI18n, type I18n } from "./i18n";
 import { compileRedirects, type Redirect } from "./redirects";
+import { checkCsp } from "./csp";
 import { ORIGIN_ENV, originsNeeded, refuseSiteFileConflicts, runtimeOrigin } from "./metadata-routes";
 import { checkSitemapShape, type Sitemap } from "./sitemap";
 import { checkRobotsShape, type Robots } from "./robots";
@@ -798,6 +799,38 @@ export async function readSiteFiles(dir = process.cwd()): Promise<{ sitemap: Sit
   };
 }
 
+// anchored like hydrateRe: a top-level `export const csp`
+const cspRe = /^[ \t]*export\s+const\s+csp\b/gm;
+
+export function declaresCsp(source: string): boolean {
+  const { code, strings } = scanCode(source);
+  for (const match of code.matchAll(cspRe)) {
+    if (!strings.some(([from, to]) => match.index >= from && match.index < to)) return true;
+  }
+  return false;
+}
+
+// A page's or a layout's csp, checked when the app builds: each file that
+// declares one is read in a process of its own, as redirects.ts is. A file
+// that does not load on its own - one that imports an image of images/,
+// which only the server's loader reads - is checked when the server boots
+// instead, before a port is bound, and the build says so
+export async function checkPageCsp(files: readonly string[], sources: ReadonlyMap<string, string>, dir = process.cwd()): Promise<void> {
+  const declaring = files.filter((f) => declaresCsp(sources.get(f) ?? ""));
+  await Promise.all(
+    declaring.map(async (file) => {
+      let read: { value: unknown } | null;
+      try {
+        read = await readAppModule(dir, `pages/${file}`, "m.csp ?? null");
+      } catch {
+        console.warn(`  ${c.terracotta(g.change)} pages/${file} declares a csp and does not load on its own ${g.dot} it is checked when the server boots`);
+        return;
+      }
+      if (read && read.value !== null) checkCsp(read.value, `pages/${file}: csp`);
+    }),
+  );
+}
+
 export async function generateManifest(dev = false) {
   if (!existsSync("pages")) {
     throw new Error("no pages/ directory here - run borgo from the app root (the folder holding pages/)");
@@ -845,6 +878,7 @@ export async function generateManifest(dev = false) {
     (p.i18n ? `, i18n: ${JSON.stringify(p.i18n)}` : "") + (p.fixed ? `, fixed: ${JSON.stringify(p.fixed)}` : "");
 
   warnDeadRoutes(pages);
+  await checkPageCsp(files, sources);
   const redirectEntries = await readRedirects();
   const redirects = redirectEntries
     ? compileRedirects(redirectEntries, pages.map((p) => p.pattern), (path) => existsSync(`public${path}`) && statSync(`public${path}`).isFile())
@@ -2205,7 +2239,7 @@ function appTranspile(
   const roots = appRoots();
   const pageTranspiler = new Bun.Transpiler({
     loader: "tsx",
-    exports: { eliminate: ["loader", "action", "prerender", "prerenderPaths", "card"] },
+    exports: { eliminate: ["loader", "action", "prerender", "prerenderPaths", "card", "csp"] },
     trimUnusedImports: true,
     treeShaking: true,
     autoImportJSX: true,

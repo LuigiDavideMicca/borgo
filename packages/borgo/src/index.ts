@@ -43,6 +43,8 @@ export { defineFeeds } from "./feeds";
 export type { FeedAuthor, FeedContext, FeedDeclaration, FeedItem, Feeds, FeedsConfig } from "./feeds";
 export { defineFont } from "./fonts";
 export type { FallbackFont, Font, FontDeclaration, FontDisplay, FontSource, FontStyle } from "./fonts";
+export { defineCsp } from "./csp";
+export type { Csp, CspDirective } from "./csp";
 export { defineCard } from "./card";
 export type { Card, CardContext, CardDeclaration, CardSize } from "./card";
 export type { Messages, RichValues, Translate, TranslationValues } from "./messages";
