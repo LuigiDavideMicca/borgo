@@ -364,6 +364,11 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.metrics.ServeHTTP(w, r)
 		return
 	}
+	// hosts of redirects.ts: before anything reads the request, so a name the
+	// site moved away from is answered by this and nothing else
+	if f.serveHost(w, r, cleaned) {
+		return
+	}
 	switch {
 	case inProcess(cleaned):
 		setKind(r, kindAPI)
@@ -378,9 +383,14 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// cache off for the real page: see canonical.go. /api is exempt. And it
 	// comes before the app's middleware, whose matcher must see one spelling
 	if !inProcess(cleaned) {
-		if redirectToCanonical(w, r, canonicalPath(r.URL.EscapedPath())) {
+		spelled, slash := f.pageSpelling(r, cleaned)
+		if redirectToCanonical(w, r, spelled) {
 			setKind(r, kindRedirect)
 			return
+		}
+		// trailingSlash = "always": /about/ is answered, and goes on as /about
+		if slash {
+			withoutTrailingSlash(r)
 		}
 		// this side decides on the decoded path, and the render service
 		// routes the path as written, where %2F stays inside a segment: an
@@ -536,7 +546,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 		forwardFacts(in, out, opts.trusted)
 	}, timeout)
 	// the policy table also names pages for the counters, cache or no cache
-	policies := &policySource{fetch: rc.policies}
+	policies := &policySource{fetch: rc.policies, fetchSite: rc.lastSite}
 	// and it is told the boot stamp of every shared render too, not only of
 	// what the proxy carried: a render service restarted under a live front
 	// answers cached traffic without the proxy ever seeing a response

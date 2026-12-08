@@ -225,3 +225,150 @@ export function staticHostRedirects(table: readonly CompiledRedirect[]): string 
   });
   return lines.join("\n") + "\n";
 }
+
+// --- hosts and the trailing slash ---------------------------------------------
+//
+// The names a site is reached at, and the one it answers under: www to the
+// bare domain, an old domain to the new one. Answered by the go front before
+// anything else reads the request, path and query kept. Where a request goes
+// is always written here, never taken from it: the Host header only picks
+// which line applies.
+
+export type HostRedirect = {
+  // a host name, lowercase or not: www.example.com, or *.example.com for
+  // every name under it - never example.com itself
+  from: string;
+  // the origin it goes to, https://example.com, the path and query kept
+  to: string;
+  status: RedirectStatus;
+};
+
+export type Hosts = {
+  redirects?: readonly HostRedirect[];
+  // the one name the site answers under: a request for any other is sent
+  // here, but for loopback, which a health check and a local run speak
+  canonical?: { to: string; status: RedirectStatus };
+};
+
+// what the build hands the front
+export type CompiledHosts = {
+  redirects: { from: string; to: string; status: RedirectStatus }[];
+  canonical?: { to: string; status: RedirectStatus };
+};
+
+// one spelling of every page address: "never" is /about, which borgo has
+// always answered, and "always" is /about/. The other spelling gets one 308
+export type TrailingSlash = "never" | "always";
+
+const HOST_LABELS = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/;
+const IP_LITERAL = /^(\d{1,3}(\.\d{1,3}){3}|\[[0-9a-f:.]+\])$/;
+
+// the host a from names, or why it names none
+function hostFromRefusal(from: unknown): string | null {
+  if (typeof from !== "string" || from === "") return "from is a host name, www.example.com";
+  // folded: a host is compared without case, and a trailing dot names the same one
+  const host = from.toLowerCase().replace(/\.$/, "");
+  if (/[/:?#@\s\\]/.test(host)) return `from is a host name alone - no scheme, port, path or user (${JSON.stringify(from)})`;
+  if (IP_LITERAL.test(host) || host === "localhost" || host.endsWith(".localhost")) {
+    return "from names an ip address or localhost, which a health check and a local run speak - a host name only";
+  }
+  const wild = host.startsWith("*.");
+  const rest = wild ? host.slice(2) : host;
+  if (rest.includes("*")) return "a wildcard is written *.example.com, as the first label only";
+  if (wild && !rest.includes(".")) return "*. stands for the names under a domain, *.example.com - not under a top-level domain";
+  if (!HOST_LABELS.test(rest)) return `${JSON.stringify(from)} is not a host name - letters, digits and hyphens, an idn in its xn-- form`;
+  return null;
+}
+
+// the origin a to names, normalized, or throws
+function hostTo(to: unknown, at: string): string {
+  if (typeof to !== "string") throw new Error(`${at}: to is an origin, https://example.com`);
+  let url: URL;
+  try {
+    url = new URL(to);
+  } catch {
+    throw new Error(`${at}: to ${JSON.stringify(to)} is not an origin, https://example.com`);
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error(`${at}: to is an http(s) origin`);
+  if (url.username || url.password) throw new Error(`${at}: to has no user or password`);
+  if ((url.pathname !== "/" && url.pathname !== "") || url.search || url.hash || /[?#]/.test(to)) {
+    throw new Error(`${at}: to is an origin alone - the path and the query of the request are kept, so it has none of its own`);
+  }
+  if (!HOST_LABELS.test(url.hostname) && !IP_LITERAL.test(url.hostname)) throw new Error(`${at}: to names no host a browser goes to`);
+  return url.origin;
+}
+
+const hostOf = (origin: string) => new URL(origin).hostname;
+
+// whether a from covers a host: the name itself, or a name under *.
+export function hostMatches(from: string, host: string): boolean {
+  return from.startsWith("*.") ? host.endsWith(from.slice(1)) && host.length > from.length - 1 : host === from;
+}
+
+function statusOf(status: unknown, at: string): RedirectStatus {
+  if (typeof status !== "number" || !STATUSES.includes(status)) {
+    throw new Error(`${at}: status must be 301, 302, 307 or 308 - 308 and 301 are permanent and browsers remember them, 307 and 302 are not`);
+  }
+  return status as RedirectStatus;
+}
+
+// the whole of hosts, checked: every line on its own, and the lines against
+// each other - a name twice, a to that another line sends on, a canonical
+// that a line sends away
+export function compileHosts(hosts: unknown): CompiledHosts {
+  if (!hosts || typeof hosts !== "object" || Array.isArray(hosts)) {
+    throw new Error("hosts: pass { redirects?: [{ from, to, status }], canonical?: { to, status } }");
+  }
+  const { redirects = [], canonical, ...rest } = hosts as Hosts;
+  const unknown = Object.keys(rest);
+  if (unknown.length) throw new Error(`hosts: ${unknown.join(", ")} is not an option - redirects and canonical are`);
+  if (!Array.isArray(redirects)) throw new Error("hosts: redirects is a list of { from, to, status }");
+  const out: CompiledHosts = { redirects: [] };
+  redirects.forEach((r, i) => {
+    const at = `hosts.redirects[${i}]${typeof r?.from === "string" ? ` (${JSON.stringify(r.from)})` : ""}`;
+    if (!r || typeof r !== "object") throw new Error(`${at} is not an object { from, to, status }`);
+    const why = hostFromRefusal(r.from);
+    if (why) throw new Error(`${at}: ${why}`);
+    const from = r.from.toLowerCase().replace(/\.$/, "");
+    if (out.redirects.some((o) => o.from === from)) throw new Error(`${at}: ${from} is named twice`);
+    out.redirects.push({ from, to: hostTo(r.to, at), status: statusOf(r.status, at) });
+  });
+  if (canonical !== undefined) {
+    if (!canonical || typeof canonical !== "object") throw new Error("hosts.canonical is { to, status }");
+    out.canonical = { to: hostTo(canonical.to, "hosts.canonical"), status: statusOf(canonical.status, "hosts.canonical") };
+  }
+  const targets = [...out.redirects.map((r, i) => ({ to: r.to, at: `hosts.redirects[${i}]` })), ...(out.canonical ? [{ to: out.canonical.to, at: "hosts.canonical" }] : [])];
+  for (const { to, at } of targets) {
+    const sent = out.redirects.find((r) => hostMatches(r.from, hostOf(to)));
+    if (sent) throw new Error(`${at}: ${to} is sent on by the line for ${sent.from} - a browser would follow the two until it gives up`);
+  }
+  return out;
+}
+
+// hosts as redirects.ts declares it, checked where it is written
+export function defineHosts(hosts: Hosts): Hosts {
+  compileHosts(hosts);
+  return hosts;
+}
+
+export function checkTrailingSlash(value: unknown): TrailingSlash {
+  if (value !== "never" && value !== "always") {
+    throw new Error(`redirects.ts: trailingSlash is "never" (/about, the default) or "always" (/about/), not ${JSON.stringify(value)}`);
+  }
+  return value;
+}
+
+// a page's address as the site spells it: "always" ends one in a slash. An
+// address whose last segment has a dot is a file's, and keeps its spelling -
+// the front reads it the same way, and never routes it to a page
+export function slashed(path: string, trailingSlash: TrailingSlash | null | undefined): string {
+  if (trailingSlash !== "always") return path;
+  const cut = path.search(/[?#]/);
+  const head = cut < 0 ? path : path.slice(0, cut);
+  const tail = cut < 0 ? "" : path.slice(cut);
+  const m = /^(https?:\/\/[^/]*)?(.*)$/i.exec(head)!;
+  const origin = m[1] ?? "";
+  const p = m[2] || "/";
+  if (p.endsWith("/") || p.split("/").pop()!.includes(".")) return origin + p + tail;
+  return origin + p + "/" + tail;
+}

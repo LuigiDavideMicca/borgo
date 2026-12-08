@@ -9,7 +9,7 @@ import { inHiddenDirectory, isHiddenAsset } from "./compress";
 import { CSRF_FIELD } from "./index";
 import { CSRF_COOKIE } from "./internal";
 import { resolvePageMiddleware, type PageGuard } from "./page-middleware";
-import { staticHostRedirects, type CompiledRedirect } from "./redirects";
+import { staticHostRedirects, type CompiledRedirect, type TrailingSlash } from "./redirects";
 import { ROBOTS_PATH, SITEMAP_PART_PATTERN, SITEMAP_PATH, runtimeOrigin, siteFilePaths, siteFileRoutes, siteOrigin, sitemapUrls, type SiteFiles } from "./metadata-routes";
 import { encodePath, sitemapFiles } from "./metadata-xml";
 import type { Feeds } from "./feeds";
@@ -467,11 +467,12 @@ export async function exportSite(): Promise<number> {
 
   registerImageImports(readBuildImages);
   const manifest = pathToFileURL(join(process.cwd(), ".borgo/routes.gen.tsx")).href;
-  const { routes, notFound, pageMiddleware, redirects, i18n, sitemap, robots, feeds } = (await import(manifest)) as {
+  const { routes, notFound, pageMiddleware, redirects, trailingSlash, i18n, sitemap, robots, feeds } = (await import(manifest)) as {
     routes: Route[];
     notFound: Route | null;
     pageMiddleware?: unknown;
     redirects?: CompiledRedirect[];
+    trailingSlash?: TrailingSlash;
     i18n?: I18n;
     sitemap?: Sitemap;
     robots?: Robots;
@@ -716,7 +717,7 @@ export async function exportSite(): Promise<number> {
         return guard ? guardedPageReason(guard) : null;
       };
       try {
-        const site = await writeSiteFiles(stageDir, { routes, i18n, sitemap, robots, feeds, redirects, origin: runtimeOrigin() }, { api, apiUrl }, exported, (path) => mwWord(path) ?? goWord(path));
+        const site = await writeSiteFiles(stageDir, { routes, i18n, sitemap, robots, feeds, redirects, origin: runtimeOrigin(), trailingSlash }, { api, apiUrl }, exported, (path) => mwWord(path) ?? goWord(path));
         skipped.push(...site.skipped);
         for (const { path, note } of site.written) {
           console.log(`  ${c.sage(g.ok)} ${path.padEnd(16)} ${c.dim(`${g.arrow} ${outDir}${path} ${g.dot} ${note}`)}`);

@@ -7,7 +7,7 @@ import { checkFeedAuthor, LANG_SEGMENT, ROBOTS_PATH, SITEMAP_PATH } from "./feed
 import { localizedPath, type I18n, type RouteI18n } from "./i18n";
 import { keyToPattern } from "./localized";
 import { atomXml, encodePath, robotsText, rssXml, sitemapFiles, SITEMAP_LIMITS, xmlEscape, type ResolvedItem, type SitemapUrl } from "./metadata-xml";
-import { patternsIntersect, type CompiledRedirect } from "./redirects";
+import { patternsIntersect, slashed, type CompiledRedirect, type TrailingSlash } from "./redirects";
 import type { Robots } from "./robots";
 import { canonicalPath, compareRoutes, matchRoute, safeLang } from "./router";
 import { CHANGE_FREQUENCIES, originRefusal, type Sitemap, type SitemapContext, type SitemapEntry } from "./sitemap";
@@ -33,6 +33,8 @@ export type SiteFiles = {
   redirects?: readonly CompiledRedirect[] | null;
   // BORGO_ORIGIN, read where the app runs: the origin of last resort
   origin?: string | null;
+  // redirects.ts's trailingSlash: the sitemap spells a page as the site does
+  trailingSlash?: TrailingSlash | null;
 };
 
 // The origin a product its users host themselves is reached at is known
@@ -137,6 +139,8 @@ export function sitemapUrls(files: SiteFiles, entries: unknown): SitemapUrl[] {
   const redirected = (files.redirects ?? []).map((r) => ({ pattern: r.from }));
   const listed = new Map<string, Listed>();
   const idOf = (kind: "k" | "p", path: string) => `${kind}:${canonicalPath(encodePath(path))}`;
+  // a page's address, spelled as the front answers it
+  const page = (path: string) => slashed(absolute(origin, path), files.trailingSlash);
 
   if (sitemap.routes !== false) {
     for (const route of files.routes) {
@@ -205,17 +209,17 @@ export function sitemapUrls(files: SiteFiles, entries: unknown): SitemapUrl[] {
   const urls: SitemapUrl[] = [];
   for (const record of listed.values()) {
     if ("path" in record) {
-      urls.push({ loc: absolute(origin, record.path), ...record.meta, ...(record.alternates ? { alternates: record.alternates } : {}) });
+      urls.push({ loc: page(record.path), ...record.meta, ...(record.alternates ? { alternates: record.alternates } : {}) });
       continue;
     }
     const langs = i18n!.languages.filter((lang) => record.langs.has(lang));
     // a page in one language has nothing to point to
     let alternates: Array<[string, string]> | undefined;
     if (langs.length > 1) {
-      alternates = langs.map((lang) => [lang, absolute(origin, record.langs.get(lang)!)]);
-      if (record.langs.has(i18n!.defaultLanguage)) alternates.push(["x-default", absolute(origin, record.langs.get(i18n!.defaultLanguage)!)]);
+      alternates = langs.map((lang) => [lang, page(record.langs.get(lang)!)]);
+      if (record.langs.has(i18n!.defaultLanguage)) alternates.push(["x-default", page(record.langs.get(i18n!.defaultLanguage)!)]);
     }
-    for (const lang of langs) urls.push({ loc: absolute(origin, record.langs.get(lang)!), ...record.meta, ...(alternates ? { alternates } : {}) });
+    for (const lang of langs) urls.push({ loc: page(record.langs.get(lang)!), ...record.meta, ...(alternates ? { alternates } : {}) });
   }
   return urls;
 }

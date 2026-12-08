@@ -31,7 +31,7 @@ import {
 import { registerCsrf, registerIslands, reportServerError } from "./internal";
 import { appEnvMetas, envRefusal } from "./env-app";
 import type { I18n, I18nPayload } from "./i18n";
-import type { CompiledRedirect } from "./redirects";
+import type { CompiledHosts, CompiledRedirect, TrailingSlash } from "./redirects";
 import { routeCsp } from "./csp";
 import { feedLinks, ORIGIN_ENV, policyRoutes, runtimeOrigin, siteFileRoutes } from "./metadata-routes";
 import type { Sitemap } from "./sitemap";
@@ -354,7 +354,7 @@ export async function serve({
 
   registerImageImports(readBuildImages);
   const manifest = pathToFileURL(join(process.cwd(), ".borgo/routes.gen.tsx")).href;
-  const { routes, notFound, serverError, pageMiddleware, i18n, redirects, sitemap, robots, feeds } = (await import(manifest)) as {
+  const { routes, notFound, serverError, pageMiddleware, i18n, redirects, hosts, trailingSlash, sitemap, robots, feeds } = (await import(manifest)) as {
     routes: Route[];
     notFound: Route | null;
     serverError: Route | null;
@@ -364,6 +364,9 @@ export async function serve({
     i18n?: I18n;
     // redirects.ts, checked at build: the go front answers it
     redirects?: CompiledRedirect[];
+    // and its hosts and trailing slash, which the go front answers too
+    hosts?: CompiledHosts;
+    trailingSlash?: TrailingSlash;
     // sitemap.ts, robots.ts and feeds.ts, answered here and cached by the front
     sitemap?: Sitemap;
     robots?: Robots;
@@ -381,10 +384,10 @@ export async function serve({
   if (origin && declared.length) {
     console.error(`  ${c.yellow("!")} ${ORIGIN_ENV} is ${origin}, and ${declared.map(([file, o]) => `${file} declares ${o}`).join(", ")} ${g.dot} a declared origin wins where it is given`);
   }
-  const siteFiles = siteFileRoutes({ routes, i18n, sitemap, robots, feeds, redirects, origin });
+  const siteFiles = siteFileRoutes({ routes, i18n, sitemap, robots, feeds, redirects, origin, trailingSlash });
   const feedHead = feedLinks({ routes, i18n, feeds, origin });
   // messages/<lang>.json, read once: a dev edit to one restarts this process
-  const languages = i18n ? i18nRuntime(i18n, { dev, feeds: feedHead.byLanguage, origin }) : null;
+  const languages = i18n ? i18nRuntime(i18n, { dev, feeds: feedHead.byLanguage, origin, trailingSlash }) : null;
   // what the page being rendered is told of its language, and the browser with it
   const i18nFor = (req: Request, route: Route, params: RouteParamValues, held?: string | null) =>
     languages ? pagePayload(languages, pageLanguage(languages, req, route), route, params, held) : null;
@@ -867,7 +870,13 @@ export async function serve({
       // what the go front's page cache needs to know once per boot of this
       // process: which pages may be shared, for how long, under which tags
       if (render && url.pathname === ROUTES_PATH) {
-        return Response.json({ boot: bootStamp, routes: policyTable, redirects: redirects ?? [] });
+        return Response.json({
+          boot: bootStamp,
+          routes: policyTable,
+          redirects: redirects ?? [],
+          ...(hosts ? { hosts } : {}),
+          ...(trailingSlash ? { trailingSlash } : {}),
+        });
       }
       if (url.pathname === "/healthz") return secure(dropBody(healthz()));
       let response: Response;

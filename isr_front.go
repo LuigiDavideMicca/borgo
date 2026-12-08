@@ -34,7 +34,9 @@ type policySource struct {
 	entries []policyEntry
 	// redirects.ts, declared with the table
 	redirects []redirectRule
-	loaded    bool
+	// its hosts and trailing slash
+	site   siteRules
+	loaded bool
 	// the same table compiled for matching, and what every page request
 	// reads, without the lock: set where loaded is, nil whenever it is false
 	current  atomic.Pointer[routeTable]
@@ -43,7 +45,10 @@ type policySource struct {
 	// said once per outage, not once per page request
 	failedOnce bool
 	fetch      func() (boot string, entries []policyEntry, redirects []redirectRule, err error)
-	now        func() time.Time
+	// the hosts and trailing slash of the same answer, read by the fetch
+	// that read the rest; nil for a source that has none
+	fetchSite func() siteRules
+	now       func() time.Time
 }
 
 const policyRetryAfter = time.Second
@@ -116,9 +121,13 @@ func (p *policySource) routes() (*routeTable, bool) {
 		return nil, false
 	}
 	p.boot, p.entries, p.redirects, p.loaded, p.failedAt, p.failedOnce = boot, entries, redirects, true, time.Time{}, false
+	if p.fetchSite != nil {
+		p.site = p.fetchSite()
+	}
 	// patterns are split here, once per table, not once per request
 	t := compileRoutes(boot, entries)
 	t.redirects = compileRedirectTable(redirects)
+	t.hosts, t.trailingSlash = p.site.hosts, p.site.trailingSlash
 	p.current.Store(t)
 	p.mu.Unlock()
 	close(done)
@@ -133,6 +142,7 @@ func (p *policySource) compiled() *routeTable {
 	if t == nil {
 		t = compileRoutes(p.boot, p.entries)
 		t.redirects = compileRedirectTable(p.redirects)
+		t.hosts, t.trailingSlash = p.site.hosts, p.site.trailingSlash
 		p.current.Store(t)
 	}
 	return t
@@ -211,6 +221,9 @@ type renderClient struct {
 	// told the boot stamp of every answer, so a restart of the render
 	// service reloads the policy table whatever path the traffic took
 	onBoot func(stamp string)
+	// the hosts and trailing slash of the last table read
+	mu   sync.Mutex
+	site siteRules
 }
 
 const policyFetchWait = 2 * time.Second
@@ -263,7 +276,25 @@ func (c *renderClient) policies() (string, []policyEntry, []redirectRule, error)
 		return "", nil, nil, err
 	}
 	redirects, err := parseRedirectTable(raw)
+	if err == nil {
+		c.mu.Lock()
+		c.site = siteRules{hosts: parseHosts(raw), trailingSlash: parseTrailingSlash(raw)}
+		c.mu.Unlock()
+	}
 	return boot, entries, redirects, err
+}
+
+// siteRules is redirects.ts's hosts and trailing slash, as the last table read had them
+type siteRules struct {
+	hosts         *hostTable
+	trailingSlash bool
+}
+
+// lastSite is what the policies fetch just read beside the table
+func (c *renderClient) lastSite() siteRules {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.site
 }
 
 // shared renders one page as nobody. The request arrives anonymised - no

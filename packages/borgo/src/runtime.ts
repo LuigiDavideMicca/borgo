@@ -227,6 +227,8 @@ export type MountOptions = {
   Component?: unknown;
   routes: ClientRoute[];
   notFound: ClientRoute | null;
+  // redirects.ts says trailingSlash = "always": a page's address ends in a slash
+  trailingSlash?: boolean;
 };
 
 // set by mount, once it knows react's Component: the boundary of server.ts
@@ -251,7 +253,7 @@ function compose(
   return withCsrf(withI18n(element, pageLanguage()), csrfToken());
 }
 
-export function mount({ createElement, hydrateRoot, Component, routes, notFound }: MountOptions) {
+export function mount({ createElement, hydrateRoot, Component, routes, notFound, trailingSlash = false }: MountOptions) {
   if (Component) Boundary = makeRouteBoundary(Component as never, createElement as never);
   if (window.__BORGO_DEV__) attachDevOverlay();
 
@@ -492,6 +494,13 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
     // the browser instead, the page was loaded whole and lost what it held.
     const matched =
       matchRoute(to.pathname, routes) ?? (currentRoute && to.pathname === location.pathname ? { route: currentRoute, params: {} } : null);
+    // the address as the site spells it: a link written /about in a site
+    // whose pages end in a slash is pushed, and asked for, as /about/ - the
+    // front would answer the other spelling with a 308
+    if (trailingSlash && matched && !to.pathname.endsWith("/") && !to.pathname.split("/").pop()!.includes(".")) {
+      to = new URL(to.href);
+      to.pathname += "/";
+    }
     // a static export has no props endpoint: the navigation goes to the browser
     // at once instead of fetching that document twice to discover it
     if (!matched || !propsPathEnabled()) {

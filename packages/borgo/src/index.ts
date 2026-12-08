@@ -29,8 +29,8 @@ export type { ApiClient, ApiOptions, ApiRequest, ApiResponse, ApiRouteKey } from
 export { defineEnv } from "./env";
 export { defineI18n } from "./i18n";
 export type { I18n, I18nConfig, Pathnames } from "./i18n";
-export { defineRedirects } from "./redirects";
-export type { Redirect, RedirectStatus } from "./redirects";
+export { defineHosts, defineRedirects } from "./redirects";
+export type { HostRedirect, Hosts, Redirect, RedirectStatus, TrailingSlash } from "./redirects";
 export { Image } from "./images";
 export type { ImageCandidate, ImageProps, ImageSource, StaticImage } from "./images";
 export { defineImages } from "./images-config";

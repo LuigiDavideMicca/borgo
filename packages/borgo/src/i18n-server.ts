@@ -1,6 +1,7 @@
 // The render service's half of i18n: the messages read from messages/ at
 // boot, the language of the page being rendered, and what the browser is
 // told about it.
+import { slashed, type TrailingSlash } from "./redirects";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { routeAlternates, type I18n, type I18nPayload, type RouteI18n } from "./i18n";
@@ -17,6 +18,8 @@ export type I18nRuntime = {
   feeds?: Record<string, Array<Record<string, string>>>;
   // BORGO_ORIGIN, what the alternates are written under when i18n.ts names no origin
   origin?: string;
+  // redirects.ts's trailingSlash: the alternates are spelled as the site spells its pages
+  trailingSlash?: TrailingSlash;
 };
 
 // messages/<lang>.json for every language i18n.ts names. A file that is not
@@ -46,13 +49,20 @@ export function readMessages(dir: string, languages: readonly string[], warn: (l
 
 export function i18nRuntime(
   config: I18n,
-  { dir = "messages", dev = false, feeds, origin }: { dir?: string; dev?: boolean; feeds?: Record<string, Array<Record<string, string>>>; origin?: string | null } = {},
+  {
+    dir = "messages",
+    dev = false,
+    feeds,
+    origin,
+    trailingSlash,
+  }: { dir?: string; dev?: boolean; feeds?: Record<string, Array<Record<string, string>>>; origin?: string | null; trailingSlash?: TrailingSlash | null } = {},
 ): I18nRuntime {
   const said = new Set<string>();
   return {
     config,
     ...(feeds ? { feeds } : {}),
     ...(origin ? { origin } : {}),
+    ...(trailingSlash === "always" ? { trailingSlash } : {}),
     messages: readMessages(dir, config.languages),
     versions: new Map(),
     missing: dev
@@ -131,10 +141,13 @@ export function pagePayload(
     lang,
     version,
     ...(held === version ? {} : { messages }),
-    ...(route.i18n ? { alternates: routeAlternates(runtime.config, route.i18n, params), origin: runtime.config.origin || runtime.origin || "" } : {}),
+    ...(route.i18n ? { alternates: slashedAll(routeAlternates(runtime.config, route.i18n, params), runtime.trailingSlash), origin: runtime.config.origin || runtime.origin || "" } : {}),
     ...(runtime.feeds?.[lang]?.length ? { feeds: runtime.feeds[lang] } : {}),
   };
 }
+
+const slashedAll = (alternates: Record<string, string>, trailingSlash: TrailingSlash | undefined): Record<string, string> =>
+  trailingSlash ? Object.fromEntries(Object.entries(alternates).map(([lang, path]) => [lang, slashed(path, trailingSlash)])) : alternates;
 
 // the t() of a loader and an action: every message of the language, on the server only
 export function serverTranslator(runtime: I18nRuntime, lang: string): Translate {

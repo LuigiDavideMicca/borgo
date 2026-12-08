@@ -19,7 +19,7 @@ import { stampWorkerFile } from "./pwa";
 import { isReused, parentGone, processStart, readParent, selfStart, type StartToken } from "./parent-watch";
 import { matcherRefusal } from "./page-middleware";
 import { defineI18n, type I18n } from "./i18n";
-import { compileRedirects, type Redirect } from "./redirects";
+import { checkTrailingSlash, compileHosts, compileRedirects, type CompiledHosts, type Redirect, type TrailingSlash } from "./redirects";
 import { checkCsp } from "./csp";
 import { ORIGIN_ENV, originsNeeded, refuseSiteFileConflicts, runtimeOrigin } from "./metadata-routes";
 import { checkSitemapShape, type Sitemap } from "./sitemap";
@@ -761,11 +761,28 @@ export async function readI18n(dir = process.cwd()): Promise<I18n | null> {
 // redirects.ts at the app root, read like i18n.ts: in a process of its own,
 // so a list computed from content files is computed again on every build
 export async function readRedirects(dir = process.cwd()): Promise<Redirect[] | null> {
-  const read = await readAppModule(dir, "redirects.ts", "m.redirects ?? null");
+  return (await readRedirectsFile(dir))?.redirects ?? null;
+}
+
+// the whole of redirects.ts: the table, the hosts and the trailing slash,
+// any of them. A file that exports none is a mistake, said as one
+export async function readRedirectsFile(
+  dir = process.cwd(),
+): Promise<{ redirects: Redirect[] | null; hosts: CompiledHosts | null; trailingSlash: TrailingSlash | null } | null> {
+  const read = await readAppModule(dir, "redirects.ts", "{ redirects: m.redirects ?? null, hosts: m.hosts ?? null, trailingSlash: m.trailingSlash ?? null }");
   if (!read) return null;
-  const entries = read.value as Redirect[] | null;
-  if (!Array.isArray(entries)) throw new Error('redirects.ts must export const redirects = defineRedirects([...]) from "borgo-framework"');
-  return entries;
+  const value = read.value as { redirects: unknown; hosts: unknown; trailingSlash: unknown };
+  if (value.redirects === null && value.hosts === null && value.trailingSlash === null) {
+    throw new Error('redirects.ts must export const redirects = defineRedirects([...]) from "borgo-framework" - or hosts = defineHosts({ ... }), or trailingSlash');
+  }
+  if (value.redirects !== null && !Array.isArray(value.redirects)) {
+    throw new Error('redirects.ts must export const redirects = defineRedirects([...]) from "borgo-framework"');
+  }
+  return {
+    redirects: value.redirects as Redirect[] | null,
+    hosts: value.hosts === null ? null : compileHosts(value.hosts),
+    trailingSlash: value.trailingSlash === null ? null : checkTrailingSlash(value.trailingSlash),
+  };
 }
 
 // images.ts, read like redirects.ts: the settings the build makes images/ with
@@ -879,7 +896,10 @@ export async function generateManifest(dev = false) {
 
   warnDeadRoutes(pages);
   await checkPageCsp(files, sources);
-  const redirectEntries = await readRedirects();
+  const redirectsFile = await readRedirectsFile();
+  const redirectEntries = redirectsFile?.redirects ?? null;
+  const hosts = redirectsFile?.hosts ?? null;
+  const trailingSlash = redirectsFile?.trailingSlash ?? null;
   const redirects = redirectEntries
     ? compileRedirects(redirectEntries, pages.map((p) => p.pattern), (path) => existsSync(`public${path}`) && statSync(`public${path}`).isFile())
     : null;
@@ -937,6 +957,8 @@ export async function generateManifest(dev = false) {
       : "export const pageMiddleware: unknown = null;",
     ...(i18n ? ["export const i18n: unknown = i18nConfig;"] : []),
     ...(redirects ? [`export const redirects: unknown = ${JSON.stringify(redirects)};`] : []),
+    ...(hosts ? [`export const hosts: unknown = ${JSON.stringify(hosts)};`] : []),
+    ...(trailingSlash ? [`export const trailingSlash: unknown = ${JSON.stringify(trailingSlash)};`] : []),
     ...(site.sitemap ? ["export const sitemap: unknown = sitemapConfig;"] : []),
     ...(site.robots ? ["export const robots: unknown = robotsConfig;"] : []),
     ...(site.feeds ? ["export const feeds: unknown = feedsConfig;"] : []),
@@ -1022,7 +1044,7 @@ export async function generateManifest(dev = false) {
     "",
     "registerIslands(islands, createElement);",
     "registerCsrf({ createElement, createContext, useContext, useSyncExternalStore, Fragment, preload });",
-    "mount({ createElement, hydrateRoot, Component, routes, notFound });",
+    `mount({ createElement, hydrateRoot, Component, routes, notFound${trailingSlash === "always" ? ", trailingSlash: true" : ""} });`,
     "",
   ].join("\n");
   await writeIfChanged(`${genDir}/client.tsx`, entry);
