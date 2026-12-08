@@ -18,7 +18,7 @@ function fixture(): string {
   dirs.push(dir);
   writeFileSync(
     join(dir, "go.mod"),
-    ["module devenv", "", "go 1.27.4", "", "require github.com/LuigiDavideMicca/borgo v0.0.0", "", `replace github.com/LuigiDavideMicca/borgo => ${repo.replaceAll("\\", "/")}`, ""].join("\n"),
+    ["module devenv", "", "go 1.27.4", "", "require github.com/LuigiDavideMicca/borgo v0.0.0", "", "require golang.org/x/image v0.48.0 // indirect", "", `replace github.com/LuigiDavideMicca/borgo => ${repo.replaceAll("\\", "/")}`, ""].join("\n"),
   );
   // the module's own sums: borgo requires golang.org/x/image since 1.4
   writeFileSync(join(dir, "go.sum"), readFileSync(join(repo, "go.sum")));
