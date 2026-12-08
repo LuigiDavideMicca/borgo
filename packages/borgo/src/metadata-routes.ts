@@ -198,7 +198,7 @@ export function sitemapUrls(files: SiteFiles, entries: unknown): SitemapUrl[] {
     if (entry.languages !== undefined && !i18n) throw new Error(`${at}: languages names the languages of a page of pages/[lang]/, and there is no i18n.ts`);
     if (entry.languages !== undefined && entry.alternates !== undefined) throw new Error(`${at}: languages and alternates both - languages for a page of pages/[lang]/, alternates for any other`);
     const keyHit = i18n && entry.alternates === undefined ? matchRoute(entry.path, keys) : null;
-    const ownHit = entry.languages === undefined ? matchRoute(entry.path, own) : null;
+    const ownHit = entry.languages === undefined || i18n?.localePrefix === "never" ? matchRoute(entry.path, own) : null;
     // an address with its language in it would come out as /en/en/...
     const full = i18n ? matchRoute(entry.path, localizedAddresses) : null;
     const moreSpecific = (a: string, b: { route: { pattern: string } } | null) => !b || compareRoutes(a, b.route.pattern) < 0;
@@ -220,7 +220,15 @@ export function sitemapUrls(files: SiteFiles, entries: unknown): SitemapUrl[] {
       id = idOf("k", entry.path);
       record = { meta, langs: new Map(langs.map((lang) => [lang, localizedPath(i18n!, lang, keyHit!.route.key, params)])) };
     } else {
-      if (entry.languages !== undefined) throw new Error(`${at}: languages is for a page of pages/[lang]/, and ${entry.path} names none - write it without its language`);
+      // under localePrefix "never" a page is one address in every language,
+      // which is listed once with nothing to point to: the languages a list
+      // like content.sitemap's names are checked and have no more to say
+      if (entry.languages !== undefined && i18n?.localePrefix === "never") {
+        const langs = entry.languages;
+        if (!Array.isArray(langs) || langs.some((lang) => !i18n.languages.includes(lang))) {
+          throw new Error(`${at}: languages is a list of ${i18n.languages.join(", ")}`);
+        }
+      } else if (entry.languages !== undefined) throw new Error(`${at}: languages is for a page of pages/[lang]/, and ${entry.path} names none - write it without its language`);
       if (!ownHit) throw new Error(`${at}: ${entry.path} is the address of no page`);
       id = idOf("p", entry.path);
       record = { meta, path: entry.path, ...(entry.alternates !== undefined ? { alternates: alternatesOf(entry.alternates, origin, at) } : {}) };

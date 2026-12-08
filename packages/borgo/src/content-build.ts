@@ -876,8 +876,14 @@ export async function compileContent(config: ContentConfig, options: CompileOpti
     }
     if (entry.url === undefined) continue;
     const other = byUrl.get(entry.url);
-    if (other) problems.push(`${entry.file}: is at ${entry.url}, as ${other.file} is`);
-    byUrl.set(entry.url, entry);
+    // under localePrefix "never" an address is in no language, so an entry and
+    // its translation - one slug of one collection, two languages - share it:
+    // the visitor's language picks which. Anything else at one address is two
+    // pages fighting over it
+    const translation =
+      other && other.name === entry.name && other.slug === entry.slug && other.lang && entry.lang && other.lang !== entry.lang;
+    if (other && !translation) problems.push(`${entry.file}: is at ${entry.url}, as ${other.file} is`);
+    if (!other) byUrl.set(entry.url, entry);
   }
   if (problems.length) throw new ContentRefused(problems);
   const prefixes = Object.entries(config.collections).flatMap(([name, col]) => {

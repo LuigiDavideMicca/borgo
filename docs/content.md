@@ -175,7 +175,7 @@ No `data-*` attribute is kept: borgo's runtime reads `data-borgo-island` and its
 
 ## In several languages
 
-On a site with [`i18n.ts`](i18n.md), a collection with `languages: true` takes each entry's language from its first folder, `content/blog/it/ciao.md`, or from `lang` in its frontmatter; a file in neither, a `lang` that is not a language of `i18n.ts`, and a folder and a `lang` that disagree are refused. The same slug in two languages is the same entry translated: `en/hello.md` and `it/hello.md`, each with the other in its `alternates`. An entry may exist in some languages and not in others.
+On a site with [`i18n.ts`](i18n.md), a collection with `languages: true` takes each entry's language from its first folder, `content/blog/it/ciao.md`, or from `lang` in its frontmatter; a file in neither, a `lang` that is not a language of `i18n.ts`, and a folder and a `lang` that disagree are refused. The same slug in two languages is the same entry translated: `en/hello.md` and `it/hello.md`, each with the other in its `alternates`. An entry may exist in some languages and not in others. Under [`localePrefix: "never"`](i18n.md) an address is in no language, so an entry and its translations share one - `/blog/hello` - and the visitor's language picks which the page reads; `content.sitemap` lists that address once, and every `alternates` of the entry names it.
 
 The `url` is then written without the language, as [`i18n.href`](i18n.md) names a page of `pages/[lang]/`, and each entry's address is the one `i18n.ts` gives it, translated path and all:
 
