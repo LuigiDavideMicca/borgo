@@ -113,6 +113,24 @@ describe("the policy a document gets", () => {
     expect(withCsp("script-src 'self'", { "frame-src": ["https://app.cal.com"], "form-action": ["https://pay.example"] })).toBe("script-src 'self'");
   });
 
+  // a hash beside 'unsafe-inline' switches 'unsafe-inline' off in the browser:
+  // a page adding one hash to the default style-src lost every style="" of
+  // the document, theme.ts's color-scheme on <html> included, to allow one
+  // <style> the policy already allowed
+  test("a hash the policy's 'unsafe-inline' already allows is not added, so it does not switch it off", () => {
+    const hash = "'sha256-q1Fv2VE2Kz6S0bGDF4vyBcU3H2bOb3G3kgu8a6Jm0Hs='";
+    expect(withCsp(CSP_DEFAULT, { "style-src": [hash, "https://fonts.example"] })).toContain(
+      "style-src 'self' 'unsafe-inline' https://fonts.example;",
+    );
+    // dev's script-src without a nonce: the same
+    expect(withCsp("script-src 'self' 'unsafe-inline'", { "script-src": [hash] })).toBe("script-src 'self' 'unsafe-inline'");
+    // where the policy has no 'unsafe-inline', or a nonce has switched it off already, the hash is what allows it
+    expect(withCsp("style-src 'self'", { "style-src": [hash] })).toBe(`style-src 'self' ${hash}`);
+    expect(withCsp("script-src 'self' 'unsafe-inline' 'nonce-n1'", { "script-src": [hash] })).toBe(
+      `script-src 'self' 'unsafe-inline' 'nonce-n1' ${hash}`,
+    );
+  });
+
   test("no policy is no policy", () => {
     expect(withCsp("", { "frame-src": ["https://app.cal.com"] })).toBe("");
     expect(withCsp(nonced, {})).toBe(nonced);

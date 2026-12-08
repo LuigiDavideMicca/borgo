@@ -188,7 +188,15 @@ export function withCsp(policy: string, csp: Csp): string {
     }
     const merge = (base: string[]) => {
       const kept = base.filter((s) => s.toLowerCase() !== "'none'");
-      return [...kept, ...sources.filter((s) => !kept.includes(s))];
+      // a hash beside 'unsafe-inline' switches it off in the browser: the
+      // default style-src allows every inline style, and a page adding one
+      // hash there lost every style="" of the document - theme.ts's
+      // color-scheme on <html> first - to allow what was allowed. Where a
+      // nonce or a hash has switched it off already, the hash is needed
+      const inlineOpen =
+        kept.some((s) => s.toLowerCase() === "'unsafe-inline'") &&
+        !kept.some((s) => /^'(nonce-|sha(256|384|512)-)/i.test(s));
+      return [...kept, ...sources.filter((s) => !kept.includes(s) && !(inlineOpen && HASH.test(s)))];
     };
     if (own) {
       own.sources = merge(own.sources);
