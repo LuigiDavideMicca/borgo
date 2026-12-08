@@ -34,12 +34,14 @@ suggest. It has deliberately not been regenerated, because regenerating it would
 mean running a campaign on a machine that was not verified idle, and a
 freshly-dated file is more misleading than an openly stale one.
 
-Three runs of **borgo alone** measured 1.3 against 1.2, one after another on
-the same night (`run-2026-12-08T*-ab*`): 1.3, then 1.2, then 1.3 again, every
-one on Bun 1.4.5 and Go 1.27.4. The first 1.3 run started with the machine 18%
-busy and says so in its own caveat, so it does not count; it is kept so the
-record is whole. The 1.3 release notes compare the other two. That is a
-comparison of borgo with itself on one laptop, not of borgo with anything else.
+[`1.3-against-1.2/`](1.3-against-1.2/) holds three runs of **borgo alone**,
+made one after another on the same night: 1.3, then 1.2, then 1.3 again, all on
+Bun 1.4.5 and Go 1.27.4. The first 1.3 run started with the machine 18% busy
+and its own caveat says so, so it does not count. It is kept so that the record
+is complete. The 1.3 release notes compare the other two. This compares borgo
+with itself on one laptop, not with any other framework. The runs sit in a
+folder of their own because the site and the benchmark page show the newest
+`run-*.json` in this folder, and that must stay a run of every implementation.
 
 A comparison campaign — every implementation, on a quiet Linux box, with the
 load generator on a separate machine — is a separate exercise, and its numbers
