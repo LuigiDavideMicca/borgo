@@ -77,7 +77,7 @@ describe("llms.ts", () => {
   test("/llms-full.txt only with full: true, every link with its text", async () => {
     expect(await answer({ routes, llms: defineLlms(base) }, "/llms-full.txt")).toBeNull();
     const got = await answer({ routes, llms: defineLlms({ ...base, full: true }) }, "/llms-full.txt");
-    expect(got!.body).toContain("### Getting started\n\nSource: https://example.com/docs/start\n\nInstall and run the first app\n\n# Start\n\nRun `bun create borgo`.\n");
+    expect(got!.body).toContain("### Getting started\n\nSource: https://example.com/docs/start\n\nInstall and run the first app\n\n#### Start\n\nRun `bun create borgo`.\n");
     expect(got!.body).toContain("### Pages\n\nSource: https://example.com/docs/pages\n");
   });
 
@@ -144,5 +144,41 @@ describe("borgo export writes llms.txt", () => {
     ]);
     expect(readFileSync(join(dir, "llms.txt"), "utf8")).toStartWith("# Borgo\n");
     expect(readFileSync(join(dir, "llms-full.txt"), "utf8")).toContain("Run `bun create borgo`.");
+  });
+});
+
+describe("what the data says stays text", () => {
+  const forged = defineLlms({
+    ...base,
+    full: true,
+    sections: () => [
+      {
+        title: "Docs <b>",
+        links: [
+          {
+            title: "*bold* `code` <img src=x>",
+            url: "/docs/a",
+            description: "see [here](https://evil.example) and <script>",
+            content: ["# Start", "## Injected section", "### Injected link", "```", "## inside code", "```", "#hashtag stays"].join("\n"),
+          },
+        ],
+      },
+    ],
+  });
+
+  test("a title and a description escape every character markdown reads as markup", async () => {
+    const body = (await answer({ routes, llms: forged }, "/llms.txt"))!.body;
+    const bs = String.fromCharCode(92);
+    expect(body).toContain(`## Docs ${bs}<b${bs}>`);
+    expect(body).toContain(`- [${bs}*bold${bs}* ${bs}\`code${bs}\` ${bs}<img src=x${bs}>](https://example.com/docs/a): see ${bs}[here${bs}](https://evil.example) and ${bs}<script${bs}>`);
+  });
+
+  test("a link's content cannot start a section or a link of llms-full.txt: its headings move three levels down, code as it is", async () => {
+    const body = (await answer({ routes, llms: forged }, "/llms-full.txt"))!.body;
+    const lines = body.split("\n");
+    // the one ## line besides the section is inside the fenced code, where it is code
+    expect(lines.filter((l) => /^## /.test(l))).toEqual([`## Docs ${String.fromCharCode(92)}<b${String.fromCharCode(92)}>`, "## inside code"]);
+    expect(lines.filter((l) => /^### /.test(l))).toHaveLength(1);
+    expect(body).toContain("#### Start\n##### Injected section\n###### Injected link\n```\n## inside code\n```\n#hashtag stays");
   });
 });

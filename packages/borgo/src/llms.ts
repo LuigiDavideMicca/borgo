@@ -118,16 +118,40 @@ export function checkSections(value: unknown, at: string): asserts value is read
   });
 }
 
-// the text of a link, with nothing in it that would close it early
-const linkText = (text: string) => text.replace(/[\\[\]]/g, (ch) => `\\${ch}`);
+// every character markdown reads as markup in a line of text, escaped: what
+// the data says is shown as written, never as a link, an emphasis, code or html
+const inline = (text: string) => text.replace(/[\\`*_[\]<>#|]/g, (ch) => `\\${ch}`);
 // an address markdown reads to its end: a ) or a space would close the link
 const linkTarget = (href: string) => href.replace(/[()\s<>]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`);
+
+// a page's markdown under its ### heading: its own headings moved three levels
+// down, so none of them can be a ## section or a ### link of this file. Fenced
+// code is left as it is: a # there is code, not a heading
+export function nestedContent(content: string): string {
+  let fence: string | null = null;
+  return content
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) => {
+      const opens = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+      if (opens) {
+        const mark = opens[1]!;
+        if (fence === null) fence = mark[0]!.repeat(mark.length);
+        else if (mark[0] === fence[0] && mark.length >= fence.length) fence = null;
+        return line;
+      }
+      if (fence !== null) return line;
+      return line.replace(/^ {0,3}(#{1,6})(?=\s|$)/, (_, hashes: string) => "#".repeat(Math.min(6, hashes.length + 3)));
+    })
+    .join("\n");
+}
 
 export type ResolvedSection = { title: string; links: Array<{ title: string; href: string; description?: string; content?: string }> };
 
 function head(config: Llms): string {
-  let out = `# ${config.title.trim()}\n`;
-  if (config.summary !== undefined) out += `\n> ${config.summary.trim()}\n`;
+  let out = `# ${inline(config.title.trim())}\n`;
+  if (config.summary !== undefined) out += `\n> ${inline(config.summary.trim())}\n`;
+  // the app's own prose, from llms.ts: markdown as written, refused a heading
   if (config.details !== undefined && config.details.trim() !== "") out += `\n${config.details.trim().replace(/\r\n/g, "\n")}\n`;
   return out;
 }
@@ -136,9 +160,9 @@ function head(config: Llms): string {
 export function llmsText(config: Llms, sections: readonly ResolvedSection[]): string {
   let out = head(config);
   for (const section of sections) {
-    out += `\n## ${section.title.trim()}\n\n`;
+    out += `\n## ${inline(section.title.trim())}\n\n`;
     for (const link of section.links) {
-      out += `- [${linkText(link.title.trim())}](${linkTarget(link.href)})${link.description !== undefined ? `: ${link.description.trim()}` : ""}\n`;
+      out += `- [${inline(link.title.trim())}](${linkTarget(link.href)})${link.description !== undefined ? `: ${inline(link.description.trim())}` : ""}\n`;
     }
   }
   return out;
@@ -148,11 +172,11 @@ export function llmsText(config: Llms, sections: readonly ResolvedSection[]): st
 export function llmsFullText(config: Llms, sections: readonly ResolvedSection[]): string {
   let out = head(config);
   for (const section of sections) {
-    out += `\n## ${section.title.trim()}\n`;
+    out += `\n## ${inline(section.title.trim())}\n`;
     for (const link of section.links) {
-      out += `\n### ${link.title.trim()}\n\nSource: ${linkTarget(link.href)}\n`;
-      if (link.description !== undefined) out += `\n${link.description.trim()}\n`;
-      if (link.content !== undefined && link.content.trim() !== "") out += `\n${link.content.trim().replace(/\r\n/g, "\n")}\n`;
+      out += `\n### ${inline(link.title.trim())}\n\nSource: ${linkTarget(link.href)}\n`;
+      if (link.description !== undefined) out += `\n${inline(link.description.trim())}\n`;
+      if (link.content !== undefined && link.content.trim() !== "") out += `\n${nestedContent(link.content.trim())}\n`;
     }
   }
   return out;
