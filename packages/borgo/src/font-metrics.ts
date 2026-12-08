@@ -107,6 +107,12 @@ function woffTables(bytes: Uint8Array, layout: Layout): Tables {
     if (data.length !== original) throw new Error(`${what} inflates to ${data.length} bytes, not the ${original} it declares`);
     return data;
   };
+  // and the total is asked of the directory first: summed as each table was
+  // inflated, a bomb of three 64 MiB tables had two of them inflated - 128 MiB,
+  // seconds of work - before the third was refused
+  let declared = v.getUint32(28) !== 0 ? v.getUint32(32) : 0;
+  for (let i = 0; i < count && 44 + i * 20 + 16 <= bytes.length; i++) declared += v.getUint32(44 + i * 20 + 12);
+  if (declared > MAX_SFNT) throw new Error(`its tables declare more than ${MAX_SFNT} bytes once inflated`);
   // metadata is always compressed, whatever its sizes say
   if (v.getUint32(28) !== 0) inflate(v.getUint32(24), v.getUint32(28), v.getUint32(32), "its metadata", false);
   for (let i = 0; i < count; i++) {

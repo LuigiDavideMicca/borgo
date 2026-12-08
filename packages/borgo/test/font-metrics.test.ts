@@ -209,7 +209,13 @@ describe("a font that asks for more than it is", () => {
     const bomb = woffOf(["head", "hhea", "OS/2"].map((tag) => ({ tag, data: zeros, original: 64 * 1024 * 1024 })));
     const started = performance.now();
     expect(() => readFontMetrics(bomb)).toThrow(/more than 134217728 bytes once inflated/);
-    expect(performance.now() - started).toBeLessThan(2_000);
+    // refused from the directory: nothing inflated, so no machine is slow enough to miss this
+    expect(performance.now() - started).toBeLessThan(200);
+    // asked of the directory before the first table: tables that would not even
+    // inflate are refused for their declared total, not for their bytes
+    const junk = new Uint8Array(64).fill(7);
+    const declared = woffOf(["head", "hhea", "OS/2"].map((tag) => ({ tag, data: junk, original: 64 * 1024 * 1024 })));
+    expect(() => readFontMetrics(declared)).toThrow(/more than 134217728 bytes once inflated/);
     const huge = woffOf([{ tag: "head", data: zeros, original: 0xffffffff }]);
     expect(() => readFontMetrics(huge)).toThrow(/once inflated/);
   });
