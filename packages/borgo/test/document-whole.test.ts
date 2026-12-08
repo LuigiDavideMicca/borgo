@@ -8,9 +8,15 @@ import { registerCsrf, registerIslands } from "../src/internal";
 import type { PageModule, Route } from "../src/router";
 import { createSecurity, prepareShell, renderPage, type RenderPageOptions, type RenderStream } from "../src/util";
 // server.ts resolves react from the app's directory at module scope, so it
-// is imported from one that can (local-path.test.ts does the same)
+// is imported from one that can (local-path.test.ts does the same), and the
+// cwd is put back at once: it is process-wide, and left here it moved every
+// file that ran after this one in the same `bun test` - on linux, where the
+// files run in directory order, body-limit.test.ts then read
+// packages/borgo/packages/borgo/src and failed
+const cwd = process.cwd();
 process.chdir(join(import.meta.dir, ".."));
 const { pageStream, redactLocalPaths } = await import("../src/server");
+process.chdir(cwd);
 
 // A render with nothing pending leaves as one body, gzipped by Bun.gzipSync
 // for a gzip client, instead of through three stream layers and a node:zlib
