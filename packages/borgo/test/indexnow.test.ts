@@ -207,3 +207,56 @@ describe("borgo indexnow", () => {
     });
   });
 });
+
+describe("reading what the network sends", () => {
+  test("many openers without a closer are read in linear time", async () => {
+    const { blocks } = await import("../src/indexnow");
+    const hostile = "<url>".repeat(200_000);
+    const started = performance.now();
+    expect(blocks(hostile, "url")).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(blocks("<url><loc>a</loc></url><urlset><url x='1'><loc>b</loc></url>", "url")).toEqual(["<loc>a</loc>", "<loc>b</loc>"]);
+    expect(blocks("<urls>x</urls>", "url")).toEqual([]);
+  });
+
+  test("a character reference past unicode is U+FFFD, not a RangeError", async () => {
+    const { unescapeXml } = await import("../src/indexnow");
+    const bad = String.fromCharCode(0xfffd);
+    expect(unescapeXml("a&#x110000;b")).toBe(`a${bad}b`);
+    expect(unescapeXml("&#99999999;")).toBe(bad);
+    expect(unescapeXml("&#xD800;")).toBe(bad);
+    expect(unescapeXml("&#x41;&amp;&#66;")).toBe("A&B");
+  });
+
+  test("a body over the limit is refused by its declared length, or as it streams past", async () => {
+    const { readLimited } = await import("../src/indexnow");
+    await expect(readLimited(new Response("x".repeat(10), { headers: { "Content-Length": "10" } }), 5, "it")).rejects.toThrow("it is over 5 bytes");
+    let pulled = 0;
+    const endless = new ReadableStream<Uint8Array>({
+      pull(c) {
+        pulled++;
+        c.enqueue(new Uint8Array(1024));
+      },
+    });
+    await expect(readLimited(new Response(endless), 4096, "stream")).rejects.toThrow("stream is over 4096 bytes");
+    expect(pulled).toBeLessThan(10);
+    expect(new TextDecoder().decode(await readLimited(new Response("small"), 5, "ok"))).toBe("small");
+  });
+
+  test("every request carries a deadline: a host that never answers stops the command", async () => {
+    const hung = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Promise<Response>(() => {}) });
+    try {
+      const started = performance.now();
+      await expect(readLiveSitemap(`http://127.0.0.1:${hung.port}`, fetch, 200)).rejects.toThrow();
+      expect(performance.now() - started).toBeLessThan(5_000);
+    } finally {
+      hung.stop(true);
+    }
+    const signals: Array<AbortSignal | null | undefined> = [];
+    await submit({ endpoint: "https://e.example/indexnow", origin: "https://example.com", key: KEY, urls: ["https://example.com/"], timeout: 50 }, async (_url, init) => {
+      signals.push(init?.signal);
+      return new Response(null, { status: 200 });
+    });
+    expect(signals[0]).toBeInstanceOf(AbortSignal);
+  });
+});

@@ -54,26 +54,90 @@ export type Listed = { loc: string; lastmod?: string };
 
 type Fetcher = (url: string, init?: RequestInit) => Promise<Response>;
 
+// how long one request may take, the sitemap's, the key's or a batch's: a
+// host that stops answering stops the command, it does not hold it forever
+export const INDEXNOW_TIMEOUT_MS = 30_000;
+
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
-const unescapeXml = (s: string) =>
-  s.trim().replace(/&(amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);/g, (_, e: string) =>
-    e[0] === "#" ? String.fromCodePoint(e[1] === "x" ? parseInt(e.slice(2), 16) : Number(e.slice(1))) : ENTITIES[e]!,
+// a character reference past unicode, or a surrogate, is no character: U+FFFD,
+// as an XML reader would refuse it and fromCodePoint would throw
+const codePoint = (n: number) => (Number.isInteger(n) && n >= 0 && n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff) ? String.fromCodePoint(n) : "�");
+export const unescapeXml = (s: string) =>
+  s.trim().replace(/&(amp|lt|gt|quot|apos|#\d{1,8}|#x[0-9a-fA-F]{1,8});/g, (_, e: string) =>
+    e[0] === "#" ? codePoint(e[1] === "x" ? parseInt(e.slice(2), 16) : Number(e.slice(1))) : ENTITIES[e]!,
   );
 
-const blocks = (xml: string, tag: string) => [...xml.matchAll(new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`, "g"))].map((m) => m[1]!);
+// the text inside every <tag>...</tag>, found with indexOf: linear however
+// many openers the file holds without a closer. An opener is <tag> or <tag
+// followed by a space and attributes; <tagname> of another tag is not one
+export function blocks(xml: string, tag: string): string[] {
+  const out: string[] = [];
+  const open = `<${tag}`;
+  const close = `</${tag}>`;
+  let at = 0;
+  for (;;) {
+    const start = xml.indexOf(open, at);
+    if (start < 0) return out;
+    const after = xml[start + open.length];
+    if (after !== ">" && after !== " " && after !== "\t" && after !== "\n" && after !== "\r") {
+      at = start + open.length;
+      continue;
+    }
+    const bodyAt = xml.indexOf(">", start + open.length);
+    if (bodyAt < 0) return out;
+    const end = xml.indexOf(close, bodyAt + 1);
+    // no closer after this opener: none after any later one either
+    if (end < 0) return out;
+    out.push(xml.slice(bodyAt + 1, end));
+    at = end + close.length;
+  }
+}
+
 const field = (block: string, tag: string) => {
-  const m = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`).exec(block);
-  return m ? unescapeXml(m[1]!) : undefined;
+  const found = blocks(block, tag)[0];
+  return found === undefined ? undefined : unescapeXml(found);
 };
+
+// a body read up to the limit and no further: a declared length over it is
+// refused before a byte is read, and a stream that runs past it is cut
+export async function readLimited(res: Response, limit: number, what: string): Promise<Uint8Array> {
+  const declared = Number(res.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > limit) {
+    await res.body?.cancel().catch(() => {});
+    throw new Error(`${what} is over ${limit} bytes`);
+  }
+  if (!res.body) return new Uint8Array();
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > limit) {
+      await reader.cancel().catch(() => {});
+      throw new Error(`${what} is over ${limit} bytes`);
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    out.set(c, offset);
+    offset += c.length;
+  }
+  return out;
+}
 
 // a file of the origin, read whole up to the limit; a redirect is refused,
 // since it could lead anywhere
-async function readText(url: string, fetcher: Fetcher, limit: number): Promise<string> {
-  const res = await fetcher(url, { redirect: "manual", headers: { Accept: "application/xml, text/plain;q=0.9" } });
-  if (res.status !== 200) throw new Error(`${url} answered ${res.status}${res.status >= 300 && res.status < 400 ? " (a redirect: name the address it leads to as the origin)" : ""}`);
-  const bytes = new Uint8Array(await res.arrayBuffer());
-  if (bytes.length > limit) throw new Error(`${url} is over ${limit} bytes`);
-  return new TextDecoder().decode(bytes);
+async function readText(url: string, fetcher: Fetcher, limit: number, timeout: number): Promise<string> {
+  const res = await fetcher(url, { redirect: "manual", headers: { Accept: "application/xml, text/plain;q=0.9" }, signal: AbortSignal.timeout(timeout) });
+  if (res.status !== 200) {
+    await res.body?.cancel().catch(() => {});
+    throw new Error(`${url} answered ${res.status}${res.status >= 300 && res.status < 400 ? " (a redirect: name the address it leads to as the origin)" : ""}`);
+  }
+  return new TextDecoder().decode(await readLimited(res, limit, url));
 }
 
 const sameOrigin = (url: string, origin: string) => {
@@ -86,16 +150,16 @@ const sameOrigin = (url: string, origin: string) => {
 
 // the addresses of the sitemap the site serves now, its parts followed when
 // it is an index. Only addresses of the origin: a sitemap is about its own site
-export async function readLiveSitemap(origin: string, fetcher: Fetcher = fetch): Promise<Listed[]> {
+export async function readLiveSitemap(origin: string, fetcher: Fetcher = fetch, timeout = INDEXNOW_TIMEOUT_MS): Promise<Listed[]> {
   const root = `${origin}/sitemap.xml`;
-  const first = await readText(root, fetcher, SITEMAP_BYTES);
+  const first = await readText(root, fetcher, SITEMAP_BYTES, timeout);
   const parts = blocks(first, "sitemap").map((b) => field(b, "loc")).filter((loc): loc is string => !!loc);
   const files = parts.length ? parts : null;
   if (files && files.length > MAX_PARTS) throw new Error(`${root} is an index of ${files.length} files, over the ${MAX_PARTS} borgo follows`);
   const texts = files ? [] : [first];
   for (const part of files ?? []) {
     if (!sameOrigin(part, origin)) throw new Error(`${root} names ${part}, which is not of ${origin}`);
-    texts.push(await readText(part, fetcher, SITEMAP_BYTES));
+    texts.push(await readText(part, fetcher, SITEMAP_BYTES, timeout));
   }
   const out: Listed[] = [];
   const seen = new Set<string>();
@@ -144,7 +208,7 @@ export type Submission = { batches: number; sent: number; statuses: number[] };
 // the addresses in batches of the protocol's size, one POST each. A batch the
 // endpoint refuses stops the rest: the next run sends them, and that one again
 export async function submit(
-  { endpoint, origin, key, urls, batch = INDEXNOW_BATCH }: { endpoint: string; origin: string; key: string; urls: readonly string[]; batch?: number },
+  { endpoint, origin, key, urls, batch = INDEXNOW_BATCH, timeout = INDEXNOW_TIMEOUT_MS }: { endpoint: string; origin: string; key: string; urls: readonly string[]; batch?: number; timeout?: number },
   fetcher: Fetcher = fetch,
   sent: (urls: readonly string[]) => void = () => {},
 ): Promise<Submission> {
@@ -154,12 +218,13 @@ export async function submit(
     const res = await fetcher(endpoint, {
       method: "POST",
       redirect: "manual",
+      signal: AbortSignal.timeout(timeout),
       headers: { "Content-Type": "application/json; charset=utf-8" },
       body: JSON.stringify({ host: new URL(origin).host, key, keyLocation: `${origin}${indexNowKeyPath(key)}`, urlList }),
     });
     out.statuses.push(res.status);
     if (res.status !== 200 && res.status !== 202) {
-      const why = (await res.text().catch(() => "")).slice(0, 200).trim();
+      const why = new TextDecoder().decode(await readLimited(res, 4096, endpoint).catch(() => new Uint8Array())).slice(0, 200).trim();
       throw new Error(`${endpoint} answered ${res.status} to a batch of ${urlList.length}${why ? `: ${why}` : ""} - ${STATUS_WORDS[res.status] ?? "nothing more was sent"}`);
     }
     out.batches++;
@@ -183,6 +248,8 @@ export type IndexNowRun = {
   // for tests: the configuration, as the build would read it from sitemap.ts and i18n.ts
   read?: () => Promise<{ origin: string | null; key: string | null }>;
   batch?: number;
+  // for tests: how long one request may take
+  timeout?: number;
 };
 
 async function readConfig(root: string): Promise<{ origin: string | null; key: string | null }> {
@@ -228,7 +295,7 @@ export async function indexNow(argv: readonly string[], run: IndexNowRun = {}): 
   const keyUrl = `${origin}${indexNowKeyPath(key)}`;
   let served = "";
   try {
-    served = (await readText(keyUrl, fetcher, 1024)).trim();
+    served = (await readText(keyUrl, fetcher, 1024, run.timeout ?? INDEXNOW_TIMEOUT_MS)).trim();
   } catch (error) {
     served = `(${(error as Error).message})`;
   }
@@ -240,7 +307,7 @@ export async function indexNow(argv: readonly string[], run: IndexNowRun = {}): 
 
   let listed: Listed[];
   try {
-    listed = await readLiveSitemap(origin, fetcher);
+    listed = await readLiveSitemap(origin, fetcher, run.timeout ?? INDEXNOW_TIMEOUT_MS);
   } catch (error) {
     return fail(`the sitemap could not be read: ${(error as Error).message}`);
   }
@@ -261,7 +328,7 @@ export async function indexNow(argv: readonly string[], run: IndexNowRun = {}): 
   }
   const lastmod = new Map(changed.map((u) => [u.loc, u.lastmod ?? ""]));
   try {
-    const result = await submit({ endpoint: parsed.endpoint, origin, key, urls, batch }, fetcher, (done) => {
+    const result = await submit({ endpoint: parsed.endpoint, origin, key, urls, batch, timeout: run.timeout ?? INDEXNOW_TIMEOUT_MS }, fetcher, (done) => {
       for (const url of done) state.submitted[url] = lastmod.get(url) ?? "";
       writeState(root, state);
     });
