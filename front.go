@@ -286,6 +286,8 @@ type frontOptions struct {
 	ownCSP bool
 	// BORGO_MIRRORS: the mirrors whose requests are believed, each by its key
 	mirrors []mirrorTarget
+	// /_image, when images.ts turns runtime images on; nil answers it 404
+	images http.Handler
 }
 
 // front is the public handler: the api and the files in-process, the rest
@@ -319,6 +321,8 @@ type front struct {
 	ownCSP      bool
 	// i18n.ts's rules when it chooses the language per request, else nil
 	languages func() *languageRules
+	// /_image; nil when runtime images are off
+	images http.Handler
 }
 
 // inProcess names what the api mux answers on the public port; /healthz
@@ -403,7 +407,8 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// and it applying it ALONE is what let one request for an alias turn the
 	// cache off for the real page: see canonical.go. /api is exempt. And it
 	// comes before the app's middleware, whose matcher must see one spelling
-	if !inProcess(cleaned) {
+	// /_image is never a page and has one spelling: its picture is in the query
+	if !inProcess(cleaned) && cleaned != imagePath {
 		spelled, slash, status := f.pageSpelling(r, cleaned)
 		if redirectToSpelling(w, r, spelled, status) {
 			setKind(r, kindRedirect)
@@ -480,6 +485,18 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 		} else {
 			setRouteLabel(r, "/api/*")
 		}
+		return
+	}
+	// a picture of the app at another size, behind the app's middleware like
+	// every file of public/: a site that middleware keeps private keeps its
+	// pictures private too
+	if cleaned == imagePath {
+		setRouteLabel(r, imagePath)
+		if f.images == nil {
+			http.NotFound(w, r)
+			return
+		}
+		f.images.ServeHTTP(w, r)
 		return
 	}
 	// a page request reads the table below in any case: a name hosts moves,
@@ -727,7 +744,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 		FlushInterval: -1,
 		ErrorHandler:  renderUnavailable,
 	}
-	f := &front{api: api, ws: opts.ws, devCh: opts.devCh, assets: opts.assets, isr: opts.isr, policies: policies, proxy: proxy, health: health, ready: readyz(probe.reachability), metrics: metricsEndpoint, dev: opts.dev, csrf: opts.csrf, trusted: opts.trusted, app: opts.app, cdn: opts.cdn, assetOrigin: opts.assetOrigin, ownCSP: opts.ownCSP, site: opts.site}
+	f := &front{api: api, ws: opts.ws, devCh: opts.devCh, assets: opts.assets, isr: opts.isr, policies: policies, proxy: proxy, health: health, ready: readyz(probe.reachability), metrics: metricsEndpoint, dev: opts.dev, csrf: opts.csrf, trusted: opts.trusted, app: opts.app, cdn: opts.cdn, assetOrigin: opts.assetOrigin, ownCSP: opts.ownCSP, site: opts.site, images: opts.images}
 	self = f
 	// api/middleware.go in front of everything the front does not answer
 	// itself; middleware.go says why each position is where it is

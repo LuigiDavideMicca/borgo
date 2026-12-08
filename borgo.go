@@ -787,6 +787,18 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	}
 	assets := newAssetIndexLogged(outputs, dev)
 	assets.crossOrigin = assetOrigin != ""
+	// /_image, when images.ts turns it on: refused here, before a port is
+	// served, when a format it lists has no encoder in this binary
+	images, err := newRuntimeImages(imagesFile, assets.has, cdn, imageCacheDirFromEnv())
+	if err != nil {
+		return err
+	}
+	var imagesHandler http.Handler
+	if images != nil {
+		imagesHandler = images
+		liveImages.Store(images)
+		defer liveImages.Store(nil)
+	}
 	if !dev {
 		defer startPurges(ctx, purges)()
 		// once, at boot: an invalidation that does not reach the cdn would
@@ -855,6 +867,7 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 		ownCSP:      security != nil && security.ownCSP,
 		mirrors:     mirrors,
 		site:        site,
+		images:      imagesHandler,
 	}, renderer, key, renderTimeout)
 	internal.Handler = internalHandler(key, app, api, pokes)
 	defer armStreamShutdown(public)()
