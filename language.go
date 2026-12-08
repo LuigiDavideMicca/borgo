@@ -228,7 +228,11 @@ func copyLanguage(r *http.Request, languages []string) string {
 
 // languageVariesOnCookie says whether a page's language may depend on the
 // cookie i18n.ts names: a cache further out must not hand one visitor's
-// language to another who chose differently
+// language to another who chose differently. Such a page is never kept by a
+// cdn: it has more than one language, which keeps it out of any edge share
+// (a cdn keys on neither Cookie nor Accept-Language, whatever Vary says), and
+// one that keeps a single copy for all of them is never cached at all
+// (isrPolicyTable). Whatever decides edge sharing must keep both true
 func languageVariesOnCookie(r *http.Request) bool {
 	m := languageMemoOf(r)
 	if m == nil {
