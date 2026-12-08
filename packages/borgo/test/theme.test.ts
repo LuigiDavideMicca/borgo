@@ -47,6 +47,11 @@ describe("safeBack", () => {
     for (const bad of ["", "blog", "//evil.example", "/\\evil.example", "https://evil.example/", "/x\r\nSet-Cookie: a=b", "/x\\y", "javascript:alert(1)", "/" + "a".repeat(3000), null, undefined]) {
       expect(safeBack(bad)).toBeNull();
     }
+    // nor a path that normalises into another host: each of these came out
+    // as //evil.example, a Location a browser follows off the site
+    for (const bad of ["/.//evil.example", "/a/..//evil.example", "/%2e%2e//evil.example", "/%2E%2E//evil.example/x?y", "/././/evil.example", "/a/%2e%2e//evil.example", "/%5cevil.example"]) {
+      expect(safeBack(bad), bad).toBeNull();
+    }
   });
 });
 
@@ -162,6 +167,9 @@ describe("the form post to /_theme", () => {
   test("without a back field, the page it came from; failing that, the home page", async () => {
     expect((await post("theme=light", { referer: "http://app.test/about?x=1" })).headers.get("location")).toBe("/about?x=1");
     expect((await post("theme=light", { referer: "https://evil.example/phish" })).headers.get("location")).toBe("/");
+    // a dot segment that leaves the site after normalising, in the field or the Referer
+    expect((await post("theme=light&back=%2F.%2F%2Fevil.example")).headers.get("location")).toBe("/");
+    expect((await post("theme=light", { referer: "http://app.test/a/..//evil.example" })).headers.get("location")).toBe("/");
     expect((await post("theme=light&back=%2F%2Fevil.example")).headers.get("location")).toBe("/");
     expect((await post("theme=light")).headers.get("location")).toBe("/");
   });

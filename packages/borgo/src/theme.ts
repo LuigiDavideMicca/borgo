@@ -85,5 +85,10 @@ export function safeBack(back: string | null | undefined): string | null {
     return null;
   }
   if (url.origin !== "http://borgo.invalid") return null;
-  return url.pathname + url.search;
+  // judged again once normalised: "/.//evil.example", "/a/..//evil.example"
+  // and "/%2e%2e//evil.example" each come out as "//evil.example", which a
+  // browser reads as another host
+  const path = url.pathname;
+  if (path.startsWith("//") || path.includes("\\") || path.toLowerCase().includes("%5c")) return null;
+  return path + url.search;
 }
