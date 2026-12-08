@@ -2,7 +2,7 @@
 // satori to svg and resvg (wasm) to png. Both are the app's own dependencies,
 // loaded from the app's node_modules the first time a card is drawn.
 import { createRequire } from "node:module";
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { fontFormat } from "./font-metrics";
 import { fontSourceRefusal } from "./fonts-build";
@@ -245,6 +245,27 @@ const fontFiles = new Map<string, Uint8Array>();
 // A family's faces as satori is handed them: its card files when it names
 // them - static, each at its own weight, so satori picks the one nearest what
 // the card asks, as a browser picks among @font-face rules - else its src
+// a font file as the build reads one: the file a link leads to, measured,
+// a regular file, at most 32 MiB, and the bytes read the size measured. A
+// file that is not there is the card's refusal, not the render service's 500
+function readCardFont(full: string, what: string): Uint8Array {
+  let size: number;
+  try {
+    const stat = statSync(full);
+    if (!stat.isFile()) throw new CardRefused(`${what} is not a file`);
+    size = stat.size;
+  } catch (error) {
+    if (error instanceof CardRefused) throw error;
+    const code = (error as { code?: string }).code;
+    throw new CardRefused(`${what} ${code === "ENOENT" || code === "ENOTDIR" ? "does not exist" : `cannot be read (${code ?? (error as Error).message})`}`);
+  }
+  if (size === 0 || size > MAX_FONT_FILE) throw new CardRefused(`${what} is ${size} bytes - a font file is between 1 byte and 32 MiB`);
+  const data = new Uint8Array(readFileSync(full));
+  // stat and read are two moments: the size checked is the size read
+  if (data.length !== size) throw new CardRefused(`${what} changed while it was read`);
+  return data;
+}
+
 export function cardFonts(fonts: readonly Font[], root: string): SatoriFont[] {
   const out: SatoriFont[] = [];
   for (const font of fonts) {
@@ -254,10 +275,7 @@ export function cardFonts(fonts: readonly Font[], root: string): SatoriFont[] {
       if (why) throw new CardRefused(`${font.family}: ${JSON.stringify(s.path)} ${why}`);
       let data = fontFiles.get(s.path);
       if (!data) {
-        const full = join(root, s.path);
-        const size = lstatSync(full).size;
-        if (size > MAX_FONT_FILE) throw new CardRefused(`${font.family}: ${s.path} is over 32 MiB`);
-        data = new Uint8Array(readFileSync(full));
+        data = readCardFont(join(root, s.path), `${font.family}: ${s.path}`);
         if (!fontFormat(data)) throw new CardRefused(`${font.family}: ${s.path} is not a font`);
         fontFiles.set(s.path, data);
       }

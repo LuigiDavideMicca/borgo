@@ -133,3 +133,21 @@ describe("card files at build", () => {
     expect(() => defineFont({ family: "Inter", src: [{ path: "a.woff2" }], card: card as never })).toThrow(message);
   });
 });
+
+describe("a card's font files at render time", () => {
+  test("a file that is missing, empty or a directory is the card's refusal, by name", async () => {
+    const { CardRefused } = await import("../src/card-render");
+    const dir = mkdtempSync(join(tmpdir(), "borgo-card-read-"));
+    try {
+      mkdirSync(join(dir, "fonts", "dir.woff2"), { recursive: true });
+      writeFileSync(join(dir, "fonts", "empty.woff2"), "");
+      const faces = (path: string) => () => cardFonts([defineFont({ family: "X", src: [{ path }] })], dir);
+      expect(faces("fonts/missing.woff2")).toThrow(CardRefused);
+      expect(faces("fonts/missing.woff2")).toThrow('X: fonts/missing.woff2 does not exist');
+      expect(faces("fonts/dir.woff2")).toThrow("X: fonts/dir.woff2 is not a file");
+      expect(faces("fonts/empty.woff2")).toThrow("is 0 bytes - a font file is between 1 byte and 32 MiB");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
