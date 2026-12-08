@@ -77,6 +77,8 @@ const ROOT_VALUES = [
   "defineCsp",
   // 1.4: redirects.ts's hosts, the names the front moves to another origin
   "defineHosts",
+  // 1.4: llms.ts, the markdown index of the site for language models
+  "defineLlms",
 ].sort();
 
 const INTERNAL_VALUES = [

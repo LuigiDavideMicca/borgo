@@ -36,8 +36,10 @@ import { routeCsp } from "./csp";
 import { feedLinks, ORIGIN_ENV, policyRoutes, runtimeOrigin, siteFileRoutes } from "./metadata-routes";
 import type { Sitemap } from "./sitemap";
 import type { Robots } from "./robots";
+import type { Llms } from "./llms";
 import type { Feeds } from "./feeds";
 import { fontHeadHtml, withFontHead } from "./fonts-build";
+import { setAssetOrigin } from "./asset-origin";
 import { registerImageImports } from "./images-build";
 import { i18nRuntime, pageLanguage, pagePayload, serverTranslator } from "./i18n-server";
 import { RENDER_ERRORED_HEADER, isrPolicyTable } from "./isr";
@@ -354,7 +356,7 @@ export async function serve({
 
   registerImageImports(readBuildImages);
   const manifest = pathToFileURL(join(process.cwd(), ".borgo/routes.gen.tsx")).href;
-  const { routes, notFound, serverError, pageMiddleware, i18n, redirects, hosts, trailingSlash, sitemap, robots, feeds } = (await import(manifest)) as {
+  const { routes, notFound, serverError, pageMiddleware, i18n, redirects, hosts, trailingSlash, sitemap, robots, feeds, llms } = (await import(manifest)) as {
     routes: Route[];
     notFound: Route | null;
     serverError: Route | null;
@@ -367,30 +369,31 @@ export async function serve({
     // and its hosts and trailing slash, which the go front answers too
     hosts?: CompiledHosts;
     trailingSlash?: TrailingSlash;
-    // sitemap.ts, robots.ts and feeds.ts, answered here and cached by the front
+    // sitemap.ts, robots.ts, feeds.ts and llms.ts, answered here and cached by the front
     sitemap?: Sitemap;
     robots?: Robots;
     feeds?: Feeds;
+    llms?: Llms;
   };
   // BORGO_ORIGIN: the origin of last resort for the sitemap, the feeds, the
-  // cards and the alternates, for an app whose address is known only where
-  // it runs. From the environment alone, never from a request's Host
+  // cards, the alternates and llms.txt, for an app whose address is known only
+  // where it runs. From the environment alone, never from a request's Host
   const origin = runtimeOrigin();
   // a declared origin is the app's word and wins: said, so a host who set
   // BORGO_ORIGIN is not left wondering why it changed nothing
-  const declared = [["i18n.ts", i18n?.origin], ["sitemap.ts", sitemap?.origin], ["feeds.ts", feeds?.origin]].filter(
+  const declared = [["i18n.ts", i18n?.origin], ["sitemap.ts", sitemap?.origin], ["feeds.ts", feeds?.origin], ["llms.ts", llms?.origin]].filter(
     (pair): pair is [string, string] => !!pair[1] && pair[1].replace(/\/+$/, "") !== origin,
   );
   if (origin && declared.length) {
     console.error(`  ${c.yellow("!")} ${ORIGIN_ENV} is ${origin}, and ${declared.map(([file, o]) => `${file} declares ${o}`).join(", ")} ${g.dot} a declared origin wins where it is given`);
   }
-  const siteFiles = siteFileRoutes({ routes, i18n, sitemap, robots, feeds, redirects, origin, trailingSlash });
+  const siteFiles = siteFileRoutes({ routes, i18n, sitemap, robots, feeds, llms, redirects, origin, trailingSlash });
   const feedHead = feedLinks({ routes, i18n, feeds, origin });
   // messages/<lang>.json, read once: a dev edit to one restarts this process
   const languages = i18n ? i18nRuntime(i18n, { dev, feeds: feedHead.byLanguage, origin, trailingSlash }) : null;
   // what the page being rendered is told of its language, and the browser with it
   const i18nFor = (req: Request, route: Route, params: RouteParamValues, held?: string | null) =>
-    languages ? pagePayload(languages, pageLanguage(languages, req, route), route, params, held) : null;
+    languages ? pagePayload(languages, pageLanguage(languages, req, route, render), route, params, held) : null;
   const translatorFor = languages ? (lang: string) => serverTranslator(languages, lang) : undefined;
   // checked once, here: a middleware.ts that would guard nothing refuses the boot
   const pageMw = resolvePageMiddleware(pageMiddleware ?? null);
@@ -442,7 +445,9 @@ export async function serve({
   if (withFonts === null) {
     console.error(`  ${c.yellow("!")} index.html has no </head>, so the fonts of fonts.ts and the feeds of feeds.ts are linked from no page ${c.dim(`${g.dot} add <head>...</head> to it`)}`);
   }
-  const shell = prepareShell(withFonts ?? source, dev, assetNames);
+  const shell = prepareShell(withFonts ?? source, dev, assetNames, switches.assetOrigin);
+  // <Image> on this side writes the same urls the shell does
+  setAssetOrigin(switches.assetOrigin);
 
   // render mode: the public port is the go front's, this process binds
   // loopback and the api is the front's own loopback listener - written as
@@ -482,7 +487,7 @@ export async function serve({
     apiFor,
     sessionFor: (req) => sessionFrom(req, render),
     localsFor: (req) => localsFrom(req, render),
-    languageFor: languages ? (req, route) => pageLanguage(languages, req, route) : undefined,
+    languageFor: languages ? (req, route) => pageLanguage(languages, req, route, render) : undefined,
     translatorFor,
     countryFor: (req) => countryFrom(req, render),
     sharedRender: (req) => Boolean(render) && req.headers.get(SHARED_RENDER_HEADER) === "1",
@@ -587,11 +592,21 @@ export async function serve({
   // the page policies the front reads once per boot of this process: which
   // pages it may share, for how long, under which tags. An invalid opt-in is
   // named here, once, in the process that imports the page module
+  // under localePrefix "never" a page is in the language of its request: one
+  // copy for everybody would be one language for everybody
+  const perRequest = i18n?.localePrefix === "never" ? new Set<unknown>(routes) : null;
   const policyTable = isrPolicyTable(
     policyRoutes(routes, [...siteFiles.policies, ...cards.policies]),
     (line) => console.error(`  ${c.red(g.err)} ${line}`),
     (pattern) => pageMw?.guardsRoute(pattern) ?? false,
+    (route) =>
+      perRequest?.has(route) && !(Array.isArray(route.module.languages) && route.module.languages.length)
+        ? `i18n.ts chooses the language per request (localePrefix: "never") and the page keeps one copy for every language - export const languages = i18n.languages, to keep one per language`
+        : null,
   );
+  // what the front decides a request's language with, under "never"
+  const languageRules =
+    i18n?.localePrefix === "never" ? { languages: i18n.languages, defaultLanguage: i18n.defaultLanguage, cookie: i18n.cookie } : undefined;
 
   // hashed build outputs cache forever, compressible types are served from the
   // .gz/.br siblings `borgo build` emitted; dev has no siblings and serves
@@ -623,7 +638,7 @@ export async function serve({
     apiFor,
     sessionFor: (req) => sessionFrom(req, render),
     localsFor: (req) => localsFrom(req, render),
-    languageFor: languages ? (req, route) => pageLanguage(languages, req, route) : undefined,
+    languageFor: languages ? (req, route) => pageLanguage(languages, req, route, render) : undefined,
     translatorFor,
     countryFor: (req) => countryFrom(req, render),
     runLoader,
@@ -874,6 +889,7 @@ export async function serve({
           boot: bootStamp,
           routes: policyTable,
           redirects: redirects ?? [],
+          ...(languageRules ? { i18n: languageRules } : {}),
           ...(hosts ? { hosts } : {}),
           ...(trailingSlash ? { trailingSlash } : {}),
         });

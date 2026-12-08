@@ -224,7 +224,7 @@ func requireInternalKey(key string, next http.Handler) http.Handler {
 				r.RemoteAddr = peer
 			}
 		}
-		next.ServeHTTP(w, withStatedCountry(r))
+		next.ServeHTTP(w, withStatedLanguage(withStatedCountry(r)))
 	})
 }
 
@@ -276,6 +276,12 @@ type frontOptions struct {
 	devCh *devChannel
 	// BORGO_COUNTRY_HEADER and BORGO_GEOIP_DB; nil decides no country
 	country *countryConfig
+	// BORGO_CDN: a shared page says a cache further out may keep it
+	cdn bool
+	// BORGO_ASSET_ORIGIN, "" for the page's own
+	assetOrigin string
+	// the csp is borgo's own policy, not BORGO_CSP's
+	ownCSP bool
 }
 
 // front is the public handler: the api and the files in-process, the rest
@@ -299,6 +305,14 @@ type front struct {
 	guarded http.Handler
 	// the proxies whose X-Forwarded-Proto is believed, for the cache key
 	trusted []*net.IPNet
+	// api/middleware.go, asked whether it stands in front of a page a cdn
+	// would otherwise keep; nil when the app has none
+	app         *appMiddleware
+	cdn         bool
+	assetOrigin string
+	ownCSP      bool
+	// i18n.ts's rules when it chooses the language per request, else nil
+	languages func() *languageRules
 }
 
 // inProcess names what the api mux answers on the public port; /healthz
@@ -324,6 +338,7 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// handler reads it (found by the verifier of phase 7)
 	r.Header.Del(peerHeader)
 	r.Header.Del(countryHeader)
+	r.Header.Del(languageHeader)
 	if slashAlias(r) {
 		http.Error(w, "an encoded segment that steps up the path is refused", http.StatusBadRequest)
 		return
@@ -402,6 +417,13 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "an encoded slash in a page path is refused: a param cannot carry a slash, put it in the query", http.StatusBadRequest)
 			return
 		}
+	}
+	// the language, decided when asked for: by the app's middleware with
+	// borgo.Language, by the cache, by the hop that states it (language.go).
+	// Nothing to decide once the table is read and declares no rules, which
+	// is every app whose addresses carry their language: no memo is made
+	if f.languages != nil && (f.policies == nil || f.policies.current.Load() == nil || f.languages() != nil) {
+		r = withLanguage(r, f.languages)
 	}
 	f.guarded.ServeHTTP(w, r)
 }
@@ -513,6 +535,15 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 				r = markBypass(r)
 			} else {
 				r = withScheme(r, f.trusted)
+				// whether a cache further out may keep what the cache
+				// answers: never where the app's middleware stands in front,
+				// since that cache would answer without running it. Nor
+				// the loader data of a client navigation, which the cache
+				// here shares too: a cdn that leaves the query out of its
+				// key - Bunny's default - would answer a visit with json
+				if f.cdn && !r.URL.Query().Has("__borgo") {
+					r = withEdge(r, edgeFor(policy, f.app != nil && f.app.covers(cleaned), languageVariesOnCookie(r), f.assetOrigin, f.ownCSP))
+				}
 				switch f.isr.handle(w, r, policy) {
 				case isrServed:
 					return
@@ -526,6 +557,12 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 	r, ok := withEncodedLocals(w, r)
 	if !ok {
 		return
+	}
+	// where i18n.ts chooses the language per request, every page answered
+	// says so - not only a cached one - or a cache further out that honours
+	// Vary would hand one visitor's language to the next
+	if language := Language(r); language != "" {
+		sayLanguage(w.Header(), language, languageVariesOnCookie(r))
 	}
 	f.proxy.ServeHTTP(w, r)
 }
@@ -598,6 +635,11 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			if country := Country(pr.In); country != "" {
 				pr.Out.Header.Set(countryHeader, country)
 			}
+			// the language the front decided, the client's own spelling gone
+			pr.Out.Header.Del(languageHeader)
+			if language := Language(pr.In); language != "" {
+				pr.Out.Header.Set(languageHeader, language)
+			}
 			if data, ok := sessionData(pr.In); ok {
 				pr.Out.Header.Set(sessionHeader, base64.RawURLEncoding.EncodeToString(data))
 			}
@@ -615,6 +657,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			res.Header.Del(sessionHeader)
 			res.Header.Del(localsHeader)
 			res.Header.Del(countryHeader)
+			res.Header.Del(languageHeader)
 			// a proxied event stream ends with the server, like borgo.SSE's
 			// own: Shutdown waits for every active request, and this one is a
 			// ReverseProxy copy loop no latch reached, so with
@@ -666,10 +709,20 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 		FlushInterval: -1,
 		ErrorHandler:  renderUnavailable,
 	}
-	f := &front{api: api, ws: opts.ws, devCh: opts.devCh, assets: opts.assets, isr: opts.isr, policies: policies, proxy: proxy, health: health, ready: readyz(probe.reachability), metrics: metricsEndpoint, dev: opts.dev, csrf: opts.csrf, trusted: opts.trusted}
+	f := &front{api: api, ws: opts.ws, devCh: opts.devCh, assets: opts.assets, isr: opts.isr, policies: policies, proxy: proxy, health: health, ready: readyz(probe.reachability), metrics: metricsEndpoint, dev: opts.dev, csrf: opts.csrf, trusted: opts.trusted, app: opts.app, cdn: opts.cdn, assetOrigin: opts.assetOrigin, ownCSP: opts.ownCSP}
 	// api/middleware.go in front of everything the front does not answer
 	// itself; middleware.go says why each position is where it is
 	f.guarded = withAppMiddleware(opts.app, http.HandlerFunc(f.serveGuarded))
+	// read with the route table, which the first page request loads
+	f.languages = func() *languageRules {
+		if rules := rc.languages.load(); rules != nil {
+			return rules
+		}
+		if _, ok := policies.routes(); !ok {
+			return nil
+		}
+		return rc.languages.load()
+	}
 	// every read of the session in one request shares one check: session_check.go
 	h := withSessionOnce(f)
 	// on the whole public port, including the proxy's own refusals: by

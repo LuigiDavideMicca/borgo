@@ -224,6 +224,9 @@ type renderClient struct {
 	// the hosts and trailing slash of the last table read
 	mu   sync.Mutex
 	site siteRules
+	// i18n.ts's rules, when it chooses the language per request: read with
+	// the policy table, from the same answer (language.go)
+	languages liveLanguageRules
 }
 
 const policyFetchWait = 2 * time.Second
@@ -280,6 +283,7 @@ func (c *renderClient) policies() (string, []policyEntry, []redirectRule, error)
 		c.mu.Lock()
 		c.site = siteRules{hosts: parseHosts(raw), trailingSlash: parseTrailingSlash(raw)}
 		c.mu.Unlock()
+		c.languages.store(raw)
 	}
 	return boot, entries, redirects, err
 }

@@ -9,7 +9,8 @@ import { documentStream, gzipStream, pickEncoding } from "./compress";
 import { routeCsp, withCsp } from "./csp";
 import { CSRF_FIELD, csrfCookieValue } from "./index";
 import { CSRF_COOKIE } from "./internal";
-import { localizeHead, type I18nPayload } from "./i18n";
+import { ASSET_ORIGIN_META } from "./asset-origin";
+import { LANGUAGE_HEADER, localizeHead, type I18nPayload } from "./i18n";
 import { createTranslator, type Translate } from "./messages";
 import { withCsrf, withI18n, withIslandWatch } from "./internal";
 import {
@@ -156,16 +157,71 @@ export function cspSetting(value: string | undefined): string | false | null {
   return raw;
 }
 
+// an origin as both halves read it (originShape in cdn.go): a scheme, a host
+// of ascii letters, digits, dots and dashes or a bracketed ipv6 address, a
+// port, and at most a trailing slash. A grammar rather than new URL(), whose
+// reading of ports, case and international names is not go's
+const ORIGIN_SHAPE = /^(https?):\/\/([a-z0-9.-]+|\[[0-9a-f:.]+\])(?::([0-9]{1,5}))?\/?$/i;
+
+// an origin in its one spelling: lowercase, no default port, no slash
+export function parseOrigin(name: string, value: string): string {
+  const raw = envText(name, value) ?? "";
+  const m = ORIGIN_SHAPE.exec(raw);
+  if (!m || m[2]!.replace(/^[.-]+|[.-]+$/g, "") === "") {
+    throw new Error(
+      `borgo: ${name}: ${JSON.stringify(raw)} is not an origin (want a scheme and a host, https://cdn.example.com - no path, query or credentials)`,
+    );
+  }
+  const scheme = m[1]!.toLowerCase();
+  let host = m[2]!.toLowerCase();
+  if (m[3] !== undefined) {
+    const n = Number(m[3]);
+    if (n < 1 || n > 65535) throw new Error(`borgo: ${name}: ${JSON.stringify(raw)} has no usable port (want 1-65535)`);
+    if (!((scheme === "https" && n === 443) || (scheme === "http" && n === 80))) host += `:${n}`;
+  }
+  return `${scheme}://${host}`;
+}
+
+// BORGO_ASSET_ORIGIN: "" unset, and in dev, where the assets keep plain names
+// and are rebuilt behind the page. Read in dev all the same, so a value the
+// production server would refuse is refused there first
+export function assetOriginSetting(value: string | undefined, dev: boolean): string {
+  if (value === undefined || value === "") return "";
+  const origin = parseOrigin("BORGO_ASSET_ORIGIN", value);
+  return dev ? "" : origin;
+}
+
+// the asset origin in the four directives the build's files are fetched
+// under, in borgo's own policy alone (cspWithAssetOrigin in cdn.go)
+export function cspWithAssetOrigin(policy: string, origin: string): string {
+  if (!origin) return policy;
+  const moved = new Set(["script-src", "style-src", "font-src", "img-src"]);
+  return policy
+    .split(";")
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((d) => (moved.has(d.split(" ")[0]!.toLowerCase()) ? `${d} ${origin}` : d))
+    .join("; ");
+}
+
+// an operator's BORGO_CSP names the asset origin where it says {asset-origin};
+// with none, the placeholder goes with the space before it (fillAssetOrigin in security.go)
+export function fillAssetOrigin(policy: string, origin: string): string {
+  return origin ? policy.replaceAll("{asset-origin}", origin) : policy.replaceAll(" {asset-origin}", "").replaceAll("{asset-origin}", "");
+}
+
 export function createSecurity(
   dev: boolean,
-  env: { headers?: string; csp?: string } = {},
+  env: { headers?: string; csp?: string; assetOrigin?: string } = {},
 ): Security | null {
   // fails towards on: unset and empty keep the headers, unreadable refuses
   if (envBool("BORGO_SECURITY_HEADERS", env.headers, "every header on") === false) return null;
   const csp = cspSetting(env.csp);
   const enabled = csp !== false;
   const template =
-    typeof csp === "string" ? csp : CSP_DEFAULT + (dev ? " 'unsafe-inline'" : "{nonce}");
+    typeof csp === "string"
+      ? fillAssetOrigin(csp, env.assetOrigin ?? "")
+      : cspWithAssetOrigin(CSP_DEFAULT, env.assetOrigin ?? "") + (dev ? " 'unsafe-inline'" : "{nonce}");
   const withoutNonce = template.replaceAll("{nonce}", "");
   return {
     needsNonce: enabled && template.includes("{nonce}"),
@@ -459,6 +515,8 @@ export type Switches = {
   render: boolean;
   internalKey: string;
   renderPort: number;
+  // BORGO_ASSET_ORIGIN: where the shell and <Image> point /assets; "" for the page's own
+  assetOrigin: string;
 };
 
 // the header both processes put the boot key in, and the one the front
@@ -503,7 +561,9 @@ export function forwardedClient(req: Request, render: boolean): Record<string, s
   const out: Record<string, string> = {};
   // and the id the front gave the request: a loader's api call is part of
   // the same request, and its log lines say so
-  for (const name of [PEER_HEADER, COUNTRY_HEADER, "X-Forwarded-For", "X-Forwarded-Proto", "X-Request-Id"]) {
+  // the language the front decided too, under localePrefix "never": a handler
+  // a loader calls reads its page's with borgo.Language
+  for (const name of [PEER_HEADER, COUNTRY_HEADER, LANGUAGE_HEADER, "X-Forwarded-For", "X-Forwarded-Proto", "X-Request-Id"]) {
     const value = req.headers.get(name);
     if (value) out[name] = value;
   }
@@ -649,9 +709,11 @@ export function resolveSwitches(
   env: Record<string, string | undefined>,
   dev: boolean = devMode(env),
 ): Switches {
+  const assetOrigin = assetOriginSetting(env.BORGO_ASSET_ORIGIN, dev);
   return {
     dev,
-    security: createSecurity(dev, { headers: env.BORGO_SECURITY_HEADERS, csp: env.BORGO_CSP }),
+    assetOrigin,
+    security: createSecurity(dev, { headers: env.BORGO_SECURITY_HEADERS, csp: env.BORGO_CSP, assetOrigin }),
     csrfEnforced: csrfEnabled(dev, env),
     csrfCookieAttrs: `Path=/; SameSite=Lax${sessionSecure(env) ? "; Secure" : ""}`,
     reloading: reloadBanner(env),
@@ -1100,8 +1162,21 @@ const shellLang = (start: string): string => {
   return lang ? `;window.__BORGO_LANG__=${scriptJson(lang)}` : "";
 };
 
-export function prepareShell(source: string, dev: boolean, names: AssetNames = {}): ShellParts {
-  let shell = resolveAssetUrls(source, names);
+// the build's files under another origin: every src and href of the shell
+// that names /assets - the client entry, the stylesheet, the fonts and their
+// preloads - and a meta tag that tells <Image> in the browser the same
+export function withAssetOrigin(shell: string, origin: string): string {
+  if (!origin) return shell;
+  const moved = shell.replace(/(\s(?:src|href)\s*=\s*["'])\/assets\//gi, `$1${origin}/assets/`);
+  const at = moved.indexOf("</head>");
+  if (at === -1) return moved;
+  return `${moved.slice(0, at)}<meta name="${ASSET_ORIGIN_META}" content="${origin}">${moved.slice(at)}`;
+}
+
+export function prepareShell(source: string, dev: boolean, names: AssetNames = {}, assetOrigin = ""): ShellParts {
+  const origin = dev ? "" : assetOrigin;
+  let shell = withAssetOrigin(resolveAssetUrls(source, names), origin);
+  const assets = `${origin}/assets/`;
   // the refresh prelude must finish before any app chunk evaluates, and
   // module scripts in document order are the one sequencing the chunk graph
   // cannot reshuffle: injected ahead of the client tag, dev only
@@ -1128,7 +1203,7 @@ export function prepareShell(source: string, dev: boolean, names: AssetNames = {
   // name the shell now carries
   const clientSrc = escapeRe(names["client.js"] ?? "client.js");
   const clientScriptRe = new RegExp(
-    `[ \\t]*<script\\b[^>]*src="/assets/${clientSrc}"[^>]*></script>\\r?\\n?`,
+    `[ \\t]*<script\\b[^>]*src="${escapeRe(assets)}${clientSrc}"[^>]*></script>\\r?\\n?`,
   );
   const islandsSrc = names["islands-client.js"] ?? "islands-client.js";
   const zeroJsTail = (islands: boolean) =>
@@ -1136,7 +1211,7 @@ export function prepareShell(source: string, dev: boolean, names: AssetNames = {
       .replace(PROPS_SLOT, dev ? DEV_INLINE_CLIENT : "")
       .replace(
         clientScriptRe,
-        islands ? `<script${NONCE_SLOT} type="module" src="/assets/${islandsSrc}"></script>` : "",
+        islands ? `<script${NONCE_SLOT} type="module" src="${assets}${islandsSrc}"></script>` : "",
       );
   return {
     start,

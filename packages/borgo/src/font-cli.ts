@@ -28,6 +28,8 @@ import {
 export type AddOptions = {
   family: string;
   weights?: number[] | "variable";
+  // static files a social card draws the family with, one per weight
+  cardWeights?: number[];
   styles?: FontStyle[];
   subsets?: string[];
   preload: boolean;
@@ -46,7 +48,7 @@ export type FontArgv =
   | { ok: false; reason: string };
 
 export const FONT_USAGE = [
-  "borgo font add <family> [--weights 400,700|variable] [--styles normal,italic]",
+  "borgo font add <family> [--weights 400,700|variable] [--card-weights 400,700] [--styles normal,italic]",
   "                        [--subsets latin,latin-ext] [--preload] [--variable --font-sans]",
   "                        [--name sans] [--dir fonts] [--force]",
   "borgo font search <query>",
@@ -54,7 +56,7 @@ export const FONT_USAGE = [
   "borgo font remove <family> [--keep-files]",
 ];
 
-const VALUED = ["--weights", "--styles", "--subsets", "--variable", "--dir", "--name"] as const;
+const VALUED = ["--weights", "--card-weights", "--styles", "--subsets", "--variable", "--dir", "--name"] as const;
 const SWITCHES: Record<string, readonly string[]> = { add: ["--preload", "--force"], remove: ["--keep-files"], search: [], list: [] };
 // read off the whole argv by cli.ts, legal after any command
 const GLOBAL = new Set(["--tailwind", "--debug"]);
@@ -109,6 +111,14 @@ export function parseFontArgv(argv: readonly string[]): FontArgv {
       options.weights = [...new Set(parts.map(Number))].sort((a, b) => a - b);
     }
   }
+  const cardWeights = values.get("--card-weights");
+  if (cardWeights !== undefined) {
+    const parts = list(cardWeights);
+    if (!parts.length || parts.some((w) => !/^[1-9][0-9]{0,3}$/.test(w) || Number(w) > 1000)) {
+      return { ok: false, reason: "--card-weights is a list like 400,700: the weights a social card draws the family at" };
+    }
+    options.cardWeights = [...new Set(parts.map(Number))].sort((a, b) => a - b);
+  }
   const styles = values.get("--styles");
   if (styles !== undefined) {
     const parts = list(styles);
@@ -150,7 +160,8 @@ export function fontDirRefusal(dir: string): string | null {
   return null;
 }
 
-export type PlannedFile = { path: string; url: string; weight: number | string; style: FontStyle; subset: string; unicodeRange?: string; preload: boolean };
+// card: a static file a social card draws with; "only" when src does not name it too
+export type PlannedFile = { path: string; url: string; weight: number | string; style: FontStyle; subset: string; unicodeRange?: string; preload: boolean; card?: "also" | "only" };
 
 export type AddPlan = {
   font: CatalogueFont;
@@ -223,10 +234,35 @@ export async function planAdd(options: AddOptions, font: CatalogueFont, origins:
     }
   }
 
+  // the card's static files: @fontsource/<id>, one per weight, style and
+  // subset, the same file as src's where src is static at that weight
+  if (options.cardWeights) {
+    has("card weight", options.cardWeights.map(String), font.weights.map(String));
+    if (!font.version) throw new FontSourceError(`${font.family} has no static files on Fontsource for a card to draw with`);
+    const staticPkg = packageOf(font.id, false);
+    for (const subset of subsets) {
+      for (const style of styles) {
+        for (const w of options.cardWeights) {
+          const name = `${font.id}-${subset}-${w}-${style}.woff2`;
+          const path = `${folder}/${name}`;
+          const same = files.find((f) => f.path === path);
+          if (same) {
+            same.card = "also";
+            continue;
+          }
+          const refusal = fontSourceRefusal(path);
+          if (refusal) throw new FontSourceError(`${path} ${refusal}`);
+          files.push({ path, url: fileUrl(origins, staticPkg, font.version, name), weight: w, style, subset, preload: false, card: "only" });
+        }
+      }
+    }
+  }
+
+  const cardFiles = files.filter((f) => f.card);
   const declaration: FontDeclaration = {
     family: font.family,
     ...(options.variable ? { variable: options.variable } : {}),
-    src: files.map((f): FontSource => ({
+    src: files.filter((f) => f.card !== "only").map((f): FontSource => ({
       path: f.path,
       weight: f.weight,
       ...(f.style !== "normal" ? { style: f.style } : {}),
@@ -234,6 +270,7 @@ export async function planAdd(options: AddOptions, font: CatalogueFont, origins:
       ...(f.preload ? { preload: true } : {}),
     })),
     fallback: FALLBACK_OF[font.category] ?? ["sans-serif"],
+    ...(cardFiles.length ? { card: cardFiles.map((f) => ({ path: f.path, weight: Number(f.weight), ...(f.style !== "normal" ? { style: f.style } : {}) })) } : {}),
   };
   try {
     checkFont(declaration);
@@ -606,13 +643,16 @@ export async function fontSearch(query: string, origins = fontOrigins()): Promis
   return { matches: rankFonts(await fetchCatalogue(origins), query) };
 }
 
+// every file a declaration names: its src, and the files its card draws with
+const filesOf = (d: FontDeclaration): Array<{ path: string }> => [...d.src, ...(d.card ?? []).filter((c) => !d.src.some((s) => s.path === c.path))];
+
 export type ListedFont = { family: string; variable: string; files: { path: string; size: number | null }[]; licences: string[] };
 
 export async function fontList(root = process.cwd()): Promise<ListedFont[] | null> {
   const declarations = await readFonts(root);
   if (!declarations) return null;
   return declarations.map((d) => {
-    const files = d.src.map((s) => {
+    const files = filesOf(d).map((s) => {
       const refusal = fontSourceRefusal(s.path);
       let bytes: number | null = null;
       if (!refusal) {
@@ -624,7 +664,7 @@ export async function fontList(root = process.cwd()): Promise<ListedFont[] | nul
       }
       return { path: s.path, size: bytes };
     });
-    const dirs = [...new Set(d.src.map((s) => dirname(s.path)))];
+    const dirs = [...new Set(filesOf(d).map((s) => dirname(s.path)))];
     const licences = dirs.flatMap((dir) => {
       try {
         return readdirSync(join(root, dir))
@@ -675,12 +715,12 @@ export async function fontRemove(family: string, keepFiles: boolean, root = proc
   }
 
   // the files as the build reads them; a file another family names, in any spelling or through a link, stays
-  const others = new Set(rest.flatMap((d) => d.src.flatMap((s) => [s.path.toLowerCase(), realOf(join(root, s.path))])));
+  const others = new Set(rest.flatMap((d) => filesOf(d).flatMap((s) => [s.path.toLowerCase(), realOf(join(root, s.path))])));
   others.delete("");
   const doomed: string[] = [];
   const kept: string[] = [];
   if (!keepFiles) {
-    for (const path of new Set(gone.flatMap((d) => d.src.map((s) => s.path)))) {
+    for (const path of new Set(gone.flatMap((d) => filesOf(d).map((s) => s.path)))) {
       const full = join(root, path);
       if (fontSourceRefusal(path) || others.has(path.toLowerCase()) || (existsSync(full) && (others.has(realOf(full)) || !insideApp(root, full)))) kept.push(path);
       else if (existsSync(full)) {
@@ -771,7 +811,8 @@ function printAdd(result: AddResult) {
   out(`${c.bold(plan.font.family)} ${c.dim(`${plan.version} ${g.dot} ${plan.font.category} ${g.dot} ${plan.font.license} ${g.dot} ${plan.pkg}`)}`);
   out();
   for (const { file, bytes } of written) {
-    const note = [plan.variable ? `${String(file.weight).replace(" ", "-")} variable` : String(file.weight), file.style, file.subset, file.preload ? "preload" : ""].filter(Boolean).join(" ");
+    const weight = plan.variable && file.card !== "only" ? `${String(file.weight).replace(" ", "-")} variable` : String(file.weight);
+    const note = [weight, file.style, file.subset, file.preload ? "preload" : "", file.card ? "card" : ""].filter(Boolean).join(" ");
     out(`${c.sage(g.ok)} ${file.path.padEnd(width)}${size(bytes.length).padStart(9)}  ${c.dim(note)}`);
   }
   out(`${c.sage(g.ok)} ${plan.licencePath.padEnd(width)}${size(Buffer.byteLength(licence)).padStart(9)}  ${c.dim(`${plan.font.license}, keep it beside the files`)}`);

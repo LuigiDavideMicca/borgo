@@ -29,6 +29,17 @@ export const isLocalized = (file: string) => file.startsWith(`${LOCALIZED_DIR}/`
 // lands on another page's address: refused here, by name, before a route
 // table exists to hide them in
 export function localizeRoutes(pages: PageFile[], i18n: I18n): LocalizedRoute[] {
+  // no address is in a language: a page of pages/[lang]/ would be one per
+  // language at an address the language is chosen in by the request, twice
+  if (i18n.localePrefix === "never") {
+    const prefixed = pages.find((p) => isLocalized(p.file));
+    if (prefixed) {
+      throw new Error(
+        `i18n.ts: localePrefix is "never", and pages/${prefixed.file} is a page of pages/${LOCALIZED_DIR}/ - no address names a language here, each request is in the one chosen for it: move the page out of pages/${LOCALIZED_DIR}/`,
+      );
+    }
+    return pages;
+  }
   const localized = pages
     .filter((p) => isLocalized(p.file))
     .map((p) => ({ file: p.file, inner: filePathToPattern(innerFile(p.file)) }))

@@ -158,9 +158,9 @@ func requestHost(hostport string) string {
 	return strings.TrimSuffix(strings.ToLower(host), ".")
 }
 
-// loopbackHost: what a health check, a local run and a test speak. Never
+// loopbackName: what a health check, a local run and a test speak. Never
 // sent to the canonical name, which would put a local run on the live site
-func loopbackHost(host string) bool {
+func loopbackName(host string) bool {
 	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
 		return true
 	}
@@ -182,7 +182,7 @@ func (t *hostTable) lookup(hostport string) (hostRule, bool) {
 			return r, true
 		}
 	}
-	if t.canonical != nil && host != t.canonicalHost && !loopbackHost(host) {
+	if t.canonical != nil && host != t.canonicalHost && !loopbackName(host) {
 		return *t.canonical, true
 	}
 	return hostRule{}, false
