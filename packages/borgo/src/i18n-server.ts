@@ -15,6 +15,8 @@ export type I18nRuntime = {
   missing?: (key: string, why: string) => void;
   // the <link rel="alternate"> of feeds.ts's feeds in each language
   feeds?: Record<string, Array<Record<string, string>>>;
+  // BORGO_ORIGIN, what the alternates are written under when i18n.ts names no origin
+  origin?: string;
 };
 
 // messages/<lang>.json for every language i18n.ts names. A file that is not
@@ -44,12 +46,13 @@ export function readMessages(dir: string, languages: readonly string[], warn: (l
 
 export function i18nRuntime(
   config: I18n,
-  { dir = "messages", dev = false, feeds }: { dir?: string; dev?: boolean; feeds?: Record<string, Array<Record<string, string>>> } = {},
+  { dir = "messages", dev = false, feeds, origin }: { dir?: string; dev?: boolean; feeds?: Record<string, Array<Record<string, string>>>; origin?: string | null } = {},
 ): I18nRuntime {
   const said = new Set<string>();
   return {
     config,
     ...(feeds ? { feeds } : {}),
+    ...(origin ? { origin } : {}),
     messages: readMessages(dir, config.languages),
     versions: new Map(),
     missing: dev
@@ -128,7 +131,7 @@ export function pagePayload(
     lang,
     version,
     ...(held === version ? {} : { messages }),
-    ...(route.i18n ? { alternates: routeAlternates(runtime.config, route.i18n, params), origin: runtime.config.origin } : {}),
+    ...(route.i18n ? { alternates: routeAlternates(runtime.config, route.i18n, params), origin: runtime.config.origin || runtime.origin || "" } : {}),
     ...(runtime.feeds?.[lang]?.length ? { feeds: runtime.feeds[lang] } : {}),
   };
 }

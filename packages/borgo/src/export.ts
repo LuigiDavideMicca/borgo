@@ -10,7 +10,7 @@ import { CSRF_FIELD } from "./index";
 import { CSRF_COOKIE } from "./internal";
 import { resolvePageMiddleware, type PageGuard } from "./page-middleware";
 import { staticHostRedirects, type CompiledRedirect } from "./redirects";
-import { ROBOTS_PATH, SITEMAP_PART_PATTERN, SITEMAP_PATH, siteFilePaths, siteFileRoutes, siteOrigin, sitemapUrls, type SiteFiles } from "./metadata-routes";
+import { ROBOTS_PATH, SITEMAP_PART_PATTERN, SITEMAP_PATH, runtimeOrigin, siteFilePaths, siteFileRoutes, siteOrigin, sitemapUrls, type SiteFiles } from "./metadata-routes";
 import { encodePath, sitemapFiles } from "./metadata-xml";
 import type { Feeds } from "./feeds";
 import type { I18n } from "./i18n";
@@ -422,7 +422,7 @@ export async function writeSiteFiles(
     if (path === SITEMAP_PART_PATTERN) continue;
     if (path === SITEMAP_PATH) {
       const sitemap = files.sitemap!;
-      const origin = siteOrigin(sitemap.origin, files.i18n)!;
+      const origin = siteOrigin(sitemap.origin, files.i18n, files.origin)!;
       const ours = (href: string) => href === origin || href.startsWith(origin + "/");
       const here = (href: string) => exported.has(href.slice(origin.length) || "/");
       const listed = sitemapUrls(files, sitemap.entries ? await sitemap.entries(context) : []);
@@ -642,7 +642,6 @@ export async function exportSite(): Promise<number> {
       return new Error(residueMessage(residue));
     };
     for (const { path, route } of pages) {
-      const zeroJs = route.module.hydrate === false && !route.islands;
       const target = join(stageDir, outputPath(path));
       try {
         const res = await fetch(`${renderBase}${path}`, { headers: renderHeaders, redirect: "manual" });
@@ -653,6 +652,8 @@ export async function exportSite(): Promise<number> {
         mkdirSync(dirname(target), { recursive: true });
         await Bun.write(target, html);
         written++;
+        // what the render drew decides: an island anywhere in the page ships the islands entry
+        const zeroJs = route.module.hydrate === false && !/<script\b[^>]*src="\/assets\/islands-client/.test(html);
         const rel = join(outDir, outputPath(path)).replaceAll("\\", "/");
         const note = zeroJs ? ` ${g.dot} zero js` : "";
         console.log(`  ${c.sage(g.ok)} ${path.padEnd(16)} ${c.dim(`${g.arrow} ${rel}${note}`)}`);
@@ -715,7 +716,7 @@ export async function exportSite(): Promise<number> {
         return guard ? guardedPageReason(guard) : null;
       };
       try {
-        const site = await writeSiteFiles(stageDir, { routes, i18n, sitemap, robots, feeds, redirects }, { api, apiUrl }, exported, (path) => mwWord(path) ?? goWord(path));
+        const site = await writeSiteFiles(stageDir, { routes, i18n, sitemap, robots, feeds, redirects, origin: runtimeOrigin() }, { api, apiUrl }, exported, (path) => mwWord(path) ?? goWord(path));
         skipped.push(...site.skipped);
         for (const { path, note } of site.written) {
           console.log(`  ${c.sage(g.ok)} ${path.padEnd(16)} ${c.dim(`${g.arrow} ${outDir}${path} ${g.dot} ${note}`)}`);

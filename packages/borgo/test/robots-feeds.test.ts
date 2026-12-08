@@ -273,7 +273,7 @@ describe("a feed per language", () => {
     expect(shell).toBe('<link rel="alternate" type="application/rss+xml" title="&quot;&gt;&lt;script&gt;x&lt;/script&gt;" href="https://example.com/feed.xml">');
   });
 
-  test("/[lang]/ without i18n.ts, an address two feeds share, or no origin fail the build", () => {
+  test("/[lang]/ without i18n.ts or an address two feeds share fail the build", () => {
     const none = () => false;
     expect(() => refuseSiteFileConflicts({ routes, feeds: defineFeeds({ origin: "https://example.com", feeds: [feed({ path: "/[lang]/feed.xml" })] }) }, none, none)).toThrow(
       "there is no i18n.ts to name them",
@@ -281,7 +281,8 @@ describe("a feed per language", () => {
     expect(() => refuseSiteFileConflicts({ routes, i18n, feeds: defineFeeds({ feeds: [feed({ path: "/[lang]/feed.xml" }), feed({ path: "/it/feed.xml" })] }) }, none, none)).toThrow(
       "/it/feed.xml is the address of two feeds",
     );
-    expect(() => refuseSiteFileConflicts({ routes, feeds: defineFeeds({ feeds: [feed()] }) }, none, none)).toThrow("feeds.ts: no origin");
+    // no origin is the boot's to refuse: BORGO_ORIGIN may give it there
+    expect(() => refuseSiteFileConflicts({ routes, feeds: defineFeeds({ feeds: [feed()] }) }, none, none)).not.toThrow();
     expect(() => refuseSiteFileConflicts({ routes: [{ pattern: "/feed.xml" }], feeds: defineFeeds({ origin: "https://example.com", feeds: [feed()] }) }, none, none)).toThrow(
       "/feed.xml is also the address of a page",
     );
