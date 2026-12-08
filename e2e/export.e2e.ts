@@ -219,6 +219,21 @@ test("sitemap.xml, robots.txt and the feeds ship as files, the sitemap naming on
   expect(parseXml(readFileSync(join(siteDir, "changes.xml"), "utf8")).name).toBe("feed");
 });
 
+test("the posts of content.ts export as pages, with their pictures, search index and feed", () => {
+  expect(existsSync(join(siteDir, "it", "blog", "second", "index.html"))).toBe(false);
+  const post = readFileSync(join(siteDir, "en", "blog", "hello", "index.html"), "utf8");
+  expect(post).toContain('<a href="/en/blog/second#the-end">last part</a>');
+  for (const url of new Set([...post.matchAll(/\/assets\/mark-\d+-[a-z0-9]{8}\.(avif|webp|png)/g)].map((m) => m[0]))) {
+    expect(existsSync(join(siteDir, url.slice(1))), url).toBe(true);
+  }
+  const list = readFileSync(join(siteDir, "it", "blog", "index.html"), "utf8");
+  const search = list.match(/data-search="(\/assets\/search-blog-it-[a-z0-9]{8}\.json)"/)![1]!;
+  expect(JSON.parse(readFileSync(join(siteDir, search.slice(1)), "utf8"))[0]).toMatchObject({ url: "/it/blog/hello", title: "Ciao dal blog" });
+  const locs = children(parseXml(readFileSync(join(siteDir, "sitemap.xml"), "utf8")), "url").map((u) => child(u, "loc")!.text);
+  expect(locs).toContain("https://example.com/it/blog/hello");
+  expect(readFileSync(join(siteDir, "en", "blog", "feed.xml"), "utf8")).toContain("<title>A second post</title>");
+});
+
 test("the fonts of fonts.ts ship with the export, and an exported page renders in them", async ({ page }) => {
   for (const file of ["exp-static/index.html", "exp-data/index.html", "404.html"]) {
     const html = readFileSync(join(siteDir, file), "utf8");

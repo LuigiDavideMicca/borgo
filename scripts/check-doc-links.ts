@@ -156,7 +156,7 @@ if (snippets.length) {
   writeFileSync(
     join(scratch, "tsconfig.json"),
     JSON.stringify(
-      { extends: "../tsconfig.json", include: ["./**/*", "../.borgo/api-types.d.ts", "../ws-events.d.ts"] },
+      { extends: "../tsconfig.json", include: ["./**/*", "../.borgo/api-types.d.ts", "../ws-events.d.ts", "../content.ts"] },
       null,
       2,
     ),

@@ -246,10 +246,9 @@ func TestStaticServesVouchedOutputsFromMemory(t *testing.T) {
 	if info == nil || info.identity.data == nil {
 		t.Fatal("a vouched output was not taken into memory")
 	}
-	if style := ix.lookup("/assets/style.css"); style == nil || style.identity.data != nil {
-		t.Error("an unvouched file was taken into memory")
-	}
-	if sw := ix.lookup("/sw.js"); sw == nil || sw.identity.data != nil || sw.identity.pinnedOK {
+	// since 1.4 a file the build did not write is held too, and still not
+	// pinned: TestStaticHoldsWhatTheBuildDidNotWrite
+	if sw := ix.lookup("/sw.js"); sw == nil || sw.identity.pinnedOK {
 		t.Error("a service worker was vouched for")
 	}
 }
