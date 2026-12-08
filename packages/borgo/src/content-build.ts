@@ -188,7 +188,7 @@ type Frontmatter = { data: Record<string, unknown>; body: string; bodyLine: numb
 
 // --- at the top, closed by --- or ..., YAML between. Lines count from 1
 export function splitFrontmatter(source: string, file: string): Frontmatter {
-  const text = source.replace(/^﻿/, "").replace(/\r\n?/g, "\n");
+  const text = source.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
   const keyLines = new Map<string, number>();
   if (!/^---[ \t]*\n/.test(text)) return { data: {}, body: text, bodyLine: 1, keyLines };
   const lines = text.split("\n");
@@ -359,7 +359,7 @@ function decodedUrl(value: string): string {
     .replace(/&colon;/gi, ":")
     .replace(/&tab;|&newline;/gi, "")
     .replace(/&amp;/gi, "&")
-    .replace(/[\u0000- \u007f-\u009f]/g, "");
+    .replace(/[\x00-\x20\x7f-\x9f]/g, "");
 }
 
 // an address a document may carry: relative, or of a scheme that loads no code

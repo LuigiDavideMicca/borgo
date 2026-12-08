@@ -112,6 +112,7 @@ export default function Post({ title, date, html, toc }: Props) {
 | `content.getEntry(name, slug, { lang? })` | One entry, or `undefined`. |
 | `content.searchIndex(name, { lang? })` | The address of the collection's search index, `/assets/search-blog-en-<hash>.json`. |
 | `content.sitemap(name)` | The collection's addresses as [sitemap entries](#the-sitemap-and-a-feed). |
+| `content.llms(name, { lang? })` | The collection's entries as [`llms.txt` links](#the-sitemap-and-a-feed): title, address, excerpt and Markdown. |
 | `content.feed(name, { lang?, limit?, origin? })` | The collection's entries as [feed items](#the-sitemap-and-a-feed), newest first. |
 
 An entry is:
@@ -248,7 +249,20 @@ export const feeds = defineFeeds({
 
 `content.sitemap` lists each entry's address, once per slug with its languages under `languages: true` (the address written without the language, as the sitemap wants it, which needs a `url` pattern rather than a function), its `lastModified` the `updated` or the `date` of the frontmatter when there is one. `content.feed` gives `{ title, url, date, updated?, summary, content }` per entry, newest first: `date` and `updated` from the frontmatter - an entry without a `date` makes the feed a `500` with the file named - `summary` the excerpt and `content` the HTML. A reader has no page to resolve a path against, so `origin` - `content.feed("blog", { lang, origin: "https://example.com" })` - writes every `href`, `src` and `srcset` of the HTML that is a path of the site under it; without it they stay paths.
 
-An `llms.txt` reads the same entries: `entry.markdown` is the source of each, without its frontmatter.
+And [`llms.ts`](sitemaps-and-feeds.md#llmstxt), the index a language model reads:
+
+```ts
+// llms.ts
+import { content, defineLlms } from "borgo-framework";
+
+export const llms = defineLlms({
+  title: "The blog",
+  sections: () => [{ title: "Posts", links: content.llms("blog", { lang: "en" }) }],
+  full: true,
+});
+```
+
+`content.llms` gives a link per entry, in the collection's order: its title and its address, its excerpt as the description, and its Markdown - HTML comments taken out - as the text `/llms-full.txt` carries.
 
 ## What the build does
 

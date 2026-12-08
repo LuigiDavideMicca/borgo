@@ -6,6 +6,7 @@
 // pages import "borgo-framework" into the client bundle, and `content` is
 // reached only from loaders, which the client bundle drops.
 import type { FeedItem } from "./feeds";
+import type { LlmsLink } from "./llms";
 // declared in index.ts, where an app's declaration merging reaches it
 import type { ContentCollections } from "./index";
 import type { SitemapEntry } from "./sitemap";
@@ -244,6 +245,23 @@ export const content = {
       out.push({ path, ...(languages ? { languages } : {}), ...(lastModified ? { lastModified } : {}) });
     }
     return out;
+  },
+  // llms.ts: sections: [{ title: "Docs", links: content.llms("docs") }]. A
+  // link per entry, in the collection's order: its title, its address, its
+  // excerpt, and its Markdown for /llms-full.txt, HTML comments taken out
+  llms(name: Known, query?: ContentQuery): LlmsLink[] {
+    const c = collection(name);
+    if (!c.url) throw new Error(`content: ${JSON.stringify(name)} has no url in content.ts, so its entries have no address for llms.txt`);
+    const line = (text: string) => text.replace(/[\s\x00-\x1f\x7f]+/g, " ").trim();
+    return inLanguage(c.entries, query).map((entry) => {
+      const description = line(entry.excerpt);
+      return {
+        title: line(entry.title),
+        url: entry.url!,
+        ...(description ? { description } : {}),
+        content: entry.markdown.replace(/<!--[\s\S]*?(?:-->|$)/g, "").trim(),
+      };
+    });
   },
   // feeds.ts: items: ({ lang }) => content.feed("blog", { lang }). Newest
   // first, from the date of the frontmatter, which every entry needs

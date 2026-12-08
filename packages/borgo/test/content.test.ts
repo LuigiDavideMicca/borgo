@@ -405,7 +405,7 @@ describe("content, read by a loader", () => {
     const root = app({
       "content/blog/en/a.md": "---\ntitle: A\ndate: 2026-01-01\n---\nOne.\n",
       "content/blog/en/b.md": "---\ntitle: B\ndate: 2026-03-01\nupdated: 2026-03-02\n---\nTwo.\n",
-      "content/blog/it/a.md": "---\ntitle: A it\ndate: 2026-01-01\n---\nUno.\n",
+      "content/blog/it/a.md": "---\ntitle: A it\ndate: 2026-01-01\n---\nUno.\n\n<!-- a note for the author -->\n",
     });
     const result = await compile(root, { collections: { blog: { dir: "content/blog", url: "/blog/[slug]", languages: true, search: true } } }, { i18n });
     mkdirSync(join(root, ".borgo"));
@@ -426,6 +426,7 @@ describe("content, read by a loader", () => {
     ]);
     expect(() => content.getCollection("nope")).toThrow('content: no collection "nope" in content.ts - it has "blog"');
     expect(content.feed("blog", { lang: "en", limit: 1, origin: "https://example.com/" })).toHaveLength(1);
+    expect(content.llms("blog", { lang: "it" })).toEqual([{ title: "A it", url: "/it/blog/a", description: "Uno.", content: "Uno." }]);
     expect(() => content.feed("blog", { origin: "example.com" })).toThrow("content.feed: origin");
   });
 
