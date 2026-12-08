@@ -715,7 +715,8 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			}
 			return nil
 		},
-		Transport: transport,
+		// a head the render service would not read is refused here: render_head.go
+		Transport: headLimited{transport},
 		// the buffer a response body is copied through: without a pool
 		// ReverseProxy makes one of 32 KiB for every proxied response
 		BufferPool: proxyCopyBuffers,
