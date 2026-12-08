@@ -1,6 +1,6 @@
 import { AUTHOR, AUTHOR_SITE, REPO, seo } from "@/lib/site";
 
-const WORDS = "What borgo.luigimicca.com keeps about a visit: no cookies for reading, no analytics script, and an access log with shortened IP addresses, kept for about a month.";
+const WORDS = "What borgo.luigimicca.com keeps about a visit: no cookie while you read, a visit count that stores no IP address, and an access log with shortened IP addresses, kept for about a month.";
 
 export const head = () => seo("/privacy", "Privacy", WORDS);
 export const hydrate = false;
@@ -26,8 +26,8 @@ export default function Privacy() {
             own forms from forged ones. It says nothing about you, is not written to the log, and is deleted when you close the browser.
           </li>
           <li>
-            <strong>No analytics script, and nothing from anybody else.</strong> Every file a page loads comes from this server: no fonts, scripts, images or
-            trackers from a third party. The site's Content-Security-Policy does not allow them.
+            <strong>Nothing from anyone else.</strong> Every file a page loads comes from this server, the visit counter included: no fonts, scripts,
+            images or trackers from a third party. The site's Content-Security-Policy would block them.
           </li>
           <li>
             <strong>No account, no newsletter, no form whose answers are kept.</strong>
@@ -36,6 +36,13 @@ export default function Privacy() {
 
         <h2>What it does keep</h2>
         <ul>
+          <li>
+            <strong>A count of visits.</strong> On each page, a small script sends one request to <code>/_u/api/send</code> at this same address, where
+            Umami, running on this same server, records it: the page, the page you came from, your browser, operating system and screen size, your
+            language, and your country, which the server works out from your IP address. Umami sets no cookie and stores no IP address. It tells visits
+            apart by a value derived from your address and browser; that value is never stored and cannot be turned back into either. What it keeps are
+            counts, which only the site's owner reads. Blocking <code>/_u/script.js</code> stops the counting and nothing else.
+          </li>
           <li>
             <strong>An access log, for about a month.</strong> The server in front of the site writes one line per request: the time, the method and the
             address asked for, the answer's status, size and duration, the headers of the answer, and the headers the browser sent, such as its user-agent,
