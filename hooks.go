@@ -1,6 +1,8 @@
 package borgo
 
 import (
+	"context"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -40,15 +42,75 @@ func clientKey(address string) string {
 // The count is this process's own: with more than one instance behind a
 // balancer each keeps its own, and the limit a client meets is the sum.
 // Each call to Limit is its own book: two routes wrapped by one value share
-// a count, two calls do not.
+// a count, two calls do not. LimitWith with a Store keeps the count where
+// every instance reads it.
 func Limit(most int, per time.Duration, key func(*http.Request) string) func(http.HandlerFunc) http.HandlerFunc {
 	if most <= 0 || per <= 0 {
 		panic("borgo.Limit: a limit is a positive count in a positive duration")
 	}
+	return LimitWith(LimitOptions{Most: most, Per: per, Key: key})
+}
+
+// LimitStore keeps the counts of a limit. Take counts one for key in a
+// window of per that begins with the key's first count, and reports how
+// long the caller must wait when the key had already been counted most
+// times in the window it is in - zero when the request may go on. The check
+// and the count are one step: two callers cannot both take the last one.
+//
+// NewMemoryLimitStore is this process's memory; package
+// github.com/LuigiDavideMicca/borgo/limitpg is a table in Postgres, which
+// every instance on that database shares. Any other store - SQLite, Redis -
+// is a type with this one method.
+type LimitStore interface {
+	Take(ctx context.Context, key string, most int, per time.Duration) (wait time.Duration, err error)
+}
+
+// LimitOptions is a limit as LimitWith takes it.
+type LimitOptions struct {
+	// at most this many requests of one key in Per: both positive
+	Most int
+	Per  time.Duration
+	// what a request is counted under: ByClient when nil; "" is not counted
+	Key func(*http.Request) string
+	// where the counts are kept: nil is a book of this call's own, in this
+	// process's memory, which is what Limit is
+	Store LimitStore
+	// the limit's name in the Store, which keeps two limits of one store
+	// apart: required with a Store, and the same on every instance that is
+	// to share the count. Letters, digits and "._-", at most 64
+	Name string
+}
+
+// LimitWith is Limit with its options named, and a Store to keep the count
+// in. With a Store shared by every instance - limitpg on the database they
+// share - a client meets the limit once, however many instances there are:
+//
+//	limits := limitpg.New(db)
+//	borgo.Handle("POST /api/contact", borgo.LimitWith(borgo.LimitOptions{
+//		Most: 5, Per: time.Minute, Store: limits, Name: "contact",
+//	})(sendContact))
+//
+// A Store that fails is not a reason to let everybody in, nor to take the
+// server down with it: the request is answered 503 with Retry-After: 1, and
+// the error is logged with the request's id. It panics on a count or a
+// window that is not positive, and on a Store without a Name.
+func LimitWith(o LimitOptions) func(http.HandlerFunc) http.HandlerFunc {
+	if o.Most <= 0 || o.Per <= 0 {
+		panic("borgo.LimitWith: a limit is a positive count in a positive duration")
+	}
+	key := o.Key
 	if key == nil {
 		key = ByClient
 	}
-	book := &attemptLimiter{most: most, per: per, now: time.Now, book: map[string]*attemptWindow{}}
+	store, prefix := o.Store, ""
+	if store == nil {
+		store = NewMemoryLimitStore()
+	} else {
+		if !validLimitName(o.Name) {
+			panic(fmt.Sprintf("borgo.LimitWith: a limit in a Store needs a Name of letters, digits and ._- (at most 64), not %q", o.Name))
+		}
+		prefix = o.Name + ":"
+	}
 	return func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			k := key(r)
@@ -56,7 +118,14 @@ func Limit(most int, per time.Duration, key func(*http.Request) string) func(htt
 				next(w, r)
 				return
 			}
-			if wait := book.take(k); wait > 0 {
+			wait, err := store.Take(r.Context(), prefix+k, o.Most, o.Per)
+			if err != nil {
+				Log(r).Error("borgo: the limit's store failed; the request is refused", "limit", o.Name, "err", err)
+				w.Header().Set("Retry-After", "1")
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "unavailable, retry in a moment"})
+				return
+			}
+			if wait > 0 {
 				w.Header().Set("Retry-After", strconv.Itoa(int(wait/time.Second)+1))
 				writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many requests, retry in a moment"})
 				return
@@ -64,6 +133,54 @@ func Limit(most int, per time.Duration, key func(*http.Request) string) func(htt
 			next(w, r)
 		}
 	}
+}
+
+func validLimitName(name string) bool {
+	if name == "" || len(name) > 64 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// MemoryLimitStore is a LimitStore in this process's memory: the book Limit
+// keeps, bounded as Limit's is, with the keys still under their limit let
+// go of first when it is full.
+type MemoryLimitStore struct {
+	mu    sync.Mutex
+	books map[memoryLimitShape]*attemptLimiter
+	now   func() time.Time
+}
+
+type memoryLimitShape struct {
+	most int
+	per  time.Duration
+}
+
+// NewMemoryLimitStore is an empty store in this process's memory.
+func NewMemoryLimitStore() *MemoryLimitStore {
+	return &MemoryLimitStore{books: map[memoryLimitShape]*attemptLimiter{}, now: time.Now}
+}
+
+// Take is LimitStore's. It never fails.
+func (s *MemoryLimitStore) Take(_ context.Context, key string, most int, per time.Duration) (time.Duration, error) {
+	if most <= 0 || per <= 0 {
+		return 0, fmt.Errorf("borgo: a limit is a positive count in a positive duration, not %d in %s", most, per)
+	}
+	shape := memoryLimitShape{most, per}
+	s.mu.Lock()
+	book := s.books[shape]
+	if book == nil {
+		book = &attemptLimiter{most: most, per: per, now: s.now, book: map[string]*attemptWindow{}}
+		s.books[shape] = book
+	}
+	s.mu.Unlock()
+	return book.take(key), nil
 }
 
 // take counts one for the key, or reports how long it must wait: the check
