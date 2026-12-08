@@ -100,6 +100,10 @@ export function isrPolicyTable(
   // guard. Such a page is never shared: the failure direction is "served
   // fresh", never "served to somebody the guard would have refused"
   guarded: (pattern: string) => boolean = () => false,
+  // why a page that opted in may still not be shared, or null: under
+  // i18n.ts's localePrefix "never", a page whose language is the request's
+  // and which keeps one copy for all of them
+  unshared: (route: RouteLike) => string | null = () => null,
 ): IsrPolicyEntry[] {
   return routes.map((route) => {
     const read = readIsrPolicy(route.module);
@@ -112,6 +116,11 @@ export function isrPolicyTable(
       warn(
         `${route.pattern}: exports revalidate but middleware.ts guards it - served fresh, never cached, because the go front's cache would serve a copy without running the guard (a guard in api/middleware.go runs before the cache)`,
       );
+      return { pattern: route.pattern, seconds: null, tags: [] };
+    }
+    const why = unshared(route);
+    if (why) {
+      warn(`${route.pattern}: exports revalidate but ${why} - served fresh, never cached`);
       return { pattern: route.pattern, seconds: null, tags: [] };
     }
     return {

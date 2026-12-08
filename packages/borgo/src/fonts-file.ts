@@ -57,6 +57,13 @@ export function declarationSource(name: string, d: FontDeclaration, comment: str
     "  src: [",
     ...files,
     "  ],",
+    ...(d.card?.length
+      ? [
+          "  card: [",
+          ...d.card.map((s) => `    { path: ${JSON.stringify(s.path)}, weight: ${s.weight}${s.style && s.style !== "normal" ? `, style: ${JSON.stringify(s.style)}` : ""} },`),
+          "  ],",
+        ]
+      : []),
     ...(d.fallback ? [`  fallback: ${JSON.stringify(d.fallback).replace(/,/g, ", ")},`] : []),
     "});",
     "",

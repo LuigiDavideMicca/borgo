@@ -225,32 +225,50 @@ func negotiateLanguage(accept string, languages []string) string {
 // inPageLanguage is the request as a page with languages is to see it:
 // Accept-Language is the one tag negotiated for this visitor, and the answer
 // says which. A page without languages gets the request as it came.
+//
+// Since 1.4, in an app whose i18n.ts chooses the language per request, the
+// copy is the language decided for the visitor when the page has it - the
+// app's word or the cookie before the browser's - and the request is told
+// that language, so the render of a visitor's own answers in it too.
 func inPageLanguage(w http.ResponseWriter, r *http.Request, policy *isrPolicy) *http.Request {
-	language := negotiateLanguage(r.Header.Get("Accept-Language"), policy.languages)
+	language := copyLanguage(r, policy.languages)
 	if language == "" {
 		return r
 	}
-	sayLanguage(w.Header(), language)
+	sayLanguage(w.Header(), language, languageVariesOnCookie(r))
 	told := r.Clone(r.Context())
 	told.Header.Set("Accept-Language", language)
+	if Language(r) != "" {
+		told = withChosenLanguage(told, language)
+	}
 	return told
 }
 
 // sayLanguage marks an answer as one of several: for a cache further out,
 // this address has more than one. Said once however many hands it passes.
-func sayLanguage(h http.Header, language string) {
+// cookie: the language may be the cookie's i18n.ts names, which a cache
+// further out keys on only when told to
+func sayLanguage(h http.Header, language string, cookie bool) {
 	if language == "" {
 		return
 	}
 	h.Set("Content-Language", language)
-	for _, line := range h.Values("Vary") {
-		for _, field := range strings.Split(line, ",") {
-			if field = strings.TrimSpace(field); field == "*" || strings.EqualFold(field, "Accept-Language") {
-				return
+	varies := func(name string) bool {
+		for _, line := range h.Values("Vary") {
+			for _, field := range strings.Split(line, ",") {
+				if field = strings.TrimSpace(field); field == "*" || strings.EqualFold(field, name) {
+					return true
+				}
 			}
 		}
+		return false
 	}
-	h.Add("Vary", "Accept-Language")
+	if !varies("Accept-Language") {
+		h.Add("Vary", "Accept-Language")
+	}
+	if cookie && !varies("Cookie") {
+		h.Add("Vary", "Cookie")
+	}
 }
 
 // matchLanguage: the tag itself, or else the page's first tag of the same
@@ -982,9 +1000,9 @@ func (i *isr) handle(w http.ResponseWriter, r *http.Request, policy *isrPolicy) 
 	// that property was what dropped it).
 	// a page kept in more than one language: the copy is chosen by what the
 	// browser asks for, among the languages the page declared and no others
-	language := negotiateLanguage(r.Header.Get("Accept-Language"), policy.languages)
+	language := copyLanguage(r, policy.languages)
 	key := languageKey(cacheKey(r, policy.anyHost), language)
-	sayLanguage(w.Header(), language)
+	sayLanguage(w.Header(), language, languageVariesOnCookie(r))
 	now := i.now()
 
 	i.mu.Lock()
@@ -1052,6 +1070,11 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 		// page's own languages this copy is in. One of the page's strings,
 		// never the visitor's header
 		anon.Header.Set("Accept-Language", language)
+		// and, where i18n.ts chooses the language per request, said as the
+		// front says it to every render, so the api calls of its loaders carry it
+		if Language(r) != "" {
+			anon.Header.Set(languageHeader, language)
+		}
 	}
 	go func() {
 		// registered first so it runs LAST: after the unlock, and after the

@@ -211,6 +211,9 @@ type renderClient struct {
 	// told the boot stamp of every answer, so a restart of the render
 	// service reloads the policy table whatever path the traffic took
 	onBoot func(stamp string)
+	// i18n.ts's rules, when it chooses the language per request: read with
+	// the policy table, from the same answer (language.go)
+	languages liveLanguageRules
 }
 
 const policyFetchWait = 2 * time.Second
@@ -263,6 +266,9 @@ func (c *renderClient) policies() (string, []policyEntry, []redirectRule, error)
 		return "", nil, nil, err
 	}
 	redirects, err := parseRedirectTable(raw)
+	if err == nil {
+		c.languages.store(raw)
+	}
 	return boot, entries, redirects, err
 }
 

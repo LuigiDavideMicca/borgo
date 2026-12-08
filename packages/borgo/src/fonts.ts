@@ -19,9 +19,20 @@ export type FontSource = {
   preload?: boolean;
 };
 
+// a static file a social card draws the family with, at one weight and style:
+// a card cannot draw a variable font at any instance but its default
+export type FontCardSource = {
+  path: string;
+  weight: number;
+  style?: FontStyle;
+};
+
 export type FontDeclaration = {
   family: string;
   src: FontSource[];
+  // the files a card draws the family with, in place of src: one per weight
+  // and style (and subset) it asks for. Never served to a browser
+  card?: FontCardSource[];
   display?: FontDisplay;
   // a <link rel="preload"> for every file, unless the file says otherwise
   preload?: boolean;
@@ -114,7 +125,7 @@ export const variableOf = (d: FontDeclaration): string => d.variable ?? `--font-
 // the shape of a declaration, where fonts.ts is written; what needs the files is checked at build
 export function checkFont(d: FontDeclaration): void {
   if (!d || typeof d !== "object") throw new Error("defineFont: pass { family, src: [{ path, weight, style }] }");
-  const { family, src, display, preload, fallback, adjustFallback, variable } = d;
+  const { family, src, display, preload, fallback, adjustFallback, variable, card } = d;
   if (typeof family !== "string" || !SAFE_NAME.test(family) || family.trim() !== family) {
     throw new Error(`defineFont: family ${JSON.stringify(family)} is a name of letters, digits, spaces, - and _`);
   }
@@ -135,6 +146,21 @@ export function checkFont(d: FontDeclaration): void {
   const faces = src.map((s) => `${String(s.weight ?? 400).trim().replace(/\s+/g, " ")}/${s.style ?? "normal"}/${s.unicodeRange ? JSON.stringify(unicodeRanges(s.unicodeRange)) : ""}`);
   const twice = faces.findIndex((f, i) => faces.indexOf(f) !== i);
   if (twice >= 0) throw new Error(`${at} src[${twice}]: the same weight, style and unicodeRange as src[${faces.indexOf(faces[twice]!)}] - one file per face`);
+  if (card !== undefined) {
+    if (!Array.isArray(card) || card.length === 0) throw new Error(`${at}: card lists static files a social card draws the family with, at least one - or leave it out`);
+    card.forEach((s, i) => {
+      const where = `${at} card[${i}]`;
+      if (!s || typeof s !== "object") throw new Error(`${where}: an entry is { path, weight, style? }`);
+      if (typeof s.path !== "string" || s.path === "") throw new Error(`${where}: path is the file, relative to the app root`);
+      if (typeof s.weight !== "number" || !Number.isInteger(s.weight) || s.weight < 1 || s.weight > 1000) {
+        throw new Error(`${where}: weight is one number from 1 to 1000 - a card file is a static face of one weight, not a range`);
+      }
+      if (s.style !== undefined && s.style !== "normal" && s.style !== "italic") throw new Error(`${where}: style is "normal" or "italic"`);
+    });
+    const paths = card.map((s) => s.path);
+    const again = paths.findIndex((p, i) => paths.indexOf(p) !== i);
+    if (again >= 0) throw new Error(`${at} card[${again}]: ${JSON.stringify(paths[again])} is listed twice`);
+  }
   if (display !== undefined && !DISPLAYS.includes(display)) throw new Error(`${at}: display is one of ${DISPLAYS.join(", ")}`);
   if (preload !== undefined && typeof preload !== "boolean") throw new Error(`${at}: preload is true or false`);
   if (fallback !== undefined) {

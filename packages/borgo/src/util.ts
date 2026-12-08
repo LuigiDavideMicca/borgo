@@ -8,7 +8,7 @@ import { writeGoEnv } from "./env-go";
 import { documentStream, gzipStream, pickEncoding } from "./compress";
 import { CSRF_FIELD, csrfCookieValue } from "./index";
 import { CSRF_COOKIE } from "./internal";
-import { localizeHead, type I18nPayload } from "./i18n";
+import { LANGUAGE_HEADER, localizeHead, type I18nPayload } from "./i18n";
 import { createTranslator, type Translate } from "./messages";
 import { withCsrf, withI18n, withIslandWatch } from "./internal";
 import {
@@ -498,7 +498,9 @@ export function forwardedClient(req: Request, render: boolean): Record<string, s
   const out: Record<string, string> = {};
   // and the id the front gave the request: a loader's api call is part of
   // the same request, and its log lines say so
-  for (const name of [PEER_HEADER, COUNTRY_HEADER, "X-Forwarded-For", "X-Forwarded-Proto", "X-Request-Id"]) {
+  // the language the front decided too, under localePrefix "never": a handler
+  // a loader calls reads its page's with borgo.Language
+  for (const name of [PEER_HEADER, COUNTRY_HEADER, LANGUAGE_HEADER, "X-Forwarded-For", "X-Forwarded-Proto", "X-Request-Id"]) {
     const value = req.headers.get(name);
     if (value) out[name] = value;
   }
