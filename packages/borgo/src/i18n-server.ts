@@ -4,9 +4,9 @@
 import { slashed, type TrailingSlash } from "./redirects";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { LANGUAGE_HEADER, routeAlternates, type I18n, type I18nPayload, type RouteI18n } from "./i18n";
+import { LANGUAGE_HEADER, localizedPath, routeAlternates, type I18n, type I18nPayload, type RouteI18n } from "./i18n";
 import { createTranslator, messageParity, shippedMessages, type Messages, type ParityProblem, type Translate } from "./messages";
-import type { RouteParamValues } from "./router";
+import { matchRoute, type RouteParamValues } from "./router";
 
 export type I18nRuntime = {
   config: I18n;
@@ -207,4 +207,64 @@ export function checkMessageFiles(config: I18n, dir = "messages"): ParityProblem
   }
   if (!files[config.defaultLanguage]) return problems;
   return [...problems, ...messageParity(files, config.defaultLanguage)];
+}
+
+// --- an address with no language in it ----------------------------------------------
+
+// the language detect chooses for a request, among i18n.ts's own: the sources
+// in the order i18n.ts gives them, then the default. A value that is not one
+// of the languages - nor the same language of another region - is skipped
+export function detectLanguage(config: I18n, req: Request, country: string): string {
+  const languages = config.languages as readonly string[];
+  for (const source of config.detect?.order ?? []) {
+    let tag: string | null = null;
+    if (source === "cookie" && config.cookie) tag = cookieOf(req.headers.get("cookie") ?? "", config.cookie)?.trim().toLowerCase() ?? null;
+    else if (source === "country") tag = (config.detect!.countries as Record<string, string>)[country] ?? null;
+    else if (source === "accept-language") tag = negotiate((req.headers.get("accept-language") ?? "").toLowerCase().slice(0, 512), [...languages]);
+    const hit = tag ? closest(tag, languages) : null;
+    if (hit) return hit;
+  }
+  return config.defaultLanguage;
+}
+
+type Localized = { pattern: string; i18n?: RouteI18n };
+
+const isCatchAll = (pattern: string) => /\/:\w+[+*]$/.test(pattern);
+
+// Where detect sends an address with no language in it, or null: the same
+// page in the chosen language, read as an address of any language with its
+// prefix left off - /about and /chi-sono are both the about page - and
+// spelled as the chosen language spells it. A catch-all of pages/[lang]/
+// answers what no page does, in that language. Null when the address names a
+// language already, or names no page of pages/[lang]/: never a redirect to an
+// address that would be sent on again
+export function detectedAddress(
+  config: I18n,
+  routes: readonly Localized[],
+  pathname: string,
+  lang: string,
+  trailingSlash?: TrailingSlash | null,
+): string | null {
+  if (!config.detect || config.localePrefix !== "always") return null;
+  const first = pathname.split("/")[1]?.toLowerCase() ?? "";
+  if ((config.languages as readonly string[]).includes(first)) return null;
+  const localized = routes.filter((r): r is Localized & { i18n: RouteI18n } => Boolean(r.i18n));
+  const stripped = (r: Localized & { i18n: RouteI18n }) => ({ route: r, pattern: r.pattern.slice(1 + r.i18n.lang.length) || "/" });
+  const ranked = [lang, config.defaultLanguage, ...config.languages.filter((l) => l !== lang && l !== config.defaultLanguage)];
+  const candidates = [
+    ...ranked.flatMap((l) => localized.filter((r) => r.i18n.lang === l && !isCatchAll(r.pattern)).map(stripped)),
+    ...localized.filter((r) => r.i18n.lang === lang && isCatchAll(r.pattern)).map(stripped),
+  ];
+  const hit = matchRoute(pathname, candidates);
+  if (!hit) return null;
+  const params: Record<string, string | string[]> = {};
+  for (const [k, v] of Object.entries(hit.params)) if (k !== "lang") params[k] = v as string | string[];
+  const route = hit.route.route;
+  let target: string;
+  try {
+    target = localizedPath(config, lang, route.i18n.key, params);
+  } catch {
+    return null;
+  }
+  return slashed(target, trailingSlash);
 }

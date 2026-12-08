@@ -46,7 +46,7 @@ import { fontHeadHtml, withFontHead } from "./fonts-build";
 import { setAssetOrigin } from "./asset-origin";
 import { registerImageImports } from "./images-build";
 import { installContent } from "./content-runtime";
-import { i18nRuntime, pageLanguage, pagePayload, serverTranslator } from "./i18n-server";
+import { detectedAddress, detectLanguage, i18nRuntime, pageLanguage, pagePayload, serverTranslator } from "./i18n-server";
 import { analyticsTag, compileSites, SITE_HEADER, SITE_TAG_PREFIX, sitePayload, type Site, type SiteEntry, type Sites } from "./sites";
 import { RENDER_ERRORED_HEADER, isrPolicyTable, themedPolicies } from "./isr";
 import { THEME_PATH, themeFromCookie, type ThemeSettings } from "./theme";
@@ -915,6 +915,24 @@ export async function serve({
 
     const matched = matchRoute(pathname, routes);
     const wantsProps = url.searchParams.get("__borgo") === "props";
+
+    // i18n.ts's detect: an address with no language in it, which no page of
+    // its own answers - or only a catch-all outside pages/[lang]/ - is sent to
+    // the same page in the visitor's language. Temporary, and private: the
+    // answer depends on who asked, and sets nothing on the visitor
+    if (i18n?.detect && (!matched || (!matched.route.i18n && /\/:\w+[+*]$/.test(matched.route.pattern)))) {
+      const lang = detectLanguage(i18n, req, countryFrom(req, render));
+      const target = detectedAddress(i18n, routes, pathname, lang, trailingSlash);
+      if (target) {
+        const search = new URLSearchParams(url.search);
+        search.delete("__borgo");
+        search.delete("__borgo_i18n");
+        const location = target + (search.size ? `?${search}` : "");
+        const varies = { "Cache-Control": "private, no-store", Vary: "Cookie, Accept-Language" };
+        if (wantsProps) return sendJson(req, { redirect: location }, { headers: varies });
+        return new Response(null, { status: 307, headers: { Location: location, ...varies } });
+      }
+    }
 
     if (!matched) {
       // the router came up empty: NOW the extension-less disk probe runs, so
