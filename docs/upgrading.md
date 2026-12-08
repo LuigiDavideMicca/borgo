@@ -150,6 +150,30 @@ What to check: an app or a proxy that sent a header of that name for a purpose o
 
 1.4 adds [a mirror](mirror.md), provisional: `borgo mirror` with `BORGO_MIRROR_OF` and its own `BORGO_MIRROR_KEY` on a second server, `BORGO_MIRRORS` and a `BORGO_MIRROR_KEY_<NAME>` per mirror on the origin. An origin with none set answers as it did, except that three request headers no client should send - `X-Borgo-Mirror-Key`, `X-Borgo-Mirror-Client` and `X-Borgo-Mirror-Proto` - are now deleted before the app reads them. With `BORGO_MIRRORS` set, a request naming any of them without the key of a listed mirror is refused `403`, and a mirror's request is given the edge decision of `BORGO_CDN` whether `BORGO_CDN` is on or not; a visitor asking the origin directly is not.
 
+### The Go module requires golang.org/x/image, and builds with -tags nodynamic
+
+borgo's module requires `golang.org/x/image`, which the front decodes WebP and scales pictures with, and lists `github.com/gen2brain/avif`, `github.com/gen2brain/webp` and `github.com/tetratelabs/wazero`, which only package `borgo/imagecodec` imports: an app that does not import it compiles none of them in. `go get github.com/LuigiDavideMicca/borgo@latest && go mod tidy` writes the new sums; an app that points `replace` at a checkout of borgo needs the same `go mod tidy`, or `go build` stops on a missing `go.sum` entry. `borgo build`, `borgo dev` and `borgo export` add `-tags nodynamic` to the tags `GOFLAGS` names: it changes nothing in an app without `imagecodec`, and keeps one with it a static binary.
+
+What to check: a Dockerfile or CI step that runs `go build` itself, rather than `borgo build`, for an app that imports `imagecodec` should pass `-tags nodynamic` too; the binary says at boot when it was built without it.
+
+### images.ts may turn on /_image, and <Image> takes a string
+
+`images.ts`'s `runtime` setting, off unless set, has the go front answer [`/_image`](images.md#a-picture-named-at-run-time) and `<Image>` take a picture named at run time: `"/photos/a.jpg"`, `"images/team/a.jpg"` or `"store:<key>"`. `/_image` is a reserved address from 1.4 whether it is on or not: off, it is a `404` the front answers, not a page. The build writes `.borgo/images.json` and `.borgo/images-runtime.gen.ts`, and the generated client entries import the second; both are under `.borgo/`, which apps already ignore.
+
+What to check: nothing for an app that sets no `runtime`. One that does, and lists AVIF or WebP (the default), imports `_ "github.com/LuigiDavideMicca/borgo/imagecodec"` in `main.go`, or the boot is refused naming it; see [the encoders](images.md#the-encoders) for what they cost.
+
+### Uploads may store in a bucket, and BindError names two of its refusals
+
+`borgo.Uploads` has a `Store` field: set, the files go to a [`storage.Store`](storage.md) - a bucket of an S3-compatible service, or a directory - with the same sniffing, keys and headers; unset, `Dir` as before. `Receive` reads a form as it streams and `SignedURL` hands out an address that expires. `BindError` now answers `ErrUploadTooLarge` `413` and `ErrUploadType` `415`, where it answered both `400`.
+
+What to check: a handler that passed one of those two errors to `BindError` and tested for `400` sees the new status.
+
+### A page may export actions, and a post to ?/name runs one of them
+
+A page's [`actions`](pages-and-routing.md#named-actions) export is read, and stripped from the browser's bundle like `action`: a post to the page's address with `?/name` runs `actions[name]`. A page with `action` and no `actions` answers as before for every post, a query of `?/...` included. A page that exports `actions` for a purpose of its own - a list of labels, say - now has it read as its actions, and a post to it without a name answers `404` unless `actions` holds a `default`: rename the export. `defineForm`, `field` and `useActionPending` are new, and change nothing for an app that does not call them. An enhanced form carries `aria-busy="true"` and `data-borgo-pending` while its post is on its way.
+
+What to check: `grep -rn "export const actions" pages/`.
+
 ### Templates
 
 `create-borgo` has a fourth template, `site` - `bunx create-borgo@latest my-site --template site` - for a public website rather than an app: home, about and a blog, every page zero-JS and cached by the front, `theme.ts` with a toggle that works without JavaScript, a font of its own, a card per page, `sitemap.ts`, `robots.ts`, an Atom feed and `deploy/Caddyfile`, and no `api/`; its address, `BORGO_ORIGIN`, goes in `.env`. The other three are unchanged but for what the entries above say of every app; an app made from one keeps working as it is.

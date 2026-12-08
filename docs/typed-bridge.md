@@ -326,6 +326,8 @@ An upload is the same few decisions in every app, and getting any one of them wr
 - **`ServePreview(w, r, stored)`** is `Serve` for a file the page wants to show, not hand over. A PDF goes out `inline`, and in place of the sandbox — a browser's own viewer does not open inside one — it carries `frame-ancestors 'self'` and `X-Frame-Options: SAMEORIGIN`: a page from the same origin may frame it, and nobody else's may. Every other type is served exactly as `Serve` serves it, so calling it for every file a room holds widens nothing but the PDF. The page that frames it needs no change to the default policy, since `default-src 'self'` covers an `<iframe>` of the app's own address; an `<object>` or an `<embed>` stays refused by `object-src 'none'`.
 - **`Remove(key)`** deletes the file; one already gone is not an error.
 
+From 1.4 the files can live in a bucket: set `Store` to a [`storage.Store`](storage.md) and every operation above goes through it, unchanged. `Receive` reads a form as it streams, and `SignedURL` hands out an address that expires.
+
 ```go
 type Attachment struct {
 	OwnerID uint

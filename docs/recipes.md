@@ -616,7 +616,7 @@ func init() {
 
 ## File storage beyond local disk
 
-`borgo.Uploads` is two fields, `Dir` and `Types`, and five operations that all read and write files in `Dir`. There is no storage interface to implement and nothing to plug an object store into. What can be changed is where `Dir` is:
+From 1.4, `borgo.Uploads` stores through a [`storage.Store`](storage.md) when its `Store` is set - a bucket of an S3-compatible service, with `storage.FromEnv()` - keeping the sniffing, the keys and the headers. Without one, it reads and writes files in `Dir`, and what can be changed is where `Dir` is:
 
 ```go
 // every instance mounts the same share at this path
@@ -628,7 +628,7 @@ var shared = borgo.Uploads{
 
 A network file system or a volume attached to every instance, mounted at the same path, is the whole change: `Save`, `SaveReader`, `Serve`, `ServePreview` and `Remove` work as on one disk. The files are created `0600` in a directory created `0700`, so every instance has to run as the same user.
 
-For an object store — S3 and the like — `Uploads` does not apply to the stored file, and the app owns what `Uploads` decided for it. Here is the list, so that nothing on it is dropped by accident:
+For an object store `Uploads` does not drive - one with no S3 protocol - the app owns what `Uploads` decided for it. Here is the list, so that nothing on it is dropped by accident:
 
 - **What the bytes are.** `Save` sniffs the content (`http.DetectContentType`) and refuses what `Types` does not list. The client's `Content-Type` is a claim.
 - **The name they live under.** A random key, never the client's file name.
@@ -1304,7 +1304,7 @@ export const Portrait = () => <Image src={portrait} alt="The founder" sizes="(mi
 | `next/image` | `<Image>` |
 | --- | --- |
 | `src="/x.jpg"` with `width` and `height`, or a static import | a static import of `images/` only; `width` and `height` come with it, and either one given sets the size shown |
-| `src` of another host, `remotePatterns`, a `loader` | not in 1.3: an `<img>` with `width` and `height` ([an image from elsewhere](images.md#an-image-from-elsewhere)) |
+| `src` of another host, `remotePatterns`, a `loader` | never fetched: an `<img>` with `width` and `height` ([a picture from another site](images.md#a-picture-from-another-site)); a picture of `public/`, of `images/` or of the store resized on request is [`<Image>` with a string `src`](images.md#a-picture-named-at-run-time) |
 | `sizes` | `sizes`, the same attribute |
 | `priority`, or `preload` and `fetchPriority` | `priority`: eager, `fetchpriority="high"` and preloaded |
 | `loading`, `placeholder="blur"`, `blurDataURL` | `loading`, `placeholder="blur"`; the blurred pixels are made by the build for every opaque image |

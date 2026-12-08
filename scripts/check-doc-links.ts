@@ -220,6 +220,7 @@ const GO_IMPORTS = `import (
 
 	"github.com/LuigiDavideMicca/borgo"
 	"github.com/LuigiDavideMicca/borgo/jobs"
+	"github.com/LuigiDavideMicca/borgo/storage"
 )
 
 var (
@@ -249,6 +250,7 @@ var (
 	_ = time.Now
 	_ = borgo.Serve
 	_ = jobs.New
+	_ = storage.ValidKey
 )
 `;
 
