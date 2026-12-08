@@ -30,6 +30,9 @@ import {
 
 const CAP = 64;
 const SLOW = 30_000;
+// where this suite reads borgo from: by this file, never by the cwd
+const PACKAGE = join(import.meta.dir, "..");
+const SRC = join(PACKAGE, "src");
 
 // ---------------------------------------------------------------- raw client
 
@@ -463,8 +466,12 @@ describe("BORGO_MAX_BODY: what is actually allocated", () => {
   // arrives (measured - the parent waited 5s for a port the child had already
   // bound)
   // absolute, because the script is written to a temp directory and a relative
-  // import would resolve beside it rather than beside the repo
-  const UTIL = Bun.pathToFileURL(join(process.cwd(), "packages/borgo/src/util.ts")).href;
+  // import would resolve beside it rather than beside the repo. From this
+  // file, not from the cwd: the cwd is process-wide, and a file that ran
+  // earlier in the same `bun test` can have left it anywhere (measured on
+  // linux, where the files run in directory order: the child imported
+  // packages/borgo/packages/borgo/src/util.ts and never came up)
+  const UTIL = Bun.pathToFileURL(join(SRC, "util.ts")).href;
   const CHILD = `
 import { limitRequestBody } from ${JSON.stringify(UTIL)};
 const server = Bun.serve({
@@ -506,7 +513,7 @@ setTimeout(() => process.exit(0), 150_000);
       const script = join(tmpdir(), `borgo-body-limit-${port}.ts`);
       await Bun.write(script, CHILD);
       const child = Bun.spawn(["bun", script], {
-        cwd: process.cwd(),
+        cwd: PACKAGE,
         env: { ...process.env, CHILD_PORT: String(port) },
         // never the parent's streams: a child that outlives its kill keeps an
         // inherited pipe open, and the reader on the other end waits forever
@@ -700,9 +707,9 @@ describe("every request body borgo reads is counted", () => {
   // against 12ms warm
   test("no unbounded body read has appeared in src/", async () => {
     const found: string[] = [];
-    for (const file of new Bun.Glob("*.ts").scanSync("packages/borgo/src")) {
+    for (const file of new Bun.Glob("*.ts").scanSync(SRC)) {
       const allowed = KNOWN[file] ?? [];
-      const source = await Bun.file(`packages/borgo/src/${file}`).text();
+      const source = await Bun.file(join(SRC, file)).text();
       for (const raw of source.split("\n")) {
         const line = raw.trim();
         if (line.startsWith("//") || line.startsWith("*") || line.startsWith("/*")) continue;
