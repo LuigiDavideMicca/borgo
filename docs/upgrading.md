@@ -42,6 +42,20 @@ What to check: in an app with no `api/`, the next build changes the committed `.
 
 What to check: a CI step that runs `borgo doctor` and fails on its exit code fails where the bun running it is below the floor, which was always the bun serving the app.
 
+### A page's `csp` export is read
+
+A page or a `_layout.tsx` that exports `csp` [adds those sources to the content security policy](security.md#a-pages-own-sources) of its documents, checked when the app builds and when the server boots. Up to 1.3 the export meant nothing to borgo. An app that already exported a `csp` of its own, for a purpose of its own, now has it read: a value that is not an object of directives fails the build, or the boot, naming the file. Rename it.
+
+What to check: nothing, in an app whose pages export no `csp`. A page that does is served with a wider policy than the pages beside it, and a client navigation into it or out of it is a load of the whole document - see [a policy is a document's](security.md#a-pages-own-sources).
+
+### redirects.ts may say the hosts and the trailing slash, and the front reads the route table a little earlier
+
+`redirects.ts` may export [`hosts`](pages-and-routing.md#hosts) and [`trailingSlash`](pages-and-routing.md#the-trailing-slash) beside `redirects`, and needs only one of the three: a file that exported `hosts` or `trailingSlash` of its own, for a purpose of its own, now has them read and checked, and fails the build if they are not borgo's shape. Rename them.
+
+With neither, the addresses are answered as in 1.3: `/about/` gets a `308` to `/about`. Two things change underneath. The front reads the route table for a request that could be a page before `api/middleware.go` runs, where it read it after: the same one read, once per boot of the render service, and still never for `/api` or a file. And while the render service has not answered that read - starting, or down - a trailing slash is no longer redirected: `/about/` goes on as `/about`, to the `502` a page gets then, because a `308` answered before the table said which spelling the site uses could loop, in a browser that keeps it, with the one answered after.
+
+What to check: a reverse proxy that redirected `www.` or another name, or added or stripped a trailing slash, can leave it to borgo - see [what you can remove from your reverse proxy](deploy.md#what-you-can-remove-from-your-reverse-proxy).
+
 ## 1.3
 
 A minor under the [stability policy](api-stability.md). It adds [package `jobs`](jobs.md), a background job queue on Postgres, provisional, which changes nothing for an app that does not import it, and [the visitor's country](middleware-and-authorization.md#the-visitors-country), which is `""` everywhere until a source is configured, and [`BORGO_NOINDEX`](recipes.md#a-staging-copy-of-the-app) for a copy search engines are not to list, which does nothing unset; and [`borgo font`](fonts.md#downloading-a-font), a command that downloads a font into the app when you run it - a build still fetches nothing. It raises the three floors, which every machine and image that builds an app has to meet; three things a deployment can notice without asking for it, eight a build can, and one `borgo dev` does differently:

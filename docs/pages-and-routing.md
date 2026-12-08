@@ -100,6 +100,58 @@ export const redirects = defineRedirects(slugs.map((slug) => ({ from: `/articles
 
 A redirect that depends on the request - the visitor's language, a cookie, a session - is not a line of the table: it is `redirect()` from [`middleware.ts`](middleware-and-authorization.md) or from a loader.
 
+### Hosts
+
+The names a site is reached at are the other half of its addresses: `www.example.com` sent to `example.com`, an old domain to the new one. `redirects.ts` exports them beside the table, and the go front answers them before anything else reads the request - before `api/middleware.go`, the table, the files and the pages - with the path and the query kept:
+
+```ts
+// redirects.ts
+import { defineHosts } from "borgo-framework";
+
+export const hosts = defineHosts({
+  redirects: [
+    { from: "www.example.com", to: "https://example.com", status: 308 },
+    { from: "example.dev", to: "https://example.com", status: 301 },
+    // every name under a domain, at any depth - not example.dev itself
+    { from: "*.example.dev", to: "https://example.com", status: 301 },
+  ],
+});
+```
+
+`https://www.example.com/blog/hello/?ref=mail` goes to `https://example.com/blog/hello?ref=mail` in one answer: the path is spelled [as the site spells it](#the-trailing-slash) in the same redirect, not in a second one. `/api` is moved with the rest, its path as it was written, once the front has read the route table, which the first request for a page does; `/healthz`, `/readyz` and `/metrics` are answered under any name, since a load balancer asks for them by address.
+
+- **`from`** is a host name, matched against the request's `Host` without case, without its port and without a trailing dot: `www.example.com` covers `WWW.Example.com:443` too. `*.example.com` covers every name under `example.com`, and is the one wildcard: as the first label, under a domain, never `*` or `*.com`. An ip address and `localhost` are refused - they are what a health check and a local run speak.
+- **`to`** is an origin, `https://example.com`, with a port if it has one, and nothing after it: the request's path and query are put there. Where a request is sent is always this line's, never the request's - the `Host` only picks the line - so there is no address a client can write to be sent somewhere else.
+- **`status`** is `301`, `302`, `307` or `308`, with no default, as in the table. `308` and `307` keep the method and the body of a form posted to the old name.
+
+**`canonical`**, optional, is the one name the site answers under, and sends every other there:
+
+```ts
+// redirects.ts
+import { defineHosts } from "borgo-framework";
+
+export const hosts = defineHosts({ canonical: { to: "https://example.com", status: 308 } });
+```
+
+A request whose `Host` is not `example.com` - the server's ip address, a name someone pointed at it, a header a client made up - is sent to `https://example.com` with its path and query, unless it is loopback (`localhost`, `*.localhost`, `127.0.0.0/8`, `::1`), which `borgo start` on a laptop and a container's healthcheck speak. It is a property of the build, so a staging copy of the same build served under another name is sent to the live one too: list the names to move instead, when one build runs under more than one.
+
+The build refuses a name listed twice, and a loop: a `to`, or the `canonical`, that another line would send on. Behind a reverse proxy, the `Host` the browser asked for has to reach borgo, which both [generated configs](deploy.md#reverse-proxy) do. `X-Forwarded-Host` is not read, here as anywhere.
+
+### The trailing slash
+
+A page has one address, and borgo has always spelled it without a trailing slash: `/about/` is answered with a `308` to `/about`, so a cached copy, the access log and `api/middleware.go` see one spelling. `redirects.ts` can say so, or say the other:
+
+```ts
+// redirects.ts
+export const trailingSlash = "always";
+```
+
+`"never"` is the default and changes nothing. With `"always"`, a page's address ends in a slash: `/about` is answered with a `308` to `/about/`, and `/about/` is the page. The root is `/` either way, and an address whose last segment has a dot - `/robots.txt`, `/feed.xml`, a file of `public/` - is a file's and keeps borgo's spelling, as does an address no page answers, which goes to the `404` without a slash. `/api` is never touched.
+
+Everything past the front still sees `/about`: `api/middleware.go`, `middleware.ts`, the page cache, a loader's `request` and the router. What changes is what the site writes and answers: the [sitemap](sitemaps-and-feeds.md#the-sitemap) and its alternates, the `hreflang` alternates in the head and `useLanguage().alternates` are spelled `/about/`, a redirect of the table to a page gets the slash in the same answer, and a client navigation to a link written `/about` puts `/about/` in the address bar and asks for that. A link written without the slash still works, at the price of a `308` on a full load: write the links the way the site spells them. A redirect a loader or `middleware.ts` returns is sent as it is written. `borgo export` writes `about/index.html` either way, which a static host serves under both spellings, so the choice there is the host's.
+
+Until the front has read the route table - the render service starting, or down - a trailing slash is neither asked for nor refused: a browser remembers a `308`, and one answered before the table said which spelling is the page's could loop with the one answered after.
+
 ## Loaders
 
 A page may export a `loader` that runs on the server before rendering. Whatever it returns becomes the component's props:
