@@ -520,6 +520,12 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// where i18n.ts chooses the language per request, every page answered
+	// says so - not only a cached one - or a cache further out that honours
+	// Vary would hand one visitor's language to the next
+	if language := Language(r); language != "" {
+		sayLanguage(w.Header(), language, languageVariesOnCookie(r))
+	}
 	f.proxy.ServeHTTP(w, r)
 }
 

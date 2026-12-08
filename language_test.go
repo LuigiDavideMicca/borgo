@@ -236,3 +236,24 @@ func TestATableWithoutRulesDecidesNothing(t *testing.T) {
 		t.Errorf("Language said %q, the render was told %q: want nothing at all", said, stated)
 	}
 }
+
+// a page that is not cached is one language of several too: the answer says
+// which, and what it varies on, so a cache further out cannot mix them
+func TestEveryPageSaysItsLanguageAndWhatItVariesOn(t *testing.T) {
+	front, _ := languageFront(t, nil, []map[string]any{{"pattern": "/inbox", "seconds": nil, "tags": []string{}}}, "borgo_lang")
+	w := getPage(front, "/inbox", "Accept-Language", "it")
+	vary := strings.Join(w.Header().Values("Vary"), ",")
+	if w.Header().Get("Content-Language") != "it" || !strings.Contains(vary, "Accept-Language") || !strings.Contains(vary, "Cookie") {
+		t.Errorf("an uncached page in Italian: Content-Language %q, Vary %q", w.Header().Get("Content-Language"), vary)
+	}
+	// and once each, however many hands the header passed through
+	if strings.Count(vary, "Cookie") != 1 || strings.Count(vary, "Accept-Language") != 1 {
+		t.Errorf("Vary repeats itself: %q", vary)
+	}
+	// without a cookie in the rules, only the browser's header shapes the answer
+	front, _ = languageFront(t, nil, []map[string]any{{"pattern": "/inbox", "seconds": nil, "tags": []string{}}}, "")
+	w = getPage(front, "/inbox")
+	if vary := strings.Join(w.Header().Values("Vary"), ","); !strings.Contains(vary, "Accept-Language") || strings.Contains(vary, "Cookie") {
+		t.Errorf("rules without a cookie: Vary %q", vary)
+	}
+}
