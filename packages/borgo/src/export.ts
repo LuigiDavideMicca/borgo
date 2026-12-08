@@ -39,17 +39,19 @@ export type ExportPlan = {
 // decides one there, and a handler a loader calls reads borgo.Language - the
 // language the run writes, which the render service states to it
 export function exportApiEnv(env: NodeJS.ProcessEnv, apiPort: number, frontPort: number, i18n: I18n | null = null): Record<string, string | undefined> {
-  const { BORGO_EXPORT_I18N: _, ...rest } = withoutRenderEnv(env);
-  return {
-    ...rest,
+  const out: Record<string, string | undefined> = {
+    ...withoutRenderEnv(env),
     API_PORT: String(apiPort),
     PORT: String(frontPort),
     BORGO_RENDER_URL: "",
     BORGO_API_LOOPBACK: "1",
-    ...(i18n?.localePrefix === "never"
-      ? { BORGO_EXPORT_I18N: JSON.stringify({ i18n: { languages: i18n.languages, defaultLanguage: i18n.defaultLanguage } }) }
-      : {}),
   };
+  // the shell's own is never passed on: only this export says the rules
+  delete out.BORGO_EXPORT_I18N;
+  if (i18n?.localePrefix === "never") {
+    out.BORGO_EXPORT_I18N = JSON.stringify({ i18n: { languages: i18n.languages, defaultLanguage: i18n.defaultLanguage } });
+  }
+  return out;
 }
 
 // which paths api/middleware.go guards, from what borgogen read of its

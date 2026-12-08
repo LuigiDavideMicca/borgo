@@ -29,7 +29,7 @@ describe("a go child is not handed the render half's switches", () => {
 
   test("borgo start and borgo export spawn go from it", () => {
     expect(source("cli.ts")).toContain("...withoutRenderEnv(process.env),\n          ...goFrontEnv(topology),");
-    expect(source("export.ts")).toContain("env: exportApiEnv(process.env, apiPort, frontPort),");
+    expect(source("export.ts")).toContain("env: exportApiEnv(process.env, apiPort, frontPort, i18n ?? null),");
     expect(source("export.ts")).toContain("...withoutRenderEnv(env),\n    API_PORT: String(apiPort),");
   });
 });

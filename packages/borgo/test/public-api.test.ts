@@ -119,6 +119,10 @@ const INTERNAL_VALUES = [
   "withIslandWatch",
   // 1.4: the theme of the document, for useTheme on the server
   "withTheme",
+  // 1.4: an exported page takes the visitor's theme from the cookie, and
+  // useTheme hydrates the word the markup was rendered with
+  "adoptChosenTheme",
+  "renderedThemeOf",
 ].sort();
 
 describe("root entry: borgo-framework", () => {
