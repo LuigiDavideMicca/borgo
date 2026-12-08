@@ -32,7 +32,7 @@ import { registerCsrf, registerIslands, reportServerError } from "./internal";
 import { appEnvMetas, envRefusal } from "./env-app";
 import type { I18n, I18nPayload } from "./i18n";
 import type { CompiledRedirect } from "./redirects";
-import { feedLinks, ORIGIN_ENV, policyRoutes, runtimeOrigin, siteFileRoutes } from "./metadata-routes";
+import { feedLinks, ORIGIN_ENV, policyRoutes, runtimeOrigin, siteFileRoutes, weakOrigin } from "./metadata-routes";
 import type { Sitemap } from "./sitemap";
 import type { Robots } from "./robots";
 import type { Llms } from "./llms";
@@ -386,6 +386,20 @@ export async function serve({
   );
   if (origin && declared.length) {
     console.error(`  ${c.yellow("!")} ${ORIGIN_ENV} is ${origin}, and ${declared.map(([file, o]) => `${file} declares ${o}`).join(", ")} ${g.dot} a declared origin wins where it is given`);
+  }
+  // the links a production server writes for strangers - the sitemap, the
+  // feeds, the cards, the alternates - must lead somewhere a stranger can go
+  if (!dev) {
+    const named = new Map<string, string>();
+    if (origin) named.set(origin, ORIGIN_ENV);
+    for (const [file, o] of [["i18n.ts", i18n?.origin], ["sitemap.ts", sitemap?.origin], ["feeds.ts", feeds?.origin], ["llms.ts", llms?.origin]] as const) {
+      const bare = o?.replace(/\/+$/, "");
+      if (bare && !named.has(bare)) named.set(bare, file);
+    }
+    for (const [o, where] of named) {
+      const why = weakOrigin(o);
+      if (why) console.error(`  ${c.yellow("!")} ${where}'s origin ${o} ${why} ${g.dot} the sitemap, the feeds and the cards are written under it`);
+    }
   }
   const siteFiles = siteFileRoutes({ routes, i18n, sitemap, robots, feeds, llms, redirects, origin });
   const feedHead = feedLinks({ routes, i18n, feeds, origin });
