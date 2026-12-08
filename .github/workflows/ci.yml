@@ -93,7 +93,9 @@ jobs:
         run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
 
       - name: go tests
-        run: go test -race ./...
+        # the root package under the race detector passes ten minutes on a slow
+        # runner, go's default: measured at 862s in a container
+        run: go test -race -timeout 20m ./...
 
       # `go test` runs a fuzz target on its seeds and nothing more: until now
       # the targets ran as examples, not as fuzzing. Each one is fuzzed here for a
@@ -414,7 +416,7 @@ jobs:
           go vet ./...
 
       - name: watchdog tests
-        run: go test -race -count=1 -run '^(TestProcess|TestWaitParentExit|TestKinfo|TestProcStat|TestHelper)' .
+        run: go test -race -timeout 20m -count=1 -run '^(TestProcess|TestWaitParentExit|TestKinfo|TestProcStat|TestHelper)' .
 
   # Windows is a platform borgo claims, and nothing above runs its branches:
   # the parent watchdog that replaces a signal nobody delivers, the console
@@ -530,7 +532,7 @@ jobs:
           go-version: stable
 
       - name: go tests, race detector
-        run: go test -race -count=1 .
+        run: go test -race -timeout 20m -count=1 .
 
   # the same targets, long enough to leave the seeds behind. A failure
   # writes its input under testdata/fuzz, which is the reproduction: the
