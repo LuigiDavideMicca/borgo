@@ -90,6 +90,12 @@ The copies the page cache keeps under `BORGO_CACHE_DIR` carry the headers of the
 
 What to check: a deployment that sets one of them renders its cached pages once more after the upgrade, as after a build; nothing to change.
 
+### Three answers that said 503 or 500 say what happened
+
+A page request whose head - the request line and headers - is over the 16 KiB the render service reads is answered `431` by the front, before the hop; `/api/*` keeps the public port's own limit. Up to 1.3 it crossed the hop, and past some 40 KiB it was a `503` saying the page service was unavailable, with a log line saying the render service did not answer. A visitor who leaves before the page answers is recorded `499` in the access log and `borgo_http_requests_total`, with no log line, where it was a `503` and that same line. And a body that is not a form - a JSON post, a multipart one without its boundary - posted to a page with an action is a `400`, where the action's `request.formData()` threw and the visitor got the `_500` page and the log a stack trace.
+
+What to check: an alert on the render service's `503`s, or on the line `render service did not answer`, fires less, and only for the render service; a dashboard of error rates sees `499` and `431` where it counted `503`.
+
 ### An llms.ts at the root is read
 
 An app with a file named `llms.ts` at its root - borgo did not read one before 1.4 - has it imported by `borgo build`, `borgo dev` and `borgo export`, and its `llms` export is now [answered at `/llms.txt`](sitemaps-and-feeds.md#llmstxt), and at `/llms-full.txt` with `full: true`, ahead of the pages: a `[slug]` page or a catch-all that answered `/llms.txt` before no longer does. A file of that name kept for another purpose fails the build saying what it must export; rename it. The build also refuses `public/llms.txt` beside `llms.ts`, a page written for one of its addresses and a redirect from one without `override`, and `feeds.ts` refuses a feed at either address whether or not `llms.ts` exists.
