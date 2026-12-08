@@ -1707,6 +1707,12 @@ export type ActionOptions = {
   onError?: (value: unknown) => void;
 };
 
+// what bun's request.formData() throws for a body it cannot read as a form:
+// a json post, a multipart one without its boundary
+function unreadableForm(error: unknown): boolean {
+  return error instanceof TypeError && (error as { code?: unknown }).code === "ERR_FORMDATA_PARSE_ERROR";
+}
+
 // a POST on the page routes; null for "not mine" (the caller answers 405).
 // X-Borgo-Action: 1 gets json (props + actionData, or a redirect), a no-js
 // post gets the document. X-Borgo marks every enhanced answer (action = json
@@ -1824,6 +1830,19 @@ export async function runAction(
       // a client already gone is serve()'s 499, enhanced or native alike, and
       // is checked first so a cookie-less client cannot buy a _500 render
       if (req.signal.aborted) throw error;
+      // a body that is not a form, read by the action as one: the client's
+      // mistake, so a 400 - it was a _500 render and a stack trace in the log
+      // for every json post anyone sent to a page with an action (found by
+      // the 1.4 stability soak)
+      if (unreadableForm(error)) {
+        return withCookies(
+          new Response("the request body is not a form\n", {
+            status: 400,
+            headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "private, no-store" },
+          }),
+          apiCookies,
+        );
+      }
       if (!wantsJson && !apiCookies.length) throw error;
       onError(error);
       if (!wantsJson) {
