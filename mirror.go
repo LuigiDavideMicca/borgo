@@ -1,0 +1,799 @@
+package borgo
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"path"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// A mirror: the front of a borgo app run on a second server, near the
+// visitors, with no api, no render service and no app code of its own. It
+// keeps what the origin said a shared cache may keep - the BORGO_CDN rules,
+// read off the origin's own headers - and forwards everything else to the
+// origin as a reverse proxy, over https, with a key the origin recognises.
+// docs/mirror.md is the operator's side. Provisional.
+//
+// What decides that a request may be answered from the store, or fill it:
+//
+//   - the key is the method, the path in its one spelling and the query as
+//     the request wrote it; the host is not in it, because the host and the
+//     scheme the origin is told are the configured site's, never the
+//     request's (BORGO_MIRROR_SITE). A request over another scheme than the
+//     site's is forwarded and not kept.
+//   - GET and HEAD only, a HEAD answered from a GET's copy and never filling
+//     one; no Authorization, no Range, no upgrade, no ?__borgo; and not a
+//     visitor with a session and no csrf cookie, whom the origin would give
+//     a render of their own to mint one (needsCsrfToken).
+//   - kept only when the origin said public and s-maxage or max-age, and
+//     set no cookie, varied on nothing but the encoding: mirrorStorable.
+
+const (
+	mirrorOfEnv           = "BORGO_MIRROR_OF"
+	mirrorSiteEnv         = "BORGO_MIRROR_SITE"
+	mirrorCacheDirEnv     = "BORGO_MIRROR_CACHE_DIR"
+	mirrorMemoryEnv       = "BORGO_MIRROR_MEMORY"
+	mirrorDiskEnv         = "BORGO_MIRROR_DISK"
+	mirrorStaleIfErrorEnv = "BORGO_MIRROR_STALE_IF_ERROR"
+	mirrorPurgeAddrEnv    = "BORGO_MIRROR_PURGE_ADDR"
+
+	mirrorMemoryDefault       = 64 << 20
+	mirrorDiskDefault         = 1 << 30
+	mirrorStaleIfErrorDefault = time.Hour
+	// the largest answer kept; a larger one is forwarded and not kept
+	mirrorEntryMax = 32 << 20
+	// the largest purge body a mirror reads
+	mirrorPurgeBodyMax = 4 << 10
+	// how long a refresh in the background may take, body included
+	mirrorRefreshTimeout = 2 * time.Minute
+)
+
+type mirrorConfig struct {
+	// BORGO_MIRROR_OF: where everything comes from
+	origin *url.URL
+	// BORGO_MIRROR_SITE: the host and scheme the origin is told
+	siteHost, siteScheme string
+	key                  string
+	dir                  string
+	memMax, diskMax      int64
+	staleIfError         time.Duration
+	// BORGO_MIRROR_PURGE_ADDR: the purge endpoint on a listener of its own;
+	// "" answers it on the public port
+	purgeAddr string
+	timeout   time.Duration
+}
+
+// mirrorConfigFromEnv reads the mirror's variables: nil when BORGO_MIRROR_OF
+// is unset, which is every run that is not a mirror. Every refusal names the
+// variable, and never the key's value.
+func mirrorConfigFromEnv() (*mirrorConfig, error) {
+	raw := os.Getenv(mirrorOfEnv)
+	if raw == "" {
+		for _, name := range []string{mirrorSiteEnv, mirrorCacheDirEnv, mirrorMemoryEnv, mirrorDiskEnv, mirrorStaleIfErrorEnv, mirrorPurgeAddrEnv} {
+			if os.Getenv(name) != "" {
+				return nil, fmt.Errorf("borgo: %s is set, and %s, the origin a mirror pulls from, is not", name, mirrorOfEnv)
+			}
+		}
+		return nil, nil
+	}
+	origin, err := parseOrigin(mirrorOfEnv, raw)
+	if err != nil {
+		return nil, err
+	}
+	if !secureOrLoopback(origin) {
+		return nil, fmt.Errorf("borgo: %s: %q is http to another machine: a mirror reaches its origin over https (http to this machine alone), since the key and every visitor's cookies go with the requests", mirrorOfEnv, origin)
+	}
+	cfg := &mirrorConfig{memMax: mirrorMemoryDefault, diskMax: mirrorDiskDefault, staleIfError: mirrorStaleIfErrorDefault}
+	cfg.origin, _ = url.Parse(origin)
+	if cfg.key, err = mirrorKeyFromEnv(); err != nil {
+		return nil, err
+	}
+	if cfg.key == "" {
+		return nil, fmt.Errorf("borgo: %s is set and %s is not: the origin believes a mirror by the key both are given (openssl rand -base64 48)", mirrorOfEnv, mirrorKeyEnv)
+	}
+	site := os.Getenv(mirrorSiteEnv)
+	if site == "" {
+		return nil, fmt.Errorf("borgo: %s is not set: a mirror names the site it serves, https://www.example.com, and tells the origin that host and scheme on every request", mirrorSiteEnv)
+	}
+	site, err = parseOrigin(mirrorSiteEnv, site)
+	if err != nil {
+		return nil, err
+	}
+	cfg.siteScheme, cfg.siteHost, _ = strings.Cut(site, "://")
+	if dir := os.Getenv(mirrorCacheDirEnv); dir != "" {
+		if err := envTextRefusal(mirrorCacheDirEnv, dir); err != nil {
+			return nil, err
+		}
+		cfg.dir = dir
+	}
+	for _, v := range []struct {
+		name string
+		dst  *int64
+	}{{mirrorMemoryEnv, &cfg.memMax}, {mirrorDiskEnv, &cfg.diskMax}} {
+		s := os.Getenv(v.name)
+		if s == "" {
+			continue
+		}
+		n, err := strconv.ParseInt(s, 10, 64)
+		if err != nil || n < 1<<20 || strings.Trim(s, "0123456789") != "" {
+			return nil, fmt.Errorf("borgo: %s: invalid value %q (want a whole number of bytes, at least 1048576)", v.name, s)
+		}
+		*v.dst = n
+	}
+	if cfg.staleIfError, err = envDuration(mirrorStaleIfErrorEnv, mirrorStaleIfErrorDefault); err != nil {
+		return nil, err
+	}
+	if addr := os.Getenv(mirrorPurgeAddrEnv); addr != "" {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil || net.ParseIP(host) == nil || port == "" {
+			return nil, fmt.Errorf("borgo: %s: %q is not an address to listen on (want an ip and a port, 10.0.0.2:8081)", mirrorPurgeAddrEnv, addr)
+		}
+		cfg.purgeAddr = addr
+	}
+	if cfg.timeout, err = envDuration("BORGO_RENDER_TIMEOUT", defaultRenderTimeout); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+// --- the handler ---------------------------------------------------------------
+
+// the result of one request, counted and logged
+const (
+	mirrorHit    = "hit"
+	mirrorStale  = "stale"
+	mirrorMiss   = "miss"
+	mirrorBypass = "bypass"
+	mirrorError  = "error"
+)
+
+var mirrorResults = []string{mirrorHit, mirrorStale, mirrorMiss, mirrorBypass, mirrorError}
+
+type mirror struct {
+	cfg     *mirrorConfig
+	cache   *mirrorCache
+	proxy   *httputil.ReverseProxy
+	client  *http.Client
+	trusted []*net.IPNet
+	// /metrics: the counters, nil when BORGO_METRICS is off
+	metrics *metrics
+	counts  map[string]*atomic.Int64
+	purges  atomic.Int64
+	purged  atomic.Int64
+	// one refresh in the background per copy
+	refreshing sync.Map
+	probe      *renderProbe
+	// the purge endpoint is answered on the public port
+	purgeOnPublic bool
+	now           func() time.Time
+}
+
+// mirrorFill is what a request that may use the store carries to the proxy
+type mirrorFill struct {
+	key, target string
+	// a copy past its window, served if the origin cannot answer
+	stale *mirrorEntry
+}
+
+type mirrorFillKey struct{}
+
+func fillOf(r *http.Request) *mirrorFill {
+	f, _ := r.Context().Value(mirrorFillKey{}).(*mirrorFill)
+	return f
+}
+
+var errMirrorOriginFailed = errors.New("the origin answered with a server error")
+
+func newMirror(cfg *mirrorConfig, cache *mirrorCache, trusted []*net.IPNet, counters *metrics) *mirror {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConnsPerHost = 256
+	transport.ResponseHeaderTimeout = cfg.timeout
+	// what the origin compressed is kept compressed, and handed on as it is
+	transport.DisableCompression = true
+	m := &mirror{
+		cfg:     cfg,
+		cache:   cache,
+		trusted: trusted,
+		metrics: counters,
+		counts:  map[string]*atomic.Int64{},
+		now:     time.Now,
+		client: &http.Client{
+			Transport: transport,
+			// the key goes to the configured origin and nowhere else
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+		purgeOnPublic: cfg.purgeAddr == "",
+	}
+	for _, r := range mirrorResults {
+		m.counts[r] = &atomic.Int64{}
+	}
+	m.proxy = &httputil.ReverseProxy{
+		Rewrite:        m.rewrite,
+		ModifyResponse: m.modifyResponse,
+		ErrorHandler:   m.originFailed,
+		Transport:      transport,
+		BufferPool:     proxyCopyBuffers,
+		FlushInterval:  -1,
+	}
+	probeClient := &http.Client{Transport: transport, Timeout: 1500 * time.Millisecond, CheckRedirect: m.client.CheckRedirect}
+	m.probe = &renderProbe{now: time.Now, probe: func() string {
+		req, err := http.NewRequest(http.MethodGet, cfg.origin.String()+"/healthz", nil)
+		if err != nil {
+			return "down"
+		}
+		req.Host = cfg.siteHost
+		req.Header.Set(mirrorKeyHeader, cfg.key)
+		res, err := probeClient.Do(req)
+		if err != nil {
+			return "down"
+		}
+		io.Copy(io.Discard, io.LimitReader(res.Body, 4<<10))
+		res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			return "down"
+		}
+		return "reachable"
+	}}
+	return m
+}
+
+// count records what the mirror did with a request; the last word is the
+// one counted, once, when the request ends (ServeHTTP)
+func (m *mirror) count(r *http.Request, result string) {
+	if p, ok := r.Context().Value(mirrorResultKey{}).(*string); ok {
+		*p = result
+	}
+}
+
+type mirrorResultKey struct{}
+
+func (m *mirror) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	result := new(string)
+	r = r.WithContext(context.WithValue(r.Context(), mirrorResultKey{}, result))
+	m.serve(w, r)
+	if *result == "" {
+		return
+	}
+	m.counts[*result].Add(1)
+	if l := labelOf(r); l != nil {
+		l.mirror = *result
+	}
+}
+
+// the names a mirror states and nobody else may: deleted from what a client
+// sent before anything reads the request
+var mirrorStatedNames = []string{mirrorKeyHeader, mirrorClientHeader, mirrorProtoHeader, internalKeyHeader, sessionHeader, peerHeader, countryHeader, localsHeader, sharedRenderHeader}
+
+func (m *mirror) serve(w http.ResponseWriter, r *http.Request) {
+	cleaned := path.Clean(r.URL.Path)
+	// the one request whose key is read, before the names go
+	if cleaned == mirrorPurgePath && m.purgeOnPublic {
+		setKind(r, kindOther)
+		m.servePurge(w, r)
+		return
+	}
+	for _, h := range mirrorStatedNames {
+		r.Header.Del(h)
+	}
+	switch cleaned {
+	case "/healthz", "/readyz", "/metrics":
+		setKind(r, kindMonitor)
+		m.serveMonitor(w, r, cleaned)
+		return
+	}
+	if internalName(cleaned) {
+		http.NotFound(w, r)
+		return
+	}
+	if slashAlias(r) {
+		http.Error(w, "an encoded segment that steps up the path is refused", http.StatusBadRequest)
+		return
+	}
+	switch {
+	case inProcess(cleaned):
+		setKind(r, kindAPI)
+	case cleaned == "/ws":
+		setKind(r, kindWebSocket)
+	case strings.HasPrefix(cleaned, "/assets/"):
+		setKind(r, kindAsset)
+	default:
+		setKind(r, pageKind(r))
+	}
+	// one spelling per page, as the origin's front applies it: before the
+	// key is built, so an alias is never a second copy of a page
+	if !inProcess(cleaned) {
+		if redirectToCanonical(w, r, canonicalPath(r.URL.EscapedPath())) {
+			setKind(r, kindRedirect)
+			return
+		}
+		if hasEncodedSlash(r.URL.EscapedPath()) {
+			http.Error(w, "an encoded slash in a page path is refused: a param cannot carry a slash, put it in the query", http.StatusBadRequest)
+			return
+		}
+	}
+	if !m.mayUseStore(r) {
+		m.count(r, mirrorBypass)
+		m.proxy.ServeHTTP(w, r)
+		return
+	}
+	target := r.URL.EscapedPath()
+	if r.URL.RawQuery != "" {
+		target += "?" + r.URL.RawQuery
+	}
+	key := http.MethodGet + " " + target
+	fill := &mirrorFill{key: key, target: target}
+	if e := m.cache.lookup(key, r.Header.Get("Accept-Encoding")); e != nil {
+		age := m.now().Sub(e.stored)
+		switch {
+		case age < e.life.fresh:
+			if m.serveCopy(w, r, e, mirrorHit) {
+				return
+			}
+		case age < e.life.fresh+e.life.swr:
+			if m.serveCopy(w, r, e, mirrorStale) {
+				m.refresh(e, r)
+				return
+			}
+		default:
+			fill.stale = e
+		}
+	}
+	// a fill asks for the whole answer: a validator of the visitor's would
+	// get a 304 there is nothing to keep of
+	for _, h := range []string{"If-None-Match", "If-Modified-Since", "If-Match", "If-Unmodified-Since", "If-Range"} {
+		r.Header.Del(h)
+	}
+	m.count(r, mirrorMiss)
+	m.proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), mirrorFillKey{}, fill)))
+}
+
+// mayUseStore: whether a request may be answered from the store, or fill it
+func (m *mirror) mayUseStore(r *http.Request) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	if r.Header.Get("Authorization") != "" || r.Header.Get("Range") != "" || r.Header.Get("Upgrade") != "" {
+		return false
+	}
+	if r.URL.Query().Has("__borgo") || needsCsrfToken(r) {
+		return false
+	}
+	return schemeOf(r, peerTrusted(r.RemoteAddr, m.trusted)) == m.cfg.siteScheme
+}
+
+func (m *mirror) rewrite(pr *httputil.ProxyRequest) {
+	pr.SetURL(m.cfg.origin)
+	// the site's host, not the request's: the origin builds absolute urls
+	// and keys its own cache on it, and a copy kept here is for the site
+	pr.Out.Host = m.cfg.siteHost
+	// ReverseProxy has already taken X-Forwarded-* and Forwarded out: what
+	// the origin learns of the visitor is the three names below, and the
+	// key is what makes it believe them
+	trusted := peerTrusted(pr.In.RemoteAddr, m.trusted)
+	pr.Out.Header.Set(mirrorKeyHeader, m.cfg.key)
+	pr.Out.Header.Set(mirrorClientHeader, clientAddress(pr.In, m.trusted))
+	pr.Out.Header.Set(mirrorProtoHeader, schemeOf(pr.In, trusted))
+}
+
+func (m *mirror) modifyResponse(res *http.Response) error {
+	// the names a mirror states are its own, and the origin never sends them;
+	// if one ever did, it stops here
+	for _, h := range []string{mirrorKeyHeader, mirrorClientHeader, mirrorProtoHeader, mirrorStateHeader} {
+		res.Header.Del(h)
+	}
+	fill := fillOf(res.Request)
+	if fill == nil {
+		res.Header.Set(mirrorStateHeader, mirrorBypass)
+		dropEdgeTags(res.Header)
+		return nil
+	}
+	if res.StatusCode >= 500 && fill.stale != nil && m.withinStaleIfError(fill.stale) {
+		return errMirrorOriginFailed
+	}
+	life, ok := mirrorStorable(res.StatusCode, res.Header, m.cfg.staleIfError)
+	encoding, _ := mirrorEncoding(res.Header)
+	if ok && res.Request.Method == http.MethodGet && res.ContentLength <= mirrorEntryMax {
+		e := &mirrorEntry{
+			key: fill.key, target: fill.target, encoding: encoding,
+			header: mirrorStoredHeader(res.Header), tags: mirrorTags(res.Header),
+			stored: m.now(), life: life,
+		}
+		res.Body = &mirrorTee{ReadCloser: res.Body, limit: mirrorEntryMax, done: func(body []byte) { m.cache.put(e, body) }}
+	} else if !ok && res.StatusCode < 500 && fill.stale != nil {
+		// the origin no longer shares what was kept: the copy goes
+		m.cache.remove(fill.stale)
+	}
+	res.Header.Set(mirrorStateHeader, mirrorMiss)
+	dropEdgeTags(res.Header)
+	return nil
+}
+
+// dropEdgeTags: the tags are the purge's business, not the visitor's
+func dropEdgeTags(h http.Header) {
+	h.Del(surrogateKeyHeader)
+	h.Del(cacheTagHeader)
+	h.Del(cdnTagHeader)
+}
+
+func (m *mirror) withinStaleIfError(e *mirrorEntry) bool {
+	return m.now().Before(e.stored.Add(e.life.fresh + e.life.sie))
+}
+
+// originFailed answers for an origin that did not: with the copy past its
+// window when there is one still inside stale-if-error, otherwise with a
+// page that says what happened, never a page of the origin's that the
+// mirror does not have.
+func (m *mirror) originFailed(w http.ResponseWriter, r *http.Request, err error) {
+	if fill := fillOf(r); fill != nil && fill.stale != nil && m.withinStaleIfError(fill.stale) {
+		if m.serveCopy(w, r, fill.stale, mirrorStale) {
+			return
+		}
+	}
+	m.count(r, mirrorError)
+	status := http.StatusBadGateway
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		status = http.StatusGatewayTimeout
+	}
+	if !errors.Is(err, context.Canceled) {
+		log.Printf("borgo: mirror: the origin did not answer %s %q: %v", r.Method, r.URL.Path, err)
+	}
+	h := w.Header()
+	h.Set("Content-Type", "text/html; charset=utf-8")
+	h.Set("Cache-Control", "no-store")
+	h.Set("Retry-After", "5")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'")
+	h.Set(mirrorStateHeader, mirrorError)
+	w.WriteHeader(status)
+	if r.Method != http.MethodHead {
+		io.WriteString(w, mirrorDownPage)
+	}
+}
+
+const mirrorDownPage = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The site is not answering</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:15vh auto;padding:0 1.5rem;color:#222}</style></head>
+<body><h1>The site is not answering</h1>
+<p>This server passes requests on to the site, and the site did not answer this one. Nothing you did caused it. Try again in a minute.</p></body></html>
+`
+
+// serveCopy answers from a copy; false when its body cannot be read any
+// more (evicted under it), and the request goes on to the origin.
+func (m *mirror) serveCopy(w http.ResponseWriter, r *http.Request, e *mirrorEntry, result string) bool {
+	body, err := m.cache.open(e)
+	if err != nil {
+		m.cache.remove(e)
+		return false
+	}
+	defer body.Close()
+	h := w.Header()
+	for k, v := range e.header {
+		h[k] = append([]string(nil), v...)
+	}
+	age := max(m.now().Sub(e.stored), 0)
+	h.Set("Age", strconv.FormatInt(int64(age/time.Second), 10))
+	h.Set(mirrorStateHeader, result)
+	m.count(r, result)
+	if result == mirrorHit || result == mirrorStale {
+		setKind(r, kindMirror)
+	}
+	if etag := e.header.Get("ETag"); etag != "" && etagMatches(r.Header.Get("If-None-Match"), etag) {
+		h.Del("Content-Type")
+		h.Del("Content-Encoding")
+		w.WriteHeader(http.StatusNotModified)
+		return true
+	}
+	h.Set("Content-Length", strconv.FormatInt(e.size, 10))
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		io.Copy(w, body)
+	}
+	return true
+}
+
+// etagMatches is If-None-Match's weak comparison
+func etagMatches(header, etag string) bool {
+	if header == "" {
+		return false
+	}
+	weak := func(s string) string { return strings.TrimPrefix(strings.TrimSpace(s), "W/") }
+	for _, candidate := range strings.Split(header, ",") {
+		c := strings.TrimSpace(candidate)
+		if c == "*" || weak(c) == weak(etag) {
+			return true
+		}
+	}
+	return false
+}
+
+// refresh fetches a new copy in the background while the stale one serves:
+// once per copy at a time, with the visitor's address but none of their
+// cookies, asking for the coding the copy was kept in.
+func (m *mirror) refresh(e *mirrorEntry, r *http.Request) {
+	if _, busy := m.refreshing.LoadOrStore(e.id, struct{}{}); busy {
+		return
+	}
+	client := clientAddress(r, m.trusted)
+	go func() {
+		defer m.refreshing.Delete(e.id)
+		ctx, cancel := context.WithTimeout(context.Background(), mirrorRefreshTimeout)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.cfg.origin.String()+e.target, nil)
+		if err != nil {
+			return
+		}
+		req.Host = m.cfg.siteHost
+		req.Header.Set(mirrorKeyHeader, m.cfg.key)
+		req.Header.Set(mirrorClientHeader, client)
+		req.Header.Set(mirrorProtoHeader, m.cfg.siteScheme)
+		req.Header.Set("Accept-Encoding", e.encoding)
+		if e.encoding == "" {
+			req.Header.Set("Accept-Encoding", "identity")
+		}
+		res, err := m.client.Do(req)
+		if err != nil {
+			return
+		}
+		defer res.Body.Close()
+		if res.StatusCode >= 500 {
+			return
+		}
+		life, ok := mirrorStorable(res.StatusCode, res.Header, m.cfg.staleIfError)
+		encoding, _ := mirrorEncoding(res.Header)
+		if !ok {
+			m.cache.remove(e)
+			return
+		}
+		body, err := io.ReadAll(io.LimitReader(res.Body, mirrorEntryMax+1))
+		if err != nil || len(body) > mirrorEntryMax {
+			return
+		}
+		m.cache.put(&mirrorEntry{
+			key: e.key, target: e.target, encoding: encoding,
+			header: mirrorStoredHeader(res.Header), tags: mirrorTags(res.Header),
+			stored: m.now(), life: life,
+		}, body)
+	}()
+}
+
+// mirrorTee keeps what it reads, up to limit, and hands it over when the
+// body has been read to its end; a body cut short, or longer than the
+// limit, is not kept.
+type mirrorTee struct {
+	io.ReadCloser
+	buf   bytes.Buffer
+	limit int64
+	over  bool
+	done  func([]byte)
+	ended bool
+}
+
+func (t *mirrorTee) Read(p []byte) (int, error) {
+	n, err := t.ReadCloser.Read(p)
+	if n > 0 && !t.over {
+		if int64(t.buf.Len()+n) > t.limit {
+			t.over = true
+			t.buf = bytes.Buffer{}
+		} else {
+			t.buf.Write(p[:n])
+		}
+	}
+	if err == io.EOF && !t.over && !t.ended {
+		t.ended = true
+		t.done(bytes.Clone(t.buf.Bytes()))
+	}
+	return n, err
+}
+
+// --- the mirror's own endpoints ------------------------------------------------
+
+func (m *mirror) serveMonitor(w http.ResponseWriter, r *http.Request, cleaned string) {
+	w.Header().Set("Cache-Control", "no-store")
+	switch cleaned {
+	case "/healthz":
+		origin := m.probe.reachability()
+		status := "ok"
+		if origin != "reachable" {
+			status = "degraded"
+		}
+		entries, memBytes, diskBytes := m.cache.stats()
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{
+			"status": status,
+			"mode":   "mirror",
+			"uptime": time.Since(startTime).Seconds(),
+			"origin": origin,
+			"cache":  map[string]any{"entries": entries, "memory_bytes": memBytes, "disk_bytes": diskBytes},
+		})
+	case "/readyz":
+		// ready while it serves: an origin that is down is what stale copies
+		// and the error page are for, and taking the mirror out of the dns
+		// for it would send its visitors to the same origin
+		w.Header().Set("Content-Type", "application/json")
+		if draining.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			io.WriteString(w, `{"status":"draining"}`+"\n")
+			return
+		}
+		io.WriteString(w, `{"status":"ready"}`+"\n")
+	case "/metrics":
+		if m.metrics == nil || !mayReadMetrics(r, m.trusted) {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+		io.WriteString(w, m.metrics.render(time.Now()))
+		io.WriteString(w, m.renderMetrics())
+		io.WriteString(w, renderGauges())
+	}
+}
+
+func (m *mirror) renderMetrics() string {
+	var b strings.Builder
+	b.WriteString("# HELP borgo_mirror_requests_total requests a mirror answered, by what it did with them\n")
+	b.WriteString("# TYPE borgo_mirror_requests_total counter\n")
+	for _, r := range mirrorResults {
+		fmt.Fprintf(&b, "borgo_mirror_requests_total{result=%q} %d\n", r, m.counts[r].Load())
+	}
+	entries, memBytes, diskBytes := m.cache.stats()
+	fmt.Fprintf(&b, "# HELP borgo_mirror_purges_total purges a mirror was sent\n# TYPE borgo_mirror_purges_total counter\nborgo_mirror_purges_total %d\n", m.purges.Load())
+	fmt.Fprintf(&b, "# HELP borgo_mirror_purged_copies_total copies those purges dropped\n# TYPE borgo_mirror_purged_copies_total counter\nborgo_mirror_purged_copies_total %d\n", m.purged.Load())
+	fmt.Fprintf(&b, "# HELP borgo_mirror_cache_entries copies a mirror holds\n# TYPE borgo_mirror_cache_entries gauge\nborgo_mirror_cache_entries %d\n", entries)
+	fmt.Fprintf(&b, "# HELP borgo_mirror_cache_memory_bytes bytes of copies held in memory\n# TYPE borgo_mirror_cache_memory_bytes gauge\nborgo_mirror_cache_memory_bytes %d\n", memBytes)
+	fmt.Fprintf(&b, "# HELP borgo_mirror_cache_disk_bytes bytes of copies held on disk\n# TYPE borgo_mirror_cache_disk_bytes gauge\nborgo_mirror_cache_disk_bytes %d\n", diskBytes)
+	return b.String()
+}
+
+// servePurge takes one purge from the origin: POST, the key, a body of the
+// shape OnPurge's Purge has. A request without the key is answered as if
+// the path did not exist, and logged without what it sent.
+func (m *mirror) servePurge(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !keysEqual(r.Header.Get(mirrorKeyHeader), m.cfg.key) {
+		log.Printf("borgo: mirror refused a purge from %s: missing or wrong %s", clientAddress(r, m.trusted), mirrorKeyHeader)
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "a purge is a POST", http.StatusMethodNotAllowed)
+		return
+	}
+	var p Purge
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, mirrorPurgeBodyMax))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&p); err != nil {
+		http.Error(w, "not a purge: want {\"kind\":\"path\"|\"prefix\"|\"tag\",\"value\":\"...\"}", http.StatusBadRequest)
+		return
+	}
+	switch {
+	case (p.Kind == purgeKindPath || p.Kind == purgeKindPrefix) && strings.HasPrefix(p.Value, "/"):
+	case p.Kind == purgeKindTag && normalizeTag(p.Value) != "":
+	default:
+		http.Error(w, "not a purge: want a kind of path, prefix or tag, and a path starting with / or a tag", http.StatusBadRequest)
+		return
+	}
+	n := m.cache.purge(p.Kind, p.Value)
+	m.purges.Add(1)
+	m.purged.Add(int64(n))
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]int{"purged": n})
+}
+
+// purgeHandler is the listener of BORGO_MIRROR_PURGE_ADDR: the purge
+// endpoint and nothing else
+func (m *mirror) purgeHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if path.Clean(r.URL.Path) != mirrorPurgePath {
+			http.NotFound(w, r)
+			return
+		}
+		m.servePurge(w, r)
+	})
+}
+
+// --- the run ---------------------------------------------------------------
+
+// serveMirror is serveContext's body in mirror mode: the public port, and
+// the purge listener when one is configured. No route of the app is mounted
+// and no render service is asked for: the app's binary started with
+// BORGO_MIRROR_OF is a mirror, whatever it registered.
+func serveMirror(ctx context.Context, onShutdown func(), cfg *mirrorConfig, grace, delay time.Duration, parentPID int) error {
+	publicPort, err := envPublicPort()
+	if err != nil {
+		return err
+	}
+	trusted, err := trustedProxies()
+	if err != nil {
+		return err
+	}
+	metricsOn, err := metricsEnabled()
+	if err != nil {
+		return err
+	}
+	accessLog, err := accessLogEnabled()
+	if err != nil {
+		return err
+	}
+	if err := applyLogFormat(); err != nil {
+		return err
+	}
+	public, err := newServer(publicPort, nil)
+	if err != nil {
+		return err
+	}
+	publicTimeouts(public)
+	cache, err := newMirrorCache(cfg.dir, cfg.memMax, cfg.diskMax, log.Printf)
+	if err != nil {
+		return fmt.Errorf("borgo: %s: %w", mirrorCacheDirEnv, err)
+	}
+	publicLn, err := net.Listen("tcp", public.Addr)
+	if err != nil {
+		return err
+	}
+	var purgeSrv *http.Server
+	var purgeLn net.Listener
+	var counters *metrics
+	if metricsOn {
+		counters = newMetrics(startTime)
+	}
+	m := newMirror(cfg, cache, trusted, counters)
+	if cfg.purgeAddr != "" {
+		if purgeLn, err = net.Listen("tcp", cfg.purgeAddr); err != nil {
+			publicLn.Close()
+			return err
+		}
+		purgeSrv = &http.Server{Handler: m.purgeHandler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second}
+	}
+	watch := observation{trusted: trusted, accessLog: accessLog}
+	public.Handler = observeRequests(nil, false, watch, progressDeadlines(m))
+	defer armStreamShutdown(public)()
+	log.Printf("borgo: mirror of %s for %s://%s on :%s", cfg.origin, cfg.siteScheme, cfg.siteHost, publicPort)
+
+	parentExited, stopWatchingParent := watchParent(parentPID)
+	defer stopWatchingParent()
+	errCh := make(chan error, 2)
+	go func() { errCh <- public.Serve(publicLn) }()
+	servers := []*http.Server{public}
+	if purgeSrv != nil {
+		go func() { errCh <- purgeSrv.Serve(purgeLn) }()
+		servers = append(servers, purgeSrv)
+	}
+	all := func() { shutdownAll(grace, servers...) }
+	select {
+	case err := <-errCh:
+		onShutdown()
+		all()
+		return err
+	case <-ctx.Done():
+		if err := drain(delay, errCh); err != nil {
+			onShutdown()
+			all()
+			return err
+		}
+		onShutdown()
+		all()
+	case <-parentExited:
+		log.Print("borgo: parent process exited; shutting down")
+		draining.Store(true)
+		onShutdown()
+		all()
+	}
+	return nil
+}

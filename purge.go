@@ -147,6 +147,9 @@ type purgeConfig struct {
 	headerName, headerValue string
 	origins                 []string
 	client                  *http.Client
+	// BORGO_MIRRORS, and the key a purge carries to them: mirror_link.go
+	mirrors   []string
+	mirrorKey string
 }
 
 var activePurgeConfig atomic.Pointer[purgeConfig]
@@ -173,7 +176,13 @@ func purgeConfigFromEnv() (*purgeConfig, error) {
 	}
 	header := os.Getenv(purgeHeaderEnv)
 	rawOrigins := os.Getenv(purgeOriginEnv)
-	if cfg.path == nil && cfg.prefix == nil && cfg.tag == nil {
+	if cfg.mirrorKey, err = mirrorKeyFromEnv(); err != nil {
+		return nil, err
+	}
+	if cfg.mirrors, err = mirrorTargetsFromEnv(cfg.mirrorKey); err != nil {
+		return nil, err
+	}
+	if cfg.path == nil && cfg.prefix == nil && cfg.tag == nil && len(cfg.mirrors) == 0 {
 		for _, name := range []string{purgeHeaderEnv, purgeOriginEnv} {
 			if os.Getenv(name) != "" {
 				return nil, fmt.Errorf("borgo: %s is set, and no %s, %s or %s says where a purge goes", name, purgePathEnv, purgePrefixEnv, purgeTagEnv)
@@ -292,6 +301,8 @@ func fill(text string, vars map[string]string, inURL bool) string {
 
 type purgeRequest struct {
 	method, url, body string
+	// the header that carries the secret of this request's destination
+	headerName, headerValue string
 }
 
 // requests is every request one purge makes: one per public origin where the
@@ -327,7 +338,7 @@ func (c *purgeConfig) requests(p Purge) []purgeRequest {
 			vars["url"] = origin + path
 			vars["host"] = strings.SplitN(origin, "://", 2)[1]
 		}
-		out = append(out, purgeRequest{method: t.method, url: fill(t.url, vars, true), body: fill(t.body, vars, false)})
+		out = append(out, purgeRequest{method: t.method, url: fill(t.url, vars, true), body: fill(t.body, vars, false), headerName: c.headerName, headerValue: c.headerValue})
 	}
 	return out
 }
@@ -344,7 +355,19 @@ func (c *purgeConfig) send(ctx context.Context, p Purge) error {
 			return jobs.Permanent(err)
 		}
 	}
-	return nil
+	// every mirror is tried, whichever failed before it: one that is down
+	// must not keep the purge from the others. A retry sends to all again,
+	// and a purge twice is a purge
+	var failed error
+	for _, pr := range mirrorPurgeRequests(c.mirrors, c.mirrorKey, p) {
+		if err := c.do(ctx, pr); err != nil && (failed == nil || errors.Is(err, errRetry) && !errors.Is(failed, errRetry)) {
+			failed = err
+		}
+	}
+	if failed != nil && !errors.Is(failed, errRetry) {
+		return jobs.Permanent(failed)
+	}
+	return failed
 }
 
 // do sends one request. What it says of a failure is the method, the host
@@ -364,8 +387,8 @@ func (c *purgeConfig) do(ctx context.Context, pr purgeRequest) error {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("User-Agent", "borgo")
-	if c.headerName != "" {
-		req.Header.Set(c.headerName, c.headerValue)
+	if pr.headerName != "" {
+		req.Header.Set(pr.headerName, pr.headerValue)
 	}
 	res, err := c.client.Do(req)
 	if err != nil {

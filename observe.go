@@ -153,6 +153,8 @@ const (
 	kindRedirect  = "redirect"
 	kindMonitor   = "monitor"
 	kindOther     = "other"
+	// answered by a mirror from its store, fresh or stale (mirror.go)
+	kindMirror = "mirror"
 )
 
 // pageKind is what a request for a page's address was, by its shape alone:
@@ -225,6 +227,9 @@ func accessRecord(r *http.Request, label *routeLabel, names *pathNames, status i
 	}
 	if country {
 		attrs = append(attrs, slog.String("country", Country(r)))
+	}
+	if label.mirror != "" {
+		attrs = append(attrs, slog.String("mirror", label.mirror))
 	}
 	if label.redirect != "" {
 		attrs = append(attrs, slog.String("redirect", label.redirect))
