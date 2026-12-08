@@ -4,6 +4,12 @@ import { defineConfig } from "@playwright/test";
 // e2e/contact.e2e.ts listens here as the mail server; set before the workers
 // start, so they read the port the server was given
 process.env.BORGO_E2E_SMTP_PORT ??= "3925";
+// the example's two ports, for a machine where 3400 or 3901 is taken: set
+// either before `playwright test` and every spec reads it from here, the specs
+// that name a port of their own (the api's listener, a raw fetch) included
+process.env.BORGO_E2E_PORT ??= "3400";
+process.env.BORGO_E2E_API_PORT ??= "3901";
+const appURL = `http://localhost:${process.env.BORGO_E2E_PORT}`;
 
 // the "app" project runs against a production build of examples/tasks; the
 // "dev" project (fast refresh) starts its own dev server from the spec and
@@ -22,10 +28,19 @@ export default defineConfig({
   retries: process.env.CI ? 1 : 0,
   reporter: process.env.CI ? "line" : "list",
   projects: [
+    // a server already listening on the port is reused outside CI, and what
+    // it is was never asked: another checkout's build, or another app, ran the
+    // whole suite and failed it in a hundred unrelated ways. This asks first
+    {
+      name: "served-app",
+      testMatch: /served-app\.setup\.ts$/,
+      use: { baseURL: appURL },
+    },
     {
       name: "app",
+      dependencies: ["served-app"],
       testIgnore: /fastrefresh|export|clear-all|isr|i18n-never|site-template/,
-      use: { baseURL: "http://localhost:3400" },
+      use: { baseURL: appURL },
     },
     // an app of its own, built from e2e/fixtures/i18n-never and served on
     // ports of its own: nothing it does touches the example's server
@@ -39,7 +54,7 @@ export default defineConfig({
       name: "clear-all",
       testMatch: /clear-all/,
       dependencies: ["app"],
-      use: { baseURL: "http://localhost:3400" },
+      use: { baseURL: appURL },
     },
     // isr asserts cache hits by render stamp, and any parallel spec that
     // writes a task drops the news page mid-assert, so it runs alone
@@ -47,7 +62,7 @@ export default defineConfig({
       name: "isr",
       testMatch: /isr/,
       dependencies: ["clear-all"],
-      use: { baseURL: "http://localhost:3400" },
+      use: { baseURL: appURL },
     },
     {
       name: "dev",
@@ -73,7 +88,7 @@ export default defineConfig({
   webServer: {
     command: "bun run build && bun run start",
     cwd: "examples/tasks",
-    url: "http://localhost:3400",
+    url: appURL,
     reuseExistingServer: !process.env.CI,
     timeout: 180_000,
     env: {
@@ -84,8 +99,8 @@ export default defineConfig({
       // loopback only: nothing outside this machine is meant to reach a
       // server under test, and on Windows it spares a firewall prompt
       BORGO_HOST: "127.0.0.1",
-      PORT: "3400",
-      API_PORT: "3901",
+      PORT: process.env.BORGO_E2E_PORT,
+      API_PORT: process.env.BORGO_E2E_API_PORT,
       DB_PATH: "e2e-prod.db",
       BORGO_METRICS: "1",
       // env.e2e.ts greps the built assets for this value: a server variable
