@@ -4,6 +4,7 @@
 import { cardOf, cardOrigin, cardPagePath, cardPath, cardPatterns, CARD_PREFIX, CARD_REVALIDATE, CARD_SIZE, CARD_TYPE, checkCard, isCard, withCardMetas, type Card, type CardContext } from "./card";
 import { CardBusy, CardRefused, drawCard } from "./card-render";
 import type { I18n } from "./i18n";
+import { SET_ORIGIN } from "./metadata-routes";
 import { encodePath } from "./metadata-xml";
 import { patternsIntersect, type CompiledRedirect } from "./redirects";
 import { canonicalPath, matchRoute, splitLayoutData, type Head, type HeadContext, type Route, type RouteParamValues } from "./router";
@@ -17,6 +18,8 @@ export type CardWiring = {
   i18n?: I18n | null;
   sitemap?: Sitemap | null;
   redirects?: readonly CompiledRedirect[] | null;
+  // BORGO_ORIGIN, the origin of last resort
+  origin?: string | null;
   // why no card is served for a page of this pattern, or null
   routeGuard: (pattern: string) => string | null;
   // whether api/middleware.go covers this page path, decoded
@@ -62,8 +65,8 @@ export function cardRoutes(w: CardWiring): CardRoutes {
     const at = layout === null ? `pages/${route.file}: card` : `the _layout.tsx above pages/${route.file}: card`;
     if (!isCard(card)) throw new Error(`${at} is made with defineCard from "borgo-framework"`);
     checkCard(card, at);
-    const origin = cardOrigin(card, w.i18n?.origin, w.sitemap?.origin);
-    if (!origin) throw new Error(`${at}: a card is named by an absolute address - set origin in its defineCard, in i18n.ts or in sitemap.ts`);
+    const origin = cardOrigin(card, w.i18n?.origin, w.sitemap?.origin, w.origin);
+    if (!origin) throw new Error(`${at}: a card is named by an absolute address - set origin in its defineCard, in i18n.ts or in sitemap.ts, ${SET_ORIGIN}`);
     const guard = w.routeGuard(route.pattern);
     if (guard) {
       // a layout's card is a default: the guarded pages under it simply have none

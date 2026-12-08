@@ -171,6 +171,16 @@ describe("the language of a page", () => {
     expect(localizeHead({ title: "t" }, null)).toEqual({ title: "t" });
   });
 
+  test("with no origin in i18n.ts the alternates are written under BORGO_ORIGIN, and i18n.ts's wins over it", () => {
+    const { origin: _, ...rest } = site;
+    const bare = defineI18n({ ...rest, origin: undefined });
+    const given = pagePayload(i18nRuntime(bare, { origin: "https://piazza.example" }), "it", { i18n: { lang: "it", key: "/about" } }, { lang: "it" });
+    expect(localizeHead({}, given).links).toContainEqual({ rel: "alternate", hreflang: "es", href: "https://piazza.example/es/sobre-mi" });
+    const declared = pagePayload(i18nRuntime(site, { origin: "https://piazza.example" }), "it", { i18n: { lang: "it", key: "/about" } }, { lang: "it" });
+    expect(declared.origin).toBe("https://luigimicca.com");
+    expect(pagePayload(i18nRuntime(bare), "it", { i18n: { lang: "it", key: "/about" } }, { lang: "it" }).origin).toBe("");
+  });
+
   test("a head function is told the language and the alternates", () => {
     let seen: unknown;
     const module = { default: () => null, head: (_: unknown, ctx: unknown) => ((seen = ctx), {}) } as unknown as PageModule;

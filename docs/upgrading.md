@@ -24,6 +24,12 @@ A `hydrate = false` page gets the islands entry when its render draws an `<Islan
 
 What to check: a `hydrate = false` page that renders such an island now loads `/assets/islands-client-*.js`, and its islands work; one that only named `<Island` in a comment or a string, and draws none, no longer loads it. Nothing to change in the app. `borgo export` notes a page as zero js by the same rule.
 
+### A sitemap.ts or feeds.ts without an origin builds, and the boot refuses it instead
+
+`sitemap.ts`, `feeds.ts` and the cards can take their origin from [`BORGO_ORIGIN`](sitemaps-and-feeds.md#an-origin-known-only-where-the-app-runs) where the app runs, for an app whose address only its host knows. So `borgo build` no longer fails on a `sitemap.ts` or a `feeds.ts` that names no origin, in an app whose `i18n.ts` names none either: it says so in one line, and the boot refuses the app where `BORGO_ORIGIN` is not set, naming the file. An origin the app declares wins over the variable, so an app that declares one serves the same bytes as before.
+
+What to check: a CI step that counted on the build failing over a missing origin now has to boot the app to see it, or look for the build's line `names no origin`. A `BORGO_ORIGIN` already set in a deployment for a purpose of its own is read by borgo from 1.4 on: a value that is not a scheme and a host refuses the boot.
+
 ## 1.3
 
 A minor under the [stability policy](api-stability.md). It adds [package `jobs`](jobs.md), a background job queue on Postgres, provisional, which changes nothing for an app that does not import it, and [the visitor's country](middleware-and-authorization.md#the-visitors-country), which is `""` everywhere until a source is configured, and [`BORGO_NOINDEX`](recipes.md#a-staging-copy-of-the-app) for a copy search engines are not to list, which does nothing unset; and [`borgo font`](fonts.md#downloading-a-font), a command that downloads a font into the app when you run it - a build still fetches nothing. It raises the three floors, which every machine and image that builds an app has to meet; three things a deployment can notice without asking for it, eight a build can, and one `borgo dev` does differently:

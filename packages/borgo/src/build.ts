@@ -20,7 +20,7 @@ import { isReused, parentGone, processStart, readParent, selfStart, type StartTo
 import { matcherRefusal } from "./page-middleware";
 import { defineI18n, type I18n } from "./i18n";
 import { compileRedirects, type Redirect } from "./redirects";
-import { refuseSiteFileConflicts } from "./metadata-routes";
+import { ORIGIN_ENV, originsNeeded, refuseSiteFileConflicts, runtimeOrigin } from "./metadata-routes";
 import { checkSitemapShape, type Sitemap } from "./sitemap";
 import { checkRobotsShape, type Robots } from "./robots";
 import { checkFeedsShape, type Feeds } from "./feeds";
@@ -856,6 +856,10 @@ export async function generateManifest(dev = false) {
     (path) => existsSync(`public${path}`) && statSync(`public${path}`).isFile(),
     (dir) => existsSync(`public${dir}`) && readdirSync(`public${dir}`).length > 0,
   );
+  // a file whose origin is given where the app runs: built, and said once
+  for (const file of originsNeeded({ ...site, i18n, routes: pages, origin: runtimeOrigin() })) {
+    console.warn(`  ${c.terracotta(g.change)} ${file} names no origin, nor does i18n.ts ${g.dot} the app boots only where ${ORIGIN_ENV} is set, https://example.com`);
+  }
 
   const layoutName = (dir: string) => `layout${layoutDirs.indexOf(dir)}`;
   const chainFor = (file: string) => layoutsFor(file).map(layoutName).join(", ");

@@ -10,7 +10,7 @@ import { atomXml, encodePath, robotsText, rssXml, sitemapFiles, SITEMAP_LIMITS, 
 import { patternsIntersect, type CompiledRedirect } from "./redirects";
 import type { Robots } from "./robots";
 import { canonicalPath, compareRoutes, matchRoute, safeLang } from "./router";
-import { CHANGE_FREQUENCIES, type Sitemap, type SitemapContext, type SitemapEntry } from "./sitemap";
+import { CHANGE_FREQUENCIES, originRefusal, type Sitemap, type SitemapContext, type SitemapEntry } from "./sitemap";
 
 export { ROBOTS_PATH, SITEMAP_PATH };
 // the parts of a sitemap over one file's limits: /sitemaps/1.xml, /sitemaps/2.xml;
@@ -31,12 +31,42 @@ export type SiteFiles = {
   robots?: Robots | null;
   feeds?: Feeds | null;
   redirects?: readonly CompiledRedirect[] | null;
+  // BORGO_ORIGIN, read where the app runs: the origin of last resort
+  origin?: string | null;
 };
 
-// the origin a file writes its addresses under: its own, else i18n.ts's
-export function siteOrigin(own: string | undefined, i18n: I18n | null | undefined): string | null {
-  const origin = (own ?? i18n?.origin ?? "").replace(/\/+$/, "");
+// The origin a product its users host themselves is reached at is known
+// only where it runs. Read from the environment at boot, never from a
+// request: a Host header is whatever the client wrote, and a sitemap or a
+// card cached under one would carry it to every visitor after
+export const ORIGIN_ENV = "BORGO_ORIGIN";
+
+export function runtimeOrigin(env: Record<string, string | undefined> = process.env): string | null {
+  const raw = env[ORIGIN_ENV];
+  if (raw === undefined || raw === "") return null;
+  const why = originRefusal(raw);
+  if (why) throw new Error(`${ORIGIN_ENV}: ${why}`);
+  return raw.replace(/\/+$/, "");
+}
+
+// what a refusal for a missing origin says to set
+export const SET_ORIGIN = `or ${ORIGIN_ENV} where the app runs`;
+
+// the origin a file writes its addresses under: its own, else i18n.ts's,
+// else BORGO_ORIGIN's
+export function siteOrigin(own: string | undefined, i18n: I18n | null | undefined, runtime?: string | null): string | null {
+  const origin = (own || i18n?.origin || runtime || "").replace(/\/+$/, "");
   return origin || null;
+}
+
+// the files that will need BORGO_ORIGIN at boot, for the build to say so:
+// the build itself no longer refuses them, as the origin may be known only
+// where the app runs
+export function originsNeeded(files: SiteFiles): string[] {
+  return [
+    ...(files.sitemap && !siteOrigin(files.sitemap.origin, files.i18n, files.origin) ? ["sitemap.ts"] : []),
+    ...(files.feeds && !siteOrigin(files.feeds.origin, files.i18n, files.origin) ? ["feeds.ts"] : []),
+  ];
 }
 
 const absolute = (origin: string, path: string) => origin + canonicalPath(encodePath(path));
@@ -100,8 +130,8 @@ export function sitemapUrls(files: SiteFiles, entries: unknown): SitemapUrl[] {
   const sitemap = files.sitemap;
   if (!sitemap) return [];
   const i18n = files.i18n ?? null;
-  const origin = siteOrigin(sitemap.origin, i18n);
-  if (!origin) throw new Error("sitemap.ts: no origin - set origin in sitemap.ts or in i18n.ts");
+  const origin = siteOrigin(sitemap.origin, i18n, files.origin);
+  if (!origin) throw new Error(`sitemap.ts: no origin - set origin in sitemap.ts or in i18n.ts, ${SET_ORIGIN}`);
   if (!Array.isArray(entries)) throw new Error("sitemap.ts: entries() must return a list of { path, ... }");
   const excludes = (sitemap.exclude ?? []).map((a) => ({ pattern: keyToPattern(a) }));
   const redirected = (files.redirects ?? []).map((r) => ({ pattern: r.from }));
@@ -294,7 +324,7 @@ export async function feedBody(address: FeedAddress, origin: string, context: Si
 // <link rel="alternate"> for the documents: the feeds of one language, for
 // the page's head, and those of none, written once into the shell
 export function feedLinks(files: SiteFiles): { shell: string; byLanguage: Record<string, Array<Record<string, string>>> } {
-  const origin = siteOrigin(files.feeds?.origin, files.i18n);
+  const origin = siteOrigin(files.feeds?.origin, files.i18n, files.origin);
   const byLanguage: Record<string, Array<Record<string, string>>> = {};
   let shell = "";
   if (!files.feeds || !origin) return { shell, byLanguage };
@@ -323,10 +353,10 @@ export type SiteFileRoutes = {
 
 export function siteFileRoutes(files: SiteFiles, limits = SITEMAP_LIMITS): SiteFileRoutes {
   const policies: SiteFileRoutes["policies"] = [];
-  const sitemapOrigin = files.sitemap ? siteOrigin(files.sitemap.origin, files.i18n) : null;
-  if (files.sitemap && !sitemapOrigin) throw new Error("sitemap.ts: no origin - set origin in sitemap.ts or in i18n.ts");
-  const feedOrigin = files.feeds ? siteOrigin(files.feeds.origin, files.i18n) : null;
-  if (files.feeds && !feedOrigin) throw new Error("feeds.ts: no origin - set origin in feeds.ts or in i18n.ts");
+  const sitemapOrigin = files.sitemap ? siteOrigin(files.sitemap.origin, files.i18n, files.origin) : null;
+  if (files.sitemap && !sitemapOrigin) throw new Error(`sitemap.ts: no origin - every address of a sitemap is absolute: set origin in sitemap.ts or in i18n.ts, ${SET_ORIGIN}`);
+  const feedOrigin = files.feeds ? siteOrigin(files.feeds.origin, files.i18n, files.origin) : null;
+  if (files.feeds && !feedOrigin) throw new Error(`feeds.ts: no origin - every address of a feed is absolute: set origin in feeds.ts or in i18n.ts, ${SET_ORIGIN}`);
   const robots = files.robots ? robotsText(files.robots, sitemapOrigin ? sitemapOrigin + SITEMAP_PATH : null) : null;
   const feeds = new Map(feedAddresses(files.feeds, files.i18n).map((a) => [canonicalPath(encodePath(a.path)), a]));
 
@@ -393,18 +423,14 @@ export function siteFilePaths(files: SiteFiles): string[] {
 // The build's refusals: an address one of these files answers at that a page,
 // a file of public/ or a redirect would also answer at. A page that merely
 // could match - a [slug] or a catch-all - steps aside for them, as it would
-// for a file; a page written for that very address is a conflict.
+// for a file; a page written for that very address is a conflict. A missing
+// origin is not one of them: BORGO_ORIGIN may give it at boot, and the boot
+// is what refuses a file left without one (originsNeeded says it at build)
 export function refuseSiteFileConflicts(
   files: SiteFiles,
   isPublicFile: (path: string) => boolean,
   publicDirHolds: (dir: string) => boolean,
 ): void {
-  if (files.sitemap && !siteOrigin(files.sitemap.origin, files.i18n)) {
-    throw new Error("sitemap.ts: no origin - every address of a sitemap is absolute: set origin in sitemap.ts, or in i18n.ts");
-  }
-  if (files.feeds && !siteOrigin(files.feeds.origin, files.i18n)) {
-    throw new Error("feeds.ts: no origin - every address of a feed is absolute: set origin in feeds.ts, or in i18n.ts");
-  }
   const owner = (path: string) =>
     path === ROBOTS_PATH ? "robots.ts" : path === SITEMAP_PATH || path === SITEMAP_PART_PATTERN ? "sitemap.ts" : "feeds.ts";
   const seen = new Set<string>();
