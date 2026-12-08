@@ -783,7 +783,7 @@ func TestTheAccessLogSaysAMirrorAnsweredFromACopy(t *testing.T) {
 	m.now = c.now
 	putCopy(c, "/news", "", "kept")
 	label := &routeLabel{}
-	req := httptest.NewRequest("GET", "/news", nil)
+	req := httptest.NewRequest("GET", "http://www.example.com/news", nil)
 	req = req.WithContext(context.WithValue(req.Context(), routeLabelKey{}, label))
 	w := httptest.NewRecorder()
 	m.ServeHTTP(w, req)
@@ -872,5 +872,28 @@ func TestARefusedPurgeIsSaidOnceInAWhile(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "refused 100 purges") || strings.Contains(buf.String(), testMirrorKey) {
 		t.Errorf("%s", buf.String())
+	}
+}
+
+func TestAKeyIsAPathInOneSpellingWithOrWithoutItsSlash(t *testing.T) {
+	for path, want := range map[string]bool{
+		"/about": true, "/about/": true, "/": true, "/api/x": true,
+		"/about//": false, "//about": false, "/a/../about": false, "/x%2Fy": false, "/ab%6Fut": false,
+	} {
+		if got := mirrorKeyablePath(path); got != want {
+			t.Errorf("%s: a key %v, want %v", path, got, want)
+		}
+	}
+}
+
+func TestAPurgeOfAPathReachesItsCopyWithATrailingSlash(t *testing.T) {
+	c, _ := testMirrorCache(t, "", 1<<20, 0)
+	putCopy(c, "/about/", "", "x")
+	putCopy(c, "/blog/a/", "", "x")
+	if n := c.purge(purgeKindPath, "/about"); n != 1 {
+		t.Errorf("Revalidate(/about) dropped %d", n)
+	}
+	if n := c.purge(purgeKindPrefix, "/blog/"); n != 1 {
+		t.Errorf("Revalidate(/blog/*) dropped %d", n)
 	}
 }

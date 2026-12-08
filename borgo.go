@@ -747,6 +747,11 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	app := registeredMiddleware()
 	dev, _ := strconv.ParseBool(os.Getenv("BORGO_DEV"))
 	outputs := readBuildOutputs(inventoryFile)
+	// redirects.ts's hosts and trailing slash, from the first request on
+	site, err := siteFromBuild(siteFile)
+	if err != nil {
+		return err
+	}
 	// a cdn in front: read in dev too, so a refusal is the same in both;
 	// applied in production alone, where the assets carry hashed names and
 	// pages are cached at all
@@ -844,6 +849,7 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 		assetOrigin: assetOrigin,
 		ownCSP:      security != nil && security.ownCSP,
 		mirrors:     mirrors,
+		site:        site,
 	}, renderer, key, renderTimeout)
 	internal.Handler = internalHandler(key, app, api, pokes)
 	defer armStreamShutdown(public)()

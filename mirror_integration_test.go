@@ -138,6 +138,7 @@ func (rig *mirrorRig) originAsked(target string) int {
 func (rig *mirrorRig) do(method, target string, header ...string) (*http.Response, string) {
 	rig.t.Helper()
 	req, _ := http.NewRequest(method, rig.mirror.URL+target, nil)
+	req.Host = "www.example.com"
 	req.Header.Set("X-Forwarded-Proto", "https")
 	for i := 0; i+1 < len(header); i += 2 {
 		req.Header.Set(header[i], header[i+1])
@@ -267,10 +268,38 @@ func TestMirrorInFrontOfAnOrigin(t *testing.T) {
 		}
 	})
 
-	t.Run("an alias is redirected before it is a key", func(t *testing.T) {
-		res, _ := rig.get("/news/")
-		if res.StatusCode != http.StatusPermanentRedirect || res.Header.Get("Location") != "/news" {
-			t.Errorf("%d %q", res.StatusCode, res.Header.Get("Location"))
+	t.Run("an alias is the origin's to redirect, and its 308 is never kept", func(t *testing.T) {
+		for range 2 {
+			res, _ := rig.get("/news/")
+			if res.StatusCode != http.StatusPermanentRedirect || res.Header.Get("Location") != "/news" || state(res) == mirrorHit {
+				t.Errorf("%d %q %s", res.StatusCode, res.Header.Get("Location"), state(res))
+			}
+		}
+		if n := rig.originAsked("GET /news/"); n != 2 {
+			t.Errorf("the origin was asked %d times for the alias", n)
+		}
+	})
+
+	t.Run("another host goes to the origin under its own name, and is never kept", func(t *testing.T) {
+		req, _ := http.NewRequest("GET", rig.mirror.URL+"/who", nil)
+		req.Host = "example.com"
+		req.Header.Set("X-Forwarded-Proto", "https")
+		res, err := rig.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		if !strings.Contains(string(body), " example.com ") || state(res) != mirrorBypass {
+			t.Errorf("origin saw %q, %s", body, state(res))
+		}
+	})
+
+	t.Run("the origin's csp of the page is answered as it was", func(t *testing.T) {
+		miss, _ := rig.get("/about")
+		hit, _ := rig.get("/about")
+		if state(hit) != mirrorHit || hit.Header.Get("Content-Security-Policy") != miss.Header.Get("Content-Security-Policy") || hit.Header.Get("Content-Security-Policy") == "" {
+			t.Errorf("%s: %q then %q", state(hit), miss.Header.Get("Content-Security-Policy"), hit.Header.Get("Content-Security-Policy"))
 		}
 	})
 
@@ -379,6 +408,7 @@ func TestMissesTogetherShareOneFetch(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				req, _ := http.NewRequest("GET", rig.mirror.URL+target, nil)
+				req.Host = "www.example.com"
 				req.Header.Set("X-Forwarded-Proto", "https")
 				res, err := rig.client.Do(req)
 				if err != nil {
@@ -434,6 +464,7 @@ func TestMissesTogetherShareOneFetch(t *testing.T) {
 		go func() {
 			defer close(leader)
 			req, _ := http.NewRequest("GET", rig.mirror.URL+"/first-hangs", nil)
+			req.Host = "www.example.com"
 			req.Header.Set("X-Forwarded-Proto", "https")
 			if res, err := rig.client.Do(req); err == nil {
 				io.Copy(io.Discard, res.Body)

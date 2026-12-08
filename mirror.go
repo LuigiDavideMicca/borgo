@@ -361,18 +361,10 @@ func (m *mirror) serve(w http.ResponseWriter, r *http.Request) {
 	default:
 		setKind(r, pageKind(r))
 	}
-	// one spelling per page, as the origin's front applies it: before the
-	// key is built, so an alias is never a second copy of a page
-	if !inProcess(cleaned) {
-		if redirectToCanonical(w, r, canonicalPath(r.URL.EscapedPath())) {
-			setKind(r, kindRedirect)
-			return
-		}
-		if hasEncodedSlash(r.URL.EscapedPath()) {
-			http.Error(w, "an encoded slash in a page path is refused: a param cannot carry a slash, put it in the query", http.StatusBadRequest)
-			return
-		}
-	}
+	// the spelling of a page is the origin's to decide - its redirects.ts may
+	// want a trailing slash, or move a host - so a path in another spelling
+	// is forwarded, and the origin's 308 passes through; only one spelling is
+	// ever a key (mayUseStore)
 	if !m.mayUseStore(r) {
 		m.count(r, mirrorBypass)
 		m.proxy.ServeHTTP(w, r)
@@ -495,12 +487,45 @@ func (m *mirror) mayUseStore(r *http.Request) bool {
 	if r.URL.Query().Has("__borgo") || needsCsrfToken(r) {
 		return false
 	}
-	// one spelling of /api too, which the front leaves as written: //api/x is
-	// a second key for /api/x that a purge of /api/x would not reach
-	if canonicalPath(r.URL.EscapedPath()) != r.URL.EscapedPath() || !validTarget(r.URL.EscapedPath()) {
+	if !mirrorKeyablePath(r.URL.EscapedPath()) {
+		return false
+	}
+	// another host than the site's is forwarded under its own name, for the
+	// origin's host redirects, and never kept
+	if !m.siteHostOf(r) {
 		return false
 	}
 	return schemeOf(r, peerTrusted(r.RemoteAddr, m.trusted)) == m.cfg.siteScheme
+}
+
+// mirrorKeyablePath is a path in its one spelling - /api included, which the
+// front leaves as written, so //api/x is never a second key for /api/x - or
+// that spelling with a trailing slash, for a site whose redirects.ts wants
+// one: on a site that does not, the origin answers it with a 308, which is
+// never kept. A path with an encoded slash is never a key.
+func mirrorKeyablePath(escaped string) bool {
+	if !validTarget(escaped) || hasEncodedSlash(escaped) {
+		return false
+	}
+	if canonicalPath(escaped) == escaped {
+		return true
+	}
+	return escaped != "/" && strings.HasSuffix(escaped, "/") && canonicalPath(escaped)+"/" == escaped
+}
+
+// siteHostOf: the request names the site's host, with or without the
+// default port of its scheme
+func (m *mirror) siteHostOf(r *http.Request) bool {
+	host := strings.ToLower(r.Host)
+	site := m.cfg.siteHost
+	if host == site {
+		return true
+	}
+	port := ":443"
+	if m.cfg.siteScheme == "http" {
+		port = ":80"
+	}
+	return host == site+port
 }
 
 func (m *mirror) rewrite(pr *httputil.ProxyRequest) {
@@ -508,6 +533,11 @@ func (m *mirror) rewrite(pr *httputil.ProxyRequest) {
 	// the site's host, not the request's: the origin builds absolute urls
 	// and keys its own cache on it, and a copy kept here is for the site
 	pr.Out.Host = m.cfg.siteHost
+	// a request for another host goes on under its own name, so the origin's
+	// host redirects answer it; it is never kept (mayUseStore)
+	if pr.In.Host != "" && !m.siteHostOf(pr.In) {
+		pr.Out.Host = pr.In.Host
+	}
 	// ReverseProxy has already taken X-Forwarded-* and Forwarded out: what
 	// the origin learns of the visitor is the three names below, and the
 	// key is what makes it believe them

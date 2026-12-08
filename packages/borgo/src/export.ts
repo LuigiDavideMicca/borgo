@@ -10,7 +10,7 @@ import { inHiddenDirectory, isHiddenAsset } from "./compress";
 import { CSRF_FIELD } from "./index";
 import { CSRF_COOKIE } from "./internal";
 import { resolvePageMiddleware, type PageGuard } from "./page-middleware";
-import { staticHostRedirects, type CompiledRedirect } from "./redirects";
+import { staticHostRedirects, type CompiledRedirect, type TrailingSlash } from "./redirects";
 import { LLMS_FULL_PATH, LLMS_PATH, ROBOTS_PATH, SITEMAP_PART_PATTERN, SITEMAP_PATH, runtimeOrigin, siteFilePaths, siteFileRoutes, siteOrigin, sitemapUrls, type SiteFiles } from "./metadata-routes";
 import { encodePath, sitemapFiles } from "./metadata-xml";
 import type { Feeds } from "./feeds";
@@ -510,11 +510,12 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
   // content.ts's entries, read from what the build wrote when a loader first asks
   installContent();
   const manifest = pathToFileURL(join(process.cwd(), ".borgo/routes.gen.tsx")).href;
-  const { routes, notFound, pageMiddleware, redirects, i18n, sitemap, robots, feeds, llms } = (await import(manifest)) as {
+  const { routes, notFound, pageMiddleware, redirects, trailingSlash, i18n, sitemap, robots, feeds, llms } = (await import(manifest)) as {
     routes: Route[];
     notFound: Route | null;
     pageMiddleware?: unknown;
     redirects?: CompiledRedirect[];
+    trailingSlash?: TrailingSlash;
     i18n?: I18n;
     sitemap?: Sitemap;
     robots?: Robots;
@@ -767,7 +768,7 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
         return guard ? guardedPageReason(guard) : null;
       };
       try {
-        const site = await writeSiteFiles(stageDir, { routes, i18n, sitemap, robots, feeds, llms, redirects, origin: runtimeOrigin() }, { api, apiUrl }, exported, (path) => mwWord(path) ?? goWord(path));
+        const site = await writeSiteFiles(stageDir, { routes, i18n, sitemap, robots, feeds, llms, redirects, origin: runtimeOrigin(), trailingSlash }, { api, apiUrl }, exported, (path) => mwWord(path) ?? goWord(path));
         skipped.push(...site.skipped);
         for (const { path, note } of site.written) {
           console.log(`  ${c.sage(g.ok)} ${path.padEnd(16)} ${c.dim(`${g.arrow} ${outDir}${path} ${g.dot} ${note}`)}`);

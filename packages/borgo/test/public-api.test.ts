@@ -73,6 +73,10 @@ const ROOT_VALUES = [
   "defineFeeds",
   // 1.3: a page's social card, drawn from JSX
   "defineCard",
+  // 1.4: a page's own sources in the content security policy
+  "defineCsp",
+  // 1.4: redirects.ts's hosts, the names the front moves to another origin
+  "defineHosts",
   // 1.4: client.config.ts, the plugins client/'s entries are bundled with
   "defineClient",
   // 1.4: content.ts, Markdown collections rendered at build, and what loaders read of them

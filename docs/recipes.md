@@ -722,6 +722,9 @@ services:
     environment:
       DB_PATH: /data/app.db
       BORGO_NOINDEX: "1"
+      # the same build: redirects.ts's hosts would send this copy's visitors
+      # to the live names. Or leave canonical's to out and set BORGO_ORIGIN
+      BORGO_HOSTS: "off"
     volumes:
       - staging-data:/data
     ports:
@@ -735,6 +738,7 @@ volumes:
 
 What has to differ between the two environment files, and why:
 
+- **The names it moves.** `redirects.ts`'s [hosts](pages-and-routing.md#hosts) are the build's, so the staging copy would send a visitor under a live name - or, with a `canonical` name, every visitor - to the live site. `BORGO_HOSTS=off` answers none of them on this copy. A `canonical` written without a `to` is `BORGO_ORIGIN` instead, which each copy sets to its own address, and then the staging copy keeps its moves, to its own name.
 - **`SESSION_SECRET`.** With the same key a session cookie of one copy is a session on the other, and staging is where people try things.
 - **The database.** Its own file, its own Postgres database (`DATABASE_URL`), never a second name for production's: a migration under test runs against it. Copy data across on purpose when you need it, with whatever in it that names real people taken out.
 - **What reaches people.** Letters from staging go to you, not to the addresses in its data: a `CONTACT_TO` of your own, and a mail server that keeps what it is sent instead of delivering it - [Mailpit](https://mailpit.axllent.org) beside the container is one - or a provider's sandbox key. The same for push keys and webhooks.

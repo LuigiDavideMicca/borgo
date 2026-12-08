@@ -146,6 +146,45 @@ Behind https, set `SESSION_SECURE=1` so session cookies carry the `Secure` attri
 
 **The public port listens on every interface unless `BORGO_HOST` names one.** With the proxy on the same machine, `BORGO_HOST=127.0.0.1` makes the app reachable through the proxy and no other way, whatever the firewall says: a request that skipped the proxy would also have skipped its body cap and its TLS. The value is an IP address. A host name is refused at boot — `borgo: BORGO_HOST="localhost" is not an IP address` — because a name is resolved once, at start, and the port would listen on whichever of its addresses came first. Leave it unset in a container: a published port reaches the container on its own interface, not on its loopback, and the healthcheck `deploy init compose` writes probes `127.0.0.1`. The api's internal listener is on `127.0.0.1` whatever this is set to.
 
+### What you can remove from your reverse proxy
+
+Redirects between names and spellings were the proxy's because borgo had no word for them. From 1.4 it has, in [`redirects.ts`](pages-and-routing.md#hosts), and a proxy that only moves names can lose those blocks:
+
+```caddyfile
+# before: three site blocks, two of them redirects
+www.example.com {
+    redir https://example.com{uri} permanent
+}
+example.dev, www.example.dev {
+    redir https://example.com{uri} permanent
+}
+example.com {
+    reverse_proxy localhost:3000
+}
+
+# after: one block serving every name; redirects.ts says where each goes
+example.com, www.example.com, example.dev, www.example.dev {
+    reverse_proxy localhost:3000
+}
+```
+
+```ts
+// redirects.ts
+import { defineHosts } from "borgo-framework";
+
+export const hosts = defineHosts({
+  redirects: [
+    { from: "www.example.com", to: "https://example.com", status: 308 },
+    { from: "example.dev", to: "https://example.com", status: 308 },
+    { from: "*.example.dev", to: "https://example.com", status: 308 },
+  ],
+});
+```
+
+The names still have to reach borgo: the proxy holds their certificates, so each one stays in its site block - or `server_name` - and only the `redir` goes. A `rewrite` or `redir` that adds or strips a trailing slash goes too, for [`trailingSlash`](pages-and-routing.md#the-trailing-slash), and so does one that sends an old path to a new one, for [the table](pages-and-routing.md#redirects). What borgo answers is in the access log, with the `to` it sent each request to, and in the tests the app already has.
+
+What stays with the proxy: TLS and the http to https redirect - borgo is told the scheme by the proxy and never sees the plain request - the body cap, the forwarding headers above, and anything that is not about this one app, such as a name another app is served under. The hosts are read at boot from `.borgo/site.json`, so they hold from the first request, `/api` and the files included. A move during a rollout is a `307` until it is right - a `308` or a `301` is kept by every browser that saw it.
+
 ## Static export
 
 `borgo export` prerenders every statically exportable page into `dist/site/`: plain HTML next to the built assets, precompressed siblings included. Pages without a loader export as-is; a page with a loader opts in with `export const prerender = true` — its loader runs once, at export time, against a temporary api process, so exporting needs the Go toolchain just like `borgo build` (borgogen runs, a scratch api binary is compiled and booted on an ephemeral port). Dynamic routes list their param sets:
@@ -490,6 +529,7 @@ These are borgo's own variables. Your application's variables get the same disci
 | `BORGO_CSP` | unset | `0` drops the CSP alone and `1` keeps borgo's own; any other value replaces the policy, with `{nonce}` substituted per request and `{asset-origin}` by `BORGO_ASSET_ORIGIN`. A single bare word is refused at startup |
 | `BORGO_HSTS` | follows `SESSION_SECURE` | `0`/`false` never sends `Strict-Transport-Security`; `1`/`true` sends `max-age=31536000` even without `SESSION_SECURE`; the header's own value, `max-age=<seconds>` with `; includeSubDomains` and `; preload` if wanted, is sent as written. Anything else is refused at startup — see [security](security.md#security-headers) |
 | `BORGO_PERMISSIONS_POLICY` | unset | sent as written in a `Permissions-Policy` header on every response that carries none. Unset, no such header. A control character in the value is refused at startup |
+| `BORGO_HOSTS` | unset | New in 1.4. `off` (or `0`/`false`) answers none of `redirects.ts`'s [hosts](pages-and-routing.md#hosts), lines or canonical name: a copy of the build served under another name, a staging copy. Read at boot by the go front, with `.borgo/site.json`; another value is refused at startup, and so is a canonical name without a `to` where `BORGO_ORIGIN` is not set - see [a staging copy](recipes.md#a-staging-copy-of-the-app) |
 | `BORGO_NOINDEX` | unset | `1`/`true` for a deployment search engines are not to list, a staging copy or a preview: every response on the public port carries `X-Robots-Tag: noindex, nofollow`, replacing one the app set, and `/robots.txt` answers `Disallow: /` whatever `public/` or `robots.ts` holds. Independent of `BORGO_SECURITY_HEADERS`; not applied by `borgo export`. A value that is not a boolean is refused at startup - see [a staging copy](recipes.md#a-staging-copy-of-the-app) |
 | `BORGO_MAX_BODY` | `33554432` (32 MB) | most either half will read of a request body, in bytes, counted as it arrives; `0` means no limit |
 | `BORGO_RENDER_TIMEOUT` | `30s` | how long the front waits for the render service's response headers before answering `504`. The body is then unbounded, so streaming renders and websockets are not cut |

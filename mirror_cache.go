@@ -612,12 +612,12 @@ func mirrorPurgeMatch(kind, value string) func(target string, tags []string) boo
 	switch kind {
 	case purgeKindPath:
 		p := revalidatePath(value)
-		return func(target string, _ []string) bool { return pathMatchesKey(p, target) }
+		return func(target string, _ []string) bool { return pathMatchesKey(p, purgeTarget(target)) }
 	case purgeKindPrefix:
 		// the value is the prefix as Revalidate spelled it, without its star:
 		// "/blog/" of "/blog/*", which names /blog itself too
 		p := value + "*"
-		return func(target string, _ []string) bool { return pathMatchesKey(p, target) }
+		return func(target string, _ []string) bool { return pathMatchesKey(p, purgeTarget(target)) }
 	case purgeKindTag:
 		tag := edgeTag(normalizeTag(value))
 		return func(_ string, tags []string) bool {
@@ -632,6 +632,20 @@ func mirrorPurgeMatch(kind, value string) func(target string, tags []string) boo
 		return func(string, []string) bool { return true }
 	}
 	return nil
+}
+
+// purgeTarget is a copy's target as the origin's own cache keys it: /about/
+// of a site with a trailing slash is /about there, and Revalidate("/about")
+// names it
+func purgeTarget(target string) string {
+	path, query, hasQuery := strings.Cut(target, "?")
+	if len(path) > 1 {
+		path = strings.TrimSuffix(path, "/")
+	}
+	if hasQuery {
+		return path + "?" + query
+	}
+	return path
 }
 
 // purge drops what one invalidation names, and remembers it for the fetches

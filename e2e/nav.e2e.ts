@@ -270,7 +270,12 @@ test("a rewritten page hydrates as the page that was rendered, at the address th
 });
 
 test("a client navigation to a rewritten address renders the page the server chose", async ({ page }) => {
+  // the layout asks who is signed in once it has hydrated: a link put into a
+  // <main> react has not taken over yet is removed by the hydration, and the
+  // click then waits for an element that is gone (seen under a loaded machine)
+  const hydrated = page.waitForResponse("**/api/me");
   await page.goto("/steps");
+  await hydrated;
   await page.evaluate(() => ((window as any).__stayed = true));
   await page.evaluate(() => {
     const a = document.createElement("a");

@@ -124,6 +124,17 @@ describe("the addresses of a site in one language", () => {
     ]);
   });
 
+  test("trailingSlash = \"always\" spells every page as the front answers it", () => {
+    expect(locs(sitemapUrls(plain({ origin: "https://example.com" }, files, { trailingSlash: "always" }), []))).toEqual([
+      "https://example.com/",
+      "https://example.com/about/",
+      "https://example.com/admin/users/",
+      "https://example.com/caf%C3%A9/",
+      "https://example.com/login/",
+      "https://example.com/old/",
+    ]);
+  });
+
   test("routes: false lists entries only", () => {
     expect(locs(sitemapUrls(plain({ origin: "https://example.com", routes: false }, files), [{ path: "/about" }]))).toEqual(["https://example.com/about"]);
   });

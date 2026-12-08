@@ -92,6 +92,40 @@ A custom policy is used verbatim, with `{nonce}` replaced per request by ` 'nonc
 BORGO_CSP="default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; img-src 'self' data: blob: https://cdn.example.com; font-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self' https://api.example.com; script-src 'self' {nonce}"
 ```
 
+### A page's own sources
+
+A page that embeds another site - a booking widget, a map, a video - needs sources no other page of the app needs. Widening `BORGO_CSP` for that one page widens it for every page; a page exports what it adds instead, and only its own documents get it:
+
+```tsx
+// pages/contact.tsx
+import { defineCsp } from "borgo-framework";
+
+export const csp = defineCsp({
+  "frame-src": ["https://app.cal.com"],
+  "script-src": ["https://app.cal.com"],
+  "connect-src": ["https://app.cal.com"],
+});
+
+export default function Contact() {
+  return <iframe title="Book a call" src="https://app.cal.com/acme/intro" />;
+}
+```
+
+The documents of `/contact` are served with `frame-src 'self' https://app.cal.com` and with `https://app.cal.com` after the sources `script-src` and `connect-src` already had; `/` and every other page keep the policy they had, and a frame of Cal.com put on one of them is refused by the browser. A `csp` export on a `_layout.tsx` is added to every page under it, and a page under it adds its own: each directive gets every source any of them names, once.
+
+**How the sources are added.** A directive the policy names gets them after its own, the nonce included, so the page loses nothing it had. A directive it does not name starts from the one the browser would have used in its place - `frame-src` from `child-src`, then `default-src`; `worker-src` from `child-src`, `script-src`, then `default-src`; the others from `default-src` - so `frame-src` above is `'self' https://app.cal.com`, not `https://app.cal.com` alone. A directive with nothing to fall back to, `form-action` in a policy without it, allows everything already and is left so. A `'none'` of the policy's own gives way to the sources added - a `frame-src 'none'` in `BORGO_CSP` is opened for the page that adds a frame source, by design: the page's word is the narrower one, and a page's own `["'none'"]`, written alone, sets the directive to `'none'` for its documents, whatever a layout above it added. With `BORGO_CSP` set, the sources go into that policy by the same rule, with or without a `{nonce}`; with `BORGO_CSP=0` or `BORGO_SECURITY_HEADERS=0` there is no policy, and a page does not bring one back.
+
+**What a page may add.** The directives `connect-src`, `font-src`, `form-action`, `frame-src`, `img-src`, `manifest-src`, `media-src`, `script-src`, `style-src` and `worker-src`. Their sources are `'self'`, an `https://` origin - `https://app.cal.com`, with a port or a path if it needs one - a `wss://` origin in `connect-src`, and a `'sha256-…'`, `'sha384-…'` or `'sha512-…'` hash in `script-src` and `style-src`. `http://` and `ws://` are taken for `localhost`, `127.0.0.1` and `[::1]` only, and only under `borgo dev`, where a widget on another local port is how an embed is tried: a build and a production boot refuse them, since there they name the visitor's own machine. A source is visible ASCII and nothing else - a header carries no other byte, and one that could not be written would answer every render of the page with a `500` - and the boot also asks the runtime whether the policy a page makes can be written onto a response. A mistake is refused where `defineCsp` is called, again when the app builds, naming the file, and again when the server boots, before a port is bound:
+
+- `default-src`, `base-uri`, `object-src`, `frame-ancestors`, `child-src`, `sandbox`, `upgrade-insecure-requests` and the reporting directives are the site's, set in `BORGO_CSP`.
+- `'unsafe-inline'`, `'unsafe-eval'`, `'unsafe-hashes'`, `'strict-dynamic'` and `'wasm-unsafe-eval'` loosen the policy for every script or style of the document, not for one embed, and a `'nonce-…'` is borgo's to mint per response. There is no flag to allow them for a page: a site that needs one sets it for the site in `BORGO_CSP`, where it is in plain view.
+- A wildcard, `*` or `https://*.cal.com`, and a scheme alone - `https:`, `data:`, `blob:` - allow addresses nobody named; `data:` in `script-src` runs any text as code. Write each origin out.
+- An `http://` origin of anything but loopback, an ip address that is not loopback, a host name that is not ASCII (write an IDN in its `xn--` form), and anything with a space, a quote, a comma or a semicolon in it.
+
+**A policy is a document's.** A browser keeps the policy a document was served under for as long as the document lives, and a client navigation keeps the document. So the runtime compares the page it is going to with the page the document was served for: when the two add different sources - into a page with an embed, out of one, or between two with different embeds - it hands the address to the browser, which loads the page whole with its own policy. Between pages that add the same, or nothing, navigation stays client-side as before. The props of such a page say what it adds, as `csp` beside `props`, and its document carries the same line as `window.__BORGO_CSP__`; a page that adds nothing carries neither, and is served byte for byte as before.
+
+**Where it is written.** The render service writes the page's policy into the `Content-Security-Policy` of its documents, its `_404.tsx` and `_500.tsx` included, and the front leaves a policy a response already has. A [cached page](pages-and-routing.md#cached-pages) is stored with its header, and every replay swaps a fresh nonce into it as for any other page. A copy kept on disk under `BORGO_CACHE_DIR` is keyed to the build and, from 1.4, to `BORGO_CSP`, `BORGO_SECURITY_HEADERS` and `BORGO_ASSET_ORIGIN`: a restart that changes one of them renders the pages again instead of serving them under the policy they were stored with. A page a [CDN keeps](cdn.md) trades its nonce for hashes as any other does, and keeps the sources it added beside them; a nonced script fetched from an origin the page added - not the app's or the asset origin - keeps the page off the CDN, since the hashes cannot vouch for it. The `csp` export is stripped from client bundles. `borgo export` renders with no policy at all, [as above](#csp-on-an-exported-site): the static host's header is the one to widen, on the page's path alone if it can.
+
 ## CSRF protection
 
 One double-submit token, echoed back in two different places — because the two request shapes borgo serves have nothing in common. There is a single `borgo_csrf` cookie, and from 1.2 it is issued to a browser that has a use for it, not to every visitor of every page: with a document that renders a `<CsrfField />`, to a browser that holds a session, and by the browser itself the first time `apiFetch` or `api()` makes an unsafe call or a form is reached by a client navigation. A site of pages nobody posts from sets no cookie at all. A page with `revalidate`, whose copy is shared, carries none either: a token frozen into a copy served to everyone would match nobody's cookie. This is the whole scope of what is then demanded back:
