@@ -33,6 +33,7 @@ This package is the Bun/TypeScript core: SSR render service, file-based router, 
 - `borgo i18n check` — compares every language's `messages/<lang>.json` with the default language's, and exits 1 on a difference
 - `borgo font add <family>` — downloads a font from Fontsource into the app, with its licence, and declares it in `fonts.ts`; `search`, `list` and `remove` beside it
 - `borgo indexnow` — sends the addresses of the deployed sitemap that changed to IndexNow, under the key `sitemap.ts` declares; `--dry-run` sends nothing
+- `borgo check` — starts the production build on this machine, crawls its sitemap and links for broken addresses, redirect chains and a missing canonical, hreflang or og tag, and with Playwright opens each page at phone widths for overflow and CSP refusals; exits 1 on a problem
 
 `deploy init` and `pwa init` never overwrite a file that already exists; pass `--force` when you want them to.
 
