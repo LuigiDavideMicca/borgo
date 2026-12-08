@@ -265,3 +265,86 @@ func TestStaticCopiesThroughAPooledBuffer(t *testing.T) {
 		t.Errorf("a file from memory allocated %d bytes per request (%v allocations)", perReq, allocs)
 	}
 }
+
+// A held file whose permissions change keeps its length and its mtime: chmod
+// moves only the ctime. The copy held went on answering for a file the server
+// could no longer read. The mode is part of what the bytes held are checked
+// against, so the request goes to the disk, which refuses it.
+func TestStaticAHeldFileWhoseModeChangedIsNotServedFromMemory(t *testing.T) {
+	withStatWindow(t, 0)
+	root, outputs := publicTree(t)
+	ix := newAssetIndex(root, outputs, false)
+	const url = "/docs/readme.txt"
+	held := ix.lookup(url).identity
+	if held.data == nil {
+		t.Fatal("the fixture's file was not held, so this test proves nothing")
+	}
+	p := filepath.Join(root, "docs", "readme.txt")
+	mode := os.FileMode(0)
+	if runtime.GOOS == "windows" {
+		// the one permission Windows keeps in the mode: read-only
+		mode = 0o444
+	}
+	if err := os.Chmod(p, mode); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(p, 0o644) })
+	st, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held.holds(st) {
+		t.Fatalf("a file whose mode went from %v to %v still matched the copy held", held.mode, st.Mode())
+	}
+	if runtime.GOOS != "windows" {
+		if f, err := os.Open(p); err == nil {
+			f.Close()
+			t.Skip("this user reads a file of mode 000 (root): the refusal cannot be seen")
+		}
+		if w, _ := get(t, ix, url); w.Code != 404 {
+			t.Errorf("a file the server can no longer read answered %d %q", w.Code, w.Body.String())
+		}
+	}
+}
+
+// A symlink indexed at boot was judged on its target then. Retargeted
+// later - outside public/, or at a hidden file - the disk fallback opened
+// whatever it pointed at. The name is judged again when the disk is read.
+func TestStaticAnIndexedSymlinkRetargetedOutsideIsRefused(t *testing.T) {
+	withStatWindow(t, 0)
+	root, outputs := publicTree(t)
+	outside := filepath.Join(filepath.Dir(root), "secret.txt")
+	os.WriteFile(outside, []byte("the secret, longer than the file"), 0o644)
+	os.WriteFile(filepath.Join(root, "inside.txt"), []byte("inside"), 0o644)
+	big := filepath.Join(root, "big.txt")
+	os.WriteFile(big, bytes.Repeat([]byte("b"), int(unvouchedFileCap)+1), 0o644)
+	for _, link := range []string{"link.txt", "biglink.txt"} {
+		target := "inside.txt"
+		if link == "biglink.txt" {
+			target = "big.txt"
+		}
+		if err := os.Symlink(target, filepath.Join(root, link)); err != nil {
+			t.Skipf("no symlinks here: %v", err)
+		}
+	}
+	ix := newAssetIndex(root, outputs, false)
+	if ix.lookup("/link.txt") == nil || ix.lookup("/biglink.txt") == nil {
+		t.Fatal("the symlinks were not indexed")
+	}
+	if w, _ := get(t, ix, "/link.txt"); w.Body.String() != "inside" {
+		t.Fatalf("the link inside answered %q", w.Body.String())
+	}
+	for _, link := range []string{"link.txt", "biglink.txt"} {
+		for _, target := range []string{outside, filepath.Join(root, ".env")} {
+			p := filepath.Join(root, link)
+			os.Remove(p)
+			if err := os.Symlink(target, p); err != nil {
+				t.Fatal(err)
+			}
+			w, _ := get(t, ix, "/"+link)
+			if w.Code != 404 || strings.Contains(w.Body.String(), "secret") || strings.Contains(w.Body.String(), "SECRET") {
+				t.Errorf("/%s retargeted at %s answered %d %q", link, filepath.Base(target), w.Code, w.Body.String())
+			}
+		}
+	}
+}

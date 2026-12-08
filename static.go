@@ -288,6 +288,10 @@ type assetVariant struct {
 	mtime time.Time
 	// shared by every copy of the variant: statWindow
 	held *heldCheck
+	// the mode the bytes were read under: a file whose permissions changed
+	// keeps its mtime (chmod moves only the ctime), and the copy held would
+	// go on answering for a file the server may no longer read
+	mode fs.FileMode
 }
 
 type assetInfo struct {
@@ -375,6 +379,7 @@ func newAssetIndex(root string, outputs buildOutputs, dev bool) *assetIndex {
 		}
 		v.data = data
 		v.mtime = st.ModTime()
+		v.mode = st.Mode()
 		v.held = &heldCheck{}
 		budget -= v.recorded
 	}
@@ -403,6 +408,7 @@ func newAssetIndex(root string, outputs buildOutputs, dev bool) *assetIndex {
 		}
 		v.data = data
 		v.mtime = after.ModTime()
+		v.mode = after.Mode()
 		v.held = &heldCheck{}
 		budget -= walked.size
 	}
@@ -641,7 +647,7 @@ func statHeld(v assetVariant) (os.FileInfo, bool) {
 		}
 	}
 	st, ok := statLive(v.path)
-	if ok && int64(len(v.data)) == st.Size() && v.mtime.Equal(st.ModTime()) {
+	if ok && v.holds(st) {
 		if window > 0 {
 			v.held.at.Store(int64(time.Since(statClock)))
 		}
@@ -651,13 +657,19 @@ func statHeld(v assetVariant) (os.FileInfo, bool) {
 	return st, ok
 }
 
+// holds is whether the bytes held are still the file a stat just found: the
+// same length, modification time and mode as when they were read
+func (v assetVariant) holds(st os.FileInfo) bool {
+	return v.data != nil && int64(len(v.data)) == st.Size() && v.mtime.Equal(st.ModTime()) && v.mode == st.Mode()
+}
+
 // what a stat inside the window answers: the copy held, as it was when it
 // was last found on disk
 type heldInfo struct{ v assetVariant }
 
 func (h heldInfo) Name() string       { return path.Base(h.v.path) }
 func (h heldInfo) Size() int64        { return int64(len(h.v.data)) }
-func (h heldInfo) Mode() fs.FileMode  { return 0o444 }
+func (h heldInfo) Mode() fs.FileMode  { return h.v.mode }
 func (h heldInfo) ModTime() time.Time { return h.v.mtime }
 func (h heldInfo) IsDir() bool        { return false }
 func (h heldInfo) Sys() any           { return nil }
@@ -785,8 +797,15 @@ func (ix *assetIndex) send(w http.ResponseWriter, r *http.Request, variant asset
 		r.Header.Del("If-Range")
 		r.Header.Del("Range")
 	}
-	if variant.data != nil && int64(len(variant.data)) == live.Size() && variant.mtime.Equal(live.ModTime()) {
+	if variant.holds(live) {
 		http.ServeContent(w, r, name, live.ModTime(), bytes.NewReader(variant.data))
+		return
+	}
+	// from the disk, the name is judged again as it resolves now: a symlink
+	// indexed at boot may since point outside public/, or at a hidden file,
+	// and the walk's verdict on it was about its old target
+	if !ix.linkStaysInside(filepath.FromSlash(variant.path)) {
+		http.NotFound(w, r)
 		return
 	}
 	f, err := os.Open(filepath.FromSlash(variant.path))
