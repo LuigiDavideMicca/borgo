@@ -920,7 +920,9 @@ Umami and its database, in a compose file of their own beside the app's:
 ```yaml
 services:
   umami:
-    image: ghcr.io/umami-software/umami:latest
+    # a version you chose, never latest: Umami migrates its database when it
+    # starts, so an upgrade is a step you take, after a backup
+    image: ghcr.io/umami-software/umami:${UMAMI_VERSION}
     environment:
       DATABASE_URL: postgresql://umami:${UMAMI_DB_PASSWORD}@umami-db:5432/umami
       APP_SECRET: ${UMAMI_APP_SECRET} # openssl rand -hex 32
@@ -954,7 +956,7 @@ networks:
     external: true
 ```
 
-The two secrets live in the `.env` beside the compose file, never in it. **Its own Postgres, not the app's:** visits are not the app's data. A separate database has its own credentials, so a hole in one opens nothing of the other; its own backups and retention, so a restore of the app does not bring last month's visits back or take this month's away; and Umami's upgrades migrate a schema nothing else reads. A site without a database of its own - most public sites - needs none for this either: the one Postgres belongs to Umami.
+The two secrets live in the `.env` beside the compose file, never in it, and so does `UMAMI_VERSION`: the tag of the release you run, from [Umami's releases](https://github.com/umami-software/umami/releases), changed by hand after reading what the new one migrates. **Its own Postgres, not the app's:** visits are not the app's data. A separate database has its own credentials, so a hole in one opens nothing of the other; its own backups and retention, so a restore of the app does not bring last month's visits back or take this month's away; and Umami's upgrades migrate a schema nothing else reads. A site without a database of its own - most public sites - needs none for this either: the one Postgres belongs to Umami.
 
 In Caddy, the counter is a snippet defined once at the top of the Caddyfile and imported by every site that is counted:
 
