@@ -75,6 +75,8 @@ const ROOT_VALUES = [
   "defineCard",
   // 1.4: client.config.ts, the plugins client/'s entries are bundled with
   "defineClient",
+  // 1.4: llms.ts, the markdown index of the site for language models
+  "defineLlms",
 ].sort();
 
 const INTERNAL_VALUES = [

@@ -2,7 +2,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, r
 import { dirname, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import { makeApiClient } from "./api";
-import { buildAssets, readBuildImages, reportBuildFailure } from "./build";
+import { buildAssets, readBuildImages, readI18n, reportBuildFailure } from "./build";
 import { registerImageImports } from "./images-build";
 import { banner, c, fmtMs, g } from "./colors";
 import { inHiddenDirectory, isHiddenAsset } from "./compress";
@@ -10,12 +10,13 @@ import { CSRF_FIELD } from "./index";
 import { CSRF_COOKIE } from "./internal";
 import { resolvePageMiddleware, type PageGuard } from "./page-middleware";
 import { staticHostRedirects, type CompiledRedirect } from "./redirects";
-import { ROBOTS_PATH, SITEMAP_PART_PATTERN, SITEMAP_PATH, runtimeOrigin, siteFilePaths, siteFileRoutes, siteOrigin, sitemapUrls, type SiteFiles } from "./metadata-routes";
+import { LLMS_FULL_PATH, LLMS_PATH, ROBOTS_PATH, SITEMAP_PART_PATTERN, SITEMAP_PATH, runtimeOrigin, siteFilePaths, siteFileRoutes, siteOrigin, sitemapUrls, type SiteFiles } from "./metadata-routes";
 import { encodePath, sitemapFiles } from "./metadata-xml";
 import type { Feeds } from "./feeds";
-import type { I18n } from "./i18n";
+import { LANGUAGE_HEADER, type I18n } from "./i18n";
 import type { Robots } from "./robots";
-import type { Sitemap, SitemapContext } from "./sitemap";
+import type { Llms } from "./llms";
+import { indexNowKeyPath, type Sitemap, type SitemapContext } from "./sitemap";
 import { canonicalPath, matchRoute, type PrerenderParams, type Route } from "./router";
 import { cardOf, cardPath, CARD_TYPE, isCard } from "./card";
 import { freePorts, frontTopology, goBinName, INTERNAL_KEY_HEADER, renderEnv, runBorgogen, withoutRenderEnv } from "./util";
@@ -394,7 +395,7 @@ export function writeStaticRedirects(dir: string, table: readonly CompiledRedire
   writeFileSync(file, staticHostRedirects(table) + own);
 }
 
-// sitemap.ts, robots.ts and feeds.ts as files of the export, written by the
+// sitemap.ts, robots.ts, feeds.ts and llms.ts as files of the export, written by the
 // code the render service answers them with. An address the sitemap lists and
 // this export has no page for is left out of it, and said, as a skipped page is
 export async function writeSiteFiles(
@@ -446,14 +447,53 @@ export async function writeSiteFiles(
       continue;
     }
     const res = await routes.match(path)!(context);
-    write(path, await res.text(), path === ROBOTS_PATH ? "robots.ts" : "a feed of feeds.ts");
+    const note =
+      path === ROBOTS_PATH
+        ? "robots.ts"
+        : path === LLMS_PATH || path === LLMS_FULL_PATH
+          ? "llms.ts"
+          : files.sitemap?.indexNow && path === indexNowKeyPath(files.sitemap.indexNow.key)
+            ? "the IndexNow key of sitemap.ts"
+            : "a feed of feeds.ts";
+    write(path, await res.text(), note);
   }
   return { written, skipped };
 }
 
-export async function exportSite(): Promise<number> {
+// Under localePrefix "never" a page is in the language of its request, and a
+// static host has no request to choose by: an export says which language it
+// is, or is refused. Anywhere else --language means nothing and is refused too
+export function exportLanguageRefusal(i18n: I18n | null, language: string | undefined): string | null {
+  if (i18n?.localePrefix === "never") {
+    if (language === undefined) {
+      return `i18n.ts has localePrefix "never": every page is in the language of its request, and a static host has no request to choose by - name the one language to write, borgo export --language ${i18n.defaultLanguage}`;
+    }
+    if (!(i18n.languages as readonly string[]).includes(language)) return `--language ${language} is not one of i18n.ts's ${i18n.languages.join(", ")}`;
+    return null;
+  }
+  if (language !== undefined) {
+    return i18n
+      ? `--language is for an app whose i18n.ts has localePrefix "never" - here every page of pages/[lang]/ is exported in each language`
+      : `--language is for an app whose i18n.ts has localePrefix "never", and there is no i18n.ts`;
+  }
+  return null;
+}
+
+export async function exportSite(options: { language?: string } = {}): Promise<number> {
   const t0 = performance.now();
   console.log(`\n  ${banner("export")}\n`);
+  // before anything is built: a refusal costs nothing
+  let languageRefusal: string | null;
+  try {
+    languageRefusal = exportLanguageRefusal(await readI18n(), options.language);
+  } catch (error) {
+    reportBuildFailure(error);
+    return 1;
+  }
+  if (languageRefusal) {
+    console.log(`  ${c.red(g.err)} ${languageRefusal}\n`);
+    return 1;
+  }
 
   if (!(await runBorgogen())) return 1;
   const hadCsp = process.env.BORGO_CSP !== undefined;
@@ -467,7 +507,7 @@ export async function exportSite(): Promise<number> {
 
   registerImageImports(readBuildImages);
   const manifest = pathToFileURL(join(process.cwd(), ".borgo/routes.gen.tsx")).href;
-  const { routes, notFound, pageMiddleware, redirects, i18n, sitemap, robots, feeds } = (await import(manifest)) as {
+  const { routes, notFound, pageMiddleware, redirects, i18n, sitemap, robots, feeds, llms } = (await import(manifest)) as {
     routes: Route[];
     notFound: Route | null;
     pageMiddleware?: unknown;
@@ -476,6 +516,7 @@ export async function exportSite(): Promise<number> {
     sitemap?: Sitemap;
     robots?: Robots;
     feeds?: Feeds;
+    llms?: Llms;
   };
   const pageMw = resolvePageMiddleware(pageMiddleware ?? null);
   const planned = planExport(
@@ -542,7 +583,12 @@ export async function exportSite(): Promise<number> {
   // what every page fetch below carries: this process answers nothing
   // without the key its own render mode was given
   const renderBase = `http://127.0.0.1:${topology.renderPort}`;
-  const renderHeaders: Record<string, string> = { [INTERNAL_KEY_HEADER]: topology.key };
+  // and, under localePrefix "never", the language every page is written in:
+  // the render service believes it from whoever holds the key, as from the front
+  const renderHeaders: Record<string, string> = {
+    [INTERNAL_KEY_HEADER]: topology.key,
+    ...(options.language !== undefined ? { [LANGUAGE_HEADER]: options.language } : {}),
+  };
   // and nothing that carries it follows a redirect: the key stays on loopback
   // (found by the verifier of hunt 3's fixes)
 
@@ -653,8 +699,9 @@ export async function exportSite(): Promise<number> {
         await Bun.write(target, html);
         written++;
         // what the render drew decides: an island anywhere in the page ships the
-        // islands entry, and an entry of client/ is javascript too
-        const zeroJs = route.module.hydrate === false && !/<script\b[^>]*(?:src="\/assets\/islands-client|data-borgo-entry=)/.test(html);
+        // islands entry, from this origin or from BORGO_ASSET_ORIGIN, and an
+        // entry of client/ is javascript too
+        const zeroJs = route.module.hydrate === false && !/<script\b[^>]*(?:src="(?:https?:\/\/[^"/]+)?\/assets\/islands-client|data-borgo-entry=)/.test(html);
         const rel = join(outDir, outputPath(path)).replaceAll("\\", "/");
         const note = zeroJs ? ` ${g.dot} zero js` : "";
         console.log(`  ${c.sage(g.ok)} ${path.padEnd(16)} ${c.dim(`${g.arrow} ${rel}${note}`)}`);
@@ -709,7 +756,7 @@ export async function exportSite(): Promise<number> {
         console.log(`  ${c.red(g.err)} ${address.padEnd(16)} ${error instanceof Error ? error.message : error}`);
       }
     }
-    if (!failures && (sitemap || robots || feeds)) {
+    if (!failures && (sitemap || robots || feeds || llms)) {
       const exported = new Set(pages.map((p) => canonicalPath(encodePath(p.path))));
       const goWord = (path: string) => (goGuarded?.(path) ? goReason : null);
       const mwWord = (pattern: string) => {
@@ -717,7 +764,7 @@ export async function exportSite(): Promise<number> {
         return guard ? guardedPageReason(guard) : null;
       };
       try {
-        const site = await writeSiteFiles(stageDir, { routes, i18n, sitemap, robots, feeds, redirects, origin: runtimeOrigin() }, { api, apiUrl }, exported, (path) => mwWord(path) ?? goWord(path));
+        const site = await writeSiteFiles(stageDir, { routes, i18n, sitemap, robots, feeds, llms, redirects, origin: runtimeOrigin() }, { api, apiUrl }, exported, (path) => mwWord(path) ?? goWord(path));
         skipped.push(...site.skipped);
         for (const { path, note } of site.written) {
           console.log(`  ${c.sage(g.ok)} ${path.padEnd(16)} ${c.dim(`${g.arrow} ${outDir}${path} ${g.dot} ${note}`)}`);

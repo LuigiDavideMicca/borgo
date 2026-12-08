@@ -57,6 +57,8 @@ The head of every document of that page, `borgo export`'s included:
 
 An image or a font an entry imports is named from `/assets/`, so the address resolves from every page.
 
+With [`BORGO_ASSET_ORIGIN`](cdn.md#the-files-of-the-build) set, the entries, their preloads and their stylesheets are written under that origin, as the pages' own scripts are, and a chunk an entry imports is fetched from the origin the entry came from. A page a CDN may keep is kept with its entries: they are scripts with a `src` on this origin or the asset origin, allowed by where they come from once [the copy trades its nonce for hashes](cdn.md#the-csp-of-a-page-a-cdn-keeps).
+
 ## How it is built
 
 `client/` is a bundle of its own, made by `Bun.build` after the pages' bundle, by `borgo build`, by `borgo start` when it rebuilds, by `borgo export` and by every rebuild of `borgo dev`. Nothing of it reaches a page's bundle, and nothing of the pages' build reaches it: an entry that imports React bundles its own copy, and a JSX plugin for Solid never sees a page.
