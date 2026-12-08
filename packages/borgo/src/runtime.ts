@@ -320,9 +320,10 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
     hydrate(initialRoute).catch(hydrationFailed);
   }
 
-  // the build this tab runs: its client entry, by the name the shell loaded it under
+  // the build this tab runs: its client entry, by the name the shell loaded it
+  // under - on this origin, or on BORGO_ASSET_ORIGIN's
   const ownBuild =
-    document.querySelector('script[src^="/assets/client"]')?.getAttribute("src")?.split("/").pop()?.split("?")[0] ?? "";
+    document.querySelector('script[src*="/assets/client"]')?.getAttribute("src")?.split("?")[0]?.split("/").pop() ?? "";
   const defaultTitle = window.__BORGO_TITLE__ || document.title;
   // the language the shell was written in: what a page with no lang of its own is in
   const defaultLang = window.__BORGO_LANG__ ?? "";

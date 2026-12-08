@@ -164,6 +164,8 @@ Every file is served from the app's own origin under `img-src 'self'`, and the b
 
 `borgo export` writes the same pictures into every page and copies the files with the rest of `public/assets` into `dist/site`: a static host can serve all of `/assets/` with a year of `Cache-Control`.
 
+Behind a CDN, [`BORGO_ASSET_ORIGIN`](cdn.md#the-files-of-the-build) writes every file `<Image>` names under the CDN's origin, on the server and in the browser alike.
+
 ## In development
 
 `borgo dev` rebuilds when a file of `images/` changes, and a page showing it reloads with the new sizes; the first build after adding a large photo takes the seconds above, and every one after it reads the cache. A server started with `borgo start` reads the build once at boot: rebuild and restart it.

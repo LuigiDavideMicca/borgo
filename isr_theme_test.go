@@ -168,3 +168,29 @@ func TestIsrPolicyTableReadsTheTheme(t *testing.T) {
 		t.Errorf("/plain: %+v", p)
 	}
 }
+
+// theme and language compose: a copy per language and per theme, rendered
+// with both told, and no more than three themes of each language however
+// many spellings visitors send
+func TestIsrThemeTimesLanguageIsBounded(t *testing.T) {
+	render, n := countingRenderer(func(r *http.Request) (int, http.Header, string) {
+		h := http.Header{}
+		h.Set("Content-Type", "text/html; charset=utf-8")
+		return 200, h, "<html>" + r.Header.Get("Accept-Language") + "|" + r.Header.Get("Cookie") + "</html>"
+	})
+	i := newIsr(render, nil, func(string) {})
+	policy := &isrPolicy{manual: true, theme: "system", languages: []string{"en", "it"}}
+	for _, accept := range []string{"en", "it", "it-IT", "de"} {
+		for _, cookie := range []string{"", "borgo_theme=dark", "borgo_theme=light", "borgo_theme=system", "borgo_theme=sepia", "borgo_theme=dark; x=1"} {
+			w, _ := serve(t, i, policy, "/about", "Accept-Language", accept, "Cookie", cookie)
+			lang := map[string]string{"en": "en", "it": "it", "it-IT": "it", "de": "en"}[accept]
+			theme := map[string]string{"borgo_theme=dark": "borgo_theme=dark", "borgo_theme=light": "borgo_theme=light", "borgo_theme=dark; x=1": "borgo_theme=dark"}[cookie]
+			if want := "<html>" + lang + "|" + theme + "</html>"; w.Body.String() != want {
+				t.Errorf("%q %q: %q, want %q", accept, cookie, w.Body.String(), want)
+			}
+		}
+	}
+	if got := atomic.LoadInt32(n); got != 6 {
+		t.Errorf("rendered %d copies for two languages and three themes", got)
+	}
+}

@@ -130,6 +130,10 @@ A page with `revalidate` is one copy the go front serves to everybody, rendered 
 
 Three copies per page and language is the bound: a fourth spelling of the cookie is the default's copy, never a copy of its own. The sitemap, the feeds and the cards depend on no theme and stay one copy each.
 
+**Not at a CDN.** Under [`BORGO_CDN`](cdn.md) a page of an app with `theme.ts` is never handed to the CDN: the common CDNs leave `Cookie` out of their key whatever `Vary` says, so one visitor's theme would be served to everybody. Its answers stay `private, no-store`, and the app's own cache keeps the copies. The files of the build still go to a CDN under [`BORGO_ASSET_ORIGIN`](cdn.md), and so do the sitemap, the feeds and the cards.
+
+**With languages.** A page kept per language, under `languages` or `i18n.ts`'s `localePrefix: "never"`, is kept per language and per theme: up to three copies for each of its languages, each rendered told both.
+
 The alternative was to render every cached page in `system` and leave the rest to a stylesheet media query. That paints a visitor who chose dark on a light system light, or needs a script in the head to correct it - the two things this is here to remove.
 
 ## borgo export

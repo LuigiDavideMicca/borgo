@@ -687,11 +687,15 @@ export const sitemap = defineSitemap({
 });
 ```
 
+With `indexNow: { key }` in it, `borgo indexnow` run after a deploy tells the engines that take part in [IndexNow](sitemaps-and-feeds.md#indexnow) which addresses changed.
+
 On a site in several languages, every page of `pages/[lang]/` is listed once per language with its `hreflang` alternates, and an entry says which languages a post exists in - [in several languages](sitemaps-and-feeds.md#in-several-languages).
 
 **A feed** is `feeds.ts`, RSS or Atom, linked from the head of every page: [feeds](sitemaps-and-feeds.md#feeds).
 
-**From Next.js.** `app/sitemap.ts` returns `MetadataRoute.Sitemap`; its entries become `entries()` with `url` written as `path` - the origin is said once - and `alternates.languages` replaced by `languages`, since the addresses of each language are borgo's to compute from `i18n.ts`. A list of the static pages written by hand is not needed: they are listed already, and an entry for one replaces it with its `priority`. `app/robots.ts` moves as it is: the same `rules`, `sitemap` and `host`, and the same output. A route handler that writes RSS by hand - `app/[locale]/blog/rss.xml/route.ts` - becomes a declaration of `feeds.ts` with `path: "/[lang]/blog/rss.xml"`, its escaping and its CDATA borgo's; `export const dynamic = "force-static"` is `revalidate: "manual"`, computed once per build. A link the layout wrote to the feed is no longer needed.
+**`llms.txt`**, the index a language model reads, is `llms.ts`: a title, a summary and sections of links, from the api like the sitemap's entries - [llms.txt](sitemaps-and-feeds.md#llmstxt).
+
+**From Next.js.** `app/sitemap.ts` returns `MetadataRoute.Sitemap`; its entries become `entries()` with `url` written as `path` - the origin is said once - and `alternates.languages` replaced by `languages`, since the addresses of each language are borgo's to compute from `i18n.ts`. A list of the static pages written by hand is not needed: they are listed already, and an entry for one replaces it with its `priority`. `app/robots.ts` moves as it is: the same `rules`, `sitemap` and `host`, and the same output. A route handler that writes RSS by hand - `app/[locale]/blog/rss.xml/route.ts` - becomes a declaration of `feeds.ts` with `path: "/[lang]/blog/rss.xml"`, its escaping and its CDATA borgo's; `export const dynamic = "force-static"` is `revalidate: "manual"`, computed once per build. A link the layout wrote to the feed is no longer needed. Next.js has no file for `llms.txt`: a route handler that writes it by hand, `app/llms.txt/route.ts`, becomes `llms.ts`, its sections what the handler listed and its markdown borgo's to escape.
 
 ## A staging copy of the app
 
@@ -1188,6 +1192,8 @@ export const head = (props: { title: string }, { lang }: HeadContext): Head => (
 });
 ```
 
+**An app, not a site.** next-intl's setup "without i18n routing" - no `[locale]` segment, the language read in `i18n/request.ts` from a cookie or the user's settings - is `localePrefix: "never"` in `i18n.ts`, and [its own section](i18n.md#an-app-without-a-language-in-its-addresses). The pages stay where they are, out of `pages/[lang]/`; `cookie: "NEXT_LOCALE"` keeps the choice visitors already made, under next-intl's name for it; what `getRequestConfig` read from the session is a line of `api/middleware.go` calling `borgo.SetLanguage`; and the messages, `useT()` and `borgo i18n check` move as above.
+
 ## Fonts from Google Fonts, served by the app
 
 A site set in a Google font, with the files in the app and no request to Google when a page loads - what `next/font/google` does in Next.js, which downloads the files at build. Here you download them once, with one command, and the mechanisms are [fonts](fonts.md).
@@ -1333,7 +1339,7 @@ export default async function Image({ params }: { params: Promise<{ locale: stri
 
 **Install the renderer**: `bun add satori @resvg/resvg-wasm`. `next/og` carries its own copy; here the app has it.
 
-**Declare the font** in `fonts.ts`, where the page's fonts are. A `.ttf` is read as it is, and a `.woff2` too - the files `borgo font add` downloads serve the page and the card alike:
+**Declare the font** in `fonts.ts`, where the page's fonts are. A `.ttf` is read as it is, and a `.woff2` too - the files `borgo font add` downloads serve the page and the card alike. `ImageResponse`'s `fonts` named a weight per file; here a static file's weight is its `src` entry's, and a variable font the pages use gets [`card` files](fonts.md#the-files-of-a-card), static, one per weight the card asks for - `borgo font add --card-weights 600` - since a card draws a variable file at its default weight only:
 
 ```ts no-check
 // fonts.ts

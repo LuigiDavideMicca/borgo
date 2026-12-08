@@ -462,6 +462,8 @@ The front chooses the copy from the visitor's `Accept-Language`: the tag itself,
 
 In an app with [`theme.ts`](theme.md#cached-pages) every cached page is kept the same way in up to three copies, one per theme, chosen by the visitor's `borgo_theme` cookie and rendered with that one cookie, which the front writes itself; the answers say `Vary: Cookie`.
 
+A CDN in front can keep the same copies: [behind a CDN](cdn.md) says which, and how `borgo.Revalidate` reaches it. A page in several languages chosen by `Accept-Language` is the exception, kept by the app alone, because the common CDNs do not key on that header. So is a page of an app with `theme.ts`: its copies are chosen by a cookie, which the common CDNs do not key on either.
+
 What the cache does not know is a choice kept somewhere else: a language a signed-in visitor picked in their settings is in their session, and a shared copy is rendered without one. A page that must follow that choice is not a page to share.
 
 In development every request renders fresh — the cache would fight the reload the dev channel just asked for. `borgo export` skips a `revalidate` page by name: a frozen file would honour neither the clock nor an invalidation, so the page asked for a server. Cached copies also survive a restart: they persist under `.borgo/cache/html`, keyed to the build that rendered them - each `borgo build` is a new key, so a source change served without one keeps the old copies. [Performance](performance.md#cached-pages-incremental-regeneration) has the mechanism end to end; the `tasks` example's `/news` page and its `api/tasks.go` handlers are the working pair.
