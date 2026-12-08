@@ -538,7 +538,10 @@ export async function serve({
     if (!preloadRecord) return [];
     let hrefs = preloadsByFile.get(route.file);
     if (!hrefs) {
-      hrefs = [...new Set([...preloadRecord.entry, ...(preloadRecord.pages[route.file] ?? [])])].map((name) => `/assets/${name}`);
+      // hydrate = "visible" fetches its chunk when the page scrolls in, and
+      // a preload would fetch it at once: the entry's only
+      const own = route.module.hydrate === "visible" ? [] : (preloadRecord.pages[route.file] ?? []);
+      hrefs = [...new Set([...preloadRecord.entry, ...own])].map((name) => `/assets/${name}`);
       preloadsByFile.set(route.file, hrefs);
     }
     return hrefs;
