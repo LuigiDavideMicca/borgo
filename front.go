@@ -787,10 +787,24 @@ func (c *copyBuffers) Put(b []byte) {
 	}
 }
 
+// statusClientClosed is what a request whose client left before its answer
+// is recorded with, in the access log and the counters
+const statusClientClosed = 499
+
 // renderUnavailable answers for a render service that did not: the api is
 // still up, so the page says so and asks the browser to come back rather
 // than reading as an outage. A deadline reads as 504, anything else as 503.
 func renderUnavailable(w http.ResponseWriter, r *http.Request, err error) {
+	// the visitor went away first - a closed tab, a crawler's own deadline,
+	// a connection the shutdown grace cut: nothing failed behind the front.
+	// That was logged as the render service not answering and counted a 503,
+	// a line and an error for every abandoned page, which a client could
+	// write into the log at will (found by the 1.4 stability soak). 499 is
+	// the render service's own word for it, and reaches nobody
+	if errors.Is(err, context.Canceled) && r.Context().Err() != nil {
+		w.WriteHeader(statusClientClosed)
+		return
+	}
 	status := http.StatusServiceUnavailable
 	var ne net.Error
 	if errors.As(err, &ne) && ne.Timeout() {

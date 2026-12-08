@@ -2,7 +2,9 @@ package borgo
 
 import (
 	"bytes"
+	"context"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -88,5 +90,49 @@ func TestRequestHeadSizeIsTheHeadOnTheWire(t *testing.T) {
 		if got > wire || wire-got > renderHeadSlack {
 			t.Fatalf("pad %d: estimate %d, wire %d: off by more than the slack %d", pad, got, wire, renderHeadSlack)
 		}
+	}
+}
+
+// A visitor who leaves before the page answers is not the render service
+// failing: it was a "did not answer" line in the log and a 503 in the
+// counters for every abandoned page (found by the 1.4 stability soak). A
+// render service that is down is still both.
+func TestAVisitorWhoLeftIsNotARenderFailure(t *testing.T) {
+	var logs bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(prev)
+
+	renderer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/__borgo/") {
+			http.NotFound(w, r)
+			return
+		}
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
+	}))
+	defer renderer.Close()
+	u, _ := url.Parse(renderer.URL)
+	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll}, u, testInternalKey, 10*time.Second)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	req := httptest.NewRequest(http.MethodGet, "/slow-page", nil).WithContext(ctx)
+	rec := httptest.NewRecorder()
+	time.AfterFunc(100*time.Millisecond, cancel)
+	front.ServeHTTP(rec, req)
+	if rec.Code != statusClientClosed {
+		t.Fatalf("a visitor who left: status %d, want %d", rec.Code, statusClientClosed)
+	}
+	if strings.Contains(logs.String(), "did not answer") {
+		t.Fatalf("a visitor who left was logged as the render service failing:\n%s", logs.String())
+	}
+
+	renderer.Close()
+	rec = httptest.NewRecorder()
+	front.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/page", nil))
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(logs.String(), "did not answer") {
+		t.Fatalf("a render service that is down: status %d, log %q; want 503 and the line", rec.Code, logs.String())
 	}
 }
