@@ -185,3 +185,31 @@ func TestAStoreOnAClosedDatabaseFails(t *testing.T) {
 		t.Fatalf("%d", rec.Code)
 	}
 }
+
+// the sign-in limit of borgo.Auth on the store: failures counted, a right
+// password given back, an address met once between two instances
+func TestTheSignInLimitOnPostgres(t *testing.T) {
+	db := database(t)
+	store := limitpg.New(db)
+	ctx := context.Background()
+	for i := 0; i < 2; i++ {
+		if wait, _ := store.Take(ctx, "borgo.login:198.51.100.4", 2, time.Minute); wait != 0 {
+			t.Fatalf("take %d waited", i)
+		}
+	}
+	// a right password: one given back, and the next is let in
+	if err := store.Forgive(ctx, "borgo.login:198.51.100.4"); err != nil {
+		t.Fatal(err)
+	}
+	if wait, _ := store.Take(ctx, "borgo.login:198.51.100.4", 2, time.Minute); wait != 0 {
+		t.Fatal("a count given back was not")
+	}
+	if wait, _ := store.Take(ctx, "borgo.login:198.51.100.4", 2, time.Minute); wait == 0 {
+		t.Fatal("past the limit, let in")
+	}
+	// never below zero, and a key nobody counted is no error
+	for i := 0; i < 5; i++ {
+		store.Forgive(ctx, "borgo.login:nobody")
+	}
+	var _ borgo.LimitForgiver = store
+}

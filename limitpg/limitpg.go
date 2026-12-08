@@ -103,6 +103,16 @@ func (s *Store) Take(ctx context.Context, key string, most int, per time.Duratio
 	return wait, nil
 }
 
+// Forgive is borgo.LimitForgiver's: one count of the key given back in
+// the window it is in, never below zero. Auth.LimitStore calls it for a
+// sign-in that was not a failure.
+func (s *Store) Forgive(ctx context.Context, key string) error {
+	if _, err := s.db.ExecContext(ctx, `update borgo_limits set count = count - 1 where key = $1 and count > 0 and until > now()`, key); err != nil {
+		return fmt.Errorf("limitpg: %w", err)
+	}
+	return nil
+}
+
 // Sweep deletes the rows whose window is over, and says how many it did.
 func (s *Store) Sweep(ctx context.Context) (int64, error) {
 	res, err := s.db.ExecContext(ctx, `delete from borgo_limits where until < now()`)
