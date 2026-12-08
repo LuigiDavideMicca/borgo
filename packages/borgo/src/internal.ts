@@ -10,6 +10,7 @@
 // change, or vanish, in any release.
 import type { ComponentType, Context, ReactNode } from "react";
 import type { I18nPayload } from "./i18n";
+import type { Theme } from "./theme";
 import { registerFragment } from "./messages";
 import type {
   createContext as CreateContext,
@@ -46,12 +47,15 @@ export type CsrfReact = {
 // i18n: the page's language, its messages and its alternates, for useT and useLanguage
 // island: told when an <Island> renders, so the server knows a page that
 // ships no bundle needs the islands entry; null in the browser
+// theme: the theme the document is painted in, in an app with theme.ts, for
+// useTheme on the server; the browser reads it off <html>
 let runtime: {
   react: CsrfReact;
   context: Context<string>;
   read: Context<(() => void) | null>;
   i18n: Context<I18nPayload | null>;
   island: Context<(() => void) | null>;
+  theme: Context<Theme | null>;
 } | null = null;
 
 // react is injected (like islands) so this package never bundles its own copy
@@ -65,6 +69,7 @@ export function registerCsrf(react: CsrfReact | null) {
         read: react.createContext<(() => void) | null>(null),
         i18n: react.createContext<I18nPayload | null>(null),
         island: react.createContext<(() => void) | null>(null),
+        theme: react.createContext<Theme | null>(null),
       }
     : null;
   registerFragment(react?.Fragment ?? null);
@@ -86,6 +91,12 @@ export function withCsrf(element: ReactNode, token: string, onRead?: () => void)
 export function withI18n(element: ReactNode, payload: I18nPayload | null) {
   if (!runtime || !payload) return element;
   return runtime.react.createElement(runtime.i18n.Provider, { value: payload }, element);
+}
+
+// the theme of the document for what renders under it; null outside an app with theme.ts
+export function withTheme(element: ReactNode, theme: Theme | null) {
+  if (!runtime || !theme) return element;
+  return runtime.react.createElement(runtime.theme.Provider, { value: theme }, element);
 }
 
 // told of every <Island> that renders under element. What the render

@@ -5,9 +5,10 @@
 // own routes, and nothing else. CI's scaffold step diffs borgogen's output on
 // a real scaffold; this holds the same line on every `bun test`, offline.
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { NO_API_TYPES } from "../../borgo/src/util";
 
 const repo = join(import.meta.dir, "..", "..", "..");
 const templates = join(repo, "packages", "create-borgo", "templates");
@@ -39,10 +40,20 @@ const names = readdirSync(templates, { withFileTypes: true })
 
 describe("the api types every template ships", () => {
   test("there are templates to check", () => {
-    expect(names).toEqual(["base", "full", "minimal"]);
+    expect(names).toEqual(["base", "full", "minimal", "site"]);
   });
 
-  for (const name of names) {
+  // a site has no api/: the types of no routes, byte for byte what borgo
+  // build writes for an app without one, and a typecheck that is tsc alone -
+  // borgogen has no package to read until the site adds one
+  test("site: no api/, the types of no routes, and tsc alone", () => {
+    expect(existsSync(join(templates, "site", "api"))).toBe(false);
+    expect(read(templates, "site", "_borgo", "api-types.d.ts")).toBe(NO_API_TYPES);
+    const pkg = JSON.parse(read(templates, "site", "package.json")) as { scripts: Record<string, string> };
+    expect(pkg.scripts.typecheck).toBe("tsc --noEmit");
+  });
+
+  for (const name of names.filter((n) => n !== "site")) {
     test(`${name}: declares exactly the routes its api/ serves`, () => {
       const declared = declaredRoutes(read(templates, name, "_borgo", "api-types.d.ts"));
       expect(declared).toEqual(servedRoutes(join(templates, name, "api")));

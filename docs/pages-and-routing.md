@@ -514,7 +514,9 @@ export const head = ({ language }: { language: string }): Head => ({ title: "Abo
 
 The front chooses the copy from the visitor's `Accept-Language`: the tag itself, or else the page's tag of the same language (`pt` and `pt-PT` are served `pt-BR` when that is the Portuguese the page has), by the browser's order of preference, and the first tag in `languages` when the browser asks for none of them. The render of each copy is still a render as nobody, told one thing more: `Accept-Language` set to that copy's tag, one of the page's own strings and never the visitor's header. The loader reads the same single tag when the page is rendered for one visitor instead: a signed-in visitor whose token has to be issued, or a render the cache refused to share. Either way the answer carries `Content-Language` and `Vary: Accept-Language`. `borgo.Revalidate` and `borgo.RevalidateTag` drop every language of a page together.
 
-A CDN in front can keep the same copies: [behind a CDN](cdn.md) says which, and how `borgo.Revalidate` reaches it. A page in several languages chosen by `Accept-Language` is the exception, kept by the app alone, because the common CDNs do not key on that header.
+In an app with [`theme.ts`](theme.md#cached-pages) every cached page is kept the same way in up to three copies, one per theme, chosen by the visitor's `borgo_theme` cookie and rendered with that one cookie, which the front writes itself; the answers say `Vary: Cookie`.
+
+A CDN in front can keep the same copies: [behind a CDN](cdn.md) says which, and how `borgo.Revalidate` reaches it. A page in several languages chosen by `Accept-Language` is the exception, kept by the app alone, because the common CDNs do not key on that header. So is a page of an app with `theme.ts`: its copies are chosen by a cookie, which the common CDNs do not key on either.
 
 What the cache does not know is a choice kept somewhere else: a language a signed-in visitor picked in their settings is in their session, and a shared copy is rendered without one. A page that must follow that choice is not a page to share.
 

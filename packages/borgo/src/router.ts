@@ -1,4 +1,5 @@
 import type { Csp } from "./csp";
+import type { Theme } from "./theme";
 import type { ComponentType, ReactNode } from "react";
 import type { ApiClient } from "./api";
 import { createTranslator, type Translate } from "./messages";
@@ -63,6 +64,10 @@ export type LoaderContext<P extends string | RouteParamValues = Record<string, s
   // the visitor's country, ISO 3166-1 alpha-2 in upper case, as the go front
   // decided it (borgo.Country); "" when unknown, and in a cached page's copy
   country: string;
+  // in an app with theme.ts: the theme the visitor chose, from the cookie
+  // borgo_theme, or theme.ts's default. A cached page is kept in one copy
+  // per theme, so a copy's loader reads the theme of the copy
+  theme?: Theme;
 };
 export type ActionContext<P extends string | RouteParamValues = Record<string, string>> = {
   request: Request;

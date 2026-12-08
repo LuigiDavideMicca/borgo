@@ -294,7 +294,7 @@ jobs:
       # the other two templates get the same day-zero guarantees (fresh
       # borgogen output matches the shipped types, tsc clean, build passes)
       # without the serve round-trip that the default template already covers
-      - name: scaffold test (minimal + full)
+      - name: scaffold test (minimal, full, site)
         run: |
           tmp="$(mktemp -d)"
           cd packages/borgo && bun pm pack --destination "$tmp" && cd "$tmp"
@@ -318,6 +318,34 @@ jobs:
             # the shipped go env package is the one the build writes from env.ts
             if [ -f "$tmp/shipped-env-$t.go" ]; then diff "$tmp/shipped-env-$t.go" env/env.gen.go; else [ ! -e env/env.gen.go ]; fi
           done
+
+          # the site template: no api/, so no borgogen to diff - its types
+          # are the ones of no routes, which the build writes the same - and a
+          # serve round trip, since what it ships is what the front answers:
+          # a page painted in the visitor's theme, the card, the sitemap, the
+          # feed, and the form post that changes the theme without javascript
+          cd "$tmp"
+          bun "$GITHUB_WORKSPACE/packages/create-borgo/src/cli.ts" smoke-site --template site
+          cd smoke-site
+          echo "replace github.com/LuigiDavideMicca/borgo => $GITHUB_WORKSPACE" >> go.mod
+          sed -i "s#\"borgo-framework\": \"[^\"]*\"#\"borgo-framework\": \"file:../$tgz\"#" package.json
+          bun install
+          go mod tidy
+          go vet ./...
+          cp .borgo/api-types.d.ts "$tmp/shipped-site.d.ts"
+          bunx tsc --noEmit
+          bun run build
+          diff "$tmp/shipped-site.d.ts" .borgo/api-types.d.ts
+          PORT=3200 API_PORT=3701 bun run start &
+          site=$!
+          for i in $(seq 1 30); do curl -fs http://localhost:3200/ > /dev/null && break; sleep 1; done
+          curl -fs http://localhost:3200/ | grep -q 'data-theme="system"'
+          curl -fs -H "Cookie: borgo_theme=dark" http://localhost:3200/blog/hello | grep -q 'data-theme="dark" style="color-scheme:dark"'
+          curl -fs http://localhost:3200/sitemap.xml | grep -q "<loc>http://localhost:3000/blog/hello</loc>"
+          curl -fs http://localhost:3200/feed.xml | grep -q "Hello, world"
+          curl -fs -o card.png http://localhost:3200/og/blog/hello.png && head -c 8 card.png | od -An -tx1 | grep -q "89 50 4e 47 0d 0a 1a 0a"
+          curl -fs -o /dev/null -w "%{http_code} %{redirect_url}\n" -H "Origin: http://localhost:3200" -d "theme=dark&back=/about" http://localhost:3200/_theme | grep -q "^303 http://localhost:3200/about$"
+          kill "$site"
 
           # the tailwind-wired scaffold must also build day zero: utilities
           # compiled, template styles preserved
