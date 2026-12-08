@@ -80,7 +80,11 @@ test("props from another build make the browser load the page whole", async ({ p
   });
   await page.click('nav a[href="/"]');
   await page.waitForLoadState("load");
-  await expect.poll(() => page.evaluate(() => (window as any).__sameTab)).toBeUndefined();
+  // the "load" above can be the old document's, and the whole load lands while
+  // the poll asks: a context destroyed under it is the navigation still going
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__sameTab).catch(() => "navigating"))
+    .toBeUndefined();
   expect(seen).toMatch(/^client-[a-z0-9]+\.js$/);
   expect(new URL(page.url()).pathname).toBe("/");
 });

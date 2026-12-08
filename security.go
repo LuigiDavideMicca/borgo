@@ -102,7 +102,6 @@ func fillAssetOrigin(policy, origin string) string {
 // the slot of BORGO_ASSET_ORIGIN in a BORGO_CSP of the operator's
 const assetOriginSlot = "{asset-origin}"
 
-
 // what /robots.txt answers under BORGO_NOINDEX, whatever public/ holds: the
 // production file names the production sitemap
 const noindexRobots = "User-agent: *\nDisallow: /\n"

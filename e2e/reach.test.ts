@@ -21,9 +21,11 @@ const collectedByBun = /[._](test|spec)\.[cm]?[jt]sx?$/;
 
 // recursive: a spec one directory down is just as collectable, and a check that
 // only reads the top level would call that arrangement safe
-const here = readdirSync(import.meta.dir, { recursive: true }).map((entry) =>
-  String(entry).replaceAll("\\", "/"),
-);
+// a fixture's node_modules is not the suite's: on windows the workspace link of
+// e2e/fixtures/client-entries is a junction the walk follows into borgo's own tests
+const here = readdirSync(import.meta.dir, { recursive: true })
+  .map((entry) => String(entry).replaceAll("\\", "/"))
+  .filter((file) => !file.split("/").includes("node_modules"));
 const self = import.meta.file;
 
 test("the e2e specs stay out of `bun test`'s reach - run `bun run e2e` for them", () => {

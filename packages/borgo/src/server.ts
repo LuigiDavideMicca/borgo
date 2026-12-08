@@ -14,6 +14,7 @@ import {
   needsBuild,
   readAssetNames,
   readBuildClientEntries,
+  readBuildClientEnv,
   readBuildFonts,
   readBuildImages,
   readBuildOutputs,
@@ -32,7 +33,7 @@ import {
   type AssetInfo,
 } from "./compress";
 import { registerCsrf, registerIslands, reportServerError } from "./internal";
-import { appEnvMetas, envRefusal } from "./env-app";
+import { appEnvMetas, clientEnvDriftWarning, envRefusal } from "./env-app";
 import type { I18n, I18nPayload } from "./i18n";
 import type { CompiledHosts, CompiledRedirect, TrailingSlash } from "./redirects";
 import { routeCsp } from "./csp";
@@ -361,7 +362,8 @@ export async function serve({
   // the app's declared environment is checked before anything binds: a
   // missing or malformed variable refuses the boot naming every failure at
   // once, instead of surfacing at whichever request reads it first
-  const refusal = envRefusal((await appEnvMetas()).metas);
+  const bootEnv = (await appEnvMetas()).metas;
+  const refusal = envRefusal(bootEnv);
   if (refusal) throw new Error(`borgo: ${refusal}`);
   let chunkMap: Record<string, string> = {};
   // every name the last build recorded: a production build names its outputs
@@ -387,6 +389,14 @@ export async function serve({
     if (announce) {
       console.log(`  ${c.sage(g.ok)} built in ${c.bold(fmtMs(performance.now() - buildStarted))}`);
     }
+  }
+
+  // a client variable the bundle froze at one value and this process renders
+  // at another hydrates as React's #418 and nothing else: named here, once.
+  // Production only - dev rebuilt with this very environment a moment ago
+  if (!dev) {
+    const drift = clientEnvDriftWarning(readBuildClientEnv(), bootEnv);
+    if (drift) console.warn(`  ${c.terracotta(g.change)} ${drift}`);
   }
 
   registerImageImports(readBuildImages);

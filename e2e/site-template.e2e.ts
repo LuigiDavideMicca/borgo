@@ -11,7 +11,9 @@ import { join } from "node:path";
 // server is not involved.
 
 const repo = process.cwd();
-const base = "http://127.0.0.1:3420";
+// not isr.e2e.ts's 3420: this project runs beside the app specs, and the
+// restart test of isr can start while this server still holds the port
+const base = "http://127.0.0.1:3470";
 let work = "";
 let server: ChildProcess | undefined;
 
@@ -42,7 +44,7 @@ test.beforeAll(async () => {
     shell: process.platform === "win32",
     stdio: ["ignore", log, log],
     // loopback only, high ports of its own; BORGO_ORIGIN from the scaffold's .env
-    env: { ...process.env, NODE_ENV: "production", BORGO_HOST: "127.0.0.1", PORT: "3420", API_PORT: "3921" },
+    env: { ...process.env, NODE_ENV: "production", BORGO_HOST: "127.0.0.1", PORT: "3470", API_PORT: "3971" },
   });
   const deadline = Date.now() + 120_000;
   for (;;) {

@@ -31,6 +31,7 @@ import {
   unsafeParamReason,
 } from "../src/export";
 import { inHiddenDirectory } from "../src/compress";
+import { defineI18n } from "../src/i18n";
 import { CSRF_FIELD } from "../src/index";
 import { createSecurity } from "../src/util";
 import { buildDefine } from "../src/build";
@@ -890,6 +891,17 @@ test("the export's api is a plain api on loopback", () => {
   expect(env.API_PORT).toBe("4501");
   expect(env.PORT).toBe("4000");
   expect(env.PATH).toBe("/bin");
+});
+
+// under localePrefix "never" a handler a loader calls reads the language the
+// export writes: the api is given the rules no front is there to read
+test("the export's api is given i18n.ts's languages under localePrefix never, and only then", () => {
+  const never = defineI18n({ languages: ["en", "it"], defaultLanguage: "en", localePrefix: "never" });
+  const env = exportApiEnv({ BORGO_EXPORT_I18N: "forged" }, 4501, 4000, never);
+  expect(JSON.parse(env.BORGO_EXPORT_I18N!)).toEqual({ i18n: { languages: ["en", "it"], defaultLanguage: "en" } });
+  const always = defineI18n({ languages: ["en", "it"], defaultLanguage: "en" });
+  expect(exportApiEnv({ BORGO_EXPORT_I18N: "forged" }, 4501, 4000, always).BORGO_EXPORT_I18N).toBeUndefined();
+  expect(exportApiEnv({}, 4501, 4000).BORGO_EXPORT_I18N).toBeUndefined();
 });
 
 // a fixed probe name was matched by any top-level [slug] page, answered

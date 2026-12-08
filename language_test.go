@@ -2,6 +2,7 @@ package borgo
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -281,5 +282,39 @@ func TestTheInternalListenerBelievesOnlyALanguageOfTheRules(t *testing.T) {
 	processLanguageRules.Store(nil)
 	if got := stated("it"); got != "" {
 		t.Errorf("an app without the rules: %q", got)
+	}
+}
+
+// borgo export runs a plain api for its loaders, with no front to decide the
+// language: under localePrefix "never" the export names the rules, and the
+// api believes the language its render service states, or the default. A
+// handler a loader calls read "" there, on a page written in Italian
+func TestTheExportsApiKnowsThePagesLanguage(t *testing.T) {
+	prev := exportLanguageRules.Load()
+	t.Cleanup(func() { exportLanguageRules.Store(prev) })
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/lang", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, Language(r)) })
+	h := apiOnlyHandler(&securityConfig{}, 0, nil, mux, nil)
+	ask := func(tag string) string {
+		req := httptest.NewRequest("GET", "/api/lang", nil)
+		if tag != "" {
+			req.Header.Set(languageHeader, tag)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Body.String()
+	}
+	if got := ask("it"); got != "" {
+		t.Errorf("an api that is no export's believed %q", got)
+	}
+	exportLanguageRules.Store(parseLanguageRules([]byte(`{"i18n":{"languages":["en","it"],"defaultLanguage":"en"}}`)))
+	if got := ask("it"); got != "it" {
+		t.Errorf("stated it: %q", got)
+	}
+	if got := ask("de"); got != "en" {
+		t.Errorf("a language the app does not have: %q, want the default", got)
+	}
+	if got := ask(""); got != "en" {
+		t.Errorf("nothing stated: %q, want the default", got)
 	}
 }

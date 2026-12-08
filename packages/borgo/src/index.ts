@@ -250,7 +250,7 @@ export function subscribe(
   };
 }
 
-import { CSRF_COOKIE, clientNavigator, csrfRuntime, islandRegistry, setClientErrorHandler, setServerErrorHandler, unsafeMethod } from "./internal";
+import { CSRF_COOKIE, clientNavigator, csrfRuntime, islandRegistry, renderedThemeOf, setClientErrorHandler, setServerErrorHandler, unsafeMethod } from "./internal";
 
 // Goes to a page from code, as a clicked link would: the loader's props are
 // fetched, the route's chunk loaded, the history entry pushed - or replaced -
@@ -481,7 +481,9 @@ export function useTheme(): { theme: Theme; setTheme: (theme: Theme) => void } {
     documentTheme,
     // in the browser the server's snapshot is the document's, which the
     // server wrote: hydration reads the same word on both sides
-    typeof document === "undefined" ? () => rendered : documentTheme,
+    // - or, on an exported page the visitor's choice repainted, the word the
+    // markup was rendered with, from which react then moves to the choice
+    typeof document === "undefined" ? () => rendered : () => renderedThemeOf() ?? documentTheme(),
   );
   if (!theme) throw new Error('useTheme() is for an app with theme.ts: export const theme = defineTheme({ default: "system" })');
   return { theme, setTheme };

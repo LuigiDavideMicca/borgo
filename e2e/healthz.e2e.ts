@@ -20,7 +20,7 @@ test("/healthz reports the render service reachable", async ({ request }) => {
 // behind the key minted for this boot. A request that does not carry it -
 // anything on the box that is not the render service - is refused.
 test("the api's internal listener refuses a request without the boot key", async ({ request }) => {
-  const res = await request.get("http://localhost:3901/api/tasks");
+  const res = await request.get(`http://localhost:${process.env.BORGO_E2E_API_PORT}/api/tasks`);
   expect(res.status()).toBe(403);
 });
 

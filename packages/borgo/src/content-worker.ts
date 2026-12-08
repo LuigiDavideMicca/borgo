@@ -11,6 +11,7 @@ import { checkContentShape, type ContentConfig } from "./content";
 import { BUILT_CONTENT_PATH as BUILT_CONTENT } from "./content-runtime";
 import { CONTENT_FILE, ContentRefused, compileContent, loadHighlighter, serializeContent, type ContentI18n } from "./content-build";
 import type { StaticImage } from "./image-types";
+import type { TrailingSlash } from "./redirects";
 
 export type WorkerInput = { marker: string; images: Record<string, StaticImage>; outDir: string };
 export type WorkerAnswer =
@@ -28,7 +29,14 @@ async function run(input: WorkerInput): Promise<WorkerAnswer> {
   if (Object.values(config.collections).some((c) => c.languages) && existsSync(join(root, "i18n.ts"))) {
     i18n = ((await import(pathToFileURL(join(root, "i18n.ts")).href)) as { i18n?: ContentI18n }).i18n ?? null;
   }
-  const result = await compileContent(config, { root, images: input.images, i18n, highlighter: loadHighlighter(root) });
+  // redirects.ts's trailing slash, as the manifest step of this build wrote it
+  // a moment ago: read from there, not imported again
+  let trailingSlash: TrailingSlash | null = null;
+  try {
+    const site = JSON.parse(readFileSync(join(root, ".borgo", "site.json"), "utf8")) as { trailingSlash?: unknown };
+    if (site.trailingSlash === "always") trailingSlash = "always";
+  } catch {}
+  const result = await compileContent(config, { root, images: input.images, i18n, highlighter: loadHighlighter(root), trailingSlash });
   mkdirSync(join(root, ".borgo"), { recursive: true });
   const text = serializeContent(result.content);
   const path = join(root, BUILT_CONTENT);

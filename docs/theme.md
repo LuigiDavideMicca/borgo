@@ -142,7 +142,7 @@ The alternative was to render every cached page in `system` and leave the rest t
 
 ## borgo export
 
-A static export is rendered without a cookie, so every page is in the default. The islands still repaint a page and keep the choice in the cookie, but nothing reads it on the next page before it is painted, and the form post has no server to answer it: a site that is exported and offers a toggle wants the toggle in an island, and accepts a page painted in the default before it hydrates.
+A static export is rendered without a cookie, so every page is in the default, and the form post has no server to answer it. A page that loads borgo's script - one that hydrates, or a `hydrate = false` page with an island - reads the cookie `setTheme` kept as soon as that script runs, before it hydrates: `<html>` is repainted in the visitor's choice, and every `useTheme()` moves to it once hydrated, without a mismatch. Until the script runs the page is in the default, so a dark visitor can see it flash; a `hydrate = false` page without an island loads no script and stays in the default. A site that is exported and offers a toggle wants the toggle in an island.
 
 ## Limits
 

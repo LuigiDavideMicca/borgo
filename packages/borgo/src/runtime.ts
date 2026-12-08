@@ -4,7 +4,7 @@ import type { hydrateRoot as HydrateRoot, Root } from "react-dom/client";
 import { CSRF_FIELD, csrfCookieValue } from "./index";
 import { localizeHead, type I18nPayload } from "./i18n";
 import { createTranslator, type Messages } from "./messages";
-import { registerNavigator, reportClientError, withCsrf, withI18n } from "./internal";
+import { adoptChosenTheme, registerNavigator, reportClientError, withCsrf, withI18n } from "./internal";
 import {
   matchRoute,
   resolveHead,
@@ -89,6 +89,7 @@ export type MountIslandsOptions = {
 
 // hydrates every <Island> marker on a page that ships no page bundle; client="visible" waits for the viewport
 export function mountIslands({ createElement, hydrateRoot, islands }: MountIslandsOptions) {
+  if (!propsPathEnabled()) adoptChosenTheme();
   for (const el of document.querySelectorAll("[data-borgo-island]")) {
     const name = el.getAttribute("data-borgo-island")!;
     const component = islands[name];
@@ -261,6 +262,8 @@ function compose(
 
 export function mount({ createElement, hydrateRoot, Component, routes, notFound, trailingSlash = false }: MountOptions) {
   if (Component) Boundary = makeRouteBoundary(Component as never, createElement as never);
+  // an exported page was painted in the default: the visitor's choice, before it hydrates
+  if (!propsPathEnabled()) adoptChosenTheme();
   if (window.__BORGO_DEV__) attachDevOverlay();
 
   // the page that a document or a props answer says it is, named by its
