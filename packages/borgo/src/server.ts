@@ -16,6 +16,7 @@ import {
   readBuildFonts,
   readBuildImages,
   readBuildOutputs,
+  readModulePreloads,
   reportBuildFailure,
 } from "./build";
 import { banner, c, fmtMs, g, statusColor } from "./colors";
@@ -69,6 +70,7 @@ import {
   type ActionOptions,
   type PropsOptions,
   type RenderPageOptions,
+  type RenderStream,
   type Switches,
 } from "./util";
 
@@ -217,6 +219,34 @@ export async function* redactLocalPaths(
     if (cleaned) onFound?.();
     yield cleaned ?? carry;
   }
+}
+
+// react's stream as renderPage takes it: redacted as it streams, and, for a
+// render with nothing pending, gathered whole. A whole body that carries no
+// needle - every healthy page - is the stream's bytes as they are, found by
+// one search per needle; one that does goes through the same redaction as
+// the stream, piece by piece, since what it replaces depends on where the
+// pieces fall (a root followed by another root is a name boundary once the
+// second has been redacted)
+export function pageStream(
+  react: ReadableStream<Uint8Array> & { allReady?: Promise<unknown> },
+  needles: readonly string[],
+  onFound?: () => void,
+): RenderStream {
+  const source = react as unknown as AsyncIterable<Uint8Array>;
+  const whole = async (): Promise<Uint8Array> => {
+    const parts: Uint8Array[] = [];
+    for await (const chunk of source) parts.push(chunk);
+    const body = Buffer.concat(parts);
+    if (!needles.some((needle) => body.includes(needle))) return body;
+    const redacted: Uint8Array[] = [];
+    const pieces = (async function* () {
+      yield* parts;
+    })();
+    for await (const piece of redactLocalPaths(pieces, needles, onFound)) redacted.push(piece);
+    return Buffer.concat(redacted);
+  };
+  return Object.assign(redactLocalPaths(source, needles, onFound), { allReady: react.allReady, whole });
 }
 
 // the same needles and the same name boundary as the stream, so a document
@@ -505,6 +535,22 @@ export async function serve({
   // resolved once: a per-request process.cwd() is a syscall on every html
   // response, and the root cannot change under a running server
   const pathNeedles = localPathNeedles(process.cwd());
+  // production only: a dev build rebuilds chunks behind the document, and
+  // records no graph. One list per page, joined once
+  const preloadRecord = dev ? null : readModulePreloads();
+  const preloadsByFile = new Map<string, readonly string[]>();
+  const modulePreloads = (route: Route): readonly string[] => {
+    if (!preloadRecord) return [];
+    let hrefs = preloadsByFile.get(route.file);
+    if (!hrefs) {
+      // hydrate = "visible" fetches its chunk when the page scrolls in, and
+      // a preload would fetch it at once: the entry's only
+      const own = route.module.hydrate === "visible" ? [] : (preloadRecord.pages[route.file] ?? []);
+      hrefs = [...new Set([...preloadRecord.entry, ...own])].map((name) => `/assets/${name}`);
+      preloadsByFile.set(route.file, hrefs);
+    }
+    return hrefs;
+  };
   // said once per page: a leak is a defect the operator fixes, and a line per visitor buries it
   const namedLeak = new Set<string>();
   const noteLeak = (where: string, how: string) => {
@@ -520,6 +566,7 @@ export async function serve({
   const renderOptions: RenderPageOptions = {
     dev,
     shell,
+    modulePreloads,
     security,
     csrfCookieAttrs,
     runLoader,
@@ -565,11 +612,7 @@ export async function serve({
             }
           : {}),
         renderToStream: async (element, init) =>
-          redactLocalPaths(
-            (await renderToReadableStream(element, init)) as unknown as AsyncIterable<Uint8Array>,
-            pathNeedles,
-            rendered(route.file),
-          ),
+          pageStream(await renderToReadableStream(element, init), pathNeedles, rendered(route.file)),
         redactText: (text) => redactLocalPathText(text, pathNeedles, rendered(route.file)),
       },
       extraProps,

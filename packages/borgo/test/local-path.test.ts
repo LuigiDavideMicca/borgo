@@ -224,8 +224,11 @@ describe("the guard is wired into the render path", () => {
   test("renderToStream hands its stream through redactLocalPaths, per page", async () => {
     const source = await Bun.file(join(import.meta.dir, "../src/server.ts")).text();
     const wired = source.slice(source.indexOf("const renderPage = ("));
-    expect(wired).toContain("redactLocalPaths(");
-    expect(wired).toContain("renderToReadableStream(element, init)");
+    // pageStream: redactLocalPaths over the stream, and over a whole body
+    // that carries a needle (document-whole.test.ts holds that they agree)
+    expect(wired).toContain("pageStream(await renderToReadableStream(element, init), pathNeedles");
+    const pageStream = source.slice(source.indexOf("export function pageStream("));
+    expect(pageStream.slice(0, pageStream.indexOf("\n}\n"))).toContain("redactLocalPaths(source, needles, onFound)");
     expect(wired).toContain("pathNeedles");
     // the page is named in the line the operator reads, so the wrapper has to
     // be built per render rather than shared

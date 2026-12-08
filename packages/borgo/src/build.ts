@@ -1351,6 +1351,75 @@ export function recordedOutputSizes(dir: string, names: readonly string[]): Reco
   return sizes;
 }
 
+// What a document can ask for before its entry has run. The browser finds
+// the entry's script tag, fetches it, parses it, then fetches the chunks it
+// imports, and only once the runtime has run does import() ask for the
+// page's own chunk: three fetches one after the other before hydration. A
+// <link rel="modulepreload"> for each of them lets the browser fetch them
+// beside the entry. From the bundler's own chunk graph: the chunks the client
+// entry imports statically, and per page the chunk its import() loads and
+// what that one imports statically. Names only, of files this build wrote
+export type ModulePreloads = { entry: string[]; pages: Record<string, string[]> };
+
+const PRELOADABLE = /^[A-Za-z0-9._-]+\.js$/;
+
+export function modulePreloads(metafile: unknown, renamed: (name: string) => string = (name) => name): ModulePreloads {
+  const parsed = (typeof metafile === "string" ? JSON.parse(metafile) : metafile) as {
+    outputs?: Record<string, { imports?: { path: string; kind: string }[]; entryPoint?: string }>;
+  } | null;
+  const base = (p: string) => p.replaceAll("\\", "/").split("/").pop()!;
+  const source = (p: string) => p.replaceAll("\\", "/").replace(/^\.\//, "");
+  const graph = new Map<string, { imports: string[]; entryPoint: string }>();
+  for (const [path, output] of Object.entries(parsed?.outputs ?? {})) {
+    graph.set(base(path), {
+      imports: (output.imports ?? []).filter((i) => i.kind === "import-statement").map((i) => base(i.path)),
+      entryPoint: source(output.entryPoint ?? ""),
+    });
+  }
+  // a chunk and everything it imports statically, in the order met
+  const reach = (from: string, into: Set<string>) => {
+    if (into.has(from) || !graph.has(from)) return;
+    into.add(from);
+    for (const next of graph.get(from)!.imports) reach(next, into);
+  };
+  const named = (set: Iterable<string>) => [...set].map(renamed).filter((name) => PRELOADABLE.test(name));
+  const client = [...graph].find(([, o]) => o.entryPoint === `${genDir}/client.tsx`)?.[0];
+  const loaded = new Set<string>();
+  if (client) reach(client, loaded);
+  const entry = new Set(loaded);
+  if (client) entry.delete(client);
+  const pages: Record<string, string[]> = {};
+  for (const [name, output] of graph) {
+    if (!output.entryPoint.startsWith("pages/") || name === client) continue;
+    const own = new Set<string>();
+    reach(name, own);
+    for (const shared of loaded) own.delete(shared);
+    pages[output.entryPoint.slice("pages/".length)] = named(own);
+  }
+  return { entry: named(entry), pages };
+}
+
+// the build's record, read the way readAssetNames reads it: anything that
+// is not a list of plain names of scripts is dropped, and no record is none
+export function readModulePreloads(path = inventoryPath): ModulePreloads {
+  const none: ModulePreloads = { entry: [], pages: {} };
+  try {
+    const modules = (JSON.parse(readFileSync(path, "utf8")) as { modules?: unknown }).modules as
+      | { entry?: unknown; pages?: unknown }
+      | undefined;
+    if (!modules || typeof modules !== "object") return none;
+    const names = (list: unknown) =>
+      Array.isArray(list) ? list.filter((n): n is string => typeof n === "string" && PRELOADABLE.test(n)) : [];
+    const pages: Record<string, string[]> = {};
+    if (modules.pages && typeof modules.pages === "object" && !Array.isArray(modules.pages)) {
+      for (const [file, list] of Object.entries(modules.pages)) pages[file] = names(list);
+    }
+    return { entry: names(modules.entry), pages };
+  } catch {
+    return none;
+  }
+}
+
 export async function writeBuildInventory(
   files: string[],
   vouched: { dir: string; sizes: Record<string, number> } | null = null,
@@ -1358,13 +1427,14 @@ export async function writeBuildInventory(
   entries: AssetNames = {},
   fonts: BuiltFonts | null = null,
   images: BuiltImages | null = null,
+  modules: ModulePreloads | null = null,
 ) {
   const hashed: Record<string, number> = {};
   for (const name of Object.keys(vouched?.sizes ?? {}).sort()) hashed[name] = vouched!.sizes[name];
   // one per build: the page cache keys its persisted copies to it, and the
   // hashed names alone do not move when only a loader changed - loaders are
   // stripped from the client chunks (found by hunt 3)
-  const body = { files: [...new Set(files)].sort(), dir: vouched?.dir ?? "", hashed, entries, ...(fonts ? { fonts } : {}), ...(images ? { images } : {}), build: crypto.randomUUID() };
+  const body = { files: [...new Set(files)].sort(), dir: vouched?.dir ?? "", hashed, entries, ...(fonts ? { fonts } : {}), ...(images ? { images } : {}), ...(modules ? { modules } : {}), build: crypto.randomUUID() };
   await Bun.write(path, JSON.stringify(body) + "\n");
 }
 
@@ -1741,6 +1811,8 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
     outdir: outDir,
     splitting: true,
     minify: !dev,
+    // the chunk graph, for the modulepreload links of a document
+    metafile: !dev,
     // dev keeps the entry name fixed: the shell is resolved once at boot
     naming: { entry: dev ? "[name].[ext]" : "[name]-[hash].[ext]", chunk: "[name]-[hash].[ext]" },
     define,
@@ -1776,6 +1848,8 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
 
   const named = (p: string) => p.replaceAll("\\", "/").split("/").pop()!;
   const emitted = assets.map((a) => named(a.path));
+  // the chunk graph names what the bundler wrote, renameUnsafeChunks moved some
+  const renamedNames = new Map(result.outputs.map((o) => [named(o.path), named(outPath(o.path))]));
   const fontFiles = fontPlan ? await writeFonts(fontPlan, outDir) : [];
   const imageFiles = imagePlan ? writeImages(imagePlan, outDir) : [];
   // the stylesheet, the fonts and the images are not the bundler's: swept, recorded and vouched for alongside its output
@@ -1820,6 +1894,7 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
     names,
     fontPlan?.built ?? null,
     imagePlan?.images ?? null,
+    dev ? null : modulePreloads(result.metafile, (name) => renamedNames.get(name) ?? name),
   );
   await Bun.write(buildModePath, buildModeFor(dev));
 
