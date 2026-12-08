@@ -102,6 +102,10 @@ An `<Island>` can sit anywhere the page renders: in the page, in a layout, or in
 
 The tradeoff, stated: island modules are registered eagerly, so their code rides with the client entry (and the islands entry loads React). `client="visible"` defers the hydration *work*, not the download. Props must be JSON-serializable — they are inlined into the island's HTML marker, and one island with an unreadable marker is skipped without stopping the others on the page.
 
+## Scripts that are not React
+
+A widget written in Vue, Solid or Svelte, or plain DOM code, is a [client entry](client-entries.md): a file of `client/` that borgo bundles with the plugins of `client.config.ts`, loaded by the pages that name it in `export const scripts = ["widgets"]`. An entry runs once per document, so a link from a page that loaded one, or to a page that asks for one, is a full page load rather than a client navigation.
+
 ## When the client cannot cope
 
 Every failure mode falls back to something that works rather than to a broken page:
@@ -112,6 +116,7 @@ Every failure mode falls back to something that works rather than to a broken pa
 | The props come from a build other than the one the tab is running (a deploy happened under it) | full navigation, so new data is never rendered by old components |
 | Loader props fetch fails | full navigation |
 | The destination is not a known route | full navigation |
+| The page on screen loaded a [client entry](client-entries.md), or the destination asks for one | full navigation, so the entry runs against the page it was written for |
 | A loader redirects to another origin | the browser navigates there |
 | A redirect chain exceeds ten hops | full navigation, rather than looping forever |
 | A redirect with a `javascript:` or `data:` scheme | refused; a navigation falls back to a full load of the link target, a form submit reloads |

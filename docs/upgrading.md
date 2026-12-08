@@ -42,6 +42,12 @@ What to check: in an app with no `api/`, the next build changes the committed `.
 
 What to check: a CI step that runs `borgo doctor` and fails on its exit code fails where the bun running it is below the floor, which was always the bun serving the app.
 
+### A client/ folder and a client.config.ts at the root are read
+
+Each file directly inside `client/` is a [client entry](client-entries.md): `borgo build`, `borgo start` when it rebuilds, `borgo export` and `borgo dev` bundle it, and a page or a layout that exports `scripts` gets the entries it names in its head. Up to 1.3 a `client/` folder was the app's own business and nothing read it, nor a page's `scripts` export, nor `client.config.ts`.
+
+What to check: an app that already has a `client/` folder at its root - a second app, a folder of scripts bundled by hand - now has its files bundled, and a build that cannot compile one, or finds a name it cannot use, stops; move the folder, or rename it. A page or a layout that exports something called `scripts` for a purpose of its own now names entries with it, and the boot refuses a name `client/` does not hold. An app that bundled a widget into `public/` by hand and loaded it from `index.html` can move it to `client/` and name it in `scripts`: it is then hashed, under the nonce, rebuilt by `borgo dev`, and loaded only where a page asks for it. A `.jsx`, `.vue` or `.svelte` file anywhere, and any file of `client/`, now makes `borgo dev` rebuild.
+
 ## 1.3
 
 A minor under the [stability policy](api-stability.md). It adds [package `jobs`](jobs.md), a background job queue on Postgres, provisional, which changes nothing for an app that does not import it, and [the visitor's country](middleware-and-authorization.md#the-visitors-country), which is `""` everywhere until a source is configured, and [`BORGO_NOINDEX`](recipes.md#a-staging-copy-of-the-app) for a copy search engines are not to list, which does nothing unset; and [`borgo font`](fonts.md#downloading-a-font), a command that downloads a font into the app when you run it - a build still fetches nothing. It raises the three floors, which every machine and image that builds an app has to meet; three things a deployment can notice without asking for it, eight a build can, and one `borgo dev` does differently:

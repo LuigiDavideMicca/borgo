@@ -201,6 +201,7 @@ The same endpoint is what hover prefetching warms. See [client navigation](clien
     client-<hash>.js          entry: runtime + react + layouts
     islands-client-<hash>.js  entry: island hydration only (when islands/ exists)
     <page>-<hash>.js          one chunk per hydrated page, content-hashed
+    <entry>-<hash>.js         each entry of client/, bundled apart with client.config.ts's plugins
     style-<hash>.css          compiled from style.scss, or from tailwind
     fonts-<hash>.css          the @font-face rules of fonts.ts, and its fitted fallbacks
     <font>-<hash>.woff2       each font file fonts.ts names, copied under its hash
@@ -214,6 +215,8 @@ The same endpoint is what hover prefetching warms. See [client navigation](clien
 The asset build is one `Bun.build` call with `splitting: true` and two entry points. A plugin transpiles your own `pages/*.tsx` with the `loader`, `action`, `prerender` and `prerenderPaths` exports eliminated and unused imports trimmed, which is why a page can `import { db } from "@/db"` at the top of its loader and ship none of it to the browser. In production every output is named `[name]-[hash]`, entry points included; `index.html` keeps naming `/assets/client.js` and `/assets/style.css`, and the build records which hashed file each logical name became so the server resolves them at boot. A dev build names its entries `client.js` and `islands-client.js` whatever they contain, which is why `precache.json` carries a content stamp rather than trusting the names.
 
 The build also refuses output it would not serve. Importing a file from beside a source — `import logo from "./logo.png"`, `import "./x.css"`, `new URL("./x.png", import.meta.url)` aimed at a path `public/` does not hold, or `import.meta.dir + "/x.png"` — emits a URL no route answers and, in the SSR pass, writes the machine's absolute path into the document. An image of [`images/`](images.md) is the one file a page may import, and the build makes it into the sizes `<Image>` shows. The check reads the *emitted* bundles, never the sources, because the same pattern is correct in a loader; any hit throws `AssetChannelRefused` before the build mark is cleared, so the next `borgo start` rebuilds and refuses again rather than serving the leak.
+
+The [client entries](client-entries.md) of `client/` are a second `Bun.build` call, after the first, with the plugins of `client.config.ts` and nothing of the pages': hashed in dev too, since their names are looked up per render rather than written into `index.html`, and recorded in `build-output.json` with the chunks and stylesheets each one needs, for the head of the pages that name it in `scripts`.
 
 `borgo export` is a fourth output path — it drives the same render machinery to write plain HTML into `dist/site/`. See [static export](deploy.md#static-export).
 
