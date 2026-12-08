@@ -378,6 +378,8 @@ Since 1.1 the page also says how close the process is to its limits, which is wh
 - `borgo_login_refusals_total` — counter: sign-ins answered `429` by the attempt limit
 - `borgo_go_goroutines`, `borgo_go_heap_bytes` — gauges from the Go runtime
 
+Since 1.4, an app with [scheduled jobs](cron.md#metrics) has `borgo_cron_runs_total`, `borgo_cron_skipped_total`, `borgo_cron_running`, `borgo_cron_last_success_timestamp_seconds`, `borgo_cron_last_duration_seconds` and `borgo_cron_next_run_timestamp_seconds` too, labelled by the job's `name`.
+
 An app adds counters of its own, written out after borgo's:
 
 ```go
@@ -539,7 +541,7 @@ These are borgo's own variables. Your application's variables get the same disci
 | `BORGO_IDLE_TIMEOUT` | `2m` | idle keep-alive reclaim (duration string) |
 | `BORGO_READ_TIMEOUT` | `60s` on the public port, `0` for an api alone | how long a request body may go without progress (duration string); each read moves it, so a slow upload that keeps arriving is not cut |
 | `BORGO_WRITE_TIMEOUT` | `60s` on the public port, `0` for an api alone | how long a response may go without a write; each write moves it, so a streaming render is not cut, and an event stream keeps its own |
-| `BORGO_SHUTDOWN_TIMEOUT` | `10s` | grace period for in-flight requests, and the runs of a [job queue](jobs.md#shutdown), on shutdown; `0` waits indefinitely |
+| `BORGO_SHUTDOWN_TIMEOUT` | `10s` | grace period for in-flight requests, and the runs of a [job queue](jobs.md#shutdown) and of the [scheduled jobs](cron.md#shutdown), on shutdown; `0` waits indefinitely |
 | `BORGO_SHUTDOWN_DELAY` | `0` | how long the process goes on serving after a stop signal, with `/readyz` already at `503`, before the listeners close (duration string) |
 | `BORGO_MAX_INFLIGHT` | no limit | api requests served at once; the next is answered `503` with `Retry-After`. `0` is no limit. A value that is not a whole number is refused at startup: `invalid value "many" (want a whole number of requests; 0 or unset means no limit)` |
 | `BORGO_HANDLER_TIMEOUT` | no limit | how long an api handler has before its context is cancelled (duration string; `0` is no limit) |
@@ -554,7 +556,7 @@ Four more exist for the build, not the runtime: `BORGO_SOURCEMAP=1` asks a produ
 
 ## Shutdown and zero-downtime redeploys
 
-`borgo.Serve` traps `SIGINT` and `SIGTERM`. On either, `/readyz` turns to `503` at once; after `BORGO_SHUTDOWN_DELAY`, which is `0` unless set, the server stops accepting new connections, lets in-flight requests finish, and ends every open event stream immediately through a shutdown hook — `borgo.SSE`'s own and any the front proxies from the render service alike — so a long-lived stream does not hold the process hostage for the whole grace period. Anything still open when `BORGO_SHUTDOWN_TIMEOUT` expires is cut. `0` is the one value that does not cut: it waits for the last ordinary request however long it takes, which is why the streams are ended regardless of it. A [job queue](jobs.md#shutdown) started in the process stops at the same moment as the listeners, and its runs get the same grace as the requests.
+`borgo.Serve` traps `SIGINT` and `SIGTERM`. On either, `/readyz` turns to `503` at once; after `BORGO_SHUTDOWN_DELAY`, which is `0` unless set, the server stops accepting new connections, lets in-flight requests finish, and ends every open event stream immediately through a shutdown hook — `borgo.SSE`'s own and any the front proxies from the render service alike — so a long-lived stream does not hold the process hostage for the whole grace period. Anything still open when `BORGO_SHUTDOWN_TIMEOUT` expires is cut. `0` is the one value that does not cut: it waits for the last ordinary request however long it takes, which is why the streams are ended regardless of it. A [job queue](jobs.md#shutdown) started in the process, and the [scheduled jobs](cron.md#shutdown), stop at the same moment as the listeners, and their runs get the same grace as the requests.
 
 **`BORGO_SHUTDOWN_DELAY` is the time a balancer takes to notice.** A balancer that probes every five seconds goes on sending requests to an instance for up to that long after it was told to stop, and with no delay those requests meet a closed port. With `BORGO_SHUTDOWN_DELAY=10s`, a process that receives the stop signal turns `/readyz` to `503 {"status":"draining"}`, logs that it is draining, and serves everything as before for ten seconds — the balancer's probe fails and it stops sending — and only then closes the listeners and waits for what is in flight. Set it a little above the probe interval times the number of failures the balancer needs. The supervisor's own patience has to cover the sum of the delay and `BORGO_SHUTDOWN_TIMEOUT`: `docker stop` kills after 10 seconds unless `stop_grace_period` (compose) or `-t` says otherwise, so a delay of 10 seconds beside the default grace of 10 needs more than 20 there, and systemd's `TimeoutStopSec` is the same limit under another name. A listener that fails during the delay ends it, and a process whose launcher died does not drain at all: whoever would have waited is gone.
 

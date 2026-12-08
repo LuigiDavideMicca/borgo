@@ -14,6 +14,8 @@ The migration runner below is SQLite's - `?` placeholders and `PRAGMA foreign_ke
 
 ## Migrations
 
+Since 1.4 the runner below is also a package an app imports, [`migrate`](migrate.md), for Postgres and SQLite, with an advisory lock for instances started together and indexes built `CONCURRENTLY`; it reads the table this one writes, so an app moves onto it by replacing one call. What follows is the copy the `full` template scaffolds, kept here because it is the code that runs in an app made from it.
+
 A migration is a `.sql` file in `db/migrations/`, embedded into the binary, named for its place in the order: `0001_init.sql`, `0002_add_tags.sql`. The number is four digits wide so that the order is the name order. At boot, before anything is served, the runner applies every file the database has not recorded, each in a transaction together with the row that records it:
 
 ```go no-check
@@ -323,7 +325,12 @@ Two instances booting at once may both try the same migration. SQLite lets one w
 
 ## Tables borgo names
 
-borgo creates no table and runs no migration of its own. One package of the module needs a table: [package `jobs`](jobs.md), the background job queue, works on `borgo_jobs`, whose text is `jobs.Schema`. It is a migration of yours, copied into `db/migrations/` like any other, so that it is in the history the runner checks and a later borgo cannot change a table under you; `Start` refuses, naming `jobs.Schema`, when the table is not there. The queue is Postgres's: the runner above is SQLite's, and needs the adaptations its comment names before it applies a Postgres migration.
+borgo creates no table of its own accord. Two packages of the module need one, and each is a migration of yours, copied into `db/migrations/` like any other, so that it is in the history the runner checks and a later borgo cannot change a table under you:
+
+- [package `jobs`](jobs.md), the background job queue, works on `borgo_jobs`: `jobs.Schema` on Postgres, `jobs.SchemaSQLite` on SQLite. `Start` refuses, naming the schema, when the table is not there.
+- a [scheduled job](cron.md) with a store works on `borgo_cron`: `cron.SchemaPostgres` or `cron.SchemaSQLite`. `Serve` refuses to start when it is not there.
+
+The one table borgo makes is [package `migrate`](migrate.md)'s record of what ran, `schema_migrations`, on its first run.
 
 ## Tests
 

@@ -18,7 +18,7 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 ## 1.4
 
-A minor under the [stability policy](api-stability.md). What it adds is provisional and changes nothing for an app that does not use it; what an upgrade can notice is below: first what any app can see, then the files and exports borgo reads from 1.4 on, then what a deployment turns on.
+A minor under the [stability policy](api-stability.md). What it adds is provisional and changes nothing for an app that does not use it - but for scheduled jobs and package `migrate`, which are stable from their first release, and package `jobs`, promoted to stable; what an upgrade can notice is below: first what any app can see, then the files and exports borgo reads from 1.4 on, then what a deployment turns on.
 
 ### An island inside a component is found on every page that draws it
 
@@ -149,6 +149,27 @@ What to check: an app or a proxy that sent a header of that name for a purpose o
 ### A mirror: a second front near the visitors, off unless set
 
 1.4 adds [a mirror](mirror.md), provisional: `borgo mirror` with `BORGO_MIRROR_OF` and its own `BORGO_MIRROR_KEY` on a second server, `BORGO_MIRRORS` and a `BORGO_MIRROR_KEY_<NAME>` per mirror on the origin. An origin with none set answers as it did, except that three request headers no client should send - `X-Borgo-Mirror-Key`, `X-Borgo-Mirror-Client` and `X-Borgo-Mirror-Proto` - are now deleted before the app reads them. With `BORGO_MIRRORS` set, a request naming any of them without the key of a listed mirror is refused `403`, and a mirror's request is given the edge decision of `BORGO_CDN` whether `BORGO_CDN` is on or not; a visitor asking the origin directly is not.
+
+### Package jobs is stable, and runs on SQLite
+
+[Package `jobs`](jobs.md) is promoted from provisional to stable: its API and the shape of `borgo_jobs` change only in a major from now on. A queue on Postgres works as it did; nothing to change. What is new:
+
+- **`Queue.Backend`**, `jobs.Postgres` by default or [`jobs.SQLite`](jobs.md#on-sqlite), with its table `jobs.SchemaSQLite` and `jobs.ParseBackend` to read the choice from configuration. `Start` on SQLite refuses a database opened with no busy timeout.
+- **`Kind.Visibility`**, the visibility timeout: how long a claimed job is held before a sweep may take it back. Unset it is what 1.3 held a job for, the `Timeout` and thirty seconds. `Register` panics on one no longer than the `Timeout`, which only a kind that sets it can meet.
+
+What to check: an app on SQLite that ran its own table and goroutine because `jobs` was Postgres's can move onto the queue; nothing makes it.
+
+### borgo.Cron runs work on a schedule
+
+1.4 adds [scheduled jobs](cron.md), stable: `borgo.Cron(spec, name, run)` and package `cron`. A job registered runs in the process that serves, from when the port is bound to the shutdown, which gives a run the same `BORGO_SHUTDOWN_TIMEOUT` as the requests; with a store - a `borgo_cron` table, `cron.SchemaPostgres` or `cron.SchemaSQLite`, in a migration of yours - each time runs in one instance only. An app that registers none starts nothing, and `/metrics` is as it was.
+
+What to check: an app that ran a ticker goroutine for the same work can drop it; the times are UTC unless the job names a zone, where a `time.Ticker` counted from the boot. A deployment that alerts on `/metrics` gets six `borgo_cron_*` series per job.
+
+### Package migrate, and borgo migrate
+
+1.4 adds [package `migrate`](migrate.md), stable: the runner the `full` template copies into an app, as a package, for Postgres and SQLite, with an advisory lock on Postgres, checksums, and files that build an index `CONCURRENTLY` run outside a transaction. And `borgo migrate status` and `borgo migrate up [--dry-run]`, which build the app and run it with `migrate` and the arguments: they do something only in an app whose `main` hands those to `migrate.Command`.
+
+What to check: nothing, unless you move onto it. An app made from the `full` template moves by replacing its `db.Migrate` call with `migrate.Up(ctx, db, dir, migrate.SQLite)`; the table it kept is read as it is. An app with a runner of its own that kept no checksum - piazza's - has a `checksum` column added to its table by the first `Up`, filled from the files as they are then: [from an older runner](migrate.md#from-an-older-runner).
 
 ### Templates
 
