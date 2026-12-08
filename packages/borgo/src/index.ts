@@ -4,6 +4,7 @@
 // caller is generated code belongs on "borgo-framework/internal", not here.
 export type {
   ActionContext,
+  Actions,
   Head,
   HeadContext,
   HydrateMode,
@@ -63,6 +64,9 @@ export { defineCard } from "./card";
 export { defineClient } from "./client-config";
 export type { ClientConfig, ClientPlugin } from "./client-config";
 export { defineTheme } from "./theme";
+export { DEFAULT_FORM_MESSAGES, defineForm, field } from "./forms";
+export type { Field, FileOptions, Form, FormFailure, FormMessages, FormResult, FormSchema, FormValues, ListOptions, NumberOptions, TextOptions, ChoiceOptions } from "./forms";
+export type { ActionPendingState as ActionPending } from "./internal";
 export type { Theme, ThemeConfig, ThemeSettings } from "./theme";
 import { THEME_COOKIE, THEME_MAX_AGE, THEME_PATH, colorScheme, isTheme, type Theme } from "./theme";
 export type { Card, CardContext, CardDeclaration, CardSize } from "./card";
@@ -250,7 +254,20 @@ export function subscribe(
   };
 }
 
-import { CSRF_COOKIE, clientNavigator, csrfRuntime, islandRegistry, renderedThemeOf, setClientErrorHandler, setServerErrorHandler, unsafeMethod } from "./internal";
+import {
+  CSRF_COOKIE,
+  IDLE_ACTION,
+  actionPendingSnapshot,
+  clientNavigator,
+  csrfRuntime,
+  islandRegistry,
+  renderedThemeOf,
+  setClientErrorHandler,
+  setServerErrorHandler,
+  subscribeActionPending,
+  unsafeMethod,
+  type ActionPendingState,
+} from "./internal";
 
 // Goes to a page from code, as a clicked link would: the loader's props are
 // fetched, the route's chunk loaded, the history entry pushed - or replaced -
@@ -424,6 +441,27 @@ export function useHydrated(): boolean {
 const subscribeToNothing = () => () => {};
 const hydratedHere = () => true;
 const renderedOnServer = () => false;
+
+// Whether a form's action is on its way: true from the moment an enhanced
+// form is sent until its answer has been shown, with the action's name and
+// what the form sent. Given a name, it is pending only for that action - the
+// delete button of a list reads useActionPending("delete") and the add form
+// useActionPending("default"). Always idle on the server and without
+// JavaScript, where the browser shows its own progress; the form itself also
+// carries aria-busy="true" and data-borgo-pending while it is sent, for a
+// stylesheet.
+//
+//   const { pending } = useActionPending("create");
+//   <button disabled={pending}>{pending ? "Saving..." : "Save"}</button>
+export function useActionPending(action?: string): ActionPendingState {
+  const react = csrfRuntime()?.react;
+  if (!react?.useSyncExternalStore) {
+    throw new Error("useActionPending() needs the react the app registers - run borgo build or borgo dev again");
+  }
+  const state = react.useSyncExternalStore(subscribeActionPending, actionPendingSnapshot, idleOnServer);
+  return action === undefined || state.action === action ? state : IDLE_ACTION;
+}
+const idleOnServer = () => IDLE_ACTION;
 
 // The messages of the page's language, on the server and in the browser,
 // in a page and in an island: t(key, values), t.rich, t.raw, t.has. A

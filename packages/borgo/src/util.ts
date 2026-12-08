@@ -12,7 +12,7 @@ import { CSRF_COOKIE } from "./internal";
 import { ASSET_ORIGIN_META } from "./asset-origin";
 import { LANGUAGE_HEADER, localizeHead, type I18nPayload } from "./i18n";
 import { createTranslator, type Translate } from "./messages";
-import { withCsrf, withI18n, withIslandWatch, withTheme } from "./internal";
+import { actionNameOf, withCsrf, withI18n, withIslandWatch, withTheme } from "./internal";
 import { themeAttributes, type Theme } from "./theme";
 import {
   NOT_FOUND_HEADER,
@@ -1734,8 +1734,37 @@ export async function runAction(
     onError = console.error,
   } = options;
 
-  const action = target?.route.module.action;
   const wantsJson = original.headers.get("x-borgo-action") === "1";
+  // the action the address names: "?/delete" runs actions.delete, an address
+  // without a name runs action (or actions.default, the same thing)
+  const pageModule = target?.route.module;
+  const named = pageModule?.actions;
+  if (named !== undefined && (named === null || typeof named !== "object" || Array.isArray(named))) {
+    throw new Error(`the actions export of pages/${target!.route.file} must be an object of functions: export const actions = { create, remove }`);
+  }
+  if (pageModule?.action && named && Object.hasOwn(named, "default")) {
+    throw new Error(`pages/${target!.route.file} exports action and actions.default: a page has one default action - keep one of the two`);
+  }
+  const hasActions = !!pageModule && (!!pageModule.action || (!!named && Object.keys(named).length > 0));
+  const actionName = actionNameOf(new URL(original.url).search);
+  const action =
+    !pageModule || actionName === null
+      ? undefined
+      : actionName === "default"
+        ? (pageModule.action ?? (named && Object.hasOwn(named, "default") ? named.default : undefined))
+        : named && Object.hasOwn(named, actionName)
+          ? named[actionName]
+          : undefined;
+  if (target && hasActions && !action) {
+    // a name the page has no action for: a mistake in the form, said as one.
+    // The enhanced post goes native, and the document says it
+    if (wantsJson) {
+      const headers = new Headers({ Allow: "GET, HEAD", "X-Borgo": "action", "Cache-Control": "private, no-store" });
+      return sendJson(original, { unsupported: true }, { status: 405, headers });
+    }
+    const said = actionName === null ? "an action name is letters, digits, '_' and '-'" : `pages/${target.route.file} has no action named "${actionName}"`;
+    return new Response(`${said}\n`, { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+  }
   const actionJson = (value: unknown, init: ResponseInit = {}) => {
     const headers = new Headers(init.headers);
     headers.set("X-Borgo", "action");
@@ -1783,6 +1812,7 @@ export async function runAction(
         locals: localsFor(req),
         ...actionLanguage(options, req, target.route),
         country: countryFor(req),
+        action: actionName ?? "default",
       });
       if (result instanceof Response) {
         const location = result.headers.get("Location");

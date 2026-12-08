@@ -4,7 +4,17 @@ import type { hydrateRoot as HydrateRoot, Root } from "react-dom/client";
 import { CSRF_FIELD, csrfCookieValue } from "./index";
 import { localizeHead, type I18nPayload } from "./i18n";
 import { createTranslator, type Messages } from "./messages";
-import { adoptChosenTheme, registerNavigator, reportClientError, withCsrf, withI18n } from "./internal";
+import {
+  IDLE_ACTION,
+  actionNameOf,
+  actionPendingSnapshot,
+  adoptChosenTheme,
+  registerNavigator,
+  reportClientError,
+  setActionPending,
+  withCsrf,
+  withI18n,
+} from "./internal";
 import {
   matchRoute,
   resolveHead,
@@ -662,11 +672,29 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     matched: { route: ClientRoute; params: RouteParamValues },
   ) {
     inFlight.add(form);
+    // what useActionPending reads, and what a stylesheet can: the form says
+    // it is busy until the action's answer has been handled
+    form.setAttribute("aria-busy", "true");
+    form.setAttribute("data-borgo-pending", "");
     try {
       await runSubmit(form, submitter, to, matched);
     } finally {
       inFlight.delete(form);
+      form.removeAttribute("aria-busy");
+      form.removeAttribute("data-borgo-pending");
+      // another form sent meanwhile is still pending: only this one's state ends
+      if (actionPendingSnapshot().form === form) setActionPending(IDLE_ACTION);
     }
+  }
+
+  // the page an action's answer is shown at: its address without the action's
+  // name, so a post to "?/delete" leaves the page where it was
+  function pageAddress(to: URL): URL {
+    if (!to.search.startsWith("?/")) return to;
+    const page = new URL(to.href);
+    const rest = to.search.slice(2).split("&").slice(1).join("&");
+    page.search = rest ? `?${rest}` : "";
+    return page;
   }
 
   async function runSubmit(
@@ -677,6 +705,8 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
   ) {
     const seq = ++navSeq;
     const data = new FormData(form, submitter ?? undefined);
+    setActionPending({ pending: true, action: actionNameOf(to.search) ?? "default", formData: data, form });
+    const page = pageAddress(to);
     // the cookie may have rotated since the last render (a login in another
     // tab); the server compares field to cookie, so the live cookie is echoed.
     // a form without the field is left alone: adding it would mask a missing
@@ -783,23 +813,23 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     }
     if (seq !== navSeq) return;
     const props = { ...asProps(payload.props), actionData: payload.actionData };
-    const samePage = to.pathname === location.pathname && to.search === location.search;
+    const samePage = page.pathname === location.pathname && page.search === location.search;
     // the action ran: the page it answers with is loaded whole when client entries are involved
     if (!samePage && loadsEntries(matched.route, module)) {
-      location.assign(to.href);
+      location.assign(page.href);
       return;
     }
     if (!samePage) {
       saveScroll();
       entryKey = newKey();
-      history.pushState({ __borgo: entryKey }, "", to.pathname + to.search);
+      history.pushState({ __borgo: entryKey }, "", page.pathname + page.search);
     }
     currentRoute = matched.route;
     const arrivedAt = renderedUrl;
-    renderedUrl = to.pathname + to.search;
+    renderedUrl = page.pathname + page.search;
     root.render(compose(createElement, matched.route, module, props));
     applyHead(localizeHead(resolveHead(module, props, headContext(pageLanguage())), pageLanguage()));
-    if (arrivedAt !== renderedUrl) noteView(to);
+    if (arrivedAt !== renderedUrl) noteView(page);
     afterRender(() => {
       if (seq !== navSeq) return;
       if (!samePage) scrollTo(0, 0);
