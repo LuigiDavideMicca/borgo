@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { absolute, checkContentShape, content, defineContent, type ContentConfig, type StandardSchemaV1 } from "../src/content";
 import {
   ContentRefused,
+  MAX_FRONTMATTER_NODES,
   compileContent,
   fenceInfo,
   loadHighlighter,
@@ -17,6 +18,8 @@ import {
   type CompileOptions,
 } from "../src/content-build";
 import { installContent, parseContent } from "../src/content-runtime";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { defineI18n } from "../src/i18n";
 import type { StaticImage } from "../src/image-types";
 
@@ -300,11 +303,11 @@ describe("raw html", () => {
     expect(sanitizeHtml('<a href="javascript:alert(1)">x</a>', all)).toBe("<a>x</a>");
     expect(sanitizeHtml('<a href="jav&#x61;script:alert(1)">x</a>', all)).toBe("<a>x</a>");
     expect(sanitizeHtml('<a href=" java\tscript:x">x</a>', all)).toBe("<a>x</a>");
-    expect(sanitizeHtml('<A HREF="/docs" STYLE="color:red" data-x="1" aria-label="go">x</A>', all)).toBe('<a href="/docs" data-x="1" aria-label="go" rel="noopener">x</a>');
+    expect(sanitizeHtml('<A HREF="/docs" STYLE="color:red" data-x="1" aria-label="go">x</A>', all)).toBe('<a href="/docs" aria-label="go" rel="noopener">x</a>');
     expect(sanitizeHtml('<img src="data:image/svg+xml,<svg onload=alert(1)>">', all)).toBe("<img>");
     expect(sanitizeHtml("<iframe src=x></iframe><style>*{}</style>", all)).toBe("&lt;iframe src=x&gt;&lt;/iframe&gt;&lt;style&gt;*{}&lt;/style&gt;");
     expect(sanitizeHtml("a < b > c <3", all)).toBe("a &lt; b &gt; c &lt;3");
-    expect(sanitizeHtml('<td title="a&quot;b" colspan=2>', all)).toBe('<td title="a&quot;b" colspan="2">');
+    expect(sanitizeHtml('<td title="a&quot;b" colspan=2>', all)).toBe('<td title="a&quot;b" colspan="2"></td>');
     expect(safeUrl("/x:y")).toBe(true);
     expect(safeUrl("https://x")).toBe(true);
     expect(safeUrl("vbscript:x")).toBe(false);
@@ -431,5 +434,97 @@ describe("content, read by a loader", () => {
     expect(absolute(html, "https://example.com")).toBe(
       '<a href="https://example.com/blog/b#x">b</a><a href="#y">y</a><a href="https://o.org/">o</a><a href="//cdn/x">c</a><img src="https://example.com/assets/a.png" srcset="https://example.com/assets/a-64.png 64w, https://example.com/assets/a-128.png 128w">',
     );
+  });
+});
+
+describe("what content may not do", () => {
+  test("raw html keeps no data- attribute: content cannot mount an island of the app or steer the runtime", async () => {
+    const root = app({ "c/a.md": '# A\n\n<div data-borgo-island="Admin" data-borgo-props=\'{"all":true}\' data-borgo-client="load" data-x="1" aria-label="ok">x</div>\n' });
+    const html = (await compile(root, { collections: { c: { dir: "c", html: true } } })).content.collections.c!.entries[0]!.html;
+    expect(html).toContain('<div aria-label="ok">x</div>');
+    expect(html).not.toContain("data-");
+  });
+
+  test("raw html is balanced over the entry: a stray closer is dropped, an open tag closed at its end", async () => {
+    const root = app({ "c/a.md": "# A\n\n</div></main>\n\n<details>\n<summary>More</summary>\n\nMarkdown **inside**.\n\n</details>\n\nText <a href=\"/x\">open and never closed\n\n<div><span>also open\n" });
+    const html = (await compile(root, { collections: { c: { dir: "c", html: true } } })).content.collections.c!.entries[0]!.html;
+    expect(html).not.toContain("</main>");
+    expect(html).toContain("&lt;/main&gt;");
+    expect(html.match(/<\/div>/g)).toHaveLength(1);
+    expect(html).toContain("<details>\n<summary>More</summary>");
+    expect(html).toContain("<p>Markdown <strong>inside</strong>.</p>\n</details>");
+    expect(html).toEndWith("</span></div></a>");
+    const all = new Set(DEFAULT_HTML_TAGS);
+    expect(sanitizeHtml("<b><i>x</b> y</i>", all)).toBe("<b><i>x</i></b> y");
+    expect(sanitizeHtml("<p>a<br>b</br></p>", all)).toBe("<p>a<br>b</p>");
+  });
+
+  test("the sanitiser is linear: a megabyte of unclosed tags takes well under a second", () => {
+    const hostile = "<div " + "<a x ".repeat(200_000);
+    const started = performance.now();
+    const out = sanitizeHtml(hostile, new Set(DEFAULT_HTML_TAGS));
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(out).not.toContain("<a");
+  });
+
+  test("a table of the Markdown scrolls in its box, and a </table> in raw html closes nothing of it", async () => {
+    const root = app({ "c/a.md": "# A\n\n| a |\n| - |\n| 1 |\n\n</table></div>\n" });
+    const html = (await compile(root, { collections: { c: { dir: "c", html: true } } })).content.collections.c!.entries[0]!.html;
+    expect(html.match(/<\/div>/g)).toHaveLength(1);
+    expect(html).toContain('<div class="table-wrap" tabindex="0"><table>');
+  });
+
+  test("a frontmatter's aliases may not repeat a value, nor name their parent; merge keys and tags are plain values", async () => {
+    const laughs = "a: &a [x, x, x, x, x, x, x, x, x]\nb: &b [*a, *a, *a, *a, *a, *a, *a, *a, *a]\nc: &c [*b, *b, *b, *b, *b, *b, *b, *b, *b]\nd: [*c, *c, *c, *c, *c, *c, *c, *c, *c]";
+    expect(() => splitFrontmatter(`---\n${laughs}\n---\n`, "a.md")).toThrow("a.md:2: the frontmatter repeats a value at b[0] through an alias (*name)");
+    expect(() => splitFrontmatter("---\na: &a\n  b: *a\n---\n", "a.md")).toThrow("repeats a value at a.b");
+    const wide = Array.from({ length: MAX_FRONTMATTER_NODES + 1 }, (_, i) => `k${i}: ${i}`).join("\n");
+    expect(() => splitFrontmatter(`---\n${wide}\n---\n`, "a.md")).toThrow(`has more than ${MAX_FRONTMATTER_NODES} values`);
+    expect(splitFrontmatter("---\nbase: &base {x: 1}\nm:\n  <<: *base\n  y: 2\nbin: !!binary aGVsbG8=\nc: !custom foo\n---\n", "a.md").data).toEqual({ base: { x: 1 }, m: { x: 1, y: 2 }, bin: "aGVsbG8=", c: "foo" });
+    expect(() => splitFrontmatter("---\n__proto__: {polluted: 1}\n---\n", "a.md")).toThrow('has the key "__proto__" at the top');
+    expect(() => splitFrontmatter('---\nwhen: {"$borgoDate": "2026-01-01"}\n---\n', "a.md")).toThrow('has the key "$borgoDate" at when');
+    expect(({} as { polluted?: number }).polluted).toBeUndefined();
+  });
+
+  test("a schema that returns a key the build does not take, or a value that holds itself, is refused", async () => {
+    const proto = JSON.parse('{"title":"x","__proto__":{"admin":true}}');
+    const cyclic: Record<string, unknown> = { title: "x" };
+    cyclic.self = cyclic;
+    for (const [value, said] of [[proto, 'data has the key "__proto__"'], [cyclic, "data.self holds itself"]] as const) {
+      const schema: StandardSchemaV1 = { "~standard": { version: 1, vendor: "test", validate: () => ({ value }) } };
+      const root = app({ "c/a.md": "# A\n" });
+      expect((await refusal(root, { collections: { c: { dir: "c", schema } } }))[0]).toContain(said);
+    }
+  });
+
+  test("a scheme hidden by a blank, a tab, brackets or an entity is still refused, and so is one link() returns", async () => {
+    const root = app({ "c/a.md": "# A\n\n[a](< javascript:alert(1)>) [b](<java\tscript:alert(1)>) [c](jav&#x61;script:alert(1))\n" });
+    const problems = await refusal(root, { collections: { c: { dir: "c" } } });
+    expect(problems).toHaveLength(3);
+    for (const p of problems) expect(p).toContain("is refused");
+    const hooked = app({ "c/a.md": "# A\n\n[x](../x.txt)\n", "x.txt": "x" });
+    expect(await refusal(hooked, { collections: { c: { dir: "c", link: () => "javascript:alert(1)" } } })).toEqual([
+      'c/a.md:3: link ../x.txt: link() returned "javascript:alert(1)", which is refused - an address of that scheme runs code',
+    ]);
+  });
+
+  test("an image address with a backslash or an entity is refused; one of another site warns, or is refused on request", async () => {
+    const root = app({ "c/a.md": "# A\n\n![](.\\\\boat.jpg)\n\n![](https://example.com/x.png)\n", "c/boat.jpg": "x" });
+    expect((await refusal(root, { collections: { c: { dir: "c" } } }))[0]).toContain("is refused - write its address with / and without blanks or entities");
+    const remote = app({ "c/a.md": "# A\n\n![](https://example.com/x.png)\n" });
+    const warned = await compile(remote, { collections: { c: { dir: "c" } } });
+    expect(warned.notes[0]).toContain("c/a.md:3: image https://example.com/x.png is loaded from another site");
+    expect((await compile(remote, { collections: { c: { dir: "c", remoteImages: "allow" } } })).notes).toEqual([]);
+    expect((await refusal(remote, { collections: { c: { dir: "c", remoteImages: "refuse" } } }))[0]).toContain('remoteImages is "refuse"');
+  });
+
+  test("title, excerpt, toc and the search rows are plain text: markup in them is text in React", async () => {
+    const root = app({ "c/a.md": "# <img src=x onerror=alert(1)> &lt;b&gt;\n\nFirst <script>x()</script> paragraph.\n\n## <i onclick=y()>Hi</i>\n" });
+    const result = await compile(root, { collections: { c: { dir: "c", search: true } } });
+    const entry = result.content.collections.c!.entries[0]!;
+    const page = renderToStaticMarkup(createElement("div", null, createElement("h1", null, entry.title), createElement("p", null, entry.excerpt), ...entry.toc.map((t) => createElement("a", { key: t.id }, t.text))));
+    expect(page).not.toMatch(/<(img|script|i|b)[ >]/);
+    expect(page).toContain("&lt;b&gt;");
+    expect(JSON.parse(result.search[0]!.text)[0].title).toBe(entry.title);
   });
 });

@@ -65,6 +65,7 @@ The first paragraph is the excerpt when the frontmatter has no description.
 | `html` | Raw HTML in the Markdown: `false` shows it as text, `true` keeps a short list of tags, a list of tag names keeps those. See [raw HTML](#raw-html). | `false` |
 | `search` | `true` writes a [search index](#a-search-index) of the collection. | `false` |
 | `headingIds` | `"github"`: the ids GitHub gives headings. `"ascii"`: accents stripped, every other run of characters a `-`, a second heading of the same text `-2` - the ids of the slugify a Next.js blog often carries, kept so links to its sections still land. See [headings](#the-markdown). | `"github"` |
+| `remoteImages` | An image of another site, `![](https://...)`: `"allow"` it, `"warn"` at build with its file and line, or `"refuse"` it. A page that loads one tells that site who reads it, and the site can change the picture. | `"warn"` |
 | `imageSizes` | The `<img sizes>` of the collection's images: how wide its prose shows them. | `"(min-width: 48rem) 48rem, 100vw"` |
 | `sort` | `(a, b) => number` over two entries: the order `getCollection` returns. | by file path |
 | `link` | `({ href, path, file }) => string \| undefined`: the address of a relative link to a file that is no entry. See [links](#links). | none |
@@ -127,7 +128,7 @@ An entry is:
 | `html` | The body, rendered. |
 | `toc` | The `##` and `###` headings: `{ id, text, depth }`. |
 | `words`, `minutes` | The words, code included, and the minutes of reading at 220 a minute, at least 1. |
-| `markdown` | The body as written, without the frontmatter: for an `llms.txt`, or a page that shows the source. |
+| `markdown` | The body as written, without the frontmatter: for an `llms.txt`, or a page that shows the source. It holds what the HTML drops - comments, raw HTML shown as text - so it stays on the server unless the page means to publish the source. |
 | `alternates` | Language -> address of the same entry in every language it is written in, itself included. `{}` without `languages`. |
 
 `content` reads `.borgo/content.json`, which the build writes, the first time a loader asks, and keeps it for the life of the process: a lookup is a search of an array in memory, and nothing touches a Markdown file or a disk after that. It is read on the server only - a loader, an action, `sitemap.ts`, `feeds.ts`, a card's `render` - and a call from the browser throws. Hand the page the fields it shows, not the whole entry: the props of a hydrated page travel to the browser.
@@ -139,7 +140,7 @@ An entry is:
 - **Headings.** Every heading gets the id GitHub gives it - `## Install it` is `#install-it`, the second one `#install-it-1`, `## Perché` is `#perché` - so a link written for GitHub works here too; with `headingIds: "ascii"`, the id a hand-written slugify gave it - `#perche`, the second one `#install-it-2`, a heading of no Latin letter `#section` - the `##` and `###` numbered among themselves, as such a slugify numbered the only headings it gave ids to, and the others apart. Then an anchor after its text: `<h2 id="install-it">Install it<a class="anchor" href="#install-it" aria-label="Link to the section Install it">#</a></h2>`. Style `.anchor` to show it on hover.
 - **Code.** A fenced block is `<pre class="code" data-lang="ts"><code class="hljs language-ts">`, coloured by [highlight.js](https://highlightjs.org) at build when the app has it (`bun add -d highlight.js`), and escaped without it: any highlight.js theme, as a stylesheet of the app, colours it, and no script runs in the browser. `ts title="app.ts"` - or `file=app.ts` - wraps it in a `<figure class="code">` with the name as its `<figcaption>`. An unknown language is escaped and not coloured.
 - **Tables** are wrapped in `<div class="table-wrap" tabindex="0">`, to scroll inside their own box on a narrow screen and be reachable by the keyboard.
-- **Images** beside the Markdown, `![The harbour](./harbour.jpg)`, are made by the [image build](images.md) - the same ladder of widths in AVIF, WebP and the image's own kind, the same cache - and written as the `<picture>` `<Image>` renders, lazy, its box reserved, with the collection's `imageSizes`. The file lives in the collection's folder; one outside it, one that is not a `.jpg`, `.jpeg`, `.png`, `.webp` or `.avif`, or one that is not there stops the build, as does an app without `sharp`. An image of `public/`, `![](/logo.svg)`, and one on another site, `![](https://...)`, are an `<img loading="lazy">` as written.
+- **Images** beside the Markdown, `![The harbour](./harbour.jpg)`, are made by the [image build](images.md) - the same ladder of widths in AVIF, WebP and the image's own kind, the same cache - and written as the `<picture>` `<Image>` renders, lazy, its box reserved, with the collection's `imageSizes`. The file lives in the collection's folder; one outside it, one that is not a `.jpg`, `.jpeg`, `.png`, `.webp` or `.avif`, or one that is not there stops the build, as does an app without `sharp`. An image of `public/`, `![](/logo.svg)`, and one on another site, `![](https://...)`, are an `<img loading="lazy">` as written; one of another site warns at build unless the collection says otherwise (`remoteImages`). An address with a `\`, a blank or an entity in it is refused. **Every image of a collection's folder is published** with the build, used or not, as every image of `images/` is: a draft's picture goes in a folder whose name starts with `_`, which the build leaves out with its Markdown.
 
 ### Links
 
@@ -160,16 +161,16 @@ content.ts: 2 problems in the content
   docs: { dir: "../docs", url: "/docs/[slug]", link: ({ path }) => `https://github.com/me/repo/blob/main/${path.replace(/^\.\.\//, "")}` },
   ```
 
-- An address with a scheme is left alone when it is `http`, `https`, `mailto` or `tel`, and refused otherwise: `javascript:`, `data:`, `vbscript:`, however they are spelled.
+- An address with a scheme is left alone when it is `http`, `https`, `mailto` or `tel`, and refused otherwise: `javascript:`, `data:`, `vbscript:`, however they are spelled - in any case, with entities, with a blank before it or a tab inside it. What `link` returns is asked the same, and refused rather than rewritten.
 
 ### Raw HTML
 
 Off by default: a tag written in the Markdown is shown as text, `<details>` and all, and an HTML comment is dropped. A collection that wants some opts in:
 
-- `html: true` keeps the tags of a short list - text-level and structure: `details`, `summary`, `kbd`, `sub`, `sup`, `mark`, `abbr`, `div`, `span`, `figure`, the tables, the lists, `a`, `img` and the like - with the attributes that carry no behaviour: `class`, `id`, `title`, `lang`, `dir`, `role`, `aria-*`, `data-*`, and per tag `href`, `src`, `alt`, `width`, `height`, `colspan`, `open`, `datetime` and a few more.
+- `html: true` keeps the tags of a short list - text-level and structure: `details`, `summary`, `kbd`, `sub`, `sup`, `mark`, `abbr`, `div`, `span`, `figure`, the tables, the lists, `a`, `img` and the like - with the attributes that carry no behaviour: `class`, `id`, `title`, `lang`, `dir`, `role`, `aria-*`, and per tag `href`, `src`, `alt`, `width`, `height`, `colspan`, `open`, `datetime` and a few more.
 - `html: ["details", "summary"]` keeps those tags alone, with the same attributes.
 
-`id` is among the attributes kept, so a tag of the Markdown can be a link's target; an author can also give it an id the page itself uses, which is the author's to avoid. Either way, an event handler (`onclick`), `style`, an address of any scheme but `http`, `https`, `mailto` and `tel`, and any tag not kept are dropped or shown as text, and `script`, `style`, `iframe`, `object`, `embed`, `form`, `input`, `svg`, `math`, `template`, `base`, `link` and `meta` cannot be asked for. There is no setting that keeps HTML as it is: an embed is a component of the page, not a line of the Markdown.
+No `data-*` attribute is kept: borgo's runtime reads `data-borgo-island` and its siblings off the page, and a tag of the Markdown must not mount an island of the app. The tags are balanced over the entry: a closer that names no tag the entry opened is dropped, one that names an outer tag closes the inner ones first, and what is still open at the end of the entry is closed there - so a `<details>` may wrap Markdown, and no tag of the content closes an element of the page around it or swallows what follows. `id` is among the attributes kept, so a tag of the Markdown can be a link's target; an author can also give it an id the page itself uses, which is the author's to avoid. Either way, an event handler (`onclick`), `style`, an address of any scheme but `http`, `https`, `mailto` and `tel`, and any tag not kept are dropped or shown as text, and `script`, `style`, `iframe`, `object`, `embed`, `form`, `input`, `svg`, `math`, `template`, `base`, `link` and `meta` cannot be asked for. There is no setting that keeps HTML as it is: an embed is a component of the page, not a line of the Markdown.
 
 ## In several languages
 
@@ -257,7 +258,7 @@ An `llms.txt` reads the same entries: `entry.markdown` is the source of each, wi
   ✓ content · blog 12, docs 30 · 1.3 s
 ```
 
-Every problem of every file is listed at once, with its file and line, up to fifty: a frontmatter that is not YAML or that the schema refuses (the line of the key the schema names), a file with no title, two files with one slug or one address, a name that would make an address with a space in it, a link that leads nowhere, an image the build cannot make. A file of more than 4 MiB is refused; a symbolic link in a collection's folder is refused, since whatever it points at would be published.
+Every problem of every file is listed at once, with its file and line, up to fifty: a frontmatter that is not YAML or that the schema refuses (the line of the key the schema names), a file with no title, two files with one slug or one address, a name that would make an address with a space in it, a link that leads nowhere, an image the build cannot make. A frontmatter whose aliases (`*name`) repeat a value or name their own parent, with more than 10,000 values, or with a `__proto__` or `$borgoDate` key is refused before the schema sees it; a YAML tag, `!!binary`, is read as the plain value it tags. A file of more than 4 MiB is refused; a symbolic link in a collection's folder is refused, since whatever it points at would be published.
 
 What it writes: `.borgo/content.json`, every entry of every collection, which the render service reads; the search indexes in `public/assets`; the images' sizes with those of `images/`. The schema's output must be what JSON carries, or a `Date`, which comes back a `Date`: a `Map`, a class or a `BigInt` is refused. The data of every entry is on the server, in memory, once: the borgo docs, 30 files and 824 KiB of Markdown, are 2.1 MiB of `content.json`, built in 1.2 seconds on a development laptop, code coloured.
 
@@ -276,6 +277,7 @@ Neither runs at request time, and nothing of either reaches a browser.
 
 - **Raw HTML is off.** A collection opts in, and even then only tags and attributes that carry no behaviour are kept; see [raw HTML](#raw-html).
 - **Addresses are checked.** A link or an image with a scheme that can run code - `javascript:`, `data:`, `vbscript:` - stops the build, spelled in any case, with entities or with blanks inside it, and in raw HTML its attribute is dropped.
+- **What is text is text.** `title`, `excerpt`, the `text` of `toc` and every field of a search row are plain text, entities decoded: put them in the page as text - `{entry.title}` in JSX, `textContent` in an island - never as HTML. Only `html` is markup, and only `html` the build sanitised.
 - **No new request path.** The content is rendered at build; a request reads an entry from memory. The [Content-Security-Policy](security.md#content-security-policy) is unchanged: the HTML carries no script and no event handler, the images are served from `/assets` and the anchors are plain links.
 - **The frontmatter is checked by the app's schema**, and what it returns is what pages see; the build writes nothing it has not checked into `content.json`.
 

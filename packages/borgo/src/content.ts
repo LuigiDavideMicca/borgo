@@ -73,6 +73,9 @@ export type CollectionConfig<S extends StandardSchemaV1 = StandardSchemaV1> = {
   search?: boolean;
   // the <img sizes> of an image of the collection: how wide the prose shows it
   imageSizes?: string;
+  // an image of another site, ![](https://...): "allow" it, "warn" at build, or
+  // "refuse" it - a page that loads one tells that site who reads it. "warn" when absent
+  remoteImages?: "allow" | "warn" | "refuse";
   // the ids of the headings: "github", the ids GitHub gives them (accents
   // kept, a second one -1); "ascii", accents stripped and every other run of
   // characters a -, a second one -2 - the ids of a hand-written slugify a site
@@ -284,7 +287,7 @@ export function checkContentShape(config: unknown, withFunctions = false): void 
     if (!COLLECTION_NAME.test(name)) throw new Error(`content.ts: collection ${JSON.stringify(name)} is named in lower case letters, digits and -, starting with a letter`);
     const col = c.collections[name] as Record<string, unknown> | null;
     if (!col || typeof col !== "object") throw new Error(`${at} is { dir, schema?, url? }`);
-    const known = ["dir", "schema", "url", "languages", "exclude", "html", "search", "imageSizes", "headingIds", "sort", "link"];
+    const known = ["dir", "schema", "url", "languages", "exclude", "html", "search", "imageSizes", "remoteImages", "headingIds", "sort", "link"];
     const unknown = Object.keys(col).find((k) => !known.includes(k));
     if (unknown) throw new Error(`${at}.${unknown} is not a setting - the settings are ${known.join(", ")}`);
     if (typeof col.dir !== "string" || col.dir.trim() === "" || /[\\\0]/.test(col.dir) || col.dir.startsWith("/") || /^[a-z]:/i.test(col.dir)) {
@@ -311,6 +314,7 @@ export function checkContentShape(config: unknown, withFunctions = false): void 
       const refused = col.html.find((t: string) => NEVER_KEPT.has(t));
       if (refused) throw new Error(`${at}.html names <${refused}>, which is never kept: it runs code, loads a page or takes over the document`);
     }
+    if (col.remoteImages !== undefined && !["allow", "warn", "refuse"].includes(col.remoteImages as string)) throw new Error(`${at}.remoteImages is "allow", "warn" or "refuse"`);
     if (col.headingIds !== undefined && col.headingIds !== "github" && col.headingIds !== "ascii") throw new Error(`${at}.headingIds is "github" or "ascii"`);
     if (col.search !== undefined && typeof col.search !== "boolean") throw new Error(`${at}.search is true or false`);
     if (col.imageSizes !== undefined && (typeof col.imageSizes !== "string" || col.imageSizes.trim() === "" || /[<>"]/.test(col.imageSizes))) {

@@ -8,7 +8,7 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { Marked, type Token, type Tokens } from "marked";
+import { Marked, Renderer, type Token, type Tokens } from "marked";
 import { CONTENT_DATE_KEY, NEVER_KEPT, fillPattern, type BuiltContent, type CollectionConfig, type ContentConfig, type ContentEntry, type StandardSchemaV1, type TocEntry } from "./content";
 import { contentHash } from "./fonts-build";
 import { fallbackSrc, srcsetFor } from "./images";
@@ -205,6 +205,8 @@ export function splitFrontmatter(source: string, file: string): Frontmatter {
   }
   if (data === null || data === undefined) data = {};
   if (typeof data !== "object" || Array.isArray(data)) throw new ContentRefused([`${file}:2: the frontmatter is a list of key: value lines`]);
+  const why = yamlRefusal(data);
+  if (why) throw new ContentRefused([`${file}:2: the frontmatter ${why}`]);
   lines.slice(1, close).forEach((line, i) => {
     const key = line.match(/^(?:"([^"]+)"|'([^']+)'|([^\s:#][^:#]*?))\s*:(?:\s|$)/);
     const name = key?.[1] ?? key?.[2] ?? key?.[3];
@@ -213,24 +215,57 @@ export function splitFrontmatter(source: string, file: string): Frontmatter {
   return { data: data as Record<string, unknown>, body: lines.slice(close + 1).join("\n"), bodyLine: close + 2, keyLines };
 }
 
+// a frontmatter's values are a tree: an alias (*name) that repeats a value,
+// one that names its own parent, a key that would set a prototype, and more
+// nodes than a page's frontmatter has are refused before any schema sees them
+export const MAX_FRONTMATTER_NODES = 10_000;
+const REFUSED_KEYS = new Set(["__proto__", CONTENT_DATE_KEY]);
+
+export function yamlRefusal(value: unknown): string | null {
+  const seen = new Set<object>();
+  let nodes = 0;
+  const walk = (v: unknown, at: string): string | null => {
+    if (++nodes > MAX_FRONTMATTER_NODES) return `has more than ${MAX_FRONTMATTER_NODES} values - aliases that repeat one another, or not a frontmatter`;
+    if (!v || typeof v !== "object") return null;
+    if (seen.has(v)) return `repeats a value at ${at} through an alias (*name) - write each value where it is used`;
+    seen.add(v);
+    if (Array.isArray(v)) {
+      for (let i = 0; i < v.length; i++) {
+        const why = walk(v[i], `${at}[${i}]`);
+        if (why) return why;
+      }
+      return null;
+    }
+    for (const key of Object.keys(v)) {
+      if (REFUSED_KEYS.has(key)) return `has the key ${JSON.stringify(key)} at ${at || "the top"}, which the build does not take`;
+      const why = walk((v as Record<string, unknown>)[key], at ? `${at}.${key}` : key);
+      if (why) return why;
+    }
+    return null;
+  };
+  return walk(value, "");
+}
+
 const issuePath = (issue: StandardSchemaV1.Issue): PropertyKey[] =>
   (issue.path ?? []).map((p) => (typeof p === "object" && p !== null && "key" in p ? p.key : (p as PropertyKey)));
 
 // the values .borgo/content.json carries: what JSON does, and a Date
-function jsonRefusal(value: unknown, at: string): string | null {
+function jsonRefusal(value: unknown, at: string, path: object[] = []): string | null {
+  if (value && typeof value === "object" && path.includes(value)) return `${at} holds itself, which JSON cannot carry`;
   if (value === null || value === undefined || typeof value === "string" || typeof value === "boolean") return null;
   if (typeof value === "number") return Number.isFinite(value) ? null : `${at} is ${value}, which JSON cannot carry`;
   if (value instanceof Date) return Number.isNaN(value.getTime()) ? `${at} is an invalid date` : null;
   if (Array.isArray(value)) {
     for (let i = 0; i < value.length; i++) {
-      const why = jsonRefusal(value[i], `${at}[${i}]`);
+      const why = jsonRefusal(value[i], `${at}[${i}]`, [...path, value]);
       if (why) return why;
     }
     return null;
   }
-  if (typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype) {
+  if (typeof value === "object" && [Object.prototype, null].includes(Object.getPrototypeOf(value))) {
     for (const [k, v] of Object.entries(value)) {
-      const why = jsonRefusal(v, `${at}.${k}`);
+      if (REFUSED_KEYS.has(k)) return `${at} has the key ${JSON.stringify(k)}, which the build does not take`;
+      const why = jsonRefusal(v, `${at}.${k}`, [...path, value]);
       if (why) return why;
     }
     return null;
@@ -338,22 +373,39 @@ export function safeUrl(value: string): boolean {
   return SAFE_SCHEMES.has(before.toLowerCase());
 }
 
+const VOID_TAGS = new Set(["br", "col", "hr", "img", "wbr"]);
+
 // raw HTML of a Markdown file, kept as far as the collection allows: a tag of
 // the list with its safe attributes, rewritten; any other tag, and any < or >
-// that opens none, as text; comments dropped
-export function sanitizeHtml(html: string, allowed: ReadonlySet<string>): string {
-  const tag = /<!--[\s\S]*?(?:-->|$)|<(\/?)([a-zA-Z][a-zA-Z0-9-]*)((?:\s+[^\s"'>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*)\s*(\/?)>|[<>]/g;
-  return html.replace(tag, (match, closing: string | undefined, name: string | undefined, attrs: string | undefined) => {
+// that opens none, as text; comments dropped. `open` is the tags this entry
+// opened and has not closed, shared by every block of raw HTML in it: a
+// closer that names none of them is dropped, one that names an outer one
+// closes the inner ones first, and the entry closes what is left at its end
+// (closeAll), so its HTML cannot close the page's elements around it nor
+// leave one open over what follows. Without `open`, the block is balanced alone.
+// Attribute names never hold a <, so a scan from one < stops at the next:
+// linear on any input
+export function sanitizeHtml(html: string, allowed: ReadonlySet<string>, open?: string[]): string {
+  const stack = open ?? [];
+  const tag = /<!--[\s\S]*?(?:-->|$)|<(\/?)([a-zA-Z][a-zA-Z0-9-]*)((?:\s+[^\s"'<>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*)\s*(\/?)>|[<>]/g;
+  const out = html.replace(tag, (match, closing: string | undefined, name: string | undefined, attrs: string | undefined) => {
+    if (match === "<") return "&lt;";
+    if (match === ">") return "&gt;";
     if (match.startsWith("<!--")) return "";
-    if (!name) return escapeHtml(match);
-    const lower = name.toLowerCase();
+    const lower = name!.toLowerCase();
     if (!allowed.has(lower) || NEVER_KEPT.has(lower)) return escapeHtml(match);
-    if (closing) return `</${lower}>`;
+    if (closing) {
+      if (VOID_TAGS.has(lower)) return "";
+      const at = stack.lastIndexOf(lower);
+      if (at < 0) return "";
+      return stack.splice(at).reverse().map((t) => `</${t}>`).join("");
+    }
     const kept: string[] = [];
     const perTag = TAG_ATTRIBUTES[lower] ?? [];
-    for (const m of (attrs ?? "").matchAll(/([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
+    for (const m of (attrs ?? "").matchAll(/([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
       const attr = m[1]!.toLowerCase();
-      if (!GLOBAL_ATTRIBUTES.has(attr) && !perTag.includes(attr) && !/^(aria|data)-[a-z0-9-]+$/.test(attr)) continue;
+      // no data-*: the runtime reads data-borgo-island and its siblings off the page, and content must not mount an island
+      if (!GLOBAL_ATTRIBUTES.has(attr) && !perTag.includes(attr) && !/^aria-[a-z0-9-]+$/.test(attr)) continue;
       const value = m[2] ?? m[3] ?? m[4];
       if (value === undefined) {
         kept.push(attr);
@@ -364,9 +416,14 @@ export function sanitizeHtml(html: string, allowed: ReadonlySet<string>): string
       kept.push(`${attr}="${escapeHtml(decoded)}"`);
     }
     if (lower === "a" && kept.some((a) => a.startsWith("href=")) && !kept.some((a) => a.startsWith("rel="))) kept.push('rel="noopener"');
+    if (!VOID_TAGS.has(lower)) stack.push(lower);
     return `<${lower}${kept.length ? " " + kept.join(" ") : ""}>`;
   });
+  return open ? out : out + closeAll(stack);
 }
+
+// the closers of what an entry's raw HTML left open, innermost first
+export const closeAll = (open: string[]): string => open.splice(0).reverse().map((t) => `</${t}>`).join("");
 
 // the markup of an image the build made sizes of: <Image> as html, lazy, its box reserved
 export function pictureHtml(image: StaticImage, alt: string, sizes: string, title?: string): string {
@@ -418,6 +475,10 @@ type Ctx = {
   prefixes: { prefix: string; name: string }[];
   problems: string[];
   allowed: ReadonlySet<string> | null;
+  // the tags the entry's raw HTML opened and has not closed
+  open: string[];
+  // what the build says without stopping
+  warnings: string[];
   images: Record<string, StaticImage>;
   root: string;
   highlighter: Highlighter | null;
@@ -445,11 +506,14 @@ function resolveHref(token: object, href: string): string {
     checkFragment(token, entry, href.slice(1), href);
     return href;
   }
-  if (href.startsWith("//")) return href;
-  if (hasScheme(href)) {
-    if (!safeUrl(href)) ctx.problems.push(`${lineOf(token)}: link ${JSON.stringify(href)} is refused - an address of that scheme runs code or loads what the page does not show`);
-    return safeUrl(href) ? href : "";
+  // asked of the address as a browser reads it, before anything else is: a
+  // blank or a tab inside the scheme, an entity, a leading space are what they hide
+  if (!safeUrl(href)) {
+    ctx.problems.push(`${lineOf(token)}: link ${JSON.stringify(href)} is refused - an address of that scheme runs code or loads what the page does not show`);
+    return "";
   }
+  const read = decodedUrl(href);
+  if (read.startsWith("//") || read.startsWith("/\\") || read.startsWith("\\") || hasScheme(read)) return href;
   const hash = href.indexOf("#");
   const beforeHash = hash < 0 ? href : href.slice(0, hash);
   const fragment = hash < 0 ? "" : href.slice(hash + 1);
@@ -485,7 +549,11 @@ function resolveHref(token: object, href: string): string {
     }
   }
   const rewritten = entry.config.link?.({ href, path, file: entry.file });
-  if (typeof rewritten === "string") return rewritten;
+  if (typeof rewritten === "string") {
+    if (safeUrl(rewritten)) return rewritten;
+    ctx.problems.push(`${lineOf(token)}: link ${href}: link() returned ${JSON.stringify(rewritten)}, which is refused - an address of that scheme runs code`);
+    return "";
+  }
   if (MARKDOWN.test(abs) && existsSync(abs)) {
     ctx.problems.push(`${lineOf(token)}: link ${href} is to ${path}, which is no entry of a collection - left out by exclude, or by a name starting with _ or .`);
   } else if (!existsSync(abs)) {
@@ -499,10 +567,25 @@ function resolveHref(token: object, href: string): string {
 function imageHtml(token: Tokens.Image): string {
   const { href, title, text } = token;
   const titled = title ? ` title="${escapeHtml(title)}"` : "";
-  if (href.startsWith("//") || hasScheme(href) || href.startsWith("/")) {
-    if (!href.startsWith("/") && !/^https?:/i.test(href)) {
+  const read = decodedUrl(href);
+  if (/[\\\s\x00-\x1f\x7f-\x9f]|&(#|colon;|tab;|newline;)/i.test(href)) {
+    ctx.problems.push(`${lineOf(token)}: image ${JSON.stringify(href)} is refused - write its address with / and without blanks or entities`);
+    return "";
+  }
+  if (read.startsWith("//") || hasScheme(read) || read.startsWith("/")) {
+    const remote = !/^\/(?!\/)/.test(read);
+    if (remote && !/^https?:\/\//i.test(read)) {
       ctx.problems.push(`${lineOf(token)}: image ${JSON.stringify(href)} is refused - an image is a file beside the Markdown, a path of the site or an http(s) address`);
       return "";
+    }
+    if (remote) {
+      const policy = ctx.entry.config.remoteImages ?? "warn";
+      const said = `${lineOf(token)}: image ${href} is loaded from another site, which learns who reads the page and can change the picture`;
+      if (policy === "refuse") {
+        ctx.problems.push(`${said} - remoteImages is "refuse": put the file beside the Markdown`);
+        return "";
+      }
+      if (policy === "warn") ctx.warnings.push(`${said} - put the file beside the Markdown, or set remoteImages: "allow"`);
     }
     return `<img src="${escapeHtml(href)}" alt="${escapeHtml(text)}"${titled} loading="lazy" decoding="async">`;
   }
@@ -564,17 +647,17 @@ const markdown = new Marked({
       const pre = `<pre class="code" data-lang="${escapeHtml(name)}"><code class="${coloured !== null ? "hljs " : ""}language-${escapeHtml(name)}">${coloured ?? escapeHtml(body)}</code></pre>`;
       return info.title ? `<figure class="code"><figcaption>${escapeHtml(info.title)}</figcaption>${pre}</figure>\n` : `${pre}\n`;
     },
+    // a table scrolls inside its own box on a narrow screen, reachable by the keyboard
+    table(token) {
+      return `<div class="table-wrap" tabindex="0">${Renderer.prototype.table.call(this, token)}</div>
+`;
+    },
     html({ text }) {
       const withoutComments = text.replace(/<!--[\s\S]*?(?:-->|$)/g, "");
-      return ctx.allowed ? sanitizeHtml(withoutComments, ctx.allowed) : escapeHtml(withoutComments);
+      return ctx.allowed ? sanitizeHtml(withoutComments, ctx.allowed, ctx.open) : escapeHtml(withoutComments);
     },
   },
 });
-
-// a table scrolls inside its own box on a narrow screen. Code is escaped, so
-// a literal <table> in the output is one the renderer or kept html wrote
-const wrapTables = (html: string) =>
-  html.replace(/<table>/g, '<div class="table-wrap" tabindex="0"><table>').replace(/<\/table>/g, "</table></div>");
 
 const SLUG_SEGMENT = /^[\p{L}\p{M}\p{N}._~-]+$/u;
 
@@ -805,6 +888,7 @@ export async function compileContent(config: ContentConfig, options: CompileOpti
   const byFile = new Map(parsed.map((e) => [e.abs, e]));
 
   const coloured = { missed: false };
+  const warnings: string[] = [];
   const out: BuiltContent = { collections: {} };
   const search: CompileResult["search"] = [];
   for (const [name, col] of Object.entries(config.collections)) {
@@ -813,8 +897,8 @@ export async function compileContent(config: ContentConfig, options: CompileOpti
     const entries: ContentEntry[] = [];
     const rendered = new Map<ContentEntry, Parsed>();
     for (const entry of list) {
-      ctx = { entry, byFile, byUrl, prefixes, problems, allowed, images, root, highlighter, coloured };
-      const html = wrapTables(markdown.parser(entry.tokens)).trim();
+      ctx = { entry, byFile, byUrl, prefixes, problems, allowed, images, root, highlighter, coloured, open: [], warnings };
+      const html = (markdown.parser(entry.tokens) + closeAll(ctx.open)).trim();
       const words = plainText(entry.tokens).split(" ").filter(Boolean).length + codeWords(entry.tokens);
       const built: ContentEntry = {
         collection: name,
@@ -864,7 +948,7 @@ export async function compileContent(config: ContentConfig, options: CompileOpti
     };
   }
   if (problems.length) throw new ContentRefused([...new Set(problems)]);
-  const notes: string[] = [];
+  const notes: string[] = [...warnings];
   if (coloured.missed && !highlighter) notes.push("code blocks are not coloured: the build colours them with highlight.js, which this app does not have - bun add -d highlight.js");
   return { content: out, search, notes };
 }
