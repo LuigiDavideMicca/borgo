@@ -30,6 +30,12 @@ What to check: a `hydrate = false` page that renders such an island now loads `/
 
 What to check: a CI step that counted on the build failing over a missing origin now has to boot the app to see it, or look for the build's line `names no origin`. A `BORGO_ORIGIN` already set in a deployment for a purpose of its own is read by borgo from 1.4 on: a value that is not a scheme and a host refuses the boot.
 
+### An app without api/ has the api types of no routes
+
+`borgo dev`, `borgo build` and `borgo export` write `.borgo/api-types.d.ts` in an app that has no `api/` directory too: an empty `ApiRoutes`, which is what borgogen writes for an api without routes. Up to 1.3 they left the file as it was, so an app made from a template whose `api/` was then deleted, or a site copied from another app, kept declaring that app's routes - the template's `GET /api/hello` - and a loader's call to one of them typechecked and answered 404. A `.borgo/go.ts` and a `.borgo/middleware.json` left by an api that is gone are removed with it. `borgo doctor` names such a file, in an app not yet rebuilt.
+
+What to check: in an app with no `api/`, the next build changes the committed `.borgo/api-types.d.ts`; commit it, and a `tsc` error where a loader called a route nothing serves is the point. New apps get `bun run typecheck`, which is `go tool borgogen && tsc --noEmit`, so a committed copy older than the Go cannot hide a type error; an existing app can add the same script.
+
 ## 1.3
 
 A minor under the [stability policy](api-stability.md). It adds [package `jobs`](jobs.md), a background job queue on Postgres, provisional, which changes nothing for an app that does not import it, and [the visitor's country](middleware-and-authorization.md#the-visitors-country), which is `""` everywhere until a source is configured, and [`BORGO_NOINDEX`](recipes.md#a-staging-copy-of-the-app) for a copy search engines are not to list, which does nothing unset; and [`borgo font`](fonts.md#downloading-a-font), a command that downloads a font into the app when you run it - a build still fetches nothing. It raises the three floors, which every machine and image that builds an app has to meet; three things a deployment can notice without asking for it, eight a build can, and one `borgo dev` does differently:

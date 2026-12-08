@@ -110,7 +110,7 @@ Eighteen checks, in three groups. A check that has nothing to say about your app
 | port 3501 (api) | machine | `API_PORT` already in use, same |
 | disk space | machine | less free space than a build wants |
 | api binary | project | `.borgo/api.exe` not opening for writing — a running API, an antivirus, a sync client, a lost permission. A note, not a failure: `dev` kills its own API before the rename and retries |
-| api types | project | `.borgo/api-types.d.ts` missing, or stale against your `api/*.go` |
+| api types | project | `.borgo/api-types.d.ts` missing, or stale against your `api/*.go`; in an app with no `api/`, a file that still declares routes |
 | node_modules | project | missing or not installed |
 | app deps | project | `borgo-framework`, `react` and `react-dom` present and consistent, `react` no older than the peer range borgo-framework declares, and `go.mod` carrying the `borgogen` tool directive |
 | images | project | `images/` holds an image the build makes sizes of and `sharp` is not installed: the build makes none, and a page that imports one fails it |

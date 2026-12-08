@@ -46,6 +46,7 @@ import {
 } from "node:fs";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
+import { NO_API_TYPES } from "../src/util";
 
 function fakeEnv(overrides: Partial<DoctorEnv> = {}): DoctorEnv {
   return {
@@ -830,6 +831,18 @@ describe("checkApiBinary", () => {
 describe("checkApiTypes", () => {
   test("skipped without an api dir", () => {
     expect(checkApiTypes(fakeEnv())).toBeNull();
+  });
+
+  // a template's sample types in an app that has no api: GET /api/hello
+  // typechecked in a loader, and answered 404
+  test("without an api dir, types that declare routes fail, naming one", () => {
+    const sample = NO_API_TYPES.replace("  interface ApiRoutes {\n", '  interface ApiRoutes {\n    "GET /api/hello": { response: Greeting };\n');
+    const r = checkApiTypes(fakeEnv({ exists: (p) => p === ".borgo/api-types.d.ts", readFile: () => sample }));
+    expect(r!.ok).toBe(false);
+    expect(r!.detail).toBe(".borgo/api-types.d.ts declares GET /api/hello and there is no api/");
+    expect(r!.fix).toContain("borgo build");
+    // the types of no routes are what an app without an api has: nothing to say
+    expect(checkApiTypes(fakeEnv({ exists: (p) => p === ".borgo/api-types.d.ts", readFile: () => NO_API_TYPES }))).toBeNull();
   });
 
   test("missing types file fails", () => {

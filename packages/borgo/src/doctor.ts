@@ -677,10 +677,27 @@ export function checkApiBinary(d: DoctorEnv): Check {
   return { name, ok: true, detail: `${bin} swappable` };
 }
 
+// the routes a generated .borgo/api-types.d.ts declares, by their keys
+const declaredRoutes = (text: string): string[] => {
+  const block = /interface ApiRoutes \{([\s\S]*?)\n  \}/.exec(text);
+  return block ? [...block[1]!.matchAll(/^\s+"([A-Z]+ \/[^"]*)":/gm)].map((m) => m[1]!) : [];
+};
+
 export function checkApiTypes(d: DoctorEnv): Check | null {
-  if (!d.exists("api")) return null;
   const name = "api types";
   const types = ".borgo/api-types.d.ts";
+  if (!d.exists("api")) {
+    // a file kept from a template or a copied app, declaring routes nobody
+    // serves: every api() call to them typechecks
+    const routes = d.exists(types) ? declaredRoutes(d.readFile(types) ?? "") : [];
+    if (!routes.length) return null;
+    return {
+      name,
+      ok: false,
+      detail: `${types} declares ${routes.length === 1 ? routes[0] : `${routes.length} routes, ${routes[0]} the first,`} and there is no api/`,
+      fix: "borgo build or borgo dev rewrites it for an app with no api",
+    };
+  }
   const fix = "go tool borgogen (borgo dev and borgo build run it for you)";
   const generated = d.mtime(types);
   if (generated === null) return { name, ok: false, detail: `${types} is missing`, fix };
