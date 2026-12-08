@@ -42,7 +42,7 @@ go mod tidy   # fetches the borgo go module
 bun run dev
 ```
 
-Three templates: `base` (default — a tour of loaders, actions, islands and SSE), `minimal` (one page, one route) and `full` (notes on SQLite with migrations, auth with page and API middleware, a cached page, typed WebSockets) — pick with `--template`, or let the interactive prompt ask.
+Four templates: `base` (default — a tour of loaders, actions, islands and SSE), `minimal` (one page, one route), `full` (notes on SQLite with migrations, auth with page and API middleware, a cached page, typed WebSockets) and `site` (a public website: zero-JS cached pages painted in the visitor's theme, a self-served font, images, social cards, a sitemap and a feed) — pick with `--template`, or let the interactive prompt ask.
 
 Open http://localhost:3000 — edit a page and watch fast refresh keep your state. For a guided build instead of a tour, [getting started](docs/getting-started.md) takes you from here to a working feature in about half an hour. When it's time to ship: `docker compose up -d` (the scaffold includes the Dockerfile), or see the [deploy guide](docs/deploy.md).
 
@@ -186,7 +186,7 @@ Two processes, one front door:
 
 ```
 packages/borgo          npm: the bun/typescript core (cli, ssr server, router, build, runtime, typed api client)
-packages/create-borgo   npm: project scaffolder (three templates: base, minimal, full)
+packages/create-borgo   npm: project scaffolder (four templates: base, minimal, full, site)
 *.go                    go module github.com/LuigiDavideMicca/borgo: the public front (static files,
                         page cache, render proxy, health, metrics), route registry, sse, websocket
                         relay and push, sessions, middleware, uploads (standard library only)

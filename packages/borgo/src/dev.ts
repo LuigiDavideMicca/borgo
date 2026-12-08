@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import type { Subprocess } from "bun";
 import { c, g } from "./colors";
 import { renderBunWarning } from "./doctor";
+import { readContentFolders } from "./content-run";
 import { isReused, parentGone, processStart, readParent, selfStart, watchParent, type StartToken } from "./parent-watch";
 import {
   encodeChanged,
@@ -207,8 +208,10 @@ export function applyEnvFiles(
 // which rebuild a changed file asks for. A .sql file is go's: migrations
 // are embedded into the binary, so a new one applies only once the api is
 // rebuilt (found by the verifier of phase 6)
-export function watchedSide(file: string): "api" | "css" | "app" | "env" | null {
+export function watchedSide(file: string, contentDirs: readonly string[] = []): "api" | "css" | "app" | "env" | null {
   if (ENV_FILE.test(file)) return "env";
+  // the Markdown of content.ts and the images beside it are rendered by the build
+  if (/\.(md|jpe?g|png|webp|avif)$/i.test(file) && contentDirs.some((dir) => file.replaceAll("\\", "/").startsWith(`${dir.replace(/\/+$/, "")}/`))) return "app";
   if (/\.(go|sql)$/.test(file)) return "api";
   // every file of client/ goes into its entries' bundle, a stylesheet too:
   // the css swap compiles style.scss alone
@@ -230,8 +233,8 @@ export function watchedSide(file: string): "api" | "css" | "app" | "env" | null 
 
 // every rebuild a changed file asks for: env.ts is the pages' environment
 // and the source of the go side's env package, so it rebuilds both
-export function rebuildSides(file: string): ("api" | "css" | "app" | "env")[] {
-  const side = watchedSide(file);
+export function rebuildSides(file: string, contentDirs: readonly string[] = []): ("api" | "css" | "app" | "env")[] {
+  const side = watchedSide(file, contentDirs);
   if (!side) return [];
   return file === "env.ts" ? [side, "api"] : [side];
 }
@@ -723,8 +726,39 @@ export async function dev() {
   });
 
   let gitignored = readGitignore();
+  // content.ts's folders: read again when it changes. One outside the app -
+  // the docs of the repository, ../docs - gets a watcher of its own
+  let contentDirs: string[] = [];
+  const outsideWatchers = new Map<string, ReturnType<typeof watch>>();
+  const readContentDirs = async () => {
+    let dirs: string[] = [];
+    try {
+      dirs = Object.values((await readContentFolders())?.collections ?? {}).map((col) => col.dir.replace(/^\.\//, "").replace(/\/+$/, ""));
+    } catch {
+      // the build says what is wrong with content.ts; the watcher keeps the folders it had
+      return;
+    }
+    contentDirs = dirs;
+    const outside = new Set(dirs.filter((dir) => dir.startsWith("../")));
+    for (const [dir, w] of outsideWatchers) if (!outside.has(dir)) (w.close(), outsideWatchers.delete(dir));
+    for (const dir of outside) {
+      if (outsideWatchers.has(dir)) continue;
+      try {
+        const w = watch(dir, { recursive: true }, (_, file) => {
+          if (!file) return;
+          const normalized = `${dir}/${file.replaceAll("\\", "/")}`;
+          if (watchedSide(normalized, contentDirs) !== "app" || dedup.isUnchanged(normalized)) return;
+          schedule(normalized, "app");
+        });
+        w.on("error", () => {});
+        outsideWatchers.set(dir, w);
+      } catch {}
+    }
+  };
+  await readContentDirs();
   const watcher = watch(".", { recursive: true }, (_, file) => {
     if (file === ".gitignore") gitignored = readGitignore();
+    if (file === "content.ts") void readContentDirs();
     if (file && watchIgnores(file, gitignored)) return;
     if (!file) {
       // events lost: unless it was our own rebuild writing, force a full reload
@@ -732,7 +766,7 @@ export async function dev() {
       return;
     }
     const normalized = file.replaceAll("\\", "/");
-    const sides = rebuildSides(normalized);
+    const sides = rebuildSides(normalized, contentDirs);
     if (sides.length === 0) return;
     if (sides[0] !== "css" && dedup.isUnchanged(file)) return;
     for (const side of sides) schedule(normalized, side);

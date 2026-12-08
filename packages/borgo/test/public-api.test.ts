@@ -75,8 +75,17 @@ const ROOT_VALUES = [
   "defineCard",
   // 1.4: client.config.ts, the plugins client/'s entries are bundled with
   "defineClient",
+  // 1.4: content.ts, Markdown collections rendered at build, and what loaders read of them
+  "defineContent",
+  "content",
   // 1.4: llms.ts, the markdown index of the site for language models
   "defineLlms",
+  // 1.4 (provisional): theme.ts, a theme painted from the first byte, and the
+  // hook, the setter and the toggle that change it
+  "defineTheme",
+  "useTheme",
+  "setTheme",
+  "ThemeToggle",
 ].sort();
 
 const INTERNAL_VALUES = [
@@ -104,6 +113,8 @@ const INTERNAL_VALUES = [
   "withI18n",
   // 1.4: told when an <Island> renders, so a page without a bundle gets the islands entry
   "withIslandWatch",
+  // 1.4: the theme of the document, for useTheme on the server
+  "withTheme",
 ].sort();
 
 describe("root entry: borgo-framework", () => {

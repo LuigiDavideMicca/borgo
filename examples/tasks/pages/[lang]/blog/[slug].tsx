@@ -1,0 +1,44 @@
+import { content, notFound, type Head, type LoaderContext, type PrerenderContext } from "borgo-framework";
+
+// one post: its html was written by the build, and the page only places it
+export const hydrate = false;
+export const prerender = true;
+export const prerenderPaths = ({ lang }: PrerenderContext) => content.getCollection("blog", { lang }).map((post) => ({ slug: post.slug }));
+
+export async function loader({ params, lang }: LoaderContext<"/[lang]/blog/[slug]">) {
+  const post = content.getEntry("blog", params.slug, { lang });
+  if (!post) return notFound();
+  return { title: post.title, excerpt: post.excerpt, date: post.data.date, tags: post.data.tags, html: post.html, toc: post.toc, minutes: post.minutes, alternates: post.alternates };
+}
+
+type Props = Exclude<Awaited<ReturnType<typeof loader>>, Response>;
+
+export const head = ({ title, excerpt }: Props): Head => ({ title, meta: [{ name: "description", content: excerpt }] });
+
+export default function Post({ title, date, tags, html, toc, minutes, alternates }: Props) {
+  return (
+    <main className="post">
+      <h1>{title}</h1>
+      <p className="meta">
+        <time>{date}</time> · {minutes} min · {tags.join(", ")}
+      </p>
+      <nav className="toc" aria-label="On this page">
+        {toc.map((entry) => (
+          <a key={entry.id} href={`#${entry.id}`} data-depth={entry.depth}>
+            {entry.text}
+          </a>
+        ))}
+      </nav>
+      <article dangerouslySetInnerHTML={{ __html: html }} />
+      <ul className="translations">
+        {Object.entries(alternates).map(([lang, url]) => (
+          <li key={lang}>
+            <a href={url} hrefLang={lang}>
+              {lang}
+            </a>
+          </li>
+        ))}
+      </ul>
+    </main>
+  );
+}

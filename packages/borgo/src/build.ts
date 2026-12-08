@@ -22,12 +22,14 @@ import { defineI18n, type I18n } from "./i18n";
 import { compileRedirects, type Redirect } from "./redirects";
 import { ORIGIN_ENV, originsNeeded, refuseSiteFileConflicts, runtimeOrigin } from "./metadata-routes";
 import { checkSitemapShape, type Sitemap } from "./sitemap";
+import { defineTheme, themePathConflict, type ThemeConfig, type ThemeSettings } from "./theme";
 import { checkRobotsShape, type Robots } from "./robots";
 import { checkLlmsShape, type Llms } from "./llms";
 import { checkFeedsShape, type Feeds } from "./feeds";
 import { contentHash, planFonts, readBuiltFonts, readFonts, writeFonts, type BuiltFonts } from "./fonts-build";
 import { imageImportPlugin, planImages, readBuiltImages, writeImages, type BuiltImages } from "./images-build";
 import { checkImagesConfig, type ImagesConfig } from "./images-config";
+import { buildContent, contentImages, readContentFolders } from "./content-run";
 import { localizeRoutes, type LocalizedRoute } from "./localized";
 import { compareRoutes, filePathToPattern, patternRefusal } from "./router";
 import { type AssetNames } from "./util";
@@ -391,8 +393,8 @@ export function caseOnlyMismatches(
 export const CONVENTIONAL_PATHS = [
   "index.html", "style.scss", "style.css", "pages", "islands", "public", "images", "messages", "client",
   "env.ts", "middleware.ts", "i18n.ts", "redirects.ts", "fonts.ts", "images.ts", "sitemap.ts", "robots.ts", "feeds.ts",
-  "client.config.ts",
-  "llms.ts",
+  "client.config.ts", "llms.ts", "content.ts",
+  "theme.ts",
 ];
 
 export function miscasedConventions(
@@ -790,6 +792,17 @@ export async function readImagesConfig(dir = process.cwd()): Promise<ImagesConfi
   return checkImagesConfig(read.value, "images.ts: images");
 }
 
+// theme.ts, read like redirects.ts: its settings, as data the manifest carries
+export async function readTheme(dir = process.cwd()): Promise<ThemeSettings | null> {
+  const read = await readAppModule(dir, "theme.ts", "m.theme ?? null");
+  if (!read) return null;
+  if (!read.value || typeof read.value !== "object" || Array.isArray(read.value)) {
+    throw new Error('theme.ts must export const theme = defineTheme({ default: "system" }) from "borgo-framework"');
+  }
+  // again here: defineTheme is what refuses a wrong default, and an object built by hand skipped it
+  return defineTheme(read.value as ThemeConfig);
+}
+
 // sitemap.ts, robots.ts, feeds.ts and llms.ts, read like redirects.ts: their
 // data, the functions in them dropped. The render service imports the modules
 export async function readSiteFiles(dir = process.cwd()): Promise<{ sitemap: Sitemap | null; robots: Robots | null; feeds: Feeds | null; llms: Llms | null }> {
@@ -864,6 +877,15 @@ export async function generateManifest(dev = false) {
     : null;
 
   const site = await readSiteFiles();
+  const theme = await readTheme();
+  if (theme) {
+    const conflict = themePathConflict(
+      pages.map((p) => p.pattern),
+      (redirects ?? []).map((r) => r.from),
+      (path) => existsSync(`public${path}`) && statSync(`public${path}`).isFile(),
+    );
+    if (conflict) throw new Error(`theme.ts: ${conflict} - move it, or leave theme.ts out`);
+  }
   refuseSiteFileConflicts(
     { ...site, i18n, routes: pages, redirects },
     (path) => existsSync(`public${path}`) && statSync(`public${path}`).isFile(),
@@ -921,6 +943,7 @@ export async function generateManifest(dev = false) {
     ...(site.robots ? ["export const robots: unknown = robotsConfig;"] : []),
     ...(site.feeds ? ["export const feeds: unknown = feedsConfig;"] : []),
     ...(site.llms ? ["export const llms: unknown = llmsConfig;"] : []),
+    ...(theme ? [`export const theme: unknown = ${JSON.stringify(theme)};`] : []),
     "",
   ].join("\n");
   await writeIfChanged(`${genDir}/routes.gen.tsx`, manifest);
@@ -1793,7 +1816,11 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
   // read and measured before the bundle, written after it: a refused font fails the build early
   const fontDeclarations = await readFonts();
   const fontPlan = fontDeclarations ? await planFonts(fontDeclarations) : null;
-  const imagePlan = await planImages(process.cwd(), undefined, undefined, await readImagesConfig());
+  // content.ts's folders first: the images beside its Markdown are made with those of images/
+  const contentConfig = await readContentFolders();
+  const imagePlan = await planImages(process.cwd(), undefined, undefined, await readImagesConfig(), contentImages(contentConfig));
+  // before the bundle too: a broken link or a refused frontmatter fails the build early
+  const contentFiles = contentConfig ? await buildContent(imagePlan?.extra ?? {}, outDir) : [];
 
   // read before the bundle, swept after it succeeds: swept first, one parse
   // error took the last good build with it
@@ -1901,9 +1928,9 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
   const fontFiles = fontPlan ? await writeFonts(fontPlan, outDir) : [];
   const imageFiles = imagePlan ? writeImages(imagePlan, outDir) : [];
   // the stylesheet, the fonts and the images are not the bundler's: swept, recorded and vouched for alongside its output
-  const written = [...emitted, ...(stylesheet ? [stylesheet] : []), ...fontFiles, ...imageFiles];
+  const written = [...emitted, ...(stylesheet ? [stylesheet] : []), ...fontFiles, ...imageFiles, ...contentFiles];
   // the client entries' names were final when they were reported (renamed in buildClientEntries)
-  const hashed = [...hashedOutputNames(result.outputs, outPath), ...hashedOutputNames(clientOutputs), ...fontFiles, ...imageFiles];
+  const hashed = [...hashedOutputNames(result.outputs, outPath), ...hashedOutputNames(clientOutputs), ...fontFiles, ...imageFiles, ...contentFiles];
   if (stylesheet && stylesheet !== "style.css") hashed.push(stylesheet);
   // entry-point artifacts only: splitting also emits a shared chunk named
   // client-<hash>.js, and a document sent to that one hydrates nothing

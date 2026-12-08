@@ -602,3 +602,56 @@ func TestAPageWhoseLanguageACookieChoosesIsNotShared(t *testing.T) {
 		t.Error("edgeFor kept a page whose language a cookie chooses")
 	}
 }
+
+// a page of an app with theme.ts is kept here in one copy per borgo_theme
+// cookie, and no common cdn keys on Cookie: shared at the edge, the first
+// visitor's theme would be everybody's. Never the cdn's, whichever copy is
+// asked for, the default's included - and a page without a theme still is
+func TestAThemedPageIsNotShared(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(bootHeader, "1")
+		if r.URL.Path == routesPath {
+			json.NewEncoder(w).Encode(map[string]any{"boot": 1,
+				"routes": []map[string]any{
+					{"pattern": "/about", "seconds": 60, "tags": []string{}, "theme": "system"},
+					{"pattern": "/plain", "seconds": 60, "tags": []string{}},
+					{"pattern": "/live", "seconds": nil, "tags": []string{}},
+				}})
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "private, no-store")
+		io.WriteString(w, "<html>"+r.Header.Get("Cookie")+"</html>")
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	front := newFrontHandler(apiUnderTest(), frontOptions{cdn: true, ownCSP: true, trusted: trustAll, isr: newIsr(nil, nil, func(string) {})}, u, testInternalKey, time.Second)
+	for _, cookie := range []string{"", "borgo_theme=dark", "borgo_theme=light", "borgo_theme=system"} {
+		for range 2 {
+			w := cdnGet(front, "/about", "Cookie", cookie)
+			if edgeShared(w) {
+				t.Errorf("cookie %q: a themed page shared at the edge: %q", cookie, w.Header().Get("Cache-Control"))
+			}
+			if !strings.Contains(strings.Join(w.Header().Values("Vary"), ","), "Cookie") {
+				t.Errorf("cookie %q: Vary %q", cookie, w.Header().Values("Vary"))
+			}
+		}
+	}
+	// a page of the themed app with no policy of its own is rendered per
+	// visitor, and says so: private, whatever the cookie
+	for _, cookie := range []string{"", "borgo_theme=dark"} {
+		w := cdnGet(front, "/live", "Cookie", cookie)
+		if edgeShared(w) || !strings.Contains(w.Header().Get("Cache-Control"), "private") {
+			t.Errorf("an uncached page, cookie %q: %q", cookie, w.Header().Get("Cache-Control"))
+		}
+	}
+	if w := cdnGet(front, "/plain"); !edgeShared(w) {
+		t.Errorf("a page without a theme is still the cdn's: %q", w.Header().Get("Cache-Control"))
+	}
+	if e := edgeFor(&isrPolicy{seconds: 60, theme: "system"}, false, false, "", true); e != nil {
+		t.Error("edgeFor kept a themed page")
+	}
+	if e := edgeFor(&isrPolicy{manual: true, theme: "dark", tags: []string{"posts"}}, false, false, "", true); e != nil {
+		t.Error("edgeFor kept a manual themed page")
+	}
+}

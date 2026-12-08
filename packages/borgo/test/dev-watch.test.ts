@@ -268,6 +268,13 @@ test("a changed file asks for the rebuild of the side that embeds it", () => {
   expect(watchedSide("images/hero.jpg")).toBe("app");
   expect(watchedSide("images\\trips\\boat.WEBP")).toBe("app");
   expect(watchedSide("pages/photo.jpg")).toBe(null);
+  // the Markdown of content.ts's folders and the images beside it, and nothing outside them
+  expect(watchedSide("content/blog/en/hello.md", ["content/blog"])).toBe("app");
+  expect(watchedSide("content\\blog\\boat.jpg", ["content/blog"])).toBe("app");
+  expect(watchedSide("../docs/start.md", ["../docs"])).toBe("app");
+  expect(watchedSide("README.md", ["content/blog"])).toBe(null);
+  expect(watchedSide("content/blogs/x.md", ["content/blog"])).toBe(null);
+  expect(watchedSide("content/blog/x.md")).toBe(null);
   expect(watchedSide("index.html")).toBe("app");
   // fonts.ts reads them at build, and the render service builds at boot
   expect(watchedSide("fonts/inter-400.woff2")).toBe("app");

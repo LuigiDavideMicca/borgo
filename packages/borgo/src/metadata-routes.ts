@@ -53,6 +53,25 @@ export function runtimeOrigin(env: Record<string, string | undefined> = process.
   return raw.replace(/\/+$/, "");
 }
 
+// What is wrong with an origin a production server writes its links under,
+// or null: plain http, which a crawler and a feed reader then follow without
+// tls, and an address of this machine, which leads every reader back to their
+// own. Said, not refused: a staging copy on a private name may mean it
+export function weakOrigin(origin: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(origin);
+  } catch {
+    return null;
+  }
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (host === "localhost" || host.endsWith(".localhost") || /^127\./.test(host) || host === "::1" || host === "0.0.0.0") {
+    return "names this machine, which every reader takes for their own";
+  }
+  if (url.protocol === "http:") return "is plain http, which readers then follow without tls";
+  return null;
+}
+
 // what a refusal for a missing origin says to set
 export const SET_ORIGIN = `or ${ORIGIN_ENV} where the app runs`;
 
