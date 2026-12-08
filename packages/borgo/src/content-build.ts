@@ -12,6 +12,7 @@ import { Marked, Renderer, type Token, type Tokens } from "marked";
 import { CONTENT_DATE_KEY, NEVER_KEPT, fillPattern, type BuiltContent, type CollectionConfig, type ContentConfig, type ContentEntry, type StandardSchemaV1, type TocEntry } from "./content";
 import { contentHash } from "./fonts-build";
 import { fallbackSrc, srcsetFor } from "./images";
+import { slashed, type TrailingSlash } from "./redirects";
 import type { StaticImage } from "./image-types";
 
 export const CONTENT_FILE = "content.ts";
@@ -82,6 +83,9 @@ export type CompileOptions = {
   images?: Record<string, StaticImage>;
   i18n?: ContentI18n | null;
   highlighter?: Highlighter | null;
+  // redirects.ts's: "always" spells every address of an entry with its slash,
+  // or each one a page links to costs a 308
+  trailingSlash?: TrailingSlash | null;
 };
 
 export type SearchEntry = { url: string; slug: string; title: string; heading: string; id: string; text: string };
@@ -867,15 +871,18 @@ export async function compileContent(config: ContentConfig, options: CompileOpti
   // every entry's address, before any link is followed
   const byUrl = new Map<string, Parsed>();
   for (const entry of parsed) {
+    let key: string | undefined;
     try {
-      entry.url = urlOf(entry, i18n);
+      key = urlOf(entry, i18n);
     } catch (error) {
       if (error instanceof ContentRefused) problems.push(...error.problems);
       else problems.push(`${entry.file}: its address could not be computed: ${(error as Error).message}`);
       continue;
     }
-    if (entry.url === undefined) continue;
-    const other = byUrl.get(entry.url);
+    if (key === undefined) continue;
+    // found by its address without the slash, as a link is; spelled as the site spells it
+    entry.url = slashed(key, options.trailingSlash);
+    const other = byUrl.get(key);
     // under localePrefix "never" an address is in no language, so an entry and
     // its translation - one slug of one collection, two languages - share it:
     // the visitor's language picks which. Anything else at one address is two
@@ -883,7 +890,7 @@ export async function compileContent(config: ContentConfig, options: CompileOpti
     const translation =
       other && other.name === entry.name && other.slug === entry.slug && other.lang && entry.lang && other.lang !== entry.lang;
     if (other && !translation) problems.push(`${entry.file}: is at ${entry.url}, as ${other.file} is`);
-    if (!other) byUrl.set(entry.url, entry);
+    if (!other) byUrl.set(key, entry);
   }
   if (problems.length) throw new ContentRefused(problems);
   const prefixes = Object.entries(config.collections).flatMap(([name, col]) => {

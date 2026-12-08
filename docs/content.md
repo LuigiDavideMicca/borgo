@@ -122,7 +122,7 @@ An entry is:
 | `collection`, `slug` | Its collection, and its path from the collection's folder without the extension (and without the language's folder): `hello`, `guide/install`. |
 | `lang` | Its language, in a collection with `languages`. |
 | `file` | The file, from the app root. |
-| `url` | Its address, in a collection with `url`. |
+| `url` | Its address, in a collection with `url`, spelled as the site spells its pages: with the slash at the end under [`trailingSlash = "always"`](pages-and-routing.md#the-trailing-slash), `/blog/hello/`, and without it otherwise, whether or not the pattern ends in one. |
 | `data` | The frontmatter, as the schema returned it: typed by `ContentCollections`. |
 | `title` | `title` of the frontmatter; without one, the `#` heading the file opens with, which is then left out of `html`. A file with neither is refused. |
 | `excerpt` | `description` of the frontmatter; without one, the first paragraph as plain text, cut at 160 characters. |
@@ -153,7 +153,7 @@ content.ts: 2 problems in the content
   content/blog/hello.md:21: link second.md#the-end names #the-end, and content/blog/second.md has no heading with that id
 ```
 
-- A relative link to the file of an entry, `[next](./second.md#the-end)`, becomes the entry's address, `/blog/second#the-end`; the entry must exist, have a `url`, and have the heading. It may be of another collection.
+- A relative link to the file of an entry, `[next](./second.md#the-end)`, becomes the entry's address, `/blog/second#the-end` (`/blog/second/#the-end` under `trailingSlash = "always"`); the entry must exist, have a `url`, and have the heading. It may be of another collection.
 - `#the-end` names a heading of the same file.
 - A path of the site, `/blog/second#the-end`, is left as written; when it is the address of an entry its heading is checked, and when it is under a collection's addresses (`/blog/` of `/blog/[slug]`) and no entry is there, it is refused.
 - A relative link to a file that is no entry - an example folder, a file of the repository - is refused unless the collection's `link` names its address. `path` is the file from the app root:
