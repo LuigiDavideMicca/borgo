@@ -150,7 +150,7 @@ Behind https, set `SESSION_SECURE=1` so session cookies carry the `Secure` attri
 
 Redirects between names and spellings were the proxy's because borgo had no word for them. From 1.4 it has, in [`redirects.ts`](pages-and-routing.md#hosts), and a proxy that only moves names can lose those blocks:
 
-```caddy
+```caddyfile
 # before: three site blocks, two of them redirects
 www.example.com {
     redir https://example.com{uri} permanent
