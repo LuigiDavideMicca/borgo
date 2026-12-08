@@ -246,14 +246,15 @@ export type HostRedirect = {
 export type Hosts = {
   redirects?: readonly HostRedirect[];
   // the one name the site answers under: a request for any other is sent
-  // here, but for loopback, which a health check and a local run speak
-  canonical?: { to: string; status: RedirectStatus };
+  // here, but for loopback, which a health check and a local run speak.
+  // Without a to it is BORGO_ORIGIN, where the app runs
+  canonical?: { to?: string; status: RedirectStatus };
 };
 
 // what the build hands the front
 export type CompiledHosts = {
   redirects: { from: string; to: string; status: RedirectStatus }[];
-  canonical?: { to: string; status: RedirectStatus };
+  canonical?: { to?: string; status: RedirectStatus };
 };
 
 // one spelling of every page address: "never" is /about, which borgo has
@@ -335,9 +336,13 @@ export function compileHosts(hosts: unknown): CompiledHosts {
   });
   if (canonical !== undefined) {
     if (!canonical || typeof canonical !== "object") throw new Error("hosts.canonical is { to, status }");
-    out.canonical = { to: hostTo(canonical.to, "hosts.canonical"), status: statusOf(canonical.status, "hosts.canonical") };
+    const status = statusOf(canonical.status, "hosts.canonical");
+    out.canonical = canonical.to === undefined ? { status } : { to: hostTo(canonical.to, "hosts.canonical"), status };
   }
-  const targets = [...out.redirects.map((r, i) => ({ to: r.to, at: `hosts.redirects[${i}]` })), ...(out.canonical ? [{ to: out.canonical.to, at: "hosts.canonical" }] : [])];
+  const targets = [
+    ...out.redirects.map((r, i) => ({ to: r.to, at: `hosts.redirects[${i}]` })),
+    ...(out.canonical?.to ? [{ to: out.canonical.to, at: "hosts.canonical" }] : []),
+  ];
   for (const { to, at } of targets) {
     const sent = out.redirects.find((r) => hostMatches(r.from, hostOf(to)));
     if (sent) throw new Error(`${at}: ${to} is sent on by the line for ${sent.from} - a browser would follow the two until it gives up`);

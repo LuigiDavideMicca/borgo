@@ -2,9 +2,11 @@ package borgo
 
 import (
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
 	"regexp"
 	"sort"
@@ -88,6 +90,13 @@ func (r hostRule) covers(host string) bool {
 // line this side could not have been handed by the build is dropped rather
 // than believed, and so is one whose to another line would send on.
 func parseHosts(raw []byte) *hostTable {
+	return parseHostsAt(raw, "")
+}
+
+// parseHostsAt is parseHosts with the origin a canonical line without a to
+// of its own goes to: BORGO_ORIGIN, read at boot. Without one such a line is
+// dropped, which the boot has already refused
+func parseHostsAt(raw []byte, origin string) *hostTable {
 	var parsed struct {
 		Hosts *struct {
 			Redirects []struct {
@@ -135,7 +144,11 @@ func parseHosts(raw []byte) *hostTable {
 	}
 	sort.SliceStable(t.wild, func(i, j int) bool { return len(t.wild[i].from) > len(t.wild[j].from) })
 	if c := parsed.Hosts.Canonical; c != nil && hostStatus(c.Status) {
-		if to, host, ok := hostOrigin(c.To); ok && !sends(host) {
+		target := c.To
+		if target == "" {
+			target = origin
+		}
+		if to, host, ok := hostOrigin(target); ok && !sends(host) {
 			t.canonical = &hostRule{to: to, status: c.Status}
 			t.canonicalHost = host
 		}
@@ -156,6 +169,72 @@ func requestHost(hostport string) string {
 		host = host[1 : len(host)-1]
 	}
 	return strings.TrimSuffix(strings.ToLower(host), ".")
+}
+
+// siteFile is what the build writes of redirects.ts for the front to read at
+// boot: its hosts and its trailing slash. Read before the port is bound, so
+// a name the site moved is answered from the first request - an /api call
+// and a file too - and not once a page has had the render service hand the
+// route table over
+const siteFile = ".borgo/site.json"
+
+// bootSite is the site file as this deployment applies it
+type bootSite struct {
+	// the file was there: the build said, and the table need not
+	known bool
+	rules siteRules
+}
+
+// siteFromBuild reads the site file under BORGO_HOSTS and BORGO_ORIGIN.
+// BORGO_HOSTS=off answers no host line and no canonical name, for a copy of
+// the build served under another name - a staging deployment; a canonical
+// line without a to goes to BORGO_ORIGIN, and with neither the boot is
+// refused rather than the line silently dropped
+func siteFromBuild(file string) (bootSite, error) {
+	enabled := true
+	if v := os.Getenv("BORGO_HOSTS"); v != "" {
+		if err := envTextRefusal("BORGO_HOSTS", v); err != nil {
+			return bootSite{}, err
+		}
+		switch strings.ToLower(v) {
+		case "on", "1", "true":
+		case "off", "0", "false":
+			enabled = false
+		default:
+			return bootSite{}, fmt.Errorf(`borgo: BORGO_HOSTS: invalid value %q (want "off" to answer none of redirects.ts's hosts, as a copy of the build under another name does; unset answers them)`, v)
+		}
+	}
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return bootSite{}, nil
+		}
+		return bootSite{}, fmt.Errorf("borgo: %s: %v", file, err)
+	}
+	origin := ""
+	if v := os.Getenv("BORGO_ORIGIN"); v != "" {
+		if origin, err = parseOrigin("BORGO_ORIGIN", v); err != nil {
+			return bootSite{}, err
+		}
+	}
+	var shape struct {
+		Hosts *struct {
+			Canonical *struct {
+				To string `json:"to"`
+			} `json:"canonical"`
+		} `json:"hosts"`
+	}
+	if err := json.Unmarshal(raw, &shape); err != nil {
+		return bootSite{}, fmt.Errorf("borgo: %s is not the file a build writes (%v): run borgo build", file, err)
+	}
+	if enabled && shape.Hosts != nil && shape.Hosts.Canonical != nil && shape.Hosts.Canonical.To == "" && origin == "" {
+		return bootSite{}, fmt.Errorf("borgo: redirects.ts names a canonical host without a to, which is BORGO_ORIGIN, and BORGO_ORIGIN is not set: set it to the origin the site answers under (https://example.com), or BORGO_HOSTS=off for a copy of the build that moves no name")
+	}
+	site := bootSite{known: true, rules: siteRules{trailingSlash: parseTrailingSlash(raw)}}
+	if enabled {
+		site.rules.hosts = parseHostsAt(raw, origin)
+	}
+	return site, nil
 }
 
 // loopbackName: what a health check, a local run and a test speak. Never
@@ -213,6 +292,18 @@ func (f *front) loadedTable() *routeTable {
 	return f.policies.current.Load()
 }
 
+// hostTable is the hosts the front answers: the build's, read at boot, and
+// for a front that read no site file, the table's once it is loaded
+func (f *front) hostRules() *hostTable {
+	if f.site.known {
+		return f.site.rules.hosts
+	}
+	if t := f.loadedTable(); t != nil {
+		return t.hosts
+	}
+	return nil
+}
+
 // slashedPage: under trailingSlash "always", whether the path is a page's,
 // and so spelled with a slash. A file of public/ under a catch-all is the
 // file's, as routeOwns decides
@@ -234,18 +325,53 @@ func (f *front) slashedPage(t *routeTable, cleaned string) bool {
 // that differs from borgo's own spelling by its trailing slash alone has the
 // table read first when nothing has read it yet - a 308 is remembered by the
 // browser, and one answered against what the table says would loop with the
-// next. Without a table to read, it is borgo's own spelling, as before 1.4.
-func (f *front) pageSpelling(r *http.Request, cleaned string) (string, bool) {
+// next. Without a table to read, the answer is borgo's own spelling, but
+// temporary: the table may say "always" once it is read, and a browser that
+// kept a permanent redirect the other way would loop. The status is that of
+// the redirect, 308 or 307, when there is one to answer.
+func (f *front) pageSpelling(r *http.Request, cleaned string) (string, bool, int) {
 	escaped := r.URL.EscapedPath()
 	canonical := canonicalPath(escaped)
 	t := f.loadedTable()
-	if t == nil && f.policies != nil && escaped == canonical+"/" && pageLike(cleaned) {
+	unsure := false
+	// a build that said "never", or said nothing, at boot: no table to wait for
+	always := !f.site.known || f.site.rules.trailingSlash
+	if t == nil && always && f.policies != nil && escaped == canonical+"/" && pageLike(cleaned) {
 		t, _ = f.policies.routes()
+		unsure = t == nil
 	}
 	if t != nil && t.trailingSlash && f.slashedPage(t, cleaned) {
-		return canonical + "/", true
+		return canonical + "/", true, http.StatusPermanentRedirect
 	}
-	return canonical, false
+	if unsure {
+		return canonical, false, http.StatusTemporaryRedirect
+	}
+	return canonical, false, http.StatusPermanentRedirect
+}
+
+// slashLocation spells a redirect a loader or middleware.ts returned as the
+// site spells its pages: under trailingSlash "always", a Location that is a
+// path of this site naming a page gets its slash, so the browser is not sent
+// on a second hop. Another origin, an absolute url and an address no page
+// answers are left as they were written
+func (f *front) slashLocation(h http.Header) {
+	location := h.Get("Location")
+	t := f.loadedTable()
+	if location == "" || t == nil || !(t.trailingSlash || f.site.known && f.site.rules.trailingSlash) {
+		return
+	}
+	if !strings.HasPrefix(location, "/") || strings.HasPrefix(location, "//") || strings.HasPrefix(location, "/\\") {
+		return
+	}
+	head, tail := location, ""
+	if cut := strings.IndexAny(location, "?#"); cut >= 0 {
+		head, tail = location[:cut], location[cut:]
+	}
+	decoded, err := url.PathUnescape(head)
+	if err != nil || strings.HasSuffix(head, "/") || !f.slashedPage(t, path.Clean(decoded)) {
+		return
+	}
+	h.Set("Location", head+"/"+tail)
 }
 
 // withoutTrailingSlash sends the request on as /about for /about/
@@ -265,17 +391,21 @@ func withoutTrailingSlash(r *http.Request) {
 // request has read the table. The monitors and the names the two processes
 // use are never asked about
 func (f *front) serveHost(w http.ResponseWriter, r *http.Request, cleaned string) bool {
-	t := f.loadedTable()
-	if t == nil || t.hosts == nil {
+	hosts := f.hostRules()
+	if hosts == nil {
 		return false
 	}
-	rule, ok := t.hosts.lookup(r.Host)
+	rule, ok := hosts.lookup(r.Host)
 	if !ok {
 		return false
 	}
 	spelled := r.URL.EscapedPath()
+	// OPTIONS * names no path to put after the origin
+	if !strings.HasPrefix(spelled, "/") {
+		return false
+	}
 	if !inProcess(cleaned) {
-		spelled, _ = f.pageSpelling(r, cleaned)
+		spelled, _, _ = f.pageSpelling(r, cleaned)
 	}
 	location := rule.to + escapeLocation(spelled)
 	if r.URL.RawQuery != "" {

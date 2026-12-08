@@ -2,6 +2,8 @@ package borgo
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"log"
@@ -379,5 +381,24 @@ func isrPersistFromEnv(outputs buildOutputs) *isrPersist {
 	if dir == "" {
 		dir = defaultCacheDir
 	}
-	return &isrPersist{dir: dir, buildID: buildIDFromInventory(outputs)}
+	return &isrPersist{dir: dir, buildID: buildIDFromInventory(outputs) + headersKey()}
+}
+
+// headersKey is the part of the persisted copies' key that the environment
+// decides: a copy keeps the headers its render wrote, so one stored under
+// another BORGO_CSP, BORGO_SECURITY_HEADERS or BORGO_ASSET_ORIGIN would be
+// served under the policy that was, after a restart that changed it. ""
+// with none of them set, so a deployment that sets none keeps its copies
+func headersKey() string {
+	h := sha256.New()
+	any := false
+	for _, name := range []string{"BORGO_CSP", "BORGO_SECURITY_HEADERS", "BORGO_ASSET_ORIGIN"} {
+		v := os.Getenv(name)
+		any = any || v != ""
+		io.WriteString(h, name+"="+v+";")
+	}
+	if !any {
+		return ""
+	}
+	return "-" + hex.EncodeToString(h.Sum(nil))[:8]
 }

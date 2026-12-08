@@ -219,7 +219,9 @@ func TestTheAppMiddlewareLeavesTheFrontsOwnAnswersAlone(t *testing.T) {
 	// ever sees one spelling
 	w = httptest.NewRecorder()
 	front.ServeHTTP(w, block(httptest.NewRequest("GET", "/dashboard/", nil)))
-	if w.Code != http.StatusPermanentRedirect {
+	// a 307: this render service hands over no table that could say which
+	// spelling is the page's, and a guess is not one a browser keeps
+	if w.Code != http.StatusTemporaryRedirect || w.Header().Get("Location") != "/dashboard" {
 		t.Errorf("an alias answered %d before its redirect", w.Code)
 	}
 	if n := atomic.LoadInt32(&probe.seen); n != 0 {

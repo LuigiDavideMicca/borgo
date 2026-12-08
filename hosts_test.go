@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -30,6 +32,12 @@ func siteRenderer(t *testing.T, renders *int32, site map[string]any) *url.URL {
 			return
 		}
 		atomic.AddInt32(renders, 1)
+		// a loader's redirect(), where the query asks for one
+		if to := r.URL.Query().Get("redirect"); to != "" {
+			w.Header().Set("Location", to)
+			w.WriteHeader(http.StatusSeeOther)
+			return
+		}
 		io.WriteString(w, "<html>"+r.URL.EscapedPath()+"?"+r.URL.RawQuery+"</html>")
 	}))
 	t.Cleanup(renderer.Close)
@@ -261,9 +269,14 @@ func TestATrailingSlashAskedForFirstHasTheTableRead(t *testing.T) {
 
 	down := &url.URL{Scheme: "http", Host: "127.0.0.1:1"}
 	front = newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll}, down, testInternalKey, 200*time.Millisecond)
-	for target, location := range map[string]string{"/about/": "/about", "/ab%6Fut/": "/about", "/about": ""} {
-		if w := hostGet(t, front, "GET", "example.com", target); w.Header().Get("Location") != location {
-			t.Errorf("%s with no table: %d %q, want %q", target, w.Code, w.Header().Get("Location"), location)
+	// with no table to read, borgo's own spelling - and for a slash alone,
+	// never a redirect a browser keeps: the table may say "always" later
+	for target, want := range map[string]struct {
+		code     int
+		location string
+	}{"/about/": {307, "/about"}, "/ab%6Fut/": {308, "/about"}, "/ab%6Fut": {308, "/about"}} {
+		if w := hostGet(t, front, "GET", "example.com", target); w.Code != want.code || w.Header().Get("Location") != want.location {
+			t.Errorf("%s with no table: %d %q, want %d %q", target, w.Code, w.Header().Get("Location"), want.code, want.location)
 		}
 	}
 }
@@ -287,5 +300,140 @@ func TestTheTableReadsTheTrailingSlash(t *testing.T) {
 		if got := parseTrailingSlash([]byte(raw)); got != want {
 			t.Errorf("%s: %v", raw, got)
 		}
+	}
+}
+
+// OPTIONS * names no path: the host line has nothing to put after its origin
+func TestARequestForStarIsNotMoved(t *testing.T) {
+	var renders int32
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll}, siteRenderer(t, &renders, map[string]any{"hosts": siteHosts}), testInternalKey, time.Second)
+	hostGet(t, front, "GET", "example.com", "/")
+	r := httptest.NewRequest("OPTIONS", "/", nil)
+	r.URL = &url.URL{Path: "*"}
+	r.RequestURI = "*"
+	r.Host = "www.example.com"
+	w := httptest.NewRecorder()
+	front.ServeHTTP(w, r)
+	if loc := w.Header().Get("Location"); strings.HasPrefix(loc, "https://example.com") && !strings.HasPrefix(loc, "https://example.com/") {
+		t.Fatalf("OPTIONS * went to %q", loc)
+	}
+}
+
+// A copy kept on disk carries the headers of its render: one stored under
+// another BORGO_CSP is not one to serve after a restart that changed it
+func TestThePersistedCopiesAreKeyedToThePolicyToo(t *testing.T) {
+	for _, name := range []string{"BORGO_CSP", "BORGO_SECURITY_HEADERS", "BORGO_ASSET_ORIGIN"} {
+		t.Setenv(name, "")
+	}
+	plain := isrPersistFromEnv(buildOutputs{build: "b1"}).buildID
+	if plain != buildIDFromInventory(buildOutputs{build: "b1"}) {
+		t.Fatalf("a deployment that sets none of them lost its copies: %q", plain)
+	}
+	t.Setenv("BORGO_CSP", "default-src 'self'; script-src 'self' {nonce}")
+	custom := isrPersistFromEnv(buildOutputs{build: "b1"}).buildID
+	t.Setenv("BORGO_CSP", "default-src 'self'; script-src 'self' {nonce} https://x.example")
+	if other := isrPersistFromEnv(buildOutputs{build: "b1"}).buildID; custom == plain || other == custom {
+		t.Errorf("keys %q %q %q", plain, custom, other)
+	}
+}
+
+func writeSite(t *testing.T, site map[string]any) string {
+	t.Helper()
+	file := t.TempDir() + "/site.json"
+	raw, _ := json.Marshal(site)
+	if err := os.WriteFile(file, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+// The build's hosts are read at boot: an /api call and a file under an old
+// name are moved from the first request, before the render service has been
+// asked anything
+func TestTheBuildsHostsAreAnsweredFromTheFirstRequest(t *testing.T) {
+	t.Setenv("BORGO_HOSTS", "")
+	t.Setenv("BORGO_ORIGIN", "")
+	site, err := siteFromBuild(writeSite(t, map[string]any{"hosts": siteHosts}))
+	if err != nil || !site.known || site.rules.hosts == nil {
+		t.Fatalf("%+v %v", site, err)
+	}
+	renderer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("the render service was asked for %s", r.URL.Path)
+	}))
+	defer renderer.Close()
+	u, _ := url.Parse(renderer.URL)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll, site: site}, u, testInternalKey, time.Second)
+	for target, want := range map[string]string{
+		"/api/tasks?x=1":      "https://example.com/api/tasks?x=1",
+		"/assets/app-1234.js": "https://example.com/assets/app-1234.js",
+		"/about/":             "https://example.com/about",
+	} {
+		if w := hostGet(t, front, "GET", "www.example.com", target); w.Header().Get("Location") != want {
+			t.Errorf("%s: %d %q, want %q", target, w.Code, w.Header().Get("Location"), want)
+		}
+	}
+}
+
+func TestBorgoHostsOffAndACanonicalNameFromBorgoOrigin(t *testing.T) {
+	canonical := map[string]any{"hosts": map[string]any{"canonical": map[string]any{"status": 308}}}
+	t.Setenv("BORGO_HOSTS", "")
+	t.Setenv("BORGO_ORIGIN", "")
+	if _, err := siteFromBuild(writeSite(t, canonical)); err == nil || !strings.Contains(err.Error(), "BORGO_ORIGIN is not set") {
+		t.Fatalf("a canonical name of nowhere booted: %v", err)
+	}
+	t.Setenv("BORGO_ORIGIN", "https://Staging.Example.com/")
+	site, err := siteFromBuild(writeSite(t, canonical))
+	if err != nil || site.rules.hosts == nil || site.rules.hosts.canonical == nil || site.rules.hosts.canonical.to != "https://staging.example.com" {
+		t.Fatalf("%+v %v", site.rules.hosts, err)
+	}
+	if rule, ok := site.rules.hosts.lookup("www.example.com"); !ok || rule.to != "https://staging.example.com" {
+		t.Errorf("www went to %+v %v", rule, ok)
+	}
+	t.Setenv("BORGO_ORIGIN", "")
+	t.Setenv("BORGO_HOSTS", "off")
+	site, err = siteFromBuild(writeSite(t, map[string]any{"hosts": siteHosts, "trailingSlash": "always"}))
+	if err != nil || site.rules.hosts != nil || !site.rules.trailingSlash {
+		t.Fatalf("off: %+v %v", site, err)
+	}
+	if _, err := siteFromBuild(writeSite(t, canonical)); err != nil {
+		t.Errorf("off still asked for an origin: %v", err)
+	}
+	t.Setenv("BORGO_HOSTS", "maybe")
+	if _, err := siteFromBuild(writeSite(t, canonical)); err == nil || !strings.Contains(err.Error(), "BORGO_HOSTS") {
+		t.Errorf("an unreadable BORGO_HOSTS booted: %v", err)
+	}
+	t.Setenv("BORGO_HOSTS", "")
+	if site, err := siteFromBuild(t.TempDir() + "/none.json"); err != nil || site.known {
+		t.Errorf("no site file: %+v %v", site, err)
+	}
+}
+
+// A loader's or middleware.ts's redirect to a page of the site is spelled
+// as the site spells it; another origin, a file and an address no page
+// answers go as they were written
+func TestAlwaysSpellsARedirectTheAppReturned(t *testing.T) {
+	var renders int32
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll, assets: &assetIndex{}}, siteRenderer(t, &renders, map[string]any{"trailingSlash": "always"}), testInternalKey, time.Second)
+	hostGet(t, front, "GET", "example.com", "/")
+	for to, want := range map[string]string{
+		"/about":                  "/about/",
+		"/about?x=1#y":            "/about/?x=1#y",
+		"/blog/caf%C3%A9":         "/blog/caf%C3%A9/",
+		"/about/":                 "/about/",
+		"/":                       "/",
+		"/feed.xml":               "/feed.xml",
+		"/nowhere":                "/nowhere",
+		"https://other.example/x": "https://other.example/x",
+		"//other.example/x":       "//other.example/x",
+	} {
+		w := hostGet(t, front, "GET", "example.com", "/blog/hop/?redirect="+url.QueryEscape(to))
+		if w.Code != http.StatusSeeOther || w.Header().Get("Location") != want {
+			t.Errorf("%s: %d %q, want %q", to, w.Code, w.Header().Get("Location"), want)
+		}
+	}
+	never := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll}, siteRenderer(t, &renders, nil), testInternalKey, time.Second)
+	hostGet(t, never, "GET", "example.com", "/")
+	if w := hostGet(t, never, "GET", "example.com", "/blog/hop?redirect=%2Fabout"); w.Header().Get("Location") != "/about" {
+		t.Errorf("never: %q", w.Header().Get("Location"))
 	}
 }

@@ -835,7 +835,7 @@ export function declaresCsp(source: string): boolean {
 // that does not load on its own - one that imports an image of images/,
 // which only the server's loader reads - is checked when the server boots
 // instead, before a port is bound, and the build says so
-export async function checkPageCsp(files: readonly string[], sources: ReadonlyMap<string, string>, dir = process.cwd()): Promise<void> {
+export async function checkPageCsp(files: readonly string[], sources: ReadonlyMap<string, string>, dir = process.cwd(), dev = false): Promise<void> {
   const declaring = files.filter((f) => declaresCsp(sources.get(f) ?? ""));
   await Promise.all(
     declaring.map(async (file) => {
@@ -846,7 +846,7 @@ export async function checkPageCsp(files: readonly string[], sources: ReadonlyMa
         console.warn(`  ${c.terracotta(g.change)} pages/${file} declares a csp and does not load on its own ${g.dot} it is checked when the server boots`);
         return;
       }
-      if (read && read.value !== null) checkCsp(read.value, `pages/${file}: csp`);
+      if (read && read.value !== null) checkCsp(read.value, `pages/${file}: csp`, { dev });
     }),
   );
 }
@@ -898,7 +898,7 @@ export async function generateManifest(dev = false) {
     (p.i18n ? `, i18n: ${JSON.stringify(p.i18n)}` : "") + (p.fixed ? `, fixed: ${JSON.stringify(p.fixed)}` : "");
 
   warnDeadRoutes(pages);
-  await checkPageCsp(files, sources);
+  await checkPageCsp(files, sources, process.cwd(), dev);
   const redirectsFile = await readRedirectsFile();
   const redirectEntries = redirectsFile?.redirects ?? null;
   const hosts = redirectsFile?.hosts ?? null;
@@ -970,6 +970,14 @@ export async function generateManifest(dev = false) {
     "",
   ].join("\n");
   await writeIfChanged(`${genDir}/routes.gen.tsx`, manifest);
+  // the hosts and the trailing slash, for the go front to read at boot: a
+  // name the site moved is answered from the first request, before the
+  // render service has handed anything over
+  if (hosts || trailingSlash) {
+    await writeIfChanged(`${genDir}/site.json`, `${JSON.stringify({ ...(hosts ? { hosts } : {}), ...(trailingSlash ? { trailingSlash } : {}) })}\n`);
+  } else {
+    rmSync(`${genDir}/site.json`, { force: true });
+  }
 
   // hydrate=false pages ship no js at all
   const hydrateOf = new Map<string, string>();

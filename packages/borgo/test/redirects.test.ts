@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateManifest, readRedirects, readRedirectsFile } from "../src/build";
@@ -359,6 +359,8 @@ describe("hosts", () => {
       canonical: { to: "https://example.com", status: 308 },
     });
     expect(defineHosts({})).toEqual({});
+    // without a to, the canonical name is BORGO_ORIGIN, read where the app runs
+    expect(compileHosts({ canonical: { status: 308 } })).toEqual({ redirects: [], canonical: { status: 308 } });
   });
 
   const line = (from: unknown, to: unknown = "https://example.com", status: unknown = 308) => ({ redirects: [{ from, to, status }] });
@@ -453,6 +455,18 @@ describe("redirects.ts with hosts and a trailing slash", () => {
     expect(manifest).toContain(`export const trailingSlash: unknown = "always";`);
     expect(manifest).not.toContain("export const redirects");
     expect(await Bun.file(join(dir, ".borgo/client.tsx")).text()).toContain("notFound, trailingSlash: true });");
+    // and the go front reads them at boot, before the render service says anything
+    expect(JSON.parse(await Bun.file(join(dir, ".borgo/site.json")).text())).toEqual({
+      hosts: { redirects: [{ from: "www.example.com", to: "https://example.com", status: 308 }] },
+      trailingSlash: "always",
+    });
+  }, 30_000);
+
+  test("a build without them leaves no site file behind", async () => {
+    write("redirects.ts", `export const redirects = [{ from: "/old", to: "/", status: 308 }];`);
+    process.chdir(dir);
+    await generateManifest();
+    expect(existsSync(join(dir, ".borgo/site.json"))).toBe(false);
   }, 30_000);
 
   test("a file that exports nothing borgo reads fails the build saying what to export", async () => {
