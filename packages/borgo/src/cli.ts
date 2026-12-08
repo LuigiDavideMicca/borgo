@@ -12,7 +12,7 @@ import {
   type BuildResult,
 } from "./build";
 import { banner, c, fmtMs, g } from "./colors";
-import { parseInitArgv, unknownArg } from "./deploy";
+import { exportArgv, parseInitArgv, unknownArg } from "./deploy";
 import { registerImageImports } from "./images-build";
 import { goBinName, runBorgogen, startEnv, startNeedsReexec } from "./util";
 
@@ -25,7 +25,9 @@ const debug = debugEnabled(process.argv);
 
 // an unknown flag is refused, not ignored: a build that ignores it exits 0
 // having done something other than what was asked
-const badArg = unknownArg(command, process.argv.slice(3));
+// export's one valued option is taken off before the check every command gets
+const exportArgs = command === "export" ? exportArgv(process.argv.slice(3)) : null;
+const badArg = exportArgs?.ok === false ? exportArgs.reason : unknownArg(command, process.argv.slice(3).filter((arg) => !exportArgs?.ok || exportArgs.rest.includes(arg)));
 if (badArg) {
   console.log(`\n  ${banner(command)}\n`);
   console.log(`  ${c.red(g.err)} ${badArg}`);
@@ -259,7 +261,7 @@ switch (command) {
     // framed like dev and start: the exporter's own carefully worded
     // refusals (a hostile prerender param, a throwing prerenderPaths) were
     // reaching the terminal as raw stack dumps instead of their message
-    process.exit(await framed(exportSite));
+    process.exit(await framed(() => exportSite({ language: exportArgs?.ok ? exportArgs.language : undefined })));
   }
 
   case "doctor": {

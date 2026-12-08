@@ -470,7 +470,7 @@ Run from an app root — the directory holding `pages/`.
 | `borgo dev` | Starts both servers, watches, fast-refreshes. | stable |
 | `borgo build` | Runs `borgogen`, builds client assets into `public/assets/`, compiles the Go binary into `dist/`. | stable |
 | `borgo start` | Runs from build output, supervising both processes. Rebuilds automatically if `public/assets` holds a dev build. Re-execs itself once with `BUN_CONFIG_MAX_HTTP_REQUESTS=16384` and `NODE_ENV=production` when either is unset, keeping a value that was given — the supervisor forwards signals and exits with the child's code. | stable |
-| `borgo export` | Static site into `dist/site/`. | stable |
+| `borgo export` | Static site into `dist/site/`. New in 1.4 and provisional: `--language <tag>`, the one language an app whose `i18n.ts` has `localePrefix: "never"` is exported in; such an app is refused without it, and any other app with it. | stable |
 | `borgo deploy init <caddy\|nginx\|systemd\|compose>` | Writes a deploy config. | stable |
 | `borgo pwa init` | Writes `public/manifest.webmanifest` and a service worker. | stable |
 | `borgo doctor` | Runs eighteen checks over the toolchain (bun, a bun shim shadowing it, a second bun in `~/.bun/bin` that is not the one on `PATH`, an `engines.bun` range in `package.json` borgo cannot read as a minimum, go, node, docker), the machine (both ports, disk space) and the project (api binary, generated types, `node_modules`, app deps, sharp for `images/`, satori and resvg for a `card`, write access, playwright browsers). Checks that do not apply return nothing; informational ones (node, docker, the shim, second-bun and `engines.bun` notes) report without affecting the exit code. | stable |

@@ -154,3 +154,33 @@ describe("the render service and the front agree", () => {
     expect(server.match(/pageLanguage\(languages, req, route, render\)/g)?.length).toBe(3);
   });
 });
+
+describe("borgo export", () => {
+  test("refuses an app with localePrefix never unless --language names one of its languages", async () => {
+    const { exportLanguageRefusal } = await import("../src/export");
+    expect(exportLanguageRefusal(app, undefined)).toContain('localePrefix "never"');
+    expect(exportLanguageRefusal(app, undefined)).toContain("borgo export --language it");
+    expect(exportLanguageRefusal(app, "fr")).toContain("--language fr is not one of i18n.ts's en, it, pt-br");
+    expect(exportLanguageRefusal(app, "en")).toBeNull();
+    expect(exportLanguageRefusal(defineI18n({ languages: ["en", "it"] }), "it")).toContain("every page of pages/[lang]/ is exported in each language");
+    expect(exportLanguageRefusal(null, "it")).toContain("there is no i18n.ts");
+    expect(exportLanguageRefusal(null, undefined)).toBeNull();
+  });
+
+  test("--language is read off the command line, once, with its value", async () => {
+    const { exportArgv } = await import("../src/deploy");
+    expect(exportArgv(["--language", "IT", "--debug"])).toEqual({ ok: true, language: "it", rest: ["--debug"] });
+    expect(exportArgv(["--language=en"])).toEqual({ ok: true, language: "en", rest: [] });
+    expect(exportArgv([])).toEqual({ ok: true, rest: [] });
+    expect(exportArgv(["--language"])).toMatchObject({ ok: false });
+    expect(exportArgv(["--language", "--debug"])).toMatchObject({ ok: false });
+    expect(exportArgv(["--language", "en", "--language", "it"])).toEqual({ ok: false, reason: "--language is given twice" });
+  });
+
+  test("the pages are fetched with the language stated, as the front states it", () => {
+    const src = readFileSync(join(import.meta.dir, "../src/export.ts"), "utf8");
+    const site = src.slice(src.indexOf("export async function exportSite"));
+    expect(site).toContain("...(options.language !== undefined ? { [LANGUAGE_HEADER]: options.language } : {}),");
+    expect(site.indexOf("exportLanguageRefusal(await readI18n(), options.language)")).toBeLessThan(site.indexOf("await buildAssets(false)"));
+  });
+});

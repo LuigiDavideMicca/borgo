@@ -2,7 +2,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, r
 import { dirname, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import { makeApiClient } from "./api";
-import { buildAssets, readBuildImages, reportBuildFailure } from "./build";
+import { buildAssets, readBuildImages, readI18n, reportBuildFailure } from "./build";
 import { registerImageImports } from "./images-build";
 import { banner, c, fmtMs, g } from "./colors";
 import { inHiddenDirectory, isHiddenAsset } from "./compress";
@@ -13,7 +13,7 @@ import { staticHostRedirects, type CompiledRedirect } from "./redirects";
 import { LLMS_FULL_PATH, LLMS_PATH, ROBOTS_PATH, SITEMAP_PART_PATTERN, SITEMAP_PATH, siteFilePaths, siteFileRoutes, siteOrigin, sitemapUrls, type SiteFiles } from "./metadata-routes";
 import { encodePath, sitemapFiles } from "./metadata-xml";
 import type { Feeds } from "./feeds";
-import type { I18n } from "./i18n";
+import { LANGUAGE_HEADER, type I18n } from "./i18n";
 import type { Robots } from "./robots";
 import type { Llms } from "./llms";
 import { indexNowKeyPath, type Sitemap, type SitemapContext } from "./sitemap";
@@ -460,9 +460,40 @@ export async function writeSiteFiles(
   return { written, skipped };
 }
 
-export async function exportSite(): Promise<number> {
+// Under localePrefix "never" a page is in the language of its request, and a
+// static host has no request to choose by: an export says which language it
+// is, or is refused. Anywhere else --language means nothing and is refused too
+export function exportLanguageRefusal(i18n: I18n | null, language: string | undefined): string | null {
+  if (i18n?.localePrefix === "never") {
+    if (language === undefined) {
+      return `i18n.ts has localePrefix "never": every page is in the language of its request, and a static host has no request to choose by - name the one language to write, borgo export --language ${i18n.defaultLanguage}`;
+    }
+    if (!(i18n.languages as readonly string[]).includes(language)) return `--language ${language} is not one of i18n.ts's ${i18n.languages.join(", ")}`;
+    return null;
+  }
+  if (language !== undefined) {
+    return i18n
+      ? `--language is for an app whose i18n.ts has localePrefix "never" - here every page of pages/[lang]/ is exported in each language`
+      : `--language is for an app whose i18n.ts has localePrefix "never", and there is no i18n.ts`;
+  }
+  return null;
+}
+
+export async function exportSite(options: { language?: string } = {}): Promise<number> {
   const t0 = performance.now();
   console.log(`\n  ${banner("export")}\n`);
+  // before anything is built: a refusal costs nothing
+  let languageRefusal: string | null;
+  try {
+    languageRefusal = exportLanguageRefusal(await readI18n(), options.language);
+  } catch (error) {
+    reportBuildFailure(error);
+    return 1;
+  }
+  if (languageRefusal) {
+    console.log(`  ${c.red(g.err)} ${languageRefusal}\n`);
+    return 1;
+  }
 
   if (!(await runBorgogen())) return 1;
   const hadCsp = process.env.BORGO_CSP !== undefined;
@@ -552,7 +583,12 @@ export async function exportSite(): Promise<number> {
   // what every page fetch below carries: this process answers nothing
   // without the key its own render mode was given
   const renderBase = `http://127.0.0.1:${topology.renderPort}`;
-  const renderHeaders: Record<string, string> = { [INTERNAL_KEY_HEADER]: topology.key };
+  // and, under localePrefix "never", the language every page is written in:
+  // the render service believes it from whoever holds the key, as from the front
+  const renderHeaders: Record<string, string> = {
+    [INTERNAL_KEY_HEADER]: topology.key,
+    ...(options.language !== undefined ? { [LANGUAGE_HEADER]: options.language } : {}),
+  };
   // and nothing that carries it follows a redirect: the key stays on loopback
   // (found by the verifier of hunt 3's fixes)
 
