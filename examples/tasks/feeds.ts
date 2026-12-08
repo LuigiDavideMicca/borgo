@@ -1,8 +1,9 @@
-import { defineFeeds } from "borgo-framework";
+import { content, defineFeeds } from "borgo-framework";
 import { i18n } from "./i18n";
 
 // the guide's feed in each language, linked from the head of every page in
-// that language, and a feed of changes in none. e2e/sitemap.e2e.ts reads them
+// that language, and a feed of changes in none. e2e/sitemap.e2e.ts reads them.
+// The blog's, from content.ts, is linked from no head: e2e/content.e2e.ts reads it
 const guide = [
   { slug: "start", date: "2026-12-07T09:00:00Z", title: { en: "Getting started", it: "Per cominciare" } },
   { slug: "install", date: "2026-12-01T09:00:00Z", title: { en: "Installing" } },
@@ -20,6 +21,14 @@ export const feeds = defineFeeds({
         }),
       revalidate: "manual",
       tags: ["guide"],
+    },
+    {
+      path: "/[lang]/blog/feed.xml",
+      format: "atom",
+      title: ({ lang }) => (lang === "it" ? "Il blog" : "The blog"),
+      author: "The tasks example",
+      head: false,
+      items: ({ lang }) => content.feed("blog", { lang }),
     },
     {
       path: "/changes.xml",
