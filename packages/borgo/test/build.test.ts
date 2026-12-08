@@ -713,9 +713,24 @@ describe("generateManifest", () => {
       // the calls must still be there: a correct import of nothing is worse
       expect(entry).toContain("registerIslands(islands, createElement);");
       expect(entry).toContain("registerCsrf({ createElement, createContext, useContext, useSyncExternalStore, Fragment, preload });");
-      expect(entry).toContain('import { preload } from "react-dom";');
+      expect(entry).toMatch(/import \{ (flushSync, )?preload \} from "react-dom";/);
     },
   );
+
+  // a view transition's callback must leave the new page in the document
+  // when it returns: without flushSync handed over, the runtime runs none
+  test(".borgo/client.tsx hands mount react-dom's flushSync", async () => {
+    const entry = await Bun.file(join(dir, ".borgo/client.tsx")).text();
+    expect(entry).toContain('import { flushSync, preload } from "react-dom";');
+    expect(entry).toMatch(/mount\(\{[^}]*\bflushSync\b[^}]*\}\);/);
+  });
+
+  test(".borgo/page-routes.d.ts names every page's address for href", async () => {
+    const types = await Bun.file(join(dir, ".borgo/page-routes.d.ts")).text();
+    expect(types).toContain('declare module "borgo-framework" {');
+    expect(types).toContain("interface PageRoutes {");
+    expect(types).toMatch(/^ {4}"\/": true;$/m);
+  });
 
   test("the runtime subpath is untouched by the move", async () => {
     const entry = await Bun.file(join(dir, ".borgo/client.tsx")).text();

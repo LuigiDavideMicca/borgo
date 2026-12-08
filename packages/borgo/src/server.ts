@@ -22,6 +22,7 @@ import {
   reportBuildFailure,
 } from "./build";
 import { checkRouteScripts, clientEntryTags, routeScripts } from "./client-entries";
+import { checkViewTransitions } from "./view-transition";
 import { banner, c, fmtMs, g, statusColor } from "./colors";
 import {
   buildAssetIndex,
@@ -519,6 +520,8 @@ export async function serve({
   // layout asks for among them: a name nothing answers refuses the boot
   const clientEntries = readBuildClientEntries();
   checkRouteScripts([...routes, ...(notFound ? [notFound] : []), ...(serverError ? [serverError] : [])], clientEntries);
+  // a viewTransition that is not true or false refuses the boot, naming the file
+  checkViewTransitions([...routes, ...(notFound ? [notFound] : [])]);
 
   // render mode: the public port is the go front's, this process binds
   // loopback and the api is the front's own loopback listener - written as

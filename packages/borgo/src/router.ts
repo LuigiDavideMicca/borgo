@@ -204,6 +204,10 @@ export type PageModule = {
   // the entries of client/ this page's document loads, by name: "widgets"
   // for client/widgets.ts. Provisional (1.4)
   scripts?: readonly string[];
+  // false: a client navigation to or from this page is not run inside a
+  // view transition. Absent, the nearest layout that says decides, and
+  // without one it is (1.4)
+  viewTransition?: boolean;
 };
 
 // a layout is a frame around the pages below it, and a frame is often data:
@@ -218,6 +222,9 @@ export type LayoutModule = {
   csp?: Csp;
   // the entries of client/ every page under this layout loads. Provisional (1.4)
   scripts?: readonly string[];
+  // the view transitions of every page under it that does not say (1.4):
+  // pages/_layout.tsx's is the whole app's
+  viewTransition?: boolean;
 };
 
 // the props of a layout whose loader is L:

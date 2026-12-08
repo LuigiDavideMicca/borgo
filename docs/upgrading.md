@@ -26,6 +26,12 @@ A `hydrate = false` page gets the islands entry when its render draws an `<Islan
 
 What to check: a `hydrate = false` page that renders such an island now loads `/assets/islands-client-*.js`, and its islands work; one that only named `<Island` in a comment or a string, and draws none, no longer loads it. Nothing to change in the app. `borgo export` notes a page as zero js by the same rule.
 
+### A client navigation is a view transition
+
+In a browser with `document.startViewTransition`, the runtime now [renders each client navigation inside one](client-navigation.md#view-transitions): a link followed, `navigate()`, back and forward, a form whose action answers with another page. With no CSS of the app's own that is the browser's default, a cross-fade of the page a quarter of a second long, during which the page takes no input; the `@view-transition` rule, `view-transition-name` and the `::view-transition-*` animations an app wrote for its zero-JS pages now animate its hydrated pages too. A visitor who asked for less motion gets none, and a page shown again where it was - `revalidate()`, a form answering on its own page - is rendered in place as before. The generated `.borgo/client.tsx` hands the runtime React's `flushSync`, which renders the new page inside the transition's callback.
+
+What to check: an app that wants no animation exports `viewTransition = false` from `pages/_layout.tsx`, or from the pages that animate themselves. An app that called `document.startViewTransition` around `navigate()` itself drops the call: two transitions, one inside the other, skip each other. An end-to-end test that clicks a link and reads the new page at once may meet the transition's quarter of a second; Playwright's assertions wait it out, a bare read does not.
+
 ### A sitemap.ts or feeds.ts without an origin builds, and the boot refuses it instead
 
 `sitemap.ts`, `feeds.ts` and the cards can take their origin from [`BORGO_ORIGIN`](sitemaps-and-feeds.md#an-origin-known-only-where-the-app-runs) where the app runs, for an app whose address only its host knows. So `borgo build` no longer fails on a `sitemap.ts` or a `feeds.ts` that names no origin, in an app whose `i18n.ts` names none either: it says so in one line, and the boot refuses the app where `BORGO_ORIGIN` is not set, naming the file. An origin the app declares wins over the variable, so an app that declares one serves the same bytes as before.
