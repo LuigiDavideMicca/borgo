@@ -505,14 +505,17 @@ describe("drawCard", () => {
     try {
       expect(drawCard(card, {}, ctx2, where)).rejects.toThrow(/was stopped/);
       await Bun.sleep(50);
-      setCardLoadDelay(400);
-      setCardTimeout(200);
+      // the load longer than the draw is allowed, and the draw given room for a
+      // cold worker's first card on a slow machine: 200 ms stopped it in a
+      // container, where the first draw alone took longer
+      setCardLoadDelay(1_500);
+      setCardTimeout(1_000);
       expect(pngSize(await drawCard(card, {}, ctx2, where))).toEqual([1200, 630]);
     } finally {
       setCardTimeout(8_000);
       setCardLoadDelay(0);
     }
-  });
+  }, 20_000);
 
   test(`past ${CARD_QUEUE} waiting, a card is told to come back rather than queued`, async () => {
     const card = defineCard({ render: () => frame("Hello") as never, alt: "x", fonts: [inter] });
