@@ -41,6 +41,7 @@ func cdnRenderService(t *testing.T) *httptest.Server {
 				{"pattern": "/nonced", "seconds": 60, "tags": []string{}},
 				{"pattern": "/third-party", "seconds": 60, "tags": []string{}},
 				{"pattern": "/og/news.png", "seconds": 86400, "tags": []string{"posts"}, "anyHost": true},
+				{"pattern": "/llms.txt", "seconds": 3600, "tags": []string{"docs"}},
 				{"pattern": "/plain", "seconds": nil, "tags": []string{}},
 			}})
 			return
@@ -49,6 +50,12 @@ func cdnRenderService(t *testing.T) *httptest.Server {
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Cache-Control", "private, no-store")
 			io.WriteString(w, `{"props":{}}`)
+			return
+		}
+		if r.URL.Path == "/llms.txt" {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.Header().Set("Cache-Control", "private, no-store")
+			io.WriteString(w, "# site")
 			return
 		}
 		if r.URL.Path == "/og/news.png" {
@@ -182,6 +189,13 @@ func TestCdnHeadersOnEveryKindOfResponse(t *testing.T) {
 		w := cdnGet(front, "/og/news.png")
 		if got := w.Header().Get("Cache-Control"); got != "public, max-age=0, s-maxage=86400, stale-while-revalidate=86400" {
 			t.Errorf("%q", got)
+		}
+	})
+
+	t.Run("llms.txt is shared for its window, with its tags, as a sitemap is", func(t *testing.T) {
+		w := cdnGet(front, "/llms.txt")
+		if got := w.Header().Get("Cache-Control"); got != "public, max-age=0, s-maxage=3600, stale-while-revalidate=3600" || w.Header().Get("Cache-Tag") != "docs" {
+			t.Errorf("%q %q", got, w.Header().Get("Cache-Tag"))
 		}
 	})
 
@@ -436,7 +450,7 @@ func TestAManualPageIsNotSharedWhereOneOfItsPurgesGoesNowhere(t *testing.T) {
 
 func TestAnEdgeWindowIsAYearAtMost(t *testing.T) {
 	for _, seconds := range []float64{1e300, 400 * 86400} {
-		e := edgeFor(&isrPolicy{seconds: seconds}, false, "", true)
+		e := edgeFor(&isrPolicy{seconds: seconds}, false, false, "", true)
 		if e.seconds != maxEdgeSeconds || e.stale != maxEdgeSeconds {
 			t.Errorf("%g: %d %d", seconds, e.seconds, e.stale)
 		}
@@ -529,5 +543,34 @@ func TestANonceInAnotherSpellingIsNotRemintable(t *testing.T) {
 	}
 	if got := remintableNonce(h, `<script NONCE='good'></script>`); got != "good" {
 		t.Errorf("%q", got)
+	}
+}
+
+// where i18n.ts may take the language from a cookie, no page is the cdn's:
+// a cdn keys on neither Cookie nor Accept-Language, whatever Vary says
+func TestAPageWhoseLanguageACookieChoosesIsNotShared(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(bootHeader, "1")
+		if r.URL.Path == routesPath {
+			json.NewEncoder(w).Encode(map[string]any{"boot": 1,
+				"routes": []map[string]any{{"pattern": "/about", "seconds": 60, "tags": []string{}}},
+				"i18n":   map[string]any{"languages": []string{"en", "it"}, "defaultLanguage": "en", "cookie": "borgo_lang"}})
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "private, no-store")
+		io.WriteString(w, "<html>about</html>")
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	front := newFrontHandler(apiUnderTest(), frontOptions{cdn: true, ownCSP: true, trusted: trustAll, isr: newIsr(nil, nil, func(string) {})}, u, testInternalKey, time.Second)
+	for _, cookie := range []string{"", "borgo_lang=it"} {
+		w := cdnGet(front, "/about", "Cookie", cookie)
+		if edgeShared(w) {
+			t.Errorf("cookie %q: shared at the edge: %q", cookie, w.Header().Get("Cache-Control"))
+		}
+	}
+	if e := edgeFor(&isrPolicy{seconds: 60}, false, true, "", true); e != nil {
+		t.Error("edgeFor kept a page whose language a cookie chooses")
 	}
 }

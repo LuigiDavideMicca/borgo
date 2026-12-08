@@ -153,11 +153,12 @@ const maxEdgeSeconds = 365 * 86400
 // this process. Not kept: a page api/middleware.go stands in front of - its
 // guard runs here, and a cache further out would answer without it; a page
 // in more than one language - chosen by Accept-Language, which the common
-// cdns leave out of their key whatever Vary says; and a manual page while
-// some way of invalidating it - its path, a prefix, one of its tags - does
-// not reach the cdn.
-func edgeFor(policy *isrPolicy, guarded bool, assetOrigin string, ownCSP bool) *edgeShare {
-	if policy == nil || guarded || len(policy.languages) > 1 {
+// cdns leave out of their key whatever Vary says; a page whose language
+// i18n.ts may take from a cookie (localePrefix "never"), since no common cdn
+// keys on Cookie either; and a manual page while some way of invalidating it
+// - its path, a prefix, one of its tags - does not reach the cdn.
+func edgeFor(policy *isrPolicy, guarded, languageByCookie bool, assetOrigin string, ownCSP bool) *edgeShare {
+	if policy == nil || guarded || languageByCookie || len(policy.languages) > 1 {
 		return nil
 	}
 	e := &edgeShare{tags: policy.tags, assetOrigin: assetOrigin, ownCSP: ownCSP}

@@ -3,6 +3,7 @@
 // service answers them, the go front caches them as it caches a page, and
 // every document links the ones of its language from its head.
 import { readIsrPolicy } from "./isr";
+import { LLMS_FULL_PATH, LLMS_PATH } from "./llms";
 import { RESERVED_PATHS } from "./redirects";
 import { addressPatternRefusal, originRefusal, type SitemapContext } from "./sitemap";
 
@@ -75,6 +76,7 @@ export function feedPathRefusal(path: unknown): string | null {
   const reserved = RESERVED_PATHS.find((r) => rest === r || rest.startsWith(r + "/") || p === r || p.startsWith(r + "/"));
   if (reserved) return `is under ${reserved}, which is borgo's own`;
   if (p === SITEMAP_PATH || p === ROBOTS_PATH || p === SITEMAP_PARTS_DIR || p.startsWith(SITEMAP_PARTS_DIR + "/")) return "is an address of sitemap.ts or robots.ts";
+  if (p === LLMS_PATH || p === LLMS_FULL_PATH) return "is an address of llms.ts";
   return null;
 }
 

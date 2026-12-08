@@ -18,6 +18,8 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 ## 1.4
 
+A minor under the [stability policy](api-stability.md). What it adds is provisional and changes nothing for an app that does not use it; what an upgrade can notice is below.
+
 ### A CDN in front: three settings, off unless set
 
 1.4 adds [behind a CDN](cdn.md): `BORGO_ASSET_ORIGIN`, `BORGO_CDN` and the `BORGO_CDN_PURGE_*` templates, all provisional. An app that sets none of them answers as it did in 1.3: a cached page still goes out `private, no-store`, and `borgo.Revalidate` still drops the app's copies and nothing else.
@@ -25,6 +27,42 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 `BORGO_CDN` is a switch and not a default because it changes what `Revalidate` promises. With it on, a CDN may keep a `revalidate` page for its window, so the call makes the page new at the CDN only where a purge reaches it, and within `s-maxage` otherwise; and every response that leaves without a `Cache-Control` - an `/api` answer, a 404 - is given `private, no-store`, which a browser also reads. Set it together with a purge template, and check the routes that relied on saying nothing.
 
 `BORGO_ASSET_ORIGIN` changes the default CSP to name the origin, and the client entry, stylesheet, fonts and `<Image>` files to load from it. A `BORGO_CSP` of your own is not rewritten: write `{asset-origin}` where the origin belongs, or the page loads no script.
+
+### An llms.ts at the root is read
+
+An app with a file named `llms.ts` at its root - borgo did not read one before 1.4 - has it imported by `borgo build`, `borgo dev` and `borgo export`, and its `llms` export is now [answered at `/llms.txt`](sitemaps-and-feeds.md#llmstxt), and at `/llms-full.txt` with `full: true`, ahead of the pages: a `[slug]` page or a catch-all that answered `/llms.txt` before no longer does. A file of that name kept for another purpose fails the build saying what it must export; rename it. The build also refuses `public/llms.txt` beside `llms.ts`, a page written for one of its addresses and a redirect from one without `override`, and `feeds.ts` refuses a feed at either address whether or not `llms.ts` exists.
+
+What to check: `ls llms.ts public/llms.txt`. Without `llms.ts` nothing changes, and `public/llms.txt` is served as before.
+
+### An I18n built by hand needs localePrefix and cookie
+
+`I18n`, what `defineI18n` returns, has two more fields: `localePrefix`, `"always"` for every site 1.3 knew, and `cookie`, `""` for them. Code that writes an `I18n` object by hand - a test's stand-in for `i18n.ts`, say - stops compiling until it adds both, or calls `defineI18n`, which fills them. Nothing changes at run time for an `i18n.ts` without `localePrefix`.
+
+What to check: `bunx tsc --noEmit`.
+
+### An island inside a component is found on every page that draws it
+
+A `hydrate = false` page gets the islands entry when its render draws an `<Island>`, wherever it sits: the page, a layout, or a component of either. Up to 1.3 the build decided it by reading the page's own file and its layouts' files for the text `<Island`, so an island written inside a component - a theme toggle in the header component a layout renders - got the entry only on pages that happened to name an island themselves, and was dead markup everywhere else, with no warning.
+
+What to check: a `hydrate = false` page that renders such an island now loads `/assets/islands-client-*.js`, and its islands work; one that only named `<Island` in a comment or a string, and draws none, no longer loads it. Nothing to change in the app. `borgo export` notes a page as zero js by the same rule.
+
+### A sitemap.ts or feeds.ts without an origin builds, and the boot refuses it instead
+
+`sitemap.ts`, `feeds.ts` and the cards can take their origin from [`BORGO_ORIGIN`](sitemaps-and-feeds.md#an-origin-known-only-where-the-app-runs) where the app runs, for an app whose address only its host knows. So `borgo build` no longer fails on a `sitemap.ts` or a `feeds.ts` that names no origin, in an app whose `i18n.ts` names none either: it says so in one line, and the boot refuses the app where `BORGO_ORIGIN` is not set, naming the file. An origin the app declares wins over the variable, so an app that declares one serves the same bytes as before.
+
+What to check: a CI step that counted on the build failing over a missing origin now has to boot the app to see it, or look for the build's line `names no origin`. A `BORGO_ORIGIN` already set in a deployment for a purpose of its own is read by borgo from 1.4 on: a value that is not a scheme and a host refuses the boot.
+
+### An app without api/ has the api types of no routes
+
+`borgo dev`, `borgo build` and `borgo export` write `.borgo/api-types.d.ts` in an app that has no `api/` directory too: an empty `ApiRoutes`, which is what borgogen writes for an api without routes. Up to 1.3 they left the file as it was, so an app made from a template whose `api/` was then deleted, or a site copied from another app, kept declaring that app's routes - the template's `GET /api/hello` - and a loader's call to one of them typechecked and answered 404. A `.borgo/go.ts` and a `.borgo/middleware.json` left by an api that is gone are removed with it. `borgo doctor` names such a file, in an app not yet rebuilt.
+
+What to check: in an app with no `api/`, the next build changes the committed `.borgo/api-types.d.ts`; commit it, and a `tsc` error where a loader called a route nothing serves is the point. New apps get `bun run typecheck`, which is `go tool borgogen && tsc --noEmit`, so a committed copy older than the Go cannot hide a type error; an existing app can add the same script.
+
+### borgo doctor checks the bun borgo runs on, and dev and start name one below the floor
+
+`borgo doctor` has a nineteenth check, `render bun`: the version and path of the bun it is itself running on, which is the one `borgo dev` spawns the render service with (`process.execPath`) and `borgo start` serves pages on. It fails when that bun is below the floor, whatever `bun --version` answers in the shell, and notes when the two differ. On Windows a bin shim could run `~/.bun/bin/bun.exe` at 1.4.2 while the shell's `bun` was an npm shim at 1.4.5, and every check passed. `borgo dev` and `borgo start` print one line at boot in that case, and carry on. The `--tailwind` build of an app with only `@tailwindcss/cli` runs it with the same bun, not the first one `PATH` names.
+
+What to check: a CI step that runs `borgo doctor` and fails on its exit code fails where the bun running it is below the floor, which was always the bun serving the app.
 
 ## 1.3
 

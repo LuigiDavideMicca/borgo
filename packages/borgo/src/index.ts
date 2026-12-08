@@ -41,8 +41,10 @@ export { defineRobots } from "./robots";
 export type { Robots, RobotsConfig, RobotsRule } from "./robots";
 export { defineFeeds } from "./feeds";
 export type { FeedAuthor, FeedContext, FeedDeclaration, FeedItem, Feeds, FeedsConfig } from "./feeds";
+export { defineLlms } from "./llms";
+export type { Llms, LlmsConfig, LlmsContext, LlmsLink, LlmsSection } from "./llms";
 export { defineFont } from "./fonts";
-export type { FallbackFont, Font, FontDeclaration, FontDisplay, FontSource, FontStyle } from "./fonts";
+export type { FallbackFont, Font, FontCardSource, FontDeclaration, FontDisplay, FontSource, FontStyle } from "./fonts";
 export { defineCard } from "./card";
 export type { Card, CardContext, CardDeclaration, CardSize } from "./card";
 export type { Messages, RichValues, Translate, TranslationValues } from "./messages";
@@ -453,6 +455,9 @@ export function Island({ name, props = {}, client = "load" }: IslandProps) {
   if (!component) {
     throw new Error(`unknown island "${name}" - expected islands/${name}.tsx`);
   }
+  // on the server: this document has an island, wherever in the tree it sits
+  const runtime = csrfRuntime();
+  if (runtime) runtime.react.useContext(runtime.island)?.();
   const h = registry.createElement;
   return h(
     "div",
