@@ -126,6 +126,19 @@ describe("a complete document is one body", () => {
     expect(pieces).toBe(1);
   });
 
+  // the islands are known once the body is: a page without a bundle that
+  // drew one gets the islands entry, in one body as in the stream, and one
+  // that drew none ships no script
+  test("an island drawn on a hydrate = false page brings the islands entry, in one body", async () => {
+    const r = route({ hydrate: false });
+    const drawn = await renderPage(request(), r, {}, 200, options(pages["a page with a csrf field and an island"], false));
+    expect(drawn.headers.get("Content-Length")).not.toBeNull();
+    expect(await drawn.text()).toContain('src="/assets/islands-client.js"');
+    const plain = await renderPage(request(), r, {}, 200, options(pages["a plain page"], false));
+    expect(plain.headers.get("Content-Length")).not.toBeNull();
+    expect(await plain.text()).not.toContain("<script");
+  });
+
   test("a csrf cookie minted for the field goes in the header, as the stream sent it", async () => {
     const tree = pages["a page with a csrf field and an island"];
     const whole = await renderPage(request(), route(), {}, 200, options(tree, false));
