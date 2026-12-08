@@ -169,6 +169,11 @@ test("a cached page is one copy per site, tagged with its site, and dropped by t
   expect(reactAfter.at).not.toBe(react.at);
   expect(vueAfter.at).toBe(vue.at);
   expect(vueAfter.cache).toBe("hit");
+  // every name of a site shares its one copy
+  const bare = await at("smart-state.test");
+  const www = await at("www.smart-state.test");
+  expect(www.cache).toBe("hit");
+  expect(www.at).toBe(bare.at);
 });
 
 test("useSite hydrates, and a client navigation stays on the site", async ({ page }) => {

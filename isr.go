@@ -782,6 +782,11 @@ func cacheKey(r *http.Request, anyHost bool) string {
 	key := scheme + "://" + cacheHost(r.Host, scheme) + keyHostSep + canonicalPath(r.URL.EscapedPath())
 	if anyHost {
 		key = keyHostSep + canonicalPath(r.URL.EscapedPath())
+	} else if id := Site(r); id != "" {
+		// sites.ts: the site, not the name it was asked under - every name of
+		// a site shares one copy, rendered under the site's origin (shared,
+		// isr_front.go), so nothing of the Host that asked first is in it
+		key = siteTagPrefix + id + keyHostSep + canonicalPath(r.URL.EscapedPath())
 	}
 	if r.URL.RawQuery != "" {
 		key += "?" + r.URL.RawQuery

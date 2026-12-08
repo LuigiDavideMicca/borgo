@@ -194,6 +194,14 @@ func SiteOrigin(r *http.Request) string {
 	return ""
 }
 
+// siteOriginOf is the origin of a site of the table, "" for none
+func siteOriginOf(id string) string {
+	if t := processSites.Load(); t != nil && id != "" {
+		return t.origins[id]
+	}
+	return ""
+}
+
 // the table this process serves, for the internal listener, which believes
 // a stated site only when it is one of these, and for SiteOrigin
 var processSites atomic.Pointer[siteTable]

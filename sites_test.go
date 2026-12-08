@@ -290,3 +290,46 @@ func TestUnderBorgoDevTheSitesComeWithTheTable(t *testing.T) {
 		t.Error("the internal listener was not told the table's sites")
 	}
 }
+
+// every name of a site shares one copy, and the copy is rendered under the
+// site's origin: the name that asked first leaves nothing of itself in it
+func TestTheNamesOfASiteShareOneCopyRenderedUnderItsOrigin(t *testing.T) {
+	site := bootSites(t, nil)
+	var hosts sync.Map
+	renderer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == routesPath {
+			w.Header().Set(bootHeader, "1")
+			json.NewEncoder(w).Encode(map[string]any{"boot": 1, "routes": []map[string]any{{"pattern": "/news", "seconds": 60}}})
+			return
+		}
+		if r.Header.Get(sharedRenderHeader) == "1" {
+			hosts.Store(r.Host+" "+r.Header.Get("X-Forwarded-Host")+" "+r.Header.Get("X-Forwarded-Proto"), true)
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		io.WriteString(w, "<html>"+r.Host+"</html>")
+	}))
+	defer renderer.Close()
+	u, _ := url.Parse(renderer.URL)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll, site: site, isr: newIsr(nil, nil, func(string) {})}, u, testInternalKey, time.Second)
+	first := hostGet(t, front, "GET", "www.smart-state.example", "/news")
+	if !strings.Contains(first.Body.String(), "<html>smart-state.example</html>") {
+		t.Fatalf("rendered under %q", first.Body.String())
+	}
+	if w := hostGet(t, front, "GET", "smart-state.example", "/news"); w.Header().Get("X-Borgo-Cache") != "hit" {
+		t.Errorf("the other name of the site has a copy of its own: %q", w.Header().Get("X-Borgo-Cache"))
+	}
+	n := 0
+	hosts.Range(func(k, _ any) bool {
+		n++
+		if k != "smart-state.example smart-state.example https" {
+			t.Errorf("a shared render under %q", k)
+		}
+		return true
+	})
+	if n != 1 {
+		t.Errorf("%d shared renders", n)
+	}
+	if w := hostGet(t, front, "GET", "react.example", "/news"); w.Header().Get("X-Borgo-Cache") == "hit" || !strings.Contains(w.Body.String(), "react.example") {
+		t.Errorf("another site was served the family's copy: %q %q", w.Header().Get("X-Borgo-Cache"), w.Body.String())
+	}
+}

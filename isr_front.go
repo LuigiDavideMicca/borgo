@@ -329,6 +329,16 @@ func (c *renderClient) shared(anon *http.Request) (int, http.Header, string, err
 	}
 	req.Host = anon.Host
 	c.forward(anon, req.Header)
+	// sites.ts: the copy is the site's, for every name it answers under, so
+	// it is rendered under the site's origin and never under the name that
+	// happened to ask first
+	if origin := siteOriginOf(anon.Header.Get(siteHeader)); origin != "" {
+		if u, err := url.Parse(origin); err == nil {
+			req.Host = u.Host
+			req.Header.Set("X-Forwarded-Host", u.Host)
+			req.Header.Set("X-Forwarded-Proto", u.Scheme)
+		}
+	}
 	// the host and the scheme build the page's public url; the address
 	// chain is somebody's, and a shared render is about nobody - its loaders
 	// would hand it to the api, and the cached copy would replay it (found
