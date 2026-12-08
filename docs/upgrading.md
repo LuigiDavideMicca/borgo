@@ -26,6 +26,12 @@ An app with a file named `llms.ts` at its root - borgo did not read one before 1
 
 What to check: `ls llms.ts public/llms.txt`. Without `llms.ts` nothing changes, and `public/llms.txt` is served as before.
 
+### An I18n built by hand needs localePrefix and cookie
+
+`I18n`, what `defineI18n` returns, has two more fields: `localePrefix`, `"always"` for every site 1.3 knew, and `cookie`, `""` for them. Code that writes an `I18n` object by hand - a test's stand-in for `i18n.ts`, say - stops compiling until it adds both, or calls `defineI18n`, which fills them. Nothing changes at run time for an `i18n.ts` without `localePrefix`.
+
+What to check: `bunx tsc --noEmit`.
+
 ## 1.3
 
 A minor under the [stability policy](api-stability.md). It adds [package `jobs`](jobs.md), a background job queue on Postgres, provisional, which changes nothing for an app that does not import it, and [the visitor's country](middleware-and-authorization.md#the-visitors-country), which is `""` everywhere until a source is configured, and [`BORGO_NOINDEX`](recipes.md#a-staging-copy-of-the-app) for a copy search engines are not to list, which does nothing unset; and [`borgo font`](fonts.md#downloading-a-font), a command that downloads a font into the app when you run it - a build still fetches nothing. It raises the three floors, which every machine and image that builds an app has to meet; three things a deployment can notice without asking for it, eight a build can, and one `borgo dev` does differently:

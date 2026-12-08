@@ -1150,6 +1150,8 @@ export const head = (props: { title: string }, { lang }: HeadContext): Head => (
 });
 ```
 
+**An app, not a site.** next-intl's setup "without i18n routing" - no `[locale]` segment, the language read in `i18n/request.ts` from a cookie or the user's settings - is `localePrefix: "never"` in `i18n.ts`, and [its own section](i18n.md#an-app-without-a-language-in-its-addresses). The pages stay where they are, out of `pages/[lang]/`; `cookie: "NEXT_LOCALE"` keeps the choice visitors already made, under next-intl's name for it; what `getRequestConfig` read from the session is a line of `api/middleware.go` calling `borgo.SetLanguage`; and the messages, `useT()` and `borgo i18n check` move as above.
+
 ## Fonts from Google Fonts, served by the app
 
 A site set in a Google font, with the files in the app and no request to Google when a page loads - what `next/font/google` does in Next.js, which downloads the files at build. Here you download them once, with one command, and the mechanisms are [fonts](fonts.md).

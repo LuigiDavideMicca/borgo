@@ -224,7 +224,7 @@ func requireInternalKey(key string, next http.Handler) http.Handler {
 				r.RemoteAddr = peer
 			}
 		}
-		next.ServeHTTP(w, withStatedCountry(r))
+		next.ServeHTTP(w, withStatedLanguage(withStatedCountry(r)))
 	})
 }
 
@@ -299,6 +299,8 @@ type front struct {
 	guarded http.Handler
 	// the proxies whose X-Forwarded-Proto is believed, for the cache key
 	trusted []*net.IPNet
+	// i18n.ts's rules when it chooses the language per request, else nil
+	languages func() *languageRules
 }
 
 // inProcess names what the api mux answers on the public port; /healthz
@@ -324,6 +326,7 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// handler reads it (found by the verifier of phase 7)
 	r.Header.Del(peerHeader)
 	r.Header.Del(countryHeader)
+	r.Header.Del(languageHeader)
 	if slashAlias(r) {
 		http.Error(w, "an encoded segment that steps up the path is refused", http.StatusBadRequest)
 		return
@@ -393,7 +396,9 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	f.guarded.ServeHTTP(w, r)
+	// the language, decided when asked for: by the app's middleware with
+	// borgo.Language, by the cache, by the hop that states it (language.go)
+	f.guarded.ServeHTTP(w, withLanguage(r, f.languages))
 }
 
 // routeOwns: a route beats an extension-less file of the same name (decided
@@ -581,6 +586,11 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			if country := Country(pr.In); country != "" {
 				pr.Out.Header.Set(countryHeader, country)
 			}
+			// the language the front decided, the client's own spelling gone
+			pr.Out.Header.Del(languageHeader)
+			if language := Language(pr.In); language != "" {
+				pr.Out.Header.Set(languageHeader, language)
+			}
 			if data, ok := sessionData(pr.In); ok {
 				pr.Out.Header.Set(sessionHeader, base64.RawURLEncoding.EncodeToString(data))
 			}
@@ -598,6 +608,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			res.Header.Del(sessionHeader)
 			res.Header.Del(localsHeader)
 			res.Header.Del(countryHeader)
+			res.Header.Del(languageHeader)
 			// a proxied event stream ends with the server, like borgo.SSE's
 			// own: Shutdown waits for every active request, and this one is a
 			// ReverseProxy copy loop no latch reached, so with
@@ -653,6 +664,16 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 	// api/middleware.go in front of everything the front does not answer
 	// itself; middleware.go says why each position is where it is
 	f.guarded = withAppMiddleware(opts.app, http.HandlerFunc(f.serveGuarded))
+	// read with the route table, which the first page request loads
+	f.languages = func() *languageRules {
+		if rules := rc.languages.load(); rules != nil {
+			return rules
+		}
+		if _, ok := policies.routes(); !ok {
+			return nil
+		}
+		return rc.languages.load()
+	}
 	// every read of the session in one request shares one check: session_check.go
 	h := withSessionOnce(f)
 	// on the whole public port, including the proxy's own refusals: by

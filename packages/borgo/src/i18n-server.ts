@@ -3,7 +3,7 @@
 // told about it.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { routeAlternates, type I18n, type I18nPayload, type RouteI18n } from "./i18n";
+import { LANGUAGE_HEADER, routeAlternates, type I18n, type I18nPayload, type RouteI18n } from "./i18n";
 import { createTranslator, messageParity, shippedMessages, type Messages, type ParityProblem, type Translate } from "./messages";
 import type { RouteParamValues } from "./router";
 
@@ -66,8 +66,24 @@ export function i18nRuntime(
 // a page outside pages/[lang]/ - _404.tsx under /es/..., a page of its own -
 // the first segment of the address when it is a language; then the copy a
 // page with `languages` was asked for; then the default.
-export function pageLanguage(runtime: I18nRuntime, req: Request, route: { i18n?: RouteI18n; module: { languages?: unknown } }): string {
+//
+// Under localePrefix "never" no address is in a language: the request is in
+// the one the go front decided - borgo.SetLanguage, the cookie, the browser,
+// the default - stated in a header believed in render mode only; without the
+// front, the same order less SetLanguage, decided here. A page with
+// `languages` is in one of its own.
+export function pageLanguage(runtime: I18nRuntime, req: Request, route: { i18n?: RouteI18n; module: { languages?: unknown } }, render = false): string {
   const { languages, defaultLanguage } = runtime.config;
+  if (runtime.config.localePrefix === "never") {
+    const decided = requestLanguage(runtime.config, req, render);
+    const declared = route.module.languages;
+    if (!Array.isArray(declared) || !declared.length) return decided;
+    const tags = declared.map((t) => String(t).toLowerCase());
+    if (closest(decided, tags)) return decided;
+    // the page is not written in it: what the browser asks for among the page's own
+    const chosen = negotiate((req.headers.get("accept-language") ?? "").toLowerCase(), tags) ?? tags[0]!;
+    return closest(chosen, languages) ?? defaultLanguage;
+  }
   if (route.i18n) return route.i18n.lang;
   const first = new URL(req.url).pathname.split("/")[1]?.toLowerCase() ?? "";
   if ((languages as readonly string[]).includes(first)) return first;
@@ -79,6 +95,26 @@ export function pageLanguage(runtime: I18nRuntime, req: Request, route: { i18n?:
     return closest(chosen, languages) ?? defaultLanguage;
   }
   return defaultLanguage;
+}
+
+// the language of a request under "never", among i18n.ts's own and no other
+export function requestLanguage(config: I18n, req: Request, render: boolean): string {
+  const languages = config.languages as readonly string[];
+  const stated = render ? req.headers.get(LANGUAGE_HEADER) : null;
+  for (const tag of [stated, config.cookie ? cookieOf(req.headers.get("cookie") ?? "", config.cookie) : null]) {
+    const hit = tag ? closest(tag.trim().toLowerCase(), languages) : null;
+    if (hit) return hit;
+  }
+  return negotiate((req.headers.get("accept-language") ?? "").toLowerCase().slice(0, 512), [...languages]) ?? config.defaultLanguage;
+}
+
+// one cookie's value out of a Cookie header, the first of that name, as go reads it
+function cookieOf(header: string, name: string): string | null {
+  for (const pair of header.split(";")) {
+    const at = pair.indexOf("=");
+    if (at > 0 && pair.slice(0, at).trim() === name) return pair.slice(at + 1).trim().replace(/^"(.*)"$/, "$1");
+  }
+  return null;
 }
 
 // the browser's order of preference, first match wins: the tag itself, or
