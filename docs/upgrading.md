@@ -134,6 +134,22 @@ What to check: a reverse proxy that redirected `www.` or another name, or added 
 
 What to check: an app or a proxy that sent a header of that name for a purpose of its own renames it. `borgo export` of an app with `"never"` needs `--language`.
 
+### sites.ts is a file borgo reads
+
+A `sites.ts` at the root of the app is read by `borgo build` and `borgo dev` from 1.4 on: an export named `sites` must be what [`defineSites`](sites.md) returns, or the build stops naming the file, and with it the app serves [more than one site from one process](sites.md), each under its own names and origin. An app without one answers as before, with one change underneath, on every app: a request header `X-Borgo-Site` is now borgo's, the way the front tells the render service and the api the site it decided, and a client's own is deleted before the app reads it. `BORGO_SITE` is read by the front, the render service and `borgo export`; set in an app without `sites.ts`, it refuses the boot.
+
+What to check: an app that already has a `sites.ts` of its own exporting `sites` renames the export or the file, and one that set `BORGO_SITE` for a purpose of its own renames the variable. An app that adopts it drops the `origin` of `i18n.ts`, `sitemap.ts`, `feeds.ts`, `llms.ts` and its `defineCard`s, which the build then refuses, and its reverse proxy passes the browser's `Host` on - a name no site answers under is answered `421`, or sent to the default site by `hosts.canonical`. [The recipe](sites.md#a-recipe-six-containers-of-one-image-become-one-process) moves the smart-state family's six containers into one.
+
+### An i18n.ts may send an address with no language to one
+
+`detect` in `i18n.ts`, under `localePrefix: "always"`, sends [an address with no language in it](i18n.md#an-address-with-no-language-in-it) - `/about`, `/` - to the same page in the visitor's language, by the cookie, the country and `Accept-Language`, with a `307`. Without it those addresses answer as in 1.3: a page of their own, or a 404. `cookie` is now taken under `"always"` too, as the cookie `detect` reads; without `detect` it is refused as before.
+
+What to check: an app that adopts it can delete the root page and the `middleware.ts` that sent `/` to a language by hand.
+
+### A redirect may leave the query behind
+
+An entry of `redirects.ts` may say `keepQuery: false`, and the request's query is then not carried to `to`. An entry without it answers as before, the query appended. A static export writes the line into `_redirects` as before, where the static host's own rule for the query applies.
+
 ### sitemap.ts may name an IndexNow key
 
 `sitemap.ts` takes [`indexNow: { key }`](sitemaps-and-feeds.md#indexnow), provisional: the render service then answers `/<key>.txt` with the key, ahead of the pages, and `borgo indexnow` tells the engines that take part which addresses of the deployed sitemap changed. Without it nothing is answered there and nothing is sent.

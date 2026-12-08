@@ -193,7 +193,7 @@ Measure first: the round trip from where the visitors are to the origin, and how
 
 ## Limits
 
-- One mirror keeps one site: the host the origin is told is `BORGO_MIRROR_SITE`'s.
+- One mirror keeps one site: the host the origin is told is `BORGO_MIRROR_SITE`'s. An origin with [several sites](sites.md#the-page-cache-and-a-cdn) is one mirror per site that needs one.
 - `/ws` and event streams are passed through, not terminated near the visitor.
 - A purge that fails for a minute of retries is lost; the copy goes at its `s-maxage`. `OnPurge` with a [job queue](jobs.md) keeps them.
 - A visitor with a session and no csrf cookie, and every request with `Authorization`, go to the origin.
