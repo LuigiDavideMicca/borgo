@@ -585,6 +585,11 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 	if srv.Addr, err = apiOnlyAddr(port); err != nil {
 		return err
 	}
+	// borgo export's api, on loopback for its loaders alone: the language
+	// rules of a localePrefix "never" app, which no front is here to read
+	if v := os.Getenv("BORGO_EXPORT_I18N"); v != "" && strings.HasPrefix(srv.Addr, "127.0.0.1:") {
+		exportLanguageRules.Store(parseLanguageRules([]byte(v)))
+	}
 	// bound here, not in ListenAndServe: a port in use is a refusal like the
 	// others, with the registry untouched and no banner printed
 	ln, err := net.Listen("tcp", srv.Addr)
@@ -1173,6 +1178,9 @@ func apiOnlyHandler(security *securityConfig, maxBody int64, app *appMiddleware,
 	// both shapes - absent (found by the verifier of phase 7)
 	// the headers outside the slash refusal, as on the front: its 400 is an answer of this port too
 	return withFormCleanup(security.middleware(refuseSlashAlias(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if rules := exportLanguageRules.Load(); rules != nil {
+			r = withExportLanguage(r, rules)
+		}
 		r.Header.Del(peerHeader)
 		r.Header.Del(countryHeader)
 		r.Header.Del(languageHeader)

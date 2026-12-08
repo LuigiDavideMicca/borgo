@@ -259,6 +259,22 @@ func (l *liveLanguageRules) store(raw []byte) {
 // believes a stated language only when it is one of them
 var processLanguageRules atomic.Pointer[languageRules]
 
+// the rules borgo export names in BORGO_EXPORT_I18N for the plain api it runs
+// on loopback for its loaders, under localePrefix "never": no front decides a
+// language there, so the api believes the one the export's render service
+// states - the language every page of the run is written in - or the default.
+// nil everywhere else, where the header is dropped as before
+var exportLanguageRules atomic.Pointer[languageRules]
+
+// withExportLanguage fixes the language of a request to the export's api
+func withExportLanguage(r *http.Request, rules *languageRules) *http.Request {
+	stated := strings.ToLower(r.Header.Get(languageHeader))
+	if !slices.Contains(rules.languages, stated) {
+		stated = rules.def
+	}
+	return r.WithContext(context.WithValue(r.Context(), requestLanguageKey{}, &languageMemo{stated: true, value: stated}))
+}
+
 func (l *liveLanguageRules) load() *languageRules {
 	if l == nil {
 		return nil

@@ -35,13 +35,20 @@ export type ExportPlan = {
 // api on apiPort, which is what the loaders of the pages being exported call
 // - and on loopback, for those loaders alone: not on the network while the
 // export runs (found by the verifier of phase 7)
-export function exportApiEnv(env: NodeJS.ProcessEnv, apiPort: number, frontPort: number): Record<string, string | undefined> {
+// Under localePrefix "never" it is also given i18n.ts's languages: no front
+// decides one there, and a handler a loader calls reads borgo.Language - the
+// language the run writes, which the render service states to it
+export function exportApiEnv(env: NodeJS.ProcessEnv, apiPort: number, frontPort: number, i18n: I18n | null = null): Record<string, string | undefined> {
+  const { BORGO_EXPORT_I18N: _, ...rest } = withoutRenderEnv(env);
   return {
-    ...withoutRenderEnv(env),
+    ...rest,
     API_PORT: String(apiPort),
     PORT: String(frontPort),
     BORGO_RENDER_URL: "",
     BORGO_API_LOOPBACK: "1",
+    ...(i18n?.localePrefix === "never"
+      ? { BORGO_EXPORT_I18N: JSON.stringify({ i18n: { languages: i18n.languages, defaultLanguage: i18n.defaultLanguage } }) }
+      : {}),
   };
 }
 
@@ -619,7 +626,7 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
       apiProc = Bun.spawn([apiBin], {
         stdout: "ignore",
         stderr: "inherit",
-        env: exportApiEnv(process.env, apiPort, frontPort),
+        env: exportApiEnv(process.env, apiPort, frontPort, i18n ?? null),
       });
       const probe = `http://127.0.0.1:${apiPort}/`;
       const deadline = Date.now() + 30_000;
