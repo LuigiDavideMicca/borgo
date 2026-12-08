@@ -1,6 +1,6 @@
 # Client entries
 
-What this covers: scripts of an app that are not React — a widget written in Vue, Solid or Svelte, or plain DOM code — bundled by borgo from `client/`, and loaded by the documents of the pages that ask for them, under the same hashing, caching and Content-Security-Policy as the rest of the build. New in 1.4, and [provisional](api-stability.md).
+What this covers: scripts of an app that are not React — a widget written in Vue, Solid or Svelte, or plain DOM code — bundled by borgo from `client/`, and loaded by the documents of the pages that ask for them, under the same hashing, caching and Content-Security-Policy as the rest of the build. New in 1.4.
 
 Pages are React, and so are [islands](client-navigation.md#islands). A widget in another framework used to be bundled by a script of the app's own into `public/`, under a name that never changes, and loaded with a `<script>` in `index.html` on every page: outside the build's content hashes, so cached only as long as a file that can change; outside its nonce; and outside `borgo dev`. A client entry is the same widget handed to borgo.
 

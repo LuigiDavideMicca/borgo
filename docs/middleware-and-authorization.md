@@ -203,7 +203,7 @@ func limited(next http.Handler) http.Handler {
 
 ## The visitor's country
 
-A language to send a visitor to, a currency, a notice for one market: decisions that want to know where a request comes from. borgo decides it once per request, on the server, and hands it to every place above that decides. New in 1.3, and provisional.
+A language to send a visitor to, a currency, a notice for one market: decisions that want to know where a request comes from. borgo decides it once per request, on the server, and hands it to every place above that decides. New in 1.3.
 
 ```go
 func prices(w http.ResponseWriter, r *http.Request) {

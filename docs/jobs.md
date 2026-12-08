@@ -1,6 +1,6 @@
 # Background jobs
 
-What this covers: work done after the request that caused it - a letter, a push, a post to somebody's webhook - kept in Postgres until it is done, retried with a growing wait when it fails, run by whichever instance claims it first, and stopped with the server. It is package `github.com/LuigiDavideMicca/borgo/jobs`, new in 1.3 and [provisional](api-stability.md#what-the-promise-does-not-cover). For a task that runs on a timer and keeps nothing, a goroutine is enough: see [the recipe](recipes.md#a-background-job).
+What this covers: work done after the request that caused it - a letter, a push, a post to somebody's webhook - kept in Postgres until it is done, retried with a growing wait when it fails, run by whichever instance claims it first, and stopped with the server. It is package `github.com/LuigiDavideMicca/borgo/jobs`, new in 1.3. For a task that runs on a timer and keeps nothing, a goroutine is enough: see [the recipe](recipes.md#a-background-job).
 
 A job is a row of one table, `borgo_jobs`. Nothing else is needed: no broker, no second process, no server of its own. The price is that the queue is Postgres's: it does not run on SQLite, and every look at the table is a query.
 

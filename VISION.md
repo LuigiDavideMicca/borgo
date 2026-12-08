@@ -81,7 +81,7 @@ Startup prints the mounted route table. `borgo build` prints every asset with it
 The following will not be added to borgo's core:
 
 - **An ORM.** Use `database/sql`, `sqlc`, GORM, whatever fits. The core imposes no database and no schema, which is what lets `borgo.Auth` be mechanics rather than policy.
-- **A job broker.** 1.3 ships [package `jobs`](docs/jobs.md), and it is meant to stay small: rows of a table in the app's own Postgres, enqueued in the transaction of the change that causes them, claimed with `FOR UPDATE SKIP LOCKED`, retried with a growing wait, stopped with the server, run at least once. It is a package an app imports or does not - the root package knows nothing of it - built on `database/sql` alone, and provisional. What stays out: a broker or a server of its own, any database but Postgres, schedules, priorities, ordering, rate limits, exactly-once runs and workflows of steps.
+- **A job broker.** 1.3 ships [package `jobs`](docs/jobs.md), and it is meant to stay small: rows of a table in the app's own Postgres, enqueued in the transaction of the change that causes them, claimed with `FOR UPDATE SKIP LOCKED`, retried with a growing wait, stopped with the server, run at least once. It is a package an app imports or does not - the root package knows nothing of it - built on `database/sql` alone. What stays out: a broker or a server of its own, any database but Postgres, schedules, priorities, ordering, rate limits, exactly-once runs and workflows of steps.
 - **Email sending.**
 - **A scheduler / cron.**
 - **A Redis abstraction.**

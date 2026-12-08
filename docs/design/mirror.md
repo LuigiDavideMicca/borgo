@@ -1,6 +1,6 @@
 # Design note: a mirror
 
-Status: built in 1.4, provisional. [A mirror near the visitors](../mirror.md) is the operator's page; this note keeps the reasoning, and the answers below say what was decided.
+Status: built in 1.4, stable. [A mirror near the visitors](../mirror.md) is the operator's page; this note keeps the reasoning, and the answers below say what was decided.
 
 ## What was built, against the questions
 

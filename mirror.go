@@ -26,7 +26,7 @@ import (
 // keeps what the origin said a shared cache may keep - the BORGO_CDN rules,
 // read off the origin's own headers - and forwards everything else to the
 // origin as a reverse proxy, over https, with a key the origin recognises.
-// docs/mirror.md is the operator's side. Provisional.
+// docs/mirror.md is the operator's side.
 //
 // What decides that a request may be answered from the store, or fill it:
 //

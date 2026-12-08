@@ -29,7 +29,7 @@ import (
 // Nothing of it runs on the request path: the call that revalidated has
 // returned before the first purge request leaves.
 
-// Purge is one invalidation on its way to the cdn. Provisional.
+// Purge is one invalidation on its way to the cdn.
 type Purge struct {
 	// minted for each call that made it: a key no other purge has, for a job
 	// queue that refuses a key it has seen
@@ -60,7 +60,7 @@ var (
 // usual fn enqueues it on a jobs.Queue whose kind calls SendPurge, so a purge
 // survives a restart and is retried from Postgres. Without OnPurge, purges
 // wait in memory, a bounded queue retried with backoff, and are lost with
-// the process. Called before Serve, like UseMiddleware. Provisional.
+// the process. Called before Serve, like UseMiddleware.
 func OnPurge(fn func(Purge)) {
 	routesMu.Lock()
 	defer routesMu.Unlock()
@@ -145,7 +145,7 @@ func purgeID() string {
 // answered 2xx or no template covers the purge's kind. A failure worth
 // retrying - no answer, 408, 429, 5xx - is returned as it is; a refusal is
 // wrapped in jobs.Permanent, since trying again would be refused again. For
-// the Run of a job kind behind OnPurge. Provisional.
+// the Run of a job kind behind OnPurge.
 func SendPurge(ctx context.Context, p Purge) error {
 	cfg := activePurgeConfig.Load()
 	if cfg == nil {

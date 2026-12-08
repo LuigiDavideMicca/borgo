@@ -1,6 +1,6 @@
 # Light and dark: theme.ts
 
-What this covers: a site painted light, dark or as the visitor's system says, chosen by the visitor and right from the first byte - no script in the head, no flash of the wrong colours, with JavaScript off too. `theme.ts`, the `borgo_theme` cookie, `useTheme()` and `<ThemeToggle />`, what a cached page does with them, and the limits. New in 1.4, and provisional.
+What this covers: a site painted light, dark or as the visitor's system says, chosen by the visitor and right from the first byte - no script in the head, no flash of the wrong colours, with JavaScript off too. `theme.ts`, the `borgo_theme` cookie, `useTheme()` and `<ThemeToggle />`, what a cached page does with them, and the limits. New in 1.4.
 
 ## Why it is built in
 

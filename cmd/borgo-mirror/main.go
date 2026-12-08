@@ -2,7 +2,7 @@
 // borgo app run on a second server, keeping what the origin shares and
 // forwarding the rest to it. It reads the same variables as the app's own
 // binary started as a mirror (BORGO_MIRROR_OF, BORGO_MIRROR_KEY,
-// BORGO_MIRROR_SITE...); see docs/mirror.md. Provisional.
+// BORGO_MIRROR_SITE...); see docs/mirror.md.
 //
 //	go install github.com/LuigiDavideMicca/borgo/cmd/borgo-mirror@latest
 package main
