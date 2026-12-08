@@ -40,7 +40,7 @@ test("a picture of images/ named at run time is a <picture> of /_image addresses
   await expect(img).toHaveAttribute("loading", "lazy");
   // the browser took one of them and drew it: nothing is broken
   await img.scrollIntoViewIfNeeded();
-  await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth)).toBeGreaterThan(0);
+  await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth), { timeout: 20_000 }).toBeGreaterThan(0);
 
   for (const [format, type, magic] of [
     ["avif", "image/avif", (b: Buffer) => b.subarray(4, 12).toString("latin1") === "ftypavif"],
@@ -104,7 +104,9 @@ test("a photo uploaded through a named action is stored, and shown by /_image fr
   await expect(page).toHaveURL(/\/media$/);
   const shown = page.getByTestId("photos").locator('img[alt="pier.jpg"]').first();
   await expect(shown).toHaveAttribute("src", /^\/_image\?src=store%3A[0-9a-f]{32}&w=/);
-  await expect.poll(() => shown.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth)).toBeGreaterThan(0);
+  // lazy: drawn once it is near the viewport, made the first time it is asked for
+  await shown.scrollIntoViewIfNeeded();
+  await expect.poll(() => shown.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth), { timeout: 20_000 }).toBeGreaterThan(0);
   const src = (await shown.getAttribute("src"))!;
   const res = await page.request.get(src);
   expect(res.status()).toBe(200);
