@@ -29,7 +29,6 @@ type idp struct {
 	rsa    *rsa.PrivateKey
 	ec     *ecdsa.PrivateKey
 	kid    string
-	alg    string
 	claims map[string]any
 	header map[string]any
 	// keys published besides the signing one, by id
@@ -44,7 +43,6 @@ type idp struct {
 	noEnd     bool
 	clientID  string
 	secret    string
-	redirect  string
 	refuseAll string
 }
 
