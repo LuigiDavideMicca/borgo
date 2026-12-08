@@ -74,7 +74,9 @@ Files of `public/` the build did not write - a favicon, `robots.txt`, fonts and 
 
 On Windows, where checking a file costs tens of microseconds, a check that found a held file unchanged is taken as still true for 100 ms: a file replaced or deleted there is noticed up to 100 ms late. Elsewhere every request checks.
 
-What to check: a log alert that matched the old boot line; the resident memory of an instance with many small files in `public/`, which now holds them.
+A file the check cannot tell apart is served from memory until a restart: one replaced in place by another of the same length with the same modification time, which is what `cp -p`, `rsync -t`, `tar` and docker's `COPY` produce when they carry the date across. Up to 1.3 that held for the build's outputs only; now it holds for every file of `public/` up to 1 MiB.
+
+What to check: a log alert that matched the old boot line; the resident memory of an instance with many small files in `public/`, which now holds them; a deploy that changes files of `public/` in place under a running instance, which should restart it, as a deploy of a new build does.
 
 ## 1.3
 
