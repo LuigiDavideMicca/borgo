@@ -191,8 +191,7 @@ type purgeConfig struct {
 	origins                 []string
 	client                  *http.Client
 	// BORGO_MIRRORS, and the key a purge carries to them: mirror_link.go
-	mirrors   []string
-	mirrorKey string
+	mirrors []mirrorTarget
 }
 
 var activePurgeConfig atomic.Pointer[purgeConfig]
@@ -219,10 +218,7 @@ func purgeConfigFromEnv() (*purgeConfig, error) {
 	}
 	header := os.Getenv(purgeHeaderEnv)
 	rawOrigins := os.Getenv(purgeOriginEnv)
-	if cfg.mirrorKey, err = mirrorKeyFromEnv(); err != nil {
-		return nil, err
-	}
-	if cfg.mirrors, err = mirrorTargetsFromEnv(cfg.mirrorKey); err != nil {
+	if cfg.mirrors, err = mirrorTargetsFromEnv(); err != nil {
 		return nil, err
 	}
 	if cfg.path == nil && cfg.prefix == nil && cfg.tag == nil && len(cfg.mirrors) == 0 {
@@ -410,7 +406,7 @@ func (c *purgeConfig) send(ctx context.Context, p Purge) error {
 	// must not keep the purge from the others. A retry sends to all again,
 	// and a purge twice is a purge
 	var failed error
-	for _, pr := range mirrorPurgeRequests(c.mirrors, c.mirrorKey, p) {
+	for _, pr := range mirrorPurgeRequests(c.mirrors, p) {
 		if err := c.do(ctx, pr); err != nil && (failed == nil || errors.Is(err, errRetry) && !errors.Is(failed, errRetry)) {
 			failed = err
 		}

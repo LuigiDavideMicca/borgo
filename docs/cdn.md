@@ -214,7 +214,7 @@ A CDN in front of the pages also adds a place where a page can go stale: the app
 
 ## A mirror instead
 
-Where a third party terminating TLS is the objection, a [mirror](mirror.md) gives the same gain for the same part of the site with a server of your own near the visitors: the app's front, started with `borgo mirror`, keeping what the origin marks with the rules above and forwarding the rest. The origin gives a mirror the decision of this page whether `BORGO_CDN` is on or not, and `borgo.Revalidate` reaches the mirrors listed in `BORGO_MIRRORS` through the same queue as the purge templates. The two can be combined; with `BORGO_CDN` on, a manual page is given to a mirror only where the purges reach the CDN as well, since a CDN may sit in front of the mirror too.
+Where a third party terminating TLS is the objection, a [mirror](mirror.md) gives the same gain for the same part of the site with a server of your own near the visitors: the app's front, started with `borgo mirror`, keeping what the origin marks with the rules above and forwarding the rest. The origin gives a mirror the decision of this page whether `BORGO_CDN` is on or not, and `borgo.Revalidate` reaches the mirrors listed in `BORGO_MIRRORS`, each with its own key, through the same queue as the purge templates. The two can be combined; with `BORGO_CDN` on, a manual page is given to a mirror only where the purges reach the CDN as well, since a CDN may sit in front of the mirror too.
 
 ## Limits
 

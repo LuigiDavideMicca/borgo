@@ -13,7 +13,16 @@ import (
 	"time"
 )
 
-const testMirrorKey = "mirror-key-0123456789abcdef0123456789"
+const (
+	testMirrorKey  = "mirror-key-0123456789abcdef0123456789"
+	otherMirrorKey = "other-key-0123456789abcdef0123456789x"
+)
+
+// two mirrors an origin knows, each by its own key
+var testMirrors = []mirrorTarget{
+	{name: "mad", url: "https://mad.example.com", key: testMirrorKey},
+	{name: "fra", url: "https://fra.example.com", key: otherMirrorKey},
+}
 
 func TestMirrorKeepsOnlyWhatTheOriginShares(t *testing.T) {
 	h := func(kv ...string) http.Header {
@@ -317,7 +326,7 @@ func TestMirrorRefusesItsSettings(t *testing.T) {
 func TestOriginBelievesAMirrorByItsKeyAlone(t *testing.T) {
 	var seen *http.Request
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { seen = r })
-	send := func(key string, header ...string) (*httptest.ResponseRecorder, *http.Request) {
+	send := func(mirrors []mirrorTarget, header ...string) (*httptest.ResponseRecorder, *http.Request) {
 		seen = nil
 		req := httptest.NewRequest("GET", "/news", nil)
 		req.RemoteAddr = "10.0.0.9:5555"
@@ -325,12 +334,12 @@ func TestOriginBelievesAMirrorByItsKeyAlone(t *testing.T) {
 			req.Header.Set(header[i], header[i+1])
 		}
 		w := httptest.NewRecorder()
-		acceptMirrors(key, next).ServeHTTP(w, req)
+		acceptMirrors(mirrors, next).ServeHTTP(w, req)
 		return w, seen
 	}
 
 	t.Run("the right key: the visitor's address and scheme, nothing else believed", func(t *testing.T) {
-		_, r := send(testMirrorKey, mirrorKeyHeader, testMirrorKey, mirrorClientHeader, "203.0.113.7", mirrorProtoHeader, "https",
+		_, r := send(testMirrors, mirrorKeyHeader, testMirrorKey, mirrorClientHeader, "203.0.113.7", mirrorProtoHeader, "https",
 			"X-Forwarded-For", "6.6.6.6", "X-Forwarded-Proto", "http", requestIDHeader, "chosen-by-client")
 		if r == nil {
 			t.Fatal("refused")
@@ -343,8 +352,8 @@ func TestOriginBelievesAMirrorByItsKeyAlone(t *testing.T) {
 				t.Errorf("%s reached the app", h)
 			}
 		}
-		if fromMirror(r) == nil {
-			t.Error("not marked as a mirror's")
+		if fromMirror(r) == nil || fromMirror(r).name != "mad" {
+			t.Errorf("not marked as mad's: %+v", fromMirror(r))
 		}
 		if mayReadMetrics(r, trustAll) {
 			t.Error("a mirror's request may read /metrics")
@@ -352,55 +361,93 @@ func TestOriginBelievesAMirrorByItsKeyAlone(t *testing.T) {
 	})
 
 	t.Run("a wrong key is refused, and said without the key", func(t *testing.T) {
-		w, r := send(testMirrorKey, mirrorKeyHeader, "guess", mirrorClientHeader, "1.2.3.4")
+		w, r := send(testMirrors, mirrorKeyHeader, "guess", mirrorClientHeader, "1.2.3.4")
 		if r != nil || w.Code != http.StatusForbidden {
 			t.Fatalf("%d", w.Code)
 		}
-		w, r = send(testMirrorKey, mirrorClientHeader, "1.2.3.4")
+		w, r = send(testMirrors, mirrorClientHeader, "1.2.3.4")
 		if r != nil || w.Code != http.StatusForbidden {
 			t.Fatalf("a stated client with no key: %d", w.Code)
 		}
 	})
 
-	t.Run("no key configured: the names are deleted and nothing else changes", func(t *testing.T) {
-		_, r := send("", mirrorKeyHeader, testMirrorKey, mirrorClientHeader, "1.2.3.4", mirrorProtoHeader, "https")
+	t.Run("each mirror is known by its own key, and one taken out is refused", func(t *testing.T) {
+		_, r := send(testMirrors, mirrorKeyHeader, otherMirrorKey)
+		if r == nil || fromMirror(r).name != "fra" {
+			t.Fatalf("fra: %+v", r)
+		}
+		w, r := send(testMirrors[:1], mirrorKeyHeader, otherMirrorKey)
+		if r != nil || w.Code != http.StatusForbidden {
+			t.Fatalf("a revoked mirror: %d", w.Code)
+		}
+	})
+
+	t.Run("no mirror configured: the names are deleted and nothing else changes", func(t *testing.T) {
+		_, r := send(nil, mirrorKeyHeader, testMirrorKey, mirrorClientHeader, "1.2.3.4", mirrorProtoHeader, "https")
 		if r == nil || r.RemoteAddr != "10.0.0.9:5555" || fromMirror(r) != nil || r.Header.Get(mirrorClientHeader) != "" {
 			t.Fatalf("%+v", r)
 		}
 	})
 
 	t.Run("a statement that is not one", func(t *testing.T) {
-		if w, r := send(testMirrorKey, mirrorKeyHeader, testMirrorKey, mirrorClientHeader, "not-an-ip"); r != nil || w.Code != 400 {
+		if w, r := send(testMirrors, mirrorKeyHeader, testMirrorKey, mirrorClientHeader, "not-an-ip"); r != nil || w.Code != 400 {
 			t.Errorf("client: %d", w.Code)
 		}
-		if w, r := send(testMirrorKey, mirrorKeyHeader, testMirrorKey, mirrorProtoHeader, "gopher"); r != nil || w.Code != 400 {
+		if w, r := send(testMirrors, mirrorKeyHeader, testMirrorKey, mirrorProtoHeader, "gopher"); r != nil || w.Code != 400 {
 			t.Errorf("proto: %d", w.Code)
 		}
 	})
 
 	t.Run("a probe with no visitor keeps the peer", func(t *testing.T) {
-		_, r := send(testMirrorKey, mirrorKeyHeader, testMirrorKey)
+		_, r := send(testMirrors, mirrorKeyHeader, testMirrorKey)
 		if r == nil || r.RemoteAddr != "10.0.0.9:5555" || fromMirror(r) == nil {
 			t.Fatalf("%+v", r)
 		}
 	})
 }
 
-func TestMirrorTargetsAreRefusedWithoutTheirKey(t *testing.T) {
-	t.Setenv(mirrorKeyEnv, "")
-	t.Setenv(mirrorTargetsEnv, "https://mad.example.com")
-	if _, err := purgeConfigFromEnv(); err == nil || !strings.Contains(err.Error(), mirrorKeyEnv) {
-		t.Errorf("no key: %v", err)
+func TestEachMirrorOfAnOriginHasAKeyOfItsOwn(t *testing.T) {
+	set := func(vars map[string]string) {
+		for _, name := range []string{mirrorTargetsEnv, mirrorKeyEnv, mirrorOfEnv, "BORGO_MIRROR_KEY_MAD", "BORGO_MIRROR_KEY_FRA"} {
+			t.Setenv(name, vars[name])
+		}
 	}
-	t.Setenv(mirrorKeyEnv, testMirrorKey)
-	t.Setenv(mirrorTargetsEnv, "http://mad.example.com")
-	if _, err := purgeConfigFromEnv(); err == nil || !strings.Contains(err.Error(), "https") {
-		t.Errorf("http: %v", err)
+	refusals := []struct {
+		name string
+		vars map[string]string
+		want string
+	}{
+		{"a mirror without its key", map[string]string{mirrorTargetsEnv: "mad=https://mad.example.com"}, "BORGO_MIRROR_KEY_MAD"},
+		{"a key too short", map[string]string{mirrorTargetsEnv: "mad=https://mad.example.com", "BORGO_MIRROR_KEY_MAD": "short"}, "BORGO_MIRROR_KEY_MAD"},
+		{"a mirror with no name", map[string]string{mirrorTargetsEnv: "https://mad.example.com", "BORGO_MIRROR_KEY_MAD": testMirrorKey}, "name=origin"},
+		{"a name that is no variable's", map[string]string{mirrorTargetsEnv: "Ma-d=https://mad.example.com"}, "name=origin"},
+		{"one name twice", map[string]string{mirrorTargetsEnv: "mad=https://mad.example.com,mad=https://fra.example.com", "BORGO_MIRROR_KEY_MAD": testMirrorKey}, "twice"},
+		{"one key for two", map[string]string{mirrorTargetsEnv: "mad=https://mad.example.com,fra=https://fra.example.com", "BORGO_MIRROR_KEY_MAD": testMirrorKey, "BORGO_MIRROR_KEY_FRA": testMirrorKey}, "same key"},
+		{"http to another machine", map[string]string{mirrorTargetsEnv: "mad=http://mad.example.com", "BORGO_MIRROR_KEY_MAD": testMirrorKey}, "https"},
+		{"a mirror's own key on an origin", map[string]string{mirrorKeyEnv: testMirrorKey}, "BORGO_MIRROR_KEY_MAD"},
 	}
-	t.Setenv(mirrorTargetsEnv, "https://mad.example.com, http://127.0.0.1:8081")
+	for _, c := range refusals {
+		t.Run(c.name, func(t *testing.T) {
+			set(c.vars)
+			_, err := purgeConfigFromEnv()
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("err %v, want one naming %s", err, c.want)
+			}
+			if strings.Contains(err.Error(), testMirrorKey) {
+				t.Error("a key is in the refusal")
+			}
+		})
+	}
+	set(map[string]string{
+		mirrorTargetsEnv:       " mad=https://mad.example.com, fra=http://127.0.0.1:8081 ",
+		"BORGO_MIRROR_KEY_MAD": testMirrorKey, "BORGO_MIRROR_KEY_FRA": otherMirrorKey,
+	})
 	cfg, err := purgeConfigFromEnv()
 	if err != nil || cfg == nil || len(cfg.mirrors) != 2 {
 		t.Fatalf("%+v %v", cfg, err)
+	}
+	if m := cfg.mirrors[1]; m.name != "fra" || m.url != "http://127.0.0.1:8081" || m.key != otherMirrorKey {
+		t.Errorf("%+v", m)
 	}
 }
 
@@ -416,23 +463,26 @@ func TestAPurgeReachesTheMirrorsWithTheirKeyAndNotTheCdns(t *testing.T) {
 	}))
 	defer mirrorSrv.Close()
 	cdn := (&fakeCdn{}).server(t)
-	t.Setenv(mirrorKeyEnv, testMirrorKey)
-	t.Setenv(mirrorTargetsEnv, mirrorSrv.URL)
+	t.Setenv(mirrorTargetsEnv, "mad="+mirrorSrv.URL+",fra="+mirrorSrv.URL)
+	t.Setenv("BORGO_MIRROR_KEY_MAD", testMirrorKey)
+	t.Setenv("BORGO_MIRROR_KEY_FRA", otherMirrorKey)
 	cfg := purgeEnv(t, map[string]string{
 		purgeTagEnv: "POST " + cdn.URL + "/purge?tag={tag}", purgeHeaderEnv: "AccessKey: " + purgeTestSecret,
 	})
 	if err := cfg.send(t.Context(), Purge{ID: "1", Kind: purgeKindTag, Value: "posts"}); err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 1 {
-		t.Fatalf("%d requests to the mirror", len(got))
+	if len(got) != 2 {
+		t.Fatalf("%d requests to the mirrors", len(got))
 	}
-	r := got[0]
-	if r.Method != "POST" || r.URL.Path != mirrorPurgePath || r.Header.Get(mirrorKeyHeader) != testMirrorKey {
-		t.Errorf("%s %s key %q", r.Method, r.URL.Path, r.Header.Get(mirrorKeyHeader))
-	}
-	if r.Header.Get("AccessKey") != "" {
-		t.Error("the cdn's secret went to the mirror")
+	for i, want := range []string{testMirrorKey, otherMirrorKey} {
+		r := got[i]
+		if r.Method != "POST" || r.URL.Path != mirrorPurgePath || r.Header.Get(mirrorKeyHeader) != want {
+			t.Errorf("mirror %d: %s %s, not its own key", i, r.Method, r.URL.Path)
+		}
+		if r.Header.Get("AccessKey") != "" {
+			t.Error("the cdn's secret went to a mirror")
+		}
 	}
 	if !strings.Contains(bodies[0], `"kind":"tag"`) || !strings.Contains(bodies[0], `"value":"posts"`) {
 		t.Errorf("body %s", bodies[0])
@@ -512,8 +562,8 @@ func TestAManualPageIsGivenToAMirrorWherePurgesReachIt(t *testing.T) {
 	if edgeFor(manual, false, "", true, forMirror(false)) != nil {
 		t.Error("given to a mirror no purge reaches")
 	}
-	t.Setenv(mirrorKeyEnv, testMirrorKey)
-	t.Setenv(mirrorTargetsEnv, "https://mad.example.com")
+	t.Setenv(mirrorTargetsEnv, "mad=https://mad.example.com")
+	t.Setenv("BORGO_MIRROR_KEY_MAD", testMirrorKey)
 	cfg, err := purgeConfigFromEnv()
 	if err != nil {
 		t.Fatal(err)
@@ -527,12 +577,6 @@ func TestAManualPageIsGivenToAMirrorWherePurgesReachIt(t *testing.T) {
 	}
 	if edgeFor(manual, false, "", true, purgeReaches) != nil {
 		t.Error("the cdn is told it is covered by the mirrors' purges")
-	}
-	if gap := mirrorPurgeGap(testMirrorKey, nil, false); !strings.Contains(gap, mirrorTargetsEnv) {
-		t.Errorf("gap %q", gap)
-	}
-	if mirrorPurgeGap(testMirrorKey, cfg, false) != "" || mirrorPurgeGap("", nil, false) != "" {
-		t.Error("a gap said where there is none")
 	}
 }
 

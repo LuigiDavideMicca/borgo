@@ -231,6 +231,10 @@ func accessRecord(r *http.Request, label *routeLabel, names *pathNames, status i
 	if label.mirror != "" {
 		attrs = append(attrs, slog.String("mirror", label.mirror))
 	}
+	// on the origin: the mirror the request came through, by its name
+	if m := fromMirror(r); m != nil && m.name != "" {
+		attrs = append(attrs, slog.String("via_mirror", m.name))
+	}
 	if label.redirect != "" {
 		attrs = append(attrs, slog.String("redirect", label.redirect))
 	}

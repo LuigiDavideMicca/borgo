@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,7 +38,7 @@ func newMirrorRig(t *testing.T) *mirrorRig {
 	pages := newIsr(nil, nil, func(string) {})
 	setFrontIsr(pages)
 	t.Cleanup(func() { setFrontIsr(nil) })
-	front := cdnFront(t, frontOptions{isr: pages, ownCSP: true, mirrorKey: testMirrorKey,
+	front := cdnFront(t, frontOptions{isr: pages, ownCSP: true, mirrors: testMirrors,
 		security: &securityConfig{enabled: true, csp: cspDefault, ownCSP: true}})
 
 	own := http.NewServeMux()
@@ -55,13 +56,25 @@ func newMirrorRig(t *testing.T) *mirrorRig {
 	own.HandleFunc("GET /who", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")
 		mirrored := "no"
-		if fromMirror(r) != nil {
-			mirrored = "yes"
+		if m := fromMirror(r); m != nil {
+			mirrored = m.name
 		}
 		io.WriteString(w, ClientIP(r)+" "+requestScheme(r)+" "+r.Host+" "+mirrored)
 	})
+	// slow answers, for misses that arrive together
+	slow := func(cacheControl string, status int) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			time.Sleep(300 * time.Millisecond)
+			w.Header().Set("Cache-Control", cacheControl)
+			w.WriteHeader(status)
+			io.WriteString(w, "slow "+r.URL.Path)
+		}
+	}
+	own.HandleFunc("GET /slow", slow("public, s-maxage=60", 200))
+	own.HandleFunc("GET /slow-private", slow("private, no-store", 200))
+	own.HandleFunc("GET /slow-failing", slow("no-store", 503))
 	own.Handle("/", front)
-	rig.origin = httptest.NewServer(acceptMirrors(testMirrorKey, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	rig.origin = httptest.NewServer(acceptMirrors(testMirrors, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rig.mu.Lock()
 		rig.asked[r.Method+" "+r.URL.RequestURI()]++
 		rig.mu.Unlock()
@@ -228,11 +241,11 @@ func TestMirrorInFrontOfAnOrigin(t *testing.T) {
 
 	t.Run("the origin hears the visitor from the mirror, and nobody else", func(t *testing.T) {
 		_, body := rig.get("/who", mirrorClientHeader, "6.6.6.6", mirrorKeyHeader, "guess")
-		if body != "127.0.0.1 https www.example.com yes" {
+		if body != "127.0.0.1 https www.example.com mad" {
 			t.Errorf("origin saw %q", body)
 		}
 		_, body = rig.get("/who", "X-Forwarded-For", "198.51.100.4")
-		if body != "198.51.100.4 https www.example.com yes" {
+		if body != "198.51.100.4 https www.example.com mad" {
 			t.Errorf("through a proxy the mirror trusts, origin saw %q", body)
 		}
 	})
@@ -245,8 +258,8 @@ func TestMirrorInFrontOfAnOrigin(t *testing.T) {
 	})
 
 	t.Run("a purge by tag and by path reaches the mirror", func(t *testing.T) {
-		t.Setenv(mirrorKeyEnv, testMirrorKey)
-		t.Setenv(mirrorTargetsEnv, rig.mirror.URL)
+		t.Setenv(mirrorTargetsEnv, "mad="+rig.mirror.URL)
+		t.Setenv("BORGO_MIRROR_KEY_MAD", testMirrorKey)
 		purges, err := purgeConfigFromEnv()
 		if err != nil {
 			t.Fatal(err)
@@ -335,6 +348,76 @@ func TestMirrorInFrontOfAnOrigin(t *testing.T) {
 		}
 		if rig.m.counts[mirrorHit].Load() == 0 || rig.m.counts[mirrorBypass].Load() == 0 || rig.m.counts[mirrorError].Load() == 0 {
 			t.Errorf("hit %d bypass %d error %d", rig.m.counts[mirrorHit].Load(), rig.m.counts[mirrorBypass].Load(), rig.m.counts[mirrorError].Load())
+		}
+	})
+}
+
+func TestMissesTogetherShareOneFetch(t *testing.T) {
+	rig := newMirrorRig(t)
+	together := func(target string, n int) []string {
+		var wg sync.WaitGroup
+		results := make([]string, n)
+		for i := range n {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				req, _ := http.NewRequest("GET", rig.mirror.URL+target, nil)
+				req.Header.Set("X-Forwarded-Proto", "https")
+				res, err := rig.client.Do(req)
+				if err != nil {
+					results[i] = err.Error()
+					return
+				}
+				body, _ := io.ReadAll(res.Body)
+				res.Body.Close()
+				results[i] = strconv.Itoa(res.StatusCode) + " " + string(body)
+			}()
+		}
+		wg.Wait()
+		return results
+	}
+
+	t.Run("a shared answer: ten misses, one request to the origin", func(t *testing.T) {
+		for _, got := range together("/slow", 10) {
+			if got != "200 slow /slow" {
+				t.Errorf("a visitor got %q", got)
+			}
+		}
+		if n := rig.originAsked("GET /slow"); n != 1 {
+			t.Errorf("the origin was asked %d times", n)
+		}
+	})
+
+	t.Run("a private answer is nobody else's: each waits, then asks for its own", func(t *testing.T) {
+		for _, got := range together("/slow-private", 5) {
+			if got != "200 slow /slow-private" {
+				t.Errorf("a visitor got %q", got)
+			}
+		}
+		if n := rig.originAsked("GET /slow-private"); n != 5 {
+			t.Errorf("the origin was asked %d times, want each visitor's own", n)
+		}
+	})
+
+	t.Run("an error is not handed to the waiters", func(t *testing.T) {
+		for _, got := range together("/slow-failing", 4) {
+			if !strings.HasPrefix(got, "503 ") {
+				t.Errorf("a visitor got %q", got)
+			}
+		}
+		if n := rig.originAsked("GET /slow-failing"); n != 4 {
+			t.Errorf("the origin was asked %d times, want each visitor's own", n)
+		}
+	})
+
+	t.Run("a wait is bounded", func(t *testing.T) {
+		rig.m.flightWait = 50 * time.Millisecond
+		defer func() { rig.m.flightWait = 2 * time.Second }()
+		rig.get("/never") // warm nothing; the next two race a slow fetch
+		started := time.Now()
+		together("/slow?bounded", 3)
+		if time.Since(started) > 2*time.Second {
+			t.Errorf("the waiters waited %s", time.Since(started))
 		}
 	})
 }

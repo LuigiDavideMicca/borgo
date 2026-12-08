@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 )
 
@@ -39,40 +40,92 @@ const (
 	mirrorKeyMin = internalKeyMinLen
 )
 
-// mirrorKeyFromEnv reads BORGO_MIRROR_KEY: "" when unset. Its value is never
-// part of a refusal.
+// mirrorKeyFromEnv reads BORGO_MIRROR_KEY, a mirror's own key: "" when
+// unset. Its value is never part of a refusal.
 func mirrorKeyFromEnv() (string, error) {
-	key := os.Getenv(mirrorKeyEnv)
+	return mirrorKeyValue(mirrorKeyEnv)
+}
+
+// mirrorKeyValue reads one key variable: at least mirrorKeyMin bytes, no
+// space or line break, refused by name and never by value
+func mirrorKeyValue(name string) (string, error) {
+	key := os.Getenv(name)
 	if key == "" {
 		return "", nil
 	}
 	if len(key) < mirrorKeyMin || strings.ContainsAny(key, "\r\n\x00 \t") {
-		return "", fmt.Errorf("borgo: %s must be at least %d bytes with no spaces or line breaks (openssl rand -base64 48; the value is not shown)", mirrorKeyEnv, mirrorKeyMin)
+		return "", fmt.Errorf("borgo: %s must be at least %d bytes with no spaces or line breaks (openssl rand -base64 48; the value is not shown)", name, mirrorKeyMin)
 	}
 	return key, nil
 }
 
-// mirrorTargetsFromEnv reads BORGO_MIRRORS, the mirrors a purge is sent to:
-// origins, comma separated, each https - or http to this machine alone, as a
-// purge template's url - since the key goes with every purge.
-func mirrorTargetsFromEnv(key string) ([]string, error) {
+// mirrorTarget is one mirror an origin knows: its name, where its purges go,
+// and its own key, which is how the origin tells its requests from anybody's
+type mirrorTarget struct {
+	name, url, key string
+}
+
+// a mirror's name: what its key variable is named after, and what the
+// origin's log says a request came through
+var mirrorNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_]{0,31}$`)
+
+// mirrorKeyVar is the variable that holds one mirror's key on the origin
+func mirrorKeyVar(name string) string {
+	return mirrorKeyEnv + "_" + strings.ToUpper(name)
+}
+
+// mirrorTargetsFromEnv reads BORGO_MIRRORS, the mirrors of this origin:
+// name=origin pairs, comma separated, each origin https - or http to this
+// machine alone, as a purge template's url - since its key goes with every
+// purge. Each mirror's key is in BORGO_MIRROR_KEY_<NAME>, never in the list,
+// so a list printed or logged holds no secret; revoking a mirror is taking
+// its entry out. Two mirrors with one key are refused: the origin could not
+// tell them apart. BORGO_MIRROR_KEY is a mirror's own key, and on an origin
+// it is refused rather than read as a key for every mirror.
+func mirrorTargetsFromEnv() ([]mirrorTarget, error) {
 	raw := os.Getenv(mirrorTargetsEnv)
+	if os.Getenv(mirrorOfEnv) == "" && os.Getenv(mirrorKeyEnv) != "" {
+		return nil, fmt.Errorf("borgo: %s is a mirror's own key, and this is not a mirror (%s is unset): on the origin each mirror has a key of its own, %s=mad=https://mad.example.com with %s", mirrorKeyEnv, mirrorOfEnv, mirrorTargetsEnv, mirrorKeyVar("mad"))
+	}
 	if raw == "" {
 		return nil, nil
 	}
-	if key == "" {
-		return nil, fmt.Errorf("borgo: %s names mirrors and %s is not set: a purge is sent with the key the mirrors were given", mirrorTargetsEnv, mirrorKeyEnv)
+	if err := envTextRefusal(mirrorTargetsEnv, raw); err != nil {
+		return nil, err
 	}
-	var out []string
+	var out []mirrorTarget
+	names := map[string]bool{}
+	keys := map[string]string{}
 	for _, part := range strings.Split(raw, ",") {
-		o, err := parseOrigin(mirrorTargetsEnv, strings.TrimSpace(part))
+		name, origin, ok := strings.Cut(strings.TrimSpace(part), "=")
+		name = strings.TrimSpace(name)
+		if !ok || !mirrorNameRe.MatchString(name) {
+			return nil, fmt.Errorf("borgo: %s: %q is not a mirror (want name=origin, mad=https://mad.example.com; a name of lowercase letters, digits and _)", mirrorTargetsEnv, strings.TrimSpace(part))
+		}
+		if names[name] {
+			return nil, fmt.Errorf("borgo: %s names the mirror %q twice", mirrorTargetsEnv, name)
+		}
+		names[name] = true
+		o, err := parseOrigin(mirrorTargetsEnv, strings.TrimSpace(origin))
 		if err != nil {
 			return nil, err
 		}
 		if !secureOrLoopback(o) {
 			return nil, fmt.Errorf("borgo: %s: %q is http to another machine: the key goes with every purge, so a mirror is reached over https (http to this machine alone)", mirrorTargetsEnv, o)
 		}
-		out = append(out, o)
+		keyVar := mirrorKeyVar(name)
+		key, err := mirrorKeyValue(keyVar)
+		if err != nil {
+			return nil, err
+		}
+		if key == "" {
+			return nil, fmt.Errorf("borgo: %s names the mirror %q and %s, its key, is not set (openssl rand -base64 48, and the same value as BORGO_MIRROR_KEY on that mirror)", mirrorTargetsEnv, name, keyVar)
+		}
+		if other, taken := keys[key]; taken {
+			return nil, fmt.Errorf("borgo: %s and %s are the same key: each mirror has its own, or the origin cannot tell which one asked, nor revoke one alone", mirrorKeyVar(other), keyVar)
+		}
+		keys[key] = name
+		out = append(out, mirrorTarget{name: name, url: o, key: key})
 	}
 	return out, nil
 }
@@ -93,6 +146,8 @@ func secureOrLoopback(origin string) bool {
 type mirrorFacts struct {
 	// "http" or "https"; "" when the mirror said nothing (its own probe)
 	proto string
+	// the mirror whose key the request carried, as BORGO_MIRRORS names it
+	name string
 }
 
 type mirrorFactsKey struct{}
@@ -113,12 +168,13 @@ var mirrorUnbelieved = []string{
 }
 
 // acceptMirrors is the outermost layer of the origin's public port. With no
-// key configured the mirror's names are deleted and nothing else changes.
-// With one, a request that presents the right key is a mirror's: the
-// visitor's address becomes the request's, its scheme the one schemeOf
-// answers. A request that presents a wrong key is refused - a mirror
-// misconfigured should be loud, and a guess should learn nothing.
-func acceptMirrors(key string, next http.Handler) http.Handler {
+// mirror configured the mirror's names are deleted and nothing else changes.
+// With some, a request that presents the key of one of them is that mirror's:
+// the visitor's address becomes the request's, its scheme the one schemeOf
+// answers, and the mirror's name is recorded. A request that presents no
+// listed key is refused - a mirror misconfigured or revoked should be loud,
+// and a guess should learn nothing.
+func acceptMirrors(mirrors []mirrorTarget, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		stated := r.Header.Get(mirrorKeyHeader)
 		client := r.Header.Get(mirrorClientHeader)
@@ -126,17 +182,25 @@ func acceptMirrors(key string, next http.Handler) http.Handler {
 		r.Header.Del(mirrorKeyHeader)
 		r.Header.Del(mirrorClientHeader)
 		r.Header.Del(mirrorProtoHeader)
-		if key == "" || (stated == "" && client == "" && proto == "") {
+		if len(mirrors) == 0 || (stated == "" && client == "" && proto == "") {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if stated == "" || !keysEqual(stated, key) {
-			log.Printf("borgo: refused %s %q from %s: it names a mirror without the key %s gives", r.Method, r.URL.Path, r.RemoteAddr, mirrorKeyEnv)
+		// every key is compared, whichever matched: how long the comparison
+		// took says nothing of which one, or of how many there are before it
+		name := ""
+		for _, m := range mirrors {
+			if keysEqual(stated, m.key) {
+				name = m.name
+			}
+		}
+		if stated == "" || name == "" {
+			log.Printf("borgo: refused %s %q from %s: it names a mirror without the key of one %s lists", r.Method, r.URL.Path, r.RemoteAddr, mirrorTargetsEnv)
 			w.Header().Set("Cache-Control", "no-store")
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		facts := &mirrorFacts{}
+		facts := &mirrorFacts{name: name}
 		switch proto {
 		case "":
 		case "http", "https":
@@ -174,21 +238,12 @@ func mirrorPurgeReaches(cdn, tagged bool) bool {
 	return mirrorsCovered.Load() && (!cdn || purgeReaches(tagged))
 }
 
-// mirrorPurgeGap is what an origin that takes mirrors is told at boot when
-// its invalidations do not reach them: "" when they do
-func mirrorPurgeGap(key string, cfg *purgeConfig, hook bool) string {
-	if key == "" || hook || (cfg != nil && len(cfg.mirrors) > 0) {
-		return ""
-	}
-	return "BORGO_MIRROR_KEY is set and BORGO_MIRRORS names no mirror: borgo.Revalidate and RevalidateTag do not reach the mirrors, which keep a page until its s-maxage, and a manual page is not given to them"
-}
-
 // mirrorPurgeBody is what a mirror is sent: the purge as OnPurge sees it
 type mirrorPurgeBody = Purge
 
 // mirrorPurgeRequests is one request per mirror for one purge, each carrying
-// the mirror key and not the cdn's secret
-func mirrorPurgeRequests(mirrors []string, key string, p Purge) []purgeRequest {
+// that mirror's own key and not the cdn's secret
+func mirrorPurgeRequests(mirrors []mirrorTarget, p Purge) []purgeRequest {
 	if len(mirrors) == 0 {
 		return nil
 	}
@@ -199,8 +254,8 @@ func mirrorPurgeRequests(mirrors []string, key string, p Purge) []purgeRequest {
 	out := make([]purgeRequest, 0, len(mirrors))
 	for _, m := range mirrors {
 		out = append(out, purgeRequest{
-			method: http.MethodPost, url: m + mirrorPurgePath, body: string(body),
-			headerName: mirrorKeyHeader, headerValue: key,
+			method: http.MethodPost, url: m.url + mirrorPurgePath, body: string(body),
+			headerName: mirrorKeyHeader, headerValue: m.key,
 		})
 	}
 	return out

@@ -762,9 +762,11 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	if err != nil {
 		return err
 	}
-	mirrorKey, err := mirrorKeyFromEnv()
-	if err != nil {
-		return err
+	// the mirrors this origin believes, each by its own key: the purge
+	// config read the same list, and refused it already if it was wrong
+	var mirrors []mirrorTarget
+	if purges != nil {
+		mirrors = purges.mirrors
 	}
 	if dev {
 		assetOrigin, cdn, purges = "", false, nil
@@ -781,9 +783,6 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 		// otherwise be a page that stays old there with nothing said
 		if gaps := purgeGaps(purges, registeredPurgeHook() != nil); cdn && gaps != "" {
 			log.Print("borgo: BORGO_CDN: " + gaps)
-		}
-		if gap := mirrorPurgeGap(mirrorKey, purges, registeredPurgeHook() != nil); gap != "" {
-			log.Print("borgo: " + gap)
 		}
 	}
 	// the page cache, production only like the asset index: dev rebuilds
@@ -844,7 +843,7 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 		cdn:         cdn,
 		assetOrigin: assetOrigin,
 		ownCSP:      security != nil && security.ownCSP,
-		mirrorKey:   mirrorKey,
+		mirrors:     mirrors,
 	}, renderer, key, renderTimeout)
 	internal.Handler = internalHandler(key, app, api, pokes)
 	defer armStreamShutdown(public)()

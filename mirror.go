@@ -103,7 +103,7 @@ func mirrorConfigFromEnv() (*mirrorConfig, error) {
 		return nil, err
 	}
 	if cfg.key == "" {
-		return nil, fmt.Errorf("borgo: %s is set and %s is not: the origin believes a mirror by the key both are given (openssl rand -base64 48)", mirrorOfEnv, mirrorKeyEnv)
+		return nil, fmt.Errorf("borgo: %s is set and %s is not: the origin believes this mirror by its own key, the value of BORGO_MIRROR_KEY_<NAME> there (openssl rand -base64 48)", mirrorOfEnv, mirrorKeyEnv)
 	}
 	site := os.Getenv(mirrorSiteEnv)
 	if site == "" {
@@ -176,6 +176,11 @@ type mirror struct {
 	purged  atomic.Int64
 	// one refresh in the background per copy
 	refreshing sync.Map
+	// one fetch from the origin per address on a miss: mirrorFlight
+	flightsMu sync.Mutex
+	flights   map[string]chan struct{}
+	// how long a miss waits on the fetch of another before making its own
+	flightWait time.Duration
 	probe      *renderProbe
 	// the purge endpoint is answered on the public port
 	purgeOnPublic bool
@@ -211,6 +216,10 @@ func newMirror(cfg *mirrorConfig, cache *mirrorCache, trusted []*net.IPNet, coun
 		metrics: counters,
 		counts:  map[string]*atomic.Int64{},
 		now:     time.Now,
+		flights: map[string]chan struct{}{},
+		// the origin's own deadline for headers: past it the fetch being
+		// waited on has failed in all likelihood, or is a long body
+		flightWait: cfg.timeout,
 		client: &http.Client{
 			Transport: transport,
 			// the key goes to the configured origin and nowhere else
@@ -370,8 +379,68 @@ func (m *mirror) serve(w http.ResponseWriter, r *http.Request) {
 	for _, h := range []string{"If-None-Match", "If-Modified-Since", "If-Match", "If-Unmodified-Since", "If-Range"} {
 		r.Header.Del(h)
 	}
+	// concurrent misses of one address share one fetch: the first goes to
+	// the origin, the others wait for it and are answered from the copy it
+	// left. Nothing else of the first one's answer is handed to them: an
+	// answer the store refused, an error, a fetch that took too long, and
+	// each goes to the origin itself, as if it had been alone
+	flight := key + " " + mirrorCodings(r.Header.Get("Accept-Encoding"))
+	if done, lead := m.joinFlight(flight, r.Method == http.MethodGet); !lead && done != nil {
+		select {
+		case <-done:
+			if e := m.cache.lookup(key, r.Header.Get("Accept-Encoding")); e != nil && m.now().Sub(e.stored) < e.life.fresh {
+				if m.serveCopy(w, r, e, mirrorHit) {
+					return
+				}
+			}
+		case <-time.After(m.flightWait):
+		case <-r.Context().Done():
+			return
+		}
+	} else if lead {
+		defer m.endFlight(flight, done)
+	}
 	m.count(r, mirrorMiss)
 	m.proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), mirrorFillKey{}, fill)))
+}
+
+// mirrorCodings is the codings of the store a client takes, as one word: two
+// clients of one word are answered by the same copy
+func mirrorCodings(acceptEncoding string) string {
+	var b strings.Builder
+	for _, enc := range []string{"br", "gzip"} {
+		if mirrorAccepts(acceptEncoding, enc) {
+			b.WriteString(enc + ";")
+		}
+	}
+	return b.String()
+}
+
+// joinFlight is a miss asking whether another is already fetching the same
+// address: done is that fetch's end and lead false; or, with none and a GET,
+// which can fill the store, a new fetch it leads. A HEAD with none to wait
+// for neither leads nor waits.
+func (m *mirror) joinFlight(flight string, mayLead bool) (done chan struct{}, lead bool) {
+	m.flightsMu.Lock()
+	defer m.flightsMu.Unlock()
+	if done, ok := m.flights[flight]; ok {
+		return done, false
+	}
+	if !mayLead {
+		return nil, false
+	}
+	done = make(chan struct{})
+	m.flights[flight] = done
+	return done, true
+}
+
+// endFlight is the end of a fetch, after its answer has been copied to the
+// visitor and so into the store
+func (m *mirror) endFlight(flight string, done chan struct{}) {
+	m.flightsMu.Lock()
+	delete(m.flights, flight)
+	m.flightsMu.Unlock()
+	close(done)
 }
 
 // mayUseStore: whether a request may be answered from the store, or fill it

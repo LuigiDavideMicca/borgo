@@ -282,8 +282,8 @@ type frontOptions struct {
 	assetOrigin string
 	// the csp is borgo's own policy, not BORGO_CSP's
 	ownCSP bool
-	// BORGO_MIRROR_KEY: the key a mirror's request presents; "" for none
-	mirrorKey string
+	// BORGO_MIRRORS: the mirrors whose requests are believed, each by its key
+	mirrors []mirrorTarget
 }
 
 // front is the public handler: the api and the files in-process, the rest
@@ -696,7 +696,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 	}
 	// a mirror's statement about the visitor is read before anything reads
 	// the visitor: the id, the access log, the country
-	return acceptMirrors(opts.mirrorKey, observeRequests(opts.metrics, opts.dev, watch, opts.security.middleware(progressDeadlines(h))))
+	return acceptMirrors(opts.mirrors, observeRequests(opts.metrics, opts.dev, watch, opts.security.middleware(progressDeadlines(h))))
 }
 
 // proxyBufferSize is the size ReverseProxy allocates when it has no pool, so
