@@ -26,6 +26,10 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 `BORGO_ASSET_ORIGIN` changes the default CSP to name the origin, and the client entry, stylesheet, fonts and `<Image>` files to load from it. A `BORGO_CSP` of your own is not rewritten: write `{asset-origin}` where the origin belongs, or the page loads no script.
 
+### A mirror: a second front near the visitors, off unless set
+
+1.4 adds [a mirror](mirror.md), provisional: `borgo mirror` with `BORGO_MIRROR_OF` on a second server, `BORGO_MIRROR_KEY` and `BORGO_MIRRORS` on the origin. An origin with neither set answers as it did, except that three request headers no client should send - `X-Borgo-Mirror-Key`, `X-Borgo-Mirror-Client` and `X-Borgo-Mirror-Proto` - are now deleted before the app reads them. With `BORGO_MIRROR_KEY` set, a request naming any of them with a wrong key is refused `403`, and a mirror's request is given the edge decision of `BORGO_CDN` whether `BORGO_CDN` is on or not; a visitor asking the origin directly is not.
+
 ## 1.3
 
 A minor under the [stability policy](api-stability.md). It adds [package `jobs`](jobs.md), a background job queue on Postgres, provisional, which changes nothing for an app that does not import it, and [the visitor's country](middleware-and-authorization.md#the-visitors-country), which is `""` everywhere until a source is configured, and [`BORGO_NOINDEX`](recipes.md#a-staging-copy-of-the-app) for a copy search engines are not to list, which does nothing unset; and [`borgo font`](fonts.md#downloading-a-font), a command that downloads a font into the app when you run it - a build still fetches nothing. It raises the three floors, which every machine and image that builds an app has to meet; three things a deployment can notice without asking for it, eight a build can, and one `borgo dev` does differently:
