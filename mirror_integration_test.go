@@ -73,6 +73,15 @@ func newMirrorRig(t *testing.T) *mirrorRig {
 	own.HandleFunc("GET /slow", slow("public, s-maxage=60", 200))
 	own.HandleFunc("GET /slow-private", slow("private, no-store", 200))
 	own.HandleFunc("GET /slow-failing", slow("no-store", 503))
+	// the first request hangs, the next ones are answered at once
+	var hung atomic.Int32
+	own.HandleFunc("GET /first-hangs", func(w http.ResponseWriter, r *http.Request) {
+		if hung.Add(1) == 1 {
+			time.Sleep(2 * time.Second)
+		}
+		w.Header().Set("Cache-Control", "public, s-maxage=60")
+		io.WriteString(w, "answered")
+	})
 	own.Handle("/", front)
 	rig.origin = httptest.NewServer(acceptMirrors(testMirrors, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rig.mu.Lock()
@@ -92,7 +101,7 @@ func newMirrorRig(t *testing.T) *mirrorRig {
 	originURL, _ := url.Parse(rig.origin.URL)
 	cfg := &mirrorConfig{origin: originURL, siteHost: "www.example.com", siteScheme: "https", key: testMirrorKey,
 		memMax: 1 << 20, diskMax: 1 << 20, staleIfError: time.Hour, timeout: 2 * time.Second}
-	cache, err := newMirrorCache(t.TempDir(), cfg.memMax, cfg.diskMax, t.Logf)
+	cache, err := newMirrorCache(t.TempDir(), cfg.memMax, cfg.diskMax, cfg.key, t.Logf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -411,13 +420,85 @@ func TestMissesTogetherShareOneFetch(t *testing.T) {
 	})
 
 	t.Run("a wait is bounded", func(t *testing.T) {
-		rig.m.flightWait = 50 * time.Millisecond
+		rig.m.flightWait = 100 * time.Millisecond
 		defer func() { rig.m.flightWait = 2 * time.Second }()
-		rig.get("/never") // warm nothing; the next two race a slow fetch
+		leader := make(chan struct{})
+		go func() {
+			defer close(leader)
+			req, _ := http.NewRequest("GET", rig.mirror.URL+"/first-hangs", nil)
+			req.Header.Set("X-Forwarded-Proto", "https")
+			if res, err := rig.client.Do(req); err == nil {
+				io.Copy(io.Discard, res.Body)
+				res.Body.Close()
+			}
+		}()
+		defer func() { <-leader }()
+		time.Sleep(200 * time.Millisecond) // the hanging fetch leads
 		started := time.Now()
-		together("/slow?bounded", 3)
-		if time.Since(started) > 2*time.Second {
-			t.Errorf("the waiters waited %s", time.Since(started))
+		res, body := rig.get("/first-hangs")
+		if res.StatusCode != 200 || body != "answered" || time.Since(started) > time.Second {
+			t.Errorf("the waiter got %d %q after %s", res.StatusCode, body, time.Since(started))
 		}
 	})
+}
+
+func TestOnlyARequestWithoutCookiesFillsTheStore(t *testing.T) {
+	rig := newMirrorRig(t)
+	for range 2 {
+		res, _ := rig.get("/assets/app-1.js", "Cookie", "theme=dark")
+		if state(res) == mirrorHit {
+			t.Fatal("a visitor with cookies was answered from a copy nobody kept")
+		}
+	}
+	if n := rig.originAsked("GET /assets/app-1.js"); n != 2 {
+		t.Fatalf("the origin was asked %d times", n)
+	}
+	rig.get("/assets/app-1.js")
+	if res, _ := rig.get("/assets/app-1.js", "Cookie", "theme=dark"); state(res) != mirrorHit {
+		t.Errorf("a visitor with cookies is not answered from a copy a cookieless one filled: %s", state(res))
+	}
+}
+
+func TestAFillPastItsPlacesOrItsMemoryIsNotKept(t *testing.T) {
+	rig := newMirrorRig(t)
+	for range mirrorFillsMax {
+		rig.m.fills <- struct{}{}
+	}
+	rig.get("/assets/app-1.js")
+	if res, _ := rig.get("/assets/app-1.js"); state(res) == mirrorHit {
+		t.Error("kept with every fill's place taken")
+	}
+	for range mirrorFillsMax {
+		<-rig.m.fills
+	}
+	rig.m.buffered.Store(rig.m.bufferMax)
+	rig.get("/assets/app-1.js")
+	if res, _ := rig.get("/assets/app-1.js"); state(res) == mirrorHit {
+		t.Error("kept past the memory all fills may hold")
+	}
+	rig.m.buffered.Store(0)
+	rig.get("/assets/app-1.js")
+	if res, _ := rig.get("/assets/app-1.js"); state(res) != mirrorHit {
+		t.Errorf("not kept once there was room: %s", state(res))
+	}
+	if rig.m.buffered.Load() != 0 {
+		t.Errorf("%d bytes still charged after the fills ended", rig.m.buffered.Load())
+	}
+}
+
+func TestAMirrorOfAMirrorIsRefusedAtBoot(t *testing.T) {
+	rig := newMirrorRig(t)
+	if err := rig.m.originIsNotAMirror(); err != nil {
+		t.Fatalf("a real origin refused: %v", err)
+	}
+	u, _ := url.Parse(rig.mirror.URL)
+	second := newMirror(&mirrorConfig{origin: u, siteHost: "www.example.com", siteScheme: "https", key: testMirrorKey, timeout: time.Second, memMax: 1 << 20}, rig.m.cache, nil, nil)
+	if err := second.originIsNotAMirror(); err == nil || !strings.Contains(err.Error(), mirrorOfEnv) {
+		t.Errorf("a mirror of a mirror: %v", err)
+	}
+	down, _ := url.Parse("http://127.0.0.1:1")
+	third := newMirror(&mirrorConfig{origin: down, siteHost: "www.example.com", siteScheme: "https", key: testMirrorKey, timeout: time.Second, memMax: 1 << 20}, rig.m.cache, nil, nil)
+	if err := third.originIsNotAMirror(); err != nil {
+		t.Errorf("an origin down at boot is refused: %v", err)
+	}
 }

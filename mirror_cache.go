@@ -4,15 +4,19 @@ import (
 	"bufio"
 	"bytes"
 	"container/list"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -227,26 +231,42 @@ func mirrorStoredHeader(h http.Header) http.Header {
 type mirrorEntry struct {
 	// the key and the coding: one copy per coding of one address
 	id string
-	// the method, the path and the query, as mirrorKey wrote them
+	// the method, the path and the query, as the mirror wrote them
 	key string
 	// the path and the query, for a purge: pathMatchesKey reads it
-	target   string
+	target string
+	// the path alone, which the variants of one address are counted under
+	path     string
 	encoding string
 	header   http.Header
 	tags     []string
 	stored   time.Time
 	life     mirrorLife
 	size     int64
+	// what the copy costs besides its body: its metadata and the bookkeeping
+	// around it, charged to memory always and to the disk with its file
+	overhead int64
+	// the bytes its file takes, magic, metadata and seal included
+	fileSize int64
 	// nil: on disk only, at offset in file
 	body   []byte
 	file   string
 	offset int64
 	elem   *list.Element
+	// when a visitor was last answered with it, for the variants of a path
+	used time.Time
 }
 
 // the moment the copy stops serving even while the origin is down
 func (e *mirrorEntry) end() time.Time {
 	return e.stored.Add(e.life.fresh + max(e.life.swr, e.life.sie))
+}
+
+func (e *mirrorEntry) memCost() int64 {
+	if e.body != nil {
+		return e.overhead + e.size
+	}
+	return e.overhead
 }
 
 // open is the body of a copy: from memory, or the file it was written to.
@@ -274,37 +294,81 @@ func (c *mirrorCache) open(e *mirrorEntry) (io.ReadCloser, error) {
 	}{io.LimitReader(f, size), f}, nil
 }
 
+// a purge, remembered for a while: a fetch that began before it must not
+// put back what it dropped
+type mirrorPurgeMark struct {
+	gen   uint64
+	match func(target string, tags []string) bool
+}
+
 type mirrorCache struct {
 	mu      sync.Mutex
 	entries map[string]*mirrorEntry
 	// front: the most recently used
 	lru *list.List
-	// bytes of bodies held in memory, and the budget for them
+	// the copies of each path, its query variants and codings
+	paths map[string]map[*mirrorEntry]bool
+	// bytes held in memory, bodies and overhead, and the budget for them
 	memBytes, memMax int64
-	// bytes of bodies on disk, and the budget; dir "" keeps nothing on disk
+	// bytes of files on disk, and the budget; dir "" keeps nothing on disk
 	diskBytes, diskMax int64
 	dir                string
 	// the largest body kept in memory when it is on disk too
 	memEntryMax int64
-	now         func() time.Time
-	logf        func(format string, args ...any)
+	// the seal of a file: an hmac under a key derived from the mirror's
+	seal []byte
+	// counts the purges; a fetch notes it when it begins
+	gen    uint64
+	purges []mirrorPurgeMark
+	// files to remove once the lock is let go
+	doomed []string
+	// copies held at most: mirrorEntriesMax
+	entriesMax int
+	now        func() time.Time
+	logf       func(format string, args ...any)
 }
 
 const (
 	mirrorFileSuffix = ".entry"
-	mirrorFileMagic  = "borgo-mirror 1\n"
+	mirrorFileMagic  = "borgo-mirror 2\n"
 	// a metadata line longer than this is not one the mirror wrote
 	mirrorMetaMax = 256 << 10
+	// what each copy is charged besides its metadata
+	mirrorEntryOverhead = 1 << 10
+	// copies held at most, whatever their size
+	mirrorEntriesMax = 1 << 16
+	// copies of one path at most, its query variants and codings together:
+	// a flood of ?x=1, ?x=2... pushes out the path's own variants and no
+	// other path's copies
+	mirrorVariantsMax = 64
+	// purges remembered for the fetches in flight
+	mirrorPurgeMarksMax = 1024
+	mirrorSealSize      = sha256.Size
 )
 
-func newMirrorCache(dir string, memMax, diskMax int64, logf func(string, ...any)) (*mirrorCache, error) {
+// mirrorFileName is the shape of the files the mirror writes, and the only
+// files it removes
+var mirrorFileName = regexp.MustCompile(`^[0-9a-f]{24}-[0-9a-f]{12}\.entry$`)
+
+// mirrorSealKey derives the key the files are sealed with from the mirror's
+// own, so the file seal and the origin's key are never the same secret
+func mirrorSealKey(key string) []byte {
+	mac := hmac.New(sha256.New, []byte(key))
+	mac.Write([]byte("borgo mirror cache seal v1"))
+	return mac.Sum(nil)
+}
+
+func newMirrorCache(dir string, memMax, diskMax int64, key string, logf func(string, ...any)) (*mirrorCache, error) {
 	c := &mirrorCache{
 		entries:     map[string]*mirrorEntry{},
 		lru:         list.New(),
+		paths:       map[string]map[*mirrorEntry]bool{},
 		memMax:      memMax,
 		diskMax:     diskMax,
 		dir:         dir,
 		memEntryMax: 1 << 20,
+		entriesMax:  mirrorEntriesMax,
+		seal:        mirrorSealKey(key),
 		now:         time.Now,
 		logf:        logf,
 	}
@@ -312,18 +376,65 @@ func newMirrorCache(dir string, memMax, diskMax int64, logf func(string, ...any)
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return nil, err
 		}
+		if err := tightenMirrorDir(dir, logf); err != nil {
+			return nil, err
+		}
+		c.mu.Lock()
 		c.load()
+		c.unlock()
 	}
 	return c, nil
 }
 
+// tightenMirrorDir makes the directory the owner's alone where the mode
+// says who may read it: the copies are public pages, and their seal is what
+// a planted file would need. Windows keeps its own ACLs, which docs/mirror.md
+// says to set.
+func tightenMirrorDir(dir string, logf func(string, ...any)) error {
+	info, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%s is not a directory", dir)
+	}
+	if runtime.GOOS == "windows" || info.Mode().Perm()&0o077 == 0 {
+		return nil
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return fmt.Errorf("%s is open to others (%v) and could not be made the owner's alone: %w", dir, info.Mode().Perm(), err)
+	}
+	logf("borgo: mirror: %s was open to others (%v), now 0700", dir, info.Mode().Perm())
+	return nil
+}
+
+// unlock lets the lock go and removes the files of the copies dropped under it
+func (c *mirrorCache) unlock() {
+	files := c.doomed
+	c.doomed = nil
+	c.mu.Unlock()
+	for _, f := range files {
+		// a reader that has it open keeps reading on unix; on windows the
+		// remove fails and the file is swept at the next boot
+		os.Remove(f)
+	}
+}
+
 func mirrorID(key, encoding string) string { return key + "\x00" + encoding }
+
+// generation is the count of purges so far: a fetch notes it when it begins
+// and hands it to put
+func (c *mirrorCache) generation() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.gen
+}
 
 // lookup is the copy of key a client taking acceptEncoding can be given:
 // brotli, then gzip, then none. Marked as used.
 func (c *mirrorCache) lookup(key, acceptEncoding string) *mirrorEntry {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.unlock()
 	for _, enc := range []string{"br", "gzip", ""} {
 		e := c.entries[mirrorID(key, enc)]
 		if e == nil || !mirrorAccepts(acceptEncoding, enc) {
@@ -334,64 +445,133 @@ func (c *mirrorCache) lookup(key, acceptEncoding string) *mirrorEntry {
 			continue
 		}
 		c.lru.MoveToFront(e.elem)
+		e.used = c.now()
 		return e
 	}
 	return nil
 }
 
-// put keeps a copy, replacing the one of the same key and coding.
-func (c *mirrorCache) put(e *mirrorEntry, body []byte) {
+// put keeps a copy, replacing the one of the same key and coding. since is
+// the generation its fetch began at: a purge since then that names the copy
+// means the copy may be what the purge meant to drop, and it is not kept.
+func (c *mirrorCache) put(e *mirrorEntry, body []byte, since uint64) {
+	if !validTarget(e.target) || e.key != http.MethodGet+" "+e.target {
+		return
+	}
 	e.id = mirrorID(e.key, e.encoding)
+	e.path, _, _ = strings.Cut(e.target, "?")
 	e.size = int64(len(body))
+	e.used = c.now()
+	meta, err := json.Marshal(e.meta())
+	if err != nil || len(meta) > mirrorMetaMax {
+		return
+	}
+	e.overhead = int64(len(meta)) + mirrorEntryOverhead
+	if e.overhead+e.size > c.memMax && c.dir == "" {
+		return
+	}
 	if c.dir != "" {
-		if e.size > c.diskMax {
+		if int64(len(mirrorFileMagic)+len(meta)+1+mirrorSealSize)+e.size > c.diskMax {
 			return
 		}
-		file, offset, err := c.write(e, body)
+		if !c.stillValid(e, since) {
+			return
+		}
+		file, offset, err := c.write(meta, body)
 		if err != nil {
 			c.logf("borgo: mirror could not write a copy to %s: %v", c.dir, err)
 			return
 		}
 		e.file, e.offset = file, offset
+		e.fileSize = offset + e.size + mirrorSealSize
 		if e.size <= c.memEntryMax {
 			e.body = body
 		}
 	} else {
-		if e.size > c.memMax {
-			return
-		}
 		e.body = body
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.unlock()
+	if !c.stillValidLocked(e, since) {
+		if e.file != "" {
+			c.doomed = append(c.doomed, e.file)
+		}
+		return
+	}
 	if old := c.entries[e.id]; old != nil {
 		c.removeLocked(old)
 	}
+	c.makeRoomForVariantLocked(e.path)
 	c.entries[e.id] = e
 	e.elem = c.lru.PushFront(e)
-	if e.body != nil {
-		c.memBytes += e.size
+	if c.paths[e.path] == nil {
+		c.paths[e.path] = map[*mirrorEntry]bool{}
 	}
-	if e.file != "" {
-		c.diskBytes += e.size
-	}
+	c.paths[e.path][e] = true
+	c.memBytes += e.memCost()
+	c.diskBytes += e.fileSize
 	c.trimLocked()
 }
 
-// trimLocked brings both budgets back under their bound, least recently
-// used first: a copy on disk loses its memory first, a copy in memory alone
-// goes whole.
+// validTarget is a path and a query the mirror may ask its origin for: a
+// target that does not start with one slash would make origin+target name
+// another host - "@evil.example/x" - and the key would go there
+func validTarget(target string) bool {
+	return strings.HasPrefix(target, "/") && !strings.HasPrefix(target, "//") && !strings.ContainsAny(target, "\\\r\n\x00#")
+}
+
+func (c *mirrorCache) stillValid(e *mirrorEntry, since uint64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.stillValidLocked(e, since)
+}
+
+func (c *mirrorCache) stillValidLocked(e *mirrorEntry, since uint64) bool {
+	if c.gen == since {
+		return true
+	}
+	if len(c.purges) == 0 || c.purges[0].gen > since+1 {
+		// purges since then were forgotten: none can be ruled out
+		return false
+	}
+	for _, p := range c.purges {
+		if p.gen > since && p.match(e.target, e.tags) {
+			return false
+		}
+	}
+	return true
+}
+
+// makeRoomForVariantLocked takes out the least recently used copy of a path
+// that already holds as many as it may
+func (c *mirrorCache) makeRoomForVariantLocked(path string) {
+	set := c.paths[path]
+	if len(set) < mirrorVariantsMax {
+		return
+	}
+	var oldest *mirrorEntry
+	for e := range set {
+		if oldest == nil || e.used.Before(oldest.used) {
+			oldest = e
+		}
+	}
+	c.removeLocked(oldest)
+}
+
+// trimLocked brings the budgets and the count back under their bound, least
+// recently used first: a copy on disk loses its body in memory first, any
+// other goes whole.
 func (c *mirrorCache) trimLocked() {
-	for el := c.lru.Back(); el != nil && (c.memBytes > c.memMax || c.diskBytes > c.diskMax); {
+	for el := c.lru.Back(); el != nil && (c.memBytes > c.memMax || c.diskBytes > c.diskMax || len(c.entries) > c.entriesMax); {
 		prev := el.Prev()
 		e := el.Value.(*mirrorEntry)
 		switch {
-		case c.diskBytes > c.diskMax && e.file != "":
+		case c.diskBytes > c.diskMax || len(c.entries) > c.entriesMax:
 			c.removeLocked(e)
-		case c.memBytes > c.memMax && e.body != nil && e.file != "":
+		case e.body != nil && e.file != "":
 			c.memBytes -= e.size
 			e.body = nil
-		case c.memBytes > c.memMax && e.body != nil:
+		default:
 			c.removeLocked(e)
 		}
 		el = prev
@@ -404,43 +584,44 @@ func (c *mirrorCache) removeLocked(e *mirrorEntry) {
 	}
 	delete(c.entries, e.id)
 	c.lru.Remove(e.elem)
-	if e.body != nil {
-		c.memBytes -= e.size
+	if set := c.paths[e.path]; set != nil {
+		delete(set, e)
+		if len(set) == 0 {
+			delete(c.paths, e.path)
+		}
 	}
+	c.memBytes -= e.memCost()
+	c.diskBytes -= e.fileSize
 	if e.file != "" {
-		c.diskBytes -= e.size
-		// a reader that has it open keeps reading on unix; on windows the
-		// remove fails and the file is swept at the next boot
-		os.Remove(e.file)
+		c.doomed = append(c.doomed, e.file)
 	}
 }
 
 // remove drops a copy, if it is still the one kept
 func (c *mirrorCache) remove(e *mirrorEntry) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.unlock()
 	c.removeLocked(e)
 }
 
-// purge drops what one invalidation of the origin names, by the origin's own
-// rule: a path with its query variants (pathMatchesKey, as the origin's page
-// cache reads Revalidate), a prefix with its base path, a tag in the spelling
-// the origin wrote on the copy. "all" empties the store.
-func (c *mirrorCache) purge(kind, value string) int {
-	var match func(e *mirrorEntry) bool
+// mirrorPurgeMatch is what one invalidation of the origin names, by the
+// origin's own rule: a path with its query variants (pathMatchesKey, as the
+// origin's page cache reads Revalidate), a prefix with its base path, a tag
+// in the spelling the origin wrote on the copy. "all" is everything.
+func mirrorPurgeMatch(kind, value string) func(target string, tags []string) bool {
 	switch kind {
 	case purgeKindPath:
 		p := revalidatePath(value)
-		match = func(e *mirrorEntry) bool { return pathMatchesKey(p, e.target) }
+		return func(target string, _ []string) bool { return pathMatchesKey(p, target) }
 	case purgeKindPrefix:
 		// the value is the prefix as Revalidate spelled it, without its star:
 		// "/blog/" of "/blog/*", which names /blog itself too
 		p := value + "*"
-		match = func(e *mirrorEntry) bool { return pathMatchesKey(p, e.target) }
+		return func(target string, _ []string) bool { return pathMatchesKey(p, target) }
 	case purgeKindTag:
 		tag := edgeTag(normalizeTag(value))
-		match = func(e *mirrorEntry) bool {
-			for _, t := range e.tags {
+		return func(_ string, tags []string) bool {
+			for _, t := range tags {
 				if t == tag {
 					return true
 				}
@@ -448,15 +629,28 @@ func (c *mirrorCache) purge(kind, value string) int {
 			return false
 		}
 	case "all":
-		match = func(*mirrorEntry) bool { return true }
-	default:
+		return func(string, []string) bool { return true }
+	}
+	return nil
+}
+
+// purge drops what one invalidation names, and remembers it for the fetches
+// that began before it. The files go after the lock does.
+func (c *mirrorCache) purge(kind, value string) int {
+	match := mirrorPurgeMatch(kind, value)
+	if match == nil {
 		return 0
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.unlock()
+	c.gen++
+	c.purges = append(c.purges, mirrorPurgeMark{gen: c.gen, match: match})
+	if len(c.purges) > mirrorPurgeMarksMax {
+		c.purges = c.purges[len(c.purges)-mirrorPurgeMarksMax:]
+	}
 	n := 0
 	for _, e := range c.entries {
-		if match(e) {
+		if match(e.target, e.tags) {
 			c.removeLocked(e)
 			n++
 		}
@@ -486,22 +680,22 @@ type mirrorMeta struct {
 	Size     int64       `json:"size"`
 }
 
-// write puts a copy in a file of its own, under a new name each time so a
-// reader of the previous copy is never handed half of this one: written
-// aside, then renamed into place.
-func (c *mirrorCache) write(e *mirrorEntry, body []byte) (string, int64, error) {
-	meta, err := json.Marshal(mirrorMeta{
+func (e *mirrorEntry) meta() mirrorMeta {
+	return mirrorMeta{
 		Key: e.key, Target: e.target, Encoding: e.encoding, Header: e.header, Tags: e.tags,
 		Stored: e.stored.UnixNano(), Fresh: int64(e.life.fresh), SWR: int64(e.life.swr), SIE: int64(e.life.sie),
-		Size: int64(len(body)),
-	})
-	if err != nil {
-		return "", 0, err
+		Size: e.size,
 	}
-	if len(meta) > mirrorMetaMax {
-		return "", 0, errors.New("the headers are too large to keep")
-	}
-	sum := sha256.Sum256([]byte(mirrorID(e.key, e.encoding)))
+}
+
+// write puts a copy in a file of its own, under a new name each time so a
+// reader of the previous copy is never handed half of this one: written
+// aside, synced, then renamed into place. The file ends with an hmac of the
+// metadata and the body, which load checks before it believes either.
+func (c *mirrorCache) write(meta, body []byte) (string, int64, error) {
+	var m mirrorMeta
+	json.Unmarshal(meta, &m)
+	sum := sha256.Sum256([]byte(mirrorID(m.Key, m.Encoding)))
 	var nonce [6]byte
 	rand.Read(nonce[:])
 	name := filepath.Join(c.dir, hex.EncodeToString(sum[:12])+"-"+hex.EncodeToString(nonce[:])+mirrorFileSuffix)
@@ -509,15 +703,26 @@ func (c *mirrorCache) write(e *mirrorEntry, body []byte) (string, int64, error) 
 	if err != nil {
 		return "", 0, err
 	}
+	mac := hmac.New(sha256.New, c.seal)
+	mac.Write(meta)
+	mac.Write([]byte{'\n'})
+	mac.Write(body)
 	w := bufio.NewWriter(tmp)
 	w.WriteString(mirrorFileMagic)
 	w.Write(meta)
 	w.WriteByte('\n')
 	w.Write(body)
-	if err := w.Flush(); err != nil {
+	w.Write(mac.Sum(nil))
+	fail := func(err error) (string, int64, error) {
 		tmp.Close()
 		os.Remove(tmp.Name())
 		return "", 0, err
+	}
+	if err := w.Flush(); err != nil {
+		return fail(err)
+	}
+	if err := tmp.Sync(); err != nil {
+		return fail(err)
 	}
 	if err := tmp.Close(); err != nil {
 		os.Remove(tmp.Name())
@@ -530,10 +735,14 @@ func (c *mirrorCache) write(e *mirrorEntry, body []byte) (string, int64, error) 
 	return name, int64(len(mirrorFileMagic) + len(meta) + 1), nil
 }
 
-// load reads back what an earlier run kept: every file whose shape is the
-// mirror's own and whose copy has not ended. Anything else in the directory
-// that the mirror wrote - a file half written, a copy ended, an older copy
-// of the same address - is removed; a file of another shape is left alone.
+// mirrorTempName is the shape of a file os.CreateTemp left half written
+var mirrorTempName = regexp.MustCompile(`^\.write-[0-9]+$`)
+
+// load reads back what an earlier run kept, under the lock: every file of
+// the mirror's own name whose seal holds, whose answer the store would still
+// keep and whose copy has not ended. A file of the mirror's name that fails
+// any of that, a file half written, an older copy of the same address, are
+// removed; a file of any other name is left alone.
 func (c *mirrorCache) load() {
 	names, err := os.ReadDir(c.dir)
 	if err != nil {
@@ -544,14 +753,17 @@ func (c *mirrorCache) load() {
 	kept := 0
 	for _, d := range names {
 		name := filepath.Join(c.dir, d.Name())
-		if strings.HasPrefix(d.Name(), ".write-") {
+		if d.IsDir() {
+			continue
+		}
+		if mirrorTempName.MatchString(d.Name()) {
 			os.Remove(name)
 			continue
 		}
-		if d.IsDir() || !strings.HasSuffix(d.Name(), mirrorFileSuffix) {
+		if !mirrorFileName.MatchString(d.Name()) {
 			continue
 		}
-		e, ok := readMirrorFile(name)
+		e, ok := c.readFile(name)
 		if !ok || !now.Before(e.end()) {
 			os.Remove(name)
 			continue
@@ -565,8 +777,19 @@ func (c *mirrorCache) load() {
 		}
 		c.entries[e.id] = e
 		e.elem = c.lru.PushBack(e)
-		c.diskBytes += e.size
+		if c.paths[e.path] == nil {
+			c.paths[e.path] = map[*mirrorEntry]bool{}
+		}
+		c.paths[e.path][e] = true
+		c.memBytes += e.memCost()
+		c.diskBytes += e.fileSize
 		kept++
+	}
+	// a path over its variants, read back from a run with another bound
+	for path, set := range c.paths {
+		for len(set) > mirrorVariantsMax {
+			c.makeRoomForVariantLocked(path)
+		}
 	}
 	c.trimLocked()
 	if kept > 0 {
@@ -574,7 +797,9 @@ func (c *mirrorCache) load() {
 	}
 }
 
-func readMirrorFile(name string) (*mirrorEntry, bool) {
+// readFile is one file read back, or false: its seal checked over the whole
+// of it, its target a path of the origin, its headers ones the store keeps
+func (c *mirrorCache) readFile(name string) (*mirrorEntry, bool) {
 	f, err := os.Open(name)
 	if err != nil {
 		return nil, false
@@ -584,12 +809,12 @@ func readMirrorFile(name string) (*mirrorEntry, bool) {
 	if err != nil {
 		return nil, false
 	}
-	r := bufio.NewReaderSize(io.LimitReader(f, int64(len(mirrorFileMagic))+mirrorMetaMax+1), 64<<10)
+	r := bufio.NewReaderSize(f, 64<<10)
 	magic := make([]byte, len(mirrorFileMagic))
 	if _, err := io.ReadFull(r, magic); err != nil || string(magic) != mirrorFileMagic {
 		return nil, false
 	}
-	line, err := r.ReadBytes('\n')
+	line, err := readLineMax(r, mirrorMetaMax+1)
 	if err != nil {
 		return nil, false
 	}
@@ -598,20 +823,57 @@ func readMirrorFile(name string) (*mirrorEntry, bool) {
 		return nil, false
 	}
 	offset := int64(len(mirrorFileMagic) + len(line))
-	if m.Size < 0 || info.Size() != offset+m.Size {
+	if m.Size < 0 || info.Size() != offset+m.Size+mirrorSealSize {
 		return nil, false
 	}
-	if _, ok := mirrorEncoding(http.Header{"Content-Encoding": {m.Encoding}}); !ok && m.Encoding != "" {
+	mac := hmac.New(sha256.New, c.seal)
+	mac.Write(line)
+	if _, err := io.CopyN(mac, r, m.Size); err != nil {
 		return nil, false
 	}
+	seal := make([]byte, mirrorSealSize)
+	if _, err := io.ReadFull(r, seal); err != nil || !hmac.Equal(seal, mac.Sum(nil)) {
+		return nil, false
+	}
+	if !validTarget(m.Target) || m.Key != http.MethodGet+" "+m.Target {
+		return nil, false
+	}
+	header := m.Header
+	if header == nil {
+		header = http.Header{}
+	}
+	if enc, ok := mirrorEncoding(header); !ok || enc != m.Encoding {
+		return nil, false
+	}
+	// what the store would not keep from the origin it does not keep from a file
+	if _, ok := mirrorStorable(http.StatusOK, header, time.Duration(m.SIE)); !ok {
+		return nil, false
+	}
+	path, _, _ := strings.Cut(m.Target, "?")
 	e := &mirrorEntry{
-		id: mirrorID(m.Key, m.Encoding), key: m.Key, target: m.Target, encoding: m.Encoding,
-		header: m.Header, tags: m.Tags, stored: time.Unix(0, m.Stored),
+		id: mirrorID(m.Key, m.Encoding), key: m.Key, target: m.Target, path: path, encoding: m.Encoding,
+		header: header, tags: m.Tags, stored: time.Unix(0, m.Stored),
 		life: mirrorLife{fresh: time.Duration(m.Fresh), swr: time.Duration(m.SWR), sie: time.Duration(m.SIE)},
-		size: m.Size, file: name, offset: offset,
-	}
-	if e.header == nil {
-		e.header = http.Header{}
+		size: m.Size, file: name, offset: offset, overhead: int64(len(line)) + mirrorEntryOverhead,
+		fileSize: info.Size(), used: time.Unix(0, m.Stored),
 	}
 	return e, true
+}
+
+// readLineMax reads up to and with a newline, refusing a line longer than max
+func readLineMax(r *bufio.Reader, max int) ([]byte, error) {
+	var line []byte
+	for {
+		chunk, err := r.ReadSlice('\n')
+		line = append(line, chunk...)
+		if len(line) > max {
+			return nil, errors.New("line too long")
+		}
+		if err == nil {
+			return line, nil
+		}
+		if err != bufio.ErrBufferFull {
+			return nil, err
+		}
+	}
 }

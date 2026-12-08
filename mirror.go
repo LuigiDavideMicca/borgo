@@ -54,8 +54,15 @@ const (
 	mirrorMemoryDefault       = 64 << 20
 	mirrorDiskDefault         = 1 << 30
 	mirrorStaleIfErrorDefault = time.Hour
-	// the largest answer kept; a larger one is forwarded and not kept
+	// the largest answer kept; a larger one is forwarded and not kept. Never
+	// more than a quarter of the memory budget either: a fill is held in
+	// memory until it has been read whole
 	mirrorEntryMax = 32 << 20
+	// fills to the store at once; past it a miss is forwarded and not kept
+	mirrorFillsMax = 64
+	// refreshes in the background at once; past it a stale copy waits for
+	// the next request to be refreshed
+	mirrorRefreshesMax = 8
 	// the largest purge body a mirror reads
 	mirrorPurgeBodyMax = 4 << 10
 	// how long a refresh in the background may take, body included
@@ -185,6 +192,16 @@ type mirror struct {
 	// the purge endpoint is answered on the public port
 	purgeOnPublic bool
 	now           func() time.Time
+	// the fills and refreshes in flight, and the bytes all fills hold in
+	// memory until their answers have been read whole
+	fills, refreshes chan struct{}
+	buffered         atomic.Int64
+	bufferMax        int64
+	// the largest answer one fill may hold
+	entryLimit int64
+	// refused purges since the last line that said so, and when that was
+	purgeRefusals   atomic.Int64
+	purgeRefusalLog atomic.Int64
 }
 
 // mirrorFill is what a request that may use the store carries to the proxy
@@ -192,6 +209,11 @@ type mirrorFill struct {
 	key, target string
 	// a copy past its window, served if the origin cannot answer
 	stale *mirrorEntry
+	// the answer may be kept: a GET with no cookie, holding a fill's place
+	store bool
+	// the store's purge count when the fetch began: a purge since then that
+	// names the answer keeps it out
+	since uint64
 }
 
 type mirrorFillKey struct{}
@@ -210,13 +232,17 @@ func newMirror(cfg *mirrorConfig, cache *mirrorCache, trusted []*net.IPNet, coun
 	// what the origin compressed is kept compressed, and handed on as it is
 	transport.DisableCompression = true
 	m := &mirror{
-		cfg:     cfg,
-		cache:   cache,
-		trusted: trusted,
-		metrics: counters,
-		counts:  map[string]*atomic.Int64{},
-		now:     time.Now,
-		flights: map[string]chan struct{}{},
+		cfg:        cfg,
+		cache:      cache,
+		trusted:    trusted,
+		metrics:    counters,
+		counts:     map[string]*atomic.Int64{},
+		now:        time.Now,
+		flights:    map[string]chan struct{}{},
+		fills:      make(chan struct{}, mirrorFillsMax),
+		refreshes:  make(chan struct{}, mirrorRefreshesMax),
+		bufferMax:  max(cfg.memMax/2, 1<<20),
+		entryLimit: min(mirrorEntryMax, max(cfg.memMax/4, 1)),
 		// the origin's own deadline for headers: past it the fetch being
 		// waited on has failed in all likelihood, or is a long body
 		flightWait: cfg.timeout,
@@ -357,7 +383,7 @@ func (m *mirror) serve(w http.ResponseWriter, r *http.Request) {
 		target += "?" + r.URL.RawQuery
 	}
 	key := http.MethodGet + " " + target
-	fill := &mirrorFill{key: key, target: target}
+	fill := &mirrorFill{key: key, target: target, since: m.cache.generation()}
 	if e := m.cache.lookup(key, r.Header.Get("Accept-Encoding")); e != nil {
 		age := m.now().Sub(e.stored)
 		switch {
@@ -384,8 +410,15 @@ func (m *mirror) serve(w http.ResponseWriter, r *http.Request) {
 	// left. Nothing else of the first one's answer is handed to them: an
 	// answer the store refused, an error, a fetch that took too long, and
 	// each goes to the origin itself, as if it had been alone
+	//
+	// Only a request that carries no cookie fills the store: whatever it is
+	// answered is what anybody would be. A visitor with cookies is answered
+	// from copies alone, and forwarded with them otherwise - an /api route
+	// marked borgo.Cache that read the session would make their answer
+	// everybody's. Authorization never reaches here (mayUseStore)
+	canFill := r.Method == http.MethodGet && r.Header.Get("Cookie") == ""
 	flight := key + " " + mirrorCodings(r.Header.Get("Accept-Encoding"))
-	if done, lead := m.joinFlight(flight, r.Method == http.MethodGet); !lead && done != nil {
+	if done, lead := m.joinFlight(flight, canFill); !lead && done != nil {
 		select {
 		case <-done:
 			if e := m.cache.lookup(key, r.Header.Get("Accept-Encoding")); e != nil && m.now().Sub(e.stored) < e.life.fresh {
@@ -399,6 +432,14 @@ func (m *mirror) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	} else if lead {
 		defer m.endFlight(flight, done)
+	}
+	if canFill {
+		select {
+		case m.fills <- struct{}{}:
+			fill.store = true
+			defer func() { <-m.fills }()
+		default:
+		}
 	}
 	m.count(r, mirrorMiss)
 	m.proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), mirrorFillKey{}, fill)))
@@ -454,6 +495,11 @@ func (m *mirror) mayUseStore(r *http.Request) bool {
 	if r.URL.Query().Has("__borgo") || needsCsrfToken(r) {
 		return false
 	}
+	// one spelling of /api too, which the front leaves as written: //api/x is
+	// a second key for /api/x that a purge of /api/x would not reach
+	if canonicalPath(r.URL.EscapedPath()) != r.URL.EscapedPath() || !validTarget(r.URL.EscapedPath()) {
+		return false
+	}
 	return schemeOf(r, peerTrusted(r.RemoteAddr, m.trusted)) == m.cfg.siteScheme
 }
 
@@ -488,13 +534,15 @@ func (m *mirror) modifyResponse(res *http.Response) error {
 	}
 	life, ok := mirrorStorable(res.StatusCode, res.Header, m.cfg.staleIfError)
 	encoding, _ := mirrorEncoding(res.Header)
-	if ok && res.Request.Method == http.MethodGet && res.ContentLength <= mirrorEntryMax {
+	if ok && fill.store && res.Request.Method == http.MethodGet && res.ContentLength <= m.entryLimit {
 		e := &mirrorEntry{
 			key: fill.key, target: fill.target, encoding: encoding,
 			header: mirrorStoredHeader(res.Header), tags: mirrorTags(res.Header),
 			stored: m.now(), life: life,
 		}
-		res.Body = &mirrorTee{ReadCloser: res.Body, limit: mirrorEntryMax, done: func(body []byte) { m.cache.put(e, body) }}
+		since := fill.since
+		res.Body = &mirrorTee{ReadCloser: res.Body, limit: m.entryLimit, budget: &m.buffered, budgetMax: m.bufferMax,
+			done: func(body []byte) { m.cache.put(e, body, since) }}
 	} else if !ok && res.StatusCode < 500 && fill.stale != nil {
 		// the origin no longer shares what was kept: the copy goes
 		m.cache.remove(fill.stale)
@@ -608,11 +656,22 @@ func etagMatches(header, etag string) bool {
 // once per copy at a time, with the visitor's address but none of their
 // cookies, asking for the coding the copy was kept in.
 func (m *mirror) refresh(e *mirrorEntry, r *http.Request) {
+	if !validTarget(e.target) {
+		return
+	}
 	if _, busy := m.refreshing.LoadOrStore(e.id, struct{}{}); busy {
 		return
 	}
+	select {
+	case m.refreshes <- struct{}{}:
+	default:
+		m.refreshing.Delete(e.id)
+		return
+	}
 	client := clientAddress(r, m.trusted)
+	since := m.cache.generation()
 	go func() {
+		defer func() { <-m.refreshes }()
 		defer m.refreshing.Delete(e.id)
 		ctx, cancel := context.WithTimeout(context.Background(), mirrorRefreshTimeout)
 		defer cancel()
@@ -642,45 +701,76 @@ func (m *mirror) refresh(e *mirrorEntry, r *http.Request) {
 			m.cache.remove(e)
 			return
 		}
-		body, err := io.ReadAll(io.LimitReader(res.Body, mirrorEntryMax+1))
-		if err != nil || len(body) > mirrorEntryMax {
+		if res.ContentLength > m.entryLimit {
+			return
+		}
+		tee := &mirrorTee{ReadCloser: res.Body, limit: m.entryLimit, budget: &m.buffered, budgetMax: m.bufferMax}
+		var body []byte
+		tee.done = func(b []byte) { body = b }
+		if _, err := io.Copy(io.Discard, tee); err != nil || body == nil {
+			tee.Close()
 			return
 		}
 		m.cache.put(&mirrorEntry{
 			key: e.key, target: e.target, encoding: encoding,
 			header: mirrorStoredHeader(res.Header), tags: mirrorTags(res.Header),
 			stored: m.now(), life: life,
-		}, body)
+		}, body, since)
 	}()
 }
 
 // mirrorTee keeps what it reads, up to limit, and hands it over when the
-// body has been read to its end; a body cut short, or longer than the
-// limit, is not kept.
+// body has been read to its end; a body cut short, longer than the limit,
+// or past what all fills together may hold in memory, is not kept. What it
+// holds is charged to budget until it is handed over or given up.
 type mirrorTee struct {
 	io.ReadCloser
-	buf   bytes.Buffer
-	limit int64
-	over  bool
-	done  func([]byte)
-	ended bool
+	buf       bytes.Buffer
+	limit     int64
+	budget    *atomic.Int64
+	budgetMax int64
+	held      int64
+	over      bool
+	done      func([]byte)
+	ended     bool
 }
 
 func (t *mirrorTee) Read(p []byte) (int, error) {
 	n, err := t.ReadCloser.Read(p)
 	if n > 0 && !t.over {
-		if int64(t.buf.Len()+n) > t.limit {
-			t.over = true
-			t.buf = bytes.Buffer{}
-		} else {
+		switch {
+		case int64(t.buf.Len()+n) > t.limit:
+			t.giveUp()
+		case t.budget != nil && t.budget.Add(int64(n)) > t.budgetMax:
+			t.budget.Add(-int64(n))
+			t.giveUp()
+		default:
+			t.held += int64(n)
 			t.buf.Write(p[:n])
 		}
 	}
 	if err == io.EOF && !t.over && !t.ended {
 		t.ended = true
-		t.done(bytes.Clone(t.buf.Bytes()))
+		body := bytes.Clone(t.buf.Bytes())
+		t.giveUp()
+		t.done(body)
 	}
 	return n, err
+}
+
+// giveUp lets go of what was held
+func (t *mirrorTee) giveUp() {
+	t.over = true
+	t.buf = bytes.Buffer{}
+	if t.budget != nil && t.held > 0 {
+		t.budget.Add(-t.held)
+	}
+	t.held = 0
+}
+
+func (t *mirrorTee) Close() error {
+	t.giveUp()
+	return t.ReadCloser.Close()
 }
 
 // --- the mirror's own endpoints ------------------------------------------------
@@ -748,7 +838,7 @@ func (m *mirror) renderMetrics() string {
 func (m *mirror) servePurge(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !keysEqual(r.Header.Get(mirrorKeyHeader), m.cfg.key) {
-		log.Printf("borgo: mirror refused a purge from %s: missing or wrong %s", clientAddress(r, m.trusted), mirrorKeyHeader)
+		m.purgeRefused(clientAddress(r, m.trusted))
 		http.NotFound(w, r)
 		return
 	}
@@ -778,6 +868,20 @@ func (m *mirror) servePurge(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(map[string]int{"purged": n})
 }
 
+// purgeRefused says a purge without the key was refused: one line in ten
+// seconds at most, with how many since the last, so a flood is not a flood
+// of the log too
+func (m *mirror) purgeRefused(from string) {
+	n := m.purgeRefusals.Add(1)
+	now := m.now().Unix()
+	last := m.purgeRefusalLog.Load()
+	if now-last < 10 || !m.purgeRefusalLog.CompareAndSwap(last, now) {
+		return
+	}
+	m.purgeRefusals.Add(-n)
+	log.Printf("borgo: mirror refused %d %s without the right %s, the last from %s", n, plural(int(n), "purge", "purges"), mirrorKeyHeader, from)
+}
+
 // purgeHandler is the listener of BORGO_MIRROR_PURGE_ADDR: the purge
 // endpoint and nothing else
 func (m *mirror) purgeHandler() http.Handler {
@@ -788,6 +892,32 @@ func (m *mirror) purgeHandler() http.Handler {
 		}
 		m.servePurge(w, r)
 	})
+}
+
+// originIsNotAMirror asks the origin's /healthz once, with the key: a mirror
+// answers a request carrying its key 508, and so does this one. An origin
+// that cannot be reached at boot is not refused - the mirror serves its
+// copies and its error page until it can - and the request guard stays.
+func (m *mirror) originIsNotAMirror() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.cfg.origin.String()+"/healthz", nil)
+	if err != nil {
+		return nil
+	}
+	req.Host = m.cfg.siteHost
+	req.Header.Set(mirrorKeyHeader, m.cfg.key)
+	res, err := m.client.Do(req)
+	if err != nil {
+		log.Printf("borgo: mirror: the origin %s did not answer at boot (%v); serving what can be served", m.cfg.origin, err)
+		return nil
+	}
+	io.Copy(io.Discard, io.LimitReader(res.Body, 4<<10))
+	res.Body.Close()
+	if res.StatusCode == http.StatusLoopDetected {
+		return fmt.Errorf("borgo: %s=%s answers as a mirror: it must name the origin, by a name that never resolves to a mirror", mirrorOfEnv, m.cfg.origin)
+	}
+	return nil
 }
 
 // --- the run ---------------------------------------------------------------
@@ -821,7 +951,7 @@ func serveMirror(ctx context.Context, onShutdown func(), cfg *mirrorConfig, grac
 		return err
 	}
 	publicTimeouts(public)
-	cache, err := newMirrorCache(cfg.dir, cfg.memMax, cfg.diskMax, log.Printf)
+	cache, err := newMirrorCache(cfg.dir, cfg.memMax, cfg.diskMax, cfg.key, log.Printf)
 	if err != nil {
 		return fmt.Errorf("borgo: %s: %w", mirrorCacheDirEnv, err)
 	}
@@ -836,6 +966,12 @@ func serveMirror(ctx context.Context, onShutdown func(), cfg *mirrorConfig, grac
 		counters = newMetrics(startTime)
 	}
 	m := newMirror(cfg, cache, trusted, counters)
+	// a mirror of a mirror would ask itself, or ask another that forwards
+	// nothing: said at boot when the origin can be reached, and refused
+	if err := m.originIsNotAMirror(); err != nil {
+		publicLn.Close()
+		return err
+	}
 	if cfg.purgeAddr != "" {
 		if purgeLn, err = net.Listen("tcp", cfg.purgeAddr); err != nil {
 			publicLn.Close()

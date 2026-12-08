@@ -1,14 +1,20 @@
 package borgo
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -115,7 +121,7 @@ func TestMirrorAcceptsCodings(t *testing.T) {
 
 func testMirrorCache(t *testing.T, dir string, memMax, diskMax int64) (*mirrorCache, *time.Time) {
 	t.Helper()
-	c, err := newMirrorCache(dir, memMax, diskMax, t.Logf)
+	c, err := newMirrorCache(dir, memMax, diskMax, testMirrorKey, t.Logf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,14 +130,30 @@ func testMirrorCache(t *testing.T, dir string, memMax, diskMax int64) (*mirrorCa
 	return c, &clock
 }
 
-func putCopy(c *mirrorCache, target, encoding string, body string, tags ...string) *mirrorEntry {
-	e := &mirrorEntry{
-		key: "GET " + target, target: target, encoding: encoding,
-		header: http.Header{"Content-Type": {"text/html"}}, tags: tags,
+func copyOf(c *mirrorCache, target, encoding string, tags ...string) *mirrorEntry {
+	header := http.Header{"Content-Type": {"text/html"}, "Cache-Control": {"public, max-age=0, s-maxage=60"}}
+	if encoding != "" {
+		header.Set("Content-Encoding", encoding)
+	}
+	return &mirrorEntry{
+		key: "GET " + target, target: target, encoding: encoding, header: header, tags: tags,
 		stored: c.now(), life: mirrorLife{fresh: time.Minute, swr: time.Minute, sie: time.Hour},
 	}
-	c.put(e, []byte(body))
+}
+
+func putCopy(c *mirrorCache, target, encoding string, body string, tags ...string) *mirrorEntry {
+	e := copyOf(c, target, encoding, tags...)
+	c.put(e, []byte(body), c.generation())
 	return e
+}
+
+// costOf is what one copy of this body is charged in memory
+func costOf(t *testing.T, body string) int64 {
+	t.Helper()
+	c, _ := testMirrorCache(t, "", 1<<20, 0)
+	putCopy(c, "/probe", "", body)
+	_, mem, _ := c.stats()
+	return mem
 }
 
 func TestMirrorCacheChoosesACodingTheClientTakes(t *testing.T) {
@@ -166,23 +188,91 @@ func TestMirrorCacheEndsACopyPastItsLastWindow(t *testing.T) {
 }
 
 func TestMirrorCacheStaysInsideItsMemory(t *testing.T) {
-	c, _ := testMirrorCache(t, "", 10, 0)
-	putCopy(c, "/a", "", "aaaa")
-	putCopy(c, "/b", "", "bbbb")
+	body := strings.Repeat("a", 1500)
+	cost := costOf(t, body)
+	if cost < 1500+mirrorEntryOverhead {
+		t.Fatalf("a copy is charged %d, less than its body and its overhead", cost)
+	}
+	budget := cost*2 + cost/2
+	c, clock := testMirrorCache(t, "", budget, 0)
+	putCopy(c, "/a", "", body)
+	putCopy(c, "/b", "", body)
+	*clock = clock.Add(time.Second)
 	c.lookup("GET /a", "") // /a is the more recent now
-	putCopy(c, "/c", "", "cccc")
+	putCopy(c, "/c", "", body)
 	if c.lookup("GET /b", "") != nil {
 		t.Error("the least recently used copy is still kept")
 	}
 	if c.lookup("GET /a", "") == nil || c.lookup("GET /c", "") == nil {
 		t.Error("a recent copy was dropped")
 	}
-	putCopy(c, "/big", "", strings.Repeat("x", 11))
+	putCopy(c, "/big", "", strings.Repeat("x", int(budget)))
 	if c.lookup("GET /big", "") != nil {
 		t.Error("a copy larger than the whole budget is kept")
 	}
-	if _, mem, _ := c.stats(); mem > 10 {
-		t.Errorf("%d bytes in memory, the budget is 10", mem)
+	if _, mem, _ := c.stats(); mem > budget {
+		t.Errorf("%d bytes in memory, the budget is %d", mem, budget)
+	}
+}
+
+func TestMirrorCacheChargesEveryCopyItsOverheadAndCountsThem(t *testing.T) {
+	c, _ := testMirrorCache(t, "", 64<<10, 0)
+	for i := range 200 {
+		putCopy(c, "/p"+strconv.Itoa(i), "", "")
+	}
+	n, mem, _ := c.stats()
+	if mem > 64<<10 || int64(n) > (64<<10)/mirrorEntryOverhead {
+		t.Errorf("%d empty copies in %d bytes: the overhead is not charged", n, mem)
+	}
+	c, _ = testMirrorCache(t, "", 1<<30, 0)
+	c.entriesMax = 10
+	for i := range 30 {
+		putCopy(c, "/p"+strconv.Itoa(i), "", "x")
+	}
+	if n, _, _ := c.stats(); n != 10 {
+		t.Errorf("%d copies past a cap of 10", n)
+	}
+}
+
+func TestQueryVariantsOfOnePathPushOutOnlyThatPath(t *testing.T) {
+	c, clock := testMirrorCache(t, "", 1<<30, 0)
+	putCopy(c, "/other", "", "kept")
+	for i := range mirrorVariantsMax + 10 {
+		*clock = clock.Add(time.Millisecond)
+		putCopy(c, "/x?wash="+strconv.Itoa(i), "", "v")
+	}
+	if c.lookup("GET /other", "") == nil {
+		t.Error("a flood of one path's variants pushed out another path")
+	}
+	if len(c.paths["/x"]) != mirrorVariantsMax {
+		t.Errorf("%d variants of /x kept, the cap is %d", len(c.paths["/x"]), mirrorVariantsMax)
+	}
+	if c.lookup("GET /x?wash="+strconv.Itoa(mirrorVariantsMax+9), "") == nil || c.lookup("GET /x?wash=0", "") != nil {
+		t.Error("not the least recently used variant that went")
+	}
+}
+
+func TestAFetchThatBeganBeforeAPurgeDoesNotPutBackWhatItNamed(t *testing.T) {
+	c, _ := testMirrorCache(t, "", 1<<20, 0)
+	before := c.generation()
+	c.purge(purgeKindTag, "posts")
+	c.put(copyOf(c, "/news", "", "posts"), []byte("old"), before)
+	if c.lookup("GET /news", "") != nil {
+		t.Error("a copy fetched before its tag was purged was kept")
+	}
+	c.put(copyOf(c, "/about", ""), []byte("other"), before)
+	if c.lookup("GET /about", "") == nil {
+		t.Error("a purge of another tag kept out a copy it does not name")
+	}
+	c.put(copyOf(c, "/news", "", "posts"), []byte("new"), c.generation())
+	if c.lookup("GET /news", "") == nil {
+		t.Error("a copy fetched after the purge was not kept")
+	}
+	c.purges = c.purges[:0] // forgotten: nothing can be ruled out
+	c.gen++
+	c.put(copyOf(c, "/about2", ""), []byte("x"), before)
+	if c.lookup("GET /about2", "") != nil {
+		t.Error("a copy older than every purge remembered was kept")
 	}
 }
 
@@ -190,12 +280,12 @@ func TestMirrorCacheSurvivesARestartOnDisk(t *testing.T) {
 	dir := t.TempDir()
 	c, clock := testMirrorCache(t, dir, 1<<20, 1<<20)
 	putCopy(c, "/news", "gzip", "zipped body", "posts")
-	putCopy(c, "/gone", "", "old")
 	os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("the operator's"), 0o600)
-	os.WriteFile(filepath.Join(dir, "deadbeef-000000000000.entry"), []byte("not a copy"), 0o600)
+	os.WriteFile(filepath.Join(dir, "deadbeef.entry"), []byte("another tool's"), 0o600)
+	os.WriteFile(filepath.Join(dir, "0123456789abcdef01234567-0123456789ab.entry"), []byte("not a copy"), 0o600)
 
 	*clock = clock.Add(30 * time.Second)
-	again, err := newMirrorCache(dir, 1<<20, 1<<20, t.Logf)
+	again, err := newMirrorCache(dir, 1<<20, 1<<20, testMirrorKey, t.Logf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,22 +303,110 @@ func TestMirrorCacheSurvivesARestartOnDisk(t *testing.T) {
 		t.Errorf("body %q %v", got, err)
 	}
 	body.Close()
-	if _, err := os.Stat(filepath.Join(dir, "notes.txt")); err != nil {
-		t.Error("a file the mirror did not write was removed")
+	for _, name := range []string{"notes.txt", "deadbeef.entry"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Errorf("%s, not of the mirror's name, was removed", name)
+		}
 	}
-	if _, err := os.Stat(filepath.Join(dir, "deadbeef-000000000000.entry")); err == nil {
-		t.Error("a broken copy is still on disk")
+	if _, err := os.Stat(filepath.Join(dir, "0123456789abcdef01234567-0123456789ab.entry")); err == nil {
+		t.Error("a broken file of the mirror's name is still on disk")
+	}
+}
+
+func TestAFileWhoseSealDoesNotHoldIsNotBelieved(t *testing.T) {
+	sealed := func(t *testing.T) (string, string) {
+		dir := t.TempDir()
+		c, _ := testMirrorCache(t, dir, 1<<20, 1<<20)
+		e := putCopy(c, "/news", "", "the page")
+		return dir, e.file
+	}
+	reload := func(t *testing.T, dir, key string) *mirrorCache {
+		c, err := newMirrorCache(dir, 1<<20, 1<<20, key, t.Logf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	t.Run("a byte of the body changed", func(t *testing.T) {
+		dir, file := sealed(t)
+		raw, _ := os.ReadFile(file)
+		i := strings.Index(string(raw), "the page")
+		raw[i] = 'T'
+		os.WriteFile(file, raw, 0o600)
+		if n, _, _ := reload(t, dir, testMirrorKey).stats(); n != 0 {
+			t.Error("a changed body was read back")
+		}
+		if _, err := os.Stat(file); err == nil {
+			t.Error("the file was left on disk")
+		}
+	})
+	t.Run("sealed under another key", func(t *testing.T) {
+		dir, _ := sealed(t)
+		if n, _, _ := reload(t, dir, otherMirrorKey).stats(); n != 0 {
+			t.Error("a file of another key was read back")
+		}
+	})
+	t.Run("a target that names another host, sealed with the right key", func(t *testing.T) {
+		dir := t.TempDir()
+		c, _ := testMirrorCache(t, dir, 1<<20, 1<<20)
+		for _, target := range []string{"@evil.example/x", "//evil.example/x", "evil"} {
+			e := copyOf(c, target, "")
+			e.size = 1
+			meta, _ := json.Marshal(e.meta())
+			if _, _, err := c.write(meta, []byte("x")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if n, _, _ := reload(t, dir, testMirrorKey).stats(); n != 0 {
+			t.Errorf("%d copies with a target that is not a path were read back", n)
+		}
+		c.put(copyOf(c, "@evil.example/x", ""), []byte("x"), c.generation())
+		if n, _, _ := c.stats(); n != 0 {
+			t.Error("put kept a target that is not a path")
+		}
+	})
+	t.Run("headers the store would not keep", func(t *testing.T) {
+		dir := t.TempDir()
+		c, _ := testMirrorCache(t, dir, 1<<20, 1<<20)
+		e := copyOf(c, "/news", "")
+		e.header.Set("Cache-Control", "private")
+		e.size = 1
+		meta, _ := json.Marshal(e.meta())
+		c.write(meta, []byte("x"))
+		if n, _, _ := reload(t, dir, testMirrorKey).stats(); n != 0 {
+			t.Error("a private answer was read back")
+		}
+	})
+}
+
+func TestTheCacheDirectoryIsTheOwnersAlone(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("windows keeps ACLs, which docs/mirror.md says to set")
+	}
+	dir := filepath.Join(t.TempDir(), "cache")
+	os.MkdirAll(dir, 0o755)
+	os.Chmod(dir, 0o755)
+	if _, err := newMirrorCache(dir, 1<<20, 1<<20, testMirrorKey, t.Logf); err != nil {
+		t.Fatal(err)
+	}
+	info, _ := os.Stat(dir)
+	if info.Mode().Perm() != 0o700 {
+		t.Errorf("mode %v", info.Mode().Perm())
 	}
 }
 
 func TestMirrorCacheStaysInsideItsDisk(t *testing.T) {
-	c, _ := testMirrorCache(t, t.TempDir(), 1<<20, 10)
-	putCopy(c, "/a", "", "aaaaaa")
-	putCopy(c, "/b", "", "bbbbbb")
+	dir := t.TempDir()
+	c, _ := testMirrorCache(t, dir, 1<<20, 1<<20)
+	putCopy(c, "/probe", "", strings.Repeat("a", 600))
+	_, _, one := c.stats()
+	c, _ = testMirrorCache(t, t.TempDir(), 1<<20, one+one/2)
+	putCopy(c, "/a", "", strings.Repeat("a", 600))
+	putCopy(c, "/b", "", strings.Repeat("b", 600))
 	if c.lookup("GET /a", "") != nil {
 		t.Error("the disk budget was not kept")
 	}
-	if _, _, disk := c.stats(); disk > 10 {
+	if _, _, disk := c.stats(); disk > one+one/2 {
 		t.Errorf("%d bytes on disk", disk)
 	}
 }
@@ -624,5 +802,70 @@ func TestAMirrorIsNeverGivenAPageWhoseLanguageACookieChooses(t *testing.T) {
 	}
 	if e := edgeFor(&isrPolicy{seconds: 60}, false, false, "", true, forMirror); e == nil {
 		t.Error("a page of one language is not shared with a mirror")
+	}
+}
+
+func TestTheApiInAnotherSpellingIsNotAKey(t *testing.T) {
+	c, _ := testMirrorCache(t, "", 1<<20, 0)
+	m := newMirror(&mirrorConfig{key: testMirrorKey, siteHost: "www.example.com", siteScheme: "http", timeout: time.Second, memMax: 1 << 20}, c, nil, nil)
+	for target, want := range map[string]bool{"/api/x": true, "//api/x": false, "/api//x": false, "/api/./x": false} {
+		r := httptest.NewRequest("GET", "http://www.example.com"+target, nil)
+		if got := m.mayUseStore(r); got != want {
+			t.Errorf("%s: may use the store %v, want %v", target, got, want)
+		}
+	}
+}
+
+func TestATeeGivesBackWhatItHeld(t *testing.T) {
+	var budget atomic.Int64
+	kept := false
+	tee := &mirrorTee{ReadCloser: io.NopCloser(strings.NewReader(strings.Repeat("x", 100))), limit: 1 << 20, budget: &budget, budgetMax: 50, done: func([]byte) { kept = true }}
+	io.Copy(io.Discard, tee)
+	if kept || budget.Load() != 0 {
+		t.Errorf("past the budget: kept %v, %d still charged", kept, budget.Load())
+	}
+	tee = &mirrorTee{ReadCloser: io.NopCloser(strings.NewReader(strings.Repeat("x", 100))), limit: 1 << 20, budget: &budget, budgetMax: 1000, done: func([]byte) { kept = true }}
+	buf := make([]byte, 10)
+	tee.Read(buf)
+	if budget.Load() != 10 {
+		t.Errorf("%d charged while reading", budget.Load())
+	}
+	tee.Close()
+	if kept || budget.Load() != 0 {
+		t.Errorf("a body closed half read: kept %v, %d still charged", kept, budget.Load())
+	}
+}
+
+func TestRefreshesInTheBackgroundAreBounded(t *testing.T) {
+	c, _ := testMirrorCache(t, "", 1<<20, 0)
+	m := newMirror(&mirrorConfig{key: testMirrorKey, siteHost: "www.example.com", siteScheme: "http", timeout: time.Second, memMax: 1 << 20}, c, nil, nil)
+	m.cfg.origin, _ = url.Parse("http://127.0.0.1:1")
+	for range mirrorRefreshesMax {
+		m.refreshes <- struct{}{}
+	}
+	e := putCopy(c, "/news", "", "x")
+	m.refresh(e, httptest.NewRequest("GET", "/news", nil))
+	if _, busy := m.refreshing.Load(e.id); busy {
+		t.Error("a refresh past the bound was started, or left marked as running")
+	}
+}
+
+func TestARefusedPurgeIsSaidOnceInAWhile(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	c, clock := testMirrorCache(t, "", 1<<20, 0)
+	m := newMirror(&mirrorConfig{key: testMirrorKey, siteHost: "www.example.com", siteScheme: "http", timeout: time.Second, memMax: 1 << 20}, c, nil, nil)
+	m.now = c.now
+	for range 100 {
+		m.purgeRefused("203.0.113.9")
+	}
+	*clock = clock.Add(11 * time.Second)
+	m.purgeRefused("203.0.113.9")
+	if lines := strings.Count(buf.String(), "refused"); lines != 2 {
+		t.Errorf("%d lines for 101 refusals:\n%s", lines, buf.String())
+	}
+	if !strings.Contains(buf.String(), "refused 100 purges") || strings.Contains(buf.String(), testMirrorKey) {
+		t.Errorf("%s", buf.String())
 	}
 }
