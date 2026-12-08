@@ -32,6 +32,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildAssetIndex, serveIndexed, type AssetInfo } from "../src/compress";
+import { createContext, createElement, useContext } from "react";
+import { renderToString } from "react-dom/server";
+import { Island } from "../src/index";
+import { registerCsrf, registerIslands } from "../src/internal";
 import type { PageModule, Route } from "../src/router";
 import { createSecurity, prepareShell, renderPage, type RenderPageOptions } from "../src/util";
 
@@ -215,8 +219,23 @@ describe("golden: ssr document", () => {
   });
 
   test("a zero-js page with islands", async () => {
-    const r = route({ hydrate: false }, { islands: true });
-    assertGolden("ssr-islands.txt", await snapshot(await render(opts(false), r)));
+    // the islands entry is for a page whose render drew an <Island>: the tree
+    // is rendered by react for real, and the document is the same stand-in body
+    registerCsrf({ createElement, createContext, useContext });
+    registerIslands({ Toggle: () => createElement("button", null, "theme") }, createElement);
+    const drawn: RenderPageOptions = {
+      ...opts(false),
+      compose: () => createElement(Island, { name: "Toggle" }),
+      renderToStream: async (element, init) => {
+        renderToString(element as never);
+        return chunks(...REACT_BODY(init.nonce));
+      },
+    };
+    try {
+      assertGolden("ssr-islands.txt", await snapshot(await render(drawn, route({ hydrate: false }))));
+    } finally {
+      registerCsrf(null);
+    }
   });
 
   test("a hydrated dev page", async () => {

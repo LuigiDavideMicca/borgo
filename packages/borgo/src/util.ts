@@ -9,7 +9,7 @@ import { CSRF_FIELD, csrfCookieValue } from "./index";
 import { CSRF_COOKIE } from "./internal";
 import { localizeHead, type I18nPayload } from "./i18n";
 import { createTranslator, type Translate } from "./messages";
-import { withCsrf, withI18n } from "./internal";
+import { withCsrf, withI18n, withIslandWatch } from "./internal";
 import {
   NOT_FOUND_HEADER,
   guardRoute,
@@ -1264,7 +1264,12 @@ export async function renderPage(
   const language = options.i18n?.(req, route, params) ?? null;
   const localized = localizeHead(resolveHead(route.module, props, headContextOf(language)), language);
   const head = options.cardHead && status === 200 ? options.cardHead(req, route, localized, props, language, params) : localized;
-  const stream = await renderToStream(withCsrf(withI18n(compose(route, props), language), csrfToken, () => (csrf.used = true)), {
+  // whether an <Island> rendered, wherever it sits: the page, a layout, a
+  // component either of them draws. Read when the stream has ended, which
+  // is after every suspense boundary has resolved
+  const islands = { rendered: false };
+  const tree = withCsrf(withI18n(withIslandWatch(compose(route, props), () => (islands.rendered = true)), language), csrfToken, () => (csrf.used = true));
+  const stream = await renderToStream(tree, {
     nonce: nonce || undefined,
     onError(error) {
       onError(error);
@@ -1289,20 +1294,23 @@ export async function renderPage(
   }
 
   // what renders in the browser is told the language too: the islands of a
-  // page without a bundle, and the page that hydrates
-  const said = language && (route.module.hydrate !== false || route.islands) ? i18nScript(language, nonceAttr) : "";
-  let end: string;
-  if (route.module.hydrate === false) {
-    // no props and no client script; islands get their own entry
-    end = said + fill(route.islands ? shell.zeroJsEnd.islands : shell.zeroJsEnd.plain);
-  } else {
+  // page without a bundle, and the page that hydrates. Written once the body
+  // has streamed: only then is it known whether an island rendered
+  const end = (): string => {
+    if (route.module.hydrate === false) {
+      // no props and no client script; islands get their own entry, and a
+      // page that rendered none ships no javascript at all
+      const said = language && islands.rendered ? i18nScript(language, nonceAttr) : "";
+      return said + fill(islands.rendered ? shell.zeroJsEnd.islands : shell.zeroJsEnd.plain);
+    }
+    const said = language ? i18nScript(language, nonceAttr) : "";
     const tag = nonce ? `<script nonce="${nonce}">` : "<script>";
     // which page this document is, by its file: the address does not say -
     // middleware.ts may have rewritten it, and _404 and _500 answer at
     // addresses of other pages. The client hydrates what it is told was
     // rendered, not what it would have matched
-    end = `${said}${fill(shell.endProps[0])}${tag}window.__PROPS__=${propsJson};window.__BORGO_ROUTE__=${scriptJson(route.file)}${shell.stateTail}${fill(shell.endProps[1])}`;
-  }
+    return `${said}${fill(shell.endProps[0])}${tag}window.__PROPS__=${propsJson};window.__BORGO_ROUTE__=${scriptJson(route.file)}${shell.stateTail}${fill(shell.endProps[1])}`;
+  };
 
   // the shell is rendered: a field in it has been read by now
   const signedIn =
@@ -1323,7 +1331,7 @@ export async function renderPage(
       : "";
 
   // react-dom's bun build misbehaves under a manual reader pump
-  const body = documentStream(start, stream, () => lateCookie() + end);
+  const body = documentStream(start, stream, () => lateCookie() + end());
 
   const headers = new Headers({
     "Content-Type": "text/html; charset=utf-8",

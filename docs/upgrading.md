@@ -16,6 +16,14 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 `bun run build` regenerates `.borgo/api-types.d.ts`; commit it. A type error after an upgrade is usually the upgrade telling you something, and the sections below say what.
 
+## 1.4
+
+### An island inside a component is found on every page that draws it
+
+A `hydrate = false` page gets the islands entry when its render draws an `<Island>`, wherever it sits: the page, a layout, or a component of either. Up to 1.3 the build decided it by reading the page's own file and its layouts' files for the text `<Island`, so an island written inside a component - a theme toggle in the header component a layout renders - got the entry only on pages that happened to name an island themselves, and was dead markup everywhere else, with no warning.
+
+What to check: a `hydrate = false` page that renders such an island now loads `/assets/islands-client-*.js`, and its islands work; one that only named `<Island` in a comment or a string, and draws none, no longer loads it. Nothing to change in the app. `borgo export` notes a page as zero js by the same rule.
+
 ## 1.3
 
 A minor under the [stability policy](api-stability.md). It adds [package `jobs`](jobs.md), a background job queue on Postgres, provisional, which changes nothing for an app that does not import it, and [the visitor's country](middleware-and-authorization.md#the-visitors-country), which is `""` everywhere until a source is configured, and [`BORGO_NOINDEX`](recipes.md#a-staging-copy-of-the-app) for a copy search engines are not to list, which does nothing unset; and [`borgo font`](fonts.md#downloading-a-font), a command that downloads a font into the app when you run it - a build still fetches nothing. It raises the three floors, which every machine and image that builds an app has to meet; three things a deployment can notice without asking for it, eight a build can, and one `borgo dev` does differently:

@@ -1,6 +1,9 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { createContext, createElement, Suspense, use, useContext, type ReactNode } from "react";
+import { renderToReadableStream } from "react-dom/server";
 import { gunzipSync } from "node:zlib";
-import { registerCsrf } from "../src/internal";
+import { Island } from "../src/index";
+import { registerCsrf, registerIslands } from "../src/internal";
 import type { PageModule, Route } from "../src/router";
 import {
   DEV_INLINE_CLIENT,
@@ -74,6 +77,17 @@ const render = (
     init.extraProps,
     init.extraCookies ?? [],
   );
+
+// react for real, for what only a real render can tell: an <Island> in the tree
+const Toggle = () => createElement("button", null, "theme");
+const useRealReact = () => {
+  registerCsrf({ createElement, createContext, useContext });
+  registerIslands({ Toggle }, createElement);
+};
+const rendering = (tree: ReactNode): Partial<RenderPageOptions> => ({
+  compose: () => tree,
+  renderToStream: (element, init) => renderToReadableStream(element, init) as never,
+});
 
 describe("renderPage: document assembly", () => {
   test("shell head, rendered chunks, props tail - in that order", async () => {
@@ -456,26 +470,33 @@ describe("renderPage: the scripts of index.html", () => {
 
   test("a zero-js page and an islands page nonce the shell's scripts too", async () => {
     for (const islands of [false, true]) {
-      const res = await render(opts({ shell: prepareShell(OWN, false) }), {
-        route: route({ hydrate: false }, { islands }),
+      if (islands) useRealReact();
+      const drawn = islands ? rendering(createElement(Island, { name: "Toggle" })) : {};
+      const res = await render(opts({ shell: prepareShell(OWN, false), ...drawn }), {
+        route: route({ hydrate: false }),
       });
       const body = await res.text();
+      expect(body.includes("islands-client.js")).toBe(islands);
       const named = res.headers.get("Content-Security-Policy")!.match(/'nonce-([^']+)'/)![1];
       expect(nonces(body).length).toBe(scripts(body));
       expect(new Set(nonces(body))).toEqual(new Set([named]));
     }
+    registerCsrf(null);
   });
 
   test("the language data an i18n app writes carries the nonce too, on a hydrated page and an islands page", async () => {
     const i18n = () => ({ lang: "it", version: "v1", messages: { a: "b" } });
-    for (const [module, islands] of [[{}, false], [{ hydrate: false }, true]] as const) {
-      const res = await render(opts({ shell: prepareShell(OWN, false), i18n }), { route: route(module, { islands }) });
+    for (const module of [{}, { hydrate: false }] as const) {
+      // the islands page draws one, for real: that is what gives it the islands entry
+      useRealReact();
+      const res = await render(opts({ shell: prepareShell(OWN, false), i18n, ...rendering(createElement(Island, { name: "Toggle" })) }), { route: route(module) });
       const body = await res.text();
       const named = res.headers.get("Content-Security-Policy")!.match(/'nonce-([^']+)'/)![1];
       expect(body).toContain(`<script type="application/json" id="borgo-i18n" nonce="${named}">`);
       expect(nonces(body).length).toBe(scripts(body));
       expect(new Set(nonces(body))).toEqual(new Set([named]));
     }
+    registerCsrf(null);
   });
 
   test("with no nonce to give, the shell comes out as it was written", async () => {
@@ -575,13 +596,6 @@ describe("renderPage: hydrate=false and islands", () => {
     expect(body).not.toContain("islands-client");
   });
 
-  test("islands swap the client entry for the islands entry", async () => {
-    const res = await render(opts(), { route: route({ hydrate: false }, { islands: true }) });
-    const body = await res.text();
-    expect(body).toContain('<script nonce="t1" type="module" src="/assets/islands-client.js"></script>');
-    expect(body).not.toContain('src="/assets/client.js"');
-    expect(body).not.toContain("window.__PROPS__");
-  });
 
   test("in dev a zero-js page still carries the tiny reload client", async () => {
     const res = await render(opts({}, true), { route: route({ hydrate: false }) });
@@ -598,6 +612,71 @@ describe("renderPage: hydrate=false and islands", () => {
   test("hydrate: 'visible' still ships props - only false opts out", async () => {
     const res = await render(opts(), { route: route({ hydrate: "visible" }) });
     expect(await res.text()).toContain("window.__PROPS__=");
+  });
+});
+
+// what decides the islands entry is what the render drew, so these render
+// for real: react, react-dom's stream, borgo's <Island>
+describe("renderPage: an island is found wherever it renders", () => {
+  const island = () => createElement(Island, { name: "Toggle" });
+  beforeEach(useRealReact);
+  afterAll(() => registerCsrf(null));
+
+  const reactOpts = (tree: ReactNode) => opts(rendering(tree));
+  const zeroJs = route({ hydrate: false });
+
+  test("an island on the page itself swaps in the islands entry", async () => {
+    const body = await (await render(reactOpts(createElement("main", null, island())), { route: zeroJs })).text();
+    expect(body).toContain('<script nonce="t1" type="module" src="/assets/islands-client.js"></script>');
+    expect(body).not.toContain('src="/assets/client.js"');
+    expect(body).not.toContain("window.__PROPS__");
+  });
+
+  test("an island in a component of a component of a layout gets the islands entry", async () => {
+    // the shape of a site's theme toggle: layout -> Chrome -> Bar -> <Island>
+    const Bar = () => createElement("nav", null, island());
+    const Chrome = ({ children }: { children?: ReactNode }) => createElement("div", null, createElement(Bar), children);
+    const Layout = ({ children }: { children?: ReactNode }) => createElement(Chrome, null, children);
+    const Page = () => createElement("h1", null, "docs");
+    const body = await (await render(reactOpts(createElement(Layout, null, createElement(Page))), { route: zeroJs })).text();
+    expect(body).toContain('data-borgo-island="Toggle"');
+    expect(body).toContain('src="/assets/islands-client.js"');
+  });
+
+  test("an island that streams in under suspense is counted, and the entry follows it", async () => {
+    let resolve!: () => void;
+    const ready = new Promise<void>((r) => (resolve = r));
+    const Late = () => {
+      use(ready);
+      return island();
+    };
+    const tree = createElement("main", null, createElement(Suspense, { fallback: createElement("p", null, "wait") }, createElement(Late)));
+    const res = await render(reactOpts(tree), { route: zeroJs });
+    setTimeout(resolve, 20);
+    const body = await res.text();
+    const marker = body.indexOf('data-borgo-island="Toggle"');
+    expect(marker).toBeGreaterThan(-1);
+    expect(body.indexOf('src="/assets/islands-client.js"')).toBeGreaterThan(marker);
+  });
+
+  test("a zero-js page that renders no island ships no script at all", async () => {
+    const body = await (await render(reactOpts(createElement("main", null, createElement("h1", null, "plain"))), { route: zeroJs })).text();
+    expect(body).not.toContain("<script");
+  });
+
+  test("a hydrated page with an island keeps the one client entry", async () => {
+    const body = await (await render(reactOpts(createElement("main", null, island())), { route: route() })).text();
+    expect(body).toContain('src="/assets/client.js"');
+    expect(body).not.toContain("islands-client");
+  });
+
+  test("two renders at once do not tell each other about their islands", async () => {
+    const [withIsland, without] = await Promise.all([
+      render(reactOpts(createElement("main", null, island())), { route: zeroJs }),
+      render(reactOpts(createElement("main", null, "none")), { route: zeroJs }),
+    ]);
+    expect(await withIsland.text()).toContain("islands-client.js");
+    expect(await without.text()).not.toContain("islands-client.js");
   });
 });
 

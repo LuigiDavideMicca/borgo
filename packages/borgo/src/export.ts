@@ -642,7 +642,6 @@ export async function exportSite(): Promise<number> {
       return new Error(residueMessage(residue));
     };
     for (const { path, route } of pages) {
-      const zeroJs = route.module.hydrate === false && !route.islands;
       const target = join(stageDir, outputPath(path));
       try {
         const res = await fetch(`${renderBase}${path}`, { headers: renderHeaders, redirect: "manual" });
@@ -653,6 +652,8 @@ export async function exportSite(): Promise<number> {
         mkdirSync(dirname(target), { recursive: true });
         await Bun.write(target, html);
         written++;
+        // what the render drew decides: an island anywhere in the page ships the islands entry
+        const zeroJs = route.module.hydrate === false && !/<script\b[^>]*src="\/assets\/islands-client/.test(html);
         const rel = join(outDir, outputPath(path)).replaceAll("\\", "/");
         const note = zeroJs ? ` ${g.dot} zero js` : "";
         console.log(`  ${c.sage(g.ok)} ${path.padEnd(16)} ${c.dim(`${g.arrow} ${rel}${note}`)}`);

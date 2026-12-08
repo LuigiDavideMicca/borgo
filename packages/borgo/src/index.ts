@@ -453,6 +453,9 @@ export function Island({ name, props = {}, client = "load" }: IslandProps) {
   if (!component) {
     throw new Error(`unknown island "${name}" - expected islands/${name}.tsx`);
   }
+  // on the server: this document has an island, wherever in the tree it sits
+  const runtime = csrfRuntime();
+  if (runtime) runtime.react.useContext(runtime.island)?.();
   const h = registry.createElement;
   return h(
     "div",

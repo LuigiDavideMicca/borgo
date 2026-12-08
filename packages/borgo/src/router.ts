@@ -360,7 +360,6 @@ export type Route = {
   file: string;
   module: PageModule;
   layouts: LayoutModule[];
-  islands?: boolean;
   // a route of pages/[lang]/: its language and the key its address was made from
   i18n?: { lang: string; key: string };
   // params its address fixes rather than reads: the language, a pathnames key's

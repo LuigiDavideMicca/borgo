@@ -115,7 +115,7 @@ describe("metas", () => {
 
 const card = (more: Partial<Card> = {}): Card => defineCard({ render: () => el("div"), alt: "a card", ...more });
 const route = (file: string, module: Record<string, unknown>, extra: Partial<Route> = {}): Route =>
-  ({ pattern: filePathToPattern(file), file, module: { default: () => null, ...module }, layouts: [], islands: false, ...extra }) as Route;
+  ({ pattern: filePathToPattern(file), file, module: { default: () => null, ...module }, layouts: [], ...extra }) as Route;
 
 const wiring = (routes: Route[], more: Partial<CardWiring> = {}): CardWiring & { lines: string[] } => {
   const lines: string[] = [];

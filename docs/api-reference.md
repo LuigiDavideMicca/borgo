@@ -342,6 +342,7 @@ Everything the generated client entries need and nothing an application should w
 | `registerCsrf(react: CsrfReact \| null)` | Installs the React functions (`createElement`, `createContext`, `useContext`) the CSRF context is built from; `null` clears the registration. The token itself travels through `withCsrf`, not through this call. | internal |
 | `registerIslands(components, createElement)` | Registers the island components a `hydrate=false` page mounts, plus the app's own `createElement` — React is injected rather than imported so the framework never bundles a second copy. | internal |
 | `withCsrf(element, token)` | Wraps a tree in the CSRF context `CsrfField` reads. | internal |
+| `withIslandWatch(element, onIsland)` | New in 1.4. Wraps a tree in the context `<Island>` reports itself to while it renders on the server, so a `hydrate = false` page gets the islands entry when its render drew an island anywhere in the tree. | internal |
 | `csrfRuntime()`, `islandRegistry()` | The registries themselves, read by the server and the runtime across module boundaries. | internal |
 | `unsafeMethod(method)` | Whether a method is state-changing, and so subject to the CSRF checks. The safe set is `GET`, `HEAD`, `OPTIONS` and `TRACE`, read by `apiFetch` and by the render service's form-action check; the Go front's `/api` check spells the same four. | internal |
 | `CsrfReact` | Type of the React functions `registerCsrf` takes. | internal |

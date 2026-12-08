@@ -98,6 +98,8 @@ export default function Guide() {
 
 On a `hydrate = false` page each island hydrates independently — through a small dedicated entry that touches only the island markers — so a content page can carry a search box without hydrating anything else. `client="visible"` waits until the island scrolls into view. On normally hydrated pages `<Island>` renders inline as part of the page tree.
 
+An `<Island>` can sit anywhere the page renders: in the page, in a layout, or in a component either of them draws, however deep — a theme toggle inside the site's header component, rendered by `pages/_layout.tsx`, hydrates on every `hydrate = false` page under that layout. Whether a document gets the islands entry is decided by its render: the entry is written after the body, once the render has finished, including boundaries that streamed in late, and only if an `<Island>` was drawn. A `hydrate = false` page whose render drew none ships no JavaScript at all.
+
 The tradeoff, stated: island modules are registered eagerly, so their code rides with the client entry (and the islands entry loads React). `client="visible"` defers the hydration *work*, not the download. Props must be JSON-serializable — they are inlined into the island's HTML marker, and one island with an unreadable marker is skipped without stopping the others on the page.
 
 ## When the client cannot cope

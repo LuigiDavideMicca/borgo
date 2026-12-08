@@ -12,7 +12,6 @@ const route = (page: Route["module"]["loader"] | undefined, ...layouts: Array<Ro
   file: "w/[slug]/index.tsx",
   module: { default: Page, loader: page },
   layouts: layouts.map((loader) => ({ default: Frame, loader })),
-  islands: false,
 });
 
 const later = <T>(ms: number, value: T) => new Promise<T>((resolve) => setTimeout(() => resolve(value), ms));
@@ -257,7 +256,6 @@ describe("export under a layout with a loader", () => {
     file: "docs/index.tsx",
     module: { default: Page, ...module },
     layouts: [{ default: Frame, loader: async () => ({ nav: [] }) }],
-    islands: false,
   });
 
   test("a page with no loader of its own is not frozen with the frame's data unless it says so", () => {
@@ -286,7 +284,7 @@ describe("export under a layout with a loader", () => {
   });
 
   test("a layout without a loader changes nothing", () => {
-    const plain: Route = { pattern: "/a", file: "a.tsx", module: { default: Page }, layouts: [{ default: Frame }], islands: false };
+    const plain: Route = { pattern: "/a", file: "a.tsx", module: { default: Page }, layouts: [{ default: Frame }] };
     const plan = planExport([plain], plain);
     expect(plan.plans).toHaveLength(1);
     expect(plan.needApi).toBe(false);

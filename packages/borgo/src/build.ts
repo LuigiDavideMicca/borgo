@@ -727,9 +727,6 @@ export function warnAssetCase(root = ".", pub = join(root, "public")): number {
   return total;
 }
 
-// read statically, like hydrate
-const islandRe = /<Island[\s/>]/;
-
 // The build refuses what the boot refuses, for the entries it can read: a
 // literal matcher entry that names /api or /__borgo, or is no matcher at all.
 // The boot is the authority - it checks the value middleware.ts exports - and
@@ -866,15 +863,9 @@ export async function generateManifest(dev = false) {
     (dir) => `import * as ${layoutName(dir)} from "../pages/${dir ? dir + "/" : ""}_layout";`,
   );
 
-  const usesIslands = (file: string) =>
-    islandRe.test(sources.get(file) ?? "") ||
-    layoutsFor(file).some((dir) =>
-      islandRe.test(sources.get(dir ? `${dir}/_layout.tsx` : "_layout.tsx") ?? ""),
-    );
-
   const specialRoute = (file: string, name: string) =>
     files.includes(file)
-      ? `export const ${name}: Route | null = { pattern: "*", file: ${JSON.stringify(file)}, module: ${name}Page, layouts: [${chainFor(file)}], islands: ${usesIslands(file)} };`
+      ? `export const ${name}: Route | null = { pattern: "*", file: ${JSON.stringify(file)}, module: ${name}Page, layouts: [${chainFor(file)}] };`
       : `export const ${name}: Route | null = null;`;
 
   // middleware.ts at the root of the app: imported by this server manifest
@@ -898,7 +889,7 @@ export async function generateManifest(dev = false) {
     "export const routes: Route[] = [",
     ...pages.map(
       (p) =>
-        `  { pattern: ${JSON.stringify(p.pattern)}, file: ${JSON.stringify(p.file)}, module: ${moduleOf.get(p.file)}, layouts: [${chainFor(p.file)}], islands: ${usesIslands(p.file)}${localizedFields(p)} },`,
+        `  { pattern: ${JSON.stringify(p.pattern)}, file: ${JSON.stringify(p.file)}, module: ${moduleOf.get(p.file)}, layouts: [${chainFor(p.file)}]${localizedFields(p)} },`,
     ),
     "];",
     specialRoute("_404.tsx", "notFound"),
