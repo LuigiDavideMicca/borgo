@@ -1,6 +1,7 @@
 package borgo
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -549,5 +550,25 @@ func TestAMirrorThatAsksItselfStops(t *testing.T) {
 	res.Body.Close()
 	if res.StatusCode != http.StatusLoopDetected {
 		t.Errorf("a mirror of itself answered %d", res.StatusCode)
+	}
+}
+
+func TestTheAccessLogSaysAMirrorAnsweredFromACopy(t *testing.T) {
+	c, _ := testMirrorCache(t, "", 1<<20, 0)
+	cfg := &mirrorConfig{key: testMirrorKey, siteHost: "www.example.com", siteScheme: "http", timeout: time.Second, staleIfError: time.Hour}
+	cfg.origin, _ = url.Parse("http://127.0.0.1:1")
+	m := newMirror(cfg, c, nil, nil)
+	m.now = c.now
+	putCopy(c, "/news", "", "kept")
+	label := &routeLabel{}
+	req := httptest.NewRequest("GET", "/news", nil)
+	req = req.WithContext(context.WithValue(req.Context(), routeLabelKey{}, label))
+	w := httptest.NewRecorder()
+	m.ServeHTTP(w, req)
+	if w.Body.String() != "kept" || label.kind != kindMirror || label.mirror != mirrorHit {
+		t.Errorf("body %q kind %q mirror %q", w.Body, label.kind, label.mirror)
+	}
+	if m.counts[mirrorHit].Load() != 1 {
+		t.Errorf("hits %d", m.counts[mirrorHit].Load())
 	}
 }
