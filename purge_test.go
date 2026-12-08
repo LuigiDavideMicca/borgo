@@ -343,3 +343,43 @@ func TestOnPurgeTakesThePurges(t *testing.T) {
 		t.Fatal("OnPurge was not called")
 	}
 }
+
+// a cdn that fails every purge is a line every ten seconds, not a line per
+// attempt: six per revalidation, thousands a minute on a busy site (found by
+// the 1.4 stability soak). The next line written counts what was left out
+func TestAFailingCdnIsNotALinePerAttempt(t *testing.T) {
+	var calls atomic.Int32
+	q, logs, mu := fastQueue(func(context.Context, Purge) error {
+		calls.Add(1)
+		return fmt.Errorf("down: %w", errRetry)
+	})
+	var clock atomic.Int64
+	q.now = func() time.Time { return time.Unix(0, clock.Load()) }
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go q.run(ctx)
+	go q.run(ctx)
+	for i := range 40 {
+		q.add(Purge{Kind: purgeKindTag, Value: fmt.Sprint("t", i)})
+	}
+	waitUntil(t, "every attempt", func() bool { return calls.Load() == 40*purgeAttempts })
+	time.Sleep(20 * time.Millisecond)
+	mu.Lock()
+	lines := strings.Count(logs.String(), "\n")
+	mu.Unlock()
+	if lines != 2 {
+		t.Fatalf("%d lines for %d failed attempts, want one failure and one give-up:\n%s", lines, calls.Load(), logs.String())
+	}
+	clock.Add(int64(purgeLogEvery))
+	q.add(Purge{Kind: purgeKindTag, Value: "late"})
+	waitUntil(t, "the next window's line", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return strings.Contains(logs.String(), "more like it not logged")
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	if !strings.Contains(logs.String(), fmt.Sprintf("(%d more like it not logged)", 40*(purgeAttempts-1)-1)) {
+		t.Fatalf("the next line does not count the failures left out:\n%s", logs.String())
+	}
+}
