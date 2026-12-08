@@ -37,6 +37,7 @@ import type { Sitemap } from "./sitemap";
 import type { Robots } from "./robots";
 import type { Feeds } from "./feeds";
 import { fontHeadHtml, withFontHead } from "./fonts-build";
+import { setAssetOrigin } from "./asset-origin";
 import { registerImageImports } from "./images-build";
 import { i18nRuntime, pageLanguage, pagePayload, serverTranslator } from "./i18n-server";
 import { RENDER_ERRORED_HEADER, isrPolicyTable } from "./isr";
@@ -422,7 +423,9 @@ export async function serve({
   if (withFonts === null) {
     console.error(`  ${c.yellow("!")} index.html has no </head>, so the fonts of fonts.ts and the feeds of feeds.ts are linked from no page ${c.dim(`${g.dot} add <head>...</head> to it`)}`);
   }
-  const shell = prepareShell(withFonts ?? source, dev, assetNames);
+  const shell = prepareShell(withFonts ?? source, dev, assetNames, switches.assetOrigin);
+  // <Image> on this side writes the same urls the shell does
+  setAssetOrigin(switches.assetOrigin);
 
   // render mode: the public port is the go front's, this process binds
   // loopback and the api is the front's own loopback listener - written as
