@@ -259,7 +259,7 @@ func TestACdnCopyTradesItsNonceForHashes(t *testing.T) {
 }
 
 func TestScriptHashesReadTheTextAsTheParserDoes(t *testing.T) {
-	page := &cachedPage{body: []byte("<script nonce=\"n\">a\r\nb</script><SCRIPT nonce=n>c</script >" +
+	page := &cachedPage{nonce: "n", body: []byte("<script nonce=\"n\">a\r\nb</script><SCRIPT nonce=n>c</script >" +
 		"<script>not nonced</script><script nonce=\"n\" src=\"/assets/x.js\"></script>")}
 	got, ok := page.scriptHashes("")
 	if !ok {
@@ -406,5 +406,59 @@ func TestTheEdgeKeepsWhatIsLeftOfTheWindow(t *testing.T) {
 	w = cdnGet(front, "/news")
 	if w.Header().Get(cacheStateHeader) != "stale" || edgeShared(w) {
 		t.Errorf("%s %q", w.Header().Get(cacheStateHeader), w.Header().Get("Cache-Control"))
+	}
+}
+
+// a script whose nonce is not the render's was blocked by the policy it came
+// with: a hash must not let it run where a cdn keeps the page. Content a
+// loader passes through - a cms's html - is where one would come from
+func TestAScriptTheNonceDidNotAllowIsNeverHashed(t *testing.T) {
+	const n = "rendernonce"
+	allowed := `<script nonce="` + n + `">ok()</script>`
+	for _, injected := range []string{
+		`<script nonce="x">evil()</script>`,
+		`<script NONCE='x'>evil()</script>`,
+		`<script nonce=x>evil()</script>`,
+		`<SCRIPT Nonce = "x" >evil()</SCRIPT>`,
+		`<script nonce>evil()</script>`,
+		`<script title=">" nonce="x">evil()</script>`,
+		`<style nonce="x">*{}</style>`,
+		`<script nonce="` + n + `" nonce="x">ok2()</script><script nonce="x" nonce="` + n + `">evil()</script>`,
+	} {
+		page := &cachedPage{nonce: n, body: []byte("<html>" + allowed + injected + "</html>")}
+		if hashes, ok := page.scriptHashes(""); ok {
+			t.Errorf("%s: shared at the edge with %s", injected, hashes)
+		}
+	}
+	// the nonce in a script's own text is swapped per answer, so its hash
+	// would not be the hash of what is served
+	page := &cachedPage{nonce: n, body: []byte(`<script nonce="` + n + `">var n="` + n + `"</script>`)}
+	if _, ok := page.scriptHashes(""); ok {
+		t.Error("a script whose text carries the nonce was hashed")
+	}
+	// the render's own spellings, in every quoting, are its own
+	page = &cachedPage{nonce: n, body: []byte(`<script nonce='` + n + `'>a()</script><script NONCE=` + n + `>b()</script>`)}
+	if hashes, ok := page.scriptHashes(""); !ok || strings.Count(hashes, "sha256-") != 2 {
+		t.Errorf("%v %q", ok, hashes)
+	}
+}
+
+// the storability guard reads a nonce in every spelling a browser does
+func TestANonceInAnotherSpellingIsNotRemintable(t *testing.T) {
+	h := http.Header{"Content-Security-Policy": {"script-src 'nonce-good'"}}
+	for _, body := range []string{
+		`<script nonce="good"></script><script NONCE="bad"></script>`,
+		`<script nonce="good"></script><script nonce='bad'></script>`,
+		`<script nonce="good"></script><script nonce=bad></script>`,
+	} {
+		if got := remintableNonce(h, body); got != "" {
+			t.Errorf("%s: remintable as %q", body, got)
+		}
+		if unstorable(200, h, body) == "" {
+			t.Errorf("%s: stored", body)
+		}
+	}
+	if got := remintableNonce(h, `<script NONCE='good'></script>`); got != "good" {
+		t.Errorf("%q", got)
 	}
 }
