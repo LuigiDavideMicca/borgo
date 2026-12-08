@@ -3,6 +3,7 @@
 // and may replace one of those. The render service answers /sitemap.xml from
 // it, and the go front caches the answer as it caches a page.
 import type { ApiClient } from "./api";
+import type { Site } from "./sites";
 import { readIsrPolicy } from "./isr";
 
 export type ChangeFrequency = "always" | "hourly" | "daily" | "weekly" | "monthly" | "yearly" | "never";
@@ -24,6 +25,8 @@ export type SitemapContext = {
   // the api, called as nobody: no cookie and no session reach it
   api: ApiClient;
   apiUrl: string;
+  // in an app with sites.ts: the site whose file this is, written under its origin
+  site?: Site;
 };
 
 export type SitemapConfig = {

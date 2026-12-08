@@ -10,6 +10,7 @@
 // change, or vanish, in any release.
 import type { ComponentType, Context, ReactNode } from "react";
 import type { I18nPayload } from "./i18n";
+import type { Site } from "./sites";
 import { colorScheme, isTheme, themeFromCookie, type Theme } from "./theme";
 import { registerFragment } from "./messages";
 import type {
@@ -49,6 +50,7 @@ export type CsrfReact = {
 // ships no bundle needs the islands entry; null in the browser
 // theme: the theme the document is painted in, in an app with theme.ts, for
 // useTheme on the server; the browser reads it off <html>
+// site: the site of sites.ts the page is served for, for useSite
 let runtime: {
   react: CsrfReact;
   context: Context<string>;
@@ -56,6 +58,7 @@ let runtime: {
   i18n: Context<I18nPayload | null>;
   island: Context<(() => void) | null>;
   theme: Context<Theme | null>;
+  site: Context<Site | null>;
 } | null = null;
 
 // react is injected (like islands) so this package never bundles its own copy
@@ -70,6 +73,7 @@ export function registerCsrf(react: CsrfReact | null) {
         i18n: react.createContext<I18nPayload | null>(null),
         island: react.createContext<(() => void) | null>(null),
         theme: react.createContext<Theme | null>(null),
+        site: react.createContext<Site | null>(null),
       }
     : null;
   registerFragment(react?.Fragment ?? null);
@@ -91,6 +95,12 @@ export function withCsrf(element: ReactNode, token: string, onRead?: () => void)
 export function withI18n(element: ReactNode, payload: I18nPayload | null) {
   if (!runtime || !payload) return element;
   return runtime.react.createElement(runtime.i18n.Provider, { value: payload }, element);
+}
+
+// the site the page is served for, for what renders under it; null outside an app with sites.ts
+export function withSite(element: ReactNode, site: Site | null) {
+  if (!runtime || !site) return element;
+  return runtime.react.createElement(runtime.site.Provider, { value: site }, element);
 }
 
 // The theme a static export's document was rendered in, once the visitor's
