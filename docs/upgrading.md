@@ -36,6 +36,12 @@ What to check: a CI step that counted on the build failing over a missing origin
 
 What to check: in an app with no `api/`, the next build changes the committed `.borgo/api-types.d.ts`; commit it, and a `tsc` error where a loader called a route nothing serves is the point. New apps get `bun run typecheck`, which is `go tool borgogen && tsc --noEmit`, so a committed copy older than the Go cannot hide a type error; an existing app can add the same script.
 
+### borgo doctor checks the bun borgo runs on, and dev and start name one below the floor
+
+`borgo doctor` has a nineteenth check, `render bun`: the version and path of the bun it is itself running on, which is the one `borgo dev` spawns the render service with (`process.execPath`) and `borgo start` serves pages on. It fails when that bun is below the floor, whatever `bun --version` answers in the shell, and notes when the two differ. On Windows a bin shim could run `~/.bun/bin/bun.exe` at 1.4.2 while the shell's `bun` was an npm shim at 1.4.5, and every check passed. `borgo dev` and `borgo start` print one line at boot in that case, and carry on. The `--tailwind` build of an app with only `@tailwindcss/cli` runs it with the same bun, not the first one `PATH` names.
+
+What to check: a CI step that runs `borgo doctor` and fails on its exit code fails where the bun running it is below the floor, which was always the bun serving the app.
+
 ## 1.3
 
 A minor under the [stability policy](api-stability.md). It adds [package `jobs`](jobs.md), a background job queue on Postgres, provisional, which changes nothing for an app that does not import it, and [the visitor's country](middleware-and-authorization.md#the-visitors-country), which is `""` everywhere until a source is configured, and [`BORGO_NOINDEX`](recipes.md#a-staging-copy-of-the-app) for a copy search engines are not to list, which does nothing unset; and [`borgo font`](fonts.md#downloading-a-font), a command that downloads a font into the app when you run it - a build still fetches nothing. It raises the three floors, which every machine and image that builds an app has to meet; three things a deployment can notice without asking for it, eight a build can, and one `borgo dev` does differently:

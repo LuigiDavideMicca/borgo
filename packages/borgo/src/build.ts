@@ -1061,7 +1061,8 @@ async function compileTailwind(dev: boolean) {
     const args = ["x", "@tailwindcss/cli", "-i", "style.css", "-o", `${outDir}/style.css`];
     if (!dev) args.push("--minify");
     // tailwind logs its banner to stderr even on success: only the exit code decides
-    const proc = Bun.spawn(["bun", ...args], { stdout: "ignore", stderr: "pipe" });
+    // the bun that runs this build, not the first one PATH names: they can differ
+    const proc = Bun.spawn([process.execPath, ...args], { stdout: "ignore", stderr: "pipe" });
     const stderr = await new Response(proc.stderr).text();
     if ((await proc.exited) !== 0) throw new Error(`tailwind failed:\n${stderr.trim()}`);
     return;

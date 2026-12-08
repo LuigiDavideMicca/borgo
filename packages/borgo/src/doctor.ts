@@ -34,6 +34,9 @@ export type DoctorEnv = {
   probeWrite: (dir: string) => "ok" | "denied";
   diskFree: (path: string) => number | null;
   isPortFree: (port: number) => Promise<boolean>;
+  // the bun this process runs on: the one borgo dev and borgo start run the
+  // render service on, since both spawn process.execPath or are it
+  self: { version: string; path: string };
 };
 
 // the nearest existing ancestor, since borgo creates these directories on
@@ -101,6 +104,7 @@ export function sweepProbes(
 export const realEnv = (): DoctorEnv => ({
   platform: process.platform,
   env: process.env,
+  self: { version: Bun.version, path: process.execPath },
   which: (cmd) => Bun.which(cmd),
   exec: (cmd) => {
     try {
@@ -414,6 +418,45 @@ export function checkSecondBun(d: DoctorEnv): Check | null {
     };
   }
   return null;
+}
+
+// The bun that runs borgo is not always the one the shell calls bun. A bin
+// shim - node_modules/.bin/borgo, bunx - execs the bun.exe it finds, and on
+// Windows that was ~/.bun/bin's 1.4.2 while `bun --version` answered an npm
+// shim's 1.4.5: the floor check passed, and the render service ran below it.
+// So the bun this process runs on is checked itself: it is the one borgo dev
+// and borgo start run the render service on
+export function checkRenderBun(d: DoctorEnv): Check {
+  const name = "render bun";
+  const { version, path } = d.self;
+  const { min, source } = bunMinimum(d);
+  if (!versionAtLeast(version, min)) {
+    return {
+      name,
+      ok: false,
+      detail: `${path} is ${version}, older than the required ${min} (${source}) - borgo runs on it, and the render service of borgo dev and borgo start with it, whatever bun --version says`,
+      fix: `"${path}" upgrade, or start borgo with the bun you upgraded: bun run dev`,
+    };
+  }
+  const shell = d.exec(["bun", "--version"]);
+  const shellVersion = shell.code === 0 ? shell.out.trim() : "";
+  if (shellVersion && shellVersion !== version) {
+    return {
+      name,
+      ok: false,
+      info: true,
+      detail: `${version} (${path}) runs borgo and its render service, and ${shellVersion} answers bun on PATH`,
+      fix: "keep them equal: `bun upgrade` for each, or remove one install",
+    };
+  }
+  return { name, ok: true, detail: `${version} ${g.dot} ${path}` };
+}
+
+// one line for borgo dev and borgo start, at boot, when the bun they run the
+// render service on is below the floor: no spawn, no PATH, nothing slow
+export function renderBunWarning(version: string = Bun.version, path: string = process.execPath, min: string = MIN_BUN): string | null {
+  if (versionAtLeast(version, min)) return null;
+  return `bun ${version} (${path}) runs the render service, older than borgo's ${min} ${g.dot} borgo doctor says which bun is where`;
 }
 
 // borgo needs no node; a plugin, a lint step or a playwright install might
@@ -816,6 +859,7 @@ export async function runChecks(d: DoctorEnv): Promise<Check[]> {
   const results: Array<Check | null> = [
     // toolchain
     checkBun(d),
+    checkRenderBun(d),
     checkBunShim(d),
     checkSecondBun(d),
     checkEnginesBun(d),

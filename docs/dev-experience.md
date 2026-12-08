@@ -95,11 +95,12 @@ If the *build* is what broke, the fallback server serves the overlay and the fro
 
 `bunx borgo doctor` diagnoses the environment — the class of problem that is never in your code:
 
-Eighteen checks, in three groups. A check that has nothing to say about your app — no `package.json`, no `api/`, no playwright dependency, a filesystem that will not report free space — is skipped rather than reported as passing.
+Nineteen checks, in three groups. A check that has nothing to say about your app — no `package.json`, no `api/`, no playwright dependency, a filesystem that will not report free space — is skipped rather than reported as passing.
 
 | Check | Group | What it catches |
 | --- | --- | --- |
 | bun | toolchain | not on `PATH`, older than the required minimum (borgo's own, or a higher floor your `package.json` declares in `engines.bun`), or an npm-installed shim shadowing the real one |
+| render bun | toolchain | the bun `borgo` itself is running on, by version and path: the one `borgo dev` spawns the render service with and `borgo start` serves pages on. A bin shim - `node_modules/.bin/borgo`, `bunx` - runs the `bun.exe` it finds, which need not be the `bun` your shell answers; below the floor it is a failure naming its path, merely different from the `bun` on `PATH` a note. `borgo dev` and `borgo start` also print one line at boot when it is below borgo's floor |
 | bun on PATH | toolchain | a `.cmd`/`.bat`/`.ps1` shim resolving ahead of a real `bun.exe` that is also installed — *informational* |
 | a second bun | toolchain | a second bun in `~/.bun` that npm bin shims execute even when a newer bun is first on `PATH` — below the floor it is a failure naming the shims that run it; merely different but healthy is a note |
 | engines.bun | toolchain | an `engines.bun` range borgo cannot read as a minimum, so the bun check fell back to borgo's own floor — *informational*, and only shown when that happens |
