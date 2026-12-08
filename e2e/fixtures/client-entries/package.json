@@ -1,0 +1,24 @@
+{
+  "name": "client-entries-fixture",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "borgo dev",
+    "build": "borgo build",
+    "start": "borgo start",
+    "export": "borgo export"
+  },
+  "dependencies": {
+    "borgo-framework": "workspace:*",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@babel/core": "^7.28.0",
+    "@babel/preset-typescript": "^7.27.0",
+    "babel-preset-solid": "^1.9.0",
+    "solid-js": "^1.9.0",
+    "svelte": "^5.38.0",
+    "vue": "^3.5.0"
+  }
+}

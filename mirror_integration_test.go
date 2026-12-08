@@ -82,6 +82,14 @@ func newMirrorRig(t *testing.T) *mirrorRig {
 		w.Header().Set("Cache-Control", "public, s-maxage=60")
 		io.WriteString(w, "answered")
 	})
+	// theme.ts's door for a form without javascript: sets the cookie and
+	// sends the visitor back
+	own.HandleFunc("/_theme", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Set-Cookie", "borgo_theme=dark; Path=/; Max-Age=31536000")
+		w.Header().Set("Cache-Control", "public, s-maxage=60")
+		w.Header().Set("Location", "/news")
+		w.WriteHeader(http.StatusSeeOther)
+	})
 	own.Handle("/", front)
 	rig.origin = httptest.NewServer(acceptMirrors(testMirrors, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rig.mu.Lock()
@@ -500,5 +508,51 @@ func TestAMirrorOfAMirrorIsRefusedAtBoot(t *testing.T) {
 	third := newMirror(&mirrorConfig{origin: down, siteHost: "www.example.com", siteScheme: "https", key: testMirrorKey, timeout: time.Second, memMax: 1 << 20}, rig.m.cache, nil, nil)
 	if err := third.originIsNotAMirror(); err != nil {
 		t.Errorf("an origin down at boot is refused: %v", err)
+	}
+}
+
+func TestAMirrorKeepsNoThemedPageAndPassesTheThemeDoor(t *testing.T) {
+	rig := newMirrorRig(t)
+	for _, cookie := range []string{"", "borgo_theme=dark"} {
+		for range 2 {
+			var res *http.Response
+			if cookie == "" {
+				res, _ = rig.get("/themed")
+			} else {
+				res, _ = rig.get("/themed", "Cookie", cookie)
+			}
+			if state(res) == mirrorHit || strings.Contains(res.Header.Get("Cache-Control"), "s-maxage") {
+				t.Errorf("a themed page (cookie %q): %s %q", cookie, state(res), res.Header.Get("Cache-Control"))
+			}
+		}
+	}
+	if n := rig.originAsked("GET /themed"); n != 4 {
+		t.Errorf("the origin was asked %d times for a themed page, want every time", n)
+	}
+	for range 2 {
+		res, _ := rig.do("POST", "/_theme", "Content-Type", "application/x-www-form-urlencoded")
+		if res.StatusCode != http.StatusSeeOther || res.Header.Get("Set-Cookie") == "" || state(res) != mirrorBypass {
+			t.Errorf("POST /_theme: %d %q %s", res.StatusCode, res.Header.Get("Set-Cookie"), state(res))
+		}
+	}
+	for range 2 {
+		if res, _ := rig.get("/_theme?theme=dark"); state(res) == mirrorHit || res.Header.Get("Set-Cookie") == "" {
+			t.Errorf("GET /_theme kept: %s", state(res))
+		}
+	}
+	if rig.originAsked("POST /_theme") != 2 || rig.originAsked("GET /_theme?theme=dark") != 2 {
+		t.Errorf("the theme door: POST %d, GET %d", rig.originAsked("POST /_theme"), rig.originAsked("GET /_theme?theme=dark"))
+	}
+}
+
+func TestACopyIsAnsweredWithTheLengthOfItsOneBody(t *testing.T) {
+	rig := newMirrorRig(t)
+	miss, body := rig.get("/about", "Accept-Encoding", "identity")
+	hit, again := rig.get("/about", "Accept-Encoding", "identity")
+	if state(hit) != mirrorHit || again != body {
+		t.Fatalf("%s, %q then %q", state(hit), body, again)
+	}
+	if hit.ContentLength != int64(len(body)) || (miss.ContentLength >= 0 && miss.ContentLength != hit.ContentLength) {
+		t.Errorf("lengths: miss %d, hit %d, body %d", miss.ContentLength, hit.ContentLength, len(body))
 	}
 }

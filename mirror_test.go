@@ -795,10 +795,15 @@ func TestTheAccessLogSaysAMirrorAnsweredFromACopy(t *testing.T) {
 	}
 }
 
-func TestAMirrorIsNeverGivenAPageWhoseLanguageACookieChooses(t *testing.T) {
+func TestAMirrorIsNeverGivenAPageACookieChooses(t *testing.T) {
 	forMirror := func(tagged bool) bool { return true }
 	if e := edgeFor(&isrPolicy{seconds: 60}, false, true, "", true, forMirror); e != nil {
 		t.Errorf("shared with a mirror: %+v", e)
+	}
+	for _, theme := range []string{"system", "dark"} {
+		if e := edgeFor(&isrPolicy{seconds: 60, theme: theme}, false, false, "", true, forMirror); e != nil {
+			t.Errorf("a themed page (%s) shared with a mirror: %+v", theme, e)
+		}
 	}
 	if e := edgeFor(&isrPolicy{seconds: 60}, false, false, "", true, forMirror); e == nil {
 		t.Error("a page of one language is not shared with a mirror")

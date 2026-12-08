@@ -268,6 +268,13 @@ test("a changed file asks for the rebuild of the side that embeds it", () => {
   expect(watchedSide("images/hero.jpg")).toBe("app");
   expect(watchedSide("images\\trips\\boat.WEBP")).toBe("app");
   expect(watchedSide("pages/photo.jpg")).toBe(null);
+  // the Markdown of content.ts's folders and the images beside it, and nothing outside them
+  expect(watchedSide("content/blog/en/hello.md", ["content/blog"])).toBe("app");
+  expect(watchedSide("content\\blog\\boat.jpg", ["content/blog"])).toBe("app");
+  expect(watchedSide("../docs/start.md", ["../docs"])).toBe("app");
+  expect(watchedSide("README.md", ["content/blog"])).toBe(null);
+  expect(watchedSide("content/blogs/x.md", ["content/blog"])).toBe(null);
+  expect(watchedSide("content/blog/x.md")).toBe(null);
   expect(watchedSide("index.html")).toBe("app");
   // fonts.ts reads them at build, and the render service builds at boot
   expect(watchedSide("fonts/inter-400.woff2")).toBe("app");
@@ -282,6 +289,20 @@ test("a changed file asks for the rebuild of the side that embeds it", () => {
   expect(watchedSide("messages" + String.fromCharCode(92) + "it.json")).toBe("app");
   expect(watchedSide("data/it.json")).toBeNull();
   expect(watchedSide("messages/deep/it.json")).toBeNull();
+  // client/'s entries: every file of the folder, whatever a plugin compiles,
+  // and a component of vue, svelte or jsx wherever it sits - not any .js
+  expect(watchedSide("client/widgets.ts")).toBe("app");
+  // a stylesheet an entry imports is bundled with it: the css swap would
+  // compile style.scss and leave it as it was
+  expect(watchedSide("client/look.css")).toBe("app");
+  expect(watchedSide("components/card.css")).toBe("css");
+  expect(watchedSide("client/data/strings.txt")).toBe("app");
+  expect(watchedSide("client" + String.fromCharCode(92) + "legacy.mjs")).toBe("app");
+  expect(watchedSide("client.config.ts")).toBe("app");
+  expect(watchedSide("components/Counter.svelte")).toBe("app");
+  expect(watchedSide("components/Greeting.vue")).toBe("app");
+  expect(watchedSide("components/Counter.jsx")).toBe("app");
+  expect(watchedSide("scripts/generated.js")).toBeNull();
 });
 
 // what the build writes itself never rebuilds anything: env/env.gen.go is

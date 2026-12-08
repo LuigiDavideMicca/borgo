@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import { makeApiClient } from "./api";
 import { buildAssets, readBuildImages, readI18n, reportBuildFailure } from "./build";
 import { registerImageImports } from "./images-build";
+import { installContent } from "./content-runtime";
 import { banner, c, fmtMs, g } from "./colors";
 import { inHiddenDirectory, isHiddenAsset } from "./compress";
 import { CSRF_FIELD } from "./index";
@@ -506,6 +507,8 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
   }
 
   registerImageImports(readBuildImages);
+  // content.ts's entries, read from what the build wrote when a loader first asks
+  installContent();
   const manifest = pathToFileURL(join(process.cwd(), ".borgo/routes.gen.tsx")).href;
   const { routes, notFound, pageMiddleware, redirects, i18n, sitemap, robots, feeds, llms } = (await import(manifest)) as {
     routes: Route[];
@@ -698,9 +701,10 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
         mkdirSync(dirname(target), { recursive: true });
         await Bun.write(target, html);
         written++;
-        // what the render drew decides: an island anywhere in the page ships the islands entry,
-        // from this origin or from BORGO_ASSET_ORIGIN
-        const zeroJs = route.module.hydrate === false && !/<script\b[^>]*src="(?:https?:\/\/[^"/]+)?\/assets\/islands-client/.test(html);
+        // what the render drew decides: an island anywhere in the page ships the
+        // islands entry, from this origin or from BORGO_ASSET_ORIGIN, and an
+        // entry of client/ is javascript too
+        const zeroJs = route.module.hydrate === false && !/<script\b[^>]*(?:src="(?:https?:\/\/[^"/]+)?\/assets\/islands-client|data-borgo-entry=)/.test(html);
         const rel = join(outDir, outputPath(path)).replaceAll("\\", "/");
         const note = zeroJs ? ` ${g.dot} zero js` : "";
         console.log(`  ${c.sage(g.ok)} ${path.padEnd(16)} ${c.dim(`${g.arrow} ${rel}${note}`)}`);

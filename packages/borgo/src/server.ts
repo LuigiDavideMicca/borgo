@@ -13,11 +13,14 @@ import {
   compileCss,
   needsBuild,
   readAssetNames,
+  readBuildClientEntries,
   readBuildFonts,
   readBuildImages,
   readBuildOutputs,
+  readModulePreloads,
   reportBuildFailure,
 } from "./build";
+import { checkRouteScripts, clientEntryTags, routeScripts } from "./client-entries";
 import { banner, c, fmtMs, g, statusColor } from "./colors";
 import {
   buildAssetIndex,
@@ -32,7 +35,7 @@ import { registerCsrf, registerIslands, reportServerError } from "./internal";
 import { appEnvMetas, envRefusal } from "./env-app";
 import type { I18n, I18nPayload } from "./i18n";
 import type { CompiledRedirect } from "./redirects";
-import { feedLinks, ORIGIN_ENV, policyRoutes, runtimeOrigin, siteFileRoutes } from "./metadata-routes";
+import { feedLinks, ORIGIN_ENV, policyRoutes, runtimeOrigin, siteFileRoutes, weakOrigin } from "./metadata-routes";
 import type { Sitemap } from "./sitemap";
 import type { Robots } from "./robots";
 import type { Llms } from "./llms";
@@ -40,8 +43,11 @@ import type { Feeds } from "./feeds";
 import { fontHeadHtml, withFontHead } from "./fonts-build";
 import { setAssetOrigin } from "./asset-origin";
 import { registerImageImports } from "./images-build";
+import { installContent } from "./content-runtime";
 import { i18nRuntime, pageLanguage, pagePayload, serverTranslator } from "./i18n-server";
-import { RENDER_ERRORED_HEADER, isrPolicyTable } from "./isr";
+import { RENDER_ERRORED_HEADER, isrPolicyTable, themedPolicies } from "./isr";
+import { THEME_PATH, themeFromCookie, type ThemeSettings } from "./theme";
+import { answerThemePost } from "./theme-server";
 import { overlayHtml } from "./overlay";
 import { answerForDoor, decidePage, resolvePageMiddleware } from "./page-middleware";
 import { NOT_FOUND_HEADER, canonicalPath, makeRouteBoundary, matchRoute, safeDecode, splitLayoutData, type Head, type Route, type RouteParamValues } from "./router";
@@ -69,6 +75,7 @@ import {
   type ActionOptions,
   type PropsOptions,
   type RenderPageOptions,
+  type RenderStream,
   type Switches,
 } from "./util";
 
@@ -219,6 +226,34 @@ export async function* redactLocalPaths(
   }
 }
 
+// react's stream as renderPage takes it: redacted as it streams, and, for a
+// render with nothing pending, gathered whole. A whole body that carries no
+// needle - every healthy page - is the stream's bytes as they are, found by
+// one search per needle; one that does goes through the same redaction as
+// the stream, piece by piece, since what it replaces depends on where the
+// pieces fall (a root followed by another root is a name boundary once the
+// second has been redacted)
+export function pageStream(
+  react: ReadableStream<Uint8Array> & { allReady?: Promise<unknown> },
+  needles: readonly string[],
+  onFound?: () => void,
+): RenderStream {
+  const source = react as unknown as AsyncIterable<Uint8Array>;
+  const whole = async (): Promise<Uint8Array> => {
+    const parts: Uint8Array[] = [];
+    for await (const chunk of source) parts.push(chunk);
+    const body = Buffer.concat(parts);
+    if (!needles.some((needle) => body.includes(needle))) return body;
+    const redacted: Uint8Array[] = [];
+    const pieces = (async function* () {
+      yield* parts;
+    })();
+    for await (const piece of redactLocalPaths(pieces, needles, onFound)) redacted.push(piece);
+    return Buffer.concat(redacted);
+  };
+  return Object.assign(redactLocalPaths(source, needles, onFound), { allReady: react.allReady, whole });
+}
+
 // the same needles and the same name boundary as the stream, so a document
 // and the json beside it cannot disagree about what the root is. the healthy
 // path allocates nothing: a string search per needle
@@ -354,8 +389,10 @@ export async function serve({
   }
 
   registerImageImports(readBuildImages);
+  // content.ts's entries, read from what the build wrote when a loader first asks
+  installContent();
   const manifest = pathToFileURL(join(process.cwd(), ".borgo/routes.gen.tsx")).href;
-  const { routes, notFound, serverError, pageMiddleware, i18n, redirects, sitemap, robots, feeds, llms } = (await import(manifest)) as {
+  const { routes, notFound, serverError, pageMiddleware, i18n, redirects, sitemap, robots, feeds, llms, theme: themeSettings } = (await import(manifest)) as {
     routes: Route[];
     notFound: Route | null;
     serverError: Route | null;
@@ -370,6 +407,8 @@ export async function serve({
     robots?: Robots;
     feeds?: Feeds;
     llms?: Llms;
+    // theme.ts, checked at build: its settings, as data
+    theme?: ThemeSettings;
   };
   // BORGO_ORIGIN: the origin of last resort for the sitemap, the feeds, the
   // cards, the alternates and llms.txt, for an app whose address is known only
@@ -383,6 +422,20 @@ export async function serve({
   if (origin && declared.length) {
     console.error(`  ${c.yellow("!")} ${ORIGIN_ENV} is ${origin}, and ${declared.map(([file, o]) => `${file} declares ${o}`).join(", ")} ${g.dot} a declared origin wins where it is given`);
   }
+  // the links a production server writes for strangers - the sitemap, the
+  // feeds, the cards, the alternates - must lead somewhere a stranger can go
+  if (!dev) {
+    const named = new Map<string, string>();
+    if (origin) named.set(origin, ORIGIN_ENV);
+    for (const [file, o] of [["i18n.ts", i18n?.origin], ["sitemap.ts", sitemap?.origin], ["feeds.ts", feeds?.origin], ["llms.ts", llms?.origin]] as const) {
+      const bare = o?.replace(/\/+$/, "");
+      if (bare && !named.has(bare)) named.set(bare, file);
+    }
+    for (const [o, where] of named) {
+      const why = weakOrigin(o);
+      if (why) console.error(`  ${c.yellow("!")} ${where}'s origin ${o} ${why} ${g.dot} the sitemap, the feeds and the cards are written under it`);
+    }
+  }
   const siteFiles = siteFileRoutes({ routes, i18n, sitemap, robots, feeds, llms, redirects, origin });
   const feedHead = feedLinks({ routes, i18n, feeds, origin });
   // messages/<lang>.json, read once: a dev edit to one restarts this process
@@ -391,6 +444,10 @@ export async function serve({
   const i18nFor = (req: Request, route: Route, params: RouteParamValues, held?: string | null) =>
     languages ? pagePayload(languages, pageLanguage(languages, req, route, render), route, params, held) : null;
   const translatorFor = languages ? (lang: string) => serverTranslator(languages, lang) : undefined;
+  // the theme the visitor's cookie asks for, in an app with theme.ts. A shared
+  // render arrives with no cookie but the one the go front wrote for the copy
+  // it is making, so it reads the copy's theme the same way
+  const themeFor = themeSettings ? (req: Request) => themeFromCookie(req.headers.get("cookie"), themeSettings.default) : undefined;
   // checked once, here: a middleware.ts that would guard nothing refuses the boot
   const pageMw = resolvePageMiddleware(pageMiddleware ?? null);
   const goCovers = goGuard(existsSync(".borgo/middleware.json") ? readFileSync(".borgo/middleware.json", "utf8") : null);
@@ -441,6 +498,10 @@ export async function serve({
   const shell = prepareShell(withFonts ?? source, dev, assetNames, switches.assetOrigin);
   // <Image> on this side writes the same urls the shell does
   setAssetOrigin(switches.assetOrigin);
+  // client/'s entries as this build wrote them, and every name a page or a
+  // layout asks for among them: a name nothing answers refuses the boot
+  const clientEntries = readBuildClientEntries();
+  checkRouteScripts([...routes, ...(notFound ? [notFound] : []), ...(serverError ? [serverError] : [])], clientEntries);
 
   // render mode: the public port is the go front's, this process binds
   // loopback and the api is the front's own loopback listener - written as
@@ -483,6 +544,7 @@ export async function serve({
     languageFor: languages ? (req, route) => pageLanguage(languages, req, route, render) : undefined,
     translatorFor,
     countryFor: (req) => countryFrom(req, render),
+    themeFor,
     sharedRender: (req) => Boolean(render) && req.headers.get(SHARED_RENDER_HEADER) === "1",
     warn: (line) => console.error(`  ${c.red(g.err)} ${line}`),
   });
@@ -505,6 +567,22 @@ export async function serve({
   // resolved once: a per-request process.cwd() is a syscall on every html
   // response, and the root cannot change under a running server
   const pathNeedles = localPathNeedles(process.cwd());
+  // production only: a dev build rebuilds chunks behind the document, and
+  // records no graph. One list per page, joined once
+  const preloadRecord = dev ? null : readModulePreloads();
+  const preloadsByFile = new Map<string, readonly string[]>();
+  const modulePreloads = (route: Route): readonly string[] => {
+    if (!preloadRecord) return [];
+    let hrefs = preloadsByFile.get(route.file);
+    if (!hrefs) {
+      // hydrate = "visible" fetches its chunk when the page scrolls in, and
+      // a preload would fetch it at once: the entry's only
+      const own = route.module.hydrate === "visible" ? [] : (preloadRecord.pages[route.file] ?? []);
+      hrefs = [...new Set([...preloadRecord.entry, ...own])].map((name) => `${switches.assetOrigin}/assets/${name}`);
+      preloadsByFile.set(route.file, hrefs);
+    }
+    return hrefs;
+  };
   // said once per page: a leak is a defect the operator fixes, and a line per visitor buries it
   const namedLeak = new Set<string>();
   const noteLeak = (where: string, how: string) => {
@@ -520,11 +598,19 @@ export async function serve({
   const renderOptions: RenderPageOptions = {
     dev,
     shell,
+    modulePreloads,
     security,
     csrfCookieAttrs,
     runLoader,
     compose: composeElement,
     i18n: i18nFor,
+    // the build's files under /assets/, on this origin or on
+    // BORGO_ASSET_ORIGIN's (switches.assetOrigin is "" unset and in dev), as
+    // the shell's own entries are; a chunk an entry imports is named from
+    // /assets/ and resolves against the entry's own origin
+    entryTags: (route, nonceAttr, preloaded) =>
+      clientEntryTags(routeScripts(route), clientEntries, nonceAttr, `${switches.assetOrigin}/assets/`, preloaded),
+    ...(themeFor ? { theme: themeFor } : {}),
     ...(cards.any
       ? {
           cardHead: (req: Request, route: Route, head: Head, props: Record<string, unknown>, language: I18nPayload | null, params: RouteParamValues) =>
@@ -565,11 +651,7 @@ export async function serve({
             }
           : {}),
         renderToStream: async (element, init) =>
-          redactLocalPaths(
-            (await renderToReadableStream(element, init)) as unknown as AsyncIterable<Uint8Array>,
-            pathNeedles,
-            rendered(route.file),
-          ),
+          pageStream(await renderToReadableStream(element, init), pathNeedles, rendered(route.file)),
         redactText: (text) => redactLocalPathText(text, pathNeedles, rendered(route.file)),
       },
       extraProps,
@@ -588,14 +670,21 @@ export async function serve({
   // under localePrefix "never" a page is in the language of its request: one
   // copy for everybody would be one language for everybody
   const perRequest = i18n?.localePrefix === "never" ? new Set<unknown>(routes) : null;
-  const policyTable = isrPolicyTable(
-    policyRoutes(routes, [...siteFiles.policies, ...cards.policies]),
-    (line) => console.error(`  ${c.red(g.err)} ${line}`),
-    (pattern) => pageMw?.guardsRoute(pattern) ?? false,
-    (route) =>
-      perRequest?.has(route) && !(Array.isArray(route.module.languages) && route.module.languages.length)
-        ? `i18n.ts chooses the language per request (localePrefix: "never") and the page keeps one copy for every language - export const languages = i18n.languages, to keep one per language`
-        : null,
+  // with theme.ts every page is kept in one copy per theme, and per language
+  // when it has several: the front is told which entries are pages, and the
+  // default a copy without a cookie is in
+  const policyTable = themedPolicies(
+    isrPolicyTable(
+      policyRoutes(routes, [...siteFiles.policies, ...cards.policies]),
+      (line) => console.error(`  ${c.red(g.err)} ${line}`),
+      (pattern) => pageMw?.guardsRoute(pattern) ?? false,
+      (route) =>
+        perRequest?.has(route) && !(Array.isArray(route.module.languages) && route.module.languages.length)
+          ? `i18n.ts chooses the language per request (localePrefix: "never") and the page keeps one copy for every language - export const languages = i18n.languages, to keep one per language`
+          : null,
+    ),
+    new Set(routes.map((r) => r.pattern)),
+    themeSettings?.default ?? null,
   );
   // what the front decides a request's language with, under "never"
   const languageRules =
@@ -695,6 +784,12 @@ export async function serve({
     // below, the props a client navigation fetches, the document - and of the
     // shared render the go front's cache asks for. A guard on two doors of
     // three is not a guard
+    // theme.ts's form post, for a page without javascript: ahead of
+    // middleware.ts and the pages, since it is neither, and it only sets a cookie
+    if (themeSettings && url.pathname === THEME_PATH && req.method === "POST") {
+      return answerThemePost(req, csrfCookieAttrs);
+    }
+
     let pathname = url.pathname;
     if (pageMw) {
       const decision = await decidePage(pageMw, req, url, {

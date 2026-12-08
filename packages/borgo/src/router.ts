@@ -1,3 +1,4 @@
+import type { Theme } from "./theme";
 import type { ComponentType, ReactNode } from "react";
 import type { ApiClient } from "./api";
 import { createTranslator, type Translate } from "./messages";
@@ -62,6 +63,10 @@ export type LoaderContext<P extends string | RouteParamValues = Record<string, s
   // the visitor's country, ISO 3166-1 alpha-2 in upper case, as the go front
   // decided it (borgo.Country); "" when unknown, and in a cached page's copy
   country: string;
+  // in an app with theme.ts: the theme the visitor chose, from the cookie
+  // borgo_theme, or theme.ts's default. A cached page is kept in one copy
+  // per theme, so a copy's loader reads the theme of the copy
+  theme?: Theme;
 };
 export type ActionContext<P extends string | RouteParamValues = Record<string, string>> = {
   request: Request;
@@ -145,6 +150,9 @@ export type PageModule = {
   // in an app with i18n.ts: the namespaces of messages/<lang>.json the
   // browser is sent for this page, all of them when absent
   messages?: string[];
+  // the entries of client/ this page's document loads, by name: "widgets"
+  // for client/widgets.ts. Provisional (1.4)
+  scripts?: readonly string[];
 };
 
 // a layout is a frame around the pages below it, and a frame is often data:
@@ -155,6 +163,8 @@ export type PageModule = {
 export type LayoutModule = {
   default: ComponentType<any>;
   loader?: (ctx: LoaderContext<any>) => Promise<Record<string, unknown> | Response>;
+  // the entries of client/ every page under this layout loads. Provisional (1.4)
+  scripts?: readonly string[];
 };
 
 // the props of a layout whose loader is L:

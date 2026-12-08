@@ -41,11 +41,28 @@ export { defineRobots } from "./robots";
 export type { Robots, RobotsConfig, RobotsRule } from "./robots";
 export { defineFeeds } from "./feeds";
 export type { FeedAuthor, FeedContext, FeedDeclaration, FeedItem, Feeds, FeedsConfig } from "./feeds";
+export { content, defineContent } from "./content";
+export type {
+  CollectionConfig,
+  CollectionsOf,
+  Content,
+  ContentConfig,
+  ContentEntry,
+  ContentQuery,
+  ContentUrlContext,
+  StandardSchemaV1,
+  TocEntry,
+} from "./content";
 export { defineLlms } from "./llms";
 export type { Llms, LlmsConfig, LlmsContext, LlmsLink, LlmsSection } from "./llms";
 export { defineFont } from "./fonts";
 export type { FallbackFont, Font, FontCardSource, FontDeclaration, FontDisplay, FontSource, FontStyle } from "./fonts";
 export { defineCard } from "./card";
+export { defineClient } from "./client-config";
+export type { ClientConfig, ClientPlugin } from "./client-config";
+export { defineTheme } from "./theme";
+export type { Theme, ThemeConfig, ThemeSettings } from "./theme";
+import { THEME_COOKIE, THEME_MAX_AGE, THEME_PATH, colorScheme, isTheme, type Theme } from "./theme";
 export type { Card, CardContext, CardDeclaration, CardSize } from "./card";
 export type { Messages, RichValues, Translate, TranslationValues } from "./messages";
 import { createTranslator, type Translate } from "./messages";
@@ -53,6 +70,11 @@ export type { Env, EnvSchema, EnvSpec, EnvType } from "./env";
 
 // filled in by the generated .borgo/api-types.d.ts through declaration merging
 export interface ApiRoutes {}
+
+// content.ts's collections, name -> the data of an entry: filled in by the app
+// through declaration merging, beside defineContent -
+//   declare module "borgo-framework" { interface ContentCollections extends CollectionsOf<typeof content> {} }
+export interface ContentCollections {}
 
 export const redirect = (to: string, status = 303) =>
   new Response(null, { status, headers: { Location: to } });
@@ -438,6 +460,101 @@ export function useLanguage(): { lang: string; alternates: Record<string, string
   const payload = runtime.react.useContext(runtime.i18n);
   if (!payload) throw new Error('useLanguage() is for an app with i18n.ts: export const i18n = defineI18n({ languages: [...] })');
   return { lang: payload.lang, alternates: payload.alternates ?? {} };
+}
+
+// The theme the page is painted in, in an app with theme.ts, and the way to
+// change it: on the server, the visitor's cookie as the render read it; in
+// the browser, what <html> says, which is the same word. setTheme repaints
+// at once, with no request: it writes the cookie the next page is rendered
+// with and the attributes of <html>, and every useTheme on the page hears it.
+//
+//   const { theme, setTheme } = useTheme();
+//   <button onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
+export function useTheme(): { theme: Theme; setTheme: (theme: Theme) => void } {
+  const runtime = csrfRuntime();
+  if (!runtime?.react.useSyncExternalStore) throw new Error("useTheme() needs the react the app registers - run borgo build or borgo dev again");
+  const rendered = runtime.react.useContext(runtime.theme);
+  const theme = runtime.react.useSyncExternalStore(
+    subscribeToTheme,
+    documentTheme,
+    // in the browser the server's snapshot is the document's, which the
+    // server wrote: hydration reads the same word on both sides
+    typeof document === "undefined" ? () => rendered : documentTheme,
+  );
+  if (!theme) throw new Error('useTheme() is for an app with theme.ts: export const theme = defineTheme({ default: "system" })');
+  return { theme, setTheme };
+}
+
+const themeListeners = new Set<() => void>();
+const subscribeToTheme = (listener: () => void) => {
+  themeListeners.add(listener);
+  return () => themeListeners.delete(listener);
+};
+const documentTheme = (): Theme | null => {
+  if (typeof document === "undefined") return null;
+  const said = document.documentElement.getAttribute("data-theme");
+  return isTheme(said) ? said : null;
+};
+
+// Paints the page in a theme and keeps the choice for the pages after it.
+// Browser-only; on the server there is no page to paint
+export function setTheme(theme: Theme): void {
+  if (typeof document === "undefined" || !isTheme(theme)) return;
+  document.cookie = `${THEME_COOKIE}=${theme}; Path=/; SameSite=Lax; Max-Age=${THEME_MAX_AGE}${location.protocol === "https:" ? "; Secure" : ""}`;
+  const root = document.documentElement;
+  root.setAttribute("data-theme", theme);
+  root.style.colorScheme = colorScheme(theme);
+  for (const listener of themeListeners) listener();
+}
+
+const THEME_LABELS: Record<Theme, string> = { light: "Light", dark: "Dark", system: "System" };
+
+export type ThemeToggleProps = {
+  // the words on the three buttons; English when absent
+  labels?: Partial<Record<Theme, string>>;
+  // where the form sends a visitor without javascript back to; the page
+  // they posted from (its Referer) when absent, and / when that is unknown
+  back?: string;
+  className?: string;
+  // the accessible name of the group
+  label?: string;
+};
+
+// The three choices as a form: a page that ships no javascript posts it to
+// /_theme, which sets the cookie and sends the visitor back, painted. Drawn
+// in an island (or a page that hydrates), the same buttons repaint at once
+// and post nothing. The button of the theme in use says aria-pressed.
+//
+//   // islands/ThemeToggle.tsx
+//   import { ThemeToggle } from "borgo-framework";
+//   export default function Toggle() { return <ThemeToggle />; }
+export function ThemeToggle({ labels = {}, back, className, label = "Theme" }: ThemeToggleProps): import("react").ReactElement {
+  const runtime = csrfRuntime();
+  if (!runtime) throw new Error("<ThemeToggle /> needs the react the app registers - run borgo build or borgo dev again");
+  const h = runtime.react.createElement;
+  const { theme } = useTheme();
+  const button = (choice: Theme) =>
+    h(
+      "button",
+      {
+        key: choice,
+        type: "submit",
+        name: "theme",
+        value: choice,
+        "aria-pressed": theme === choice,
+        onClick: (event: { preventDefault(): void }) => {
+          event.preventDefault();
+          setTheme(choice);
+        },
+      },
+      labels[choice] ?? THEME_LABELS[choice],
+    );
+  return h(
+    "form",
+    { method: "post", action: THEME_PATH, className, role: "group", "aria-label": label, "data-borgo-theme": "" },
+    ...(back ? [h("input", { key: "back", type: "hidden", name: "back", value: back })] : []),
+    ...(["light", "dark", "system"] as const).map(button),
+  );
 }
 
 export type IslandProps = {
