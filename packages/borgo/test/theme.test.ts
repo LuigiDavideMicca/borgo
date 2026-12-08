@@ -101,6 +101,15 @@ describe("renderPage with theme.ts", () => {
     expect(html.slice(0, html.indexOf("</head>"))).not.toContain("<script");
   });
 
+  test("a page rendered for its visitor is theirs alone: private, never stored on the way", async () => {
+    register();
+    for (const cookie of [undefined, "borgo_theme=dark"]) {
+      const res = await renderPage(page(cookie), route(), {}, 200, options(themeFor));
+      expect(res.headers.get("cache-control")).toBe("private, no-store");
+      await res.text();
+    }
+  });
+
   test("no cookie is the default, which is system", async () => {
     register();
     const html = await (await renderPage(page(), route({ hydrate: false }), {}, 200, options(themeFor))).text();

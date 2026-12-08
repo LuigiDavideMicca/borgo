@@ -587,6 +587,7 @@ func TestAThemedPageIsNotShared(t *testing.T) {
 				"routes": []map[string]any{
 					{"pattern": "/about", "seconds": 60, "tags": []string{}, "theme": "system"},
 					{"pattern": "/plain", "seconds": 60, "tags": []string{}},
+					{"pattern": "/live", "seconds": nil, "tags": []string{}},
 				}})
 			return
 		}
@@ -606,6 +607,14 @@ func TestAThemedPageIsNotShared(t *testing.T) {
 			if !strings.Contains(strings.Join(w.Header().Values("Vary"), ","), "Cookie") {
 				t.Errorf("cookie %q: Vary %q", cookie, w.Header().Values("Vary"))
 			}
+		}
+	}
+	// a page of the themed app with no policy of its own is rendered per
+	// visitor, and says so: private, whatever the cookie
+	for _, cookie := range []string{"", "borgo_theme=dark"} {
+		w := cdnGet(front, "/live", "Cookie", cookie)
+		if edgeShared(w) || !strings.Contains(w.Header().Get("Cache-Control"), "private") {
+			t.Errorf("an uncached page, cookie %q: %q", cookie, w.Header().Get("Cache-Control"))
 		}
 	}
 	if w := cdnGet(front, "/plain"); !edgeShared(w) {
