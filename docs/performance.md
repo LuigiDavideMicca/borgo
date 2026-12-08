@@ -191,7 +191,7 @@ The rest of that list, on the same laptop, which was busier still: a `stat` of a
 | a 31.6 kB output of the build, held in memory since 1.0 | `BenchmarkStaticVouched31kB` | 34,089 B, 24 allocations | 914 B, 22 allocations; 9 to 17 µs on Windows |
 | the same two with a `stat` on every request, as on Linux | `…StatEach` | | 1,375 to 1,398 B, 25 allocations |
 | an open event stream, a thousand at once | `BenchmarkSSEOpenStreams` | 1 goroutine and about 3.5 KiB of stack per stream, 36 allocations to open | no goroutine, no stack, 43 allocations to open |
-| the last script of the example's `/` arriving, each script 150 ms late | `e2e/modulepreload.e2e.ts`, against the same document with its links taken out | see the test's output | see the test's output |
+| the scripts the example's `/` needs to hydrate, all arrived, each script answered 150 ms late | `e2e/modulepreload.e2e.ts`, against the same document with its links taken out | 1,019 ms | 443 ms |
 
 - **Complete documents.** When React's `allReady` has already settled as the render resolves, nothing is pending: the body is gathered, joined to the shell's head and tail, and sent with its length. The bytes are the stream's; a test renders each page both ways and compares them, headers included. A page with a boundary still pending streams as before.
 - **Files of `public/`.** Held up to 1 MiB each, after the build's outputs, under the same budget. The live `stat` still decides whether the held copy is the file's, so a file replaced on disk is read from disk; the tests replace and delete held files under the index.
