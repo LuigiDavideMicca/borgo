@@ -284,6 +284,8 @@ type frontOptions struct {
 	assetOrigin string
 	// the csp is borgo's own policy, not BORGO_CSP's
 	ownCSP bool
+	// BORGO_MIRRORS: the mirrors whose requests are believed, each by its key
+	mirrors []mirrorTarget
 }
 
 // front is the public handler: the api and the files in-process, the rest
@@ -545,8 +547,14 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 				// the loader data of a client navigation, which the cache
 				// here shares too: a cdn that leaves the query out of its
 				// key - Bunny's default - would answer a visit with json
-				if f.cdn && !r.URL.Query().Has("__borgo") {
-					r = withEdge(r, edgeFor(policy, f.app != nil && f.app.covers(cleaned), languageVariesOnCookie(r), f.assetOrigin, f.ownCSP))
+				// A mirror (mirror_link.go) is such a cache, told by the same
+				// decision whether BORGO_CDN is on or not
+				if (f.cdn || fromMirror(r) != nil) && !r.URL.Query().Has("__borgo") {
+					reaches := purgeReaches
+					if fromMirror(r) != nil {
+						reaches = func(tagged bool) bool { return mirrorPurgeReaches(f.cdn, tagged) }
+					}
+					r = withEdge(r, edgeFor(policy, f.app != nil && f.app.covers(cleaned), languageVariesOnCookie(r), f.assetOrigin, f.ownCSP, reaches))
 				}
 				switch f.isr.handle(w, r, policy) {
 				case isrServed:
@@ -746,7 +754,9 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 	if opts.access {
 		watch.names = newPathNames(opts.apiPatterns, policies.current.Load)
 	}
-	return observeRequests(opts.metrics, opts.dev, watch, opts.security.middleware(progressDeadlines(h)))
+	// a mirror's statement about the visitor is read before anything reads
+	// the visitor: the id, the access log, the country
+	return acceptMirrors(opts.mirrors, observeRequests(opts.metrics, opts.dev, watch, opts.security.middleware(progressDeadlines(h))))
 }
 
 // proxyBufferSize is the size ReverseProxy allocates when it has no pool, so
@@ -833,6 +843,11 @@ func withScheme(r *http.Request, trusted []*net.IPNet) *http.Request {
 // the render is told: the key took the first value lowercased while the
 // render was handed the raw header (found by the verifier of hunt 3's fixes)
 func schemeOf(r *http.Request, believed bool) string {
+	// a mirror's statement, past its key (mirror_link.go): the scheme the
+	// visitor reached the mirror with, which is the one the page is for
+	if m := fromMirror(r); m != nil && m.proto != "" {
+		return m.proto
+	}
 	scheme := "http"
 	if r.TLS != nil {
 		scheme = "https"
@@ -850,6 +865,9 @@ func schemeOf(r *http.Request, believed bool) string {
 func requestScheme(r *http.Request) string {
 	if s, ok := r.Context().Value(schemeKey{}).(string); ok {
 		return s
+	}
+	if m := fromMirror(r); m != nil && m.proto != "" {
+		return m.proto
 	}
 	if r.TLS != nil {
 		return "https"

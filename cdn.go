@@ -155,18 +155,19 @@ const maxEdgeSeconds = 365 * 86400
 // in more than one language - chosen by Accept-Language, which the common
 // cdns leave out of their key whatever Vary says; a page whose language
 // i18n.ts may take from a cookie (localePrefix "never"), since no common cdn
-// keys on Cookie either; a page of an app with theme.ts, kept here in one
-// copy per borgo_theme cookie, for the same reason - shared at the edge, one
-// visitor's dark copy would be every visitor's; and a manual page while some
-// way of invalidating it - its path, a prefix, one of its tags - does not
-// reach the cdn.
-func edgeFor(policy *isrPolicy, guarded, languageByCookie bool, assetOrigin string, ownCSP bool) *edgeShare {
+// keys on Cookie either, and a mirror does not; a page of an app with
+// theme.ts, kept here in one copy per borgo_theme cookie, for the same reason
+// - shared at the edge or at a mirror, one visitor's dark copy would be every
+// visitor's; and a manual page while some way of invalidating it - its path,
+// a prefix, one of its tags - does not reach the cdn. reaches is purgeReaches
+// for a cdn, and mirrorPurgeReaches for a mirror.
+func edgeFor(policy *isrPolicy, guarded, languageByCookie bool, assetOrigin string, ownCSP bool, reaches func(tagged bool) bool) *edgeShare {
 	if policy == nil || guarded || languageByCookie || len(policy.languages) > 1 || policy.theme != "" {
 		return nil
 	}
 	e := &edgeShare{tags: policy.tags, assetOrigin: assetOrigin, ownCSP: ownCSP}
 	if policy.manual {
-		if !purgeReaches(len(policy.tags) > 0) {
+		if !reaches(len(policy.tags) > 0) {
 			return nil
 		}
 		e.seconds = manualEdgeSeconds

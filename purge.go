@@ -84,6 +84,10 @@ type purgeKinds struct{ path, prefix, tag bool }
 
 var purgeCovered atomic.Pointer[purgeKinds]
 
+// mirrorsCovered: every invalidation reaches the mirrors, BORGO_MIRRORS or an
+// OnPurge that takes them all
+var mirrorsCovered atomic.Bool
+
 // purgeReaches says whether every way a page can be invalidated reaches the
 // cdn: its path, a prefix over it, and a tag when it has tags. Only then may
 // a cdn keep a page that only an invalidation drops - a manual page whose tag
@@ -186,6 +190,8 @@ type purgeConfig struct {
 	headerName, headerValue string
 	origins                 []string
 	client                  *http.Client
+	// BORGO_MIRRORS, and the key a purge carries to them: mirror_link.go
+	mirrors []mirrorTarget
 }
 
 var activePurgeConfig atomic.Pointer[purgeConfig]
@@ -212,7 +218,10 @@ func purgeConfigFromEnv() (*purgeConfig, error) {
 	}
 	header := os.Getenv(purgeHeaderEnv)
 	rawOrigins := os.Getenv(purgeOriginEnv)
-	if cfg.path == nil && cfg.prefix == nil && cfg.tag == nil {
+	if cfg.mirrors, err = mirrorTargetsFromEnv(); err != nil {
+		return nil, err
+	}
+	if cfg.path == nil && cfg.prefix == nil && cfg.tag == nil && len(cfg.mirrors) == 0 {
 		for _, name := range []string{purgeHeaderEnv, purgeOriginEnv} {
 			if os.Getenv(name) != "" {
 				return nil, fmt.Errorf("borgo: %s is set, and no %s, %s or %s says where a purge goes", name, purgePathEnv, purgePrefixEnv, purgeTagEnv)
@@ -331,6 +340,8 @@ func fill(text string, vars map[string]string, inURL bool) string {
 
 type purgeRequest struct {
 	method, url, body string
+	// the header that carries the secret of this request's destination
+	headerName, headerValue string
 }
 
 // requests is every request one purge makes: one per public origin where the
@@ -366,7 +377,7 @@ func (c *purgeConfig) requests(p Purge) []purgeRequest {
 			vars["url"] = origin + path
 			vars["host"] = strings.SplitN(origin, "://", 2)[1]
 		}
-		out = append(out, purgeRequest{method: t.method, url: fill(t.url, vars, true), body: fill(t.body, vars, false)})
+		out = append(out, purgeRequest{method: t.method, url: fill(t.url, vars, true), body: fill(t.body, vars, false), headerName: c.headerName, headerValue: c.headerValue})
 	}
 	return out
 }
@@ -376,7 +387,7 @@ var errRetry = errors.New("worth retrying")
 
 func (c *purgeConfig) send(ctx context.Context, p Purge) error {
 	requests := c.requests(p)
-	if len(requests) == 0 {
+	if len(requests) == 0 && len(c.mirrors) == 0 {
 		name := purgePathEnv
 		if p.Kind == purgeKindTag {
 			name = purgeTagEnv
@@ -391,7 +402,19 @@ func (c *purgeConfig) send(ctx context.Context, p Purge) error {
 			return jobs.Permanent(err)
 		}
 	}
-	return nil
+	// every mirror is tried, whichever failed before it: one that is down
+	// must not keep the purge from the others. A retry sends to all again,
+	// and a purge twice is a purge
+	var failed error
+	for _, pr := range mirrorPurgeRequests(c.mirrors, p) {
+		if err := c.do(ctx, pr); err != nil && (failed == nil || errors.Is(err, errRetry) && !errors.Is(failed, errRetry)) {
+			failed = err
+		}
+	}
+	if failed != nil && !errors.Is(failed, errRetry) {
+		return jobs.Permanent(failed)
+	}
+	return failed
 }
 
 // do sends one request. What it says of a failure is the method, the host
@@ -411,8 +434,8 @@ func (c *purgeConfig) do(ctx context.Context, pr purgeRequest) error {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("User-Agent", "borgo")
-	if c.headerName != "" {
-		req.Header.Set(c.headerName, c.headerValue)
+	if pr.headerName != "" {
+		req.Header.Set(pr.headerName, pr.headerValue)
 	}
 	res, err := c.client.Do(req)
 	if err != nil {
@@ -566,10 +589,12 @@ func startPurges(ctx context.Context, cfg *purgeConfig) func() {
 			go q.run(qctx)
 		}
 		kinds = cfg.kinds()
+		mirrors := len(cfg.mirrors) > 0
 		// a kind no template sends is said once at boot (purgeGaps), not
-		// once per revalidation as a purge given up
+		// once per revalidation as a purge given up; every kind goes to the
+		// mirrors
 		sink = func(p Purge) {
-			if (p.Kind == purgeKindTag && kinds.tag) || (p.Kind == purgeKindPrefix && kinds.prefix) || (p.Kind == purgeKindPath && kinds.path) {
+			if mirrors || (p.Kind == purgeKindTag && kinds.tag) || (p.Kind == purgeKindPrefix && kinds.prefix) || (p.Kind == purgeKindPath && kinds.path) {
 				q.add(p)
 			}
 		}
@@ -579,9 +604,11 @@ func startPurges(ctx context.Context, cfg *purgeConfig) func() {
 	}
 	purgeSink.Store(&sink)
 	purgeCovered.Store(&kinds)
+	mirrorsCovered.Store(hook != nil || (cfg != nil && len(cfg.mirrors) > 0))
 	return func() {
 		purgeSink.Store(nil)
 		purgeCovered.Store(nil)
+		mirrorsCovered.Store(false)
 		activePurgeConfig.Store(nil)
 		stop()
 	}

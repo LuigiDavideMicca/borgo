@@ -28,6 +28,10 @@ A minor under the [stability policy](api-stability.md). What it adds is provisio
 
 `BORGO_ASSET_ORIGIN` changes the default CSP to name the origin, and the client entry, stylesheet, fonts and `<Image>` files to load from it. A `BORGO_CSP` of your own is not rewritten: write `{asset-origin}` where the origin belongs, or the page loads no script.
 
+### A mirror: a second front near the visitors, off unless set
+
+1.4 adds [a mirror](mirror.md), provisional: `borgo mirror` with `BORGO_MIRROR_OF` and its own `BORGO_MIRROR_KEY` on a second server, `BORGO_MIRRORS` and a `BORGO_MIRROR_KEY_<NAME>` per mirror on the origin. An origin with none set answers as it did, except that three request headers no client should send - `X-Borgo-Mirror-Key`, `X-Borgo-Mirror-Client` and `X-Borgo-Mirror-Proto` - are now deleted before the app reads them. With `BORGO_MIRRORS` set, a request naming any of them without the key of a listed mirror is refused `403`, and a mirror's request is given the edge decision of `BORGO_CDN` whether `BORGO_CDN` is on or not; a visitor asking the origin directly is not.
+
 ### An llms.ts at the root is read
 
 An app with a file named `llms.ts` at its root - borgo did not read one before 1.4 - has it imported by `borgo build`, `borgo dev` and `borgo export`, and its `llms` export is now [answered at `/llms.txt`](sitemaps-and-feeds.md#llmstxt), and at `/llms-full.txt` with `full: true`, ahead of the pages: a `[slug]` page or a catch-all that answered `/llms.txt` before no longer does. A file of that name kept for another purpose fails the build saying what it must export; rename it. The build also refuses `public/llms.txt` beside `llms.ts`, a page written for one of its addresses and a redirect from one without `override`, and `feeds.ts` refuses a feed at either address whether or not `llms.ts` exists.

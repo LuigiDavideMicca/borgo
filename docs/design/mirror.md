@@ -1,6 +1,20 @@
 # Design note: a mirror
 
-Status: a proposal, not built. For the owner to decide whether it is worth building, and in which shape.
+Status: built in 1.4, provisional. [A mirror near the visitors](../mirror.md) is the operator's page; this note keeps the reasoning, and the answers below say what was decided.
+
+## What was built, against the questions
+
+- **One mirror or several, and how a visitor reaches one.** Several, each listed in the origin's `BORGO_MIRRORS` for purges. Reaching the nearest is left to DNS: GeoDNS with health checks, a name per region, or a CDN instead; the operator's page weighs them.
+- **Copies on disk.** Yes, with `BORGO_MIRROR_CACHE_DIR`: each copy in a file of its own, read back at boot when it has not ended. Not keyed to the origin's build id: a copy ends by its own window and by purges, and the build's files are named by their content.
+- **A burst of misses.** One fetch per address: the others wait for it and are answered from the copy, or ask for their own when it left none.
+- **The same binary or a program of its own.** Both: `borgo mirror` starts the app's binary as a mirror, mounting nothing of the app, and `cmd/borgo-mirror` is the mirror with no app compiled in.
+- **The nonce.** Not re-minted at the mirror. The mirror keeps what the origin marked for a shared cache, which is the copy whose nonce the origin already traded for the hashes of its scripts; a page that cannot make that trade is `private` and the mirror forwards it. One decision, made at the origin, read by the CDN and the mirror alike - the mirror does not need to understand a page to keep it.
+- **Languages.** Not kept: a page in several languages is `private` from the origin, as for a CDN. The mirror could key on `Accept-Language`, and does not, so that the origin's one decision stays the only one.
+- **`/ws` and event streams.** Passed through to the origin, not terminated at the mirror.
+- **What an operator sees.** The mirror's own `/healthz` (origin reachability, copies held) and `/metrics` (`borgo_mirror_*`), and `kind` `mirror` in its access log. The origin's log names the visitor, not the mirror.
+- **Trust.** Not `BORGO_TRUSTED_PROXIES`: a key per mirror, `BORGO_MIRROR_KEY` on the mirror and `BORGO_MIRROR_KEY_<NAME>` on the origin, checked before anything reads the request, so one mirror is revoked alone and the origin knows which one asked. Past it, the visitor's address and scheme the mirror states are believed, and nothing a proxy would state is.
+
+The note as it was written before any of it was built follows.
 
 ## The problem
 

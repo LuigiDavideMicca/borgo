@@ -121,6 +121,10 @@ func renderGauges() string {
 //     proxy adds. A proxy that adds none cannot be told from a scraper:
 //     behind one, set the token.
 func mayReadMetrics(r *http.Request, trusted []*net.IPNet) bool {
+	// forwarded by a mirror: from outside, whatever address it states
+	if fromMirror(r) != nil {
+		return false
+	}
 	if token := os.Getenv("BORGO_METRICS_TOKEN"); token != "" {
 		sent, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		return ok && subtle.ConstantTimeCompare([]byte(sent), []byte(token)) == 1

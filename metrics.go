@@ -131,6 +131,8 @@ type routeLabel struct {
 	redirect string
 	// what the request was, for the access log; empty is kindOther
 	kind string
+	// what a mirror did with it: hit, stale, miss, bypass, error; "" elsewhere
+	mirror string
 }
 
 type routeLabelKey struct{}

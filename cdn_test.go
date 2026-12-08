@@ -43,6 +43,8 @@ func cdnRenderService(t *testing.T) *httptest.Server {
 				{"pattern": "/og/news.png", "seconds": 86400, "tags": []string{"posts"}, "anyHost": true},
 				{"pattern": "/llms.txt", "seconds": 3600, "tags": []string{"docs"}},
 				{"pattern": "/plain", "seconds": nil, "tags": []string{}},
+				// a page of an app with theme.ts: kept per borgo_theme, never at the edge
+				{"pattern": "/themed", "seconds": 60, "tags": []string{}, "theme": "system"},
 			}})
 			return
 		}
@@ -478,7 +480,7 @@ func TestAManualPageIsNotSharedWhereOneOfItsPurgesGoesNowhere(t *testing.T) {
 
 func TestAnEdgeWindowIsAYearAtMost(t *testing.T) {
 	for _, seconds := range []float64{1e300, 400 * 86400} {
-		e := edgeFor(&isrPolicy{seconds: seconds}, false, false, "", true)
+		e := edgeFor(&isrPolicy{seconds: seconds}, false, false, "", true, purgeReaches)
 		if e.seconds != maxEdgeSeconds || e.stale != maxEdgeSeconds {
 			t.Errorf("%g: %d %d", seconds, e.seconds, e.stale)
 		}
@@ -598,7 +600,7 @@ func TestAPageWhoseLanguageACookieChoosesIsNotShared(t *testing.T) {
 			t.Errorf("cookie %q: shared at the edge: %q", cookie, w.Header().Get("Cache-Control"))
 		}
 	}
-	if e := edgeFor(&isrPolicy{seconds: 60}, false, true, "", true); e != nil {
+	if e := edgeFor(&isrPolicy{seconds: 60}, false, true, "", true, purgeReaches); e != nil {
 		t.Error("edgeFor kept a page whose language a cookie chooses")
 	}
 }
@@ -648,10 +650,10 @@ func TestAThemedPageIsNotShared(t *testing.T) {
 	if w := cdnGet(front, "/plain"); !edgeShared(w) {
 		t.Errorf("a page without a theme is still the cdn's: %q", w.Header().Get("Cache-Control"))
 	}
-	if e := edgeFor(&isrPolicy{seconds: 60, theme: "system"}, false, false, "", true); e != nil {
+	if e := edgeFor(&isrPolicy{seconds: 60, theme: "system"}, false, false, "", true, purgeReaches); e != nil {
 		t.Error("edgeFor kept a themed page")
 	}
-	if e := edgeFor(&isrPolicy{manual: true, theme: "dark", tags: []string{"posts"}}, false, false, "", true); e != nil {
+	if e := edgeFor(&isrPolicy{manual: true, theme: "dark", tags: []string{"posts"}}, false, false, "", true, purgeReaches); e != nil {
 		t.Error("edgeFor kept a manual themed page")
 	}
 }

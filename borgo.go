@@ -561,6 +561,18 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 		return fmt.Errorf("borgo: parent process %d has already exited; not starting", parentPID)
 	}
 	warnParentMismatch(parentPID, os.Getppid())
+	// a mirror of another server's app (mirror.go): no route of this binary
+	// is mounted and no render service is asked for
+	mirrorCfg, err := mirrorConfigFromEnv()
+	if err != nil {
+		return err
+	}
+	if mirrorCfg != nil {
+		if os.Getenv("BORGO_RENDER_URL") != "" {
+			return fmt.Errorf("borgo: %s is set under a render service: a mirror renders nothing and is started with `borgo mirror` (or the binary alone), not `borgo start`", mirrorOfEnv)
+		}
+		return serveMirror(ctx, onShutdown, mirrorCfg, grace, delay, parentPID)
+	}
 	// a render service to be the front of, and this run is that front; none,
 	// and this is an api serving its own port as it always did
 	renderer, err := renderURL()
@@ -755,6 +767,12 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	if err != nil {
 		return err
 	}
+	// the mirrors this origin believes, each by its own key: the purge
+	// config read the same list, and refused it already if it was wrong
+	var mirrors []mirrorTarget
+	if purges != nil {
+		mirrors = purges.mirrors
+	}
 	if dev {
 		assetOrigin, cdn, purges = "", false, nil
 	}
@@ -830,6 +848,7 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 		cdn:         cdn,
 		assetOrigin: assetOrigin,
 		ownCSP:      security != nil && security.ownCSP,
+		mirrors:     mirrors,
 		site:        site,
 	}, renderer, key, renderTimeout)
 	internal.Handler = internalHandler(key, app, api, pokes)

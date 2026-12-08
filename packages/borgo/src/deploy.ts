@@ -66,6 +66,7 @@ export const COMMAND_FLAGS: Record<string, readonly string[]> = {
   start: ["--front-only"],
   export: [],
   doctor: [],
+  mirror: [],
 };
 
 // `borgo export`'s one valued option, taken off before the check below:
