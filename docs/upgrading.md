@@ -128,6 +128,12 @@ A `theme.ts` at the root of the app is read by `borgo build` and `borgo dev` fro
 
 What to check: an app that already has a `theme.ts` of its own exporting `theme` - a palette, say - renames the export or the file. An app that adopts it and painted the theme from a head script drops the script: the attribute is on `<html>` before it would run.
 
+### borgo start warns when a client variable is not what the build froze
+
+`borgo build` records in `.borgo/build-output.json` a fingerprint of every `BORGO_PUBLIC_` value it froze into the bundle, and `borgo start` compares the environment it boots in against it: a variable whose value differs, or one declared or removed since the build, is named in one warning at boot, which says to build with the environment the app starts with. The server renders a client variable from its own environment while the browser hydrates with the frozen one, so such a page failed to hydrate with React's error #418 and nothing else said why. The boot is not refused.
+
+What to check: a deployment that builds in one environment and starts in another - a CI image built without the production values - sees the warning, and the hydration errors it explains. A build from before 1.4 recorded nothing, and is not compared until it is rebuilt.
+
 ## 1.3
 
 A minor under the [stability policy](api-stability.md). It adds [package `jobs`](jobs.md), a background job queue on Postgres, provisional, which changes nothing for an app that does not import it, and [the visitor's country](middleware-and-authorization.md#the-visitors-country), which is `""` everywhere until a source is configured, and [`BORGO_NOINDEX`](recipes.md#a-staging-copy-of-the-app) for a copy search engines are not to list, which does nothing unset; and [`borgo font`](fonts.md#downloading-a-font), a command that downloads a font into the app when you run it - a build still fetches nothing. It raises the three floors, which every machine and image that builds an app has to meet; three things a deployment can notice without asking for it, eight a build can, and one `borgo dev` does differently:

@@ -14,7 +14,14 @@ import { basename, dirname, extname, isAbsolute, join, relative } from "node:pat
 import { readAppModule } from "./app-module";
 import { c, g } from "./colors";
 import { NO_BUILD_OUTPUTS, precompressAssets, type BuildOutputs } from "./compress";
-import { APP_ENV_FILE, appEnvMetas, clientEnvDefine, clientEnvRefusal, envClientShim } from "./env-app";
+import {
+  APP_ENV_FILE,
+  appEnvMetas,
+  clientEnvDefine,
+  clientEnvFingerprint,
+  clientEnvRefusal,
+  envClientShim,
+} from "./env-app";
 import { stampWorkerFile } from "./pwa";
 import { isReused, parentGone, processStart, readParent, selfStart, type StartToken } from "./parent-watch";
 import { matcherRefusal } from "./page-middleware";
@@ -1294,6 +1301,23 @@ export function readBuildClientEntries(path = inventoryPath): ClientEntryIndex {
   }
 }
 
+// the client variables the last build froze into the bundle, one fingerprint
+// each: null for a build that recorded none (an older borgo), which `borgo
+// start` takes as nothing to compare against
+export function readBuildClientEnv(path = inventoryPath): Record<string, string> | null {
+  try {
+    const recorded = (JSON.parse(readFileSync(path, "utf8")) as { clientEnv?: unknown }).clientEnv;
+    if (!recorded || typeof recorded !== "object" || Array.isArray(recorded)) return null;
+    const record: Record<string, string> = {};
+    for (const [name, print] of Object.entries(recorded as Record<string, unknown>)) {
+      if (typeof print === "string") record[name] = print;
+    }
+    return record;
+  } catch {
+    return null;
+  }
+}
+
 // hashed chunks are not guessed: they come from the inventory. client.js and
 // islands-client.js are what a dev build, or a pre-content-naming borgo, left
 const FIXED_OUTPUT = ["client.js", "islands-client.js", "precache.json"];
@@ -1543,13 +1567,14 @@ export async function writeBuildInventory(
   images: BuiltImages | null = null,
   modules: ModulePreloads | null = null,
   clientEntries: ClientEntryIndex | null = null,
+  clientEnv: Record<string, string> | null = null,
 ) {
   const hashed: Record<string, number> = {};
   for (const name of Object.keys(vouched?.sizes ?? {}).sort()) hashed[name] = vouched!.sizes[name];
   // one per build: the page cache keys its persisted copies to it, and the
   // hashed names alone do not move when only a loader changed - loaders are
   // stripped from the client chunks (found by hunt 3)
-  const body = { files: [...new Set(files)].sort(), dir: vouched?.dir ?? "", hashed, entries, ...(fonts ? { fonts } : {}), ...(images ? { images } : {}), ...(modules ? { modules } : {}), ...(clientEntries ? { clientEntries } : {}), build: crypto.randomUUID() };
+  const body = { files: [...new Set(files)].sort(), dir: vouched?.dir ?? "", hashed, entries, ...(fonts ? { fonts } : {}), ...(images ? { images } : {}), ...(modules ? { modules } : {}), ...(clientEntries ? { clientEntries } : {}), ...(clientEnv ? { clientEnv } : {}), build: crypto.randomUUID() };
   await Bun.write(path, JSON.stringify(body) + "\n");
 }
 
@@ -2036,6 +2061,7 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
     imagePlan?.images ?? null,
     dev ? null : modulePreloads(result.metafile, (name) => renamedNames.get(name) ?? name),
     clientBuild?.index ?? null,
+    clientEnvFingerprint(appEnv.metas),
   );
   await Bun.write(buildModePath, buildModeFor(dev));
 

@@ -46,6 +46,7 @@ import {
   precacheStamp,
   publicAssetUrls,
   readAssetNames,
+  readBuildClientEnv,
   readBuildInventory,
   readBuildMode,
   readBuildOutputs,
@@ -954,6 +955,22 @@ describe("build inventory", () => {
       expect(readBuildInventory(path)).toBeNull();
       await writeBuildInventory(["b.js", "a.js", "b.js"], null, path);
       expect(readBuildInventory(path)).toEqual(["a.js", "b.js"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // what `borgo start` compares its own environment against: the client values
+  // the bundle froze, as fingerprints
+  test("the client env the bundle froze is recorded, and read back", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "borgo-inventory-"));
+    const path = join(dir, "build-output.json");
+    try {
+      expect(readBuildClientEnv(path)).toBeNull();
+      await writeBuildInventory(["a.js"], null, path);
+      expect(readBuildClientEnv(path)).toBeNull();
+      await writeBuildInventory(["a.js"], null, path, {}, null, null, null, null, { BORGO_PUBLIC_A: "f00d" });
+      expect(readBuildClientEnv(path)).toEqual({ BORGO_PUBLIC_A: "f00d" });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -2,7 +2,15 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appEnvMetas, clientEnvDefine, clientEnvRefusal, envRefusal } from "../src/env-app";
+import {
+  appEnvMetas,
+  clientEnvDefine,
+  clientEnvDrift,
+  clientEnvDriftWarning,
+  clientEnvFingerprint,
+  clientEnvRefusal,
+  envRefusal,
+} from "../src/env-app";
 import type { EnvMeta as EnvMetaShape } from "../src/env";
 
 const appWith = (envTs?: string) => {
@@ -184,6 +192,50 @@ describe("the define the build ships", () => {
       },
     ]);
     expect(JSON.parse(define.__BORGO_CLIENT_ENV__)).toEqual({ BORGO_PUBLIC_A: "x" });
+  });
+});
+
+// the build froze one set of values into the bundle and `borgo start` renders
+// with the environment it was launched with: a value that differs between the
+// two hydrates against markup it did not produce (React #418), in silence
+describe("client env drift between the build and the boot", () => {
+  const meta = (clientValues: Record<string, unknown>): EnvMetaShape => ({
+    failures: [],
+    clientFailures: [],
+    clientNames: Object.keys(clientValues),
+    clientValues,
+    serverSpecs: {},
+  });
+
+  test("the record names every client variable and carries no value", () => {
+    const record = clientEnvFingerprint([meta({ BORGO_PUBLIC_NAME: "secret-looking", BORGO_PUBLIC_N: 3 })]);
+    expect(Object.keys(record).toSorted()).toEqual(["BORGO_PUBLIC_N", "BORGO_PUBLIC_NAME"]);
+    expect(JSON.stringify(record)).not.toContain("secret-looking");
+  });
+
+  test("the same values are no drift", () => {
+    const record = clientEnvFingerprint([meta({ BORGO_PUBLIC_A: "x", BORGO_PUBLIC_B: undefined })]);
+    expect(clientEnvDrift(record, [meta({ BORGO_PUBLIC_A: "x", BORGO_PUBLIC_B: undefined })])).toEqual([]);
+    expect(clientEnvDriftWarning(record, [meta({ BORGO_PUBLIC_A: "x", BORGO_PUBLIC_B: undefined })])).toBeNull();
+  });
+
+  test("a changed, an added and a removed variable are each named", () => {
+    const record = clientEnvFingerprint([meta({ BORGO_PUBLIC_A: "x", BORGO_PUBLIC_B: "y", BORGO_PUBLIC_GONE: 1 })]);
+    const now = [meta({ BORGO_PUBLIC_A: "x", BORGO_PUBLIC_B: "z", BORGO_PUBLIC_NEW: true })];
+    expect(clientEnvDrift(record, now)).toEqual(["BORGO_PUBLIC_B", "BORGO_PUBLIC_GONE", "BORGO_PUBLIC_NEW"]);
+    const warning = clientEnvDriftWarning(record, now)!;
+    expect(warning).toContain("BORGO_PUBLIC_B, BORGO_PUBLIC_GONE, BORGO_PUBLIC_NEW");
+    expect(warning).toContain("borgo build");
+    expect(warning).not.toContain('"z"');
+  });
+
+  test('a value of another type is drift: 1 and "1" render differently', () => {
+    const record = clientEnvFingerprint([meta({ BORGO_PUBLIC_N: 1 })]);
+    expect(clientEnvDrift(record, [meta({ BORGO_PUBLIC_N: "1" })])).toEqual(["BORGO_PUBLIC_N"]);
+  });
+
+  test("a build that recorded nothing - an older borgo - warns about nothing", () => {
+    expect(clientEnvDriftWarning(null, [meta({ BORGO_PUBLIC_A: "x" })])).toBeNull();
   });
 });
 
