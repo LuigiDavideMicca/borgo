@@ -145,6 +145,15 @@ func (t *siteTable) resolve(hostport string, dev bool) (string, bool) {
 	return "", false
 }
 
+// defaultOrigin is where hosts.canonical without a to sends a name no site
+// answers under; "" without sites
+func (t *siteTable) defaultOrigin() string {
+	if t == nil {
+		return ""
+	}
+	return t.origins[t.def]
+}
+
 // answers says whether a name is a site's own: hosts.canonical leaves it be
 func (t *siteTable) answers(host string) bool {
 	if t == nil {

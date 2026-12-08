@@ -256,3 +256,37 @@ func TestPurgesReachEverySitesOrigin(t *testing.T) {
 		t.Errorf("origins %q", cfg.origins)
 	}
 }
+
+// borgo dev: the front may start before the build writes the site file, so
+// the sites and the canonical name come with the route table
+func TestUnderBorgoDevTheSitesComeWithTheTable(t *testing.T) {
+	t.Setenv("BORGO_SITE", "")
+	t.Cleanup(func() { processSites.Store(nil) })
+	renderer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == routesPath {
+			w.Header().Set(bootHeader, "1")
+			json.NewEncoder(w).Encode(map[string]any{
+				"boot":   1,
+				"routes": []map[string]any{{"pattern": "/"}},
+				"sites":  siteList,
+				"hosts":  map[string]any{"canonical": map[string]any{"status": 307}},
+			})
+			return
+		}
+		io.WriteString(w, "site="+r.Header.Get(siteHeader))
+	}))
+	defer renderer.Close()
+	u, _ := url.Parse(renderer.URL)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll, dev: true}, u, testInternalKey, time.Second)
+	for host, want := range map[string]string{"react.localhost:3000": "site=react", "localhost:3000": "site=family", "react.example": "site=react"} {
+		if w := hostGet(t, front, "GET", host, "/"); w.Body.String() != want {
+			t.Errorf("%s: %d %q, want %q", host, w.Code, w.Body.String(), want)
+		}
+	}
+	if w := hostGet(t, front, "GET", "other.example", "/x"); w.Code != 307 || w.Header().Get("Location") != "https://smart-state.example/x" {
+		t.Errorf("an unknown name: %d %q", w.Code, w.Header().Get("Location"))
+	}
+	if processSites.Load() == nil {
+		t.Error("the internal listener was not told the table's sites")
+	}
+}

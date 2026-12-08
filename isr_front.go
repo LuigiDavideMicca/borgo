@@ -283,7 +283,12 @@ func (c *renderClient) policies() (string, []policyEntry, []redirectRule, error)
 	redirects, err := parseRedirectTable(raw)
 	if err == nil {
 		c.mu.Lock()
-		c.site = siteRules{hosts: parseHosts(raw), trailingSlash: parseTrailingSlash(raw), sites: tableSites(raw)}
+		c.site = siteRules{trailingSlash: parseTrailingSlash(raw), sites: tableSites(raw)}
+		c.site.hosts = parseHostsAt(raw, c.site.sites.defaultOrigin())
+		// a site's own names are its own, as in the site file
+		if c.site.hosts != nil {
+			c.site.hosts.sites = c.site.sites
+		}
 		c.mu.Unlock()
 		c.languages.store(raw)
 	}
