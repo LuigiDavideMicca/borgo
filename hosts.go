@@ -203,23 +203,14 @@ func pageLike(cleaned string) bool {
 	return !strings.Contains(path.Base(cleaned), ".")
 }
 
-// siteTable is the table as read so far: what is loaded, and for a path a
-// page could be, loaded now - the page request is about to read it anyway.
-// nil while the render service is not answering.
-func (f *front) siteTable(cleaned string) *routeTable {
+// loadedTable is the route table if it has been read, without asking for
+// it: before the app's middleware, a request that may be refused, an /api
+// call or a file must not cost the render service a read it had no use for
+func (f *front) loadedTable() *routeTable {
 	if f.policies == nil {
 		return nil
 	}
-	if t := f.policies.current.Load(); t != nil {
-		return t
-	}
-	// an /api call or a file asks the render service nothing, as before: it
-	// is answered by the table once the first page request has read it
-	if inProcess(cleaned) || !pageLike(cleaned) {
-		return nil
-	}
-	t, _ := f.policies.routes()
-	return t
+	return f.policies.current.Load()
 }
 
 // slashedPage: under trailingSlash "always", whether the path is a page's,
@@ -239,23 +230,19 @@ func (f *front) slashedPage(t *routeTable, cleaned string) bool {
 // pageSpelling is the spelling the front answers a path under, and whether
 // the request goes on without its trailing slash: the app's middleware, the
 // cache and the render service see one spelling of a page, /about, whichever
-// one the site writes. Before the table is read, a trailing slash is neither
-// asked for nor refused - the table says which it is, and a permanent
-// redirect the browser remembers must never be answered both ways.
+// one the site writes. Which one that is the route table says, so a path
+// that differs from borgo's own spelling by its trailing slash alone has the
+// table read first when nothing has read it yet - a 308 is remembered by the
+// browser, and one answered against what the table says would loop with the
+// next. Without a table to read, it is borgo's own spelling, as before 1.4.
 func (f *front) pageSpelling(r *http.Request, cleaned string) (string, bool) {
 	escaped := r.URL.EscapedPath()
 	canonical := canonicalPath(escaped)
-	if f.policies == nil {
-		return canonical, false
+	t := f.loadedTable()
+	if t == nil && f.policies != nil && escaped == canonical+"/" && pageLike(cleaned) {
+		t, _ = f.policies.routes()
 	}
-	t := f.siteTable(cleaned)
-	switch {
-	case t == nil:
-		if canonical != "/" && escaped == canonical+"/" && pageLike(cleaned) {
-			return escaped, true
-		}
-		return canonical, false
-	case t.trailingSlash && f.slashedPage(t, cleaned):
+	if t != nil && t.trailingSlash && f.slashedPage(t, cleaned) {
 		return canonical + "/", true
 	}
 	return canonical, false
@@ -273,9 +260,12 @@ func withoutTrailingSlash(r *http.Request) {
 
 // serveHost answers a request for a host hosts names, and reports whether it
 // did: the line's origin, then the path as the site spells it and the query.
-// Monitors and the names the two processes use are never asked about
+// Asked of the table as it is loaded: the front asks before the app's
+// middleware with whatever has been read, and again for a page once its
+// request has read the table. The monitors and the names the two processes
+// use are never asked about
 func (f *front) serveHost(w http.ResponseWriter, r *http.Request, cleaned string) bool {
-	t := f.siteTable(cleaned)
+	t := f.loadedTable()
 	if t == nil || t.hosts == nil {
 		return false
 	}

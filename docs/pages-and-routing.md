@@ -118,7 +118,7 @@ export const hosts = defineHosts({
 });
 ```
 
-`https://www.example.com/blog/hello/?ref=mail` goes to `https://example.com/blog/hello?ref=mail` in one answer: the path is spelled [as the site spells it](#the-trailing-slash) in the same redirect, not in a second one. `/api` is moved with the rest, its path as it was written, once the front has read the route table, which the first request for a page does; `/healthz`, `/readyz` and `/metrics` are answered under any name, since a load balancer asks for them by address.
+`https://www.example.com/blog/hello/?ref=mail` goes to `https://example.com/blog/hello?ref=mail` in one answer: the path is spelled [as the site spells it](#the-trailing-slash) in the same redirect, not in a second one. `/api` and the files of `public/` are moved with the rest, the path as it was written, once the front has read the route table - which the first request for a page does, and a page asked for at an old name before that is moved all the same; `/healthz`, `/readyz` and `/metrics` are answered under any name, since a load balancer asks for them by address.
 
 - **`from`** is a host name, matched against the request's `Host` without case, without its port and without a trailing dot: `www.example.com` covers `WWW.Example.com:443` too. `*.example.com` covers every name under `example.com`, and is the one wildcard: as the first label, under a domain, never `*` or `*.com`. An ip address and `localhost` are refused - they are what a health check and a local run speak.
 - **`to`** is an origin, `https://example.com`, with a port if it has one, and nothing after it: the request's path and query are put there. Where a request is sent is always this line's, never the request's - the `Host` only picks the line - so there is no address a client can write to be sent somewhere else.
@@ -150,7 +150,7 @@ export const trailingSlash = "always";
 
 Everything past the front still sees `/about`: `api/middleware.go`, `middleware.ts`, the page cache, a loader's `request` and the router. What changes is what the site writes and answers: the [sitemap](sitemaps-and-feeds.md#the-sitemap) and its alternates, the `hreflang` alternates in the head and `useLanguage().alternates` are spelled `/about/`, a redirect of the table to a page gets the slash in the same answer, and a client navigation to a link written `/about` puts `/about/` in the address bar and asks for that. A link written without the slash still works, at the price of a `308` on a full load: write the links the way the site spells them. A redirect a loader or `middleware.ts` returns is sent as it is written. `borgo export` writes `about/index.html` either way, which a static host serves under both spellings, so the choice there is the host's.
 
-Until the front has read the route table - the render service starting, or down - a trailing slash is neither asked for nor refused: a browser remembers a `308`, and one answered before the table said which spelling is the page's could loop with the one answered after.
+Which spelling is the page's is in the route table the render service hands the front. A request that differs from `/about` by its trailing slash alone, arriving before anything has read the table, has it read first: a browser remembers a `308`, and one answered against the table would loop with the next. A request for `/about` itself is answered as it is until then, without the redirect. With the render service down there is no table to read, and the spelling is borgo's own, as before 1.4.
 
 ## Loaders
 

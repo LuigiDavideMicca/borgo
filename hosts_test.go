@@ -199,6 +199,8 @@ func FuzzAHostRedirectStaysOnItsOrigin(f *testing.F) {
 func TestAlwaysSpellsAPageWithItsSlash(t *testing.T) {
 	var renders int32
 	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll, assets: &assetIndex{}}, siteRenderer(t, &renders, map[string]any{"trailingSlash": "always"}), testInternalKey, time.Second)
+	// the table is read by the first request for a page
+	hostGet(t, front, "GET", "example.com", "/")
 	for _, c := range []struct {
 		target   string
 		status   int
@@ -246,22 +248,37 @@ func TestNeverIsWhatBorgoHasAlwaysAnswered(t *testing.T) {
 	}
 }
 
-// The table says which spelling is the page's. A render service that does
-// not answer leaves it unsaid, and the front then answers neither with a
-// permanent redirect - a browser keeps a 308, and the one sent before the
-// table was read would loop against the one sent after.
-func TestASlashIsNeitherAskedForNorRefusedBeforeTheTableIsRead(t *testing.T) {
+// The table says which spelling is the page's, so a trailing slash asked
+// for before anything read it has the table read first: a 308 answered
+// against it is remembered by the browser, and would loop with the next.
+// A render service that cannot be read leaves borgo's own spelling.
+func TestATrailingSlashAskedForFirstHasTheTableRead(t *testing.T) {
+	var renders int32
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll}, siteRenderer(t, &renders, map[string]any{"trailingSlash": "always"}), testInternalKey, time.Second)
+	if w := hostGet(t, front, "GET", "example.com", "/about/"); w.Code != 200 || w.Header().Get("Location") != "" {
+		t.Errorf("/about/ first: %d %q", w.Code, w.Header().Get("Location"))
+	}
+
 	down := &url.URL{Scheme: "http", Host: "127.0.0.1:1"}
-	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll}, down, testInternalKey, 200*time.Millisecond)
-	for _, target := range []string{"/about/", "/about"} {
-		w := hostGet(t, front, "GET", "example.com", target)
-		if w.Header().Get("Location") != "" || w.Code == http.StatusPermanentRedirect {
-			t.Errorf("%s: %d %q before the table was read", target, w.Code, w.Header().Get("Location"))
+	front = newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll}, down, testInternalKey, 200*time.Millisecond)
+	for target, location := range map[string]string{"/about/": "/about", "/ab%6Fut/": "/about", "/about": ""} {
+		if w := hostGet(t, front, "GET", "example.com", target); w.Header().Get("Location") != location {
+			t.Errorf("%s with no table: %d %q, want %q", target, w.Code, w.Header().Get("Location"), location)
 		}
 	}
-	// the rest of the canonical spelling is not the table's, and still holds
-	if w := hostGet(t, front, "GET", "example.com", "/ab%6Fut/"); w.Header().Get("Location") != "/about" {
-		t.Errorf("/ab%%6Fut/: %d %q", w.Code, w.Header().Get("Location"))
+}
+
+// A name hosts moves, asked for before anything read the table, is answered
+// once the page request has read it - and an /api call or a file asks the
+// render service nothing it would not have asked before.
+func TestAHostAskedForFirstIsAnsweredOnceThePageReadTheTable(t *testing.T) {
+	var renders int32
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll}, siteRenderer(t, &renders, map[string]any{"hosts": siteHosts}), testInternalKey, time.Second)
+	if w := hostGet(t, front, "GET", "www.example.com", "/about?x=1"); w.Code != 308 || w.Header().Get("Location") != "https://example.com/about?x=1" {
+		t.Errorf("the first page request: %d %q", w.Code, w.Header().Get("Location"))
+	}
+	if n := atomic.LoadInt32(&renders); n != 0 {
+		t.Errorf("the render service rendered %d pages for a name it moves", n)
 	}
 }
 

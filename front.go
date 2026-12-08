@@ -454,6 +454,13 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	// a page request reads the table below in any case: a name hosts moves,
+	// asked for before anything had read it, is answered here once it has
+	if f.policies != nil && pageLike(cleaned) && f.loadedTable() == nil {
+		if _, ok := f.policies.routes(); ok && f.serveHost(w, r, cleaned) {
+			return
+		}
+	}
 	// one reading of the route table and one match of the path for the
 	// request, where there were three of each: taken by routeOwns when it
 	// has to ask, and otherwise once the path is known not to be a file

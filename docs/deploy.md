@@ -183,7 +183,7 @@ export const hosts = defineHosts({
 
 The names still have to reach borgo: the proxy holds their certificates, so each one stays in its site block - or `server_name` - and only the `redir` goes. A `rewrite` or `redir` that adds or strips a trailing slash goes too, for [`trailingSlash`](pages-and-routing.md#the-trailing-slash), and so does one that sends an old path to a new one, for [the table](pages-and-routing.md#redirects). What borgo answers is in the access log, with the `to` it sent each request to, and in the tests the app already has.
 
-What stays with the proxy: TLS and the http to https redirect - borgo is told the scheme by the proxy and never sees the plain request - the body cap, the forwarding headers above, and anything that is not about this one app, such as a name another app is served under. A redirect that has to happen before borgo is up, during a deploy, is the proxy's too: borgo answers `redirects.ts` once the render service has handed the front its route table, and a `www.` request in the seconds before that is answered as `example.com` would be.
+What stays with the proxy: TLS and the http to https redirect - borgo is told the scheme by the proxy and never sees the plain request - the body cap, the forwarding headers above, and anything that is not about this one app, such as a name another app is served under. A redirect that has to hold whatever borgo is doing is the proxy's too: borgo answers `hosts` from the route table the render service hands the front, so with the render service down nothing is moved, and after each boot of it an `/api` call or a file asked for under an old name is moved only once a page has been asked for. A page is moved from the first request.
 
 ## Static export
 
