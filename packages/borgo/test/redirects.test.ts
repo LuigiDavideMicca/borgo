@@ -206,7 +206,7 @@ describe("redirects.ts at build", () => {
       "content/second.md": "",
       "redirects.ts": [
         'import { readdirSync } from "node:fs";',
-        "export const redirects = readdirSync(\"content\").map((f) => ({",
+        "export const redirects = readdirSync(\"content\").sort().map((f) => ({",
         '  from: "/posts/" + f.replace(/\\.md$/, ""),',
         '  to: "/blog/" + f.replace(/\\.md$/, ""),',
         "  status: 301,",
