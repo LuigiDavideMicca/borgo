@@ -10,7 +10,7 @@
 // change, or vanish, in any release.
 import type { ComponentType, Context, ReactNode } from "react";
 import type { I18nPayload } from "./i18n";
-import type { Theme } from "./theme";
+import { colorScheme, isTheme, themeFromCookie, type Theme } from "./theme";
 import { registerFragment } from "./messages";
 import type {
   createContext as CreateContext,
@@ -91,6 +91,30 @@ export function withCsrf(element: ReactNode, token: string, onRead?: () => void)
 export function withI18n(element: ReactNode, payload: I18nPayload | null) {
   if (!runtime || !payload) return element;
   return runtime.react.createElement(runtime.i18n.Provider, { value: payload }, element);
+}
+
+// The theme a static export's document was rendered in, once the visitor's
+// choice has repainted it: what hydration must read, since the markup says it.
+// undefined on a served page, where the render read the cookie and the two agree
+let renderedTheme: Theme | undefined;
+export const renderedThemeOf = (): Theme | undefined => renderedTheme;
+
+// An exported page is rendered without a cookie, in the app's default, and a
+// static host reads no cookie: the choice setTheme kept for the pages after
+// it was never read again. Called before hydration, on an exported page only -
+// a served one was rendered from the cookie. It paints <html> at once, and
+// keeps the rendered word for hydration, which then moves to the choice
+// without a mismatch. A page without theme.ts has no data-theme, and is left
+export function adoptChosenTheme(): void {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  const said = root.getAttribute("data-theme");
+  if (!isTheme(said)) return;
+  const chosen = themeFromCookie(document.cookie, said);
+  if (chosen === said) return;
+  renderedTheme = said;
+  root.setAttribute("data-theme", chosen);
+  root.style.colorScheme = colorScheme(chosen);
 }
 
 // the theme of the document for what renders under it; null outside an app with theme.ts
