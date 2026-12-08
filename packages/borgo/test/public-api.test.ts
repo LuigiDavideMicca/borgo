@@ -76,6 +76,8 @@ const ROOT_VALUES = [
   // 1.4: content.ts, Markdown collections rendered at build, and what loaders read of them
   "defineContent",
   "content",
+  // 1.4: llms.ts, the markdown index of the site for language models
+  "defineLlms",
 ].sort();
 
 const INTERNAL_VALUES = [

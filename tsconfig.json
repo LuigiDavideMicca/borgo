@@ -42,5 +42,8 @@
   //
   // .d.ts bodies are checked nowhere here, because skipLibCheck is on in every
   // project - see tsconfig.dts.json, which exists only to check them.
-  "include": ["e2e", "scripts", "playwright.config.ts"]
+  "include": ["e2e", "scripts", "playwright.config.ts"],
+  // an app the e2e suite copies into examples/tasks and builds there, where
+  // borgo-framework and react resolve: checked by that build, not from here
+  "exclude": ["e2e/fixtures"]
 }

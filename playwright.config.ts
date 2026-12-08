@@ -24,8 +24,14 @@ export default defineConfig({
   projects: [
     {
       name: "app",
-      testIgnore: /fastrefresh|export|clear-all|isr/,
+      testIgnore: /fastrefresh|export|clear-all|isr|i18n-never/,
       use: { baseURL: "http://localhost:3400" },
+    },
+    // an app of its own, built from e2e/fixtures/i18n-never and served on
+    // ports of its own: nothing it does touches the example's server
+    {
+      name: "i18n-never",
+      testMatch: /i18n-never.e2e.ts$/,
     },
     // clear-all wipes the shared task list, so it waits for the parallel
     // app specs instead of racing their fixtures

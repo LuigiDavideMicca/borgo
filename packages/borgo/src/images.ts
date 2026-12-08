@@ -4,6 +4,7 @@
 import type { CSSProperties, ImgHTMLAttributes } from "react";
 import type { ImageCandidate, ImageSource, StaticImage } from "./image-types";
 import { csrfRuntime } from "./internal";
+import { assetUrl } from "./asset-origin";
 export type { ImageCandidate, ImageSource, StaticImage };
 
 export type ImageProps = Omit<
@@ -110,9 +111,14 @@ export function Image(props: ImageProps) {
   }
   if (typeof alt !== "string") throw new Error('<Image alt> is required: the text that stands for the image, or "" for one that is decoration');
   const size = displaySize(src, width, height);
+  // the build wrote /assets: under BORGO_ASSET_ORIGIN the files are the cdn's
+  const sources = src.sources.map((source) => ({
+    type: source.type,
+    candidates: source.candidates.map(([url, w]): ImageCandidate => [assetUrl(url), w]),
+  }));
   const responsive = typeof sizes === "string" && sizes.trim() !== "";
   const h = runtime.react.createElement;
-  const fallback = src.sources[src.sources.length - 1]!;
+  const fallback = sources[sources.length - 1]!;
   const blur = placeholder === "blur" ? blurBackground(src) : null;
   // each file's height is rounded to whole pixels, so its own ratio is a fraction of a pixel off: the box keeps the one it reserved
   const ratio: CSSProperties = { aspectRatio: `${size.width} / ${size.height}` };
@@ -121,7 +127,7 @@ export function Image(props: ImageProps) {
     : { ...ratio, ...style };
 
   if (priority) {
-    const first = src.sources[0]!;
+    const first = sources[0]!;
     runtime.react.preload?.(fallbackSrc(first.candidates, size.width, responsive), {
       as: "image",
       type: first.type,
@@ -134,7 +140,7 @@ export function Image(props: ImageProps) {
   return h(
     "picture",
     null,
-    ...src.sources.slice(0, -1).map((source) =>
+    ...sources.slice(0, -1).map((source) =>
       h("source", {
         key: source.type,
         type: source.type,

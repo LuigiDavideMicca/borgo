@@ -225,32 +225,50 @@ func negotiateLanguage(accept string, languages []string) string {
 // inPageLanguage is the request as a page with languages is to see it:
 // Accept-Language is the one tag negotiated for this visitor, and the answer
 // says which. A page without languages gets the request as it came.
+//
+// Since 1.4, in an app whose i18n.ts chooses the language per request, the
+// copy is the language decided for the visitor when the page has it - the
+// app's word or the cookie before the browser's - and the request is told
+// that language, so the render of a visitor's own answers in it too.
 func inPageLanguage(w http.ResponseWriter, r *http.Request, policy *isrPolicy) *http.Request {
-	language := negotiateLanguage(r.Header.Get("Accept-Language"), policy.languages)
+	language := copyLanguage(r, policy.languages)
 	if language == "" {
 		return r
 	}
-	sayLanguage(w.Header(), language)
+	sayLanguage(w.Header(), language, languageVariesOnCookie(r))
 	told := r.Clone(r.Context())
 	told.Header.Set("Accept-Language", language)
+	if Language(r) != "" {
+		told = withChosenLanguage(told, language)
+	}
 	return told
 }
 
 // sayLanguage marks an answer as one of several: for a cache further out,
 // this address has more than one. Said once however many hands it passes.
-func sayLanguage(h http.Header, language string) {
+// cookie: the language may be the cookie's i18n.ts names, which a cache
+// further out keys on only when told to
+func sayLanguage(h http.Header, language string, cookie bool) {
 	if language == "" {
 		return
 	}
 	h.Set("Content-Language", language)
-	for _, line := range h.Values("Vary") {
-		for _, field := range strings.Split(line, ",") {
-			if field = strings.TrimSpace(field); field == "*" || strings.EqualFold(field, "Accept-Language") {
-				return
+	varies := func(name string) bool {
+		for _, line := range h.Values("Vary") {
+			for _, field := range strings.Split(line, ",") {
+				if field = strings.TrimSpace(field); field == "*" || strings.EqualFold(field, name) {
+					return true
+				}
 			}
 		}
+		return false
 	}
-	h.Add("Vary", "Accept-Language")
+	if !varies("Accept-Language") {
+		h.Add("Vary", "Accept-Language")
+	}
+	if cookie && !varies("Cookie") {
+		h.Add("Vary", "Cookie")
+	}
 }
 
 // matchLanguage: the tag itself, or else the page's first tag of the same
@@ -452,8 +470,6 @@ func matchPolicy(entries []policyEntry, pathname string) (*isrPolicy, bool) {
 
 var (
 	csrfFieldRe   = regexp.MustCompile(`<input\b[^>]*\bname="` + csrfFieldName + `"`)
-	nonceTagRe    = regexp.MustCompile(`(?i)<(?:script|style)\b[^>]*\snonce="`)
-	nonceAttrRe   = regexp.MustCompile(`<[^>]*\snonce="([^"]*)"`)
 	cspNonceRe    = regexp.MustCompile(`'nonce-([^']+)'`)
 	errUnstorable = errors.New("unstorable")
 )
@@ -463,13 +479,18 @@ var (
 // than this render is not ours to re-mint. Safe because the key was minted
 // during the render itself: content that wants to smuggle a nonce past the
 // swap would have to contain a value that did not exist when it was written.
+//
+// Every nonce attribute counts, read as the browser reads it - any case,
+// either quote or none, repeated on one tag: a pattern that knew only
+// nonce="..." let a NONCE='other' through, and the page was stored.
 func remintableNonce(h http.Header, html string) string {
 	m := cspNonceRe.FindStringSubmatch(h.Get("Content-Security-Policy"))
 	if m == nil {
 		return ""
 	}
-	for _, attr := range nonceAttrRe.FindAllStringSubmatch(html, -1) {
-		if attr[1] != m[1] {
+	values, _ := nonceValues(html)
+	for _, v := range values {
+		if v != m[1] {
 			return ""
 		}
 	}
@@ -510,7 +531,7 @@ func unstorable(status int, h http.Header, html string) string {
 	if csrfFieldRe.MatchString(html) {
 		residue = append(residue, "a <CsrfField /> token")
 	}
-	if nonceTagRe.MatchString(html) && remintableNonce(h, html) == "" {
+	if values, _ := nonceValues(html); len(values) > 0 && remintableNonce(h, html) == "" {
 		residue = append(residue, "a csp nonce")
 	}
 	if len(residue) > 0 {
@@ -553,6 +574,10 @@ type cachedPage struct {
 	headers  [][2]string
 	storedAt time.Time
 	tags     []string
+	// the hashes of its inline scripts, for a replay a cdn may keep: cdn.go
+	edgeOnce   sync.Once
+	edgeHashes string
+	edgeOK     bool
 }
 
 type pageCache struct {
@@ -982,9 +1007,9 @@ func (i *isr) handle(w http.ResponseWriter, r *http.Request, policy *isrPolicy) 
 	// that property was what dropped it).
 	// a page kept in more than one language: the copy is chosen by what the
 	// browser asks for, among the languages the page declared and no others
-	language := negotiateLanguage(r.Header.Get("Accept-Language"), policy.languages)
+	language := copyLanguage(r, policy.languages)
 	key := languageKey(cacheKey(r, policy.anyHost), language)
-	sayLanguage(w.Header(), language)
+	sayLanguage(w.Header(), language, languageVariesOnCookie(r))
 	now := i.now()
 
 	i.mu.Lock()
@@ -1052,6 +1077,11 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 		// page's own languages this copy is in. One of the page's strings,
 		// never the visitor's header
 		anon.Header.Set("Accept-Language", language)
+		// and, where i18n.ts chooses the language per request, said as the
+		// front says it to every render, so the api calls of its loaders carry it
+		if Language(r) != "" {
+			anon.Header.Set(languageHeader, language)
+		}
 	}
 	go func() {
 		// registered first so it runs LAST: after the unlock, and after the
@@ -1269,8 +1299,9 @@ func (i *isr) respond(w http.ResponseWriter, r *http.Request, entry *cachedPage,
 	h.Set(cacheStateHeader, state)
 	wantsGzip := pickEncoding(r.Header.Get("Accept-Encoding"), []string{"gzip"}) == "gzip"
 	var body []byte
+	fresh := ""
 	if entry.nonce != "" {
-		fresh := i.mint()
+		fresh = i.mint()
 		if csp := h.Get("Content-Security-Policy"); csp != "" {
 			h.Set("Content-Security-Policy", strings.ReplaceAll(csp, entry.nonce, fresh))
 		}
@@ -1304,6 +1335,13 @@ func (i *isr) respond(w http.ResponseWriter, r *http.Request, entry *cachedPage,
 	// took the gzip, because the response varies by what it asked
 	if entry.nonce != "" || entry.gz != nil {
 		varyAcceptEncoding(h)
+	}
+	// a cache further out may keep this answer: the front said so, and
+	// shareAtEdge still refuses what would cost the page its csp
+	// A stale answer is one visitor's while the next copy renders: kept by
+	// nobody further out
+	if e := edgeFrom(r); e != nil && state != "stale" {
+		shareAtEdge(h, entry, e.aged(i.now().Sub(entry.storedAt)), fresh)
 	}
 	h.Set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(entry.status)
