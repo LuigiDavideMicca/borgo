@@ -311,7 +311,7 @@ func (m *mirror) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // the names a mirror states and nobody else may: deleted from what a client
 // sent before anything reads the request
-var mirrorStatedNames = []string{mirrorKeyHeader, mirrorClientHeader, mirrorProtoHeader, internalKeyHeader, sessionHeader, peerHeader, countryHeader, localsHeader, sharedRenderHeader}
+var mirrorStatedNames = []string{mirrorKeyHeader, mirrorClientHeader, mirrorProtoHeader, internalKeyHeader, sessionHeader, peerHeader, countryHeader, localsHeader, sharedRenderHeader, siteHeader}
 
 func (m *mirror) serve(w http.ResponseWriter, r *http.Request) {
 	cleaned := path.Clean(r.URL.Path)

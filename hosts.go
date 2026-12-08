@@ -39,6 +39,8 @@ type hostTable struct {
 	// every host but loopback and the canonical's own is sent there; nil for none
 	canonical     *hostRule
 	canonicalHost string
+	// sites.ts: the names of every site are their own, never the canonical's
+	sites *siteTable
 }
 
 var hostLabelsRe = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`)
@@ -207,6 +209,10 @@ func siteFromBuild(file string) (bootSite, error) {
 	raw, err := os.ReadFile(file)
 	if err != nil {
 		if os.IsNotExist(err) {
+			processSites.Store(nil)
+			if pin := os.Getenv("BORGO_SITE"); pin != "" {
+				return bootSite{}, fmt.Errorf("borgo: BORGO_SITE is %q, and the build has no sites.ts: unset it, or run borgo build", pin)
+			}
 			return bootSite{}, nil
 		}
 		return bootSite{}, fmt.Errorf("borgo: %s: %v", file, err)
@@ -216,6 +222,14 @@ func siteFromBuild(file string) (bootSite, error) {
 		if origin, err = parseOrigin("BORGO_ORIGIN", v); err != nil {
 			return bootSite{}, err
 		}
+	}
+	sites, err := sitesFromFile(raw)
+	if err != nil {
+		return bootSite{}, err
+	}
+	// with sites.ts, a name no site answers under goes to the default site
+	if sites != nil {
+		origin = sites.origins[sites.def]
 	}
 	var shape struct {
 		Hosts *struct {
@@ -230,10 +244,15 @@ func siteFromBuild(file string) (bootSite, error) {
 	if enabled && shape.Hosts != nil && shape.Hosts.Canonical != nil && shape.Hosts.Canonical.To == "" && origin == "" {
 		return bootSite{}, fmt.Errorf("borgo: redirects.ts names a canonical host without a to, which is BORGO_ORIGIN, and BORGO_ORIGIN is not set: set it to the origin the site answers under (https://example.com), or BORGO_HOSTS=off for a copy of the build that moves no name")
 	}
-	site := bootSite{known: true, rules: siteRules{trailingSlash: parseTrailingSlash(raw)}}
+	site := bootSite{known: true, rules: siteRules{trailingSlash: parseTrailingSlash(raw), sites: sites}}
 	if enabled {
 		site.rules.hosts = parseHostsAt(raw, origin)
+		// a site's own names are answered, never sent to the canonical one
+		if site.rules.hosts != nil {
+			site.rules.hosts.sites = sites
+		}
 	}
+	processSites.Store(sites)
 	return site, nil
 }
 
@@ -261,7 +280,7 @@ func (t *hostTable) lookup(hostport string) (hostRule, bool) {
 			return r, true
 		}
 	}
-	if t.canonical != nil && host != t.canonicalHost && !loopbackName(host) {
+	if t.canonical != nil && host != t.canonicalHost && !loopbackName(host) && !t.sites.answers(host) {
 		return *t.canonical, true
 	}
 	return hostRule{}, false

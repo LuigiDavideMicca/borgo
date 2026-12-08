@@ -5,7 +5,8 @@
 import type { FeedAuthor, FeedDeclaration, FeedItem, Feeds } from "./feeds";
 import { checkFeedAuthor, LANG_SEGMENT, ROBOTS_PATH, SITEMAP_PATH } from "./feeds";
 import { localizedPath, type I18n, type RouteI18n } from "./i18n";
-import { checkSections, LLMS_FULL_PATH, LLMS_PATH, llmsFullText, llmsText, type Llms, type ResolvedSection } from "./llms";
+import { checkSections, LLMS_FULL_PATH, LLMS_PATH, llmsFullText, llmsText, resolveLlmsHead, type Llms, type ResolvedSection } from "./llms";
+import type { Site } from "./sites";
 import { keyToPattern } from "./localized";
 import { atomXml, encodePath, robotsText, rssXml, sitemapFiles, SITEMAP_LIMITS, xmlEscape, type ResolvedItem, type SitemapUrl } from "./metadata-xml";
 import { patternsIntersect, slashed, type CompiledRedirect, type TrailingSlash } from "./redirects";
@@ -39,6 +40,9 @@ export type SiteFiles = {
   origin?: string | null;
   // redirects.ts's trailingSlash: the sitemap spells a page as the site does
   trailingSlash?: TrailingSlash | null;
+  // in an app with sites.ts: the site these files are written for, whose
+  // origin is the one origin they know
+  site?: Site | null;
 };
 
 // The origin a product its users host themselves is reached at is known
@@ -292,8 +296,8 @@ export function feedAddresses(feeds: Feeds | null | undefined, i18n: I18n | null
   });
 }
 
-const textOf = (value: FeedDeclaration["title"] | undefined, lang: string | undefined, at: string, required: boolean): string | undefined => {
-  const text = typeof value === "function" ? value({ ...(lang ? { lang } : {}) }) : value;
+const textOf = (value: FeedDeclaration["title"] | undefined, lang: string | undefined, at: string, required: boolean, site?: Site | null): string | undefined => {
+  const text = typeof value === "function" ? value({ ...(lang ? { lang } : {}), ...(site ? { site } : {}) }) : value;
   if (text === undefined && !required) return undefined;
   if (typeof text !== "string" || text.trim() === "") throw new Error(`${at} is empty`);
   return text;
@@ -347,8 +351,8 @@ export async function feedBody(address: FeedAddress, origin: string, context: Si
   const link = (feed.link ?? (lang ? "/[lang]" : "/")).replace("[lang]", lang ?? "");
   const channel = {
     format,
-    title: textOf(feed.title, lang, `${at}: title`, true)!,
-    description: textOf(feed.description, lang, `${at}: description`, false),
+    title: textOf(feed.title, lang, `${at}: title`, true, context.site)!,
+    description: textOf(feed.description, lang, `${at}: description`, false, context.site),
     link: hrefOf(link, origin, `${at}: link`),
     self: absolute(origin, address.path),
     ...(lang ? { lang } : {}),
@@ -369,7 +373,7 @@ export function feedLinks(files: SiteFiles): { shell: string; byLanguage: Record
     const link = {
       rel: "alternate",
       type: FEED_TYPE[address.feed.format ?? "rss"],
-      title: textOf(address.feed.title, address.lang, `feeds.ts: ${address.path}: title`, true)!,
+      title: textOf(address.feed.title, address.lang, `feeds.ts: ${address.path}: title`, true, files.site)!,
       href: absolute(origin, address.path),
     };
     if (address.lang) (byLanguage[address.lang] ??= []).push(link);
@@ -447,9 +451,17 @@ export function siteFileRoutes(files: SiteFiles, limits = SITEMAP_LIMITS): SiteF
     return reply(parts[part - 1]!, SITEMAP_TYPE);
   };
 
+  // the site these files are written for rides in every context, whoever calls
+  const withSite = (answer: ((context: SitemapContext) => Promise<Response>) | null) =>
+    answer && files.site ? (context: SitemapContext) => answer({ ...context, site: files.site! }) : answer;
+
   return {
     policies,
-    match(pathname) {
+    match: (pathname) => withSite(matchFile(pathname)),
+  };
+
+  function matchFile(pathname: string): ((context: SitemapContext) => Promise<Response>) | null {
+    {
       const path = canonicalPath(encodePath(pathname));
       if (path === ROBOTS_PATH && robots !== null) return async () => reply(robots, ROBOTS_TYPE);
       if (keyFile && path === keyFile) return async () => reply(files.sitemap!.indexNow!.key, ROBOTS_TYPE);
@@ -470,11 +482,11 @@ export function siteFileRoutes(files: SiteFiles, limits = SITEMAP_LIMITS): SiteF
       const llms = files.llms;
       if (llms && (path === LLMS_PATH || (path === LLMS_FULL_PATH && llms.full))) {
         const write = path === LLMS_PATH ? llmsText : llmsFullText;
-        return async (context) => reply(write(llms, await llmsSections(llms, llmsAt!, context)), LLMS_TYPE);
+        return async (context) => reply(write(resolveLlmsHead(llms, context), await llmsSections(llms, llmsAt!, context)), LLMS_TYPE);
       }
       return null;
-    },
-  };
+    }
+  }
 }
 
 // the policy table the go front reads: these addresses first, as the render

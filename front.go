@@ -224,7 +224,7 @@ func requireInternalKey(key string, next http.Handler) http.Handler {
 				r.RemoteAddr = peer
 			}
 		}
-		next.ServeHTTP(w, withStatedLanguage(withStatedCountry(r)))
+		next.ServeHTTP(w, withStatedSite(withStatedLanguage(withStatedCountry(r))))
 	})
 }
 
@@ -345,6 +345,7 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r.Header.Del(peerHeader)
 	r.Header.Del(countryHeader)
 	r.Header.Del(languageHeader)
+	r.Header.Del(siteHeader)
 	if slashAlias(r) {
 		http.Error(w, "an encoded segment that steps up the path is refused", http.StatusBadRequest)
 		return
@@ -388,6 +389,12 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// hosts of redirects.ts: before anything reads the request, so a name the
 	// site moved away from is answered by this and nothing else
 	if f.serveHost(w, r, cleaned) {
+		return
+	}
+	// sites.ts: the site the request is for, from its Host, once; a name no
+	// site answers under is answered here and goes no further
+	r, ok := f.serveSite(w, r)
+	if !ok {
 		return
 	}
 	switch {
@@ -526,7 +533,7 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 	// a page that declared itself shareable: answered from the cache when
 	// it can be; bypass means this visitor gets their own render, marked
 	if f.isr != nil {
-		if policy := route.policy; route.found && policy != nil {
+		if policy := sitePolicy(r, route.policy); route.found && policy != nil {
 			// a session whose csrf cookie has ended with the browser
 			// session: a shared copy mints no token, and the page's next
 			// form post to /api would be refused. Its own render mints one,
@@ -655,6 +662,11 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			if language := Language(pr.In); language != "" {
 				pr.Out.Header.Set(languageHeader, language)
 			}
+			// the site of sites.ts the front decided, the client's own spelling gone
+			pr.Out.Header.Del(siteHeader)
+			if id := Site(pr.In); id != "" {
+				pr.Out.Header.Set(siteHeader, id)
+			}
 			if data, ok := sessionData(pr.In); ok {
 				pr.Out.Header.Set(sessionHeader, base64.RawURLEncoding.EncodeToString(data))
 			}
@@ -673,6 +685,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			res.Header.Del(localsHeader)
 			res.Header.Del(countryHeader)
 			res.Header.Del(languageHeader)
+			res.Header.Del(siteHeader)
 			// a proxied event stream ends with the server, like borgo.SSE's
 			// own: Shutdown waits for every active request, and this one is a
 			// ReverseProxy copy loop no latch reached, so with
