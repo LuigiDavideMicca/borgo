@@ -34,7 +34,8 @@ The origin gives a mirror that decision whether `BORGO_CDN` is on or not: a requ
 What a request must be to be answered from a copy, or to fill one:
 
 - `GET` or `HEAD`; a `HEAD` is answered from a `GET`'s copy and never fills one.
-- No `Authorization`, no `Range`, no upgrade, no `?__borgo`.
+- No `Authorization`, no `Range`, no upgrade, no `?__borgo`, and a path in its one spelling - `/api` included, so `//api/x` is never a second key for `/api/x`.
+- To *fill* a copy, no `Cookie` at all. A visitor with cookies is answered from the copies there are and otherwise forwarded with their cookies, and what the origin answers them is never kept. Whatever a cookieless request is answered is what anybody would be; a visitor's answer is theirs.
 - Not a visitor with a session cookie and no csrf cookie: the origin renders that visitor a page of their own to mint the token a form needs, and the mirror sends them there.
 - Over the scheme of the site (`BORGO_MIRROR_SITE`): an `http` request to an `https` site is forwarded and not kept.
 
@@ -42,11 +43,19 @@ The key of a copy is the path in its [one spelling](architecture.md#one-spelling
 
 A copy is served for its `s-maxage` (or `max-age`), less what `Age` said it had already lived. Then, for its `stale-while-revalidate`, the old copy is answered at once while one request in the background fetches the next. Past that, the next request goes to the origin, and if the origin cannot be reached or answers 5xx, the old copy is answered for as long as `stale-if-error` allows - the origin's own, or `BORGO_MIRROR_STALE_IF_ERROR` (`1h`) when it says none. With no copy to give, the visitor gets a short page saying the site is not answering, `502` (`504` on a timeout), `Retry-After: 5`, never kept.
 
+That last rule is what keeps one mistake of the app's from being everybody's: [`borgo.Cache`](api-reference.md) on an `/api` route that reads the session says `public` of an answer that is somebody's. A mirror - like a CDN - keeps what `public` says it may, and it is only because a fill never carries a cookie that the copy is the signed-out answer rather than a visitor's. Do not mark anything that depends on the session with `borgo.Cache`: behind a mirror or a CDN, that answer is shared.
+
 Misses of one address that arrive together share one fetch. The first goes to the origin; the others wait for it, at most `BORGO_RENDER_TIMEOUT` (`30s`), and are answered from the copy it left. Nothing else of the first one's answer is handed to them: when the origin answered something the store does not keep - a private page, an error - or the wait ran out, each of them asks the origin for its own, as if it had been alone. A burst on a page that has just gone out of the store is one request to the origin, and a burst on a private page is never answered with one visitor's page.
 
 Every answer says what the mirror did in `X-Borgo-Mirror`: `hit`, `stale`, `miss` (asked the origin, kept the answer if it could), `bypass` (asked the origin, not a request a copy may answer) or `error`. The tag headers the origin writes (`Surrogate-Key`, `Cache-Tag`, `CDN-Tag`) are kept with the copy and taken off the answer.
 
-The copies are held in memory, up to `BORGO_MIRROR_MEMORY` (64 MiB), and with `BORGO_MIRROR_CACHE_DIR` on disk as well, up to `BORGO_MIRROR_DISK` (1 GiB), each copy in a file of its own written aside and renamed into place. On disk they survive a restart: at boot the mirror reads back every copy that has not ended and removes the ones that have, and the files it did not write are left alone. The least recently used copy goes first when a budget is full; an answer larger than 32 MiB is passed on and not kept.
+The copies are held in memory, up to `BORGO_MIRROR_MEMORY` (64 MiB), and with `BORGO_MIRROR_CACHE_DIR` on disk as well, up to `BORGO_MIRROR_DISK` (1 GiB). Each copy is charged its body and, besides it, its headers and about a kilobyte of bookkeeping, to memory always and to the disk with its file, so a flood of tiny answers fills the budget as surely as a few large ones; and at most 65536 copies are held whatever their size. The least recently used copy goes first when a budget is full.
+
+What a stream of made-up queries can do is bounded too: one path holds at most 64 copies, its query variants and codings together, and a new one pushes out that path's least recently used variant, never another path's copy. An answer is held in memory until it has been read whole, so one is not kept when it is larger than 32 MiB or a quarter of `BORGO_MIRROR_MEMORY`, when 64 fills are already under way, or when the fills under way already hold half of `BORGO_MIRROR_MEMORY`; it is passed on to the visitor either way. At most 8 refreshes run in the background; past that, a stale copy waits for the next request to be refreshed.
+
+A purge that arrives while a fetch is under way wins: a fetch that began before a purge naming its address does not put back what the purge dropped.
+
+On disk each copy is a file of its own, written aside, synced and renamed into place, and sealed with an HMAC under a key derived from `BORGO_MIRROR_KEY`. At boot the mirror reads back every copy whose seal holds, whose target is a path of the origin, whose headers it would still keep and whose copy has not ended, and removes the files of its own name that fail any of that. A file of any other name is left alone. A new key is a cold store: the old files no longer verify and are removed. The directory is made the owner's alone (`0700`) at boot where the system has modes; on Windows give it an ACL that admits the account the mirror runs as and nobody else.
 
 ## The link to the origin
 
@@ -80,7 +89,7 @@ The mirror reaches the origin over `https` (`http` only to its own machine, for 
 
 A mirror drops what the purge names by the origin's own rules: a path with its query variants, `/blog/*` with `/blog` and everything under it, a tag in the spelling the origin wrote on the copy. A mirror that missed a purge - down, unreachable for the whole minute of retries - keeps the copy until its `s-maxage`, a day for a manual page.
 
-The purge endpoint answers a request without the right key `404`, as if it did not exist. By default it is on the mirror's public port, behind the same TLS as the site. `BORGO_MIRROR_PURGE_ADDR=10.0.0.2:8081` moves it to a listener of its own - a private network between the two servers, say - and the public port then answers it `404` to everybody; the origin's `BORGO_MIRRORS` names that listener (behind TLS of its own: a purge is sent over `https`, or `http` to the origin's own machine only).
+The purge endpoint answers a request without the right key `404`, as if it did not exist, and says so in the log at most once in ten seconds, with how many were refused. By default it is on the mirror's public port, behind the same TLS as the site. `BORGO_MIRROR_PURGE_ADDR=10.0.0.2:8081` moves it to a listener of its own - a private network between the two servers, say - and the public port then answers it `404` to everybody; the origin's `BORGO_MIRRORS` names that listener (behind TLS of its own: a purge is sent over `https`, or `http` to the origin's own machine only).
 
 ## Running one
 
@@ -106,7 +115,7 @@ BORGO_MIRRORS=mad=https://mad.example.com
 BORGO_MIRROR_KEY_MAD=<the same key>
 ```
 
-Two names matter. Visitors ask for `www.example.com`, which DNS sends to the nearest server (below). The mirror asks the origin by a name of its own, `origin.example.com`, that always resolves to the origin: if `BORGO_MIRROR_OF` resolved to a mirror, the mirror would ask itself, and it refuses that - a request that arrives with the key is answered `508` and logged. The origin's certificate must cover the origin's name, since that is the name the mirror's TLS asks for; the `Host` it sends is the site's. With Caddy on the origin, list both names on the site's block:
+Two names matter. Visitors ask for `www.example.com`, which DNS sends to the nearest server (below). The mirror asks the origin by a name of its own, `origin.example.com`, that always resolves to the origin: if `BORGO_MIRROR_OF` resolved to a mirror, the mirror would ask itself. It refuses that twice: at boot it asks the origin's `/healthz` with its key, and refuses to start when the answer is a mirror's `508`; and any request that arrives with its key is answered `508` and logged. An origin that cannot be reached at boot is not refused - the mirror serves its copies and its error page until it can. The origin's certificate must cover the origin's name, since that is the name the mirror's TLS asks for; the `Host` it sends is the site's. With Caddy on the origin, list both names on the site's block:
 
 ```caddy
 www.example.com, origin.example.com {
@@ -151,9 +160,9 @@ A small VM is enough to start with: the mirror renders nothing, it holds copies 
 
 ### Health, metrics and logs
 
-- `/healthz` says `"mode":"mirror"`, whether the origin answers its own `/healthz` (`"origin":"reachable"` or `"down"`, asked at most once a second), and how many copies it holds and how many bytes in memory and on disk. Degraded when the origin is down.
+- `/healthz` is public, as it is on the origin, and says `"mode":"mirror"`, whether the origin answers its own `/healthz` (`"origin":"reachable"` or `"down"`, asked at most once a second), and how many copies it holds and how many bytes in memory and on disk. Degraded when the origin is down.
 - `/readyz` is `200` while the mirror serves, and `503` while it drains after a stop signal (`BORGO_SHUTDOWN_DELAY`). An origin that is down does not make it unready: that is what the stale copies and the error page are for, and taking the mirror out of DNS for it sends its visitors to the same origin.
-- `/metrics`, with `BORGO_METRICS=1` and the same access rule as the origin's (`BORGO_METRICS_TOKEN`), counts `borgo_mirror_requests_total` by `result` (`hit`, `stale`, `miss`, `bypass`, `error`), `borgo_mirror_purges_total`, `borgo_mirror_purged_copies_total`, and the store's `borgo_mirror_cache_entries`, `borgo_mirror_cache_memory_bytes` and `borgo_mirror_cache_disk_bytes`.
+- `/metrics`, with `BORGO_METRICS=1` and the same access rule as the origin's - on a mirror reached from the internet, set `BORGO_METRICS_TOKEN`, since without it a request that reached the port itself may read it - counts `borgo_mirror_requests_total` by `result` (`hit`, `stale`, `miss`, `bypass`, `error`), `borgo_mirror_purges_total`, `borgo_mirror_purged_copies_total`, and the store's `borgo_mirror_cache_entries`, `borgo_mirror_cache_memory_bytes` and `borgo_mirror_cache_disk_bytes`.
 - The access log (`BORGO_ACCESS_LOG=1`) writes `kind` `mirror` for an answer from a copy, fresh or stale, and a `mirror` field with the result on the line of every request it answered from a copy or forwarded. The origin's own access log names the visitor as the client, and the mirror in `via_mirror`.
 
 ## Sending visitors to the nearest server
