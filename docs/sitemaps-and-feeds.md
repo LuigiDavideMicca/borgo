@@ -35,6 +35,7 @@ export const sitemap = defineSitemap({
 | `exclude` | Addresses left out of that list. | none |
 | `entries` | `(context) => entries`, async or not. | none |
 | `revalidate`, `tags` | As a [cached page](pages-and-routing.md#cached-pages)'s: how long the front keeps the answer, and the tags that drop it. | computed on every request |
+| `indexNow` | `{ key }`: the key served at `/<key>.txt`, for [`borgo indexnow`](#indexnow). | none |
 
 The build refuses, naming the entry: an `origin` that is not a scheme and a host, no origin here or in `i18n.ts`, a malformed `exclude`. `entries()` is checked each time it runs, and a bad entry is a `500` for the sitemap with the reason in the log, never a sitemap with the entry quietly dropped: a path with a query, a fragment or a dot segment, a path no page answers, the same address twice, a date that is not one, a `priority` out of range. Behind the front's cache, a regeneration that fails keeps the last good copy serving; with no copy yet, the front stops trying to share one and every request computes the sitemap afresh - under `"manual"` until a `Revalidate` or `RevalidateTag` names it. One hostile title or slug in the data is enough for that, by design: check what users write before it reaches `entries()`.
 
@@ -79,6 +80,34 @@ The rules, which are Google's:
 ### Large sites
 
 The protocol allows 50,000 addresses or 50 MiB to a file. Past either, `/sitemap.xml` is a sitemap index naming `/sitemaps/1.xml`, `/sitemaps/2.xml` and so on - every address of one segment under `/sitemaps/` is the sitemap's, a part or a `404`, and the build refuses a page or a file there - each a part of the list, each with the newest `lastModified` of its addresses. Every part comes from the same `entries()`, called again: an index read under one revalidation and a part under the next can disagree for that window, as two pages of any list can.
+
+### IndexNow
+
+[IndexNow](https://www.indexnow.org) is how a site tells Bing, Yandex, Seznam, Naver and the other engines that take part that an address changed, instead of waiting to be crawled. New in 1.4 and provisional. It takes two things: a key the site serves, and a request naming the addresses.
+
+```ts
+// sitemap.ts
+import { defineSitemap } from "borgo-framework";
+
+export const sitemap = defineSitemap({
+  origin: "https://example.com",
+  indexNow: { key: "1f0e4bd4c3a24c8b9d7e6f5a4b3c2d1e" },
+});
+```
+
+With `indexNow`, the render service answers `/<key>.txt` with the key, cached until the next build and written by `borgo export`, where IndexNow looks for it. The key is 8 to 128 letters, digits and dashes - `openssl rand -hex 16` writes one - and it is no secret: anyone can read it at that address, and it proves only that whoever sends addresses of the site can put a file on it.
+
+Then, after a deploy:
+
+```bash
+borgo indexnow             # the addresses new or changed since the last run
+borgo indexnow --dry-run   # what would be sent, sending nothing
+borgo indexnow --all       # every address of the sitemap
+```
+
+The command reads `sitemap.ts` for the origin and the key, checks that `<origin>/<key>.txt` answers the key - a key the site does not serve yet makes every address sent with it refused, so the command stops instead - and reads the sitemap the site serves now, `<origin>/sitemap.xml` and its parts, keeping only addresses of the origin and following no redirect. What changed is an address it has not sent before, or one whose `lastModified` moved since: it remembers what it sent, with the `lastModified` it had, in `.borgo/indexnow.json`, so the machine that runs it after each deploy is the one that remembers. The addresses go to `https://api.indexnow.org/indexnow` in batches of 10,000, one `POST` each; `--endpoint https://www.bing.com/indexnow` names another engine's, which shares them all the same. A batch the endpoint refuses stops the rest, saying why, and is sent again next time.
+
+Nothing runs it for you: not a build, not `borgo start`, not an export. A step after the deploy in CI that runs `borgo indexnow` is the usual place, and the only network calls are the ones that command makes, to the origin and to the endpoint.
 
 ## robots.txt
 
@@ -243,7 +272,7 @@ Each address is declared to the go front as a page is, with the `revalidate` and
 
 The same address answered twice is a build error, as two redirects for one address are:
 
-- a file of `public/` at one of these addresses - `public/sitemap.xml` beside `sitemap.ts`, `public/robots.txt` beside `robots.ts`, `public/llms.txt` beside `llms.ts`, anything in `public/sitemaps/`;
+- a file of `public/` at one of these addresses - `public/sitemap.xml` beside `sitemap.ts`, `public/robots.txt` beside `robots.ts`, `public/llms.txt` beside `llms.ts`, `public/<key>.txt` beside an `indexNow` key, anything in `public/sitemaps/`;
 - a page written for the address, `pages/sitemap.xml.tsx`, or one of a single segment under `/sitemaps/`, `pages/sitemaps/[n].tsx` or `pages/sitemaps/about.tsx`;
 - a redirect from it, unless it says `override: true`, and then the redirect wins;
 - two feeds at one address, and a feed path under `/[lang]` on a site without `i18n.ts`;
@@ -252,7 +281,7 @@ The same address answered twice is a build error, as two redirects for one addre
 
 ## borgo export
 
-`borgo export` writes `sitemap.xml` (with its parts over the limits), `robots.txt`, the feeds, `llms.txt` and `llms-full.txt` into `dist/site`, from the same code. A static host has nothing at an address the export did not write, so an address the sitemap lists without an exported page - a page with a loader and no `prerender`, a cached one, a guarded one - is left out of it and out of the alternates of the others, and the export says which; a sitemap written for `borgo start` exports without a second version of it. A file `middleware.ts` or `api/middleware.go` guards is skipped, as a guarded page is.
+`borgo export` writes `sitemap.xml` (with its parts over the limits), `robots.txt`, the IndexNow key file, the feeds, `llms.txt` and `llms-full.txt` into `dist/site`, from the same code. A static host has nothing at an address the export did not write, so an address the sitemap lists without an exported page - a page with a loader and no `prerender`, a cached one, a guarded one - is left out of it and out of the alternates of the others, and the export says which; a sitemap written for `borgo start` exports without a second version of it. A file `middleware.ts` or `api/middleware.go` guards is skipped, as a guarded page is.
 
 ## Limits
 

@@ -687,6 +687,8 @@ export const sitemap = defineSitemap({
 });
 ```
 
+With `indexNow: { key }` in it, `borgo indexnow` run after a deploy tells the engines that take part in [IndexNow](sitemaps-and-feeds.md#indexnow) which addresses changed.
+
 On a site in several languages, every page of `pages/[lang]/` is listed once per language with its `hreflang` alternates, and an entry says which languages a post exists in - [in several languages](sitemaps-and-feeds.md#in-several-languages).
 
 **A feed** is `feeds.ts`, RSS or Atom, linked from the head of every page: [feeds](sitemaps-and-feeds.md#feeds).

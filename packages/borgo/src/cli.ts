@@ -323,8 +323,13 @@ switch (command) {
     process.exit(await fontCommand(process.argv.slice(3)));
   }
 
+  case "indexnow": {
+    const { indexNow } = await import("./indexnow");
+    process.exit(await indexNow(process.argv.slice(3)));
+  }
+
   default: {
-    console.log(`\n  ${banner()}\n\n  usage: borgo <dev|build|start|export|deploy|pwa|doctor|i18n|font>\n`);
+    console.log(`\n  ${banner()}\n\n  usage: borgo <dev|build|start|export|deploy|pwa|doctor|i18n|font|indexnow>\n`);
     // the banner answers --help and --version, which must not exit 1
     process.exit(!command || /^(-h|--help|-v|--version)$/.test(command) ? 0 : 1);
   }

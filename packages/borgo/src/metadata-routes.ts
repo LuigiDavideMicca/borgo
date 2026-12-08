@@ -11,7 +11,7 @@ import { atomXml, encodePath, robotsText, rssXml, sitemapFiles, SITEMAP_LIMITS, 
 import { patternsIntersect, type CompiledRedirect } from "./redirects";
 import type { Robots } from "./robots";
 import { canonicalPath, compareRoutes, matchRoute, safeLang } from "./router";
-import { CHANGE_FREQUENCIES, type Sitemap, type SitemapContext, type SitemapEntry } from "./sitemap";
+import { CHANGE_FREQUENCIES, indexNowKeyPath, type Sitemap, type SitemapContext, type SitemapEntry } from "./sitemap";
 
 export { LLMS_FULL_PATH, LLMS_PATH, ROBOTS_PATH, SITEMAP_PATH };
 // the parts of a sitemap over one file's limits: /sitemaps/1.xml, /sitemaps/2.xml;
@@ -356,7 +356,11 @@ export function siteFileRoutes(files: SiteFiles, limits = SITEMAP_LIMITS): SiteF
   const llmsAt = files.llms ? llmsOrigin(files) : null;
   if (files.llms && !llmsAt) throw new Error("llms.ts: no origin - set origin in llms.ts, in sitemap.ts or in i18n.ts");
 
+  const keyFile = files.sitemap?.indexNow ? indexNowKeyPath(files.sitemap.indexNow.key) : null;
+
   if (robots !== null) policies.push({ pattern: ROBOTS_PATH, module: { revalidate: "manual" } });
+  // the key is the file's whole text, the same until the next build
+  if (keyFile) policies.push({ pattern: keyFile, module: { revalidate: "manual" } });
   if (files.sitemap) {
     const { revalidate, tags } = files.sitemap;
     policies.push({ pattern: SITEMAP_PATH, module: { revalidate, tags } }, { pattern: SITEMAP_PART_PATTERN, module: { revalidate, tags } });
@@ -385,6 +389,7 @@ export function siteFileRoutes(files: SiteFiles, limits = SITEMAP_LIMITS): SiteF
     match(pathname) {
       const path = canonicalPath(encodePath(pathname));
       if (path === ROBOTS_PATH && robots !== null) return async () => reply(robots, ROBOTS_TYPE);
+      if (keyFile && path === keyFile) return async () => reply(files.sitemap!.indexNow!.key, ROBOTS_TYPE);
       if (files.sitemap) {
         if (path === SITEMAP_PATH) return (context) => sitemapAnswer(null, context);
         // a 404 too, never a page's: the front caches all of /sitemaps/:part under the sitemap's policy
@@ -422,6 +427,7 @@ export function siteFilePaths(files: SiteFiles): string[] {
   return [
     ...(files.robots ? [ROBOTS_PATH] : []),
     ...(files.sitemap ? [SITEMAP_PATH, SITEMAP_PART_PATTERN] : []),
+    ...(files.sitemap?.indexNow ? [indexNowKeyPath(files.sitemap.indexNow.key)] : []),
     ...feedAddresses(files.feeds, files.i18n).map((a) => a.path),
     ...(files.llms ? [LLMS_PATH, ...(files.llms.full ? [LLMS_FULL_PATH] : [])] : []),
   ];
@@ -448,7 +454,7 @@ export function refuseSiteFileConflicts(
   const owner = (path: string) =>
     path === ROBOTS_PATH
       ? "robots.ts"
-      : path === SITEMAP_PATH || path === SITEMAP_PART_PATTERN
+      : path === SITEMAP_PATH || path === SITEMAP_PART_PATTERN || (files.sitemap?.indexNow && path === indexNowKeyPath(files.sitemap.indexNow.key))
         ? "sitemap.ts"
         : path === LLMS_PATH || path === LLMS_FULL_PATH
           ? "llms.ts"
@@ -456,7 +462,7 @@ export function refuseSiteFileConflicts(
   const seen = new Set<string>();
   const shape = (p: string) => p.replace(/:\w+/g, ":");
   for (const path of siteFilePaths(files)) {
-    if (seen.has(path)) throw new Error(`feeds.ts: ${path} is the address of two feeds`);
+    if (seen.has(path)) throw new Error(owner(path) === "feeds.ts" ? `feeds.ts: ${path} is the address of two feeds` : `feeds.ts: ${path} is the address of a feed and of ${owner(path)}`);
     seen.add(path);
     const label = path === SITEMAP_PART_PATTERN ? "/sitemaps/<name>, every one of which is sitemap.ts's," : path;
     if (path === SITEMAP_PART_PATTERN ? publicDirHolds("/sitemaps") : isPublicFile(path)) {

@@ -16,7 +16,7 @@ import type { Feeds } from "./feeds";
 import type { I18n } from "./i18n";
 import type { Robots } from "./robots";
 import type { Llms } from "./llms";
-import type { Sitemap, SitemapContext } from "./sitemap";
+import { indexNowKeyPath, type Sitemap, type SitemapContext } from "./sitemap";
 import { canonicalPath, matchRoute, type PrerenderParams, type Route } from "./router";
 import { cardOf, cardPath, CARD_TYPE, isCard } from "./card";
 import { freePorts, frontTopology, goBinName, INTERNAL_KEY_HEADER, renderEnv, runBorgogen, withoutRenderEnv } from "./util";
@@ -447,7 +447,15 @@ export async function writeSiteFiles(
       continue;
     }
     const res = await routes.match(path)!(context);
-    write(path, await res.text(), path === ROBOTS_PATH ? "robots.ts" : path === LLMS_PATH || path === LLMS_FULL_PATH ? "llms.ts" : "a feed of feeds.ts");
+    const note =
+      path === ROBOTS_PATH
+        ? "robots.ts"
+        : path === LLMS_PATH || path === LLMS_FULL_PATH
+          ? "llms.ts"
+          : files.sitemap?.indexNow && path === indexNowKeyPath(files.sitemap.indexNow.key)
+            ? "the IndexNow key of sitemap.ts"
+            : "a feed of feeds.ts";
+    write(path, await res.text(), note);
   }
   return { written, skipped };
 }
