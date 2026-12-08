@@ -250,6 +250,11 @@ func TestStaticCopiesThroughAPooledBuffer(t *testing.T) {
 			t.Errorf("%s: %d, %d bytes in %d writes, largest %d", url, d.status, d.n, d.writes, d.largest)
 		}
 	}
+	// the race detector empties sync.Pool at random, on purpose: what is
+	// pooled is then allocated, and the count below says nothing
+	if raceEnabled {
+		return
+	}
 	r := httptest.NewRequest("GET", "/assets/app-abc12345.js", nil)
 	allocs := testing.AllocsPerRun(50, func() {
 		ix.tryServe(chainWriter{&sinkWriter{h: http.Header{}}}, r)
