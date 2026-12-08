@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -24,7 +25,11 @@ import (
 // queued badly on windows at 64 connections (7k req/s, p99 170 ms); the same
 // file from memory answered 26.8k. So what the build vouched for - the
 // hashed outputs the inventory names, a bounded set - is read once at boot
-// and served from memory; everything else is a file, opened per request.
+// and served from memory. Since 1.4 the rest of public/ is too, file by file
+// up to a megabyte and after the build's outputs, under the same budget: a
+// favicon, robots.txt, a font or a json file the build did not write was
+// opened per request, and a live stat still decides, per request, whether
+// the bytes held are the file's (send).
 //
 // The rules that cost the most to learn are kept with their reasons:
 // `immutable` for a year needs three facts at once and none of them is a
@@ -45,6 +50,34 @@ const (
 // hold the budget to a few bytes instead of writing 64 MiB of fixtures - the
 // check had no test at all before (found by the verifier of phase 1)
 var memoryBudget int64 = 64 << 20
+
+// the largest file of public/ the build did not write that is held in
+// memory: past it a file is opened per request, so a video dropped into
+// public/ is not read in at boot
+var unvouchedFileCap int64 = 1 << 20
+
+// how long a stat that found a held file unchanged is taken as still true.
+// On Windows a stat costs tens of microseconds (GetFileAttributesEx, and
+// whatever filter the antivirus puts in front of it) and was most of the
+// time of a file served from memory; elsewhere it is about a microsecond
+// and is taken on every request, as before. A file replaced or deleted on
+// disk is seen at most this late, which is the same as a request that
+// arrived this much earlier: the bytes, the length, the ETag and the
+// Last-Modified sent are always those of the copy held, never a mix.
+var statWindow = defaultStatWindow()
+
+func defaultStatWindow() time.Duration {
+	if runtime.GOOS == "windows" {
+		return 100 * time.Millisecond
+	}
+	return 0
+}
+
+// when the bytes held were last found to be the file's, in nanoseconds
+// since statClock; zero for never
+type heldCheck struct{ at atomic.Int64 }
+
+var statClock = time.Now()
 
 // types worth compressing; images, fonts and media are already compressed
 var compressibleExt = map[string]bool{
@@ -253,6 +286,8 @@ type assetVariant struct {
 	// advertised the new file: clients revalidated, got a new tag, and still
 	// received the old body (found by the verifier of phase 1)
 	mtime time.Time
+	// shared by every copy of the variant: statWindow
+	held *heldCheck
 }
 
 type assetInfo struct {
@@ -340,7 +375,36 @@ func newAssetIndex(root string, outputs buildOutputs, dev bool) *assetIndex {
 		}
 		v.data = data
 		v.mtime = st.ModTime()
+		v.held = &heldCheck{}
 		budget -= v.recorded
+	}
+	// a file the build did not write: its length is the walk's, and the
+	// stat before the read and the one after must agree, so a file being
+	// written at boot is left on disk rather than held half-written
+	loadUnvouched := func(v *assetVariant) {
+		if v.pinnedOK || v.data != nil {
+			return
+		}
+		walked, ok := files[v.path]
+		if !ok || walked.size <= 0 || walked.size > unvouchedFileCap || walked.size > budget {
+			return
+		}
+		before, err := os.Stat(v.path)
+		if err != nil || before.Size() != walked.size {
+			return
+		}
+		data, err := os.ReadFile(v.path)
+		if err != nil || int64(len(data)) != walked.size {
+			return
+		}
+		after, err := os.Stat(v.path)
+		if err != nil || after.Size() != walked.size || !after.ModTime().Equal(before.ModTime()) {
+			return
+		}
+		v.data = data
+		v.mtime = after.ModTime()
+		v.held = &heldCheck{}
+		budget -= walked.size
 	}
 	base := filepath.ToSlash(root)
 	// images wait for everything else: a gallery's photographs filling the
@@ -390,8 +454,14 @@ func newAssetIndex(root string, outputs buildOutputs, dev bool) *assetIndex {
 			}
 		}
 	}
-	for _, v := range append(first, images...) {
+	all := append(first, images...)
+	for _, v := range all {
 		load(v)
+	}
+	// after every output of the build, in the same order: what the build
+	// vouched for is never sent to disk by a file it did not write
+	for _, v := range all {
+		loadUnvouched(v)
 	}
 	return ix
 }
@@ -556,6 +626,42 @@ func (ix *assetIndex) liveFile(p string) (string, os.FileInfo, bool) {
 	return real, st, true
 }
 
+// statHeld is statLive for a variant whose bytes are held: inside
+// statWindow of a stat that found the file unchanged, the bytes held are
+// taken to be the file's without asking the disk. A stat that finds the file
+// changed or gone is never remembered, so from then on every request looks.
+func statHeld(v assetVariant) (os.FileInfo, bool) {
+	if v.data == nil || v.held == nil {
+		return statLive(v.path)
+	}
+	window := statWindow
+	if window > 0 {
+		if at := v.held.at.Load(); at != 0 && time.Since(statClock)-time.Duration(at) < window {
+			return heldInfo{v}, true
+		}
+	}
+	st, ok := statLive(v.path)
+	if ok && int64(len(v.data)) == st.Size() && v.mtime.Equal(st.ModTime()) {
+		if window > 0 {
+			v.held.at.Store(int64(time.Since(statClock)))
+		}
+	} else {
+		v.held.at.Store(0)
+	}
+	return st, ok
+}
+
+// what a stat inside the window answers: the copy held, as it was when it
+// was last found on disk
+type heldInfo struct{ v assetVariant }
+
+func (h heldInfo) Name() string       { return path.Base(h.v.path) }
+func (h heldInfo) Size() int64        { return int64(len(h.v.data)) }
+func (h heldInfo) Mode() fs.FileMode  { return 0o444 }
+func (h heldInfo) ModTime() time.Time { return h.v.mtime }
+func (h heldInfo) IsDir() bool        { return false }
+func (h heldInfo) Sys() any           { return nil }
+
 func statLive(p string) (os.FileInfo, bool) {
 	st, err := os.Stat(filepath.FromSlash(p))
 	if err != nil || st.IsDir() {
@@ -586,7 +692,7 @@ func (ix *assetIndex) serveIndexed(w http.ResponseWriter, r *http.Request, info 
 			}
 		}
 	}
-	identityLive, ok := statLive(info.identity.path)
+	identityLive, ok := statHeld(info.identity)
 	if !ok {
 		// a sibling whose identity file is gone is refused too: serving it
 		// made one url answer 200 or 404 by Accept-Encoding alone
@@ -595,7 +701,7 @@ func (ix *assetIndex) serveIndexed(w http.ResponseWriter, r *http.Request, info 
 	}
 	live := identityLive
 	if variant.encoding != "" {
-		if sibling, ok := statLive(variant.path); ok {
+		if sibling, ok := statHeld(variant); ok {
 			live = sibling
 		} else {
 			variant = info.identity
@@ -663,8 +769,17 @@ func (ix *assetIndex) serveLive(w http.ResponseWriter, r *http.Request, file str
 // date is no stronger than our tag - two encodings of one file written in
 // the same second share it, and a resume that arrived without the first
 // request's Accept-Encoding would be filled from the other one's bytes.
+//
+// The body goes down in Writes of at most 32 KiB through a pooled buffer: the
+// front's wrappers hide the connection's io.ReaderFrom, and without one of
+// its own io.Copy allocated a buffer the size of the file, up to 32 KiB, per
+// response. Each piece still passes every wrapper's Write, so the write
+// deadline moves as it did.
 func (ix *assetIndex) send(w http.ResponseWriter, r *http.Request, variant assetVariant, live os.FileInfo) {
 	name := path.Base(variant.path)
+	if _, ok := w.(io.ReaderFrom); !ok {
+		w = pooledCopy{w}
+	}
 	if r.Header.Get("If-Range") != "" {
 		r = r.Clone(r.Context())
 		r.Header.Del("If-Range")
@@ -690,7 +805,7 @@ func newAssetIndexLogged(outputs buildOutputs, dev bool) *assetIndex {
 	if dev {
 		return ix
 	}
-	var inMemory, files int
+	var vouched, others, files int
 	var bytesHeld int64
 	seen := map[*assetInfo]bool{}
 	for _, info := range ix.byURL {
@@ -700,16 +815,30 @@ func newAssetIndexLogged(outputs buildOutputs, dev bool) *assetIndex {
 		seen[info] = true
 		files++
 		for _, v := range append([]assetVariant{info.identity}, info.variants...) {
-			if v.data != nil {
-				inMemory++
-				bytesHeld += int64(len(v.data))
+			if v.data == nil {
+				continue
 			}
+			if v.pinnedOK {
+				vouched++
+			} else {
+				others++
+			}
+			bytesHeld += int64(len(v.data))
 		}
 	}
-	log.Printf("borgo: %d files under %s indexed, %d vouched by the build held in memory (%d KiB)", files, publicDir, inMemory, bytesHeld>>10)
+	log.Printf("borgo: %d files under %s indexed, held in memory: %d vouched by the build, %d others (%d KiB)", files, publicDir, vouched, others, bytesHeld>>10)
 	return ix
 }
 
-// discardBody is what a HEAD answered by ServeContent never needs; kept so
-// the io import states the one thing it is for
-var _ = io.Discard
+// pooledCopy gives a writer that has no ReadFrom one that copies through
+// the proxy's pooled buffers and the writer's own Write
+type pooledCopy struct{ http.ResponseWriter }
+
+func (p pooledCopy) ReadFrom(src io.Reader) (int64, error) {
+	buf := proxyCopyBuffers.Get()
+	defer proxyCopyBuffers.Put(buf)
+	// writerOnly: CopyBuffer would otherwise find this ReadFrom again
+	return io.CopyBuffer(writerOnly{p.ResponseWriter}, src, buf)
+}
+
+type writerOnly struct{ io.Writer }
