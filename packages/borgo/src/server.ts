@@ -16,6 +16,7 @@ import {
   readBuildFonts,
   readBuildImages,
   readBuildOutputs,
+  readModulePreloads,
   reportBuildFailure,
 } from "./build";
 import { banner, c, fmtMs, g, statusColor } from "./colors";
@@ -529,6 +530,19 @@ export async function serve({
   // resolved once: a per-request process.cwd() is a syscall on every html
   // response, and the root cannot change under a running server
   const pathNeedles = localPathNeedles(process.cwd());
+  // production only: a dev build rebuilds chunks behind the document, and
+  // records no graph. One list per page, joined once
+  const preloadRecord = dev ? null : readModulePreloads();
+  const preloadsByFile = new Map<string, readonly string[]>();
+  const modulePreloads = (route: Route): readonly string[] => {
+    if (!preloadRecord) return [];
+    let hrefs = preloadsByFile.get(route.file);
+    if (!hrefs) {
+      hrefs = [...new Set([...preloadRecord.entry, ...(preloadRecord.pages[route.file] ?? [])])].map((name) => `/assets/${name}`);
+      preloadsByFile.set(route.file, hrefs);
+    }
+    return hrefs;
+  };
   // said once per page: a leak is a defect the operator fixes, and a line per visitor buries it
   const namedLeak = new Set<string>();
   const noteLeak = (where: string, how: string) => {
@@ -544,6 +558,7 @@ export async function serve({
   const renderOptions: RenderPageOptions = {
     dev,
     shell,
+    modulePreloads,
     security,
     csrfCookieAttrs,
     runLoader,

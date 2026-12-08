@@ -1205,6 +1205,9 @@ export type RenderPageOptions = {
   i18n?: (req: Request, route: Route, params: RouteParamValues, held?: string | null) => I18nPayload | null;
   // the page's card, named in its head
   cardHead?: (req: Request, route: Route, head: Head, props: Record<string, unknown>, language: I18nPayload | null, params: RouteParamValues) => Head;
+  // the scripts a page needs before its entry has run, by url: one
+  // <link rel="modulepreload"> each in its head (modulePreloads in build.ts)
+  modulePreloads?: (route: Route) => readonly string[];
   // injectable for tests
   randomToken?: () => string;
   onError?: (value: unknown) => void;
@@ -1312,7 +1315,10 @@ export async function renderPage(
   const nonceAttr = nonce ? ` nonce="${nonce}"` : "";
   const fill = shell.scripts ? (part: string) => part.replaceAll(NONCE_SLOT, nonceAttr) : (part: string) => part;
   let start = fill(shell.start);
-  const injected = redactText(headHtml(head));
+  // a page that ships no javascript is asked for none
+  const preloads = route.module.hydrate === false ? [] : (options.modulePreloads?.(route) ?? []);
+  let injected = redactText(headHtml(head));
+  for (const href of preloads) injected += `<link rel="modulepreload" href="${escapeHtml(href)}"${nonceAttr}>`;
   if (injected) {
     const [before, after] = head.title ? shell.headNoTitle : shell.head;
     start = fill(before) + injected + fill(after);
