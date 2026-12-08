@@ -909,17 +909,24 @@ Caddy writes a request it could not pass on, the app restarting for instance, to
 
 Two things this does not do. It does not make the log anonymous: a network, a user-agent and a time are still about somebody, so the site's privacy page should say the log exists, what is in it and for how long. And it is not part of what `borgo deploy init caddy` writes: whether visits are counted is a decision of whoever runs the site, and a generated file is the wrong place to take it for them.
 
-**A counter of your own: Umami.** For what a log cannot say - where visitors came from, which browser, how long they stayed, an event of your own such as a signup - [Umami](https://umami.is) is an open-source counter that runs beside the app, on a Postgres of its own, and per its documentation sets no cookie. Its image is `ghcr.io/umami-software/umami`; with the app's compose file:
+**A counter of your own: Umami, at the site's own `/_u/`.** For what a log cannot say - where visitors came from, which browser and screen, which pages they went on to, an event of your own such as a signup - [Umami](https://umami.is) is an open-source counter that sets no cookie and stores no IP address. This is how [borgo's own site](https://borgo.luigimicca.com/privacy) and the other sites on its machine count visits in production: one Umami on the same server as the sites, on a Postgres of its own, reached by each site at its own origin under `/_u/`, through the reverse proxy that already holds ports 80 and 443.
+
+Umami and its database, in a compose file of their own beside the app's:
 
 ```yaml
 services:
   umami:
-    image: ghcr.io/umami-software/umami:latest
+    image: ghcr.io/umami-software/umami:postgresql-latest
     environment:
       DATABASE_URL: postgresql://umami:${UMAMI_DB_PASSWORD}@umami-db:5432/umami
       APP_SECRET: ${UMAMI_APP_SECRET} # openssl rand -hex 32
-    ports:
-      - "127.0.0.1:3100:3000"
+      # the one header the visitor's address is read from: the one the proxy
+      # writes from the peer. Left to its default, Umami believes the first of
+      # a list of headers, some of which any client can send
+      CLIENT_IP_HEADER: x-real-ip
+    # no port on the host: the proxy reaches it by name, over the network
+    # it shares with the sites
+    networks: [sites]
     depends_on:
       - umami-db
     restart: unless-stopped
@@ -932,40 +939,74 @@ services:
       POSTGRES_PASSWORD: ${UMAMI_DB_PASSWORD}
     volumes:
       - umami-db:/var/lib/postgresql/data
+    networks: [sites]
     restart: unless-stopped
 
 volumes:
   umami-db:
+
+networks:
+  sites:
+    external: true
 ```
 
-The two secrets live in the `.env` beside the compose file, never in it. The dashboard gets a host of its own, and the site lends Umami one path of its own origin, `/u/`, for the tracker and what it sends:
+The two secrets live in the `.env` beside the compose file, never in it. **Its own Postgres, not the app's:** visits are not the app's data. A separate database has its own credentials, so a hole in one opens nothing of the other; its own backups and retention, so a restore of the app does not bring last month's visits back or take this month's away; and Umami's upgrades migrate a schema nothing else reads. A site without a database of its own - most public sites - needs none for this either: the one Postgres belongs to Umami.
+
+In Caddy, the counter is a snippet defined once at the top of the Caddyfile and imported by every site that is counted:
 
 ```caddy
+# the visit counter at a site's own /_u/: the tracker and the endpoint it
+# sends to, and nothing else of Umami - its login, its api and its
+# dashboard are not reachable through any site
+(umami_counter) {
+	handle_path /_u/* {
+		@counter path /script.js /api/send
+		handle @counter {
+			reverse_proxy umami:3000 {
+				# written from the peer, never from what the client sent
+				header_up X-Real-IP {remote_host}
+			}
+		}
+		handle {
+			respond 404
+		}
+	}
+}
+
+# the dashboard, on a host of its own
 stats.example.com {
-	reverse_proxy 127.0.0.1:3100
+	reverse_proxy umami:3000
 }
 
 example.com {
-	# the tracker and its endpoint, under the site's own origin
-	handle_path /u/* {
-		reverse_proxy 127.0.0.1:3100
-	}
-	handle {
-		reverse_proxy 127.0.0.1:3000
+	import umami_counter
+	reverse_proxy app:3000 {
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-For {remote_host}
 	}
 }
 ```
+
+`handle_path` takes `/_u` off before the two paths are matched, so Umami sees `/script.js` and `/api/send`, its own addresses. A Caddy on the host rather than in a container names `127.0.0.1:3100` instead of `umami:3000`, with `ports: ["127.0.0.1:3100:3000"]` on the service. `/_u/` is no address of a borgo app - a file of `pages/` starting with `_` is no page - so nothing of the site is shadowed; a `[slug]` page at the root would be, at `/_u/` alone, which the proxy answers first.
 
 Then the tag in `index.html`, with the website id the dashboard gives when the site is added:
 
 ```html
-<script defer src="/u/script.js" data-website-id="<the id>" data-host-url="https://example.com/u" data-do-not-track="true" data-exclude-search="true"></script>
+<!-- the visit counter: Umami, on this same server, at this site's own
+     address under /_u/. No cookie, no IP address kept: see /privacy -->
+<script defer src="/_u/script.js" data-website-id="<the id>" data-host-url="https://example.com/_u" data-domains="example.com" data-exclude-search="true"></script>
 ```
 
-- **No change to the Content-Security-Policy.** The script comes from the site's own origin, and borgo [gives every script of `index.html` the nonce](security.md#your-own-scripts-in-indexhtml); what it sends goes to `/u/api/send`, under `connect-src 'self'`. Served from `stats.example.com` instead, the policy needs that host in both places: `BORGO_CSP="… connect-src 'self' https://stats.example.com; script-src 'self' {nonce} https://stats.example.com"`, the rest as [the default](security.md#changing-the-policy).
-- **`data-exclude-search`** keeps the query string out of what is sent - search terms, a token in a link from a letter. `data-do-not-track` honours the browser's setting.
+- **Why the site's own origin.** The script comes from the site and what it sends goes back to it, so the [Content-Security-Policy](security.md#content-security-policy) stays as it is: borgo [gives every script of `index.html` the nonce](security.md#your-own-scripts-in-indexhtml), and `/_u/api/send` is under `connect-src 'self'`. No third-party host is named in a page, looked up by the visitor's browser or listed on the privacy page, and a blocklist that blocks counters by their host has none to block. Served from `stats.example.com` instead, the policy needs that host in two places, `BORGO_CSP="… connect-src 'self' https://stats.example.com; script-src 'self' {nonce} https://stats.example.com"`, and every site counted names it.
+- **`data-host-url`** is where the script sends, the site's own `/_u`: without it Umami sends to the origin the script came from, which here is the same, but a copy of the page saved elsewhere would not be. **`data-domains`** counts the site only at its real host: a staging copy, `localhost` and a mirror record nothing.
+- **`data-exclude-search`** keeps the query string out of what is sent - search terms, a token in a link from a letter. `data-do-not-track="true"` honours the browser's setting, for a site that wants to.
+- **A headless browser is a bot to Umami**, and a bot is not recorded: `/api/send` answers, and the dashboard does not move. A check with Playwright, `curl` or a monitoring probe shows nothing; check the counter from a real browser, after the deploy. The upside is that the smoke tests of a deploy pipeline are not counted as visits.
 - **Client navigation is counted.** The tracker sees the address change and sends a page view, as the runtime sends the access log its `view`.
 - **Events of your own** are `umami.track("signup")` or `umami.track("signup", { plan: "free" })` from a component, with `window.umami` declared for TypeScript.
+
+What the privacy page says about it, in the words borgo's own site uses:
+
+> **A count of visits.** On each page, a small script sends one request to `/_u/api/send` at this same address, where Umami, running on this same server, records it: the page, the page you came from, your browser, operating system and screen size, your language, and your country, which the server works out from your IP address. Umami sets no cookie and stores no IP address. It tells visits apart by a value derived from your address and browser; that value is never stored and cannot be turned back into either. What it keeps are counts, which only the site's owner reads. Blocking `/_u/script.js` stops the counting and nothing else.
 
 **What is lost, next to Vercel Analytics and Speed Insights.** Umami covers the analytics half: page views, visitors, referrers, countries, browsers and devices, events. What it does not run for you is the other half, Speed Insights: the Core Web Vitals measured in your visitors' browsers - LCP, INP, CLS, with FCP and TTFB - per page, as the 75th percentile the field data is judged by. The browser half of that is Google's [`web-vitals`](https://github.com/GoogleChrome/web-vitals) library, a few kilobytes, and a layout that reports once per document load:
 
