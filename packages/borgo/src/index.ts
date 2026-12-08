@@ -44,6 +44,8 @@ export type { FeedAuthor, FeedContext, FeedDeclaration, FeedItem, Feeds, FeedsCo
 export { defineFont } from "./fonts";
 export type { FallbackFont, Font, FontDeclaration, FontDisplay, FontSource, FontStyle } from "./fonts";
 export { defineCard } from "./card";
+export { defineClient } from "./client-config";
+export type { ClientConfig, ClientPlugin } from "./client-config";
 export type { Card, CardContext, CardDeclaration, CardSize } from "./card";
 export type { Messages, RichValues, Translate, TranslationValues } from "./messages";
 import { createTranslator, type Translate } from "./messages";

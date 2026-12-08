@@ -77,10 +77,15 @@ switch (command) {
     console.log(`\n  ${banner("build")}\n`);
 
     if (!(await runBorgogen())) process.exit(1);
-    const { assets, names, fonts, preloaded } = await build();
+    const { assets, names, fonts, preloaded, clientAssets } = await build();
     const rel = (p: string) => p.replaceAll("\\", "/").replace(/^.*?(public\/assets\/)/, "$1");
-    for (const asset of assets.sort((a, b) => (a.kind === b.kind ? b.size - a.size : a.kind === "entry-point" ? -1 : 1))) {
+    const bySize = (a: { kind: string; size: number }, b: { kind: string; size: number }) =>
+      a.kind === b.kind ? b.size - a.size : a.kind === "entry-point" ? -1 : 1;
+    for (const asset of assets.sort(bySize)) {
       await assetLine(rel(asset.path), asset.kind === "entry-point" ? "entry (runtime + react)" : "");
+    }
+    for (const asset of clientAssets.sort(bySize)) {
+      await assetLine(rel(asset.path), asset.kind === "entry-point" ? "client entry" : "");
     }
     if (names["style.css"]) await assetLine(`public/assets/${names["style.css"]}`);
     for (const name of fonts) {
