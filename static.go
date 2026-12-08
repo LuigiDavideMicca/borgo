@@ -270,6 +270,19 @@ type assetIndex struct {
 	// dev rebuilds under stable names: nothing is indexed and no sibling is
 	// offered, every request is a live look at the disk
 	dev bool
+	// BORGO_ASSET_ORIGIN is set: /assets is fetched from another origin -
+	// in cors mode, a module script and a font - and answers it
+	crossOrigin bool
+}
+
+// allowCrossOrigin: a file of the build is the same bytes for whoever asks,
+// and holds nothing a page of another origin could not fetch anyway, so it
+// answers any origin, without credentials. Only under /assets, the build's
+// own directory: the rest of public/ stays the page origin's
+func (ix *assetIndex) allowCrossOrigin(h http.Header, r *http.Request) {
+	if ix.crossOrigin && strings.HasPrefix(r.URL.Path, "/assets/") {
+		h.Set("Access-Control-Allow-Origin", "*")
+	}
 }
 
 // newAssetIndex walks root once. Production only in substance: in dev the
@@ -609,6 +622,7 @@ func (ix *assetIndex) serveIndexed(w http.ResponseWriter, r *http.Request, info 
 	if info.compressible {
 		h.Set("Vary", "Accept-Encoding")
 	}
+	ix.allowCrossOrigin(h, r)
 	h.Set("Content-Type", info.contentType)
 	suffix := ""
 	if variant.encoding != "" {
@@ -648,6 +662,7 @@ func (ix *assetIndex) serveLive(w http.ResponseWriter, r *http.Request, file str
 	idRecorded, idOK := ix.outputs.recordedSize(file)
 	h.Set("Cache-Control", pinPolicy(pinned{sentRecorded, sentOK, live.Size()}, pinned{idRecorded, idOK, st.Size()}))
 	h.Set("Content-Type", assetType(file))
+	ix.allowCrossOrigin(h, r)
 	h.Set("ETag", assetEtag(live.Size(), live.ModTime(), suffix))
 	ix.send(w, r, assetVariant{path: filepath.ToSlash(sent)}, live)
 }

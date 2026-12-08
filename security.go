@@ -65,6 +65,20 @@ type securityConfig struct {
 	// copy or a preview. Apart from enabled: BORGO_SECURITY_HEADERS=0 must not
 	// put one in an index
 	noindex bool
+	// the policy is borgo's own, not BORGO_CSP's: the one the asset origin is
+	// added to, and the one a page shared at the edge trades its nonce in
+	ownCSP bool
+	// BORGO_CDN: a response that leaves saying nothing of caching is said
+	// private, so a cache further out keeps only what was meant for it
+	cdn bool
+}
+
+// useAssetOrigin allows the origin the build's files are written under, in
+// borgo's own policy alone: a policy of the operator's is used as written
+func (c *securityConfig) useAssetOrigin(origin string) {
+	if c != nil && c.ownCSP && c.csp != "" {
+		c.csp = cspWithAssetOrigin(c.csp, origin)
+	}
 }
 
 // what /robots.txt answers under BORGO_NOINDEX, whatever public/ holds: the
@@ -183,6 +197,7 @@ func securityFromEnv() (*securityConfig, error) {
 	}
 	if enabled {
 		cfg.csp = strings.ReplaceAll(policy, "{nonce}", "")
+		cfg.ownCSP = policy == cspDefault
 	}
 	return cfg, nil
 }
@@ -225,6 +240,12 @@ func (c *securityConfig) apply(h http.Header) {
 	if c == nil {
 		return
 	}
+	// unspoken is private: a cdn that caches by its own defaults - Bunny
+	// keeps what carries no Cache-Control - must not keep an api's answer or
+	// a 404 for everyone. Whatever the response said itself is left alone
+	if c.cdn && !hasField(h, "Cache-Control") {
+		h["Cache-Control"] = []string{"private, no-store"}
+	}
 	if c.noindex {
 		// set, not added: the operator's word for the deployment wins over a page's
 		for k := range h {
@@ -262,7 +283,7 @@ func (c *securityConfig) apply(h http.Header) {
 // secureMiddleware applies the config to every response the wrapped handler
 // commits, at the moment its headers are decided.
 func (c *securityConfig) middleware(next http.Handler) http.Handler {
-	if c == nil || (!c.enabled && !c.noindex) {
+	if c == nil || (!c.enabled && !c.noindex && !c.cdn) {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

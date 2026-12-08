@@ -553,6 +553,10 @@ type cachedPage struct {
 	headers  [][2]string
 	storedAt time.Time
 	tags     []string
+	// the hashes of its inline scripts, for a replay a cdn may keep: cdn.go
+	edgeOnce   sync.Once
+	edgeHashes string
+	edgeOK     bool
 }
 
 type pageCache struct {
@@ -1269,8 +1273,9 @@ func (i *isr) respond(w http.ResponseWriter, r *http.Request, entry *cachedPage,
 	h.Set(cacheStateHeader, state)
 	wantsGzip := pickEncoding(r.Header.Get("Accept-Encoding"), []string{"gzip"}) == "gzip"
 	var body []byte
+	fresh := ""
 	if entry.nonce != "" {
-		fresh := i.mint()
+		fresh = i.mint()
 		if csp := h.Get("Content-Security-Policy"); csp != "" {
 			h.Set("Content-Security-Policy", strings.ReplaceAll(csp, entry.nonce, fresh))
 		}
@@ -1304,6 +1309,13 @@ func (i *isr) respond(w http.ResponseWriter, r *http.Request, entry *cachedPage,
 	// took the gzip, because the response varies by what it asked
 	if entry.nonce != "" || entry.gz != nil {
 		varyAcceptEncoding(h)
+	}
+	// a cache further out may keep this answer: the front said so, and
+	// shareAtEdge still refuses what would cost the page its csp
+	// A stale answer is one visitor's while the next copy renders: kept by
+	// nobody further out
+	if e := edgeFrom(r); e != nil && state != "stale" {
+		shareAtEdge(h, entry, e.aged(i.now().Sub(entry.storedAt)), fresh)
 	}
 	h.Set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(entry.status)

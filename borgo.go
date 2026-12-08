@@ -735,6 +735,33 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	app := registeredMiddleware()
 	dev, _ := strconv.ParseBool(os.Getenv("BORGO_DEV"))
 	outputs := readBuildOutputs(inventoryFile)
+	// a cdn in front: read in dev too, so a refusal is the same in both;
+	// applied in production alone, where the assets carry hashed names and
+	// pages are cached at all
+	assetOrigin, err := assetOriginFromEnv()
+	if err != nil {
+		return err
+	}
+	cdn, err := cdnFromEnv()
+	if err != nil {
+		return err
+	}
+	purges, err := purgeConfigFromEnv()
+	if err != nil {
+		return err
+	}
+	if dev {
+		assetOrigin, cdn, purges = "", false, nil
+	}
+	security.useAssetOrigin(assetOrigin)
+	if security != nil {
+		security.cdn = cdn
+	}
+	assets := newAssetIndexLogged(outputs, dev)
+	assets.crossOrigin = assetOrigin != ""
+	if !dev {
+		defer startPurges(ctx, purges)()
+	}
 	// the page cache, production only like the asset index: dev rebuilds
 	// under stable names and a cached page would fight the reload
 	var pages *isr
@@ -780,7 +807,7 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 		security:    security,
 		maxBody:     maxBody,
 		trusted:     trusted,
-		assets:      newAssetIndexLogged(outputs, dev),
+		assets:      assets,
 		isr:         pages,
 		metrics:     counters,
 		access:      accessLog,
@@ -790,6 +817,9 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 		ws:          relay,
 		devCh:       devCh,
 		country:     country,
+		cdn:         cdn,
+		assetOrigin: assetOrigin,
+		ownCSP:      security != nil && security.ownCSP,
 	}, renderer, key, renderTimeout)
 	internal.Handler = internalHandler(key, app, api, pokes)
 	defer armStreamShutdown(public)()
