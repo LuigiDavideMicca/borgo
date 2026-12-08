@@ -254,6 +254,31 @@ switch (command) {
     break;
   }
 
+  case "mirror": {
+    // the go binary alone, as a mirror of another server's app (docs/mirror.md):
+    // nothing is built or rendered here, and nothing of the app runs but the
+    // front's code, which BORGO_MIRROR_OF turns into a cache in front of the origin
+    console.log(`\n  ${banner("mirror")}\n`);
+    if (!process.env.BORGO_MIRROR_OF) {
+      console.error(`  ${c.red(g.err)} BORGO_MIRROR_OF is not set - name the origin this server mirrors, https://origin.example.com\n`);
+      process.exit(1);
+    }
+    const bin = `dist/${goBinName()}`;
+    if (!existsSync(bin)) {
+      console.error(`  ${c.red(g.err)} ${bin} not found - run \`borgo build\` first`);
+      process.exit(1);
+    }
+    const { withoutRenderEnv } = await import("./util");
+    // the variables that would make it a front of a render service go: a
+    // mirror renders nothing, and the go side refuses the two together
+    const { BORGO_RENDER_URL: _url, BORGO_INTERNAL_KEY: _key, ...env } = withoutRenderEnv(process.env);
+    const mirror = Bun.spawn([bin], { stdout: "inherit", stderr: "inherit", stdin: "inherit", env });
+    for (const signal of ["SIGINT", "SIGTERM"] as const) {
+      process.on(signal, () => mirror.kill(signal));
+    }
+    process.exit(await mirror.exited);
+  }
+
   case "export": {
     const { exportSite } = await import("./export");
     // framed like dev and start: the exporter's own carefully worded
@@ -324,7 +349,7 @@ switch (command) {
   }
 
   default: {
-    console.log(`\n  ${banner()}\n\n  usage: borgo <dev|build|start|export|deploy|pwa|doctor|i18n|font>\n`);
+    console.log(`\n  ${banner()}\n\n  usage: borgo <dev|build|start|mirror|export|deploy|pwa|doctor|i18n|font>\n`);
     // the banner answers --help and --version, which must not exit 1
     process.exit(!command || /^(-h|--help|-v|--version)$/.test(command) ? 0 : 1);
   }

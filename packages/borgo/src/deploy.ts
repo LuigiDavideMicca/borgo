@@ -66,6 +66,7 @@ export const COMMAND_FLAGS: Record<string, readonly string[]> = {
   start: ["--front-only"],
   export: [],
   doctor: [],
+  mirror: [],
 };
 
 // null when every argument is one this command knows. an unrecognised
