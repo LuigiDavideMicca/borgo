@@ -177,7 +177,13 @@ export const propsPathEnabled = (): boolean => process.env.BORGO_STATIC !== "1";
 // "reload" for what fast refresh cannot express, "apply" for a refreshable
 // change touching what is rendered, "skip" for other pages. decided on the
 // whole set: index.tsx and about.tsx in one rebuild while on `/` has to apply
-export function devUpdatePlan(files: string[], currentFile: string | null): "reload" | "apply" | "skip" {
+// `entries`: the document loaded scripts of client/, which nothing refreshes
+// in place - a change to anything they may import reloads it. On a page
+// without them, a file of client/ is none of its business
+export function devUpdatePlan(files: string[], currentFile: string | null, entries = false): "reload" | "apply" | "skip" {
+  if (!files.length) return "skip";
+  if (entries) return "reload";
+  files = files.filter((f) => !f.startsWith("client/") && f !== "client.config.ts");
   if (!files.length) return "skip";
   // layouts, the shell, _404/_500 and anything not a module: not refreshable
   if (files.some((f) => !/\.tsx?$/.test(f) || /(^|\/)_(layout|404|500)\.tsx$/.test(f))) {
@@ -268,6 +274,12 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
   const initialRoute = told === undefined ? (initial?.route ?? notFound) : told;
 
   const container = document.getElementById("root")!;
+  // client/'s entries ran against this document: another page cannot be put
+  // under them, and a page that asks for them is loaded whole, so that they
+  // run against the document it renders
+  const ownEntries = document.querySelector("script[data-borgo-entry]") !== null;
+  const loadsEntries = (route: ClientRoute, module: ClientPageModule) =>
+    ownEntries || [...route.layouts, module].some((m) => Array.isArray(m.scripts) && m.scripts.length > 0);
   let root: Root;
   let currentRoute: ClientRoute | null = null;
   // what root shows, without the hash: popstate tells a route change from a fragment move by it
@@ -547,6 +559,11 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
         navigate(dest, push, keepScroll, hops + 1, arriving);
         return;
       }
+      // another address, from or to a page with client entries: the browser's
+      if (to.pathname + to.search !== renderedUrl && loadsEntries(matched.route, module)) {
+        browserGoes(to.href);
+        return;
+      }
       props = asProps(data.props);
       if (data.i18n && typeof data.i18n === "object") {
         const adopted = adoptLanguage(data.i18n as I18nPayload);
@@ -745,6 +762,11 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
     if (seq !== navSeq) return;
     const props = { ...asProps(payload.props), actionData: payload.actionData };
     const samePage = to.pathname === location.pathname && to.search === location.search;
+    // the action ran: the page it answers with is loaded whole when client entries are involved
+    if (!samePage && loadsEntries(matched.route, module)) {
+      location.assign(to.href);
+      return;
+    }
     if (!samePage) {
       saveScroll();
       entryKey = newKey();
@@ -947,7 +969,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
         if (chunk) route.load = () => import(chunk + bust);
       }
       if (!currentRoute || !root) return location.reload();
-      const plan = devUpdatePlan(files, currentRoute.file);
+      const plan = devUpdatePlan(files, currentRoute.file, ownEntries);
       if (plan === "reload") return location.reload();
       if (plan === "skip") return;
       const chunk = chunks[currentRoute.file];
