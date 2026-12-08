@@ -135,6 +135,17 @@ export function defineI18n<const L extends string, const P extends Pathnames<L> 
   return i18n;
 }
 
+// The x-default of a page: its address in the default language - or, where
+// detect sends an address with no language to the visitor's, that address,
+// the default language's without its prefix, as next-intl writes it: the one
+// that chooses for whoever follows it
+export function xDefault(i18n: Pick<I18n, "defaultLanguage" | "detect" | "localePrefix">, path: string): string {
+  if (!i18n.detect || i18n.localePrefix === "never") return path;
+  const prefix = `/${i18n.defaultLanguage}`;
+  if (path === prefix) return "/";
+  return path.startsWith(prefix + "/") ? path.slice(prefix.length) : path;
+}
+
 // detect, checked and with its defaults: the order, and the countries
 function detectOf<L extends string>(value: unknown, localePrefix: string, languages: readonly L[]): I18n<L>["detect"] {
   if (value === undefined || value === false || value === null) return null;
@@ -220,7 +231,7 @@ export function routeAlternates(i18n: I18n, route: RouteI18n, params: Record<str
   for (const [k, v] of Object.entries(params)) if (k !== "lang") own[k] = v;
   const out: Record<string, string> = {};
   for (const lang of i18n.languages) out[lang] = localizedPath(i18n, lang, route.key, own);
-  out["x-default"] = out[i18n.defaultLanguage]!;
+  out["x-default"] = xDefault(i18n, out[i18n.defaultLanguage]!);
   return out;
 }
 

@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { defineI18n } from "../src/i18n";
+import { defineI18n, routeAlternates, xDefault } from "../src/i18n";
+import { sitemapUrls } from "../src/metadata-routes";
+import { defineSitemap } from "../src/sitemap";
 import { detectedAddress, detectLanguage } from "../src/i18n-server";
 import { localizeRoutes } from "../src/localized";
 import { compileRedirects, defineRedirects } from "../src/redirects";
@@ -101,6 +103,22 @@ describe("detectedAddress", () => {
 
   test("the address is spelled with the site's trailing slash", () => {
     expect(detectedAddress(i18n, routes, "/about", "it", "always")).toBe("/it/chi-sono/");
+  });
+});
+
+describe("x-default under detect", () => {
+  test("is the address with no language, which detect answers, as next-intl writes it", () => {
+    expect(routeAlternates(i18n, { lang: "it", key: "/about" }, {})).toEqual({ en: "/en/about", es: "/es/sobre-mi", it: "/it/chi-sono", "x-default": "/about" });
+    expect(routeAlternates(i18n, { lang: "it", key: "/" }, {})["x-default"]).toBe("/");
+    expect(xDefault(i18n, "/en/work/x")).toBe("/work/x");
+    const plain = defineI18n({ languages: ["en", "it"] });
+    expect(routeAlternates(plain, { lang: "it", key: "/about" }, {})["x-default"]).toBe("/en/about");
+  });
+
+  test("and in the sitemap", () => {
+    const urls = sitemapUrls({ routes, i18n, sitemap: defineSitemap({ origin: "https://example.com" }) }, []);
+    const about = urls.find((u) => u.loc === "https://example.com/it/chi-sono")!;
+    expect(about.alternates).toContainEqual(["x-default", "https://example.com/about"]);
   });
 });
 

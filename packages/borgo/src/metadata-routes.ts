@@ -4,7 +4,7 @@
 // declared, never under the Host a request carried.
 import type { FeedAuthor, FeedDeclaration, FeedItem, Feeds } from "./feeds";
 import { checkFeedAuthor, LANG_SEGMENT, ROBOTS_PATH, SITEMAP_PATH } from "./feeds";
-import { localizedPath, type I18n, type RouteI18n } from "./i18n";
+import { localizedPath, xDefault, type I18n, type RouteI18n } from "./i18n";
 import { checkSections, LLMS_FULL_PATH, LLMS_PATH, llmsFullText, llmsText, resolveLlmsHead, type Llms, type ResolvedSection } from "./llms";
 import type { Site } from "./sites";
 import { keyToPattern } from "./localized";
@@ -253,7 +253,7 @@ export function sitemapUrls(files: SiteFiles, entries: unknown): SitemapUrl[] {
     let alternates: Array<[string, string]> | undefined;
     if (langs.length > 1) {
       alternates = langs.map((lang) => [lang, page(record.langs.get(lang)!)]);
-      if (record.langs.has(i18n!.defaultLanguage)) alternates.push(["x-default", page(record.langs.get(i18n!.defaultLanguage)!)]);
+      if (record.langs.has(i18n!.defaultLanguage)) alternates.push(["x-default", page(xDefault(i18n!, record.langs.get(i18n!.defaultLanguage)!))]);
     }
     for (const lang of langs) urls.push({ loc: page(record.langs.get(lang)!), ...record.meta, ...(alternates ? { alternates } : {}) });
   }

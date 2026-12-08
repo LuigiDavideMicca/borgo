@@ -102,12 +102,13 @@ test("a crawler with nothing to go by reaches a page in one hop, and never loops
   }
 });
 
-test("the alternates of a page are every language's address, x-default the default's", async () => {
+test("the alternates of a page are every language's address, x-default the one with none, as next-intl wrote them", async () => {
   const html = await (await fetch(base + "/it/chi-sono")).text();
   expect(html).toContain('<link rel="alternate" hreflang="en" href="https://luigimicca.test/en/about"');
   expect(html).toContain('<link rel="alternate" hreflang="es" href="https://luigimicca.test/es/sobre-mi"');
   expect(html).toContain('<link rel="alternate" hreflang="it" href="https://luigimicca.test/it/chi-sono"');
-  expect(html).toContain('<link rel="alternate" hreflang="x-default" href="https://luigimicca.test/en/about"');
+  expect(html).toContain('<link rel="alternate" hreflang="x-default" href="https://luigimicca.test/about"');
+  expect(await (await fetch(base + "/es")).text()).toContain('<link rel="alternate" hreflang="x-default" href="https://luigimicca.test/"');
 });
 
 test("the switcher writes the cookie, and the next address with no language follows it", async ({ page, context }) => {
