@@ -652,8 +652,9 @@ export async function exportSite(): Promise<number> {
         mkdirSync(dirname(target), { recursive: true });
         await Bun.write(target, html);
         written++;
-        // what the render drew decides: an island anywhere in the page ships the islands entry
-        const zeroJs = route.module.hydrate === false && !/<script\b[^>]*src="\/assets\/islands-client/.test(html);
+        // what the render drew decides: an island anywhere in the page ships the
+        // islands entry, and an entry of client/ is javascript too
+        const zeroJs = route.module.hydrate === false && !/<script\b[^>]*(?:src="\/assets\/islands-client|data-borgo-entry=)/.test(html);
         const rel = join(outDir, outputPath(path)).replaceAll("\\", "/");
         const note = zeroJs ? ` ${g.dot} zero js` : "";
         console.log(`  ${c.sage(g.ok)} ${path.padEnd(16)} ${c.dim(`${g.arrow} ${rel}${note}`)}`);

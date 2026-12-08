@@ -1203,6 +1203,9 @@ export type RenderPageOptions = {
   // the page's language, in an app with i18n.ts: on <html>, in the head's
   // alternates, and handed to the browser for what renders there
   i18n?: (req: Request, route: Route, params: RouteParamValues, held?: string | null) => I18nPayload | null;
+  // the scripts of client/ the route's page and layouts ask for, as the
+  // tags of its head, each carrying this render's nonce
+  entryTags?: (route: Route, nonceAttr: string) => string;
   // the page's card, named in its head
   cardHead?: (req: Request, route: Route, head: Head, props: Record<string, unknown>, language: I18nPayload | null, params: RouteParamValues) => Head;
   // injectable for tests
@@ -1282,7 +1285,8 @@ export async function renderPage(
   const nonceAttr = nonce ? ` nonce="${nonce}"` : "";
   const fill = shell.scripts ? (part: string) => part.replaceAll(NONCE_SLOT, nonceAttr) : (part: string) => part;
   let start = fill(shell.start);
-  const injected = redactText(headHtml(head));
+  // the entries are borgo's own markup, from the build's record: past the redaction
+  const injected = redactText(headHtml(head)) + (options.entryTags?.(route, nonceAttr) ?? "");
   if (injected) {
     const [before, after] = head.title ? shell.headNoTitle : shell.head;
     start = fill(before) + injected + fill(after);

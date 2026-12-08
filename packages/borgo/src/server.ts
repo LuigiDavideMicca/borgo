@@ -13,11 +13,13 @@ import {
   compileCss,
   needsBuild,
   readAssetNames,
+  readBuildClientEntries,
   readBuildFonts,
   readBuildImages,
   readBuildOutputs,
   reportBuildFailure,
 } from "./build";
+import { checkRouteScripts, clientEntryTags, routeScripts } from "./client-entries";
 import { banner, c, fmtMs, g, statusColor } from "./colors";
 import {
   buildAssetIndex,
@@ -436,6 +438,10 @@ export async function serve({
     console.error(`  ${c.yellow("!")} index.html has no </head>, so the fonts of fonts.ts and the feeds of feeds.ts are linked from no page ${c.dim(`${g.dot} add <head>...</head> to it`)}`);
   }
   const shell = prepareShell(withFonts ?? source, dev, assetNames);
+  // client/'s entries as this build wrote them, and every name a page or a
+  // layout asks for among them: a name nothing answers refuses the boot
+  const clientEntries = readBuildClientEntries();
+  checkRouteScripts([...routes, ...(notFound ? [notFound] : []), ...(serverError ? [serverError] : [])], clientEntries);
 
   // render mode: the public port is the go front's, this process binds
   // loopback and the api is the front's own loopback listener - written as
@@ -520,6 +526,8 @@ export async function serve({
     runLoader,
     compose: composeElement,
     i18n: i18nFor,
+    // the build's files under /assets/ on this origin
+    entryTags: (route, nonceAttr) => clientEntryTags(routeScripts(route), clientEntries, nonceAttr, "/assets/"),
     ...(cards.any
       ? {
           cardHead: (req: Request, route: Route, head: Head, props: Record<string, unknown>, language: I18nPayload | null, params: RouteParamValues) =>
