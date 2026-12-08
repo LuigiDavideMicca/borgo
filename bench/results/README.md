@@ -34,6 +34,13 @@ suggest. It has deliberately not been regenerated, because regenerating it would
 mean running a campaign on a machine that was not verified idle, and a
 freshly-dated file is more misleading than an openly stale one.
 
+Three runs of **borgo alone** measured 1.3 against 1.2, one after another on
+the same night (`run-2026-12-08T*-ab*`): 1.3, then 1.2, then 1.3 again, every
+one on Bun 1.4.5 and Go 1.27.4. The first 1.3 run started with the machine 18%
+busy and says so in its own caveat, so it does not count; it is kept so the
+record is whole. The 1.3 release notes compare the other two. That is a
+comparison of borgo with itself on one laptop, not of borgo with anything else.
+
 A comparison campaign — every implementation, on a quiet Linux box, with the
 load generator on a separate machine — is a separate exercise, and its numbers
 belong wherever the release decides to put them, not here.

@@ -30,7 +30,7 @@ create index borgo_jobs_held on borgo_jobs (locked_until) where state = 'running
 create index borgo_jobs_finished on borgo_jobs (state, finished_at) where state in ('done', 'dead');
 ```
 
-Copy it into a file of `db/migrations/`, `0007_jobs.sql` or whatever number comes next. A copy and not a call, for the reason every migration is a file: what ran against the database is history, and it stays what it was when a later borgo changes `jobs.Schema`. If one does, its [upgrade notes](upgrading.md) give the migration to write. The tests run it on Postgres 17 and 18.
+Copy it into a file of `db/migrations/`, `0007_jobs.sql` or whatever number comes next. A copy and not a call, for the reason every migration is a file: what ran against the database is history, and it stays what it was when a later borgo changes `jobs.Schema`. If one does, its [upgrade notes](upgrading.md) give the migration to write. CI runs it on Postgres 17.
 
 `Start` reads the table once and refuses to start, naming `jobs.Schema`, if it is not there.
 
