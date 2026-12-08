@@ -187,8 +187,11 @@ export function withCsp(policy: string, csp: Csp): string {
       own.sources = merge(own.sources);
       continue;
     }
+    // a nonce is the document's word for its scripts, not a source a frame
+    // or a worker is allowed by: left where it is, so the one swap that
+    // trades it for hashes (a page a cdn keeps) has one place to make
     const from = FALLBACK[d].map(find).find(Boolean);
-    if (from) parts.push({ name: d, sources: merge(from.sources) });
+    if (from) parts.push({ name: d, sources: merge(from.sources.filter((src) => !src.toLowerCase().startsWith("'nonce-"))) });
   }
   return parts.map((p) => [p.name, ...p.sources].join(" ")).join("; ");
 }
