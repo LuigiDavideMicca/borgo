@@ -68,18 +68,40 @@ type securityConfig struct {
 	// the policy is borgo's own, not BORGO_CSP's: the one the asset origin is
 	// added to, and the one a page shared at the edge trades its nonce in
 	ownCSP bool
+	// BORGO_CSP as written, without its nonce slot: useAssetOrigin fills
+	// its {asset-origin}
+	cspTemplate string
 	// BORGO_CDN: a response that leaves saying nothing of caching is said
 	// private, so a cache further out keeps only what was meant for it
 	cdn bool
 }
 
-// useAssetOrigin allows the origin the build's files are written under, in
-// borgo's own policy alone: a policy of the operator's is used as written
+// useAssetOrigin allows the origin the build's files are written under: in
+// borgo's own policy, in the four directives they are fetched under; in a
+// policy of the operator's, where it says {asset-origin} and nowhere else
 func (c *securityConfig) useAssetOrigin(origin string) {
-	if c != nil && c.ownCSP && c.csp != "" {
-		c.csp = cspWithAssetOrigin(c.csp, origin)
+	if c == nil || c.csp == "" {
+		return
 	}
+	if c.ownCSP {
+		c.csp = cspWithAssetOrigin(c.csp, origin)
+		return
+	}
+	c.csp = fillAssetOrigin(c.cspTemplate, origin)
 }
+
+// fillAssetOrigin writes the origin where a policy says {asset-origin}; with
+// none, the placeholder goes with the space before it
+func fillAssetOrigin(policy, origin string) string {
+	if origin == "" {
+		return strings.ReplaceAll(strings.ReplaceAll(policy, " "+assetOriginSlot, ""), assetOriginSlot, "")
+	}
+	return strings.ReplaceAll(policy, assetOriginSlot, origin)
+}
+
+// the slot of BORGO_ASSET_ORIGIN in a BORGO_CSP of the operator's
+const assetOriginSlot = "{asset-origin}"
+
 
 // what /robots.txt answers under BORGO_NOINDEX, whatever public/ holds: the
 // production file names the production sitemap
@@ -196,8 +218,11 @@ func securityFromEnv() (*securityConfig, error) {
 		cfg.permissions = v
 	}
 	if enabled {
-		cfg.csp = strings.ReplaceAll(policy, "{nonce}", "")
+		cfg.cspTemplate = strings.ReplaceAll(policy, "{nonce}", "")
 		cfg.ownCSP = policy == cspDefault
+		// a policy is never sent with its slot unfilled, whoever calls
+		// useAssetOrigin afterwards
+		cfg.csp = fillAssetOrigin(cfg.cspTemplate, "")
 	}
 	return cfg, nil
 }

@@ -1,6 +1,7 @@
 package borgo
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -8,9 +9,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/LuigiDavideMicca/borgo/jobs"
 )
 
 // the nonce the fake render service writes, and the inline script it nonces
@@ -29,6 +34,7 @@ func cdnRenderService(t *testing.T) *httptest.Server {
 				{"pattern": "/news", "seconds": 60, "tags": []string{"posts", "front page"}},
 				{"pattern": "/about", "seconds": 300, "tags": []string{}},
 				{"pattern": "/manual", "seconds": "manual", "tags": []string{"x"}},
+				{"pattern": "/manual-untagged", "seconds": "manual", "tags": []string{}},
 				{"pattern": "/spoken", "seconds": 60, "tags": []string{}, "languages": []string{"en", "it"}},
 				{"pattern": "/one-language", "seconds": 60, "tags": []string{}, "languages": []string{"en"}},
 				{"pattern": "/admin/report", "seconds": 60, "tags": []string{}},
@@ -259,7 +265,7 @@ func TestACdnCopyTradesItsNonceForHashes(t *testing.T) {
 }
 
 func TestScriptHashesReadTheTextAsTheParserDoes(t *testing.T) {
-	page := &cachedPage{body: []byte("<script nonce=\"n\">a\r\nb</script><SCRIPT nonce=n>c</script >" +
+	page := &cachedPage{nonce: "n", body: []byte("<script nonce=\"n\">a\r\nb</script><SCRIPT nonce=n>c</script >" +
 		"<script>not nonced</script><script nonce=\"n\" src=\"/assets/x.js\"></script>")}
 	got, ok := page.scriptHashes("")
 	if !ok {
@@ -347,6 +353,11 @@ func TestTheAssetOriginIsInTheDefaultPolicyAlone(t *testing.T) {
 
 func TestBuildAssetsAnswerAnotherOriginWhenOneServesThem(t *testing.T) {
 	root, outputs := publicTree(t)
+	for _, name := range []string{"app-abc12345.js.map", "precache.json"} {
+		if err := os.WriteFile(filepath.Join(root, "assets", name), []byte("{}"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	ix := newAssetIndex(root, outputs, false)
 	get := func(target string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
@@ -360,6 +371,12 @@ func TestBuildAssetsAnswerAnotherOriginWhenOneServesThem(t *testing.T) {
 	w := get("/assets/app-abc12345.js")
 	if w.Header().Get("Access-Control-Allow-Origin") != "*" || !strings.Contains(w.Header().Get("Cache-Control"), "immutable") {
 		t.Errorf("%q %q", w.Header().Get("Access-Control-Allow-Origin"), w.Header().Get("Cache-Control"))
+	}
+	// only what a page loads from there: not a source map, not a manifest
+	for _, name := range []string{"app-abc12345.js.map", "precache.json"} {
+		if w := get("/assets/" + name); w.Header().Get("Access-Control-Allow-Origin") != "" {
+			t.Errorf("%s (%d) answers another origin", name, w.Code)
+		}
 	}
 	if w := get("/logo.png"); w.Code != 200 || w.Header().Get("Access-Control-Allow-Origin") != "" {
 		t.Errorf("a file outside /assets answers another origin: %d %q", w.Code, w.Header().Get("Access-Control-Allow-Origin"))
@@ -379,13 +396,65 @@ func TestCdnSettingsAreRefusedAtBoot(t *testing.T) {
 
 // a page only an invalidation drops is kept outside only while one reaches out
 func TestAManualPageIsSharedWhereAPurgeReaches(t *testing.T) {
-	sink := func(Purge) {}
-	purgeSink.Store(&sink)
-	defer purgeSink.Store(nil)
 	front := cdnFront(t, frontOptions{cdn: true, ownCSP: true})
+	both := &purgeConfig{path: &purgeTemplate{}, tag: &purgeTemplate{}}
+	stop := startPurges(context.Background(), both)
 	w := cdnGet(front, "/manual")
+	stop()
 	if got := w.Header().Get("Cache-Control"); got != "public, max-age=0, s-maxage=86400" {
 		t.Errorf("%q", got)
+	}
+}
+
+// a manual page with tags is dropped by RevalidateTag: with no tag template
+// that drop never reached the cdn, which kept the page for a day, silently
+func TestAManualPageIsNotSharedWhereOneOfItsPurgesGoesNowhere(t *testing.T) {
+	pathOnly := &purgeConfig{path: &purgeTemplate{}}
+	stop := startPurges(context.Background(), pathOnly)
+	defer stop()
+	front := cdnFront(t, frontOptions{cdn: true, ownCSP: true})
+	if w := cdnGet(front, "/manual"); edgeShared(w) {
+		t.Errorf("a tagged manual page shared with no tag purge: %q", w.Header().Get("Cache-Control"))
+	}
+	if w := cdnGet(front, "/manual-untagged"); !edgeShared(w) {
+		t.Errorf("an untagged manual page, which its path purge covers: %q", w.Header().Get("Cache-Control"))
+	}
+	if gaps := purgeGaps(pathOnly, false); !strings.Contains(gaps, purgeTagEnv) {
+		t.Errorf("the boot line: %q", gaps)
+	}
+	if gaps := purgeGaps(nil, false); gaps == "" {
+		t.Error("BORGO_CDN with no purge at all said nothing")
+	}
+	if purgeGaps(pathOnly, true) != "" || purgeGaps(&purgeConfig{path: &purgeTemplate{}, tag: &purgeTemplate{}}, false) != "" {
+		t.Error("a gap where there is none")
+	}
+	// and a job queue's SendPurge says so, instead of nil
+	if err := pathOnly.send(context.Background(), Purge{Kind: purgeKindTag, Value: "x"}); !jobs.IsPermanent(err) || !strings.Contains(err.Error(), purgeTagEnv) {
+		t.Errorf("%v", err)
+	}
+}
+
+func TestAnEdgeWindowIsAYearAtMost(t *testing.T) {
+	for _, seconds := range []float64{1e300, 400 * 86400} {
+		e := edgeFor(&isrPolicy{seconds: seconds}, false, "", true)
+		if e.seconds != maxEdgeSeconds || e.stale != maxEdgeSeconds {
+			t.Errorf("%g: %d %d", seconds, e.seconds, e.stale)
+		}
+	}
+}
+
+func TestTheAssetOriginSlotOfAnOperatorsPolicy(t *testing.T) {
+	t.Setenv("BORGO_CSP", "default-src 'self'; script-src 'self' {asset-origin} {nonce}; img-src {asset-origin}")
+	cfg, err := securityFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.csp != "default-src 'self'; script-src 'self' ; img-src" {
+		t.Errorf("unfilled: %q", cfg.csp)
+	}
+	cfg.useAssetOrigin("https://cdn.example.com")
+	if cfg.csp != "default-src 'self'; script-src 'self' https://cdn.example.com ; img-src https://cdn.example.com" {
+		t.Errorf("filled: %q", cfg.csp)
 	}
 }
 
@@ -406,5 +475,59 @@ func TestTheEdgeKeepsWhatIsLeftOfTheWindow(t *testing.T) {
 	w = cdnGet(front, "/news")
 	if w.Header().Get(cacheStateHeader) != "stale" || edgeShared(w) {
 		t.Errorf("%s %q", w.Header().Get(cacheStateHeader), w.Header().Get("Cache-Control"))
+	}
+}
+
+// a script whose nonce is not the render's was blocked by the policy it came
+// with: a hash must not let it run where a cdn keeps the page. Content a
+// loader passes through - a cms's html - is where one would come from
+func TestAScriptTheNonceDidNotAllowIsNeverHashed(t *testing.T) {
+	const n = "rendernonce"
+	allowed := `<script nonce="` + n + `">ok()</script>`
+	for _, injected := range []string{
+		`<script nonce="x">evil()</script>`,
+		`<script NONCE='x'>evil()</script>`,
+		`<script nonce=x>evil()</script>`,
+		`<SCRIPT Nonce = "x" >evil()</SCRIPT>`,
+		`<script nonce>evil()</script>`,
+		`<script title=">" nonce="x">evil()</script>`,
+		`<style nonce="x">*{}</style>`,
+		`<script nonce="` + n + `" nonce="x">ok2()</script><script nonce="x" nonce="` + n + `">evil()</script>`,
+	} {
+		page := &cachedPage{nonce: n, body: []byte("<html>" + allowed + injected + "</html>")}
+		if hashes, ok := page.scriptHashes(""); ok {
+			t.Errorf("%s: shared at the edge with %s", injected, hashes)
+		}
+	}
+	// the nonce in a script's own text is swapped per answer, so its hash
+	// would not be the hash of what is served
+	page := &cachedPage{nonce: n, body: []byte(`<script nonce="` + n + `">var n="` + n + `"</script>`)}
+	if _, ok := page.scriptHashes(""); ok {
+		t.Error("a script whose text carries the nonce was hashed")
+	}
+	// the render's own spellings, in every quoting, are its own
+	page = &cachedPage{nonce: n, body: []byte(`<script nonce='` + n + `'>a()</script><script NONCE=` + n + `>b()</script>`)}
+	if hashes, ok := page.scriptHashes(""); !ok || strings.Count(hashes, "sha256-") != 2 {
+		t.Errorf("%v %q", ok, hashes)
+	}
+}
+
+// the storability guard reads a nonce in every spelling a browser does
+func TestANonceInAnotherSpellingIsNotRemintable(t *testing.T) {
+	h := http.Header{"Content-Security-Policy": {"script-src 'nonce-good'"}}
+	for _, body := range []string{
+		`<script nonce="good"></script><script NONCE="bad"></script>`,
+		`<script nonce="good"></script><script nonce='bad'></script>`,
+		`<script nonce="good"></script><script nonce=bad></script>`,
+	} {
+		if got := remintableNonce(h, body); got != "" {
+			t.Errorf("%s: remintable as %q", body, got)
+		}
+		if unstorable(200, h, body) == "" {
+			t.Errorf("%s: stored", body)
+		}
+	}
+	if got := remintableNonce(h, `<script NONCE='good'></script>`); got != "good" {
+		t.Errorf("%q", got)
 	}
 }

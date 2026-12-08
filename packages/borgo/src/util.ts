@@ -199,6 +199,12 @@ export function cspWithAssetOrigin(policy: string, origin: string): string {
     .join("; ");
 }
 
+// an operator's BORGO_CSP names the asset origin where it says {asset-origin};
+// with none, the placeholder goes with the space before it (fillAssetOrigin in security.go)
+export function fillAssetOrigin(policy: string, origin: string): string {
+  return origin ? policy.replaceAll("{asset-origin}", origin) : policy.replaceAll(" {asset-origin}", "").replaceAll("{asset-origin}", "");
+}
+
 export function createSecurity(
   dev: boolean,
   env: { headers?: string; csp?: string; assetOrigin?: string } = {},
@@ -209,7 +215,7 @@ export function createSecurity(
   const enabled = csp !== false;
   const template =
     typeof csp === "string"
-      ? csp
+      ? fillAssetOrigin(csp, env.assetOrigin ?? "")
       : cspWithAssetOrigin(CSP_DEFAULT, env.assetOrigin ?? "") + (dev ? " 'unsafe-inline'" : "{nonce}");
   const withoutNonce = template.replaceAll("{nonce}", "");
   return {

@@ -452,8 +452,6 @@ func matchPolicy(entries []policyEntry, pathname string) (*isrPolicy, bool) {
 
 var (
 	csrfFieldRe   = regexp.MustCompile(`<input\b[^>]*\bname="` + csrfFieldName + `"`)
-	nonceTagRe    = regexp.MustCompile(`(?i)<(?:script|style)\b[^>]*\snonce="`)
-	nonceAttrRe   = regexp.MustCompile(`<[^>]*\snonce="([^"]*)"`)
 	cspNonceRe    = regexp.MustCompile(`'nonce-([^']+)'`)
 	errUnstorable = errors.New("unstorable")
 )
@@ -463,13 +461,18 @@ var (
 // than this render is not ours to re-mint. Safe because the key was minted
 // during the render itself: content that wants to smuggle a nonce past the
 // swap would have to contain a value that did not exist when it was written.
+//
+// Every nonce attribute counts, read as the browser reads it - any case,
+// either quote or none, repeated on one tag: a pattern that knew only
+// nonce="..." let a NONCE='other' through, and the page was stored.
 func remintableNonce(h http.Header, html string) string {
 	m := cspNonceRe.FindStringSubmatch(h.Get("Content-Security-Policy"))
 	if m == nil {
 		return ""
 	}
-	for _, attr := range nonceAttrRe.FindAllStringSubmatch(html, -1) {
-		if attr[1] != m[1] {
+	values, _ := nonceValues(html)
+	for _, v := range values {
+		if v != m[1] {
 			return ""
 		}
 	}
@@ -510,7 +513,7 @@ func unstorable(status int, h http.Header, html string) string {
 	if csrfFieldRe.MatchString(html) {
 		residue = append(residue, "a <CsrfField /> token")
 	}
-	if nonceTagRe.MatchString(html) && remintableNonce(h, html) == "" {
+	if values, _ := nonceValues(html); len(values) > 0 && remintableNonce(h, html) == "" {
 		residue = append(residue, "a csp nonce")
 	}
 	if len(residue) > 0 {

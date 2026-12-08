@@ -146,25 +146,34 @@ func edgeFrom(r *http.Request) *edgeShare {
 // old page and not a year of it
 const manualEdgeSeconds = 86400
 
+// the longest s-maxage, and stale-while-revalidate, a cdn is told: a year
+const maxEdgeSeconds = 365 * 86400
+
 // edgeFor is the decision, or nil when the page is not to be kept outside
 // this process. Not kept: a page api/middleware.go stands in front of - its
 // guard runs here, and a cache further out would answer without it; a page
 // in more than one language - chosen by Accept-Language, which the common
 // cdns leave out of their key whatever Vary says; and a manual page while
-// nothing carries an invalidation out to the cdn.
+// some way of invalidating it - its path, a prefix, one of its tags - does
+// not reach the cdn.
 func edgeFor(policy *isrPolicy, guarded bool, assetOrigin string, ownCSP bool) *edgeShare {
 	if policy == nil || guarded || len(policy.languages) > 1 {
 		return nil
 	}
 	e := &edgeShare{tags: policy.tags, assetOrigin: assetOrigin, ownCSP: ownCSP}
 	if policy.manual {
-		if !purgeReaches() {
+		if !purgeReaches(len(policy.tags) > 0) {
 			return nil
 		}
 		e.seconds = manualEdgeSeconds
 		return e
 	}
-	e.seconds = int(math.Ceil(policy.seconds))
+	// a year at most, which is also what keeps a revalidate of 1e300 from
+	// overflowing the int it is written as
+	e.seconds = maxEdgeSeconds
+	if policy.seconds < maxEdgeSeconds {
+		e.seconds = int(math.Ceil(policy.seconds))
+	}
 	if e.seconds < 1 {
 		e.seconds = 1
 	}
@@ -274,39 +283,65 @@ func edgeTags(tags []string) []string {
 	return out
 }
 
-var (
-	scriptElementRe = regexp.MustCompile(`(?is)<script\b([^>]*)>(.*?)</script\s*>`)
-	srcAttrRe       = regexp.MustCompile(`(?i)\ssrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))`)
-	nonceAttrNameRe = regexp.MustCompile(`(?i)\snonce\s*=`)
-)
-
 // scriptHashes is the csp source list that allows exactly what the copy's
-// nonce allowed: a 'sha256-' of every inline script that carried it, the
-// text hashed as the browser's parser hands it over (a CR LF read as LF).
-// A script with a src is allowed by where it comes from, which the default
-// policy allows only for 'self' and the asset origin: a nonced <script src>
-// of another host - a script index.html loads from a third party - would be
-// blocked once its nonce went, so a page holding one is not shared at the
-// edge (false). Computed once per copy.
+// nonce allowed: a 'sha256-' of every inline script whose nonce is the
+// render's, the text hashed as the browser's parser hands it over (a CR LF
+// read as LF). False - the page is not shared at the edge - when that cannot
+// be exact:
+//
+//   - any element carries a nonce that is not the render's, or a nonce with
+//     no value. Under the per-answer nonce such a script was blocked; given a
+//     hash it would run, for everyone the cdn serves. Content a loader passes
+//     through - a cms's html - is where one comes from
+//   - a nonced script's own text holds the nonce: every answer swaps a fresh
+//     one in, so the hash of the stored text is not the hash of what is served
+//   - a nonced <script src> names a host other than this one and the asset
+//     origin: the default policy allows a src by where it comes from, and
+//     that one would be blocked once its nonce went
+//   - more than edgeHashesMax inline scripts
+//
+// The tags are read as a browser's tokenizer reads them (html_tags.go): a
+// pattern over the bytes missed NONCE='x', nonce=x and a '>' in a quoted value.
+// Computed once per copy.
 func (p *cachedPage) scriptHashes(assetOrigin string) (string, bool) {
 	p.edgeOnce.Do(func() {
+		if p.nonce == "" {
+			p.edgeOK = true
+			return
+		}
 		var hashes []string
 		seen := map[string]bool{}
-		for _, m := range scriptElementRe.FindAllSubmatch(p.body, -1) {
-			attrs := m[1]
-			if !nonceAttrNameRe.Match(attrs) {
-				continue
+		ok := true
+		scanHTMLTags(string(p.body), func(t htmlTag) bool {
+			nonced := false
+			for _, a := range t.attrs {
+				if a.name != "nonce" {
+					continue
+				}
+				if a.bare || a.value != p.nonce {
+					ok = false
+					return false
+				}
+				nonced = true
 			}
-			if src := srcAttrRe.FindSubmatch(attrs); src != nil {
-				url := string(src[1]) + string(src[2]) + string(src[3])
+			if !nonced || t.name != "script" {
+				return true
+			}
+			if src, has := t.attr("src"); has {
+				url := strings.TrimSpace(src.value)
 				own := strings.HasPrefix(url, "/") && !strings.HasPrefix(url, "//")
 				fromAssets := assetOrigin != "" && strings.HasPrefix(url, assetOrigin+"/")
 				if !own && !fromAssets {
-					return
+					ok = false
+					return false
 				}
-				continue
+				return true
 			}
-			text := strings.ReplaceAll(strings.ReplaceAll(string(m[2]), "\r\n", "\n"), "\r", "\n")
+			if strings.Contains(t.text, p.nonce) {
+				ok = false
+				return false
+			}
+			text := strings.ReplaceAll(strings.ReplaceAll(t.text, "\r\n", "\n"), "\r", "\n")
 			sum := sha256.Sum256([]byte(text))
 			h := "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
 			if !seen[h] {
@@ -314,10 +349,14 @@ func (p *cachedPage) scriptHashes(assetOrigin string) (string, bool) {
 				hashes = append(hashes, h)
 			}
 			if len(hashes) > edgeHashesMax {
-				return
+				ok = false
+				return false
 			}
+			return true
+		})
+		if ok {
+			p.edgeHashes, p.edgeOK = strings.Join(hashes, " "), true
 		}
-		p.edgeHashes, p.edgeOK = strings.Join(hashes, " "), true
 	})
 	return p.edgeHashes, p.edgeOK
 }

@@ -78,9 +78,48 @@ func registeredPurgeHook() func(Purge) {
 	return purgeHook
 }
 
-// purgeReaches says whether an invalidation leaves this process: a cdn may
-// then keep a page that only an invalidation drops
-func purgeReaches() bool { return purgeSink.Load() != nil }
+// purgeKinds is which invalidations leave this process: a template for
+// each, or an OnPurge that takes them all
+type purgeKinds struct{ path, prefix, tag bool }
+
+var purgeCovered atomic.Pointer[purgeKinds]
+
+// purgeReaches says whether every way a page can be invalidated reaches the
+// cdn: its path, a prefix over it, and a tag when it has tags. Only then may
+// a cdn keep a page that only an invalidation drops - a manual page whose tag
+// purge went nowhere was kept a day, and nothing said so
+func purgeReaches(tagged bool) bool {
+	k := purgeCovered.Load()
+	return k != nil && k.path && k.prefix && (!tagged || k.tag)
+}
+
+// kinds: a prefix with no template of its own goes through the path one
+func (c *purgeConfig) kinds() purgeKinds {
+	return purgeKinds{path: c.path != nil, prefix: c.prefix != nil || c.path != nil, tag: c.tag != nil}
+}
+
+// purgeGaps is what BORGO_CDN is told at boot when an invalidation does not
+// reach the cdn: "" when every kind does
+func purgeGaps(cfg *purgeConfig, hook bool) string {
+	if hook {
+		return ""
+	}
+	if cfg == nil {
+		return "no BORGO_CDN_PURGE_* template is set: borgo.Revalidate and RevalidateTag do not reach the cdn, which keeps a page until its s-maxage, and a manual page is not given to it"
+	}
+	var missing []string
+	k := cfg.kinds()
+	if !k.path {
+		missing = append(missing, purgePathEnv+" (borgo.Revalidate)")
+	}
+	if !k.tag {
+		missing = append(missing, purgeTagEnv+" (borgo.RevalidateTag)")
+	}
+	if len(missing) == 0 {
+		return ""
+	}
+	return "no " + strings.Join(missing, " or ") + ": those invalidations do not reach the cdn, which keeps a page until its s-maxage, and a manual page they could drop is not given to it"
+}
 
 // emitPurge hands a purge on, when anything takes it. Never blocks.
 func emitPurge(kind, value string) {
@@ -111,7 +150,7 @@ func SendPurge(ctx context.Context, p Purge) error {
 			return jobs.Permanent(err)
 		}
 		if cfg == nil {
-			return nil
+			return jobs.Permanent(fmt.Errorf("borgo.SendPurge: no BORGO_CDN_PURGE_* template is set, so the %s purge of %q went nowhere", p.Kind, p.Value))
 		}
 	}
 	return cfg.send(ctx, p)
@@ -347,7 +386,15 @@ func (c *purgeConfig) requests(p Purge) []purgeRequest {
 var errRetry = errors.New("worth retrying")
 
 func (c *purgeConfig) send(ctx context.Context, p Purge) error {
-	for _, pr := range c.requests(p) {
+	requests := c.requests(p)
+	if len(requests) == 0 {
+		name := purgePathEnv
+		if p.Kind == purgeKindTag {
+			name = purgeTagEnv
+		}
+		return jobs.Permanent(fmt.Errorf("no %s is set, so the %s purge of %q went nowhere", name, p.Kind, p.Value))
+	}
+	for _, pr := range requests {
 		if err := c.do(ctx, pr); err != nil {
 			if errors.Is(err, errRetry) {
 				return err
@@ -499,7 +546,7 @@ func (q *purgeQueue) one(ctx context.Context, item purgeItem) {
 	if err == nil {
 		return
 	}
-	what := item.p.Kind + " " + item.p.Value
+	what := fmt.Sprintf("%s %q", item.p.Kind, item.p.Value)
 	if jobs.IsPermanent(err) || item.attempt >= purgeAttempts {
 		q.logf("borgo: cdn purge of %s given up after %d %s: %v", what, item.attempt, plural(item.attempt, "attempt", "attempts"), err)
 		return
@@ -520,14 +567,16 @@ func startPurges(ctx context.Context, cfg *purgeConfig) func() {
 	hook := registeredPurgeHook()
 	activePurgeConfig.Store(cfg)
 	var sink func(Purge)
+	var kinds purgeKinds
 	stop := func() {}
 	switch {
 	case hook != nil:
+		kinds = purgeKinds{path: true, prefix: true, tag: true}
 		sink = func(p Purge) {
 			go func() {
 				defer func() {
 					if r := recover(); r != nil {
-						log.Printf("borgo: the OnPurge function panicked on %s %s: %v", p.Kind, p.Value, r)
+						log.Printf("borgo: the OnPurge function panicked on %s %q: %v", p.Kind, p.Value, r)
 					}
 				}()
 				hook(p)
@@ -539,14 +588,23 @@ func startPurges(ctx context.Context, cfg *purgeConfig) func() {
 		for range purgeWorkers {
 			go q.run(qctx)
 		}
-		sink = q.add
+		kinds = cfg.kinds()
+		// a kind no template sends is said once at boot (purgeGaps), not
+		// once per revalidation as a purge given up
+		sink = func(p Purge) {
+			if (p.Kind == purgeKindTag && kinds.tag) || (p.Kind == purgeKindPrefix && kinds.prefix) || (p.Kind == purgeKindPath && kinds.path) {
+				q.add(p)
+			}
+		}
 		stop = cancel
 	default:
 		return func() { activePurgeConfig.Store(nil) }
 	}
 	purgeSink.Store(&sink)
+	purgeCovered.Store(&kinds)
 	return func() {
 		purgeSink.Store(nil)
+		purgeCovered.Store(nil)
 		activePurgeConfig.Store(nil)
 		stop()
 	}

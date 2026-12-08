@@ -255,18 +255,22 @@ func TestRevalidateNeverWaitsOnTheCdn(t *testing.T) {
 	defer cancel()
 	stop := startPurges(ctx, cfg)
 	defer stop()
-	if !purgeReaches() {
+	if !purgeReaches(true) {
 		t.Fatal("no purge sink while a configuration is set")
 	}
-	start := time.Now()
+	// each call, not the sum: a machine under load is slow at 1500 calls,
+	// and a call that waited on the cdn would take its ten seconds
+	var slowest time.Duration
 	for i := range purgeQueueCap * 3 {
+		start := time.Now()
 		if err := Revalidate(fmt.Sprintf("/p/%d", i)); err != nil {
 			t.Fatal(err)
 		}
 		RevalidateTag("posts")
+		slowest = max(slowest, time.Since(start))
 	}
-	if took := time.Since(start); took > time.Second {
-		t.Errorf("%d revalidations took %s against a hung cdn", purgeQueueCap*6, took)
+	if slowest > 500*time.Millisecond {
+		t.Errorf("a revalidation took %s against a hung cdn", slowest)
 	}
 	waitUntil(t, "the first request", func() bool { return len(cdn.requests()) > 0 })
 	mu.Lock()
@@ -276,7 +280,7 @@ func TestRevalidateNeverWaitsOnTheCdn(t *testing.T) {
 		t.Errorf("a full queue was not said: %s", logs.String())
 	}
 	stop()
-	if purgeReaches() {
+	if purgeReaches(false) {
 		t.Error("the sink outlived the stop")
 	}
 }
@@ -301,7 +305,8 @@ func TestRevalidateNamesWhatItDropped(t *testing.T) {
 	Revalidate("/blog/*")
 	Revalidate("/ne%77s/")
 	RevalidateTag(" posts ")
-	want := []Purge{{Kind: purgeKindPrefix, Value: "/blog/"}, {Kind: purgeKindPath, Value: "/news"}, {Kind: purgeKindTag, Value: "posts"}}
+	// "/blog/*" drops /blog itself in the app, so the cdn is told its path too
+	want := []Purge{{Kind: purgeKindPrefix, Value: "/blog/"}, {Kind: purgeKindPath, Value: "/blog"}, {Kind: purgeKindPath, Value: "/news"}, {Kind: purgeKindTag, Value: "posts"}}
 	if len(got) != len(want) {
 		t.Fatalf("%v", got)
 	}

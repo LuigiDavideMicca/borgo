@@ -161,6 +161,15 @@ func Revalidate(path string) error {
 	// and to the cdn, when one is told: after the local drop, never waited on
 	if p := revalidatePath(path); strings.HasSuffix(p, "*") {
 		emitPurge(purgeKindPrefix, strings.TrimSuffix(p, "*"))
+		// "/blog/*" drops /blog itself here (pathMatchesKey), and a prefix
+		// of /blog/ at the cdn does not: the page under the bare name is
+		// purged by its path
+		if base := strings.TrimSuffix(p, "/*"); base != p {
+			if base == "" {
+				base = "/"
+			}
+			emitPurge(purgeKindPath, base)
+		}
 	} else {
 		emitPurge(purgeKindPath, p)
 	}
