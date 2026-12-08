@@ -916,7 +916,7 @@ Umami and its database, in a compose file of their own beside the app's:
 ```yaml
 services:
   umami:
-    image: ghcr.io/umami-software/umami:postgresql-latest
+    image: ghcr.io/umami-software/umami:latest
     environment:
       DATABASE_URL: postgresql://umami:${UMAMI_DB_PASSWORD}@umami-db:5432/umami
       APP_SECRET: ${UMAMI_APP_SECRET} # openssl rand -hex 32
@@ -1003,6 +1003,7 @@ Then the tag in `index.html`, with the website id the dashboard gives when the s
 - **A headless browser is a bot to Umami**, and a bot is not recorded: `/api/send` answers, and the dashboard does not move. A check with Playwright, `curl` or a monitoring probe shows nothing; check the counter from a real browser, after the deploy. The upside is that the smoke tests of a deploy pipeline are not counted as visits.
 - **Client navigation is counted.** The tracker sees the address change and sends a page view, as the runtime sends the access log its `view`.
 - **Events of your own** are `umami.track("signup")` or `umami.track("signup", { plan: "free" })` from a component, with `window.umami` declared for TypeScript.
+- **The [`site` template](getting-started.md#templates)** ships the tag commented out in its `index.html`, pointing here.
 
 What the privacy page says about it, in the words borgo's own site uses:
 

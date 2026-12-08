@@ -498,7 +498,7 @@ The exit codes are part of the contract: `build` exits 1 if `borgogen` or `go bu
 | Form | What it does | Stability |
 | --- | --- | --- |
 | `bunx create-borgo@latest <name>` | Scaffolds a new app. In an interactive terminal it asks seven questions — template, Tailwind, linter, git, docker, vscode, and whether to install dependencies and start the dev server; anywhere else (CI, piped stdin) it takes the defaults without blocking. | stable |
-| `--template <base\|minimal\|full>`, `-t`, `--template=<x>` | Picks a template; default `base`. | stable |
+| `--template <base\|minimal\|full\|site>`, `-t`, `--template=<x>` | Picks a template; default `base`. `site`, new in 1.4, is provisional: a public website with no `api/` ([templates](getting-started.md#templates)). | stable |
 | `--tailwind` / `--no-tailwind` | Wires Tailwind, or declines without prompting. Default off. | stable |
 | `--linter <biome\|eslint\|none>`, `--linter=<x>` / `--no-linter` | Writes the chosen linter's config and the `lint` / `format` scripts. Default `none`. | stable |
 | `--git` / `--no-git` | `git init` plus an initial commit. Default on. | stable |
