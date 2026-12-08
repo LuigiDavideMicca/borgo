@@ -1,6 +1,7 @@
 package borgo
 
 import (
+	"context"
 	"bytes"
 	"errors"
 	"io/fs"
@@ -151,7 +152,7 @@ func (r *failingReader) Read(p []byte) (int, error) {
 func TestUploadsSaveLeavesNothingWhenTheBytesStopComing(t *testing.T) {
 	u := &Uploads{Dir: t.TempDir()}
 	for _, left := range []int{100, 4096} {
-		if _, err := u.save(&failingReader{left: left}, "f"); err == nil || !strings.Contains(err.Error(), "connection reset") {
+		if _, err := u.save(context.Background(), &failingReader{left: left}, "f", -1, -1); err == nil || !strings.Contains(err.Error(), "connection reset") {
 			t.Errorf("left=%d: %v", left, err)
 		}
 	}
