@@ -3,7 +3,7 @@
 import { statSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 import { readAppModule } from "./app-module";
-import { FALLBACK_FACES, fallbackOverrides, fontFormat, readFontMetrics, type FontFormat, type FontMetrics } from "./font-metrics";
+import { FALLBACK_FACES, fallbackOverrides, fontFormat, isVariableFont, readFontMetrics, type FontFormat, type FontMetrics } from "./font-metrics";
 import { checkFont, fallbackFamily, fallbackFor, fontStack, slugOf, variableOf, type FontDeclaration } from "./fonts";
 
 const MAX_FONT_FILE = 32 * 1024 * 1024;
@@ -93,6 +93,22 @@ export function fallbackFace(d: FontDeclaration, metrics: FontMetrics): string {
   );
 }
 
+async function readFontFile(full: string, where: string): Promise<Uint8Array> {
+  let size: number;
+  try {
+    const stat = statSync(full);
+    if (!stat.isFile()) throw new Error(`${where} is not a file`);
+    size = stat.size;
+  } catch (error) {
+    if ((error as { code?: string }).code === "ENOENT") throw new Error(`${where} does not exist`);
+    throw error;
+  }
+  if (size === 0 || size > MAX_FONT_FILE) throw new Error(`${where} is ${size} bytes - a font file is between 1 byte and 32 MiB`);
+  const bytes = new Uint8Array(await Bun.file(full).arrayBuffer());
+  if (bytes.length !== size) throw new Error(`${where} changed while it was read`);
+  return bytes;
+}
+
 // the declarations as the build reads them, every file read once: checked,
 // measured and named, and nothing written yet
 export async function planFonts(declarations: FontDeclaration[], root = process.cwd()): Promise<FontPlan> {
@@ -164,6 +180,26 @@ export async function planFonts(declarations: FontDeclaration[], root = process.
       );
     }
     rules.push(...faces);
+    // the card's files: read by the render service from the app, never copied
+    // into public/assets, and held to what a card can draw at the weight named
+    for (const [j, s] of (d.card ?? []).entries()) {
+      const where = `${at} card[${j}]: ${JSON.stringify(s.path)}`;
+      const refusal = fontSourceRefusal(s.path);
+      if (refusal) throw new Error(`${where} ${refusal}`);
+      const bytes = await readFontFile(join(root, s.path), where);
+      const format = fontFormat(bytes);
+      const ext = extname(s.path).toLowerCase();
+      if (!format || !TYPES[ext]!.formats.includes(format)) throw new Error(`${where} is not a ${ext.slice(1)} font${format ? ` - its bytes are ${format}` : ""}`);
+      let variable: boolean;
+      try {
+        variable = isVariableFont(bytes);
+      } catch (error) {
+        throw new Error(`${where} cannot be read as a font: ${(error as Error).message}`);
+      }
+      if (variable) {
+        throw new Error(`${where} is a variable font, which a card draws at its default instance whatever weight it asks - name the static file of weight ${s.weight} (borgo font add takes --card-weights)`);
+      }
+    }
     const fallback = fallbackFace(d, measured[metricSource(d)]!);
     if (fallback) rules.push(fallback);
     rules.push(`:root{${variable}:${fontStack(d)}}`, `.${variable.slice(2)}{font-family:var(${variable})}`);

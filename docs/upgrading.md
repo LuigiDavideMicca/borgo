@@ -18,6 +18,20 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 ## 1.4
 
+A minor under the [stability policy](api-stability.md). What it adds is provisional and changes nothing for an app that does not use it; what an upgrade can notice is below.
+
+### An llms.ts at the root is read
+
+An app with a file named `llms.ts` at its root - borgo did not read one before 1.4 - has it imported by `borgo build`, `borgo dev` and `borgo export`, and its `llms` export is now [answered at `/llms.txt`](sitemaps-and-feeds.md#llmstxt), and at `/llms-full.txt` with `full: true`, ahead of the pages: a `[slug]` page or a catch-all that answered `/llms.txt` before no longer does. A file of that name kept for another purpose fails the build saying what it must export; rename it. The build also refuses `public/llms.txt` beside `llms.ts`, a page written for one of its addresses and a redirect from one without `override`, and `feeds.ts` refuses a feed at either address whether or not `llms.ts` exists.
+
+What to check: `ls llms.ts public/llms.txt`. Without `llms.ts` nothing changes, and `public/llms.txt` is served as before.
+
+### An I18n built by hand needs localePrefix and cookie
+
+`I18n`, what `defineI18n` returns, has two more fields: `localePrefix`, `"always"` for every site 1.3 knew, and `cookie`, `""` for them. Code that writes an `I18n` object by hand - a test's stand-in for `i18n.ts`, say - stops compiling until it adds both, or calls `defineI18n`, which fills them. Nothing changes at run time for an `i18n.ts` without `localePrefix`.
+
+What to check: `bunx tsc --noEmit`.
+
 ### An island inside a component is found on every page that draws it
 
 A `hydrate = false` page gets the islands entry when its render draws an `<Island>`, wherever it sits: the page, a layout, or a component of either. Up to 1.3 the build decided it by reading the page's own file and its layouts' files for the text `<Island`, so an island written inside a component - a theme toggle in the header component a layout renders - got the entry only on pages that happened to name an island themselves, and was dead markup everywhere else, with no warning.

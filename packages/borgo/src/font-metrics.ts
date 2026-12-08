@@ -273,6 +273,18 @@ function readTables(bytes: Uint8Array, format: FontFormat): Tables {
   return tables;
 }
 
+// whether the font has variation axes: a card draws such a file at its
+// default instance only, whatever weight it asks for
+export function isVariableFont(bytes: Uint8Array): boolean {
+  const format = fontFormat(bytes);
+  if (!format) throw new Error("it is not a font: no ttf, otf, woff or woff2 signature");
+  const layout: Layout = { ranges: [], tags: new Set() };
+  if (format === "woff2") woff2Tables(bytes, layout);
+  else if (format === "woff") woffTables(bytes, layout);
+  else sfntTables(bytes, layout);
+  return layout.tags.has("fvar");
+}
+
 // null when the font cannot say: a symbol cmap, a missing letter, a table cut short
 function textWidth(tables: Tables, advances: number): number | null {
   const hmtx = tables.get("hmtx");

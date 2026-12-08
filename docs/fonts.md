@@ -48,6 +48,7 @@ The family is its name as Fontsource lists it, quoted or not: `borgo font add IB
 | Option | What it picks | Default |
 | --- | --- | --- |
 | `--weights 400,700` | One file per weight. `variable` is the variable font: one file per style and subset for every weight, declared with the range of its weight axis. | the variable font when the family has one, else the weight nearest 400 |
+| `--card-weights 400,700` | New in 1.4. The static files a [social card](social-cards.md) draws the family with, one per weight, style and subset, from `@fontsource/<id>`, declared as [`card`](#the-files-of-a-card). A card cannot draw a variable font at any weight but its default: name the weights its cards ask for. | none |
 | `--styles normal,italic` | One file per style. | `normal` |
 | `--subsets latin,latin-ext` | One file per subset, each declared with its [`unicodeRange`](#subsets). | the family's own default, `latin` for most |
 | `--preload` | Marks one file [`preload`](#preload): the upright nearest 400 of the first subset, the one most of a first screen is set in. | none |
@@ -98,8 +99,30 @@ Every export that `defineFont` returned is a family the app serves; anything els
 | `fallback` | What follows the fitted face in the stack: system families and the generic one. | the generic family of `adjustFallback` |
 | `adjustFallback` | The system face [fitted to the font](#the-fallback-face): `"Arial"`, `"Times New Roman"`, `"Courier New"`, or `false` for none. | `"Courier New"` if `fallback` names `monospace`, `"Times New Roman"` if it names `serif`, else `"Arial"` |
 | `variable` | The custom property that holds the stack. | `--font-` and the family in lowercase, `--font-inter` |
+| `card` | New in 1.4. The files a [social card](social-cards.md) draws the family with, in place of `src`: one entry per file, `path`, `weight` - one number, never a range - and `style`. Never served to a browser. | `src` |
 
 `defineFont` refuses a malformed declaration where it is written - a family with a quote in it, a weight of `450.5`, two files for the same weight, style and range - since each of these names is written into a stylesheet and the head of every page. The build refuses the rest, naming the export and the file: a path that does not exist, and [a path or a file that is not a font](#what-a-path-may-name).
+
+### The files of a card
+
+A [social card](social-cards.md) is drawn by satori, which reads a variable font at its default instance only: Newsreader's is its regular, so a title asked at `fontWeight: 700` comes out regular made heavier, and Fraunces's is a heavy one, so the same title comes out heavier than asked. `card` names static files for the card instead, each at its weight, and the card is drawn in the one nearest the weight it asks for, by the rule a browser applies to `@font-face`: past 500 the heavier first, under 400 the lighter first.
+
+```ts no-check
+// fonts.ts
+import { defineFont } from "borgo-framework";
+
+export const serif = defineFont({
+  family: "Newsreader",
+  src: [{ path: "fonts/newsreader/newsreader-latin-wght-normal.woff2", weight: "200 800" }],
+  card: [
+    { path: "fonts/newsreader/newsreader-latin-400-normal.woff2", weight: 400 },
+    { path: "fonts/newsreader/newsreader-latin-700-normal.woff2", weight: 700 },
+  ],
+  fallback: ["serif"],
+});
+```
+
+`borgo font add Newsreader --card-weights 400,700` downloads them and writes the lines. The pages still get `src`: the card files are read by the render service from the app, never copied into `public/assets`. The build refuses a card file that does not exist, is not a font, or is a variable one - which is the mistake `card` is there to undo. A family without `card` is drawn from `src`, as in 1.3: right for static files, and for a variable one only at its default weight.
 
 ## Using it
 

@@ -65,6 +65,10 @@ const outOfScope = [
     why: "scratch, written by scripts/check-doc-links.ts and removed when its own gate passes; survives a failed run only",
   },
   {
+    pattern: "e2e/fixtures/**",
+    why: "apps the e2e suite copies into examples/tasks/borgo-*/ and builds there with borgo, where borgo-framework and react resolve; the build type-strips them and the spec drives them. tsconfig.json excludes the folder",
+  },
+  {
     pattern: "examples/tasks/borgo-*/**",
     why: "scratch apps, mkdtempSync'd inside the example app by packages/borgo/test/build.test.ts; survive a killed run only. examples/tasks/tsconfig.json excludes the same paths",
   },
