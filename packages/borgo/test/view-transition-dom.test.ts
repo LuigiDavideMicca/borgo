@@ -20,16 +20,21 @@ const route = (pattern: string, module: ClientPageModule, layouts: ClientRoute["
   layouts,
 });
 
+// pages/_layout.tsx asks for transitions for the whole app
+const root = { default: () => null, viewTransition: true } as never;
 const routes: ClientRoute[] = [
-  route("/a", page("a")),
-  route("/b", page("b")),
-  route("/c", page("c")),
+  route("/a", page("a"), [root]),
+  route("/b", page("b"), [root]),
+  route("/c", page("c"), [root]),
   // the page opts out
-  route("/still", page("still", { viewTransition: false })),
-  // its layout opts out for it
-  route("/framed", page("framed"), [{ default: () => null, viewTransition: false } as never]),
-  // the layout opts out, the page opts back in
-  route("/framed-loud", page("framed-loud", { viewTransition: true }), [{ default: () => null, viewTransition: false } as never]),
+  route("/still", page("still", { viewTransition: false }), [root]),
+  // its inner layout opts out for it
+  route("/framed", page("framed"), [root, { default: () => null, viewTransition: false } as never]),
+  // the inner layout opts out, the page opts back in
+  route("/framed-loud", page("framed-loud", { viewTransition: true }), [root, { default: () => null, viewTransition: false } as never]),
+  // under no layout that asks: an app that never said, navigating as before
+  route("/quiet", page("quiet")),
+  route("/quiet-too", page("quiet-too")),
 ];
 
 // what happened, in order: transitions started (with their types), renders,
@@ -94,10 +99,17 @@ beforeAll(async () => {
       hydrated.resolve();
       return {
         render: (tree: unknown) => {
-          // the page the tree renders: the innermost element's type
+          // the page the tree renders: the innermost component's type, under
+          // the layouts and the boundary around it
           let node = tree as { type?: unknown; child?: unknown };
-          while (node && typeof node.type !== "function" && node.child) node = node.child as typeof node;
-          const name = typeof node?.type === "function" ? String((node.type as () => unknown)()) : "?";
+          let name = "?";
+          while (node) {
+            if (typeof node.type === "function") {
+              const said = (node.type as () => unknown)();
+              if (typeof said === "string") name = said;
+            }
+            node = node.child as typeof node;
+          }
           events.push({ kind: "render", page: name, inside: insideUpdate });
         },
         unmount: () => {},
@@ -203,6 +215,19 @@ describe("and not where it should not", () => {
     await navigate("/framed-loud");
     await settle();
     expect(transitions()).toHaveLength(1);
+  });
+
+  // opt-in: the upgrade changes nothing for an app that does not ask
+  test("between pages under no layout that asks for one, none", async () => {
+    await navigate("/quiet");
+    await settle();
+    await navigate("/quiet-too");
+    await settle();
+    await navigate("/a");
+    await settle();
+    expect(transitions()).toEqual([]);
+    expect(renders().map((r) => r.page)).toEqual(["quiet", "quiet-too", "a"]);
+    expect(events.some((e) => e.kind === "flushSync")).toBe(false);
   });
 
   test("a browser without startViewTransition renders as before", async () => {

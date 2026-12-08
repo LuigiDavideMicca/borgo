@@ -10,19 +10,20 @@ type Saying = { viewTransition?: unknown };
 
 // what a page says, or the nearest of its layouts that says, innermost
 // first: a page's own export wins over its layouts', a layout's over the
-// layouts around it, and pages/_layout.tsx's is the whole app's. True when
-// nothing says
+// layouts around it, and pages/_layout.tsx's is the whole app's. False when
+// nothing says: transitions are asked for, an app that never says navigates
+// as it did before 1.4
 export function viewTransitionOf(module: Saying, layouts: readonly Saying[]): boolean {
   if (typeof module.viewTransition === "boolean") return module.viewTransition;
   for (let i = layouts.length - 1; i >= 0; i--) {
     const said = layouts[i]!.viewTransition;
     if (typeof said === "boolean") return said;
   }
-  return true;
+  return false;
 }
 
-// refused at boot, naming the file: `viewTransition = "off"` would otherwise
-// read as nothing said, and leave every navigation animated
+// refused at boot, naming the file: `viewTransition = "on"` would otherwise
+// read as nothing said, and leave the app without the transitions it asked for
 export function checkViewTransitions(routes: ReadonlyArray<{ file: string; module: Saying; layouts: readonly Saying[] }>): void {
   const problems = new Set<string>();
   for (const route of routes) {

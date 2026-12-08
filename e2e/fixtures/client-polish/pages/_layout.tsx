@@ -1,6 +1,9 @@
 import type { ReactNode } from "react";
 import { href } from "borgo-framework";
 
+// view transitions are asked for: every page under this layout, which is all of them
+export const viewTransition = true;
+
 export default function Layout({ children }: { children: ReactNode }) {
   return (
     <div>

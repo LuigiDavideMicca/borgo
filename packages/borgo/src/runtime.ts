@@ -485,10 +485,11 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
 
   // whether a navigation from the page on screen to this one runs inside a
   // view transition: the browser can, the visitor has not asked for less
-  // motion, and neither page - nor its nearest layout that says - says false
+  // motion, and both pages - or their nearest layouts that say - asked for
+  // one. Opt-in: an app that says nothing navigates as it did before 1.4
   function transitionWanted(route: ClientRoute, module: ClientPageModule): boolean {
     if (!flushSync || !transitionsAvailable()) return false;
-    if (currentRoute && currentModule && !viewTransitionOf(currentModule, currentRoute.layouts)) return false;
+    if (!currentRoute || !currentModule || !viewTransitionOf(currentModule, currentRoute.layouts)) return false;
     return viewTransitionOf(module, route.layouts);
   }
 

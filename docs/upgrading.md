@@ -26,12 +26,6 @@ A `hydrate = false` page gets the islands entry when its render draws an `<Islan
 
 What to check: a `hydrate = false` page that renders such an island now loads `/assets/islands-client-*.js`, and its islands work; one that only named `<Island` in a comment or a string, and draws none, no longer loads it. Nothing to change in the app. `borgo export` notes a page as zero js by the same rule.
 
-### A client navigation is a view transition
-
-In a browser with `document.startViewTransition`, the runtime now [renders each client navigation inside one](client-navigation.md#view-transitions): a link followed, `navigate()`, back and forward, a form whose action answers with another page. With no CSS of the app's own that is the browser's default, a cross-fade of the page a quarter of a second long, during which the page takes no input; the `@view-transition` rule, `view-transition-name` and the `::view-transition-*` animations an app wrote for its zero-JS pages now animate its hydrated pages too. A visitor who asked for less motion gets none, and a page shown again where it was - `revalidate()`, a form answering on its own page - is rendered in place as before. The generated `.borgo/client.tsx` hands the runtime React's `flushSync`, which renders the new page inside the transition's callback.
-
-What to check: an app that wants no animation exports `viewTransition = false` from `pages/_layout.tsx`, or from the pages that animate themselves. An app that called `document.startViewTransition` around `navigate()` itself drops the call: two transitions, one inside the other, skip each other. An end-to-end test that clicks a link and reads the new page at once may meet the transition's quarter of a second; Playwright's assertions wait it out, a bare read does not.
-
 ### A sitemap.ts or feeds.ts without an origin builds, and the boot refuses it instead
 
 `sitemap.ts`, `feeds.ts` and the cards can take their origin from [`BORGO_ORIGIN`](sitemaps-and-feeds.md#an-origin-known-only-where-the-app-runs) where the app runs, for an app whose address only its host knows. So `borgo build` no longer fails on a `sitemap.ts` or a `feeds.ts` that names no origin, in an app whose `i18n.ts` names none either: it says so in one line, and the boot refuses the app where `BORGO_ORIGIN` is not set, naming the file. An origin the app declares wins over the variable, so an app that declares one serves the same bytes as before.
@@ -167,6 +161,12 @@ What to check: an app or a proxy that sent a header of that name for a purpose o
 ### A mirror: a second front near the visitors, off unless set
 
 1.4 adds [a mirror](mirror.md), provisional: `borgo mirror` with `BORGO_MIRROR_OF` and its own `BORGO_MIRROR_KEY` on a second server, `BORGO_MIRRORS` and a `BORGO_MIRROR_KEY_<NAME>` per mirror on the origin. An origin with none set answers as it did, except that three request headers no client should send - `X-Borgo-Mirror-Key`, `X-Borgo-Mirror-Client` and `X-Borgo-Mirror-Proto` - are now deleted before the app reads them. With `BORGO_MIRRORS` set, a request naming any of them without the key of a listed mirror is refused `403`, and a mirror's request is given the edge decision of `BORGO_CDN` whether `BORGO_CDN` is on or not; a visitor asking the origin directly is not.
+
+### View transitions on client navigation, off unless asked for
+
+1.4 can run a client navigation inside `document.startViewTransition`, so that the `@view-transition` rule, `view-transition-name` and the `::view-transition-*` animations an app wrote for its zero-JS pages animate its hydrated pages too. It is [opt-in](client-navigation.md#view-transitions): an app that says nothing navigates exactly as before. `export const viewTransition = true` in `pages/_layout.tsx` turns it on for every page, in a layout for the pages under it, and `false` on a page or a layout takes a subtree back out. A value that is not `true` or `false` refuses the boot.
+
+What to check: nothing, to keep navigating as before. The generated `.borgo/client.tsx` now hands the runtime React's `flushSync`, a diff in a CI step that compares `.borgo/`. An app that turns transitions on and called `document.startViewTransition` around `navigate()` itself drops that call: two transitions, one inside the other, skip each other.
 
 ### Web Vitals from real visitors, off unless set
 

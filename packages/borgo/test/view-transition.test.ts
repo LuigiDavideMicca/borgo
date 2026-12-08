@@ -4,10 +4,11 @@
 import { describe, expect, test } from "bun:test";
 import { checkViewTransitions, commitInTransition, transitionsAvailable, viewTransitionOf } from "../src/view-transition";
 
-describe("viewTransitionOf: the page's word, else the nearest layout's, else yes", () => {
-  test("nothing said is a transition", () => {
-    expect(viewTransitionOf({}, [])).toBe(true);
-    expect(viewTransitionOf({}, [{}, {}])).toBe(true);
+describe("viewTransitionOf: the page's word, else the nearest layout's, else no", () => {
+  // opt-in: an app that says nothing navigates as it did before 1.4
+  test("nothing said is no transition", () => {
+    expect(viewTransitionOf({}, [])).toBe(false);
+    expect(viewTransitionOf({}, [{}, {}])).toBe(false);
   });
 
   test("the page's own export wins over every layout", () => {
@@ -16,6 +17,7 @@ describe("viewTransitionOf: the page's word, else the nearest layout's, else yes
   });
 
   test("the innermost layout that says decides; the root layout is the whole app's switch", () => {
+    expect(viewTransitionOf({}, [{ viewTransition: true }, {}])).toBe(true);
     expect(viewTransitionOf({}, [{ viewTransition: false }, {}])).toBe(false);
     expect(viewTransitionOf({}, [{ viewTransition: false }, { viewTransition: true }])).toBe(true);
     expect(viewTransitionOf({}, [{ viewTransition: true }, { viewTransition: false }])).toBe(false);
@@ -23,6 +25,7 @@ describe("viewTransitionOf: the page's word, else the nearest layout's, else yes
 
   test("a value that is not a word is no word", () => {
     expect(viewTransitionOf({ viewTransition: "off" as never }, [{ viewTransition: false }])).toBe(false);
+    expect(viewTransitionOf({ viewTransition: "on" as never }, [])).toBe(false);
   });
 });
 

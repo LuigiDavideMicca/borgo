@@ -204,9 +204,10 @@ export type PageModule = {
   // the entries of client/ this page's document loads, by name: "widgets"
   // for client/widgets.ts. Provisional (1.4)
   scripts?: readonly string[];
-  // false: a client navigation to or from this page is not run inside a
-  // view transition. Absent, the nearest layout that says decides, and
-  // without one it is (1.4)
+  // true: a client navigation between this page and another that says true
+  // runs inside a view transition; false opts it out under a layout that
+  // says true. Absent, the nearest layout that says decides, and without
+  // one there is none (1.4)
   viewTransition?: boolean;
 };
 
@@ -223,7 +224,7 @@ export type LayoutModule = {
   // the entries of client/ every page under this layout loads. Provisional (1.4)
   scripts?: readonly string[];
   // the view transitions of every page under it that does not say (1.4):
-  // pages/_layout.tsx's is the whole app's
+  // pages/_layout.tsx's true turns them on for the whole app
   viewTransition?: boolean;
 };
 
