@@ -286,6 +286,14 @@ func (m *mirror) serve(w http.ResponseWriter, r *http.Request) {
 		m.servePurge(w, r)
 		return
 	}
+	// a request carrying the key is a mirror's: this one asking itself, or
+	// another mirror, because BORGO_MIRROR_OF names a mirror and not the
+	// origin - a dns name that resolves here, the loop of a geodns setup
+	if stated := r.Header.Get(mirrorKeyHeader); stated != "" && keysEqual(stated, m.cfg.key) {
+		log.Printf("borgo: mirror: a request came from a mirror (%s %q): %s names a mirror, not the origin", r.Method, r.URL.Path, mirrorOfEnv)
+		http.Error(w, "a mirror was asked by a mirror: BORGO_MIRROR_OF must name the origin", http.StatusLoopDetected)
+		return
+	}
 	for _, h := range mirrorStatedNames {
 		r.Header.Del(h)
 	}

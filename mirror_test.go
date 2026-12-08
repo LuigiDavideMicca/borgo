@@ -534,3 +534,20 @@ func TestAManualPageIsGivenToAMirrorWherePurgesReachIt(t *testing.T) {
 		t.Error("a gap said where there is none")
 	}
 }
+
+func TestAMirrorThatAsksItselfStops(t *testing.T) {
+	c, _ := testMirrorCache(t, "", 1<<20, 0)
+	cfg := &mirrorConfig{key: testMirrorKey, siteHost: "www.example.com", siteScheme: "https", timeout: time.Second, staleIfError: time.Hour}
+	m := newMirror(cfg, c, nil, nil)
+	srv := httptest.NewServer(m)
+	defer srv.Close()
+	cfg.origin, _ = url.Parse(srv.URL)
+	res, err := http.Get(srv.URL + "/news")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusLoopDetected {
+		t.Errorf("a mirror of itself answered %d", res.StatusCode)
+	}
+}
