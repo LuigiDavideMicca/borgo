@@ -185,7 +185,7 @@ New in 1.1. See [deploy](deploy.md#health-and-metrics) for what each is for.
 
 | `Purge` | One invalidation on its way to a CDN: `ID` (new for each, a job key), `Kind` (`"path"`, `"prefix"` or `"tag"`) and `Value`. New in 1.4. | provisional |
 | `OnPurge(fn func(Purge))` | Hands every purge to `fn`, in a goroutine of its own, instead of borgo's queue in memory: the way to a job queue, or to a CDN the templates cannot describe. Registered before `Serve`; a later call panics. New in 1.4. | provisional |
-| `SendPurge(ctx, p Purge) error` | Sends the `BORGO_CDN_PURGE_*` requests for one purge, once each: `nil` when all were answered 2xx or none applies, the error to retry on no answer, 408, 429 or 5xx, and a `jobs.Permanent` error on any other status. New in 1.4. | provisional |
+| `SendPurge(ctx, p Purge) error` | Sends the `BORGO_CDN_PURGE_*` requests for one purge, once each: `nil` when all were answered 2xx, a `jobs.Permanent` error naming the variable when no template covers the purge's kind, the error to retry on no answer, 408, 429 or 5xx, and a `jobs.Permanent` error on any other status. New in 1.4. | provisional |
 
 With a purge configured ([behind a CDN](cdn.md#invalidation-out-to-the-cdn)), `Revalidate` and `RevalidateTag` also send the invalidation to the CDN, after they have returned. Both refuse an empty name. Under `borgo start` the cache is in the process the call runs in, and the call drops the copies there directly; under `borgo dev`, where nothing is cached, it changes nothing. See [cached pages](pages-and-routing.md#cached-pages).
 
@@ -387,7 +387,7 @@ Read at runtime unless noted. Defaults in parentheses.
 | `BORGO_CSRF` | Both, each for its own half | `0` disables both CSRF checks, `1` forces them in dev. Unsafe `/api/*` requests are checked by the front, form actions by the render service, against the same cookie and the same rejection table. | stable |
 | `BORGO_SECURITY_HEADERS` | Both | `0` drops the security headers and the CSP. Each half applies them to what it authors, and adds only what the other left empty. | stable |
 | `BORGO_ASSET_ORIGIN` | Both: the render service writes the asset URLs under it, the front names it in the default CSP and answers `/assets` with `Access-Control-Allow-Origin: *` | An origin the build's files are served from, for a CDN pulling them from the app. An origin alone or the boot is refused; ignored by `borgo dev`. New in 1.4 - see [behind a CDN](cdn.md). | provisional |
-| `BORGO_CSP` | Both | `0` drops the CSP alone and `1` keeps borgo's own; any other value replaces the policy, with `{nonce}` substituted per render, except a single bare word, which is refused at boot as a possible mistyped switch. The nonced policy is the render service's, since only it knows the nonce; the front applies the same policy without one to what it writes itself. | stable |
+| `BORGO_CSP` | Both | `0` drops the CSP alone and `1` keeps borgo's own; any other value replaces the policy, with `{nonce}` substituted per render and, since 1.4, `{asset-origin}` by `BORGO_ASSET_ORIGIN` (dropped when it is unset), except a single bare word, which is refused at boot as a possible mistyped switch. The nonced policy is the render service's, since only it knows the nonce; the front applies the same policy without one to what it writes itself. | stable |
 
 ### Render service only
 

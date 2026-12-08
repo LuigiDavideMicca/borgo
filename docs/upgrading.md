@@ -24,7 +24,7 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 `BORGO_CDN` is a switch and not a default because it changes what `Revalidate` promises. With it on, a CDN may keep a `revalidate` page for its window, so the call makes the page new at the CDN only where a purge reaches it, and within `s-maxage` otherwise; and every response that leaves without a `Cache-Control` - an `/api` answer, a 404 - is given `private, no-store`, which a browser also reads. Set it together with a purge template, and check the routes that relied on saying nothing.
 
-`BORGO_ASSET_ORIGIN` changes the default CSP to name the origin, and the client entry, stylesheet, fonts and `<Image>` files to load from it. A `BORGO_CSP` of your own is not rewritten: add the origin to it, or the page loads no script.
+`BORGO_ASSET_ORIGIN` changes the default CSP to name the origin, and the client entry, stylesheet, fonts and `<Image>` files to load from it. A `BORGO_CSP` of your own is not rewritten: write `{asset-origin}` where the origin belongs, or the page loads no script.
 
 ## 1.3
 
