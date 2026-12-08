@@ -1272,7 +1272,7 @@ export type RenderPageOptions = {
   renderToStream: (
     element: import("react").ReactNode,
     init: { nonce?: string; onError: (error: unknown) => void },
-  ) => Promise<AsyncIterable<Uint8Array>>;
+  ) => Promise<RenderStream>;
   // the local-path redaction, over the props json and the head alike
   redactText?: (text: string) => string;
   // the page's language, in an app with i18n.ts: on <html>, in the head's
@@ -1280,12 +1280,45 @@ export type RenderPageOptions = {
   i18n?: (req: Request, route: Route, params: RouteParamValues, held?: string | null) => I18nPayload | null;
   // the scripts of client/ the route's page and layouts ask for, as the
   // tags of its head, each carrying this render's nonce
-  entryTags?: (route: Route, nonceAttr: string) => string;
+  entryTags?: (route: Route, nonceAttr: string, preloaded: ReadonlySet<string>) => string;
   // the page's card, named in its head
   cardHead?: (req: Request, route: Route, head: Head, props: Record<string, unknown>, language: I18nPayload | null, params: RouteParamValues) => Head;
+  // the scripts a page needs before its entry has run, by url: one
+  // <link rel="modulepreload"> each in its head (modulePreloads in build.ts)
+  modulePreloads?: (route: Route) => readonly string[];
   // injectable for tests
   randomToken?: () => string;
   onError?: (value: unknown) => void;
+};
+
+// what renderToStream hands back: the rendered body as a stream, and, when
+// it can tell, whether anything is still pending. allReady is react's own:
+// settled once every suspense boundary has resolved. whole is the body at
+// once, the same bytes the iteration would yield, for a render with nothing
+// pending: gathered without a stream layer per chunk
+export type RenderStream = AsyncIterable<Uint8Array> & {
+  allReady?: Promise<unknown>;
+  whole?: () => Promise<Uint8Array>;
+};
+
+// whether a promise has already settled as fulfilled, asked without waiting
+// on it: a reaction attached to a settled promise runs before the
+// continuation of an await queued after it. A pending or rejected one is no
+const fulfilledNow = async (promise: Promise<unknown> | undefined): Promise<boolean> => {
+  if (!promise) return false;
+  let fulfilled = false;
+  promise.then(
+    () => (fulfilled = true),
+    () => {},
+  );
+  await Promise.resolve();
+  return fulfilled;
+};
+
+const gatherBody = async (chunks: AsyncIterable<Uint8Array>): Promise<Uint8Array> => {
+  const parts: Uint8Array[] = [];
+  for await (const chunk of chunks) parts.push(chunk);
+  return Buffer.concat(parts);
 };
 
 export async function renderPage(
@@ -1360,8 +1393,13 @@ export async function renderPage(
   const nonceAttr = nonce ? ` nonce="${nonce}"` : "";
   const fill = shell.scripts ? (part: string) => part.replaceAll(NONCE_SLOT, nonceAttr) : (part: string) => part;
   let start = fill(shell.start);
-  // the entries are borgo's own markup, from the build's record: past the redaction
-  const injected = redactText(headHtml(head)) + (options.entryTags?.(route, nonceAttr) ?? "");
+  // a page that ships no javascript is asked for none
+  const preloads = route.module.hydrate === false ? [] : (options.modulePreloads?.(route) ?? []);
+  let injected = redactText(headHtml(head));
+  for (const href of preloads) injected += `<link rel="modulepreload" href="${escapeHtml(href)}"${nonceAttr}>`;
+  // the entries of client/ are borgo's own markup, from the build's record:
+  // past the redaction, and without a chunk the page's own preloads named
+  injected += options.entryTags?.(route, nonceAttr, new Set(preloads)) ?? "";
   if (injected) {
     const [before, after] = head.title ? shell.headNoTitle : shell.head;
     start = fill(before) + injected + fill(after);
@@ -1410,9 +1448,6 @@ export async function renderPage(
       ? `<script${nonce ? ` nonce="${nonce}"` : ""}>document.cookie=${scriptJson(`${CSRF_COOKIE}=${csrfToken}; ${csrfCookieAttrs}`)}</script>`
       : "";
 
-  // react-dom's bun build misbehaves under a manual reader pump
-  const body = documentStream(start, stream, () => lateCookie() + end());
-
   const headers = new Headers({
     "Content-Type": "text/html; charset=utf-8",
     "Cache-Control": "private, no-store",
@@ -1420,14 +1455,36 @@ export async function renderPage(
   });
   if (nonce) headers.set("Content-Security-Policy", security!.cspFor(nonce));
   for (const c of apiCookies) headers.append("Set-Cookie", c);
-  // gzip only, brotli is too slow for dynamic responses; no size threshold,
-  // a stream's length is unknown up front
-  if (!dev && pickEncoding(req.headers.get("accept-encoding"), ["gzip"])) {
-    headers.set("Content-Encoding", "gzip");
-    return new Response(gzipStream(body), { status, headers });
+  // gzip only, brotli is too slow for dynamic responses
+  const gzip = !dev && !!pickEncoding(req.headers.get("accept-encoding"), ["gzip"]);
+  if (gzip) headers.set("Content-Encoding", "gzip");
+
+  // A render with nothing pending leaves as one body: the shell, react's
+  // bytes and the tail joined, deflated by Bun.gzipSync for a gzip client,
+  // with its length. Through the streams below, a 2 kB page cost three
+  // stream layers of promises per chunk and a node:zlib stream with a flush
+  // per chunk, on the thread that renders: three times the identity render
+  // for a gzip client, and five pieces for the front to read and flush. The
+  // bytes are the stream's: the same tail, written after the body, so the
+  // islands and the late cookie are read when they are now. Anything still
+  // pending streams as before - a suspense boundary arrives when it
+  // resolves - and a promise that cannot be read as settled right now only
+  // costs the fast path, never correctness
+  if (await fulfilledNow(stream.allReady)) {
+    const rendered = await (stream.whole ? stream.whole() : gatherBody(stream));
+    const document = Buffer.concat([encoder.encode(start), rendered, encoder.encode(lateCookie() + end())]);
+    const sent = gzip ? Bun.gzipSync(document) : document;
+    headers.set("Content-Length", String(sent.byteLength));
+    return new Response(sent, { status, headers });
   }
-  return new Response(body, { status, headers });
+
+  // react-dom's bun build misbehaves under a manual reader pump
+  const body = documentStream(start, stream, () => lateCookie() + end());
+  // no length: a stream's is unknown up front
+  return new Response(gzip ? gzipStream(body) : body, { status, headers });
 }
+
+const encoder = new TextEncoder();
 
 // an action's own headers survive the translation to json. location and
 // set-cookie are re-stated by the envelope and the append below, content-*

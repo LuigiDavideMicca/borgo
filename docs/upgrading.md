@@ -64,6 +64,28 @@ What to check: in an app with no `api/`, the next build changes the committed `.
 
 What to check: a CI step that runs `borgo doctor` and fails on its exit code fails where the bun running it is below the floor, which was always the bun serving the app.
 
+### A complete document leaves with a Content-Length, in one piece
+
+A document whose render has nothing pending when React hands it over - no Suspense boundary waiting on data, which is most pages - is sent as one body with a `Content-Length`, gzipped in one call for a client that accepts gzip, instead of streamed in chunks. The HTML is byte for byte what the stream sent; a page with a boundary still pending streams exactly as before. A `HEAD` of such a page now carries the same `Content-Length` its `GET` does.
+
+What to check: nothing in an app. A proxy or a test that expected `Transfer-Encoding: chunked` on every document sees a length on most of them.
+
+### A document names its page's scripts in modulepreload links
+
+A production document of a page that hydrates carries `<link rel="modulepreload">` tags in its head for the chunks its page needs - the entry's imports, the page's own chunk and that chunk's imports - so the browser fetches them beside the entry instead of one after another. They carry the nonce the page's scripts carry. A `hydrate = false` page carries none, a `hydrate = "visible"` page only the entry's. `.borgo/build-output.json` records the chunk graph under `modules`; a build from before 1.4, which has no such record, serves documents without the links until it is rebuilt.
+
+What to check: a test that compares a document's head byte for byte, or counts its `<link>` tags, sees the new ones.
+
+### The rest of public/ is served from memory
+
+Files of `public/` the build did not write - a favicon, `robots.txt`, fonts and images you put there - are read into memory at boot as the build's outputs always were: each up to 1 MiB, after the build's outputs, under the same 64 MiB budget, which a large `public/` can now fill. Every request still checks the file on disk, and a file replaced or deleted is served from disk or answered 404 as before; the cache policy of such a file stays `no-cache`. The boot line says `held in memory: N vouched by the build, M others` where it said `N vouched by the build held in memory`.
+
+On Windows, where checking a file costs tens of microseconds, a check that found a held file unchanged is taken as still true for 100 ms: a file replaced or deleted there is noticed up to 100 ms late. Elsewhere every request checks.
+
+A file the check cannot tell apart is served from memory until a restart: one replaced in place by another of the same length with the same modification time, which is what `cp -p`, `rsync -t`, `tar` and docker's `COPY` produce when they carry the date across. Up to 1.3 that held for the build's outputs only; now it holds for every file of `public/` up to 1 MiB.
+
+What to check: a log alert that matched the old boot line; the resident memory of an instance with many small files in `public/`, which now holds them; a deploy that changes files of `public/` in place under a running instance, which should restart it, as a deploy of a new build does.
+
 ### A client/ folder and a client.config.ts at the root are read
 
 Each file directly inside `client/` is a [client entry](client-entries.md): `borgo build`, `borgo start` when it rebuilds, `borgo export` and `borgo dev` bundle it, and a page or a layout that exports `scripts` gets the entries it names in its head. Up to 1.3 a `client/` folder was the app's own business and nothing read it, nor a page's `scripts` export, nor `client.config.ts`.
@@ -144,7 +166,7 @@ A page or a `_layout.tsx` that exports something named `card` - borgo did not re
 
 With one such page, `/og.png` and every address under `/og/` are the cards': the render service answers them ahead of the router, and the boot refuses a page, a file of `public/` or a redirect without `override` there. Drawing them needs `satori` and `@resvg/resvg-wasm` in the app's `dependencies`; without them the boot says so.
 
-What to check: `grep -rlE "export (const|function) card" pages/`. Without a card nothing changes: no address is taken and no meta is written.
+What to check: `grep -rlE "export (const|function) card\b" pages/`. Without a card nothing changes: no address is taken and no meta is written.
 
 ### A context built by hand needs `t` and `country`
 

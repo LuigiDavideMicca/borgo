@@ -394,7 +394,15 @@ const escapeAttr = (s: string) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;
 
 // the head of a document that loads these entries. `base` is where the
 // build's files are served from, /assets/ on this origin
-export function clientEntryTags(names: readonly string[], index: ClientEntryIndex, nonceAttr: string, base = "/assets/"): string {
+// `preloaded`: the urls the page's own modulepreload links already name,
+// which are not named twice
+export function clientEntryTags(
+  names: readonly string[],
+  index: ClientEntryIndex,
+  nonceAttr: string,
+  base = "/assets/",
+  preloaded: ReadonlySet<string> = new Set(),
+): string {
   if (!names.length) return "";
   const url = (file: string) => escapeAttr(base + file);
   const styles: string[] = [];
@@ -405,7 +413,7 @@ export function clientEntryTags(names: readonly string[], index: ClientEntryInde
     if (!Object.hasOwn(index, name)) continue;
     const entry = index[name]!;
     for (const css of entry.css) if (!styles.includes(css)) styles.push(css);
-    for (const chunk of entry.preload) if (!own.has(chunk) && !preloads.includes(chunk)) preloads.push(chunk);
+    for (const chunk of entry.preload) if (!own.has(chunk) && !preloads.includes(chunk) && !preloaded.has(base + chunk)) preloads.push(chunk);
     scripts.push(`<script type="module" src="${url(entry.js)}" data-borgo-entry="${escapeAttr(name)}"${nonceAttr}></script>`);
   }
   return (

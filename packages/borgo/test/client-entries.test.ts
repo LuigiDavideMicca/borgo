@@ -587,3 +587,75 @@ describe.skipIf(!hasReact)("a real build of client/", () => {
     120_000,
   );
 });
+
+// one body with a length, or a stream: the head is written before either,
+// and the entry's tags are in it the same, beside the page's own preloads
+describe("an entry in a one-body document and in a streamed one", () => {
+  const SHELL =
+    "<!doctype html><html><head><title>Shell</title></head>" +
+    '<body><div id="root"><!--app--></div><!--props-->' +
+    '<script type="module" src="/assets/client.js"></script></body></html>';
+  const encoder = new TextEncoder();
+  const index = { widgets: { js: "widgets-1.js", preload: ["shared-2.js", "chunk-3.js"], css: [] } };
+  const page = (module: Partial<PageModule>): Route =>
+    ({ pattern: "/x", file: "x.tsx", module: { default: () => null, ...module }, layouts: [] }) as unknown as Route;
+  const body = (whole: boolean) => {
+    const bytes = encoder.encode("<h1>page</h1>");
+    const iterable = {
+      async *[Symbol.asyncIterator]() {
+        yield bytes;
+      },
+    };
+    // allReady settled: react's word that nothing is pending, which is what a one-body document waits on
+    return whole ? Object.assign(iterable, { allReady: Promise.resolve(), whole: async () => bytes }) : iterable;
+  };
+  const opts = (whole: boolean, origin = ""): RenderPageOptions => ({
+    dev: false,
+    shell: prepareShell(SHELL, false),
+    security: createSecurity(false, {}),
+    csrfCookieAttrs: "Path=/; SameSite=Lax",
+    runLoader: async () => ({}),
+    compose: () => null as never,
+    renderToStream: async () => body(whole) as never,
+    randomToken: () => "tok",
+    onError: () => {},
+    // the page's own preloads, as server.ts writes them: one of them is a
+    // chunk an entry needs too
+    modulePreloads: () => [`${origin}/assets/client-9.js`, `${origin}/assets/chunk-3.js`],
+    entryTags: (route, nonceAttr, preloaded) => clientEntryTags(routeScripts(route), index, nonceAttr, `${origin}/assets/`, preloaded),
+  });
+
+  for (const whole of [true, false]) {
+    test(`${whole ? "one body" : "a stream"}: the entry, its preloads once each, every one under the nonce`, async () => {
+      const res = await renderPage(new Request("http://app.test/x"), page({ scripts: ["widgets"] }), {}, 200, opts(whole));
+      expect(res.headers.get("Content-Length") !== null).toBe(whole);
+      const html = await res.text();
+      const head = html.slice(0, html.indexOf("</head>"));
+      expect(head).toContain('<script type="module" src="/assets/widgets-1.js" data-borgo-entry="widgets" nonce="tok"></script>');
+      for (const chunk of ["client-9.js", "chunk-3.js", "shared-2.js"]) {
+        expect(head.split(`<link rel="modulepreload" href="/assets/${chunk}" nonce="tok">`).length - 1).toBe(1);
+      }
+      expect(head).not.toMatch(/<link rel="modulepreload"(?![^>]*nonce="tok")/);
+    });
+  }
+
+  test("under BORGO_ASSET_ORIGIN both lists name the asset origin, and still once each", async () => {
+    const cdn = "https://cdn.example.com";
+    const res = await renderPage(new Request("http://app.test/x"), page({ scripts: ["widgets"] }), {}, 200, opts(true, cdn));
+    const head = (await res.text()).split("</head>")[0]!;
+    expect(head).toContain(`src="${cdn}/assets/widgets-1.js"`);
+    expect(head.split(`href="${cdn}/assets/chunk-3.js"`).length - 1).toBe(1);
+    expect(head).toContain(`href="${cdn}/assets/shared-2.js"`);
+    expect(head).not.toContain('href="/assets/');
+  });
+
+  test("a hydrate = false page with an entry, in one body: the entry, and none of the page's preloads", async () => {
+    const res = await renderPage(new Request("http://app.test/x"), page({ scripts: ["widgets"], hydrate: false }), {}, 200, opts(true));
+    expect(res.headers.get("Content-Length")).not.toBeNull();
+    const html = await res.text();
+    expect(html).toContain('data-borgo-entry="widgets"');
+    expect(html).not.toContain("client-9.js");
+    // the chunk the page would have preloaded is the entry's again
+    expect(html).toContain('<link rel="modulepreload" href="/assets/chunk-3.js" nonce="tok">');
+  });
+});
