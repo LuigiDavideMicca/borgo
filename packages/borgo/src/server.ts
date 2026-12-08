@@ -23,6 +23,7 @@ import {
 } from "./build";
 import { checkRouteScripts, clientEntryTags, routeScripts } from "./client-entries";
 import { checkViewTransitions } from "./view-transition";
+import { vitalsScript } from "./vitals";
 import { banner, c, fmtMs, g, statusColor } from "./colors";
 import {
   buildAssetIndex,
@@ -631,6 +632,8 @@ export async function serve({
     entryTags: (route, nonceAttr, preloaded) =>
       clientEntryTags(routeScripts(route), clientEntries, nonceAttr, `${switches.assetOrigin}/assets/`, preloaded),
     ...(themeFor ? { theme: themeFor } : {}),
+    // BORGO_VITALS: one script text for the life of the process
+    ...(switches.vitals ? { vitals: vitalsScript(switches.vitals.sample) } : {}),
     ...(cards.any
       ? {
           cardHead: (req: Request, route: Route, head: Head, props: Record<string, unknown>, language: I18nPayload | null, params: RouteParamValues) =>

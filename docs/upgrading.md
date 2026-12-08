@@ -168,6 +168,12 @@ What to check: an app or a proxy that sent a header of that name for a purpose o
 
 1.4 adds [a mirror](mirror.md), provisional: `borgo mirror` with `BORGO_MIRROR_OF` and its own `BORGO_MIRROR_KEY` on a second server, `BORGO_MIRRORS` and a `BORGO_MIRROR_KEY_<NAME>` per mirror on the origin. An origin with none set answers as it did, except that three request headers no client should send - `X-Borgo-Mirror-Key`, `X-Borgo-Mirror-Client` and `X-Borgo-Mirror-Proto` - are now deleted before the app reads them. With `BORGO_MIRRORS` set, a request naming any of them without the key of a listed mirror is refused `403`, and a mirror's request is given the edge decision of `BORGO_CDN` whether `BORGO_CDN` is on or not; a visitor asking the origin directly is not.
 
+### Web Vitals from real visitors, off unless set
+
+1.4 adds [`BORGO_VITALS`](deploy.md#web-vitals-from-real-visitors) and `BORGO_VITALS_SAMPLE`: with them on, every document carries a script of under 2 kB that measures LCP, INP, CLS, FCP and TTFB in the visitor's browser and posts them once to `POST /_vitals`, and `/metrics` writes them as histograms by route pattern and device. A deployment that sets neither answers as it did: no script, and `/_vitals` is an address like any other. One that sets `BORGO_VITALS_SAMPLE` alone to a value that is not a share - above 0, at most 1 - is refused at boot.
+
+What to check: `BORGO_METRICS=1` beside it, which it needs; a page of the app's own at `/_vitals`, which the front now answers first; a policy of your own in `BORGO_CSP` that names no `{nonce}` in `script-src`, under which the inline script is blocked and reports nothing. Turning it on renders the cached pages once more, as the copies on disk are kept per setting. A dashboard that counts the access log's `kind` meets a twelfth name, `vitals`.
+
 ### Templates
 
 `create-borgo` has a fourth template, `site` - `bunx create-borgo@latest my-site --template site` - for a public website rather than an app: home, about and a blog, every page zero-JS and cached by the front, `theme.ts` with a toggle that works without JavaScript, a font of its own, a card per page, `sitemap.ts`, `robots.ts`, an Atom feed and `deploy/Caddyfile`, and no `api/`; its address, `BORGO_ORIGIN`, goes in `.env`. The other three are unchanged but for what the entries above say of every app; an app made from one keeps working as it is.

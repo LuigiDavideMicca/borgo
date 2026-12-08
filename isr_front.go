@@ -387,12 +387,14 @@ func isrPersistFromEnv(outputs buildOutputs) *isrPersist {
 // headersKey is the part of the persisted copies' key that the environment
 // decides: a copy keeps the headers its render wrote, so one stored under
 // another BORGO_CSP, BORGO_SECURITY_HEADERS or BORGO_ASSET_ORIGIN would be
-// served under the policy that was, after a restart that changed it. ""
-// with none of them set, so a deployment that sets none keeps its copies
+// served under the policy that was, after a restart that changed it. And it
+// keeps the document its render wrote, which carries the vitals script, and
+// its sample, when BORGO_VITALS is on. "" with none of them set, so a
+// deployment that sets none keeps its copies
 func headersKey() string {
 	h := sha256.New()
 	any := false
-	for _, name := range []string{"BORGO_CSP", "BORGO_SECURITY_HEADERS", "BORGO_ASSET_ORIGIN"} {
+	for _, name := range []string{"BORGO_CSP", "BORGO_SECURITY_HEADERS", "BORGO_ASSET_ORIGIN", vitalsEnv, vitalsSampleEnv} {
 		v := os.Getenv(name)
 		any = any || v != ""
 		io.WriteString(h, name+"="+v+";")

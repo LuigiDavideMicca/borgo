@@ -14,6 +14,7 @@ import {
   UNKNOWN_CHANGE,
   csrfEnabled,
   sessionSecure,
+  vitalsSetting,
   cspSetting,
   devMode,
   reloadBanner,
@@ -630,6 +631,7 @@ const SWITCHES: Array<{
   { name: "BORGO_RELOAD", read: (v) => reloadBanner({ BORGO_RELOAD: v }), unset: false },
   { name: "BORGO_CSRF", read: (v) => csrfEnabled(false, { BORGO_CSRF: v }), unset: true },
   { name: "SESSION_SECURE", read: (v) => sessionSecure({ SESSION_SECURE: v }), unset: false },
+  { name: "BORGO_VITALS", read: (v) => vitalsSetting({ BORGO_VITALS: v }) !== null, unset: false },
 ];
 
 describe("every boolean env switch reads one grammar", () => {
