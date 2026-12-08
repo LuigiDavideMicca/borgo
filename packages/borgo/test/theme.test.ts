@@ -5,7 +5,7 @@ import { ThemeToggle, useTheme } from "../src/index";
 import { registerCsrf } from "../src/internal";
 import { themedPolicies, type IsrPolicyEntry } from "../src/isr";
 import type { PageModule, Route } from "../src/router";
-import { THEME_COOKIE, defineTheme, safeBack, themeFromCookie, type Theme } from "../src/theme";
+import { THEME_COOKIE, defineTheme, safeBack, themeFromCookie, themePathConflict, type Theme } from "../src/theme";
 import { answerThemePost } from "../src/theme-server";
 import { createSecurity, prepareShell, renderPage, routeLoaders, withHtmlTheme, type RenderPageOptions } from "../src/util";
 
@@ -215,5 +215,16 @@ describe("themedPolicies", () => {
       { pattern: "/og/:path*", seconds: "manual", tags: [], anyHost: true },
     ]);
     expect(themedPolicies(table, pages, null)).toBe(table);
+  });
+});
+
+describe("themePathConflict", () => {
+  test("a page, a redirect or a file at /_theme is refused; a [slug] page steps aside", () => {
+    const none = () => false;
+    expect(themePathConflict(["/", "/[slug]", "/blog/[slug]"], ["/old"], none)).toBeNull();
+    expect(themePathConflict(["/", "/_theme"], [], none)).toContain("a page answers at /_theme");
+    expect(themePathConflict(["/"], ["/_theme"], none)).toContain("redirects.ts redirects /_theme");
+    expect(themePathConflict(["/"], ["/_theme/"], none)).toContain("redirects.ts");
+    expect(themePathConflict(["/"], [], (path) => path === "/_theme")).toContain("public/_theme");
   });
 });

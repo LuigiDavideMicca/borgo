@@ -22,7 +22,7 @@ import { defineI18n, type I18n } from "./i18n";
 import { compileRedirects, type Redirect } from "./redirects";
 import { ORIGIN_ENV, originsNeeded, refuseSiteFileConflicts, runtimeOrigin } from "./metadata-routes";
 import { checkSitemapShape, type Sitemap } from "./sitemap";
-import { defineTheme, type ThemeConfig, type ThemeSettings } from "./theme";
+import { defineTheme, themePathConflict, type ThemeConfig, type ThemeSettings } from "./theme";
 import { checkRobotsShape, type Robots } from "./robots";
 import { checkLlmsShape, type Llms } from "./llms";
 import { checkFeedsShape, type Feeds } from "./feeds";
@@ -868,6 +868,14 @@ export async function generateManifest(dev = false) {
 
   const site = await readSiteFiles();
   const theme = await readTheme();
+  if (theme) {
+    const conflict = themePathConflict(
+      pages.map((p) => p.pattern),
+      (redirects ?? []).map((r) => r.from),
+      (path) => existsSync(`public${path}`) && statSync(`public${path}`).isFile(),
+    );
+    if (conflict) throw new Error(`theme.ts: ${conflict} - move it, or leave theme.ts out`);
+  }
   refuseSiteFileConflicts(
     { ...site, i18n, routes: pages, redirects },
     (path) => existsSync(`public${path}`) && statSync(`public${path}`).isFile(),

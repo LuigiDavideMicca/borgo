@@ -92,3 +92,19 @@ export function safeBack(back: string | null | undefined): string | null {
   if (path.startsWith("//") || path.includes("\\") || path.toLowerCase().includes("%5c")) return null;
   return path + url.search;
 }
+
+// The build's refusal, in an app with theme.ts: an address that would answer
+// at THEME_PATH before the form post could - a page at exactly that path
+// (pages/_theme/index.tsx is one: only a file starting with _ is no page), a
+// redirect from it, a file of public/. A [slug] page steps aside for it, as
+// it does for a file
+export function themePathConflict(
+  pagePatterns: readonly string[],
+  redirectsFrom: readonly string[],
+  isPublicFile: (path: string) => boolean,
+): string | null {
+  if (pagePatterns.includes(THEME_PATH)) return `a page answers at ${THEME_PATH}, where theme.ts's form posts`;
+  if (redirectsFrom.some((from) => from.replace(/\/+$/, "") === THEME_PATH)) return `redirects.ts redirects ${THEME_PATH}, where theme.ts's form posts`;
+  if (isPublicFile(THEME_PATH)) return `public${THEME_PATH} is a file at the address theme.ts's form posts to`;
+  return null;
+}

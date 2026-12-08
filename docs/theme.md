@@ -117,6 +117,10 @@ Mind `system`: the server cannot know what the visitor's system says, so a loade
 
 `POST /_theme` is answered by the render service ahead of `middleware.ts` and every page, in an app with `theme.ts` only. It takes a form of `theme` - `light`, `dark` or `system` - and an optional `back`, at most 4 kB, and answers `303` to the page with the cookie set. Refused, with no cookie: a theme that is none of the three (`400`), a bigger body (`413`), a post another site's page made, by the browser's own word (`Sec-Fetch-Site`, or the `Origin` against the host asked: `403`), and any other method (`405`). `back` and the `Referer` are taken only as a path of this site: `//evil.example`, `/\evil.example`, another origin and a control character are no path, and the answer goes to `/`.
 
+**A reserved path.** With `theme.ts`, `/_theme` is borgo's: the build refuses a page that answers there exactly (`pages/_theme/index.tsx` - a file starting with `_` is no page, a folder is), a redirect from it, and a file `public/_theme`. A `[slug]` page steps aside for it, as for a file.
+
+**Not behind `middleware.ts`, on purpose.** The post is answered before `middleware.ts` runs: it sets one of three words in a cookie of the visitor's own and reads nothing of the app, so a page guard has nothing to guard there, and a guard that sent a visitor to `/login` would break the toggle on every public page. `api/middleware.go` still stands in front of it, as in front of every request the front passes to the render service its `Matcher` covers: a rate limit or a block list there reaches it.
+
 It needs no CSRF token. The worst a forged post could do is change a visitor's colours, the browser's word already refuses another site's post, and a token would make every page that draws the toggle unshareable by the page cache - a page holding a `<CsrfField />` is [never cached](pages-and-routing.md#cached-pages).
 
 ## Cached pages

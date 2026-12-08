@@ -631,7 +631,7 @@ Failing is the point: a directive that is well formed and still does nothing rea
 | `X-Request-Id` | HTTP | On every response from the public port, and on the request as handlers and the render service see it. An inbound one is kept only from a peer in `BORGO_TRUSTED_PROXIES`, and only if it is at most 128 characters of letters, digits, `-`, `_`, `.` and `:`. | provisional |
 | `borgo_session`, `borgo_csrf` | Cookies | The two cookies borgo owns. | stable |
 | `borgo_theme` | Cookie | New in 1.4, in an app with `theme.ts`: `light`, `dark` or `system`, read by the render service and by the go front, which picks the cached copy by it. | provisional |
-| `/_theme` | URL | New in 1.4, in an app with `theme.ts`: where `ThemeToggle`'s form posts without JavaScript, answered ahead of `middleware.ts` and every page. | provisional |
+| `/_theme` | URL | New in 1.4, in an app with `theme.ts`: where `ThemeToggle`'s form posts without JavaScript, answered ahead of `middleware.ts` and every page, behind `api/middleware.go`. The build refuses a page, a redirect or a file of `public/` there. | provisional |
 | `data-theme` | `<html>` | New in 1.4, in an app with `theme.ts`: the theme the document is painted in, written by the server with `style="color-scheme:..."` and changed by `setTheme`. | provisional |
 | `/healthz`, `/readyz`, `/metrics`, `/ws`, `/api/*`, `/assets/*`, `/__borgo/*` | URL | Reserved paths. An app route must not claim them. `/healthz` and `/readyz` are the ones an app may claim, and only in an api served alone: behind the front, the front answers them before any route. `/readyz` is new in 1.1. | stable |
 
