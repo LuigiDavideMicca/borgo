@@ -343,6 +343,9 @@ type routeTable struct {
 	rests []int
 	// redirects.ts, matched by the same rule; nil when there is none
 	redirects *redirectTable
+	// and its hosts, nil for none, and trailingSlash = "always"
+	hosts         *hostTable
+	trailingSlash bool
 }
 
 type routePattern struct {

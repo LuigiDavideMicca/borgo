@@ -115,7 +115,11 @@ test("a form posted from another origin is refused with no cookie at all", async
 // a form reached by a client navigation from a page that set no cookie:
 // the browser issues itself the token, and the post goes through
 test("a form reached by client navigation from a page without one still posts", async ({ page, request }) => {
+  // the link goes into a <main> react owns: once it has hydrated, or the
+  // hydration takes the link out again (as nav.e2e.ts says)
+  const hydrated = page.waitForResponse("**/api/me");
   await page.goto("/steps");
+  await hydrated;
   expect((await page.context().cookies()).map((c) => c.name)).not.toContain("borgo_csrf");
   await page.evaluate(() => {
     const link = document.createElement("a");

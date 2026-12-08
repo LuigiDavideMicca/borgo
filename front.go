@@ -276,6 +276,8 @@ type frontOptions struct {
 	devCh *devChannel
 	// BORGO_COUNTRY_HEADER and BORGO_GEOIP_DB; nil decides no country
 	country *countryConfig
+	// redirects.ts's hosts and trailing slash, read from the build at boot
+	site bootSite
 	// BORGO_CDN: a shared page says a cache further out may keep it
 	cdn bool
 	// BORGO_ASSET_ORIGIN, "" for the page's own
@@ -287,8 +289,10 @@ type frontOptions struct {
 // front is the public handler: the api and the files in-process, the rest
 // forwarded.
 type front struct {
-	api http.Handler
-	ws  http.Handler
+	// redirects.ts's hosts and trailing slash, as the build wrote them
+	site bootSite
+	api  http.Handler
+	ws   http.Handler
 	// borgo dev's fast-refresh channel, answered on /__borgo/dev; nil in production
 	devCh    *devChannel
 	assets   *assetIndex
@@ -379,6 +383,11 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.metrics.ServeHTTP(w, r)
 		return
 	}
+	// hosts of redirects.ts: before anything reads the request, so a name the
+	// site moved away from is answered by this and nothing else
+	if f.serveHost(w, r, cleaned) {
+		return
+	}
 	switch {
 	case inProcess(cleaned):
 		setKind(r, kindAPI)
@@ -393,9 +402,14 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// cache off for the real page: see canonical.go. /api is exempt. And it
 	// comes before the app's middleware, whose matcher must see one spelling
 	if !inProcess(cleaned) {
-		if redirectToCanonical(w, r, canonicalPath(r.URL.EscapedPath())) {
+		spelled, slash, status := f.pageSpelling(r, cleaned)
+		if redirectToSpelling(w, r, spelled, status) {
 			setKind(r, kindRedirect)
 			return
+		}
+		// trailingSlash = "always": /about/ is answered, and goes on as /about
+		if slash {
+			withoutTrailingSlash(r)
 		}
 		// this side decides on the decoded path, and the render service
 		// routes the path as written, where %2F stays inside a segment: an
@@ -465,6 +479,13 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 			setRouteLabel(r, "/api/*")
 		}
 		return
+	}
+	// a page request reads the table below in any case: a name hosts moves,
+	// asked for before anything had read it, is answered here once it has
+	if f.policies != nil && !f.site.known && pageLike(cleaned) && f.loadedTable() == nil {
+		if _, ok := f.policies.routes(); ok && f.serveHost(w, r, cleaned) {
+			return
+		}
 	}
 	// one reading of the route table and one match of the path for the
 	// request, where there were three of each: taken by routeOwns when it
@@ -573,7 +594,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 		forwardFacts(in, out, opts.trusted)
 	}, timeout)
 	// the policy table also names pages for the counters, cache or no cache
-	policies := &policySource{fetch: rc.policies}
+	policies := &policySource{fetch: rc.policies, fetchSite: rc.lastSite}
 	// and it is told the boot stamp of every shared render too, not only of
 	// what the proxy carried: a render service restarted under a live front
 	// answers cached traffic without the proxy ever seeing a response
@@ -588,6 +609,9 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 		metricsEndpoint = metricsHandler(opts.metrics, opts.trusted)
 	}
 
+	// the front the proxy answers for, set below: the spelling of a redirect
+	// a loader or middleware.ts returned is its route table's
+	var self *front
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(renderer)
@@ -659,6 +683,9 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			if res.StatusCode == http.StatusSwitchingProtocols {
 				opts.security.apply(res.Header)
 			}
+			if self != nil && res.StatusCode >= 300 && res.StatusCode < 400 {
+				self.slashLocation(res.Header)
+			}
 			// the stamp says which boot of the render service answered: a new
 			// one may declare new pages, and the policy table is asked again
 			if policies != nil {
@@ -692,7 +719,8 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 		FlushInterval: -1,
 		ErrorHandler:  renderUnavailable,
 	}
-	f := &front{api: api, ws: opts.ws, devCh: opts.devCh, assets: opts.assets, isr: opts.isr, policies: policies, proxy: proxy, health: health, ready: readyz(probe.reachability), metrics: metricsEndpoint, dev: opts.dev, csrf: opts.csrf, trusted: opts.trusted, app: opts.app, cdn: opts.cdn, assetOrigin: opts.assetOrigin, ownCSP: opts.ownCSP}
+	f := &front{api: api, ws: opts.ws, devCh: opts.devCh, assets: opts.assets, isr: opts.isr, policies: policies, proxy: proxy, health: health, ready: readyz(probe.reachability), metrics: metricsEndpoint, dev: opts.dev, csrf: opts.csrf, trusted: opts.trusted, app: opts.app, cdn: opts.cdn, assetOrigin: opts.assetOrigin, ownCSP: opts.ownCSP, site: opts.site}
+	self = f
 	// api/middleware.go in front of everything the front does not answer
 	// itself; middleware.go says why each position is where it is
 	f.guarded = withAppMiddleware(opts.app, http.HandlerFunc(f.serveGuarded))

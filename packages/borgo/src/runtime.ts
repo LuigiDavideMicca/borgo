@@ -28,6 +28,8 @@ declare global {
   interface Window {
     __PROPS__?: Record<string, unknown>;
     __BORGO_ROUTE__?: string;
+    // the page's additions to the policy this document was served under, when it has any
+    __BORGO_CSP__?: string;
     __BORGO_TITLE__?: string;
     __BORGO_LANG__?: string;
     __BORGO_DEV__?: number;
@@ -231,6 +233,8 @@ export type MountOptions = {
   Component?: unknown;
   routes: ClientRoute[];
   notFound: ClientRoute | null;
+  // redirects.ts says trailingSlash = "always": a page's address ends in a slash
+  trailingSlash?: boolean;
 };
 
 // set by mount, once it knows react's Component: the boundary of server.ts
@@ -255,7 +259,7 @@ function compose(
   return withCsrf(withI18n(element, pageLanguage()), csrfToken());
 }
 
-export function mount({ createElement, hydrateRoot, Component, routes, notFound }: MountOptions) {
+export function mount({ createElement, hydrateRoot, Component, routes, notFound, trailingSlash = false }: MountOptions) {
   if (Component) Boundary = makeRouteBoundary(Component as never, createElement as never);
   if (window.__BORGO_DEV__) attachDevOverlay();
 
@@ -503,6 +507,13 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
     // the browser instead, the page was loaded whole and lost what it held.
     const matched =
       matchRoute(to.pathname, routes) ?? (currentRoute && to.pathname === location.pathname ? { route: currentRoute, params: {} } : null);
+    // the address as the site spells it: a link written /about in a site
+    // whose pages end in a slash is pushed, and asked for, as /about/ - the
+    // front would answer the other spelling with a 308
+    if (trailingSlash && matched && !to.pathname.endsWith("/") && !to.pathname.split("/").pop()!.includes(".")) {
+      to = new URL(to.href);
+      to.pathname += "/";
+    }
     // a static export has no props endpoint: the navigation goes to the browser
     // at once instead of fetching that document twice to discover it
     if (!matched || !propsPathEnabled()) {
@@ -559,6 +570,13 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
         }
         navigate(dest, push, keepScroll, hops + 1, arriving);
         return;
+      }
+      // a policy is the document's, and a document cannot widen the one it
+      // was served under: a page that adds to it - an embed, a widget - is
+      // loaded whole, and so is a page that adds less than this one, which
+      // would otherwise run under sources it never asked for
+      if ((typeof data.csp === "string" ? data.csp : "") !== (window.__BORGO_CSP__ ?? "")) {
+        throw new Error("the page is served under another policy");
       }
       // another address, from or to a page with client entries: the browser's
       if (to.pathname + to.search !== renderedUrl && loadsEntries(matched.route, module)) {

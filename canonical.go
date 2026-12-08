@@ -138,6 +138,12 @@ func isUnreserved(c byte) bool {
 // reports whether it did. Permanent, and method-preserving: a form action
 // posted to an alias must arrive at the page, not as a GET.
 func redirectToCanonical(w http.ResponseWriter, r *http.Request, canonical string) bool {
+	return redirectToSpelling(w, r, canonical, http.StatusPermanentRedirect)
+}
+
+// redirectToSpelling is redirectToCanonical with the status said: a 307 where
+// the spelling is a guess a browser must not keep (hosts.go)
+func redirectToSpelling(w http.ResponseWriter, r *http.Request, canonical string, status int) bool {
 	if canonical == r.URL.EscapedPath() {
 		return false
 	}
@@ -145,6 +151,6 @@ func redirectToCanonical(w http.ResponseWriter, r *http.Request, canonical strin
 	if r.URL.RawQuery != "" {
 		target += "?" + r.URL.RawQuery
 	}
-	http.Redirect(w, r, target, http.StatusPermanentRedirect)
+	http.Redirect(w, r, target, status)
 	return true
 }

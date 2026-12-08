@@ -70,6 +70,26 @@ What to check: an app that already has a `content.ts` for something else - a han
 
 What to check: a CI step that runs `borgo doctor` and fails on its exit code fails where the bun running it is below the floor, which was always the bun serving the app.
 
+### A page's `csp` export is read
+
+A page or a `_layout.tsx` that exports `csp` [adds those sources to the content security policy](security.md#a-pages-own-sources) of its documents, checked when the app builds and when the server boots. Up to 1.3 the export meant nothing to borgo. An app that already exported a `csp` of its own, for a purpose of its own, now has it read: a value that is not an object of directives fails the build, or the boot, naming the file. Rename it.
+
+What to check: nothing, in an app whose pages export no `csp`. A page that does is served with a wider policy than the pages beside it, and a client navigation into it or out of it is a load of the whole document - see [a policy is a document's](security.md#a-pages-own-sources).
+
+### A cached page kept on disk is keyed to the policy too
+
+The copies the page cache keeps under `BORGO_CACHE_DIR` carry the headers of their render, the `Content-Security-Policy` included, and were keyed to the build alone: a restart that changed `BORGO_CSP` served them under the policy they were stored with until each was rendered again. From 1.4 the key also holds `BORGO_CSP`, `BORGO_SECURITY_HEADERS` and `BORGO_ASSET_ORIGIN`. A deployment that sets none of them keeps its copies across the upgrade.
+
+What to check: a deployment that sets one of them renders its cached pages once more after the upgrade, as after a build; nothing to change.
+
+### redirects.ts may say the hosts and the trailing slash
+
+`redirects.ts` may export [`hosts`](pages-and-routing.md#hosts) and [`trailingSlash`](pages-and-routing.md#the-trailing-slash) beside `redirects`, and needs only one of the three: a file that exported `hosts` or `trailingSlash` of its own, for a purpose of its own, now has them read and checked, and fails the build if they are not borgo's shape. Rename them.
+
+With neither, the addresses are answered as in 1.3: `/about/` gets a `308` to `/about`. Two things change underneath. A request for a page with a trailing slash that arrives before anything has read the route table - the first after a boot of the render service - has the front read it then, before `api/middleware.go` runs, where the page request after the middleware would have: the same one read, once per boot. And while the render service cannot be read - starting, or down - that redirect is a `307`, not a `308`: the table may say the site spells its pages with a slash, and a browser keeps a `308` it would then loop against. A redirect that only changes how a path is escaped - `/ab%6Fut` - is still a `308`.
+
+What to check: a reverse proxy that redirected `www.` or another name, or added or stripped a trailing slash, can leave it to borgo - see [what you can remove from your reverse proxy](deploy.md#what-you-can-remove-from-your-reverse-proxy).
+
 ### A complete document leaves with a Content-Length, in one piece
 
 A document whose render has nothing pending when React hands it over - no Suspense boundary waiting on data, which is most pages - is sent as one body with a `Content-Length`, gzipped in one call for a client that accepts gzip, instead of streamed in chunks. The HTML is byte for byte what the stream sent; a page with a boundary still pending streams exactly as before. A `HEAD` of such a page now carries the same `Content-Length` its `GET` does.

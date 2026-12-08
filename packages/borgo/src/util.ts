@@ -6,6 +6,7 @@ import { makeApiClient, type ApiClient } from "./api";
 import { c, g } from "./colors";
 import { writeGoEnv } from "./env-go";
 import { documentStream, gzipStream, pickEncoding } from "./compress";
+import { routeCsp, withCsp } from "./csp";
 import { CSRF_FIELD, csrfCookieValue } from "./index";
 import { CSRF_COOKIE } from "./internal";
 import { ASSET_ORIGIN_META } from "./asset-origin";
@@ -85,6 +86,9 @@ const STATIC_SECURITY = [
 export type Security = {
   needsNonce: boolean;
   cspFor: (nonce: string) => string;
+  // the policy a document gets, its nonce in it when it has one; "" when
+  // BORGO_CSP=0. What a page's own additions (csp.ts) are written into
+  policyFor?: (nonce: string) => string;
   apply: (res: Response) => Response;
 };
 
@@ -223,6 +227,7 @@ export function createSecurity(
   return {
     needsNonce: enabled && template.includes("{nonce}"),
     cspFor: (nonce) => template.replaceAll("{nonce}", ` 'nonce-${nonce}'`),
+    policyFor: (nonce) => (!enabled ? "" : nonce ? template.replaceAll("{nonce}", ` 'nonce-${nonce}'`) : withoutNonce),
     apply(res) {
       const headers = res.headers;
       for (const [name, value] of STATIC_SECURITY) {
@@ -1385,6 +1390,8 @@ export async function renderPage(
 
   // minted before the render: react's own suspense scripts need the nonce
   const nonce = security?.needsNonce ? randomToken() : "";
+  // what the page and its layouts add to the policy, checked at boot
+  const pageCsp = routeCsp(route);
 
   // serialized before the render: a bigint or a cycle throws here, and a
   // render already in flight would be walked to the end for nobody
@@ -1450,7 +1457,10 @@ export async function renderPage(
     // middleware.ts may have rewritten it, and _404 and _500 answer at
     // addresses of other pages. The client hydrates what it is told was
     // rendered, not what it would have matched
-    return `${said}${fill(shell.endProps[0])}${tag}window.__PROPS__=${propsJson};window.__BORGO_ROUTE__=${scriptJson(route.file)}${shell.stateTail}${fill(shell.endProps[1])}`;
+    // the policy this document was served under, when the page adds to it:
+    // a client navigation to a page under another one is the browser's
+    const policy = pageCsp.key ? `;window.__BORGO_CSP__=${scriptJson(pageCsp.key)}` : "";
+    return `${said}${fill(shell.endProps[0])}${tag}window.__PROPS__=${propsJson};window.__BORGO_ROUTE__=${scriptJson(route.file)}${policy}${shell.stateTail}${fill(shell.endProps[1])}`;
   };
 
   // the shell is rendered: a field in it has been read by now
@@ -1476,7 +1486,13 @@ export async function renderPage(
     "Cache-Control": "private, no-store",
     Vary: "Accept-Encoding",
   });
-  if (nonce) headers.set("Content-Security-Policy", security!.cspFor(nonce));
+  // the page's own additions go into its document's policy alone: a policy
+  // with no nonce in it is the security layer's to add when the page adds
+  // nothing, and written here when it does
+  if (pageCsp.key && security?.policyFor) {
+    const policy = withCsp(security.policyFor(nonce), pageCsp.csp);
+    if (policy) headers.set("Content-Security-Policy", policy);
+  } else if (nonce) headers.set("Content-Security-Policy", security!.cspFor(nonce));
   for (const c of apiCookies) headers.append("Set-Cookie", c);
   // gzip only, brotli is too slow for dynamic responses
   const gzip = !dev && !!pickEncoding(req.headers.get("accept-encoding"), ["gzip"]);
@@ -1886,8 +1902,11 @@ export async function runPropsRequest(
   // one from the one the address matches
   // the version of the messages this tab holds: the same version is not sent twice
   const language = i18n?.(req, route, params, new URL(req.url).searchParams.get("__borgo_i18n")) ?? null;
+  const policy = routeCsp(route).key;
   return withCookies(
-    sendJson(req, { props, route: route.file, ...(build ? { build } : {}), ...(language ? { i18n: language } : {}) }, noStore),
+    // the page's additions to the policy: a document served under another
+    // one cannot take this page in, and the runtime hands it to the browser
+    sendJson(req, { props, route: route.file, ...(build ? { build } : {}), ...(language ? { i18n: language } : {}), ...(policy ? { csp: policy } : {}) }, noStore),
     apiCookies,
   );
 }

@@ -34,7 +34,8 @@ import {
 import { registerCsrf, registerIslands, reportServerError } from "./internal";
 import { appEnvMetas, envRefusal } from "./env-app";
 import type { I18n, I18nPayload } from "./i18n";
-import type { CompiledRedirect } from "./redirects";
+import type { CompiledHosts, CompiledRedirect, TrailingSlash } from "./redirects";
+import { routeCsp } from "./csp";
 import { feedLinks, ORIGIN_ENV, policyRoutes, runtimeOrigin, siteFileRoutes, weakOrigin } from "./metadata-routes";
 import type { Sitemap } from "./sitemap";
 import type { Robots } from "./robots";
@@ -392,7 +393,7 @@ export async function serve({
   // content.ts's entries, read from what the build wrote when a loader first asks
   installContent();
   const manifest = pathToFileURL(join(process.cwd(), ".borgo/routes.gen.tsx")).href;
-  const { routes, notFound, serverError, pageMiddleware, i18n, redirects, sitemap, robots, feeds, llms, theme: themeSettings } = (await import(manifest)) as {
+  const { routes, notFound, serverError, pageMiddleware, i18n, redirects, hosts, trailingSlash, sitemap, robots, feeds, llms, theme: themeSettings } = (await import(manifest)) as {
     routes: Route[];
     notFound: Route | null;
     serverError: Route | null;
@@ -402,6 +403,9 @@ export async function serve({
     i18n?: I18n;
     // redirects.ts, checked at build: the go front answers it
     redirects?: CompiledRedirect[];
+    // and its hosts and trailing slash, which the go front answers too
+    hosts?: CompiledHosts;
+    trailingSlash?: TrailingSlash;
     // sitemap.ts, robots.ts, feeds.ts and llms.ts, answered here and cached by the front
     sitemap?: Sitemap;
     robots?: Robots;
@@ -436,10 +440,10 @@ export async function serve({
       if (why) console.error(`  ${c.yellow("!")} ${where}'s origin ${o} ${why} ${g.dot} the sitemap, the feeds and the cards are written under it`);
     }
   }
-  const siteFiles = siteFileRoutes({ routes, i18n, sitemap, robots, feeds, llms, redirects, origin });
+  const siteFiles = siteFileRoutes({ routes, i18n, sitemap, robots, feeds, llms, redirects, origin, trailingSlash });
   const feedHead = feedLinks({ routes, i18n, feeds, origin });
   // messages/<lang>.json, read once: a dev edit to one restarts this process
-  const languages = i18n ? i18nRuntime(i18n, { dev, feeds: feedHead.byLanguage, origin }) : null;
+  const languages = i18n ? i18nRuntime(i18n, { dev, feeds: feedHead.byLanguage, origin, trailingSlash }) : null;
   // what the page being rendered is told of its language, and the browser with it
   const i18nFor = (req: Request, route: Route, params: RouteParamValues, held?: string | null) =>
     languages ? pagePayload(languages, pageLanguage(languages, req, route, render), route, params, held) : null;
@@ -470,6 +474,9 @@ export async function serve({
     warn: (line) => console.error(`  ${c.yellow("!")} ${line}`),
   });
   if (cards.any && !rendererPaths(process.cwd())) throw new Error(`borgo: ${RENDERER_MISSING}`);
+  // each page's additions to the policy, with its layouts': a mistake
+  // refuses the boot naming the file, before a port is bound
+  for (const route of [...routes, notFound, serverError]) if (route) routeCsp(route, { dev, policy: switches.security?.policyFor?.("probe") });
   const cardContext = (language: { lang: string; alternates?: Record<string, string> } | null) => ({
     ...(language ? { lang: language.lang, ...(language.alternates ? { alternates: language.alternates } : {}) } : {}),
     t: language && translatorFor ? translatorFor(language.lang) : createTranslator(language?.lang ?? "en", {}),
@@ -973,7 +980,14 @@ export async function serve({
       // what the go front's page cache needs to know once per boot of this
       // process: which pages may be shared, for how long, under which tags
       if (render && url.pathname === ROUTES_PATH) {
-        return Response.json({ boot: bootStamp, routes: policyTable, redirects: redirects ?? [], ...(languageRules ? { i18n: languageRules } : {}) });
+        return Response.json({
+          boot: bootStamp,
+          routes: policyTable,
+          redirects: redirects ?? [],
+          ...(languageRules ? { i18n: languageRules } : {}),
+          ...(hosts ? { hosts } : {}),
+          ...(trailingSlash ? { trailingSlash } : {}),
+        });
       }
       if (url.pathname === "/healthz") return secure(dropBody(healthz()));
       let response: Response;

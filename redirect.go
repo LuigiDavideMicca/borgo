@@ -281,6 +281,17 @@ func (f *front) serveRedirect(w http.ResponseWriter, r *http.Request) bool {
 	if !ok {
 		return false
 	}
+	// trailingSlash = "always": a page of the site is sent to with its slash,
+	// not to the spelling the front would redirect once more
+	if f.alwaysSlash(loaded) && strings.HasPrefix(location, "/") {
+		head, tail := location, ""
+		if cut := strings.IndexAny(location, "?#"); cut >= 0 {
+			head, tail = location[:cut], location[cut:]
+		}
+		if decoded, err := url.PathUnescape(head); err == nil && !strings.HasSuffix(head, "/") && f.slashedPage(loaded, path.Clean(decoded)) {
+			location = head + "/" + tail
+		}
+	}
 	setRouteLabel(r, rule.from)
 	if l := labelOf(r); l != nil {
 		l.redirect = rule.to
