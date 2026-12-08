@@ -148,7 +148,7 @@ A small VM is enough to start with: the mirror renders nothing, it holds copies 
 - `/healthz` says `"mode":"mirror"`, whether the origin answers its own `/healthz` (`"origin":"reachable"` or `"down"`, asked at most once a second), and how many copies it holds and how many bytes in memory and on disk. Degraded when the origin is down.
 - `/readyz` is `200` while the mirror serves, and `503` while it drains after a stop signal (`BORGO_SHUTDOWN_DELAY`). An origin that is down does not make it unready: that is what the stale copies and the error page are for, and taking the mirror out of DNS for it sends its visitors to the same origin.
 - `/metrics`, with `BORGO_METRICS=1` and the same access rule as the origin's (`BORGO_METRICS_TOKEN`), counts `borgo_mirror_requests_total` by `result` (`hit`, `stale`, `miss`, `bypass`, `error`), `borgo_mirror_purges_total`, `borgo_mirror_purged_copies_total`, and the store's `borgo_mirror_cache_entries`, `borgo_mirror_cache_memory_bytes` and `borgo_mirror_cache_disk_bytes`.
-- The access log (`BORGO_ACCESS_LOG=1`) writes `kind` `mirror` for an answer from a copy, fresh or stale, and a `mirror` field with the result on every line. The origin's own access log names the visitor, not the mirror.
+- The access log (`BORGO_ACCESS_LOG=1`) writes `kind` `mirror` for an answer from a copy, fresh or stale, and a `mirror` field with the result on the line of every request it answered from a copy or forwarded. The origin's own access log names the visitor, not the mirror.
 
 ## Sending visitors to the nearest server
 
