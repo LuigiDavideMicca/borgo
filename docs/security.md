@@ -374,7 +374,21 @@ func init() {
 - **`limitpg.Schema`** is the `borgo_limits` table, to run with the app's migrations; it can be run again without harm. A row whose window is over is deleted in the background, at most once a minute, by the next request; `(*limitpg.Store).Sweep` does it when called.
 - **Another store is one method**: `Take(ctx, key string, most int, per time.Duration) (wait time.Duration, err error)`, which counts one for `key` and says how long the caller must wait, zero to go on. A SQLite table - `insert ... on conflict do update ... returning`, as `limitpg` writes it - or Redis's `INCR` with an expiry fits it. `borgo.NewMemoryLimitStore()` is the memory `Limit` uses, to share one book between limits of one process by name.
 
-The sign-in limit of `LoginHandler` stays this process's own: see [more than one instance](more-than-one-instance.md#limits-counted-in-memory).
+The sign-in limit of `LoginHandler` takes the same store: `Auth.LimitStore`, below.
+
+**The sign-in limit in a store.** `Auth.LimitStore` is where `LoginHandler` counts the failed sign-ins of an address - `BORGO_LOGIN_ATTEMPTS` in a minute, ten when unset - when instances are to share the count; nil, the default, is the process's own, as before. Each attempt is counted before its password is looked at and given back when it was not a failure, which the store does when it is also a `borgo.LimitForgiver` (`Forgive(ctx, key) error`): `MemoryLimitStore` and `limitpg`'s store are. With a store that is not, every sign-in counts, the right ones too. A store that fails refuses the sign-in `503` with `Retry-After: 1`, as `LimitWith` does - never a sign-in let past a limit nobody could count. The address is counted under `borgo.login:<address>`, a key no `LimitWith` name can spell, so one store serves both:
+
+```go
+var signInLimits borgo.LimitStore = borgo.NewMemoryLimitStore() // limitpg.New(db) on Postgres
+
+var members = borgo.Auth[Me]{
+	Lookup: func(ctx context.Context, username string) (Me, string, error) {
+		return Me{Username: username}, "", errors.New("look the user up")
+	},
+	LimitStore: signInLimits,
+}
+```
+
 
 ## An audit trail: Auth.OnEvent
 

@@ -183,7 +183,7 @@ What to check: an app or a proxy that sent a header of that name for a purpose o
 Three additions that change nothing until an app uses them:
 
 - package [`borgo/oidc`](auth-and-sessions.md#signing-in-through-a-provider-borgooidc): sign-in through an OpenID Connect provider - code flow, PKCE, state and nonce, the id token checked against the provider's keys - onto borgo's session, with `Flow`'s `Start`, `Callback` and `Logout` handlers. An app that wrote its own, as piazza did, can move to it.
-- [`borgo.LimitWith`](security.md#a-count-every-instance-shares-borgolimitwith) with a `LimitStore`: a limit whose count lives where every instance reads it - `limitpg` on Postgres, with its `borgo_limits` table, or a store of the app's own. `borgo.Limit` is unchanged.
+- [`borgo.LimitWith`](security.md#a-count-every-instance-shares-borgolimitwith) with a `LimitStore`: a limit whose count lives where every instance reads it - `limitpg` on Postgres, with its `borgo_limits` table, or a store of the app's own. `borgo.Limit` is unchanged. `Auth.LimitStore` puts the sign-in limit in the same store; unset, `LoginHandler` counts in the process as before.
 - [`borgo check`](testing.md#the-whole-site-borgo-check): the production build crawled for broken links, redirect chains, a missing canonical, hreflang or og tag and viewport, and, with Playwright in the app, opened at 360, 393 and 430 pixels for pages wider than the screen and refusals of the policy. Exit codes for CI: 0, 1, 2.
 
 [A design note](design/plugins.md) says how a package would add pages, api routes, migrations, jobs, admin screens and settings to an app; nothing of it is built.
