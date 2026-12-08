@@ -470,8 +470,6 @@ func matchPolicy(entries []policyEntry, pathname string) (*isrPolicy, bool) {
 
 var (
 	csrfFieldRe   = regexp.MustCompile(`<input\b[^>]*\bname="` + csrfFieldName + `"`)
-	nonceTagRe    = regexp.MustCompile(`(?i)<(?:script|style)\b[^>]*\snonce="`)
-	nonceAttrRe   = regexp.MustCompile(`<[^>]*\snonce="([^"]*)"`)
 	cspNonceRe    = regexp.MustCompile(`'nonce-([^']+)'`)
 	errUnstorable = errors.New("unstorable")
 )
@@ -481,13 +479,18 @@ var (
 // than this render is not ours to re-mint. Safe because the key was minted
 // during the render itself: content that wants to smuggle a nonce past the
 // swap would have to contain a value that did not exist when it was written.
+//
+// Every nonce attribute counts, read as the browser reads it - any case,
+// either quote or none, repeated on one tag: a pattern that knew only
+// nonce="..." let a NONCE='other' through, and the page was stored.
 func remintableNonce(h http.Header, html string) string {
 	m := cspNonceRe.FindStringSubmatch(h.Get("Content-Security-Policy"))
 	if m == nil {
 		return ""
 	}
-	for _, attr := range nonceAttrRe.FindAllStringSubmatch(html, -1) {
-		if attr[1] != m[1] {
+	values, _ := nonceValues(html)
+	for _, v := range values {
+		if v != m[1] {
 			return ""
 		}
 	}
@@ -528,7 +531,7 @@ func unstorable(status int, h http.Header, html string) string {
 	if csrfFieldRe.MatchString(html) {
 		residue = append(residue, "a <CsrfField /> token")
 	}
-	if nonceTagRe.MatchString(html) && remintableNonce(h, html) == "" {
+	if values, _ := nonceValues(html); len(values) > 0 && remintableNonce(h, html) == "" {
 		residue = append(residue, "a csp nonce")
 	}
 	if len(residue) > 0 {
@@ -571,6 +574,10 @@ type cachedPage struct {
 	headers  [][2]string
 	storedAt time.Time
 	tags     []string
+	// the hashes of its inline scripts, for a replay a cdn may keep: cdn.go
+	edgeOnce   sync.Once
+	edgeHashes string
+	edgeOK     bool
 }
 
 type pageCache struct {
@@ -1292,8 +1299,9 @@ func (i *isr) respond(w http.ResponseWriter, r *http.Request, entry *cachedPage,
 	h.Set(cacheStateHeader, state)
 	wantsGzip := pickEncoding(r.Header.Get("Accept-Encoding"), []string{"gzip"}) == "gzip"
 	var body []byte
+	fresh := ""
 	if entry.nonce != "" {
-		fresh := i.mint()
+		fresh = i.mint()
 		if csp := h.Get("Content-Security-Policy"); csp != "" {
 			h.Set("Content-Security-Policy", strings.ReplaceAll(csp, entry.nonce, fresh))
 		}
@@ -1327,6 +1335,13 @@ func (i *isr) respond(w http.ResponseWriter, r *http.Request, entry *cachedPage,
 	// took the gzip, because the response varies by what it asked
 	if entry.nonce != "" || entry.gz != nil {
 		varyAcceptEncoding(h)
+	}
+	// a cache further out may keep this answer: the front said so, and
+	// shareAtEdge still refuses what would cost the page its csp
+	// A stale answer is one visitor's while the next copy renders: kept by
+	// nobody further out
+	if e := edgeFrom(r); e != nil && state != "stale" {
+		shareAtEdge(h, entry, e.aged(i.now().Sub(entry.storedAt)), fresh)
 	}
 	h.Set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(entry.status)

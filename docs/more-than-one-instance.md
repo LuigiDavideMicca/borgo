@@ -13,7 +13,7 @@ A borgo instance is the pair `borgo start` supervises, the Go front and its rend
 | WebSocket topics, `borgo.Push` | the relay, in memory | `Push` reaches the sockets of its own instance — [FanOut and Deliver](#websocket-topics-fanout-and-deliver) |
 | `borgo.Subscribers`, `borgo.Disconnect`, the `__count` event | the same relay | each answers for the sockets of the instance it runs in |
 | `borgo.SSEHub` | memory | `Publish` reaches the streams of its own instance — [event streams](#event-streams) |
-| The page cache, `borgo.Revalidate` | memory, and the instance's own disk | one copy per instance, dropped per instance — [cached pages](#cached-pages) |
+| The page cache, `borgo.Revalidate` | memory, and the instance's own disk | one copy per instance, dropped per instance — [cached pages](#cached-pages); a CDN in front is purged from whichever instance revalidated ([behind a CDN](cdn.md#invalidation-out-to-the-cdn)) |
 | The sign-in limit, `borgo.Limit` | memory | counted per instance — [limits](#limits-counted-in-memory) |
 | `borgo.Uploads` | a directory on local disk | a file is on the instance that saved it — [uploads](#uploads) |
 | A map in your own code: a revocation cutoff, a rate limiter | memory | per instance, like borgo's own |

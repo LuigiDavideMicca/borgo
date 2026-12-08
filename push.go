@@ -141,6 +141,8 @@ func retiredPushEnv() error {
 // `export const revalidate`. The natural call site is the handler that just
 // wrote the data the page renders. An exact path drops the page and its
 // query variants; a trailing star drops the prefix: Revalidate("/blog/*").
+// Where a cdn keeps the page too (BORGO_CDN_PURGE_*, OnPurge), a purge of the
+// same path follows, sent after this returns.
 // In dev there is no cache and the call is a no-op, so application code
 // behaves the same in both modes; so is it in an api with no pages.
 func Revalidate(path string) error {
@@ -156,6 +158,21 @@ func Revalidate(path string) error {
 	if i := localIsr(); i != nil {
 		i.invalidatePath(path)
 	}
+	// and to the cdn, when one is told: after the local drop, never waited on
+	if p := revalidatePath(path); strings.HasSuffix(p, "*") {
+		emitPurge(purgeKindPrefix, strings.TrimSuffix(p, "*"))
+		// "/blog/*" drops /blog itself here (pathMatchesKey), and a prefix
+		// of /blog/ at the cdn does not: the page under the bare name is
+		// purged by its path
+		if base := strings.TrimSuffix(p, "/*"); base != p {
+			if base == "" {
+				base = "/"
+			}
+			emitPurge(purgeKindPath, base)
+		}
+	} else {
+		emitPurge(purgeKindPath, p)
+	}
 	return nil
 }
 
@@ -169,5 +186,6 @@ func RevalidateTag(tag string) error {
 	if i := localIsr(); i != nil {
 		i.invalidateTag(tag)
 	}
+	emitPurge(purgeKindTag, normalizeTag(tag))
 	return nil
 }

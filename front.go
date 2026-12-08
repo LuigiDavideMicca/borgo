@@ -276,6 +276,12 @@ type frontOptions struct {
 	devCh *devChannel
 	// BORGO_COUNTRY_HEADER and BORGO_GEOIP_DB; nil decides no country
 	country *countryConfig
+	// BORGO_CDN: a shared page says a cache further out may keep it
+	cdn bool
+	// BORGO_ASSET_ORIGIN, "" for the page's own
+	assetOrigin string
+	// the csp is borgo's own policy, not BORGO_CSP's
+	ownCSP bool
 }
 
 // front is the public handler: the api and the files in-process, the rest
@@ -299,6 +305,12 @@ type front struct {
 	guarded http.Handler
 	// the proxies whose X-Forwarded-Proto is believed, for the cache key
 	trusted []*net.IPNet
+	// api/middleware.go, asked whether it stands in front of a page a cdn
+	// would otherwise keep; nil when the app has none
+	app         *appMiddleware
+	cdn         bool
+	assetOrigin string
+	ownCSP      bool
 	// i18n.ts's rules when it chooses the language per request, else nil
 	languages func() *languageRules
 }
@@ -506,6 +518,15 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 				r = markBypass(r)
 			} else {
 				r = withScheme(r, f.trusted)
+				// whether a cache further out may keep what the cache
+				// answers: never where the app's middleware stands in front,
+				// since that cache would answer without running it. Nor
+				// the loader data of a client navigation, which the cache
+				// here shares too: a cdn that leaves the query out of its
+				// key - Bunny's default - would answer a visit with json
+				if f.cdn && !r.URL.Query().Has("__borgo") {
+					r = withEdge(r, edgeFor(policy, f.app != nil && f.app.covers(cleaned), languageVariesOnCookie(r), f.assetOrigin, f.ownCSP))
+				}
 				switch f.isr.handle(w, r, policy) {
 				case isrServed:
 					return
@@ -671,7 +692,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 		FlushInterval: -1,
 		ErrorHandler:  renderUnavailable,
 	}
-	f := &front{api: api, ws: opts.ws, devCh: opts.devCh, assets: opts.assets, isr: opts.isr, policies: policies, proxy: proxy, health: health, ready: readyz(probe.reachability), metrics: metricsEndpoint, dev: opts.dev, csrf: opts.csrf, trusted: opts.trusted}
+	f := &front{api: api, ws: opts.ws, devCh: opts.devCh, assets: opts.assets, isr: opts.isr, policies: policies, proxy: proxy, health: health, ready: readyz(probe.reachability), metrics: metricsEndpoint, dev: opts.dev, csrf: opts.csrf, trusted: opts.trusted, app: opts.app, cdn: opts.cdn, assetOrigin: opts.assetOrigin, ownCSP: opts.ownCSP}
 	// api/middleware.go in front of everything the front does not answer
 	// itself; middleware.go says why each position is where it is
 	f.guarded = withAppMiddleware(opts.app, http.HandlerFunc(f.serveGuarded))
