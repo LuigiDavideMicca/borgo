@@ -397,8 +397,13 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// the language, decided when asked for: by the app's middleware with
-	// borgo.Language, by the cache, by the hop that states it (language.go)
-	f.guarded.ServeHTTP(w, withLanguage(r, f.languages))
+	// borgo.Language, by the cache, by the hop that states it (language.go).
+	// Nothing to decide once the table is read and declares no rules, which
+	// is every app whose addresses carry their language: no memo is made
+	if f.languages != nil && (f.policies == nil || f.policies.current.Load() == nil || f.languages() != nil) {
+		r = withLanguage(r, f.languages)
+	}
+	f.guarded.ServeHTTP(w, r)
 }
 
 // routeOwns: a route beats an extension-less file of the same name (decided

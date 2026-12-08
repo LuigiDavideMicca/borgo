@@ -205,3 +205,34 @@ func TestTheInternalListenerBelievesTheRenderServiceOnly(t *testing.T) {
 		t.Error("SetLanguage replaced a stated language")
 	}
 }
+
+// an app whose addresses carry their language declares no rules: the front
+// decides nothing, states nothing, and a client's own header goes no further
+func TestATableWithoutRulesDecidesNothing(t *testing.T) {
+	var said []string
+	app := &appMiddleware{wrap: func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			said = append(said, Language(SetLanguage(r, "it")))
+			next.ServeHTTP(w, r)
+		})
+	}}
+	var stated []string
+	renderer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == routesPath {
+			w.Header().Set(bootHeader, "1")
+			json.NewEncoder(w).Encode(map[string]any{"boot": 1, "routes": []map[string]any{{"pattern": "/en/about", "seconds": nil, "tags": []string{}}}})
+			return
+		}
+		stated = append(stated, r.Header.Get(languageHeader))
+		w.Write([]byte("<html></html>"))
+	}))
+	defer renderer.Close()
+	u, _ := url.Parse(renderer.URL)
+	front := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, app: app}, u, testInternalKey, 5*time.Second)
+	for range 2 {
+		getPage(front, "/en/about", "Accept-Language", "it", "Cookie", "borgo_lang=it", languageHeader, "it")
+	}
+	if strings.Join(said, ",") != "," || strings.Join(stated, ",") != "," {
+		t.Errorf("Language said %q, the render was told %q: want nothing at all", said, stated)
+	}
+}
