@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import { makeApiClient } from "./api";
 import { buildAssets, readBuildImages, reportBuildFailure } from "./build";
 import { registerImageImports } from "./images-build";
+import { installContent } from "./content-runtime";
 import { banner, c, fmtMs, g } from "./colors";
 import { inHiddenDirectory, isHiddenAsset } from "./compress";
 import { CSRF_FIELD } from "./index";
@@ -466,6 +467,8 @@ export async function exportSite(): Promise<number> {
   }
 
   registerImageImports(readBuildImages);
+  // content.ts's entries, read from what the build wrote when a loader first asks
+  installContent();
   const manifest = pathToFileURL(join(process.cwd(), ".borgo/routes.gen.tsx")).href;
   const { routes, notFound, pageMiddleware, redirects, i18n, sitemap, robots, feeds } = (await import(manifest)) as {
     routes: Route[];

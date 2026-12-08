@@ -27,6 +27,7 @@ import { checkFeedsShape, type Feeds } from "./feeds";
 import { contentHash, planFonts, readBuiltFonts, readFonts, writeFonts, type BuiltFonts } from "./fonts-build";
 import { imageImportPlugin, planImages, readBuiltImages, writeImages, type BuiltImages } from "./images-build";
 import { checkImagesConfig, type ImagesConfig } from "./images-config";
+import { buildContent, contentImages, readContentFolders } from "./content-run";
 import { localizeRoutes, type LocalizedRoute } from "./localized";
 import { compareRoutes, filePathToPattern, patternRefusal } from "./router";
 import { type AssetNames } from "./util";
@@ -380,7 +381,7 @@ export function caseOnlyMismatches(
 // build drops the stylesheet, exits 0 and the site ships unstyled
 export const CONVENTIONAL_PATHS = [
   "index.html", "style.scss", "style.css", "pages", "islands", "public", "images", "messages",
-  "env.ts", "middleware.ts", "i18n.ts", "redirects.ts", "fonts.ts", "images.ts", "sitemap.ts", "robots.ts", "feeds.ts",
+  "env.ts", "middleware.ts", "i18n.ts", "redirects.ts", "fonts.ts", "images.ts", "sitemap.ts", "robots.ts", "feeds.ts", "content.ts",
 ];
 
 export function miscasedConventions(
@@ -1689,7 +1690,11 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
   // read and measured before the bundle, written after it: a refused font fails the build early
   const fontDeclarations = await readFonts();
   const fontPlan = fontDeclarations ? await planFonts(fontDeclarations) : null;
-  const imagePlan = await planImages(process.cwd(), undefined, undefined, await readImagesConfig());
+  // content.ts's folders first: the images beside its Markdown are made with those of images/
+  const contentConfig = await readContentFolders();
+  const imagePlan = await planImages(process.cwd(), undefined, undefined, await readImagesConfig(), contentImages(contentConfig));
+  // before the bundle too: a broken link or a refused frontmatter fails the build early
+  const contentFiles = contentConfig ? await buildContent(imagePlan?.extra ?? {}, outDir) : [];
 
   // read before the bundle, swept after it succeeds: swept first, one parse
   // error took the last good build with it
@@ -1774,8 +1779,8 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
   const fontFiles = fontPlan ? await writeFonts(fontPlan, outDir) : [];
   const imageFiles = imagePlan ? writeImages(imagePlan, outDir) : [];
   // the stylesheet, the fonts and the images are not the bundler's: swept, recorded and vouched for alongside its output
-  const written = [...emitted, ...(stylesheet ? [stylesheet] : []), ...fontFiles, ...imageFiles];
-  const hashed = [...hashedOutputNames(result.outputs, outPath), ...fontFiles, ...imageFiles];
+  const written = [...emitted, ...(stylesheet ? [stylesheet] : []), ...fontFiles, ...imageFiles, ...contentFiles];
+  const hashed = [...hashedOutputNames(result.outputs, outPath), ...fontFiles, ...imageFiles, ...contentFiles];
   if (stylesheet && stylesheet !== "style.css") hashed.push(stylesheet);
   // entry-point artifacts only: splitting also emits a shared chunk named
   // client-<hash>.js, and a document sent to that one hydrates nothing

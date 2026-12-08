@@ -73,6 +73,9 @@ const ROOT_VALUES = [
   "defineFeeds",
   // 1.3: a page's social card, drawn from JSX
   "defineCard",
+  // 1.4: content.ts, Markdown collections rendered at build, and what loaders read of them
+  "defineContent",
+  "content",
 ].sort();
 
 const INTERNAL_VALUES = [

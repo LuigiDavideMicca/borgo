@@ -38,6 +38,7 @@ import type { Robots } from "./robots";
 import type { Feeds } from "./feeds";
 import { fontHeadHtml, withFontHead } from "./fonts-build";
 import { registerImageImports } from "./images-build";
+import { installContent } from "./content-runtime";
 import { i18nRuntime, pageLanguage, pagePayload, serverTranslator } from "./i18n-server";
 import { RENDER_ERRORED_HEADER, isrPolicyTable } from "./isr";
 import { overlayHtml } from "./overlay";
@@ -352,6 +353,8 @@ export async function serve({
   }
 
   registerImageImports(readBuildImages);
+  // content.ts's entries, read from what the build wrote when a loader first asks
+  installContent();
   const manifest = pathToFileURL(join(process.cwd(), ".borgo/routes.gen.tsx")).href;
   const { routes, notFound, serverError, pageMiddleware, i18n, redirects, sitemap, robots, feeds } = (await import(manifest)) as {
     routes: Route[];

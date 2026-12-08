@@ -41,6 +41,18 @@ export { defineRobots } from "./robots";
 export type { Robots, RobotsConfig, RobotsRule } from "./robots";
 export { defineFeeds } from "./feeds";
 export type { FeedAuthor, FeedContext, FeedDeclaration, FeedItem, Feeds, FeedsConfig } from "./feeds";
+export { content, defineContent } from "./content";
+export type {
+  CollectionConfig,
+  CollectionsOf,
+  Content,
+  ContentConfig,
+  ContentEntry,
+  ContentQuery,
+  ContentUrlContext,
+  StandardSchemaV1,
+  TocEntry,
+} from "./content";
 export { defineFont } from "./fonts";
 export type { FallbackFont, Font, FontDeclaration, FontDisplay, FontSource, FontStyle } from "./fonts";
 export { defineCard } from "./card";
@@ -51,6 +63,11 @@ export type { Env, EnvSchema, EnvSpec, EnvType } from "./env";
 
 // filled in by the generated .borgo/api-types.d.ts through declaration merging
 export interface ApiRoutes {}
+
+// content.ts's collections, name -> the data of an entry: filled in by the app
+// through declaration merging, beside defineContent -
+//   declare module "borgo-framework" { interface ContentCollections extends CollectionsOf<typeof content> {} }
+export interface ContentCollections {}
 
 export const redirect = (to: string, status = 303) =>
   new Response(null, { status, headers: { Location: to } });
