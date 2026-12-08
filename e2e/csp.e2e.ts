@@ -1,23 +1,10 @@
-import { createServer, type Server } from "node:http";
 import { expect, test } from "@playwright/test";
 
-// examples/tasks/pages/booking.tsx frames a widget of another origin, served
-// here, and adds that origin to the frame-src of its own documents alone
+// examples/tasks/pages/booking.tsx frames a widget of another origin and adds
+// that origin to the frame-src of its own documents alone. The origin never
+// answers: what is asked is whether the browser's policy lets it be tried
 
-const WIDGET = "http://127.0.0.1:3932";
-let widget: Server;
-
-test.beforeAll(async () => {
-  widget = createServer((req, res) => {
-    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-    res.end('<!doctype html><html><body><p id="widget">pick a time</p></body></html>');
-  });
-  await new Promise<void>((resolve) => widget.listen(3932, "127.0.0.1", resolve));
-});
-
-test.afterAll(async () => {
-  await new Promise((resolve) => widget.close(resolve));
-});
+const WIDGET = "https://booking.example";
 
 // a frame the policy refused, as the page itself saw it
 const frameRefused = (src: string) =>
@@ -26,7 +13,7 @@ const frameRefused = (src: string) =>
     const frame = document.createElement("iframe");
     frame.src = src;
     document.body.append(frame);
-    setTimeout(() => resolve("loaded"), 3000);
+    setTimeout(() => resolve("not refused"), 3000);
   });
 
 test("the page that adds the origin frames it, under its own policy", async ({ page }) => {
@@ -34,7 +21,7 @@ test("the page that adds the origin frames it, under its own policy", async ({ p
   const csp = res!.headers()["content-security-policy"]!;
   expect(csp).toContain(`frame-src 'self' ${WIDGET}`);
   expect(csp).toMatch(/script-src 'self' 'nonce-[^']+'/);
-  await expect(page.frameLocator("iframe[title=booking]").locator("#widget")).toHaveText("pick a time");
+  expect(await page.evaluate(frameRefused, `${WIDGET}/widget`)).toBe("not refused");
 });
 
 test("every other page still refuses it", async ({ page }) => {
@@ -62,8 +49,9 @@ test("a client navigation into the page, and out of it, is a load of the whole d
   await link("/booking", "in");
   await page.locator("a.in").click();
   await expect(page).toHaveURL(/\/booking$/);
-  await expect(page.frameLocator("iframe[title=booking]").locator("#widget")).toHaveText("pick a time");
+  await expect(page.locator("iframe[title=booking]")).toBeAttached();
   expect(await kept()).toBe(false);
+  expect(await page.evaluate(frameRefused, `${WIDGET}/widget`)).toBe("not refused");
 
   await link("/", "out");
   await page.locator("a.out").click();

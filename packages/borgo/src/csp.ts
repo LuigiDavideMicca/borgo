@@ -49,7 +49,13 @@ const HOSTNAME = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-
 const HASH = /^'sha(256|384|512)-[A-Za-z0-9+/]+={0,2}'$/;
 
 // why a source is refused for a directive, or null when it is one a page may add
-export function cspSourceRefusal(directive: CspDirective, source: string): string | null {
+// loopback: under borgo dev, where a widget on another local port is how an
+// embed is tried; never in a build, where it names the visitor's own machine
+export function cspSourceRefusal(directive: CspDirective, source: string, loopbackAllowed = true): string | null {
+  // a header carries visible ascii and spaces between sources, nothing else:
+  // anything past that makes Headers.set throw, and every render of the page
+  // a 500
+  if (/[^\x21-\x7e]/.test(source)) return "a source is visible ascii alone - no space, no control character, an idn in its xn-- form";
   if (source === "'self'") return null;
   if (source === "'none'") return "'none' is written alone, as the whole list: it says the page allows nothing there";
   if (HASH.test(source)) {
@@ -72,6 +78,7 @@ export function cspSourceRefusal(directive: CspDirective, source: string): strin
   if (port && Number(port[1]) > 65535) return `${port[1]} is not a port`;
   if (path.includes("..") || /%2e|%2f/i.test(path)) return "the path of an origin has no dot segment or encoded slash";
   const loopback = LOOPBACK.test(host);
+  if (loopback && !loopbackAllowed) return `${host} is the visitor's own machine: a source of borgo dev, refused in a build`;
   if (!loopback && !HOSTNAME.test(host)) return `${host} is not a host name a browser compares - write an idn in its xn-- form, and an ip address only for loopback`;
   switch (scheme) {
     case "https":
@@ -88,7 +95,7 @@ export function cspSourceRefusal(directive: CspDirective, source: string): strin
 }
 
 // one declaration, on its own: what defineCsp and the boot both ask
-export function checkCsp(value: unknown, at = "defineCsp"): Csp {
+export function checkCsp(value: unknown, at = "defineCsp", { dev = true }: { dev?: boolean } = {}): Csp {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error(`${at}: pass an object of directives, { "frame-src": ["https://app.cal.com"] }`);
   }
@@ -110,7 +117,7 @@ export function checkCsp(value: unknown, at = "defineCsp"): Csp {
     if (sources.length > 1 && sources.includes("'none'")) throw new Error(`${at}: ${d}: 'none' is written alone, as the whole list`);
     if (sources.length === 1 && sources[0] === "'none'") continue;
     for (const source of sources as string[]) {
-      const why = cspSourceRefusal(d, source);
+      const why = cspSourceRefusal(d, source, dev);
       if (why) throw new Error(`${at}: ${d}: ${JSON.stringify(source)} - ${why}`);
     }
   }
@@ -202,17 +209,29 @@ type CspCarrier = { csp?: unknown };
 // per route at boot, so a mistake refuses the boot naming the file, and kept
 const routeCspMemo = new WeakMap<object, { csp: Csp; key: string }>();
 
-export function routeCsp(route: { file: string; module: unknown; layouts: readonly unknown[] }): { csp: Csp; key: string } {
+export function routeCsp(
+  route: { file: string; module: unknown; layouts: readonly unknown[] },
+  { dev = false, policy }: { dev?: boolean; policy?: string } = {},
+): { csp: Csp; key: string } {
   const held = routeCspMemo.get(route);
   if (held) return held;
   const list = route.layouts.map((layout) => {
     const value = (layout as CspCarrier | undefined)?.csp;
-    return value === undefined ? undefined : checkCsp(value, `the _layout.tsx above pages/${route.file}: csp`);
+    return value === undefined ? undefined : checkCsp(value, `the _layout.tsx above pages/${route.file}: csp`, { dev });
   });
   const own = (route.module as CspCarrier).csp;
-  list.push(own === undefined ? undefined : checkCsp(own, `pages/${route.file}: csp`));
+  list.push(own === undefined ? undefined : checkCsp(own, `pages/${route.file}: csp`, { dev }));
   const csp = mergeCsp(list);
   const found = { csp, key: cspKey(csp) };
+  // the policy as a response will carry it, asked of Headers itself: one it
+  // refuses would answer every render of the page with a 500
+  if (policy !== undefined && found.key) {
+    try {
+      new Headers().set("Content-Security-Policy", withCsp(policy, csp));
+    } catch {
+      throw new Error(`pages/${route.file}: csp makes a policy no response can carry`);
+    }
+  }
   routeCspMemo.set(route, found);
   return found;
 }

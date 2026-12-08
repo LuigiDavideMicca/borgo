@@ -33,7 +33,8 @@ describe("what a page may add", () => {
     [{ "frame-src": ["https://*.cal.com"] }, "a wildcard"],
     [{ "frame-src": ["http://app.cal.com"] }, "clear text"],
     [{ "frame-src": ["app.cal.com"] }, "an origin such as"],
-    [{ "frame-src": ["https://app.cal.com; img-src https://x.example"] }, "no space, quote, comma or semicolon"],
+    [{ "frame-src": ["https://app.cal.com; img-src https://x.example"] }, "visible ascii alone"],
+    [{ "frame-src": ["https://app.cal.com;img-src"] }, "no space, quote, comma or semicolon"],
     [{ "frame-src": ["https://user@app.cal.com"] }, "no user"],
     [{ "frame-src": ["https://10.0.0.1"] }, "an ip address only for loopback"],
     [{ "frame-src": ["https://app.cal.com/../x"] }, "dot segment"],
@@ -50,6 +51,30 @@ describe("what a page may add", () => {
   ] as [unknown, string][])("refuses %j", (csp, why) => {
     expect(() => checkCsp(csp, "pages/contact.tsx: csp")).toThrow(why);
     expect(() => checkCsp(csp, "pages/contact.tsx: csp")).toThrow("pages/contact.tsx: csp");
+  });
+
+  test("loopback is a source of borgo dev, refused in a build and at a production boot", () => {
+    for (const source of ["http://127.0.0.1:3931", "http://localhost:8080", "ws://[::1]:5173"]) {
+      const csp = { [source.startsWith("ws") ? "connect-src" : "frame-src"]: [source] };
+      expect(checkCsp(csp, "x", { dev: true })).toEqual(csp);
+      expect(() => checkCsp(csp, "pages/x.tsx: csp", { dev: false })).toThrow("refused in a build");
+    }
+    const route = { file: "x.tsx", module: { csp: { "frame-src": ["http://localhost:3931"] } }, layouts: [] };
+    expect(() => routeCsp(route)).toThrow("pages/x.tsx: csp: frame-src");
+  });
+
+  test.each(["https://app.cal.com\u00a0", "https://caf\u00e9.example", "https://app.cal.com\u0000", "https://a\u2028b.example"])(
+    "a source outside visible ascii is refused: %s",
+    (source) => {
+      expect(() => checkCsp({ "frame-src": [source] })).toThrow("visible ascii alone");
+    },
+  );
+
+  test("the boot asks Headers about the policy a page makes", () => {
+    const route = { file: "y.tsx", module: { csp: { "frame-src": ["https://app.cal.com"] } }, layouts: [] };
+    expect(routeCsp(route, { policy: CSP_DEFAULT + " 'nonce-probe'" }).key).toBe("frame-src https://app.cal.com");
+    const bad = { file: "z.tsx", module: { csp: { "frame-src": ["https://app.cal.com"] } }, layouts: [] };
+    expect(() => routeCsp(bad, { policy: "default-src 'self' x\u0000y" })).toThrow("pages/z.tsx: csp makes a policy no response can carry");
   });
 
   test("not an object", () => {
@@ -103,6 +128,7 @@ describe("the policy a document gets", () => {
 
   test("a route's additions are its layouts' and its own, checked with the file named", () => {
     const route = (module: unknown, layouts: unknown[] = []) => ({ file: "contact.tsx", module, layouts }) as never;
+    // dev: a loopback source is tried there
     expect(routeCsp(route({ csp: { "frame-src": ["https://app.cal.com"] } }, [{ csp: { "img-src": ["https://i.example"] } }])).key).toBe(
       "frame-src https://app.cal.com; img-src https://i.example",
     );

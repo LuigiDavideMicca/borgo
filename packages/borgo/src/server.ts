@@ -419,7 +419,7 @@ export async function serve({
   if (cards.any && !rendererPaths(process.cwd())) throw new Error(`borgo: ${RENDERER_MISSING}`);
   // each page's additions to the policy, with its layouts': a mistake
   // refuses the boot naming the file, before a port is bound
-  for (const route of [...routes, notFound, serverError]) if (route) routeCsp(route);
+  for (const route of [...routes, notFound, serverError]) if (route) routeCsp(route, { dev, policy: switches.security?.policyFor?.("probe") });
   const cardContext = (language: { lang: string; alternates?: Record<string, string> } | null) => ({
     ...(language ? { lang: language.lang, ...(language.alternates ? { alternates: language.alternates } : {}) } : {}),
     t: language && translatorFor ? translatorFor(language.lang) : createTranslator(language?.lang ?? "en", {}),
