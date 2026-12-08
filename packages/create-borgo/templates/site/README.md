@@ -31,7 +31,7 @@ There is no `export`: the pages are cached by the server, which a folder of stat
 
 ## Deploy
 
-`docker compose up -d` builds the `Dockerfile` (a small `oven/bun:slim` runtime and a static Go binary) and serves the site on port 3000. It needs one thing, `BORGO_ORIGIN` in the `.env` beside the compose file: copy `.env.example`, and put the site's address in it. No volume and no secret: a site keeps nothing.
+`docker compose up -d` builds the `Dockerfile` (a small `oven/bun:slim` runtime and a static Go binary) and serves the site on port 3000 of this machine's loopback, for the reverse proxy in front (`deploy/Caddyfile`) to reach: TLS, the access log and the visitor's address are the proxy's, so nothing else reaches the site directly. It needs one thing, `BORGO_ORIGIN` in the `.env` beside the compose file: copy `.env.example`, and put the site's address in it. The image installs what `bun.lock` names, so commit it. No volume and no secret: a site keeps nothing.
 
 `deploy/Caddyfile` is the block for a Caddy in front: https with a certificate Caddy renews itself, an access log cut down to what counts visits without following anyone, and the line that turns the visit counter on.
 

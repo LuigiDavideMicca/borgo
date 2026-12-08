@@ -7,8 +7,10 @@ FROM golang:1.27 AS build
 COPY --from=oven/bun:1.4 /usr/local/bin/bun /usr/local/bin/bun
 WORKDIR /app
 
-COPY package.json bun.lock* ./
-RUN bun install
+# the versions the lockfile names, and no others: commit bun.lock, which
+# the first `bun install` writes. A build without it stops here
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile
 
 COPY go.mod go.sum* ./
 RUN go mod download
@@ -31,7 +33,7 @@ RUN mkdir /out \
       esac; \
     done \
  && rm -rf /out/.borgo/cache \
- && cd /out && bun install --production
+ && cd /out && bun install --production --frozen-lockfile
 
 FROM oven/bun:1.4-slim
 WORKDIR /app

@@ -86,3 +86,21 @@ test("templates/site/Dockerfile copies by exclusion and keeps nothing, and compo
   expect(ignore).toContain(".env");
   expect(ignore).toContain(".env.*");
 });
+
+// the site is reached through the proxy in front, which adds tls, cuts the
+// log down and writes the visitor's address from the peer: published on
+// every interface, a request straight to :3000 skipped all of it. And the
+// image installs what the lockfile names
+test("templates/site publishes on loopback only and installs from the lockfile", () => {
+  const compose = Bun.YAML.parse(read("packages", "create-borgo", "templates", "site", "docker-compose.yml")) as {
+    services: { app: { ports: string[] } };
+  };
+  expect(compose.services.app.ports).toEqual(["127.0.0.1:3000:3000"]);
+  const text = read("packages", "create-borgo", "templates", "site", "Dockerfile");
+  expect(text).toContain("RUN bun install --frozen-lockfile\n");
+  expect(text).toContain("bun install --production --frozen-lockfile");
+  const caddy = read("packages", "create-borgo", "templates", "site", "deploy", "Caddyfile");
+  for (const header of ["Cookie", "Authorization", "X-Forwarded-For", "Forwarded", "X-Real-IP", "CF-Connecting-IP", "True-Client-IP"]) {
+    expect(caddy, header).toContain(`request>headers>${header} delete`);
+  }
+});

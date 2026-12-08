@@ -31,6 +31,12 @@ example.com {
 				request>headers>Cookie delete
 				request>headers>Authorization delete
 				request>headers>X-Forwarded-For delete
+				# what a client may send claiming to be a proxy's word: this
+				# Caddy is the edge, so they are the client's own, and an address
+				request>headers>Forwarded delete
+				request>headers>X-Real-IP delete
+				request>headers>CF-Connecting-IP delete
+				request>headers>True-Client-IP delete
 				resp_headers>Set-Cookie delete
 				request>tls delete
 			}
