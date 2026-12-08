@@ -436,7 +436,7 @@ func TestAManualPageIsNotSharedWhereOneOfItsPurgesGoesNowhere(t *testing.T) {
 
 func TestAnEdgeWindowIsAYearAtMost(t *testing.T) {
 	for _, seconds := range []float64{1e300, 400 * 86400} {
-		e := edgeFor(&isrPolicy{seconds: seconds}, false, "", true)
+		e := edgeFor(&isrPolicy{seconds: seconds}, false, "", true, purgeReaches)
 		if e.seconds != maxEdgeSeconds || e.stale != maxEdgeSeconds {
 			t.Errorf("%g: %d %d", seconds, e.seconds, e.stale)
 		}

@@ -166,6 +166,23 @@ func acceptMirrors(key string, next http.Handler) http.Handler {
 
 // --- purges out to the mirrors ---------------------------------------------
 
+// mirrorPurgeReaches is purgeReaches for a page a mirror asked for: every
+// invalidation reaches the mirrors, and - with BORGO_CDN on, where a cdn may
+// sit in front of a mirror too - the cdn as well. Only then is a manual page
+// given to a mirror, which keeps it a day.
+func mirrorPurgeReaches(cdn, tagged bool) bool {
+	return mirrorsCovered.Load() && (!cdn || purgeReaches(tagged))
+}
+
+// mirrorPurgeGap is what an origin that takes mirrors is told at boot when
+// its invalidations do not reach them: "" when they do
+func mirrorPurgeGap(key string, cfg *purgeConfig, hook bool) string {
+	if key == "" || hook || (cfg != nil && len(cfg.mirrors) > 0) {
+		return ""
+	}
+	return "BORGO_MIRROR_KEY is set and BORGO_MIRRORS names no mirror: borgo.Revalidate and RevalidateTag do not reach the mirrors, which keep a page until its s-maxage, and a manual page is not given to them"
+}
+
 // mirrorPurgeBody is what a mirror is sent: the purge as OnPurge sees it
 type mirrorPurgeBody = Purge
 

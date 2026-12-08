@@ -84,6 +84,10 @@ type purgeKinds struct{ path, prefix, tag bool }
 
 var purgeCovered atomic.Pointer[purgeKinds]
 
+// mirrorsCovered: every invalidation reaches the mirrors, BORGO_MIRRORS or an
+// OnPurge that takes them all
+var mirrorsCovered atomic.Bool
+
 // purgeReaches says whether every way a page can be invalidated reaches the
 // cdn: its path, a prefix over it, and a tag when it has tags. Only then may
 // a cdn keep a page that only an invalidation drops - a manual page whose tag
@@ -387,7 +391,7 @@ var errRetry = errors.New("worth retrying")
 
 func (c *purgeConfig) send(ctx context.Context, p Purge) error {
 	requests := c.requests(p)
-	if len(requests) == 0 {
+	if len(requests) == 0 && len(c.mirrors) == 0 {
 		name := purgePathEnv
 		if p.Kind == purgeKindTag {
 			name = purgeTagEnv
@@ -589,10 +593,12 @@ func startPurges(ctx context.Context, cfg *purgeConfig) func() {
 			go q.run(qctx)
 		}
 		kinds = cfg.kinds()
+		mirrors := len(cfg.mirrors) > 0
 		// a kind no template sends is said once at boot (purgeGaps), not
-		// once per revalidation as a purge given up
+		// once per revalidation as a purge given up; every kind goes to the
+		// mirrors
 		sink = func(p Purge) {
-			if (p.Kind == purgeKindTag && kinds.tag) || (p.Kind == purgeKindPrefix && kinds.prefix) || (p.Kind == purgeKindPath && kinds.path) {
+			if mirrors || (p.Kind == purgeKindTag && kinds.tag) || (p.Kind == purgeKindPrefix && kinds.prefix) || (p.Kind == purgeKindPath && kinds.path) {
 				q.add(p)
 			}
 		}
@@ -602,9 +608,11 @@ func startPurges(ctx context.Context, cfg *purgeConfig) func() {
 	}
 	purgeSink.Store(&sink)
 	purgeCovered.Store(&kinds)
+	mirrorsCovered.Store(hook != nil || (cfg != nil && len(cfg.mirrors) > 0))
 	return func() {
 		purgeSink.Store(nil)
 		purgeCovered.Store(nil)
+		mirrorsCovered.Store(false)
 		activePurgeConfig.Store(nil)
 		stop()
 	}

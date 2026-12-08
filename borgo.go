@@ -782,6 +782,9 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 		if gaps := purgeGaps(purges, registeredPurgeHook() != nil); cdn && gaps != "" {
 			log.Print("borgo: BORGO_CDN: " + gaps)
 		}
+		if gap := mirrorPurgeGap(mirrorKey, purges, registeredPurgeHook() != nil); gap != "" {
+			log.Print("borgo: " + gap)
+		}
 	}
 	// the page cache, production only like the asset index: dev rebuilds
 	// under stable names and a cached page would fight the reload

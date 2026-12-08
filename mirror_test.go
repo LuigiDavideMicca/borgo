@@ -502,3 +502,35 @@ func TestEtagMatches(t *testing.T) {
 		}
 	}
 }
+
+func TestAManualPageIsGivenToAMirrorWherePurgesReachIt(t *testing.T) {
+	manual := &isrPolicy{manual: true, tags: []string{"posts"}}
+	forMirror := func(cdn bool) func(bool) bool {
+		return func(tagged bool) bool { return mirrorPurgeReaches(cdn, tagged) }
+	}
+	if edgeFor(manual, false, "", true, forMirror(false)) != nil {
+		t.Error("given to a mirror no purge reaches")
+	}
+	t.Setenv(mirrorKeyEnv, testMirrorKey)
+	t.Setenv(mirrorTargetsEnv, "https://mad.example.com")
+	cfg, err := purgeConfigFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer startPurges(t.Context(), cfg)()
+	if e := edgeFor(manual, false, "", true, forMirror(false)); e == nil || e.seconds != manualEdgeSeconds {
+		t.Errorf("not given to a mirror its purges reach: %+v", e)
+	}
+	if edgeFor(manual, false, "", true, forMirror(true)) != nil {
+		t.Error("with BORGO_CDN on and no template, given to a mirror a cdn may sit in front of")
+	}
+	if edgeFor(manual, false, "", true, purgeReaches) != nil {
+		t.Error("the cdn is told it is covered by the mirrors' purges")
+	}
+	if gap := mirrorPurgeGap(testMirrorKey, nil, false); !strings.Contains(gap, mirrorTargetsEnv) {
+		t.Errorf("gap %q", gap)
+	}
+	if mirrorPurgeGap(testMirrorKey, cfg, false) != "" || mirrorPurgeGap("", nil, false) != "" {
+		t.Error("a gap said where there is none")
+	}
+}

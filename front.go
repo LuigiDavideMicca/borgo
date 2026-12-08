@@ -519,7 +519,11 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 				// A mirror (mirror_link.go) is such a cache, told by the same
 				// decision whether BORGO_CDN is on or not
 				if (f.cdn || fromMirror(r) != nil) && !r.URL.Query().Has("__borgo") {
-					r = withEdge(r, edgeFor(policy, f.app != nil && f.app.covers(cleaned), f.assetOrigin, f.ownCSP))
+					reaches := purgeReaches
+					if fromMirror(r) != nil {
+						reaches = func(tagged bool) bool { return mirrorPurgeReaches(f.cdn, tagged) }
+					}
+					r = withEdge(r, edgeFor(policy, f.app != nil && f.app.covers(cleaned), f.assetOrigin, f.ownCSP, reaches))
 				}
 				switch f.isr.handle(w, r, policy) {
 				case isrServed:

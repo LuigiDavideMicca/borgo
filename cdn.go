@@ -156,13 +156,14 @@ const maxEdgeSeconds = 365 * 86400
 // cdns leave out of their key whatever Vary says; and a manual page while
 // some way of invalidating it - its path, a prefix, one of its tags - does
 // not reach the cdn.
-func edgeFor(policy *isrPolicy, guarded bool, assetOrigin string, ownCSP bool) *edgeShare {
+// reaches is purgeReaches for a cdn, and mirrorPurgeReaches for a mirror.
+func edgeFor(policy *isrPolicy, guarded bool, assetOrigin string, ownCSP bool, reaches func(tagged bool) bool) *edgeShare {
 	if policy == nil || guarded || len(policy.languages) > 1 {
 		return nil
 	}
 	e := &edgeShare{tags: policy.tags, assetOrigin: assetOrigin, ownCSP: ownCSP}
 	if policy.manual {
-		if !purgeReaches(len(policy.tags) > 0) {
+		if !reaches(len(policy.tags) > 0) {
 			return nil
 		}
 		e.seconds = manualEdgeSeconds
