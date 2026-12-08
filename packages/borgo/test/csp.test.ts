@@ -161,6 +161,18 @@ describe("renderPage writes the page's policy", () => {
     expect(await res.text()).toContain(';window.__BORGO_CSP__="frame-src https://app.cal.com"');
   });
 
+  test("a page with client entries and sources of its own: each entry under the document's nonce, the policy naming it", async () => {
+    const withEntries: RenderPageOptions = {
+      ...opts(),
+      entryTags: (_route, nonceAttr) => `<script type="module" src="/assets/widgets-abc.js"${nonceAttr}></script>`,
+    };
+    const res = await renderPage(req(), route({ csp: cal, scripts: ["widgets"] }), {}, 200, withEntries);
+    const policy = res.headers.get("Content-Security-Policy")!;
+    expect(policy).toContain("script-src 'self' 'nonce-n0nce'");
+    expect(policy).toEndWith("; frame-src 'self' https://app.cal.com");
+    expect(await res.text()).toContain('<script type="module" src="/assets/widgets-abc.js" nonce="n0nce"></script>');
+  });
+
   test("a page that adds nothing is served as before, byte for byte", async () => {
     const res = await renderPage(req(), route(), {}, 200, opts());
     expect(res.headers.get("Content-Security-Policy")).toBe(CSP_DEFAULT + " 'nonce-n0nce'");
