@@ -220,6 +220,8 @@ const GO_IMPORTS = `import (
 
 	"github.com/LuigiDavideMicca/borgo"
 	"github.com/LuigiDavideMicca/borgo/jobs"
+	"github.com/LuigiDavideMicca/borgo/limitpg"
+	"github.com/LuigiDavideMicca/borgo/oidc"
 )
 
 var (
@@ -249,6 +251,8 @@ var (
 	_ = time.Now
 	_ = borgo.Serve
 	_ = jobs.New
+	_ = limitpg.New
+	_ = oidc.Challenge
 )
 `;
 

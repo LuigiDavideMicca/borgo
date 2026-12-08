@@ -428,7 +428,7 @@ func charge(w http.ResponseWriter, r *http.Request) {
 
 Two switches, both off unless set:
 
-- **`BORGO_ACCESS_LOG=1`** writes one record per request when it ends: `request_id`, `method`, `path`, `route` (the pattern the metrics use), `kind` (what the request was, below), `status`, `bytes`, `duration_ms` and `client` (what `borgo.ClientIP` reads), `country` (what [`borgo.Country`](middleware-and-authorization.md#the-visitors-country) decided, when `BORGO_COUNTRY_HEADER` or `BORGO_GEOIP_DB` is set), and for an answer of [`redirects.ts`](pages-and-routing.md#redirects) `redirect`, the `to` of the entry as the file writes it. Never the query, and the path as the app's routes name it, so that a token in either stays out of the log: a request for `/invite/8f3a…` is written `/invite/[token]`, one for `/api/files/42` is written `/api/files/[id]`, whatever answered it — the page, a `405`, a redirect to the canonical spelling, a refusal of `api/middleware.go`. A file of `public/` is written as it was asked for. An address no route names keeps its first segment only, `/wp-admin/[...]`, because the rest is something a client typed and nothing the app gave out; while the render service has not yet handed the front its table of pages, an address outside `/api` is written `/[...]`.
+- **`BORGO_ACCESS_LOG=1`** writes one record per request when it ends: `request_id`, `trace_id` (since 1.4, [below](#traces-and-server-timing)), `method`, `path`, `route` (the pattern the metrics use), `kind` (what the request was, below), `status`, `bytes`, `duration_ms` and `client` (what `borgo.ClientIP` reads), `country` (what [`borgo.Country`](middleware-and-authorization.md#the-visitors-country) decided, when `BORGO_COUNTRY_HEADER` or `BORGO_GEOIP_DB` is set), and for an answer of [`redirects.ts`](pages-and-routing.md#redirects) `redirect`, the `to` of the entry as the file writes it. Never the query, and the path as the app's routes name it, so that a token in either stays out of the log: a request for `/invite/8f3a…` is written `/invite/[token]`, one for `/api/files/42` is written `/api/files/[id]`, whatever answered it — the page, a `405`, a redirect to the canonical spelling, a refusal of `api/middleware.go`. A file of `public/` is written as it was asked for. An address no route names keeps its first segment only, `/wp-admin/[...]`, because the rest is something a client typed and nothing the app gave out; while the render service has not yet handed the front its table of pages, an address outside `/api` is written `/[...]`.
 
   `kind` is one of eleven names, decided by the shape of the request and by what answered it, never by anything personal:
 
@@ -460,6 +460,39 @@ func init() {
 	})
 }
 ```
+
+### Traces and Server-Timing
+
+New in 1.4. Every request on the public port is part of a [W3C trace](https://www.w3.org/TR/trace-context/), whether or not anything collects it:
+
+- **The trace is the proxy's, or a new one.** A `traceparent` from a peer in `BORGO_TRUSTED_PROXIES` - a load balancer, a CDN, a gateway that traces - is believed, and its `tracestate` passed on; from anybody else both are replaced, as an `X-Request-Id` is, since a caller who chooses the trace id can join another request's trace. A `traceparent` that is not one by the standard's rules starts a new trace.
+- **The front is a span of it**, named by the route as the metrics name it (`GET /posts/[slug]`, `GET /api/tasks/{id}`), never by the address. **The hop to the render service is another**, whose id the render service passes on: each api call a loader or an action makes arrives on the internal listener as a child of it, a span of its own. On the request your handler sees, the `Traceparent` and `Tracestate` headers are this hop's, so a client that copies them on carries the trace to the next service; `borgo.Traceparent(r)` is the same value, for a call you build yourself:
+
+```go
+func fetchRates(w http.ResponseWriter, r *http.Request) {
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, "https://rates.example/today", nil)
+	if err != nil {
+		borgo.Error(w, http.StatusInternalServerError, map[string]string{"error": "no request"})
+		return
+	}
+	// the rates service's span is a child of this request's
+	req.Header.Set("traceparent", borgo.Traceparent(r))
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		borgo.Log(r).Error("rates", "err", err)
+		borgo.Error(w, http.StatusBadGateway, map[string]string{"error": "no rates"})
+		return
+	}
+	defer res.Body.Close()
+	w.WriteHeader(http.StatusNoContent)
+}
+```
+
+- **The trace id is in the logs**: `trace_id` in every access-log record, on every record `borgo.Log(r)` writes, and `borgo.TraceID(r)` in a handler - the same 32 hex digits a collector files the trace under.
+
+**`BORGO_SERVER_TIMING`** puts a [`Server-Timing`](https://developer.mozilla.org/docs/Web/HTTP/Headers/Server-Timing) header on every response of the public port, which the browser's developer tools show beside the request: `front;dur=` the time in the go front until the headers went out, `render;dur=` the hop to the render service until its headers came back, `api;dur=` the api's part - the handler of an `/api` route, or the sum of the calls a page's loaders made - and `cache;desc=` the page cache's state (`hit`, `stale`, `miss`, `bypass`). On under `borgo dev`; off in production unless `BORGO_SERVER_TIMING=1`, since how long each part of a page took is something a visitor needs no more than a competitor does; `0` turns it off in dev too. The header is added as the response leaves and is never kept in the page cache.
+
+**OpenTelemetry.** `BORGO_OTEL_ENDPOINT` names an [OTLP/HTTP](https://opentelemetry.io/docs/specs/otlp/#otlphttp) collector's traces address - `http://otel-collector:4318/v1/traces` - and borgo sends it the spans above, in OTLP's JSON encoding, with the standard library alone: no SDK is added to the app. `BORGO_OTEL_HEADERS` (`Authorization=Bearer%20<token>`, comma separated, percent-decoded) goes with every export, and is never logged; `BORGO_OTEL_SERVICE` is the `service.name` (`borgo`); `BORGO_OTEL_SAMPLE`, a ratio from 0 to 1 (`1`), is how many new traces are recorded - a trace a believed proxy began keeps the decision its `traceparent` carries. Spans are sent in batches, every two seconds or 512 spans, from a queue of 4096; a full queue drops spans and a collector that is down loses them, each said in the log at most once a minute, and neither ever holds a request. The last batch is sent within the shutdown's grace. A span carries the method, the route, the path as the access log writes it, the status, the kind, the request id and the cache's state: never the query, a header or a body.
 
 ## A cap on requests in flight, and a time for a handler
 
@@ -511,6 +544,11 @@ These are borgo's own variables. Your application's variables get the same disci
 | `BORGO_METRICS_TOKEN` | unset | set, `/metrics` answers `Authorization: Bearer <token>` and `404`s every other request; unset, it answers a request that reached the port itself and `404`s one that came through a proxy — see [health and metrics](#health-and-metrics). Any value is a token: none is refused |
 | `BORGO_ACCESS_LOG` | unset | `1`/`true` writes one record per request on the public port, when it ends. A value that is not a boolean is refused at startup |
 | `BORGO_LOG_FORMAT` | `text` | `json` makes every line the Go process logs a JSON object on stderr. Anything but `json` or `text` is refused at startup: `invalid value "yaml" (want "json" or "text"; unset means text)` |
+| `BORGO_SERVER_TIMING` | on under `borgo dev`, off otherwise | `1`/`true` puts a `Server-Timing` header (`front`, `render`, `api`, `cache`) on every response of the public port; `0`/`false` keeps it off in dev too. A value that is not a boolean is refused at startup - see [traces and Server-Timing](#traces-and-server-timing) |
+| `BORGO_OTEL_ENDPOINT` | unset | an OTLP/HTTP collector's traces address, `http://collector:4318/v1/traces`, the spans of every sampled trace are sent to in OTLP JSON. An address that is not `http(s)://`, or carries credentials, is refused at startup |
+| `BORGO_OTEL_HEADERS` | unset | `name=value` pairs, comma separated and percent-decoded, sent with every export: the collector's token. Never logged; a pair without `=` is refused at startup |
+| `BORGO_OTEL_SERVICE` | `borgo` | the `service.name` the spans are filed under |
+| `BORGO_OTEL_SAMPLE` | `1` | the ratio of new traces recorded, from `0` to `1`; a trace a trusted proxy began keeps its own decision. Anything else is refused at startup |
 | `BORGO_HOST` | every interface | the IP address the public port listens on; `127.0.0.1` for this machine alone. A host name, or anything else that is not an IP address, is refused at startup |
 | `BORGO_CACHE_DIR` | `.borgo/cache/html` | where [cached pages](pages-and-routing.md#cached-pages) persist across restarts. The front owns the cache; swept at boot when the build changed |
 | `BORGO_ASSET_ORIGIN` | unset | an origin, `https://cdn.example.com`, the build's files are written under, for a CDN that pulls them from the app; read by both halves at startup, ignored by `borgo dev`, refused at startup if it is not an origin alone - see [behind a CDN](cdn.md#the-files-of-the-build) |
@@ -546,7 +584,7 @@ These are borgo's own variables. Your application's variables get the same disci
 | `BORGO_HASH_SLOTS` | `max(1, GOMAXPROCS/2)` | password hashes that may run at once. One costs ~140 ms of cpu, so the cap is what keeps a login flood from starving every other route. A value that is not a positive integer is refused at startup rather than ignored |
 | `NO_COLOR` | unset | disable ANSI colors in logs |
 
-Every timeout is a Go duration string now (`5s`, `2m`; `0` disables one) and a malformed value fails loudly at boot, naming the variable — `BORGO_SHUTDOWN_DELAY` and `BORGO_HANDLER_TIMEOUT` included: `borgo: BORGO_SHUTDOWN_DELAY: invalid duration "soon" (want e.g. "5s"; "0" disables)`. `BORGO_MAX_BODY` is the one plain number, in bytes, and it is refused the same way rather than replaced by the default — that changed in 0.21, and the direction matters because `0` means *no limit*. The booleans — `SESSION_SECURE`, `BORGO_CSRF`, `BORGO_METRICS`, `BORGO_ACCESS_LOG`, `BORGO_SECURITY_HEADERS`, `BORGO_NOINDEX`, `BORGO_WS_ALLOW_NO_ORIGIN` — share one grammar on both halves: `1`/`true` and `0`/`false` in Go's `strconv.ParseBool` spellings (`t`/`f`/`True` included); anything else is refused at boot naming the variable, and a control character such as the `\r` a Windows-authored `.env` carries is shown in the refusal rather than swallowed. `DB_PATH` in the samples above is the app's own variable, not the framework's.
+Every timeout is a Go duration string now (`5s`, `2m`; `0` disables one) and a malformed value fails loudly at boot, naming the variable — `BORGO_SHUTDOWN_DELAY` and `BORGO_HANDLER_TIMEOUT` included: `borgo: BORGO_SHUTDOWN_DELAY: invalid duration "soon" (want e.g. "5s"; "0" disables)`. `BORGO_MAX_BODY` is the one plain number, in bytes, and it is refused the same way rather than replaced by the default — that changed in 0.21, and the direction matters because `0` means *no limit*. The booleans — `SESSION_SECURE`, `BORGO_CSRF`, `BORGO_METRICS`, `BORGO_ACCESS_LOG`, `BORGO_SERVER_TIMING`, `BORGO_SECURITY_HEADERS`, `BORGO_NOINDEX`, `BORGO_WS_ALLOW_NO_ORIGIN` — share one grammar on both halves: `1`/`true` and `0`/`false` in Go's `strconv.ParseBool` spellings (`t`/`f`/`True` included); anything else is refused at boot naming the variable, and a control character such as the `\r` a Windows-authored `.env` carries is shown in the refusal rather than swallowed. `DB_PATH` in the samples above is the app's own variable, not the framework's.
 
 > **Where `BORGO_FRONT_READ_TIMEOUT` and `BORGO_API_TIMEOUT` went.** Both belonged to the Bun front server, which stopped answering the public port in 0.30. The first is `BORGO_READ_TIMEOUT`, in Go's grammar; the second has no successor, because `/api/*` no longer crosses a process boundary. Neither old name is honoured as an alias, and the collision that made the first one spell out `FRONT` — one environment reaching two halves that parsed the same name differently — cannot happen now that one half reads every deadline.
 

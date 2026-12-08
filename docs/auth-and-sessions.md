@@ -350,6 +350,64 @@ await apiFetch("/api/logout", { method: "POST" });
 
 A loader or an action calling `api("POST /api/logout")` needs nothing: that client calls the api's internal listener, and the header check guards the public port, not that listener. [Security](security.md#csrf-protection) has the exact scope, the mechanics and the environment overrides.
 
+## Signing in through a provider: borgo/oidc
+
+Package `github.com/LuigiDavideMicca/borgo/oidc`, new in 1.4, signs somebody in through an identity provider that speaks OpenID Connect - Google, Microsoft Entra, Okta, Keycloak, Authentik, an organisation's own - and onto borgo's session. It is the authorization code flow with PKCE, a state and a nonce per sign-in, and an id token whose signature, issuer, audience, time and nonce are all checked before a word of it is believed. Standard library only; it began as piazza's sign-in through a provider.
+
+```go
+type Member struct {
+	ID    string `json:"id"`
+	Email string `json:"email"`
+}
+
+// findOrCreate stands for the app's own: an account by the provider's
+// issuer and subject, or a new one
+func findOrCreate(ctx context.Context, issuer, subject, email string) (Member, error) {
+	return Member{ID: issuer + "|" + subject, Email: email}, nil
+}
+
+var sso = &oidc.Flow[Member]{
+	Provider: &oidc.Provider{
+		Issuer:       "https://accounts.example.com",
+		ClientID:     "borgo-app",
+		ClientSecret: "from the environment",
+		RedirectURL:  "https://app.example.com/api/sso/callback",
+	},
+	SignIn: func(ctx context.Context, r *http.Request, c oidc.Claims) (Member, error) {
+		if !c.EmailVerified {
+			return Member{}, errors.New("the provider has not verified this address")
+		}
+		return findOrCreate(ctx, c.Issuer, c.Subject, c.Email)
+	},
+	FailURL:       "/login",
+	PostLogoutURL: "https://app.example.com/",
+}
+
+func init() {
+	if err := sso.Provider.Usable(); err != nil {
+		log.Fatal(err)
+	}
+	borgo.Handle("GET /api/sso/start", sso.Start)
+	borgo.Handle("GET /api/sso/callback", sso.Callback)
+	borgo.Handle("POST /api/sso/logout", sso.Logout)
+}
+```
+
+A link to `/api/sso/start?next=/projects` sends the browser to the provider; it comes back to the callback, which exchanges the code, checks the token, asks `SignIn` who this is in the app, and sets the session to what it answers with `borgo.SetSession`, for `MaxAge` (seven days when unset). `GetSession[Member]` reads it from then on, [`CheckSession`](#revoking-sessions) can revoke it and `RenewSession` keep it alive, like a session a password made.
+
+- **Find an account by `Claims.Issuer` and `Claims.Subject`**, the provider's one stable name for a person. An address can change hands; `Claims.Email` names somebody only when `Claims.EmailVerified` is true, and is lower-cased. `Claims.Raw` holds every claim of the token - groups, a tenant - and `Claims.IDToken` the token itself, a credential to keep server-side or not at all.
+- **What is remembered between the two halves** - the state, the nonce, the PKCE verifier and `next` - is a cookie of the browser that began the sign-in, `borgo_oidc` (`Cookie` renames it), `HttpOnly`, `SameSite=Lax`, `Secure` when the callback is https, on the callback's path, for ten minutes, spent by the callback whatever happens. A link to the callback carrying somebody else's code signs nobody in: there is no cookie, or its state is another.
+- **`next` is a path of this site** or `Next` (`/` when unset): never `//host`, `/\host`, an absolute address or a control character.
+- **A failure** calls `Fail` when set; otherwise it is a `303` to `FailURL?error=<code>` - `unavailable` (the provider's discovery could not be read), `state`, `provider` (the provider sent `error=`, `access_denied` when the person said no), `token` (the id token was refused), `refused` (anything else: the token endpoint's refusal, `SignIn`'s error, the session's) - or, with neither set, a `400`. The error `Fail` is given is `ErrUnavailable`, `ErrState`, a `*ProviderError`, an error that `errors.Is` `ErrToken`, or the one that happened.
+- **The token**: RS256 or ES256 (P-256) as the key the token names allows, never what the token proposes instead - `none` and `HS256` are refused before a key is looked at. RSA keys under 2048 bits and EC points not on the curve are not keys. The issuer must be the provider's own, the audience must include `ClientID` (and `azp` must be `ClientID` when there are several), `exp` must be ahead and `iat` and `nbf` not, with a minute's leeway, the nonce must be this sign-in's, and `sub` must name somebody.
+- **Discovery and keys are cached.** `/.well-known/openid-configuration` is read once an hour, and its `issuer` must be the one configured, its doors https (or http on this machine). The keys are read once a day, and again when a token names a key nobody has seen - a provider that turns its keys is followed - but not more than once in ten seconds, so a token naming keys that do not exist cannot have the server ask the provider on every request.
+- **The client says who it is** with `client_secret_basic`, the standard's default, unless the provider lists only `client_secret_post`; with no `ClientSecret` it is a public client, its id in the form and PKCE alone.
+- **`Logout` ends the session** and, when `PostLogoutURL` is set and the provider has an `end_session_endpoint`, sends the browser there with `client_id` and `post_logout_redirect_uri`, so the provider signs it out too; otherwise to `LoggedOut` (`/`). Mount it on `POST`: a link that signs somebody out is one any page can make them follow, and on `POST` borgo's [CSRF check](#csrf-protection-for-actions-and-api-calls) stands in front of it.
+- **`Provider.Usable()`** says what is wrong with the settings: an issuer and a redirect address that are https, or http on this machine, a client id. Call it at boot and refuse to start, as above.
+- **Limit the two doors** like any route an anonymous browser can call: `borgo.Limit(30, time.Minute, nil)` around `Start` and `Callback` costs a person nothing.
+
+`Provider` is also usable without `Flow`, for an app that keeps the half-way state its own way: `AuthURL(ctx, state, nonce, verifier)`, `Exchange(ctx, code, verifier, nonce)`, `Verify(ctx, token, nonce, now)`, `EndSessionURL(ctx, idTokenHint, postLogout)` and `Challenge(verifier)`.
+
 ## What the framework protects, and what you still owe
 
 borgo gives you the mechanics. These remain your decisions, and none of them are hard — but nothing here will do them for you:
@@ -357,7 +415,7 @@ borgo gives you the mechanics. These remain your decisions, and none of them are
 - **Password policy.** Nothing enforces a minimum length or checks a breach list. `DefaultHasher()` makes a weak password expensive to crack, not safe.
 - **Lockout, and limits on anything but sign-in.** `LoginHandler` counts failures by address — ten a minute, `BORGO_LOGIN_ATTEMPTS` — and answers `429` past them, which slows one address guessing at any account. It does not count per account, on purpose: that is a way for anybody to lock somebody else out. A guesser with many addresses is a matter for your proxy or your own store — `OnEvent` is where such a store hears of each failure — and every other route is limited only if you say so: [`borgo.Limit`](security.md#rate-limiting-a-route-borgolimit) on the route, or the recipe in [rate limiting](middleware-and-authorization.md#rate-limiting).
 - **Registration abuse.** No email verification, no captcha, no duplicate-signup throttling. `RegisterHandler` answers `409` on a taken username, which is an existence oracle you accept in exchange for a usable signup form — mask it if your threat model cannot.
-- **Password reset, email change, 2FA, OAuth, SSO.** All absent by design. They are product decisions with wildly different answers per app, and each needs a channel (email, TOTP, an identity provider) that borgo has no business owning. [Recipes](recipes.md#password-reset-by-mail) has a reset built from the pieces that are here.
+- **Password reset, email change, 2FA.** Absent by design. They are product decisions with wildly different answers per app, and each needs a channel (email, TOTP) that borgo has no business owning. [Recipes](recipes.md#password-reset-by-mail) has a reset built from the pieces that are here. Signing in through an identity provider is [`borgo/oidc`](#signing-in-through-a-provider-borgooidc); who the person is in your app, and whether they may have an account, stays yours.
 - **Session revocation is a check you write.** Sessions are self-contained signed cookies, so borgo keeps no list to delete from: without [`CheckSession`](#revoking-sessions) a stolen cookie is valid until it expires. The check is where you choose what revocation costs — a map, a cache, a query. Replacing `SESSION_SECRET` still logs everyone out at once, unless the old key is listed in `SESSION_SECRET_PREVIOUS`, which is how a key is [rotated](deploy.md#rotating-the-session-key) without signing anyone out.
 
 The trade that buys: no session store, no lookup per request, and a server that can be restarted or replicated without anybody being logged out.
