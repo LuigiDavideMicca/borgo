@@ -761,6 +761,11 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	assets.crossOrigin = assetOrigin != ""
 	if !dev {
 		defer startPurges(ctx, purges)()
+		// once, at boot: an invalidation that does not reach the cdn would
+		// otherwise be a page that stays old there with nothing said
+		if gaps := purgeGaps(purges, registeredPurgeHook() != nil); cdn && gaps != "" {
+			log.Print("borgo: BORGO_CDN: " + gaps)
+		}
 	}
 	// the page cache, production only like the asset index: dev rebuilds
 	// under stable names and a cached page would fight the reload

@@ -146,25 +146,34 @@ func edgeFrom(r *http.Request) *edgeShare {
 // old page and not a year of it
 const manualEdgeSeconds = 86400
 
+// the longest s-maxage, and stale-while-revalidate, a cdn is told: a year
+const maxEdgeSeconds = 365 * 86400
+
 // edgeFor is the decision, or nil when the page is not to be kept outside
 // this process. Not kept: a page api/middleware.go stands in front of - its
 // guard runs here, and a cache further out would answer without it; a page
 // in more than one language - chosen by Accept-Language, which the common
 // cdns leave out of their key whatever Vary says; and a manual page while
-// nothing carries an invalidation out to the cdn.
+// some way of invalidating it - its path, a prefix, one of its tags - does
+// not reach the cdn.
 func edgeFor(policy *isrPolicy, guarded bool, assetOrigin string, ownCSP bool) *edgeShare {
 	if policy == nil || guarded || len(policy.languages) > 1 {
 		return nil
 	}
 	e := &edgeShare{tags: policy.tags, assetOrigin: assetOrigin, ownCSP: ownCSP}
 	if policy.manual {
-		if !purgeReaches() {
+		if !purgeReaches(len(policy.tags) > 0) {
 			return nil
 		}
 		e.seconds = manualEdgeSeconds
 		return e
 	}
-	e.seconds = int(math.Ceil(policy.seconds))
+	// a year at most, which is also what keeps a revalidate of 1e300 from
+	// overflowing the int it is written as
+	e.seconds = maxEdgeSeconds
+	if policy.seconds < maxEdgeSeconds {
+		e.seconds = int(math.Ceil(policy.seconds))
+	}
 	if e.seconds < 1 {
 		e.seconds = 1
 	}

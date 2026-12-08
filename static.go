@@ -278,11 +278,19 @@ type assetIndex struct {
 // allowCrossOrigin: a file of the build is the same bytes for whoever asks,
 // and holds nothing a page of another origin could not fetch anyway, so it
 // answers any origin, without credentials. Only under /assets, the build's
-// own directory: the rest of public/ stays the page origin's
+// own directory, and only the kinds a page loads from there in cors mode or
+// shows: a script, a stylesheet, a font, an image. Not a source map, not
+// precache.json, not whatever else lands in the directory
 func (ix *assetIndex) allowCrossOrigin(h http.Header, r *http.Request) {
-	if ix.crossOrigin && strings.HasPrefix(r.URL.Path, "/assets/") {
+	if ix.crossOrigin && strings.HasPrefix(r.URL.Path, "/assets/") && crossOriginAsset[strings.ToLower(path.Ext(r.URL.Path))] {
 		h.Set("Access-Control-Allow-Origin", "*")
 	}
+}
+
+var crossOriginAsset = map[string]bool{
+	".js": true, ".mjs": true, ".css": true,
+	".woff2": true, ".woff": true, ".ttf": true, ".otf": true,
+	".avif": true, ".webp": true, ".jpg": true, ".jpeg": true, ".png": true, ".gif": true, ".svg": true,
 }
 
 // newAssetIndex walks root once. Production only in substance: in dev the
