@@ -239,7 +239,8 @@ test("the recipe counts each page that came on screen, once", async () => {
       const [, path, , n] = row.split("\t");
       perPage[path] = (perPage[path] ?? 0) + Number(n);
     }
-    expect(perPage).toEqual({ "/": 2, "/slow": 4, "/hydration": 1, "/about": 1, "/contact": 1 });
+    // "/" three times: the trace test above loads it once more
+    expect(perPage).toEqual({ "/": 3, "/slow": 4, "/hydration": 1, "/about": 1, "/contact": 1 });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
