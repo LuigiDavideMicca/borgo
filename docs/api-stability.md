@@ -91,7 +91,7 @@ Not breaking:
 Breaking:
 
 - Changing the module specifier generated code imports from, without keeping the old one working.
-- Changing the exported names or types of `.borgo/routes.gen.tsx`, `.borgo/client-routes.gen.ts` or `.borgo/api-types.d.ts` — `routes`, `notFound`, `serverError`, the `ApiRoutes` and `WsEvents` augmentations.
+- Changing the exported names or types of `.borgo/routes.gen.tsx`, `.borgo/client-routes.gen.ts`, `.borgo/api-types.d.ts` or, since 1.4, `.borgo/page-routes.d.ts` — `routes`, `notFound`, `serverError`, the `ApiRoutes`, `WsEvents` and `PageRoutes` augmentations, and how a page's address is spelled as a key of `PageRoutes`.
 - Changing how a Go type maps to a TypeScript type, where the new mapping fails to compile against existing app code.
 - Changing the generated file *paths*, which apps commit, `.gitignore` and diff in CI.
 

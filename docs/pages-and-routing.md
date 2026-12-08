@@ -57,6 +57,34 @@ A catch-all is tried after every route without one, a less specific one included
 
 A catch-all at the top of the tree - `pages/[[...all]].tsx`, or `pages/[lang]/[...rest].tsx` - answers addresses that would otherwise be a 404 - but not a file of `public/`, which is served before any catch-all, so `public/.well-known/apple-app-site-association` is still the file. Return [`notFound()`](#a-loader-can-answer-instead-of-returning-props) for one it does not know: the visitor then gets `_404.tsx`, and `borgo export`, which renders `404.html` at an address no page should know, depends on it. A catch-all anywhere but the last segment fails the build; two files routing the same address are a warning, as they were.
 
+### Links to pages
+
+`href` puts the address of a page together from its route, as its file names it, and its params, and `tsc` checks both: a route no page has, a param missing or misspelt, a list where a catch-all takes one, are compile errors.
+
+```tsx
+import { href } from "borgo-framework";
+
+export default function Post({ slug, tags }: { slug: string; tags: string[] }) {
+  return (
+    <nav>
+      <a href={href("/blog/[slug]", { slug })}>Permalink</a>
+      <a href={href("/docs/[...slug]", { slug: ["guide", "install"] })}>Install</a>
+      <a href={href("/search", null, { query: { tag: tags }, hash: "results" })}>Related</a>
+    </nav>
+  );
+}
+```
+
+A `[name]` takes a string or a number, written as one percent-encoded segment; `[...name]` a list of one or more, one segment each; `[[...name]]` a list that may be empty or left out. The third argument adds the query, written by `URLSearchParams` with a list repeated and `null` and `undefined` left out, and the fragment. A value that can be no segment - empty, `.`, `..`, or holding a slash, which the front would refuse with a `400` - throws, naming the param. What runs is that string and nothing else: the check is the compiler's.
+
+The routes come from `.borgo/page-routes.d.ts`, which `borgo dev`, `borgo build` and `borgo export` write from `pages/`: one key per address the router answers, as the files name it - `"/"`, `"/blog/[slug]"`, `"/docs/[...slug]"`. A page of `pages/[lang]/` is listed once per language at the address [`i18n.ts`](i18n.md) gives it, `"/en/about"` and `"/it/chi-siamo"`, since that is the address a link has to name. Name the file in `tsconfig.json`, which skips the folders whose names start with a dot:
+
+```json no-check
+"include": ["**/*", ".borgo/api-types.d.ts", ".borgo/page-routes.d.ts"]
+```
+
+The templates do, and keep it out of `.gitignore` beside `api-types.d.ts`, so a clone that was never built checks its links too. Where the file is not in the program, `href` takes any string and any params, as it would in plain JavaScript: an app that has not named it compiles as before. In a site whose pages end in a slash - [`trailingSlash: "always"`](#the-trailing-slash) - `href` writes the address without it, and the runtime and the front spell it, as they do for any link.
+
 ## Redirects
 
 An address the app used to have - a route renamed, a section moved, a page that went elsewhere - is a line of `redirects.ts` at the app root. The go front answers it from the route table it already holds, behind `api/middleware.go` and before the page cache and the render service: a moved address costs one answer and no render.

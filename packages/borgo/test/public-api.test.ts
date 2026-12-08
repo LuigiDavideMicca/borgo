@@ -90,6 +90,9 @@ const ROOT_VALUES = [
   "useTheme",
   "setTheme",
   "ThemeToggle",
+  // 1.4: the address of a page, from its route and its params, checked by tsc
+  // against the .borgo/page-routes.d.ts the build writes
+  "href",
 ].sort();
 
 const INTERNAL_VALUES = [
