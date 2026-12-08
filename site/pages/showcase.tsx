@@ -1,3 +1,6 @@
+import { Image } from "borgo-framework";
+import piazzaShot from "@/images/showcase/piazza.png";
+import piazzaNight from "@/images/showcase/piazza-night.png";
 import { ISSUES, PIAZZA, PIAZZA_REPO, REPO, SOURCE_OF_SITE, seo } from "@/lib/site";
 
 const WORDS = "What is built with borgo: piazza, a self-hosted team chat in nine languages, this site, and the example app the framework's own tests run against.";
@@ -37,7 +40,7 @@ export default function Showcase() {
             <i />
             <b>piazza.luigimicca.com</b>
           </span>
-          <img src="/showcase/piazza.png" alt="A room in piazza: the village skyline above, rooms on the left, a conversation with reactions" width={1360} height={960} />
+          <Image src={piazzaShot} alt="A room in piazza: the village skyline above, rooms on the left, a conversation with reactions" sizes="(min-width: 901px) 38rem, 100vw" priority />
         </a>
         <div className="feature-text">
           <h2>piazza</h2>
@@ -72,7 +75,7 @@ export default function Showcase() {
             <i />
             <b>piazza.luigimicca.com</b>
           </span>
-          <img src="/showcase/piazza-night.png" alt="The same room after dark: the square keeps the visitor's hour" width={1360} height={960} loading="lazy" />
+          <Image src={piazzaNight} alt="The same room after dark: the square keeps the visitor's hour" sizes="(min-width: 901px) 38rem, 100vw" />
         </a>
         <div className="feature-text">
           <h2>The friction log</h2>

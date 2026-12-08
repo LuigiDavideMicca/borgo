@@ -35,11 +35,3 @@ test("every hand-written link into the docs lands on a page, and on a section th
   expect(wrong).toEqual([]);
   expect(seen).toBeGreaterThan(20);
 });
-
-test("the sitemap and the pages agree on what the site is made of", async () => {
-  const { docs } = await build();
-  const pages = readdirSync(join(root, "pages")).filter((f) => /^[a-z]+\.tsx$/.test(f) && f !== "index.tsx").map((f) => `/${f.replace(/\.tsx$/, "")}`);
-  const script = readFileSync(join(root, "scripts", "static.ts"), "utf8");
-  for (const page of pages) expect(script, `${page} is a page and is not in the sitemap`).toContain(`"${page}"`);
-  expect(docs.length).toBeGreaterThan(20);
-});

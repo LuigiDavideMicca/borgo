@@ -1,5 +1,6 @@
 import type { LoaderContext } from "borgo-framework";
-import { Island } from "borgo-framework";
+import { Image, Island } from "borgo-framework";
+import piazzaShot from "@/images/showcase/piazza.png";
 import { Scene } from "@/components/Scene";
 import { AUTHOR, AUTHOR_GITHUB, AUTHOR_SITE, CASE_STUDY, COMMAND, DESCRIPTION, PIAZZA, PIAZZA_REPO, REPO, SITE, SPONSOR, seo } from "@/lib/site";
 
@@ -65,6 +66,19 @@ const BOX: Array<{ title: string; say: string; href: string }> = [
   { title: "Tests that say what they are about", say: "borgotest for handlers in Go, and loaderContext and actionContext for loaders and actions in TypeScript.", href: "/docs/testing" },
   { title: "A second instance", say: "FanOut and Deliver put the realtime relay on a bus of your choosing, so Push reaches every instance.", href: "/docs/more-than-one-instance" },
   { title: "PWA plumbing", say: "A manifest and a service worker from one command, served with the headers they need.", href: "/docs/pwa" },
+];
+
+// what 1.3 added for a public site, each on the same server and fetching
+// nothing from another host
+const NEW: Array<{ title: string; say: string; href: string }> = [
+  { title: "A site in several languages", say: "A URL per language, next-intl message files used as-is, hreflang alternates in the head, and a check that every language has every key.", href: "/docs/i18n" },
+  { title: "Catch-all routes and redirects", say: "One page for a path of any depth, and a table of moved URLs the Go server answers before anything is rendered.", href: "/docs/pages-and-routing#catch-all-routes" },
+  { title: "The visitor's country", say: "From your CDN's header or a country database on the server, in Go, middleware and loaders. Nothing about the visitor leaves the server.", href: "/docs/middleware-and-authorization#the-visitors-country" },
+  { title: "Fonts the app serves", say: "One command downloads a family into the app. A fallback matched to its metrics keeps the page from shifting when the font loads.", href: "/docs/fonts" },
+  { title: "Images made at build time", say: "Every width in AVIF, WebP and the original, metadata stripped, and no image codec in the production container.", href: "/docs/images" },
+  { title: "Social cards", say: "The image a shared link displays, drawn from JSX with the page's own data, one per page and per language.", href: "/docs/social-cards" },
+  { title: "Sitemap, robots.txt and feeds", say: "Generated from your pages and data, with alternates for every language, on the origin you set.", href: "/docs/sitemaps-and-feeds" },
+  { title: "Background jobs", say: "A queue in your own Postgres: enqueued in the same transaction as the change, retried with backoff, shut down cleanly with the server.", href: "/docs/jobs" },
 ];
 
 const NOT: Array<{ title: string; say: string }> = [
@@ -296,7 +310,40 @@ export default function Home({ version, status, quickstart, greetGo, ssr, drift 
         </div>
       </section>
 
-      <section className="band tinted" aria-labelledby="start-h">
+      <section className="band tinted" aria-labelledby="new-h">
+        <div className="wrap">
+          <p className="eyebrow" data-reveal>
+            New in 1.3
+          </p>
+          <h2 id="new-h" data-reveal>
+            What a public site needs, from the same box.
+          </h2>
+          <p className="sub" data-reveal>
+            The pieces a site usually gets from its host. Each stays off until you add the file or the setting it reads. This site uses five of them: its fonts, its
+            images, the card shown when a link to it is shared, its sitemap and robots.txt, and a feed of releases.
+          </p>
+          <ul className="box">
+            {NEW.map((b) => (
+              <li key={b.title} data-reveal>
+                <a href={b.href}>
+                  <h3>{b.title}</h3>
+                  <p>{b.say}</p>
+                  <span className="go" aria-hidden="true">
+                    Read →
+                  </span>
+                </a>
+              </li>
+            ))}
+          </ul>
+          <p className="more" data-reveal>
+            <a href="https://github.com/LuigiDavideMicca/borgo/releases/tag/v1.3.0" rel="noopener">
+              The release notes, with everything else that changed →
+            </a>
+          </p>
+        </div>
+      </section>
+
+      <section className="band" aria-labelledby="start-h">
         <div className="wrap split even">
           <div>
             <p className="eyebrow" data-reveal>
@@ -310,11 +357,11 @@ export default function Home({ version, status, quickstart, greetGo, ssr, drift 
               <a href="https://bun.sh" rel="noopener">
                 Bun
               </a>{" "}
-              1.4 or later and{" "}
+              1.4.5 or later and{" "}
               <a href="https://go.dev" rel="noopener">
                 Go
               </a>{" "}
-              1.27 or later. Three templates: <code>base</code> is a tour of loaders, actions, islands and SSE; <code>minimal</code> is one page and one route;{" "}
+              1.27.4 or later. Three templates: <code>base</code> is a tour of loaders, actions, islands and SSE; <code>minimal</code> is one page and one route;{" "}
               <code>full</code> is notes on SQLite with auth, middleware, a cached page and typed WebSockets.
             </p>
             <p className="more" data-reveal>
@@ -340,7 +387,7 @@ export default function Home({ version, status, quickstart, greetGo, ssr, drift 
         </div>
       </section>
 
-      <section className="band" aria-labelledby="piazza-h">
+      <section className="band tinted" aria-labelledby="piazza-h">
         <div className="wrap split even">
           <a className="shot" href={PIAZZA} rel="noopener" data-reveal aria-label="piazza, running at piazza.luigimicca.com">
             <span className="shot-bar" aria-hidden="true">
@@ -349,7 +396,7 @@ export default function Home({ version, status, quickstart, greetGo, ssr, drift 
               <i />
               <b>piazza.luigimicca.com</b>
             </span>
-            <img src="/showcase/piazza.png" alt="A room in piazza: the village skyline above, rooms on the left, a conversation with reactions" width={1360} height={960} loading="lazy" />
+            <Image src={piazzaShot} alt="A room in piazza: the village skyline above, rooms on the left, a conversation with reactions" sizes="(min-width: 901px) 34rem, 100vw" />
           </a>
           <div>
             <p className="eyebrow" data-reveal>
@@ -377,7 +424,7 @@ export default function Home({ version, status, quickstart, greetGo, ssr, drift 
         </div>
       </section>
 
-      <section className="band tinted" aria-labelledby="bench-h">
+      <section className="band" aria-labelledby="bench-h">
         <div className="wrap split even">
           <div>
             <p className="eyebrow" data-reveal>
@@ -410,7 +457,7 @@ export default function Home({ version, status, quickstart, greetGo, ssr, drift 
         </div>
       </section>
 
-      <section className="band" aria-labelledby="not-h">
+      <section className="band tinted" aria-labelledby="not-h">
         <div className="wrap">
           <p className="eyebrow" data-reveal>
             Said plainly
@@ -435,7 +482,7 @@ export default function Home({ version, status, quickstart, greetGo, ssr, drift 
         </div>
       </section>
 
-      <section className="band tinted" aria-labelledby="sponsor-h" id="sponsor">
+      <section className="band" aria-labelledby="sponsor-h" id="sponsor">
         <div className="wrap split even">
           <div>
             <p className="eyebrow" data-reveal>

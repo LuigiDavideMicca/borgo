@@ -28,7 +28,8 @@ RUN bun run build
 # everything the render service reads at run time, which is the app's own
 # source. Chosen by what is left out, not by a list of what to take: a list
 # goes stale the day somebody adds a directory, the image still builds, and
-# the page that imports from it fails on its first request
+# the page that imports from it fails on its first request. The build's image
+# cache goes: its files are already in public/assets
 RUN mkdir /out \
  && for f in * .borgo; do \
       case "$f" in \
@@ -36,6 +37,7 @@ RUN mkdir /out \
         *) cp -r "$f" /out/ ;; \
       esac; \
     done \
+ && rm -rf /out/.borgo/cache \
  && cd /out && bun install --production --frozen-lockfile
 
 FROM oven/bun:1.4-slim

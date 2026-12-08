@@ -27,8 +27,10 @@ export const DESCRIPTION =
   "borgo is a self-hosted React framework: file-based pages rendered on Bun, API routes in Go, and types generated from the Go source. One box, no platform.";
 
 // what a page's head is made of, the same way on every page: its own title
-// and words, its canonical address, and the card a link to it unfolds into
-export function seo(path: string, title: string, description: string = DESCRIPTION, image = "/og.png"): Head {
+// and words, and its canonical address. The card a link to it unfolds into,
+// og:image and twitter:card, is drawn by borgo from the card of the page or of
+// the root layout (lib/card.tsx), which also writes those metas
+export function seo(path: string, title: string, description: string = DESCRIPTION): Head {
   const url = SITE + (path === "/" ? "/" : path);
   const full = title === "borgo" ? `borgo — ${TAGLINE}` : `${title} · borgo`;
   const meta: Array<Record<string, string>> = [
@@ -39,14 +41,8 @@ export function seo(path: string, title: string, description: string = DESCRIPTI
       { property: "og:title", content: full },
       { property: "og:description", content: description },
       { property: "og:url", content: url },
-      { property: "og:image", content: SITE + image },
-      { property: "og:image:width", content: "1200" },
-      { property: "og:image:height", content: "630" },
-      { property: "og:image:alt", content: "borgo: a small Italian village in a crest, and the words The React framework you host yourself" },
-      { name: "twitter:card", content: "summary_large_image" },
       { name: "twitter:title", content: full },
       { name: "twitter:description", content: description },
-      { name: "twitter:image", content: SITE + image },
   ];
   return { title: full, lang: "en", meta, links: [{ rel: "canonical", href: url }] };
 }

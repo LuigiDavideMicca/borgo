@@ -1,6 +1,9 @@
 import type { LayoutProps, LoaderContext } from "borgo-framework";
 import { Footer, Nav } from "@/components/Chrome";
 
+// the card of every page that draws none of its own: see lib/card.tsx
+export { layoutCard as card } from "@/lib/card";
+
 // the frame of every page: which version this is, and where the reader is
 export async function loader({ request }: LoaderContext) {
   const { version } = await import("@/content.gen");

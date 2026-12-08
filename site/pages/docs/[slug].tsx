@@ -1,5 +1,7 @@
 import type { Head, LoaderContext } from "borgo-framework";
-import { Island, notFound } from "borgo-framework";
+import { defineCard, Island, notFound } from "borgo-framework";
+import { serif } from "@/fonts";
+import { Card, clip } from "@/lib/card";
 import { AUTHOR, AUTHOR_SITE, REPO, SITE, seo } from "@/lib/site";
 
 export const hydrate = false;
@@ -26,6 +28,14 @@ export async function loader({ params }: LoaderContext) {
 type Props = Exclude<Awaited<ReturnType<typeof loader>>, Response>;
 
 export const head = ({ doc }: Props): Head => seo(`/docs/${doc.slug}`, doc.title, doc.description);
+
+// each page of the docs has its own card: its title, and what it covers
+export const card = defineCard<Props>({
+  render: ({ doc }) => <Card eyebrow={`borgo docs · ${doc.group}`} title={doc.title} sub={clip(doc.description)} />,
+  alt: ({ doc }) => `borgo docs: ${doc.title}`,
+  fonts: [serif],
+  revalidate: 86400,
+});
 
 export default function Doc({ doc, prev, next, groups }: Props) {
   const ld = {

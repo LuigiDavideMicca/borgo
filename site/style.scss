@@ -4,7 +4,9 @@
 // for the village in the hero.
 
 :root {
-  --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+  // Newsreader, served by the site itself from fonts.ts: the build sets
+  // --font-newsreader on :root, with a fallback face fitted to its metrics
+  --serif: var(--font-newsreader);
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
   --mono: ui-monospace, "Cascadia Code", "JetBrains Mono", Consolas, "SF Mono", Menlo, monospace;
 
@@ -2773,4 +2775,9 @@ a.verdict:hover {
   border: 1.5px dashed var(--terracotta);
   color: var(--accent);
   font: 400 1.6rem/1 var(--serif);
+}
+
+// <Image> wraps its <img> in a <picture>, which is inline unless told otherwise
+.shot picture {
+  display: block;
 }
