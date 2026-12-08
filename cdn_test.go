@@ -295,6 +295,34 @@ func TestScriptHashesReadTheTextAsTheParserDoes(t *testing.T) {
 	}
 }
 
+// the head clientEntryTags writes for a page with entries of client/ (the
+// stylesheet, a modulepreload and the module scripts, each nonced, on this
+// origin or on the asset origin): a src is allowed by where it comes from,
+// so the copy is shared with the inline scripts' hashes alone, and an entry
+// named from a third host is refused as any nonced src is
+func TestAPageWithClientEntriesIsSharedByItsInlineHashes(t *testing.T) {
+	const n = "rendernonce"
+	head := `<link rel="stylesheet" href="/assets/widgets-3.css">` +
+		`<link rel="modulepreload" href="https://cdn.example.com/assets/shared-9.js" nonce="` + n + `">` +
+		`<script type="module" src="https://cdn.example.com/assets/widgets-1.js" data-borgo-entry="widgets" nonce="` + n + `"></script>` +
+		`<script type="module" src="/assets/vue-2.js" data-borgo-entry="vue" nonce="` + n + `"></script>`
+	inline := `window.__PROPS__={}`
+	page := &cachedPage{nonce: n, body: []byte("<html><head>" + head + "</head><body><script nonce=\"" + n + "\">" + inline + "</script></body></html>")}
+	hashes, ok := page.scriptHashes("https://cdn.example.com")
+	if !ok {
+		t.Fatal("a page with client entries was refused at the edge")
+	}
+	sum := sha256.Sum256([]byte(inline))
+	if want := "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"; hashes != want {
+		t.Errorf("hashes %q, want %q", hashes, want)
+	}
+	// without the asset origin, an entry named from the cdn is another host
+	page = &cachedPage{nonce: n, body: []byte("<html><head>" + head + "</head></html>")}
+	if _, ok := page.scriptHashes(""); ok {
+		t.Error("an entry from a host that is neither this one nor the asset origin was shared")
+	}
+}
+
 func TestEdgeTagSpellsATagAsOne(t *testing.T) {
 	for in, want := range map[string]string{
 		"posts":        "posts",

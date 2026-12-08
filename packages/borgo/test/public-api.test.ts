@@ -77,6 +77,8 @@ const ROOT_VALUES = [
   "defineCsp",
   // 1.4: redirects.ts's hosts, the names the front moves to another origin
   "defineHosts",
+  // 1.4: client.config.ts, the plugins client/'s entries are bundled with
+  "defineClient",
   // 1.4: content.ts, Markdown collections rendered at build, and what loaders read of them
   "defineContent",
   "content",

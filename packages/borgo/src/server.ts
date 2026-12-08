@@ -13,12 +13,14 @@ import {
   compileCss,
   needsBuild,
   readAssetNames,
+  readBuildClientEntries,
   readBuildFonts,
   readBuildImages,
   readBuildOutputs,
   readModulePreloads,
   reportBuildFailure,
 } from "./build";
+import { checkRouteScripts, clientEntryTags, routeScripts } from "./client-entries";
 import { banner, c, fmtMs, g, statusColor } from "./colors";
 import {
   buildAssetIndex,
@@ -503,6 +505,10 @@ export async function serve({
   const shell = prepareShell(withFonts ?? source, dev, assetNames, switches.assetOrigin);
   // <Image> on this side writes the same urls the shell does
   setAssetOrigin(switches.assetOrigin);
+  // client/'s entries as this build wrote them, and every name a page or a
+  // layout asks for among them: a name nothing answers refuses the boot
+  const clientEntries = readBuildClientEntries();
+  checkRouteScripts([...routes, ...(notFound ? [notFound] : []), ...(serverError ? [serverError] : [])], clientEntries);
 
   // render mode: the public port is the go front's, this process binds
   // loopback and the api is the front's own loopback listener - written as
@@ -579,7 +585,7 @@ export async function serve({
       // hydrate = "visible" fetches its chunk when the page scrolls in, and
       // a preload would fetch it at once: the entry's only
       const own = route.module.hydrate === "visible" ? [] : (preloadRecord.pages[route.file] ?? []);
-      hrefs = [...new Set([...preloadRecord.entry, ...own])].map((name) => `/assets/${name}`);
+      hrefs = [...new Set([...preloadRecord.entry, ...own])].map((name) => `${switches.assetOrigin}/assets/${name}`);
       preloadsByFile.set(route.file, hrefs);
     }
     return hrefs;
@@ -605,6 +611,12 @@ export async function serve({
     runLoader,
     compose: composeElement,
     i18n: i18nFor,
+    // the build's files under /assets/, on this origin or on
+    // BORGO_ASSET_ORIGIN's (switches.assetOrigin is "" unset and in dev), as
+    // the shell's own entries are; a chunk an entry imports is named from
+    // /assets/ and resolves against the entry's own origin
+    entryTags: (route, nonceAttr, preloaded) =>
+      clientEntryTags(routeScripts(route), clientEntries, nonceAttr, `${switches.assetOrigin}/assets/`, preloaded),
     ...(themeFor ? { theme: themeFor } : {}),
     ...(cards.any
       ? {

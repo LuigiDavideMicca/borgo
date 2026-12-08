@@ -60,6 +60,8 @@ export type { FallbackFont, Font, FontCardSource, FontDeclaration, FontDisplay, 
 export { defineCsp } from "./csp";
 export type { Csp, CspDirective } from "./csp";
 export { defineCard } from "./card";
+export { defineClient } from "./client-config";
+export type { ClientConfig, ClientPlugin } from "./client-config";
 export { defineTheme } from "./theme";
 export type { Theme, ThemeConfig, ThemeSettings } from "./theme";
 import { THEME_COOKIE, THEME_MAX_AGE, THEME_PATH, colorScheme, isTheme, type Theme } from "./theme";

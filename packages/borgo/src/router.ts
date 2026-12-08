@@ -153,6 +153,9 @@ export type PageModule = {
   messages?: string[];
   // sources this page's documents add to the content security policy (csp.ts)
   csp?: Csp;
+  // the entries of client/ this page's document loads, by name: "widgets"
+  // for client/widgets.ts. Provisional (1.4)
+  scripts?: readonly string[];
 };
 
 // a layout is a frame around the pages below it, and a frame is often data:
@@ -165,6 +168,8 @@ export type LayoutModule = {
   loader?: (ctx: LoaderContext<any>) => Promise<Record<string, unknown> | Response>;
   // sources the documents of every page under it add to the policy
   csp?: Csp;
+  // the entries of client/ every page under this layout loads. Provisional (1.4)
+  scripts?: readonly string[];
 };
 
 // the props of a layout whose loader is L:

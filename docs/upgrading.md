@@ -112,6 +112,12 @@ A file the check cannot tell apart is served from memory until a restart: one re
 
 What to check: a log alert that matched the old boot line; the resident memory of an instance with many small files in `public/`, which now holds them; a deploy that changes files of `public/` in place under a running instance, which should restart it, as a deploy of a new build does.
 
+### A client/ folder and a client.config.ts at the root are read
+
+Each file directly inside `client/` is a [client entry](client-entries.md): `borgo build`, `borgo start` when it rebuilds, `borgo export` and `borgo dev` bundle it, and a page or a layout that exports `scripts` gets the entries it names in its head. Up to 1.3 a `client/` folder was the app's own business and nothing read it, nor a page's `scripts` export, nor `client.config.ts`.
+
+What to check: an app that already has a `client/` folder at its root - a second app, a folder of scripts bundled by hand - now has its files bundled, and a build that cannot compile one, or finds a name it cannot use, stops; move the folder, or rename it. A page or a layout that exports something called `scripts` for a purpose of its own now names entries with it, and the boot refuses a name `client/` does not hold. An app that bundled a widget into `public/` by hand and loaded it from `index.html` can move it to `client/` and name it in `scripts`: it is then hashed, under the nonce, rebuilt by `borgo dev`, and loaded only where a page asks for it. A `.jsx`, `.vue` or `.svelte` file anywhere, and any file of `client/`, now makes `borgo dev` rebuild.
+
 ### theme.ts is a file borgo reads
 
 A `theme.ts` at the root of the app is read by `borgo build` and `borgo dev` from 1.4 on, like `fonts.ts` and `i18n.ts`: an export named `theme` must be what [`defineTheme`](theme.md) returns, or the build stops naming the file. One without an export of that name is left alone. With it, every document carries `data-theme` and a `color-scheme` style on `<html>`, `POST /_theme` is answered ahead of the pages, and a cached page is kept in one copy per theme, its answers saying `Vary: Cookie`.
@@ -192,7 +198,7 @@ A page or a `_layout.tsx` that exports something named `card` - borgo did not re
 
 With one such page, `/og.png` and every address under `/og/` are the cards': the render service answers them ahead of the router, and the boot refuses a page, a file of `public/` or a redirect without `override` there. Drawing them needs `satori` and `@resvg/resvg-wasm` in the app's `dependencies`; without them the boot says so.
 
-What to check: `grep -rlE "export (const|function) card" pages/`. Without a card nothing changes: no address is taken and no meta is written.
+What to check: `grep -rlE "export (const|function) card\b" pages/`. Without a card nothing changes: no address is taken and no meta is written.
 
 ### A context built by hand needs `t` and `country`
 

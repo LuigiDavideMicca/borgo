@@ -34,6 +34,15 @@ import { buildContent, contentImages, readContentFolders } from "./content-run";
 import { localizeRoutes, type LocalizedRoute } from "./localized";
 import { compareRoutes, filePathToPattern, patternRefusal } from "./router";
 import { type AssetNames } from "./util";
+import {
+  ClientBundleFailed,
+  buildClientEntries,
+  evaluatesCode,
+  moveClientMaps,
+  readClientEntryIndex,
+  type ClientBuild,
+  type ClientEntryIndex,
+} from "./client-entries";
 
 const outDir = "public/assets";
 const genDir = ".borgo";
@@ -383,9 +392,9 @@ export function caseOnlyMismatches(
 // `Style.scss` compiles on windows; on linux cssSource finds no source, the
 // build drops the stylesheet, exits 0 and the site ships unstyled
 export const CONVENTIONAL_PATHS = [
-  "index.html", "style.scss", "style.css", "pages", "islands", "public", "images", "messages",
+  "index.html", "style.scss", "style.css", "pages", "islands", "public", "images", "messages", "client",
   "env.ts", "middleware.ts", "i18n.ts", "redirects.ts", "fonts.ts", "images.ts", "sitemap.ts", "robots.ts", "feeds.ts",
-  "llms.ts", "content.ts",
+  "client.config.ts", "llms.ts", "content.ts",
   "theme.ts",
 ];
 
@@ -1107,7 +1116,15 @@ export async function generateManifest(dev = false) {
 }
 
 export type Asset = { path: string; kind: "entry-point" | "chunk" | string; size: number };
-export type BuildResult = { assets: Asset[]; chunkMap: Record<string, string>; names: AssetNames; fonts: string[]; preloaded: string[] };
+export type BuildResult = {
+  assets: Asset[];
+  chunkMap: Record<string, string>;
+  names: AssetNames;
+  fonts: string[];
+  preloaded: string[];
+  // what client/'s entries were bundled into: entries, their chunks and stylesheets
+  clientAssets: Asset[];
+};
 
 // hashed over content, not names: a dev build names its entries client.js and
 // islands-client.js whatever they contain, and the precache is keyed on this
@@ -1265,6 +1282,15 @@ export function readBuildImages(path = inventoryPath): BuiltImages | null {
     return readBuiltImages((JSON.parse(readFileSync(path, "utf8")) as { images?: unknown }).images);
   } catch {
     return null;
+  }
+}
+
+// client/'s entries as the last build bundled them: an empty index without a record
+export function readBuildClientEntries(path = inventoryPath): ClientEntryIndex {
+  try {
+    return readClientEntryIndex((JSON.parse(readFileSync(path, "utf8")) as { clientEntries?: unknown }).clientEntries);
+  } catch {
+    return {};
   }
 }
 
@@ -1516,13 +1542,14 @@ export async function writeBuildInventory(
   fonts: BuiltFonts | null = null,
   images: BuiltImages | null = null,
   modules: ModulePreloads | null = null,
+  clientEntries: ClientEntryIndex | null = null,
 ) {
   const hashed: Record<string, number> = {};
   for (const name of Object.keys(vouched?.sizes ?? {}).sort()) hashed[name] = vouched!.sizes[name];
   // one per build: the page cache keys its persisted copies to it, and the
   // hashed names alone do not move when only a loader changed - loaders are
   // stripped from the client chunks (found by hunt 3)
-  const body = { files: [...new Set(files)].sort(), dir: vouched?.dir ?? "", hashed, entries, ...(fonts ? { fonts } : {}), ...(images ? { images } : {}), ...(modules ? { modules } : {}), build: crypto.randomUUID() };
+  const body = { files: [...new Set(files)].sort(), dir: vouched?.dir ?? "", hashed, entries, ...(fonts ? { fonts } : {}), ...(images ? { images } : {}), ...(modules ? { modules } : {}), ...(clientEntries ? { clientEntries } : {}), build: crypto.randomUUID() };
   await Bun.write(path, JSON.stringify(body) + "\n");
 }
 
@@ -1686,8 +1713,9 @@ export function reportBuildFailure(error: unknown, debug = debugEnabled()): void
     );
     return;
   }
-  if (error instanceof BundleFailed) {
-    console.error(`\n  ${c.red(g.err)} the client bundle failed to build`);
+  if (error instanceof BundleFailed || error instanceof ClientBundleFailed) {
+    const what = error instanceof BundleFailed ? "the client bundle" : "the client entries of client/";
+    console.error(`\n  ${c.red(g.err)} ${what} failed to build`);
     for (const detail of error.details) console.error(`    ${detail}`);
     console.error(`  ${c.dim(`${g.dot} public/assets still holds the last build that worked`)}\n`);
     return;
@@ -1922,9 +1950,27 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
     throw: false,
   });
   if (!result.success) throw new BundleFailed(result.logs);
-  // a build without maps leaves none from the build before: they would be
-  // maps of other chunks, under names that look current
+  // client/'s entries, a bundle of their own: the plugins of client.config.ts
+  // (a jsx transform that is not react's, a compiler) must never reach a page.
+  // A failure takes back what the pages' bundle just wrote under new names -
+  // its maps too, still beside it - so public/assets and dist/sourcemaps are
+  // left as the last build that worked left them
+  let clientBuild: ClientBuild | null;
+  try {
+    clientBuild = await buildClientEntries({ dev, outDir, define, envSwap, sourceMaps, rename: renameUnsafeChunks, previous }, formatBuildLog);
+  } catch (error) {
+    const kept = new Set([...FIXED_OUTPUT, ...(previous ?? [])]);
+    for (const output of result.outputs) {
+      if (!kept.has(basename(output.path))) rmSync(output.path, { force: true });
+    }
+    throw error;
+  }
+  // only once both bundles are built: a build without maps leaves none from
+  // the build before, which would be maps of other chunks under names that
+  // look current
   if (!dev) keepSourceMaps(result.outputs, join(process.cwd(), "dist", "sourcemaps"), sourceMaps);
+  if (clientBuild && sourceMaps) moveClientMaps(clientBuild.outputs, join(process.cwd(), "dist", "sourcemaps"));
+  if (clientBuild) await warnEvaluatingEntries(clientBuild);
   // dev only, where the fast-refresh transform ran: see fixRefreshRedeclare
   if (dev) {
     for (const output of result.outputs) {
@@ -1939,14 +1985,16 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
   const assets = result.outputs.map((o) => ({ path: outPath(o.path), kind: o.kind, size: o.size }));
 
   const named = (p: string) => p.replaceAll("\\", "/").split("/").pop()!;
-  const emitted = assets.map((a) => named(a.path));
+  const clientOutputs = clientBuild?.outputs ?? [];
+  const emitted = [...assets, ...clientOutputs].map((a) => named(a.path));
   // the chunk graph names what the bundler wrote, renameUnsafeChunks moved some
   const renamedNames = new Map(result.outputs.map((o) => [named(o.path), named(outPath(o.path))]));
   const fontFiles = fontPlan ? await writeFonts(fontPlan, outDir) : [];
   const imageFiles = imagePlan ? writeImages(imagePlan, outDir) : [];
   // the stylesheet, the fonts and the images are not the bundler's: swept, recorded and vouched for alongside its output
   const written = [...emitted, ...(stylesheet ? [stylesheet] : []), ...fontFiles, ...imageFiles, ...contentFiles];
-  const hashed = [...hashedOutputNames(result.outputs, outPath), ...fontFiles, ...imageFiles, ...contentFiles];
+  // the client entries' names were final when they were reported (renamed in buildClientEntries)
+  const hashed = [...hashedOutputNames(result.outputs, outPath), ...hashedOutputNames(clientOutputs), ...fontFiles, ...imageFiles, ...contentFiles];
   if (stylesheet && stylesheet !== "style.css") hashed.push(stylesheet);
   // entry-point artifacts only: splitting also emits a shared chunk named
   // client-<hash>.js, and a document sent to that one hydrates nothing
@@ -1957,9 +2005,9 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
   sweepBuildOutput(outDir, previous, written);
 
   if (!dev) {
-    const files = result.outputs
-      .filter((o) => o.path.endsWith(".js"))
-      .map((o) => "/assets/" + outPath(o.path).replaceAll("\\", "/").split("/").pop());
+    const files = [...result.outputs.map((o) => outPath(o.path)), ...clientOutputs.map((o) => o.path)]
+      .filter((path) => path.endsWith(".js"))
+      .map((path) => "/assets/" + named(path));
     // the emitted name: cache.addAll rejects as a whole on one missing url, and
     // a worker that never installs never replaces the one holding the previous deploy
     if (stylesheet) files.push(`/assets/${stylesheet}`);
@@ -1987,6 +2035,7 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
     fontPlan?.built ?? null,
     imagePlan?.images ?? null,
     dev ? null : modulePreloads(result.metafile, (name) => renamedNames.get(name) ?? name),
+    clientBuild?.index ?? null,
   );
   await Bun.write(buildModePath, buildModeFor(dev));
 
@@ -2015,7 +2064,31 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
       }
     }
   }
-  return { assets, chunkMap, names, fonts: fontFiles, preloaded: fontPlan?.built.preload.map((p) => p.file) ?? [] };
+  return {
+    assets,
+    chunkMap,
+    names,
+    fonts: fontFiles,
+    preloaded: fontPlan?.built.preload.map((p) => p.file) ?? [],
+    clientAssets: clientOutputs.map((o) => ({ path: o.path, kind: o.kind, size: o.size })),
+  };
+}
+
+// said, not refused: a policy of the app's own (BORGO_CSP) may allow
+// 'unsafe-eval', and a library may carry a path that never runs. The
+// default policy refuses both in the browser, which is the one place it
+// would otherwise be found
+async function warnEvaluatingEntries(build: ClientBuild): Promise<void> {
+  const found: string[] = [];
+  for (const output of build.outputs) {
+    if (!output.path.endsWith(".js")) continue;
+    if (evaluatesCode(codeMask(await Bun.file(output.path).text()))) found.push(basename(output.path));
+  }
+  if (!found.length) return;
+  console.warn(
+    `  ${c.terracotta(g.change)} ${found.map((f) => `public/assets/${f}`).join(", ")} ${found.length === 1 ? "calls" : "call"} eval or new Function, ` +
+      `which the default Content-Security-Policy refuses ${g.dot} Vue's template compiler is the usual cause: write render functions, or compile the templates at build with a plugin`,
+  );
 }
 
 // the two passes below ask textual questions of emitted code, and a string
