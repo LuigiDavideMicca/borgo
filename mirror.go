@@ -281,8 +281,13 @@ var mirrorStatedNames = []string{mirrorKeyHeader, mirrorClientHeader, mirrorProt
 func (m *mirror) serve(w http.ResponseWriter, r *http.Request) {
 	cleaned := path.Clean(r.URL.Path)
 	// the one request whose key is read, before the names go
-	if cleaned == mirrorPurgePath && m.purgeOnPublic {
+	if cleaned == mirrorPurgePath {
 		setKind(r, kindOther)
+		if !m.purgeOnPublic {
+			// on a listener of its own: here, as if it did not exist
+			http.NotFound(w, r)
+			return
+		}
 		m.servePurge(w, r)
 		return
 	}
