@@ -312,7 +312,7 @@ func (p *cachedPage) scriptHashes(assetOrigin string) (string, bool) {
 		var hashes []string
 		seen := map[string]bool{}
 		ok := true
-		scanHTMLTags(string(p.body), func(t htmlTag) bool {
+		understood := scanHTMLTags(string(p.body), func(t htmlTag) bool {
 			nonced := false
 			for _, a := range t.attrs {
 				if a.name != "nonce" {
@@ -328,8 +328,15 @@ func (p *cachedPage) scriptHashes(assetOrigin string) (string, bool) {
 				return true
 			}
 			if src, has := t.attr("src"); has {
-				url := strings.TrimSpace(src.value)
-				own := strings.HasPrefix(url, "/") && !strings.HasPrefix(url, "//")
+				// as the url parser reads it: tabs and newlines anywhere
+				// dropped, and a backslash is a slash, so /\host is //host
+				url := strings.Map(func(r rune) rune {
+					if r == '\t' || r == '\n' || r == '\r' {
+						return -1
+					}
+					return r
+				}, strings.TrimSpace(src.value))
+				own := url == "/" || len(url) > 1 && url[0] == '/' && url[1] != '/' && url[1] != '\\'
 				fromAssets := assetOrigin != "" && strings.HasPrefix(url, assetOrigin+"/")
 				if !own && !fromAssets {
 					ok = false
@@ -354,7 +361,9 @@ func (p *cachedPage) scriptHashes(assetOrigin string) (string, bool) {
 			}
 			return true
 		})
-		if ok {
+		// svg, math, a script's text that opens a comment: the browser reads
+		// those by rules the scanner does not model, so it cannot vouch
+		if ok && understood {
 			p.edgeHashes, p.edgeOK = strings.Join(hashes, " "), true
 		}
 	})
