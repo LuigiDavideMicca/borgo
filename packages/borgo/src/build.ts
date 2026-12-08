@@ -22,6 +22,7 @@ import { defineI18n, type I18n } from "./i18n";
 import { compileRedirects, type Redirect } from "./redirects";
 import { ORIGIN_ENV, originsNeeded, refuseSiteFileConflicts, runtimeOrigin } from "./metadata-routes";
 import { checkSitemapShape, type Sitemap } from "./sitemap";
+import { defineTheme, themePathConflict, type ThemeConfig, type ThemeSettings } from "./theme";
 import { checkRobotsShape, type Robots } from "./robots";
 import { checkLlmsShape, type Llms } from "./llms";
 import { checkFeedsShape, type Feeds } from "./feeds";
@@ -384,6 +385,7 @@ export const CONVENTIONAL_PATHS = [
   "index.html", "style.scss", "style.css", "pages", "islands", "public", "images", "messages",
   "env.ts", "middleware.ts", "i18n.ts", "redirects.ts", "fonts.ts", "images.ts", "sitemap.ts", "robots.ts", "feeds.ts",
   "llms.ts", "content.ts",
+  "theme.ts",
 ];
 
 export function miscasedConventions(
@@ -781,6 +783,17 @@ export async function readImagesConfig(dir = process.cwd()): Promise<ImagesConfi
   return checkImagesConfig(read.value, "images.ts: images");
 }
 
+// theme.ts, read like redirects.ts: its settings, as data the manifest carries
+export async function readTheme(dir = process.cwd()): Promise<ThemeSettings | null> {
+  const read = await readAppModule(dir, "theme.ts", "m.theme ?? null");
+  if (!read) return null;
+  if (!read.value || typeof read.value !== "object" || Array.isArray(read.value)) {
+    throw new Error('theme.ts must export const theme = defineTheme({ default: "system" }) from "borgo-framework"');
+  }
+  // again here: defineTheme is what refuses a wrong default, and an object built by hand skipped it
+  return defineTheme(read.value as ThemeConfig);
+}
+
 // sitemap.ts, robots.ts, feeds.ts and llms.ts, read like redirects.ts: their
 // data, the functions in them dropped. The render service imports the modules
 export async function readSiteFiles(dir = process.cwd()): Promise<{ sitemap: Sitemap | null; robots: Robots | null; feeds: Feeds | null; llms: Llms | null }> {
@@ -855,6 +868,15 @@ export async function generateManifest(dev = false) {
     : null;
 
   const site = await readSiteFiles();
+  const theme = await readTheme();
+  if (theme) {
+    const conflict = themePathConflict(
+      pages.map((p) => p.pattern),
+      (redirects ?? []).map((r) => r.from),
+      (path) => existsSync(`public${path}`) && statSync(`public${path}`).isFile(),
+    );
+    if (conflict) throw new Error(`theme.ts: ${conflict} - move it, or leave theme.ts out`);
+  }
   refuseSiteFileConflicts(
     { ...site, i18n, routes: pages, redirects },
     (path) => existsSync(`public${path}`) && statSync(`public${path}`).isFile(),
@@ -912,6 +934,7 @@ export async function generateManifest(dev = false) {
     ...(site.robots ? ["export const robots: unknown = robotsConfig;"] : []),
     ...(site.feeds ? ["export const feeds: unknown = feedsConfig;"] : []),
     ...(site.llms ? ["export const llms: unknown = llmsConfig;"] : []),
+    ...(theme ? [`export const theme: unknown = ${JSON.stringify(theme)};`] : []),
     "",
   ].join("\n");
   await writeIfChanged(`${genDir}/routes.gen.tsx`, manifest);

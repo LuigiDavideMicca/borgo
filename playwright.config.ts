@@ -24,7 +24,7 @@ export default defineConfig({
   projects: [
     {
       name: "app",
-      testIgnore: /fastrefresh|export|clear-all|isr|i18n-never/,
+      testIgnore: /fastrefresh|export|clear-all|isr|i18n-never|site-template/,
       use: { baseURL: "http://localhost:3400" },
     },
     // an app of its own, built from e2e/fixtures/i18n-never and served on
@@ -54,6 +54,13 @@ export default defineConfig({
       testMatch: /fastrefresh/,
       dependencies: ["isr"],
       use: { baseURL: "http://localhost:3410" },
+    },
+    // the site template of create-borgo, scaffolded, built and started on
+    // ports of its own: nothing of the example's server is involved, so it
+    // runs beside the app specs
+    {
+      name: "site-template",
+      testMatch: /site-template/,
     },
     // export rebuilds the example's production assets and adds scratch pages,
     // so it runs last, alone, against its own static server

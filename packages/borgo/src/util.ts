@@ -11,7 +11,8 @@ import { CSRF_COOKIE } from "./internal";
 import { ASSET_ORIGIN_META } from "./asset-origin";
 import { LANGUAGE_HEADER, localizeHead, type I18nPayload } from "./i18n";
 import { createTranslator, type Translate } from "./messages";
-import { withCsrf, withI18n, withIslandWatch } from "./internal";
+import { withCsrf, withI18n, withIslandWatch, withTheme } from "./internal";
+import { themeAttributes, type Theme } from "./theme";
 import {
   NOT_FOUND_HEADER,
   guardRoute,
@@ -1152,6 +1153,19 @@ export function withHtmlLang(start: string, lang: string): string {
   return start.slice(0, tag.from) + `<html${others} lang="${lang}">` + start.slice(tag.to);
 }
 
+// the same shell with <html> painted in a theme: data-theme, and the
+// color-scheme the browser draws its own parts in. A style the shell's
+// <html> already carries is kept after it, so the app's own word wins
+export function withHtmlTheme(start: string, theme: Theme): string {
+  const tag = htmlTag(start);
+  if (!tag) return start;
+  const attrs = themeAttributes(theme);
+  const style = tag.attrs.find((a) => a.name === "style")?.value.trim() ?? "";
+  const others = tag.attrs.filter((a) => a.name !== "data-theme" && a.name !== "style").map((a) => " " + a.raw).join("");
+  const kept = style ? `;${style.replaceAll('"', "&quot;")}` : "";
+  return start.slice(0, tag.from) + `<html${others} data-theme="${attrs["data-theme"]}" style="${attrs.style}${kept}">` + start.slice(tag.to);
+}
+
 const shellLang = (start: string): string => {
   const lang = safeLang(htmlTag(start)?.attrs.find((a) => a.name === "lang")?.value);
   return lang ? `;window.__BORGO_LANG__=${scriptJson(lang)}` : "";
@@ -1278,6 +1292,9 @@ export type RenderPageOptions = {
   // the page's language, in an app with i18n.ts: on <html>, in the head's
   // alternates, and handed to the browser for what renders there
   i18n?: (req: Request, route: Route, params: RouteParamValues, held?: string | null) => I18nPayload | null;
+  // the theme the visitor's cookie asks for, in an app with theme.ts: on
+  // <html> from the first byte, and what useTheme reads on the server
+  theme?: (req: Request) => Theme | null;
   // the page's card, named in its head
   cardHead?: (req: Request, route: Route, head: Head, props: Record<string, unknown>, language: I18nPayload | null, params: RouteParamValues) => Head;
   // the scripts a page needs before its entry has run, by url: one
@@ -1377,7 +1394,12 @@ export async function renderPage(
   // component either of them draws. Read when the stream has ended, which
   // is after every suspense boundary has resolved
   const islands = { rendered: false };
-  const tree = withCsrf(withI18n(withIslandWatch(compose(route, props), () => (islands.rendered = true)), language), csrfToken, () => (csrf.used = true));
+  const theme = options.theme?.(req) ?? null;
+  const tree = withCsrf(
+    withTheme(withI18n(withIslandWatch(compose(route, props), () => (islands.rendered = true)), language), theme),
+    csrfToken,
+    () => (csrf.used = true),
+  );
   const stream = await renderToStream(tree, {
     nonce: nonce || undefined,
     onError(error) {
@@ -1404,6 +1426,7 @@ export async function renderPage(
   if (lang) {
     start = withHtmlLang(start, lang);
   }
+  if (theme) start = withHtmlTheme(start, theme);
 
   // what renders in the browser is told the language too: the islands of a
   // page without a bundle, and the page that hydrates. Written once the body
@@ -1546,12 +1569,14 @@ export function routeLoaders(wiring: {
   translatorFor?: (lang: string) => Translate;
   // the visitor's country (countryFrom); "" when absent
   countryFor?: (req: Request) => string;
+  // the theme of theme.ts the request's cookie asks for; absent without one
+  themeFor?: (req: Request) => Theme;
   // whether the request is the go front's cache asking for the copy every
   // visitor is served, and where to say that a loader read the country there
   sharedRender?: (req: Request) => boolean;
   warn?: (line: string) => void;
 }): { runLoader: RunLoaderFn; runGuards: NonNullable<ActionOptions["runGuards"]> } {
-  const { apiUrl, serverError, apiFor, sessionFor, localsFor, languageFor, translatorFor, countryFor, sharedRender } = wiring;
+  const { apiUrl, serverError, apiFor, sessionFor, localsFor, languageFor, translatorFor, countryFor, themeFor, sharedRender } = wiring;
   const warn = wiring.warn ?? ((line: string) => console.error(line));
   // said once per page: a shared copy is rendered for nobody, so the country
   // it reads is "" for every visitor it is served to
@@ -1566,6 +1591,7 @@ export function routeLoaders(wiring: {
   ): LoaderContext<RouteParamValues> => {
     const lang = languageFor?.(req, route);
     const country = countryFor?.(req) ?? "";
+    const theme = themeFor?.(req);
     const shared = sharedRender?.(req) ?? false;
     const ctx: LoaderContext<RouteParamValues> = {
       request: asked,
@@ -1578,6 +1604,7 @@ export function routeLoaders(wiring: {
       ...(lang ? { lang } : {}),
       t: lang && translatorFor ? translatorFor(lang) : createTranslator(lang ?? "en", {}),
       country,
+      ...(theme ? { theme } : {}),
     };
     if (!shared) return ctx;
     return Object.defineProperty(ctx, "country", {

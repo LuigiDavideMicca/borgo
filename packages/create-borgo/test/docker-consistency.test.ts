@@ -64,3 +64,43 @@ for (const dockerfile of [
     expect(text).toContain(" && rm -rf /out/.borgo/cache \\");
   });
 }
+
+// the site template keeps nothing, so its image has no /data: what it shares
+// with the others is the copy by what is left out, middleware.ts and
+// theme.ts included, and a compose file that refuses to start without the
+// address the sitemap, the feed and the cards are written under
+test("templates/site/Dockerfile copies by exclusion and keeps nothing, and compose asks for BORGO_ORIGIN", () => {
+  const text = read("packages", "create-borgo", "templates", "site", "Dockerfile");
+  expect(text).not.toContain("for d in islands");
+  expect(text).toContain("node_modules|api|main.go|go.mod|go.sum|Dockerfile|docker-compose.yml|deploy) ;; \\");
+  expect(text).toContain("*) cp -r \"$f\" /out/ ;; \\");
+  expect(text).toContain(" && rm -rf /out/.borgo/cache \\");
+  expect(text).not.toContain("/data");
+  const compose = Bun.YAML.parse(read("packages", "create-borgo", "templates", "site", "docker-compose.yml")) as {
+    services: { app: { environment: Record<string, string>; volumes?: string[] } };
+  };
+  expect(compose.services.app.environment.BORGO_ORIGIN).toStartWith("${BORGO_ORIGIN:?");
+  expect(compose.services.app.volumes).toBeUndefined();
+  // .env stays out of the image, and .env.example with it
+  const ignore = read("packages", "create-borgo", "templates", "site", "dockerignore").split("\n");
+  expect(ignore).toContain(".env");
+  expect(ignore).toContain(".env.*");
+});
+
+// the site is reached through the proxy in front, which adds tls, cuts the
+// log down and writes the visitor's address from the peer: published on
+// every interface, a request straight to :3000 skipped all of it. And the
+// image installs what the lockfile names
+test("templates/site publishes on loopback only and installs from the lockfile", () => {
+  const compose = Bun.YAML.parse(read("packages", "create-borgo", "templates", "site", "docker-compose.yml")) as {
+    services: { app: { ports: string[] } };
+  };
+  expect(compose.services.app.ports).toEqual(["127.0.0.1:3000:3000"]);
+  const text = read("packages", "create-borgo", "templates", "site", "Dockerfile");
+  expect(text).toContain("RUN bun install --frozen-lockfile\n");
+  expect(text).toContain("bun install --production --frozen-lockfile");
+  const caddy = read("packages", "create-borgo", "templates", "site", "deploy", "Caddyfile");
+  for (const header of ["Cookie", "Authorization", "X-Forwarded-For", "Forwarded", "X-Real-IP", "CF-Connecting-IP", "True-Client-IP"]) {
+    expect(caddy, header).toContain(`request>headers>${header} delete`);
+  }
+});

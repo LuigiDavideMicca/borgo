@@ -10,11 +10,12 @@ go mod tidy
 bun run dev
 ```
 
-Three templates:
+Four templates:
 
 - `base` *(default)* — a guided tour: a loader-backed page, a form action, a zero-JS page with an island, live server-sent events from a goroutine.
 - `minimal` — bare bones: one page, one Go route.
 - `full` — a working app skeleton: notes CRUD, register/login/logout with sessions and CSRF, a protected page, SSE refresh and a typed WebSocket channel (SQLite with migrations, ready to swap for the database you run).
+- `site` — a public website, not an app: home, about and a blog from one content module, every page zero-JS and cached by the front, painted light or dark from the first byte with a toggle that works without JavaScript, one self-served font, images made at build, a social card per page, `sitemap.ts`, `robots.ts`, an Atom feed, and `deploy/Caddyfile`. No `api/`; its address, `BORGO_ORIGIN`, goes in `.env`.
 
 Pick one with `--template` (`-t`); in an interactive terminal `create-borgo` asks, anywhere else (CI, piped stdin) it takes the defaults below without blocking.
 
@@ -24,7 +25,7 @@ Every question has a flag, so nothing has to be answered interactively. Every *o
 
 | Question | Flags | Interactive default | Non-interactive |
 | --- | --- | --- | --- |
-| template | `-t`, `--template <base\|minimal\|full>` | `base` | `base` |
+| template | `-t`, `--template <base\|minimal\|full\|site>` | `base` | `base` |
 | tailwind | `--tailwind` / `--no-tailwind` | no | no |
 | linter | `--linter <biome\|eslint\|none>` / `--no-linter` | `none` | `none` |
 | git | `--git` / `--no-git` | yes | yes |
@@ -47,6 +48,8 @@ Every question has a flag, so nothing has to be answered interactively. Every *o
 bunx create-borgo@latest my-app --template full --tailwind --linter biome
 bunx create-borgo@latest ci-app --yes --no-git --no-docker
 ```
+
+The `site` template gets a `.env` too, with `BORGO_ORIGIN=http://localhost:3000`: the address its sitemap, feed and cards are written under in development; `.env.example` says what the server sets instead.
 
 The `full` template also gets a `.env` with a fresh `SESSION_SECRET` (48 CSPRNG bytes, generated per scaffold; `.env` is gitignored and dockerignored in every template): `bun run` loads it and borgo hands it to the Go binary, so sessions work out of the box and no key ever sits in the source. Keep it out of the repository; `borgo deploy init systemd` reads it from the same file.
 

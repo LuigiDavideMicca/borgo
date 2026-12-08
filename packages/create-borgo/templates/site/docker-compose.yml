@@ -1,0 +1,26 @@
+# one container, one command: `docker compose up -d`.
+# a site keeps nothing: its pages are its files, its cache is in memory, so
+# there is no volume and no secret. What it needs is its address, which the
+# sitemap, the feed and the cards are written under: BORGO_ORIGIN, read from
+# the .env beside this file (see .env.example), or the start is refused.
+#
+# the port is published on loopback only: the site is reached through the
+# reverse proxy that holds 80 and 443 (deploy/Caddyfile), which adds TLS and
+# HSTS, cuts the access log down, and writes the visitor's address from the
+# peer. Published on every interface, a request straight to :3000 would skip
+# all of that. Opening http://localhost:3000 on this machine still works.
+services:
+  app:
+    build: .
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      PORT: "3000"
+      BORGO_ORIGIN: ${BORGO_ORIGIN:?set BORGO_ORIGIN in .env to the site's address, https://example.com}
+    healthcheck:
+      test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:3000/readyz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    restart: unless-stopped

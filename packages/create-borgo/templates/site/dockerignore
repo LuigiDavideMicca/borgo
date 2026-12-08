@@ -1,0 +1,7 @@
+node_modules
+.borgo
+dist
+public/assets
+.env
+.env.*
+.git
