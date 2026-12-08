@@ -1295,7 +1295,7 @@ export default async function Image({ params }: { params: Promise<{ locale: stri
 
 **Install the renderer**: `bun add satori @resvg/resvg-wasm`. `next/og` carries its own copy; here the app has it.
 
-**Declare the font** in `fonts.ts`, where the page's fonts are. A `.ttf` is read as it is, and a `.woff2` too - the files `borgo font add` downloads serve the page and the card alike:
+**Declare the font** in `fonts.ts`, where the page's fonts are. A `.ttf` is read as it is, and a `.woff2` too - the files `borgo font add` downloads serve the page and the card alike. `ImageResponse`'s `fonts` named a weight per file; here a static file's weight is its `src` entry's, and a variable font the pages use gets [`card` files](fonts.md#the-files-of-a-card), static, one per weight the card asks for - `borgo font add --card-weights 600` - since a card draws a variable file at its default weight only:
 
 ```ts no-check
 // fonts.ts

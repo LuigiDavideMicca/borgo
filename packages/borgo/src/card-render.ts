@@ -242,10 +242,14 @@ type SatoriFont = { key: string; name: string; data: Uint8Array; weight: number;
 
 const fontFiles = new Map<string, Uint8Array>();
 
+// A family's faces as satori is handed them: its card files when it names
+// them - static, each at its own weight, so satori picks the one nearest what
+// the card asks, as a browser picks among @font-face rules - else its src
 export function cardFonts(fonts: readonly Font[], root: string): SatoriFont[] {
   const out: SatoriFont[] = [];
   for (const font of fonts) {
-    for (const s of font.declaration.src) {
+    const faces: ReadonlyArray<{ path: string; weight?: number | string; style?: "normal" | "italic" }> = font.declaration.card?.length ? font.declaration.card : font.declaration.src;
+    for (const s of faces) {
       const why = fontSourceRefusal(s.path);
       if (why) throw new CardRefused(`${font.family}: ${JSON.stringify(s.path)} ${why}`);
       let data = fontFiles.get(s.path);
@@ -257,7 +261,8 @@ export function cardFonts(fonts: readonly Font[], root: string): SatoriFont[] {
         if (!fontFormat(data)) throw new CardRefused(`${font.family}: ${s.path} is not a font`);
         fontFiles.set(s.path, data);
       }
-      // a variable font, "100 900", is drawn at its default instance
+      // a variable font of src, "100 900", is drawn at its default instance:
+      // card files are how a family is drawn at the weight asked
       const weight = Number(String(s.weight ?? 400).trim().split(/\s+/)[0]);
       out.push({ key: s.path, name: font.family, data, weight, style: s.style ?? "normal" });
     }

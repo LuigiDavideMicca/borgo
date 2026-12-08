@@ -33,6 +33,7 @@ describe("parseFontArgv", () => {
   test("add with nothing but a family", () => {
     expect(parseFontArgv(["add", "Inter"])).toEqual({ ok: true, command: "add", options: { family: "Inter", preload: false, force: false, dir: "fonts" } });
     expect(parseFontArgv(["add", "Inter", "--weights", "variable"])).toMatchObject({ ok: true, options: { weights: "variable" } });
+    expect(parseFontArgv(["add", "Inter", "--card-weights", "700,400,700"])).toMatchObject({ ok: true, options: { cardWeights: [400, 700] } });
   });
 
   test("the other subcommands", () => {
@@ -58,6 +59,8 @@ describe("parseFontArgv", () => {
     [["add", "Inter", "--weights", "0400"], /--weights is a list/],
     [["add", "Inter", "--weights", "1001"], /--weights is a list/],
     [["add", "Inter", "--weights", ","], /--weights is a list/],
+    [["add", "Inter", "--card-weights", "variable"], /--card-weights is a list like 400,700/],
+    [["add", "Inter", "--card-weights", "100 900"], /--card-weights is a list like 400,700/],
     [["add", "Inter", "--styles", "oblique"], /--styles is/],
     [["add", "Inter", "--subsets", "../latin"], /--subsets is a list/],
     [["add", "Inter", "--subsets", "Latin"], /--subsets is a list/],
@@ -702,6 +705,70 @@ describe("fontAdd, against a fake source", () => {
       expect(readFileSync(join(dir, "fonts.ts"), "utf8")).toBe(mine);
       expect(result.fontsTs).toMatchObject({ reason: expect.stringMatching(/has code besides/), snippet: expect.stringContaining("export const inter = defineFont({") });
       expect(existsSync(join(dir, "fonts/inter/inter-latin-wght-normal.woff2"))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("fontAdd --card-weights", () => {
+  test("a variable font, and a static file per card weight from @fontsource, declared as card", async () => {
+    const dir = scratchApp();
+    try {
+      const result = await fontAdd(add({ cardWeights: [400, 700] }), dir, origins);
+      expect(result.plan.files.map((f) => [f.path.replace("fonts/inter/", ""), f.weight, f.card ?? null])).toEqual([
+        ["inter-latin-wght-normal.woff2", "100 900", null],
+        ["inter-latin-400-normal.woff2", 400, "only"],
+        ["inter-latin-700-normal.woff2", 700, "only"],
+      ]);
+      expect(mode.requests).toContain("/npm/@fontsource/inter@5.0.0/files/inter-latin-700-normal.woff2");
+      expect(result.plan.declaration.src.map((s) => s.path)).toEqual(["fonts/inter/inter-latin-wght-normal.woff2"]);
+      expect(result.plan.declaration.card).toEqual([
+        { path: "fonts/inter/inter-latin-400-normal.woff2", weight: 400 },
+        { path: "fonts/inter/inter-latin-700-normal.woff2", weight: 700 },
+      ]);
+      const fontsTs = readFileSync(join(dir, "fonts.ts"), "utf8");
+      expect(fontsTs).toContain(
+        ['  card: [', '    { path: "fonts/inter/inter-latin-400-normal.woff2", weight: 400 },', '    { path: "fonts/inter/inter-latin-700-normal.woff2", weight: 700 },', "  ],"].join("\n"),
+      );
+      expect(result.fontsTs).toBe("created");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a static weight src already has is one file, named in both", async () => {
+    const dir = scratchApp();
+    try {
+      const result = await fontAdd(add({ weights: [400], cardWeights: [400, 700], styles: ["italic"] }), dir, origins);
+      expect(result.plan.files.map((f) => [f.path.replace("fonts/inter/", ""), f.card ?? null])).toEqual([
+        ["inter-latin-400-italic.woff2", "also"],
+        ["inter-latin-700-italic.woff2", "only"],
+      ]);
+      expect(result.plan.declaration.src.map((s) => s.path)).toEqual(["fonts/inter/inter-latin-400-italic.woff2"]);
+      expect(result.plan.declaration.card?.map((c) => [c.weight, c.style])).toEqual([[400, "italic"], [700, "italic"]]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a card weight the family does not have is refused before anything is fetched", async () => {
+    const dir = scratchApp();
+    try {
+      await expect(fontAdd(add({ cardWeights: [400, 800] }), dir, origins)).rejects.toThrow(/Inter has no card weight 800 - it has 400, 700/);
+      expect(mode.requests.some((r) => r.includes("/files/"))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("remove takes the card files out with the rest", async () => {
+    const dir = scratchApp();
+    try {
+      await fontAdd(add({ cardWeights: [700] }), dir, origins);
+      const result = await fontRemove("inter", false, dir);
+      expect(result.removed.sort()).toEqual(["fonts/inter/LICENSE.txt", "fonts/inter/inter-latin-700-normal.woff2", "fonts/inter/inter-latin-wght-normal.woff2"]);
+      expect(tree(dir)).toEqual(["index.html", "package.json"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

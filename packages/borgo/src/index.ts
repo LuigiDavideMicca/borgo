@@ -44,7 +44,7 @@ export type { FeedAuthor, FeedContext, FeedDeclaration, FeedItem, Feeds, FeedsCo
 export { defineLlms } from "./llms";
 export type { Llms, LlmsConfig, LlmsContext, LlmsLink, LlmsSection } from "./llms";
 export { defineFont } from "./fonts";
-export type { FallbackFont, Font, FontDeclaration, FontDisplay, FontSource, FontStyle } from "./fonts";
+export type { FallbackFont, Font, FontCardSource, FontDeclaration, FontDisplay, FontSource, FontStyle } from "./fonts";
 export { defineCard } from "./card";
 export type { Card, CardContext, CardDeclaration, CardSize } from "./card";
 export type { Messages, RichValues, Translate, TranslationValues } from "./messages";

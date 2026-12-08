@@ -119,7 +119,7 @@ The JSX is satori's: a subset of HTML and CSS - flexbox and grid, borders, gradi
 
 **Text** is the data's, as text: a title holding `<b>` draws the characters `<b>`, never markup.
 
-**Fonts.** A card draws text in the families it names, from their files in `fonts.ts` - `woff2`, `woff`, `ttf` and `otf` alike - each `src` entry at its weight and style, the subsets of a family together. Name the family in `fontFamily`, as `sans.family`. A variable font is drawn at its default instance, whatever weight is asked. A glyph none of the files has - an emoji, a script the subsets leave out - is drawn as nothing: add a family that has it.
+**Fonts.** A card draws text in the families it names, from their files in `fonts.ts` - `woff2`, `woff`, `ttf` and `otf` alike - each `src` entry at its weight and style, the subsets of a family together. Name the family in `fontFamily`, as `sans.family`. A variable font is drawn at its default instance, whatever weight is asked: a family that declares [`card` files](fonts.md#the-files-of-a-card) - static, one per weight, `borgo font add --card-weights 400,700` downloads them - is drawn from those instead, each at its weight, and a `fontWeight` between two is drawn in the nearest, as a browser chooses among `@font-face` rules. A glyph none of the files has - an emoji, a script the subsets leave out - is drawn as nothing: add a family that has it.
 
 **Images** are drawn from two places, and fetched from neither:
 
