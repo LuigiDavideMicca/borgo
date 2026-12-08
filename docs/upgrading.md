@@ -120,6 +120,12 @@ A page or a `_layout.tsx` that exports `csp` [adds those sources to the content 
 
 What to check: nothing, in an app whose pages export no `csp`. A page that does is served with a wider policy than the pages beside it, and a client navigation into it or out of it is a load of the whole document - see [a policy is a document's](security.md#a-pages-own-sources).
 
+### head may carry structured data
+
+`Head` has a field more, `jsonLd`: one object or a list, each [written as a `<script type="application/ld+json">`](pages-and-routing.md#structured-data) in the head, by the server and after a client navigation, with `<`, `>` and `&` escaped and no nonce. Up to 1.3 the field was not read; a `head` that returned one, untyped, for a purpose of its own now has it written into the page.
+
+What to check: nothing, in an app whose `head` returns no `jsonLd`. One that wrote its JSON-LD into the page body, or into `index.html` with a script of its own, can move it here and drop the copy, or the page carries it twice.
+
 ### redirects.ts may say the hosts and the trailing slash
 
 `redirects.ts` may export [`hosts`](pages-and-routing.md#hosts) and [`trailingSlash`](pages-and-routing.md#the-trailing-slash) beside `redirects`, and needs only one of the three: a file that exported `hosts` or `trailingSlash` of its own, for a purpose of its own, now has them read and checked, and fails the build if they are not borgo's shape. Rename them.

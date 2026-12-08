@@ -17,6 +17,7 @@ import { themeAttributes, type Theme } from "./theme";
 import {
   NOT_FOUND_HEADER,
   guardRoute,
+  jsonLdTexts,
   loadRoute,
   resolveHead,
   safeHeadAttrs,
@@ -58,6 +59,10 @@ export function headHtml(head: Head): string {
     for (const [name, value] of safe) attrs += ` ${name}="${escapeHtml(value)}"`;
     html += `<link${attrs} data-borgo-head>`;
   }
+  // a data block, which the browser never runs and the content security
+  // policy does not govern: no nonce, so a copy kept by a CDN or written by
+  // borgo export carries none, and the text is escaped by jsonLdTexts
+  for (const text of jsonLdTexts(head)) html += `<script type="application/ld+json" data-borgo-head>${text}</script>`;
   return html;
 }
 

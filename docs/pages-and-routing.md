@@ -357,6 +357,41 @@ export const head = { title: "Compiti", lang: "it" };
 
 On the server it replaces the `lang` attribute of the shell's `<html>`, or adds one. After a client navigation the runtime sets it on the document, and a page without a `lang` goes back to the one `index.html` was written with. The value has to be a language tag — letters, then groups of letters and digits after hyphens, `it` or `en-GB` or `zh-Hant-TW` — and anything else is ignored silently on both sides, since it is written into an attribute.
 
+### Structured data
+
+`jsonLd` is what a search engine reads about the page beyond its text: an article and its author, a product and its price, the breadcrumbs to it. One object, or a list of them, each written as its own `<script type="application/ld+json">` in the head:
+
+```tsx
+import type { Head } from "borgo-framework";
+
+type Post = { title: string; published: string; author: string; slug: string };
+
+export const head = ({ post }: { post: Post }): Head => ({
+  title: post.title,
+  jsonLd: [
+    {
+      "@context": "https://schema.org",
+      "@type": "BlogPosting",
+      headline: post.title,
+      datePublished: post.published,
+      author: { "@type": "Person", name: post.author },
+    },
+    {
+      "@context": "https://schema.org",
+      "@type": "BreadcrumbList",
+      itemListElement: [
+        { "@type": "ListItem", position: 1, name: "Blog", item: "https://example.com/blog" },
+        { "@type": "ListItem", position: 2, name: post.title },
+      ],
+    },
+  ],
+});
+```
+
+Each object is written as JSON, with every `<`, `>` and `&` in it as its `\u` escape - which JSON reads as the same character - so a title that holds `</script>` cannot end the element, and the reader gets the title back exactly. An entry that is not an object, or that JSON cannot write (a cycle, a `bigint`), is dropped, and the rest are written. After a client navigation the runtime replaces the blocks of the page it left with the new page's, as it does the metas.
+
+A block of this type is data, which the browser never runs, so the [content security policy](security.md#content-security-policy) does not govern it: it carries no nonce and needs no hash, and the same bytes are right under a nonce, in a copy [a CDN keeps](cdn.md#the-csp-of-a-page-a-cdn-keeps) and in a page [`borgo export`](deploy.md#static-export) writes.
+
 ## Streaming SSR
 
 Pages render through `renderToReadableStream`, so a `<Suspense>` boundary that suspends on the server sends the rest of the document immediately and streams the slow part in when it resolves:

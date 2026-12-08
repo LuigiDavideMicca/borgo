@@ -6,6 +6,7 @@ import { localizeHead, type I18nPayload } from "./i18n";
 import { createTranslator, type Messages } from "./messages";
 import { adoptChosenTheme, registerNavigator, reportClientError, withCsrf, withI18n } from "./internal";
 import {
+  jsonLdTexts,
   matchRoute,
   resolveHead,
   makeRouteBoundary,
@@ -389,6 +390,14 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       if (!safe) continue;
       const el = document.createElement("link");
       for (const [key, value] of safe) el.setAttribute(key, value);
+      el.setAttribute("data-borgo-head", "");
+      document.head.appendChild(el);
+    }
+    // a data block: a script element of this type is never run, inserted or not
+    for (const text of jsonLdTexts(head)) {
+      const el = document.createElement("script");
+      el.type = "application/ld+json";
+      el.textContent = text;
       el.setAttribute("data-borgo-head", "");
       document.head.appendChild(el);
     }

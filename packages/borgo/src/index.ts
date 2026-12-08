@@ -7,6 +7,7 @@ export type {
   Head,
   HeadContext,
   HydrateMode,
+  JsonLd,
   LayoutModule,
   LayoutProps,
   LoaderContext,
