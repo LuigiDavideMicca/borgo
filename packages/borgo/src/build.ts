@@ -1782,16 +1782,14 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
     throw: false,
   });
   if (!result.success) throw new BundleFailed(result.logs);
-  // a build without maps leaves none from the build before: they would be
-  // maps of other chunks, under names that look current
-  if (!dev) keepSourceMaps(result.outputs, join(process.cwd(), "dist", "sourcemaps"), sourceMaps);
   // client/'s entries, a bundle of their own: the plugins of client.config.ts
   // (a jsx transform that is not react's, a compiler) must never reach a page.
-  // A failure takes back what the pages' bundle just wrote under new names,
-  // so public/assets is left as the last build that worked left it
+  // A failure takes back what the pages' bundle just wrote under new names -
+  // its maps too, still beside it - so public/assets and dist/sourcemaps are
+  // left as the last build that worked left them
   let clientBuild: ClientBuild | null;
   try {
-    clientBuild = await buildClientEntries({ dev, outDir, define, envSwap, sourceMaps, rename: renameUnsafeChunks }, formatBuildLog);
+    clientBuild = await buildClientEntries({ dev, outDir, define, envSwap, sourceMaps, rename: renameUnsafeChunks, previous }, formatBuildLog);
   } catch (error) {
     const kept = new Set([...FIXED_OUTPUT, ...(previous ?? [])]);
     for (const output of result.outputs) {
@@ -1799,6 +1797,10 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
     }
     throw error;
   }
+  // only once both bundles are built: a build without maps leaves none from
+  // the build before, which would be maps of other chunks under names that
+  // look current
+  if (!dev) keepSourceMaps(result.outputs, join(process.cwd(), "dist", "sourcemaps"), sourceMaps);
   if (clientBuild && sourceMaps) moveClientMaps(clientBuild.outputs, join(process.cwd(), "dist", "sourcemaps"));
   if (clientBuild) await warnEvaluatingEntries(clientBuild);
   // dev only, where the fast-refresh transform ran: see fixRefreshRedeclare

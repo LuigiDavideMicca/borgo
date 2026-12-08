@@ -12,9 +12,11 @@ import {
   evaluatesCode,
   listClientEntries,
   readClientEntryIndex,
+  BROWSER_MODULES,
   routeScripts,
+  serverCodeRefusal,
 } from "../src/client-entries";
-import { buildAssets, codeMask, readBuildClientEntries, readBuildInventory, readBuildOutputs } from "../src/build";
+import { buildAssets, codeMask, readBuildClientEntries, readBuildInventory, readBuildMode, readBuildOutputs, rebuildBeforeServing } from "../src/build";
 import type { PageModule, Route } from "../src/router";
 import { createSecurity, prepareShell, renderPage, type RenderPageOptions } from "../src/util";
 
@@ -90,14 +92,28 @@ describe("client.config.ts", () => {
     [{ plugins: [{ name: "x" }] }, /plugins\[0\] is not a bun plugin/],
     [{ define: { X: false } }, /define\["X"\] is the code it is replaced by, as a string/],
     [{ define: ["X"] }, /define is an object/],
-    [{ define: { "process.env.NODE_ENV": '"development"' } }, /is borgo's to define/],
     [{ define: { __BORGO_CLIENT_ENV__: "{}" } }, /is borgo's to define/],
   ])("%j is refused", (value, why) => {
     expect(() => checkClientConfig(value)).toThrow(why);
   });
 
-  test("another process.env name is the app's to define", () => {
-    expect(() => checkClientConfig({ define: { "process.env.NODE_ENV_X": '"1"', "process.env.VUE_FLAG": "1" } })).not.toThrow();
+  // a define is frozen into a served file: a secret named here would reach
+  // every visitor past env.ts, which ships only the client variables it declares
+  test.each([
+    "process.env.NODE_ENV",
+    "process.env.DATABASE_URL",
+    'process.env["SECRET"]',
+    "process.env",
+    "process .env.X",
+    "Bun.env.SESSION_SECRET",
+    "import.meta.env.API_KEY",
+    "import.meta.env",
+  ])("%s is refused, pointing at env.ts", (key) => {
+    expect(() => checkClientConfig({ define: { [key]: '"x"' } })).toThrow(/a value of the environment.*client variable of env\.ts/);
+  });
+
+  test("a name that only looks like one is the app's to define", () => {
+    expect(() => checkClientConfig({ define: { __VUE_OPTIONS_API__: "false", "processEnv.X": "1", "myprocess.env": "1" } })).not.toThrow();
   });
 });
 
@@ -201,6 +217,82 @@ describe("clientEntryTags", () => {
     ).toEqual({ ok: { js: "ok-1.js", preload: ["c-2.js"], css: [] } });
     expect(readClientEntryIndex(null)).toEqual({});
     expect(readClientEntryIndex([])).toEqual({});
+  });
+
+  // only a script or a stylesheet the build named: never a map, a dotfile or a bare name
+  test.each(["x.map", "a.js.map", ".js", ".hidden.css", "x", "a.json", "a b.js", "a%2f.js", "a.js?x"])("%s is not read back", (file) => {
+    expect(readClientEntryIndex({ e: { js: file, preload: [file], css: [file] } })).toEqual({});
+    expect(readClientEntryIndex({ e: { js: "e-1.js", preload: [file], css: [file] } }).e).toEqual({ js: "e-1.js", preload: [], css: [] });
+  });
+
+  test.each(["e-1.js", "chunk_2.js", "a.b-3.js", "look-4.css"])("%s is read back", (file) => {
+    expect(readClientEntryIndex({ e: { js: "e-1.js", preload: [file], css: [file] } }).e!.preload).toEqual([file]);
+  });
+});
+
+// an index is a plain record of names: what Object.prototype holds is not an entry
+describe("a name that Object.prototype holds", () => {
+  const index = readClientEntryIndex(JSON.parse('{"widgets":{"js":"widgets-1.js","preload":[],"css":[]},"__proto__":{"js":"p-1.js"}}'));
+  const route = (scripts: string[]) => ({ file: "x.tsx", module: { default: () => null, scripts }, layouts: [] }) as unknown as Route;
+
+  test.each(["constructor", "toString", "__proto__", "hasOwnProperty"])("%s is no entry: the boot names it, the render writes nothing", (name) => {
+    expect(() => checkRouteScripts([route([name])], index)).toThrow(new RegExp(`asks for the client entry "${name}", and client/ holds "widgets"`));
+    expect(clientEntryTags([name], index, "")).toBe("");
+    expect(clientEntryTags([name, "widgets"], index, "")).toBe('<script type="module" src="/assets/widgets-1.js" data-borgo-entry="widgets"></script>');
+  });
+
+  test("the record's own __proto__ key is not read as an entry", () => {
+    expect(Object.keys(index)).toEqual(["widgets"]);
+    expect(Object.getPrototypeOf(index)).toBeNull();
+  });
+});
+
+// the allowlist is what borgo's browser entry points reach, measured: a
+// module added to that graph fails here before it fails an app
+test("BROWSER_MODULES is what the browser entry points of borgo reach", async () => {
+  const src = join(import.meta.dir, "..", "src");
+  const result = await Bun.build({
+    entrypoints: ["index", "internal", "runtime", "router", "refresh-runtime"].map((m) => join(src, `${m}.ts`)),
+    target: "browser",
+    external: ["react", "react-dom", "react-dom/client", "react-refresh", "react-refresh/runtime"],
+    metafile: true,
+  } as Parameters<typeof Bun.build>[0] & { metafile: boolean });
+  const inputs = Object.keys((result as unknown as { metafile: { inputs: Record<string, unknown> } }).metafile.inputs);
+  const reached = inputs.map((path) => path.replaceAll("\\", "/").split("/").pop()!.replace(/\.tsx?$/, "")).sort();
+  expect([...BROWSER_MODULES].sort()).toEqual(reached);
+}, 60_000);
+
+describe("serverCodeRefusal", () => {
+  const root = join(tmpdir(), "borgo-app-root");
+  const borgo = join(tmpdir(), "borgo-src");
+  const at = (...parts: string[]) => join(root, ...parts);
+
+  test.each([
+    [at("pages", "index.tsx"), /pages\/index\.tsx is a page/],
+    [at("pages", "blog", "[slug].tsx"), /is a page/],
+    [at("middleware.ts"), /middleware\.ts runs on the server alone/],
+    [at("api", "types.ts"), /a file of the api/],
+    [join(borgo, "server.ts"), /borgo's server\.ts runs on the server alone/],
+    [join(borgo, "util.ts"), /borgo's util\.ts/],
+    [join(borgo, "testing.ts"), /borgo's testing\.ts/],
+    // not named anywhere: refused because no browser entry point reaches it
+    [join(borgo, "colors.ts"), /borgo's colors\.ts/],
+  ])("%s is refused", (file, why) => {
+    expect(serverCodeRefusal(file, [root], borgo)).toMatch(why);
+  });
+
+  test.each([
+    at("client", "widgets.ts"),
+    at("lib", "format.ts"),
+    at("islands", "Counter.tsx"),
+    at("env.ts"),
+    at("node_modules", "pages", "index.js"),
+    join(borgo, "index.ts"),
+    join(borgo, "runtime.ts"),
+    join(borgo, "isr.ts"),
+    join(tmpdir(), "elsewhere", "pages", "x.ts"),
+  ])("%s is not", (file) => {
+    expect(serverCodeRefusal(file, [root], borgo)).toBeNull();
   });
 });
 
@@ -378,6 +470,12 @@ describe.skipIf(!hasReact)("a real build of client/", () => {
           expect(js).toMatch(/^widgets-[a-z0-9]+\.js$/);
           expect(readFileSync(join("public/assets", js), "utf8")).toContain("sourceMappingURL=data:");
           expect(readdirSync("public/assets").some((f) => f.endsWith(".map"))).toBe(false);
+          // a tree that holds these is never what borgo start serves: it rebuilds
+          expect(readBuildMode().mode).toBe("dev");
+          expect(rebuildBeforeServing()).toBe("public/assets holds a dev build");
+          await buildAssets(false);
+          expect(readFileSync(join("public/assets", readBuildClientEntries().widgets!.js), "utf8")).not.toContain("sourceMappingURL");
+          expect(rebuildBeforeServing()).toBeNull();
         });
       } finally {
         rmSync(dir, { recursive: true, force: true });
@@ -406,6 +504,83 @@ describe.skipIf(!hasReact)("a real build of client/", () => {
           expect(readBuildInventory()).toEqual(inventory);
         });
       } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    120_000,
+  );
+  // nothing strips a loader or an action out of client/'s bundle: an entry
+  // that reaches a page, middleware.ts, the api or borgo's server code would
+  // ship it whole. Refused, naming the chain, and nothing of it is served
+  test(
+    "an entry that reaches server code fails the build, naming the imports that got there",
+    async () => {
+      const dir = app({
+        "pages/index.tsx": "export async function loader() { return { s: 'LOADER_SENTINEL_9' }; }\nexport default () => <h1>hi</h1>;\n",
+        "middleware.ts": "export function middleware() { return new Response('MIDDLEWARE_SENTINEL'); }\n",
+        "client/widgets.ts": "console.log('ok');\n",
+      });
+      try {
+        await inDir(dir, async () => {
+          await buildAssets(false);
+          const before = readdirSync("public/assets").sort();
+          const inventory = readBuildInventory();
+          const cases: Array<[Record<string, string>, RegExp]> = [
+            [
+              { "client/widgets.ts": "import { helper } from './_helper';\nconsole.log(helper);\n", "client/_helper.ts": "export { loader as helper } from '../pages/index';\n" },
+              /client\/widgets\.ts -> client\/_helper\.ts imports \.\.\/pages\/index: pages\/index\.tsx is a page/,
+            ],
+            [{ "client/widgets.ts": "import { middleware } from '../middleware';\nconsole.log(middleware);\n" }, /client\/widgets\.ts imports \.\.\/middleware: middleware\.ts runs on the server alone/],
+            [{ "client/widgets.ts": "import { renderPage } from 'borgo-framework/testing';\nconsole.log(renderPage);\n" }, /imports borgo-framework\/testing: borgo-framework\/testing runs in tests alone/],
+          ];
+          for (const [files, why] of cases) {
+            for (const [path, body] of Object.entries(files)) writeFileSync(path, body);
+            const error = await buildAssets(false).then(() => null, (e: unknown) => e);
+            expect(error).toBeInstanceOf(ClientBundleFailed);
+            expect(String((error as Error).message)).toMatch(why);
+            expect(readdirSync("public/assets").sort()).toEqual(before);
+            expect(readBuildInventory()).toEqual(inventory);
+            for (const file of readdirSync("public/assets")) {
+              if (file.endsWith(".js")) expect(readFileSync(join("public/assets", file), "utf8")).not.toContain("LOADER_SENTINEL_9");
+            }
+            rmSync("client/_helper.ts", { force: true });
+          }
+          // borgo's browser modules are an entry's to import
+          writeFileSync("client/widgets.ts", "import { navigate } from 'borgo-framework';\nconsole.log(navigate);\n");
+          await buildAssets(false);
+          expect(readBuildClientEntries().widgets).toBeDefined();
+        });
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    180_000,
+  );
+
+  test(
+    "a build that fails over an entry leaves the source maps of the last one",
+    async () => {
+      const dir = app({
+        "pages/index.tsx": "export default () => <h1>hi</h1>;\n",
+        "client/widgets.ts": "console.log('first');\n",
+      });
+      const was = process.env.BORGO_SOURCEMAP;
+      process.env.BORGO_SOURCEMAP = "1";
+      try {
+        await inDir(dir, async () => {
+          await buildAssets(false);
+          const maps = readdirSync("dist/sourcemaps").sort();
+          expect(maps.some((m) => m.startsWith("widgets-"))).toBe(true);
+          expect(maps.some((m) => m.startsWith("client-"))).toBe(true);
+          writeFileSync("pages/index.tsx", "export default () => <h1>changed</h1>;\n");
+          writeFileSync("client/widgets.ts", "console.log('unterminated);\n");
+          await expect(buildAssets(false)).rejects.toBeInstanceOf(ClientBundleFailed);
+          expect(readdirSync("dist/sourcemaps").sort()).toEqual(maps);
+          expect(readdirSync("public/assets").some((f) => f.endsWith(".map"))).toBe(false);
+        });
+      } finally {
+        if (was === undefined) delete process.env.BORGO_SOURCEMAP;
+        else process.env.BORGO_SOURCEMAP = was;
         rmSync(dir, { recursive: true, force: true });
       }
     },

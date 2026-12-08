@@ -7,8 +7,8 @@
 //
 // What the build writes is recorded in the build's inventory, so `borgo start`
 // on a built tree, the render service and the exporter read one answer.
-import { existsSync, readdirSync, renameSync, statSync } from "node:fs";
-import { basename, extname, join } from "node:path";
+import { existsSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
+import { basename, dirname, extname, isAbsolute, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { BunPlugin } from "bun";
 import { checkClientConfig, type ClientConfig } from "./client-config";
@@ -97,7 +97,7 @@ export function entryIndexFromMeta(
   outputs: Record<string, MetaOutput>,
   renamed: (file: string) => string = (file) => file,
 ): ClientEntryIndex {
-  const index: ClientEntryIndex = {};
+  const index: ClientEntryIndex = Object.create(null);
   const byName = new Map(Object.entries(outputs).map(([path, meta]) => [fileName(path), meta]));
   const staticImports = (file: string, seen: Set<string>) => {
     for (const imported of byName.get(file)?.imports ?? []) {
@@ -144,7 +144,102 @@ export type ClientBuildOptions = {
   rename: (paths: string[]) => Promise<Map<string, string>>;
   config?: ClientConfig | null;
   entries?: ClientEntrySource[];
+  // the files of the last build that worked, which a refused build leaves
+  previous?: readonly string[] | null;
 };
+
+// borgo's modules a browser may run: what its browser entry points - the
+// root, /internal, /runtime, /router, /refresh-runtime - reach, and nothing
+// else. Every other module of borgo runs on the server, or in tests, and an
+// entry that reaches one would ship it. A list of what is allowed, so a
+// server module added tomorrow is refused without being named here; a test
+// holds it to what those entry points actually reach
+export const BROWSER_MODULES = new Set([
+  "api", "card", "client-config", "env", "feeds", "fonts", "go-call", "i18n", "images", "images-config", "index",
+  "internal", "isr", "messages", "page-middleware", "redirects", "refresh-runtime", "robots", "router", "runtime", "sitemap",
+]);
+
+const realPath = (path: string) => {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return path;
+  }
+};
+
+// Why an import of an entry is refused, or null. The pages' bundle strips a
+// page's loader and action before it is bundled; nothing strips anything in
+// client/'s, so a page, middleware.ts or a file of api/ reached from an
+// entry would ship whole, server code and all
+export function serverCodeRefusal(file: string, roots: readonly string[], borgoSrc: string): string | null {
+  const real = realPath(file);
+  const inBorgo = relative(borgoSrc, real);
+  if (inBorgo && !inBorgo.startsWith("..") && !isAbsolute(inBorgo)) {
+    const module = inBorgo.replaceAll("\\", "/").replace(/\.tsx?$/, "");
+    if (BROWSER_MODULES.has(module)) return null;
+    return `borgo's ${module}.ts runs on the server alone`;
+  }
+  for (const root of roots) {
+    const rel = relative(root, real).replaceAll("\\", "/");
+    if (!rel || rel.startsWith("..") || isAbsolute(rel)) continue;
+    if (rel.startsWith("node_modules/")) return null;
+    if (rel.startsWith("pages/")) return `${rel} is a page, whose loader and action are stripped only from the pages' bundle`;
+    if (rel === "middleware.ts" || rel === "middleware.tsx") return `${rel} runs on the server alone`;
+    if (rel.startsWith("api/")) return `${rel} is a file of the api, which runs on the server alone`;
+    return null;
+  }
+  return null;
+}
+
+// watches every import of the entries' bundle, and names each one refused
+// with the chain of imports that reached it. Collected rather than thrown:
+// a throw inside onResolve is swallowed by bun 1.4.5 and the build succeeds
+// (measured)
+export function serverCodeGuard(roots: string[] = [process.cwd(), realPath(process.cwd())], borgoSrc = realPath(import.meta.dir)) {
+  const refused: string[] = [];
+  const parent = new Map<string, string>();
+  const shown = (path: string) => {
+    const real = realPath(path);
+    for (const root of roots) {
+      const rel = relative(root, real);
+      if (rel && !rel.startsWith("..") && !isAbsolute(rel)) return rel.replaceAll("\\", "/");
+    }
+    return real.replaceAll("\\", "/");
+  };
+  const chain = (file: string) => {
+    const steps = [shown(file)];
+    let at = parent.get(realPath(file));
+    while (at && steps.length < 20) {
+      steps.unshift(shown(at));
+      at = parent.get(realPath(at));
+    }
+    return steps.join(" -> ");
+  };
+  const plugin: BunPlugin = {
+    name: "borgo-server-code-guard",
+    setup(build) {
+      build.onResolve({ filter: /.*/ }, (args) => {
+        if (!args.importer || args.namespace !== "file") return undefined;
+        let to: string;
+        try {
+          to = Bun.resolveSync(args.path, dirname(args.importer));
+        } catch {
+          // a specifier only a plugin answers: the plugin's business
+          return undefined;
+        }
+        const key = realPath(to);
+        if (!parent.has(key)) parent.set(key, args.importer);
+        const why = args.path === "borgo-framework/testing" ? "borgo-framework/testing runs in tests alone" : serverCodeRefusal(to, roots, borgoSrc);
+        if (why) {
+          const line = `${chain(args.importer)} imports ${args.path}: ${why} - an entry of client/ may not reach it`;
+          if (!refused.includes(line)) refused.push(line);
+        }
+        return undefined;
+      });
+    },
+  };
+  return { plugin, refused };
+}
 
 export class ClientBundleFailed extends Error {
   readonly details: string[];
@@ -173,6 +268,7 @@ export async function buildClientEntries(options: ClientBuildOptions, format: (l
         },
       }
     : null;
+  const guard = serverCodeGuard();
   const result = await Bun.build({
     entrypoints: entries.map((entry) => entry.file),
     outdir: options.outDir,
@@ -188,13 +284,22 @@ export async function buildClientEntries(options: ClientBuildOptions, format: (l
     publicPath: "/assets/",
     define,
     // the env shim first: a plugin of the app must not get env.ts as written
-    plugins: [...(envShim ? [envShim] : []), ...((config?.plugins ?? []) as BunPlugin[])],
+    // the guard before everything: it watches every import, the plugins' own
+    plugins: [guard.plugin, ...(envShim ? [envShim] : []), ...((config?.plugins ?? []) as BunPlugin[])],
     metafile: true,
     // dev reads the source in the browser's tools; production writes a map
     // only on request, and it is taken out of what is served
     ...(options.dev ? { sourcemap: "inline" as const } : options.sourceMaps ? { sourcemap: "external" as const } : {}),
     throw: false,
   } as Parameters<typeof Bun.build>[0] & { metafile: boolean });
+  // before the bundler's own verdict: a build that compiled is refused all the
+  // same, and its files are never recorded or served
+  if (guard.refused.length) {
+    // a file of the last build that worked, written again with the same bytes, stays
+    const kept = new Set(options.previous ?? []);
+    for (const output of result.outputs) if (!kept.has(fileName(output.path))) rmSync(output.path, { force: true });
+    throw new ClientBundleFailed(guard.refused);
+  }
   if (!result.success) throw new ClientBundleFailed(result.logs.map(format));
   const metafile = (result as unknown as { metafile?: { outputs?: Record<string, MetaOutput> } }).metafile;
   if (!metafile?.outputs) throw new Error("the bundler returned no metafile for the client entries - borgo needs bun 1.4.5 or later");
@@ -228,9 +333,10 @@ export function evaluatesCode(masked: string): boolean {
 
 // the inventory's record, checked: a name with a slash would be a path
 export function readClientEntryIndex(raw: unknown): ClientEntryIndex {
-  const index: ClientEntryIndex = {};
+  const index: ClientEntryIndex = Object.create(null);
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return index;
-  const plain = (v: unknown): v is string => typeof v === "string" && v !== "" && !v.includes("/") && !v.includes("\\") && !v.startsWith(".");
+  // a file of /assets/ the build named: no path, no leading dot, a script or a stylesheet
+  const plain = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9_-][A-Za-z0-9._-]*\.(js|css)$/.test(v);
   for (const [name, entry] of Object.entries(raw as Record<string, unknown>)) {
     if (!ENTRY_NAME.test(name) || !entry || typeof entry !== "object") continue;
     const { js, preload, css } = entry as Record<string, unknown>;
@@ -272,7 +378,7 @@ export function checkRouteScripts(
         continue;
       }
       for (const name of scripts as string[]) {
-        if (index[name]) continue;
+        if (Object.hasOwn(index, name)) continue;
         const known = Object.keys(index);
         problems.add(
           `${where} asks for the client entry "${name}", and ${known.length ? `client/ holds ${known.map((k) => `"${k}"`).join(", ")}` : "client/ holds none"}`,
@@ -293,10 +399,10 @@ export function clientEntryTags(names: readonly string[], index: ClientEntryInde
   const styles: string[] = [];
   const preloads: string[] = [];
   const scripts: string[] = [];
-  const own = new Set(names.map((name) => index[name]?.js).filter(Boolean));
+  const own = new Set(names.map((name) => (Object.hasOwn(index, name) ? index[name]!.js : undefined)).filter(Boolean));
   for (const name of names) {
-    const entry = index[name];
-    if (!entry) continue;
+    if (!Object.hasOwn(index, name)) continue;
+    const entry = index[name]!;
     for (const css of entry.css) if (!styles.includes(css)) styles.push(css);
     for (const chunk of entry.preload) if (!own.has(chunk) && !preloads.includes(chunk)) preloads.push(chunk);
     scripts.push(`<script type="module" src="${url(entry.js)}" data-borgo-entry="${escapeAttr(name)}"${nonceAttr}></script>`);

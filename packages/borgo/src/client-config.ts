@@ -20,9 +20,12 @@ export type ClientConfig = {
 
 const KEYS = ["plugins", "define"];
 
-// what borgo already defines in every client bundle: an app cannot move them
-// under its own pages' feet, and the client env is env.ts's to declare
-const RESERVED_DEFINE = /^(process\.env\.(NODE_ENV|BORGO_STATIC)$|__BORGO_)/;
+// what borgo already defines in every client bundle, and any value of the
+// environment: a define is frozen into a served file, and a secret written
+// here would reach every visitor past env.ts, which ships only the client
+// variables it declares
+const BORGO_DEFINE = /^__BORGO_/;
+const ENV_DEFINE = /^(process\.env|Bun\.env|import\.meta\.env)(\.|\[|$)/;
 
 export function checkClientConfig(value: unknown, at = "client.config.ts: client"): ClientConfig {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${at} is an object: { plugins, define }`);
@@ -45,7 +48,12 @@ export function checkClientConfig(value: unknown, at = "client.config.ts: client
     }
     for (const [key, code] of Object.entries(config.define)) {
       if (typeof code !== "string") throw new Error(`${at}.define["${key}"] is the code it is replaced by, as a string: JSON.stringify(value)`);
-      if (RESERVED_DEFINE.test(key)) throw new Error(`${at}.define["${key}"] is borgo's to define - a value of the environment is declared in env.ts`);
+      if (BORGO_DEFINE.test(key)) throw new Error(`${at}.define["${key}"] is borgo's to define`);
+      if (ENV_DEFINE.test(key.replace(/\s+/g, ""))) {
+        throw new Error(
+          `${at}.define["${key}"] is a value of the environment, which a define would freeze into a public file - declare it as a client variable of env.ts (defineEnv({ client: { BORGO_PUBLIC_... } })) and import env there`,
+        );
+      }
     }
   }
   return config as ClientConfig;
