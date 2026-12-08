@@ -63,7 +63,8 @@ An image or a font an entry imports is named from `/assets/`, so the address res
 
 - Minified in production; in dev, not minified and with its source map inline, so the browser's tools show `client/widgets.ts`. A production build writes a map only with `borgo build --sourcemap` or `BORGO_SOURCEMAP=1`, into `dist/sourcemaps/` beside the pages', never under `public/`.
 - The same `define`s as the pages: `process.env.NODE_ENV`, and the app's client values of [`env.ts`](environment.md) — an entry that imports `env.ts` gets the schema-less shim the pages get, so the server half never ships.
-- An entry that does not compile fails the build, and the pages' new files are taken back: `public/assets` is left as the last build that worked left it.
+- An entry that does not compile fails the build, and the pages' new files are taken back: `public/assets` and `dist/sourcemaps` are left as the last build that worked left them.
+- Nothing strips a loader or an action from this bundle, as the pages' bundle does. So an entry whose imports reach a page of `pages/`, `middleware.ts`, a file of `api/`, or a module of borgo that runs on the server (`borgo-framework/testing` among them) fails the build, which names the chain of imports that got there; share code through a module of its own, as `lib/format.ts`.
 - A bundle that calls `eval` or `new Function` is named in one line of the build. It is not refused, since a policy of the app's own may allow it, but [the default policy](security.md#content-security-policy) does not, and the browser would refuse it there.
 
 `borgo dev` rebuilds when a file of `client/` changes, whatever its extension, and when a `.jsx`, `.vue` or `.svelte` file or `client.config.ts` does, wherever it sits. A document that loaded an entry reloads on every rebuild, since nothing refreshes an entry in place; a page React hydrates without entries is not touched by a change under `client/`.
@@ -94,7 +95,7 @@ export const client = defineClient({
 ```
 
 - `plugins` run on `client/` and what its entries import, never on `pages/` or `islands/`.
-- `define` replaces each identifier by the code its value spells, a JSON literal. `process.env.NODE_ENV`, `process.env.BORGO_STATIC` and names starting with `__BORGO_` are borgo's, and refused here.
+- `define` replaces each identifier by the code its value spells, a JSON literal. Names starting with `__BORGO_` are borgo's, and refused here, and so is any value of the environment - `process.env.*`, `Bun.env.*`, `import.meta.env.*`: a define is frozen into a file anyone can download, so a variable the browser may read is declared as a client variable of [`env.ts`](environment.md) and imported from there.
 - `defineClient` refuses anything else where it is written.
 
 The file is imported by the process that builds, at each build: the plugins are functions, and a function cannot be handed from another process. A dev edit to it restarts the render service, which builds again with a fresh copy. The [recipes](recipes.md#widgets-in-vue-solid-and-svelte) have the plugins for Vue single-file components, Solid and Svelte 5.
