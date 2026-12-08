@@ -42,6 +42,12 @@ What to check: in an app with no `api/`, the next build changes the committed `.
 
 What to check: a CI step that runs `borgo doctor` and fails on its exit code fails where the bun running it is below the floor, which was always the bun serving the app.
 
+### theme.ts is a file borgo reads
+
+A `theme.ts` at the root of the app is read by `borgo build` and `borgo dev` from 1.4 on, like `fonts.ts` and `i18n.ts`: an export named `theme` must be what [`defineTheme`](theme.md) returns, or the build stops naming the file. One without an export of that name is left alone. With it, every document carries `data-theme` and a `color-scheme` style on `<html>`, `POST /_theme` is answered ahead of the pages, and a cached page is kept in one copy per theme, its answers saying `Vary: Cookie`.
+
+What to check: an app that already has a `theme.ts` of its own exporting `theme` - a palette, say - renames the export or the file. An app that adopts it and painted the theme from a head script drops the script: the attribute is on `<html>` before it would run.
+
 ## 1.3
 
 A minor under the [stability policy](api-stability.md). It adds [package `jobs`](jobs.md), a background job queue on Postgres, provisional, which changes nothing for an app that does not import it, and [the visitor's country](middleware-and-authorization.md#the-visitors-country), which is `""` everywhere until a source is configured, and [`BORGO_NOINDEX`](recipes.md#a-staging-copy-of-the-app) for a copy search engines are not to list, which does nothing unset; and [`borgo font`](fonts.md#downloading-a-font), a command that downloads a font into the app when you run it - a build still fetches nothing. It raises the three floors, which every machine and image that builds an app has to meet; three things a deployment can notice without asking for it, eight a build can, and one `borgo dev` does differently:

@@ -39,7 +39,9 @@ import type { Feeds } from "./feeds";
 import { fontHeadHtml, withFontHead } from "./fonts-build";
 import { registerImageImports } from "./images-build";
 import { i18nRuntime, pageLanguage, pagePayload, serverTranslator } from "./i18n-server";
-import { RENDER_ERRORED_HEADER, isrPolicyTable } from "./isr";
+import { RENDER_ERRORED_HEADER, isrPolicyTable, themedPolicies } from "./isr";
+import { THEME_PATH, themeFromCookie, type ThemeSettings } from "./theme";
+import { answerThemePost } from "./theme-server";
 import { overlayHtml } from "./overlay";
 import { answerForDoor, decidePage, resolvePageMiddleware } from "./page-middleware";
 import { NOT_FOUND_HEADER, canonicalPath, makeRouteBoundary, matchRoute, safeDecode, splitLayoutData, type Head, type Route, type RouteParamValues } from "./router";
@@ -353,7 +355,7 @@ export async function serve({
 
   registerImageImports(readBuildImages);
   const manifest = pathToFileURL(join(process.cwd(), ".borgo/routes.gen.tsx")).href;
-  const { routes, notFound, serverError, pageMiddleware, i18n, redirects, sitemap, robots, feeds } = (await import(manifest)) as {
+  const { routes, notFound, serverError, pageMiddleware, i18n, redirects, sitemap, robots, feeds, theme: themeSettings } = (await import(manifest)) as {
     routes: Route[];
     notFound: Route | null;
     serverError: Route | null;
@@ -367,6 +369,8 @@ export async function serve({
     sitemap?: Sitemap;
     robots?: Robots;
     feeds?: Feeds;
+    // theme.ts, checked at build: its settings, as data
+    theme?: ThemeSettings;
   };
   // BORGO_ORIGIN: the origin of last resort for the sitemap, the feeds, the
   // cards and the alternates, for an app whose address is known only where
@@ -388,6 +392,10 @@ export async function serve({
   const i18nFor = (req: Request, route: Route, params: RouteParamValues, held?: string | null) =>
     languages ? pagePayload(languages, pageLanguage(languages, req, route), route, params, held) : null;
   const translatorFor = languages ? (lang: string) => serverTranslator(languages, lang) : undefined;
+  // the theme the visitor's cookie asks for, in an app with theme.ts. A shared
+  // render arrives with no cookie but the one the go front wrote for the copy
+  // it is making, so it reads the copy's theme the same way
+  const themeFor = themeSettings ? (req: Request) => themeFromCookie(req.headers.get("cookie"), themeSettings.default) : undefined;
   // checked once, here: a middleware.ts that would guard nothing refuses the boot
   const pageMw = resolvePageMiddleware(pageMiddleware ?? null);
   const goCovers = goGuard(existsSync(".borgo/middleware.json") ? readFileSync(".borgo/middleware.json", "utf8") : null);
@@ -478,6 +486,7 @@ export async function serve({
     languageFor: languages ? (req, route) => pageLanguage(languages, req, route) : undefined,
     translatorFor,
     countryFor: (req) => countryFrom(req, render),
+    themeFor,
     sharedRender: (req) => Boolean(render) && req.headers.get(SHARED_RENDER_HEADER) === "1",
     warn: (line) => console.error(`  ${c.red(g.err)} ${line}`),
   });
@@ -520,6 +529,7 @@ export async function serve({
     runLoader,
     compose: composeElement,
     i18n: i18nFor,
+    ...(themeFor ? { theme: themeFor } : {}),
     ...(cards.any
       ? {
           cardHead: (req: Request, route: Route, head: Head, props: Record<string, unknown>, language: I18nPayload | null, params: RouteParamValues) =>
@@ -580,10 +590,16 @@ export async function serve({
   // the page policies the front reads once per boot of this process: which
   // pages it may share, for how long, under which tags. An invalid opt-in is
   // named here, once, in the process that imports the page module
-  const policyTable = isrPolicyTable(
-    policyRoutes(routes, [...siteFiles.policies, ...cards.policies]),
-    (line) => console.error(`  ${c.red(g.err)} ${line}`),
-    (pattern) => pageMw?.guardsRoute(pattern) ?? false,
+  // with theme.ts every page is kept in one copy per theme: the front is
+  // told which entries are pages, and the default a copy without a cookie is in
+  const policyTable = themedPolicies(
+    isrPolicyTable(
+      policyRoutes(routes, [...siteFiles.policies, ...cards.policies]),
+      (line) => console.error(`  ${c.red(g.err)} ${line}`),
+      (pattern) => pageMw?.guardsRoute(pattern) ?? false,
+    ),
+    new Set(routes.map((r) => r.pattern)),
+    themeSettings?.default ?? null,
   );
 
   // hashed build outputs cache forever, compressible types are served from the
@@ -680,6 +696,12 @@ export async function serve({
     // below, the props a client navigation fetches, the document - and of the
     // shared render the go front's cache asks for. A guard on two doors of
     // three is not a guard
+    // theme.ts's form post, for a page without javascript: ahead of
+    // middleware.ts and the pages, since it is neither, and it only sets a cookie
+    if (themeSettings && url.pathname === THEME_PATH && req.method === "POST") {
+      return answerThemePost(req, csrfCookieAttrs);
+    }
+
     let pathname = url.pathname;
     if (pageMw) {
       const decision = await decidePage(pageMw, req, url, {

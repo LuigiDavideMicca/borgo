@@ -73,6 +73,12 @@ const ROOT_VALUES = [
   "defineFeeds",
   // 1.3: a page's social card, drawn from JSX
   "defineCard",
+  // 1.4 (provisional): theme.ts, a theme painted from the first byte, and the
+  // hook, the setter and the toggle that change it
+  "defineTheme",
+  "useTheme",
+  "setTheme",
+  "ThemeToggle",
 ].sort();
 
 const INTERNAL_VALUES = [
@@ -100,6 +106,8 @@ const INTERNAL_VALUES = [
   "withI18n",
   // 1.4: told when an <Island> renders, so a page without a bundle gets the islands entry
   "withIslandWatch",
+  // 1.4: the theme of the document, for useTheme on the server
+  "withTheme",
 ].sort();
 
 describe("root entry: borgo-framework", () => {

@@ -22,6 +22,7 @@ import { defineI18n, type I18n } from "./i18n";
 import { compileRedirects, type Redirect } from "./redirects";
 import { ORIGIN_ENV, originsNeeded, refuseSiteFileConflicts, runtimeOrigin } from "./metadata-routes";
 import { checkSitemapShape, type Sitemap } from "./sitemap";
+import { defineTheme, type ThemeConfig, type ThemeSettings } from "./theme";
 import { checkRobotsShape, type Robots } from "./robots";
 import { checkFeedsShape, type Feeds } from "./feeds";
 import { contentHash, planFonts, readBuiltFonts, readFonts, writeFonts, type BuiltFonts } from "./fonts-build";
@@ -381,6 +382,7 @@ export function caseOnlyMismatches(
 export const CONVENTIONAL_PATHS = [
   "index.html", "style.scss", "style.css", "pages", "islands", "public", "images", "messages",
   "env.ts", "middleware.ts", "i18n.ts", "redirects.ts", "fonts.ts", "images.ts", "sitemap.ts", "robots.ts", "feeds.ts",
+  "theme.ts",
 ];
 
 export function miscasedConventions(
@@ -778,6 +780,17 @@ export async function readImagesConfig(dir = process.cwd()): Promise<ImagesConfi
   return checkImagesConfig(read.value, "images.ts: images");
 }
 
+// theme.ts, read like redirects.ts: its settings, as data the manifest carries
+export async function readTheme(dir = process.cwd()): Promise<ThemeSettings | null> {
+  const read = await readAppModule(dir, "theme.ts", "m.theme ?? null");
+  if (!read) return null;
+  if (!read.value || typeof read.value !== "object" || Array.isArray(read.value)) {
+    throw new Error('theme.ts must export const theme = defineTheme({ default: "system" }) from "borgo-framework"');
+  }
+  // again here: defineTheme is what refuses a wrong default, and an object built by hand skipped it
+  return defineTheme(read.value as ThemeConfig);
+}
+
 // sitemap.ts, robots.ts and feeds.ts, read like redirects.ts: their data,
 // the functions in them dropped. The render service imports the modules
 export async function readSiteFiles(dir = process.cwd()): Promise<{ sitemap: Sitemap | null; robots: Robots | null; feeds: Feeds | null }> {
@@ -851,6 +864,7 @@ export async function generateManifest(dev = false) {
     : null;
 
   const site = await readSiteFiles();
+  const theme = await readTheme();
   refuseSiteFileConflicts(
     { ...site, i18n, routes: pages, redirects },
     (path) => existsSync(`public${path}`) && statSync(`public${path}`).isFile(),
@@ -906,6 +920,7 @@ export async function generateManifest(dev = false) {
     ...(site.sitemap ? ["export const sitemap: unknown = sitemapConfig;"] : []),
     ...(site.robots ? ["export const robots: unknown = robotsConfig;"] : []),
     ...(site.feeds ? ["export const feeds: unknown = feedsConfig;"] : []),
+    ...(theme ? [`export const theme: unknown = ${JSON.stringify(theme)};`] : []),
     "",
   ].join("\n");
   await writeIfChanged(`${genDir}/routes.gen.tsx`, manifest);

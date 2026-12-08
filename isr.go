@@ -72,6 +72,10 @@ type isrPolicy struct {
 	// the answer does not depend on the Host asked (a social card, drawn at
 	// its page's origin): one copy for every host
 	anyHost bool
+	// in an app with theme.ts, the theme a visitor who chose none is painted
+	// in: one copy is kept for each theme visitors chose, the default's under
+	// the plain key. Empty: the page does not depend on the theme
+	theme string
 }
 
 type policyEntry struct {
@@ -95,6 +99,7 @@ func parsePolicyTable(raw []byte) (boot string, entries []policyEntry, err error
 			Tags      []string        `json:"tags"`
 			Languages []string        `json:"languages"`
 			AnyHost   bool            `json:"anyHost"`
+			Theme     string          `json:"theme"`
 		} `json:"routes"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
@@ -123,6 +128,9 @@ func parsePolicyTable(raw []byte) (boot string, entries []policyEntry, err error
 			}
 			e.policy.languages = policyLanguages(r.Languages)
 			e.policy.anyHost = r.AnyHost
+			if isTheme(r.Theme) {
+				e.policy.theme = r.Theme
+			}
 		}
 		entries = append(entries, e)
 	}
@@ -243,14 +251,40 @@ func sayLanguage(h http.Header, language string) {
 		return
 	}
 	h.Set("Content-Language", language)
+	addVary(h, "Accept-Language")
+}
+
+// addVary names a request header the answer depends on, once.
+func addVary(h http.Header, name string) {
 	for _, line := range h.Values("Vary") {
 		for _, field := range strings.Split(line, ",") {
-			if field = strings.TrimSpace(field); field == "*" || strings.EqualFold(field, "Accept-Language") {
+			if field = strings.TrimSpace(field); field == "*" || strings.EqualFold(field, name) {
 				return
 			}
 		}
 	}
-	h.Add("Vary", "Accept-Language")
+	h.Add("Vary", name)
+}
+
+// themeCookie is theme.ts's cookie, THEME_COOKIE in theme.ts: what the
+// visitor chose, light, dark or system.
+const themeCookie = "borgo_theme"
+
+func isTheme(s string) bool { return s == "light" || s == "dark" || s == "system" }
+
+// pageTheme is which copy of a themed page this visitor is served: the
+// theme their cookie names, "" for the default's copy - no cookie, a value
+// that is none of the three (themeFromCookie in theme.ts reads it the same),
+// or the default itself. One of three words, never the visitor's string.
+func pageTheme(r *http.Request, policy *isrPolicy) string {
+	if policy.theme == "" {
+		return ""
+	}
+	c, err := r.Cookie(themeCookie)
+	if err != nil || !isTheme(c.Value) || c.Value == policy.theme {
+		return ""
+	}
+	return c.Value
 }
 
 // matchLanguage: the tag itself, or else the page's first tag of the same
@@ -666,6 +700,32 @@ const keyHostSep = "\x00"
 // no header and no url can carry it.
 const keyLangSep = "\x01"
 
+// keyThemeSep separates the host, and the language when there is one, from
+// the theme of a copy, for a page of an app with theme.ts. In the host's half
+// for the same reason as the language: every theme of a path is dropped by
+// an invalidation of that path. No header and no url can carry it.
+const keyThemeSep = "\x02"
+
+// themeKey is the key of the copy in one theme; "" is the default's, the
+// plain key.
+func themeKey(key, theme string) string {
+	if theme == "" {
+		return key
+	}
+	host, rest, ok := strings.Cut(key, keyHostSep)
+	if !ok {
+		return key
+	}
+	return host + keyThemeSep + theme + keyHostSep + rest
+}
+
+// keyTheme reads the theme back out of a key, "" for the default's copy.
+func keyTheme(key string) string {
+	host, _, _ := strings.Cut(key, keyHostSep)
+	_, theme, _ := strings.Cut(host, keyThemeSep)
+	return theme
+}
+
 // languageKey is the key of the copy in one language.
 func languageKey(key, language string) string {
 	if language == "" {
@@ -681,6 +741,7 @@ func languageKey(key, language string) string {
 // keyLanguage reads the language back out of a key, "" for a page kept in one.
 func keyLanguage(key string) string {
 	host, _, _ := strings.Cut(key, keyHostSep)
+	host, _, _ = strings.Cut(host, keyThemeSep)
 	_, language, _ := strings.Cut(host, keyLangSep)
 	return language
 }
@@ -737,8 +798,16 @@ func keyPath(key string) string {
 // keyLabel renders a key for a human: "https://app.example/news?page=2".
 func keyLabel(key string) string {
 	if host, p, ok := strings.Cut(key, keyHostSep); ok {
-		if h, language, ok := strings.Cut(host, keyLangSep); ok {
-			return h + p + " [" + language + "]"
+		host, theme, _ := strings.Cut(host, keyThemeSep)
+		host, language, _ := strings.Cut(host, keyLangSep)
+		var said []string
+		for _, s := range []string{language, theme} {
+			if s != "" {
+				said = append(said, s)
+			}
+		}
+		if len(said) > 0 {
+			return host + p + " [" + strings.Join(said, ", ") + "]"
 		}
 		return host + p
 	}
@@ -983,8 +1052,16 @@ func (i *isr) handle(w http.ResponseWriter, r *http.Request, policy *isrPolicy) 
 	// a page kept in more than one language: the copy is chosen by what the
 	// browser asks for, among the languages the page declared and no others
 	language := negotiateLanguage(r.Header.Get("Accept-Language"), policy.languages)
-	key := languageKey(cacheKey(r, policy.anyHost), language)
+	// and in the theme the visitor chose, of the three theme.ts knows: the
+	// copy is painted from its first byte, so each theme is a copy of its own
+	theme := pageTheme(r, policy)
+	key := themeKey(languageKey(cacheKey(r, policy.anyHost), language), theme)
 	sayLanguage(w.Header(), language)
+	if policy.theme != "" {
+		// every copy of a themed page, the default's too: which one a cache
+		// further out may hand on depends on the cookie it was asked with
+		addVary(w.Header(), "Cookie")
+	}
 	now := i.now()
 
 	i.mu.Lock()
@@ -1052,6 +1129,11 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 		// page's own languages this copy is in. One of the page's strings,
 		// never the visitor's header
 		anon.Header.Set("Accept-Language", language)
+	}
+	if theme := keyTheme(key); theme != "" {
+		// and which theme: the one cookie the render is handed, written
+		// here from one of three words, never the visitor's own header
+		anon.Header.Set("Cookie", themeCookie+"="+theme)
 	}
 	go func() {
 		// registered first so it runs LAST: after the unlock, and after the
