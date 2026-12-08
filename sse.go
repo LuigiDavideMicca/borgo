@@ -340,13 +340,28 @@ func (s *SSEStream) write(frame []byte) error {
 	if s.state != nil && s.state.closed.Load() {
 		return ErrStreamClosed
 	}
-	s.rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout))
+	if err := s.rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout)); err != nil {
+		noteStreamDeadline(err)
+	}
 	defer s.rc.SetWriteDeadline(time.Time{})
 	if _, err := s.w.Write(frame); err != nil {
 		return err
 	}
 	s.f.Flush()
 	return nil
+}
+
+// once per process: a writer that cannot take a deadline - a middleware's
+// wrapper without Unwrap, which hides the connection from the response
+// controller - leaves every frame of every stream unbounded, so a client
+// that stops reading pins its goroutine and its place until the server
+// stops. Said, not refused: the stream still works
+var streamDeadlineNoted atomic.Bool
+
+func noteStreamDeadline(err error) {
+	if streamDeadlineNoted.CompareAndSwap(false, true) {
+		log.Printf("borgo: an event stream's writes cannot be given a deadline (%v): a client that stops reading holds its stream until it disconnects. A middleware that wraps the http.ResponseWriter needs an Unwrap method returning the one it wraps", err)
+	}
 }
 
 // json.Marshal is compact, so the payload cannot break out of its data: line

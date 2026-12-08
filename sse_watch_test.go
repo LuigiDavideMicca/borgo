@@ -1,10 +1,14 @@
 package borgo
 
 import (
+	"bytes"
 	"context"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -143,4 +147,32 @@ func BenchmarkSSEOpenStreams(b *testing.B) {
 	}
 	b.ReportMetric(goroutines/float64(b.N), "goroutines/stream")
 	b.ReportMetric(stack/float64(b.N), "stackB/stream")
+}
+
+// A writer that cannot take a deadline - a middleware's wrapper without
+// Unwrap - left every frame unbounded without a word. It is said once per
+// process, and the stream still works.
+func TestAStreamWhoseWritesTakeNoDeadlineSaysSoOnce(t *testing.T) {
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	streamDeadlineNoted.Store(false)
+	t.Cleanup(func() { streamDeadlineNoted.Store(false) })
+
+	srv := &http.Server{}
+	defer armStreamShutdown(srv)()
+	// a recorder has no connection under it: SetWriteDeadline is refused
+	for i := 0; i < 2; i++ {
+		stream, cancel := openWatchedStream(t, srv)
+		for j := 0; j < 3; j++ {
+			if err := stream.Send("tick", j); err != nil {
+				t.Fatal(err)
+			}
+		}
+		stream.Close()
+		cancel()
+	}
+	if n := strings.Count(logged.String(), "cannot be given a deadline"); n != 1 {
+		t.Fatalf("said %d times: %q", n, logged.String())
+	}
 }
