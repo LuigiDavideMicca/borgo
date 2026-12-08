@@ -54,6 +54,15 @@ describe("BORGO_ASSET_ORIGIN", () => {
     const own = createSecurity(false, { csp: "default-src 'self'; script-src 'self' {nonce}", assetOrigin: CDN })!;
     expect(own.cspFor("n")).not.toContain(CDN);
   });
+
+  // TestTheAssetOriginSlotOfAnOperatorsPolicy holds go to the same
+  test("an operator's policy names the origin where it says {asset-origin}", () => {
+    const csp = "default-src 'self'; script-src 'self' {asset-origin} {nonce}; img-src {asset-origin}";
+    expect(createSecurity(false, { csp, assetOrigin: CDN })!.cspFor("n")).toBe(
+      `default-src 'self'; script-src 'self' ${CDN}  'nonce-n'; img-src ${CDN}`,
+    );
+    expect(createSecurity(false, { csp })!.cspFor("n")).toBe("default-src 'self'; script-src 'self'  'nonce-n'; img-src");
+  });
 });
 
 describe("the shell under an asset origin", () => {
