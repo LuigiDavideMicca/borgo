@@ -272,7 +272,13 @@ switch (command) {
     // the variables that would make it a front of a render service go: a
     // mirror renders nothing, and the go side refuses the two together
     const { BORGO_RENDER_URL: _url, BORGO_INTERNAL_KEY: _key, ...env } = withoutRenderEnv(process.env);
-    const mirror = Bun.spawn([bin], { stdout: "inherit", stderr: "inherit", stdin: "inherit", env });
+    // the binary watches this pid, as under start: a force-killed mirror leaves no orphan
+    const mirror = Bun.spawn([bin], {
+      stdout: "inherit",
+      stderr: "inherit",
+      stdin: "inherit",
+      env: { ...env, BORGO_PARENT_PID: String(process.pid) },
+    });
     for (const signal of ["SIGINT", "SIGTERM"] as const) {
       process.on(signal, () => mirror.kill(signal));
     }
