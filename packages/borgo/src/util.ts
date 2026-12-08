@@ -1292,6 +1292,9 @@ export type RenderPageOptions = {
   // the page's language, in an app with i18n.ts: on <html>, in the head's
   // alternates, and handed to the browser for what renders there
   i18n?: (req: Request, route: Route, params: RouteParamValues, held?: string | null) => I18nPayload | null;
+  // the scripts of client/ the route's page and layouts ask for, as the
+  // tags of its head, each carrying this render's nonce
+  entryTags?: (route: Route, nonceAttr: string, preloaded: ReadonlySet<string>) => string;
   // the theme the visitor's cookie asks for, in an app with theme.ts: on
   // <html> from the first byte, and what useTheme reads on the server
   theme?: (req: Request) => Theme | null;
@@ -1416,6 +1419,9 @@ export async function renderPage(
   const preloads = route.module.hydrate === false ? [] : (options.modulePreloads?.(route) ?? []);
   let injected = redactText(headHtml(head));
   for (const href of preloads) injected += `<link rel="modulepreload" href="${escapeHtml(href)}"${nonceAttr}>`;
+  // the entries of client/ are borgo's own markup, from the build's record:
+  // past the redaction, and without a chunk the page's own preloads named
+  injected += options.entryTags?.(route, nonceAttr, new Set(preloads)) ?? "";
   if (injected) {
     const [before, after] = head.title ? shell.headNoTitle : shell.head;
     start = fill(before) + injected + fill(after);

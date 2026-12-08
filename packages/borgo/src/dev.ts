@@ -213,8 +213,15 @@ export function watchedSide(file: string, contentDirs: readonly string[] = []): 
   // the Markdown of content.ts and the images beside it are rendered by the build
   if (/\.(md|jpe?g|png|webp|avif)$/i.test(file) && contentDirs.some((dir) => file.replaceAll("\\", "/").startsWith(`${dir.replace(/\/+$/, "")}/`))) return "app";
   if (/\.(go|sql)$/.test(file)) return "api";
+  // every file of client/ goes into its entries' bundle, a stylesheet too:
+  // the css swap compiles style.scss alone
+  if (/^client[\\/]/.test(file)) return "app";
   if (/\.(scss|css)$/.test(file)) return "css";
   if (/\.(tsx?|html)$/.test(file)) return "app";
+  // a component of vue, svelte or jsx, wherever it sits, is compiled into an
+  // entry of client/. Not every .js: an app may write one at run time, and a
+  // watcher storm is what .gitignore is read for
+  if (/\.(jsx|vue|svelte)$/.test(file)) return "app";
   // fonts.ts's files are read by the build the render service runs at boot
   if (/\.(woff2?|ttf|otf)$/i.test(file)) return "app";
   // images/ is made into sizes by the build

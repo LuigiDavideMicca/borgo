@@ -268,6 +268,7 @@ With a purge configured ([behind a CDN](cdn.md#invalidation-out-to-the-cdn)), `R
 | `ThemeToggle` | New in 1.4. A React component, in an app with `theme.ts`: a form of three buttons, `light`, `dark` and `system`, the one in use `aria-pressed`. Without JavaScript it posts to `/_theme`; hydrated, it calls `setTheme` and posts nothing. Props: `labels?`, `label?`, `back?`, `className?` ([changing it](theme.md#changing-it)). | provisional |
 | `defineEnv(schema, runtimeEnv?)` | Declares the app's [typed environment](environment.md) in `env.ts`: validated before the server binds, typed at the call site, client values allowlisted into the bundle by the `BORGO_PUBLIC_` prefix. | stable |
 | `onClientError(handler: (error: unknown, info: unknown) => void)` | Registers the handler that is told of a failure React meets in the browser on a hydrated page: a page that threw while rendering and was caught by its boundary, an error nothing caught, an error React recovered from. One handler; a second call replaces the first. A handler that throws is ignored. | provisional |
+| `defineClient(config)` | New in 1.4. Declares, in `client.config.ts`, how the build bundles the [client entries](client-entries.md) of `client/`: `{ plugins?, define? }`, Bun bundler plugins run on `client/` and what it imports and never on a page, and identifiers replaced by the code each value spells. Refuses another key, a plugin without a `name` and a `setup`, a value that is not a string, a name starting with `__BORGO_`, and any value of the environment - `process.env.*`, `Bun.env.*`, `import.meta.env.*` - which a define would freeze into a public file, where it is written. | provisional |
 | `onServerError(handler: (error: unknown, context: { request?: Request }) => void)` | Registers the handler that is told of a failure while a page is rendered on the server: a page or a loader that threw, a stream that failed after its first byte. The log line and the `500` are unchanged. One handler; a handler that throws is ignored. | provisional |
 
 ### `borgo-framework` — types
@@ -301,6 +302,7 @@ With a purge configured ([behind a CDN](cdn.md#invalidation-out-to-the-cdn)), `R
 | `Theme`, `ThemeConfig`, `ThemeSettings`, `ThemeToggleProps` | New in 1.4. `"light" \| "dark" \| "system"`, what `defineTheme` takes and returns, and the props of `ThemeToggle`. | provisional |
 | `I18n`, `I18nConfig`, `Pathnames` | New in 1.3. What `defineI18n` takes and returns. | provisional |
 | `Translate`, `Messages`, `TranslationValues`, `RichValues` | New in 1.3. The type of `t`, of a language's file, and of the values `t` and `t.rich` fill a message with. | provisional |
+| `ClientConfig`, `ClientPlugin` | New in 1.4. What `defineClient` takes, and a plugin of it: `{ name, setup(build) }`, the shape of a Bun bundler plugin. | provisional |
 | `HydrateMode` | `boolean \| "visible"`. | stable |
 | `Channel<T>` | `{ publish(...), close() }` returned by `subscribe`. | stable |
 | `SubscribeOptions` | `{ onRefused?, onOpen? }`, the third argument of `subscribe`. | stable |
@@ -560,6 +562,8 @@ These are as much a public API as any function: an app depends on them, and chan
 | `pages/_404.tsx`, `pages/_500.tsx` | Not-found and error pages. | stable |
 | `pages/**/_*.tsx` | Any file whose basename starts with `_` is special and is not routed. | stable |
 | `islands/*.tsx` | Island components, default-exported, referenced by `<Island name="Counter" />`. | stable |
+| `client/*` | New in 1.4. Each `.ts`, `.tsx`, `.js`, `.jsx` or `.mjs` file directly inside is a [client entry](client-entries.md), named after the file: bundled by the build apart from the pages, minified, content-hashed under `/assets/`, its source map inline in dev, and written into the head of the pages that name it in `scripts`. A file starting with `_` or `.`, a `.d.ts` and a folder below are modules the entries import. A name the build cannot use, two files with one name, or a name starting with `client`, `islands-client` or `refresh` stops the build. | provisional |
+| `client.config.ts` | New in 1.4. Exports `client = defineClient({ plugins, define })`, imported by the process that builds, at each build: the plugins and `define`s the entries of `client/` are bundled with ([plugins](client-entries.md#plugins-clientconfigts)). | provisional |
 | `api/*.go` | The Go API package. `api/borgo.gen.go` is generated; `*_test.go` is ignored by `borgogen`. | stable |
 | `api/middleware.go` | By convention, where `func Middleware(http.Handler) http.Handler` and an optional `var Matcher []string` live; borgogen finds them anywhere in package `api`. See [middleware and authorization](middleware-and-authorization.md#apimiddlewarego). | stable |
 | `middleware.ts` | The pages' middleware, at the app root: exports `middleware` and an optional `matcher`. A malformed one refuses the boot; a matcher naming `/api` or `/__borgo` refuses the build too. | stable |
@@ -570,7 +574,7 @@ These are as much a public API as any function: an app depends on them, and chan
 | `index.html` | The SSR shell. | stable |
 | `style.scss` | Compiled to `public/assets/style.css` when present. | stable |
 | `style.css` | Tailwind entry, used only with `--tailwind`. | stable |
-| `.borgo/` | Generated: `api-types.d.ts`, `routes.gen.tsx`, `client-routes.gen.ts`, `islands.gen.ts`, `client.tsx`, `islands-client.tsx`, `refresh.ts` (dev only), `build-mode`, `build-incomplete` (present only while a build is running, or after one that died), `build-output.json`, `middleware.json`, the `build.lock` and `dev.lock` files, the dev api binary, and since 1.3 `cache/images`, the sizes the build made of `images/`; since 1.4 `indexnow.json`, what `borgo indexnow` sent. Everything but `api-types.d.ts` is gitignored by the templates. | internal |
+| `.borgo/` | Generated (`build-output.json` records, since 1.4, the files each client entry needs): `api-types.d.ts`, `routes.gen.tsx`, `client-routes.gen.ts`, `islands.gen.ts`, `client.tsx`, `islands-client.tsx`, `refresh.ts` (dev only), `build-mode`, `build-incomplete` (present only while a build is running, or after one that died), `build-output.json`, `middleware.json`, the `build.lock` and `dev.lock` files, the dev api binary, and since 1.3 `cache/images`, the sizes the build made of `images/`; since 1.4 `indexnow.json`, what `borgo indexnow` sent. Everything but `api-types.d.ts` is gitignored by the templates. | internal |
 | `dist/` | `borgo build` output (the Go binary), `borgo export` output (`dist/site/`), and the source maps of a build that asked for them (`dist/sourcemaps/`). | stable |
 
 ### Page module exports
@@ -588,6 +592,7 @@ These are as much a public API as any function: an app depends on them, and chan
 | `revalidate` | Seconds a shared cached copy stays fresh - rendered with no session, and never for a page `middleware.ts` can reach, or `"manual"` for invalidation-only. Production only; a malformed value is named in the log and the page served fresh. | stable |
 | `tags` | Array of tag names `borgo.RevalidateTag` drops the page by. Read only beside `revalidate`. | stable |
 | `card` | New in 1.3. A card made with `defineCard`: drawn at `/og/<the page's path>.png` as nobody, cached by the front, written by `borgo export`, and named with `og:image` and `twitter:card` in the page's head under an absolute origin. Stripped from client bundles. A page `middleware.ts` or `api/middleware.go` guards has none ([social cards](social-cards.md)). | provisional |
+| `scripts` | New in 1.4. A list of the names of [client entries](client-entries.md): each is loaded by the page's document, after those of its layouts, which may export `scripts` too. A name `client/` does not hold, or a value that is not a list of strings, refuses the boot. A client navigation from or to a page that loads one is a full page load. | provisional |
 | `messages` | New in 1.3, in an app with `i18n.ts`: the namespaces of `messages/<lang>.json` the browser is sent for this page, and its components render with. All of them when absent. | provisional |
 
 ### Go directives
@@ -624,6 +629,7 @@ Failing is the point: a directive that is well formed and still does nothing rea
 | `data-borgo-island`, `data-borgo-props`, `data-borgo-client` | DOM | Island hydration markers. | internal |
 | `data-borgo-visible` | DOM | Hydration trigger element for `hydrate = "visible"`. | stable |
 | `data-borgo-head` | DOM | Meta tags the client runtime owns and replaces. | internal |
+| `data-borgo-entry` | DOM | On the `<script>` of each [client entry](client-entries.md) a document loads, naming it. The runtime reads it to tell a document that loaded one. New in 1.4. | internal |
 | `data-borgo-native` | `<form>` | Opts a form out of enhanced submission. | stable |
 | `?__borgo=props` | URL | Asks a page for its loader props as JSON. The answer names the build that made it, and a tab running another build loads the page whole. | internal |
 | `data-borgo-error` | DOM | On the `<main role="alert">` of the default notice shown for a page that threw. | internal |
