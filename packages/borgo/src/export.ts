@@ -10,11 +10,12 @@ import { CSRF_FIELD } from "./index";
 import { CSRF_COOKIE } from "./internal";
 import { resolvePageMiddleware, type PageGuard } from "./page-middleware";
 import { staticHostRedirects, type CompiledRedirect } from "./redirects";
-import { ROBOTS_PATH, SITEMAP_PART_PATTERN, SITEMAP_PATH, siteFilePaths, siteFileRoutes, siteOrigin, sitemapUrls, type SiteFiles } from "./metadata-routes";
+import { LLMS_FULL_PATH, LLMS_PATH, ROBOTS_PATH, SITEMAP_PART_PATTERN, SITEMAP_PATH, siteFilePaths, siteFileRoutes, siteOrigin, sitemapUrls, type SiteFiles } from "./metadata-routes";
 import { encodePath, sitemapFiles } from "./metadata-xml";
 import type { Feeds } from "./feeds";
 import type { I18n } from "./i18n";
 import type { Robots } from "./robots";
+import type { Llms } from "./llms";
 import type { Sitemap, SitemapContext } from "./sitemap";
 import { canonicalPath, matchRoute, type PrerenderParams, type Route } from "./router";
 import { cardOf, cardPath, CARD_TYPE, isCard } from "./card";
@@ -394,7 +395,7 @@ export function writeStaticRedirects(dir: string, table: readonly CompiledRedire
   writeFileSync(file, staticHostRedirects(table) + own);
 }
 
-// sitemap.ts, robots.ts and feeds.ts as files of the export, written by the
+// sitemap.ts, robots.ts, feeds.ts and llms.ts as files of the export, written by the
 // code the render service answers them with. An address the sitemap lists and
 // this export has no page for is left out of it, and said, as a skipped page is
 export async function writeSiteFiles(
@@ -446,7 +447,7 @@ export async function writeSiteFiles(
       continue;
     }
     const res = await routes.match(path)!(context);
-    write(path, await res.text(), path === ROBOTS_PATH ? "robots.ts" : "a feed of feeds.ts");
+    write(path, await res.text(), path === ROBOTS_PATH ? "robots.ts" : path === LLMS_PATH || path === LLMS_FULL_PATH ? "llms.ts" : "a feed of feeds.ts");
   }
   return { written, skipped };
 }
@@ -467,7 +468,7 @@ export async function exportSite(): Promise<number> {
 
   registerImageImports(readBuildImages);
   const manifest = pathToFileURL(join(process.cwd(), ".borgo/routes.gen.tsx")).href;
-  const { routes, notFound, pageMiddleware, redirects, i18n, sitemap, robots, feeds } = (await import(manifest)) as {
+  const { routes, notFound, pageMiddleware, redirects, i18n, sitemap, robots, feeds, llms } = (await import(manifest)) as {
     routes: Route[];
     notFound: Route | null;
     pageMiddleware?: unknown;
@@ -476,6 +477,7 @@ export async function exportSite(): Promise<number> {
     sitemap?: Sitemap;
     robots?: Robots;
     feeds?: Feeds;
+    llms?: Llms;
   };
   const pageMw = resolvePageMiddleware(pageMiddleware ?? null);
   const planned = planExport(
@@ -707,7 +709,7 @@ export async function exportSite(): Promise<number> {
         console.log(`  ${c.red(g.err)} ${address.padEnd(16)} ${error instanceof Error ? error.message : error}`);
       }
     }
-    if (!failures && (sitemap || robots || feeds)) {
+    if (!failures && (sitemap || robots || feeds || llms)) {
       const exported = new Set(pages.map((p) => canonicalPath(encodePath(p.path))));
       const goWord = (path: string) => (goGuarded?.(path) ? goReason : null);
       const mwWord = (pattern: string) => {
@@ -715,7 +717,7 @@ export async function exportSite(): Promise<number> {
         return guard ? guardedPageReason(guard) : null;
       };
       try {
-        const site = await writeSiteFiles(stageDir, { routes, i18n, sitemap, robots, feeds, redirects }, { api, apiUrl }, exported, (path) => mwWord(path) ?? goWord(path));
+        const site = await writeSiteFiles(stageDir, { routes, i18n, sitemap, robots, feeds, llms, redirects }, { api, apiUrl }, exported, (path) => mwWord(path) ?? goWord(path));
         skipped.push(...site.skipped);
         for (const { path, note } of site.written) {
           console.log(`  ${c.sage(g.ok)} ${path.padEnd(16)} ${c.dim(`${g.arrow} ${outDir}${path} ${g.dot} ${note}`)}`);

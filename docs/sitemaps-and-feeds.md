@@ -1,6 +1,6 @@
-# Sitemap, robots.txt and feeds
+# Sitemap, robots.txt, feeds and llms.txt
 
-What this covers: the files a site hands to crawlers and to feed readers. `sitemap.ts` lists the site's addresses, from the pages it has and the entries it adds, with the `hreflang` alternates of every language filled in; `robots.ts` writes `/robots.txt`; `feeds.ts` writes RSS 2.0 and Atom feeds, one per language if the site has several, and links them from the head of every page. The render service answers them, the go front caches them as it caches a page, and `borgo export` writes them as files. New in 1.3 and [provisional](api-stability.md#what-the-promise-does-not-cover): the job of `app/sitemap.ts`, `app/robots.ts` and a hand-written feed route in Next.js.
+What this covers: the files a site hands to crawlers and to feed readers. `sitemap.ts` lists the site's addresses, from the pages it has and the entries it adds, with the `hreflang` alternates of every language filled in; `robots.ts` writes `/robots.txt`; `feeds.ts` writes RSS 2.0 and Atom feeds, one per language if the site has several, and links them from the head of every page; `llms.ts`, new in 1.4, writes `/llms.txt` for language models. The render service answers them, the go front caches them as it caches a page, and `borgo export` writes them as files. New in 1.3 and [provisional](api-stability.md#what-the-promise-does-not-cover): the job of `app/sitemap.ts`, `app/robots.ts` and a hand-written feed route in Next.js.
 
 Each is a file at the app root, beside `index.html`, and each is optional: without it nothing changes, and a `robots.txt` of `public/` is served as it was.
 
@@ -181,27 +181,78 @@ export const feeds = defineFeeds({
 
 A feed's path is a fixed address - `[lang]` as its first segment is the one param it takes - outside borgo's own prefixes (`/api`, `/__borgo`, `/assets`, `/healthz`, `/readyz`, `/metrics`, `/ws`) and other than the sitemap's and `robots.txt`'s. Give it an extension, `.xml`: on a static host the extension is what decides the content type.
 
+## llms.txt
+
+```ts
+// llms.ts
+import { defineLlms } from "borgo-framework";
+
+export const llms = defineLlms({
+  title: "Tasks",
+  summary: "A task list with a Go api and pages rendered by React.",
+  details: "Every task has an address of its own, and the api is documented at /docs/api.",
+  sections: async ({ api }) => {
+    const { tasks } = await api("GET /api/tasks");
+    return [
+      { title: "Docs", links: [{ title: "Getting started", url: "/docs/start", description: "install and run it" }] },
+      { title: "Tasks", links: (tasks ?? []).map((task) => ({ title: task.title, url: `/tasks/${task.ID}` })) },
+      { title: "Optional", links: [{ title: "Source", url: "https://github.com/example/tasks" }] },
+    ];
+  },
+  revalidate: 3600,
+});
+```
+
+`/llms.txt` is then the markdown index [llmstxt.org](https://llmstxt.org) describes, for a language model that reads the site: the title as the one `#` heading, the summary as a `>` line under it, the details, and a `##` section per entry of `sections` with a list of links.
+
+```text
+# Tasks
+
+> A task list with a Go api and pages rendered by React.
+
+Every task has an address of its own, and the api is documented at /docs/api.
+
+## Docs
+
+- [Getting started](https://example.com/docs/start): install and run it
+```
+
+| Field | What it is | Default |
+| --- | --- | --- |
+| `title` | The name of the site: one line. | required |
+| `summary` | The site in a sentence: one line. | none |
+| `details` | More prose before the sections: paragraphs and lists, no heading. | none |
+| `sections` | A list of `{ title, links }`, or a function of `{ api, apiUrl }` returning one, async or not. A link is `{ title, url, description?, content? }`. | required |
+| `full` | Also `/llms-full.txt`: every link of every section as a `###` heading, its address, its description and its `content`, the text it leads to, as markdown. | `false` |
+| `origin` | `https://example.com`, what a path is written under. | `origin` of `sitemap.ts`, then of `i18n.ts` |
+| `revalidate`, `tags` | As a [cached page](pages-and-routing.md#cached-pages)'s. | computed on every request |
+
+A link's `url` is a path of the site, written under the origin, or an `http(s)` address; a section named `Optional` is llmstxt.org's for the links a reader with little room may skip. The sections are not the pages: a page has no title borgo could read without rendering it, so what is listed, and in what words, is what `sections` returns - the pages the site wants read first, from the api as `entries()` reads them for the sitemap.
+
+`defineLlms` refuses, where it is written, a title, a summary, a section title, a link's title or description that is empty or runs over a line, and a line of `details` that starts with `#`: each would start a heading or a link of its own. A link's text has its `[`, `]` and `\` escaped and its address its parentheses and spaces encoded, so what the data holds cannot close a link early and write another. A function's sections are checked each time it runs, and a bad one is a `500` with the reason in the log, never a file with the link dropped.
+
 ## Where they are answered
 
-The render service answers `/sitemap.xml`, `/sitemaps/<n>.xml`, `/robots.txt` and every feed after [`middleware.ts`](middleware-and-authorization.md) and before the router: a `[slug]` page or a catch-all steps aside for them, as it would for a file of `public/`. A `GET` or a `HEAD`; anything else is a `405`. The content types are `application/xml`, `text/plain`, `application/rss+xml` and `application/atom+xml`, each with `charset=utf-8`.
+The render service answers `/sitemap.xml`, `/sitemaps/<n>.xml`, `/robots.txt`, every feed, `/llms.txt` and `/llms-full.txt` after [`middleware.ts`](middleware-and-authorization.md) and before the router: a `[slug]` page or a catch-all steps aside for them, as it would for a file of `public/`. A `GET` or a `HEAD`; anything else is a `405`. The content types are `application/xml`, `text/plain` - `llms.txt` too, which is markdown a browser and a crawler both show as text -, `application/rss+xml` and `application/atom+xml`, each with `charset=utf-8`.
 
 Each address is declared to the go front as a page is, with the `revalidate` and `tags` of its file - `robots.txt` as `"manual"` - so with `revalidate` the front answers from its cache, a `RevalidateTag("posts")` from Go drops the sitemap and the feed that declared `posts`, and the access log names the address by its route. Without `revalidate`, the sitemap and the feeds are computed on every request, as a page without it is rendered on every request. Under `borgo dev` nothing is cached.
 
-**The origin is declared, never read from the request.** Every absolute address is written under `origin` of the file, or of `i18n.ts`: not the `Host` a request carried, not `X-Forwarded-Host`, not `Forwarded`. A copy of the site reached under another name - a staging host, an IP address, a header a client made up - answers the same bytes, and the front's cached copy is the same for everybody.
+**The origin is declared, never read from the request.** Every absolute address is written under `origin` of the file, or of `i18n.ts` (`llms.ts` asks `sitemap.ts` first): not the `Host` a request carried, not `X-Forwarded-Host`, not `Forwarded`. A copy of the site reached under another name - a staging host, an IP address, a header a client made up - answers the same bytes, and the front's cached copy is the same for everybody.
 
 ## What the build refuses
 
 The same address answered twice is a build error, as two redirects for one address are:
 
-- a file of `public/` at one of these addresses - `public/sitemap.xml` beside `sitemap.ts`, `public/robots.txt` beside `robots.ts`, anything in `public/sitemaps/`;
+- a file of `public/` at one of these addresses - `public/sitemap.xml` beside `sitemap.ts`, `public/robots.txt` beside `robots.ts`, `public/llms.txt` beside `llms.ts`, anything in `public/sitemaps/`;
 - a page written for the address, `pages/sitemap.xml.tsx`, or one of a single segment under `/sitemaps/`, `pages/sitemaps/[n].tsx` or `pages/sitemaps/about.tsx`;
 - a redirect from it, unless it says `override: true`, and then the redirect wins;
 - two feeds at one address, and a feed path under `/[lang]` on a site without `i18n.ts`;
-- a file at the root named `sitemap.ts`, `robots.ts` or `feeds.ts` that exports no `sitemap`, `robots` or `feeds`.
+- a feed at `/llms.txt` or `/llms-full.txt`, which are `llms.ts`'s;
+- a file at the root named `sitemap.ts`, `robots.ts`, `feeds.ts` or `llms.ts` that exports no `sitemap`, `robots`, `feeds` or `llms`.
 
 ## borgo export
 
-`borgo export` writes `sitemap.xml` (with its parts over the limits), `robots.txt` and the feeds into `dist/site`, from the same code. A static host has nothing at an address the export did not write, so an address the sitemap lists without an exported page - a page with a loader and no `prerender`, a cached one, a guarded one - is left out of it and out of the alternates of the others, and the export says which; a sitemap written for `borgo start` exports without a second version of it. A file `middleware.ts` or `api/middleware.go` guards is skipped, as a guarded page is.
+`borgo export` writes `sitemap.xml` (with its parts over the limits), `robots.txt`, the feeds, `llms.txt` and `llms-full.txt` into `dist/site`, from the same code. A static host has nothing at an address the export did not write, so an address the sitemap lists without an exported page - a page with a loader and no `prerender`, a cached one, a guarded one - is left out of it and out of the alternates of the others, and the export says which; a sitemap written for `borgo start` exports without a second version of it. A file `middleware.ts` or `api/middleware.go` guards is skipped, as a guarded page is.
 
 ## Limits
 

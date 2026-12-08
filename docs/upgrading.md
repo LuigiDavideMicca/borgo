@@ -16,6 +16,16 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 `bun run build` regenerates `.borgo/api-types.d.ts`; commit it. A type error after an upgrade is usually the upgrade telling you something, and the sections below say what.
 
+## 1.4
+
+A minor under the [stability policy](api-stability.md). What it adds is provisional and changes nothing for an app that does not use it; what an upgrade can notice is below.
+
+### An llms.ts at the root is read
+
+An app with a file named `llms.ts` at its root - borgo did not read one before 1.4 - has it imported by `borgo build`, `borgo dev` and `borgo export`, and its `llms` export is now [answered at `/llms.txt`](sitemaps-and-feeds.md#llmstxt), and at `/llms-full.txt` with `full: true`, ahead of the pages: a `[slug]` page or a catch-all that answered `/llms.txt` before no longer does. A file of that name kept for another purpose fails the build saying what it must export; rename it. The build also refuses `public/llms.txt` beside `llms.ts`, a page written for one of its addresses and a redirect from one without `override`, and `feeds.ts` refuses a feed at either address whether or not `llms.ts` exists.
+
+What to check: `ls llms.ts public/llms.txt`. Without `llms.ts` nothing changes, and `public/llms.txt` is served as before.
+
 ## 1.3
 
 A minor under the [stability policy](api-stability.md). It adds [package `jobs`](jobs.md), a background job queue on Postgres, provisional, which changes nothing for an app that does not import it, and [the visitor's country](middleware-and-authorization.md#the-visitors-country), which is `""` everywhere until a source is configured, and [`BORGO_NOINDEX`](recipes.md#a-staging-copy-of-the-app) for a copy search engines are not to list, which does nothing unset; and [`borgo font`](fonts.md#downloading-a-font), a command that downloads a font into the app when you run it - a build still fetches nothing. It raises the three floors, which every machine and image that builds an app has to meet; three things a deployment can notice without asking for it, eight a build can, and one `borgo dev` does differently:

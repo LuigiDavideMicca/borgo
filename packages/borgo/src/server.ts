@@ -35,6 +35,7 @@ import type { CompiledRedirect } from "./redirects";
 import { feedLinks, policyRoutes, siteFileRoutes } from "./metadata-routes";
 import type { Sitemap } from "./sitemap";
 import type { Robots } from "./robots";
+import type { Llms } from "./llms";
 import type { Feeds } from "./feeds";
 import { fontHeadHtml, withFontHead } from "./fonts-build";
 import { registerImageImports } from "./images-build";
@@ -353,7 +354,7 @@ export async function serve({
 
   registerImageImports(readBuildImages);
   const manifest = pathToFileURL(join(process.cwd(), ".borgo/routes.gen.tsx")).href;
-  const { routes, notFound, serverError, pageMiddleware, i18n, redirects, sitemap, robots, feeds } = (await import(manifest)) as {
+  const { routes, notFound, serverError, pageMiddleware, i18n, redirects, sitemap, robots, feeds, llms } = (await import(manifest)) as {
     routes: Route[];
     notFound: Route | null;
     serverError: Route | null;
@@ -363,12 +364,13 @@ export async function serve({
     i18n?: I18n;
     // redirects.ts, checked at build: the go front answers it
     redirects?: CompiledRedirect[];
-    // sitemap.ts, robots.ts and feeds.ts, answered here and cached by the front
+    // sitemap.ts, robots.ts, feeds.ts and llms.ts, answered here and cached by the front
     sitemap?: Sitemap;
     robots?: Robots;
     feeds?: Feeds;
+    llms?: Llms;
   };
-  const siteFiles = siteFileRoutes({ routes, i18n, sitemap, robots, feeds, redirects });
+  const siteFiles = siteFileRoutes({ routes, i18n, sitemap, robots, feeds, llms, redirects });
   const feedHead = feedLinks({ routes, i18n, feeds });
   // messages/<lang>.json, read once: a dev edit to one restarts this process
   const languages = i18n ? i18nRuntime(i18n, { dev, feeds: feedHead.byLanguage }) : null;

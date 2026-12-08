@@ -41,6 +41,8 @@ export { defineRobots } from "./robots";
 export type { Robots, RobotsConfig, RobotsRule } from "./robots";
 export { defineFeeds } from "./feeds";
 export type { FeedAuthor, FeedContext, FeedDeclaration, FeedItem, Feeds, FeedsConfig } from "./feeds";
+export { defineLlms } from "./llms";
+export type { Llms, LlmsConfig, LlmsContext, LlmsLink, LlmsSection } from "./llms";
 export { defineFont } from "./fonts";
 export type { FallbackFont, Font, FontDeclaration, FontDisplay, FontSource, FontStyle } from "./fonts";
 export { defineCard } from "./card";

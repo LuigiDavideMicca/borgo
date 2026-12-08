@@ -23,6 +23,7 @@ import { compileRedirects, type Redirect } from "./redirects";
 import { refuseSiteFileConflicts } from "./metadata-routes";
 import { checkSitemapShape, type Sitemap } from "./sitemap";
 import { checkRobotsShape, type Robots } from "./robots";
+import { checkLlmsShape, type Llms } from "./llms";
 import { checkFeedsShape, type Feeds } from "./feeds";
 import { contentHash, planFonts, readBuiltFonts, readFonts, writeFonts, type BuiltFonts } from "./fonts-build";
 import { imageImportPlugin, planImages, readBuiltImages, writeImages, type BuiltImages } from "./images-build";
@@ -381,6 +382,7 @@ export function caseOnlyMismatches(
 export const CONVENTIONAL_PATHS = [
   "index.html", "style.scss", "style.css", "pages", "islands", "public", "images", "messages",
   "env.ts", "middleware.ts", "i18n.ts", "redirects.ts", "fonts.ts", "images.ts", "sitemap.ts", "robots.ts", "feeds.ts",
+  "llms.ts",
 ];
 
 export function miscasedConventions(
@@ -781,9 +783,9 @@ export async function readImagesConfig(dir = process.cwd()): Promise<ImagesConfi
   return checkImagesConfig(read.value, "images.ts: images");
 }
 
-// sitemap.ts, robots.ts and feeds.ts, read like redirects.ts: their data,
-// the functions in them dropped. The render service imports the modules
-export async function readSiteFiles(dir = process.cwd()): Promise<{ sitemap: Sitemap | null; robots: Robots | null; feeds: Feeds | null }> {
+// sitemap.ts, robots.ts, feeds.ts and llms.ts, read like redirects.ts: their
+// data, the functions in them dropped. The render service imports the modules
+export async function readSiteFiles(dir = process.cwd()): Promise<{ sitemap: Sitemap | null; robots: Robots | null; feeds: Feeds | null; llms: Llms | null }> {
   const read = async <T>(file: string, name: string, define: string, check: (value: Record<string, unknown>) => void): Promise<T | null> => {
     const module = await readAppModule(dir, file, `m.${name} ?? null`);
     if (!module) return null;
@@ -798,6 +800,7 @@ export async function readSiteFiles(dir = process.cwd()): Promise<{ sitemap: Sit
     sitemap: await read<Sitemap>("sitemap.ts", "sitemap", "defineSitemap", checkSitemapShape),
     robots: await read<Robots>("robots.ts", "robots", "defineRobots", checkRobotsShape),
     feeds: await read<Feeds>("feeds.ts", "feeds", "defineFeeds", checkFeedsShape),
+    llms: await read<Llms>("llms.ts", "llms", "defineLlms", checkLlmsShape),
   };
 }
 
@@ -894,6 +897,7 @@ export async function generateManifest(dev = false) {
     ...(site.sitemap ? ['import { sitemap as sitemapConfig } from "../sitemap";'] : []),
     ...(site.robots ? ['import { robots as robotsConfig } from "../robots";'] : []),
     ...(site.feeds ? ['import { feeds as feedsConfig } from "../feeds";'] : []),
+    ...(site.llms ? ['import { llms as llmsConfig } from "../llms";'] : []),
     "",
     "export const routes: Route[] = [",
     ...pages.map(
@@ -911,6 +915,7 @@ export async function generateManifest(dev = false) {
     ...(site.sitemap ? ["export const sitemap: unknown = sitemapConfig;"] : []),
     ...(site.robots ? ["export const robots: unknown = robotsConfig;"] : []),
     ...(site.feeds ? ["export const feeds: unknown = feedsConfig;"] : []),
+    ...(site.llms ? ["export const llms: unknown = llmsConfig;"] : []),
     "",
   ].join("\n");
   await writeIfChanged(`${genDir}/routes.gen.tsx`, manifest);
