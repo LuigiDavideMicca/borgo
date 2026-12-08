@@ -283,7 +283,7 @@ func (f *front) serveRedirect(w http.ResponseWriter, r *http.Request) bool {
 	}
 	// trailingSlash = "always": a page of the site is sent to with its slash,
 	// not to the spelling the front would redirect once more
-	if loaded.trailingSlash && strings.HasPrefix(location, "/") {
+	if f.alwaysSlash(loaded) && strings.HasPrefix(location, "/") {
 		head, tail := location, ""
 		if cut := strings.IndexAny(location, "?#"); cut >= 0 {
 			head, tail = location[:cut], location[cut:]

@@ -282,6 +282,21 @@ func pageLike(cleaned string) bool {
 	return !strings.Contains(path.Base(cleaned), ".")
 }
 
+// alwaysSlash: whether the site spells its pages with a slash - the build's
+// word read at boot, or for a front that read none, the table's
+func (f *front) alwaysSlash(t *routeTable) bool {
+	if f.site.known {
+		return f.site.rules.trailingSlash
+	}
+	return t != nil && t.trailingSlash
+}
+
+// themePath is where a theme switcher without javascript posts its choice
+// (theme.ts), answered by the render service ahead of every page. A host
+// redirect or a slash would send the post somewhere it is not answered, or
+// to another origin, so it is spelled as written and never moved
+const themePath = "/_theme"
+
 // loadedTable is the route table if it has been read, without asking for
 // it: before the app's middleware, a request that may be refused, an /api
 // call or a file must not cost the render service a read it had no use for
@@ -308,7 +323,7 @@ func (f *front) hostRules() *hostTable {
 // and so spelled with a slash. A file of public/ under a catch-all is the
 // file's, as routeOwns decides
 func (f *front) slashedPage(t *routeTable, cleaned string) bool {
-	if cleaned == "/" || !pageLike(cleaned) {
+	if cleaned == "/" || cleaned == themePath || !pageLike(cleaned) {
 		return false
 	}
 	i, ok := t.match(cleaned)
@@ -332,6 +347,14 @@ func (f *front) slashedPage(t *routeTable, cleaned string) bool {
 func (f *front) pageSpelling(r *http.Request, cleaned string) (string, bool, int) {
 	escaped := r.URL.EscapedPath()
 	canonical := canonicalPath(escaped)
+	// /_theme is never a page, whatever a catch-all says: no slash is asked
+	// for, and one written is dropped on the way rather than answered
+	if canonical == themePath {
+		if escaped == canonical+"/" {
+			return escaped, true, http.StatusPermanentRedirect
+		}
+		return canonical, false, http.StatusPermanentRedirect
+	}
 	t := f.loadedTable()
 	unsure := false
 	// a build that said "never", or said nothing, at boot: no table to wait for
@@ -340,7 +363,7 @@ func (f *front) pageSpelling(r *http.Request, cleaned string) (string, bool, int
 		t, _ = f.policies.routes()
 		unsure = t == nil
 	}
-	if t != nil && t.trailingSlash && f.slashedPage(t, cleaned) {
+	if t != nil && f.alwaysSlash(t) && f.slashedPage(t, cleaned) {
 		return canonical + "/", true, http.StatusPermanentRedirect
 	}
 	if unsure {
@@ -357,7 +380,7 @@ func (f *front) pageSpelling(r *http.Request, cleaned string) (string, bool, int
 func (f *front) slashLocation(h http.Header) {
 	location := h.Get("Location")
 	t := f.loadedTable()
-	if location == "" || t == nil || !(t.trailingSlash || f.site.known && f.site.rules.trailingSlash) {
+	if location == "" || t == nil || !f.alwaysSlash(t) {
 		return
 	}
 	if !strings.HasPrefix(location, "/") || strings.HasPrefix(location, "//") || strings.HasPrefix(location, "/\\") {
@@ -392,7 +415,7 @@ func withoutTrailingSlash(r *http.Request) {
 // use are never asked about
 func (f *front) serveHost(w http.ResponseWriter, r *http.Request, cleaned string) bool {
 	hosts := f.hostRules()
-	if hosts == nil {
+	if hosts == nil || cleaned == themePath {
 		return false
 	}
 	rule, ok := hosts.lookup(r.Host)

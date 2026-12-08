@@ -437,3 +437,44 @@ func TestAlwaysSpellsARedirectTheAppReturned(t *testing.T) {
 		t.Errorf("never: %q", w.Header().Get("Location"))
 	}
 }
+
+// POST /_theme is a theme switcher's form without javascript, answered by
+// the render service ahead of every page: under an old name, under
+// "always", under a catch-all that would claim it, it reaches the render
+// service as /_theme - a redirect would send the post nowhere, or away
+func TestThemePostsAreNeverMoved(t *testing.T) {
+	var seen []string
+	renderer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == routesPath {
+			w.Header().Set(bootHeader, "1")
+			json.NewEncoder(w).Encode(map[string]any{"boot": 1, "routes": []map[string]any{{"pattern": "/"}, {"pattern": "/:all*"}}, "redirects": []map[string]any{}})
+			return
+		}
+		seen = append(seen, r.Method+" "+r.URL.Path)
+		w.WriteHeader(http.StatusSeeOther)
+	}))
+	defer renderer.Close()
+	u, _ := url.Parse(renderer.URL)
+	t.Setenv("BORGO_HOSTS", "")
+	t.Setenv("BORGO_ORIGIN", "")
+	site, err := siteFromBuild(writeSite(t, map[string]any{"trailingSlash": "always", "hosts": map[string]any{
+		"redirects": siteHosts["redirects"],
+		"canonical": map[string]any{"to": "https://example.com", "status": 308},
+	}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{trusted: trustAll, site: site, assets: &assetIndex{}}, u, testInternalKey, time.Second)
+	hostGet(t, front, "GET", "example.com", "/")
+	for _, c := range []struct{ host, target string }{{"www.example.com", "/_theme"}, {"elsewhere.example", "/_theme"}, {"example.com", "/_theme"}, {"example.com", "/_theme/"}} {
+		seen = nil
+		w := hostGet(t, front, "POST", c.host, c.target)
+		if w.Code != http.StatusSeeOther || len(seen) != 1 || seen[0] != "POST /_theme" {
+			t.Errorf("POST %s%s: %d %q, render saw %v", c.host, c.target, w.Code, w.Header().Get("Location"), seen)
+		}
+	}
+	// the catch-all's other addresses are pages, and spelled with the slash
+	if w := hostGet(t, front, "GET", "example.com", "/about"); w.Header().Get("Location") != "/about/" {
+		t.Errorf("/about: %d %q", w.Code, w.Header().Get("Location"))
+	}
+}
