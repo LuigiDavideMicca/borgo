@@ -180,6 +180,9 @@ func TestWithoutRulesTheLanguageIsNothing(t *testing.T) {
 }
 
 func TestTheInternalListenerBelievesTheRenderServiceOnly(t *testing.T) {
+	prev := processLanguageRules.Load()
+	processLanguageRules.Store(&languageRules{languages: []string{"en", "it"}, def: "en"})
+	t.Cleanup(func() { processLanguageRules.Store(prev) })
 	var got string
 	h := requireInternalKey(testInternalKey, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got = Language(r)
@@ -255,5 +258,28 @@ func TestEveryPageSaysItsLanguageAndWhatItVariesOn(t *testing.T) {
 	w = getPage(front, "/inbox")
 	if vary := strings.Join(w.Header().Values("Vary"), ","); !strings.Contains(vary, "Accept-Language") || strings.Contains(vary, "Cookie") {
 		t.Errorf("rules without a cookie: Vary %q", vary)
+	}
+}
+
+// Language promises one of i18n.ts's languages: a stated tag that is none of
+// them is nothing, and with no rules at all nothing is believed
+func TestTheInternalListenerBelievesOnlyALanguageOfTheRules(t *testing.T) {
+	prev := processLanguageRules.Load()
+	t.Cleanup(func() { processLanguageRules.Store(prev) })
+	stated := func(tag string) string {
+		req := httptest.NewRequest("GET", "/api/x", nil)
+		req.Header.Set(languageHeader, tag)
+		return Language(withStatedLanguage(req))
+	}
+	processLanguageRules.Store(&languageRules{languages: []string{"en", "it"}, def: "en"})
+	if got := stated("de"); got != "" {
+		t.Errorf("a language the app does not have: %q", got)
+	}
+	if got := stated("it"); got != "it" {
+		t.Errorf("one of the app's: %q", got)
+	}
+	processLanguageRules.Store(nil)
+	if got := stated("it"); got != "" {
+		t.Errorf("an app without the rules: %q", got)
 	}
 }

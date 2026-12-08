@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -156,7 +157,9 @@ func withLanguage(r *http.Request, rules func() *languageRules) *http.Request {
 func withStatedLanguage(r *http.Request) *http.Request {
 	stated := strings.ToLower(r.Header.Get(languageHeader))
 	r.Header.Del(languageHeader)
-	if !languageTag(stated) {
+	// one of the rules' languages, or nothing: Language promises one of them,
+	// and an app without the rules has no language to state
+	if rules := processLanguageRules.Load(); rules == nil || !slices.Contains(rules.languages, stated) {
 		stated = ""
 	}
 	return r.WithContext(context.WithValue(r.Context(), requestLanguageKey{}, &languageMemo{stated: true, value: stated}))
@@ -246,7 +249,16 @@ func languageVariesOnCookie(r *http.Request) bool {
 // table's, swapped whole when the render service restarts with another
 type liveLanguageRules struct{ p atomic.Pointer[languageRules] }
 
-func (l *liveLanguageRules) store(raw []byte) { l.p.Store(parseLanguageRules(raw)) }
+func (l *liveLanguageRules) store(raw []byte) {
+	rules := parseLanguageRules(raw)
+	l.p.Store(rules)
+	processLanguageRules.Store(rules)
+}
+
+// the rules of the latest route table, for the internal listener, which
+// believes a stated language only when it is one of them
+var processLanguageRules atomic.Pointer[languageRules]
+
 func (l *liveLanguageRules) load() *languageRules {
 	if l == nil {
 		return nil
