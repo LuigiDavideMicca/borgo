@@ -708,7 +708,7 @@ describe("generateManifest", () => {
     "%s takes the registries from borgo-framework/internal, not the root entry",
     async (file) => {
       const entry = await Bun.file(join(dir, file)).text();
-      expect(entry).toContain('import { registerCsrf, registerIslands } from "borgo-framework/internal";');
+      expect(entry).toContain('import { registerCsrf, registerImageRuntime, registerIslands } from "borgo-framework/internal";');
       expect(entry).not.toContain('from "borgo-framework";');
       // the calls must still be there: a correct import of nothing is worse
       expect(entry).toContain("registerIslands(islands, createElement);");
