@@ -90,7 +90,7 @@ The front's, on the public port:
     +-- /ws ................ the websocket relay: Origin checked, CanSubscribe asked per topic
     +-- /api/* ............. your go handlers, in this process
     |
-    +-- GET|HEAD + a file under public/ ... from memory, or opened per request
+    +-- GET|HEAD + a file under public/ ... from memory, or opened per request past the budget
     +-- a page that exports revalidate .... the shared cache, when it may
     +-- everything else ................... forwarded to the render service
 ```
@@ -139,9 +139,9 @@ The deadline on the hop (`BORGO_RENDER_TIMEOUT`) covers the wait for response *h
 2. A CSRF token is resolved: the one in the request's cookie, or a fresh one minted alongside this page.
 3. A nonce is minted, before the render, because React's own streaming scripts need the same one as the props script.
 4. The props are serialized to JSON *before* the render starts. A loader returning something JSON cannot carry fails here, cheaply, instead of abandoning a render already in flight.
-5. `renderToReadableStream` produces the React stream. `documentStream` wraps it: shell head, React's chunks, shell tail with the props script.
+5. `renderToReadableStream` produces the React stream. When nothing in it is still pending as it resolves — no Suspense boundary waiting on data — the document is one body: shell head, React's bytes and the shell tail with the props script, joined, with a `Content-Length`. Otherwise `documentStream` wraps the stream in the same three parts and the document streams.
 6. The stream is scanned for the path of the machine it runs on and every occurrence is replaced with `[redacted]`. A loader that renders `import.meta.url` or `new URL("./x.png", import.meta.url)` into markup writes the server's own directory into the document; on Windows the root's native, forward-slash and JSON-escaped spellings are all needles, and the `file://` form is one everywhere. A bare POSIX root such as `/app` is *not* redacted — it is textually a valid root-relative URL — which is why the build refuses the expressions that produce it (see below). The same scan runs on the props JSON, on the head a page computes from it, and on every JSON answer.
-7. In production the whole thing goes through a gzip stream with a sync flush per chunk, so streamed Suspense boundaries still arrive progressively.
+7. In production a gzip client gets the whole body deflated in one call, or, for a streamed document, a gzip stream with a sync flush per chunk, so streamed Suspense boundaries still arrive progressively.
 
 The response carries `Content-Type: text/html; charset=utf-8`, `Cache-Control: private, no-store`, `Vary: Accept-Encoding`, the CSP with this render's nonce, and any cookies the loader's API calls produced. Documents are not cached by default, because a document embeds the session-shaped props of whoever asked for it; the exception is a page that exports `revalidate`, whose anonymised render is cached and shared under guards of its own — see [cached pages](pages-and-routing.md#cached-pages).
 
@@ -164,7 +164,7 @@ Two more middlewares sit between `ServeMux` and your handler, and both are delib
 
 ### A static asset
 
-`GET /assets/client-a1b2c3d4.js` is answered by the front, in Go. The path is decoded, checked for traversal and separator tricks (on Windows also for the NTFS alternate-stream and reserved characters that alias a file under a name the path checks never saw), and looked up in the boot-time index. A name the build vouched for is served from memory — measured, and the reason this moved: the same 31 kB file read from disk per request queued badly under 64 connections where memory answered four times as fast. Anything else under `public/` is opened per request. A hit answers with the ETag, `Last-Modified`, `Content-Length` and — when the client accepts it — the `.br` or `.gz` sibling written at build time. `If-None-Match` gets a `304` with no file read at all.
+`GET /assets/client-a1b2c3d4.js` is answered by the front, in Go. The path is decoded, checked for traversal and separator tricks (on Windows also for the NTFS alternate-stream and reserved characters that alias a file under a name the path checks never saw), and looked up in the boot-time index. A name the build vouched for is served from memory — measured, and the reason this moved: the same 31 kB file read from disk per request queued badly under 64 connections where memory answered four times as fast. Since 1.4 so is the rest of `public/`, each file up to a megabyte and after the build's outputs, while the 64 MiB budget lasts; what is left over is opened per request. A hit answers with the ETag, `Last-Modified`, `Content-Length` and — when the client accepts it — the `.br` or `.gz` sibling written at build time. `If-None-Match` gets a `304` with no file read at all.
 
 `Cache-Control: public, max-age=31536000, immutable` needs three facts at once, none of which is the shape of the name: the build recorded this exact path, the length on disk matches what it recorded, and so does the length of the identity behind the representation being sent. A partial deploy that left a stale `.gz` beside a fresh file must not pin either for a year.
 

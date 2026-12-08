@@ -42,6 +42,26 @@ What to check: in an app with no `api/`, the next build changes the committed `.
 
 What to check: a CI step that runs `borgo doctor` and fails on its exit code fails where the bun running it is below the floor, which was always the bun serving the app.
 
+### A complete document leaves with a Content-Length, in one piece
+
+A document whose render has nothing pending when React hands it over - no Suspense boundary waiting on data, which is most pages - is sent as one body with a `Content-Length`, gzipped in one call for a client that accepts gzip, instead of streamed in chunks. The HTML is byte for byte what the stream sent; a page with a boundary still pending streams exactly as before. A `HEAD` of such a page now carries the same `Content-Length` its `GET` does.
+
+What to check: nothing in an app. A proxy or a test that expected `Transfer-Encoding: chunked` on every document sees a length on most of them.
+
+### A document names its page's scripts in modulepreload links
+
+A production document of a page that hydrates carries `<link rel="modulepreload">` tags in its head for the chunks its page needs - the entry's imports, the page's own chunk and that chunk's imports - so the browser fetches them beside the entry instead of one after another. They carry the nonce the page's scripts carry. A `hydrate = false` page carries none, a `hydrate = "visible"` page only the entry's. `.borgo/build-output.json` records the chunk graph under `modules`; a build from before 1.4, which has no such record, serves documents without the links until it is rebuilt.
+
+What to check: a test that compares a document's head byte for byte, or counts its `<link>` tags, sees the new ones.
+
+### The rest of public/ is served from memory
+
+Files of `public/` the build did not write - a favicon, `robots.txt`, fonts and images you put there - are read into memory at boot as the build's outputs always were: each up to 1 MiB, after the build's outputs, under the same 64 MiB budget, which a large `public/` can now fill. Every request still checks the file on disk, and a file replaced or deleted is served from disk or answered 404 as before; the cache policy of such a file stays `no-cache`. The boot line says `held in memory: N vouched by the build, M others` where it said `N vouched by the build held in memory`.
+
+On Windows, where checking a file costs tens of microseconds, a check that found a held file unchanged is taken as still true for 100 ms: a file replaced or deleted there is noticed up to 100 ms late. Elsewhere every request checks.
+
+What to check: a log alert that matched the old boot line; the resident memory of an instance with many small files in `public/`, which now holds them.
+
 ## 1.3
 
 A minor under the [stability policy](api-stability.md). It adds [package `jobs`](jobs.md), a background job queue on Postgres, provisional, which changes nothing for an app that does not import it, and [the visitor's country](middleware-and-authorization.md#the-visitors-country), which is `""` everywhere until a source is configured, and [`BORGO_NOINDEX`](recipes.md#a-staging-copy-of-the-app) for a copy search engines are not to list, which does nothing unset; and [`borgo font`](fonts.md#downloading-a-font), a command that downloads a font into the app when you run it - a build still fetches nothing. It raises the three floors, which every machine and image that builds an app has to meet; three things a deployment can notice without asking for it, eight a build can, and one `borgo dev` does differently:
