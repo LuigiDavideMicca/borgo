@@ -1,6 +1,7 @@
 package borgo
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -44,9 +45,55 @@ func dropLatch(key weak.Pointer[http.Server]) { streamLatches.m.Delete(key) }
 type streamLatch struct {
 	done chan struct{}
 	once sync.Once
+
+	// what trip calls, for a server's latch: each open stream's end, in
+	// place of a goroutine per stream parked on done
+	mu      sync.Mutex
+	tripped bool
+	waiters map[*streamEnd]func()
 }
 
-func (l *streamLatch) trip() { l.once.Do(func() { close(l.done) }) }
+func (l *streamLatch) trip() {
+	l.once.Do(func() {
+		close(l.done)
+		l.mu.Lock()
+		l.tripped = true
+		waiters := l.waiters
+		l.waiters = nil
+		l.mu.Unlock()
+		for _, f := range waiters {
+			f()
+		}
+	})
+}
+
+// onTrip calls f when the latch trips, at once if it has, and returns what
+// takes f back off it
+func (l *streamLatch) onTrip(key *streamEnd, f func()) (stop func()) {
+	l.mu.Lock()
+	if l.tripped {
+		l.mu.Unlock()
+		f()
+		return func() {}
+	}
+	if l.waiters == nil {
+		l.waiters = map[*streamEnd]func(){}
+	}
+	l.waiters[key] = f
+	l.mu.Unlock()
+	return func() {
+		l.mu.Lock()
+		delete(l.waiters, key)
+		l.mu.Unlock()
+	}
+}
+
+// how many streams wait on the latch, for the tests
+func (l *streamLatch) waiting() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.waiters)
+}
 
 // arms lazily so a server borgo did not start (`&http.Server{Handler:
 // borgo.Middleware(mux)}`) still ends its streams on Shutdown: the first
@@ -90,11 +137,18 @@ func armStreamShutdown(srv *http.Server) func() {
 // nil (never fires) for a request with no net/http server in its context: a
 // handler called directly, or a context whose values were dropped
 func shutdownSignal(r *http.Request) <-chan struct{} {
+	if l := shutdownLatch(r); l != nil {
+		return l.done
+	}
+	return nil
+}
+
+func shutdownLatch(r *http.Request) *streamLatch {
 	srv, _ := r.Context().Value(http.ServerContextKey).(*http.Server)
 	if srv == nil {
 		return nil
 	}
-	return latchFor(srv).done
+	return latchFor(srv)
 }
 
 // SSEStream is one open server-sent-events response, from SSE. A zero value
@@ -122,11 +176,24 @@ type streamEnd struct {
 	// the stream's place among BORGO_MAX_STREAMS, given back once however
 	// it ends
 	freed sync.Once
+	// what the stream registered on its request and on the server's latch,
+	// taken back when it ends: watch. ended is set under watching
+	watching sync.Mutex
+	ended    bool
+	unwatch  []func()
 }
 
 func (e *streamEnd) trip() {
 	e.streamLatch.trip()
 	e.freed.Do(sseStreams.release)
+	e.watching.Lock()
+	e.ended = true
+	unwatch := e.unwatch
+	e.unwatch = nil
+	e.watching.Unlock()
+	for _, stop := range unwatch {
+		stop()
+	}
 }
 
 var errStreamNotOpen = errors.New("borgo: SSEStream was not opened by borgo.SSE(w, r), so it has nowhere to write")
@@ -223,23 +290,30 @@ func SSE(w http.ResponseWriter, r *http.Request) (*SSEStream, error) {
 	return stream, nil
 }
 
-// with both signals absent there is nothing to wait for, and a watcher on two
-// nil channels would sit for the life of the process
+// the request's end and the server's shutdown each call the stream's end
+// themselves: context.AfterFunc on the request, a callback on the latch. A
+// goroutine per stream parked on both used to do it, 8 KiB of stack each on
+// Windows for a select. With both signals absent nothing is registered.
 func (s *SSEStream) watch(r *http.Request) {
-	ctx := r.Context()
-	stopping := shutdownSignal(r)
-	if ctx.Done() == nil && stopping == nil {
-		return
-	}
-	go func() {
-		select {
-		case <-ctx.Done():
-		case <-stopping:
-		case <-s.state.done: // ended from the handler's side: the watcher goes too
+	e := s.state
+	add := func(stop func()) {
+		e.watching.Lock()
+		if !e.ended {
+			e.unwatch = append(e.unwatch, stop)
+			e.watching.Unlock()
 			return
 		}
-		s.end()
-	}()
+		// ended while registering: taken back here, trip has run
+		e.watching.Unlock()
+		stop()
+	}
+	if ctx := r.Context(); ctx.Done() != nil {
+		stop := context.AfterFunc(ctx, s.end)
+		add(func() { stop() })
+	}
+	if latch := shutdownLatch(r); latch != nil {
+		add(latch.onTrip(e, s.end))
+	}
 }
 
 // Send writes one named event with data encoded as JSON. The event name must
