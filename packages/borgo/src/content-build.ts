@@ -129,6 +129,23 @@ export function slugger(): (text: string) => string {
   };
 }
 
+/** accents stripped, every run of anything but a-z and 0-9 a -, "section" for none; a second one -2 */
+export function asciiSlugger(): (text: string) => string {
+  const used = new Map<string, number>();
+  return (text) => {
+    const base =
+      text
+        .normalize("NFKD")
+        .replace(/\p{Diacritic}/gu, "")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "") || "section";
+    const seen = used.get(base) ?? 0;
+    used.set(base, seen + 1);
+    return seen === 0 ? base : `${base}-${seen + 1}`;
+  };
+}
+
 // a glob of exclude, matched against a path from the collection's folder
 const globMatches = (glob: string, path: string) => new Bun.Glob(glob).match(path);
 
@@ -673,16 +690,40 @@ async function parseFile(name: string, config: CollectionConfig, abs: string, ro
   const ids = new WeakMap<object, string>();
   const idSet = new Set<string>();
   const toc: TocEntry[] = [];
-  const slugOf = slugger();
+  const headings: Tokens.Heading[] = [];
   markdown.walkTokens(body, (token) => {
-    if (token.type !== "heading") return;
-    const heading = token as Tokens.Heading;
-    const id = slugOf(plainText(heading.tokens));
-    if (!id) return;
-    ids.set(heading, id);
-    idSet.add(id);
-    if (heading.depth === 2 || heading.depth === 3) toc.push({ id, text: plainText(heading.tokens), depth: heading.depth });
+    if (token.type === "heading") headings.push(token as Tokens.Heading);
   });
+  if (config.headingIds === "ascii") {
+    // the ## and ### first, numbered among themselves as the slugify this
+    // reproduces numbered them; then the rest, around the ids they took
+    const main = asciiSlugger();
+    const rest = asciiSlugger();
+    for (const h of headings) if (h.depth === 2 || h.depth === 3) ids.set(h, main(plainText(h.tokens)));
+    const taken = new Set(headings.filter((h) => h.depth === 2 || h.depth === 3).map((h) => ids.get(h)!));
+    for (const h of headings) {
+      if (h.depth === 2 || h.depth === 3) continue;
+      let id = rest(plainText(h.tokens));
+      while (taken.has(id)) id = `${id}-h${h.depth}`;
+      taken.add(id);
+      ids.set(h, id);
+    }
+  } else {
+    const slugOf = slugger();
+    for (const h of headings) {
+      const id = slugOf(plainText(h.tokens));
+      if (id) ids.set(h, id);
+    }
+  }
+  for (const h of headings) {
+    const id = ids.get(h);
+    if (!id) {
+      ids.delete(h);
+      continue;
+    }
+    idSet.add(id);
+    if (h.depth === 2 || h.depth === 3) toc.push({ id, text: plainText(h.tokens), depth: h.depth });
+  }
   const description = typeof record.description === "string" ? record.description : undefined;
   const paragraph = body.find((t) => t.type === "paragraph");
   const excerpt = description ?? clip(plainText(paragraph ? [paragraph] : []), 160);

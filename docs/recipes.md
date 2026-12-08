@@ -1433,6 +1433,8 @@ export const content = defineContent({
       dir: "content/blog",
       languages: true,
       url: "/blog/[slug]",
+      // the ids lib/blog.ts gave the headings: #perche, not #perché
+      headingIds: "ascii",
       schema: z.object({
         title: z.string(),
         seoTitle: z.string().optional(),
@@ -1472,7 +1474,7 @@ export async function loader({ params, lang }: LoaderContext<"/[lang]/blog/[slug
 | Next.js | here |
 | --- | --- |
 | `gray-matter`, and a check of each field in `lib/blog.ts` | `schema`, any Standard Schema: zod, valibot, arktype |
-| `marked` with a renderer for heading ids and code figures | the build's renderer: GitHub's ids, `toc`, `ts title="app.ts"` as a `<figure class="code">` with its caption |
+| `marked` with a renderer for heading ids and code figures | the build's renderer: `headingIds: "ascii"` for the ids a `slugify` that strips accents gave (`normalize("NFKD")`, every other run a `-`, a second heading `-2`), `toc`, `ts title="app.ts"` as a `<figure class="code">` with its caption |
 | `readingMinutes` from a word count | `minutes` |
 | `getPostLocales(slug)` for `hreflang` | `alternates`, and `content.sitemap("blog")`, which lists each post in the languages it is written in |
 | `app/[locale]/blog/rss.xml/route.ts` | one feed in `feeds.ts`: `items: ({ lang }) => content.feed("blog", { lang, origin: "https://example.com" })` |
@@ -1481,4 +1483,4 @@ export async function loader({ params, lang }: LoaderContext<"/[lang]/blog/[slug
 | MDX's components inside the prose | not in Markdown: the page renders `html` and puts its components beside it |
 | the `mtime` cache of parsed posts | nothing to cache: the build renders each post once |
 
-**Check it.** `borgo build` prints `content · blog 44`. Open a post in each language and compare the ids of its headings with the old ones: GitHub's ids keep accented letters, `## Perché` is `#perché`, where a slugify that strips them wrote `#perche` - a link to such a section from elsewhere needs the new id. The translation is in `alternates`. `/sitemap.xml` names each post with its alternates.
+**Check it.** `borgo build` prints `content · blog 44`. Open a post in each language: with `headingIds: "ascii"` its `<h2 id>` and `<h3 id>` are the ones the Next.js site wrote, so a link to a section from a search result or another site still lands; leave it out and the ids are GitHub's, `#perché` where the old site had `#perche`. A `####` heading has an id too, which the old site gave none, numbered apart so it moves none of theirs. The translation is in `alternates`.

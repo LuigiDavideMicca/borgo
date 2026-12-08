@@ -64,6 +64,7 @@ The first paragraph is the excerpt when the frontmatter has no description.
 | `exclude` | Globs of files left out, from `dir`: `["README.md", "drafts/**"]`. | none |
 | `html` | Raw HTML in the Markdown: `false` shows it as text, `true` keeps a short list of tags, a list of tag names keeps those. See [raw HTML](#raw-html). | `false` |
 | `search` | `true` writes a [search index](#a-search-index) of the collection. | `false` |
+| `headingIds` | `"github"`: the ids GitHub gives headings. `"ascii"`: accents stripped, every other run of characters a `-`, a second heading of the same text `-2` - the ids of the slugify a Next.js blog often carries, kept so links to its sections still land. See [headings](#the-markdown). | `"github"` |
 | `imageSizes` | The `<img sizes>` of the collection's images: how wide its prose shows them. | `"(min-width: 48rem) 48rem, 100vw"` |
 | `sort` | `(a, b) => number` over two entries: the order `getCollection` returns. | by file path |
 | `link` | `({ href, path, file }) => string \| undefined`: the address of a relative link to a file that is no entry. See [links](#links). | none |
@@ -135,7 +136,7 @@ An entry is:
 
 [GitHub Flavored Markdown](https://github.github.com/gfm/): tables, task lists, strikethrough, autolinks. Each file may open with YAML frontmatter between two `---` lines. The rest, as the build renders it:
 
-- **Headings.** Every heading gets the id GitHub gives it - `## Install it` is `#install-it`, the second one `#install-it-1` - so a link written for GitHub works here too, and an anchor after its text: `<h2 id="install-it">Install it<a class="anchor" href="#install-it" aria-label="Link to the section Install it">#</a></h2>`. Style `.anchor` to show it on hover.
+- **Headings.** Every heading gets the id GitHub gives it - `## Install it` is `#install-it`, the second one `#install-it-1`, `## Perché` is `#perché` - so a link written for GitHub works here too; with `headingIds: "ascii"`, the id a hand-written slugify gave it - `#perche`, the second one `#install-it-2`, a heading of no Latin letter `#section` - the `##` and `###` numbered among themselves, as such a slugify numbered the only headings it gave ids to, and the others apart. Then an anchor after its text: `<h2 id="install-it">Install it<a class="anchor" href="#install-it" aria-label="Link to the section Install it">#</a></h2>`. Style `.anchor` to show it on hover.
 - **Code.** A fenced block is `<pre class="code" data-lang="ts"><code class="hljs language-ts">`, coloured by [highlight.js](https://highlightjs.org) at build when the app has it (`bun add -d highlight.js`), and escaped without it: any highlight.js theme, as a stylesheet of the app, colours it, and no script runs in the browser. `ts title="app.ts"` - or `file=app.ts` - wraps it in a `<figure class="code">` with the name as its `<figcaption>`. An unknown language is escaped and not coloured.
 - **Tables** are wrapped in `<div class="table-wrap" tabindex="0">`, to scroll inside their own box on a narrow screen and be reachable by the keyboard.
 - **Images** beside the Markdown, `![The harbour](./harbour.jpg)`, are made by the [image build](images.md) - the same ladder of widths in AVIF, WebP and the image's own kind, the same cache - and written as the `<picture>` `<Image>` renders, lazy, its box reserved, with the collection's `imageSizes`. The file lives in the collection's folder; one outside it, one that is not a `.jpg`, `.jpeg`, `.png`, `.webp` or `.avif`, or one that is not there stops the build, as does an app without `sharp`. An image of `public/`, `![](/logo.svg)`, and one on another site, `![](https://...)`, are an `<img loading="lazy">` as written.
@@ -168,7 +169,7 @@ Off by default: a tag written in the Markdown is shown as text, `<details>` and 
 - `html: true` keeps the tags of a short list - text-level and structure: `details`, `summary`, `kbd`, `sub`, `sup`, `mark`, `abbr`, `div`, `span`, `figure`, the tables, the lists, `a`, `img` and the like - with the attributes that carry no behaviour: `class`, `id`, `title`, `lang`, `dir`, `role`, `aria-*`, `data-*`, and per tag `href`, `src`, `alt`, `width`, `height`, `colspan`, `open`, `datetime` and a few more.
 - `html: ["details", "summary"]` keeps those tags alone, with the same attributes.
 
-Either way, an event handler (`onclick`), `style`, an address of any scheme but `http`, `https`, `mailto` and `tel`, and any tag not kept are dropped or shown as text, and `script`, `style`, `iframe`, `object`, `embed`, `form`, `input`, `svg`, `math`, `template`, `base`, `link` and `meta` cannot be asked for. There is no setting that keeps HTML as it is: an embed is a component of the page, not a line of the Markdown.
+`id` is among the attributes kept, so a tag of the Markdown can be a link's target; an author can also give it an id the page itself uses, which is the author's to avoid. Either way, an event handler (`onclick`), `style`, an address of any scheme but `http`, `https`, `mailto` and `tel`, and any tag not kept are dropped or shown as text, and `script`, `style`, `iframe`, `object`, `embed`, `form`, `input`, `svg`, `math`, `template`, `base`, `link` and `meta` cannot be asked for. There is no setting that keeps HTML as it is: an embed is a component of the page, not a line of the Markdown.
 
 ## In several languages
 
@@ -282,7 +283,7 @@ Neither runs at request time, and nothing of either reaches a browser.
 
 - **Markdown, not MDX.** A component inside the prose is a page's job: render the entry's `html` and put the component beside it. MDX's JSX in a file is code, compiled with the app, and that is a different feature.
 - **One folder per collection, one collection per folder.**
-- **Ids come from the headings**, as GitHub gives them; there is no `{#custom-id}`.
+- **Ids come from the headings**, by one of the two rules of `headingIds`; there is no `{#custom-id}`.
 - **Link checking covers the site's own addresses.** An address on another host is not fetched.
 - **The whole content is in the render service's memory.** Thousands of long articles are megabytes; a site with far more content than that wants a database and a page of its own.
 - **Raw HTML is never kept as it is**, even on request.

@@ -140,6 +140,19 @@ describe("entries", () => {
     expect(entry.markdown).toStartWith("# Getting started");
   });
 
+  test('headingIds "ascii" strips the accents and numbers a second heading -2, as a slugify of a Next.js blog did', async () => {
+    const source = ["# T", "## Perché Go?", "#### Perché Go?", "## Perché Go?", "### ¿Qué es Verifactu?", '## Next.js & `"use client"`', "## 日本語", "[back](#perche-go-2)"].join("\n\n") + "\n";
+    const root = app({ "c/a.md": source });
+    const ascii = (await compile(root, { collections: { c: { dir: "c", headingIds: "ascii" } } })).content.collections.c!.entries[0]!;
+    expect(ascii.toc.map((t) => t.id)).toEqual(["perche-go", "perche-go-2", "que-es-verifactu", "next-js-use-client", "section"]);
+    // a #### is numbered apart, so the ## after it keeps the id the old site gave it
+    expect(ascii.html).toContain('<h4 id="perche-go-h4">');
+    const github = (await refusal(root, { collections: { c: { dir: "c" } } }));
+    // the same file under GitHub's ids: the accent stays, the second is -1, and the link no longer lands
+    expect(github).toEqual(["c/a.md:15: link #perche-go-2 names #perche-go-2, and c/a.md has no heading with that id"]);
+    expect(() => checkContentShape({ collections: { c: { dir: "c", headingIds: "slug" } } })).toThrow('collections.c.headingIds is "github" or "ascii"');
+  });
+
   test("the frontmatter's title and description win, and the # heading then stays", async () => {
     const root = app({ "c/a.md": "---\ntitle: Front\ndescription: Said here.\n---\n# Heading\n\nFirst paragraph.\n" });
     const entry = (await compile(root, { collections: { c: { dir: "c" } } })).content.collections.c!.entries[0]!;
