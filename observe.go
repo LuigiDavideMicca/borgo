@@ -40,14 +40,20 @@ func RequestID(r *http.Request) string {
 	return id
 }
 
-// Log is the default slog logger with the request's id on every record it
-// writes, so what a handler logs can be found from the access log's line and
+// Log is the default slog logger with the request's id, and its trace id,
+// on every record it writes, so what a handler logs can be found from the access log's line and
 // from the header a client quotes back.
 //
 //	borgo.Log(r).Error("charge failed", "order", id, "err", err)
 func Log(r *http.Request) *slog.Logger {
-	if id := RequestID(r); id != "" {
+	id, trace := RequestID(r), TraceID(r)
+	switch {
+	case id != "" && trace != "":
+		return slog.Default().With("request_id", id, "trace_id", trace)
+	case id != "":
 		return slog.Default().With("request_id", id)
+	case trace != "":
+		return slog.Default().With("trace_id", trace)
 	}
 	return slog.Default()
 }
@@ -216,6 +222,7 @@ func (l *routeLabel) loggedKind() string {
 func accessRecord(r *http.Request, label *routeLabel, names *pathNames, status int, bytes int64, elapsed time.Duration, country bool) {
 	attrs := []slog.Attr{
 		slog.String("request_id", RequestID(r)),
+		slog.String("trace_id", TraceID(r)),
 		slog.String("method", r.Method),
 		slog.String("path", loggedPath(r.URL.Path, label, names)),
 		slog.String("route", label.pattern),

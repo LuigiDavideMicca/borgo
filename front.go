@@ -286,6 +286,8 @@ type frontOptions struct {
 	ownCSP bool
 	// BORGO_MIRRORS: the mirrors whose requests are believed, each by its key
 	mirrors []mirrorTarget
+	// BORGO_SERVER_TIMING
+	timing bool
 }
 
 // front is the public handler: the api and the files in-process, the rest
@@ -472,6 +474,9 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if inProcess(cleaned) {
+		if timing := timingOf(r); timing != nil {
+			timing.apiStarted.Store(time.Now().UnixNano())
+		}
 		f.api.ServeHTTP(w, r)
 		// the mux wrote the pattern it matched onto the request; a miss
 		// is counted under the prefix, as the old front counted everything
@@ -577,6 +582,7 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 		sayLanguage(w.Header(), language, languageVariesOnCookie(r))
 	}
 	f.proxy.ServeHTTP(w, r)
+	traceOf(r).hopDone()
 }
 
 // newFrontHandler builds the public handler. api is the mounted route mux,
@@ -658,6 +664,11 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			if data, ok := sessionData(pr.In); ok {
 				pr.Out.Header.Set(sessionHeader, base64.RawURLEncoding.EncodeToString(data))
 			}
+			// the hop is a span of the trace, and the render service's api
+			// calls are its children
+			if t := traceOf(pr.In); t != nil {
+				t.toRender(pr.Out.Header, timingOf(pr.In))
+			}
 			// the same for the middleware's forwarded values: a client's own
 			// spelling is a forged decision, deleted before ours is set
 			pr.Out.Header.Del(localsHeader)
@@ -713,6 +724,11 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			if res.Request != nil && isBypass(res.Request) {
 				res.Header.Set(cacheStateHeader, "bypass")
 			}
+			if res.Request != nil {
+				if t := traceOf(res.Request); t != nil {
+					t.rendered(res.StatusCode, timingOf(res.Request))
+				}
+			}
 			return nil
 		},
 		Transport: transport,
@@ -750,7 +766,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 	// deadlines on progress, not on the whole exchange: front_deadlines.go
 	// observeRequests is the outermost layer, and collects the spilled
 	// upload files of the port as withFormCleanup does on the others
-	watch := observation{trusted: opts.trusted, accessLog: opts.access, country: opts.country}
+	watch := observation{trusted: opts.trusted, accessLog: opts.access, country: opts.country, timing: opts.timing}
 	if opts.access {
 		watch.names = newPathNames(opts.apiPatterns, policies.current.Load)
 	}
@@ -888,4 +904,8 @@ func forwardFacts(in *http.Request, out http.Header, trusted []*net.IPNet) {
 	out.Set("X-Forwarded-For", chain)
 	out.Set("X-Forwarded-Host", in.Host)
 	out.Set("X-Forwarded-Proto", schemeOf(in, believed))
+	// a shared render is part of the trace of the request that asked for it
+	if parent := Traceparent(in); parent != "" {
+		out.Set(traceparentHeader, parent)
+	}
 }

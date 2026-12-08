@@ -645,7 +645,17 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 		return err
 	}
 	countrySettings.Store(country)
-	watch := observation{trusted: processTrust(), accessLog: accessLog, country: country}
+	devAPI, _ := strconv.ParseBool(os.Getenv("BORGO_DEV"))
+	timing, err := serverTimingEnabled(devAPI)
+	if err != nil {
+		return err
+	}
+	stopTracing, err := startTracing()
+	if err != nil {
+		return err
+	}
+	defer stopTracing()
+	watch := observation{trusted: processTrust(), accessLog: accessLog, country: country, timing: timing}
 	if accessLog {
 		watch.names = newPathNames(patterns, nil)
 	}
@@ -819,6 +829,15 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 		return err
 	}
 	countrySettings.Store(country)
+	timing, err := serverTimingEnabled(dev)
+	if err != nil {
+		return err
+	}
+	stopTracing, err := startTracing()
+	if err != nil {
+		return err
+	}
+	defer stopTracing()
 	var counters *metrics
 	if metricsOn {
 		counters = newMetrics(startTime)
@@ -855,6 +874,7 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 		ownCSP:      security != nil && security.ownCSP,
 		mirrors:     mirrors,
 		site:        site,
+		timing:      timing,
 	}, renderer, key, renderTimeout)
 	internal.Handler = internalHandler(key, app, api, pokes)
 	defer armStreamShutdown(public)()
@@ -1053,6 +1073,12 @@ func CheckEnv() error {
 	if _, err := logFormat(); err != nil {
 		return err
 	}
+	if _, err := serverTimingEnabled(false); err != nil {
+		return err
+	}
+	if _, _, err := otelFromEnv(); err != nil {
+		return err
+	}
 	secret := os.Getenv("SESSION_SECRET")
 	switch {
 	case secret == "":
@@ -1206,8 +1232,29 @@ func internalHandler(key string, app *appMiddleware, api http.Handler, pokes htt
 	inner := withDevPokes(pokes, withSessionOnce(withExports(withAppMiddleware(app, api))))
 	// behind the key the caller is the render service, on this machine: the
 	// id it passes on is the one the front gave the page's request
+	// and the trace it passes on is the page request's, with the hop to it as
+	// the parent of each call: a span of its own, and the call's time counted
+	// toward the render's Server-Timing
 	identified := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		inner.ServeHTTP(w, identify(w, r, loopbackNets))
+		started := time.Now()
+		r = identify(w, r, loopbackNets)
+		trace := startTrace(r, loopbackNets, traceSampler())
+		r = r.WithContext(withTrace(r.Context(), trace, nil))
+		sw := &statusWriter{ResponseWriter: w}
+		inner.ServeHTTP(sw, r)
+		took := time.Since(started)
+		countRenderCall(r, took)
+		if trace.sampled && activeExporter() != nil {
+			status := sw.status
+			if status == 0 {
+				status = http.StatusOK
+			}
+			route, logged := "/api/*", "/api/*"
+			if r.Pattern != "" {
+				route, logged = r.Pattern, loggedPath(r.URL.Path, &routeLabel{pattern: r.Pattern}, nil)
+			}
+			recordSpan(trace, serverSpan(r, trace, route, kindAPI, logged, status, started, started.Add(took), ""))
+		}
 	})
 	return withFormCleanup(requireInternalKey(key, refuseSlashAlias(identified)))
 }

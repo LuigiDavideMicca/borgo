@@ -564,7 +564,18 @@ export function forwardedClient(req: Request, render: boolean): Record<string, s
   // the same request, and its log lines say so
   // the language the front decided too, under localePrefix "never": a handler
   // a loader calls reads its page's with borgo.Language
-  for (const name of [PEER_HEADER, COUNTRY_HEADER, LANGUAGE_HEADER, "X-Forwarded-For", "X-Forwarded-Proto", "X-Request-Id"]) {
+  // and the trace: the front names its hop to this process as the parent,
+  // so each api call is a span under the render that made it (trace.go)
+  for (const name of [
+    PEER_HEADER,
+    COUNTRY_HEADER,
+    LANGUAGE_HEADER,
+    "X-Forwarded-For",
+    "X-Forwarded-Proto",
+    "X-Request-Id",
+    "traceparent",
+    "tracestate",
+  ]) {
     const value = req.headers.get(name);
     if (value) out[name] = value;
   }
