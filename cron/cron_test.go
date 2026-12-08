@@ -359,3 +359,19 @@ func TestTheMetricsNameEveryJob(t *testing.T) {
 		}
 	}
 }
+
+// a store that last ran a minutely job a year ago: the latest time is found
+// without walking the year
+func TestTheLatestTimeIsFoundAcrossAYear(t *testing.T) {
+	spec := mustParse(t, "* * * * *", nil)
+	now := time.Date(2026, 12, 8, 10, 0, 30, 0, time.UTC)
+	slot, between := latest(spec, now.AddDate(-1, 0, 0), now)
+	if !slot.Equal(time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)) || between != countMost {
+		t.Errorf("%v %d", slot, between)
+	}
+	daily := mustParse(t, "0 3 * * *", nil)
+	slot, between = latest(daily, time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC), now)
+	if !slot.Equal(time.Date(2026, 12, 8, 3, 0, 0, 0, time.UTC)) || between != 7 {
+		t.Errorf("%v %d", slot, between)
+	}
+}

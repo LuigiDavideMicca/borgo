@@ -295,15 +295,7 @@ func (s *Scheduler) loop(e *entry) {
 		}
 		now := s.clock.Now()
 		// the latest time that has come: the ones before it are missed
-		slot, missed := next, 0
-		for {
-			after := e.spec.Next(slot)
-			if after.IsZero() || after.After(now) || missed > 10000 {
-				break
-			}
-			slot = after
-			missed++
-		}
+		slot, missed := latest(e.spec, next, now)
 		if now.Sub(slot) > late {
 			missed++
 			if e.job.Missed == RunOnce {
@@ -318,6 +310,42 @@ func (s *Scheduler) loop(e *entry) {
 			s.Logf("borgo cron: %s: %d time(s) missed, the latest %s", e.job.Name, missed, slot.Format(time.RFC3339))
 		}
 		cursor = slot
+	}
+}
+
+// counted one by one up to this many; past it, a store that last ran a
+// minutely job a year ago is not walked through half a million times
+const countMost = 10000
+
+// latest is the last time of spec at or before now, from first, which has
+// come, and how many came between them
+func latest(spec *Spec, first, now time.Time) (time.Time, int) {
+	slot, between := first, 0
+	for between < countMost {
+		after := spec.Next(slot)
+		if after.IsZero() || after.After(now) {
+			return slot, between
+		}
+		slot = after
+		between++
+	}
+	// too many to count: look back from now, a window twice as wide each
+	// time, for a time that has come, and walk forward from there
+	for window := time.Minute; ; window *= 2 {
+		from := spec.Next(now.Add(-window))
+		if from.IsZero() || window > horizon {
+			return slot, between
+		}
+		if from.After(now) {
+			continue
+		}
+		for {
+			after := spec.Next(from)
+			if after.IsZero() || after.After(now) {
+				return from, between
+			}
+			from = after
+		}
 	}
 }
 
