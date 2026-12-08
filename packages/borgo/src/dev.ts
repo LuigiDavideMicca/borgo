@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, renameSync, unlinkSync, watch, writeFileSync }
 import { fileURLToPath } from "node:url";
 import type { Subprocess } from "bun";
 import { c, g } from "./colors";
+import { renderBunWarning } from "./doctor";
 import { isReused, parentGone, processStart, readParent, selfStart, watchParent, type StartToken } from "./parent-watch";
 import {
   encodeChanged,
@@ -295,6 +296,11 @@ export async function dev() {
   // against ~180 processes created in the 2 s poll gap, and a wrong identity
   // check would kill a healthy session instead
   watchParent(process.ppid, () => process.exit(0));
+
+  // the render service is spawned with this very bun, process.execPath: a
+  // bin shim's bun below the floor is named here rather than run unnoticed
+  const oldBun = renderBunWarning();
+  if (oldBun) console.error(`  ${c.yellow("!")} ${oldBun}`);
 
   // read before this process sets anything of its own, and beside the first
   // go build rather than in front of it

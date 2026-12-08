@@ -20,9 +20,10 @@ import { isReused, parentGone, processStart, readParent, selfStart, type StartTo
 import { matcherRefusal } from "./page-middleware";
 import { defineI18n, type I18n } from "./i18n";
 import { compileRedirects, type Redirect } from "./redirects";
-import { refuseSiteFileConflicts } from "./metadata-routes";
+import { ORIGIN_ENV, originsNeeded, refuseSiteFileConflicts, runtimeOrigin } from "./metadata-routes";
 import { checkSitemapShape, type Sitemap } from "./sitemap";
 import { checkRobotsShape, type Robots } from "./robots";
+import { checkLlmsShape, type Llms } from "./llms";
 import { checkFeedsShape, type Feeds } from "./feeds";
 import { contentHash, planFonts, readBuiltFonts, readFonts, writeFonts, type BuiltFonts } from "./fonts-build";
 import { imageImportPlugin, planImages, readBuiltImages, writeImages, type BuiltImages } from "./images-build";
@@ -381,6 +382,7 @@ export function caseOnlyMismatches(
 export const CONVENTIONAL_PATHS = [
   "index.html", "style.scss", "style.css", "pages", "islands", "public", "images", "messages",
   "env.ts", "middleware.ts", "i18n.ts", "redirects.ts", "fonts.ts", "images.ts", "sitemap.ts", "robots.ts", "feeds.ts",
+  "llms.ts",
 ];
 
 export function miscasedConventions(
@@ -727,9 +729,6 @@ export function warnAssetCase(root = ".", pub = join(root, "public")): number {
   return total;
 }
 
-// read statically, like hydrate
-const islandRe = /<Island[\s/>]/;
-
 // The build refuses what the boot refuses, for the entries it can read: a
 // literal matcher entry that names /api or /__borgo, or is no matcher at all.
 // The boot is the authority - it checks the value middleware.ts exports - and
@@ -781,9 +780,9 @@ export async function readImagesConfig(dir = process.cwd()): Promise<ImagesConfi
   return checkImagesConfig(read.value, "images.ts: images");
 }
 
-// sitemap.ts, robots.ts and feeds.ts, read like redirects.ts: their data,
-// the functions in them dropped. The render service imports the modules
-export async function readSiteFiles(dir = process.cwd()): Promise<{ sitemap: Sitemap | null; robots: Robots | null; feeds: Feeds | null }> {
+// sitemap.ts, robots.ts, feeds.ts and llms.ts, read like redirects.ts: their
+// data, the functions in them dropped. The render service imports the modules
+export async function readSiteFiles(dir = process.cwd()): Promise<{ sitemap: Sitemap | null; robots: Robots | null; feeds: Feeds | null; llms: Llms | null }> {
   const read = async <T>(file: string, name: string, define: string, check: (value: Record<string, unknown>) => void): Promise<T | null> => {
     const module = await readAppModule(dir, file, `m.${name} ?? null`);
     if (!module) return null;
@@ -798,6 +797,7 @@ export async function readSiteFiles(dir = process.cwd()): Promise<{ sitemap: Sit
     sitemap: await read<Sitemap>("sitemap.ts", "sitemap", "defineSitemap", checkSitemapShape),
     robots: await read<Robots>("robots.ts", "robots", "defineRobots", checkRobotsShape),
     feeds: await read<Feeds>("feeds.ts", "feeds", "defineFeeds", checkFeedsShape),
+    llms: await read<Llms>("llms.ts", "llms", "defineLlms", checkLlmsShape),
   };
 }
 
@@ -859,6 +859,10 @@ export async function generateManifest(dev = false) {
     (path) => existsSync(`public${path}`) && statSync(`public${path}`).isFile(),
     (dir) => existsSync(`public${dir}`) && readdirSync(`public${dir}`).length > 0,
   );
+  // a file whose origin is given where the app runs: built, and said once
+  for (const file of originsNeeded({ ...site, i18n, routes: pages, origin: runtimeOrigin() })) {
+    console.warn(`  ${c.terracotta(g.change)} ${file} names no origin, nor does i18n.ts ${g.dot} the app boots only where ${ORIGIN_ENV} is set, https://example.com`);
+  }
 
   const layoutName = (dir: string) => `layout${layoutDirs.indexOf(dir)}`;
   const chainFor = (file: string) => layoutsFor(file).map(layoutName).join(", ");
@@ -866,15 +870,9 @@ export async function generateManifest(dev = false) {
     (dir) => `import * as ${layoutName(dir)} from "../pages/${dir ? dir + "/" : ""}_layout";`,
   );
 
-  const usesIslands = (file: string) =>
-    islandRe.test(sources.get(file) ?? "") ||
-    layoutsFor(file).some((dir) =>
-      islandRe.test(sources.get(dir ? `${dir}/_layout.tsx` : "_layout.tsx") ?? ""),
-    );
-
   const specialRoute = (file: string, name: string) =>
     files.includes(file)
-      ? `export const ${name}: Route | null = { pattern: "*", file: ${JSON.stringify(file)}, module: ${name}Page, layouts: [${chainFor(file)}], islands: ${usesIslands(file)} };`
+      ? `export const ${name}: Route | null = { pattern: "*", file: ${JSON.stringify(file)}, module: ${name}Page, layouts: [${chainFor(file)}] };`
       : `export const ${name}: Route | null = null;`;
 
   // middleware.ts at the root of the app: imported by this server manifest
@@ -894,11 +892,12 @@ export async function generateManifest(dev = false) {
     ...(site.sitemap ? ['import { sitemap as sitemapConfig } from "../sitemap";'] : []),
     ...(site.robots ? ['import { robots as robotsConfig } from "../robots";'] : []),
     ...(site.feeds ? ['import { feeds as feedsConfig } from "../feeds";'] : []),
+    ...(site.llms ? ['import { llms as llmsConfig } from "../llms";'] : []),
     "",
     "export const routes: Route[] = [",
     ...pages.map(
       (p) =>
-        `  { pattern: ${JSON.stringify(p.pattern)}, file: ${JSON.stringify(p.file)}, module: ${moduleOf.get(p.file)}, layouts: [${chainFor(p.file)}], islands: ${usesIslands(p.file)}${localizedFields(p)} },`,
+        `  { pattern: ${JSON.stringify(p.pattern)}, file: ${JSON.stringify(p.file)}, module: ${moduleOf.get(p.file)}, layouts: [${chainFor(p.file)}]${localizedFields(p)} },`,
     ),
     "];",
     specialRoute("_404.tsx", "notFound"),
@@ -911,6 +910,7 @@ export async function generateManifest(dev = false) {
     ...(site.sitemap ? ["export const sitemap: unknown = sitemapConfig;"] : []),
     ...(site.robots ? ["export const robots: unknown = robotsConfig;"] : []),
     ...(site.feeds ? ["export const feeds: unknown = feedsConfig;"] : []),
+    ...(site.llms ? ["export const llms: unknown = llmsConfig;"] : []),
     "",
   ].join("\n");
   await writeIfChanged(`${genDir}/routes.gen.tsx`, manifest);
@@ -1066,7 +1066,8 @@ async function compileTailwind(dev: boolean) {
     const args = ["x", "@tailwindcss/cli", "-i", "style.css", "-o", `${outDir}/style.css`];
     if (!dev) args.push("--minify");
     // tailwind logs its banner to stderr even on success: only the exit code decides
-    const proc = Bun.spawn(["bun", ...args], { stdout: "ignore", stderr: "pipe" });
+    // the bun that runs this build, not the first one PATH names: they can differ
+    const proc = Bun.spawn([process.execPath, ...args], { stdout: "ignore", stderr: "pipe" });
     const stderr = await new Response(proc.stderr).text();
     if ((await proc.exited) !== 0) throw new Error(`tailwind failed:\n${stderr.trim()}`);
     return;

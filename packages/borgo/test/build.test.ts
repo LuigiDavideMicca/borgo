@@ -675,10 +675,11 @@ describe("generateManifest", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  test("server manifest has every page with layouts and islands flags", async () => {
+  test("server manifest has every page with its layouts", async () => {
     const manifest = await Bun.file(join(dir, ".borgo/routes.gen.tsx")).text();
-    expect(manifest).toContain('{ pattern: "/", file: "index.tsx", module: page0, layouts: [layout0], islands: false }');
-    expect(manifest).toContain('{ pattern: "/about", file: "about.tsx", module: page1, layouts: [layout0], islands: true }');
+    // no islands flag: whether a page has an island is what its render draws
+    expect(manifest).toContain('{ pattern: "/", file: "index.tsx", module: page0, layouts: [layout0] }');
+    expect(manifest).toContain('{ pattern: "/about", file: "about.tsx", module: page1, layouts: [layout0] }');
     expect(manifest).toContain('pattern: "/deep/lazy"');
     expect(manifest).toContain("export const notFound: Route | null = { pattern");
     expect(manifest).toContain("export const serverError: Route | null = null;");

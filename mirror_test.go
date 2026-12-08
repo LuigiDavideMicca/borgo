@@ -559,7 +559,7 @@ func TestAManualPageIsGivenToAMirrorWherePurgesReachIt(t *testing.T) {
 	forMirror := func(cdn bool) func(bool) bool {
 		return func(tagged bool) bool { return mirrorPurgeReaches(cdn, tagged) }
 	}
-	if edgeFor(manual, false, "", true, forMirror(false)) != nil {
+	if edgeFor(manual, false, false, "", true, forMirror(false)) != nil {
 		t.Error("given to a mirror no purge reaches")
 	}
 	t.Setenv(mirrorTargetsEnv, "mad=https://mad.example.com")
@@ -569,13 +569,13 @@ func TestAManualPageIsGivenToAMirrorWherePurgesReachIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer startPurges(t.Context(), cfg)()
-	if e := edgeFor(manual, false, "", true, forMirror(false)); e == nil || e.seconds != manualEdgeSeconds {
+	if e := edgeFor(manual, false, false, "", true, forMirror(false)); e == nil || e.seconds != manualEdgeSeconds {
 		t.Errorf("not given to a mirror its purges reach: %+v", e)
 	}
-	if edgeFor(manual, false, "", true, forMirror(true)) != nil {
+	if edgeFor(manual, false, false, "", true, forMirror(true)) != nil {
 		t.Error("with BORGO_CDN on and no template, given to a mirror a cdn may sit in front of")
 	}
-	if edgeFor(manual, false, "", true, purgeReaches) != nil {
+	if edgeFor(manual, false, false, "", true, purgeReaches) != nil {
 		t.Error("the cdn is told it is covered by the mirrors' purges")
 	}
 }
@@ -614,5 +614,15 @@ func TestTheAccessLogSaysAMirrorAnsweredFromACopy(t *testing.T) {
 	}
 	if m.counts[mirrorHit].Load() != 1 {
 		t.Errorf("hits %d", m.counts[mirrorHit].Load())
+	}
+}
+
+func TestAMirrorIsNeverGivenAPageWhoseLanguageACookieChooses(t *testing.T) {
+	forMirror := func(tagged bool) bool { return true }
+	if e := edgeFor(&isrPolicy{seconds: 60}, false, true, "", true, forMirror); e != nil {
+		t.Errorf("shared with a mirror: %+v", e)
+	}
+	if e := edgeFor(&isrPolicy{seconds: 60}, false, false, "", true, forMirror); e == nil {
+		t.Error("a page of one language is not shared with a mirror")
 	}
 }

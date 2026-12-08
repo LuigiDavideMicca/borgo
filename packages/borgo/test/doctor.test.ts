@@ -19,6 +19,7 @@ import {
   checkPlaywright,
   checkPort,
   checkPortSetting,
+  checkRenderBun,
   checkWritable,
   isFailure,
   looksLikeOwnImage,
@@ -29,6 +30,7 @@ import {
   probeTarget,
   probeWriteWith,
   realEnv,
+  renderBunWarning,
   sweepProbes,
   resolvePort,
   runChecks,
@@ -46,6 +48,7 @@ import {
 } from "node:fs";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
+import { NO_API_TYPES } from "../src/util";
 
 function fakeEnv(overrides: Partial<DoctorEnv> = {}): DoctorEnv {
   return {
@@ -63,6 +66,7 @@ function fakeEnv(overrides: Partial<DoctorEnv> = {}): DoctorEnv {
     probeWrite: () => "ok",
     diskFree: () => 40 * 1024 ** 3,
     isPortFree: async () => true,
+    self: { version: "1.4.5", path: "/usr/bin/bun" },
     ...overrides,
   };
 }
@@ -298,6 +302,61 @@ describe("checkBunShim", () => {
     });
     expect(checkBunShim(d)).toBeNull();
     expect(isFailure(checkBun(d))).toBe(true);
+  });
+});
+
+// found building a site on 1.3: on Windows the shell's bun was an npm shim
+// at 1.4.5 and the bun.exe a bin shim execs was ~/.bun/bin's 1.4.2. Every
+// check that asked `bun --version` passed; the render service ran 1.4.2. The
+// bun this process runs on is the one borgo dev and borgo start render with
+describe("checkRenderBun", () => {
+  const self = { version: "1.4.2", path: "C:\\Users\\x\\.bun\\bin\\bun.exe" };
+
+  test("the bun borgo runs on, below the floor, fails naming it, whatever PATH answers", () => {
+    const r = checkRenderBun(fakeEnv({ platform: "win32", self, exec: () => ({ code: 0, out: "1.4.5\n" }) }));
+    expect(isFailure(r)).toBe(true);
+    expect(r.detail).toContain("C:\\Users\\x\\.bun\\bin\\bun.exe is 1.4.2, older than the required 1.4.5");
+    expect(r.detail).toContain("render service");
+    expect(r.fix).toContain('"C:\\Users\\x\\.bun\\bin\\bun.exe" upgrade');
+  });
+
+  test("a floor the app declares higher is the one held", () => {
+    const d = fakeEnv({
+      self: { version: "1.4.5", path: "/usr/bin/bun" },
+      exists: (p) => p === "package.json",
+      readFile: (p) => (p === "package.json" ? JSON.stringify({ engines: { bun: ">=1.4.9" } }) : null),
+      exec: () => ({ code: 0, out: "1.4.9\n" }),
+    });
+    expect(checkRenderBun(d).detail).toContain("older than the required 1.4.9 (package.json engines.bun)");
+  });
+
+  test("above the floor but not the bun on PATH: a note naming both", () => {
+    const r = checkRenderBun(fakeEnv({ self: { version: "1.4.6", path: "/opt/bun/bin/bun" }, exec: () => ({ code: 0, out: "1.4.5\n" }) }));
+    expect(r.ok).toBe(false);
+    expect(r.info).toBe(true);
+    expect(isFailure(r)).toBe(false);
+    expect(r.detail).toBe("1.4.6 (/opt/bun/bin/bun) runs borgo and its render service, and 1.4.5 answers bun on PATH");
+  });
+
+  test("the same bun on PATH: ok, with its path", () => {
+    const r = checkRenderBun(fakeEnv({ exec: () => ({ code: 0, out: "1.4.5\n" }) }));
+    expect(r.ok).toBe(true);
+    expect(r.detail).toContain("/usr/bin/bun");
+    // and no bun on PATH at all is nothing to compare: the one running is what counts
+    expect(checkRenderBun(fakeEnv({ exec: () => ({ code: 1, out: "" }) })).ok).toBe(true);
+  });
+
+  test("runChecks reports it", async () => {
+    const names = (await runChecks(fakeEnv({ self, exec: () => ({ code: 0, out: "1.4.5\n" }) }))).map((r) => r.name);
+    expect(names).toContain("render bun");
+  });
+
+  test("the boot's line: only below the floor, naming the bun and its path", () => {
+    expect(renderBunWarning("1.4.5", "/usr/bin/bun")).toBeNull();
+    expect(renderBunWarning("1.5.0", "/usr/bin/bun")).toBeNull();
+    expect(renderBunWarning("1.4.2", "C:\\b\\bun.exe")).toContain("bun 1.4.2 (C:\\b\\bun.exe) runs the render service, older than borgo's 1.4.5");
+    // the real one, in this test run, is at the floor CI pins
+    expect(renderBunWarning()).toBeNull();
   });
 });
 
@@ -830,6 +889,18 @@ describe("checkApiBinary", () => {
 describe("checkApiTypes", () => {
   test("skipped without an api dir", () => {
     expect(checkApiTypes(fakeEnv())).toBeNull();
+  });
+
+  // a template's sample types in an app that has no api: GET /api/hello
+  // typechecked in a loader, and answered 404
+  test("without an api dir, types that declare routes fail, naming one", () => {
+    const sample = NO_API_TYPES.replace("  interface ApiRoutes {\n", '  interface ApiRoutes {\n    "GET /api/hello": { response: Greeting };\n');
+    const r = checkApiTypes(fakeEnv({ exists: (p) => p === ".borgo/api-types.d.ts", readFile: () => sample }));
+    expect(r!.ok).toBe(false);
+    expect(r!.detail).toBe(".borgo/api-types.d.ts declares GET /api/hello and there is no api/");
+    expect(r!.fix).toContain("borgo build");
+    // the types of no routes are what an app without an api has: nothing to say
+    expect(checkApiTypes(fakeEnv({ exists: (p) => p === ".borgo/api-types.d.ts", readFile: () => NO_API_TYPES }))).toBeNull();
   });
 
   test("missing types file fails", () => {

@@ -1,5 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { connect, createServer } from "node:net";
 import { makeApiClient, type ApiClient } from "./api";
 import { c, g } from "./colors";
@@ -8,9 +9,9 @@ import { documentStream, gzipStream, pickEncoding } from "./compress";
 import { CSRF_FIELD, csrfCookieValue } from "./index";
 import { CSRF_COOKIE } from "./internal";
 import { ASSET_ORIGIN_META } from "./asset-origin";
-import { localizeHead, type I18nPayload } from "./i18n";
+import { LANGUAGE_HEADER, localizeHead, type I18nPayload } from "./i18n";
 import { createTranslator, type Translate } from "./messages";
-import { withCsrf, withI18n } from "./internal";
+import { withCsrf, withI18n, withIslandWatch } from "./internal";
 import {
   NOT_FOUND_HEADER,
   guardRoute,
@@ -555,7 +556,9 @@ export function forwardedClient(req: Request, render: boolean): Record<string, s
   const out: Record<string, string> = {};
   // and the id the front gave the request: a loader's api call is part of
   // the same request, and its log lines say so
-  for (const name of [PEER_HEADER, COUNTRY_HEADER, "X-Forwarded-For", "X-Forwarded-Proto", "X-Request-Id"]) {
+  // the language the front decided too, under localePrefix "never": a handler
+  // a loader calls reads its page's with borgo.Language
+  for (const name of [PEER_HEADER, COUNTRY_HEADER, LANGUAGE_HEADER, "X-Forwarded-For", "X-Forwarded-Proto", "X-Request-Id"]) {
     const value = req.headers.get(name);
     if (value) out[name] = value;
   }
@@ -1337,7 +1340,12 @@ export async function renderPage(
   const language = options.i18n?.(req, route, params) ?? null;
   const localized = localizeHead(resolveHead(route.module, props, headContextOf(language)), language);
   const head = options.cardHead && status === 200 ? options.cardHead(req, route, localized, props, language, params) : localized;
-  const stream = await renderToStream(withCsrf(withI18n(compose(route, props), language), csrfToken, () => (csrf.used = true)), {
+  // whether an <Island> rendered, wherever it sits: the page, a layout, a
+  // component either of them draws. Read when the stream has ended, which
+  // is after every suspense boundary has resolved
+  const islands = { rendered: false };
+  const tree = withCsrf(withI18n(withIslandWatch(compose(route, props), () => (islands.rendered = true)), language), csrfToken, () => (csrf.used = true));
+  const stream = await renderToStream(tree, {
     nonce: nonce || undefined,
     onError(error) {
       onError(error);
@@ -1362,20 +1370,23 @@ export async function renderPage(
   }
 
   // what renders in the browser is told the language too: the islands of a
-  // page without a bundle, and the page that hydrates
-  const said = language && (route.module.hydrate !== false || route.islands) ? i18nScript(language, nonceAttr) : "";
-  let end: string;
-  if (route.module.hydrate === false) {
-    // no props and no client script; islands get their own entry
-    end = said + fill(route.islands ? shell.zeroJsEnd.islands : shell.zeroJsEnd.plain);
-  } else {
+  // page without a bundle, and the page that hydrates. Written once the body
+  // has streamed: only then is it known whether an island rendered
+  const end = (): string => {
+    if (route.module.hydrate === false) {
+      // no props and no client script; islands get their own entry, and a
+      // page that rendered none ships no javascript at all
+      const said = language && islands.rendered ? i18nScript(language, nonceAttr) : "";
+      return said + fill(islands.rendered ? shell.zeroJsEnd.islands : shell.zeroJsEnd.plain);
+    }
+    const said = language ? i18nScript(language, nonceAttr) : "";
     const tag = nonce ? `<script nonce="${nonce}">` : "<script>";
     // which page this document is, by its file: the address does not say -
     // middleware.ts may have rewritten it, and _404 and _500 answer at
     // addresses of other pages. The client hydrates what it is told was
     // rendered, not what it would have matched
-    end = `${said}${fill(shell.endProps[0])}${tag}window.__PROPS__=${propsJson};window.__BORGO_ROUTE__=${scriptJson(route.file)}${shell.stateTail}${fill(shell.endProps[1])}`;
-  }
+    return `${said}${fill(shell.endProps[0])}${tag}window.__PROPS__=${propsJson};window.__BORGO_ROUTE__=${scriptJson(route.file)}${shell.stateTail}${fill(shell.endProps[1])}`;
+  };
 
   // the shell is rendered: a field in it has been read by now
   const signedIn =
@@ -1396,7 +1407,7 @@ export async function renderPage(
       : "";
 
   // react-dom's bun build misbehaves under a manual reader pump
-  const body = documentStream(start, stream, () => lateCookie() + end);
+  const body = documentStream(start, stream, () => lateCookie() + end());
 
   const headers = new Headers({
     "Content-Type": "text/html; charset=utf-8",
@@ -1793,6 +1804,31 @@ export async function runPropsRequest(
   );
 }
 
+// what borgogen writes for an api with no routes, byte for byte
+export const NO_API_TYPES = [
+  "// generated by borgogen - do not edit",
+  "",
+  'declare module "borgo-framework" {',
+  "  interface ApiRoutes {",
+  "  }",
+  "}",
+  "",
+  "export {};",
+  "",
+].join("\n");
+
+// an app without api/: the types of no routes, and none of what borgogen
+// writes from an api - the typed exports and the middleware cover - left
+// behind by one that had it
+export function clearApiTypes(root = process.cwd()): void {
+  const types = join(root, ".borgo", "api-types.d.ts");
+  if (!existsSync(types) || readFileSync(types, "utf8") !== NO_API_TYPES) {
+    mkdirSync(join(root, ".borgo"), { recursive: true });
+    writeFileSync(types, NO_API_TYPES);
+  }
+  for (const stale of ["go.ts", "middleware.json"]) rmSync(join(root, ".borgo", stale), { force: true });
+}
+
 // regenerates .borgo/api-types.d.ts via go.mod's `tool` directive; build and
 // export refuse on false, dev keeps serving
 export async function runBorgogen({ fresh = false }: { fresh?: boolean } = {}): Promise<boolean> {
@@ -1804,7 +1840,13 @@ export async function runBorgogen({ fresh = false }: { fresh?: boolean } = {}): 
     console.error(`  ${c.red(g.err)} ${(error as Error).message}`);
     return false;
   }
-  if (!existsSync("api")) return true;
+  // no api/ is no routes: the types say so. A file kept from a template or
+  // from a copied app went on declaring routes nobody serves - GET /api/hello
+  // of the sample - and every api() call to them typechecked
+  if (!existsSync("api")) {
+    clearApiTypes();
+    return true;
+  }
   const proc = Bun.spawn(["go", "tool", "borgogen"], { stdout: "ignore", stderr: "pipe" });
   if ((await proc.exited) !== 0) {
     const stderr = await new Response(proc.stderr).text();

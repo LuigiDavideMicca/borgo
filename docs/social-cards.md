@@ -76,10 +76,10 @@ and `/og/tasks/7.png` is the card. `render` and `alt` are called with the page's
 | `alt` | What the card shows, for whoever cannot see it: a string or `(props, context) => string`. | required |
 | `size` | `{ width, height }`, whole pixels from 1 to 4096. | `1200 x 630` |
 | `fonts` | Families of [`fonts.ts`](fonts.md) the text is drawn in. | none: a card with text needs one |
-| `origin` | `https://example.com`, what the address in the head is written under. | `origin` of `i18n.ts`, then of `sitemap.ts` |
+| `origin` | `https://example.com`, what the address in the head is written under. | `origin` of `i18n.ts`, then of `sitemap.ts`, then [`BORGO_ORIGIN`](sitemaps-and-feeds.md#an-origin-known-only-where-the-app-runs) |
 | `revalidate`, `tags` | How long the front keeps a card, and the tags that drop it, as a [cached page](pages-and-routing.md#cached-pages)'s. | the page's, else an hour |
 
-`defineCard` refuses a malformed card where it is written. A page with a card and no origin anywhere refuses the boot, naming the page: the address in `og:image` is absolute - a crawler has no page to resolve a path against - and it is never built from the `Host` a request carried, which is a client's word.
+`defineCard` refuses a malformed card where it is written. A page with a card and no origin anywhere - not in the card, `i18n.ts`, `sitemap.ts` or `BORGO_ORIGIN` - refuses the boot, naming the page and what to set: the address in `og:image` is absolute - a crawler has no page to resolve a path against - and it is never built from the `Host` a request carried, which is a client's word.
 
 ### A layout's card
 
@@ -119,7 +119,7 @@ The JSX is satori's: a subset of HTML and CSS - flexbox and grid, borders, gradi
 
 **Text** is the data's, as text: a title holding `<b>` draws the characters `<b>`, never markup.
 
-**Fonts.** A card draws text in the families it names, from their files in `fonts.ts` - `woff2`, `woff`, `ttf` and `otf` alike - each `src` entry at its weight and style, the subsets of a family together. Name the family in `fontFamily`, as `sans.family`. A variable font is drawn at its default instance, whatever weight is asked. A glyph none of the files has - an emoji, a script the subsets leave out - is drawn as nothing: add a family that has it.
+**Fonts.** A card draws text in the families it names, from their files in `fonts.ts` - `woff2`, `woff`, `ttf` and `otf` alike - each `src` entry at its weight and style, the subsets of a family together. Name the family in `fontFamily`, as `sans.family`. A variable font is drawn at its default instance, whatever weight is asked: a family that declares [`card` files](fonts.md#the-files-of-a-card) - static, one per weight, `borgo font add --card-weights 400,700` downloads them - is drawn from those instead, each at its weight, and a `fontWeight` between two is drawn in the nearest, as a browser chooses among `@font-face` rules. A glyph none of the files has - an emoji, a script the subsets leave out - is drawn as nothing: add a family that has it.
 
 **Images** are drawn from two places, and fetched from neither:
 

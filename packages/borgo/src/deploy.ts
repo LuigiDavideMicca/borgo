@@ -69,6 +69,26 @@ export const COMMAND_FLAGS: Record<string, readonly string[]> = {
   mirror: [],
 };
 
+// `borgo export`'s one valued option, taken off before the check below:
+// --language <tag>, the one language an export of an app with localePrefix
+// "never" is written in
+export function exportArgv(argv: readonly string[]): { ok: true; language?: string; rest: string[] } | { ok: false; reason: string } {
+  const rest: string[] = [];
+  let language: string | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (arg !== "--language" && !arg.startsWith("--language=")) {
+      rest.push(arg);
+      continue;
+    }
+    if (language !== undefined) return { ok: false, reason: "--language is given twice" };
+    const value = arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : argv[++i];
+    if (!value || value.startsWith("-")) return { ok: false, reason: "--language needs a language of i18n.ts, such as --language it" };
+    language = value.toLowerCase();
+  }
+  return { ok: true, ...(language !== undefined ? { language } : {}), rest };
+}
+
 // null when every argument is one this command knows. an unrecognised
 // command is not this function's to judge: the cli's default branch prints usage
 export function unknownArg(command: string, argv: readonly string[]): string | null {

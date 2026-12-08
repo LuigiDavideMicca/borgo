@@ -259,7 +259,11 @@ func TestRevalidateNeverWaitsOnTheCdn(t *testing.T) {
 		t.Fatal("no purge sink while a configuration is set")
 	}
 	// each call, not the sum: a machine under load is slow at 1500 calls,
-	// and a call that waited on the cdn would take its ten seconds
+	// and a call that waited on the cdn would take its ten seconds. The
+	// first line a process logs reads the local time zone, which on windows
+	// took half a second: read before the clock starts, so the full queue's
+	// line is timed as what it is
+	log.Print("warming the logger")
 	var slowest time.Duration
 	for i := range purgeQueueCap * 3 {
 		start := time.Now()

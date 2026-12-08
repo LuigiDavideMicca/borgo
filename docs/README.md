@@ -11,7 +11,7 @@ CI compiles the examples on these pages against the real framework types — eve
 | [Architecture](architecture.md) | which process answers the port and why, the watchdog between the two, what happens at boot, a request through both, what the build produces and refuses, code generation, the dev loop |
 | [Pages and routing](pages-and-routing.md) | pages and loaders, redirects (`redirects.ts`), layouts, `<head>` management, streaming SSR, form actions, cached pages, error pages |
 | [The typed bridge](typed-bridge.md) | Go API routes, borgogen, typed request bodies, type overrides, honest limits |
-| [A site in several languages](i18n.md) | `i18n.ts`: the languages, translated addresses under `pages/[lang]/`, the page's language, `hreflang` alternates, links and a language switcher; messages per language with `useT()`, and `borgo i18n check` |
+| [A site in several languages](i18n.md) | `i18n.ts`: the languages, translated addresses under `pages/[lang]/`, the page's language, `hreflang` alternates, links and a language switcher; messages per language with `useT()`, and `borgo i18n check`; an app with no language in its addresses, each request in its reader's |
 | [Client navigation and hydration](client-navigation.md) | client-side transitions, prefetching, scroll restoration, code splitting, hydration modes, islands |
 | [Realtime](realtime.md) | server-sent events, WebSocket topics and who may hold them (`borgo.CanSubscribe`), typed event payloads, `borgo.SSEHub` and `borgo.Push` |
 | [Auth and sessions](auth-and-sessions.md) | signed-cookie sessions, password hashing, `borgo.Auth`, guards on both sides of the bridge, revoking sessions |
@@ -21,7 +21,7 @@ CI compiles the examples on these pages against the real framework types — eve
 | [Environment](environment.md) | the app's variables declared once, typed reads, boot refusal, the server/client wall |
 | [Security](security.md) | the default posture: headers, CSP and nonces, CSRF, cookie rules, limits and timeouts, and what borgo leaves to you |
 | [Dev experience](dev-experience.md) | fast refresh and its contract, styling and Tailwind, the error overlay, `borgo doctor` |
-| [Sitemap, robots.txt and feeds](sitemaps-and-feeds.md) | `sitemap.ts`, `robots.ts` and `feeds.ts`: a sitemap from the routes with `hreflang` alternates, split past the protocol's limits; `robots.txt`; RSS and Atom feeds per language, linked from the head; cached by the front and written by `borgo export` |
+| [Sitemap, robots.txt, feeds and llms.txt](sitemaps-and-feeds.md) | `sitemap.ts`, `robots.ts`, `feeds.ts` and `llms.ts`: a sitemap from the routes with `hreflang` alternates, split past the protocol's limits; `robots.txt`; RSS and Atom feeds per language, linked from the head; `llms.txt` for language models; cached by the front and written by `borgo export` |
 | [Social cards](social-cards.md) | a page's `card`: the image a shared link shows, drawn from JSX with the page's props, per language and per address, named by `og:image` under the site's origin, cached by the front and written by `borgo export` |
 | [Fonts](fonts.md) | `fonts.ts`: font files of the app, served under hashed names and preloaded, a fallback face fitted to each so the swap moves nothing, and no request to a font host; `borgo font add` to download one |
 | [Images](images.md) | `images/` and `<Image>`: each image made at build into AVIF, WebP and its own kind at a ladder of widths, turned and stripped of its metadata, shown as a `<picture>` that reserves its box, lazy or fetched first |

@@ -115,7 +115,7 @@ describe("metas", () => {
 
 const card = (more: Partial<Card> = {}): Card => defineCard({ render: () => el("div"), alt: "a card", ...more });
 const route = (file: string, module: Record<string, unknown>, extra: Partial<Route> = {}): Route =>
-  ({ pattern: filePathToPattern(file), file, module: { default: () => null, ...module }, layouts: [], islands: false, ...extra }) as Route;
+  ({ pattern: filePathToPattern(file), file, module: { default: () => null, ...module }, layouts: [], ...extra }) as Route;
 
 const wiring = (routes: Route[], more: Partial<CardWiring> = {}): CardWiring & { lines: string[] } => {
   const lines: string[] = [];
@@ -141,6 +141,20 @@ describe("cardRoutes", () => {
     expect(at(wiring([page], { i18n, sitemap: { origin: "https://sitemap.example" } }))).toBe("https://i18n.example/og/blog/x.png");
     expect(at(wiring([page], { sitemap: { origin: "https://sitemap.example" } }))).toBe("https://sitemap.example/og/blog/x.png");
     expect(() => cardRoutes(wiring([page]))).toThrow(/pages\/blog\/\[slug\]\.tsx: card: a card is named by an absolute address/);
+    expect(() => cardRoutes(wiring([page]))).toThrow(/or BORGO_ORIGIN where the app runs/);
+  });
+
+  test("BORGO_ORIGIN is the origin of last resort: after the card's, i18n.ts's and sitemap.ts's", () => {
+    const i18n = defineI18n({ languages: ["en"], defaultLanguage: "en", origin: "https://i18n.example" });
+    const page = route("blog/[slug].tsx", { card: card() });
+    const at = (w: CardWiring) => cardRoutes(w).head(w.routes[0]!, "/blog/x", {}, {}, ctx, { slug: "x" }).meta![0]!.content;
+    const origin = "https://piazza.example";
+    expect(at(wiring([page], { origin }))).toBe("https://piazza.example/og/blog/x.png");
+    expect(at(wiring([page], { origin, sitemap: { origin: "https://sitemap.example" } }))).toBe("https://sitemap.example/og/blog/x.png");
+    expect(at(wiring([page], { origin, i18n }))).toBe("https://i18n.example/og/blog/x.png");
+    // and the card is drawn for that origin, whatever Host the request named
+    const found = cardRoutes(wiring([page], { origin })).resolve("/og/blog/x.png", "");
+    expect(found && "origin" in found ? found.origin : null).toBe("https://piazza.example");
   });
 
   test("a card that is not defineCard's refuses the boot, naming the page", () => {
