@@ -48,6 +48,8 @@ In development the policy uses `'unsafe-inline'` instead of a nonce, because the
 
 The [fonts](fonts.md) of `fonts.ts` need nothing added to it: their files and their stylesheet are the app's own, under `font-src 'self'` and `style-src 'self'`, and nothing on a page asks a font host for anything.
 
+With [`BORGO_ASSET_ORIGIN`](cdn.md#the-files-of-the-build) set, the build's files are read from another origin, and borgo's own policy names that origin in `script-src`, `style-src`, `font-src` and `img-src` - those four and nothing else. A policy of your own in `BORGO_CSP` is used as written: add the origin yourself.
+
 The [images](images.md) of `images/` need nothing added either: their files are the app's own, under `img-src 'self'`, and the blurred placeholder is a `data:` URL in a `style` attribute, under `img-src data:` and the `'unsafe-inline'` of `style-src`. A policy without `data:` loses the blur, never the image. What the build publishes of a photo is its pixels: EXIF, XMP and the colour profile are dropped from every file it writes, so a phone picture's GPS position, camera and date do not leave the machine it was built on. And nothing in the server fetches or decodes an image a request names - there is no resizing endpoint, so no URL to turn into a proxy into the app's network, and no decoder of hostile files in production; the build refuses an image over 100 million pixels on its header, before decoding it.
 
 ### Your own scripts in index.html
@@ -65,6 +67,8 @@ The page is served as `<script nonce="…">`, with the value the `Content-Securi
 ### CSP on cached pages
 
 A [cached page](pages-and-routing.md#cached-pages) is one render served many times, and a nonce shared across responses is no nonce at all — anyone can read it off the page and inject a script that names it, which is exactly what the header exists to block. `borgo export` refuses a nonce for that reason: a file cannot change. A live server can, so it re-mints instead: the cached copy keeps the nonce its render produced as a substitution key — a value that never ships, not even on the first response — and every replay swaps a fresh one into the body and the `Content-Security-Policy` header together. Each response a cached page produces therefore carries a nonce as unpredictable as a fresh render's, and a page nonced by anything other than borgo's own render is refused from the cache rather than guessed at. The scripts of `index.html` are part of the render and take the fresh nonce with the rest.
+
+A CDN cannot re-mint, so a copy that [`BORGO_CDN`](cdn.md#the-csp-of-a-page-a-cdn-keeps) lets a CDN keep allows its inline scripts by their `'sha256-…'` hashes instead of a nonce: the copy cannot change without a new render, so the hashes allow what the nonce allowed and nothing injected afterwards. Where that trade is not exact - a policy of your own, `'strict-dynamic'`, a nonced script of a third-party host - the page is not given to the CDN at all.
 
 ### CSP on an exported site
 

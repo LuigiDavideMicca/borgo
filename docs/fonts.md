@@ -225,6 +225,8 @@ The fonts come from the app's own origin, which the default [Content-Security-Po
 
 `borgo export` writes the same links into every file and copies the fonts with the rest of `public/assets` into `dist/site`. A static host serves them with whatever caching you configure there: their names change with their bytes, so `/assets/*` can be cached for a year.
 
+Behind a CDN, [`BORGO_ASSET_ORIGIN`](cdn.md#the-files-of-the-build) moves the font stylesheet and the preloads to the CDN's origin; the fonts inside the stylesheet follow it, since their URLs are read against the stylesheet's.
+
 ## In development
 
 `borgo dev` restarts the render service when `fonts.ts` or a font file changes, and the page reloads with the new rules. A server started with `borgo start` reads the build once at boot, as with every other asset: rebuild and restart it.

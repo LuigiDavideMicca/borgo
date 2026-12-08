@@ -16,6 +16,16 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 `bun run build` regenerates `.borgo/api-types.d.ts`; commit it. A type error after an upgrade is usually the upgrade telling you something, and the sections below say what.
 
+## 1.4
+
+### A CDN in front: three settings, off unless set
+
+1.4 adds [behind a CDN](cdn.md): `BORGO_ASSET_ORIGIN`, `BORGO_CDN` and the `BORGO_CDN_PURGE_*` templates, all provisional. An app that sets none of them answers as it did in 1.3: a cached page still goes out `private, no-store`, and `borgo.Revalidate` still drops the app's copies and nothing else.
+
+`BORGO_CDN` is a switch and not a default because it changes what `Revalidate` promises. With it on, a CDN may keep a `revalidate` page for its window, so the call makes the page new at the CDN only where a purge reaches it, and within `s-maxage` otherwise; and every response that leaves without a `Cache-Control` - an `/api` answer, a 404 - is given `private, no-store`, which a browser also reads. Set it together with a purge template, and check the routes that relied on saying nothing.
+
+`BORGO_ASSET_ORIGIN` changes the default CSP to name the origin, and the client entry, stylesheet, fonts and `<Image>` files to load from it. A `BORGO_CSP` of your own is not rewritten: add the origin to it, or the page loads no script.
+
 ## 1.3
 
 A minor under the [stability policy](api-stability.md). It adds [package `jobs`](jobs.md), a background job queue on Postgres, provisional, which changes nothing for an app that does not import it, and [the visitor's country](middleware-and-authorization.md#the-visitors-country), which is `""` everywhere until a source is configured, and [`BORGO_NOINDEX`](recipes.md#a-staging-copy-of-the-app) for a copy search engines are not to list, which does nothing unset; and [`borgo font`](fonts.md#downloading-a-font), a command that downloads a font into the app when you run it - a build still fetches nothing. It raises the three floors, which every machine and image that builds an app has to meet; three things a deployment can notice without asking for it, eight a build can, and one `borgo dev` does differently:
