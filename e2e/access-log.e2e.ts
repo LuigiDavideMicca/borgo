@@ -17,7 +17,7 @@ let server: ChildProcess | undefined;
 let cacheDir = "";
 const lines: string[] = [];
 
-type Logged = { msg: string; request_id: string; method: string; path: string; route: string; kind: string; status: number };
+type Logged = { msg: string; request_id: string; trace_id: string; method: string; path: string; route: string; kind: string; status: number };
 
 test.describe.configure({ mode: "serial" });
 
@@ -37,6 +37,8 @@ test.beforeAll(async () => {
       BORGO_CACHE_DIR: cacheDir,
       BORGO_ACCESS_LOG: "1",
       BORGO_LOG_FORMAT: "json",
+      // e2e of trace.go: off in production unless asked for
+      BORGO_SERVER_TIMING: "1",
     },
   });
   let pending = "";
@@ -189,6 +191,26 @@ test("a form that answers with another page in place is a view", async ({ page }
   expect(await recordOf(await action)).toMatchObject({ kind: "action", path: "/contact", status: 200 });
   await expect(page).toHaveURL(base + "/contact");
   expect(await recordOf(await viewed)).toMatchObject({ kind: "view", path: "/contact", status: 204 });
+});
+
+// a trace a proxy began (127.0.0.1 is one the default believes) is the
+// trace of the record; a page and an api route say in Server-Timing what
+// each part took; a request with no trace of its own gets a new one
+test("the trace a proxy began is the record's, and Server-Timing says what each part took", async ({ request }) => {
+  const trace = "4bf92f3577b34da6a3ce929d0e0e4736";
+  const page = await request.get(base + "/", { headers: { traceparent: `00-${trace}-00f067aa0ba902b7-01` } });
+  expect(page.status()).toBe(200);
+  expect((await recordOf(page)).trace_id).toBe(trace);
+  const timing = page.headers()["server-timing"] ?? "";
+  expect(timing).toMatch(/^front;dur=[\d.]+/);
+  // rendered, or answered by the page cache without a render
+  expect(timing).toMatch(/render;dur=[\d.]+|cache;desc="hit"/);
+
+  const api = await request.get(base + "/api/tasks");
+  expect(api.headers()["server-timing"]).toMatch(/front;dur=[\d.]+, api;dur=[\d.]+/);
+  const record = await recordOf(api);
+  expect(record.trace_id).toMatch(/^[0-9a-f]{32}$/);
+  expect(record.trace_id).not.toBe(trace);
 });
 
 test("the api, a probe and a redirect", async ({ request }) => {
