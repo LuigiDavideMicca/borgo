@@ -8,8 +8,10 @@ export default function RootLayout({ children }: { children: ReactNode }) {
   // zero-js pages keep the static login link and ship no extra script
   const [me, setMe] = useState<Me | null>(null);
   useEffect(() => {
-    fetch("/api/me").then(async (res) => {
-      setMe(res.ok ? await res.json() : null);
+    // /api/session answers a visitor 200 with no user, where /api/me is a
+    // 401: every page of a visitor would log an error that is none
+    fetch("/api/session").then(async (res) => {
+      setMe(res.ok ? ((await res.json()) as { user: Me | null }).user : null);
     });
     // asked again on every navigation, which is when children change: the
     // layout stays mounted from page to page, so asked once it went on

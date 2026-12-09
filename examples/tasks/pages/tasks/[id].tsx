@@ -2,8 +2,9 @@ import { ApiError, defineCard, notFound, type Head, type LoaderContext } from "b
 import type { Task } from "@/.borgo/api-types";
 import { sans } from "@/fonts";
 import { CardFrame } from "@/lib/card";
+import { pageHead } from "@/lib/head";
 
-export const head = (props: { task: Task }): Head => ({ title: `${props.task.title} · borgo tasks` });
+export const head = (props: { task: Task }): Head => pageHead(`${props.task.title} · borgo tasks`, `/tasks/${props.task.ID}`, { card: true });
 
 export async function loader({ params, api }: LoaderContext) {
   try {

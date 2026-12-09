@@ -1,4 +1,6 @@
-export const head = { title: "Framed · borgo tasks" };
+import { pageHead } from "@/lib/head";
+
+export const head = pageHead("Framed · borgo tasks", "/framed");
 
 // no page bundle, and no <Island> of its own: the one island on it comes
 // from the layout's component, and still hydrates

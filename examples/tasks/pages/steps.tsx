@@ -1,7 +1,8 @@
 import { ApiError, api, navigate, revalidate, type LoaderContext } from "borgo-framework";
 import { useState } from "react";
+import { pageHead } from "@/lib/head";
 
-export const head = { title: "Steps · borgo" };
+export const head = pageHead("Steps · borgo", "/steps");
 
 // navigation from code: what no link expresses. The loader counts its own
 // runs, so the page can show that revalidate() ran it again and nothing else

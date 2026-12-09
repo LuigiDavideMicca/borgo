@@ -273,7 +273,7 @@ test("a client navigation to a rewritten address renders the page the server cho
   // the layout asks who is signed in once it has hydrated: a link put into a
   // <main> react has not taken over yet is removed by the hydration, and the
   // click then waits for an element that is gone (seen under a loaded machine)
-  const hydrated = page.waitForResponse("**/api/me");
+  const hydrated = page.waitForResponse("**/api/session");
   await page.goto("/steps");
   await hydrated;
   await page.evaluate(() => ((window as any).__stayed = true));

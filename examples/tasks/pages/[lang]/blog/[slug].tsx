@@ -9,7 +9,7 @@ export const prerenderPaths = ({ lang }: PrerenderContext) => content.getCollect
 export async function loader({ params, lang }: LoaderContext<"/[lang]/blog/[slug]">) {
   const post = content.getEntry("blog", params.slug, { lang });
   if (!post) return notFound();
-  return { title: post.title, excerpt: post.excerpt, date: post.data.date, tags: post.data.tags, html: post.html, toc: post.toc, minutes: post.minutes, alternates: post.alternates };
+  return { title: post.title, excerpt: post.excerpt, date: post.data.date, tags: post.data.tags, html: post.html, toc: post.toc, minutes: post.minutes, alternates: post.alternates, lang: lang ?? "" };
 }
 
 type Props = Exclude<Awaited<ReturnType<typeof loader>>, Response>;
@@ -17,10 +17,15 @@ type Props = Exclude<Awaited<ReturnType<typeof loader>>, Response>;
 // a post is written in the languages it is written in, not in every one of
 // i18n.ts: the head names those, and borgo's own alternates - one per
 // language of the route, a 404 for a post with no translation - step aside
-export const head = ({ title, excerpt, alternates }: Props): Head => ({
+export const head = ({ title, excerpt, alternates, lang }: Props): Head => ({
   title,
-  meta: [{ name: "description", content: excerpt }],
+  meta: [
+    { name: "description", content: excerpt },
+    { property: "og:title", content: title },
+    { property: "og:image", content: `${i18n.origin}/preview.png` },
+  ],
   links: [
+    ...(alternates[lang] ? [{ rel: "canonical", href: i18n.origin + alternates[lang] }] : []),
     ...Object.entries(alternates).map(([hreflang, path]) => ({ rel: "alternate", hreflang, href: i18n.origin + path })),
     ...(alternates[i18n.defaultLanguage] ? [{ rel: "alternate", hreflang: "x-default", href: i18n.origin + alternates[i18n.defaultLanguage] }] : []),
   ],

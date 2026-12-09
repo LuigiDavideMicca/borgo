@@ -1,6 +1,7 @@
 import { defineCsp } from "borgo-framework";
+import { pageHead } from "@/lib/head";
 
-export const head = { title: "Booking · borgo tasks" };
+export const head = pageHead("Booking · borgo tasks", "/booking");
 
 // a booking widget of another origin, framed on this page alone: its
 // documents allow the frame, and every other page of the app still refuses

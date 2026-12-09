@@ -1,7 +1,8 @@
 import { useLanguage, useT, type Head, type HeadContext } from "borgo-framework";
 import { i18n } from "@/i18n";
+import { localizedHead } from "@/lib/head";
 
-export const head = (_: unknown, { t }: HeadContext): Head => ({ title: `${t("welcome.title")} · borgo tasks` });
+export const head = (_: unknown, context: HeadContext): Head => localizedHead(`${context.t("welcome.title")} · borgo tasks`, context);
 
 export default function Welcome() {
   const { lang, alternates } = useLanguage();

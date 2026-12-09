@@ -1,7 +1,8 @@
 import { CsrfField, type ActionContext } from "borgo-framework";
 import type { AttachmentView } from "@/.borgo/api-types";
+import { pageHead } from "@/lib/head";
 
-export const head = { title: "Attach · borgo tasks" };
+export const head = pageHead("Attach · borgo tasks", "/attach");
 
 // the form posts multipart to this action, which hands the file to the api
 // route as it is: api/attachments.go reads it with borgo.BindMultipart and

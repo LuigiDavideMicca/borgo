@@ -1,6 +1,7 @@
 import { ApiError, CsrfField, redirect, type ActionContext, type LoaderContext } from "borgo-framework";
+import { pageHead } from "@/lib/head";
 
-export const head = { title: "Contact · borgo tasks" };
+export const head = pageHead("Contact · borgo tasks", "/contact");
 
 type Values = { name: string; email: string; message: string };
 type Sent = { fields?: Record<string, string>; error?: string; values?: Values };
