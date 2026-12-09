@@ -46,6 +46,8 @@ export function exportApiEnv(env: NodeJS.ProcessEnv, apiPort: number, frontPort:
     PORT: String(frontPort),
     BORGO_RENDER_URL: "",
     BORGO_API_LOOPBACK: "1",
+    // the app's scheduled jobs are the deployment's to run, not the export's
+    BORGO_CRON: "0",
   };
   // the shell's own is never passed on: only this export says the rules
   delete out.BORGO_EXPORT_I18N;

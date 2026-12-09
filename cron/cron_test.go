@@ -1,0 +1,377 @@
+package cron
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// fakeClock is time that moves when the test says so
+type fakeClock struct {
+	mu      sync.Mutex
+	now     time.Time
+	waiters []waiter
+}
+
+type waiter struct {
+	at time.Time
+	ch chan time.Time
+}
+
+func newClock(start time.Time) *fakeClock { return &fakeClock{now: start} }
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *fakeClock) After(d time.Duration) <-chan time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ch := make(chan time.Time, 1)
+	if d <= 0 {
+		ch <- c.now
+		return ch
+	}
+	c.waiters = append(c.waiters, waiter{c.now.Add(d), ch})
+	return ch
+}
+
+// advance moves the clock by d and wakes whatever was waiting for a time
+// it passed
+func (c *fakeClock) advance(d time.Duration) {
+	c.mu.Lock()
+	c.now = c.now.Add(d)
+	kept := c.waiters[:0]
+	for _, w := range c.waiters {
+		if !w.at.After(c.now) {
+			w.ch <- c.now
+		} else {
+			kept = append(kept, w)
+		}
+	}
+	c.waiters = kept
+	c.mu.Unlock()
+}
+
+func (c *fakeClock) waiting() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.waiters)
+}
+
+// idle says no run of s is going: the moment a run's numbers are written
+// comes a little before the job is free to run again
+func idle(s *Scheduler) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, e := range s.entries {
+		if e.running {
+			return false
+		}
+	}
+	return true
+}
+
+func eventually(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
+		if ok() {
+			return
+		}
+	}
+	t.Fatalf("%s: not within five seconds", what)
+}
+
+var names atomic.Int64
+
+// a job name no other test of this process used: the numbers on /metrics
+// are kept by name
+func fresh(prefix string) string {
+	return prefix + "-" + time.Now().Format("150405") + "-" + string(rune('a'+names.Add(1)%26)) + strings.Repeat("x", int(names.Load()/26))
+}
+
+func started(t *testing.T, c *fakeClock, jobs ...Job) *Scheduler {
+	t.Helper()
+	s := New()
+	s.clock = c
+	s.Logf = func(string, ...any) {}
+	for _, j := range jobs {
+		if err := s.Add(j); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Stop(context.Background()) })
+	return s
+}
+
+func TestAJobRunsAtEachTimeOfItsSchedule(t *testing.T) {
+	c := newClock(time.Date(2026, 12, 8, 10, 0, 30, 0, time.UTC))
+	var runs atomic.Int32
+	var times sync.Map
+	name := fresh("tick")
+	s := started(t, c, Job{Name: name, Spec: "* * * * *", Run: func(ctx context.Context) error {
+		times.Store(runs.Add(1), Scheduled(ctx))
+		return nil
+	}})
+	for i := 1; i <= 3; i++ {
+		eventually(t, "the loop waits", func() bool { return c.waiting() == 1 && idle(s) })
+		c.advance(time.Minute)
+		eventually(t, "it runs", func() bool { return runs.Load() == int32(i) })
+	}
+	for i := int32(1); i <= 3; i++ {
+		if got, _ := times.Load(i); got != time.Date(2026, 12, 8, 10, int(i), 0, 0, time.UTC) {
+			t.Errorf("run %d was for %v", i, got)
+		}
+	}
+	if !Scheduled(context.Background()).IsZero() {
+		t.Error("a time outside a run")
+	}
+	st := statsOf(name)
+	eventually(t, "its numbers", func() bool {
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		return st.v.ok == 3 && st.v.running == 0
+	})
+}
+
+func TestAnOverlapIsSkippedOrQueued(t *testing.T) {
+	for _, overlap := range []Overlap{Skip, Queue} {
+		c := newClock(time.Date(2026, 12, 8, 10, 0, 30, 0, time.UTC))
+		release := make(chan struct{})
+		var runs atomic.Int32
+		name := fresh("overlap")
+		started(t, c, Job{Name: name, Spec: "* * * * *", Overlap: overlap, Run: func(context.Context) error {
+			runs.Add(1)
+			<-release
+			return nil
+		}})
+		eventually(t, "the loop waits", func() bool { return c.waiting() == 1 })
+		c.advance(time.Minute)
+		eventually(t, "the first run starts", func() bool { return runs.Load() == 1 })
+		// two more times come while it runs
+		for range 2 {
+			eventually(t, "the loop waits", func() bool { return c.waiting() == 1 })
+			c.advance(time.Minute)
+		}
+		eventually(t, "the loop waits again", func() bool { return c.waiting() == 1 })
+		st := statsOf(name)
+		skipped := func() int64 { st.mu.Lock(); defer st.mu.Unlock(); return st.v.skipped["overlap"] }
+		close(release)
+		switch overlap {
+		case Skip:
+			time.Sleep(50 * time.Millisecond)
+			if runs.Load() != 1 || skipped() != 2 {
+				t.Errorf("skip: %d runs, %d skipped", runs.Load(), skipped())
+			}
+		case Queue:
+			// one waited and ran after; the third was one too many
+			eventually(t, "the queued run", func() bool { return runs.Load() == 2 })
+			time.Sleep(50 * time.Millisecond)
+			if runs.Load() != 2 || skipped() != 1 {
+				t.Errorf("queue: %d runs, %d skipped", runs.Load(), skipped())
+			}
+		}
+	}
+}
+
+func TestTimesMissedAreForgottenOrRunOnce(t *testing.T) {
+	for _, missed := range []Missed{Forget, RunOnce} {
+		c := newClock(time.Date(2026, 12, 8, 10, 0, 30, 0, time.UTC))
+		var runs atomic.Int32
+		name := fresh("missed")
+		started(t, c, Job{Name: name, Spec: "*/5 * * * *", Missed: missed, Run: func(context.Context) error { runs.Add(1); return nil }})
+		eventually(t, "the loop waits", func() bool { return c.waiting() == 1 })
+		// the machine slept for an hour: 10:05 to 11:00 passed, the last of
+		// them three minutes ago
+		c.advance(time.Hour + 3*time.Minute)
+		eventually(t, "the loop waits again", func() bool { return c.waiting() == 1 })
+		time.Sleep(20 * time.Millisecond)
+		st := statsOf(name)
+		st.mu.Lock()
+		skipped := st.v.skipped["missed"]
+		st.mu.Unlock()
+		switch missed {
+		case Forget:
+			if runs.Load() != 0 || skipped != 12 {
+				t.Errorf("forget: %d runs, %d missed", runs.Load(), skipped)
+			}
+		case RunOnce:
+			if runs.Load() != 1 || skipped != 11 {
+				t.Errorf("run once: %d runs, %d missed", runs.Load(), skipped)
+			}
+		}
+		// and the schedule goes on from now: 11:05
+		c.advance(2 * time.Minute)
+		eventually(t, "the next time runs", func() bool { return runs.Load() == map[Missed]int32{Forget: 1, RunOnce: 2}[missed] })
+	}
+}
+
+// a time reached a little late - a busy machine - is run, not missed
+func TestATimeReachedALittleLateIsRun(t *testing.T) {
+	c := newClock(time.Date(2026, 12, 8, 10, 0, 30, 0, time.UTC))
+	var runs atomic.Int32
+	started(t, c, Job{Name: fresh("late"), Spec: "0 * * * *", Run: func(context.Context) error { runs.Add(1); return nil }})
+	eventually(t, "the loop waits", func() bool { return c.waiting() == 1 })
+	c.advance(time.Hour + 20*time.Second)
+	eventually(t, "it runs", func() bool { return runs.Load() == 1 })
+}
+
+func TestStopWaitsForARunAndCancelsOneThatOutlivesTheGrace(t *testing.T) {
+	c := newClock(time.Date(2026, 12, 8, 10, 0, 30, 0, time.UTC))
+	began := make(chan struct{})
+	var cancelled atomic.Bool
+	s := New()
+	s.clock = c
+	s.Logf = func(string, ...any) {}
+	s.Add(Job{Name: fresh("stuck"), Spec: "* * * * *", Run: func(ctx context.Context) error {
+		close(began)
+		<-ctx.Done()
+		cancelled.Store(true)
+		return ctx.Err()
+	}})
+	if err := s.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the loop waits", func() bool { return c.waiting() == 1 })
+	c.advance(time.Minute)
+	<-began
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	s.Stop(ctx)
+	if !cancelled.Load() {
+		t.Error("Stop returned with the run's context not cancelled")
+	}
+	// again: nothing
+	s.Stop(context.Background())
+	// and nothing runs after
+	c.advance(time.Hour)
+}
+
+func TestAddRefusesWhatCannotRun(t *testing.T) {
+	s := New()
+	run := func(context.Context) error { return nil }
+	for _, j := range []Job{
+		{Name: "", Spec: "* * * * *", Run: run},
+		{Name: "has space", Spec: "* * * * *", Run: run},
+		{Name: "x", Spec: "* * * * *"},
+		{Name: "x", Spec: "nope", Run: run},
+		{Name: "x", Spec: "* * * * *", Run: run, Overlap: 7},
+		{Name: "x", Spec: "* * * * *", Run: run, Missed: 7},
+		{Name: "x", Spec: "* * * * *", Run: run, Timeout: -time.Second},
+	} {
+		if err := s.Add(j); err == nil {
+			t.Errorf("%+v was added", j)
+		}
+	}
+	if err := s.Add(Job{Name: "x", Spec: "* * * * *", Run: run}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Add(Job{Name: "x", Spec: "@hourly", Run: run}); err == nil {
+		t.Error("a name twice")
+	}
+	if err := s.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Stop(context.Background())
+	if err := s.Add(Job{Name: "y", Spec: "* * * * *", Run: run}); err == nil {
+		t.Error("an Add after Start")
+	}
+	if err := s.Start(context.Background()); err == nil {
+		t.Error("Start twice")
+	}
+}
+
+func TestAFailureAndAPanicAreCountedAsErrors(t *testing.T) {
+	c := newClock(time.Date(2026, 12, 8, 10, 0, 30, 0, time.UTC))
+	var logged sync.Map
+	name := fresh("fails")
+	s := New()
+	s.clock = c
+	s.Logf = func(format string, args ...any) {
+		line := format
+		for _, a := range args {
+			if e, ok := a.(error); ok {
+				line += " " + e.Error()
+			}
+		}
+		logged.Store(line, true)
+	}
+	calls := 0
+	s.Add(Job{Name: name, Spec: "* * * * *", Run: func(context.Context) error {
+		calls++
+		if calls == 1 {
+			return errors.New("the report server answered 503")
+		}
+		panic("boom")
+	}})
+	if err := s.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Stop(context.Background())
+	st := statsOf(name)
+	for i := 1; i <= 2; i++ {
+		eventually(t, "the loop waits", func() bool { return c.waiting() == 1 && idle(s) })
+		c.advance(time.Minute)
+		eventually(t, "it fails", func() bool { st.mu.Lock(); defer st.mu.Unlock(); return st.v.failed == int64(i) })
+	}
+	found := false
+	logged.Range(func(k, _ any) bool {
+		if strings.Contains(k.(string), "it panicked: boom") {
+			found = true
+		}
+		return true
+	})
+	if !found {
+		t.Error("the panic was not logged as a failure")
+	}
+}
+
+func TestTheMetricsNameEveryJob(t *testing.T) {
+	c := newClock(time.Date(2026, 12, 8, 10, 0, 30, 0, time.UTC))
+	name := fresh(`quoted"name`)
+	name = strings.ReplaceAll(name, `"`, "")
+	started(t, c, Job{Name: name, Spec: "@hourly", Run: func(context.Context) error { return nil }})
+	eventually(t, "the loop waits", func() bool { return c.waiting() == 1 })
+	var b strings.Builder
+	write(&b)
+	out := b.String()
+	for _, want := range []string{
+		`borgo_cron_runs_total{name="` + name + `",result="ok"} 0`,
+		`borgo_cron_runs_total{name="` + name + `",result="error"} 0`,
+		`borgo_cron_skipped_total{name="` + name + `",reason="missed"} 0`,
+		`borgo_cron_skipped_total{name="` + name + `",reason="overlap"} 0`,
+		`borgo_cron_running{name="` + name + `"} 0`,
+		`borgo_cron_last_success_timestamp_seconds{name="` + name + `"} 0`,
+		`borgo_cron_next_run_timestamp_seconds{name="` + name + `"} 1796727600`,
+		"# TYPE borgo_cron_runs_total counter",
+	} {
+		if !strings.Contains(out, want+"\n") && !strings.Contains(out, want) {
+			t.Errorf("no %s in\n%s", want, out)
+		}
+	}
+}
+
+// a store that last ran a minutely job a year ago: the latest time is found
+// without walking the year
+func TestTheLatestTimeIsFoundAcrossAYear(t *testing.T) {
+	spec := mustParse(t, "* * * * *", nil)
+	now := time.Date(2026, 12, 8, 10, 0, 30, 0, time.UTC)
+	slot, between := latest(spec, now.AddDate(-1, 0, 0), now)
+	if !slot.Equal(time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)) || between != countMost {
+		t.Errorf("%v %d", slot, between)
+	}
+	daily := mustParse(t, "0 3 * * *", nil)
+	slot, between = latest(daily, time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC), now)
+	if !slot.Equal(time.Date(2026, 12, 8, 3, 0, 0, 0, time.UTC)) || between != 7 {
+		t.Errorf("%v %d", slot, between)
+	}
+}

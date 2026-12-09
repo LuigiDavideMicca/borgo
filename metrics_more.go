@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/LuigiDavideMicca/borgo/internal/exposition"
 )
 
 // What the three series of metrics.go do not say: how close the process is
@@ -105,6 +107,8 @@ func renderGauges() string {
 	for _, c := range list {
 		counter(c.name, strings.ReplaceAll(c.help, "\n", " "), c.n.Load())
 	}
+	// the cron jobs' series, when the app has any
+	exposition.Write(&b)
 	return b.String()
 }
 
