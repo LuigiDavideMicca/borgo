@@ -11,7 +11,9 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"slices"
 	"strconv"
+	"strings"
 )
 
 // Disk keeps the files in a directory of this machine, a key's segments as
@@ -68,6 +70,11 @@ func (d Disk) Put(ctx context.Context, key string, r io.Reader, size int64, opts
 				return Info{}, dirError(d.Dir, err)
 			}
 		}
+		// a folder of another spelling answered for this one: the file
+		// would be kept under a key nobody asked for
+		if dir != "." && !spelledExactly(root, dir) {
+			return Info{}, conflict(key)
+		}
 		file, err = root.OpenFile(part, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err == nil || !notFound(err) {
 			break
@@ -84,7 +91,9 @@ func (d Disk) Put(ctx context.Context, key string, r io.Reader, size int64, opts
 	if err == nil {
 		// keys live under this one: a directory cannot be both, and Rename
 		// says so in each system's own words
-		if at, statErr := root.Lstat(key); statErr == nil && at.IsDir() {
+		if at, statErr := root.Lstat(key); statErr == nil && (at.IsDir() || !spelledExactly(root, key)) {
+			// or a file of another spelling lives here, on a disk that
+			// folds case: this Put would replace another key's file
 			err = conflict(key)
 		} else {
 			err = root.Rename(part, key)
@@ -126,7 +135,7 @@ func (d Disk) Open(ctx context.Context, key string) (Object, error) {
 	defer root.Close()
 	// only a file Put could have written: a link is not one
 	link, err := root.Lstat(key)
-	if notFound(err) || (err == nil && !link.Mode().IsRegular()) {
+	if notFound(err) || (err == nil && (!link.Mode().IsRegular() || !spelledExactly(root, key))) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
@@ -178,7 +187,9 @@ func (d Disk) Delete(ctx context.Context, key string) error {
 	defer root.Close()
 	// a folder of other keys is no file of this key: nothing to delete, as
 	// in a bucket, where "a" and "a/b" are two names
-	if at, err := root.Lstat(key); err == nil && at.IsDir() {
+	// nor is the file of a key spelled in another case, which a disk that
+	// folds case would hand over
+	if at, err := root.Lstat(key); err == nil && (at.IsDir() || !spelledExactly(root, key)) {
 		return nil
 	}
 	if err := root.Remove(key); err != nil && !notFound(err) {
@@ -295,4 +306,53 @@ func (c ctxReader) Read(p []byte) (int, error) {
 		return 0, err
 	}
 	return c.r.Read(p)
+}
+
+// spelledExactly is whether the file or folder root holds at name is spelled
+// as name is. Always, on a disk that keeps case apart. On one that folds it
+// - windows, macos, a mount made so - Avatars/Ada answers for avatars/ada,
+// where a bucket has two keys; so there the names of each folder on the way
+// are read and compared. Measured on the name itself, not guessed from the
+// system: the same name in the other case is the same file, or it is not.
+func spelledExactly(root *os.Root, name string) bool {
+	swapped := swapCase(name)
+	if swapped == name {
+		return true
+	}
+	at, err := root.Lstat(name)
+	if err != nil {
+		return true
+	}
+	other, err := root.Lstat(swapped)
+	if err != nil || !os.SameFile(at, other) {
+		return true
+	}
+	parent := "."
+	for _, segment := range strings.Split(name, "/") {
+		dir, err := root.Open(parent)
+		if err != nil {
+			return false
+		}
+		names, err := dir.Readdirnames(-1)
+		dir.Close()
+		if err != nil || !slices.Contains(names, segment) {
+			return false
+		}
+		parent = path.Join(parent, segment)
+	}
+	return true
+}
+
+// swapCase is s with every ascii letter in its other case
+func swapCase(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		switch {
+		case 'a' <= c && c <= 'z':
+			b[i] = c - 'a' + 'A'
+		case 'A' <= c && c <= 'Z':
+			b[i] = c - 'A' + 'a'
+		}
+	}
+	return string(b)
 }

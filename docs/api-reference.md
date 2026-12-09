@@ -236,7 +236,7 @@ Module `github.com/LuigiDavideMicca/borgo/imagecodec` - a module of its own, so 
 | `(*S3).Check(ctx) error`, `(*S3).Public(ctx) bool` | Whether the bucket is there and the keys may use it; whether it lists its contents to anybody. For the boot. | stable |
 | `FromEnv() (Store, error)` | The store `BORGO_STORAGE` and the variables below name; an incomplete setting is an error naming each variable. | stable |
 | `ValidKey(key) bool` | The only keys a store reads or writes: segments of letters, digits, `.`, `_`, `-`, none hidden. | stable |
-| `ErrNotFound`, `ErrInvalidKey`, `ErrTooLarge`, `ErrUnsupported`, `ErrKeyConflict` | Compared with `errors.Is`. `ErrKeyConflict` is `Disk`'s alone: a `Put` of a key that is the folder of keys it holds, or lies under one - `a` beside `a/b`. | stable |
+| `ErrNotFound`, `ErrInvalidKey`, `ErrTooLarge`, `ErrUnsupported`, `ErrKeyConflict` | Compared with `errors.Is`. `ErrKeyConflict` is `Disk`'s alone: a `Put` of a key that is the folder of keys it holds, or lies under one - `a` beside `a/b` - or, on a disk that folds case, differs from a key it holds by case alone. | stable |
 
 ### Background jobs: package `jobs`
 
