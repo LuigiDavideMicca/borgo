@@ -8,7 +8,7 @@ go 1.27.4
 // requires no dependency outside the standard library but golang.org/x/image.
 // Versions pinned exactly; a bump is a reviewed change of its own
 require (
-	github.com/LuigiDavideMicca/borgo v1.3.0 // x-release-please-version
+	github.com/LuigiDavideMicca/borgo v1.4.0 // x-release-please-version
 	github.com/gen2brain/avif v0.6.0
 	github.com/gen2brain/webp v0.6.4
 )

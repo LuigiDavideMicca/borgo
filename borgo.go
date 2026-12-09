@@ -36,7 +36,7 @@ import (
 // marker below names the line to release-please-config.json's extra-files.
 // TestVersionMatchesManifest fails the build when this disagrees with
 // .release-please-manifest.json.
-const Version = "1.3.0" // x-release-please-version
+const Version = "1.4.0" // x-release-please-version
 
 var (
 	// init() registers on one goroutine, but an app may register lazily
