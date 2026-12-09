@@ -108,9 +108,9 @@ It reads `/sitemap.xml` (an index's parts too), starts at `/` and every address 
 
 | Finding | Severity | What it means |
 | --- | --- | --- |
-| `broken` | error | an address of the site - a page, a link, an image, a script, a stylesheet, a part of the sitemap, an `og:image` - answers 4xx or 5xx, or not at all; the report names the page that links to it, or the sitemap |
+| `broken` | error | an address of the site - a page, a link, an image, a script, a stylesheet, an `og:image` - answers 4xx or 5xx, or not at all; the report names the page that links to it, or the sitemap |
 | `redirect-chain` | warning | an address that redirects to another redirect before it answers, with the chain |
-| `sitemap` | warning | the sitemap lists an address that redirects, or one of another site |
+| `sitemap` | warning, or error | the sitemap lists an address that redirects, or one of another site - the site's origin being the one its first address names; an error when a part of a sitemap index does not answer 200 |
 | `canonical` | warning | a page with no `<link rel="canonical">`, or one whose canonical redirects or does not answer 200 |
 | `hreflang` | warning | in a site whose pages name their languages with `hreflang`, a page that names none |
 | `og` | warning | a page with no `og:title` or no `og:image` |
@@ -118,7 +118,7 @@ It reads `/sitemap.xml` (an index's parts too), starts at `/` and every address 
 | `overflow` | error | at a phone's width, a page wider than the screen: by how much, and the first elements that reach past the edge |
 | `csp` | error | what the browser said the Content-Security-Policy refused on a page: the directive and what it blocked |
 | `console` | warning | another error the page wrote to the console, or threw |
-| `limit` | warning | the crawl stopped at `--max-pages` |
+| `limit` | warning | the crawl stopped at `--max-pages`, or left links unvisited for want of room: the report is of a part of the site |
 
 A page marked `noindex` is not asked for a canonical, languages or social tags.
 
