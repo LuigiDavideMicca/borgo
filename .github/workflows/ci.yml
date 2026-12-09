@@ -481,17 +481,10 @@ jobs:
         with:
           go-version: stable
 
-      - name: jobs, cron and migrate on sqlite and postgres, race detector
+      # limitpg's tests are here too, on postgres alone: only a database can
+      # say that two instances never both take the last request of a window
+      - name: jobs, cron, migrate and limitpg on sqlite and postgres, race detector
         working-directory: dbtest
-        run: |
-          go vet ./...
-          go test -race -count=1 ./...
-
-      # limitpg's store decides a limit in one statement on the database's
-      # clock: only a Postgres can say that two instances never both take
-      # the last request of a window
-      - name: shared limit tests on postgres, race detector
-        working-directory: limitpg/pgtest
         run: |
           go vet ./...
           go test -race -count=1 ./...

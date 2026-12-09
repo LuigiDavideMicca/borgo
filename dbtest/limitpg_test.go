@@ -1,76 +1,31 @@
-// Package pgtest runs package limitpg against a real Postgres. It is a
-// module of its own so that the driver it needs is no requirement of
-// borgo's.
-//
-//	DATABASE_URL=postgres://... go test ./...
-//
-// Without DATABASE_URL the tests are skipped, unless JOBS_REQUIRE_DATABASE is
-// set, as it is in CI: there a skip would read as a pass.
-package pgtest
+package dbtest
 
 import (
 	"context"
 	"database/sql"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
-	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	_ "github.com/jackc/pgx/v5/stdlib"
-
 	"github.com/LuigiDavideMicca/borgo"
 	"github.com/LuigiDavideMicca/borgo/limitpg"
 )
 
+// limitpg is Postgres alone: an empty schema of its own, with the table
 func database(t *testing.T) *sql.DB {
 	t.Helper()
-	raw := os.Getenv("DATABASE_URL")
-	if raw == "" {
-		if os.Getenv("JOBS_REQUIRE_DATABASE") != "" {
-			t.Fatal("JOBS_REQUIRE_DATABASE is set and DATABASE_URL is not")
-		}
-		t.Skip("DATABASE_URL is not set: the store is not run")
-	}
-	admin, err := sql.Open("pgx", raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer admin.Close()
-	schema := fmt.Sprintf("limits_test_%d", time.Now().UnixNano())
-	if _, err := admin.Exec(`create schema ` + schema); err != nil {
-		t.Fatalf("no database to run the store on: %v", err)
-	}
-	u, err := url.Parse(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	query := u.Query()
-	query.Set("search_path", schema)
-	u.RawQuery = query.Encode()
-	pool, err := sql.Open("pgx", u.String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		pool.Close()
-		if again, err := sql.Open("pgx", raw); err == nil {
-			again.Exec(`drop schema ` + schema + ` cascade`)
-			again.Close()
-		}
-	})
-	if _, err := pool.Exec(limitpg.Schema); err != nil {
+	db := postgresBackend.open(t)
+	if _, err := db.Exec(limitpg.Schema); err != nil {
 		t.Fatal(err)
 	}
 	// twice: the schema is to be run with migrations that run again
-	if _, err := pool.Exec(limitpg.Schema); err != nil {
+	if _, err := db.Exec(limitpg.Schema); err != nil {
 		t.Fatal(err)
 	}
-	return pool
+	return db
 }
 
 // two instances, each with its own store on one database, answering one
