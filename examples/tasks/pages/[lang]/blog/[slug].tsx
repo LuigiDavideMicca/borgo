@@ -1,4 +1,5 @@
 import { content, notFound, type Head, type LoaderContext, type PrerenderContext } from "borgo-framework";
+import { i18n } from "@/i18n";
 
 // one post: its html was written by the build, and the page only places it
 export const hydrate = false;
@@ -13,7 +14,17 @@ export async function loader({ params, lang }: LoaderContext<"/[lang]/blog/[slug
 
 type Props = Exclude<Awaited<ReturnType<typeof loader>>, Response>;
 
-export const head = ({ title, excerpt }: Props): Head => ({ title, meta: [{ name: "description", content: excerpt }] });
+// a post is written in the languages it is written in, not in every one of
+// i18n.ts: the head names those, and borgo's own alternates - one per
+// language of the route, a 404 for a post with no translation - step aside
+export const head = ({ title, excerpt, alternates }: Props): Head => ({
+  title,
+  meta: [{ name: "description", content: excerpt }],
+  links: [
+    ...Object.entries(alternates).map(([hreflang, path]) => ({ rel: "alternate", hreflang, href: i18n.origin + path })),
+    ...(alternates[i18n.defaultLanguage] ? [{ rel: "alternate", hreflang: "x-default", href: i18n.origin + alternates[i18n.defaultLanguage] }] : []),
+  ],
+});
 
 export default function Post({ title, date, tags, html, toc, minutes, alternates }: Props) {
   return (

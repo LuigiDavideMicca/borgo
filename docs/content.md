@@ -130,7 +130,7 @@ An entry is:
 | `toc` | The `##` and `###` headings: `{ id, text, depth }`. |
 | `words`, `minutes` | The words, code included, and the minutes of reading at 220 a minute, at least 1. |
 | `markdown` | The body as written, without the frontmatter: for an `llms.txt`, or a page that shows the source. It holds what the HTML drops - comments, raw HTML shown as text - so it stays on the server unless the page means to publish the source. |
-| `alternates` | Language -> address of the same entry in every language it is written in, itself included. `{}` without `languages`. |
+| `alternates` | Language -> address of the same entry in every language it is written in, itself included. `{}` without `languages`. A page of an entry not written in every language writes its head's `hreflang` links from these ([the alternates](i18n.md#the-alternates)): borgo's own name every language of the route, the missing one's 404 included. |
 
 `content` reads `.borgo/content.json`, which the build writes, the first time a loader asks, and keeps it for the life of the process: a lookup is a search of an array in memory, and nothing touches a Markdown file or a disk after that. It is read on the server only - a loader, an action, `sitemap.ts`, `feeds.ts`, a card's `render` - and a call from the browser throws. Hand the page the fields it shows, not the whole entry: the props of a hydrated page travel to the browser.
 

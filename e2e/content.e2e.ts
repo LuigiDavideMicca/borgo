@@ -51,6 +51,12 @@ test("a translation is its own page, and a slug with no entry in a language is a
   expect(it).toContain('<html lang="it">');
   expect((await request.get("/it/blog/second")).status()).toBe(404);
   expect((await request.get("/en/blog/nope")).status()).toBe(404);
+  // the head of a post names the languages it is written in: an alternate
+  // for a translation that does not exist sends a crawler to a 404
+  expect(it).toContain('<link rel="alternate" hreflang="en" href="https://example.com/en/blog/hello"');
+  const second = await (await request.get("/en/blog/second")).text();
+  expect(second).toContain('hreflang="en" href="https://example.com/en/blog/second"');
+  expect(second).not.toContain("/it/blog/second");
 });
 
 test("the sitemap lists the posts in their languages, and the feed carries them", async ({ request }) => {
