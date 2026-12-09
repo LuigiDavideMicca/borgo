@@ -1,8 +1,8 @@
 # Background jobs
 
-What this covers: work done after the request that caused it - a letter, a push, a post to somebody's webhook - kept in Postgres until it is done, retried with a growing wait when it fails, run by whichever instance claims it first, and stopped with the server. It is package `github.com/LuigiDavideMicca/borgo/jobs`, new in 1.3 and [provisional](api-stability.md#what-the-promise-does-not-cover). For a task that runs on a timer and keeps nothing, a goroutine is enough: see [the recipe](recipes.md#a-background-job).
+What this covers: work done after the request that caused it - a letter, a push, a post to somebody's webhook - kept in Postgres, or in SQLite for an app without one, until it is done, retried with a growing wait when it fails, run by whichever instance claims it first, and stopped with the server. It is package `github.com/LuigiDavideMicca/borgo/jobs`, new in 1.3, [stable](api-stability.md) since 1.4, when it learned SQLite. For work on a schedule - at three every night, every five minutes - see [scheduled jobs](cron.md).
 
-A job is a row of one table, `borgo_jobs`. Nothing else is needed: no broker, no second process, no server of its own. The price is that the queue is Postgres's: it does not run on SQLite, and every look at the table is a query.
+A job is a row of one table, `borgo_jobs`. Nothing else is needed: no broker, no second process, no server of its own. The price is that every look at the table is a query.
 
 ## The table
 
@@ -34,6 +34,58 @@ Copy it into a file of `db/migrations/`, `0007_jobs.sql` or whatever number come
 
 `Start` reads the table once and refuses to start, naming `jobs.Schema`, if it is not there.
 
+### On SQLite
+
+An app with no Postgres keeps its queue in its SQLite file. Set the queue's `Backend` before anything else - `Enqueue` reads it too - and copy `jobs.SchemaSQLite` into a migration:
+
+```go
+func startQueue(conn *sql.DB) (*jobs.Queue, error) {
+	q := jobs.New(conn)
+	q.Backend = jobs.SQLite
+	q.Register(jobs.Kind{Name: "mail", Run: func(ctx context.Context, j jobs.Job) error { return nil }})
+	return q, q.Start(context.Background())
+}
+```
+
+`jobs.ParseBackend` reads the choice from configuration - `"postgres"`, `"sqlite"`, or `""` for Postgres - so that one binary runs on either:
+
+```sql
+create table borgo_jobs (
+    id           integer primary key autoincrement,
+    kind         text not null,
+    key          text not null,
+    payload      text not null default '',
+    state        text not null default 'ready' check (state in ('ready', 'running', 'done', 'dead')),
+    attempts     integer not null default 0,
+    run_at       integer not null default (cast((julianday('now') - 2440587.5) * 86400000 as integer)),
+    claim        text,
+    locked_until integer,
+    last_error   text not null default '',
+    created_at   integer not null default (cast((julianday('now') - 2440587.5) * 86400000 as integer)),
+    updated_at   integer not null default (cast((julianday('now') - 2440587.5) * 86400000 as integer)),
+    finished_at  integer,
+    unique (kind, key)
+);
+create index borgo_jobs_due on borgo_jobs (kind, run_at) where state = 'ready';
+create index borgo_jobs_held on borgo_jobs (locked_until) where state = 'running';
+create index borgo_jobs_finished on borgo_jobs (state, finished_at) where state in ('done', 'dead');
+```
+
+The columns are Postgres's, with the times as integers: milliseconds since 1970, UTC. SQLite 3.35 or later, for `RETURNING`; the pure-Go `modernc.org/sqlite` the `full` template uses carries a newer one.
+
+What changes from Postgres is the lock, and nothing a `Run` can see:
+
+- **One writer at a time.** SQLite has no `SKIP LOCKED` and needs none: a claim is one statement, and a statement that writes holds the file's write lock from its first row to its last, so two processes on one file never claim the same job. They wait for each other instead, and so does every write of the app. Open the file with a busy timeout, or a write that meets another fails at once with `database is locked`; `Start` refuses a database opened without one. WAL lets the readers go on while a write waits:
+
+```go no-check
+conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)")
+```
+
+- **One machine.** The processes that share the queue are the ones that open the file: several on one host, behind one volume. A SQLite file on a network share is not a database the processes can share.
+- **Every finished run is a write**, and each write waits for the disk unless `synchronous` is `NORMAL` under WAL. A queue of a few jobs a second - letters, webhooks - does not notice; a queue of hundreds a second wants Postgres.
+
+Every rule on the rest of this page holds on both.
+
 ## Kinds
 
 A kind is one sort of work and how it is done. Register the kinds and start the queue in `main`, after the migrations and before `borgo.Serve`:
@@ -62,6 +114,7 @@ func startWork(conn *sql.DB) error {
 		Backoff:     time.Minute, // before the second run, doubled each time after
 		MaxBackoff:  time.Hour,
 		Timeout:     time.Minute, // one run's context ends then
+		Visibility:  2 * time.Minute, // how long a claimed job is held
 		Run:         sendLetter,
 	})
 	return queue.Start(context.Background())
@@ -99,7 +152,7 @@ What `Run` returns decides what happens next:
 
 `j.Attempt` is the run's number, from 1, and `j.Final` says that no run comes after this one: a webhook that gives up can tell its owner so before it does.
 
-The defaults, for a field left at zero: `Concurrency` 1, `Attempts` 5, `Backoff` 10 seconds, `MaxBackoff` an hour, `Timeout` a minute. `Register` panics on a kind without a name or a `Run`, on a name registered twice, and after `Start`.
+The defaults, for a field left at zero: `Concurrency` 1, `Attempts` 5, `Backoff` 10 seconds, `MaxBackoff` an hour, `Timeout` a minute, `Visibility` the `Timeout` and thirty seconds. `Register` panics on a kind without a name or a `Run`, on a `Visibility` no longer than the `Timeout`, on a name registered twice, and after `Start`.
 
 ## Enqueue, with the change that causes it
 
@@ -138,9 +191,9 @@ func invite(ctx context.Context, conn *sql.DB, email string) error {
 
 ## Running jobs
 
-The queue looks at the table every `Poll` (a second), and at once when woken. For each kind with a worker free it claims due jobs with `FOR UPDATE SKIP LOCKED`, so two instances on one database never take the same job, and each instance runs at most `Concurrency` jobs of a kind at once.
+The queue looks at the table every `Poll` (a second), and at once when woken. For each kind with a worker free it claims due jobs - with `FOR UPDATE SKIP LOCKED` on Postgres, under the file's write lock on SQLite - so two instances on one database never take the same job, and each instance runs at most `Concurrency` jobs of a kind at once.
 
-**A job runs at least once, not exactly once.** A process that dies in the middle of a run cannot say it did not finish. Its jobs are held until `Timeout` plus thirty seconds have passed, and the next sweep of any instance after that - every `Reap`, a minute - gives them back, counting the run that did not finish: a job on its last attempt is dead, with `the process running it stopped before it finished`. So `Run` has to be safe to run twice for one job: a webhook carries the job's key for the receiver to drop a second delivery, a row is written with `on conflict do nothing`. A run that outlives its hold - one that ignores its context - may be taken by another instance while it still runs: honour `ctx`.
+**A job runs at least once, not exactly once.** A process that dies in the middle of a run cannot say it did not finish. Its jobs are held for the kind's `Visibility` - the visibility timeout, the `Timeout` and thirty seconds unless set - and the next sweep of any instance after that - every `Reap`, a minute - gives them back, counting the run that did not finish: a job on its last attempt is dead, with `the process running it stopped before it finished`. So `Run` has to be safe to run twice for one job: a webhook carries the job's key for the receiver to drop a second delivery, a row is written with `on conflict do nothing`. A run that outlives its hold - one that ignores its context - may be taken by another instance while it still runs: honour `ctx`.
 
 What a job carried is emptied when it is done. A dead one keeps it, so that a retry can run it.
 
@@ -154,7 +207,7 @@ A queue in a program that does not run `borgo.Serve` - a test, a worker binary o
 
 ## More than one instance
 
-That is what the table is for. Every instance that registers a kind and starts its queue takes a share of its jobs; an instance that only enqueues registers the kinds and does not start. A kind registered on one instance and not another is run by the first alone. `Concurrency` is per instance: three instances of `Concurrency: 2` run six at once.
+That is what the table is for - on Postgres, any number of machines; on SQLite, the processes of the one machine that holds the file. Every instance that registers a kind and starts its queue takes a share of its jobs; an instance that only enqueues registers the kinds and does not start. A kind registered on one instance and not another is run by the first alone. `Concurrency` is per instance: three instances of `Concurrency: 2` run six at once.
 
 The look at the table costs one query per `Poll` per instance when nothing is due. With many instances or a database far away, a longer `Poll` with `Wake` after each enqueue keeps the latency where it was for the jobs this instance writes.
 
@@ -230,8 +283,7 @@ Done jobs are deleted after `KeepDone` (a week) and dead ones after `KeepDead` (
 
 ## What it is not
 
-- **Not a scheduler.** There is no "run at nine", no cron, no delay on `Enqueue`. A task on a timer is [a goroutine](recipes.md#a-background-job); one that must run once across instances enqueues a job whose key names the period, `report-2026-12-07`, and the key does the rest.
+- **Not a scheduler.** There is no "run at nine" and no delay on `Enqueue`: that is [`borgo.Cron`](cron.md), whose job can enqueue one here with a key that names the time, `report-2026-12-07`, and the key does the rest.
 - **Not ordered.** Jobs of a kind are claimed oldest first, and run in parallel up to `Concurrency` per instance, on as many instances as run the kind. Nothing waits for the job before it.
 - **Not a priority queue**, and not a rate limiter towards whoever the jobs call: `Concurrency` is the one knob, and it is per instance.
-- **Not for SQLite.** `FOR UPDATE SKIP LOCKED`, `make_interval` and the `timestamptz` columns are Postgres's. The `full` template's database is SQLite, and there the [goroutine of the recipe](recipes.md#a-background-job) and a table of your own are the shape.
 - **Not woken by `NOTIFY`.** An instance learns of a job another instance wrote at its next look, up to `Poll` later. Every statement the queue sends stands alone, so a pooler in transaction mode is no obstacle.

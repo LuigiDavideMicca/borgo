@@ -1,4 +1,4 @@
-package pgtest
+package dbtest
 
 import (
 	"context"
@@ -18,14 +18,18 @@ import (
 // BORGO_SHUTDOWN_TIMEOUT, and what has not finished is given back before
 // ServeContext returns
 func TestBorgosShutdownStopsTheQueue(t *testing.T) {
-	db := database(t)
+	b := sqliteBackend
+	if os.Getenv("DATABASE_URL") != "" {
+		b = postgresBackend
+	}
+	db := withJobs(t, b)
 	t.Setenv("BORGO_HOST", "127.0.0.1")
 	t.Setenv("BORGO_RENDER_URL", "")
 	t.Setenv("API_PORT", freePort(t))
 	t.Setenv("BORGO_SHUTDOWN_DELAY", "400ms")
 	t.Setenv("BORGO_SHUTDOWN_TIMEOUT", "1s")
 
-	q := quick(db)
+	q := quick(db, b)
 	var duringDelay atomic.Int32
 	stuck := make(chan struct{}, 1)
 	q.Register(jobs.Kind{Name: "quick", Run: func(context.Context, jobs.Job) error { duringDelay.Add(1); return nil }})
@@ -57,13 +61,13 @@ func TestBorgosShutdownStopsTheQueue(t *testing.T) {
 	case <-time.After(15 * time.Second):
 		t.Fatal("ServeContext did not return")
 	}
-	if r := read(t, db, "stuck", "held"); r.state != "ready" || r.attempts != 0 {
+	if r := read(t, b, db, "stuck", "held"); r.state != "ready" || r.attempts != 0 {
 		t.Fatalf("ServeContext returned with the stuck job %+v", r)
 	}
 	// stopped: nothing more is claimed
 	q.Enqueue(context.Background(), db, "quick", "after", "")
 	time.Sleep(200 * time.Millisecond)
-	if r := read(t, db, "quick", "after"); r.state != "ready" {
+	if r := read(t, b, db, "quick", "after"); r.state != "ready" {
 		t.Fatalf("a stopped queue ran %+v", r)
 	}
 }

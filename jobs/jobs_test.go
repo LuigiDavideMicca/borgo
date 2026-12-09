@@ -14,8 +14,8 @@ import (
 	"unicode/utf8"
 )
 
-// The queue against Postgres is tested in jobs/pgtest, a module of its own so
-// that its driver is no requirement of borgo's. What needs no database is
+// The queue against Postgres and SQLite is tested in dbtest, a module of its own so
+// that its drivers are no requirement of borgo's. What needs no database is
 // here: what Enqueue and Start refuse before a query is sent.
 
 func TestScrubCutsWhatMayBeASecret(t *testing.T) {

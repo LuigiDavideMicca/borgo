@@ -18,7 +18,11 @@ type Count struct {
 
 // Counts is every kind and state there is a job in, in that order.
 func (q *Queue) Counts(ctx context.Context) ([]Count, error) {
-	rows, err := q.db.QueryContext(ctx, `select kind, state, count(*) from borgo_jobs group by kind, state order by kind, state`)
+	sq, err := q.queries()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.db.QueryContext(ctx, sq.counts)
 	if err != nil {
 		return nil, err
 	}
@@ -48,9 +52,11 @@ type Dead struct {
 
 // Dead is at most limit dead jobs, the latest to die first.
 func (q *Queue) Dead(ctx context.Context, limit int) ([]Dead, error) {
-	rows, err := q.db.QueryContext(ctx,
-		`select id, kind, key, attempts, last_error, created_at, coalesce(finished_at, updated_at)
-		   from borgo_jobs where state = 'dead' order by finished_at desc nulls last, id desc limit $1`, limit)
+	sq, err := q.queries()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.db.QueryContext(ctx, sq.dead, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -58,9 +64,11 @@ func (q *Queue) Dead(ctx context.Context, limit int) ([]Dead, error) {
 	out := []Dead{}
 	for rows.Next() {
 		var d Dead
-		if err := rows.Scan(&d.ID, &d.Kind, &d.Key, &d.Attempts, &d.LastError, &d.CreatedAt, &d.DiedAt); err != nil {
+		var created, died any
+		if err := rows.Scan(&d.ID, &d.Kind, &d.Key, &d.Attempts, &d.LastError, &created, &died); err != nil {
 			return nil, err
 		}
+		d.CreatedAt, d.DiedAt = sq.at(created), sq.at(died)
 		out = append(out, d)
 	}
 	return out, rows.Err()
@@ -69,9 +77,11 @@ func (q *Queue) Dead(ctx context.Context, limit int) ([]Dead, error) {
 // Retry gives a dead job all its attempts again, from now. False when no
 // dead job has that id.
 func (q *Queue) Retry(ctx context.Context, id int64) (bool, error) {
-	res, err := q.db.ExecContext(ctx,
-		`update borgo_jobs set state = 'ready', attempts = 0, run_at = now(), finished_at = null, updated_at = now()
-		  where id = $1 and state = 'dead'`, id)
+	sq, err := q.queries()
+	if err != nil {
+		return false, err
+	}
+	res, err := q.db.ExecContext(ctx, sq.retry, id)
 	if err != nil {
 		return false, err
 	}
@@ -88,7 +98,11 @@ func (q *Queue) Retry(ctx context.Context, id int64) (bool, error) {
 // Discard deletes a dead job, its key with it: the same key can be enqueued
 // again. False when no dead job has that id.
 func (q *Queue) Discard(ctx context.Context, id int64) (bool, error) {
-	res, err := q.db.ExecContext(ctx, `delete from borgo_jobs where id = $1 and state = 'dead'`, id)
+	sq, err := q.queries()
+	if err != nil {
+		return false, err
+	}
+	res, err := q.db.ExecContext(ctx, sq.discard, id)
 	if err != nil {
 		return false, err
 	}

@@ -4,7 +4,7 @@ What this covers: what borgo deliberately does not ship, each built from what it
 
 ## A background job
 
-borgo has no scheduler. A job is a goroutine started from `main`, and the one thing it needs from the framework is to know when the process is stopping. `borgo.Serve` owns the signals and tells nobody; `borgo.ServeContext` takes a context of yours, so the job and the server can share one.
+Since 1.4 work on a schedule is [`borgo.Cron`](cron.md): a spec, a name and a function, stopped with the server, run once across instances with a store. What follows is the shape underneath it, for a loop that is not a schedule - a watcher, a poller with a backoff of its own. A job is a goroutine started from `main`, and the one thing it needs from the framework is to know when the process is stopping. `borgo.Serve` owns the signals and tells nobody; `borgo.ServeContext` takes a context of yours, so the job and the server can share one.
 
 ```go
 // every runs job at once and then every interval, until ctx ends. One run at
@@ -66,7 +66,7 @@ func main() {
 - **The job has to honour its context.** `jobs.Wait()` waits for as long as a run takes to notice that `ctx` ended; pass `ctx` to every query and outgoing call the job makes. The supervisor's stop grace covers the server's shutdown and the job's last run together.
 - **It runs in every instance.** With [more than one](more-than-one-instance.md), each has its own ticker and the job runs once per instance per interval. Make the job safe to run twice, or let the database decide who runs it — a row claimed in a transaction, an advisory lock.
 - **Under `borgo dev` it restarts with the binary**, on every Go change, and runs at once each time.
-- **It is not a queue.** Nothing is kept between runs. Work that must survive a restart, be retried, or run once across instances belongs in [package `jobs`](jobs.md), a queue in Postgres.
+- **It is not a queue.** Nothing is kept between runs. Work that must survive a restart, be retried, or run once across instances belongs in [package `jobs`](jobs.md), a queue in Postgres or SQLite.
 
 ## Password reset by mail
 
@@ -210,7 +210,7 @@ func newToken() (token, digest string, err error) {
 
 A form anyone may fill in, which sends its owner a letter: the page and its action, a Go route that decides what is a message and what is not, and a [job](jobs.md) that sends the letter by mail, retried until the mail server takes it. It works with JavaScript off, keeps the message no longer than it takes to send it, and gives a bot nothing to aim at but a limit. The example app has all of it running, [`pages/contact.tsx`](../examples/tasks/pages/contact.tsx) and [`api/contact.go`](../examples/tasks/api/contact.go) beside [`api/contact_mail.go`](../examples/tasks/api/contact_mail.go), and the e2e drives it with JavaScript on and off.
 
-The pieces that are borgo's: the [form action](pages-and-routing.md#form-actions), `borgo.Bind` and `borgo.Invalid`, `borgo.Limit`, and package `jobs`. The parts that are yours: a Postgres for the queue (`jobs` does not run on SQLite), and a mail server that will relay for your own address.
+The pieces that are borgo's: the [form action](pages-and-routing.md#form-actions), `borgo.Bind` and `borgo.Invalid`, `borgo.Limit`, and package `jobs`. The parts that are yours: a database for the queue - Postgres, or SQLite ([the queue on SQLite](jobs.md#on-sqlite)) - and a mail server that will relay for your own address.
 
 **The page.** A form with a hidden id the loader makes, so that the same form sent twice is one letter, and a field people never see:
 
