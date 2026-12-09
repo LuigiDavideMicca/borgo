@@ -1,5 +1,6 @@
 import type { Csp } from "./csp";
 import type { Theme } from "./theme";
+import type { Site } from "./sites";
 import type { ComponentType, ReactNode } from "react";
 import type { ApiClient } from "./api";
 import { createTranslator, type Translate } from "./messages";
@@ -68,6 +69,9 @@ export type LoaderContext<P extends string | RouteParamValues = Record<string, s
   // borgo_theme, or theme.ts's default. A cached page is kept in one copy
   // per theme, so a copy's loader reads the theme of the copy
   theme?: Theme;
+  // in an app with sites.ts: the site the request is for, decided by the go
+  // front from its Host - its id, its origin and its data
+  site?: Site;
 };
 export type ActionContext<P extends string | RouteParamValues = Record<string, string>> = {
   request: Request;
@@ -81,6 +85,8 @@ export type ActionContext<P extends string | RouteParamValues = Record<string, s
   country: string;
   // the name of the action that runs: "delete" for a post to "?/delete", "default" for one without a name
   action?: string;
+  // in an app with sites.ts: the site the request is for
+  site?: Site;
 };
 
 // a page's named actions: a post to the page's address with "?/name" runs the
@@ -113,6 +119,8 @@ export type HeadContext = {
   // the messages the page ships, so that the title read on the server is
   // the one read after a client navigation
   t: Translate;
+  // in an app with sites.ts: the site the page is served for
+  site?: Site;
 };
 
 export type HydrateMode = boolean | "visible";

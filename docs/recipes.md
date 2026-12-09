@@ -1161,7 +1161,7 @@ export default function Unknown() {
 }
 ```
 
-**The visitor's language** for an address without one - `/` above all - is a `middleware.ts` that runs on those addresses only, so that every page under a language stays cacheable. A choice the visitor made wins, then the visitor's country, then the browser, then the default:
+**The visitor's language** for an address without one - `/` above all - is, from 1.4, two lines of `i18n.ts`: `cookie: "NEXT_LOCALE"` and `detect: { countries: { IT: "it", SM: "it", VA: "it" } }`, which send `/`, `/about` and every other address with no language to the same page in the language of the switcher's cookie, then of the country, then of the browser, then the default ([an address with no language in it](i18n.md#an-address-with-no-language-in-it), and the whole move in [porting a Next.js site](porting-from-nextjs.md)). By hand, it is a `middleware.ts` that runs on those addresses only, so that every page under a language stays cacheable:
 
 ```ts
 // middleware.ts

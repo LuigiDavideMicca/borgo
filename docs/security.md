@@ -122,6 +122,25 @@ The documents of `/contact` are served with `frame-src 'self' https://app.cal.co
 - A wildcard, `*` or `https://*.cal.com`, and a scheme alone - `https:`, `data:`, `blob:` - allow addresses nobody named; `data:` in `script-src` runs any text as code. Write each origin out.
 - An `http://` origin of anything but loopback, an ip address that is not loopback, a host name that is not ASCII (write an IDN in its `xn--` form), and anything with a space, a quote, a comma or a semicolon in it.
 
+**An embed that writes its own `<script>`.** Cal.com's booking embed is the usual shape: a few lines of the page's own - a queue that buffers calls - write `<script src="https://app.cal.com/embed/embed.js">` into the head, and that script draws the booking frame. Under borgo's policy that script carries no nonce, and does not need one: `script-src` allows by nonce *and* by origin, so the origin the page adds is what lets it load, and nothing else the page did not name. What the embed does next is inside the same policy: the frame is `frame-src`, the stylesheet it writes into the head is `style-src`, whose `'unsafe-inline'` the default keeps, and the `<script type="text/markdown">` it adds is data, which no policy runs. The page's whole `csp` is the embed's origins, written out - `cal.eu` sends the booking frame on to `app.eu.cal.com`, and a frame's redirect is checked against `frame-src` at each hop:
+
+```tsx
+import { defineCsp } from "borgo-framework";
+
+export const csp = defineCsp({
+  "script-src": ["https://app.cal.com"],
+  "frame-src": ["https://cal.eu", "https://app.eu.cal.com"],
+  "connect-src": ["https://app.cal.com", "https://cal.eu"],
+  "font-src": ["https://cal.com"],
+});
+
+export default function Contact() {
+  return <div id="cal" />;
+}
+```
+
+`'strict-dynamic'` is not needed for it, and stays the site's to set in `BORGO_CSP` rather than a page's: it trusts every script a trusted script writes, from any origin, and turns the origins of `script-src` off - a page that adds it allows more than the embed it names, and a CDN cannot keep it ([the CSP of a page a CDN keeps](cdn.md#the-csp-of-a-page-a-cdn-keeps)). An embed whose own script writes further scripts of further origins - a tag manager - is the case for it, and for a policy of the site's. `e2e/i18n-detect.e2e.ts` loads an embed that behaves as Cal's does under this policy and fails on any violation the browser reports.
+
 **A policy is a document's.** A browser keeps the policy a document was served under for as long as the document lives, and a client navigation keeps the document. So the runtime compares the page it is going to with the page the document was served for: when the two add different sources - into a page with an embed, out of one, or between two with different embeds - it hands the address to the browser, which loads the page whole with its own policy. Between pages that add the same, or nothing, navigation stays client-side as before. The props of such a page say what it adds, as `csp` beside `props`, and its document carries the same line as `window.__BORGO_CSP__`; a page that adds nothing carries neither, and is served byte for byte as before.
 
 **Where it is written.** The render service writes the page's policy into the `Content-Security-Policy` of its documents, its `_404.tsx` and `_500.tsx` included, and the front leaves a policy a response already has. A [cached page](pages-and-routing.md#cached-pages) is stored with its header, and every replay swaps a fresh nonce into it as for any other page. A copy kept on disk under `BORGO_CACHE_DIR` is keyed to the build and, from 1.4, to `BORGO_CSP`, `BORGO_SECURITY_HEADERS` and `BORGO_ASSET_ORIGIN`: a restart that changes one of them renders the pages again instead of serving them under the policy they were stored with. A page a [CDN keeps](cdn.md) trades its nonce for hashes as any other does, and keeps the sources it added beside them; a nonced script fetched from an origin the page added - not the app's or the asset origin - keeps the page off the CDN, since the hashes cannot vouch for it. The `csp` export is stripped from client bundles. `borgo export` renders with no policy at all, [as above](#csp-on-an-exported-site): the static host's header is the one to widen, on the page's path alone if it can.

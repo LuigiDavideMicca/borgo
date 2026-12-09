@@ -12,7 +12,8 @@ import { CSRF_COOKIE } from "./internal";
 import { ASSET_ORIGIN_META } from "./asset-origin";
 import { LANGUAGE_HEADER, localizeHead, type I18nPayload } from "./i18n";
 import { createTranslator, type Translate } from "./messages";
-import { actionNameOf, withCsrf, withI18n, withIslandWatch, withTheme } from "./internal";
+import { actionNameOf, withCsrf, withI18n, withIslandWatch, withSite, withTheme } from "./internal";
+import { SITE_HEADER, type Site } from "./sites";
 import { themeAttributes, type Theme } from "./theme";
 import {
   NOT_FOUND_HEADER,
@@ -564,7 +565,8 @@ export function forwardedClient(req: Request, render: boolean): Record<string, s
   // the same request, and its log lines say so
   // the language the front decided too, under localePrefix "never": a handler
   // a loader calls reads its page's with borgo.Language
-  for (const name of [PEER_HEADER, COUNTRY_HEADER, LANGUAGE_HEADER, "X-Forwarded-For", "X-Forwarded-Proto", "X-Request-Id"]) {
+  // and the site of sites.ts: a handler a loader calls reads its page's with borgo.Site
+  for (const name of [PEER_HEADER, COUNTRY_HEADER, LANGUAGE_HEADER, SITE_HEADER, "X-Forwarded-For", "X-Forwarded-Proto", "X-Request-Id"]) {
     const value = req.headers.get(name);
     if (value) out[name] = value;
   }
@@ -1245,14 +1247,16 @@ export type LoaderResult = Record<string, unknown> | Response;
 
 // the messages the page ships, not every one the server holds: the title a
 // client navigation reads must be the one the document was written with
-const headContextOf = (language: I18nPayload | null) =>
-  language
+const headContextOf = (language: I18nPayload | null, site: Site | null = null) => ({
+  ...(language
     ? {
         lang: language.lang,
         t: createTranslator(language.lang, language.messages ?? {}),
         ...(language.alternates ? { alternates: language.alternates } : {}),
       }
-    : {};
+    : {}),
+  ...(site ? { site } : {}),
+});
 
 function actionLanguage(options: ActionOptions, req: Request, route: Route): { lang?: string; t: Translate } {
   const lang = options.languageFor?.(req, route);
@@ -1262,6 +1266,10 @@ function actionLanguage(options: ActionOptions, req: Request, route: Route): { l
 // the page's language for the browser, where the runtime and the islands
 // read it: json, which a content security policy does not run
 export const I18N_SCRIPT_ID = "borgo-i18n";
+// the site of sites.ts the document was served for, read by useSite in the browser
+export const SITE_SCRIPT_ID = "borgo-site";
+const siteScript = (site: Site, nonceAttr: string) =>
+  `<script type="application/json" id="${SITE_SCRIPT_ID}"${nonceAttr}>${scriptJson(site)}</script>`;
 // the nonce of the response, like every other script of the document,
 // json or not: a policy that names the nonce is read the same on every tag
 const i18nScript = (language: I18nPayload, nonceAttr: string) =>
@@ -1305,6 +1313,10 @@ export type RenderPageOptions = {
   theme?: (req: Request) => Theme | null;
   // the page's card, named in its head
   cardHead?: (req: Request, route: Route, head: Head, props: Record<string, unknown>, language: I18nPayload | null, params: RouteParamValues) => Head;
+  // in an app with sites.ts: the site the request is for, and the shell of
+  // that site - its feeds and its analytics in the head
+  site?: (req: Request) => Site | null;
+  shellFor?: (req: Request) => ShellParts;
   // the scripts a page needs before its entry has run, by url: one
   // <link rel="modulepreload"> each in its head (modulePreloads in build.ts)
   modulePreloads?: (route: Route) => readonly string[];
@@ -1354,7 +1366,6 @@ export async function renderPage(
 ): Promise<Response> {
   const {
     dev,
-    shell,
     security,
     csrfCookieAttrs,
     runLoader,
@@ -1365,6 +1376,8 @@ export async function renderPage(
     onError = console.error,
   } = options;
 
+  const shell = options.shellFor?.(req) ?? options.shell;
+  const site = options.site?.(req) ?? null;
   const apiCookies = [...extraCookies];
   const loaded = await runLoader(req, route, params, (c) => apiCookies.push(...c));
   // a loader may short-circuit with a response, e.g. redirect() as a guard
@@ -1398,7 +1411,7 @@ export async function renderPage(
   const propsJson = route.module.hydrate === false ? "" : redactText(scriptJson(props));
 
   const language = options.i18n?.(req, route, params) ?? null;
-  const localized = localizeHead(resolveHead(route.module, props, headContextOf(language)), language);
+  const localized = localizeHead(resolveHead(route.module, props, headContextOf(language, site)), language);
   const head = options.cardHead && status === 200 ? options.cardHead(req, route, localized, props, language, params) : localized;
   // whether an <Island> rendered, wherever it sits: the page, a layout, a
   // component either of them draws. Read when the stream has ended, which
@@ -1406,7 +1419,7 @@ export async function renderPage(
   const islands = { rendered: false };
   const theme = options.theme?.(req) ?? null;
   const tree = withCsrf(
-    withTheme(withI18n(withIslandWatch(compose(route, props), () => (islands.rendered = true)), language), theme),
+    withTheme(withSite(withI18n(withIslandWatch(compose(route, props), () => (islands.rendered = true)), language), site), theme),
     csrfToken,
     () => (csrf.used = true),
   );
@@ -1448,10 +1461,10 @@ export async function renderPage(
     if (route.module.hydrate === false) {
       // no props and no client script; islands get their own entry, and a
       // page that rendered none ships no javascript at all
-      const said = language && islands.rendered ? i18nScript(language, nonceAttr) : "";
+      const said = islands.rendered ? (language ? i18nScript(language, nonceAttr) : "") + (site ? siteScript(site, nonceAttr) : "") : "";
       return said + fill(islands.rendered ? shell.zeroJsEnd.islands : shell.zeroJsEnd.plain);
     }
-    const said = language ? i18nScript(language, nonceAttr) : "";
+    const said = (language ? i18nScript(language, nonceAttr) : "") + (site ? siteScript(site, nonceAttr) : "");
     const tag = nonce ? `<script nonce="${nonce}">` : "<script>";
     // which page this document is, by its file: the address does not say -
     // middleware.ts may have rewritten it, and _404 and _500 answer at
@@ -1593,12 +1606,14 @@ export function routeLoaders(wiring: {
   countryFor?: (req: Request) => string;
   // the theme of theme.ts the request's cookie asks for; absent without one
   themeFor?: (req: Request) => Theme;
+  // the site of sites.ts the request is for; absent without one
+  siteFor?: (req: Request) => Site | null;
   // whether the request is the go front's cache asking for the copy every
   // visitor is served, and where to say that a loader read the country there
   sharedRender?: (req: Request) => boolean;
   warn?: (line: string) => void;
 }): { runLoader: RunLoaderFn; runGuards: NonNullable<ActionOptions["runGuards"]> } {
-  const { apiUrl, serverError, apiFor, sessionFor, localsFor, languageFor, translatorFor, countryFor, themeFor, sharedRender } = wiring;
+  const { apiUrl, serverError, apiFor, sessionFor, localsFor, languageFor, translatorFor, countryFor, themeFor, siteFor, sharedRender } = wiring;
   const warn = wiring.warn ?? ((line: string) => console.error(line));
   // said once per page: a shared copy is rendered for nobody, so the country
   // it reads is "" for every visitor it is served to
@@ -1614,6 +1629,7 @@ export function routeLoaders(wiring: {
     const lang = languageFor?.(req, route);
     const country = countryFor?.(req) ?? "";
     const theme = themeFor?.(req);
+    const site = siteFor?.(req) ?? null;
     const shared = sharedRender?.(req) ?? false;
     const ctx: LoaderContext<RouteParamValues> = {
       request: asked,
@@ -1627,6 +1643,7 @@ export function routeLoaders(wiring: {
       t: lang && translatorFor ? translatorFor(lang) : createTranslator(lang ?? "en", {}),
       country,
       ...(theme ? { theme } : {}),
+      ...(site ? { site } : {}),
     };
     if (!shared) return ctx;
     return Object.defineProperty(ctx, "country", {
@@ -1691,6 +1708,8 @@ export type ActionOptions = {
   translatorFor?: (lang: string) => Translate;
   // the visitor's country (countryFrom); "" when absent
   countryFor?: (req: Request) => string;
+  // the site of sites.ts the request is for; absent without one
+  siteFor?: (req: Request) => Site | null;
   runLoader: RunLoaderFn;
   // the layouts' loaders alone, before an action: a Response refuses it
   runGuards?: (
@@ -1813,6 +1832,7 @@ export async function runAction(
         ...actionLanguage(options, req, target.route),
         country: countryFor(req),
         action: actionName ?? "default",
+        ...(options.siteFor?.(req) ? { site: options.siteFor(req)! } : {}),
       });
       if (result instanceof Response) {
         const location = result.headers.get("Location");

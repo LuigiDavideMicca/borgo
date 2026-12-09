@@ -29,15 +29,19 @@ export type LlmsSection = {
 
 export type LlmsContext = SitemapContext;
 
+// a line or a paragraph of the head: as written, or computed for the site
+// being answered (sites.ts), called as nobody when the file is written
+type PerSite = string | ((context: LlmsContext) => string);
+
 export type LlmsConfig = {
   // https://example.com; sitemap.ts's, then i18n.ts's, when absent
   origin?: string;
   // the name of the site: the one # heading
-  title: string;
+  title: PerSite;
   // the short version, the > line under the title
-  summary?: string;
+  summary?: PerSite;
   // more prose before the sections: paragraphs and lists, no heading
-  details?: string;
+  details?: PerSite;
   // the sections of links, or a function returning them, called as nobody
   sections: readonly LlmsSection[] | ((context: LlmsContext) => readonly LlmsSection[] | Promise<readonly LlmsSection[]>);
   // also /llms-full.txt, with the content of every link that has one
@@ -65,6 +69,7 @@ function proseRefusal(value: unknown): string | null {
 // the shape, where llms.ts is written; the sections are checked when they are computed
 export function defineLlms(config: LlmsConfig): Llms {
   if (!config || typeof config !== "object") throw new Error("defineLlms: pass { title, summary?, sections }");
+  if (config.title === undefined) throw new Error("llms.ts: title is empty - it is the name of the site, one line");
   checkLlmsShape(config);
   return { ...config };
 }
@@ -76,13 +81,17 @@ export function checkLlmsShape(config: Record<string, unknown> | LlmsConfig): vo
     const why = originRefusal(c.origin);
     if (why) throw new Error(`llms.ts: origin ${why}`);
   }
-  const title = lineRefusal(c.title);
-  if (title) throw new Error(`llms.ts: title ${title} - it is the name of the site, one line`);
-  if (c.summary !== undefined) {
+  // a function is checked on what it returns, when the file is written; the
+  // build reads the module's data, where a function is dropped
+  if (c.title !== undefined && typeof c.title !== "function") {
+    const title = lineRefusal(c.title);
+    if (title) throw new Error(`llms.ts: title ${title} - it is the name of the site, one line`);
+  }
+  if (c.summary !== undefined && typeof c.summary !== "function") {
     const why = lineRefusal(c.summary);
     if (why) throw new Error(`llms.ts: summary ${why} - it is one line, the > under the title`);
   }
-  if (c.details !== undefined) {
+  if (c.details !== undefined && typeof c.details !== "function") {
     const why = proseRefusal(c.details);
     if (why) throw new Error(`llms.ts: details ${why}`);
   }
@@ -148,7 +157,29 @@ export function nestedContent(content: string): string {
 
 export type ResolvedSection = { title: string; links: Array<{ title: string; href: string; description?: string; content?: string }> };
 
-function head(config: Llms): string {
+// the head as it is written for one answer: the functions called, and what
+// they return refused as the strings would have been
+export type ResolvedLlms = { title: string; summary?: string; details?: string };
+
+export function resolveLlmsHead(config: Llms, context: LlmsContext): ResolvedLlms {
+  const value = (v: PerSite | undefined) => (typeof v === "function" ? v(context) : v);
+  const title = value(config.title);
+  const t = lineRefusal(title);
+  if (t) throw new Error(`llms.ts: title ${t} - it is the name of the site, one line`);
+  const summary = value(config.summary);
+  if (summary !== undefined) {
+    const why = lineRefusal(summary);
+    if (why) throw new Error(`llms.ts: summary ${why} - it is one line, the > under the title`);
+  }
+  const details = value(config.details);
+  if (details !== undefined) {
+    const why = proseRefusal(details);
+    if (why) throw new Error(`llms.ts: details ${why}`);
+  }
+  return { title: title as string, ...(summary !== undefined ? { summary } : {}), ...(details !== undefined ? { details } : {}) };
+}
+
+function head(config: ResolvedLlms): string {
   let out = `# ${inline(config.title.trim())}\n`;
   if (config.summary !== undefined) out += `\n> ${inline(config.summary.trim())}\n`;
   // the app's own prose, from llms.ts: markdown as written, refused a heading
@@ -157,7 +188,7 @@ function head(config: Llms): string {
 }
 
 // /llms.txt: the title, the summary, the details, and a list of links per section
-export function llmsText(config: Llms, sections: readonly ResolvedSection[]): string {
+export function llmsText(config: ResolvedLlms, sections: readonly ResolvedSection[]): string {
   let out = head(config);
   for (const section of sections) {
     out += `\n## ${inline(section.title.trim())}\n\n`;
@@ -169,7 +200,7 @@ export function llmsText(config: Llms, sections: readonly ResolvedSection[]): st
 }
 
 // /llms-full.txt: the same head, and every link of every section with its text
-export function llmsFullText(config: Llms, sections: readonly ResolvedSection[]): string {
+export function llmsFullText(config: ResolvedLlms, sections: readonly ResolvedSection[]): string {
   let out = head(config);
   for (const section of sections) {
     out += `\n## ${inline(section.title.trim())}\n`;

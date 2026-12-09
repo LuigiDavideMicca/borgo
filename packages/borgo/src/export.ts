@@ -1,3 +1,4 @@
+import { sitePayload, type Sites } from "./sites";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -520,7 +521,7 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
   // content.ts's entries, read from what the build wrote when a loader first asks
   installContent();
   const manifest = pathToFileURL(join(process.cwd(), ".borgo/routes.gen.tsx")).href;
-  const { routes, notFound, pageMiddleware, redirects, trailingSlash, i18n, sitemap, robots, feeds, llms } = (await import(manifest)) as {
+  const { routes, notFound, pageMiddleware, redirects, trailingSlash, i18n, sitemap, robots, feeds, llms, sites } = (await import(manifest)) as {
     routes: Route[];
     notFound: Route | null;
     pageMiddleware?: unknown;
@@ -531,7 +532,15 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
     robots?: Robots;
     feeds?: Feeds;
     llms?: Llms;
+    sites?: Sites;
   };
+  // sites.ts: a static host serves one site, so an export is one site's -
+  // BORGO_SITE's, or the default's - and the render service reads the same
+  const exportSite = sites ? (sites.get(process.env.BORGO_SITE ?? "") ?? sites.get(sites.default)) : null;
+  if (sites && process.env.BORGO_SITE && !sites.get(process.env.BORGO_SITE)) {
+    throw new Error(`borgo export: BORGO_SITE=${process.env.BORGO_SITE} is not a site of sites.ts - ${sites.ids.join(", ")}`);
+  }
+  if (exportSite) console.log(`  ${c.dim(`${g.dot} the site ${exportSite.id}, ${exportSite.origin} ${g.dot} BORGO_SITE=<id> exports another`)}`);
   const pageMw = resolvePageMiddleware(pageMiddleware ?? null);
   const planned = planExport(
     routes,
@@ -778,7 +787,13 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
         return guard ? guardedPageReason(guard) : null;
       };
       try {
-        const site = await writeSiteFiles(stageDir, { routes, i18n, sitemap, robots, feeds, llms, redirects, origin: runtimeOrigin(), trailingSlash }, { api, apiUrl }, exported, (path) => mwWord(path) ?? goWord(path));
+        const site = await writeSiteFiles(
+          stageDir,
+          { routes, i18n, sitemap, robots, feeds, llms, redirects, origin: exportSite?.origin ?? runtimeOrigin(), trailingSlash, site: exportSite ? sitePayload(exportSite) : null },
+          { api, apiUrl },
+          exported,
+          (path) => mwWord(path) ?? goWord(path),
+        );
         skipped.push(...site.skipped);
         for (const { path, note } of site.written) {
           console.log(`  ${c.sage(g.ok)} ${path.padEnd(16)} ${c.dim(`${g.arrow} ${outDir}${path} ${g.dot} ${note}`)}`);

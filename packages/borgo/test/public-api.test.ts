@@ -96,6 +96,10 @@ const ROOT_VALUES = [
   "field",
   "DEFAULT_FORM_MESSAGES",
   "useActionPending",
+  // 1.4: sites.ts, more than one site from one process, and the hook a page
+  // reads its site with
+  "defineSites",
+  "useSite",
 ].sort();
 
 const INTERNAL_VALUES = [
@@ -141,6 +145,8 @@ const INTERNAL_VALUES = [
   // 1.4: the name a post's address gives its action, "?/delete"
   "ACTION_NAME",
   "actionNameOf",
+  // 1.4: the site of sites.ts the page is served for, for useSite
+  "withSite",
 ].sort();
 
 describe("root entry: borgo-framework", () => {
