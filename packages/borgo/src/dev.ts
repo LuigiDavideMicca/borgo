@@ -16,6 +16,7 @@ import {
   runBorgogen,
   UNKNOWN_CHANGE,
 } from "./util";
+import { goBuildEnv } from "./go-build";
 
 const serverEntry = fileURLToPath(new URL("serve-entry.ts", import.meta.url));
 
@@ -484,6 +485,7 @@ export async function dev() {
       console.error(`  ${c.red(g.err)} code generation failed (api types or the go env package) - the api restarts, but generated code is stale until the next good save`);
     }
     const build = Bun.spawn(["go", "build", "-o", goNext, "."], {
+      env: goBuildEnv(),
       stdout: "inherit",
       stderr: "inherit",
     });

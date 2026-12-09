@@ -1,6 +1,6 @@
 # Images
 
-What this covers: the photographs and pictures an app shows. You put them in `images/` at the app root and import them where they are shown; the build makes each one at a ladder of widths in AVIF, WebP and its own kind, under content-hashed names, and `<Image>` renders them as one `<picture>` the browser picks from - with the box reserved so nothing moves when the bytes arrive, lazy below the fold, and fetched first when it is the page's main image. Rendered, zero-JS and `borgo export` pages alike. New in 1.3: the job `next/image` does in Next.js, done when the app is built rather than when a visitor asks.
+What this covers: the photographs and pictures an app shows. You put them in `images/` at the app root and import them where they are shown; the build makes each one at a ladder of widths in AVIF, WebP and its own kind, under content-hashed names, and `<Image>` renders them as one `<picture>` the browser picks from - with the box reserved so nothing moves when the bytes arrive, lazy below the fold, and fetched first when it is the page's main image. Rendered, zero-JS and `borgo export` pages alike. New in 1.3: the job `next/image` does in Next.js, done when the app is built rather than when a visitor asks - and, from 1.4, for a picture known only at run time, by the go front when it is first asked for.
 
 ## Showing an image
 
@@ -32,7 +32,7 @@ The import is not the file. It is what the build made of it, typed as `StaticIma
 
 | Prop | What it does | Default |
 | --- | --- | --- |
-| `src` | An image imported from `images/`. A string is refused: see [an image from elsewhere](#an-image-from-elsewhere). | required |
+| `src` | An image imported from `images/`, or a string naming a picture resized at run time: see [a picture named at run time](#a-picture-named-at-run-time). | required |
 | `alt` | The text that stands for the image; `""` for one that is decoration. | required |
 | `sizes` | How wide the image is shown, as `<img sizes>`: `"100vw"`, `"(min-width: 48rem) 42rem, 100vw"`. With it every file is offered by its width and the browser picks for the screen; without it the image is shown at a fixed width. | none |
 | `width`, `height` | The size it is laid out at, in CSS pixels. One alone keeps the image's proportions; neither is the image's own size. | the image's |
@@ -148,15 +148,103 @@ Why sharp: measured on the 3936 × 2216 JPEG, three widths in AVIF, WebP and JPE
 
 Only a file of `images/`. An image imported from anywhere else - beside its page, from `public/`, from a package - stops the build, naming the file and where it goes, as does an `.svg`, a `.gif` or an icon: those are served as they are from `public/` and named by their URL, `<img src="/logo.svg" width={28} height={28} alt="">`. A hidden file in `images/` is skipped. A symbolic link there stops the build: whatever it points at would be published as one of the app's images.
 
-## An image from elsewhere
+## A picture named at run time
 
-`<Image>` takes only an image of `images/`. One that is not known when the app is built - a photo a user uploaded, a picture on another site, a file of `public/` - is an `<img>` with its own `width` and `height`, which is enough for it not to move the page, and `loading="lazy"` below the fold:
+An image of `images/` imported where it is shown is made at build. A picture known only when the app runs - a photo a user uploaded, a file of `public/`, an image of `images/` whose name comes from the database - is shown by `<Image>` too, from 1.4, once `images.ts` turns runtime images on: the go front answers `/_image` with the picture at a width of the list, in the format asked for, made when it is first asked for and kept on its disk.
+
+```ts no-check
+// images.ts
+import { defineImages } from "borgo-framework";
+
+export const images = defineImages({ runtime: {} });
+```
+
+```tsx
+import { Image } from "borgo-framework";
+
+export const Avatar = ({ userKey }: { userKey: string }) => (
+  <Image src={`store:avatars/${userKey}`} alt="" width={48} height={48} />
+);
+
+export const Pier = () => <Image src="/photos/pier.jpg" alt="The pier at low tide" width={1200} height={800} sizes="100vw" />;
+```
+
+`src` is a string of one of three shapes, and nothing else:
+
+| `src` | The picture |
+| --- | --- |
+| `"/photos/pier.jpg"` | a file of `public/`, by its address, that the front serves as itself |
+| `"images/team/ada.jpg"` | a file of the app's `images/` folder, by its path from the app root |
+| `"store:avatars/0f3a"` | a key of the store the Go side hands to [`borgo.ServeImagesFrom`](storage.md#pictures-of-the-store) |
+
+An address of another site is refused where `<Image>` is written, and by `/_image`: the endpoint fetches nothing from anywhere, so it is no proxy and reaches nothing the app did not put there.
+
+`width` and `height` are required: the build never saw the picture, and the box is reserved from them. The picture keeps its proportions; one whose proportions differ fills the box as `object-fit: cover` does, which a `style` of your own changes. `placeholder="blur"` is for an image of `images/`, which the build made a blur of. Everything else - `sizes`, `priority`, `loading`, the attributes that go to the `<img>` - is as above.
+
+It renders a `<picture>` of `/_image` addresses, a `<source>` for each format of the list and the fallback in the `<img>`:
+
+```html
+<picture>
+  <source type="image/avif" srcset="/_image?src=%2Fphotos%2Fpier.jpg&w=640&f=avif 640w, … 1920w" sizes="100vw">
+  <source type="image/webp" srcset="/_image?src=%2Fphotos%2Fpier.jpg&w=640&f=webp 640w, …" sizes="100vw">
+  <img alt="The pier at low tide" width="1200" height="800" sizes="100vw" srcset="/_image?src=%2Fphotos%2Fpier.jpg&w=640 640w, …" src="…" loading="lazy" decoding="async">
+</picture>
+```
+
+### The settings
+
+`runtime` is `true` for the defaults, or an object:
+
+| Setting | What it is | Default | Accepted |
+| --- | --- | --- | --- |
+| `widths` | The widths `/_image` may be asked for. | the build's ladder | as `widths` above |
+| `formats` | Offered in this order, before the fallback. | `["avif", "webp"]` | `"avif"` and `"webp"`, each once; `[]` for the fallback alone |
+| `avif`, `webp`, `jpeg`, `png` | The encoders, as above. The qualities default to the build's; the effort to 2 for AVIF and 4 for WebP, since a visitor waits. | | as above |
+| `maxPixels` | The most pixels a picture may have to be decoded. | 40 000 000 | 1 000 000 to 100 000 000 |
+| `cacheSize` | Bytes of disk the made pictures are kept in. | 512 MiB | 1 MiB to 1 TiB |
+| `maxAge` | Seconds a browser keeps a picture. | 3600 | 0 to 31 536 000 |
+
+The build writes them to `.borgo/images.json`, which the front reads at boot, and into the pages' bundle, so the server and the browser write the same addresses. Changing them is a build and a restart, in `borgo dev` too.
+
+### What /_image answers
+
+`/_image?src=<src>&w=<width>&f=<format>` - `f` left out for the fallback, which is a JPEG, or a PNG for a picture with anything see-through in it. Only that shape: a width not in the list, a format not in the list, another parameter, one given twice, a `src` of no allowed shape, a path with an empty, hidden or climbing segment or a name Windows reads as another file, or an extension that is not `.jpg`, `.jpeg`, `.png`, `.gif`, `.webp` or `.avif`, is a `400` before any file is looked for; so a cache in front never keeps one picture under two addresses. A file that is not there, a link, a file of `public/` the front would not serve as itself, a key the store does not hold or `Allow` refuses, is a `404`. Only `GET` and `HEAD`.
+
+A picture is read whole, up to 50 MiB, and its size is read from its header before a pixel is decoded: more than `maxPixels`, or a side longer than 16384 pixels, is a `413` there - a few hundred bytes of PNG can say they are 60000 pixels square. Bytes that are none of the formats read - an SVG among them, never decoded - or that do not decode are a `415`; a decoder that panics on a hostile file is a refusal, not a dead process. A picture is never drawn wider than it is. A JPEG is turned as its EXIF orientation says, and the answer carries none of the original's metadata: it is drawn again from the pixels alone, so no place, camera or time leaves with it. A GIF is its first frame.
+
+Each size is made once: a second request for one being made waits for it, and the made files are kept in `.borgo/cache/served-images` (`BORGO_IMAGE_CACHE` names another directory), one folder per picture, the least recently used removed past `cacheSize`. A changed file of `public/` or `images/` is a new picture on the next request: its size and time are part of the key. At most half the machine's threads, up to four, make pictures at once; past 64 waiting, a request is answered `503` with `Retry-After: 2` rather than held.
+
+Every answer is `nosniff` with `Content-Security-Policy: default-src 'none'; sandbox`, an `ETag` that answers a conditional request `304`, and `X-Borgo-Cache: HIT` or `MISS`. A picture of `public/` or `images/`, and one of the store that `Shared` says is everybody's, is `Cache-Control: public, max-age=<maxAge>, stale-while-revalidate=<maxAge>`, with `Surrogate-Key`, `Cache-Tag` and `CDN-Tag` of `borgo-image:<tag>`; [behind a CDN](cdn.md) (`BORGO_CDN`) it adds `s-maxage`, a year where a purge by tag reaches the CDN and `maxAge` where none does. `borgo.RevalidateImage(src)` forgets every size of one picture and purges its tag: call it after replacing the file under a key. A picture of the store that is not shared is `private, max-age=<maxAge>`, with no tag, and `Allow` is asked on every request, before the disk cache. Refusals are `no-store`.
+
+`/_image` sits behind [`api/middleware.go`](middleware-and-authorization.md) like every file of `public/`: a site the middleware keeps private keeps its pictures private. It is never a page, has one spelling whatever `trailingSlash` says, and is a `404` where runtime images are off. The access log names it `asset`.
+
+### The encoders
+
+JPEG and PNG are written by Go's own encoders, and JPEG, PNG, GIF and WebP read by Go and `golang.org/x/image`, inside the front. AVIF and WebP are written - and AVIF read - by `borgo/imagecodec`, a Go module of its own, required beside borgo and imported once in `main.go`:
+
+```sh
+go get github.com/LuigiDavideMicca/borgo/imagecodec@latest
+```
+
+```go no-check
+import _ "github.com/LuigiDavideMicca/borgo/imagecodec"
+```
+
+It runs libavif with aom, and libwebp, compiled to WebAssembly inside the Go binary (by way of `github.com/gen2brain/avif` and `github.com/gen2brain/webp` on wazero): no cgo, no shared library, nothing installed in the container, and the binary is still one static file. That is the trade-off it was chosen for over sharp or libvips in the runtime image, and it costs time and memory: measured on a laptop, a 640-pixel AVIF takes under a second, a 1280-pixel one 2 to 4 seconds and a WebP about 2, and an encode holds up to a few hundred megabytes while it runs; the binary grows by about 12 MB. Each size is made once and kept, so a visitor waits once. In a small container list `formats: ["webp"]`, or `[]` for the fallback alone, and the codec package need not be imported. The libraries would otherwise use a libavif or libwebp of the host when one is installed, which links the binary to the C library: `borgo build`, `borgo dev` and `borgo export` compile with `-tags nodynamic`, added to the tags `GOFLAGS` names, and a binary built otherwise says so in a line at boot.
+
+**What it brings into the app.** borgo's own module requires nothing outside the standard library but `golang.org/x/image`. The codecs are third-party code, and live in their own module for that reason: `imagecodec` requires `github.com/gen2brain/avif` and `github.com/gen2brain/webp` (MIT, one maintainer), which embed WebAssembly builds of libavif, aom, dav1d and libwebp (BSD), and `github.com/tetratelabs/wazero` (Apache-2.0) to run them, with `github.com/ebitengine/purego` and `golang.org/x/sys` behind. An app that does not import it has none of that in its module graph. Each is pinned to an exact version in `imagecodec/go.mod`, a bump is a release of borgo's and not a range that moves, the sums are verified (`go mod verify`), and CI runs `govulncheck` on the module every week beside borgo's own. A hostile picture is decoded inside the WebAssembly sandbox, where a fault in the C code reaches the module's memory and not the process's - but the WebAssembly is a binary built by the libraries' maintainer, and taking the module is trusting that build. An app that would rather not lists no `formats` and serves the fallback, or registers encoders of its own with `borgo.RegisterImageEncoder`.
+
+A format of `formats` with no encoder in the binary refuses the boot, naming the import; so does `ServeImagesFrom` in an app whose `images.ts` turns runtime images off. `borgo.RegisterImageEncoder` registers an encoder of the app's own instead.
+
+### A picture from another site
+
+`/_image` never fetches one. A picture of another site is an `<img>` with its own `width` and `height`, which is enough for it not to move the page:
 
 ```tsx
 export const Avatar = ({ url }: { url: string }) => <img src={url} width={48} height={48} alt="" loading="lazy" decoding="async" />;
 ```
 
-There is no endpoint that resizes an image on request in 1.3, on purpose. Such an endpoint fetches and decodes what a request names: without an allowlist it is an open proxy and a way into the app's network, and with one it is still a decoder of hostile files running in the production server, a cache on its disk to bound, and an encoder - the native dependency the runtime image is kept free of - in every container. When the images come from users, resize them once when they are uploaded, in the handler that stores them, or put an image CDN in front of `/uploads`.
+`borgo export` writes no `/_image` address a static host could answer: a page with a picture named at run time is for a served app.
 
 ## Security and export
 

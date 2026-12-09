@@ -108,6 +108,18 @@ jobs:
             go test -run '^$' -fuzz "^${target}$" -fuzztime 10s .
           done
 
+      # borgo/imagecodec is a module of its own, so the codecs it brings - the
+      # WebAssembly builds of libavif and libwebp, and wazero to run them - are
+      # no requirement of borgo's: `./...` at the root does not reach it
+      - name: imagecodec module
+        working-directory: imagecodec
+        run: |
+          go build ./...
+          go vet ./...
+          go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+          go test -race ./...
+          go build -tags nodynamic ./...
+
       - name: build example go module
         working-directory: examples/tasks
         run: |
@@ -506,6 +518,8 @@ jobs:
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@latest
           govulncheck ./...
+          # the codecs' module: third-party code an app takes on by importing it
+          cd imagecodec && govulncheck ./...
 
   # the race detector on the platforms the push jobs do not give it: ubuntu
   # runs it on every push, macos on the watchdog tests alone, windows not at

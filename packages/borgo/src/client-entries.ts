@@ -155,7 +155,7 @@ export type ClientBuildOptions = {
 // server module added tomorrow is refused without being named here; a test
 // holds it to what those entry points actually reach
 export const BROWSER_MODULES = new Set([
-  "api", "asset-origin", "card", "client-config", "content", "csp", "env", "feeds", "fonts", "go-call", "href", "i18n", "images",
+  "api", "asset-origin", "card", "client-config", "content", "csp", "env", "feeds", "fonts", "forms", "go-call", "href", "i18n", "images",
   "images-config", "index", "internal", "isr", "llms", "messages", "page-middleware", "redirects", "refresh-runtime",
   "robots", "router", "runtime", "sitemap", "sites", "theme", "view-transition",
 ]);

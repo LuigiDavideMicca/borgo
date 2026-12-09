@@ -261,7 +261,7 @@ test.skipIf(Bun.which("go") === null)("the types of no routes are borgogen's, by
   const dir = mkdtempSync(join(tmpdir(), "borgo-noroutes-"));
   mkdirSync(join(dir, "api"));
   writeFileSync(join(dir, "api", "api.go"), "package api\n\nimport _ \"github.com/LuigiDavideMicca/borgo\"\n");
-  writeFileSync(join(dir, "go.mod"), `module noroutes\n\ngo 1.27.4\n\nrequire github.com/LuigiDavideMicca/borgo v0.0.0\n\nreplace github.com/LuigiDavideMicca/borgo => ${repo}\n`);
+  writeFileSync(join(dir, "go.mod"), `module noroutes\n\ngo 1.27.4\n\nrequire github.com/LuigiDavideMicca/borgo v0.0.0\n\nrequire golang.org/x/image ${readFileSync(join(repo, "go.mod"), "utf8").match(/golang\.org\/x\/image (v\S+)/)![1]} // indirect\n\nreplace github.com/LuigiDavideMicca/borgo => ${repo}\n`);
   writeFileSync(join(dir, "go.sum"), readFileSync(join(repo, "go.sum")));
   const proc = Bun.spawnSync({ cmd: ["go", "run", "github.com/LuigiDavideMicca/borgo/cmd/borgogen"], cwd: dir, stdout: "pipe", stderr: "pipe" });
   if (proc.exitCode !== 0) throw new Error(`borgogen failed:\n${proc.stderr.toString()}`);

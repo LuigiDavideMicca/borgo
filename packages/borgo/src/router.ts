@@ -83,9 +83,15 @@ export type ActionContext<P extends string | RouteParamValues = Record<string, s
   lang?: string;
   t: Translate;
   country: string;
+  // the name of the action that runs: "delete" for a post to "?/delete", "default" for one without a name
+  action?: string;
   // in an app with sites.ts: the site the request is for
   site?: Site;
 };
+
+// a page's named actions: a post to the page's address with "?/name" runs the
+// one of that name, a post without one runs "default"
+export type Actions = Record<string, (ctx: ActionContext<any>) => Promise<Response | Record<string, unknown>>>;
 
 // lang is the language of this page, for the <html> element: a site in more
 // than one language says which one each page is in
@@ -183,6 +189,8 @@ export type PageModule = {
   default: ComponentType<any>;
   loader?: (ctx: LoaderContext<any>) => Promise<Record<string, unknown> | Response>;
   action?: (ctx: ActionContext<any>) => Promise<Response | Record<string, unknown>>;
+  // named actions, beside or in place of action: a post to "?/name" runs actions[name]
+  actions?: Actions;
   head?: Head | ((props: any, context: HeadContext) => Head);
   // What is shown in place of the page when rendering it throws in the
   // browser: the layouts around it stay, and reset renders the page again.

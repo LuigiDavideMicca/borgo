@@ -81,7 +81,7 @@ describe("the api types every template ships", () => {
         }
         writeFileSync(
           join(work, "go.mod"),
-          `module ${name}app\n\ngo 1.27.4\n\nrequire github.com/LuigiDavideMicca/borgo v0.0.0\n\nreplace github.com/LuigiDavideMicca/borgo => ${repo.replaceAll("\\", "/")}\n`,
+          `module ${name}app\n\ngo 1.27.4\n\nrequire github.com/LuigiDavideMicca/borgo v0.0.0\n\nrequire golang.org/x/image ${readFileSync(join(repo, "go.mod"), "utf8").match(/golang\.org\/x\/image (v\S+)/)![1]} // indirect\n\nreplace github.com/LuigiDavideMicca/borgo => ${repo.replaceAll("\\", "/")}\n`,
         );
         writeFileSync(join(work, "go.sum"), readFileSync(join(repo, "go.sum")));
         const proc = Bun.spawnSync({ cmd: ["go", "run", "github.com/LuigiDavideMicca/borgo/cmd/borgogen"], cwd: work, stdout: "pipe", stderr: "pipe" });

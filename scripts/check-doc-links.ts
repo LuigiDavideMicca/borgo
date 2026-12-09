@@ -226,6 +226,7 @@ const GO_IMPORTS = `import (
 	"github.com/LuigiDavideMicca/borgo/limitpg"
 	"github.com/LuigiDavideMicca/borgo/oidc"
 	"github.com/LuigiDavideMicca/borgo/migrate"
+	"github.com/LuigiDavideMicca/borgo/storage"
 )
 
 var (
@@ -260,6 +261,7 @@ var (
 	_ = jobs.New
 	_ = limitpg.New
 	_ = oidc.Challenge
+	_ = storage.ValidKey
 	_ = migrate.New
 )
 `;

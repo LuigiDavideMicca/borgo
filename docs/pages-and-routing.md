@@ -514,6 +514,107 @@ The same is true one level down of a browser call that mutates through `/api/*`:
 
 One limit worth stating: an action that returns its **own HTML document** (rather than props or a redirect) is swapped into the page by the runtime, and because that reuses the current browsing context, inline scripts in that document are blocked by the page's existing Content-Security-Policy — in production, where that policy is strict; under `borgo dev` it carries `'unsafe-inline'` and they run — and the page's hydration does not re-run. It is the right behavior for the error documents this path actually serves; if you need to send a custom HTML page from an action, redirect to a route that renders it instead.
 
+### Named actions
+
+A page with more than one form - add and clear, save and delete - names its actions, and each form posts to its own by the address, `?/name`:
+
+```tsx
+import { CsrfField, redirect, type ActionContext } from "borgo-framework";
+
+export const actions = {
+  add: async ({ request }: ActionContext) => {
+    const form = await request.formData();
+    return { added: String(form.get("title") ?? "") };
+  },
+  clear: async () => redirect("/notes"),
+};
+
+export default function Notes() {
+  return (
+    <main>
+      <form method="post" action="?/add">
+        <CsrfField />
+        <input name="title" />
+        <button>Add</button>
+      </form>
+      <form method="post" action="?/clear">
+        <CsrfField />
+        <button>Clear</button>
+      </form>
+    </main>
+  );
+}
+```
+
+A post to the page's address with `?/add` runs `actions.add`, told its name in `action` of its context; a post without a name runs `action`, or `actions.default` - a page has one of the two, and exporting both is an error. A button picks its own with `formAction="?/clear"`. A name is letters, digits, `_` and `-`, up to 64, beginning with a letter or `_`; a name the page has no action for answers `404` and runs nothing, and an enhanced post of it goes native so that is what the browser shows. Everything else is the action's as above: the CSRF field and its check, the size limit, the layouts' guards heard first, `redirect`, `actionData`. On an enhanced post the page is shown again at its own address, without `?/add`; without JavaScript the browser shows the answer at the address it posted to, and a reload of it is a `GET` of the page. `actions`, like `action`, never reaches the browser's bundle.
+
+### Typed form input
+
+`defineForm` says what each field of a form is; `parse` reads the request against it and gives a typed object, or an error for each field that is wrong, ready to return as `actionData`:
+
+```tsx
+import { CsrfField, defineForm, field, redirect, type ActionContext, type FormFailure } from "borgo-framework";
+
+const note = defineForm({
+  title: field.text({ min: 3, max: 80 }),
+  priority: field.choice(["low", "high"]),
+  due: field.date({ optional: true }),
+});
+
+export const actions = {
+  add: async ({ request, api }: ActionContext) => {
+    const form = await note.parse(request);
+    if (!form.ok) return form.failure;
+    // form.data is { title: string; priority: "low" | "high"; due: string | undefined }
+    await api("POST /api/tasks", { body: { title: form.data.title, body: form.data.priority } });
+    return redirect("/notes");
+  },
+};
+
+export default function Notes({ actionData }: { actionData?: FormFailure<typeof note.schema> }) {
+  const errors = actionData?.errors ?? {};
+  const values = actionData?.values ?? {};
+  return (
+    <form method="post" action="?/add">
+      <CsrfField />
+      <input name="title" defaultValue={String(values.title ?? "")} aria-invalid={!!errors.title} />
+      {errors.title && <p className="error">{errors.title}</p>}
+      <button>Add</button>
+    </form>
+  );
+}
+```
+
+A failure is `{ errors, values }`: the error of each field that was wrong, and what was sent, as text - never a file - to fill the form again with. It is the same with JavaScript and without, since both posts reach the action as the same form data. Fields the schema does not name are dropped, the CSRF field among them.
+
+| Field | Reads | Gives |
+| --- | --- | --- |
+| `field.text({ min, max, pattern, trim, optional })` | the text, trimmed unless `trim: false`; `""` is no value | `string` |
+| `field.email(...)`, `field.url(...)` | text that is an address; a URL only with `http:` or `https:` | `string` |
+| `field.number({ min, max, integer, optional })` | what a number input sends: digits, a sign, a point - no exponent, no hex, no `Infinity` | `number` |
+| `field.checkbox()` | whether the field was sent at all | `boolean` |
+| `field.date({ optional })` | `YYYY-MM-DD` that is a day of the calendar, kept as that text | `string` |
+| `field.choice(values, { optional })` | one of `values`, as a `<select>` or radio buttons send it | the union of `values` |
+| `field.choices(values, { min, max })` | every value sent under the name, each one of `values`, once | an array of them |
+| `field.file({ maxSize, types, optional })` | a file of a `multipart/form-data` form; an input left empty is no value | `File` |
+
+A required field with no value is an error; with `optional: true` it gives `undefined`, and its type says so. A text field reads at most 100 000 characters whatever `max` says. `types` of a file is checked against the type the browser said, which is a claim: the Go side sniffs the bytes again when [`borgo.Uploads`](typed-bridge.md#storing-and-serving-borgouploads) stores it. The errors are English sentences; `parse(request, messages)` takes the site's own, one at a time (`DEFAULT_FORM_MESSAGES` has their shape). A schema that is not one - a field that is not made by `field`, a negative length - is refused where it is written.
+
+### A form that is on its way
+
+`useActionPending()` says whether an enhanced form's action is on its way: from the moment the form is sent until its answer has been shown, with the action's name and what was sent. Given a name, it is pending only for that action.
+
+```tsx
+import { useActionPending } from "borgo-framework";
+
+export function SaveButton() {
+  const { pending } = useActionPending("add");
+  return <button disabled={pending}>{pending ? "Saving…" : "Save"}</button>;
+}
+```
+
+It returns `{ pending, action, formData, form }`, and is idle on the server and on a page without JavaScript, where the browser shows its own progress. The form being sent also carries `aria-busy="true"` and `data-borgo-pending` meanwhile, for a stylesheet: `form[data-borgo-pending] button { opacity: .5 }` needs no hook at all.
+
 ## Hydration control
 
 A page controls how much JavaScript it ships:

@@ -153,7 +153,7 @@ What an app does depends on what the limit is for. One that protects a resource 
 
 ## Uploads
 
-`borgo.Uploads` writes to `Dir` and reads from `Dir`, a directory on the instance's disk. A file saved by one instance is a `404` on the next, since a key that names no file there is a `404`. `Dir` has to be storage every instance sees: a network file system or a shared volume mounted at the same path on each. The files are created `0600` in a directory created `0700`, so the instances have to run as the same user. Storage that is not a file system needs a different answer: see [file storage beyond local disk](recipes.md#file-storage-beyond-local-disk).
+`borgo.Uploads` writes to `Dir` and reads from `Dir`, a directory on the instance's disk. A file saved by one instance is a `404` on the next, since a key that names no file there is a `404`. `Dir` has to be storage every instance sees: a network file system or a shared volume mounted at the same path on each. The files are created `0600` in a directory created `0700`, so the instances have to run as the same user. A bucket needs neither: an `Uploads` whose `Store` is an S3-compatible bucket ([file storage](storage.md)) reads and writes the same files from every instance.
 
 ## Background jobs
 

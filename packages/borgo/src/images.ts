@@ -3,7 +3,7 @@
 // them as one <picture> the browser picks from.
 import type { CSSProperties, ImgHTMLAttributes } from "react";
 import type { ImageCandidate, ImageSource, StaticImage } from "./image-types";
-import { csrfRuntime } from "./internal";
+import { csrfRuntime, imageRuntime, type ImageRuntime } from "./internal";
 import { assetUrl } from "./asset-origin";
 export type { ImageCandidate, ImageSource, StaticImage };
 
@@ -11,7 +11,9 @@ export type ImageProps = Omit<
   ImgHTMLAttributes<HTMLImageElement>,
   "src" | "srcSet" | "width" | "height" | "alt" | "sizes" | "loading" | "fetchPriority" | "placeholder"
 > & {
-  src: StaticImage;
+  // an image imported from images/, or a picture named at run time and resized by /_image:
+  // "/photos/a.jpg" of public/, "images/team/a.jpg" of images/, "store:avatars/0f3a" of the Go side's store
+  src: StaticImage | string;
   alt: string;
   // the size it is shown at, in css pixels; one alone keeps the image's proportions
   width?: number;
@@ -103,6 +105,9 @@ export function Image(props: ImageProps) {
   const runtime = csrfRuntime();
   if (!runtime) throw new Error("<Image> needs the react the app registers - run borgo build or borgo dev again");
   const { src, alt, width, height, sizes, priority = false, loading, placeholder = "empty", style, ...rest } = props;
+  if (typeof src === "string") {
+    return runtimeImage(runtime, props, src);
+  }
   if (!isStaticImage(src)) {
     throw new Error(
       '<Image src> is an image imported from images/: import hero from "@/images/hero.jpg" - ' +
@@ -161,6 +166,105 @@ export function Image(props: ImageProps) {
       srcSet: srcsetFor(fallback.candidates, size.width, responsive),
       src: fallbackSrc(fallback.candidates, size.width, responsive),
       style: imgStyle,
+    }),
+  );
+}
+
+// a src naming a picture known only at run time: of public/, of images/, or a key of the store
+export function runtimeSourceRefusal(src: string): string | null {
+  if (src.startsWith("store:")) {
+    const key = src.slice("store:".length);
+    const segment = /^(?!\.)[A-Za-z0-9._-]{1,255}(?<!\.)$/;
+    return key.length > 0 && key.length <= 1024 && key.split("/").every((s) => segment.test(s))
+      ? null
+      : "is not a key a store reads: segments of letters, digits, '.', '_' and '-' separated by /, none beginning or ending with a dot";
+  }
+  const rel = src.startsWith("/") ? src.slice(1) : src.startsWith("images/") ? src.slice("images/".length) : null;
+  if (rel === null) {
+    return 'is a path of public/ ("/photos/a.jpg"), of images/ ("images/team/a.jpg") or a key of the store ("store:avatars/0f3a") - never an address of another site';
+  }
+  if (/[\\\u0000-\u001f\u007f:*?"<>|%]/.test(rel) || rel.split("/").some((s) => s === "" || s.startsWith(".") || s.endsWith(".") || s.endsWith(" "))) {
+    return "is not a path of the app's own: no empty, hidden or climbing segment";
+  }
+  if (!/\.(jpe?g|png|gif|webp|avif)$/i.test(rel)) return "names no picture: a .jpg, .jpeg, .png, .gif, .webp or .avif";
+  return null;
+}
+
+// the address /_image answers one size of src at, in one format ("" for the fallback)
+export function runtimeImageUrl(src: string, width: number, format: string): string {
+  return `/_image?src=${encodeURIComponent(src)}&w=${width}${format ? `&f=${format}` : ""}`;
+}
+
+// the widths of the list as candidates, every one of them: /_image draws no
+// picture wider than it is, so a width past the picture's is its own width again
+function runtimeCandidates(settings: ImageRuntime, src: string, format: string): ImageCandidate[] {
+  return settings.widths.map((w): ImageCandidate => [runtimeImageUrl(src, w, format), w]);
+}
+
+const RUNTIME_TYPES = { avif: "image/avif", webp: "image/webp" } as const;
+
+function runtimeImage(runtime: NonNullable<ReturnType<typeof csrfRuntime>>, props: ImageProps, src: string) {
+  const { alt, width, height, sizes, priority = false, loading, placeholder, style, src: _src, ...rest } = props;
+  const settings = imageRuntime();
+  if (!settings) {
+    throw new Error(
+      `<Image src="${src.slice(0, 80)}"> names a picture resized at run time, and images.ts turns no runtime images on: ` +
+        "add runtime: {} to defineImages, or import the image from images/",
+    );
+  }
+  const refusal = runtimeSourceRefusal(src);
+  if (refusal) throw new Error(`<Image src="${src.slice(0, 80)}"> ${refusal}`);
+  if (typeof alt !== "string") throw new Error('<Image alt> is required: the text that stands for the image, or "" for one that is decoration');
+  const given = (n: number | undefined) => typeof n === "number" && Number.isFinite(n) && n > 0;
+  if (!given(width) || !given(height)) {
+    throw new Error(
+      `<Image src="${src.slice(0, 80)}"> needs width and height: a picture named at run time has no size the build knows, ` +
+        "and the box is reserved from them - the proportions are kept, the picture is never stretched",
+    );
+  }
+  if (placeholder === "blur") throw new Error('<Image placeholder="blur"> is for an image of images/: a picture named at run time has no blurred pixels the build made');
+  const size = { width: width!, height: height! };
+  const responsive = typeof sizes === "string" && sizes.trim() !== "";
+  const sources = [
+    ...settings.formats.map((f) => ({ type: RUNTIME_TYPES[f], candidates: runtimeCandidates(settings, src, f) })),
+    { type: "", candidates: runtimeCandidates(settings, src, "") },
+  ];
+  const h = runtime.react.createElement;
+  const fallback = sources[sources.length - 1]!;
+  const ratio: CSSProperties = { aspectRatio: `${size.width} / ${size.height}`, objectFit: "cover" };
+  if (priority) {
+    const first = sources[0]!;
+    runtime.react.preload?.(fallbackSrc(first.candidates, size.width, responsive), {
+      as: "image",
+      ...(first.type ? { type: first.type } : {}),
+      imageSrcSet: srcsetFor(first.candidates, size.width, responsive),
+      ...(responsive ? { imageSizes: sizes } : {}),
+      fetchPriority: "high",
+    });
+  }
+  return h(
+    "picture",
+    null,
+    ...sources.slice(0, -1).map((source) =>
+      h("source", {
+        key: source.type,
+        type: source.type,
+        srcSet: srcsetFor(source.candidates, size.width, responsive),
+        ...(responsive ? { sizes } : {}),
+      }),
+    ),
+    h("img", {
+      ...rest,
+      alt,
+      loading: priority ? "eager" : (loading ?? "lazy"),
+      decoding: rest.decoding ?? (priority ? undefined : "async"),
+      ...(priority ? { fetchPriority: "high" } : {}),
+      width: size.width,
+      height: size.height,
+      ...(responsive ? { sizes } : {}),
+      srcSet: srcsetFor(fallback.candidates, size.width, responsive),
+      src: fallbackSrc(fallback.candidates, size.width, responsive),
+      style: { ...ratio, ...style },
     }),
   );
 }

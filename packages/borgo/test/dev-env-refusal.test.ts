@@ -1,5 +1,5 @@
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Subprocess } from "bun";
@@ -18,8 +18,10 @@ function fixture(): string {
   dirs.push(dir);
   writeFileSync(
     join(dir, "go.mod"),
-    ["module devenv", "", "go 1.27.4", "", "require github.com/LuigiDavideMicca/borgo v0.0.0", "", `replace github.com/LuigiDavideMicca/borgo => ${repo.replaceAll("\\", "/")}`, ""].join("\n"),
+    ["module devenv", "", "go 1.27.4", "", "require github.com/LuigiDavideMicca/borgo v0.0.0", "", "require golang.org/x/image v0.48.0 // indirect", "", `replace github.com/LuigiDavideMicca/borgo => ${repo.replaceAll("\\", "/")}`, ""].join("\n"),
   );
+  // the module's own sums: borgo requires golang.org/x/image since 1.4
+  writeFileSync(join(dir, "go.sum"), readFileSync(join(repo, "go.sum")));
   writeFileSync(join(dir, "main.go"), 'package main\n\nimport "github.com/LuigiDavideMicca/borgo"\n\nfunc main() { borgo.Serve() }\n');
   writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "devenv", private: true, type: "module" }));
   writeFileSync(

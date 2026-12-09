@@ -1,6 +1,8 @@
 package borgo
 
 import (
+	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -15,8 +17,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/LuigiDavideMicca/borgo/storage"
 )
 
 // Uploads stores the files a form sent and serves them back. Decoding is
@@ -33,6 +38,14 @@ type Uploads struct {
 	// Types lists the media types a file may sniff as ("image/png"; case and
 	// parameters are ignored); empty accepts any.
 	Types []string
+	// Store, when set, holds the files in place of Dir: a bucket of an
+	// S3-compatible service (storage.NewS3, storage.FromEnv) or a directory
+	// (storage.Disk). The keys, the sniffing, Types and the headers Serve
+	// answers with are the same either way. Dir is not read when Store is set.
+	Store storage.Store
+	// MaxSize is the most bytes one file may have, for Receive; 0 is as many
+	// as the body may carry, which BORGO_MAX_BODY bounds.
+	MaxSize int64
 }
 
 // Stored is what Save learned and Serve needs: keep it beside whatever the
@@ -75,7 +88,7 @@ func (u *Uploads) Save(f File) (Stored, error) {
 		return Stored{}, err
 	}
 	defer src.Close()
-	return u.save(src, f.Name)
+	return u.save(context.Background(), src, f.Name, f.Size, -1)
 }
 
 // SaveReader is Save for bytes that did not arrive in a form: a file the
@@ -86,23 +99,16 @@ func (u *Uploads) Save(f File) (Stored, error) {
 // bounded by BindMultipart before Save sees it, and a reader is bounded by
 // nothing - a response body can go on for as long as the other side likes.
 // One byte more is ErrUploadTooLarge.
-func (u *Uploads) SaveReader(name string, r io.Reader, max int64) (Stored, error) {
+func (u *Uploads) SaveReader(name string, r io.Reader, maxBytes int64) (Stored, error) {
 	if r == nil {
 		return Stored{}, ErrNoUpload
 	}
-	// one past the limit, so "exactly max" and "more than max" are told apart
-	stored, err := u.save(io.LimitReader(r, max+1), name)
-	if err != nil {
-		return Stored{}, err
-	}
-	if stored.Size > max {
-		os.Remove(filepath.Join(u.Dir, stored.Key))
-		return Stored{}, fmt.Errorf("%w: more than %d bytes", ErrUploadTooLarge, max)
-	}
-	return stored, nil
+	return u.save(context.Background(), r, name, -1, max(maxBytes, 0))
 }
 
-func (u *Uploads) save(src io.Reader, name string) (Stored, error) {
+// save stores what src holds: size bytes, or -1 when not known; at most max
+// bytes, or any number when max is negative
+func (u *Uploads) save(ctx context.Context, src io.Reader, name string, size, max int64) (Stored, error) {
 	head := make([]byte, 512)
 	n, err := io.ReadFull(src, head)
 	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
@@ -116,6 +122,56 @@ func (u *Uploads) save(src io.Reader, name string) (Stored, error) {
 			return Stored{}, fmt.Errorf("%w: %s", ErrUploadType, media)
 		}
 	}
+	if max >= 0 && (size > max || int64(n) > max) {
+		return Stored{}, fmt.Errorf("%w: more than %d bytes", ErrUploadTooLarge, max)
+	}
+	if u.Store != nil {
+		return u.saveInStore(ctx, src, head[:n], name, kind, size, max)
+	}
+	if max >= 0 {
+		// one past the limit, so "exactly max" and "more than max" are told apart
+		src = io.LimitReader(src, max+1-int64(n))
+	}
+	stored, err := u.saveOnDisk(head[:n], src, name, kind)
+	if err != nil {
+		return Stored{}, err
+	}
+	if max >= 0 && stored.Size > max {
+		os.Remove(filepath.Join(u.Dir, stored.Key))
+		return Stored{}, fmt.Errorf("%w: more than %d bytes", ErrUploadTooLarge, max)
+	}
+	return stored, nil
+}
+
+// saveInStore puts the bytes in the Store: a file that can be read again from
+// its start is handed over as it is, so a bucket hashes it where it lies;
+// anything else goes over as the bytes already read and the rest
+func (u *Uploads) saveInStore(ctx context.Context, src io.Reader, head []byte, name, kind string, size, max int64) (Stored, error) {
+	body := io.MultiReader(bytes.NewReader(head), src)
+	if rs, ok := src.(io.ReadSeeker); ok && size >= 0 {
+		if _, err := rs.Seek(0, io.SeekStart); err == nil {
+			body = rs
+		}
+	}
+	stored := Stored{Key: newUploadKey(), Name: cleanUploadName(name), Type: kind}
+	// the store's Max of 0 is no limit; a limit of 0 was refused above for
+	// any byte, so only an empty body comes here with it
+	limit := max
+	if limit < 0 {
+		limit = 0
+	}
+	info, err := u.Store.Put(ctx, stored.Key, body, size, storage.PutOptions{ContentType: kind, Max: limit})
+	if errors.Is(err, storage.ErrTooLarge) {
+		return Stored{}, fmt.Errorf("%w: more than %d bytes", ErrUploadTooLarge, max)
+	}
+	if err != nil {
+		return Stored{}, err
+	}
+	stored.Size = info.Size
+	return stored, nil
+}
+
+func (u *Uploads) saveOnDisk(head []byte, src io.Reader, name, kind string) (Stored, error) {
 	if err := os.MkdirAll(u.Dir, 0o700); err != nil {
 		return Stored{}, dirError(u.Dir, err)
 	}
@@ -125,7 +181,7 @@ func (u *Uploads) save(src io.Reader, name string) (Stored, error) {
 	if err != nil {
 		return Stored{}, dirError(u.Dir, err)
 	}
-	written, err := dst.Write(head[:n])
+	written, err := dst.Write(head)
 	if err == nil {
 		var rest int64
 		rest, err = io.Copy(dst, src)
@@ -167,24 +223,44 @@ func (u *Uploads) serve(w http.ResponseWriter, r *http.Request, s Stored, previe
 		http.NotFound(w, r)
 		return
 	}
-	// only a file Save could have written: a link in Dir pointing out of it
-	// is not one
-	path := filepath.Join(u.Dir, s.Key)
-	link, err := os.Lstat(path)
-	if err != nil || !link.Mode().IsRegular() {
-		http.NotFound(w, r)
-		return
-	}
-	file, err := os.Open(path)
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		http.NotFound(w, r)
-		return
+	var (
+		content io.ReadSeeker
+		modTime time.Time
+	)
+	if u.Store != nil {
+		obj, err := u.Store.Open(r.Context(), s.Key)
+		if errors.Is(err, storage.ErrNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		if err != nil {
+			log.Printf("borgo.Uploads: reading %s from %s: %v", s.Key, u.Store.Name(), err)
+			http.Error(w, "the file store did not answer", http.StatusServiceUnavailable)
+			return
+		}
+		defer obj.Close()
+		content, modTime = obj, obj.Info().ModTime
+	} else {
+		// only a file Save could have written: a link in Dir pointing out of it
+		// is not one
+		path := filepath.Join(u.Dir, s.Key)
+		link, err := os.Lstat(path)
+		if err != nil || !link.Mode().IsRegular() {
+			http.NotFound(w, r)
+			return
+		}
+		file, err := os.Open(path)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		defer file.Close()
+		info, err := file.Stat()
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		content, modTime = file, info.ModTime()
 	}
 	media, _, _ := mime.ParseMediaType(s.Type)
 	disposition := "attachment"
@@ -210,13 +286,46 @@ func (u *Uploads) serve(w http.ResponseWriter, r *http.Request, s Stored, previe
 	}
 	h.Set("Cache-Control", "private, no-cache")
 	h.Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": cleanUploadName(s.Name)}))
-	http.ServeContent(w, r, "", info.ModTime(), file)
+	http.ServeContent(w, r, "", modTime, content)
+}
+
+// SignedURL is an address the file can be downloaded from without the app,
+// until ttl has passed - for a Store that can sign one, as a bucket can
+// (storage.Signer). The address answers with the type the file sniffed as,
+// inline for the images Serve shows inline and as an attachment named as
+// Serve names it otherwise. It is a bearer token: make it once the request
+// has been authorized, as Serve is called. storage.ErrUnsupported for a
+// Store that cannot sign, and for Dir.
+func (u *Uploads) SignedURL(ctx context.Context, s Stored, ttl time.Duration) (string, error) {
+	if !validUploadKey(s.Key) {
+		return "", fmt.Errorf("borgo.Uploads: %q is not a key Save made", s.Key)
+	}
+	signer, ok := u.Store.(storage.Signer)
+	if !ok {
+		return "", storage.ErrUnsupported
+	}
+	media, _, _ := mime.ParseMediaType(s.Type)
+	disposition := "attachment"
+	if slices.Contains(inlineTypes, media) {
+		disposition = "inline"
+	}
+	contentType := s.Type
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	return signer.SignedURL(ctx, s.Key, ttl, storage.SignOptions{
+		ContentType: contentType,
+		Disposition: mime.FormatMediaType(disposition, map[string]string{"filename": cleanUploadName(s.Name)}),
+	})
 }
 
 // Remove deletes the file; one already gone is not an error.
 func (u *Uploads) Remove(key string) error {
 	if !validUploadKey(key) {
 		return fmt.Errorf("borgo.Uploads: %q is not a key Save made", key)
+	}
+	if u.Store != nil {
+		return u.Store.Delete(context.Background(), key)
 	}
 	if err := os.Remove(filepath.Join(u.Dir, key)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err

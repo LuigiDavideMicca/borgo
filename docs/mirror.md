@@ -24,6 +24,7 @@ Only the shareable part gets faster. A page that exports [`revalidate`](pages-an
 The rules are the ones [`BORGO_CDN`](cdn.md#pages-a-cdn-may-keep) writes, read off the origin's own answers, so there is one decision and two readers of it. A mirror keeps an answer when the origin said, in the words a shared cache reads, that it may:
 
 - `public` with `s-maxage` (a shared page) or `max-age` (a file of `/assets`, which says `immutable` for a year);
+- a picture of [`/_image`](images.md#what-image-answers), passed to the origin and kept by the same words: one of `public/`, `images/` or the store that `Shared` says is everybody's, given `s-maxage` like a page, and dropped by `borgo.RevalidateImage`'s tag purge. A private picture of the store is forwarded and never kept;
 - status `200`, no `Set-Cookie`, no `Vary` other than `Accept-Encoding`, not a range;
 - and never when it says `private`, `no-store` or `no-cache` in any form, or a `Cache-Control` the mirror cannot read whole.
 
