@@ -200,6 +200,7 @@ const GO_IMPORTS = `import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"mime"
 	"mime/quotedprintable"
@@ -208,6 +209,7 @@ const GO_IMPORTS = `import (
 	"net/mail"
 	"net/smtp"
 	"net/textproto"
+	"os"
 	"path"
 	"regexp"
 	"strconv"
@@ -219,9 +221,11 @@ const GO_IMPORTS = `import (
 	"unicode/utf8"
 
 	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/cron"
 	"github.com/LuigiDavideMicca/borgo/jobs"
 	"github.com/LuigiDavideMicca/borgo/limitpg"
 	"github.com/LuigiDavideMicca/borgo/oidc"
+	"github.com/LuigiDavideMicca/borgo/migrate"
 )
 
 var (
@@ -229,6 +233,8 @@ var (
 	_ = context.Background
 	_ = tls.Dial
 	_ = fmt.Sprintf
+	_ = fs.Sub
+	_ = os.Exit
 	_ = mime.QEncoding
 	_ = quotedprintable.NewWriter
 	_ = mail.ParseAddress
@@ -250,9 +256,11 @@ var (
 	_ = sync.Mutex{}
 	_ = time.Now
 	_ = borgo.Serve
+	_ = cron.New
 	_ = jobs.New
 	_ = limitpg.New
 	_ = oidc.Challenge
+	_ = migrate.New
 )
 `;
 

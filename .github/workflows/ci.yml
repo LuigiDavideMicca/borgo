@@ -448,11 +448,13 @@ jobs:
       - name: go tests
         run: go test -count=1 ./...
 
-  # package jobs is a queue on Postgres, and only a Postgres can say whether
-  # SKIP LOCKED, the claim and the outbox hold. Its tests are a module of
-  # their own, jobs/pgtest, so that the driver they need is no requirement of
-  # borgo's: `go test ./...` at the root does not reach them, and a missing
-  # database here is a failure, not a skip
+  # packages jobs, cron and migrate keep state in a database, and only a
+  # database can say whether the claims, the leases, the locks and the
+  # outbox hold. Their tests are a module of their own, dbtest, so that the
+  # drivers they need are no requirement of borgo's: `go test ./...` at the
+  # root does not reach them. Every test runs on SQLite (modernc.org/sqlite,
+  # pure Go) and on this Postgres, and a missing database here is a
+  # failure, not a skip
   jobs-postgres:
     if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -479,8 +481,8 @@ jobs:
         with:
           go-version: stable
 
-      - name: queue tests on postgres, race detector
-        working-directory: jobs/pgtest
+      - name: jobs, cron and migrate on sqlite and postgres, race detector
+        working-directory: dbtest
         run: |
           go vet ./...
           go test -race -count=1 ./...

@@ -131,7 +131,9 @@ Deliberately outside the guarantee, in any release:
 - **Timing and internal tuning.** Pool sizes, buffer thresholds, the hash-slot count, backoff schedules, prefetch delays and cache TTLs in the client runtime. Documented defaults for *user-visible* behaviour — `Bind`'s 1 MB, the 7-day session, the timeouts with environment variables — are covered.
 - **Dependencies' own APIs.** React, Bun and Go's standard library are yours to track; borgo pins ranges but does not re-promise their surfaces.
 - **The example app, the templates' application code, and anything under `examples/`.** Templates are a starting point, not a library.
-- **Provisional APIs**, by definition, when there are any: a minor may change one with a migration note. There is none since 1.4, which made every one stable. Package `jobs` is stable with them; a later minor may add to its `borgo_jobs` table - a column with a default, an index - and never changes what is there, and it says in [upgrading](upgrading.md) which migration to write. `limitpg`'s `borgo_limits` table is held to the same rule.
+- **Provisional APIs**, by definition, when there are any: a minor may change one with a migration note. There is none since 1.4, which made every one stable.
+
+Stable since 1.4, from their first release or promoted to it: package [`jobs`](jobs.md), new in 1.3 and provisional then, with its new `Backend` and `Visibility`; [scheduled jobs](cron.md) - `borgo.Cron`, package `cron` and the series it writes on `/metrics`; and package [`migrate`](migrate.md) with `borgo migrate`. The shapes of their tables are covered too: `jobs.Schema`, `jobs.SchemaSQLite`, `cron.SchemaPostgres` and `cron.SchemaSQLite` change only in a major, and `migrate`'s `schema_migrations` - its columns, and the tables of older runners it reads - with them. What they write to the log is not covered, like every log line; the error values they compare with `errors.Is` are. `limitpg`'s `borgo_limits` table is held to the same rule.
 
 ## Deprecation policy
 
@@ -158,11 +160,11 @@ This page makes no promise measured in time — no support window, no release sc
 
 ## When borgo will not add what you need
 
-[VISION.md](../VISION.md) lists what is permanently out of scope — an ORM, a queue, email, a scheduler, a Redis abstraction, GraphQL, cloud SDKs, a CMS, a plugin system, magic configuration. That list is not going to shrink, so the question worth answering here is what you do instead.
+[VISION.md](../VISION.md) lists what is permanently out of scope — an ORM, a job broker, email, a scheduler of its own, a Redis abstraction, GraphQL, cloud SDKs, a CMS, a plugin system, magic configuration. That list is not going to shrink, so the question worth answering here is what you do instead.
 
 **Reach for the platform underneath.** borgo is deliberately thin over things that already exist. The Go side is `net/http` — any middleware, any client library, any `database/sql` driver works unchanged, and `borgo.Handle` takes an ordinary `http.HandlerFunc`, so wrapping it is composition, not a plugin. The render service is Bun and React; a loader is an async function that can call anything.
 
-**Put it beside borgo, not inside it.** A queue is a goroutine and a table, or a separate process. A scheduler is a `time.Ticker` in `main.go`, or cron. Email is one library call in a handler. None of these need to know borgo exists, which is precisely why borgo does not need to know they do.
+**Put it beside borgo, not inside it.** A broker is a separate process; borgo's [queue](jobs.md) is a table. A scheduler of its own is a `time.Ticker` in `main.go`, or cron; borgo's [`borgo.Cron`](cron.md) is a function on a schedule. Email is one library call in a handler. None of these need to know borgo exists, which is precisely why borgo does not need to know they do.
 
 **Own the seam yourself if it is on the seam.** If what you need genuinely spans Bun and Go — a new kind of typed bridge, a different session encoding — that is the one category where an external library cannot help, and it is worth an issue. It may be in scope. Bring the use case and the cost, in the terms [VISION.md](../VISION.md) sets out: does it move work out of the request path, materially remove a class of mistakes, or live somewhere no library can reach?
 

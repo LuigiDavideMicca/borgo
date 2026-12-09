@@ -474,7 +474,22 @@ const (
 	purgeAttempts     = 6
 	purgeBackoffBase  = time.Second
 	purgeBackoffLimit = time.Minute
+	// a cdn that is down fails every purge, six times each: one line per
+	// failure was six lines per revalidation, thousands a minute on a busy
+	// site (found by the 1.4 stability soak). One line of each kind per
+	// window, and the next one says how many were left out
+	purgeLogEvery = 10 * time.Second
 )
+
+const (
+	purgeLogFailed = iota
+	purgeLogGivenUp
+)
+
+type purgeLogWindow struct {
+	last       time.Time
+	suppressed int
+}
 
 type purgeItem struct {
 	p       Purge
@@ -494,6 +509,9 @@ type purgeQueue struct {
 	logf    func(format string, args ...any)
 	after   func(time.Duration, func())
 	backoff func(attempt int) time.Duration
+	now     func() time.Time
+	logMu   sync.Mutex
+	windows [2]purgeLogWindow
 }
 
 func newPurgeQueue(send func(context.Context, Purge) error) *purgeQueue {
@@ -504,6 +522,7 @@ func newPurgeQueue(send func(context.Context, Purge) error) *purgeQueue {
 		logf:    log.Printf,
 		after:   func(d time.Duration, f func()) { time.AfterFunc(d, f) },
 		backoff: func(attempt int) time.Duration { return jobs.Backoff(purgeBackoffBase, purgeBackoffLimit, attempt) },
+		now:     time.Now,
 	}
 }
 
@@ -557,17 +576,38 @@ func (q *purgeQueue) one(ctx context.Context, item purgeItem) {
 	}
 	what := fmt.Sprintf("%s %q", item.p.Kind, item.p.Value)
 	if jobs.IsPermanent(err) || item.attempt >= purgeAttempts {
-		q.logf("borgo: cdn purge of %s given up after %d %s: %v", what, item.attempt, plural(item.attempt, "attempt", "attempts"), err)
+		q.note(purgeLogGivenUp, "borgo: cdn purge of %s given up after %d %s: %v", what, item.attempt, plural(item.attempt, "attempt", "attempts"), err)
 		return
 	}
 	wait := q.backoff(item.attempt)
-	q.logf("borgo: cdn purge of %s failed (%v), attempt %d of %d in %s", what, err, item.attempt+1, purgeAttempts, wait.Round(time.Millisecond))
+	q.note(purgeLogFailed, "borgo: cdn purge of %s failed (%v), attempt %d of %d in %s", what, err, item.attempt+1, purgeAttempts, wait.Round(time.Millisecond))
 	next := purgeItem{p: item.p, attempt: item.attempt + 1}
 	q.after(wait, func() {
 		if ctx.Err() == nil {
 			q.put(next)
 		}
 	})
+}
+
+// note writes one line of a kind per purgeLogEvery; the next one written
+// counts the lines of its kind left out since
+func (q *purgeQueue) note(kind int, format string, args ...any) {
+	q.logMu.Lock()
+	w := &q.windows[kind]
+	now := q.now()
+	if !w.last.IsZero() && now.Sub(w.last) < purgeLogEvery {
+		w.suppressed++
+		q.logMu.Unlock()
+		return
+	}
+	left := w.suppressed
+	w.last, w.suppressed = now, 0
+	q.logMu.Unlock()
+	if left > 0 {
+		format += " (%d more like it not logged)"
+		args = append(args, left)
+	}
+	q.logf(format, args...)
 }
 
 // startPurges is serveFront's: where purges go while it serves, and the stop

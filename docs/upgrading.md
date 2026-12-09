@@ -24,7 +24,7 @@ A minor under the [stability policy](api-stability.md). What it adds is stable, 
 
 Nothing is provisional in 1.4. Every API, convention, command and variable that 1.0, 1.1, 1.2, 1.3 or 1.4 itself marked provisional is stable from this release, under the [stability policy](api-stability.md): its name, its shape and its meaning hold through 1.x, and a change to one is a deprecation, not a migration note. Nothing changes at run time; what changes is the promise. They are:
 
-- **Go**: `Ready`, `RequestID`, `Log`, `OnPanic`, `NewCounter` and `Counter`; `Error`, `BindValid`, `Invalid` and `OrNil`; `(*Uploads).ServePreview`, `SaveReader` and `ErrUploadTooLarge`; `RenewSession` and `WithSession`; package `borgotest`; `Auth.Principal`, `Auth.Rehash`, `Auth.OnEvent`, `AuthEvent`, `AuthEventKind` and `Rehasher`; `ClientIP`, `Limit` and `ByClient`; `Country`, `SetLanguage` and `Language`; `ErrTooManyStreams`; `Disconnect`, `OnPublish`, `PublishStamp`, `Subscribers`, `FanOut` and `Deliver`; `Purge`, `OnPurge` and `SendPurge`; and package `jobs` whole - `Schema` and the `borgo_jobs` table, `New`, `Queue` and its methods, `Kind`, `Job`, `Executor`, `ErrUnknownKind`, `Permanent`, `IsPermanent`, `Backoff`, `Count`, `Dead` and `Scrub`. A later minor may add to `borgo_jobs` - a column with a default, an index - and says so here with the migration; it does not change what is there.
+- **Go**: `Ready`, `RequestID`, `Log`, `OnPanic`, `NewCounter` and `Counter`; `Error`, `BindValid`, `Invalid` and `OrNil`; `(*Uploads).ServePreview`, `SaveReader` and `ErrUploadTooLarge`; `RenewSession` and `WithSession`; package `borgotest`; `Auth.Principal`, `Auth.Rehash`, `Auth.OnEvent`, `AuthEvent`, `AuthEventKind` and `Rehasher`; `ClientIP`, `Limit` and `ByClient`; `Country`, `SetLanguage` and `Language`; `ErrTooManyStreams`; `Disconnect`, `OnPublish`, `PublishStamp`, `Subscribers`, `FanOut` and `Deliver`; `Purge`, `OnPurge` and `SendPurge`; and package `jobs` whole - `Schema` and the `borgo_jobs` table, `New`, `Queue` and its methods, `Kind`, `Job`, `Executor`, `ErrUnknownKind`, `Permanent`, `IsPermanent`, `Backoff`, `Count`, `Dead` and `Scrub`. Its tables, `borgo_jobs` on Postgres and SQLite, change only in a major.
 - **TypeScript**: `navigate`, `revalidate`, `useHydrated`, `notFound`, the browser's `api` and `ApiError.fields()`; `LoaderContext`'s `once`, typed `params`, `lang`, `t`, `country` and `theme`, and `PageMiddlewareContext`'s `country`; a page's `languages` export; `defineI18n`, `useLanguage`, `useT` and the types `I18n`, `I18nConfig`, `Pathnames`, `Translate`, `Messages`, `TranslationValues`, `RichValues`; `defineRedirects`, `defineHosts` and `Redirect`, `RedirectStatus`, `Hosts`, `HostRedirect`, `TrailingSlash`; `defineCsp`, `Csp` and `CspDirective`; `defineFont` and its types; `defineSitemap`, `defineRobots`, `defineFeeds`, `defineLlms` and their types, `indexNow` included; `defineCard` and its types; `defineImages`, `Image` and their types; `defineContent`, `content` and their types; `defineTheme`, `useTheme`, `setTheme`, `ThemeToggle` and their types; `defineClient`, `ClientConfig` and `ClientPlugin`; `onClientError`, `onServerError` and `ErrorBoundary`; `RouteParams`, `HeadContext`, `LayoutModule`, `PageModule` and `LayoutProps`.
 - **Files and conventions**: catch-all routes, `[...name]` and `[[...name]]`; `i18n.ts`, `pages/[lang]/`, `messages/<lang>.json` and `localePrefix`; `redirects.ts`, its `hosts` and `trailingSlash`; `fonts.ts`; `images/` and `images.ts`; `sitemap.ts`, `robots.ts`, `feeds.ts` and `llms.ts`; a page's and a layout's `card`, `csp` and `scripts`, and the `/og/` addresses; `content.ts`; `theme.ts`, the `borgo_theme` cookie, `POST /_theme` and `data-theme`; `client/` and `client.config.ts`; the access log's `kind` and its names (a minor may still add one, which a reader takes as `other`); `X-Request-Id` as the internal listener reads it.
 - **Commands**: `borgo mirror`, `borgo font`, `borgo indexnow`, `borgo i18n check`, `borgo export --language`, `borgo build --sourcemap`, and `create-borgo --template site`.
@@ -113,6 +113,12 @@ What to check: a log alert that matched the old boot line; the resident memory o
 The copies the page cache keeps under `BORGO_CACHE_DIR` carry the headers of their render, the `Content-Security-Policy` included, and were keyed to the build alone: a restart that changed `BORGO_CSP` served them under the policy they were stored with until each was rendered again. From 1.4 the key also holds `BORGO_CSP`, `BORGO_SECURITY_HEADERS` and `BORGO_ASSET_ORIGIN`. A deployment that sets none of them keeps its copies across the upgrade.
 
 What to check: a deployment that sets one of them renders its cached pages once more after the upgrade, as after a build; nothing to change.
+
+### Three answers that said 503 or 500 say what happened
+
+A page request whose head - the request line and headers - is over the 16 KiB the render service reads is answered `431` by the front, before the hop; `/api/*` keeps the public port's own limit. Up to 1.3 it crossed the hop, and past some 40 KiB it was a `503` saying the page service was unavailable, with a log line saying the render service did not answer. A visitor who leaves before the page answers is recorded `499` in the access log and `borgo_http_requests_total`, with no log line, where it was a `503` and that same line. And a body that is not a form - a JSON post, a multipart one without its boundary - posted to a page with an action is a `400`, where the action's `request.formData()` threw and the visitor got the `_500` page and the log a stack trace.
+
+What to check: an alert on the render service's `503`s, or on the line `render service did not answer`, fires less, and only for the render service; a dashboard of error rates sees `499` and `431` where it counted `503`.
 
 ### An llms.ts at the root is read
 
@@ -203,6 +209,29 @@ Three additions that change nothing until an app uses them:
 - [`borgo check`](testing.md#the-whole-site-borgo-check): the production build crawled for broken links, redirect chains, a missing canonical, hreflang or og tag and viewport, and, with Playwright in the app, opened at 360, 393 and 430 pixels for pages wider than the screen and refusals of the policy. Exit codes for CI: 0, 1, 2.
 
 [A design note](design/plugins.md) says how a package would add pages, api routes, migrations, jobs, admin screens and settings to an app; nothing of it is built.
+
+### Package jobs is stable, and runs on SQLite
+
+[Package `jobs`](jobs.md) is promoted from provisional to stable: its API and the shape of `borgo_jobs` change only in a major from now on. A queue on Postgres works as it did; nothing to change. What is new:
+
+- **`Queue.Backend`**, `jobs.Postgres` by default or [`jobs.SQLite`](jobs.md#on-sqlite), with its table `jobs.SchemaSQLite` and `jobs.ParseBackend` to read the choice from configuration. `Start` on SQLite refuses a database opened with no busy timeout.
+- **`Kind.Visibility`**, the visibility timeout: how long a claimed job is held before a sweep may take it back. Unset it is what 1.3 held a job for, the `Timeout` and thirty seconds. `Register` panics on one no longer than the `Timeout`, which only a kind that sets it can meet.
+
+What to check: an app on SQLite that ran its own table and goroutine because `jobs` was Postgres's can move onto the queue; nothing makes it.
+
+### borgo.Cron runs work on a schedule
+
+1.4 adds [scheduled jobs](cron.md), stable: `borgo.Cron(spec, name, run)` and package `cron`. A job registered runs in the process that serves, from when the port is bound to the shutdown, which gives a run the same `BORGO_SHUTDOWN_TIMEOUT` as the requests; with a store - a `borgo_cron` table, `cron.SchemaPostgres` or `cron.SchemaSQLite`, in a migration of yours - each time runs in one instance only. An app that registers none starts nothing, and `/metrics` is as it was.
+
+What to check: an app that ran a ticker goroutine for the same work can drop it; the times are UTC unless the job names a zone, where a `time.Ticker` counted from the boot. A deployment that alerts on `/metrics` gets six `borgo_cron_*` series per job.
+
+### Package migrate, and borgo migrate
+
+1.4 adds [package `migrate`](migrate.md), stable: the runner the `full` template copies into an app, as a package, for Postgres and SQLite, with an advisory lock on Postgres, checksums, and files that build an index `CONCURRENTLY` run outside a transaction. And `borgo migrate status` and `borgo migrate up [--dry-run]`, which build the app and run it with `migrate` and the arguments: they do something only in an app whose `main` hands those to `migrate.Command`.
+
+The `full` template uses it: a new app's `db/db.go` calls `migrate`, and its `main` answers `migrate status` and `migrate up`; `db/migrate.go` and its test are gone.
+
+What to check: nothing, unless you move onto it. An app made from the `full` template before 1.4 moves by replacing its `db.Migrate` call with `migrate.Up(ctx, db, dir, migrate.SQLite)` and deleting `db/migrate.go`; the table it kept is read as it is. An app with a runner of its own that kept no checksum - piazza's - has a `checksum` column added to its table by the first `Up`, filled from the files as they are then: [from an older runner](migrate.md#from-an-older-runner).
 
 ### Templates
 

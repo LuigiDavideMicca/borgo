@@ -205,21 +205,24 @@ With a purge configured ([behind a CDN](cdn.md#invalidation-out-to-the-cdn)), `R
 
 ### Background jobs: package `jobs`
 
-`github.com/LuigiDavideMicca/borgo/jobs`, new in 1.3: a queue on Postgres, through `database/sql` with whatever driver the app opened. See [background jobs](jobs.md). All of it is stable since 1.4, the shape of `borgo_jobs` included: a later minor may add to `Schema` - a column with a default, an index - and says so in [upgrading](upgrading.md) with the migration to write; it does not change what is there.
+`github.com/LuigiDavideMicca/borgo/jobs`, new in 1.3: a queue on Postgres or, since 1.4, SQLite, through `database/sql` with whatever driver the app opened. See [background jobs](jobs.md). Provisional in 1.3, stable since 1.4, the shapes of `borgo_jobs` included: a change to `Schema` or `SchemaSQLite` waits for a major.
 
 | Symbol | What it is for | Stability |
 | --- | --- | --- |
-| `Schema` | The `borgo_jobs` table and its indexes, as SQL, for a migration of the app's own. | stable |
-| `New(db *sql.DB) *Queue` | A queue on `db`, nothing registered. | stable |
-| `Queue` | Fields read at `Start`: `Poll` (1 s), `Reap` (1 min), `KeepDone` (7 days), `KeepDead` (30 days), `Logf` (`log.Printf`), and `Seal` and `Open`, both or neither, which turn a payload into what is stored and back. | stable |
-| `(*Queue).Register(k Kind)` | Adds a kind. Panics on no `Name` or no `Run`, a name twice, and after `Start`. | stable |
-| `Kind{Name, Concurrency, Attempts, Backoff, MaxBackoff, Timeout, Run}` | One kind of work. Zero values mean 1, 5, 10 s, 1 h and 1 min. | stable |
+| `Schema` | The `borgo_jobs` table and its indexes on Postgres, as SQL, for a migration of the app's own. | stable |
+| `SchemaSQLite` | The same table on SQLite, its times as milliseconds since 1970. New in 1.4. | stable |
+| `Backend`, `Postgres`, `SQLite` | The database a queue keeps its jobs in. New in 1.4. | stable |
+| `ParseBackend(s string) (Backend, error)` | A `Backend` from configuration: `"postgres"`, `"sqlite"`, and `""` for Postgres; anything else is an error. New in 1.4. | stable |
+| `New(db *sql.DB) *Queue` | A queue on `db`, nothing registered, on Postgres until `Backend` says otherwise. | stable |
+| `Queue` | Fields read at `Start`: `Backend` (Postgres; read by `Enqueue` too, so set it first), `Poll` (1 s), `Reap` (1 min), `KeepDone` (7 days), `KeepDead` (30 days), `Logf` (`log.Printf`), and `Seal` and `Open`, both or neither, which turn a payload into what is stored and back. | stable |
+| `(*Queue).Register(k Kind)` | Adds a kind. Panics on no `Name` or no `Run`, a `Visibility` no longer than the `Timeout`, a name twice, and after `Start`. | stable |
+| `Kind{Name, Concurrency, Attempts, Backoff, MaxBackoff, Timeout, Visibility, Run}` | One kind of work. Zero values mean 1, 5, 10 s, 1 h, 1 min, and for `Visibility` - the visibility timeout, how long a claimed job is held before another process may take it back, new in 1.4 - the `Timeout` and 30 s. | stable |
 | `Job{ID, Kind, Key, Payload, Attempt, Final}` | What `Run` is given: the payload opened, the run's number from 1, and whether it is the last. | stable |
-| `(*Queue).Enqueue(ctx, ex Executor, kind, key, payload string) (bool, error)` | Writes a job, in `ex`'s transaction when `ex` is one; `false` when the kind already has the key. Refuses an empty key, and an unregistered kind with `ErrUnknownKind`, before writing. Wakes the queue when `ex` is the `*sql.DB`. | stable |
+| `(*Queue).Enqueue(ctx, ex Executor, kind, key, payload string) (bool, error)` | Writes a job, in `ex`'s transaction when `ex` is one; `false` when the kind already has the key. Refuses an empty key, an unregistered kind with `ErrUnknownKind`, and a `Backend` it does not know, before writing. Wakes the queue when `ex` is the `*sql.DB`. | stable |
 | `Executor` | `ExecContext`: a `*sql.DB`, `*sql.Tx` or `*sql.Conn`. | stable |
 | `ErrUnknownKind` | `Enqueue`'s refusal of a kind nobody registered. | stable |
 | `(*Queue).Wake()` | Look for work now: after the commit of a transaction that enqueued. | stable |
-| `(*Queue).Start(ctx) error` | Refuses no kinds, a `Seal` without an `Open` or the reverse, and a table that cannot be read; then claims and runs until `Stop`, or until `Serve` or `ServeContext` shuts down, which stops it after `BORGO_SHUTDOWN_DELAY`, within `BORGO_SHUTDOWN_TIMEOUT`. | stable |
+| `(*Queue).Start(ctx) error` | Refuses no kinds, a `Seal` without an `Open` or the reverse, a `Backend` it does not know, a table that cannot be read, and on SQLite a database opened with no busy timeout; then claims and runs until `Stop`, or until `Serve` or `ServeContext` shuts down, which stops it after `BORGO_SHUTDOWN_DELAY`, within `BORGO_SHUTDOWN_TIMEOUT`. | stable |
 | `(*Queue).Stop(ctx)` | Claims nothing more, waits for the runs until `ctx` is done, then cancels them and, two seconds later, gives back what has not finished, uncounted. Safe to call twice. | stable |
 | `Permanent(err) error`, `IsPermanent(err) bool` | Marks a run's error as one a retry would repeat: the job is dead at once. | stable |
 | `Backoff(base, max time.Duration, attempt int) time.Duration` | The wait after a failed attempt: `base` doubled per attempt after the first, at most `max`, then from half of that to all of it at random. | stable |
@@ -255,11 +258,49 @@ With a purge configured ([behind a CDN](cdn.md#invalidation-out-to-the-cdn)), `R
 
 | Symbol | What it is for | Stability |
 | --- | --- | --- |
-| `Schema` | The `borgo_limits` table and its index, for a migration of the app's own; can be run again. A later minor may add to it, never change what is there. | stable |
+| `Schema` | The `borgo_limits` table and its index, for a migration of the app's own; can be run again. Changes only in a major. | stable |
 | `New(db *sql.DB) *Store`, `Store` | The store. `Take` counts and decides in one statement, on the database's clock; a key is 1 to 512 bytes. Fields: `SweepEvery` (a minute) and `Logf` (`log.Printf`). | stable |
 | `(*Store).Take(ctx, key string, most int, per time.Duration) (time.Duration, error)` | `LimitStore`'s. Never counts past `most`+1, so a client knocking past the limit neither moves the end of its window nor grows its count; sweeps the rows that are over in the background, at most once per `SweepEvery`. | stable |
 | `(*Store).Forgive(ctx, key string) error` | `LimitForgiver`'s: one count of the key given back in its current window, never below zero. | stable |
 | `(*Store).Sweep(ctx) (int64, error)` | Deletes the rows whose window is over; says how many. | stable |
+
+### Scheduled jobs: `Cron` and package `cron`
+
+New in 1.4. See [scheduled jobs](cron.md).
+
+| Symbol | What it is for | Stability |
+| --- | --- | --- |
+| `Cron(spec, name string, run func(ctx context.Context) error) *cron.Job` | Registers a job that `Serve` and `ServeContext` start once the port is bound and stop with the shutdown, under `BORGO_SHUTDOWN_TIMEOUT`. The job it returns is read when serving starts: set its other fields before. Panics on a spec `cron.Parse` refuses, a name that is not letters, digits and `_ . : -` or is taken, a nil `run`, and a call while serving. | stable |
+| `cron.Job{Name, Spec, Location, Overlap, Missed, Timeout, Store, Run}` | One job. `Location` nil is UTC; `Overlap` `cron.Skip` (default) or `cron.Queue`; `Missed` `cron.Forget` (default) or `cron.RunOnce`; `Timeout` 0 is no limit; `Store` nil runs it in each process. | stable |
+| `(cron.Job).Check() (*cron.Spec, error)` | The refusals of `Add` and `Cron`, and the parsed spec. | stable |
+| `cron.Overlap`, `cron.Skip`, `cron.Queue` | A time that comes while the run before it goes on is skipped, or waits for it - one at most. | stable |
+| `cron.Missed`, `cron.Forget`, `cron.RunOnce` | The times that passed while nothing could run them - or reached more than a minute late - are counted and not run, or run once, as the latest. | stable |
+| `cron.Scheduled(ctx) time.Time` | The time of the schedule a run was started for; zero outside a run. | stable |
+| `cron.Parse(spec string, loc *time.Location) (*cron.Spec, error)` | Five fields with lists, ranges, steps and names, `@hourly` `@daily` `@midnight` `@weekly` `@monthly` `@yearly` `@annually`, `@every <duration>` of a second or more counted from 1970, and a leading `CRON_TZ=` or `TZ=`. Refuses a schedule that never comes. `loc` nil is UTC. | stable |
+| `(*cron.Spec).Next(after time.Time) time.Time` | The first time strictly after `after`; a time a clock change skips runs at the end of the gap, a repeated one at its first, and a spec whose hour is `*` counts real hours. `String()` and `Location()` give the spec back. | stable |
+| `cron.New() *cron.Scheduler`, `(*Scheduler).Add(j Job) error`, `Start(ctx) error`, `Stop(ctx)` | A scheduler for a program that does not serve. `Add` refuses what `Check` does, a name twice and a call after `Start`; `Start` reads each store once and refuses a table that is not there; `Stop` waits until `ctx` is done, then cancels the runs, waits two seconds more and gives their leases back. A started scheduler is also stopped by `Serve`'s shutdown. `Logf` is a field, `log.Printf`. | stable |
+| `cron.NewStore(db *sql.DB, d cron.Dialect) *cron.Store` | The `borgo_cron` table the instances share: each time run by one instance, a run's lease (30 s, renewed every 10) seen by all. Panics on a dialect that is neither `cron.Postgres` nor `cron.SQLite`. | stable |
+| `cron.SchemaPostgres`, `cron.SchemaSQLite` | The `borgo_cron` table, for a migration of the app's own. | stable |
+| `/metrics`: `borgo_cron_runs_total{name,result}`, `borgo_cron_skipped_total{name,reason}`, `borgo_cron_running`, `borgo_cron_last_success_timestamp_seconds`, `borgo_cron_last_duration_seconds`, `borgo_cron_next_run_timestamp_seconds` | Written when a job has been started in the process. | stable |
+
+### Migrations: package `migrate`
+
+`github.com/LuigiDavideMicca/borgo/migrate`, new in 1.4. See [migrations](migrate.md).
+
+| Symbol | What it is for | Stability |
+| --- | --- | --- |
+| `Up(ctx, db *sql.DB, fsys fs.FS, d Dialect) error` | Applies every migration of `fsys` the database has not recorded: `New(db, fsys, d).Up(ctx)`. | stable |
+| `New(db, fsys, d) *Migrator`, `Migrator{DB, FS, Dialect, Table, Lock, Logf}` | The runner. `Table` `schema_migrations`; `Lock` 0 is `LockKey(Table)`; `Logf` nil is silent. | stable |
+| `(*Migrator).Up(ctx) ([]string, error)` | Applies in the order of the numbers, each in a transaction with its record, a file of `CONCURRENTLY` statements or one that begins with `Outside` a statement at a time; returns the names applied. Takes a Postgres advisory lock, or SQLite's write lock per file. Fills the checksum of a record an older runner kept without one. | stable |
+| `(*Migrator).Plan(ctx) ([]string, error)` | What `Up` would apply, with its refusals; changes nothing. | stable |
+| `(*Migrator).Status(ctx) ([]Migration, error)`, `Migration{Name, State, AppliedAt, Outside}`, `State`: `Applied`, `Pending`, `Changed`, `Missing`, `Unchecked` | Where each migration stands; changes nothing. | stable |
+| `(*Migrator).Command(ctx, args []string, out io.Writer) int` | `status` and `up [--dry-run]` for the app's `main`: exit 0, 1 when `status` finds what `Up` refuses or a command fails, 2 on a misuse. | stable |
+| `ErrName`, `ErrChanged`, `ErrAhead`, `ErrTransaction`, `ErrConcurrently` | What `Up` refuses before applying anything, for `errors.Is`. | stable |
+| `Dialect`, `Postgres`, `SQLite` | The database spoken to. | stable |
+| `Outside` | `-- outside a transaction`, the first line of a file run a statement at a time. | stable |
+| `Checksum(body []byte) string` | The sha256 of a file's text, CRLF read as LF, in hex: what is recorded. | stable |
+| `LockKey(table string) int64` | The advisory lock a `Migrator` on `table` takes when `Lock` is 0. | stable |
+| `Names(fsys, d) ([]string, error)` | The migrations in the order `Up` applies them, with the refusals of a file that need no database: for a test. | stable |
 
 ### Not exported, but worth knowing
 
@@ -527,6 +568,7 @@ The five `BORGO_*_TIMEOUT` entries of 1.0, and `BORGO_HANDLER_TIMEOUT` and `BORG
 | `BORGO_PARENT_PID` | How the CLI tells a child process whose death to exit with. The Go server refuses a value that is not a positive integer, and refuses to start at all if that process is already gone — silently running unwatched is the orphaned api this variable exists to prevent. | internal |
 | `BORGO_SUPERVISOR_PID` | Set by `borgo start` on the copy of itself it re-execs to raise `BUN_CONFIG_MAX_HTTP_REQUESTS` or set `NODE_ENV`; the child polls it and exits when the supervisor does. | internal |
 | `BORGO_RELOAD` | Marks a restart so the banner prints the short form. | internal |
+| `BORGO_CRON` (on) | New in 1.4. `0` or `false`: this process serves and starts none of the jobs `borgo.Cron` registered - an instance kept out of the schedule. `borgo export` sets it on the api it runs. Refuses a value that is not a boolean. | stable |
 | `BORGO_API_LOOPBACK` | Set to `1` by `borgo export` on the api it runs for the exported pages' loaders: an api alone then listens on `127.0.0.1` instead of every interface. | internal |
 | `BORGO_EXPORT_I18N` | Set by `borgo export` on that api, under `localePrefix: "never"`: i18n.ts's languages, so `borgo.Language` in a handler a loader calls reads the language the export writes. Read only by an api on loopback. | internal |
 | `BORGO_CHANGED` | Carries the changed file **set** into the dev fallback server — newline-separated, because a path may contain a comma or a space but not a newline. Two saves inside one debounce window announce both; carrying only the first meant the browser, which ignores an update naming a page other than the one on screen, could apply nothing at all. | internal |
@@ -558,6 +600,7 @@ Run from an app root — the directory holding `pages/`.
 | `borgo doctor` | Runs nineteen checks over the toolchain (bun, the bun borgo itself runs on - the one `borgo dev` and `borgo start` run the render service on - a bun shim shadowing it, a second bun in `~/.bun/bin` that is not the one on `PATH`, an `engines.bun` range in `package.json` borgo cannot read as a minimum, go, node, docker), the machine (both ports, disk space) and the project (api binary, generated types, `node_modules`, app deps, sharp for `images/`, satori and resvg for a `card`, write access, playwright browsers). Checks that do not apply return nothing; informational ones (node, docker, the shim, second-bun, render-bun and `engines.bun` notes) report without affecting the exit code. | stable |
 | `borgo font add <family>`, `borgo font search <query>`, `borgo font list`, `borgo font remove <family>` | New in 1.3. Downloads a family from Fontsource - the files of `@fontsource/<id>` or `@fontsource-variable/<id>` from `cdn.jsdelivr.net`, the catalogue from `api.fontsource.org`, no other host - into `fonts/<id>/` with its licence, and appends its `defineFont` export to `fonts.ts`; searches the catalogue; lists the families of `fonts.ts` and their files; takes one out with its files. `add` takes `--weights 400,700` or `variable`, `--card-weights 400,700` (new in 1.4: static files for social cards, declared as `card`), `--styles`, `--subsets`, `--preload`, `--variable <--name>`, `--name`, `--dir` and `--force`; `remove` takes `--keep-files`. Exits 1 on a refusal, a source it cannot reach, or a file the build would not serve, having written nothing. Never run by a build. See [downloading a font](fonts.md#downloading-a-font). | stable |
 | `borgo indexnow` | New in 1.4. Sends the addresses of the deployed sitemap that are new or changed since its last run - every one with `--all` - to IndexNow, `https://api.indexnow.org/indexnow` or `--endpoint <https address>`, in batches of 10,000, under the key of `sitemap.ts`'s `indexNow`, after checking `<origin>/<key>.txt` answers it; remembers what it sent in `.borgo/indexnow.json`. `--dry-run` says what it would send and sends nothing. Exits 1 on a refusal. Never run by a build ([IndexNow](sitemaps-and-feeds.md#indexnow)). | stable |
+| `borgo migrate status`, `borgo migrate up [--dry-run]` | New in 1.4. Builds the app into `.borgo/` and runs it with `migrate` and the arguments, with the environment `borgo dev` reads, and exits with its code: what [package `migrate`](migrate.md#the-command)'s `Command` answers, in an app whose `main` hands it the arguments. Refuses another subcommand or flag with 1 before building. | stable |
 | `borgo check [url]` | New in 1.4. Starts the production build with `borgo start` on `127.0.0.1` and free ports - or checks the app at `url` - crawls `/sitemap.xml` and every link of the site, and reports broken addresses, redirect chains, a sitemap entry that redirects, a missing canonical, hreflang, `og:title`, `og:image` or viewport; with the app's Playwright and Chromium, opens each page at 360, 393 and 430 pixels for overflow and CSP refusals. Flags: `--max-pages <n>` (500), `--widths <list>`, `--browser` (a skipped browser fails), `--no-browser`, `--strict` (warnings fail), `--json`. Exits 0 with nothing wrong, 1 with an error (or a warning under `--strict`), 2 when it cannot run. See [borgo check](testing.md#the-whole-site-borgo-check). | stable |
 | `borgo i18n check` | New in 1.3. Compares every language's `messages/<lang>.json` with the default language's: keys and array positions, `{placeholders}` and `<tags>`, messages `t()` cannot read. Exits 1 on any. | stable |
 | `borgo` / `borgo --help` / `-h` / `--version` / `-v` | Banner and usage; exits 0. An unknown command exits 1. | stable |

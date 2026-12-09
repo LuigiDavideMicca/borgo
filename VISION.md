@@ -81,9 +81,9 @@ Startup prints the mounted route table. `borgo build` prints every asset with it
 The following will not be added to borgo's core:
 
 - **An ORM.** Use `database/sql`, `sqlc`, GORM, whatever fits. The core imposes no database and no schema, which is what lets `borgo.Auth` be mechanics rather than policy.
-- **A job broker.** 1.3 ships [package `jobs`](docs/jobs.md), and it is meant to stay small: rows of a table in the app's own Postgres, enqueued in the transaction of the change that causes them, claimed with `FOR UPDATE SKIP LOCKED`, retried with a growing wait, stopped with the server, run at least once. It is a package an app imports or does not - the root package knows nothing of it - built on `database/sql` alone. What stays out: a broker or a server of its own, any database but Postgres, schedules, priorities, ordering, rate limits, exactly-once runs and workflows of steps.
+- **A job broker.** 1.3 ships [package `jobs`](docs/jobs.md), and it is meant to stay small: rows of a table in the app's own database - Postgres, or since 1.4 SQLite - enqueued in the transaction of the change that causes them, retried with a growing wait, stopped with the server, run at least once. It is a package an app imports or does not - the root package knows nothing of it - built on `database/sql` alone. What stays out: a broker or a server of its own, any database but those two, priorities, ordering, rate limits, exactly-once runs and workflows of steps.
 - **Email sending.**
-- **A scheduler / cron.**
+- **A scheduler of its own.** 1.4's [`borgo.Cron`](docs/cron.md) runs a function on a cron schedule inside the process that serves, and with a store in the app's own database runs each time once across instances. What stays out: a scheduler process, a schedule kept anywhere but in the code, and runs on machines that do not register the job.
 - **A Redis abstraction.**
 - **GraphQL.**
 - **A Prisma wrapper**, or any other adapter for a specific data tool.

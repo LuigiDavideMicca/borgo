@@ -23,3 +23,27 @@ create index borgo_jobs_due on borgo_jobs (kind, run_at) where state = 'ready';
 create index borgo_jobs_held on borgo_jobs (locked_until) where state = 'running';
 create index borgo_jobs_finished on borgo_jobs (state, finished_at) where state in ('done', 'dead');
 `
+
+// SchemaSQLite is the borgo_jobs table of a SQLite queue, for a migration of
+// the app's own, as Schema is for Postgres. Its times are integers:
+// milliseconds since 1970, UTC. SQLite 3.35 or later.
+const SchemaSQLite = `create table borgo_jobs (
+    id           integer primary key autoincrement,
+    kind         text not null,
+    key          text not null,
+    payload      text not null default '',
+    state        text not null default 'ready' check (state in ('ready', 'running', 'done', 'dead')),
+    attempts     integer not null default 0,
+    run_at       integer not null default (cast((julianday('now') - 2440587.5) * 86400000 as integer)),
+    claim        text,
+    locked_until integer,
+    last_error   text not null default '',
+    created_at   integer not null default (cast((julianday('now') - 2440587.5) * 86400000 as integer)),
+    updated_at   integer not null default (cast((julianday('now') - 2440587.5) * 86400000 as integer)),
+    finished_at  integer,
+    unique (kind, key)
+);
+create index borgo_jobs_due on borgo_jobs (kind, run_at) where state = 'ready';
+create index borgo_jobs_held on borgo_jobs (locked_until) where state = 'running';
+create index borgo_jobs_finished on borgo_jobs (state, finished_at) where state in ('done', 'dead');
+`

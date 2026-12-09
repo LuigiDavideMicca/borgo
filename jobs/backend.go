@@ -1,0 +1,142 @@
+package jobs
+
+import (
+	"fmt"
+	"time"
+)
+
+// Backend is the database a Queue keeps its jobs in.
+type Backend string
+
+const (
+	// Postgres: any number of processes on one database, claims with FOR
+	// UPDATE SKIP LOCKED. The table is Schema. The zero Backend is Postgres
+	Postgres Backend = "postgres"
+	// SQLite: a database file on one machine, for an app with no Postgres.
+	// Every write takes the file's one write lock, so the processes that
+	// share it never take the same job. The table is SchemaSQLite
+	SQLite Backend = "sqlite"
+)
+
+// ParseBackend reads a Backend from configuration: "postgres" or "sqlite";
+// "" is Postgres.
+func ParseBackend(s string) (Backend, error) {
+	switch Backend(s) {
+	case "", Postgres:
+		return Postgres, nil
+	case SQLite:
+		return SQLite, nil
+	}
+	return "", fmt.Errorf("jobs: backend %q is neither postgres nor sqlite", s)
+}
+
+// sqliteNow is the time in sqlite, as the table keeps it: milliseconds since
+// 1970, UTC, an integer. julianday and not unixepoch: the latter is 3.38's,
+// and a driver may carry an older sqlite
+const sqliteNow = `cast((julianday('now') - 2440587.5) * 86400000 as integer)`
+
+// queries is every statement the queue sends, in one backend's spelling.
+// The arguments are the same for both; a duration is what dur makes of it
+type queries struct {
+	enqueue, probe, due, claim, giveBack, finish, die, later, release, reap, sweep string
+	counts, dead, retry, discard                                                   string
+	// a duration as the statements take it: seconds on postgres, as
+	// make_interval reads them, milliseconds on sqlite
+	dur func(time.Duration) any
+	// a time as the table keeps it, read back
+	at func(v any) time.Time
+}
+
+var postgresQueries = queries{
+	enqueue: `insert into borgo_jobs (kind, key, payload) values ($1, $2, $3) on conflict (kind, key) do nothing`,
+	probe: `select id, kind, key, payload, state, attempts, run_at, claim, locked_until,
+	        last_error, created_at, updated_at, finished_at from borgo_jobs limit 0`,
+	due: `select distinct kind from borgo_jobs where state = 'ready' and run_at <= now()`,
+	claim: `update borgo_jobs j set state = 'running', attempts = j.attempts + 1, claim = $3,
+	        locked_until = now() + make_interval(secs => $4), updated_at = now()
+	  where j.id in (select id from borgo_jobs where state = 'ready' and kind = $1 and run_at <= now()
+	                  order by run_at, id limit $2 for update skip locked)
+	 returning j.id, j.key, j.payload, j.attempts`,
+	giveBack: `update borgo_jobs set state = 'ready', attempts = greatest(attempts - 1, 0), claim = null, locked_until = null,
+	                updated_at = now() where claim = $1 and state = 'running'`,
+	finish: `update borgo_jobs set state = 'done', payload = '', claim = null, locked_until = null, last_error = '',
+	                finished_at = now(), updated_at = now() where id = $1 and claim = $2`,
+	die: `update borgo_jobs set state = 'dead', claim = null, locked_until = null, last_error = $3,
+	                finished_at = now(), updated_at = now() where id = $1 and claim = $2`,
+	later: `update borgo_jobs set state = 'ready', claim = null, locked_until = null, last_error = $3,
+	                run_at = now() + make_interval(secs => $4), updated_at = now() where id = $1 and claim = $2`,
+	release: `update borgo_jobs set state = 'ready', attempts = greatest(attempts - 1, 0), claim = null, locked_until = null,
+	                run_at = now(), updated_at = now() where id = $1 and claim = $2`,
+	reap: `update borgo_jobs set state = case when attempts >= $2 then 'dead' else 'ready' end,
+	        finished_at = case when attempts >= $2 then now() end,
+	        last_error = 'the process running it stopped before it finished',
+	        claim = null, locked_until = null, run_at = now(), updated_at = now()
+	  where kind = $1 and state = 'running' and locked_until < now()`,
+	sweep: `delete from borgo_jobs where (state = 'done' and finished_at < now() - make_interval(secs => $1))
+	                           or (state = 'dead' and finished_at < now() - make_interval(secs => $2))`,
+	counts: `select kind, state, count(*) from borgo_jobs group by kind, state order by kind, state`,
+	dead: `select id, kind, key, attempts, last_error, created_at, coalesce(finished_at, updated_at)
+	   from borgo_jobs where state = 'dead' order by finished_at desc nulls last, id desc limit $1`,
+	retry: `update borgo_jobs set state = 'ready', attempts = 0, run_at = now(), finished_at = null, updated_at = now()
+	  where id = $1 and state = 'dead'`,
+	discard: `delete from borgo_jobs where id = $1 and state = 'dead'`,
+	dur:     func(d time.Duration) any { return d.Seconds() },
+	at: func(v any) time.Time {
+		t, _ := v.(time.Time)
+		return t
+	},
+}
+
+// sqlite numbers its parameters ?1, ?2; it has no SKIP LOCKED and needs
+// none: a statement that writes holds the file's write lock from its first
+// row to its last, so two claims are one after the other
+var sqliteQueries = queries{
+	enqueue: `insert into borgo_jobs (kind, key, payload) values (?1, ?2, ?3) on conflict (kind, key) do nothing`,
+	probe:   postgresQueries.probe,
+	due:     `select distinct kind from borgo_jobs where state = 'ready' and run_at <= ` + sqliteNow,
+	claim: `update borgo_jobs set state = 'running', attempts = attempts + 1, claim = ?3,
+	        locked_until = ` + sqliteNow + ` + ?4, updated_at = ` + sqliteNow + `
+	  where id in (select id from borgo_jobs where state = 'ready' and kind = ?1 and run_at <= ` + sqliteNow + `
+	               order by run_at, id limit ?2)
+	 returning id, key, payload, attempts`,
+	giveBack: `update borgo_jobs set state = 'ready', attempts = max(attempts - 1, 0), claim = null, locked_until = null,
+	                updated_at = ` + sqliteNow + ` where claim = ?1 and state = 'running'`,
+	finish: `update borgo_jobs set state = 'done', payload = '', claim = null, locked_until = null, last_error = '',
+	                finished_at = ` + sqliteNow + `, updated_at = ` + sqliteNow + ` where id = ?1 and claim = ?2`,
+	die: `update borgo_jobs set state = 'dead', claim = null, locked_until = null, last_error = ?3,
+	                finished_at = ` + sqliteNow + `, updated_at = ` + sqliteNow + ` where id = ?1 and claim = ?2`,
+	later: `update borgo_jobs set state = 'ready', claim = null, locked_until = null, last_error = ?3,
+	                run_at = ` + sqliteNow + ` + ?4, updated_at = ` + sqliteNow + ` where id = ?1 and claim = ?2`,
+	release: `update borgo_jobs set state = 'ready', attempts = max(attempts - 1, 0), claim = null, locked_until = null,
+	                run_at = ` + sqliteNow + `, updated_at = ` + sqliteNow + ` where id = ?1 and claim = ?2`,
+	reap: `update borgo_jobs set state = case when attempts >= ?2 then 'dead' else 'ready' end,
+	        finished_at = case when attempts >= ?2 then ` + sqliteNow + ` end,
+	        last_error = 'the process running it stopped before it finished',
+	        claim = null, locked_until = null, run_at = ` + sqliteNow + `, updated_at = ` + sqliteNow + `
+	  where kind = ?1 and state = 'running' and locked_until < ` + sqliteNow,
+	sweep: `delete from borgo_jobs where (state = 'done' and finished_at < ` + sqliteNow + ` - ?1)
+	                           or (state = 'dead' and finished_at < ` + sqliteNow + ` - ?2)`,
+	counts: postgresQueries.counts,
+	dead: `select id, kind, key, attempts, last_error, created_at, coalesce(finished_at, updated_at)
+	   from borgo_jobs where state = 'dead' order by finished_at desc nulls last, id desc limit ?1`,
+	retry: `update borgo_jobs set state = 'ready', attempts = 0, run_at = ` + sqliteNow + `, finished_at = null, updated_at = ` + sqliteNow + `
+	  where id = ?1 and state = 'dead'`,
+	discard: `delete from borgo_jobs where id = ?1 and state = 'dead'`,
+	dur:     func(d time.Duration) any { return d.Milliseconds() },
+	at: func(v any) time.Time {
+		if ms, ok := v.(int64); ok {
+			return time.UnixMilli(ms).UTC()
+		}
+		return time.Time{}
+	},
+}
+
+func (q *Queue) queries() (*queries, error) {
+	switch q.Backend {
+	case "", Postgres:
+		return &postgresQueries, nil
+	case SQLite:
+		return &sqliteQueries, nil
+	}
+	return nil, fmt.Errorf("jobs: backend %q is neither jobs.Postgres nor jobs.SQLite", q.Backend)
+}
