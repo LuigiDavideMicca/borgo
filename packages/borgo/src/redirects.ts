@@ -13,11 +13,14 @@ export type Redirect = {
   status: RedirectStatus;
   // from is also the address of a page, and the redirect wins on purpose
   override?: boolean;
+  // false: the request's query is not carried to to - an old address whose
+  // query a new one has no use for, such as an image's cache-busting hash
+  keepQuery?: boolean;
 };
 
 // what the build hands the front: from as a route pattern, in the order a
 // request tries them
-export type CompiledRedirect = { from: string; to: string; status: RedirectStatus; override?: true };
+export type CompiledRedirect = { from: string; to: string; status: RedirectStatus; override?: true; keepQuery?: false };
 
 const STATUSES: readonly number[] = [301, 302, 307, 308];
 export const RESERVED_PATHS = ["/api", "/__borgo", "/assets", "/healthz", "/readyz", "/metrics", "/ws", "/_theme"];
@@ -30,7 +33,7 @@ const where = (i: number, r: { from?: unknown }) =>
 function checkEntry(r: Redirect, i: number): CompiledRedirect {
   const at = where(i, r);
   if (!r || typeof r !== "object") throw new Error(`redirects[${i}] is not an object { from, to, status }`);
-  const { from, to, status, override } = r;
+  const { from, to, status, override, keepQuery } = r;
   if (typeof from !== "string" || !from.startsWith("/")) throw new Error(`${at}: from must be a path starting with /`);
   if (from !== "/" && (from.endsWith("/") || from.includes("//"))) throw new Error(`${at}: from has an empty segment - write it as /a/b, with no doubled or trailing slash`);
   if (/[?#\\\s\u0000-\u001f\u007f]/.test(from)) throw new Error(`${at}: from is a path only - no query, fragment, backslash, space or control character`);
@@ -83,7 +86,8 @@ function checkEntry(r: Redirect, i: number): CompiledRedirect {
     throw new Error(`${at}: status must be 301, 302, 307 or 308 - 308 and 301 are permanent and browsers remember them, 307 and 302 are not`);
   }
   if (override !== undefined && typeof override !== "boolean") throw new Error(`${at}: override is true or left out`);
-  return { from: pattern, to, status, ...(override ? { override: true as const } : {}) };
+  if (keepQuery !== undefined && typeof keepQuery !== "boolean") throw new Error(`${at}: keepQuery is false or left out`);
+  return { from: pattern, to, status, ...(override ? { override: true as const } : {}), ...(keepQuery === false ? { keepQuery: false as const } : {}) };
 }
 
 // The shape of each entry, where redirects.ts is written: a typo fails there

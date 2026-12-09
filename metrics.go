@@ -135,6 +135,8 @@ type routeLabel struct {
 	kind string
 	// what a mirror did with it: hit, stale, miss, bypass, error; "" elsewhere
 	mirror string
+	// the site of sites.ts it was for; "" without one
+	site string
 }
 
 type routeLabelKey struct{}

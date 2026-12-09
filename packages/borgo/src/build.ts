@@ -26,7 +26,8 @@ import { stampWorkerFile } from "./pwa";
 import { isReused, parentGone, processStart, readParent, selfStart, type StartToken } from "./parent-watch";
 import { matcherRefusal } from "./page-middleware";
 import { defineI18n, type I18n } from "./i18n";
-import { checkTrailingSlash, compileHosts, compileRedirects, type CompiledHosts, type Redirect, type TrailingSlash } from "./redirects";
+import { checkTrailingSlash, compileHosts, compileRedirects, hostMatches, type CompiledHosts, type Redirect, type TrailingSlash } from "./redirects";
+import { compileSites, defineSites, type Sites, type SitesConfig } from "./sites";
 import { checkCsp } from "./csp";
 import { ORIGIN_ENV, originsNeeded, refuseSiteFileConflicts, runtimeOrigin } from "./metadata-routes";
 import { checkSitemapShape, type Sitemap } from "./sitemap";
@@ -806,6 +807,39 @@ export async function readRedirectsFile(
   };
 }
 
+// sites.ts, read like i18n.ts: the sites one process serves, checked again -
+// defineSites is what refuses a malformed table, and data built by hand skipped it
+export async function readSites(dir = process.cwd()): Promise<Sites | null> {
+  const read = await readAppModule(dir, "sites.ts", "m.sites ? { default: m.sites.default, sites: Object.fromEntries(Object.entries(m.sites.sites).map(([id, s]) => [id, { origin: s.origin, hosts: s.hosts, ...(s.data === null ? {} : { data: s.data }), ...(s.analytics ? { analytics: s.analytics } : {}) }])) } : null");
+  if (!read) return null;
+  const value = read.value as SitesConfig | null;
+  if (!value || typeof value !== "object" || !value.sites) {
+    throw new Error('sites.ts must export const sites = defineSites({ sites: { ... } }) from "borgo-framework"');
+  }
+  return defineSites(value);
+}
+
+// what sites.ts leaves no room for: an origin of a file of its own - each site
+// is written under the site's - and a name of hosts that moves a site's name
+export function refuseSitesConflicts(
+  sites: Sites,
+  files: { i18n?: { origin?: string } | null; sitemap?: { origin?: string } | null; feeds?: { origin?: string } | null; llms?: { origin?: string } | null },
+  hosts: CompiledHosts | null,
+): void {
+  for (const [file, value] of [["i18n.ts", files.i18n], ["sitemap.ts", files.sitemap], ["feeds.ts", files.feeds], ["llms.ts", files.llms]] as const) {
+    if (value?.origin) throw new Error(`${file}: origin - with sites.ts every site is written under its own origin; leave origin out of ${file}`);
+  }
+  const owner = new Map(sites.ids.flatMap((id) => sites.sites[id]!.hosts.map((h) => [h, id] as const)));
+  for (const r of hosts?.redirects ?? []) {
+    const moved = [...owner.keys()].find((h) => hostMatches(r.from, h));
+    if (moved) throw new Error(`redirects.ts: hosts sends ${moved} to ${r.to}, and ${moved} is a name of sites.${owner.get(moved)} - a name answers for its site or moves, not both`);
+  }
+  const to = hosts?.canonical?.to;
+  if (to && !sites.ids.some((id) => sites.sites[id]!.origin === to)) {
+    throw new Error(`redirects.ts: hosts.canonical sends a name no site answers under to ${to}, which is no site's origin - name one of ${sites.ids.map((id) => sites.sites[id]!.origin).join(", ")}, or leave to out for the default site's`);
+  }
+}
+
 // images.ts, read like redirects.ts: the settings the build makes images/ with
 export async function readImagesConfig(dir = process.cwd()): Promise<ImagesConfig | null> {
   const read = await readAppModule(dir, "images.ts", "m.images ?? null");
@@ -959,6 +993,8 @@ export async function generateManifest(dev = false) {
     : null;
 
   const site = await readSiteFiles();
+  const sites = await readSites();
+  if (sites) refuseSitesConflicts(sites, { i18n, ...site }, hosts);
   const theme = await readTheme();
   if (theme) {
     const conflict = themePathConflict(
@@ -974,7 +1010,7 @@ export async function generateManifest(dev = false) {
     (dir) => existsSync(`public${dir}`) && readdirSync(`public${dir}`).length > 0,
   );
   // a file whose origin is given where the app runs: built, and said once
-  for (const file of originsNeeded({ ...site, i18n, routes: pages, origin: runtimeOrigin() })) {
+  for (const file of sites ? [] : originsNeeded({ ...site, i18n, routes: pages, origin: runtimeOrigin() })) {
     console.warn(`  ${c.terracotta(g.change)} ${file} names no origin, nor does i18n.ts ${g.dot} the app boots only where ${ORIGIN_ENV} is set, https://example.com`);
   }
 
@@ -1007,6 +1043,7 @@ export async function generateManifest(dev = false) {
     ...(site.robots ? ['import { robots as robotsConfig } from "../robots";'] : []),
     ...(site.feeds ? ['import { feeds as feedsConfig } from "../feeds";'] : []),
     ...(site.llms ? ['import { llms as llmsConfig } from "../llms";'] : []),
+    ...(sites ? ['import { sites as sitesConfig } from "../sites";'] : []),
     "",
     "export const routes: Route[] = [",
     ...pages.map(
@@ -1027,6 +1064,7 @@ export async function generateManifest(dev = false) {
     ...(site.robots ? ["export const robots: unknown = robotsConfig;"] : []),
     ...(site.feeds ? ["export const feeds: unknown = feedsConfig;"] : []),
     ...(site.llms ? ["export const llms: unknown = llmsConfig;"] : []),
+    ...(sites ? ["export const sites: unknown = sitesConfig;"] : []),
     ...(theme ? [`export const theme: unknown = ${JSON.stringify(theme)};`] : []),
     "",
   ].join("\n");
@@ -1034,8 +1072,9 @@ export async function generateManifest(dev = false) {
   // the hosts and the trailing slash, for the go front to read at boot: a
   // name the site moved is answered from the first request, before the
   // render service has handed anything over
-  if (hosts || trailingSlash) {
-    await writeIfChanged(`${genDir}/site.json`, `${JSON.stringify({ ...(hosts ? { hosts } : {}), ...(trailingSlash ? { trailingSlash } : {}) })}\n`);
+  // and sites.ts's names and origins: which site a Host is for
+  if (hosts || trailingSlash || sites) {
+    await writeIfChanged(`${genDir}/site.json`, `${JSON.stringify({ ...(hosts ? { hosts } : {}), ...(trailingSlash ? { trailingSlash } : {}), ...(sites ? { sites: compileSites(sites) } : {}) })}\n`);
   } else {
     rmSync(`${genDir}/site.json`, { force: true });
   }

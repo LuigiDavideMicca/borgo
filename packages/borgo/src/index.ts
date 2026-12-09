@@ -64,11 +64,14 @@ export { defineCard } from "./card";
 export { defineClient } from "./client-config";
 export type { ClientConfig, ClientPlugin } from "./client-config";
 export { defineTheme } from "./theme";
+export { defineSites } from "./sites";
+export type { Site, SiteAnalytics, SiteDeclaration, SiteEntry, Sites, SitesConfig } from "./sites";
 export type { Theme, ThemeConfig, ThemeSettings } from "./theme";
 import { THEME_COOKIE, THEME_MAX_AGE, THEME_PATH, colorScheme, isTheme, type Theme } from "./theme";
 export type { Card, CardContext, CardDeclaration, CardSize } from "./card";
 export type { Messages, RichValues, Translate, TranslationValues } from "./messages";
 import { createTranslator, type Translate } from "./messages";
+import type { Site } from "./sites";
 export type { Env, EnvSchema, EnvSpec, EnvType } from "./env";
 
 // filled in by the generated .borgo/api-types.d.ts through declaration merging
@@ -469,6 +472,20 @@ export function useLanguage(): { lang: string; alternates: Record<string, string
   const payload = runtime.react.useContext(runtime.i18n);
   if (!payload) throw new Error('useLanguage() is for an app with i18n.ts: export const i18n = defineI18n({ languages: [...] })');
   return { lang: payload.lang, alternates: payload.alternates ?? {} };
+}
+
+// The site of sites.ts the page is served for - its id, its origin and its
+// data - on the server and in the browser, in a page and in an island. The go
+// front decided it from the request's Host; a tab stays on one site.
+//
+//   const { id, data } = useSite<{ name: string; color: string }>();
+//   <header style={{ background: data.color }}>{data.name}</header>
+export function useSite<D = unknown>(): Site<D> {
+  const runtime = csrfRuntime();
+  if (!runtime) throw new Error("useSite() needs the react the app registers - run borgo build or borgo dev again");
+  const site = runtime.react.useContext(runtime.site);
+  if (!site) throw new Error("useSite() is for an app with sites.ts: export const sites = defineSites({ sites: { ... } })");
+  return site as Site<D>;
 }
 
 // The theme the page is painted in, in an app with theme.ts, and the way to

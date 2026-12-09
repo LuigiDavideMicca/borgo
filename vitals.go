@@ -169,8 +169,9 @@ func (b *vitalsBook) refuse(reason string) {
 	b.refusals[reason].Add(1)
 }
 
-// record files one report's metrics; route is already a pattern
-func (b *vitalsBook) record(route, device string, values map[int]float64) {
+// record files one report's metrics; route is already a pattern, site the
+// id of sites.ts the report came in under, "" in an app without one
+func (b *vitalsBook) record(route, site, device string, values map[int]float64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if !b.routes[route] {
@@ -179,7 +180,7 @@ func (b *vitalsBook) record(route, device string, values map[int]float64) {
 		}
 		b.routes[route] = true
 	}
-	key := route + "\x00" + device
+	key := route + "\x00" + site + "\x00" + device
 	for i, v := range values {
 		m := vitalMetrics[i]
 		s := b.series[i][key]
@@ -214,8 +215,15 @@ func (b *vitalsBook) render() string {
 		sort.Strings(keys)
 		for _, k := range keys {
 			s := b.series[i][k]
-			route, device, _ := strings.Cut(k, "\x00")
+			parts := strings.SplitN(k, "\x00", 3)
+			route, site, device := parts[0], parts[1], parts[2]
 			labels := fmt.Sprintf(`route="%s",device="%s"`, escapeLabel(route), device)
+			// a site label only where sites.ts names sites: an app without it
+			// keeps the series it had, and the ids are the table's, so the
+			// label is as bounded as the table
+			if site != "" {
+				labels = fmt.Sprintf(`route="%s",site="%s",device="%s"`, escapeLabel(route), escapeLabel(site), device)
+			}
 			for j, bound := range m.bounds {
 				fmt.Fprintf(&out, "%s_bucket{%s,le=\"%s\"} %d\n", m.name, labels, strconv.FormatFloat(bound, 'f', -1, 64), s.buckets[j])
 			}
@@ -273,7 +281,9 @@ func readVitalsReport(body []byte) (path, device string, values map[int]float64,
 // measured at by the pattern of the page that answers it, "other" for an
 // address no page does, and "" while the table of pages is not read: such a
 // report is filed under "other" too rather than under the path itself.
-func vitalsHandler(book *vitalsBook, trusted []*net.IPNet, route func(string) string) http.Handler {
+// route names a report: the pattern of its path, and the site the request
+// was decided to be for from its Host, as every request is (sites.go)
+func vitalsHandler(book *vitalsBook, trusted []*net.IPNet, route func(r *http.Request, path string) (pattern, site string)) http.Handler {
 	limit := newVitalsLimit(trusted)
 	return vitalsHandlerLimited(book, limit, route)
 }
@@ -307,7 +317,7 @@ func (l *vitalsLimit) key(r *http.Request) string {
 	return hex.EncodeToString(mac.Sum(nil)[:16])
 }
 
-func vitalsHandlerLimited(book *vitalsBook, limit *vitalsLimit, route func(string) string) http.Handler {
+func vitalsHandlerLimited(book *vitalsBook, limit *vitalsLimit, route func(r *http.Request, path string) (pattern, site string)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Cache-Control", "no-store")
@@ -353,11 +363,11 @@ func vitalsHandlerLimited(book *vitalsBook, limit *vitalsLimit, route func(strin
 			return
 		}
 		if len(values) > 0 {
-			name := route(path.Clean(at))
+			name, site := route(r, path.Clean(at))
 			if name == "" {
 				name = "other"
 			}
-			book.record(name, device, values)
+			book.record(name, site, device, values)
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})

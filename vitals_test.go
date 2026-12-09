@@ -62,11 +62,11 @@ type vitalsRig struct {
 
 func newVitalsRig() *vitalsRig {
 	rig := &vitalsRig{book: newVitalsBook(), routes: map[string]string{"/blog/hello": "/blog/:slug", "/": "/"}}
-	rig.handler = vitalsHandler(rig.book, trustAll, func(p string) string {
+	rig.handler = vitalsHandler(rig.book, trustAll, func(r *http.Request, p string) (string, string) {
 		if pattern, ok := rig.routes[p]; ok {
-			return pattern
+			return pattern, Site(r)
 		}
-		return "other"
+		return "other", Site(r)
 	})
 	return rig
 }
@@ -178,7 +178,7 @@ func TestVitalsAnAddressNoPageAnswersIsOther(t *testing.T) {
 func TestVitalsRoutesPastTheCapFoldIntoOther(t *testing.T) {
 	book := newVitalsBook()
 	for i := 0; i < maxMetricRoutes+20; i++ {
-		book.record(fmt.Sprintf("/r%d", i), "desktop", map[int]float64{0: 1})
+		book.record(fmt.Sprintf("/r%d", i), "", "desktop", map[int]float64{0: 1})
 	}
 	out := book.render()
 	if n := strings.Count(out, "borgo_web_vitals_lcp_seconds_count{"); n > maxMetricRoutes+1 {
@@ -276,7 +276,7 @@ func TestVitalsOneClientIsLimited(t *testing.T) {
 // the boot's, which another boot - another key - does not reproduce
 func TestVitalsTheLimitKeepsNoAddress(t *testing.T) {
 	limit := newVitalsLimit(trustAll)
-	handler := vitalsHandlerLimited(newVitalsBook(), limit, func(string) string { return "/" })
+	handler := vitalsHandlerLimited(newVitalsBook(), limit, func(*http.Request, string) (string, string) { return "/", "" })
 	for _, addr := range []string{"203.0.113.7:4000", "[2001:db8::1]:4000"} {
 		r := httptest.NewRequest(http.MethodPost, vitalsPath, strings.NewReader(`{"p":"/","LCP":10}`))
 		r.RemoteAddr = addr
@@ -374,5 +374,30 @@ func TestVitalsArePartOfThePersistedCopiesKey(t *testing.T) {
 	sampled := headersKey()
 	if on == "" || sampled == "" || on == sampled {
 		t.Errorf("keys: off %q, on %q, sampled %q", none, on, sampled)
+	}
+}
+
+// with sites.ts a report is filed under the site its request was decided to
+// be for as well; without, the series keep the labels they had
+func TestVitalsASiteIsALabelOnlyWhereThereAreSites(t *testing.T) {
+	book := newVitalsBook()
+	book.record("/docs/:slug", "react", "mobile", map[int]float64{0: 1.2})
+	book.record("/docs/:slug", "vue", "mobile", map[int]float64{0: 3})
+	book.record("/", "", "desktop", map[int]float64{0: 1})
+	out := book.render()
+	for _, want := range []string{
+		`borgo_web_vitals_lcp_seconds_count{route="/docs/:slug",site="react",device="mobile"} 1`,
+		`borgo_web_vitals_lcp_seconds_count{route="/docs/:slug",site="vue",device="mobile"} 1`,
+		`borgo_web_vitals_lcp_seconds_count{route="/",device="desktop"} 1`,
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	rig := newVitalsRig()
+	r := httptest.NewRequest(http.MethodPost, vitalsPath, strings.NewReader(`{"p":"/","LCP":10}`))
+	rig.handler.ServeHTTP(httptest.NewRecorder(), withSiteID(r, "react"))
+	if !strings.Contains(rig.book.render(), `borgo_web_vitals_lcp_seconds_count{route="/",site="react",device="desktop"} 1`) {
+		t.Errorf("the request's site is not the label:\n%s", rig.book.render())
 	}
 }

@@ -247,6 +247,15 @@ func purgeConfigFromEnv() (*purgeConfig, error) {
 			cfg.origins = append(cfg.origins, o)
 		}
 	}
+	// sites.ts: every site's origin, when the operator named none - a page
+	// of each is kept under its own address at the cdn
+	if len(cfg.origins) == 0 {
+		if sites := processSites.Load(); sites != nil {
+			for _, id := range sites.ids {
+				cfg.origins = append(cfg.origins, sites.origins[id])
+			}
+		}
+	}
 	for _, t := range []struct {
 		name string
 		t    *purgeTemplate

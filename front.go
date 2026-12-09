@@ -224,7 +224,7 @@ func requireInternalKey(key string, next http.Handler) http.Handler {
 				r.RemoteAddr = peer
 			}
 		}
-		next.ServeHTTP(w, withStatedLanguage(withStatedCountry(r)))
+		next.ServeHTTP(w, withStatedSite(withStatedLanguage(withStatedCountry(r))))
 	})
 }
 
@@ -350,6 +350,7 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r.Header.Del(peerHeader)
 	r.Header.Del(countryHeader)
 	r.Header.Del(languageHeader)
+	r.Header.Del(siteHeader)
 	if slashAlias(r) {
 		http.Error(w, "an encoded segment that steps up the path is refused", http.StatusBadRequest)
 		return
@@ -390,17 +391,24 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.metrics.ServeHTTP(w, r)
 		return
 	}
-	// the reports of the vitals script, the front's own like /metrics: no
-	// middleware of the app reads them, no page answers there, no host is
-	// moved first - the script posts to the origin that served its page
-	if cleaned == vitalsPath && f.vitals != nil {
-		setKind(r, kindVitals)
-		f.vitals.ServeHTTP(w, r)
-		return
-	}
 	// hosts of redirects.ts: before anything reads the request, so a name the
 	// site moved away from is answered by this and nothing else
 	if f.serveHost(w, r, cleaned) {
+		return
+	}
+	// sites.ts: the site the request is for, from its Host, once; a name no
+	// site answers under is answered here and goes no further
+	r, ok := f.serveSite(w, r)
+	if !ok {
+		return
+	}
+	// the reports of the vitals script, the front's own like /metrics: no
+	// middleware of the app reads them and no page answers there. After the
+	// site is decided, so a report is filed under the site of its page, and a
+	// name no site answers under is refused as every request of it is
+	if cleaned == vitalsPath && f.vitals != nil {
+		setKind(r, kindVitals)
+		f.vitals.ServeHTTP(w, r)
 		return
 	}
 	switch {
@@ -539,7 +547,7 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 	// a page that declared itself shareable: answered from the cache when
 	// it can be; bypass means this visitor gets their own render, marked
 	if f.isr != nil {
-		if policy := route.policy; route.found && policy != nil {
+		if policy := sitePolicy(r, route.policy); route.found && policy != nil {
 			// a session whose csrf cookie has ended with the browser
 			// session: a shared copy mints no token, and the page's next
 			// form post to /api would be refused. Its own render mints one,
@@ -668,6 +676,11 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			if language := Language(pr.In); language != "" {
 				pr.Out.Header.Set(languageHeader, language)
 			}
+			// the site of sites.ts the front decided, the client's own spelling gone
+			pr.Out.Header.Del(siteHeader)
+			if id := Site(pr.In); id != "" {
+				pr.Out.Header.Set(siteHeader, id)
+			}
 			if data, ok := sessionData(pr.In); ok {
 				pr.Out.Header.Set(sessionHeader, base64.RawURLEncoding.EncodeToString(data))
 			}
@@ -686,6 +699,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			res.Header.Del(localsHeader)
 			res.Header.Del(countryHeader)
 			res.Header.Del(languageHeader)
+			res.Header.Del(siteHeader)
 			// a proxied event stream ends with the server, like borgo.SSE's
 			// own: Shutdown waits for every active request, and this one is a
 			// ReverseProxy copy loop no latch reached, so with
@@ -745,11 +759,11 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 		// a report is filed under the pattern of the page its path is, the
 		// label the counters of requests use, so the two series join on it:
 		// never the path, which may hold a token
-		f.vitals = vitalsHandler(opts.vitals, opts.trusted, func(p string) string {
+		f.vitals = vitalsHandler(opts.vitals, opts.trusted, func(r *http.Request, p string) (string, string) {
 			if route := policies.resolve(p); route.found {
-				return route.pattern
+				return route.pattern, Site(r)
 			}
-			return "other"
+			return "other", Site(r)
 		})
 	}
 	self = f

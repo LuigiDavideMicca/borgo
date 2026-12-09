@@ -39,7 +39,7 @@ export default defineConfig({
     {
       name: "app",
       dependencies: ["served-app"],
-      testIgnore: /fastrefresh|export|clear-all|isr|i18n-never|site-template|client-polish\.e2e\.ts$/,
+      testIgnore: /fastrefresh|export|clear-all|isr|i18n-never|i18n-detect|sites|site-template|client-polish\.e2e\.ts$/,
       use: { baseURL: appURL },
     },
     // an app of its own, built from e2e/fixtures/i18n-never and served on
@@ -48,7 +48,20 @@ export default defineConfig({
       name: "i18n-never",
       testMatch: /i18n-never.e2e.ts$/,
     },
-    // the same for e2e/fixtures/client-polish: jsonLd, href, view
+    // sites.ts: three sites from one process, e2e/fixtures/sites, on ports
+    // of its own. The browser reaches their names through this rule, which
+    // sends every *.test name to loopback and nothing else anywhere
+    {
+      name: "sites",
+      testMatch: /sites\.e2e\.ts$/,
+      use: { launchOptions: { args: ["--host-resolver-rules=MAP *.test 127.0.0.1"] } },
+    },
+    // i18n.ts's detect and the port of a next.js site: e2e/fixtures/i18n-detect
+    {
+      name: "i18n-detect",
+      testMatch: /i18n-detect\.e2e\.ts$/,
+    },
+    // e2e/fixtures/client-polish, an app of its own: jsonLd, href, view
     // transitions and BORGO_VITALS, on a server of its own with the vitals on
     {
       name: "client-polish",

@@ -253,3 +253,23 @@ describe("every document carries the script, under its nonce", () => {
     expect(html).not.toContain("_vitals");
   });
 });
+
+// sites.ts: a document is rendered for the site its request is for. The
+// vitals script is the same in every site's documents - the front, not the
+// script, files a report under its site - and head.jsonLd is the page's,
+// written from the site its head function is told of
+describe("a document of one of several sites", () => {
+  test("carries the vitals script and the site's own structured data", async () => {
+    const script = vitalsScript(1);
+    const html = await render(
+      {
+        head: (_props: unknown, { site }: { site?: { origin: string } }) => ({
+          jsonLd: { "@context": "https://schema.org", "@type": "WebSite", url: `${site?.origin}/` },
+        }),
+      },
+      { vitals: script, site: () => ({ id: "react", origin: "https://react.example.com", data: null }) },
+    );
+    expect(html).toContain(`<script nonce="n0nce">${script}</script>`);
+    expect(html).toContain('"url":"https://react.example.com/"');
+  });
+});

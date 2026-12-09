@@ -346,6 +346,8 @@ type routeTable struct {
 	// and its hosts, nil for none, and trailingSlash = "always"
 	hosts         *hostTable
 	trailingSlash bool
+	// sites.ts, as the render service declares it: what borgo dev decides by
+	sites *siteTable
 }
 
 type routePattern struct {
@@ -780,6 +782,11 @@ func cacheKey(r *http.Request, anyHost bool) string {
 	key := scheme + "://" + cacheHost(r.Host, scheme) + keyHostSep + canonicalPath(r.URL.EscapedPath())
 	if anyHost {
 		key = keyHostSep + canonicalPath(r.URL.EscapedPath())
+	} else if id := Site(r); id != "" {
+		// sites.ts: the site, not the name it was asked under - every name of
+		// a site shares one copy, rendered under the site's origin (shared,
+		// isr_front.go), so nothing of the Host that asked first is in it
+		key = siteTagPrefix + id + keyHostSep + canonicalPath(r.URL.EscapedPath())
 	}
 	if r.URL.RawQuery != "" {
 		key += "?" + r.URL.RawQuery
@@ -1148,6 +1155,11 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 	meta := &flightMeta{tags: policy.tags, done: make(chan struct{})}
 	i.inflight[key] = meta
 	anon := anonymised(r)
+	// the site of sites.ts the copy is for, as the front says it to every
+	// render: the host is in the key, and the site follows from the host
+	if id := Site(r); id != "" {
+		anon.Header.Set(siteHeader, id)
+	}
 	if language := keyLanguage(key); language != "" {
 		// the one thing the render is told about who asked: which of the
 		// page's own languages this copy is in. One of the page's strings,

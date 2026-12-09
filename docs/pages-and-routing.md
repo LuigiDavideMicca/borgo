@@ -83,7 +83,7 @@ The routes come from `.borgo/page-routes.d.ts`, which `borgo dev`, `borgo build`
 "include": ["**/*", ".borgo/api-types.d.ts", ".borgo/page-routes.d.ts"]
 ```
 
-The templates do, and keep it out of `.gitignore` beside `api-types.d.ts`, so a clone that was never built checks its links too. Where the file is not in the program, `href` takes any string and any params, as it would in plain JavaScript: an app that has not named it compiles as before. In a site whose pages end in a slash - [`trailingSlash: "always"`](#the-trailing-slash) - `href` writes the address without it, and the runtime and the front spell it, as they do for any link.
+The templates do, and keep it out of `.gitignore` beside `api-types.d.ts`, so a clone that was never built checks its links too. Where the file is not in the program, `href` takes any string and any params, as it would in plain JavaScript: an app that has not named it compiles as before. In an app with [`sites.ts`](sites.md) every site routes the same `pages/`, so the keys are the same for all of them, and `href` writes a path, which the browser reads under the site the page is on; an absolute address of a site is its origin before it, `site.origin + href(...)`. In a site whose pages end in a slash - [`trailingSlash: "always"`](#the-trailing-slash) - `href` writes the address without it, and the runtime and the front spell it, as they do for any link.
 
 ## Redirects
 
@@ -109,6 +109,19 @@ export const redirects = defineRedirects([
 - **`to`** reuses the params of `from` in the same form, in its path only. Each value is put back as the segment it was, escaped: a param cannot carry a slash, a backslash or another host into the address it builds. A `to` is a path starting with one `/`, or an `http(s)` url whose host is written out - never a param - and may have a query and a fragment of its own.
 - **`status`** is `301`, `302`, `307` or `308`, with no default. `308` and `301` are permanent, and a browser remembers them without asking again: use `307` or `302` for a redirect that may change, such as one that depends on what exists today.
 - **The query string travels.** `/posts/hello?ref=mail` goes to `/blog/hello?ref=mail`, after the query of `to` when it has one.
+- **`keepQuery: false`**, new in 1.4, leaves the request's query behind: `to` is sent as written. For an old address whose query the new one has no use for - Next.js wrote its social cards as `/en/blog/hello/opengraph-image?4f2a9c1b`, and a [card](social-cards.md) is answered with no query at all:
+
+  ```ts
+  // redirects.ts
+  import { defineRedirects } from "borgo-framework";
+
+  export const redirects = defineRedirects([
+    { from: "/[lang]/opengraph-image", to: "/og/[lang].png", status: 301, keepQuery: false, override: true },
+    { from: "/[lang]/[section]/[slug]/opengraph-image", to: "/og/[lang]/[section]/[slug].png", status: 301, keepQuery: false, override: true },
+  ]);
+  ```
+
+  A param fills part of a segment as well as a whole one, `[slug].png`. `override` is there because the site has a catch-all page under `pages/[lang]/`, which is a page at every address under it.
 
 **The list can be computed.** `redirects.ts` runs when the app builds, in a process of its own, from the app root: a list read from content files is read again on every `borgo build`, and on every save of a `.ts` file under `borgo dev`.
 
@@ -164,6 +177,8 @@ export const hosts = defineHosts({ canonical: { to: "https://example.com", statu
 Without a `to`, `canonical: { status: 308 }`, the name is [`BORGO_ORIGIN`](sitemaps-and-feeds.md#an-origin-known-only-where-the-app-runs), read where the app runs: one build, the live copy under `BORGO_ORIGIN=https://example.com` and a staging copy under its own. Where `BORGO_ORIGIN` is not set the boot is refused, naming both.
 
 A request whose `Host` is not `example.com` - the server's ip address, a name someone pointed at it, a header a client made up - is sent to `https://example.com` with its path and query, unless it is loopback (`localhost`, `*.localhost`, `127.0.0.0/8`, `::1`), which `borgo start` on a laptop and a container's healthcheck speak. A `canonical` with a `to` is a property of the build, so a staging copy of the same build under another name would be sent to the live one: leave the `to` out and set `BORGO_ORIGIN` on each copy, or set `BORGO_HOSTS=off` on the copy that moves no name, which answers none of the lines and no canonical name ([a staging copy](recipes.md#a-staging-copy-of-the-app)).
+
+With [`sites.ts`](sites.md), every site's names are its own: `canonical` sends only a name no site answers under, to the default site's origin without a `to`, and the build refuses a line of `redirects` that would move a site's name.
 
 The build refuses a name listed twice, and a loop: a `to`, or the `canonical`, that another line would send on; the front drops, at boot, a canonical `BORGO_ORIGIN` that a line would send on. Behind a reverse proxy, the `Host` the browser asked for has to reach borgo, which both [generated configs](deploy.md#reverse-proxy) do. `X-Forwarded-Host` is not read, here as anywhere. A proxy that rewrites the `Host` it passes on - nginx's `proxy_set_header Host $proxy_host`, a load balancer that sends its own name - hands borgo a name that is never the canonical one, and every request is sent to the canonical name again, in a loop: keep the browser's `Host` on the way in, or leave `canonical` out.
 
@@ -415,6 +430,8 @@ export const head = ({ post }: { post: Post }): Head => ({
   ],
 });
 ```
+
+In an app with [`sites.ts`](sites.md), a `head` function is told the site in its second argument, and the absolute addresses of its structured data are written under that site's origin: `url: site!.origin + "/"`.
 
 Each object is written as JSON, with every `<`, `>` and `&` in it as its `\u` escape - which JSON reads as the same character - so a title that holds `</script>` cannot end the element, and the reader gets the title back exactly. An entry that is not an object, or that JSON cannot write (a cycle, a `bigint`), is dropped, and the rest are written. After a client navigation the runtime replaces the blocks of the page it left with the new page's, as it does the metas.
 
