@@ -5,7 +5,7 @@ import { answerThemePost } from "../src/theme-server";
 const post = (body: string, headers: Record<string, string> = {}) =>
   new Request("http://www.example.com/_theme", { method: "POST", body, headers: { host: "www.example.com", "content-type": "application/x-www-form-urlencoded", ...headers } });
 
-describe("final-a: /_theme", () => {
+describe("/_theme, the door", () => {
   test("back never leaves the site", () => {
     const evil = [
       "//evil.example", "/\evil.example", "/\/evil.example", "/.//evil.example", "/a/..//evil.example", "/%2e%2e//evil.example",
