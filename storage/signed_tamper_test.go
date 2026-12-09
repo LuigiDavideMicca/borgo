@@ -55,17 +55,21 @@ func TestASignedAddressChangedIsRefusedByTheBucket(t *testing.T) {
 		return sig[:len(sig)-1] + "0"
 	}
 	for name, changed := range map[string]string{
-		"another key":            with(func(_ url.Values, c *url.URL) { c.Path = strings.Replace(c.Path, "mine.txt", "other.txt", 1) }),
-		"a folder above":         with(func(_ url.Values, c *url.URL) { c.Path = strings.Replace(c.Path, "signed/mine.txt", "signed", 1) }),
-		"a longer life":          with(func(q url.Values, _ *url.URL) { q.Set("X-Amz-Expires", "604800") }),
-		"a later date":           with(func(q url.Values, _ *url.URL) { q.Set("X-Amz-Date", time.Now().UTC().Add(time.Hour).Format("20060102T150405Z")) }),
+		"another key":    with(func(_ url.Values, c *url.URL) { c.Path = strings.Replace(c.Path, "mine.txt", "other.txt", 1) }),
+		"a folder above": with(func(_ url.Values, c *url.URL) { c.Path = strings.Replace(c.Path, "signed/mine.txt", "signed", 1) }),
+		"a longer life":  with(func(q url.Values, _ *url.URL) { q.Set("X-Amz-Expires", "604800") }),
+		"a later date": with(func(q url.Values, _ *url.URL) {
+			q.Set("X-Amz-Date", time.Now().UTC().Add(time.Hour).Format("20060102T150405Z"))
+		}),
 		"a changed signature":    with(func(q url.Values, _ *url.URL) { q.Set("X-Amz-Signature", flip(q.Get("X-Amz-Signature"))) }),
 		"no signature":           with(func(q url.Values, _ *url.URL) { q.Del("X-Amz-Signature") }),
 		"another type":           with(func(q url.Values, _ *url.URL) { q.Set("response-content-type", "text/html") }),
 		"shown, not downloaded":  with(func(q url.Values, _ *url.URL) { q.Set("response-content-disposition", "inline") }),
 		"no disposition":         with(func(q url.Values, _ *url.URL) { q.Del("response-content-disposition") }),
 		"a type added by a name": with(func(q url.Values, _ *url.URL) { q.Set("response-cache-control", "public, max-age=999999") }),
-		"another access key":     with(func(q url.Values, _ *url.URL) { q.Set("X-Amz-Credential", "someone"+q.Get("X-Amz-Credential")[strings.Index(q.Get("X-Amz-Credential"), "/"):]) }),
+		"another access key": with(func(q url.Values, _ *url.URL) {
+			q.Set("X-Amz-Credential", "someone"+q.Get("X-Amz-Credential")[strings.Index(q.Get("X-Amz-Credential"), "/"):])
+		}),
 	} {
 		if code, body, _ := get("GET", changed); code == 200 || strings.Contains(body, "mine") && !strings.Contains(body, "<Error>") || strings.Contains(body, "another's") {
 			t.Errorf("%s: answered %d %q", name, code, body)
