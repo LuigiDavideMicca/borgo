@@ -1,8 +1,8 @@
 package borgo
 
 import (
-	"context"
 	"bytes"
+	"context"
 	"errors"
 	"io/fs"
 	"net/http"
