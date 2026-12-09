@@ -241,7 +241,10 @@ func TestATableNameIsAPlainName(t *testing.T) {
 }
 
 func TestLockKeyIsTheTablesAndPositive(t *testing.T) {
-	if LockKey("schema_migrations") == LockKey("other") || LockKey("schema_migrations") != LockKey("schema_migrations") || LockKey("x") < 0 {
+	// one table's key, asked for twice, is the same key: the lock two
+	// processes take must agree
+	first, again := LockKey("schema_migrations"), LockKey("schema_migrations")
+	if first == LockKey("other") || first != again || LockKey("x") < 0 {
 		t.Error("a lock key that is not one per table")
 	}
 }
