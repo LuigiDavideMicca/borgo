@@ -138,10 +138,10 @@ func init() {
 
 ## Testing against a bucket
 
-The package's own suite runs against a MinIO in Docker:
+The package's own suite runs against a MinIO in Docker. MinIO no longer publishes `minio/minio` on Docker Hub; the image here is Chainguard's build of the same server, public and rebuilt as MinIO releases, which runs as a user that is not root and so keeps its data under `/tmp`. Any S3-compatible server at `BORGO_TEST_S3_ENDPOINT` will do. CI runs this on every push, with `BORGO_TEST_S3_REQUIRED=1`, which makes a missing bucket a failure instead of a skip:
 
 ```sh
-docker run -d --rm -p 127.0.0.1:9100:9000 -e MINIO_ROOT_USER=borgo -e MINIO_ROOT_PASSWORD=borgo-secret-key minio/minio server /data
+docker run -d --rm -p 127.0.0.1:9100:9000 -e MINIO_ROOT_USER=borgo -e MINIO_ROOT_PASSWORD=borgo-secret-key cgr.dev/chainguard/minio server /tmp/data
 BORGO_TEST_S3_ENDPOINT=http://127.0.0.1:9100 BORGO_TEST_S3_ACCESS_KEY=borgo BORGO_TEST_S3_SECRET_KEY=borgo-secret-key go test ./storage
 ```
 

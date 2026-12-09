@@ -19,9 +19,11 @@ import (
 // One suite for every store: what the app relies on is the same whether the
 // files are on this disk or in a bucket.
 //
-// The bucket half runs when a bucket is named for it, as a MinIO in docker:
+// The bucket half runs when a bucket is named for it, as a MinIO in docker -
+// Chainguard's image of it, since minio/minio is no longer published; it
+// runs as a user that is not root, hence /tmp:
 //
-//	docker run -d --rm -p 127.0.0.1:9100:9000 -e MINIO_ROOT_USER=borgo -e MINIO_ROOT_PASSWORD=borgo-secret-key minio/minio server /data
+//	docker run -d --rm -p 127.0.0.1:9100:9000 -e MINIO_ROOT_USER=borgo -e MINIO_ROOT_PASSWORD=borgo-secret-key cgr.dev/chainguard/minio server /tmp/data
 //	BORGO_TEST_S3_ENDPOINT=http://127.0.0.1:9100 BORGO_TEST_S3_ACCESS_KEY=borgo BORGO_TEST_S3_SECRET_KEY=borgo-secret-key go test ./storage
 //
 // The bucket (BORGO_TEST_S3_BUCKET, borgo-test by default) is made if it is
