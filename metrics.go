@@ -41,6 +41,8 @@ type metrics struct {
 	requests  map[string]int64 // route + "\x00" + status
 	durations map[string]*series
 	order     []string // routes in first-seen order, for a stable exposition
+	// BORGO_VITALS: the visitors' web vitals, written after the gauges; nil when off
+	vitals *vitalsBook
 }
 
 func newMetrics(start time.Time) *metrics {
@@ -265,5 +267,8 @@ func metricsHandler(m *metrics, trusted []*net.IPNet) http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		fmt.Fprint(w, m.render(time.Now()))
 		fmt.Fprint(w, renderGauges())
+		if m.vitals != nil {
+			fmt.Fprint(w, m.vitals.render())
+		}
 	})
 }

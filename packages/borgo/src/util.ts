@@ -15,9 +15,11 @@ import { createTranslator, type Translate } from "./messages";
 import { withCsrf, withI18n, withIslandWatch, withSite, withTheme } from "./internal";
 import { SITE_HEADER, type Site } from "./sites";
 import { themeAttributes, type Theme } from "./theme";
+import { vitalsTag, type VitalsSetting } from "./vitals";
 import {
   NOT_FOUND_HEADER,
   guardRoute,
+  jsonLdTexts,
   loadRoute,
   resolveHead,
   safeHeadAttrs,
@@ -59,6 +61,10 @@ export function headHtml(head: Head): string {
     for (const [name, value] of safe) attrs += ` ${name}="${escapeHtml(value)}"`;
     html += `<link${attrs} data-borgo-head>`;
   }
+  // a data block, which the browser never runs and the content security
+  // policy does not govern: no nonce, so a copy kept by a CDN or written by
+  // borgo export carries none, and the text is escaped by jsonLdTexts
+  for (const text of jsonLdTexts(head)) html += `<script type="application/ld+json" data-borgo-head>${text}</script>`;
   return html;
 }
 
@@ -519,7 +525,28 @@ export type Switches = {
   renderPort: number;
   // BORGO_ASSET_ORIGIN: where the shell and <Image> point /assets; "" for the page's own
   assetOrigin: string;
+  // BORGO_VITALS: the share of page views whose browser reports web vitals,
+  // or null when off (vitals.ts). Optional, so a Switches built by hand compiles
+  vitals?: VitalsSetting | null;
 };
+
+// BORGO_VITALS and BORGO_VITALS_SAMPLE, refused at boot as the go front
+// refuses them, the sample whether or not the vitals are on. Off under borgo
+// export: a static host has nobody to post the reports to
+export function vitalsSetting(env: Record<string, string | undefined>): VitalsSetting | null {
+  let sample = 1;
+  const given = envText("BORGO_VITALS_SAMPLE", env.BORGO_VITALS_SAMPLE);
+  if (given !== undefined) {
+    sample = given.trim() === "" ? Number.NaN : Number(given);
+    if (!(Number.isFinite(sample) && sample > 0 && sample <= 1)) {
+      throw new Error(
+        `borgo: BORGO_VITALS_SAMPLE: invalid value ${JSON.stringify(given)} (want a number above 0 and at most 1, the share of page views that report: 0.1 for one in ten; unset is 1)`,
+      );
+    }
+  }
+  const on = envBool("BORGO_VITALS", env.BORGO_VITALS, "off") ?? false;
+  return on && env.BORGO_STATIC !== "1" ? { sample } : null;
+}
 
 // the header both processes put the boot key in, and the one the front
 // uses to hand over a session it has already verified
@@ -721,6 +748,7 @@ export function resolveSwitches(
     csrfCookieAttrs: `Path=/; SameSite=Lax${sessionSecure(env) ? "; Secure" : ""}`,
     reloading: reloadBanner(env),
     maxBody: envInt("BORGO_MAX_BODY", env.BORGO_MAX_BODY, `${MAX_BODY_BYTES} bytes`) ?? MAX_BODY_BYTES,
+    vitals: vitalsSetting(env),
     ...renderSwitches(env),
   };
 }
@@ -1320,6 +1348,9 @@ export type RenderPageOptions = {
   // the scripts a page needs before its entry has run, by url: one
   // <link rel="modulepreload"> each in its head (modulePreloads in build.ts)
   modulePreloads?: (route: Route) => readonly string[];
+  // BORGO_VITALS: the text of the vitals script (vitals.ts), written into
+  // every document's head under the render's nonce; absent when off
+  vitals?: string;
   // injectable for tests
   randomToken?: () => string;
   onError?: (value: unknown) => void;
@@ -1442,6 +1473,10 @@ export async function renderPage(
   // the entries of client/ are borgo's own markup, from the build's record:
   // past the redaction, and without a chunk the page's own preloads named
   injected += options.entryTags?.(route, nonceAttr, new Set(preloads)) ?? "";
+  // the vitals script, borgo's own as well, on every page - one that ships no
+  // javascript of its own too: what a visitor waits for is measured where
+  // nothing hydrates as much as where something does
+  if (options.vitals) injected += vitalsTag(options.vitals, nonceAttr);
   if (injected) {
     const [before, after] = head.title ? shell.headNoTitle : shell.head;
     start = fill(before) + injected + fill(after);

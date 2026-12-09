@@ -67,6 +67,65 @@ By design, props arrive as one JSON payload fetched in parallel with the chunk: 
 
 Every history entry gets a key; scroll positions are saved per entry in `sessionStorage`, so they survive a reload and a cross-document round trip. Back and forward restore the saved position, a new navigation goes to the top or to the `#fragment` target, and an action that redirects back to the page you were on leaves you exactly where you were.
 
+## View transitions
+
+A browser animates from one document to the next when the stylesheet asks for it with `@view-transition { navigation: auto; }`, and only then: between two documents. A client navigation loads no document - the runtime changes the page in place - so on its own that rule would animate the pages that ship no JavaScript and nothing else. From 1.4 an app can ask the runtime to put each client navigation inside [`document.startViewTransition`](https://developer.mozilla.org/docs/Web/API/Document/startViewTransition): the browser takes a picture of the page being left, the runtime renders the new page inside the transition's callback - with React's `flushSync`, so the page is in the document when the callback returns, already scrolled to where it will be read - and the browser animates from one picture to the other.
+
+It is asked for, never assumed: an app that says nothing navigates exactly as it did before 1.4. One line in the root layout turns it on for every page:
+
+```tsx
+import type { ReactNode } from "react";
+
+// pages/_layout.tsx
+export const viewTransition = true;
+
+export default function Root({ children }: { children: ReactNode }) {
+  return <div>{children}</div>;
+}
+```
+
+The same CSS drives both kinds, so one stylesheet animates a hydrated page and a zero-JS page alike:
+
+```css
+@view-transition {
+  navigation: auto;
+}
+
+/* the header stays put while the page under it changes */
+header {
+  view-transition-name: site-header;
+}
+
+/* a step back slides the other way */
+html:active-view-transition-type(back) {
+  &::view-transition-old(root) { animation-name: slide-to-right; }
+  &::view-transition-new(root) { animation-name: slide-from-left; }
+}
+```
+
+With transitions on and no CSS of the app's own, the browser's default runs: a cross-fade of the whole page, a quarter of a second long. `view-transition-name` on an element - a post's image on the list and on the post, given the same name - moves it from where it was to where it is.
+
+**What is a transition.** A link followed, `navigate()`, a step back or forward through history, and a form whose action answers with another page. Not a page shown again where it was - `revalidate()`, a link to the page on screen, a form that answers on its own page - since nothing moved, and a transition keeps the page from taking input while it runs. A navigation the runtime hands to the browser - another origin, a page with client entries or another content security policy, a page with `hydrate = false` - is a document load, and `@view-transition` is what animates it.
+
+**Which way it went.** In a browser that takes [types](https://developer.mozilla.org/docs/Web/API/ViewTransition/types), each transition carries one: `forward` for a link, `navigate()`, a form and a step forward through history, `back` for a step back, `replace` for `navigate(to, { replace: true })`. CSS reads it with `:active-view-transition-type()`, as above. A browser without types runs the same transition without one.
+
+**Who decides.** A navigation runs inside a transition when both the page left and the page arriving asked for one: each page's own `viewTransition` export, or, where it has none, the nearest of its layouts that has one - so `true` in `pages/_layout.tsx` asks for every page, and `true` in `pages/blog/_layout.tsx` for the blog alone. Without any, there is none. And none runs:
+
+- in a browser without `document.startViewTransition`, which renders the page as before;
+- for a visitor who asked for less motion, `prefers-reduced-motion: reduce`;
+- to or from a page that exports `viewTransition = false`, under a layout that said `true`:
+
+```tsx
+// pages/editor.tsx: a page whose canvas animates itself
+export const viewTransition = false;
+
+export default function Editor() {
+  return <canvas id="board" />;
+}
+```
+
+`viewTransition` is read in the browser, like `hydrate`; a value that is not `true` or `false` refuses the boot, naming the file. Two navigations close together are each rendered in order, and a slower one never renders over the one after it.
+
 ## Partial hydration
 
 A page may export `hydrate` (as a literal, so the build can read it without executing the page):

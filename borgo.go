@@ -830,6 +830,16 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	if metricsOn {
 		counters = newMetrics(startTime)
 	}
+	// on only with the counters on, which vitalsEnabled holds it to
+	vitalsOn, err := vitalsEnabled()
+	if err != nil {
+		return err
+	}
+	var vitals *vitalsBook
+	if vitalsOn && counters != nil {
+		vitals = newVitalsBook()
+		counters.vitals = vitals
+	}
 	relay, err := mountRelay(security)
 	if err != nil {
 		return err
@@ -862,6 +872,7 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 		ownCSP:      security != nil && security.ownCSP,
 		mirrors:     mirrors,
 		site:        site,
+		vitals:      vitals,
 	}, renderer, key, renderTimeout)
 	internal.Handler = internalHandler(key, app, api, pokes)
 	defer armStreamShutdown(public)()
@@ -1052,6 +1063,9 @@ func CheckEnv() error {
 		return err
 	}
 	if _, err := accessLogEnabled(); err != nil {
+		return err
+	}
+	if _, err := vitalsEnabled(); err != nil {
 		return err
 	}
 	if _, err := countryFromEnv(nil); err != nil {

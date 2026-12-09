@@ -1435,6 +1435,10 @@ describe("the scaffolded tree", () => {
     run(["app", NG]);
     const tsconfig = readFileSync(join(cwd, "app", "tsconfig.json"), "utf8");
     expect(tsconfig).toContain(".borgo/api-types.d.ts");
+    // 1.4: the routes href() is typed by, which the build writes
+    expect(tsconfig).toContain(".borgo/page-routes.d.ts");
+    // and kept, like the api's types, so a clone that was never built checks its links
+    expect(readFileSync(join(cwd, "app", ".gitignore"), "utf8").split(/\r?\n/)).toContain("!.borgo/page-routes.d.ts");
   });
 
   // allowJs puts every bundle the build wrote into the program, and a checkJs

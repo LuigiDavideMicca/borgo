@@ -92,7 +92,55 @@ export type ActionContext<P extends string | RouteParamValues = Record<string, s
 // links are the <link> elements that say what a page is to other pages:
 // its canonical address, the same page in another language, the next page
 // of a list. Not the ones that load something - see safeHeadLink.
-export type Head = { title?: string; meta?: Array<Record<string, string>>; links?: Array<Record<string, string>>; lang?: string };
+// jsonLd is structured data about the page - an Article, a BreadcrumbList,
+// an Organization - written as one <script type="application/ld+json"> per
+// object. See jsonLdTexts.
+export type Head = {
+  title?: string;
+  meta?: Array<Record<string, string>>;
+  links?: Array<Record<string, string>>;
+  lang?: string;
+  jsonLd?: JsonLd | readonly JsonLd[];
+};
+
+// one JSON-LD object: what schema.org describes, as plain JSON
+export type JsonLd = { [key: string]: unknown };
+
+// The text of each JSON-LD block of a head, ready to be the content of a
+// <script type="application/ld+json">, the one form both halves write. A
+// head is often built from data, so the text must not be able to end its
+// element: every <, > and & is written as its \u escape, which JSON reads as
+// the same character, so neither </script> nor <!-- can appear in it - the
+// second matters too, since a script's text that opens a comment is read by
+// the browser's double-escaped rules and the go front then cannot vouch for
+// the page at the edge. An entry that is not an object, or that JSON cannot
+// write (a cycle, a bigint), is dropped, here and in the browser alike,
+// rather than failing the page.
+export function jsonLdTexts(head: Head): string[] {
+  const given = head.jsonLd;
+  if (given === undefined || given === null) return [];
+  const list: readonly unknown[] = Array.isArray(given) ? given : [given];
+  const texts: string[] = [];
+  for (const one of list) {
+    if (!one || typeof one !== "object" || Array.isArray(one)) continue;
+    let text: string | undefined;
+    try {
+      text = JSON.stringify(one);
+    } catch {
+      continue;
+    }
+    if (typeof text !== "string") continue;
+    texts.push(
+      text
+        .replaceAll("<", "\\u003c")
+        .replaceAll(">", "\\u003e")
+        .replaceAll("&", "\\u0026")
+        .replaceAll("\u2028", "\\u2028")
+        .replaceAll("\u2029", "\\u2029"),
+    );
+  }
+  return texts;
+}
 
 // what a lang attribute may hold: a language tag, and nothing that could
 // close the attribute it is written into
@@ -164,6 +212,11 @@ export type PageModule = {
   // the entries of client/ this page's document loads, by name: "widgets"
   // for client/widgets.ts. Provisional (1.4)
   scripts?: readonly string[];
+  // true: a client navigation between this page and another that says true
+  // runs inside a view transition; false opts it out under a layout that
+  // says true. Absent, the nearest layout that says decides, and without
+  // one there is none (1.4)
+  viewTransition?: boolean;
 };
 
 // a layout is a frame around the pages below it, and a frame is often data:
@@ -178,6 +231,9 @@ export type LayoutModule = {
   csp?: Csp;
   // the entries of client/ every page under this layout loads. Provisional (1.4)
   scripts?: readonly string[];
+  // the view transitions of every page under it that does not say (1.4):
+  // pages/_layout.tsx's true turns them on for the whole app
+  viewTransition?: boolean;
 };
 
 // the props of a layout whose loader is L:
