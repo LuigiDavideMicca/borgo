@@ -47,6 +47,11 @@ const goFiles = readdirSync(repoRoot)
 // templates it writes, the repo's own tooling
 const runtime = [
   ...goFiles,
+  // the packages of the go module beside the root one: storage.FromEnv reads
+  // its variables there, and a page that names them names something read
+  ...["storage", "cron", "jobs", "migrate", "oidc", "limitpg", "imagecodec", "borgotest", "cmd", "internal"].flatMap((dir) =>
+    walk(join(repoRoot, dir), (f) => f.endsWith(".go") && !f.endsWith("_test.go")),
+  ),
   ...walk(join(repoRoot, "packages/borgo/src"), code),
   ...walk(join(repoRoot, "packages/create-borgo/src"), code),
   ...walk(join(repoRoot, "packages/create-borgo/templates"), code),
