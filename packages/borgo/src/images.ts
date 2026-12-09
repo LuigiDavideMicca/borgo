@@ -175,9 +175,16 @@ export function runtimeSourceRefusal(src: string): string | null {
   if (src.startsWith("store:")) {
     const key = src.slice("store:".length);
     const segment = /^(?!\.)[A-Za-z0-9._-]{1,255}(?<!\.)$/;
-    return key.length > 0 && key.length <= 1024 && key.split("/").every((s) => segment.test(s))
+    // storage.ValidKey, rule for rule: a key taken here and refused there is
+    // a picture in the page that answers 400
+    const device = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/;
+    const segments = key.split("/");
+    return key.length > 0 &&
+      key.length <= 1024 &&
+      segments.length <= 16 &&
+      segments.every((s) => segment.test(s) && !device.test(s.toLowerCase().split(".")[0]!))
       ? null
-      : "is not a key a store reads: segments of letters, digits, '.', '_' and '-' separated by /, none beginning or ending with a dot";
+      : "is not a key a store reads: at most 16 segments of letters, digits, '.', '_' and '-' separated by /, none beginning or ending with a dot, none a name Windows keeps for a device";
   }
   const rel = src.startsWith("/") ? src.slice(1) : src.startsWith("images/") ? src.slice("images/".length) : null;
   if (rel === null) {
