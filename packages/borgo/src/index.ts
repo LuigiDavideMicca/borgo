@@ -7,6 +7,7 @@ export type {
   Head,
   HeadContext,
   HydrateMode,
+  JsonLd,
   LayoutModule,
   LayoutProps,
   LoaderContext,
@@ -75,6 +76,12 @@ export type { Env, EnvSchema, EnvSpec, EnvType } from "./env";
 
 // filled in by the generated .borgo/api-types.d.ts through declaration merging
 export interface ApiRoutes {}
+
+// every page's address pattern, "/blog/[slug]" -> true: filled in by the
+// generated .borgo/page-routes.d.ts through declaration merging, for href()
+export interface PageRoutes {}
+export { href } from "./href";
+export type { HrefArgs, HrefOptions, HrefParams, PageRoute } from "./href";
 
 // content.ts's collections, name -> the data of an entry: filled in by the app
 // through declaration merging, beside defineContent -

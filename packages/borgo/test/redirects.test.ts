@@ -454,7 +454,7 @@ describe("redirects.ts with hosts and a trailing slash", () => {
     expect(manifest).toContain(`export const hosts: unknown = {"redirects":[{"from":"www.example.com","to":"https://example.com","status":308}]};`);
     expect(manifest).toContain(`export const trailingSlash: unknown = "always";`);
     expect(manifest).not.toContain("export const redirects");
-    expect(await Bun.file(join(dir, ".borgo/client.tsx")).text()).toContain("notFound, trailingSlash: true });");
+    expect(await Bun.file(join(dir, ".borgo/client.tsx")).text()).toContain("notFound, flushSync, trailingSlash: true });");
     // and the go front reads them at boot, before the render service says anything
     expect(JSON.parse(await Bun.file(join(dir, ".borgo/site.json")).text())).toEqual({
       hosts: { redirects: [{ from: "www.example.com", to: "https://example.com", status: 308 }] },

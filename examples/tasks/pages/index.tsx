@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { CsrfField, apiFetch, redirect, type ActionContext, type LoaderContext } from "borgo-framework";
+import { CsrfField, apiFetch, href, redirect, type ActionContext, type LoaderContext } from "borgo-framework";
 import { env } from "@/env";
 import type { Task } from "@/.borgo/api-types";
 
@@ -83,7 +83,7 @@ export default function Home({
       <ul>
         {tasks.map((t) => (
           <li key={t.ID}>
-            <a href={`/tasks/${t.ID}`}>{t.title}</a>
+            <a href={href("/tasks/[id]", { id: t.ID })}>{t.title}</a>
             <button onClick={() => remove(t.ID)}>✕</button>
           </li>
         ))}

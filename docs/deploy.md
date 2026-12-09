@@ -406,6 +406,56 @@ BORGO_METRICS_TOKEN="$(openssl rand -hex 32)"
 
 With a token set, `/metrics` answers a request carrying `Authorization: Bearer <token>` — Prometheus's `authorization` block with `credentials` sends exactly that — and answers `404` to every other, wherever it came from.
 
+### Web Vitals from real visitors
+
+What the server measures is how long it took to answer. What a visitor waits for is what their browser did with the answer: when the largest thing on the page was painted, how far the page jumped while it loaded, how long a tap took to show. `BORGO_VITALS=1` measures those in the browsers of the people using the site, and writes them on `/metrics` beside the rest:
+
+```bash
+BORGO_METRICS=1
+BORGO_VITALS=1
+# optional: one page view in ten reports; unset, every one
+BORGO_VITALS_SAMPLE=0.1
+```
+
+The render service writes a script of under 2 kB into the head of every document - a page that hydrates and a page that ships no JavaScript alike - under the document's [nonce](security.md#content-security-policy). It measures the five metrics [web.dev](https://web.dev/articles/vitals) defines, the way the `web-vitals` library does and without it:
+
+| Metric | What it is | Good up to | Poor past |
+| --- | --- | --- | --- |
+| LCP | when the largest image or text block was painted, until the visitor first pressed a key or a pointer | 2.5 s | 4 s |
+| INP | how long the slowest interaction took to paint, near the 98th percentile: one interaction in fifty is left out as an outlier | 200 ms | 500 ms |
+| CLS | how far the page moved under the visitor, the largest burst of layout shifts not caused by their own input | 0.1 | 0.25 |
+| FCP | when anything was first painted | 1.8 s | 3 s |
+| TTFB | when the first byte of the document arrived | 0.8 s | 1.8 s |
+
+A prerendered page is measured from the moment it was shown. When the page is first hidden - the tab switched, the browser closed, another page loaded in its place - the script posts what it has, once, to `POST /_vitals` on the page's own origin: a `fetch` with `keepalive`, which outlives the page, and with `credentials: "omit"`, so no cookie goes with it. It sends the path the page was loaded at, the numbers, and the device: `mobile` where the main pointer is coarse and cannot hover - a phone, a tablet - and `desktop` otherwise, read from the screen and never from the user agent. A page view the sample leaves out runs nothing past the toss of a coin.
+
+The front answers `/_vitals` itself, as it answers `/metrics`: ahead of the pages, of `api/middleware.go` and of the hosts `redirects.ts` moves. It takes a report of at most 1 KiB, `204` with nothing in it, and refuses with a `4xx` what is not one: another method (`405`), a request a browser says came from another site, `Sec-Fetch-Site` other than `same-origin` (`403`), a larger body (`413`), more than 30 reports in a minute from one client (`429` with `Retry-After`; an IPv6 address counted by its `/64`), and a body that is not a path and numbers within reason - a time is at most two minutes, a CLS at most 100 - (`400`). Each report is filed under the route pattern of the page its path is, the label the request series use, `route="/blog/:slug"`, or `other` for an address no page answers; after 100 patterns the rest fold into `other` too, as the request series do. The path itself is never written down.
+
+On `/metrics`, one histogram per metric, by `route` and `device`, times in seconds. In an app with [`sites.ts`](sites.md) each series has a `site` label as well, the id of the site the report's request was for, decided from its `Host` as every request's is: a site's pages are measured apart from another's, and the ids are the table's, so the label is as bounded as `sites.ts`. Without `sites.ts` there is no `site` label, and the series are the ones above.
+
+- `borgo_web_vitals_lcp_seconds`, `borgo_web_vitals_inp_seconds`, `borgo_web_vitals_fcp_seconds`, `borgo_web_vitals_ttfb_seconds`, and `borgo_web_vitals_cls`, which has no unit
+- `borgo_web_vitals_reports_total` — counter: reports taken
+- `borgo_web_vitals_refused_total{reason}` — counter: reports refused, as `method`, `cross_site`, `too_large`, `rate_limited` or `malformed`
+
+The buckets hold both thresholds of each metric, so the share of good page views is one bucket over the count, exactly, and the 75th percentile web.dev rates a site by is a `histogram_quantile` away:
+
+```promql
+# the share of page views with a good LCP, per route, phones only
+sum by (route) (rate(borgo_web_vitals_lcp_seconds_bucket{le="2.5",device="mobile"}[1d]))
+  / sum by (route) (rate(borgo_web_vitals_lcp_seconds_count{device="mobile"}[1d]))
+
+# the 75th percentile of INP, per route
+histogram_quantile(0.75, sum by (route, le) (rate(borgo_web_vitals_inp_seconds_bucket[1d])))
+```
+
+A page with no interaction reports no INP, and a browser that cannot measure a metric - one without the Largest Contentful Paint or the Event Timing API - reports none of it rather than a zero, so each histogram counts the page views that measured it. Sampling cuts the counts, not the shape: with `BORGO_VITALS_SAMPLE=0.1` the counts are a tenth of the page views and the shares are the same.
+
+**Nothing personal is kept.** No cookie is sent or set, no user agent is read, and the address of the visitor is not stored: the rate limit counts by a hash of it under a key made at each boot and never written anywhere, for one minute. A report is a path, a device class and five numbers, and the path becomes a route pattern before anything is counted. It cannot tell you which visitor had the slow page - only that some did, where, and on what kind of device.
+
+**Where it works.** Under the default policy and one of your own: the script is inline and carries the document's nonce, and the report goes to the page's own origin, which `connect-src 'self'` allows. In a copy [a CDN keeps](cdn.md#the-csp-of-a-page-a-cdn-keeps), the script's text holds no nonce and never changes, so it is allowed by its hash as borgo's other inline scripts are; and `/_vitals` is the front's own, never cached, `Cache-Control: no-store`. Through a [mirror](mirror.md) a report goes on to the origin, which counts it. A cached page is kept with the script it was rendered with: `BORGO_VITALS` and `BORGO_VITALS_SAMPLE` are part of the key the copies on disk are kept under, so turning it on renders the pages again. `borgo export` writes no script, since a static host has nobody at `/_vitals` to take the reports; measure an exported site where it is served from.
+
+`BORGO_VITALS=1` without `BORGO_METRICS=1` refuses the boot - the numbers would be counted for nobody - and so does a `BORGO_VITALS_SAMPLE` that is not a number above 0 and at most 1. Off, `/_vitals` is an address like any other, and a page there answers as before.
+
 ### Request ids and logs
 
 Every request on the public port has an id. It is on the response as `X-Request-Id`, on the request as your handler and the render service see it, and in Go as `borgo.RequestID(r)`. A proxy borgo believes may name the request itself: an inbound `X-Request-Id` from a peer in `BORGO_TRUSTED_PROXIES` is kept, if it is at most 128 characters of letters, digits, `-`, `_`, `.` and `:`, so the id in borgo's log is the one in the proxy's. From anybody else it is replaced — a caller who can choose the id can write another request's name into your log.
@@ -432,7 +482,7 @@ Two switches, both off unless set:
 
 - **`BORGO_ACCESS_LOG=1`** writes one record per request when it ends: `request_id`, `trace_id` (since 1.4, [below](#traces-and-server-timing)), `method`, `path`, `route` (the pattern the metrics use), `kind` (what the request was, below), `status`, `bytes`, `duration_ms` and `client` (what `borgo.ClientIP` reads), `country` (what [`borgo.Country`](middleware-and-authorization.md#the-visitors-country) decided, when `BORGO_COUNTRY_HEADER` or `BORGO_GEOIP_DB` is set), and for an answer of [`redirects.ts`](pages-and-routing.md#redirects) `redirect`, the `to` of the entry as the file writes it. Never the query, and the path as the app's routes name it, so that a token in either stays out of the log: a request for `/invite/8f3a…` is written `/invite/[token]`, one for `/api/files/42` is written `/api/files/[id]`, whatever answered it — the page, a `405`, a redirect to the canonical spelling, a refusal of `api/middleware.go`. A file of `public/` is written as it was asked for. An address no route names keeps its first segment only, `/wp-admin/[...]`, because the rest is something a client typed and nothing the app gave out; while the render service has not yet handed the front its table of pages, an address outside `/api` is written `/[...]`.
 
-  `kind` is one of eleven names, decided by the shape of the request and by what answered it, never by anything personal:
+  `kind` is one of twelve names, decided by the shape of the request and by what answered it, never by anything personal:
 
   | `kind` | the request |
   |---|---|
@@ -446,6 +496,7 @@ Two switches, both off unless set:
   | `asset` | a file of `public/` or of the build |
   | `redirect` | an answer of `redirects.ts`, or the redirect to a page's one spelling |
   | `monitor` | `/healthz`, `/readyz`, `/metrics` |
+  | `vitals` | a report of [web vitals](#web-vitals-from-real-visitors), `/_vitals`, with `BORGO_VITALS` on; new in 1.4 |
   | `other` | anything else: an address refused before it was routed, a name the two processes keep between themselves |
 
   A page view is a `document` answered `200` or `304`, or a `view` answered `204`; [counting visits](recipes.md#counting-visits-without-following-anyone) says exactly what that leaves out. The kind of a request for a page - the first five - is decided before the app's middleware runs, so a refusal of it - a redirect to `/login` - keeps the kind of what was refused, and the `status` says it was refused.

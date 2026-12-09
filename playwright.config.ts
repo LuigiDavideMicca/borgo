@@ -39,7 +39,7 @@ export default defineConfig({
     {
       name: "app",
       dependencies: ["served-app"],
-      testIgnore: /fastrefresh|export|clear-all|isr|i18n-never|i18n-detect|sites|site-template/,
+      testIgnore: /fastrefresh|export|clear-all|isr|i18n-never|i18n-detect|sites|site-template|client-polish\.e2e\.ts$/,
       use: { baseURL: appURL },
     },
     // an app of its own, built from e2e/fixtures/i18n-never and served on
@@ -60,6 +60,12 @@ export default defineConfig({
     {
       name: "i18n-detect",
       testMatch: /i18n-detect\.e2e\.ts$/,
+    },
+    // e2e/fixtures/client-polish, an app of its own: jsonLd, href, view
+    // transitions and BORGO_VITALS, on a server of its own with the vitals on
+    {
+      name: "client-polish",
+      testMatch: /client-polish.e2e.ts$/,
     },
     // clear-all wipes the shared task list, so it waits for the parallel
     // app specs instead of racing their fixtures

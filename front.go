@@ -288,6 +288,9 @@ type frontOptions struct {
 	mirrors []mirrorTarget
 	// BORGO_SERVER_TIMING
 	timing bool
+	// BORGO_VITALS: the reports of visitors' browsers, answered on /_vitals;
+	// nil leaves the address to the pages
+	vitals *vitalsBook
 }
 
 // front is the public handler: the api and the files in-process, the rest
@@ -307,8 +310,10 @@ type front struct {
 	// /readyz: the status a load balancer reads, in ready.go
 	ready   http.Handler
 	metrics http.Handler
-	dev     bool
-	csrf    bool
+	// POST /_vitals, in vitals.go; nil when BORGO_VITALS is off
+	vitals http.Handler
+	dev    bool
+	csrf   bool
 	// serveGuarded behind the app's middleware
 	guarded http.Handler
 	// the proxies whose X-Forwarded-Proto is believed, for the cache key
@@ -397,6 +402,15 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// site answers under is answered here and goes no further
 	r, ok := f.serveSite(w, r)
 	if !ok {
+		return
+	}
+	// the reports of the vitals script, the front's own like /metrics: no
+	// middleware of the app reads them and no page answers there. After the
+	// site is decided, so a report is filed under the site of its page, and a
+	// name no site answers under is refused as every request of it is
+	if cleaned == vitalsPath && f.vitals != nil {
+		setKind(r, kindVitals)
+		f.vitals.ServeHTTP(w, r)
 		return
 	}
 	switch {
@@ -758,6 +772,17 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 		ErrorHandler:  renderUnavailable,
 	}
 	f := &front{api: api, ws: opts.ws, devCh: opts.devCh, assets: opts.assets, isr: opts.isr, policies: policies, proxy: proxy, health: health, ready: readyz(probe.reachability), metrics: metricsEndpoint, dev: opts.dev, csrf: opts.csrf, trusted: opts.trusted, app: opts.app, cdn: opts.cdn, assetOrigin: opts.assetOrigin, ownCSP: opts.ownCSP, site: opts.site}
+	if opts.vitals != nil {
+		// a report is filed under the pattern of the page its path is, the
+		// label the counters of requests use, so the two series join on it:
+		// never the path, which may hold a token
+		f.vitals = vitalsHandler(opts.vitals, opts.trusted, func(r *http.Request, p string) (string, string) {
+			if route := policies.resolve(p); route.found {
+				return route.pattern, Site(r)
+			}
+			return "other", Site(r)
+		})
+	}
 	self = f
 	// api/middleware.go in front of everything the front does not answer
 	// itself; middleware.go says why each position is where it is
