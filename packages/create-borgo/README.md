@@ -49,7 +49,7 @@ bunx create-borgo@latest my-app --template full --tailwind --linter biome
 bunx create-borgo@latest ci-app --yes --no-git --no-docker
 ```
 
-The `site` template gets a `.env` too, with `BORGO_ORIGIN=http://localhost:3000`: the address its sitemap, feed and cards are written under in development; `.env.example` says what the server sets instead.
+The `base`, `full` and `site` templates get `BORGO_ORIGIN=http://localhost:3000` in `.env`: the address every page's canonical link and a shared link's preview are written under in development - and, in `site`, the sitemap, the feed and the cards. The server sets its own, in its environment; no file of the app has an address to edit before a deploy.
 
 The `full` template also gets a `.env` with a fresh `SESSION_SECRET` (48 CSPRNG bytes, generated per scaffold; `.env` is gitignored and dockerignored in every template): `bun run` loads it and borgo hands it to the Go binary, so sessions work out of the box and no key ever sits in the source. Keep it out of the repository; `borgo deploy init systemd` reads it from the same file.
 

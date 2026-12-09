@@ -1,8 +1,8 @@
-import { CsrfField, type ActionContext, type Head, type LoaderContext } from "borgo-framework";
+import { CsrfField, type ActionContext, type Head, type HeadContext, type LoaderContext } from "borgo-framework";
 import { pageHead } from "@/lib/head";
 
-export const head = (props: Record<string, unknown>): Head =>
-  pageHead(`${props.message ?? "Hello"} · {{name}}`, `/hello/${encodeURIComponent(String(props.name ?? ""))}`);
+export const head = (props: Record<string, unknown>, context: HeadContext): Head =>
+  pageHead(`${props.message ?? "Hello"} · {{name}}`, `/hello/${encodeURIComponent(String(props.name ?? ""))}`)(props, context);
 
 export async function loader({ params, api }: LoaderContext) {
   const { message } = await api("GET /api/hello/{name}", { params: { name: params.name } });

@@ -19,6 +19,8 @@ bun run dev
 
 Open http://localhost:3000.
 
+`create-borgo` wrote `BORGO_ORIGIN=http://localhost:3000` into `.env`, beside the key below: the address people reach this app at, a scheme and a host. Every page's canonical link and a shared link's preview are written under it. Nothing to edit in the code for a deploy: the server sets its own, `BORGO_ORIGIN=https://your-domain`, in its environment, and `borgo start` says so when the one it was given is plain http or names this machine. Without it the pages still render, with no canonical link, which `bunx borgo check` reports.
+
 This template signs session cookies, so it needs `SESSION_SECRET`: without one the api boots and then answers 500 to every login and register, and a key under 32 bytes is refused at startup. `create-borgo` generated a random one into `.env` when it scaffolded this app — nothing to fill in, and nothing to commit: `.env` is gitignored, and it is the one file worth copying to the server by hand, whichever way you deploy. Replacing the key invalidates every session it signed, so everyone logged in is logged out; regenerate it on purpose with `openssl rand -base64 48`.
 
 If you are developing against a local borgo checkout, uncomment the `replace` directive in `go.mod` and point it at the checkout; drop it again once you depend on the published module.
@@ -40,7 +42,7 @@ The `borgo` CLI also has `deploy init <caddy|nginx|systemd|compose>` (write the 
 
 `docker compose up -d` builds the multi-stage `Dockerfile` (small `oven/bun:slim` runtime, static Go binary) and serves the app on port 3000.
 
-The compose file reads `SESSION_SECRET` from the `.env` described under [Setup](#setup) and declares the variable *required*, so a missing key stops `docker compose up` with a message instead of producing an app whose every login answers 500. Serving over https? Uncomment `SESSION_SECURE: "1"` so the session and CSRF cookies carry `Secure`.
+The compose file reads `SESSION_SECRET` from the `.env` described under [Setup](#setup) and declares the variable *required*, so a missing key stops `docker compose up` with a message instead of producing an app whose every login answers 500. It asks for `BORGO_ORIGIN` the same way: on the server the `.env` beside it says `BORGO_ORIGIN=https://your-domain`, the address every canonical link is written under. Serving over https? Uncomment `SESSION_SECURE: "1"` so the session and CSRF cookies carry `Secure`.
 
 `docker-compose.yml` keeps the database on a volume at `/data` (`DB_PATH=/data/app.db`), so it survives a new image.
 
@@ -52,8 +54,9 @@ The compose file reads `SESSION_SECRET` from the `.env` described under [Setup](
 - `api/middleware.go` — the Go middleware, in front of the paths its `Matcher` names: api routes and pages alike, before the page cache. This one forwards the signed-in username to the pages; a guard that refuses, a rate limit, a header on every response all belong here. borgogen finds it by name and wires it.
 - `middleware.ts` — the page middleware: it guards `/account` with a redirect to `/login` before the loader, the props of a client navigation and the form action run, and reads what `api/middleware.go` forwarded as `locals`. A matcher here may not name `/api`. The [middleware guide](https://github.com/LuigiDavideMicca/borgo/blob/main/docs/middleware-and-authorization.md) says which rule goes where.
 - `ws-events.d.ts` — declares the payload of an event the *browser* publishes. Events Go pushes are generated from the `borgo.Push` calls; one going the other way has no Go source to read, so it is declared by hand here and typed just as strictly.
-- `env.ts` — the app's typed environment. `SESSION_SECRET` mirrors the go half's rule (set but shorter than 32 characters refuses the boot); `BORGO_PUBLIC_APP_NAME` is a client variable, allowlisted into the bundle by its prefix and read by the layout's brand. Add your own variables here and every read is typed and validated before the server binds.
-- `lib/head.ts` — the head of every page: its title, its canonical address and a shared link's preview (`public/preview.png`), under `ORIGIN`, a constant there. Set it to the app's own address before the first deploy; `bunx borgo check --strict` passes on the app as it is made.
+- `env.ts` — the app's typed environment. `SESSION_SECRET` mirrors the go half's rule (set but shorter than 32 characters refuses the boot); `BORGO_PUBLIC_APP_NAME` is a client variable, allowlisted into the bundle by its prefix and read by the layout's brand. Add your own variables here and every read is typed and validated before the server binds.
+
+- `lib/head.ts` — the head of every page: its title, its canonical address and a shared link's preview (`public/preview.png`), both written under `BORGO_ORIGIN`, which borgo hands to every head as `origin` — the address set where the app runs, never the `Host` a request carried. `bunx borgo check --strict` passes on the app as it is made.
 - `main.go` — imports `api`, answers `migrate status` and `migrate up` with `db.Command`, and calls `borgo.Serve()`.
 - `index.html` — HTML shell. `style.scss` — global styles. `public/` — served as-is, which is where `logo.svg` comes from.
 

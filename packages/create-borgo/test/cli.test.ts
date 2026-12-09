@@ -189,7 +189,18 @@ describe("template selection", () => {
     test(`${template} writes every page's canonical address and a link's preview`, () => {
       expect(run(["app", "--template", template, NG]).code).toBe(0);
       const app = join(cwd, "app");
-      expect(readFileSync(join(app, "lib", "head.ts"), "utf8")).toContain('rel: "canonical"');
+      const head = readFileSync(join(app, "lib", "head.ts"), "utf8");
+      expect(head).toContain('rel: "canonical"');
+      // under the origin borgo hands the head, which is BORGO_ORIGIN where the
+      // app runs: no address in the source to remember to edit before a
+      // deploy, and nothing of a request read for one
+      expect(head).toContain("{ origin }: HeadContext");
+      const code = head.split(/\r?\n/).filter((line) => !line.trimStart().startsWith("//")).join("\n");
+      expect(code).not.toMatch(/https?:\/\//);
+      expect(code).not.toMatch(/request|process\.env|location\./);
+      expect(readFileSync(join(app, ".env"), "utf8")).toContain("BORGO_ORIGIN=http://localhost:3000\n");
+      expect(readFileSync(join(app, ".gitignore"), "utf8").split(/\r?\n/)).toContain(".env");
+      expect(readFileSync(join(app, "docker-compose.yml"), "utf8")).toContain('BORGO_ORIGIN: "${BORGO_ORIGIN:?');
       expect(readFileSync(join(app, "pages", "index.tsx"), "utf8")).toMatch(/pageHead\("[^"]*app", "\/"/);
       const png = readFileSync(join(app, "public", "preview.png"));
       expect(png.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
