@@ -18,6 +18,7 @@ A borgo instance is the pair `borgo start` supervises, the Go front and its rend
 | `borgo.Uploads` | a directory on local disk | a file is on the instance that saved it — [uploads](#uploads) |
 | A map in your own code: a revocation cutoff, a rate limiter | memory | per instance, like borgo's own |
 | Background jobs, package `jobs` | the `borgo_jobs` table | shared: each job is run by one instance — [background jobs](#background-jobs) |
+| Scheduled jobs, `borgo.Cron` | memory, or the `borgo_cron` table with a store | without a store every instance runs every time; with one, each time is run by one instance — [scheduled jobs](cron.md#one-run-across-every-instance) |
 | The database | wherever it is | shared, which is why it is the usual answer to the rows above |
 
 The caps a process puts on itself — `BORGO_MAX_SOCKETS`, `BORGO_MAX_STREAMS`, `BORGO_MAX_INFLIGHT`, `BORGO_HASH_SLOTS` — are per instance too, and that is what they are for: each bounds what one process holds.
@@ -156,7 +157,7 @@ What an app does depends on what the limit is for. One that protects a resource 
 
 ## Background jobs
 
-A [job](jobs.md) is a row of the database every instance shares, claimed with `FOR UPDATE SKIP LOCKED`: each instance that starts its queue takes a share, and no two take the same job. `Concurrency` is per instance. A job written by one instance is seen by the others at their next look, a second away by default; `Wake` is the writer's own. During a rolling deploy, an instance that stops gives back what it could not finish within the grace, and a new instance takes it, so a kind's `Run` should be one both builds can run, or the kind renamed when what it does changes.
+A [job](jobs.md) is a row of the database every instance shares, claimed with `FOR UPDATE SKIP LOCKED` on Postgres - on SQLite, the instances are the processes of the one machine that holds the file: each instance that starts its queue takes a share, and no two take the same job. `Concurrency` is per instance. A job written by one instance is seen by the others at their next look, a second away by default; `Wake` is the writer's own. During a rolling deploy, an instance that stops gives back what it could not finish within the grace, and a new instance takes it, so a kind's `Run` should be one both builds can run, or the kind renamed when what it does changes.
 
 ## Rolling deploys
 

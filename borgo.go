@@ -653,6 +653,13 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 	// armed before anything can connect, dropped however this run ends
 	defer armStreamShutdown(srv)()
 	printStartup(patterns, port)
+	// the jobs of borgo.Cron, once the port is bound: a run that refused
+	// to start ran none of them
+	if err := startCrons(); err != nil {
+		ln.Close()
+		return err
+	}
+	defer servingEnded()
 
 	parentExited, stopWatchingParent := watchParent(parentPID)
 	defer stopWatchingParent()
@@ -871,6 +878,12 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	defer armStreamShutdown(public)()
 	defer armStreamShutdown(internal)()
 	printFrontStartup(patterns, publicPort, internal.Addr, renderer)
+	if err := startCrons(); err != nil {
+		publicLn.Close()
+		internalLn.Close()
+		return err
+	}
+	defer servingEnded()
 
 	parentExited, stopWatchingParent := watchParent(parentPID)
 	defer stopWatchingParent()

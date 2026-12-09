@@ -18,7 +18,7 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 ## 1.4
 
-A minor under the [stability policy](api-stability.md). What it adds is provisional and changes nothing for an app that does not use it; what an upgrade can notice is below: first what any app can see, then the files and exports borgo reads from 1.4 on, then what a deployment turns on.
+A minor under the [stability policy](api-stability.md). What it adds is provisional and changes nothing for an app that does not use it - but for scheduled jobs and package `migrate`, which are stable from their first release, and package `jobs`, promoted to stable; what an upgrade can notice is below: first what any app can see, then the files and exports borgo reads from 1.4 on, then what a deployment turns on.
 
 ### An island inside a component is found on every page that draws it
 
@@ -189,6 +189,29 @@ What to check: nothing, to keep navigating as before. The generated `.borgo/clie
 1.4 adds [`BORGO_VITALS`](deploy.md#web-vitals-from-real-visitors) and `BORGO_VITALS_SAMPLE`: with them on, every document carries a script of under 2 kB that measures LCP, INP, CLS, FCP and TTFB in the visitor's browser and posts them once to `POST /_vitals`, and `/metrics` writes them as histograms by route pattern and device, and by site in an app with `sites.ts`. A deployment that sets neither answers as it did: no script, and `/_vitals` is an address like any other. One that sets `BORGO_VITALS_SAMPLE` alone to a value that is not a share - above 0, at most 1 - is refused at boot.
 
 What to check: `BORGO_METRICS=1` beside it, which it needs; a page of the app's own at `/_vitals`, which the front now answers first; a policy of your own in `BORGO_CSP` that names no `{nonce}` in `script-src`, under which the inline script is blocked and reports nothing. Turning it on renders the cached pages once more, as the copies on disk are kept per setting. A dashboard that counts the access log's `kind` meets a twelfth name, `vitals`.
+
+### Package jobs is stable, and runs on SQLite
+
+[Package `jobs`](jobs.md) is promoted from provisional to stable: its API and the shape of `borgo_jobs` change only in a major from now on. A queue on Postgres works as it did; nothing to change. What is new:
+
+- **`Queue.Backend`**, `jobs.Postgres` by default or [`jobs.SQLite`](jobs.md#on-sqlite), with its table `jobs.SchemaSQLite` and `jobs.ParseBackend` to read the choice from configuration. `Start` on SQLite refuses a database opened with no busy timeout.
+- **`Kind.Visibility`**, the visibility timeout: how long a claimed job is held before a sweep may take it back. Unset it is what 1.3 held a job for, the `Timeout` and thirty seconds. `Register` panics on one no longer than the `Timeout`, which only a kind that sets it can meet.
+
+What to check: an app on SQLite that ran its own table and goroutine because `jobs` was Postgres's can move onto the queue; nothing makes it.
+
+### borgo.Cron runs work on a schedule
+
+1.4 adds [scheduled jobs](cron.md), stable: `borgo.Cron(spec, name, run)` and package `cron`. A job registered runs in the process that serves, from when the port is bound to the shutdown, which gives a run the same `BORGO_SHUTDOWN_TIMEOUT` as the requests; with a store - a `borgo_cron` table, `cron.SchemaPostgres` or `cron.SchemaSQLite`, in a migration of yours - each time runs in one instance only. An app that registers none starts nothing, and `/metrics` is as it was.
+
+What to check: an app that ran a ticker goroutine for the same work can drop it; the times are UTC unless the job names a zone, where a `time.Ticker` counted from the boot. A deployment that alerts on `/metrics` gets six `borgo_cron_*` series per job.
+
+### Package migrate, and borgo migrate
+
+1.4 adds [package `migrate`](migrate.md), stable: the runner the `full` template copies into an app, as a package, for Postgres and SQLite, with an advisory lock on Postgres, checksums, and files that build an index `CONCURRENTLY` run outside a transaction. And `borgo migrate status` and `borgo migrate up [--dry-run]`, which build the app and run it with `migrate` and the arguments: they do something only in an app whose `main` hands those to `migrate.Command`.
+
+The `full` template uses it: a new app's `db/db.go` calls `migrate`, and its `main` answers `migrate status` and `migrate up`; `db/migrate.go` and its test are gone.
+
+What to check: nothing, unless you move onto it. An app made from the `full` template before 1.4 moves by replacing its `db.Migrate` call with `migrate.Up(ctx, db, dir, migrate.SQLite)` and deleting `db/migrate.go`; the table it kept is read as it is. An app with a runner of its own that kept no checksum - piazza's - has a `checksum` column added to its table by the first `Up`, filled from the files as they are then: [from an older runner](migrate.md#from-an-older-runner).
 
 ### Templates
 
