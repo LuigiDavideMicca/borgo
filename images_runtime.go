@@ -567,6 +567,11 @@ func (ri *runtimeImages) openSource(ctx context.Context, req imageRequest) (imag
 	if err != nil || !info.Mode().IsRegular() {
 		return imageSource{}, storage.ErrNotFound
 	}
+	// under the name it has on disk and no other: a disk that folds case
+	// answers harbour.jpg with Harbour.JPG, a second address of the picture
+	if !spelledOnDisk(root, req.name) {
+		return imageSource{}, storage.ErrNotFound
+	}
 	if info.Size() > maxImageSourceBytes {
 		return imageSource{}, errImageSourceTooBig
 	}
@@ -866,4 +871,45 @@ func (c *imageCache) forget(tag string) {
 		}
 	}
 	os.RemoveAll(filepath.Join(c.dir, tag))
+}
+
+// spelledOnDisk is whether the file root holds at name is spelled as name
+// is. Always, on a disk that keeps case apart; on one that folds it the
+// names of each folder on the way are read and compared. Measured on the
+// name itself: the same name in the other case is the same file, or is not.
+func spelledOnDisk(root *os.Root, name string) bool {
+	swapped := []byte(name)
+	for i, c := range swapped {
+		switch {
+		case 'a' <= c && c <= 'z':
+			swapped[i] = c - 'a' + 'A'
+		case 'A' <= c && c <= 'Z':
+			swapped[i] = c - 'A' + 'a'
+		}
+	}
+	if string(swapped) == name {
+		return true
+	}
+	at, err := root.Lstat(name)
+	if err != nil {
+		return true
+	}
+	other, err := root.Lstat(string(swapped))
+	if err != nil || !os.SameFile(at, other) {
+		return true
+	}
+	parent := "."
+	for _, segment := range strings.Split(name, "/") {
+		dir, err := root.Open(parent)
+		if err != nil {
+			return false
+		}
+		names, err := dir.Readdirnames(-1)
+		dir.Close()
+		if err != nil || !slices.Contains(names, segment) {
+			return false
+		}
+		parent = path.Join(parent, segment)
+	}
+	return true
 }

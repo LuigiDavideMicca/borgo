@@ -257,3 +257,24 @@ func TestImageUnderAMatcherOfImageAlone(t *testing.T) {
 		t.Errorf("the file as itself: %d, asked %q", rec.Code, asked)
 	}
 }
+
+// a disk that folds case answers images/harbour.jpg with Harbour.JPG: a
+// second address, and a second made copy, of one picture. /_image shows a
+// picture under the name it has on disk, on every system
+func TestImageIsShownUnderTheNameItHasOnDisk(t *testing.T) {
+	ri, root := newTestImages(t, testImageSettings(), nil, ImageAccess{})
+	os.MkdirAll(filepath.Join(root, "images", "Team"), 0o755)
+	os.MkdirAll(filepath.Join(root, "public", "Photos"), 0o755)
+	os.WriteFile(filepath.Join(root, "images", "Team", "Harbour.jpg"), jpegOf(t, photo(300, 200, 255)), 0o644)
+	os.WriteFile(filepath.Join(root, "public", "Photos", "Pier.jpg"), jpegOf(t, photo(300, 200, 255)), 0o644)
+	for _, exact := range []string{"images/Team/Harbour.jpg", "/Photos/Pier.jpg"} {
+		if rec := getImage(ri, src(exact)+"&w=128"); rec.Code != 200 {
+			t.Errorf("%s: %d", exact, rec.Code)
+		}
+	}
+	for _, other := range []string{"images/Team/harbour.jpg", "images/team/Harbour.jpg", "images/Team/Harbour.JPG", "/photos/Pier.jpg", "/Photos/pier.jpg", "/PHOTOS/PIER.JPG"} {
+		if rec := getImage(ri, src(other)+"&w=128"); rec.Code != http.StatusNotFound {
+			t.Errorf("%s answered %d: a second address of the picture", other, rec.Code)
+		}
+	}
+}
