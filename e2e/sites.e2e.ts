@@ -96,6 +96,13 @@ test("each name is its site: the loader, the api it calls, the head and the anal
     expect(text(res.text, "api")).toBe(id);
     expect(text(res.text, "api-origin")).toBe(origin);
     expect(res.text).toContain(`<link rel="canonical" href="${origin}/"`);
+    // href() writes a path of the one route table, never a host: the link
+    // is the same on every site, and followed under a site's name it is
+    // that site's page
+    expect(res.text).toContain('id="to-docs" href="/docs/intro"');
+    const doc = await get(host, "/docs/intro");
+    expect(doc.status).toBe(200);
+    expect(doc.text).toContain(`${origin}/og/docs/intro.png`);
     // the counter of this site, with the document's nonce - or, for a copy
     // a cdn may keep, allowed by 'self' once the nonce is traded for hashes
     expect(res.text).toMatch(new RegExp(`<script nonce="[0-9a-f]+" defer src="/_u/script.js" data-website-id="${counter}"`));

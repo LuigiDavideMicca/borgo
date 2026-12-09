@@ -81,6 +81,24 @@ func currentUser(w http.ResponseWriter, r *http.Request) {
 	borgo.JSON(w, http.StatusOK, me)
 }
 
+// Session is what the layout asks on every page: who is looking, or nobody.
+type Session struct {
+	User *Me `json:"user"`
+}
+
+// currentSession answers 200 to everybody, with no user for a visitor. The
+// layout asked /api/me for this, and a visitor's every page logged a 401 in
+// the browser's console: an error that is no error, which borgo check
+// --browser reports and which hides the ones that are
+func currentSession(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	if me, ok := borgo.GetSession[Me](r); ok {
+		borgo.JSON(w, http.StatusOK, Session{User: &me})
+		return
+	}
+	borgo.JSON(w, http.StatusOK, Session{})
+}
+
 // when each user last asked to be logged out everywhere. In memory, so per
 // process and gone at a restart: an app with several instances keeps the
 // cutoffs in a store they share
@@ -124,4 +142,5 @@ func init() {
 	borgo.Handle("POST /api/logout-everywhere", borgo.Authed(logoutEverywhere))
 	borgo.Handle("POST /api/register", borgo.Signup(&auth, register))
 	borgo.Handle("GET /api/me", borgo.Authed(currentUser))
+	borgo.Handle("GET /api/session", currentSession)
 }

@@ -25,11 +25,16 @@ const sources = [
   "examples/tasks/README.md",
 ];
 
+// the ids GitHub gives headings, as site/scripts/content.ts's slugger reads
+// them: letters, marks, digits, hyphens and connector punctuation stay - the
+// underscore of "What /_image answers" is in its id, what-_image-answers.
+// This check dropped it, so a link it passed was one the site's own check,
+// and GitHub, did not find
 const slug = (heading: string) =>
   heading
     .toLowerCase()
     .replace(/[`*]/g, "")
-    .replace(/[^\p{L}\p{N} -]/gu, "")
+    .replace(/[^\p{L}\p{M}\p{N}\p{Pc} -]/gu, "")
     .trim()
     .replace(/ /g, "-");
 

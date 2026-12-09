@@ -200,7 +200,12 @@ test("a restarted server serves the persisted copy of the page", async ({}, test
     for (;;) {
       try {
         const res = await fetch(base + "/news", { signal: AbortSignal.timeout(1_000) });
-        if (res.ok) return child;
+        // up is not enough: a front that asked the render service for its
+        // route table before it answered serves pages fresh, with no cache
+        // state, and asks again a second later. A page answered then says
+        // nothing of the copy on disk - seen on a loaded machine, where the
+        // request after the restart fell in that second
+        if (res.ok && res.headers.get("x-borgo-cache")) return child;
       } catch {}
       if (Date.now() > deadline) throw new Error("isr prod server never became ready");
       await new Promise((r) => setTimeout(r, 500));

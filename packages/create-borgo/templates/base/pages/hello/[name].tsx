@@ -1,12 +1,12 @@
 import { CsrfField, type ActionContext, type Head, type LoaderContext } from "borgo-framework";
+import { pageHead } from "@/lib/head";
 
-export const head = (props: Record<string, unknown>): Head => ({
-  title: `${props.message ?? "Hello"} · {{name}}`,
-});
+export const head = (props: Record<string, unknown>): Head =>
+  pageHead(`${props.message ?? "Hello"} · {{name}}`, `/hello/${encodeURIComponent(String(props.name ?? ""))}`);
 
 export async function loader({ params, api }: LoaderContext) {
   const { message } = await api("GET /api/hello/{name}", { params: { name: params.name } });
-  return { message };
+  return { message, name: params.name };
 }
 
 // classic form post handled on the server; the body of the api call is typed.

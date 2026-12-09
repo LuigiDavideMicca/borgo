@@ -1,6 +1,7 @@
 import { CsrfField, defineForm, field, redirect, useActionPending, type ActionContext, type FormFailure } from "borgo-framework";
+import { pageHead } from "@/lib/head";
 
-export const head = { title: "Notes · borgo tasks" };
+export const head = pageHead("Notes · borgo tasks", "/notes");
 
 // what the add form sends, as a schema: parse gives a typed object, or an
 // error for each field that is wrong and what was sent, to show beside the

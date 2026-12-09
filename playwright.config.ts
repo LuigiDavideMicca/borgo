@@ -39,7 +39,7 @@ export default defineConfig({
     {
       name: "app",
       dependencies: ["served-app"],
-      testIgnore: /fastrefresh|export|clear-all|isr|i18n-never|i18n-detect|sites|site-template|client-polish\.e2e\.ts$/,
+      testIgnore: /fastrefresh|export|clear-all|isr|borgo-check|i18n-never|i18n-detect|sites|site-template|client-polish\.e2e\.ts$/,
       use: { baseURL: appURL },
     },
     // an app of its own, built from e2e/fixtures/i18n-never and served on
@@ -83,10 +83,18 @@ export default defineConfig({
       dependencies: ["clear-all"],
       use: { baseURL: appURL },
     },
+    // borgo check on the example: after the specs that write tasks and the
+    // one that reads render stamps, which its crawl would both disturb
+    {
+      name: "check",
+      testMatch: /borgo-check/,
+      dependencies: ["isr"],
+      use: { baseURL: appURL },
+    },
     {
       name: "dev",
       testMatch: /fastrefresh/,
-      dependencies: ["isr"],
+      dependencies: ["check"],
       use: { baseURL: "http://localhost:3410" },
     },
     // the site template of create-borgo, scaffolded, built and started on

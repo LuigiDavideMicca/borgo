@@ -1,7 +1,8 @@
 import { ApiError, CsrfField, Image, defineForm, field, redirect, useActionPending, type ActionContext, type FormFailure, type LoaderContext } from "borgo-framework";
 import type { MediaPhoto } from "@/.borgo/api-types";
+import { pageHead } from "@/lib/head";
 
-export const head = { title: "Media · borgo tasks" };
+export const head = pageHead("Media · borgo tasks", "/media");
 
 const upload = defineForm({
   photo: field.file({ types: ["image/png", "image/jpeg", "image/webp", "image/gif"], maxSize: 8 * 1024 * 1024 }),

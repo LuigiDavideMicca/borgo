@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { useCounter } from "@/lib/use-counter";
+import { pageHead } from "@/lib/head";
 
-export const head = { title: "Refresh · borgo tasks" };
+export const head = pageHead("Refresh · borgo tasks", "/refresh");
 
 export default function Refresh() {
   const [text, setText] = useState("");

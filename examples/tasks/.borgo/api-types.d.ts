@@ -62,6 +62,10 @@ export interface Signup$Request {
   email?: string | null;
 }
 
+export interface Session {
+  user: Me | null;
+}
+
 export interface Cleared {
   cleared: number;
 }
@@ -115,6 +119,7 @@ declare module "borgo-framework" {
     "POST /api/media": { response: MediaPhoto; request: MediaForm$Request; multipart: true };
     "GET /api/ping": { response: Ping };
     "POST /api/register": { response: Me; request: Signup$Request };
+    "GET /api/session": { response: Session };
     "DELETE /api/tasks": { response: Cleared };
     "GET /api/tasks": { response: TaskList };
     "POST /api/tasks": { response: TaskItem; request: TaskCreate$Request };

@@ -1,9 +1,7 @@
 import type { LoaderContext } from "borgo-framework";
+import { pageHead } from "@/lib/head";
 
-export const head = {
-  title: "News · {{name}}",
-  meta: [{ name: "description", content: "a cached page, dropped by the api when the data changes" }],
-};
+export const head = pageHead("News · {{name}}", "/news", "a cached page, dropped by the api when the data changes");
 
 // isr, the full story: this page is rendered once as nobody, cached, and
 // shared with every visitor. it leaves the cache two ways - the clock

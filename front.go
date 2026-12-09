@@ -463,6 +463,22 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if f.languages != nil && (f.policies == nil || f.policies.current.Load() == nil || f.languages() != nil) {
 		r = withLanguage(r, f.languages)
 	}
+	// a picture of public/ at another size: the file is named in the query,
+	// where no Matcher looks and no middleware that decides by path reads.
+	// The middleware judges the file's own address - once, with this
+	// request's method, headers and cookies - whether the Matcher names the
+	// file or /_image, and what it lets through is that visitor's
+	if cleaned == imagePath && f.guardedImage != nil {
+		if source := f.imageSource(r.URL.RawQuery); source != "" {
+			if f.app.covers(source) || f.app.covers(imagePath) {
+				as := r.Clone(context.WithValue(r.Context(), guardedImageKey{}, r))
+				as.URL.Path, as.URL.RawPath, as.URL.RawQuery = source, "", ""
+				as.RequestURI = source
+				f.guardedImage.ServeHTTP(w, as)
+				return
+			}
+		}
+	}
 	f.guarded.ServeHTTP(w, r)
 }
 
@@ -525,18 +541,6 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 		if f.images == nil {
 			http.NotFound(w, r)
 			return
-		}
-		// the picture is named in the query, where no Matcher looks: a file
-		// of public/ the middleware guards as itself is asked of the
-		// middleware by its own address before it is shown resized
-		if f.guardedImage != nil && !f.app.covers(cleaned) {
-			if source := f.imageSource(r.URL.RawQuery); source != "" && f.app.covers(source) {
-				as := r.Clone(context.WithValue(r.Context(), guardedImageKey{}, r))
-				as.URL.Path, as.URL.RawPath, as.URL.RawQuery = source, "", ""
-				as.RequestURI = source
-				f.guardedImage.ServeHTTP(w, as)
-				return
-			}
 		}
 		f.images.ServeHTTP(w, r)
 		return
@@ -831,7 +835,9 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 					http.NotFound(w, as)
 					return
 				}
-				ri.ServeHTTP(w, asked.WithContext(as.Context()))
+				asked = asked.WithContext(as.Context())
+				setRouteLabel(asked, imagePath)
+				ri.ServeHTTP(w, asked)
 			})))
 		}
 	}

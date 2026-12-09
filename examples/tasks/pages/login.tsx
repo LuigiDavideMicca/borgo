@@ -1,6 +1,7 @@
 import { ApiError, CsrfField, redirect, type ActionContext, type LoaderContext } from "borgo-framework";
+import { pageHead } from "@/lib/head";
 
-export const head = { title: "Log in · borgo tasks" };
+export const head = pageHead("Log in · borgo tasks", "/login");
 
 export async function loader({ api, request }: LoaderContext) {
   try {

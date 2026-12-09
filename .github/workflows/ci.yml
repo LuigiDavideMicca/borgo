@@ -304,6 +304,10 @@ jobs:
           curl -fs http://localhost:3100/ | grep -q "Get started by editing"
           curl -fs http://localhost:3100/hello/ci | grep -q "hello, ci"
           curl -fs http://localhost:3100/api/hello | grep -q "hello from go"
+          # a new app is what borgo check asks a site to be: every page with
+          # its canonical address and a link's preview, no link broken.
+          # --strict, so a warning fails; it starts the build on ports of its own
+          bunx borgo check --no-browser --strict
 
       # the other two templates get the same day-zero guarantees (fresh
       # borgogen output matches the shipped types, tsc clean, build passes)
@@ -331,6 +335,8 @@ jobs:
             bun run build
             # the shipped go env package is the one the build writes from env.ts
             if [ -f "$tmp/shipped-env-$t.go" ]; then diff "$tmp/shipped-env-$t.go" env/env.gen.go; else [ ! -e env/env.gen.go ]; fi
+            # the full template passes borgo check as it is made, like base and site
+            if [ "$t" = full ]; then bunx borgo check --no-browser --strict; fi
           done
 
           # the site template: no api/, so no borgogen to diff - its types
@@ -359,6 +365,8 @@ jobs:
           curl -fs http://localhost:3200/feed.xml | grep -q "Hello, world"
           curl -fs -o card.png http://localhost:3200/og/blog/hello.png && head -c 8 card.png | od -An -tx1 | grep -q "89 50 4e 47 0d 0a 1a 0a"
           curl -fs -o /dev/null -w "%{http_code} %{redirect_url}\n" -H "Origin: http://localhost:3200" -d "theme=dark&back=/about" http://localhost:3200/_theme | grep -q "^303 http://localhost:3200/about$"
+          # the site passes borgo check as it is made: --strict, so a warning fails
+          bunx borgo check http://localhost:3200 --no-browser --strict
           kill "$site"
 
           # the tailwind-wired scaffold must also build day zero: utilities
@@ -500,6 +508,42 @@ jobs:
         run: |
           go vet ./...
           go test -race -count=1 ./...
+
+  # package storage against a bucket, and borgo.Uploads through one: only an
+  # S3 server can say whether the signatures, the listing and the addresses
+  # that expire hold. A MinIO, from Chainguard's image - minio/minio is no
+  # longer published on Docker Hub - which runs as a user that is not root,
+  # hence /tmp. Without this job the bucket half of both suites was skipped
+  # on every push; BORGO_TEST_S3_REQUIRED makes a missing bucket a failure
+  storage-bucket:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    env:
+      BORGO_TEST_S3_ENDPOINT: http://127.0.0.1:9100
+      BORGO_TEST_S3_ACCESS_KEY: borgo
+      BORGO_TEST_S3_SECRET_KEY: borgo-secret-key
+      BORGO_TEST_S3_REQUIRED: "1"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+
+      - name: start a bucket server
+        run: |
+          docker run -d --name minio -p 127.0.0.1:9100:9000             -e MINIO_ROOT_USER=borgo -e MINIO_ROOT_PASSWORD=borgo-secret-key             cgr.dev/chainguard/minio server /tmp/data
+          ok=""
+          for i in $(seq 1 30); do
+            if curl -fs http://127.0.0.1:9100/minio/health/live > /dev/null; then ok=1; break; fi
+            sleep 1
+          done
+          if [ -z "$ok" ]; then docker logs minio; exit 1; fi
+
+      - name: storage and uploads against the bucket, race detector
+        run: |
+          go test -race -count=1 ./storage
+          go test -race -count=1 -run 'Store|Upload' .
 
   # a vulnerability in the toolchain or in the one dependency reaches every
   # app built on borgo. On the schedule, beside bun-latest: an advisory

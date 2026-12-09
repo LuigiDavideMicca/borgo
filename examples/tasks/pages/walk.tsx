@@ -1,4 +1,6 @@
-export const head = { title: "Walk · borgo" };
+import { pageHead } from "@/lib/head";
+
+export const head = pageHead("Walk · borgo", "/walk");
 
 // never rendered: middleware.ts answers this address with /steps. It is here
 // so the address has a page - the one the client's router would hydrate, and

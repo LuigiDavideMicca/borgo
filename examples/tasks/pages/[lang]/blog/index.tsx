@@ -1,4 +1,7 @@
-import { content, type LoaderContext } from "borgo-framework";
+import { content, type Head, type HeadContext, type LoaderContext } from "borgo-framework";
+import { localizedHead } from "@/lib/head";
+
+export const head = (_: unknown, context: HeadContext): Head => localizedHead("Blog · borgo tasks", context);
 
 // every post of the language, newest first, and where its search index is
 export const hydrate = false;

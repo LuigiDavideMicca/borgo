@@ -1,7 +1,8 @@
 import { Image } from "borgo-framework";
 import mark from "@/images/mark.png";
+import { pageHead } from "@/lib/head";
 
-export const head = { title: "About · borgo tasks" };
+export const head = pageHead("About · borgo tasks", "/about");
 
 // pure content: this page ships zero javascript
 export const hydrate = false;

@@ -1,10 +1,11 @@
 import type { Head, LoaderContext } from "borgo-framework";
+import { pageHead } from "@/lib/head";
 
-export const head = ({ language }: { language: string }): Head => ({
-  title: language === "it" ? "Notizie · borgo" : "News · borgo",
-  lang: language,
-  meta: [{ name: "description", content: "isr demo page for the borgo framework" }],
-});
+export const head = ({ language }: { language: string }): Head =>
+  pageHead(language === "it" ? "Notizie · borgo" : "News · borgo", "/news", {
+    lang: language,
+    meta: [{ name: "description", content: "isr demo page for the borgo framework" }],
+  });
 
 // isr: rendered once as nobody, cached, served to everyone for a minute — or
 // until the api calls borgo.RevalidateTag("news"). the render stamp is how a

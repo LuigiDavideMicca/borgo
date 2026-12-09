@@ -158,3 +158,123 @@ func TestImageTheMiddlewareLetThroughIsPrivate(t *testing.T) {
 		t.Errorf("a file no matcher covers: %d %q, middleware asked %q", rec.Code, rec.Header().Get("Cache-Control"), asked)
 	}
 }
+
+// a Matcher that names /_image too: the middleware then ran on the path
+// /_image, and one that decides by path - /private/ is the admins' - let a
+// file of /private/ through resized. It judges the file's own address, once,
+// with the request's own cookies
+func TestImageUnderAMatcherThatAlsoCoversImageIsJudgedByItsSource(t *testing.T) {
+	ri, root := newTestImages(t, testImageSettings(), nil, ImageAccess{})
+	public := filepath.Join(root, "public")
+	os.MkdirAll(filepath.Join(public, "private"), 0o755)
+	os.WriteFile(filepath.Join(public, "private", "chart.jpg"), jpegOf(t, photo(300, 200, 255)), 0o644)
+	os.WriteFile(filepath.Join(public, "open.jpg"), jpegOf(t, photo(300, 200, 255)), 0o644)
+	os.WriteFile(filepath.Join(root, "images", "ada.jpg"), jpegOf(t, photo(300, 200, 255)), 0o644)
+	assets := newAssetIndex(public, buildOutputs{}, false)
+	ri.isPublic = assets.serves
+	var asked []string
+	guard := &appMiddleware{matcher: []string{"/private/*", "/_image"}, wrap: func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			asked = append(asked, r.Method+" "+r.URL.Path+" "+r.Header.Get("Cookie"))
+			if strings.HasPrefix(r.URL.Path, "/private/") && r.Header.Get("Cookie") != "who=admin" {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}}
+	front := cdnFront(t, frontOptions{ownCSP: true, app: guard, assets: assets, images: ri,
+		security: &securityConfig{enabled: true, csp: cspDefault, ownCSP: true}})
+	get := func(target, cookie string) *httptest.ResponseRecorder {
+		asked = nil
+		req := httptest.NewRequest("GET", "http://app.example"+target, nil)
+		if cookie != "" {
+			req.Header.Set("Cookie", cookie)
+		}
+		w := httptest.NewRecorder()
+		front.ServeHTTP(w, req)
+		return w
+	}
+	if rec := get("/_image?src=%2Fprivate%2Fchart.jpg&w=128", ""); rec.Code != http.StatusForbidden {
+		t.Errorf("a file of /private/, resized, to nobody: %d %q", rec.Code, rec.Header().Get("Cache-Control"))
+	}
+	if len(asked) != 1 || asked[0] != "GET /private/chart.jpg " {
+		t.Errorf("the middleware was asked %q, want once about the file's own address", asked)
+	}
+	rec := get("/_image?src=%2Fprivate%2Fchart.jpg&w=128", "who=admin")
+	if rec.Code != 200 || !strings.HasPrefix(rec.Header().Get("Cache-Control"), "private") || rec.Header().Get(surrogateKeyHeader) != "" {
+		t.Errorf("to the admin: %d %q tag %q", rec.Code, rec.Header().Get("Cache-Control"), rec.Header().Get(surrogateKeyHeader))
+	}
+	if len(asked) != 1 || asked[0] != "GET /private/chart.jpg who=admin" {
+		t.Errorf("the middleware was asked %q", asked)
+	}
+	// a file no entry names but /_image's: the middleware still stands in
+	// front of it, asked about the file
+	if rec := get("/_image?src=%2Fopen.jpg&w=128", ""); rec.Code != 200 || len(asked) != 1 || asked[0] != "GET /open.jpg " {
+		t.Errorf("an open file: %d, asked %q", rec.Code, asked)
+	}
+	// a picture of images/ has no address of its own: asked as /_image
+	if rec := get("/_image?src=images%2Fada.jpg&w=128", ""); rec.Code != 200 || len(asked) != 1 || asked[0] != "GET /_image " {
+		t.Errorf("a picture of images/: %d, asked %q", rec.Code, asked)
+	}
+}
+
+// a Matcher of /_image alone: every picture is behind the middleware, which
+// is asked once, and what it lets through is that visitor's
+func TestImageUnderAMatcherOfImageAlone(t *testing.T) {
+	ri, root := newTestImages(t, testImageSettings(), nil, ImageAccess{})
+	public := filepath.Join(root, "public")
+	os.WriteFile(filepath.Join(public, "open.jpg"), jpegOf(t, photo(300, 200, 255)), 0o644)
+	assets := newAssetIndex(public, buildOutputs{}, false)
+	ri.isPublic = assets.serves
+	var asked []string
+	guard := &appMiddleware{matcher: []string{"/_image"}, wrap: func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			asked = append(asked, r.URL.Path)
+			if r.Header.Get("Cookie") == "" {
+				http.Error(w, "sign in", http.StatusUnauthorized)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}}
+	front := cdnFront(t, frontOptions{ownCSP: true, app: guard, assets: assets, images: ri,
+		security: &securityConfig{enabled: true, csp: cspDefault, ownCSP: true}})
+	if rec := cdnGet(front, "/_image?src=%2Fopen.jpg&w=128"); rec.Code != http.StatusUnauthorized || len(asked) != 1 {
+		t.Errorf("to nobody: %d, asked %q", rec.Code, asked)
+	}
+	asked = nil
+	req := httptest.NewRequest("GET", "http://app.example/_image?src=%2Fopen.jpg&w=128", nil)
+	req.Header.Set("Cookie", "who=ada")
+	w := httptest.NewRecorder()
+	front.ServeHTTP(w, req)
+	if w.Code != 200 || !strings.HasPrefix(w.Header().Get("Cache-Control"), "private") || len(asked) != 1 {
+		t.Errorf("signed in: %d %q, asked %q", w.Code, w.Header().Get("Cache-Control"), asked)
+	}
+	// the file as itself is nobody's business of this Matcher
+	asked = nil
+	if rec := cdnGet(front, "/open.jpg"); rec.Code != 200 || len(asked) != 0 {
+		t.Errorf("the file as itself: %d, asked %q", rec.Code, asked)
+	}
+}
+
+// a disk that folds case answers images/harbour.jpg with Harbour.JPG: a
+// second address, and a second made copy, of one picture. /_image shows a
+// picture under the name it has on disk, on every system
+func TestImageIsShownUnderTheNameItHasOnDisk(t *testing.T) {
+	ri, root := newTestImages(t, testImageSettings(), nil, ImageAccess{})
+	os.MkdirAll(filepath.Join(root, "images", "Team"), 0o755)
+	os.MkdirAll(filepath.Join(root, "public", "Photos"), 0o755)
+	os.WriteFile(filepath.Join(root, "images", "Team", "Harbour.jpg"), jpegOf(t, photo(300, 200, 255)), 0o644)
+	os.WriteFile(filepath.Join(root, "public", "Photos", "Pier.jpg"), jpegOf(t, photo(300, 200, 255)), 0o644)
+	for _, exact := range []string{"images/Team/Harbour.jpg", "/Photos/Pier.jpg"} {
+		if rec := getImage(ri, src(exact)+"&w=128"); rec.Code != 200 {
+			t.Errorf("%s: %d", exact, rec.Code)
+		}
+	}
+	for _, other := range []string{"images/Team/harbour.jpg", "images/team/Harbour.jpg", "images/Team/Harbour.JPG", "/photos/Pier.jpg", "/Photos/pier.jpg", "/PHOTOS/PIER.JPG"} {
+		if rec := getImage(ri, src(other)+"&w=128"); rec.Code != http.StatusNotFound {
+			t.Errorf("%s answered %d: a second address of the picture", other, rec.Code)
+		}
+	}
+}
