@@ -18,7 +18,7 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 ## 1.4
 
-A minor under the [stability policy](api-stability.md). What it adds is stable, and changes nothing for an app that does not use it; and what earlier minors shipped as provisional is stable from 1.4 on ([below](#everything-provisional-is-stable)). What an upgrade can notice is below: first what any app can see, then the files and exports borgo reads from 1.4 on, then what a deployment turns on.
+A minor under the [stability policy](api-stability.md). What it adds is stable, and changes nothing for an app that does not use it; and what earlier minors shipped as provisional is stable from 1.4 on ([below](#everything-provisional-is-stable)). What an upgrade can notice is below: first what any app can see, then the files and exports borgo reads from 1.4 on, then what a deployment turns on, then the packages and commands it adds.
 
 ### Everything provisional is stable
 
@@ -120,6 +120,20 @@ A page request whose head - the request line and headers - is over the 16 KiB th
 
 What to check: an alert on the render service's `503`s, or on the line `render service did not answer`, fires less, and only for the render service; a dashboard of error rates sees `499` and `431` where it counted `503`.
 
+### The Go module requires golang.org/x/image, and builds with -tags nodynamic
+
+borgo's module requires `golang.org/x/image`, which the front decodes WebP and scales pictures with, and nothing else outside the standard library. The AVIF and WebP codecs are a module of their own, `github.com/LuigiDavideMicca/borgo/imagecodec`, which only an app that requires it takes on. `go get github.com/LuigiDavideMicca/borgo@latest && go mod tidy` writes the new sums; an app that points `replace` at a checkout of borgo needs the same `go mod tidy`, or `go build` stops on a missing `go.sum` entry. `borgo build`, `borgo dev` and `borgo export` add `-tags nodynamic` to the tags `GOFLAGS` names: it changes nothing in an app without `imagecodec`, and keeps one with it a static binary.
+
+The codecs' module is released with borgo, under the tag `imagecodec/v1.4.0` beside `v1.4.0`: `go get github.com/LuigiDavideMicca/borgo/imagecodec@v1.4.0` requires it at the same version as borgo, and the two are upgraded together.
+
+What to check: a Dockerfile or CI step that runs `go build` itself, rather than `borgo build`, for an app that imports `imagecodec` should pass `-tags nodynamic` too; the binary says at boot when it was built without it.
+
+### Uploads may store in a bucket, and BindError names two of its refusals
+
+`borgo.Uploads` has a `Store` field: set, the files go to a [`storage.Store`](storage.md) - a bucket of an S3-compatible service, or a directory - with the same sniffing, keys and headers; unset, `Dir` as before. `storage.FromEnv()` reads the store from `BORGO_STORAGE`, `BORGO_STORAGE_DIR` and the `BORGO_S3_*` variables, which nothing else reads. `Receive` reads a form as it streams and `SignedURL` hands out an address that expires. `BindError` now answers `ErrUploadTooLarge` `413` and `ErrUploadType` `415`, where it answered both `400`.
+
+What to check: a handler that passed one of those two errors to `BindError` and tested for `400` sees the new status.
+
 ### An llms.ts at the root is read
 
 An app with a file named `llms.ts` at its root - borgo did not read one before 1.4 - has it imported by `borgo build`, `borgo dev` and `borgo export`, and its `llms` export is now [answered at `/llms.txt`](sitemaps-and-feeds.md#llmstxt), and at `/llms-full.txt` with `full: true`, ahead of the pages: a `[slug]` page or a catch-all that answered `/llms.txt` before no longer does. A file of that name kept for another purpose fails the build saying what it must export; rename it. The build also refuses `public/llms.txt` beside `llms.ts`, a page written for one of its addresses and a redirect from one without `override`, and `feeds.ts` refuses a feed at either address whether or not `llms.ts` exists.
@@ -178,7 +192,7 @@ What to check: an app or a proxy that sent a header of that name for a purpose o
 
 ### sites.ts is a file borgo reads
 
-A `sites.ts` at the root of the app is read by `borgo build` and `borgo dev` from 1.4 on: an export named `sites` must be what [`defineSites`](sites.md) returns, or the build stops naming the file, and with it the app serves [more than one site from one process](sites.md), each under its own names and origin. An app without one answers as before, with one change underneath, on every app: a request header `X-Borgo-Site` is now borgo's, the way the front tells the render service and the api the site it decided, and a client's own is deleted before the app reads it. `BORGO_SITE` is read by the front, the render service and `borgo export`; set in an app without `sites.ts`, it refuses the boot.
+A `sites.ts` at the root of the app is read by `borgo build` and `borgo dev` from 1.4 on: an export named `sites` must be what [`defineSites`](sites.md) returns, or the build stops naming the file, and with it the app serves [more than one site from one process](sites.md), each under its own names and origin, read by `useSite()` in a component and `borgo.Site(r)` in Go. An app without one answers as before, with one change underneath, on every app: a request header `X-Borgo-Site` is now borgo's, the way the front tells the render service and the api the site it decided, and a client's own is deleted before the app reads it. `BORGO_SITE` is read by the front, the render service and `borgo export`; set in an app without `sites.ts`, it refuses the boot.
 
 What to check: an app that already has a `sites.ts` of its own exporting `sites` renames the export or the file, and one that set `BORGO_SITE` for a purpose of its own renames the variable. An app that adopts it drops the `origin` of `i18n.ts`, `sitemap.ts`, `feeds.ts`, `llms.ts` and its `defineCard`s, which the build then refuses, and its reverse proxy passes the browser's `Host` on - a name no site answers under is answered `421`, or sent to the default site by `hosts.canonical`. [The recipe](sites.md#a-recipe-six-containers-of-one-image-become-one-process) moves the smart-state family's six containers into one.
 
@@ -196,6 +210,24 @@ An entry of `redirects.ts` may say `keepQuery: false`, and the request's query i
 
 `sitemap.ts` takes [`indexNow: { key }`](sitemaps-and-feeds.md#indexnow): the render service then answers `/<key>.txt` with the key, ahead of the pages, and `borgo indexnow` tells the engines that take part which addresses of the deployed sitemap changed. Without it nothing is answered there and nothing is sent.
 
+### images.ts may turn on /_image, and <Image> takes a string
+
+`images.ts`'s `runtime` setting, off unless set, has the go front answer [`/_image`](images.md#a-picture-named-at-run-time) and `<Image>` take a picture named at run time: `"/photos/a.jpg"`, `"images/team/a.jpg"` or `"store:<key>"`. `/_image` is a reserved address from 1.4 whether it is on or not: off, it is a `404` the front answers, not a page. The build writes `.borgo/images.json` and `.borgo/images-runtime.gen.ts`, and the generated client entries import the second; both are under `.borgo/`, which apps already ignore. The pictures `/_image` makes are kept in `.borgo/cache/served-images`, or the directory `BORGO_IMAGE_CACHE` names.
+
+What to check: nothing for an app that sets no `runtime`. One that does, and lists AVIF or WebP (the default), imports `_ "github.com/LuigiDavideMicca/borgo/imagecodec"` in `main.go`, or the boot is refused naming it; see [the encoders](images.md#the-encoders) for what they cost.
+
+### A page may export actions, and a post to ?/name runs one of them
+
+A page's [`actions`](pages-and-routing.md#named-actions) export is read, and stripped from the browser's bundle like `action`: a post to the page's address with `?/name` runs `actions[name]`. A page with `action` and no `actions` answers as before for every post, a query of `?/...` included. A page that exports `actions` for a purpose of its own - a list of labels, say - now has it read as its actions, and a post to it without a name answers `404` unless `actions` holds a `default`: rename the export. `defineForm`, `field` and `useActionPending` are new, and change nothing for an app that does not call them. An enhanced form carries `aria-busy="true"` and `data-borgo-pending` while its post is on its way.
+
+What to check: `grep -rn "export const actions" pages/`.
+
+### View transitions on client navigation, off unless asked for
+
+1.4 can run a client navigation inside `document.startViewTransition`, so that the `@view-transition` rule, `view-transition-name` and the `::view-transition-*` animations an app wrote for its zero-JS pages animate its hydrated pages too. It is [opt-in](client-navigation.md#view-transitions): an app that says nothing navigates exactly as before. `export const viewTransition = true` in `pages/_layout.tsx` turns it on for every page, in a layout for the pages under it, and `false` on a page or a layout takes a subtree back out. A value that is not `true` or `false` refuses the boot.
+
+What to check: nothing, to keep navigating as before. The generated `.borgo/client.tsx` now hands the runtime React's `flushSync`, a diff in a CI step that compares `.borgo/`. An app that turns transitions on and called `document.startViewTransition` around `navigate()` itself drops that call: two transitions, one inside the other, skip each other.
+
 ### A CDN in front: three settings, off unless set
 
 1.4 adds [behind a CDN](cdn.md): `BORGO_ASSET_ORIGIN`, `BORGO_CDN` and the `BORGO_CDN_PURGE_*` templates. An app that sets none of them answers as it did in 1.3: a cached page still goes out `private, no-store`, and `borgo.Revalidate` still drops the app's copies and nothing else.
@@ -212,6 +244,12 @@ An entry of `redirects.ts` may say `keepQuery: false`, and the request's query i
 
 1.4 sends the spans of every sampled trace to an [OpenTelemetry collector](deploy.md#traces-and-server-timing) when `BORGO_OTEL_ENDPOINT` names one's OTLP/HTTP traces address, with `BORGO_OTEL_HEADERS`, `BORGO_OTEL_SERVICE` and `BORGO_OTEL_SAMPLE` beside it: the standard library alone, nothing added to the app's dependencies. Unset, nothing leaves the process. A span carries the route, the path as the access log writes it, the status, the kind, the request id and the cache's state; never the query, a header or a body.
 
+### Web Vitals from real visitors, off unless set
+
+1.4 adds [`BORGO_VITALS`](deploy.md#web-vitals-from-real-visitors) and `BORGO_VITALS_SAMPLE`: with them on, every document carries a script of under 2 kB that measures LCP, INP, CLS, FCP and TTFB in the visitor's browser and posts them once to `POST /_vitals`, and `/metrics` writes them as histograms by route pattern and device, and by site in an app with `sites.ts`. A deployment that sets neither answers as it did: no script, and `/_vitals` is an address like any other. One that sets `BORGO_VITALS_SAMPLE` alone to a value that is not a share - above 0, at most 1 - is refused at boot.
+
+What to check: `BORGO_METRICS=1` beside it, which it needs; a page of the app's own at `/_vitals`, which the front now answers first; a policy of your own in `BORGO_CSP` that names no `{nonce}` in `script-src`, under which the inline script is blocked and reports nothing. Turning it on renders the cached pages once more, as the copies on disk are kept per setting. A dashboard that counts the access log's `kind` meets a twelfth name, `vitals`.
+
 ### Signing in through a provider, a shared limit, and borgo check
 
 Three additions that change nothing until an app uses them:
@@ -221,44 +259,6 @@ Three additions that change nothing until an app uses them:
 - [`borgo check`](testing.md#the-whole-site-borgo-check): the production build crawled for broken links, redirect chains, a missing canonical, hreflang or og tag and viewport, and, with Playwright in the app, opened at 360, 393 and 430 pixels for pages wider than the screen and refusals of the policy. Exit codes for CI: 0, 1, 2.
 
 [A design note](design/plugins.md) says how a package would add pages, api routes, migrations, jobs, admin screens and settings to an app; nothing of it is built.
-
-### The Go module requires golang.org/x/image, and builds with -tags nodynamic
-
-borgo's module requires `golang.org/x/image`, which the front decodes WebP and scales pictures with, and nothing else outside the standard library. The AVIF and WebP codecs are a module of their own, `github.com/LuigiDavideMicca/borgo/imagecodec`, which only an app that requires it takes on. `go get github.com/LuigiDavideMicca/borgo@latest && go mod tidy` writes the new sums; an app that points `replace` at a checkout of borgo needs the same `go mod tidy`, or `go build` stops on a missing `go.sum` entry. `borgo build`, `borgo dev` and `borgo export` add `-tags nodynamic` to the tags `GOFLAGS` names: it changes nothing in an app without `imagecodec`, and keeps one with it a static binary.
-
-The codecs' module is released with borgo, under the tag `imagecodec/v1.4.0` beside `v1.4.0`: `go get github.com/LuigiDavideMicca/borgo/imagecodec@v1.4.0` requires it at the same version as borgo, and the two are upgraded together.
-
-What to check: a Dockerfile or CI step that runs `go build` itself, rather than `borgo build`, for an app that imports `imagecodec` should pass `-tags nodynamic` too; the binary says at boot when it was built without it.
-
-### images.ts may turn on /_image, and <Image> takes a string
-
-`images.ts`'s `runtime` setting, off unless set, has the go front answer [`/_image`](images.md#a-picture-named-at-run-time) and `<Image>` take a picture named at run time: `"/photos/a.jpg"`, `"images/team/a.jpg"` or `"store:<key>"`. `/_image` is a reserved address from 1.4 whether it is on or not: off, it is a `404` the front answers, not a page. The build writes `.borgo/images.json` and `.borgo/images-runtime.gen.ts`, and the generated client entries import the second; both are under `.borgo/`, which apps already ignore.
-
-What to check: nothing for an app that sets no `runtime`. One that does, and lists AVIF or WebP (the default), imports `_ "github.com/LuigiDavideMicca/borgo/imagecodec"` in `main.go`, or the boot is refused naming it; see [the encoders](images.md#the-encoders) for what they cost.
-
-### Uploads may store in a bucket, and BindError names two of its refusals
-
-`borgo.Uploads` has a `Store` field: set, the files go to a [`storage.Store`](storage.md) - a bucket of an S3-compatible service, or a directory - with the same sniffing, keys and headers; unset, `Dir` as before. `Receive` reads a form as it streams and `SignedURL` hands out an address that expires. `BindError` now answers `ErrUploadTooLarge` `413` and `ErrUploadType` `415`, where it answered both `400`.
-
-What to check: a handler that passed one of those two errors to `BindError` and tested for `400` sees the new status.
-
-### A page may export actions, and a post to ?/name runs one of them
-
-A page's [`actions`](pages-and-routing.md#named-actions) export is read, and stripped from the browser's bundle like `action`: a post to the page's address with `?/name` runs `actions[name]`. A page with `action` and no `actions` answers as before for every post, a query of `?/...` included. A page that exports `actions` for a purpose of its own - a list of labels, say - now has it read as its actions, and a post to it without a name answers `404` unless `actions` holds a `default`: rename the export. `defineForm`, `field` and `useActionPending` are new, and change nothing for an app that does not call them. An enhanced form carries `aria-busy="true"` and `data-borgo-pending` while its post is on its way.
-
-What to check: `grep -rn "export const actions" pages/`.
-
-### View transitions on client navigation, off unless asked for
-
-1.4 can run a client navigation inside `document.startViewTransition`, so that the `@view-transition` rule, `view-transition-name` and the `::view-transition-*` animations an app wrote for its zero-JS pages animate its hydrated pages too. It is [opt-in](client-navigation.md#view-transitions): an app that says nothing navigates exactly as before. `export const viewTransition = true` in `pages/_layout.tsx` turns it on for every page, in a layout for the pages under it, and `false` on a page or a layout takes a subtree back out. A value that is not `true` or `false` refuses the boot.
-
-What to check: nothing, to keep navigating as before. The generated `.borgo/client.tsx` now hands the runtime React's `flushSync`, a diff in a CI step that compares `.borgo/`. An app that turns transitions on and called `document.startViewTransition` around `navigate()` itself drops that call: two transitions, one inside the other, skip each other.
-
-### Web Vitals from real visitors, off unless set
-
-1.4 adds [`BORGO_VITALS`](deploy.md#web-vitals-from-real-visitors) and `BORGO_VITALS_SAMPLE`: with them on, every document carries a script of under 2 kB that measures LCP, INP, CLS, FCP and TTFB in the visitor's browser and posts them once to `POST /_vitals`, and `/metrics` writes them as histograms by route pattern and device, and by site in an app with `sites.ts`. A deployment that sets neither answers as it did: no script, and `/_vitals` is an address like any other. One that sets `BORGO_VITALS_SAMPLE` alone to a value that is not a share - above 0, at most 1 - is refused at boot.
-
-What to check: `BORGO_METRICS=1` beside it, which it needs; a page of the app's own at `/_vitals`, which the front now answers first; a policy of your own in `BORGO_CSP` that names no `{nonce}` in `script-src`, under which the inline script is blocked and reports nothing. Turning it on renders the cached pages once more, as the copies on disk are kept per setting. A dashboard that counts the access log's `kind` meets a twelfth name, `vitals`.
 
 ### Package jobs is stable, and runs on SQLite
 
@@ -271,7 +271,7 @@ What to check: an app on SQLite that ran its own table and goroutine because `jo
 
 ### borgo.Cron runs work on a schedule
 
-1.4 adds [scheduled jobs](cron.md), stable: `borgo.Cron(spec, name, run)` and package `cron`. A job registered runs in the process that serves, from when the port is bound to the shutdown, which gives a run the same `BORGO_SHUTDOWN_TIMEOUT` as the requests; with a store - a `borgo_cron` table, `cron.SchemaPostgres` or `cron.SchemaSQLite`, in a migration of yours - each time runs in one instance only. An app that registers none starts nothing, and `/metrics` is as it was.
+1.4 adds [scheduled jobs](cron.md), stable: `borgo.Cron(spec, name, run)` and package `cron`. A job registered runs in the process that serves, from when the port is bound to the shutdown, which gives a run the same `BORGO_SHUTDOWN_TIMEOUT` as the requests; with a store - a `borgo_cron` table, `cron.SchemaPostgres` or `cron.SchemaSQLite`, in a migration of yours - each time runs in one instance only. `BORGO_CRON=0` keeps a process out of the schedule: it serves, and starts none of the jobs. An app that registers none starts nothing, and `/metrics` is as it was.
 
 What to check: an app that ran a ticker goroutine for the same work can drop it; the times are UTC unless the job names a zone, where a `time.Ticker` counted from the boot. A deployment that alerts on `/metrics` gets six `borgo_cron_*` series per job.
 
@@ -285,7 +285,7 @@ What to check: nothing, unless you move onto it. An app made from the `full` tem
 
 ### Templates
 
-`create-borgo` has a fourth template, `site` - `bunx create-borgo@latest my-site --template site` - for a public website rather than an app: home, about and a blog, every page zero-JS and cached by the front, `theme.ts` with a toggle that works without JavaScript, a font of its own, a card per page, `sitemap.ts`, `robots.ts`, an Atom feed and `deploy/Caddyfile`, and no `api/`; its address, `BORGO_ORIGIN`, goes in `.env`. The other three are unchanged but for what the entries above say of every app; an app made from one keeps working as it is.
+`create-borgo` has a fourth template, `site` - `bunx create-borgo@latest my-site --template site` - for a public website rather than an app: home, about and a blog, every page zero-JS and cached by the front, `theme.ts` with a toggle that works without JavaScript, a font of its own, a card per page, `sitemap.ts`, `robots.ts`, an Atom feed and `deploy/Caddyfile`, and no `api/`; its address, `BORGO_ORIGIN`, goes in `.env`. The other three change only by what the entries above say: every new app names `.borgo/page-routes.d.ts` in its `tsconfig.json` and has `bun run typecheck`, and the `full` template runs its migrations through package `migrate`. An app made from one before 1.4 keeps working as it is.
 
 ## 1.3
 

@@ -59,7 +59,7 @@ func split(sql string) []statement {
 			return
 		}
 		out = append(out, statement{text: strings.TrimSpace(sql[start:end]), words: w, from: start})
-		inTrigger = isTrigger(w)
+		inTrigger = hasBody(w)
 		start = end + 1
 	}
 	for i := 0; i < len(sql); i++ {
@@ -162,13 +162,36 @@ func isTrigger(words []string) bool {
 	return len(words) > 1 && words[1] == "TRIGGER"
 }
 
+// hasBody is a statement whose text goes on past its first semicolon, to an
+// END of its own: a trigger, and a function or a procedure with the SQL
+// standard's body, BEGIN ATOMIC ... END, which Postgres has had since 14.
+// Its BEGIN and its END are no transaction's
+func hasBody(words []string) bool {
+	if isTrigger(words) {
+		return true
+	}
+	if len(words) < 2 || words[0] != "CREATE" {
+		return false
+	}
+	routine := false
+	for i, w := range words[1:] {
+		if i < 3 && (w == "FUNCTION" || w == "PROCEDURE") {
+			routine = true
+		}
+		if routine && w == "ATOMIC" && words[i] == "BEGIN" {
+			return true
+		}
+	}
+	return false
+}
+
 // ownsTransaction is the first statement that begins or ends a transaction,
 // or "": the runner owns it. A COMMIT in a file ended the runner's half way,
 // and a failure after it left the first half applied and unrecorded - every
 // later boot failed on "table already exists".
 func ownsTransaction(statements []statement) string {
 	for _, s := range statements {
-		if isTrigger(s.words) {
+		if hasBody(s.words) {
 			continue
 		}
 		switch s.words[0] {

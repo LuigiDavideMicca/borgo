@@ -1155,6 +1155,12 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 	meta := &flightMeta{tags: policy.tags, done: make(chan struct{})}
 	i.inflight[key] = meta
 	anon := anonymised(r)
+	// the render is part of the trace of the request that asked for it: a
+	// trace of its own to carry, since the render may outlive that request
+	// and the hop it would write belongs to one goroutine
+	if t := traceOf(r); t != nil {
+		anon = anon.WithContext(withTrace(anon.Context(), &traceContext{trace: t.trace, span: t.span, sampled: t.sampled, state: t.state}, nil))
+	}
 	// the site of sites.ts the copy is for, as the front says it to every
 	// render: the host is in the key, and the site follows from the host
 	if id := Site(r); id != "" {

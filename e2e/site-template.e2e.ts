@@ -106,6 +106,11 @@ test("a post, its card, the sitemap, robots.txt and the feed answer", async ({ r
   const post = await (await request.get(`${base}/blog/hello`)).text();
   expect(post).toContain("<h1>Hello, world</h1>");
   expect(post).toContain('<meta property="og:image" content="http://localhost:3000/og/blog/hello.png"');
+  // what borgo check --strict asks of every page: its canonical address,
+  // under BORGO_ORIGIN, and a title for a shared link's preview
+  expect(post).toContain('<link rel="canonical" href="http://localhost:3000/blog/hello"');
+  expect(post).toContain('<meta property="og:title" content="Hello, world');
+  expect(await (await request.get(`${base}/`)).text()).toContain('<link rel="canonical" href="http://localhost:3000/"');
   const card = await request.get(`${base}/og/blog/hello.png`);
   expect(card.status()).toBe(200);
   expect(card.headers()["content-type"]).toBe("image/png");

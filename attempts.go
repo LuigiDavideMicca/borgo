@@ -241,7 +241,7 @@ func refuseSignIn(w http.ResponseWriter, r *http.Request, store LimitStore, from
 	if loginAttempts.most <= 0 {
 		return false, false
 	}
-	wait, err := store.Take(r.Context(), loginLimitKey+from, loginAttempts.most, loginAttemptWindow)
+	wait, err := takeWithin(r.Context(), store, loginLimitKey+from, loginAttempts.most, loginAttemptWindow)
 	if err != nil {
 		Log(r).Error("borgo: the sign-in limit's store failed; the sign-in is refused", "err", err)
 		w.Header().Set("Retry-After", "1")

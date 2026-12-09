@@ -54,14 +54,25 @@ func (d Disk) Put(ctx context.Context, key string, r io.Reader, size int64, opts
 	}
 	defer root.Close()
 	dir := path.Dir(key)
-	if dir != "." {
-		if err := root.MkdirAll(dir, 0o700); err != nil {
-			return Info{}, dirError(d.Dir, err)
-		}
-	}
 	// a name ValidKey refuses, so no key ever opens a part being written
 	part := path.Join(dir, ".part-"+randomHex(8))
-	file, err := root.OpenFile(part, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	var file *os.File
+	// twice: a Delete beside this Put may take the folder away as its last
+	// file goes, between the making of it and the opening of the part
+	for range 2 {
+		if dir != "." {
+			if err := root.MkdirAll(dir, 0o700); err != nil {
+				if d.keyAbove(root, dir) {
+					return Info{}, conflict(key)
+				}
+				return Info{}, dirError(d.Dir, err)
+			}
+		}
+		file, err = root.OpenFile(part, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil || !notFound(err) {
+			break
+		}
+	}
 	if err != nil {
 		return Info{}, dirError(d.Dir, err)
 	}
@@ -71,13 +82,34 @@ func (d Disk) Put(ctx context.Context, key string, r io.Reader, size int64, opts
 		err = closeErr
 	}
 	if err == nil {
-		err = root.Rename(part, key)
+		// keys live under this one: a directory cannot be both, and Rename
+		// says so in each system's own words
+		if at, statErr := root.Lstat(key); statErr == nil && at.IsDir() {
+			err = conflict(key)
+		} else {
+			err = root.Rename(part, key)
+		}
 	}
 	if err != nil {
 		root.Remove(part)
 		return Info{}, err
 	}
 	return d.Stat(ctx, key)
+}
+
+// keyAbove is whether a file stands where a folder of the key would be:
+// "a" kept, and "a/b" asked for
+func (d Disk) keyAbove(root *os.Root, dir string) bool {
+	for at := dir; at != "." && at != "/"; at = path.Dir(at) {
+		if info, err := root.Lstat(at); err == nil && !info.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+func conflict(key string) error {
+	return fmt.Errorf("%w: %q", ErrKeyConflict, key)
 }
 
 func (d Disk) Open(ctx context.Context, key string) (Object, error) {
@@ -144,8 +176,20 @@ func (d Disk) Delete(ctx context.Context, key string) error {
 		return err
 	}
 	defer root.Close()
+	// a folder of other keys is no file of this key: nothing to delete, as
+	// in a bucket, where "a" and "a/b" are two names
+	if at, err := root.Lstat(key); err == nil && at.IsDir() {
+		return nil
+	}
 	if err := root.Remove(key); err != nil && !notFound(err) {
 		return err
+	}
+	// the folders the key leaves empty go with it, so that the name of one
+	// is a key again; one that still holds a file refuses, which is the test
+	for dir := path.Dir(key); dir != "." && dir != "/"; dir = path.Dir(dir) {
+		if root.Remove(dir) != nil {
+			break
+		}
 	}
 	return nil
 }

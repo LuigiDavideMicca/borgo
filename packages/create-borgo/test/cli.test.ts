@@ -212,6 +212,7 @@ describe("template selection", () => {
       "pages/_layout.tsx",
       "pages/_404.tsx",
       "lib/content.ts",
+      "lib/head.ts",
       "lib/card.tsx",
       "islands/ThemeToggle.tsx",
       "fonts.ts",

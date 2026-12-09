@@ -329,7 +329,10 @@ func vitalsHandlerLimited(book *vitalsBook, limit *vitalsLimit, route func(r *ht
 		}
 		// a browser says where a request comes from: a page of another site
 		// posting here is filling these histograms with its own numbers
-		if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" {
+		// one that says nothing of the kind names the page's origin on a
+		// post, which is this request's own or the report is refused, as
+		// /_theme and the csrf check read it
+		if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" || site == "" && foreignOrigin(r) {
 			book.refuse("cross_site")
 			http.Error(w, "web vitals are reported by this site's own pages", http.StatusForbidden)
 			return

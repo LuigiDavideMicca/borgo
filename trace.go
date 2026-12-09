@@ -248,7 +248,10 @@ func binaryTime(b []byte) {
 func startTrace(r *http.Request, trusted []*net.IPNet, sample func() bool) *traceContext {
 	t := &traceContext{span: randomSpan()}
 	believed := false
-	if peerTrusted(r.RemoteAddr, trusted) {
+	// a mirror is believed by its key, not by an address: acceptMirrors has
+	// put the visitor's in RemoteAddr, and the traceparent is the mirror's
+	// own - it replaced the visitor's as this front would have
+	if fromMirror(r) != nil || peerTrusted(r.RemoteAddr, trusted) {
 		if trace, parent, flags, ok := parseTraceparent(r.Header.Get(traceparentHeader)); ok {
 			t.trace, t.parent, t.sampled, believed = trace, parent, flags&1 == 1, true
 			if state := strings.Join(r.Header.Values(tracestateHeader), ","); validTracestate(state) {

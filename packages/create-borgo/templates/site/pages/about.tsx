@@ -1,10 +1,9 @@
-import type { Head } from "borgo-framework";
+import type { Head, HeadContext } from "borgo-framework";
 import { SITE } from "@/lib/content";
+import { pageHead } from "@/lib/head";
 
-export const head: Head = {
-  title: `About · ${SITE.name}`,
-  meta: [{ name: "description", content: `Who writes ${SITE.name}, and how it is made.` }],
-};
+export const head = (_props: unknown, context: HeadContext): Head =>
+  pageHead(`About · ${SITE.name}`, `Who writes ${SITE.name}, and how it is made.`, context);
 
 export const hydrate = false;
 export const revalidate = 3600;

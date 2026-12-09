@@ -108,9 +108,9 @@ It reads `/sitemap.xml` (an index's parts too), starts at `/` and every address 
 
 | Finding | Severity | What it means |
 | --- | --- | --- |
-| `broken` | error | an address of the site - a page, a link, an image, a script, a stylesheet, a part of the sitemap, an `og:image` - answers 4xx or 5xx, or not at all; the report names the page that links to it, or the sitemap |
+| `broken` | error | an address of the site - a page, a link, an image, a script, a stylesheet, an `og:image` - answers 4xx or 5xx, or not at all; the report names the page that links to it, or the sitemap |
 | `redirect-chain` | warning | an address that redirects to another redirect before it answers, with the chain |
-| `sitemap` | warning | the sitemap lists an address that redirects, or one of another site |
+| `sitemap` | warning, or error | the sitemap lists an address that redirects, or one of another site - the site's origin being the one its first address names; an error when a part of a sitemap index does not answer 200 |
 | `canonical` | warning | a page with no `<link rel="canonical">`, or one whose canonical redirects or does not answer 200 |
 | `hreflang` | warning | in a site whose pages name their languages with `hreflang`, a page that names none |
 | `og` | warning | a page with no `og:title` or no `og:image` |
@@ -118,13 +118,13 @@ It reads `/sitemap.xml` (an index's parts too), starts at `/` and every address 
 | `overflow` | error | at a phone's width, a page wider than the screen: by how much, and the first elements that reach past the edge |
 | `csp` | error | what the browser said the Content-Security-Policy refused on a page: the directive and what it blocked |
 | `console` | warning | another error the page wrote to the console, or threw |
-| `limit` | warning | the crawl stopped at `--max-pages` |
+| `limit` | warning | the crawl stopped at `--max-pages`, or left links unvisited for want of room: the report is of a part of the site |
 
 A page marked `noindex` is not asked for a canonical, languages or social tags.
 
 **At a phone's width.** With Playwright in the app - `@playwright/test`, `playwright` or `playwright-core` - and its Chromium installed (`bunx playwright install chromium`), every page is opened at 360, 393 and 430 pixels (`--widths` changes them), as a phone with touch and a pixel ratio of 3, and measured after it loads and hydrates: the overflow and the policy's refusals above. Without it that part is skipped, and the report says so; `--browser` makes a skip a failure, `--no-browser` skips it on purpose. borgo depends on no Playwright of its own.
 
-**Exit codes, for CI**: `0` when nothing is wrong (warnings allowed), `1` when something is - an error, or a warning under `--strict` - and `2` when the check could not run: an unknown option, a build that would not start, an address that does not answer. `--json` prints the report as one JSON object, `{ target, pages, findings, browser, errors, warnings }`, each finding `{ severity, kind, url, detail }`.
+**Exit codes, for CI**: `0` when nothing is wrong (warnings allowed), `1` when something is - an error, or a warning under `--strict` - and `2` when the check could not run: an unknown option, a build that would not start, an address that does not answer. `--json` prints the report as one JSON object, `{ target, pages, findings, browser, errors, warnings }`, each finding `{ severity, kind, url, detail }`. A check that could not run has no report: with `--json` too, exit `2` says why in a line of plain text.
 
 Every request it makes is to the site it checks; the server it starts listens on `127.0.0.1` alone.
 

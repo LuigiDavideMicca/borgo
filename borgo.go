@@ -806,7 +806,7 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	assets.crossOrigin = assetOrigin != ""
 	// /_image, when images.ts turns it on: refused here, before a port is
 	// served, when a format it lists has no encoder in this binary
-	images, err := newRuntimeImages(imagesFile, assets.has, cdn, imageCacheDirFromEnv())
+	images, err := newRuntimeImages(imagesFile, assets.serves, cdn, imageCacheDirFromEnv())
 	if err != nil {
 		return err
 	}
@@ -1278,8 +1278,11 @@ func internalHandler(key string, app *appMiddleware, api http.Handler, pokes htt
 	// toward the render's Server-Timing
 	identified := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
-		r = identify(w, r, loopbackNets)
-		trace := startTrace(r, loopbackNets, traceSampler())
+		// believed whatever address the request carries: requireInternalKey
+		// has put the visitor's in RemoteAddr by now, and the id and the
+		// trace are the render service's word, not the visitor's
+		r = identify(w, r, everyPeer)
+		trace := startTrace(r, everyPeer, traceSampler())
 		r = r.WithContext(withTrace(r.Context(), trace, nil))
 		sw := &statusWriter{ResponseWriter: w}
 		inner.ServeHTTP(sw, r)
@@ -1300,8 +1303,10 @@ func internalHandler(key string, app *appMiddleware, api http.Handler, pokes htt
 	return withFormCleanup(requireInternalKey(key, refuseSlashAlias(identified)))
 }
 
-var loopbackNets = func() []*net.IPNet {
-	_, four, _ := net.ParseCIDR("127.0.0.0/8")
-	_, six, _ := net.ParseCIDR("::1/128")
-	return []*net.IPNet{four, six}
+// everyPeer is the trusted list of a listener whose callers have already
+// proved who they are - the internal one, behind the boot's key
+var everyPeer = func() []*net.IPNet {
+	_, v4, _ := net.ParseCIDR("0.0.0.0/0")
+	_, v6, _ := net.ParseCIDR("::/0")
+	return []*net.IPNet{v4, v6}
 }()

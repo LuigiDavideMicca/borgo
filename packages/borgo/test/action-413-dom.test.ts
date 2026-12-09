@@ -118,6 +118,10 @@ beforeAll(async () => {
   };
 
   shell();
+  // the document of this file names no page: whatever a file before it in
+  // the same process left on globalThis is not this document's
+  delete (globalThis as { __BORGO_ROUTE__?: string }).__BORGO_ROUTE__;
+  delete (globalThis as { __PROPS__?: unknown }).__PROPS__;
   const hydrated = Promise.withResolvers<void>();
   const options: MountOptions = {
     createElement: ((type: unknown, props: unknown) => ({ type, props })) as MountOptions["createElement"],

@@ -29,6 +29,10 @@ var (
 	// ErrInvalidKey: the key is not one ValidKey accepts. Nothing is read or
 	// written under it.
 	ErrInvalidKey = errors.New("storage: not a valid key")
+	// ErrKeyConflict: a Disk was asked to Put a key that is the folder of
+	// keys it holds, or lies under a key it holds: "a" beside "a/b". A
+	// directory cannot keep both, where a bucket can; nothing is written.
+	ErrKeyConflict = errors.New("storage: the key is the folder of another key, or lies under one")
 	// ErrTooLarge: more bytes came than PutOptions.Max allows, or than the
 	// size Put was told. Nothing is kept under the key.
 	ErrTooLarge = errors.New("storage: the file is larger than the limit")

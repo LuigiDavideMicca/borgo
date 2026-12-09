@@ -133,6 +133,11 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  // window is globalThis here, and unregister takes back only what happy-dom
+  // put there: the route this file named for its document stayed for the next
+  // file to mount under, which then hydrated nothing - action-413-dom, where
+  // the files run in this order, timed out in its beforeAll
+  delete (globalThis as { __BORGO_ROUTE__?: string }).__BORGO_ROUTE__;
   await GlobalRegistrator.unregister();
 });
 

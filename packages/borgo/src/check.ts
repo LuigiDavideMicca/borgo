@@ -107,6 +107,17 @@ export type PageFacts = {
   links: { href: string; kind: "a" | "img" | "script" | "link" }[];
 };
 
+// HTMLRewriter hands an attribute as it is written, character references
+// and all, and React writes & as &amp; in every one: /search?q=a&amp;page=2
+// is /search?q=a&page=2 to a browser, and was another address to the crawl
+const NAMED_REFERENCES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: String.fromCharCode(160) };
+export const decodeAttribute = (value: string): string =>
+  value.replace(/&(?:#x([0-9a-f]{1,6})|#([0-9]{1,7})|([a-z]+));/gi, (whole, hex, dec, name) => {
+    if (name) return NAMED_REFERENCES[name.toLowerCase()] ?? whole;
+    const code = hex ? parseInt(hex, 16) : parseInt(dec, 10);
+    return code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : whole;
+  });
+
 // read with Bun's HTMLRewriter: a parser, not a pattern, so a link in a
 // comment or a script's text is not a link
 export async function pageFacts(html: string): Promise<PageFacts> {
@@ -114,23 +125,23 @@ export async function pageFacts(html: string): Promise<PageFacts> {
   const rewriter = new HTMLRewriter()
     .on("a[href]", {
       element(e) {
-        facts.links.push({ href: e.getAttribute("href")!, kind: "a" });
+        facts.links.push({ href: decodeAttribute(e.getAttribute("href")!), kind: "a" });
       },
     })
     .on("img[src]", {
       element(e) {
-        facts.links.push({ href: e.getAttribute("src")!, kind: "img" });
+        facts.links.push({ href: decodeAttribute(e.getAttribute("src")!), kind: "img" });
       },
     })
     .on("script[src]", {
       element(e) {
-        facts.links.push({ href: e.getAttribute("src")!, kind: "script" });
+        facts.links.push({ href: decodeAttribute(e.getAttribute("src")!), kind: "script" });
       },
     })
     .on("link[href]", {
       element(e) {
         const rel = (e.getAttribute("rel") ?? "").toLowerCase().split(/\s+/);
-        const href = e.getAttribute("href")!;
+        const href = decodeAttribute(e.getAttribute("href")!);
         if (rel.includes("canonical")) facts.canonical ??= href;
         else if (rel.includes("alternate") && e.getAttribute("hreflang")) facts.hreflang.push({ lang: e.getAttribute("hreflang")!, href });
         else if (rel.includes("stylesheet") || rel.includes("icon") || rel.includes("modulepreload") || rel.includes("manifest")) facts.links.push({ href, kind: "link" });
@@ -139,7 +150,7 @@ export async function pageFacts(html: string): Promise<PageFacts> {
     .on("meta", {
       element(e) {
         const property = (e.getAttribute("property") ?? e.getAttribute("name") ?? "").toLowerCase();
-        const content = e.getAttribute("content") ?? "";
+        const content = decodeAttribute(e.getAttribute("content") ?? "");
         if (property.startsWith("og:")) facts.og[property] ??= content;
         if (property === "robots" && /\bnoindex\b/i.test(content)) facts.noindex = true;
         if (property === "viewport" && /width\s*=\s*device-width/i.test(content)) facts.viewport = true;
@@ -232,8 +243,10 @@ async function sitemapUrls(site: Site, fetcher: NonNullable<CheckOptions["fetche
   const root = await read(`${site.target}/sitemap.xml`);
   if (root === null) return [];
   const locs = (xml: string, tag: string) => blocks(xml, tag).flatMap((b) => blocks(b, "loc").slice(0, 1).map(unescapeXml));
-  // the origin the sitemap writes is the site's own
-  for (const loc of [...locs(root, "sitemap"), ...locs(root, "url")]) {
+  // the origin the sitemap writes is the site's own: the first address's,
+  // and no other's - taking every one made "an address of another site" a
+  // warning nothing could raise, and asked this site for the other's paths
+  for (const loc of [...locs(root, "sitemap"), ...locs(root, "url")].slice(0, 1)) {
     try {
       site.origins.add(new URL(loc).origin);
     } catch {}
@@ -270,8 +283,14 @@ export async function runCheck(options: CheckOptions): Promise<CheckReport> {
   log(listed.length ? `${listed.length} addresses in the sitemap` : "no sitemap.xml: the crawl starts at /");
 
   // pages are crawled; every other address of the site is only asked for
-  const queue: string[] = [options.target + "/", ...listed];
+  // the sitemap of every site lists "/", which the crawl starts at anyway:
+  // one page of --max-pages, not two
+  const queue: string[] = [...new Set([options.target + "/", ...listed])];
   const queued = new Set(queue);
+  // links past the room the crawl keeps for pages: counted, so that a crawl
+  // that dropped one never reports as if it had read the site
+  let pagesQueued = queue.length;
+  let dropped = 0;
   const checked = new Map<string, Promise<Fetched>>();
   const pages: string[] = [];
   const facts = new Map<string, PageFacts>();
@@ -314,10 +333,12 @@ export async function runCheck(options: CheckOptions): Promise<CheckReport> {
       if (!local) continue;
       if (!linkedFrom.has(local)) linkedFrom.set(local, final);
       if (link.kind === "a") {
-        if (!queued.has(local) && queued.size < options.maxPages * 4) {
+        if (queued.has(local)) continue;
+        if (pagesQueued < options.maxPages * 4) {
           queued.add(local);
           queue.push(local);
-        }
+          pagesQueued++;
+        } else dropped++;
       } else if (!queued.has(local)) {
         queued.add(local);
         resources.push(local);
@@ -349,7 +370,9 @@ export async function runCheck(options: CheckOptions): Promise<CheckReport> {
     visited += batch.length;
     await Promise.all(batch.map(visit));
   }
-  if (queue.length) add("warning", "limit", options.target + "/", `stopped after ${options.maxPages} pages, ${queue.length} more not visited: --max-pages raises it`);
+  if (queue.length || dropped) {
+    add("warning", "limit", options.target + "/", `stopped after ${options.maxPages} pages, ${queue.length + dropped} more not visited: --max-pages raises it`);
+  }
   log(`${pages.length} pages read`);
 
   // the files the pages use: asked for, never parsed

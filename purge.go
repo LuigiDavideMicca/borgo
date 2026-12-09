@@ -248,11 +248,14 @@ func purgeConfigFromEnv() (*purgeConfig, error) {
 		}
 	}
 	// sites.ts: every site's origin, when the operator named none - a page
-	// of each is kept under its own address at the cdn
+	// of each is kept under its own address at the cdn. A process BORGO_SITE
+	// pins answers for one site, and purges that one's
 	if len(cfg.origins) == 0 {
 		if sites := processSites.Load(); sites != nil {
 			for _, id := range sites.ids {
-				cfg.origins = append(cfg.origins, sites.origins[id])
+				if sites.pinned == "" || sites.pinned == id {
+					cfg.origins = append(cfg.origins, sites.origins[id])
+				}
 			}
 		}
 	}
@@ -403,19 +406,13 @@ func (c *purgeConfig) send(ctx context.Context, p Purge) error {
 		}
 		return jobs.Permanent(fmt.Errorf("no %s is set, so the %s purge of %q went nowhere", name, p.Kind, p.Value))
 	}
-	for _, pr := range requests {
-		if err := c.do(ctx, pr); err != nil {
-			if errors.Is(err, errRetry) {
-				return err
-			}
-			return jobs.Permanent(err)
-		}
-	}
-	// every mirror is tried, whichever failed before it: one that is down
-	// must not keep the purge from the others. A retry sends to all again,
+	// every request is tried, whichever failed before it: with sites.ts
+	// there is one per site's origin, and an origin the CDN refuses must
+	// not keep the purge from the sites after it; a mirror that is down
+	// must not keep it from the other mirrors. A retry sends to all again,
 	// and a purge twice is a purge
 	var failed error
-	for _, pr := range mirrorPurgeRequests(c.mirrors, p) {
+	for _, pr := range append(requests, mirrorPurgeRequests(c.mirrors, p)...) {
 		if err := c.do(ctx, pr); err != nil && (failed == nil || errors.Is(err, errRetry) && !errors.Is(failed, errRetry)) {
 			failed = err
 		}

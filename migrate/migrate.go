@@ -138,6 +138,9 @@ type file struct {
 	outside bool
 	// the statements, for a file run outside a transaction
 	statements []statement
+	// another file of the same number: refused, unless both were applied
+	// by a runner that took them (refuse)
+	shares string
 }
 
 type record struct {
@@ -205,9 +208,10 @@ func readFiles(fsys fs.FS, dialect Dialect) ([]file, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%w: %s has a number too large", ErrName, name)
 		}
-		if other, taken := numbers[number]; taken {
-			return nil, fmt.Errorf("%w: %s and %s share a number, so neither has a place", ErrName, other, name)
-		}
+		// two files of one number have no place between them. Not refused
+		// here: the runner the full template had before 1.4 ordered by name
+		// and applied both, and such a history is read as it is (refuse)
+		other, shared := numbers[number]
 		numbers[number] = name
 		raw, err := fs.ReadFile(fsys, name)
 		if err != nil {
@@ -217,10 +221,37 @@ func readFiles(fsys fs.FS, dialect Dialect) ([]file, error) {
 		if err != nil {
 			return nil, err
 		}
+		if shared {
+			f.shares = other
+			for i := range out {
+				if out[i].name == other {
+					out[i].shares = name
+				}
+			}
+		}
 		out = append(out, f)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].number < out[j].number })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].number != out[j].number {
+			return out[i].number < out[j].number
+		}
+		return out[i].name < out[j].name
+	})
 	return out, nil
+}
+
+// sharedNumber is the refusal of two files of one number
+func sharedNumber(files []file) error {
+	for _, f := range files {
+		if f.shares != "" {
+			a, b := f.name, f.shares
+			if b < a {
+				a, b = b, a
+			}
+			return fmt.Errorf("%w: %s and %s share a number, so neither has a place", ErrName, a, b)
+		}
+	}
+	return nil
 }
 
 // Checksum is what Up records of a file: the sha256 of its text, in hex,
@@ -395,6 +426,16 @@ func refuse(files []file, applied map[string]record) error {
 	have := map[string]bool{}
 	for _, f := range files {
 		have[f.name] = true
+		// two files of one number are a history only where both already
+		// ran, in the order of their names; a new one is given a number
+		if f.shares != "" {
+			if _, ran := applied[f.name]; !ran {
+				return sharedNumber(files)
+			}
+			if _, ran := applied[f.shares]; !ran {
+				return sharedNumber(files)
+			}
+		}
 		if r, ok := applied[f.name]; ok && r.sum != "" && r.sum != f.sum {
 			return fmt.Errorf("%w: %s changed after it was applied", ErrChanged, f.name)
 		}
@@ -843,6 +884,9 @@ func Names(fsys fs.FS, dialect Dialect) ([]string, error) {
 	}
 	files, err := readFiles(fsys, dialect)
 	if err != nil {
+		return nil, err
+	}
+	if err := sharedNumber(files); err != nil {
 		return nil, err
 	}
 	names := make([]string, 0, len(files))

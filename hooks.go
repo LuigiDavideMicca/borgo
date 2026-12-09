@@ -118,7 +118,7 @@ func LimitWith(o LimitOptions) func(http.HandlerFunc) http.HandlerFunc {
 				next(w, r)
 				return
 			}
-			wait, err := store.Take(r.Context(), prefix+k, o.Most, o.Per)
+			wait, err := takeWithin(r.Context(), store, prefix+k, o.Most, o.Per)
 			if err != nil {
 				Log(r).Error("borgo: the limit's store failed; the request is refused", "limit", o.Name, "err", err)
 				w.Header().Set("Retry-After", "1")
@@ -421,4 +421,16 @@ func RenewSession[T any](w http.ResponseWriter, r *http.Request, olderThan, maxA
 		return false
 	}
 	return true
+}
+
+// limitStoreTimeout is how long a LimitStore has to answer one Take. A store
+// that does not - a database nothing reaches, a pool with no connection left
+// - would otherwise hold every limited request for as long as its client
+// waits; past this the request is refused 503, as for a store that failed.
+const limitStoreTimeout = 2 * time.Second
+
+func takeWithin(ctx context.Context, store LimitStore, key string, most int, per time.Duration) (time.Duration, error) {
+	ctx, cancel := context.WithTimeout(ctx, limitStoreTimeout)
+	defer cancel()
+	return store.Take(ctx, key, most, per)
 }
