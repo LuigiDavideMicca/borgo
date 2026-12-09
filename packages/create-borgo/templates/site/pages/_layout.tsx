@@ -4,9 +4,10 @@ import { SITE } from "@/lib/content";
 // the card of every page that draws none of its own: see lib/card.tsx
 export { layoutCard as card } from "@/lib/card";
 
-// the frame of every page, and where the reader is, for the menu
+// the frame of every page: where the reader is, for the menu, and the
+// site's address, for the canonical link every head writes (lib/head.ts)
 export async function loader({ request }: LoaderContext) {
-  return { here: new URL(request.url).pathname };
+  return { here: new URL(request.url).pathname, origin: process.env.BORGO_ORIGIN ?? "" };
 }
 
 const LINKS = [

@@ -1,11 +1,9 @@
-import { Image, type Head } from "borgo-framework";
+import { Image, type Head, type HeadContext } from "borgo-framework";
 import hero from "@/images/hero.jpg";
 import { SITE, posts } from "@/lib/content";
+import { pageHead } from "@/lib/head";
 
-export const head: Head = {
-  title: SITE.name,
-  meta: [{ name: "description", content: SITE.description }],
-};
+export const head = (_props: unknown, context: HeadContext): Head => pageHead(SITE.name, SITE.description, context);
 
 // no javascript for this page: it is read, not used. The theme toggle in the
 // header is an island, and ships alone

@@ -1,6 +1,7 @@
-import { defineCard, notFound, type Head, type LoaderContext } from "borgo-framework";
+import { defineCard, notFound, type Head, type HeadContext, type LoaderContext } from "borgo-framework";
 import { Card } from "@/lib/card";
 import { SITE, postBySlug, type Post } from "@/lib/content";
+import { pageHead } from "@/lib/head";
 import { serif } from "@/fonts";
 
 export async function loader({ params }: LoaderContext<"/blog/[slug]">) {
@@ -9,10 +10,7 @@ export async function loader({ params }: LoaderContext<"/blog/[slug]">) {
   return post ? { post } : notFound();
 }
 
-export const head = ({ post }: { post: Post }): Head => ({
-  title: `${post.title} · ${SITE.name}`,
-  meta: [{ name: "description", content: post.summary }],
-});
+export const head = ({ post }: { post: Post }, context: HeadContext): Head => pageHead(`${post.title} · ${SITE.name}`, post.summary, context);
 
 // the post's own card, in place of the layout's: its title, drawn from the
 // props the loader returned, at /og/blog/<slug>.png
