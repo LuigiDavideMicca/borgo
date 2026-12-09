@@ -96,6 +96,9 @@ const ROOT_VALUES = [
   "field",
   "DEFAULT_FORM_MESSAGES",
   "useActionPending",
+  // 1.4: the address of a page, from its route and its params, checked by tsc
+  // against the .borgo/page-routes.d.ts the build writes
+  "href",
   // 1.4: sites.ts, more than one site from one process, and the hook a page
   // reads its site with
   "defineSites",

@@ -152,7 +152,9 @@ const (
 	kindAsset     = "asset"
 	kindRedirect  = "redirect"
 	kindMonitor   = "monitor"
-	kindOther     = "other"
+	// a report of the vitals script, POST /_vitals (vitals.go)
+	kindVitals = "vitals"
+	kindOther  = "other"
 	// answered by a mirror from its store, fresh or stale (mirror.go)
 	kindMirror = "mirror"
 )

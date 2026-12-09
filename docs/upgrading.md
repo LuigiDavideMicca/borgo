@@ -126,6 +126,18 @@ A page or a `_layout.tsx` that exports `csp` [adds those sources to the content 
 
 What to check: nothing, in an app whose pages export no `csp`. A page that does is served with a wider policy than the pages beside it, and a client navigation into it or out of it is a load of the whole document - see [a policy is a document's](security.md#a-pages-own-sources).
 
+### The build writes .borgo/page-routes.d.ts, and href is typed by it
+
+`borgo dev`, `borgo build` and `borgo export` write one more file, `.borgo/page-routes.d.ts`: every address the pages answer, as the keys [`href`](pages-and-routing.md#links-to-pages) is checked against. Types alone - nothing of it reaches a bundle. New apps name it in `tsconfig.json` and commit it beside `api-types.d.ts`.
+
+What to check: an existing app that wants its links checked adds `".borgo/page-routes.d.ts"` to the `include` of `tsconfig.json` and `!.borgo/page-routes.d.ts` to `.gitignore`, under `.borgo/*`. Without it nothing changes: `href` takes any string. A CI step that diffs `.borgo/` after a build sees the new file.
+
+### head may carry structured data
+
+`Head` has a field more, `jsonLd`: one object or a list, each [written as a `<script type="application/ld+json">`](pages-and-routing.md#structured-data) in the head, by the server and after a client navigation, with `<`, `>` and `&` escaped and no nonce. Up to 1.3 the field was not read; a `head` that returned one, untyped, for a purpose of its own now has it written into the page.
+
+What to check: nothing, in an app whose `head` returns no `jsonLd`. One that wrote its JSON-LD into the page body, or into `index.html` with a script of its own, can move it here and drop the copy, or the page carries it twice.
+
 ### redirects.ts may say the hosts and the trailing slash
 
 `redirects.ts` may export [`hosts`](pages-and-routing.md#hosts) and [`trailingSlash`](pages-and-routing.md#the-trailing-slash) beside `redirects`, and needs only one of the three: a file that exported `hosts` or `trailingSlash` of its own, for a purpose of its own, now has them read and checked, and fails the build if they are not borgo's shape. Rename them.
@@ -176,6 +188,8 @@ An entry of `redirects.ts` may say `keepQuery: false`, and the request's query i
 
 borgo's module requires `golang.org/x/image`, which the front decodes WebP and scales pictures with, and nothing else outside the standard library. The AVIF and WebP codecs are a module of their own, `github.com/LuigiDavideMicca/borgo/imagecodec`, which only an app that requires it takes on. `go get github.com/LuigiDavideMicca/borgo@latest && go mod tidy` writes the new sums; an app that points `replace` at a checkout of borgo needs the same `go mod tidy`, or `go build` stops on a missing `go.sum` entry. `borgo build`, `borgo dev` and `borgo export` add `-tags nodynamic` to the tags `GOFLAGS` names: it changes nothing in an app without `imagecodec`, and keeps one with it a static binary.
 
+The codecs' module is released with borgo, under the tag `imagecodec/v1.4.0` beside `v1.4.0`: `go get github.com/LuigiDavideMicca/borgo/imagecodec@v1.4.0` requires it at the same version as borgo, and the two are upgraded together.
+
 What to check: a Dockerfile or CI step that runs `go build` itself, rather than `borgo build`, for an app that imports `imagecodec` should pass `-tags nodynamic` too; the binary says at boot when it was built without it.
 
 ### images.ts may turn on /_image, and <Image> takes a string
@@ -195,6 +209,18 @@ What to check: a handler that passed one of those two errors to `BindError` and 
 A page's [`actions`](pages-and-routing.md#named-actions) export is read, and stripped from the browser's bundle like `action`: a post to the page's address with `?/name` runs `actions[name]`. A page with `action` and no `actions` answers as before for every post, a query of `?/...` included. A page that exports `actions` for a purpose of its own - a list of labels, say - now has it read as its actions, and a post to it without a name answers `404` unless `actions` holds a `default`: rename the export. `defineForm`, `field` and `useActionPending` are new, and change nothing for an app that does not call them. An enhanced form carries `aria-busy="true"` and `data-borgo-pending` while its post is on its way.
 
 What to check: `grep -rn "export const actions" pages/`.
+
+### View transitions on client navigation, off unless asked for
+
+1.4 can run a client navigation inside `document.startViewTransition`, so that the `@view-transition` rule, `view-transition-name` and the `::view-transition-*` animations an app wrote for its zero-JS pages animate its hydrated pages too. It is [opt-in](client-navigation.md#view-transitions): an app that says nothing navigates exactly as before. `export const viewTransition = true` in `pages/_layout.tsx` turns it on for every page, in a layout for the pages under it, and `false` on a page or a layout takes a subtree back out. A value that is not `true` or `false` refuses the boot.
+
+What to check: nothing, to keep navigating as before. The generated `.borgo/client.tsx` now hands the runtime React's `flushSync`, a diff in a CI step that compares `.borgo/`. An app that turns transitions on and called `document.startViewTransition` around `navigate()` itself drops that call: two transitions, one inside the other, skip each other.
+
+### Web Vitals from real visitors, off unless set
+
+1.4 adds [`BORGO_VITALS`](deploy.md#web-vitals-from-real-visitors) and `BORGO_VITALS_SAMPLE`: with them on, every document carries a script of under 2 kB that measures LCP, INP, CLS, FCP and TTFB in the visitor's browser and posts them once to `POST /_vitals`, and `/metrics` writes them as histograms by route pattern and device, and by site in an app with `sites.ts`. A deployment that sets neither answers as it did: no script, and `/_vitals` is an address like any other. One that sets `BORGO_VITALS_SAMPLE` alone to a value that is not a share - above 0, at most 1 - is refused at boot.
+
+What to check: `BORGO_METRICS=1` beside it, which it needs; a page of the app's own at `/_vitals`, which the front now answers first; a policy of your own in `BORGO_CSP` that names no `{nonce}` in `script-src`, under which the inline script is blocked and reports nothing. Turning it on renders the cached pages once more, as the copies on disk are kept per setting. A dashboard that counts the access log's `kind` meets a twelfth name, `vitals`.
 
 ### Package jobs is stable, and runs on SQLite
 

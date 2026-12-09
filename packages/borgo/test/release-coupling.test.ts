@@ -102,6 +102,7 @@ describe("the tailwind path and the version that ships it", () => {
     const written = root["extra-files"].map((f) => `${f.type}:${f.path}:${f.jsonpath ?? ""}`).sort();
     expect(written).toEqual([
       "generic:borgo.go:",
+      "generic:imagecodec/go.mod:",
       "json:packages/borgo/package.json:$.version",
       "json:packages/create-borgo/package.json:$.version",
     ]);
@@ -112,6 +113,13 @@ describe("the tailwind path and the version that ships it", () => {
       .filter((line) => line.includes("x-release-please-version"));
     const version = readPkg("packages/borgo/package.json").version;
     expect(marked).toEqual(['const Version = "' + version + '" // x-release-please-version']);
+    // borgo/imagecodec is a module of its own, tagged imagecodec/vX.Y.Z by
+    // hand beside vX.Y.Z: it requires the borgo of its own release
+    const codec = readFileSync(join(repo, "imagecodec/go.mod"), "utf8")
+      .split(String.fromCharCode(10))
+      .map((line) => line.trim())
+      .filter((line) => line.includes("x-release-please-version"));
+    expect(codec).toEqual(["github.com/LuigiDavideMicca/borgo v" + version + " // x-release-please-version"]);
   });
 
   test("the templates depend on the framework through that caret, not a pin", () => {
