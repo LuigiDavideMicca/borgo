@@ -109,6 +109,11 @@ test("a font that arrives late moves nothing when it swaps in", async ({ page })
       // text that sets its own width: the block elements take their container's
       inline: [...document.querySelectorAll("nav a, button, h1 > span, a.brand")].map((el) => el.getBoundingClientRect().width),
     }));
+  // the page ships no script, so domcontentloaded does not wait for the
+  // stylesheet of the fonts: asked before it arrived, document.fonts knows no
+  // Inter and check() answers true, "nothing to load" - seen on a loaded
+  // machine. The face is declared first, its file still held
+  await page.waitForFunction(() => [...document.fonts].some((face) => face.family.replaceAll('"', "") === "Inter"));
   const before = await boxes();
   expect(before.fonts).toBe(false);
   expect(before.rects.length).toBeGreaterThan(5);
