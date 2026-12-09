@@ -70,6 +70,13 @@ func TestBorgoCronZeroRunsNoSchedule(t *testing.T) {
 
 func TestServeContextRunsTheCronJobsAndStopsThem(t *testing.T) {
 	cleanCrons(t)
+	// ServeContext latches the route registry; the tests after this one
+	// register checks of their own
+	t.Cleanup(func() {
+		routesMu.Lock()
+		served = false
+		routesMu.Unlock()
+	})
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
