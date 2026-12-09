@@ -1210,6 +1210,7 @@ func apiOnlyHandler(security *securityConfig, maxBody int64, app *appMiddleware,
 		r.Header.Del(peerHeader)
 		r.Header.Del(countryHeader)
 		r.Header.Del(languageHeader)
+		r.Header.Del(siteHeader)
 		switch cleaned := path.Clean(r.URL.Path); {
 		case cleaned == "/healthz" || cleaned == "/readyz":
 			setKind(r, kindMonitor)
