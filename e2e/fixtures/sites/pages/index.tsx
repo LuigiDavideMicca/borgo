@@ -1,4 +1,4 @@
-import { useSite, type Head, type HeadContext, type LoaderContext } from "borgo-framework";
+import { href, useSite, type Head, type HeadContext, type LoaderContext } from "borgo-framework";
 import { useState } from "react";
 import type { SiteData } from "@/sites";
 
@@ -30,7 +30,8 @@ export default function Home({ loaded, api, apiOrigin, at }: { loaded: string; a
       <button id="hydrated" onClick={() => setClicks(clicks + 1)}>
         clicked {clicks}
       </button>
-      <a id="to-docs" href="/docs/intro">
+      {/* href writes a path and no host: one route table, and the link stays on the site it was read on */}
+      <a id="to-docs" href={href("/docs/[slug]", { slug: "intro" })}>
         docs
       </a>
     </main>
