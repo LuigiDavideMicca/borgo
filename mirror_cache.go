@@ -210,7 +210,7 @@ func mirrorTags(h http.Header) []string {
 // that fetched it, and the length, which the replay writes itself.
 var mirrorDropped = []string{
 	surrogateKeyHeader, cacheTagHeader, cdnTagHeader,
-	"Age", "Date", "Content-Length", requestIDHeader, mirrorStateHeader,
+	"Age", "Date", "Content-Length", requestIDHeader, mirrorStateHeader, "Server-Timing",
 	"Connection", "Keep-Alive", "Proxy-Connection", "Transfer-Encoding", "Trailer", "Upgrade",
 }
 
