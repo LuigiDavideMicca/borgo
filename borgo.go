@@ -1310,9 +1310,3 @@ var everyPeer = func() []*net.IPNet {
 	_, v6, _ := net.ParseCIDR("::/0")
 	return []*net.IPNet{v4, v6}
 }()
-
-var loopbackNets = func() []*net.IPNet {
-	_, four, _ := net.ParseCIDR("127.0.0.0/8")
-	_, six, _ := net.ParseCIDR("::1/128")
-	return []*net.IPNet{four, six}
-}()
