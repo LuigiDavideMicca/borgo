@@ -1287,7 +1287,7 @@ export type LoaderResult = Record<string, unknown> | Response;
 
 // the messages the page ships, not every one the server holds: the title a
 // client navigation reads must be the one the document was written with
-const headContextOf = (language: I18nPayload | null, site: Site | null = null) => ({
+const headContextOf = (language: I18nPayload | null, site: Site | null = null, origin: string | null = null) => ({
   ...(language
     ? {
         lang: language.lang,
@@ -1296,6 +1296,8 @@ const headContextOf = (language: I18nPayload | null, site: Site | null = null) =
       }
     : {}),
   ...(site ? { site } : {}),
+  // a site's origin is the one origin of what is served for it
+  ...((site?.origin ?? origin) ? { origin: (site?.origin ?? origin)! } : {}),
 });
 
 function actionLanguage(options: ActionOptions, req: Request, route: Route): { lang?: string; t: Translate } {
@@ -1310,6 +1312,11 @@ export const I18N_SCRIPT_ID = "borgo-i18n";
 export const SITE_SCRIPT_ID = "borgo-site";
 const siteScript = (site: Site, nonceAttr: string) =>
   `<script type="application/json" id="${SITE_SCRIPT_ID}"${nonceAttr}>${scriptJson(site)}</script>`;
+// the origin a head is told (HeadContext.origin) in an app without sites.ts,
+// for the head a client navigation writes: the same on both sides
+export const ORIGIN_SCRIPT_ID = "borgo-origin";
+const originScript = (origin: string, nonceAttr: string) =>
+  `<script type="application/json" id="${ORIGIN_SCRIPT_ID}"${nonceAttr}>${scriptJson(origin)}</script>`;
 // the nonce of the response, like every other script of the document,
 // json or not: a policy that names the nonce is read the same on every tag
 const i18nScript = (language: I18nPayload, nonceAttr: string) =>
@@ -1357,6 +1364,10 @@ export type RenderPageOptions = {
   // that site - its feeds and its analytics in the head
   site?: (req: Request) => Site | null;
   shellFor?: (req: Request) => ShellParts;
+  // in an app without sites.ts: the origin its addresses are written under,
+  // i18n.ts's or BORGO_ORIGIN's, which a head is told. Configuration, read
+  // at boot: nothing of a request
+  origin?: string | null;
   // the scripts a page needs before its entry has run, by url: one
   // <link rel="modulepreload"> each in its head (modulePreloads in build.ts)
   modulePreloads?: (route: Route) => readonly string[];
@@ -1454,7 +1465,7 @@ export async function renderPage(
   const propsJson = route.module.hydrate === false ? "" : redactText(scriptJson(props));
 
   const language = options.i18n?.(req, route, params) ?? null;
-  const localized = localizeHead(resolveHead(route.module, props, headContextOf(language, site)), language);
+  const localized = localizeHead(resolveHead(route.module, props, headContextOf(language, site, options.origin ?? null)), language);
   const head = options.cardHead && status === 200 ? options.cardHead(req, route, localized, props, language, params) : localized;
   // whether an <Island> rendered, wherever it sits: the page, a layout, a
   // component either of them draws. Read when the stream has ended, which
@@ -1511,7 +1522,11 @@ export async function renderPage(
       const said = islands.rendered ? (language ? i18nScript(language, nonceAttr) : "") + (site ? siteScript(site, nonceAttr) : "") : "";
       return said + fill(islands.rendered ? shell.zeroJsEnd.islands : shell.zeroJsEnd.plain);
     }
-    const said = (language ? i18nScript(language, nonceAttr) : "") + (site ? siteScript(site, nonceAttr) : "");
+    // the origin only to a page whose head is written again in the browser:
+    // a site carries its own, and an island reads no head
+    const said =
+      (language ? i18nScript(language, nonceAttr) : "") +
+      (site ? siteScript(site, nonceAttr) : options.origin ? originScript(options.origin, nonceAttr) : "");
     const tag = nonce ? `<script nonce="${nonce}">` : "<script>";
     // which page this document is, by its file: the address does not say -
     // middleware.ts may have rewritten it, and _404 and _500 answer at

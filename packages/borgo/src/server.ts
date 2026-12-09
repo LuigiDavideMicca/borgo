@@ -39,7 +39,7 @@ import { appEnvMetas, clientEnvDriftWarning, envRefusal } from "./env-app";
 import type { I18n, I18nPayload } from "./i18n";
 import type { CompiledHosts, CompiledRedirect, TrailingSlash } from "./redirects";
 import { routeCsp } from "./csp";
-import { feedLinks, ORIGIN_ENV, policyRoutes, runtimeOrigin, siteFileRoutes, weakOrigin } from "./metadata-routes";
+import { feedLinks, ORIGIN_ENV, policyRoutes, runtimeOrigin, siteFileRoutes, siteOrigin, weakOrigin } from "./metadata-routes";
 import type { Sitemap } from "./sitemap";
 import type { Robots } from "./robots";
 import type { Llms } from "./llms";
@@ -537,10 +537,14 @@ export async function serve({
   // each page's additions to the policy, with its layouts': a mistake
   // refuses the boot naming the file, before a port is bound
   for (const route of [...routes, notFound, serverError]) if (route) routeCsp(route, { dev, policy: switches.security?.policyFor?.("probe") });
+  // what a head is told as its origin in an app without sites.ts: i18n.ts's,
+  // else BORGO_ORIGIN's - the chain the alternates are written under
+  const headOrigin = sites ? null : siteOrigin(undefined, i18n, origin);
   const cardContext = (language: { lang: string; alternates?: Record<string, string> } | null, site: Site | null = null) => ({
     ...(language ? { lang: language.lang, ...(language.alternates ? { alternates: language.alternates } : {}) } : {}),
     t: language && translatorFor ? translatorFor(language.lang) : createTranslator(language?.lang ?? "en", {}),
     ...(site ? { site } : {}),
+    ...((site?.origin ?? headOrigin) ? { origin: (site?.origin ?? headOrigin)! } : {}),
   });
   const islandsManifest = pathToFileURL(join(process.cwd(), ".borgo/islands.gen.ts")).href;
   const { islands } = (await import(islandsManifest)) as {
@@ -682,7 +686,7 @@ export async function serve({
     runLoader,
     compose: composeElement,
     i18n: i18nFor,
-    ...(sites ? { site: siteFor, shellFor: (req: Request) => shellsBy.get(siteKey(req)) ?? shell } : {}),
+    ...(sites ? { site: siteFor, shellFor: (req: Request) => shellsBy.get(siteKey(req)) ?? shell } : { origin: headOrigin }),
     // the build's files under /assets/, on this origin or on
     // BORGO_ASSET_ORIGIN's (switches.assetOrigin is "" unset and in dev), as
     // the shell's own entries are; a chunk an entry imports is named from

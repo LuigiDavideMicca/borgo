@@ -180,8 +180,31 @@ export function adoptLanguage(said: I18nPayload): I18nPayload | null {
   return held ? { ...said, messages: held } : null;
 }
 
+// The origin the server told this document's head (HeadContext.origin): the
+// site's, or the one the document says for an app without sites.ts. From
+// what the server wrote, never from location: the address in the bar is the
+// name the visitor asked under, which is not for a canonical link to repeat
+export function originSaid(said: string | null | undefined, site: Site | null): string | null {
+  if (site?.origin) return site.origin;
+  try {
+    const parsed: unknown = said ? JSON.parse(said) : null;
+    return typeof parsed === "string" && parsed ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+// read once, as the site is: the app's configuration, the same on every page
+let origin: string | null | undefined;
+
+export function pageOrigin(): string | null {
+  if (origin === undefined) origin = originSaid(document.getElementById("borgo-origin")?.textContent, pageSite());
+  return origin;
+}
+
 const headContext = (payload: I18nPayload | null) => {
   const site = pageSite();
+  const origin = pageOrigin();
   return {
     ...(payload
       ? {
@@ -191,6 +214,7 @@ const headContext = (payload: I18nPayload | null) => {
         }
       : {}),
     ...(site ? { site } : {}),
+    ...(origin ? { origin } : {}),
   };
 };
 
