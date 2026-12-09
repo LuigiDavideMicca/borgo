@@ -29,8 +29,24 @@ describe("a go child is not handed the render half's switches", () => {
 
   test("borgo start and borgo export spawn go from it", () => {
     expect(source("cli.ts")).toContain("...withoutRenderEnv(process.env),\n          ...goFrontEnv(topology),");
-    expect(source("export.ts")).toContain("env: exportApiEnv(process.env, apiPort, frontPort),");
+    expect(source("export.ts")).toContain("env: exportApiEnv(process.env, apiPort, frontPort, i18n ?? null),");
     expect(source("export.ts")).toContain("...withoutRenderEnv(env),\n    API_PORT: String(apiPort),");
+  });
+});
+
+// The render service runs on the bun that runs the CLI: borgo dev spawns
+// process.execPath, borgo start and borgo export are it. A spawn of "bun"
+// asks PATH, which on Windows found ~/.bun/bin's 1.4.2 while the shell's
+// bun was 1.4.5 - nothing in borgo may ask PATH for a bun to run
+describe("the bun borgo runs is the bun that runs borgo", () => {
+  test("borgo dev spawns the render service with process.execPath", () => {
+    expect(source("dev.ts")).toContain("Bun.spawn([process.execPath, serverEntry], {");
+  });
+
+  test("no source spawns a bun found on PATH", () => {
+    for (const file of ["build.ts", "cli.ts", "dev.ts", "export.ts", "util.ts", "server.ts", "app-module.ts", "env-app.ts"]) {
+      expect(source(file), file).not.toMatch(/spawn(Sync)?\(\s*\[\s*["']bun["']/);
+    }
   });
 });
 

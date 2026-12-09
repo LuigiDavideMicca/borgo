@@ -193,6 +193,14 @@ type Auth[U any] struct {
 	// lockout of the app's own. Optional. It runs on the request's
 	// goroutine, before the response is written.
 	OnEvent func(r *http.Request, e AuthEvent)
+	// LimitStore is where LoginHandler counts the failed sign-ins of an
+	// address - BORGO_LOGIN_ATTEMPTS in a minute - when it is to be shared:
+	// limitpg's store, for instances on one database. Optional: nil is the
+	// process's own count, as before 1.4. A store that fails refuses the
+	// sign-in with 503 and Retry-After: 1, as LimitWith does. A store that is
+	// also a LimitForgiver counts failures only; one that is not counts
+	// every sign-in.
+	LimitStore LimitStore
 
 	dummyOnce sync.Once
 	dummy     string
@@ -338,14 +346,16 @@ func (a *Auth[U]) LoginHandler(w http.ResponseWriter, r *http.Request) {
 	// the right password waits with the wrong ones
 	// by /64 for an IPv6 address: a customer line is a whole /64
 	from := ByClient(r)
-	if loginAttempts.refuseAttempt(w, from) {
-		a.event(r, AuthLoginLimited, "")
+	if answered, limited := refuseSignIn(w, r, a.LimitStore, from); answered {
+		if limited {
+			a.event(r, AuthLoginLimited, "")
+		}
 		return
 	}
 	creds, ok := readCredentials(w, r)
 	if !ok {
 		// a form that says nothing is not a guess
-		loginAttempts.forgive(from)
+		forgiveSignIn(r, a.LimitStore, from)
 		return
 	}
 	// an Auth with no Lookup has nobody to sign in: said once and answered,
@@ -355,7 +365,7 @@ func (a *Auth[U]) LoginHandler(w http.ResponseWriter, r *http.Request) {
 			log.Printf("borgo: Auth.LoginHandler was mounted on an Auth with no Lookup: every sign-in is refused until it has one")
 		})
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "sign-in is not configured"})
-		loginAttempts.forgive(from)
+		forgiveSignIn(r, a.LimitStore, from)
 		return
 	}
 	user, hash, err := a.Lookup(r.Context(), creds.Username)
@@ -377,7 +387,7 @@ func (a *Auth[U]) LoginHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}) {
 		// shed by the server, not failed by the client
-		loginAttempts.forgive(from)
+		forgiveSignIn(r, a.LimitStore, from)
 		return
 	}
 	if err != nil || !verified {
@@ -388,7 +398,7 @@ func (a *Auth[U]) LoginHandler(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid credentials"})
 		return
 	}
-	loginAttempts.forgive(from)
+	forgiveSignIn(r, a.LimitStore, from)
 	if renewed != "" {
 		// a store that fails, or panics, does not undo a right password
 		func() {

@@ -70,9 +70,9 @@ test("the nav shows the session state and logs out from it", async ({ page }) =>
 });
 
 test("clearing the whole list is 401 for visitors, api and ui alike", async ({ page }) => {
-  // the layout asks /api/me only after hydration, so awaiting it means the
+  // the layout asks /api/session only after hydration, so awaiting it means the
   // click below lands on a live react tree
-  const hydrated = page.waitForResponse("**/api/me");
+  const hydrated = page.waitForResponse("**/api/session");
   await page.goto("/");
   await hydrated;
 

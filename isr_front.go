@@ -2,6 +2,8 @@ package borgo
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"log"
@@ -34,7 +36,9 @@ type policySource struct {
 	entries []policyEntry
 	// redirects.ts, declared with the table
 	redirects []redirectRule
-	loaded    bool
+	// its hosts and trailing slash
+	site   siteRules
+	loaded bool
 	// the same table compiled for matching, and what every page request
 	// reads, without the lock: set where loaded is, nil whenever it is false
 	current  atomic.Pointer[routeTable]
@@ -43,7 +47,10 @@ type policySource struct {
 	// said once per outage, not once per page request
 	failedOnce bool
 	fetch      func() (boot string, entries []policyEntry, redirects []redirectRule, err error)
-	now        func() time.Time
+	// the hosts and trailing slash of the same answer, read by the fetch
+	// that read the rest; nil for a source that has none
+	fetchSite func() siteRules
+	now       func() time.Time
 }
 
 const policyRetryAfter = time.Second
@@ -116,9 +123,13 @@ func (p *policySource) routes() (*routeTable, bool) {
 		return nil, false
 	}
 	p.boot, p.entries, p.redirects, p.loaded, p.failedAt, p.failedOnce = boot, entries, redirects, true, time.Time{}, false
+	if p.fetchSite != nil {
+		p.site = p.fetchSite()
+	}
 	// patterns are split here, once per table, not once per request
 	t := compileRoutes(boot, entries)
 	t.redirects = compileRedirectTable(redirects)
+	t.hosts, t.trailingSlash, t.sites = p.site.hosts, p.site.trailingSlash, p.site.sites
 	p.current.Store(t)
 	p.mu.Unlock()
 	close(done)
@@ -133,6 +144,7 @@ func (p *policySource) compiled() *routeTable {
 	if t == nil {
 		t = compileRoutes(p.boot, p.entries)
 		t.redirects = compileRedirectTable(p.redirects)
+		t.hosts, t.trailingSlash, t.sites = p.site.hosts, p.site.trailingSlash, p.site.sites
 		p.current.Store(t)
 	}
 	return t
@@ -211,6 +223,12 @@ type renderClient struct {
 	// told the boot stamp of every answer, so a restart of the render
 	// service reloads the policy table whatever path the traffic took
 	onBoot func(stamp string)
+	// the hosts and trailing slash of the last table read
+	mu   sync.Mutex
+	site siteRules
+	// i18n.ts's rules, when it chooses the language per request: read with
+	// the policy table, from the same answer (language.go)
+	languages liveLanguageRules
 }
 
 const policyFetchWait = 2 * time.Second
@@ -263,7 +281,33 @@ func (c *renderClient) policies() (string, []policyEntry, []redirectRule, error)
 		return "", nil, nil, err
 	}
 	redirects, err := parseRedirectTable(raw)
+	if err == nil {
+		c.mu.Lock()
+		c.site = siteRules{trailingSlash: parseTrailingSlash(raw), sites: tableSites(raw)}
+		c.site.hosts = parseHostsAt(raw, c.site.sites.defaultOrigin())
+		// a site's own names are its own, as in the site file
+		if c.site.hosts != nil {
+			c.site.hosts.sites = c.site.sites
+		}
+		c.mu.Unlock()
+		c.languages.store(raw)
+	}
 	return boot, entries, redirects, err
+}
+
+// siteRules is redirects.ts's hosts and trailing slash, as the last table read had them
+type siteRules struct {
+	hosts         *hostTable
+	trailingSlash bool
+	// sites.ts's names and origins, from the site file alone; nil without one
+	sites *siteTable
+}
+
+// lastSite is what the policies fetch just read beside the table
+func (c *renderClient) lastSite() siteRules {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.site
 }
 
 // shared renders one page as nobody. The request arrives anonymised - no
@@ -285,6 +329,16 @@ func (c *renderClient) shared(anon *http.Request) (int, http.Header, string, err
 	}
 	req.Host = anon.Host
 	c.forward(anon, req.Header)
+	// sites.ts: the copy is the site's, for every name it answers under, so
+	// it is rendered under the site's origin and never under the name that
+	// happened to ask first
+	if origin := siteOriginOf(anon.Header.Get(siteHeader)); origin != "" {
+		if u, err := url.Parse(origin); err == nil {
+			req.Host = u.Host
+			req.Header.Set("X-Forwarded-Host", u.Host)
+			req.Header.Set("X-Forwarded-Proto", u.Scheme)
+		}
+	}
 	// the host and the scheme build the page's public url; the address
 	// chain is somebody's, and a shared render is about nobody - its loaders
 	// would hand it to the api, and the cached copy would replay it (found
@@ -344,5 +398,26 @@ func isrPersistFromEnv(outputs buildOutputs) *isrPersist {
 	if dir == "" {
 		dir = defaultCacheDir
 	}
-	return &isrPersist{dir: dir, buildID: buildIDFromInventory(outputs)}
+	return &isrPersist{dir: dir, buildID: buildIDFromInventory(outputs) + headersKey()}
+}
+
+// headersKey is the part of the persisted copies' key that the environment
+// decides: a copy keeps the headers its render wrote, so one stored under
+// another BORGO_CSP, BORGO_SECURITY_HEADERS or BORGO_ASSET_ORIGIN would be
+// served under the policy that was, after a restart that changed it. And it
+// keeps the document its render wrote, which carries the vitals script, and
+// its sample, when BORGO_VITALS is on. "" with none of them set, so a
+// deployment that sets none keeps its copies
+func headersKey() string {
+	h := sha256.New()
+	any := false
+	for _, name := range []string{"BORGO_CSP", "BORGO_SECURITY_HEADERS", "BORGO_ASSET_ORIGIN", vitalsEnv, vitalsSampleEnv} {
+		v := os.Getenv(name)
+		any = any || v != ""
+		io.WriteString(h, name+"="+v+";")
+	}
+	if !any {
+		return ""
+	}
+	return "-" + hex.EncodeToString(h.Sum(nil))[:8]
 }

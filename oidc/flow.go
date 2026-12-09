@@ -1,0 +1,289 @@
+package oidc
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/LuigiDavideMicca/borgo"
+)
+
+// Flow is a sign-in through a provider put on borgo's session: Start sends
+// the browser to the provider, Callback takes it back, checks everything,
+// asks SignIn who the person is here and sets the session to what it
+// answers; Logout ends the session, and the provider's too when it has a
+// door for that.
+//
+//	var sso = &oidc.Flow[Me]{
+//		Provider: &oidc.Provider{Issuer: env.OIDC_ISSUER, ClientID: ..., ClientSecret: ..., RedirectURL: origin + "/api/sso/callback"},
+//		SignIn: func(ctx context.Context, r *http.Request, c oidc.Claims) (Me, error) {
+//			return users.ByIdentity(ctx, c.Issuer, c.Subject) // or make one
+//		},
+//	}
+//
+//	borgo.Handle("GET /api/sso/start", sso.Start)
+//	borgo.Handle("GET /api/sso/callback", sso.Callback)
+//	borgo.Handle("POST /api/sso/logout", sso.Logout)
+//
+// The session is borgo's: GetSession[U] reads it, CheckSession can revoke
+// it, RenewSession keeps it alive. What is remembered between the two
+// halves of a sign-in - the state, the nonce, the PKCE verifier and where
+// to go afterwards - is in a cookie of the browser that began it, scoped to
+// the callback's path and good for ten minutes, and nowhere else: a link to
+// the callback carrying somebody else's code signs nobody in.
+type Flow[U any] struct {
+	Provider *Provider
+	// SignIn says who the person the provider vouched for is in this app:
+	// the session to set. An error refuses the sign-in and is handed to
+	// Fail. Find the account by Claims.Issuer and Claims.Subject; an address
+	// is somebody's only when Claims.EmailVerified says so.
+	SignIn func(ctx context.Context, r *http.Request, c Claims) (U, error)
+	// how long the session lasts: seven days when unset, as Auth's
+	MaxAge time.Duration
+	// where a sign-in goes when Start was given no next, or one that is not
+	// a path of this site: "/" when unset
+	Next string
+	// what a failed sign-in answers: a 303 to FailURL when that is set,
+	// otherwise a 400 that says the sign-in could not be completed. err is
+	// ErrState, a *ProviderError, an ErrToken, or SignIn's own
+	Fail func(w http.ResponseWriter, r *http.Request, err error)
+	// where Fail sends the browser when Fail is not set, with
+	// ?error=<code> appended: "unavailable", "state", "provider", "token"
+	// or "refused"
+	FailURL string
+	// where the provider sends the browser after Logout signed it out
+	// there; registered with the provider. Unset, Logout ends this app's
+	// session alone
+	PostLogoutURL string
+	// where Logout sends the browser when the provider is not asked: "/"
+	// when unset
+	LoggedOut string
+	// the name of the cookie a sign-in in progress is kept in:
+	// "borgo_oidc" when unset
+	Cookie string
+}
+
+// ErrState is a callback that does not belong to a sign-in this browser
+// began: no cookie, another state, or no code.
+var ErrState = errors.New("oidc: the sign-in was not begun in this browser")
+
+// ErrUnavailable is a sign-in that could not begin: the provider's
+// discovery document could not be read, or did not hold.
+var ErrUnavailable = errors.New("oidc: the provider could not be reached")
+
+// ProviderError is the provider's own refusal, as it sent the browser back
+// with it: access_denied when the person said no.
+type ProviderError struct {
+	Code        string
+	Description string
+}
+
+func (e *ProviderError) Error() string {
+	if e.Description != "" {
+		return fmt.Sprintf("oidc: the provider refused: %s (%s)", e.Code, e.Description)
+	}
+	return "oidc: the provider refused: " + e.Code
+}
+
+// what is remembered between the two halves of a sign-in
+type trip struct {
+	State    string `json:"s"`
+	Nonce    string `json:"n"`
+	Verifier string `json:"v"`
+	Next     string `json:"x"`
+}
+
+const tripAge = 10 * time.Minute
+
+func random(n int) string {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		panic("oidc: no randomness: " + err.Error())
+	}
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+func (f *Flow[U]) cookieName() string {
+	if f.Cookie != "" {
+		return f.Cookie
+	}
+	return "borgo_oidc"
+}
+
+// the cookie lives on the callback's path, over https when the callback is
+func (f *Flow[U]) cookie(value string, maxAge int) *http.Cookie {
+	path, secure := "/", false
+	if u, err := url.Parse(f.Provider.RedirectURL); err == nil {
+		if u.Path != "" {
+			path = u.Path
+		}
+		secure = u.Scheme == "https"
+	}
+	return &http.Cookie{Name: f.cookieName(), Value: value, Path: path, MaxAge: maxAge, HttpOnly: true, Secure: secure, SameSite: http.SameSiteLaxMode}
+}
+
+// safeNext is a path of this site, or "": never another host, by any of
+// the spellings a browser reads as one
+func safeNext(raw string) string {
+	if raw == "" || len(raw) > 2048 || !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") || strings.HasPrefix(raw, "/\\") {
+		return ""
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < 0x20 || raw[i] == 0x7f || raw[i] == '\\' {
+			return ""
+		}
+	}
+	return raw
+}
+
+func (f *Flow[U]) next(raw string) string {
+	if n := safeNext(raw); n != "" {
+		return n
+	}
+	if n := safeNext(f.Next); n != "" {
+		return n
+	}
+	return "/"
+}
+
+// Start sends the browser to the provider. ?next=/path says where to go
+// once signed in: a path of this site, or the Flow's Next.
+func (f *Flow[U]) Start(w http.ResponseWriter, r *http.Request) {
+	t := trip{State: random(24), Nonce: random(24), Verifier: random(48), Next: f.next(r.URL.Query().Get("next"))}
+	to, err := f.Provider.AuthURL(r.Context(), t.State, t.Nonce, t.Verifier)
+	if err != nil {
+		borgo.Log(r).Error("oidc: the provider could not be reached", "err", err)
+		f.fail(w, r, fmt.Errorf("%w: %v", ErrUnavailable, err))
+		return
+	}
+	raw, _ := json.Marshal(t)
+	http.SetCookie(w, f.cookie(base64.RawURLEncoding.EncodeToString(raw), int(tripAge/time.Second)))
+	w.Header().Set("Cache-Control", "no-store")
+	http.Redirect(w, r, to, http.StatusSeeOther)
+}
+
+// Callback is where the provider sends the browser back: the code is
+// exchanged, the id token checked, SignIn asked, the session set, and the
+// browser sent where Start was told.
+func (f *Flow[U]) Callback(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	var t trip
+	if c, err := r.Cookie(f.cookieName()); err == nil {
+		if raw, err := base64.RawURLEncoding.DecodeString(c.Value); err == nil {
+			_ = json.Unmarshal(raw, &t)
+		}
+	}
+	// the half of the sign-in this browser kept is spent, whatever happens
+	http.SetCookie(w, f.cookie("", -1))
+	q := r.URL.Query()
+	if t.State == "" || subtle.ConstantTimeCompare([]byte(t.State), []byte(q.Get("state"))) != 1 {
+		f.fail(w, r, ErrState)
+		return
+	}
+	if code := q.Get("error"); code != "" {
+		f.fail(w, r, &ProviderError{Code: clip(code, 64), Description: clip(q.Get("error_description"), 256)})
+		return
+	}
+	if q.Get("code") == "" {
+		f.fail(w, r, ErrState)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	claims, err := f.Provider.Exchange(ctx, q.Get("code"), t.Verifier, t.Nonce)
+	if err != nil {
+		borgo.Log(r).Warn("oidc: the sign-in was refused", "err", err)
+		f.fail(w, r, err)
+		return
+	}
+	if f.SignIn == nil {
+		f.fail(w, r, errors.New("oidc: the Flow has no SignIn"))
+		return
+	}
+	who, err := f.SignIn(ctx, r, claims)
+	if err != nil {
+		f.fail(w, r, err)
+		return
+	}
+	maxAge := f.MaxAge
+	if maxAge <= 0 {
+		maxAge = 7 * 24 * time.Hour
+	}
+	if err := borgo.SetSession(w, who, maxAge); err != nil {
+		borgo.Log(r).Error("oidc: the session could not be set", "err", err)
+		f.fail(w, r, err)
+		return
+	}
+	http.Redirect(w, r, f.next(t.Next), http.StatusSeeOther)
+}
+
+// Logout ends the session, and sends the browser to the provider to end
+// its session there when the provider has a door for it and PostLogoutURL
+// is set; to LoggedOut otherwise. Mount it on POST: a link that signs
+// somebody out is one any page can make them follow.
+func (f *Flow[U]) Logout(w http.ResponseWriter, r *http.Request) {
+	borgo.ClearSession(w)
+	w.Header().Set("Cache-Control", "no-store")
+	to := safeNext(f.LoggedOut)
+	if to == "" {
+		to = "/"
+	}
+	if f.PostLogoutURL != "" {
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
+		if end, err := f.Provider.EndSessionURL(ctx, "", f.PostLogoutURL); err != nil {
+			borgo.Log(r).Warn("oidc: the provider's sign-out could not be found", "err", err)
+		} else if end != "" {
+			to = end
+		}
+	}
+	http.Redirect(w, r, to, http.StatusSeeOther)
+}
+
+func (f *Flow[U]) fail(w http.ResponseWriter, r *http.Request, err error) {
+	if f.Fail != nil {
+		f.Fail(w, r, err)
+		return
+	}
+	if f.FailURL != "" {
+		code := "refused"
+		var pe *ProviderError
+		switch {
+		case errors.Is(err, ErrUnavailable):
+			code = "unavailable"
+		case errors.Is(err, ErrState):
+			code = "state"
+		case errors.As(err, &pe):
+			code = "provider"
+		case errors.Is(err, ErrToken):
+			code = "token"
+		}
+		sep := "?"
+		if strings.Contains(f.FailURL, "?") {
+			sep = "&"
+		}
+		http.Redirect(w, r, f.FailURL+sep+"error="+code, http.StatusSeeOther)
+		return
+	}
+	http.Error(w, "the sign-in could not be completed", http.StatusBadRequest)
+}
+
+func clip(s string, n int) string {
+	if len(s) > n {
+		s = strings.ToValidUTF8(s[:n], "")
+	}
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, s)
+}

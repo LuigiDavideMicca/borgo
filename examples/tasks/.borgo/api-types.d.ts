@@ -35,6 +35,19 @@ export interface Credentials$Request {
   password?: string | null;
 }
 
+export interface MediaPhoto {
+  key: string;
+  name: string;
+}
+
+// MediaForm as encoding/json reads it, which is not
+// the response it writes: a field the decoder never receives is not an
+// error, and neither is one that arrives null, so every property below
+// is optional and admits null whatever its Go type is.
+export interface MediaForm$Request {
+  photo?: globalThis.Blob | null;
+}
+
 export interface Ping {
   pong: string;
 }
@@ -47,6 +60,10 @@ export interface Signup$Request {
   username?: string | null;
   password?: string | null;
   email?: string | null;
+}
+
+export interface Session {
+  user: Me | null;
 }
 
 export interface Cleared {
@@ -98,8 +115,11 @@ declare module "borgo-framework" {
     "POST /api/logout": { response: unknown };
     "POST /api/logout-everywhere": { response: unknown };
     "GET /api/me": { response: Me };
+    "GET /api/media": { response: Array<MediaPhoto> | null };
+    "POST /api/media": { response: MediaPhoto; request: MediaForm$Request; multipart: true };
     "GET /api/ping": { response: Ping };
     "POST /api/register": { response: Me; request: Signup$Request };
+    "GET /api/session": { response: Session };
     "DELETE /api/tasks": { response: Cleared };
     "GET /api/tasks": { response: TaskList };
     "POST /api/tasks": { response: TaskItem; request: TaskCreate$Request };

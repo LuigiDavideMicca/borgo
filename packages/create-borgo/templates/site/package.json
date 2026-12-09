@@ -1,0 +1,26 @@
+{
+  "name": "{{name}}",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "borgo dev",
+    "build": "borgo build",
+    "start": "borgo start",
+    "doctor": "borgo doctor",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@resvg/resvg-wasm": "^2.6.2",
+    "borgo-framework": "{{version}}",
+    "react": "^19.3.0",
+    "react-dom": "^19.3.0",
+    "satori": "^0.64.3"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "sharp": "^0.35.6",
+    "typescript": "^7.0.2"
+  }
+}

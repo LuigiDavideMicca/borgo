@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f7f0e3" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#16181d" media="(prefers-color-scheme: dark)" />
+    <title>{{name}}</title>
+    <link rel="icon" href="/logo.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/assets/style.css" />
+  </head>
+  <body>
+    <div id="root"><!--app--></div>
+    <!--props-->
+    <script type="module" src="/assets/client.js"></script>
+    <!-- the visit counter, when you want one: Umami on your own server, at
+         this site's own address under /_u/, no cookie and no IP address kept.
+         The recipe, with the proxy's part and the words for a privacy page:
+         https://github.com/LuigiDavideMicca/borgo/blob/main/docs/recipes.md#counting-visits-without-following-anyone
+    <script defer src="/_u/script.js" data-website-id="<the id Umami gives>" data-host-url="https://example.com/_u" data-domains="example.com" data-exclude-search="true"></script>
+    -->
+  </body>
+</html>

@@ -1,7 +1,9 @@
-import { mkdirSync, readFileSync, renameSync, unlinkSync, watch, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, watch, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { Subprocess } from "bun";
 import { c, g } from "./colors";
+import { renderBunWarning } from "./doctor";
+import { readContentFolders } from "./content-run";
 import { isReused, parentGone, processStart, readParent, selfStart, watchParent, type StartToken } from "./parent-watch";
 import {
   encodeChanged,
@@ -12,8 +14,10 @@ import {
   pickRenderPort,
   renderEnv,
   runBorgogen,
+  stopTree,
   UNKNOWN_CHANGE,
 } from "./util";
+import { goBuildEnv } from "./go-build";
 
 const serverEntry = fileURLToPath(new URL("serve-entry.ts", import.meta.url));
 
@@ -43,17 +47,92 @@ export function createChangeBatcher(
   };
 }
 
+// One rebuild at a time, in the order the saves came - and never one more
+// than the saves need. A go build can take longer than the pause between two
+// saves, and a rebuild reads what is on disk when it runs, not what was
+// there when it was asked for: queued one per save, the rebuild that waited
+// built the very bytes the one before it had just built, and from then on
+// every rebuild ran one save late, with a page saved meanwhile waiting out a
+// whole go build that changed nothing (measured on windows, e2e/fastrefresh:
+// 12 s behind an "api binary unchanged" before the page's own 5). So:
+//
+//   - a save of a side whose rebuild is still waiting joins it, with its files;
+//   - a save of the side being rebuilt tells that rebuild, through its
+//     signal, that what it builds is no longer what is on disk. It may give
+//     up; the rebuild queued for the save carries its files too, so nothing
+//     the browser has to be told about is lost either way.
+export function createRebuildQueue(
+  run: (side: string, files: string[], signal: AbortSignal) => Promise<unknown>,
+  report: (error: unknown) => void = (error) => console.error(error),
+): (side: string, files: string[]) => void {
+  type Job = { side: string; files: Set<string>; controller: AbortController };
+  const waiting: Job[] = [];
+  let running: Job | null = null;
+  const drain = async () => {
+    if (running) return;
+    while ((running = waiting.shift() ?? null)) {
+      try {
+        await run(running.side, [...running.files], running.controller.signal);
+      } catch (error) {
+        // errors must not poison the chain, or every later rebuild is skipped
+        report(error);
+      }
+    }
+  };
+  return (side, files) => {
+    const queued = waiting.find((job) => job.side === side);
+    if (queued) {
+      for (const file of files) queued.files.add(file);
+      return;
+    }
+    const job: Job = { side, files: new Set(files), controller: new AbortController() };
+    if (running?.side === side) {
+      job.files = new Set([...running.files, ...files]);
+      running.controller.abort();
+    }
+    waiting.push(job);
+    void drain();
+  };
+}
+
 // windows delivers a straggler event for a write already rebuilt. `forget`:
 // after a failed rebuild the "save again" the user is told to make writes
-// identical bytes, and the dedup would swallow it
-export function createContentDedup(read: (file: string) => Uint8Array | Buffer) {
+// identical bytes, and the dedup would swallow it.
+//
+// `since` and `times`: windows also delivers a "change" for a file that was
+// only READ, when the read moved a last-access time gone stale - ntfs keeps
+// it to the hour (measured with one three hours old: readFileSync of an
+// untouched file, one event; a second read, none). The build reads every
+// source file, so in a session long enough one save of a page was followed
+// by "i18n.ts changed", "feeds.ts, fonts.ts... changed", each a restart of
+// the render service and a reload of the page being edited, and a go build
+// by "db/db.go, api/users.go... changed, rebuilding api". The first event
+// for a file has no hash to compare with: there, a file neither written nor
+// replaced since the session began (`since`, on the clock of the same disk)
+// is one that was read. Its ctime is asked too - a file restored with its
+// old mtime is a change
+export function createContentDedup(
+  read: (file: string) => Uint8Array | Buffer,
+  { since, times }: { since?: number; times?: (file: string) => { mtimeMs: number; ctimeMs: number } } = {},
+) {
   const lastSeen = new Map<string, string>();
+  const untouched = (file: string): boolean => {
+    if (since === undefined || !times) return false;
+    try {
+      const { mtimeMs, ctimeMs } = times(file);
+      return mtimeMs < since && ctimeMs < since;
+    } catch {
+      return false;
+    }
+  };
   return {
     isUnchanged(file: string): boolean {
       try {
         const hash = String(Bun.hash(read(file)));
-        if (lastSeen.get(file) === hash) return true;
+        const known = lastSeen.get(file);
+        if (known === hash) return true;
         lastSeen.set(file, hash);
+        if (known === undefined && untouched(file)) return true;
       } catch {
         // deleted: forget, or recreating it with identical content (git stash
         // pop) would never rebuild
@@ -206,11 +285,20 @@ export function applyEnvFiles(
 // which rebuild a changed file asks for. A .sql file is go's: migrations
 // are embedded into the binary, so a new one applies only once the api is
 // rebuilt (found by the verifier of phase 6)
-export function watchedSide(file: string): "api" | "css" | "app" | "env" | null {
+export function watchedSide(file: string, contentDirs: readonly string[] = []): "api" | "css" | "app" | "env" | null {
   if (ENV_FILE.test(file)) return "env";
+  // the Markdown of content.ts and the images beside it are rendered by the build
+  if (/\.(md|jpe?g|png|webp|avif)$/i.test(file) && contentDirs.some((dir) => file.replaceAll("\\", "/").startsWith(`${dir.replace(/\/+$/, "")}/`))) return "app";
   if (/\.(go|sql)$/.test(file)) return "api";
+  // every file of client/ goes into its entries' bundle, a stylesheet too:
+  // the css swap compiles style.scss alone
+  if (/^client[\\/]/.test(file)) return "app";
   if (/\.(scss|css)$/.test(file)) return "css";
   if (/\.(tsx?|html)$/.test(file)) return "app";
+  // a component of vue, svelte or jsx, wherever it sits, is compiled into an
+  // entry of client/. Not every .js: an app may write one at run time, and a
+  // watcher storm is what .gitignore is read for
+  if (/\.(jsx|vue|svelte)$/.test(file)) return "app";
   // fonts.ts's files are read by the build the render service runs at boot
   if (/\.(woff2?|ttf|otf)$/i.test(file)) return "app";
   // images/ is made into sizes by the build
@@ -222,8 +310,8 @@ export function watchedSide(file: string): "api" | "css" | "app" | "env" | null 
 
 // every rebuild a changed file asks for: env.ts is the pages' environment
 // and the source of the go side's env package, so it rebuilds both
-export function rebuildSides(file: string): ("api" | "css" | "app" | "env")[] {
-  const side = watchedSide(file);
+export function rebuildSides(file: string, contentDirs: readonly string[] = []): ("api" | "css" | "app" | "env")[] {
+  const side = watchedSide(file, contentDirs);
   if (!side) return [];
   return file === "env.ts" ? [side, "api"] : [side];
 }
@@ -295,6 +383,11 @@ export async function dev() {
   // against ~180 processes created in the 2 s poll gap, and a wrong identity
   // check would kill a healthy session instead
   watchParent(process.ppid, () => process.exit(0));
+
+  // the render service is spawned with this very bun, process.execPath: a
+  // bin shim's bun below the floor is named here rather than run unnoticed
+  const oldBun = renderBunWarning();
+  if (oldBun) console.error(`  ${c.yellow("!")} ${oldBun}`);
 
   // read before this process sets anything of its own, and beside the first
   // go build rather than in front of it
@@ -445,7 +538,15 @@ export async function dev() {
     return false;
   };
 
-  const dedup = createContentDedup(readFileSync);
+  // the lock was written as this session began, on the disk the app is on:
+  // its time is that disk's word for "since the session began"
+  let sessionStart: number | undefined;
+  try {
+    sessionStart = statSync(DEV_LOCK).mtimeMs;
+  } catch {
+    // no reading of it: every first event is a change, as before
+  }
+  const dedup = createContentDedup(readFileSync, { since: sessionStart, times: statSync });
 
   // a process that exits before it answers refused to start: what it printed
   // is the reason, and until a save fixes it nothing serves the app
@@ -456,22 +557,41 @@ export async function dev() {
     );
   const apiFiles = ".env, env.ts, or a .go or .sql file";
 
+  // a build given up for a newer save (createRebuildQueue): said, since
+  // "rebuilding api" followed by nothing reads as a hang
+  const superseded = () => {
+    console.log(`  ${c.dim(`${g.dot} saved again - building that instead`)}`);
+    return false;
+  };
+
   // build to a scratch name while the old api keeps serving; windows can hold
-  // the old file briefly after exit. True when an api is running afterwards
+  // the old file briefly after exit. True when an api is running afterwards.
+  // `signal`: aborted while the code is generated or built, the build is
+  // stopped and nothing is replaced - false, and the rebuild queued for the
+  // save that aborted it does the work. Past the build it runs to the end:
+  // the old api is being replaced, and half of that is no api at all
   let liveGoHash = "";
-  const startGo = async (force = false): Promise<boolean> => {
+  const startGo = async (force = false, signal?: AbortSignal): Promise<boolean> => {
     // checked like the cli's build checks it: a borgogen-only failure with
     // a clean go build restarted the api with STALE types - the drift the
     // generator exists to make impossible. the api keeps serving; the types
     // wait for the fix, and the line says which of the two is stale
-    if (!(await runBorgogen({ fresh: true }))) {
+    const generated = await runBorgogen({ fresh: true, signal });
+    if (signal?.aborted) return superseded();
+    if (!generated) {
       console.error(`  ${c.red(g.err)} code generation failed (api types or the go env package) - the api restarts, but generated code is stale until the next good save`);
     }
     const build = Bun.spawn(["go", "build", "-o", goNext, "."], {
+      env: goBuildEnv(),
       stdout: "inherit",
       stderr: "inherit",
     });
-    if ((await build.exited) !== 0) {
+    const stopBuild = () => stopTree(build);
+    signal?.addEventListener("abort", stopBuild, { once: true });
+    const built = await build.exited;
+    signal?.removeEventListener("abort", stopBuild);
+    if (signal?.aborted) return superseded();
+    if (built !== 0) {
       console.error(
         goProc
           ? `  ${c.red(g.err)} go build failed, the previous api keeps serving...`
@@ -649,15 +769,14 @@ export async function dev() {
   // it stands behind is running
   if (await startGo()) await startFront();
 
-  let queue = Promise.resolve();
   let busy = 0;
 
   const waitingForApi = () =>
     console.error(`  ${c.dim(`${g.dot} the app is not running until the api starts - save ${apiFiles} once it is fixed`)}`);
 
-  const rebuild: Record<string, (files: string[]) => Promise<unknown>> = {
-    api: async () => {
-      if ((await startGo()) && !frontProc) await startFront();
+  const rebuild: Record<string, (files: string[], signal: AbortSignal) => Promise<unknown>> = {
+    api: async (_files, signal) => {
+      if ((await startGo(false, signal)) && !frontProc) await startFront();
     },
     css: async (files) => {
       if (frontProc) return swapCss(files);
@@ -671,7 +790,7 @@ export async function dev() {
     },
     // bun read the env files into this process when it started: read again,
     // they reach the next api and render service
-    env: async () => {
+    env: async (_files, signal) => {
       const owned = await envOwned;
       let files: Record<string, string>;
       try {
@@ -689,29 +808,59 @@ export async function dev() {
         return;
       }
       if (changed.length) console.log(`  ${c.dim(`${g.dot} environment: ${changed.join(", ")} changed`)}`);
-      if (await startGo(true)) await startFront();
+      if (await startGo(true, signal)) await startFront();
     },
   };
+
+  const enqueue = createRebuildQueue(async (side, files, signal) => {
+    busy++;
+    try {
+      await rebuild[side](files, signal);
+    } finally {
+      setTimeout(() => busy--, 1_000);
+    }
+  });
 
   const schedule = createChangeBatcher(100, (side, files) => {
     const named = files.map((f) => (f === UNKNOWN_CHANGE ? "(events lost)" : f)).join(", ");
     console.log(`  ${c.terracotta(g.change)} ${named} ${c.dim(`changed, rebuilding ${side}`)}`);
-    // errors must not poison the chain, or every later rebuild is skipped
-    queue = queue
-      .then(async () => {
-        busy++;
-        try {
-          await rebuild[side](files);
-        } finally {
-          setTimeout(() => busy--, 1_000);
-        }
-      })
-      .catch((error) => console.error(error));
+    enqueue(side, files);
   });
 
   let gitignored = readGitignore();
+  // content.ts's folders: read again when it changes. One outside the app -
+  // the docs of the repository, ../docs - gets a watcher of its own
+  let contentDirs: string[] = [];
+  const outsideWatchers = new Map<string, ReturnType<typeof watch>>();
+  const readContentDirs = async () => {
+    let dirs: string[] = [];
+    try {
+      dirs = Object.values((await readContentFolders())?.collections ?? {}).map((col) => col.dir.replace(/^\.\//, "").replace(/\/+$/, ""));
+    } catch {
+      // the build says what is wrong with content.ts; the watcher keeps the folders it had
+      return;
+    }
+    contentDirs = dirs;
+    const outside = new Set(dirs.filter((dir) => dir.startsWith("../")));
+    for (const [dir, w] of outsideWatchers) if (!outside.has(dir)) (w.close(), outsideWatchers.delete(dir));
+    for (const dir of outside) {
+      if (outsideWatchers.has(dir)) continue;
+      try {
+        const w = watch(dir, { recursive: true }, (_, file) => {
+          if (!file) return;
+          const normalized = `${dir}/${file.replaceAll("\\", "/")}`;
+          if (watchedSide(normalized, contentDirs) !== "app" || dedup.isUnchanged(normalized)) return;
+          schedule(normalized, "app");
+        });
+        w.on("error", () => {});
+        outsideWatchers.set(dir, w);
+      } catch {}
+    }
+  };
+  await readContentDirs();
   const watcher = watch(".", { recursive: true }, (_, file) => {
     if (file === ".gitignore") gitignored = readGitignore();
+    if (file === "content.ts") void readContentDirs();
     if (file && watchIgnores(file, gitignored)) return;
     if (!file) {
       // events lost: unless it was our own rebuild writing, force a full reload
@@ -719,7 +868,7 @@ export async function dev() {
       return;
     }
     const normalized = file.replaceAll("\\", "/");
-    const sides = rebuildSides(normalized);
+    const sides = rebuildSides(normalized, contentDirs);
     if (sides.length === 0) return;
     if (sides[0] !== "css" && dedup.isUnchanged(file)) return;
     for (const side of sides) schedule(normalized, side);

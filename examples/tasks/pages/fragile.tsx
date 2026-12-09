@@ -1,10 +1,11 @@
+import type { Head } from "borgo-framework";
 import { useState } from "react";
 import { onClientError, onServerError, type LoaderContext } from "borgo-framework";
 
 // A page that can be made to fail, to show what happens when one does: the
 // boundary borgo renders every page in catches it, the layout around it
 // stays, and this page says what it shows instead.
-export const head = { title: "Fragile · borgo tasks", lang: "en-GB", links: [{ rel: "canonical", href: "https://tasks.example/fragile" }, { rel: "stylesheet", href: "/never.css" }] };
+export const head: Head = { title: "Fragile · borgo tasks", lang: "en-GB", meta: [{ property: "og:title", content: "Fragile · borgo tasks" }, { property: "og:image", content: "https://example.com/preview.png" }], links: [{ rel: "canonical", href: "https://tasks.example/fragile" }, { rel: "alternate", hreflang: "en-GB", href: "https://tasks.example/fragile" }, { rel: "stylesheet", href: "/never.css" }] };
 
 // told of every error the browser side meets: here it only keeps count,
 // where an app would send it to whatever collects errors

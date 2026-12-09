@@ -3,6 +3,7 @@
 // and may replace one of those. The render service answers /sitemap.xml from
 // it, and the go front caches the answer as it caches a page.
 import type { ApiClient } from "./api";
+import type { Site } from "./sites";
 import { readIsrPolicy } from "./isr";
 
 export type ChangeFrequency = "always" | "hourly" | "daily" | "weekly" | "monthly" | "yearly" | "never";
@@ -24,6 +25,8 @@ export type SitemapContext = {
   // the api, called as nobody: no cookie and no session reach it
   api: ApiClient;
   apiUrl: string;
+  // in an app with sites.ts: the site whose file this is, written under its origin
+  site?: Site;
 };
 
 export type SitemapConfig = {
@@ -37,9 +40,21 @@ export type SitemapConfig = {
   // as a page's: absent, the sitemap is computed on every request
   revalidate?: number | "manual";
   tags?: readonly string[];
+  // IndexNow: the key served at /<key>.txt, and what borgo indexnow submits
+  // the sitemap's addresses under. Nothing is sent unless that command runs
+  indexNow?: { key: string };
 };
 
 export type Sitemap = SitemapConfig;
+
+// IndexNow's grammar for a key: 8 to 128 of letters, digits and dashes
+export function indexNowKeyRefusal(key: unknown): string | null {
+  if (typeof key !== "string" || !/^[A-Za-z0-9-]{8,128}$/.test(key)) return "is 8 to 128 letters, digits and dashes - openssl rand -hex 16 writes one";
+  return null;
+}
+
+// where the key file is served: at the root, as IndexNow looks for it by default
+export const indexNowKeyPath = (key: string) => `/${key}.txt`;
 
 export const CHANGE_FREQUENCIES: readonly string[] = ["always", "hourly", "daily", "weekly", "monthly", "yearly", "never"];
 
@@ -104,4 +119,10 @@ export function checkSitemapShape(config: Record<string, unknown> | SitemapConfi
   const policy = readIsrPolicy({ revalidate: c.revalidate, tags: c.tags });
   if (typeof policy === "string") throw new Error(`sitemap.ts: ${policy}`);
   if (c.tags !== undefined && c.revalidate === undefined) throw new Error("sitemap.ts: tags name what drops a cached copy, and there is none without revalidate");
+  if (c.indexNow !== undefined) {
+    const n = c.indexNow as { key?: unknown } | null;
+    if (!n || typeof n !== "object" || Array.isArray(n) || Object.keys(n).some((k) => k !== "key")) throw new Error("sitemap.ts: indexNow is { key }");
+    const why = indexNowKeyRefusal(n.key);
+    if (why) throw new Error(`sitemap.ts: indexNow.key ${why}`);
+  }
 }

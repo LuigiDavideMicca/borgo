@@ -15,6 +15,13 @@ services:
       # api boots happily without a secret and then answers 500 on every login
       # and register, so a missing key must fail the deploy, not the login.
       SESSION_SECRET: "${SESSION_SECRET:?missing - create-borgo writes one into .env, or generate one with openssl rand -base64 48}"
+      # the address people reach the app at, a scheme and a host: every page's
+      # canonical link and a shared link's preview are written under it
+      # (lib/head.ts), never under the Host a request carried. create-borgo
+      # wrote http://localhost:3000 into .env for development: on the server
+      # it is the app's own, https://your-domain. required, so that a deploy
+      # which forgot it fails here and not in a search engine's index.
+      BORGO_ORIGIN: "${BORGO_ORIGIN:?set BORGO_ORIGIN in .env to the app's address, https://your-domain}"
       # serving over https? uncomment, and the session and csrf cookies get
       # the Secure attribute.
       # SESSION_SECURE: "1"

@@ -48,7 +48,9 @@ In development the policy uses `'unsafe-inline'` instead of a nonce, because the
 
 The [fonts](fonts.md) of `fonts.ts` need nothing added to it: their files and their stylesheet are the app's own, under `font-src 'self'` and `style-src 'self'`, and nothing on a page asks a font host for anything.
 
-The [images](images.md) of `images/` need nothing added either: their files are the app's own, under `img-src 'self'`, and the blurred placeholder is a `data:` URL in a `style` attribute, under `img-src data:` and the `'unsafe-inline'` of `style-src`. A policy without `data:` loses the blur, never the image. What the build publishes of a photo is its pixels: EXIF, XMP and the colour profile are dropped from every file it writes, so a phone picture's GPS position, camera and date do not leave the machine it was built on. And nothing in the server fetches or decodes an image a request names - there is no resizing endpoint, so no URL to turn into a proxy into the app's network, and no decoder of hostile files in production; the build refuses an image over 100 million pixels on its header, before decoding it.
+With [`BORGO_ASSET_ORIGIN`](cdn.md#the-files-of-the-build) set, the build's files are read from another origin, and borgo's own policy names that origin in `script-src`, `style-src`, `font-src` and `img-src` - those four and nothing else. A policy of your own in `BORGO_CSP` is used as written, with the origin put where it says `{asset-origin}`. The asset origin is a host whose files run as the app's own scripts: a hostname of its own, never one shared with other sites or open to uploads.
+
+The [images](images.md) of `images/` need nothing added either: their files are the app's own, under `img-src 'self'`, and the blurred placeholder is a `data:` URL in a `style` attribute, under `img-src data:` and the `'unsafe-inline'` of `style-src`. A policy without `data:` loses the blur, never the image. What the build publishes of a photo is its pixels: EXIF, XMP and the colour profile are dropped from every file it writes, so a phone picture's GPS position, camera and date do not leave the machine it was built on. The build refuses an image over 100 million pixels on its header, before decoding it. With runtime images on, [`/_image`](images.md#what-_image-answers) decodes pictures in production, and is closed for it: it fetches nothing from another host - a `src` is a path of `public/` or `images/` or a key of the app's store, so no URL turns it into a proxy into the app's network - answers only the widths and formats `images.ts` lists, refuses a picture over its pixel limit from its header, before a pixel is decoded, treats a decoder's panic as a refusal, follows no link, runs a bounded number of decodes at a time, and writes pictures that carry none of the original's metadata. A key of the store is shown only to whom `ImageAccess.Allow` says, on every request.
 
 ### Your own scripts in index.html
 
@@ -62,9 +64,13 @@ Every `<script>` tag of `index.html` carries the response's nonce too, inline or
 
 The page is served as `<script nonce="…">`, with the value the `Content-Security-Policy` header names, fresh for each response. Because the client entry carries it as well, a stricter policy of your own, `BORGO_CSP="script-src {nonce} 'strict-dynamic'; …"`, loads the app too. The tags are found as markup: a `<script>` inside a comment, or inside the text of another script, a `<title>`, a `<style>` or a `<textarea>`, is not a tag and is left alone. A tag that already names a `nonce` keeps it and gets none - borgo cannot know what you meant by it, and a fixed value is refused by the policy anyway. With no nonce to give - in development, with `BORGO_CSP=0`, or with `BORGO_SECURITY_HEADERS=0` - the file is served as it was written.
 
+The [client entries](client-entries.md) of `client/` - a Vue, Solid or Svelte widget - take the nonce the same way: each is written into the head as `<script type="module" src="/assets/…" nonce="…">`, with a `modulepreload` for its chunks under the same nonce, only on the pages that ask for it. They need nothing added to the policy, and get no `'unsafe-eval'`: a bundle that calls `eval` or `new Function` is named by the build, and Vue's run-time template compiler is unsupported for that reason. Their bundle strips nothing, so the build refuses an entry whose imports reach a page, `middleware.ts`, `api/` or borgo's server modules, and a `define` of `client.config.ts` that names a value of the environment.
+
 ### CSP on cached pages
 
 A [cached page](pages-and-routing.md#cached-pages) is one render served many times, and a nonce shared across responses is no nonce at all — anyone can read it off the page and inject a script that names it, which is exactly what the header exists to block. `borgo export` refuses a nonce for that reason: a file cannot change. A live server can, so it re-mints instead: the cached copy keeps the nonce its render produced as a substitution key — a value that never ships, not even on the first response — and every replay swaps a fresh one into the body and the `Content-Security-Policy` header together. Each response a cached page produces therefore carries a nonce as unpredictable as a fresh render's, and a page nonced by anything other than borgo's own render is refused from the cache rather than guessed at. The scripts of `index.html` are part of the render and take the fresh nonce with the rest.
+
+A CDN cannot re-mint, so a copy that [`BORGO_CDN`](cdn.md#the-csp-of-a-page-a-cdn-keeps) lets a CDN keep allows its inline scripts by their `'sha256-…'` hashes instead of a nonce: the copy cannot change without a new render, so the hashes allow what the nonce allowed and nothing injected afterwards. Where that trade is not exact - a policy of your own, `'strict-dynamic'`, a nonced script of a third-party host - the page is not given to the CDN at all.
 
 ### CSP on an exported site
 
@@ -85,6 +91,59 @@ A custom policy is used verbatim, with `{nonce}` replaced per request by ` 'nonc
 ```bash
 BORGO_CSP="default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; img-src 'self' data: blob: https://cdn.example.com; font-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self' https://api.example.com; script-src 'self' {nonce}"
 ```
+
+### A page's own sources
+
+A page that embeds another site - a booking widget, a map, a video - needs sources no other page of the app needs. Widening `BORGO_CSP` for that one page widens it for every page; a page exports what it adds instead, and only its own documents get it:
+
+```tsx
+// pages/contact.tsx
+import { defineCsp } from "borgo-framework";
+
+export const csp = defineCsp({
+  "frame-src": ["https://app.cal.com"],
+  "script-src": ["https://app.cal.com"],
+  "connect-src": ["https://app.cal.com"],
+});
+
+export default function Contact() {
+  return <iframe title="Book a call" src="https://app.cal.com/acme/intro" />;
+}
+```
+
+The documents of `/contact` are served with `frame-src 'self' https://app.cal.com` and with `https://app.cal.com` after the sources `script-src` and `connect-src` already had; `/` and every other page keep the policy they had, and a frame of Cal.com put on one of them is refused by the browser. A `csp` export on a `_layout.tsx` is added to every page under it, and a page under it adds its own: each directive gets every source any of them names, once.
+
+**How the sources are added.** A directive the policy names gets them after its own, the nonce included, so the page loses nothing it had. A directive it does not name starts from the one the browser would have used in its place - `frame-src` from `child-src`, then `default-src`; `worker-src` from `child-src`, `script-src`, then `default-src`; the others from `default-src` - so `frame-src` above is `'self' https://app.cal.com`, not `https://app.cal.com` alone. A directive with nothing to fall back to, `form-action` in a policy without it, allows everything already and is left so. A `'none'` of the policy's own gives way to the sources added - a `frame-src 'none'` in `BORGO_CSP` is opened for the page that adds a frame source, by design: the page's word is the narrower one, and a page's own `["'none'"]`, written alone, sets the directive to `'none'` for its documents, whatever a layout above it added. With `BORGO_CSP` set, the sources go into that policy by the same rule, with or without a `{nonce}`; with `BORGO_CSP=0` or `BORGO_SECURITY_HEADERS=0` there is no policy, and a page does not bring one back.
+
+**What a page may add.** The directives `connect-src`, `font-src`, `form-action`, `frame-src`, `img-src`, `manifest-src`, `media-src`, `script-src`, `style-src` and `worker-src`. Their sources are `'self'`, an `https://` origin - `https://app.cal.com`, with a port or a path if it needs one - a `wss://` origin in `connect-src`, and a `'sha256-…'`, `'sha384-…'` or `'sha512-…'` hash in `script-src` and `style-src`. A hash is left out of a directive whose policy already allows every inline script or style with `'unsafe-inline'` - the default `style-src`, and `script-src` under `borgo dev` - since a browser that sees a hash there switches `'unsafe-inline'` off, and the page would lose every `style=""` it has, the `color-scheme` of [theme.ts](theme.md) on `<html>` included. `http://` and `ws://` are taken for `localhost`, `127.0.0.1` and `[::1]` only, and only under `borgo dev`, where a widget on another local port is how an embed is tried: a build and a production boot refuse them, since there they name the visitor's own machine. A source is visible ASCII and nothing else - a header carries no other byte, and one that could not be written would answer every render of the page with a `500` - and the boot also asks the runtime whether the policy a page makes can be written onto a response. A mistake is refused where `defineCsp` is called, again when the app builds, naming the file, and again when the server boots, before a port is bound:
+
+- `default-src`, `base-uri`, `object-src`, `frame-ancestors`, `child-src`, `sandbox`, `upgrade-insecure-requests` and the reporting directives are the site's, set in `BORGO_CSP`.
+- `'unsafe-inline'`, `'unsafe-eval'`, `'unsafe-hashes'`, `'strict-dynamic'` and `'wasm-unsafe-eval'` loosen the policy for every script or style of the document, not for one embed, and a `'nonce-…'` is borgo's to mint per response. There is no flag to allow them for a page: a site that needs one sets it for the site in `BORGO_CSP`, where it is in plain view.
+- A wildcard, `*` or `https://*.cal.com`, and a scheme alone - `https:`, `data:`, `blob:` - allow addresses nobody named; `data:` in `script-src` runs any text as code. Write each origin out.
+- An `http://` origin of anything but loopback, an ip address that is not loopback, a host name that is not ASCII (write an IDN in its `xn--` form), and anything with a space, a quote, a comma or a semicolon in it.
+
+**An embed that writes its own `<script>`.** Cal.com's booking embed is the usual shape: a few lines of the page's own - a queue that buffers calls - write `<script src="https://app.cal.com/embed/embed.js">` into the head, and that script draws the booking frame. Under borgo's policy that script carries no nonce, and does not need one: `script-src` allows by nonce *and* by origin, so the origin the page adds is what lets it load, and nothing else the page did not name. What the embed does next is inside the same policy: the frame is `frame-src`, the stylesheet it writes into the head is `style-src`, whose `'unsafe-inline'` the default keeps, and the `<script type="text/markdown">` it adds is data, which no policy runs. The page's whole `csp` is the embed's origins, written out - `cal.eu` sends the booking frame on to `app.eu.cal.com`, and a frame's redirect is checked against `frame-src` at each hop:
+
+```tsx
+import { defineCsp } from "borgo-framework";
+
+export const csp = defineCsp({
+  "script-src": ["https://app.cal.com"],
+  "frame-src": ["https://cal.eu", "https://app.eu.cal.com"],
+  "connect-src": ["https://app.cal.com", "https://cal.eu"],
+  "font-src": ["https://cal.com"],
+});
+
+export default function Contact() {
+  return <div id="cal" />;
+}
+```
+
+`'strict-dynamic'` is not needed for it, and stays the site's to set in `BORGO_CSP` rather than a page's: it trusts every script a trusted script writes, from any origin, and turns the origins of `script-src` off - a page that adds it allows more than the embed it names, and a CDN cannot keep it ([the CSP of a page a CDN keeps](cdn.md#the-csp-of-a-page-a-cdn-keeps)). An embed whose own script writes further scripts of further origins - a tag manager - is the case for it, and for a policy of the site's. `e2e/i18n-detect.e2e.ts` loads an embed that behaves as Cal's does under this policy and fails on any violation the browser reports.
+
+**A policy is a document's.** A browser keeps the policy a document was served under for as long as the document lives, and a client navigation keeps the document. So the runtime compares the page it is going to with the page the document was served for: when the two add different sources - into a page with an embed, out of one, or between two with different embeds - it hands the address to the browser, which loads the page whole with its own policy. Between pages that add the same, or nothing, navigation stays client-side as before. The props of such a page say what it adds, as `csp` beside `props`, and its document carries the same line as `window.__BORGO_CSP__`; a page that adds nothing carries neither, and is served byte for byte as before.
+
+**Where it is written.** The render service writes the page's policy into the `Content-Security-Policy` of its documents, its `_404.tsx` and `_500.tsx` included, and the front leaves a policy a response already has. A [cached page](pages-and-routing.md#cached-pages) is stored with its header, and every replay swaps a fresh nonce into it as for any other page. A copy kept on disk under `BORGO_CACHE_DIR` is keyed to the build and, from 1.4, to `BORGO_CSP`, `BORGO_SECURITY_HEADERS` and `BORGO_ASSET_ORIGIN`: a restart that changes one of them renders the pages again instead of serving them under the policy they were stored with. A page a [CDN keeps](cdn.md) trades its nonce for hashes as any other does, and keeps the sources it added beside them; a nonced script fetched from an origin the page added - not the app's or the asset origin - keeps the page off the CDN, since the hashes cannot vouch for it. The `csp` export is stripped from client bundles. `borgo export` renders with no policy at all, [as above](#csp-on-an-exported-site): the static host's header is the one to widen, on the page's path alone if it can.
 
 ## CSRF protection
 
@@ -299,10 +358,56 @@ func init() {
 - **An IPv6 address is counted by its /64.** One customer line holds a whole /64, and counted by address it would hold eighteen quintillion separate allowances. The sign-in limit counts the same way since 1.1.
 - **The window is fixed.** It opens at a key's first request and lasts `per`; the `most`-th request in it is the last one answered.
 - **Each call to `Limit` is its own count.** Two routes wrapped by one value share it; two calls do not.
-- **It is this process's count.** With more than one instance behind a balancer each keeps its own, and the limit a client meets is the sum — see [more than one instance](more-than-one-instance.md#limits-counted-in-memory). A key is forgotten once its window is over, and a book holds at most 50,000 keys at a time.
+- **It is this process's count.** With more than one instance behind a balancer each keeps its own, and the limit a client meets is the sum — see [more than one instance](more-than-one-instance.md#limits-counted-in-memory). A key is forgotten once its window is over, and a book holds at most 50,000 keys at a time. [A count every instance shares](#a-count-every-instance-shares-borgolimitwith) is `LimitWith` with a store.
 - **borgogen does not read through it.** `borgo.Authed(h)` keeps `h`'s generated types; a route mounted as `borgo.Limit(...)(h)` serves, and borgogen warns that its request and response types stay `unknown`. Where the types matter, apply the limit in [`api/middleware.go`](middleware-and-authorization.md#rate-limiting) and mount the handler bare.
 
 `Limit` panics when built with a count or a duration that is not positive, which happens at startup.
+
+### A count every instance shares: borgo.LimitWith
+
+`borgo.LimitWith(borgo.LimitOptions{...})` is `Limit` with its options named, and one more: `Store`, where the counts are kept. `Limit(most, per, key)` is `LimitWith` with no store, which is a book of the call's own in the process's memory. With a store every instance shares, a client meets the limit once however many instances answer it. Package [`limitpg`](https://github.com/LuigiDavideMicca/borgo/blob/main/limitpg/limitpg.go) is such a store, a table in the Postgres the instances already share:
+
+```go
+// limits is opened once, at boot, on the app's own database:
+//
+//	db.Exec(limitpg.Schema) // with the app's migrations
+//	limits = limitpg.New(db)
+var limits borgo.LimitStore = borgo.NewMemoryLimitStore()
+
+func sendLetter(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusAccepted) }
+
+func init() {
+	borgo.Handle("POST /api/letters", borgo.LimitWith(borgo.LimitOptions{
+		Most:  5,
+		Per:   time.Minute,
+		Store: limits,
+		// the limit's name in the store: the same on every instance
+		Name: "letters",
+	})(sendLetter))
+}
+```
+
+- **A limit in a store has a `Name`**, of letters, digits and `._-`, at most 64. The store counts `name:key`, so two limits in one store are two counts, and one name on two routes - or on two instances - is one. `LimitWith` panics on a store without a name.
+- **The window is the one `Limit` has**: fixed, opened by a key's first request, `per` long. `limitpg` decides it on the database's clock, in one statement per request, so two instances cannot both take the last request of a window, and instances whose clocks disagree agree on when it ends.
+- **A store that fails, or does not answer within two seconds, refuses the request**: `503` with `Retry-After: 1` and `{"error":"unavailable, retry in a moment"}`, and a line in the log with the request's id. Neither the door left open nor the server down: a limit that cannot be counted is not passed.
+- **`limitpg.Schema`** is the `borgo_limits` table, to run with the app's migrations; it can be run again without harm. A row whose window is over is deleted in the background, at most once a minute, by the next request; `(*limitpg.Store).Sweep` does it when called.
+- **Another store is one method**: `Take(ctx, key string, most int, per time.Duration) (wait time.Duration, err error)`, which counts one for `key` and says how long the caller must wait, zero to go on. A SQLite table - `insert ... on conflict do update ... returning`, as `limitpg` writes it - or Redis's `INCR` with an expiry fits it. `borgo.NewMemoryLimitStore()` is the memory `Limit` uses, to share one book between limits of one process by name.
+
+The sign-in limit of `LoginHandler` takes the same store: `Auth.LimitStore`, below.
+
+**The sign-in limit in a store.** `Auth.LimitStore` is where `LoginHandler` counts the failed sign-ins of an address - `BORGO_LOGIN_ATTEMPTS` in a minute, ten when unset - when instances are to share the count; nil, the default, is the process's own, as before. Each attempt is counted before its password is looked at and given back when it was not a failure, which the store does when it is also a `borgo.LimitForgiver` (`Forgive(ctx, key) error`): `MemoryLimitStore` and `limitpg`'s store are. With a store that is not, every sign-in counts, the right ones too. A store that fails refuses the sign-in `503` with `Retry-After: 1`, as `LimitWith` does - never a sign-in let past a limit nobody could count. The address is counted under `borgo.login:<address>`, a key no `LimitWith` name can spell, so one store serves both:
+
+```go
+var signInLimits borgo.LimitStore = borgo.NewMemoryLimitStore() // limitpg.New(db) on Postgres
+
+var members = borgo.Auth[Me]{
+	Lookup: func(ctx context.Context, username string) (Me, string, error) {
+		return Me{Username: username}, "", errors.New("look the user up")
+	},
+	LimitStore: signInLimits,
+}
+```
+
 
 ## An audit trail: Auth.OnEvent
 

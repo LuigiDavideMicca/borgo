@@ -80,7 +80,11 @@ test("props from another build make the browser load the page whole", async ({ p
   });
   await page.click('nav a[href="/"]');
   await page.waitForLoadState("load");
-  await expect.poll(() => page.evaluate(() => (window as any).__sameTab)).toBeUndefined();
+  // the "load" above can be the old document's, and the whole load lands while
+  // the poll asks: a context destroyed under it is the navigation still going
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__sameTab).catch(() => "navigating"))
+    .toBeUndefined();
   expect(seen).toMatch(/^client-[a-z0-9]+\.js$/);
   expect(new URL(page.url()).pathname).toBe("/");
 });
@@ -93,7 +97,9 @@ test("a page's canonical link is in its document, follows navigation, and a link
   await page.goto("/fragile");
   await page.click('nav a[href="/slow"]');
   await expect(page.locator("h1")).toHaveText("Streaming SSR");
-  expect(await page.locator('link[rel="canonical"]').count()).toBe(0);
+  // the next page's own, in place of this one's: never both, never the old
+  await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", "https://example.com/slow");
+  expect(await page.locator('link[rel="canonical"]').count()).toBe(1);
   await page.goBack();
   await expect(page.locator("h1")).toHaveText("Fragile");
   await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", "https://tasks.example/fragile");

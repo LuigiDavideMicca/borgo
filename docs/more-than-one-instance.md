@@ -13,11 +13,12 @@ A borgo instance is the pair `borgo start` supervises, the Go front and its rend
 | WebSocket topics, `borgo.Push` | the relay, in memory | `Push` reaches the sockets of its own instance — [FanOut and Deliver](#websocket-topics-fanout-and-deliver) |
 | `borgo.Subscribers`, `borgo.Disconnect`, the `__count` event | the same relay | each answers for the sockets of the instance it runs in |
 | `borgo.SSEHub` | memory | `Publish` reaches the streams of its own instance — [event streams](#event-streams) |
-| The page cache, `borgo.Revalidate` | memory, and the instance's own disk | one copy per instance, dropped per instance — [cached pages](#cached-pages) |
+| The page cache, `borgo.Revalidate` | memory, and the instance's own disk | one copy per instance, dropped per instance — [cached pages](#cached-pages); a CDN in front is purged from whichever instance revalidated ([behind a CDN](cdn.md#invalidation-out-to-the-cdn)) |
 | The sign-in limit, `borgo.Limit` | memory | counted per instance — [limits](#limits-counted-in-memory) |
 | `borgo.Uploads` | a directory on local disk | a file is on the instance that saved it — [uploads](#uploads) |
 | A map in your own code: a revocation cutoff, a rate limiter | memory | per instance, like borgo's own |
 | Background jobs, package `jobs` | the `borgo_jobs` table | shared: each job is run by one instance — [background jobs](#background-jobs) |
+| Scheduled jobs, `borgo.Cron` | memory, or the `borgo_cron` table with a store | without a store every instance runs every time; with one, each time is run by one instance — [scheduled jobs](cron.md#one-run-across-every-instance) |
 | The database | wherever it is | shared, which is why it is the usual answer to the rows above |
 
 The caps a process puts on itself — `BORGO_MAX_SOCKETS`, `BORGO_MAX_STREAMS`, `BORGO_MAX_INFLIGHT`, `BORGO_HASH_SLOTS` — are per instance too, and that is what they are for: each bounds what one process holds.
@@ -148,15 +149,15 @@ A copy is keyed to the build that rendered it, so a new build starts cold on eve
 
 The sign-in limit and every `borgo.Limit` keep their counts in the process. Behind a balancer that spreads a client's requests over N instances, each instance counts the part it saw, and the allowance a client meets is up to N times the number you wrote: ten failed sign-ins a minute is up to thirty with three instances. The same is true of a limiter of your own that counts in a map.
 
-What an app does depends on what the limit is for. One that protects a resource of the instance — hashing, a slow handler — is right per instance, and needs nothing. For one that is a promise about a client, divide the number by the instance count and accept the imprecision, or make the balancer send a client to the same instance, or count in something shared: the proxy's own rate limiting, which sees every request before it is spread, or a table. `Auth.OnEvent` reports each failed sign-in with its address, which is where a shared count of those starts.
+What an app does depends on what the limit is for. One that protects a resource of the instance — hashing, a slow handler — is right per instance, and needs nothing. For one that is a promise about a client, count it where every instance reads it: [`borgo.LimitWith`](security.md#a-count-every-instance-shares-borgolimitwith) with `limitpg`'s store keeps the count of a route in the Postgres the instances share, one row per client and window, and a client meets the limit once. Without a shared database, divide the number by the instance count and accept the imprecision, make the balancer send a client to the same instance, or use the proxy's own rate limiting, which sees every request before it is spread. The sign-in limit is shared the same way: [`Auth.LimitStore`](security.md#a-count-every-instance-shares-borgolimitwith) set to the same store has `LoginHandler` count an address's failures there, so ten a minute is ten across every instance.
 
 ## Uploads
 
-`borgo.Uploads` writes to `Dir` and reads from `Dir`, a directory on the instance's disk. A file saved by one instance is a `404` on the next, since a key that names no file there is a `404`. `Dir` has to be storage every instance sees: a network file system or a shared volume mounted at the same path on each. The files are created `0600` in a directory created `0700`, so the instances have to run as the same user. Storage that is not a file system needs a different answer: see [file storage beyond local disk](recipes.md#file-storage-beyond-local-disk).
+`borgo.Uploads` writes to `Dir` and reads from `Dir`, a directory on the instance's disk. A file saved by one instance is a `404` on the next, since a key that names no file there is a `404`. `Dir` has to be storage every instance sees: a network file system or a shared volume mounted at the same path on each. The files are created `0600` in a directory created `0700`, so the instances have to run as the same user. A bucket needs neither: an `Uploads` whose `Store` is an S3-compatible bucket ([file storage](storage.md)) reads and writes the same files from every instance.
 
 ## Background jobs
 
-A [job](jobs.md) is a row of the database every instance shares, claimed with `FOR UPDATE SKIP LOCKED`: each instance that starts its queue takes a share, and no two take the same job. `Concurrency` is per instance. A job written by one instance is seen by the others at their next look, a second away by default; `Wake` is the writer's own. During a rolling deploy, an instance that stops gives back what it could not finish within the grace, and a new instance takes it, so a kind's `Run` should be one both builds can run, or the kind renamed when what it does changes.
+A [job](jobs.md) is a row of the database every instance shares, claimed with `FOR UPDATE SKIP LOCKED` on Postgres - on SQLite, the instances are the processes of the one machine that holds the file: each instance that starts its queue takes a share, and no two take the same job. `Concurrency` is per instance. A job written by one instance is seen by the others at their next look, a second away by default; `Wake` is the writer's own. During a rolling deploy, an instance that stops gives back what it could not finish within the grace, and a new instance takes it, so a kind's `Run` should be one both builds can run, or the kind renamed when what it does changes.
 
 ## Rolling deploys
 

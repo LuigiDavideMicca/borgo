@@ -4,15 +4,17 @@
 // declared, never under the Host a request carried.
 import type { FeedAuthor, FeedDeclaration, FeedItem, Feeds } from "./feeds";
 import { checkFeedAuthor, LANG_SEGMENT, ROBOTS_PATH, SITEMAP_PATH } from "./feeds";
-import { localizedPath, type I18n, type RouteI18n } from "./i18n";
+import { localizedPath, xDefault, type I18n, type RouteI18n } from "./i18n";
+import { checkSections, LLMS_FULL_PATH, LLMS_PATH, llmsFullText, llmsText, resolveLlmsHead, type Llms, type ResolvedSection } from "./llms";
+import type { Site } from "./sites";
 import { keyToPattern } from "./localized";
 import { atomXml, encodePath, robotsText, rssXml, sitemapFiles, SITEMAP_LIMITS, xmlEscape, type ResolvedItem, type SitemapUrl } from "./metadata-xml";
-import { patternsIntersect, type CompiledRedirect } from "./redirects";
+import { patternsIntersect, slashed, type CompiledRedirect, type TrailingSlash } from "./redirects";
 import type { Robots } from "./robots";
 import { canonicalPath, compareRoutes, matchRoute, safeLang } from "./router";
-import { CHANGE_FREQUENCIES, type Sitemap, type SitemapContext, type SitemapEntry } from "./sitemap";
+import { CHANGE_FREQUENCIES, indexNowKeyPath, originRefusal, type Sitemap, type SitemapContext, type SitemapEntry } from "./sitemap";
 
-export { ROBOTS_PATH, SITEMAP_PATH };
+export { LLMS_FULL_PATH, LLMS_PATH, ROBOTS_PATH, SITEMAP_PATH };
 // the parts of a sitemap over one file's limits: /sitemaps/1.xml, /sitemaps/2.xml;
 // every address of one segment under /sitemaps/ is the sitemap's
 export const SITEMAP_PART_PATTERN = "/sitemaps/:part";
@@ -20,6 +22,8 @@ const PART = /^\/sitemaps\/([1-9][0-9]{0,8})\.xml$/;
 
 export const SITEMAP_TYPE = "application/xml; charset=utf-8";
 export const ROBOTS_TYPE = "text/plain; charset=utf-8";
+// llmstxt.org's files are markdown; text/plain is what a browser and a crawler both show as text
+export const LLMS_TYPE = "text/plain; charset=utf-8";
 const FEED_TYPE = { rss: "application/rss+xml", atom: "application/atom+xml" } as const;
 
 type RouteInfo = { pattern: string; i18n?: RouteI18n; fixed?: Record<string, string> };
@@ -30,13 +34,69 @@ export type SiteFiles = {
   sitemap?: Sitemap | null;
   robots?: Robots | null;
   feeds?: Feeds | null;
+  llms?: Llms | null;
   redirects?: readonly CompiledRedirect[] | null;
+  // BORGO_ORIGIN, read where the app runs: the origin of last resort
+  origin?: string | null;
+  // redirects.ts's trailingSlash: the sitemap spells a page as the site does
+  trailingSlash?: TrailingSlash | null;
+  // in an app with sites.ts: the site these files are written for, whose
+  // origin is the one origin they know
+  site?: Site | null;
 };
 
-// the origin a file writes its addresses under: its own, else i18n.ts's
-export function siteOrigin(own: string | undefined, i18n: I18n | null | undefined): string | null {
-  const origin = (own ?? i18n?.origin ?? "").replace(/\/+$/, "");
+// The origin a product its users host themselves is reached at is known
+// only where it runs. Read from the environment at boot, never from a
+// request: a Host header is whatever the client wrote, and a sitemap or a
+// card cached under one would carry it to every visitor after
+export const ORIGIN_ENV = "BORGO_ORIGIN";
+
+export function runtimeOrigin(env: Record<string, string | undefined> = process.env): string | null {
+  const raw = env[ORIGIN_ENV];
+  if (raw === undefined || raw === "") return null;
+  const why = originRefusal(raw);
+  if (why) throw new Error(`${ORIGIN_ENV}: ${why}`);
+  return raw.replace(/\/+$/, "");
+}
+
+// What is wrong with an origin a production server writes its links under,
+// or null: plain http, which a crawler and a feed reader then follow without
+// tls, and an address of this machine, which leads every reader back to their
+// own. Said, not refused: a staging copy on a private name may mean it
+export function weakOrigin(origin: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(origin);
+  } catch {
+    return null;
+  }
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (host === "localhost" || host.endsWith(".localhost") || /^127\./.test(host) || host === "::1" || host === "0.0.0.0") {
+    return "names this machine, which every reader takes for their own";
+  }
+  if (url.protocol === "http:") return "is plain http, which readers then follow without tls";
+  return null;
+}
+
+// what a refusal for a missing origin says to set
+export const SET_ORIGIN = `or ${ORIGIN_ENV} where the app runs`;
+
+// the origin a file writes its addresses under: its own, else i18n.ts's,
+// else BORGO_ORIGIN's
+export function siteOrigin(own: string | undefined, i18n: I18n | null | undefined, runtime?: string | null): string | null {
+  const origin = (own || i18n?.origin || runtime || "").replace(/\/+$/, "");
   return origin || null;
+}
+
+// the files that will need BORGO_ORIGIN at boot, for the build to say so:
+// the build itself no longer refuses them, as the origin may be known only
+// where the app runs
+export function originsNeeded(files: SiteFiles): string[] {
+  return [
+    ...(files.sitemap && !siteOrigin(files.sitemap.origin, files.i18n, files.origin) ? ["sitemap.ts"] : []),
+    ...(files.feeds && !siteOrigin(files.feeds.origin, files.i18n, files.origin) ? ["feeds.ts"] : []),
+    ...(files.llms && !llmsOrigin(files) ? ["llms.ts"] : []),
+  ];
 }
 
 const absolute = (origin: string, path: string) => origin + canonicalPath(encodePath(path));
@@ -100,13 +160,15 @@ export function sitemapUrls(files: SiteFiles, entries: unknown): SitemapUrl[] {
   const sitemap = files.sitemap;
   if (!sitemap) return [];
   const i18n = files.i18n ?? null;
-  const origin = siteOrigin(sitemap.origin, i18n);
-  if (!origin) throw new Error("sitemap.ts: no origin - set origin in sitemap.ts or in i18n.ts");
+  const origin = siteOrigin(sitemap.origin, i18n, files.origin);
+  if (!origin) throw new Error(`sitemap.ts: no origin - set origin in sitemap.ts or in i18n.ts, ${SET_ORIGIN}`);
   if (!Array.isArray(entries)) throw new Error("sitemap.ts: entries() must return a list of { path, ... }");
   const excludes = (sitemap.exclude ?? []).map((a) => ({ pattern: keyToPattern(a) }));
   const redirected = (files.redirects ?? []).map((r) => ({ pattern: r.from }));
   const listed = new Map<string, Listed>();
   const idOf = (kind: "k" | "p", path: string) => `${kind}:${canonicalPath(encodePath(path))}`;
+  // a page's address, spelled as the front answers it
+  const page = (path: string) => slashed(absolute(origin, path), files.trailingSlash);
 
   if (sitemap.routes !== false) {
     for (const route of files.routes) {
@@ -140,7 +202,7 @@ export function sitemapUrls(files: SiteFiles, entries: unknown): SitemapUrl[] {
     if (entry.languages !== undefined && !i18n) throw new Error(`${at}: languages names the languages of a page of pages/[lang]/, and there is no i18n.ts`);
     if (entry.languages !== undefined && entry.alternates !== undefined) throw new Error(`${at}: languages and alternates both - languages for a page of pages/[lang]/, alternates for any other`);
     const keyHit = i18n && entry.alternates === undefined ? matchRoute(entry.path, keys) : null;
-    const ownHit = entry.languages === undefined ? matchRoute(entry.path, own) : null;
+    const ownHit = entry.languages === undefined || i18n?.localePrefix === "never" ? matchRoute(entry.path, own) : null;
     // an address with its language in it would come out as /en/en/...
     const full = i18n ? matchRoute(entry.path, localizedAddresses) : null;
     const moreSpecific = (a: string, b: { route: { pattern: string } } | null) => !b || compareRoutes(a, b.route.pattern) < 0;
@@ -162,7 +224,15 @@ export function sitemapUrls(files: SiteFiles, entries: unknown): SitemapUrl[] {
       id = idOf("k", entry.path);
       record = { meta, langs: new Map(langs.map((lang) => [lang, localizedPath(i18n!, lang, keyHit!.route.key, params)])) };
     } else {
-      if (entry.languages !== undefined) throw new Error(`${at}: languages is for a page of pages/[lang]/, and ${entry.path} names none - write it without its language`);
+      // under localePrefix "never" a page is one address in every language,
+      // which is listed once with nothing to point to: the languages a list
+      // like content.sitemap's names are checked and have no more to say
+      if (entry.languages !== undefined && i18n?.localePrefix === "never") {
+        const langs = entry.languages;
+        if (!Array.isArray(langs) || langs.some((lang) => !i18n.languages.includes(lang))) {
+          throw new Error(`${at}: languages is a list of ${i18n.languages.join(", ")}`);
+        }
+      } else if (entry.languages !== undefined) throw new Error(`${at}: languages is for a page of pages/[lang]/, and ${entry.path} names none - write it without its language`);
       if (!ownHit) throw new Error(`${at}: ${entry.path} is the address of no page`);
       id = idOf("p", entry.path);
       record = { meta, path: entry.path, ...(entry.alternates !== undefined ? { alternates: alternatesOf(entry.alternates, origin, at) } : {}) };
@@ -175,17 +245,17 @@ export function sitemapUrls(files: SiteFiles, entries: unknown): SitemapUrl[] {
   const urls: SitemapUrl[] = [];
   for (const record of listed.values()) {
     if ("path" in record) {
-      urls.push({ loc: absolute(origin, record.path), ...record.meta, ...(record.alternates ? { alternates: record.alternates } : {}) });
+      urls.push({ loc: page(record.path), ...record.meta, ...(record.alternates ? { alternates: record.alternates } : {}) });
       continue;
     }
     const langs = i18n!.languages.filter((lang) => record.langs.has(lang));
     // a page in one language has nothing to point to
     let alternates: Array<[string, string]> | undefined;
     if (langs.length > 1) {
-      alternates = langs.map((lang) => [lang, absolute(origin, record.langs.get(lang)!)]);
-      if (record.langs.has(i18n!.defaultLanguage)) alternates.push(["x-default", absolute(origin, record.langs.get(i18n!.defaultLanguage)!)]);
+      alternates = langs.map((lang) => [lang, page(record.langs.get(lang)!)]);
+      if (record.langs.has(i18n!.defaultLanguage)) alternates.push(["x-default", page(xDefault(i18n!, record.langs.get(i18n!.defaultLanguage)!))]);
     }
-    for (const lang of langs) urls.push({ loc: absolute(origin, record.langs.get(lang)!), ...record.meta, ...(alternates ? { alternates } : {}) });
+    for (const lang of langs) urls.push({ loc: page(record.langs.get(lang)!), ...record.meta, ...(alternates ? { alternates } : {}) });
   }
   return urls;
 }
@@ -226,8 +296,8 @@ export function feedAddresses(feeds: Feeds | null | undefined, i18n: I18n | null
   });
 }
 
-const textOf = (value: FeedDeclaration["title"] | undefined, lang: string | undefined, at: string, required: boolean): string | undefined => {
-  const text = typeof value === "function" ? value({ ...(lang ? { lang } : {}) }) : value;
+const textOf = (value: FeedDeclaration["title"] | undefined, lang: string | undefined, at: string, required: boolean, site?: Site | null): string | undefined => {
+  const text = typeof value === "function" ? value({ ...(lang ? { lang } : {}), ...(site ? { site } : {}) }) : value;
   if (text === undefined && !required) return undefined;
   if (typeof text !== "string" || text.trim() === "") throw new Error(`${at} is empty`);
   return text;
@@ -281,8 +351,8 @@ export async function feedBody(address: FeedAddress, origin: string, context: Si
   const link = (feed.link ?? (lang ? "/[lang]" : "/")).replace("[lang]", lang ?? "");
   const channel = {
     format,
-    title: textOf(feed.title, lang, `${at}: title`, true)!,
-    description: textOf(feed.description, lang, `${at}: description`, false),
+    title: textOf(feed.title, lang, `${at}: title`, true, context.site)!,
+    description: textOf(feed.description, lang, `${at}: description`, false, context.site),
     link: hrefOf(link, origin, `${at}: link`),
     self: absolute(origin, address.path),
     ...(lang ? { lang } : {}),
@@ -294,7 +364,7 @@ export async function feedBody(address: FeedAddress, origin: string, context: Si
 // <link rel="alternate"> for the documents: the feeds of one language, for
 // the page's head, and those of none, written once into the shell
 export function feedLinks(files: SiteFiles): { shell: string; byLanguage: Record<string, Array<Record<string, string>>> } {
-  const origin = siteOrigin(files.feeds?.origin, files.i18n);
+  const origin = siteOrigin(files.feeds?.origin, files.i18n, files.origin);
   const byLanguage: Record<string, Array<Record<string, string>>> = {};
   let shell = "";
   if (!files.feeds || !origin) return { shell, byLanguage };
@@ -303,13 +373,34 @@ export function feedLinks(files: SiteFiles): { shell: string; byLanguage: Record
     const link = {
       rel: "alternate",
       type: FEED_TYPE[address.feed.format ?? "rss"],
-      title: textOf(address.feed.title, address.lang, `feeds.ts: ${address.path}: title`, true)!,
+      title: textOf(address.feed.title, address.lang, `feeds.ts: ${address.path}: title`, true, files.site)!,
       href: absolute(origin, address.path),
     };
     if (address.lang) (byLanguage[address.lang] ??= []).push(link);
     else shell += `<link rel="alternate" type="${link.type}" title="${xmlEscape(link.title)}" href="${xmlEscape(link.href)}">`;
   }
   return { shell, byLanguage };
+}
+
+// --- llms.txt ----------------------------------------------------------------------
+
+// the origin llms.ts writes under: its own, else sitemap.ts's, else i18n.ts's,
+// else BORGO_ORIGIN's - the one chain, and never a request's Host
+export const llmsOrigin = (files: SiteFiles): string | null => siteOrigin(files.llms?.origin || files.sitemap?.origin, files.i18n, files.origin);
+
+// the sections llms.ts returns, every address made absolute under the origin
+export async function llmsSections(llms: Llms, origin: string, context: SitemapContext): Promise<ResolvedSection[]> {
+  const raw = typeof llms.sections === "function" ? await llms.sections(context) : llms.sections;
+  checkSections(raw, typeof llms.sections === "function" ? "llms.ts: sections()" : "llms.ts: sections");
+  return raw.map((section, i) => ({
+    title: section.title,
+    links: section.links.map((link, j) => ({
+      title: link.title,
+      href: hrefOf(link.url, origin, `llms.ts: sections[${i}].links[${j}].url`),
+      ...(link.description !== undefined ? { description: link.description } : {}),
+      ...(link.content !== undefined ? { content: link.content } : {}),
+    })),
+  }));
 }
 
 // --- the routes --------------------------------------------------------------------
@@ -323,19 +414,30 @@ export type SiteFileRoutes = {
 
 export function siteFileRoutes(files: SiteFiles, limits = SITEMAP_LIMITS): SiteFileRoutes {
   const policies: SiteFileRoutes["policies"] = [];
-  const sitemapOrigin = files.sitemap ? siteOrigin(files.sitemap.origin, files.i18n) : null;
-  if (files.sitemap && !sitemapOrigin) throw new Error("sitemap.ts: no origin - set origin in sitemap.ts or in i18n.ts");
-  const feedOrigin = files.feeds ? siteOrigin(files.feeds.origin, files.i18n) : null;
-  if (files.feeds && !feedOrigin) throw new Error("feeds.ts: no origin - set origin in feeds.ts or in i18n.ts");
+  const sitemapOrigin = files.sitemap ? siteOrigin(files.sitemap.origin, files.i18n, files.origin) : null;
+  if (files.sitemap && !sitemapOrigin) throw new Error(`sitemap.ts: no origin - every address of a sitemap is absolute: set origin in sitemap.ts or in i18n.ts, ${SET_ORIGIN}`);
+  const feedOrigin = files.feeds ? siteOrigin(files.feeds.origin, files.i18n, files.origin) : null;
+  if (files.feeds && !feedOrigin) throw new Error(`feeds.ts: no origin - every address of a feed is absolute: set origin in feeds.ts or in i18n.ts, ${SET_ORIGIN}`);
   const robots = files.robots ? robotsText(files.robots, sitemapOrigin ? sitemapOrigin + SITEMAP_PATH : null) : null;
   const feeds = new Map(feedAddresses(files.feeds, files.i18n).map((a) => [canonicalPath(encodePath(a.path)), a]));
+  const llmsAt = files.llms ? llmsOrigin(files) : null;
+  if (files.llms && !llmsAt) throw new Error(`llms.ts: no origin - every address of llms.txt is absolute: set origin in llms.ts, in sitemap.ts or in i18n.ts, ${SET_ORIGIN}`);
+
+  const keyFile = files.sitemap?.indexNow ? indexNowKeyPath(files.sitemap.indexNow.key) : null;
 
   if (robots !== null) policies.push({ pattern: ROBOTS_PATH, module: { revalidate: "manual" } });
+  // the key is the file's whole text, the same until the next build
+  if (keyFile) policies.push({ pattern: keyFile, module: { revalidate: "manual" } });
   if (files.sitemap) {
     const { revalidate, tags } = files.sitemap;
     policies.push({ pattern: SITEMAP_PATH, module: { revalidate, tags } }, { pattern: SITEMAP_PART_PATTERN, module: { revalidate, tags } });
   }
   for (const [, address] of feeds) policies.push({ pattern: address.path, module: { revalidate: address.feed.revalidate, tags: address.feed.tags } });
+  if (files.llms) {
+    const { revalidate, tags } = files.llms;
+    policies.push({ pattern: LLMS_PATH, module: { revalidate, tags } });
+    if (files.llms.full) policies.push({ pattern: LLMS_FULL_PATH, module: { revalidate, tags } });
+  }
 
   const reply = (body: string, type: string, status = 200) => new Response(body, { status, headers: { "Content-Type": type } });
 
@@ -349,11 +451,20 @@ export function siteFileRoutes(files: SiteFiles, limits = SITEMAP_LIMITS): SiteF
     return reply(parts[part - 1]!, SITEMAP_TYPE);
   };
 
+  // the site these files are written for rides in every context, whoever calls
+  const withSite = (answer: ((context: SitemapContext) => Promise<Response>) | null) =>
+    answer && files.site ? (context: SitemapContext) => answer({ ...context, site: files.site! }) : answer;
+
   return {
     policies,
-    match(pathname) {
+    match: (pathname) => withSite(matchFile(pathname)),
+  };
+
+  function matchFile(pathname: string): ((context: SitemapContext) => Promise<Response>) | null {
+    {
       const path = canonicalPath(encodePath(pathname));
       if (path === ROBOTS_PATH && robots !== null) return async () => reply(robots, ROBOTS_TYPE);
+      if (keyFile && path === keyFile) return async () => reply(files.sitemap!.indexNow!.key, ROBOTS_TYPE);
       if (files.sitemap) {
         if (path === SITEMAP_PATH) return (context) => sitemapAnswer(null, context);
         // a 404 too, never a page's: the front caches all of /sitemaps/:part under the sitemap's policy
@@ -368,9 +479,14 @@ export function siteFileRoutes(files: SiteFiles, limits = SITEMAP_LIMITS): SiteF
         const type = `${FEED_TYPE[feed.feed.format ?? "rss"]}; charset=utf-8`;
         return async (context) => reply(await feedBody(feed, feedOrigin!, context), type);
       }
+      const llms = files.llms;
+      if (llms && (path === LLMS_PATH || (path === LLMS_FULL_PATH && llms.full))) {
+        const write = path === LLMS_PATH ? llmsText : llmsFullText;
+        return async (context) => reply(write(resolveLlmsHead(llms, context), await llmsSections(llms, llmsAt!, context)), LLMS_TYPE);
+      }
       return null;
-    },
-  };
+    }
+  }
 }
 
 // the policy table the go front reads: these addresses first, as the render
@@ -386,31 +502,35 @@ export function siteFilePaths(files: SiteFiles): string[] {
   return [
     ...(files.robots ? [ROBOTS_PATH] : []),
     ...(files.sitemap ? [SITEMAP_PATH, SITEMAP_PART_PATTERN] : []),
+    ...(files.sitemap?.indexNow ? [indexNowKeyPath(files.sitemap.indexNow.key)] : []),
     ...feedAddresses(files.feeds, files.i18n).map((a) => a.path),
+    ...(files.llms ? [LLMS_PATH, ...(files.llms.full ? [LLMS_FULL_PATH] : [])] : []),
   ];
 }
 
 // The build's refusals: an address one of these files answers at that a page,
 // a file of public/ or a redirect would also answer at. A page that merely
 // could match - a [slug] or a catch-all - steps aside for them, as it would
-// for a file; a page written for that very address is a conflict.
+// for a file; a page written for that very address is a conflict. A missing
+// origin is not one of them: BORGO_ORIGIN may give it at boot, and the boot
+// is what refuses a file left without one (originsNeeded says it at build)
 export function refuseSiteFileConflicts(
   files: SiteFiles,
   isPublicFile: (path: string) => boolean,
   publicDirHolds: (dir: string) => boolean,
 ): void {
-  if (files.sitemap && !siteOrigin(files.sitemap.origin, files.i18n)) {
-    throw new Error("sitemap.ts: no origin - every address of a sitemap is absolute: set origin in sitemap.ts, or in i18n.ts");
-  }
-  if (files.feeds && !siteOrigin(files.feeds.origin, files.i18n)) {
-    throw new Error("feeds.ts: no origin - every address of a feed is absolute: set origin in feeds.ts, or in i18n.ts");
-  }
   const owner = (path: string) =>
-    path === ROBOTS_PATH ? "robots.ts" : path === SITEMAP_PATH || path === SITEMAP_PART_PATTERN ? "sitemap.ts" : "feeds.ts";
+    path === ROBOTS_PATH
+      ? "robots.ts"
+      : path === SITEMAP_PATH || path === SITEMAP_PART_PATTERN || (files.sitemap?.indexNow && path === indexNowKeyPath(files.sitemap.indexNow.key))
+        ? "sitemap.ts"
+        : path === LLMS_PATH || path === LLMS_FULL_PATH
+          ? "llms.ts"
+          : "feeds.ts";
   const seen = new Set<string>();
   const shape = (p: string) => p.replace(/:\w+/g, ":");
   for (const path of siteFilePaths(files)) {
-    if (seen.has(path)) throw new Error(`feeds.ts: ${path} is the address of two feeds`);
+    if (seen.has(path)) throw new Error(owner(path) === "feeds.ts" ? `feeds.ts: ${path} is the address of two feeds` : `feeds.ts: ${path} is the address of a feed and of ${owner(path)}`);
     seen.add(path);
     const label = path === SITEMAP_PART_PATTERN ? "/sitemaps/<name>, every one of which is sitemap.ts's," : path;
     if (path === SITEMAP_PART_PATTERN ? publicDirHolds("/sitemaps") : isPublicFile(path)) {

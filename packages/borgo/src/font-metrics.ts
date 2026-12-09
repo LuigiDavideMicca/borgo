@@ -107,6 +107,12 @@ function woffTables(bytes: Uint8Array, layout: Layout): Tables {
     if (data.length !== original) throw new Error(`${what} inflates to ${data.length} bytes, not the ${original} it declares`);
     return data;
   };
+  // and the total is asked of the directory first: summed as each table was
+  // inflated, a bomb of three 64 MiB tables had two of them inflated - 128 MiB,
+  // seconds of work - before the third was refused
+  let declared = v.getUint32(28) !== 0 ? v.getUint32(32) : 0;
+  for (let i = 0; i < count && 44 + i * 20 + 16 <= bytes.length; i++) declared += v.getUint32(44 + i * 20 + 12);
+  if (declared > MAX_SFNT) throw new Error(`its tables declare more than ${MAX_SFNT} bytes once inflated`);
   // metadata is always compressed, whatever its sizes say
   if (v.getUint32(28) !== 0) inflate(v.getUint32(24), v.getUint32(28), v.getUint32(32), "its metadata", false);
   for (let i = 0; i < count; i++) {
@@ -271,6 +277,18 @@ function readTables(bytes: Uint8Array, format: FontFormat): Tables {
   const tables = format === "woff2" ? woff2Tables(bytes, layout) : format === "woff" ? woffTables(bytes, layout) : sfntTables(bytes, layout);
   checkLayout(bytes, layout);
   return tables;
+}
+
+// whether the font has variation axes: a card draws such a file at its
+// default instance only, whatever weight it asks for
+export function isVariableFont(bytes: Uint8Array): boolean {
+  const format = fontFormat(bytes);
+  if (!format) throw new Error("it is not a font: no ttf, otf, woff or woff2 signature");
+  const layout: Layout = { ranges: [], tags: new Set() };
+  if (format === "woff2") woff2Tables(bytes, layout);
+  else if (format === "woff") woffTables(bytes, layout);
+  else sfntTables(bytes, layout);
+  return layout.tags.has("fvar");
 }
 
 // null when the font cannot say: a symbol cmap, a missing letter, a table cut short

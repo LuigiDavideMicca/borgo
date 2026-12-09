@@ -57,6 +57,34 @@ A catch-all is tried after every route without one, a less specific one included
 
 A catch-all at the top of the tree - `pages/[[...all]].tsx`, or `pages/[lang]/[...rest].tsx` - answers addresses that would otherwise be a 404 - but not a file of `public/`, which is served before any catch-all, so `public/.well-known/apple-app-site-association` is still the file. Return [`notFound()`](#a-loader-can-answer-instead-of-returning-props) for one it does not know: the visitor then gets `_404.tsx`, and `borgo export`, which renders `404.html` at an address no page should know, depends on it. A catch-all anywhere but the last segment fails the build; two files routing the same address are a warning, as they were.
 
+### Links to pages
+
+`href` puts the address of a page together from its route, as its file names it, and its params, and `tsc` checks both: a route no page has, a param missing or misspelt, a list where a catch-all takes one, are compile errors.
+
+```tsx
+import { href } from "borgo-framework";
+
+export default function Post({ slug, tags }: { slug: string; tags: string[] }) {
+  return (
+    <nav>
+      <a href={href("/blog/[slug]", { slug })}>Permalink</a>
+      <a href={href("/docs/[...slug]", { slug: ["guide", "install"] })}>Install</a>
+      <a href={href("/search", null, { query: { tag: tags }, hash: "results" })}>Related</a>
+    </nav>
+  );
+}
+```
+
+A `[name]` takes a string or a number, written as one percent-encoded segment; `[...name]` a list of one or more, one segment each; `[[...name]]` a list that may be empty or left out. The third argument adds the query, written by `URLSearchParams` with a list repeated and `null` and `undefined` left out, and the fragment. A value that can be no segment - empty, `.`, `..`, or holding a slash, which the front would refuse with a `400` - throws, naming the param. What runs is that string and nothing else: the check is the compiler's.
+
+The routes come from `.borgo/page-routes.d.ts`, which `borgo dev`, `borgo build` and `borgo export` write from `pages/`: one key per address the router answers, as the files name it - `"/"`, `"/blog/[slug]"`, `"/docs/[...slug]"`. A page of `pages/[lang]/` is listed once per language at the address [`i18n.ts`](i18n.md) gives it, `"/en/about"` and `"/it/chi-siamo"`, since that is the address a link has to name. Name the file in `tsconfig.json`, which skips the folders whose names start with a dot:
+
+```json no-check
+"include": ["**/*", ".borgo/api-types.d.ts", ".borgo/page-routes.d.ts"]
+```
+
+The templates do, and keep it out of `.gitignore` beside `api-types.d.ts`, so a clone that was never built checks its links too. Where the file is not in the program, `href` takes any string and any params, as it would in plain JavaScript: an app that has not named it compiles as before. In an app with [`sites.ts`](sites.md) every site routes the same `pages/`, so the keys are the same for all of them, and `href` writes a path, which the browser reads under the site the page is on; an absolute address of a site is its origin before it, `site.origin + href(...)`. In a site whose pages end in a slash - [`trailingSlash: "always"`](#the-trailing-slash) - `href` writes the address without it, and the runtime and the front spell it, as they do for any link.
+
 ## Redirects
 
 An address the app used to have - a route renamed, a section moved, a page that went elsewhere - is a line of `redirects.ts` at the app root. The go front answers it from the route table it already holds, behind `api/middleware.go` and before the page cache and the render service: a moved address costs one answer and no render.
@@ -81,6 +109,19 @@ export const redirects = defineRedirects([
 - **`to`** reuses the params of `from` in the same form, in its path only. Each value is put back as the segment it was, escaped: a param cannot carry a slash, a backslash or another host into the address it builds. A `to` is a path starting with one `/`, or an `http(s)` url whose host is written out - never a param - and may have a query and a fragment of its own.
 - **`status`** is `301`, `302`, `307` or `308`, with no default. `308` and `301` are permanent, and a browser remembers them without asking again: use `307` or `302` for a redirect that may change, such as one that depends on what exists today.
 - **The query string travels.** `/posts/hello?ref=mail` goes to `/blog/hello?ref=mail`, after the query of `to` when it has one.
+- **`keepQuery: false`**, new in 1.4, leaves the request's query behind: `to` is sent as written. For an old address whose query the new one has no use for - Next.js wrote its social cards as `/en/blog/hello/opengraph-image?4f2a9c1b`, and a [card](social-cards.md) is answered with no query at all:
+
+  ```ts
+  // redirects.ts
+  import { defineRedirects } from "borgo-framework";
+
+  export const redirects = defineRedirects([
+    { from: "/[lang]/opengraph-image", to: "/og/[lang].png", status: 301, keepQuery: false, override: true },
+    { from: "/[lang]/[section]/[slug]/opengraph-image", to: "/og/[lang]/[section]/[slug].png", status: 301, keepQuery: false, override: true },
+  ]);
+  ```
+
+  A param fills part of a segment as well as a whole one, `[slug].png`. `override` is there because the site has a catch-all page under `pages/[lang]/`, which is a page at every address under it.
 
 **The list can be computed.** `redirects.ts` runs when the app builds, in a process of its own, from the app root: a list read from content files is read again on every `borgo build`, and on every save of a `.ts` file under `borgo dev`.
 
@@ -99,6 +140,62 @@ export const redirects = defineRedirects(slugs.map((slug) => ({ from: `/articles
 **Where it runs.** After [`api/middleware.go`](middleware-and-authorization.md#where-each-decision-runs), which guards every door the front has, and before `middleware.ts`, the page cache and the render service. A client navigation to a redirected address is told where to go as data, as for a loader's `redirect()`, and follows it without reloading the page. The access log writes the `from` it matched as `path` and `route`, and the `to` it sent the visitor to as `redirect`. [`borgo export`](deploy.md#static-export) writes the table as `_redirects` for a static host that reads one.
 
 A redirect that depends on the request - the visitor's language, a cookie, a session - is not a line of the table: it is `redirect()` from [`middleware.ts`](middleware-and-authorization.md) or from a loader.
+
+### Hosts
+
+The names a site is reached at are the other half of its addresses: `www.example.com` sent to `example.com`, an old domain to the new one. `redirects.ts` exports them beside the table, and the go front answers them before anything else reads the request - before `api/middleware.go`, the table, the files and the pages - with the path and the query kept:
+
+```ts
+// redirects.ts
+import { defineHosts } from "borgo-framework";
+
+export const hosts = defineHosts({
+  redirects: [
+    { from: "www.example.com", to: "https://example.com", status: 308 },
+    { from: "example.dev", to: "https://example.com", status: 301 },
+    // every name under a domain, at any depth - not example.dev itself
+    { from: "*.example.dev", to: "https://example.com", status: 301 },
+  ],
+});
+```
+
+`https://www.example.com/blog/hello/?ref=mail` goes to `https://example.com/blog/hello?ref=mail` in one answer: the path is spelled [as the site spells it](#the-trailing-slash) in the same redirect, not in a second one. `/api` and the files of `public/` are moved with the rest, the path as it was written, from the first request: the build writes the hosts into `.borgo/site.json`, and the front reads them at boot; `/healthz`, `/readyz` and `/metrics` are answered under any name, since a load balancer asks for them by address.
+
+- **`from`** is a host name, matched against the request's `Host` without case, without its port and without a trailing dot: `www.example.com` covers `WWW.Example.com:443` too. `*.example.com` covers every name under `example.com`, and is the one wildcard: as the first label, under a domain, never `*` or `*.com`. An ip address and `localhost` are refused - they are what a health check and a local run speak.
+- **`to`** is an origin, `https://example.com`, with a port if it has one, and nothing after it: the request's path and query are put there. Where a request is sent is always this line's, never the request's - the `Host` only picks the line - so there is no address a client can write to be sent somewhere else.
+- **`status`** is `301`, `302`, `307` or `308`, with no default, as in the table. `308` and `307` keep the method and the body of a form posted to the old name. `308` and `301` are kept by browsers, without asking again, for as long as they like: while a move is being rolled out, write `307` - or `302` - and make it permanent once the names answer as they should, since a permanent redirect sent by mistake stays in every browser that saw it.
+
+**`canonical`**, optional, is the one name the site answers under, and sends every other there:
+
+```ts
+// redirects.ts
+import { defineHosts } from "borgo-framework";
+
+export const hosts = defineHosts({ canonical: { to: "https://example.com", status: 308 } });
+```
+
+Without a `to`, `canonical: { status: 308 }`, the name is [`BORGO_ORIGIN`](sitemaps-and-feeds.md#an-origin-known-only-where-the-app-runs), read where the app runs: one build, the live copy under `BORGO_ORIGIN=https://example.com` and a staging copy under its own. Where `BORGO_ORIGIN` is not set the boot is refused, naming both.
+
+A request whose `Host` is not `example.com` - the server's ip address, a name someone pointed at it, a header a client made up - is sent to `https://example.com` with its path and query, unless it is loopback (`localhost`, `*.localhost`, `127.0.0.0/8`, `::1`), which `borgo start` on a laptop and a container's healthcheck speak. A `canonical` with a `to` is a property of the build, so a staging copy of the same build under another name would be sent to the live one: leave the `to` out and set `BORGO_ORIGIN` on each copy, or set `BORGO_HOSTS=off` on the copy that moves no name, which answers none of the lines and no canonical name ([a staging copy](recipes.md#a-staging-copy-of-the-app)).
+
+With [`sites.ts`](sites.md), every site's names are its own: `canonical` sends only a name no site answers under, to the default site's origin without a `to`, and the build refuses a line of `redirects` that would move a site's name.
+
+The build refuses a name listed twice, and a loop: a `to`, or the `canonical`, that another line would send on; the front drops, at boot, a canonical `BORGO_ORIGIN` that a line would send on. Behind a reverse proxy, the `Host` the browser asked for has to reach borgo, which both [generated configs](deploy.md#reverse-proxy) do. `X-Forwarded-Host` is not read, here as anywhere. A proxy that rewrites the `Host` it passes on - nginx's `proxy_set_header Host $proxy_host`, a load balancer that sends its own name - hands borgo a name that is never the canonical one, and every request is sent to the canonical name again, in a loop: keep the browser's `Host` on the way in, or leave `canonical` out.
+
+### The trailing slash
+
+A page has one address, and borgo has always spelled it without a trailing slash: `/about/` is answered with a `308` to `/about`, so a cached copy, the access log and `api/middleware.go` see one spelling. `redirects.ts` can say so, or say the other:
+
+```ts
+// redirects.ts
+export const trailingSlash = "always";
+```
+
+`"never"` is the default and changes nothing. With `"always"`, a page's address ends in a slash: `/about` is answered with a `308` to `/about/`, and `/about/` is the page. The root is `/` either way, and an address whose last segment has a dot - `/robots.txt`, `/feed.xml`, a file of `public/` - is a file's and keeps borgo's spelling, as does an address no page answers, which goes to the `404` without a slash. `/api` is never touched.
+
+Everything past the front still sees `/about`: `api/middleware.go`, `middleware.ts`, the page cache, a loader's `request` and the router. What changes is what the site writes and answers: the [sitemap](sitemaps-and-feeds.md#the-sitemap) and its alternates, the `hreflang` alternates in the head and `useLanguage().alternates` are spelled `/about/`, a redirect of the table to a page gets the slash in the same answer, and a client navigation to a link written `/about` puts `/about/` in the address bar and asks for that. A link written without the slash still works, at the price of a `308` on a full load: write the links the way the site spells them. A redirect a loader or `middleware.ts` returns to a page of the site - `redirect("/about")` - is answered with the slash too, in the same response; one to another origin, to a file, or to an address no page answers is sent as it is written. `borgo export` writes `about/index.html` either way, which a static host serves under both spellings, so the choice there is the host's.
+
+Whether the site spells its pages with a slash is in `.borgo/site.json`, read at boot; which addresses are pages is in the route table the render service hands the front. A request that differs from `/about` by its trailing slash alone, arriving before anything has read the table, has it read first: a browser remembers a `308`, and one answered against the table would loop with the next. With the render service down there is no table to read: `/about/` is then answered with a `307` to `/about`, borgo's own spelling, but one no browser keeps, since the table may say otherwise once it is read.
 
 ## Loaders
 
@@ -303,6 +400,65 @@ export const head = { title: "Compiti", lang: "it" };
 
 On the server it replaces the `lang` attribute of the shell's `<html>`, or adds one. After a client navigation the runtime sets it on the document, and a page without a `lang` goes back to the one `index.html` was written with. The value has to be a language tag — letters, then groups of letters and digits after hyphens, `it` or `en-GB` or `zh-Hant-TW` — and anything else is ignored silently on both sides, since it is written into an attribute.
 
+### The origin of a page
+
+New in 1.4. A canonical link, an `og:url` and an `og:image` are absolute addresses, and the scheme and host they start with are the app's configuration, not something a request can say. `HeadContext` carries it as `origin`:
+
+```tsx
+import type { Head, HeadContext } from "borgo-framework";
+
+export const head = (_props: unknown, { origin }: HeadContext): Head => ({
+  title: "Pricing",
+  meta: origin ? [{ property: "og:url", content: `${origin}/pricing` }] : [],
+  links: origin ? [{ rel: "canonical", href: `${origin}/pricing` }] : [],
+});
+```
+
+`origin` is a scheme and a host with no `/` after it, `https://example.com`. It is the site's origin in an app with [`sites.ts`](sites.md); otherwise the `origin` of [`i18n.ts`](i18n.md), and where that names none [`BORGO_ORIGIN`](sitemaps-and-feeds.md#an-origin-known-only-where-the-app-runs), set where the app runs: `BORGO_ORIGIN=http://localhost:3000` in `.env` on a laptop, the real address in the server's environment, and the same build under both. It is read once at boot, and the head written after a client navigation is told the same one.
+
+- **Never the request's.** Nothing of a request reaches `origin`: not `Host`, not `X-Forwarded-Host`, not `Forwarded`. A canonical link built from `new URL(request.url).origin` in a loader is whatever name the client asked under, and on a page the front or a CDN caches, the name one client made up is served to every visitor after. Use `origin`.
+- **Left out when nothing names one.** With no `sites.ts`, no `origin` in `i18n.ts` and no `BORGO_ORIGIN`, `origin` is `undefined` and the head above writes no canonical link, which [`borgo check`](testing.md#the-whole-site-borgo-check) reports as a warning on every page. `borgo dev` and `borgo start` do not refuse to boot over it.
+- **A weak one is said.** `borgo start` prints a line when the origin is plain `http` or names this machine, as it does for the sitemap's.
+
+The templates of `create-borgo` write every page's head this way, in `lib/head.ts`.
+
+### Structured data
+
+`jsonLd` is what a search engine reads about the page beyond its text: an article and its author, a product and its price, the breadcrumbs to it. One object, or a list of them, each written as its own `<script type="application/ld+json">` in the head:
+
+```tsx
+import type { Head } from "borgo-framework";
+
+type Post = { title: string; published: string; author: string; slug: string };
+
+export const head = ({ post }: { post: Post }): Head => ({
+  title: post.title,
+  jsonLd: [
+    {
+      "@context": "https://schema.org",
+      "@type": "BlogPosting",
+      headline: post.title,
+      datePublished: post.published,
+      author: { "@type": "Person", name: post.author },
+    },
+    {
+      "@context": "https://schema.org",
+      "@type": "BreadcrumbList",
+      itemListElement: [
+        { "@type": "ListItem", position: 1, name: "Blog", item: "https://example.com/blog" },
+        { "@type": "ListItem", position: 2, name: post.title },
+      ],
+    },
+  ],
+});
+```
+
+In an app with [`sites.ts`](sites.md), a `head` function is told the site in its second argument, and the absolute addresses of its structured data are written under that site's origin: `url: site!.origin + "/"`.
+
+Each object is written as JSON, with every `<`, `>` and `&` in it as its `\u` escape - which JSON reads as the same character - so a title that holds `</script>` cannot end the element, and the reader gets the title back exactly. An entry that is not an object, or that JSON cannot write (a cycle, a `bigint`), is dropped, and the rest are written. After a client navigation the runtime replaces the blocks of the page it left with the new page's, as it does the metas.
+
+A block of this type is data, which the browser never runs, so the [content security policy](security.md#content-security-policy) does not govern it: it carries no nonce and needs no hash, and the same bytes are right under a nonce, in a copy [a CDN keeps](cdn.md#the-csp-of-a-page-a-cdn-keeps) and in a page [`borgo export`](deploy.md#static-export) writes.
+
 ## Streaming SSR
 
 Pages render through `renderToReadableStream`, so a `<Suspense>` boundary that suspends on the server sends the rest of the document immediately and streams the slow part in when it resolves:
@@ -379,6 +535,107 @@ Forms the runtime cannot re-render in place stay native: a `GET` form, a cross-o
 The same is true one level down of a browser call that mutates through `/api/*`: those echo the token in an `X-CSRF-Token` header rather than a field, and `apiFetch` from `borgo-framework` is the `fetch` that attaches it. Loaders and actions are unaffected — their `api` client calls the api's internal listener, and the header check guards the public port, not that listener.
 
 One limit worth stating: an action that returns its **own HTML document** (rather than props or a redirect) is swapped into the page by the runtime, and because that reuses the current browsing context, inline scripts in that document are blocked by the page's existing Content-Security-Policy — in production, where that policy is strict; under `borgo dev` it carries `'unsafe-inline'` and they run — and the page's hydration does not re-run. It is the right behavior for the error documents this path actually serves; if you need to send a custom HTML page from an action, redirect to a route that renders it instead.
+
+### Named actions
+
+A page with more than one form - add and clear, save and delete - names its actions, and each form posts to its own by the address, `?/name`:
+
+```tsx
+import { CsrfField, redirect, type ActionContext } from "borgo-framework";
+
+export const actions = {
+  add: async ({ request }: ActionContext) => {
+    const form = await request.formData();
+    return { added: String(form.get("title") ?? "") };
+  },
+  clear: async () => redirect("/notes"),
+};
+
+export default function Notes() {
+  return (
+    <main>
+      <form method="post" action="?/add">
+        <CsrfField />
+        <input name="title" />
+        <button>Add</button>
+      </form>
+      <form method="post" action="?/clear">
+        <CsrfField />
+        <button>Clear</button>
+      </form>
+    </main>
+  );
+}
+```
+
+A post to the page's address with `?/add` runs `actions.add`, told its name in `action` of its context; a post without a name runs `action`, or `actions.default` - a page has one of the two, and exporting both is an error. A button picks its own with `formAction="?/clear"`. A name is letters, digits, `_` and `-`, up to 64, beginning with a letter or `_`; a name the page has no action for answers `404` and runs nothing, and an enhanced post of it goes native so that is what the browser shows. Everything else is the action's as above: the CSRF field and its check, the size limit, the layouts' guards heard first, `redirect`, `actionData`. On an enhanced post the page is shown again at its own address, without `?/add`; without JavaScript the browser shows the answer at the address it posted to, and a reload of it is a `GET` of the page. `actions`, like `action`, never reaches the browser's bundle.
+
+### Typed form input
+
+`defineForm` says what each field of a form is; `parse` reads the request against it and gives a typed object, or an error for each field that is wrong, ready to return as `actionData`:
+
+```tsx
+import { CsrfField, defineForm, field, redirect, type ActionContext, type FormFailure } from "borgo-framework";
+
+const note = defineForm({
+  title: field.text({ min: 3, max: 80 }),
+  priority: field.choice(["low", "high"]),
+  due: field.date({ optional: true }),
+});
+
+export const actions = {
+  add: async ({ request, api }: ActionContext) => {
+    const form = await note.parse(request);
+    if (!form.ok) return form.failure;
+    // form.data is { title: string; priority: "low" | "high"; due: string | undefined }
+    await api("POST /api/tasks", { body: { title: form.data.title, body: form.data.priority } });
+    return redirect("/notes");
+  },
+};
+
+export default function Notes({ actionData }: { actionData?: FormFailure<typeof note.schema> }) {
+  const errors = actionData?.errors ?? {};
+  const values = actionData?.values ?? {};
+  return (
+    <form method="post" action="?/add">
+      <CsrfField />
+      <input name="title" defaultValue={String(values.title ?? "")} aria-invalid={!!errors.title} />
+      {errors.title && <p className="error">{errors.title}</p>}
+      <button>Add</button>
+    </form>
+  );
+}
+```
+
+A failure is `{ errors, values }`: the error of each field that was wrong, and what was sent, as text - never a file - to fill the form again with. It is the same with JavaScript and without, since both posts reach the action as the same form data. Fields the schema does not name are dropped, the CSRF field among them.
+
+| Field | Reads | Gives |
+| --- | --- | --- |
+| `field.text({ min, max, pattern, trim, optional })` | the text, trimmed unless `trim: false`; `""` is no value | `string` |
+| `field.email(...)`, `field.url(...)` | text that is an address; a URL only with `http:` or `https:` | `string` |
+| `field.number({ min, max, integer, optional })` | what a number input sends: digits, a sign, a point - no exponent, no hex, no `Infinity` | `number` |
+| `field.checkbox()` | whether the field was sent at all | `boolean` |
+| `field.date({ optional })` | `YYYY-MM-DD` that is a day of the calendar, kept as that text | `string` |
+| `field.choice(values, { optional })` | one of `values`, as a `<select>` or radio buttons send it | the union of `values` |
+| `field.choices(values, { min, max })` | every value sent under the name, each one of `values`, once | an array of them |
+| `field.file({ maxSize, types, optional })` | a file of a `multipart/form-data` form; an input left empty is no value | `File` |
+
+A required field with no value is an error; with `optional: true` it gives `undefined`, and its type says so. A text field reads at most 100 000 characters whatever `max` says. `types` of a file is checked against the type the browser said, which is a claim: the Go side sniffs the bytes again when [`borgo.Uploads`](typed-bridge.md#storing-and-serving-borgouploads) stores it. The errors are English sentences; `parse(request, messages)` takes the site's own, one at a time (`DEFAULT_FORM_MESSAGES` has their shape). A schema that is not one - a field that is not made by `field`, a negative length - is refused where it is written.
+
+### A form that is on its way
+
+`useActionPending()` says whether an enhanced form's action is on its way: from the moment the form is sent until its answer has been shown, with the action's name and what was sent. Given a name, it is pending only for that action.
+
+```tsx
+import { useActionPending } from "borgo-framework";
+
+export function SaveButton() {
+  const { pending } = useActionPending("add");
+  return <button disabled={pending}>{pending ? "Saving…" : "Save"}</button>;
+}
+```
+
+It returns `{ pending, action, formData, form }`, and is idle on the server and on a page without JavaScript, where the browser shows its own progress. The form being sent also carries `aria-busy="true"` and `data-borgo-pending` meanwhile, for a stylesheet: `form[data-borgo-pending] button { opacity: .5 }` needs no hook at all.
 
 ## Hydration control
 
@@ -459,6 +716,10 @@ export const head = ({ language }: { language: string }): Head => ({ title: "Abo
 ```
 
 The front chooses the copy from the visitor's `Accept-Language`: the tag itself, or else the page's tag of the same language (`pt` and `pt-PT` are served `pt-BR` when that is the Portuguese the page has), by the browser's order of preference, and the first tag in `languages` when the browser asks for none of them. The render of each copy is still a render as nobody, told one thing more: `Accept-Language` set to that copy's tag, one of the page's own strings and never the visitor's header. The loader reads the same single tag when the page is rendered for one visitor instead: a signed-in visitor whose token has to be issued, or a render the cache refused to share. Either way the answer carries `Content-Language` and `Vary: Accept-Language`. `borgo.Revalidate` and `borgo.RevalidateTag` drop every language of a page together.
+
+In an app with [`theme.ts`](theme.md#cached-pages) every cached page is kept the same way in up to three copies, one per theme, chosen by the visitor's `borgo_theme` cookie and rendered with that one cookie, which the front writes itself; the answers say `Vary: Cookie`.
+
+A CDN in front can keep the same copies: [behind a CDN](cdn.md) says which, and how `borgo.Revalidate` reaches it. A page in several languages chosen by `Accept-Language` is the exception, kept by the app alone, because the common CDNs do not key on that header. So is a page of an app with `theme.ts`: its copies are chosen by a cookie, which the common CDNs do not key on either.
 
 What the cache does not know is a choice kept somewhere else: a language a signed-in visitor picked in their settings is in their session, and a shared copy is rendered without one. A page that must follow that choice is not a page to share.
 

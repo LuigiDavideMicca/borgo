@@ -65,6 +65,10 @@ const outOfScope = [
     why: "scratch, written by scripts/check-doc-links.ts and removed when its own gate passes; survives a failed run only",
   },
   {
+    pattern: "e2e/fixtures/**",
+    why: "apps the e2e specs build and run, not sources of this repo. Some are copied into examples/tasks/borgo-*/ and built there with borgo, where borgo-framework and react resolve; e2e/fixtures/client-entries is a workspace member built in place, and puts Solid's jsx beside React's and imports .vue and .svelte files, which no one tsc program types. The build type-strips them and the spec drives them in a browser. tsconfig.json excludes the folder",
+  },
+  {
     pattern: "examples/tasks/borgo-*/**",
     why: "scratch apps, mkdtempSync'd inside the example app by packages/borgo/test/build.test.ts; survive a killed run only. examples/tasks/tsconfig.json excludes the same paths",
   },

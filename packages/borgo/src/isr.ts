@@ -26,6 +26,7 @@
 // keeps one shared copy for each tag listed, serves a visitor the one their
 // browser asks for (the first, when it asks for none of them), and renders
 // each with `Accept-Language` set to that one tag.
+import type { Theme } from "./theme";
 import { safeLang } from "./router";
 
 export type IsrPolicy = { seconds: number | "manual"; tags: string[]; languages?: string[] };
@@ -89,7 +90,18 @@ type RouteLike = { pattern: string; module: { revalidate?: unknown; tags?: unkno
 // opt-in is reported by name here as it would have been by policyFor, and
 // travels as "not cacheable" - the typo must not be hidden by a cache it
 // never entered
-export type IsrPolicyEntry = { pattern: string; seconds: number | "manual" | null; tags: string[]; languages?: string[]; anyHost?: true };
+// theme: in an app with theme.ts, the theme a copy without a borgo_theme
+// cookie is painted in. The front keeps one copy of the page per theme its
+// visitors chose, and the default's under the page's own key
+export type IsrPolicyEntry = { pattern: string; seconds: number | "manual" | null; tags: string[]; languages?: string[]; anyHost?: true; theme?: Theme };
+
+// The table with theme.ts's default on every cacheable page: a page is
+// painted in the theme of its visitor, so its copies are too. Not on what
+// no theme changes - the sitemap, the feeds, a card
+export function themedPolicies(entries: IsrPolicyEntry[], pages: ReadonlySet<string>, theme: Theme | null): IsrPolicyEntry[] {
+  if (!theme) return entries;
+  return entries.map((entry) => (entry.seconds !== null && pages.has(entry.pattern) ? { ...entry, theme } : entry));
+}
 
 export function isrPolicyTable(
   routes: ReadonlyArray<RouteLike>,
@@ -100,6 +112,10 @@ export function isrPolicyTable(
   // guard. Such a page is never shared: the failure direction is "served
   // fresh", never "served to somebody the guard would have refused"
   guarded: (pattern: string) => boolean = () => false,
+  // why a page that opted in may still not be shared, or null: under
+  // i18n.ts's localePrefix "never", a page whose language is the request's
+  // and which keeps one copy for all of them
+  unshared: (route: RouteLike) => string | null = () => null,
 ): IsrPolicyEntry[] {
   return routes.map((route) => {
     const read = readIsrPolicy(route.module);
@@ -112,6 +128,11 @@ export function isrPolicyTable(
       warn(
         `${route.pattern}: exports revalidate but middleware.ts guards it - served fresh, never cached, because the go front's cache would serve a copy without running the guard (a guard in api/middleware.go runs before the cache)`,
       );
+      return { pattern: route.pattern, seconds: null, tags: [] };
+    }
+    const why = unshared(route);
+    if (why) {
+      warn(`${route.pattern}: exports revalidate but ${why} - served fresh, never cached`);
       return { pattern: route.pattern, seconds: null, tags: [] };
     }
     return {

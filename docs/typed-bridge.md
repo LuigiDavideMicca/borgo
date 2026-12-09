@@ -54,6 +54,8 @@ A malformed directive fails the generator *before* it writes anything, so a typo
 
 Two more appear only when the package asks for them: `.borgo/go.ts` when it holds a `//borgo:export`, and `.borgo/middleware.json`, which tells `borgo export` what `api/middleware.go` covers.
 
+An app with no `api/` has no routes, and its `.borgo/api-types.d.ts` says so: `borgo dev`, `borgo build` and `borgo export` write the file of an api with none - an empty `ApiRoutes` - and remove a `.borgo/go.ts` and a `.borgo/middleware.json` left by an api that is gone. A file kept from a template or copied from another app, declaring routes nothing serves, does not outlive the next build.
+
 It finds a route's **response type** from `borgo.JSON[T]` and inline `json.NewEncoder(w).Encode(v)` calls reachable from the handler — including through helper functions, both inside the `api` package and — within the bounds listed under [honest limits](#honest-limits) — across other packages of your module:
 
 ```go
@@ -324,6 +326,8 @@ An upload is the same few decisions in every app, and getting any one of them wr
 - **`ServePreview(w, r, stored)`** is `Serve` for a file the page wants to show, not hand over. A PDF goes out `inline`, and in place of the sandbox — a browser's own viewer does not open inside one — it carries `frame-ancestors 'self'` and `X-Frame-Options: SAMEORIGIN`: a page from the same origin may frame it, and nobody else's may. Every other type is served exactly as `Serve` serves it, so calling it for every file a room holds widens nothing but the PDF. The page that frames it needs no change to the default policy, since `default-src 'self'` covers an `<iframe>` of the app's own address; an `<object>` or an `<embed>` stays refused by `object-src 'none'`.
 - **`Remove(key)`** deletes the file; one already gone is not an error.
 
+From 1.4 the files can live in a bucket: set `Store` to a [`storage.Store`](storage.md) and every operation above goes through it, unchanged. `Receive` reads a form as it streams, and `SignedURL` hands out an address that expires.
+
 ```go
 type Attachment struct {
 	OwnerID uint
@@ -531,6 +535,8 @@ On the server the imported `api` throws, naming the one to use: in a loader or a
 ## Generated files and CI
 
 Both generated files are committed to your repository, so a fresh clone typechecks before anyone runs `dev`. Keep them in sync the way this repo does: run the generator in CI and fail if the output differs from what is checked in.
+
+A committed file can be older than the Go it describes - a route deleted on a branch that did not run `dev` - and then `tsc` reads the old routes, and a call to one that is gone typechecks. Every template's `bun run typecheck` is `go tool borgogen && tsc --noEmit`: the types are generated from `api/` before they are checked, so the committed copy never stands in for them. Run that, not `tsc` alone, in CI.
 
 One trap worth knowing: TypeScript skips dot-directories, so `.borgo/api-types.d.ts` must be named explicitly in `tsconfig.json`:
 

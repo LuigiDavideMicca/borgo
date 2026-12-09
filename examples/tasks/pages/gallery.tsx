@@ -1,8 +1,9 @@
 import { Image } from "borgo-framework";
 import harbour from "@/images/harbour.jpg";
 import mark from "@/images/mark.png";
+import { pageHead } from "@/lib/head";
 
-export const head = { title: "Gallery · borgo tasks" };
+export const head = pageHead("Gallery · borgo tasks", "/gallery");
 
 export default function Gallery() {
   return (

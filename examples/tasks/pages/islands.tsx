@@ -1,6 +1,7 @@
 import { Island } from "borgo-framework";
+import { pageHead } from "@/lib/head";
 
-export const head = { title: "Islands · borgo tasks" };
+export const head = pageHead("Islands · borgo tasks", "/islands");
 
 // no page bundle at all - only the islands below hydrate, independently
 export const hydrate = false;

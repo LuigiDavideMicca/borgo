@@ -1,0 +1,175 @@
+// One stylesheet, both themes. <html> carries the visitor's theme as
+// data-theme and color-scheme (theme.ts), and light-dark() picks the colour
+// for it - "system" included, which the browser answers from
+// prefers-color-scheme. Nothing here needs a script.
+:root {
+  --paper: light-dark(#f7f0e3, #16181d);
+  --ink: light-dark(#3d2f24, #ece4d8);
+  --muted: light-dark(#6b5a4c, #a99c8d);
+  --accent: light-dark(#a8542f, #e08a5f);
+  --rule: light-dark(#e4d6bf, #2c2f36);
+}
+
+// for a policy that drops the style attribute: the same color-scheme, from here
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+:root[data-theme="system"] {
+  color-scheme: light dark;
+}
+
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  // the family of fonts.ts, set on :root by the build
+  font-family: var(--font-serif);
+  font-size: 1.125rem;
+  line-height: 1.6;
+}
+
+a {
+  color: var(--accent);
+}
+
+main,
+.masthead,
+.colophon {
+  max-width: 48rem;
+  margin: 0 auto;
+  padding: 0 1.5rem;
+}
+
+main {
+  padding-block: 2rem 4rem;
+}
+
+h1,
+h2 {
+  line-height: 1.15;
+  font-weight: 600;
+}
+
+h1 {
+  font-size: clamp(2.2rem, 6vw, 3.4rem);
+  margin: 0 0 1rem;
+}
+
+.masthead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem 1.5rem;
+  padding-block: 1.25rem;
+  border-bottom: 1px solid var(--rule);
+
+  nav {
+    display: flex;
+    gap: 1.25rem;
+    margin-right: auto;
+  }
+
+  nav a {
+    color: var(--ink);
+    text-decoration: none;
+  }
+
+  nav a[aria-current="page"] {
+    color: var(--accent);
+    text-decoration: underline;
+    text-underline-offset: 0.3em;
+  }
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--ink);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+// <ThemeToggle />: a form of three buttons, the one in use aria-pressed
+.theme {
+  display: inline-flex;
+  border: 1px solid var(--rule);
+  border-radius: 999px;
+  padding: 2px;
+
+  button {
+    font: inherit;
+    font-size: 0.85rem;
+    color: var(--muted);
+    background: none;
+    border: 0;
+    border-radius: 999px;
+    padding: 0.2rem 0.75rem;
+    cursor: pointer;
+  }
+
+  button[aria-pressed="true"] {
+    color: var(--paper);
+    background: var(--ink);
+  }
+}
+
+.hero {
+  .lede {
+    font-size: 1.3rem;
+    color: var(--muted);
+  }
+
+  img {
+    display: block;
+    width: 100%;
+    height: auto;
+    border-radius: 12px;
+    margin-top: 2rem;
+  }
+}
+
+.posts {
+  list-style: none;
+  padding: 0;
+
+  li {
+    padding-block: 1rem;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  a {
+    font-size: 1.3rem;
+    text-decoration: none;
+  }
+
+  time {
+    display: block;
+    color: var(--muted);
+    font-size: 0.9rem;
+  }
+
+  p {
+    margin: 0.25rem 0 0;
+  }
+}
+
+.eyebrow {
+  color: var(--muted);
+  margin: 0;
+}
+
+// a measure for reading, aligned with the header rather than centred in it
+.prose > * {
+  max-width: 40rem;
+}
+
+.colophon {
+  padding-block: 2rem;
+  border-top: 1px solid var(--rule);
+  color: var(--muted);
+  font-size: 0.95rem;
+}

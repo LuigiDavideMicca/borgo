@@ -1,8 +1,10 @@
-// Package jobs is work done after the request that caused it, kept in
-// Postgres until it is: a letter, a push, a post to somebody's webhook. No
-// other server is needed. A job is a row of the borgo_jobs table; a Queue
+// Package jobs is work done after the request that caused it, kept in a
+// database until it is: a letter, a push, a post to somebody's webhook. No
+// other server is needed. A job is a row of the borgo_jobs table, in
+// Postgres or, for an app with no Postgres, in SQLite. On Postgres a Queue
 // claims rows with FOR UPDATE SKIP LOCKED, so any number of processes on one
-// database never take the same one; a run that fails is tried again later,
+// database never take the same one; on SQLite every claim holds the file's
+// write lock, to the same end. A run that fails is tried again later,
 // each time later than the last, and after the last attempt the job is dead,
 // with what went wrong kept, scrubbed, for an admin to read.
 //
@@ -46,7 +48,13 @@ type Kind struct {
 	MaxBackoff time.Duration
 	// how long one run may take before its context is done; a minute when unset
 	Timeout time.Duration
-	Run     func(ctx context.Context, j Job) error
+	// the visibility timeout: how long a claimed job is held for the process
+	// that claimed it before any process may take it back, as one whose
+	// process died. Longer than Timeout, so that a run is stopped by its
+	// context before its job can be taken from it; Timeout and thirty
+	// seconds when unset
+	Visibility time.Duration
+	Run        func(ctx context.Context, j Job) error
 }
 
 // Job is what a run is given.
@@ -89,9 +97,11 @@ type Executor interface {
 }
 
 // Queue runs the kinds registered with it, on the borgo_jobs table of one
-// database. Set its fields before Start.
+// database. Set its fields before Start, and Backend before Enqueue too.
 type Queue struct {
 	db *sql.DB
+	// the database the table is in: Postgres, the zero value, or SQLite
+	Backend Backend
 	// how often the table is looked at when nothing woke the queue; a second
 	Poll time.Duration
 	// how often what a process that died was running is taken back, and old
@@ -114,6 +124,8 @@ type Queue struct {
 
 	kinds map[string]*worker
 	wake  chan struct{}
+	// the statements of Backend, fixed at Start
+	sq *queries
 
 	mu       sync.Mutex
 	started  bool
@@ -150,7 +162,8 @@ func New(db *sql.DB) *Queue {
 }
 
 // Register adds a kind. It panics on a kind with no name or no Run, on a
-// name registered twice, and after Start.
+// Visibility no longer than its Timeout, on a name registered twice, and
+// after Start.
 func (q *Queue) Register(k Kind) {
 	if k.Name == "" || k.Run == nil {
 		panic("jobs: a kind needs a Name and a Run")
@@ -172,6 +185,12 @@ func (q *Queue) Register(k Kind) {
 	}
 	if k.Timeout <= 0 {
 		k.Timeout = time.Minute
+	}
+	if k.Visibility == 0 {
+		k.Visibility = k.Timeout + 30*time.Second
+	}
+	if k.Visibility <= k.Timeout {
+		panic("jobs: the Visibility of " + k.Name + " is not longer than its Timeout: its job could be taken from a run still going")
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -206,6 +225,10 @@ func (q *Queue) Enqueue(ctx context.Context, ex Executor, kind, key, payload str
 	if key == "" {
 		return false, errors.New("jobs: a job needs a key: two jobs with none would be one")
 	}
+	sq, err := q.queries()
+	if err != nil {
+		return false, err
+	}
 	if q.Seal != nil {
 		sealed, err := q.Seal(kind, key, payload)
 		if err != nil {
@@ -213,8 +236,7 @@ func (q *Queue) Enqueue(ctx context.Context, ex Executor, kind, key, payload str
 		}
 		payload = sealed
 	}
-	res, err := ex.ExecContext(ctx,
-		`insert into borgo_jobs (kind, key, payload) values ($1, $2, $3) on conflict (kind, key) do nothing`, kind, key, payload)
+	res, err := ex.ExecContext(ctx, sq.enqueue, kind, key, payload)
 	if err != nil {
 		return false, err
 	}
@@ -252,9 +274,29 @@ func (q *Queue) Start(ctx context.Context) error {
 	if (q.Seal == nil) != (q.Open == nil) {
 		return errors.New("jobs: Seal and Open are set together or not at all")
 	}
-	if _, err := q.db.ExecContext(ctx, `select id, kind, key, payload, state, attempts, run_at, claim, locked_until,
-	        last_error, created_at, updated_at, finished_at from borgo_jobs limit 0`); err != nil {
-		return fmt.Errorf("jobs: the borgo_jobs table cannot be read - apply jobs.Schema in a migration first: %w", err)
+	sq, err := q.queries()
+	if err != nil {
+		return err
+	}
+	q.sq = sq
+	schema := "jobs.Schema"
+	if q.Backend == SQLite {
+		schema = "jobs.SchemaSQLite"
+	}
+	if _, err := q.db.ExecContext(ctx, sq.probe); err != nil {
+		return fmt.Errorf("jobs: the borgo_jobs table cannot be read - apply %s in a migration first: %w", schema, err)
+	}
+	if q.Backend == SQLite {
+		// without a wait, a write that meets another process's - or another
+		// connection's of this pool - fails at once with "database is
+		// locked", and the queue would log that every Poll
+		var wait int64
+		if err := q.db.QueryRowContext(ctx, `PRAGMA busy_timeout`).Scan(&wait); err != nil {
+			return fmt.Errorf("jobs: read sqlite's busy_timeout: %w", err)
+		}
+		if wait == 0 {
+			return errors.New("jobs: the sqlite database was opened with no busy_timeout, and every write that meets another would fail at once - open it with one, as _pragma=busy_timeout(5000) in modernc.org/sqlite's address")
+		}
 	}
 	q.started = true
 	q.stopped = make(chan struct{})
@@ -343,7 +385,7 @@ func (q *Queue) serve(ctx context.Context) {
 // claimDue takes, for each kind with a worker free, as many due jobs as it
 // has workers free; a quiet table costs one query per look
 func (q *Queue) claimDue(ctx context.Context) {
-	rows, err := q.db.QueryContext(ctx, `select distinct kind from borgo_jobs where state = 'ready' and run_at <= now()`)
+	rows, err := q.db.QueryContext(ctx, q.sq.due)
 	if err != nil {
 		if ctx.Err() == nil {
 			q.Logf("borgo jobs: what is due: %v", err)
@@ -377,17 +419,12 @@ func (q *Queue) claim(ctx context.Context, w *worker, n int) {
 	claim := token()
 	// held past the run's own deadline: a run is stopped by its context well
 	// before another process may take the job from it
-	hold := w.Timeout + 30*time.Second
+	hold := w.Visibility
 	// not on the loop's context: Stop cancelling it between the commit and
 	// the read left jobs claimed that nothing ran
 	claimCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	rows, err := q.db.QueryContext(claimCtx,
-		`update borgo_jobs j set state = 'running', attempts = j.attempts + 1, claim = $3,
-		        locked_until = now() + make_interval(secs => $4), updated_at = now()
-		  where j.id in (select id from borgo_jobs where state = 'ready' and kind = $1 and run_at <= now()
-		                  order by run_at, id limit $2 for update skip locked)
-		 returning j.id, j.key, j.payload, j.attempts`, w.Name, n, claim, hold.Seconds())
+	rows, err := q.db.QueryContext(claimCtx, q.sq.claim, w.Name, n, claim, q.sq.dur(hold))
 	if err != nil {
 		if ctx.Err() == nil {
 			q.Logf("borgo jobs: claim %s: %v", w.Name, err)
@@ -418,8 +455,7 @@ func (q *Queue) claim(ctx context.Context, w *worker, n int) {
 		if unread {
 			q.Logf("borgo jobs: claim %s: the claimed rows could not be read; given back", w.Name)
 		}
-		q.write(`update borgo_jobs set state = 'ready', attempts = greatest(attempts - 1, 0), claim = null, locked_until = null,
-		                updated_at = now() where claim = $1 and state = 'running'`, claim)
+		q.write(q.sq.giveBack, claim)
 		return
 	}
 	for _, j := range got {
@@ -490,27 +526,22 @@ func (q *Queue) write(query string, args ...any) {
 
 func (q *Queue) finish(id int64, claim string) {
 	// what it carried is not kept once it is done
-	q.write(`update borgo_jobs set state = 'done', payload = '', claim = null, locked_until = null, last_error = '',
-	                finished_at = now(), updated_at = now() where id = $1 and claim = $2`, id, claim)
+	q.write(q.sq.finish, id, claim)
 }
 
 func (q *Queue) failed(w *worker, j Job, claim string, err error) {
 	said := Scrub(err.Error())
 	if j.Final || IsPermanent(err) {
 		q.Logf("borgo jobs: %s %d given up at attempt %d: %s", j.Kind, j.ID, j.Attempt, said)
-		q.write(`update borgo_jobs set state = 'dead', claim = null, locked_until = null, last_error = $3,
-		                finished_at = now(), updated_at = now() where id = $1 and claim = $2`, j.ID, claim, said)
+		q.write(q.sq.die, j.ID, claim, said)
 		return
 	}
 	wait := Backoff(w.Backoff, w.MaxBackoff, j.Attempt)
-	q.write(`update borgo_jobs set state = 'ready', claim = null, locked_until = null, last_error = $3,
-	                run_at = now() + make_interval(secs => $4), updated_at = now() where id = $1 and claim = $2`,
-		j.ID, claim, said, wait.Seconds())
+	q.write(q.sq.later, j.ID, claim, said, q.sq.dur(wait))
 }
 
 func (q *Queue) release(id int64, claim string) {
-	q.write(`update borgo_jobs set state = 'ready', attempts = greatest(attempts - 1, 0), claim = null, locked_until = null,
-	                run_at = now(), updated_at = now() where id = $1 and claim = $2`, id, claim)
+	q.write(q.sq.release, id, claim)
 }
 
 // reap gives back what a process that died was running, counting the run it
@@ -523,19 +554,11 @@ func (q *Queue) reap(ctx context.Context) {
 	}
 	q.mu.Unlock()
 	for _, k := range kinds {
-		if _, err := q.db.ExecContext(ctx,
-			`update borgo_jobs set state = case when attempts >= $2 then 'dead' else 'ready' end,
-			        finished_at = case when attempts >= $2 then now() end,
-			        last_error = 'the process running it stopped before it finished',
-			        claim = null, locked_until = null, run_at = now(), updated_at = now()
-			  where kind = $1 and state = 'running' and locked_until < now()`, k.Name, k.Attempts); err != nil && ctx.Err() == nil {
+		if _, err := q.db.ExecContext(ctx, q.sq.reap, k.Name, k.Attempts); err != nil && ctx.Err() == nil {
 			q.Logf("borgo jobs: reap %s: %v", k.Name, err)
 		}
 	}
-	if _, err := q.db.ExecContext(ctx,
-		`delete from borgo_jobs where (state = 'done' and finished_at < now() - make_interval(secs => $1))
-		                           or (state = 'dead' and finished_at < now() - make_interval(secs => $2))`,
-		q.KeepDone.Seconds(), q.KeepDead.Seconds()); err != nil && ctx.Err() == nil {
+	if _, err := q.db.ExecContext(ctx, q.sq.sweep, q.sq.dur(q.KeepDone), q.sq.dur(q.KeepDead)); err != nil && ctx.Err() == nil {
 		q.Logf("borgo jobs: sweep: %v", err)
 	}
 }

@@ -46,6 +46,7 @@ import {
   precacheStamp,
   publicAssetUrls,
   readAssetNames,
+  readBuildClientEnv,
   readBuildInventory,
   readBuildMode,
   readBuildOutputs,
@@ -675,10 +676,11 @@ describe("generateManifest", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  test("server manifest has every page with layouts and islands flags", async () => {
+  test("server manifest has every page with its layouts", async () => {
     const manifest = await Bun.file(join(dir, ".borgo/routes.gen.tsx")).text();
-    expect(manifest).toContain('{ pattern: "/", file: "index.tsx", module: page0, layouts: [layout0], islands: false }');
-    expect(manifest).toContain('{ pattern: "/about", file: "about.tsx", module: page1, layouts: [layout0], islands: true }');
+    // no islands flag: whether a page has an island is what its render draws
+    expect(manifest).toContain('{ pattern: "/", file: "index.tsx", module: page0, layouts: [layout0] }');
+    expect(manifest).toContain('{ pattern: "/about", file: "about.tsx", module: page1, layouts: [layout0] }');
     expect(manifest).toContain('pattern: "/deep/lazy"');
     expect(manifest).toContain("export const notFound: Route | null = { pattern");
     expect(manifest).toContain("export const serverError: Route | null = null;");
@@ -706,14 +708,29 @@ describe("generateManifest", () => {
     "%s takes the registries from borgo-framework/internal, not the root entry",
     async (file) => {
       const entry = await Bun.file(join(dir, file)).text();
-      expect(entry).toContain('import { registerCsrf, registerIslands } from "borgo-framework/internal";');
+      expect(entry).toContain('import { registerCsrf, registerImageRuntime, registerIslands } from "borgo-framework/internal";');
       expect(entry).not.toContain('from "borgo-framework";');
       // the calls must still be there: a correct import of nothing is worse
       expect(entry).toContain("registerIslands(islands, createElement);");
       expect(entry).toContain("registerCsrf({ createElement, createContext, useContext, useSyncExternalStore, Fragment, preload });");
-      expect(entry).toContain('import { preload } from "react-dom";');
+      expect(entry).toMatch(/import \{ (flushSync, )?preload \} from "react-dom";/);
     },
   );
+
+  // a view transition's callback must leave the new page in the document
+  // when it returns: without flushSync handed over, the runtime runs none
+  test(".borgo/client.tsx hands mount react-dom's flushSync", async () => {
+    const entry = await Bun.file(join(dir, ".borgo/client.tsx")).text();
+    expect(entry).toContain('import { flushSync, preload } from "react-dom";');
+    expect(entry).toMatch(/mount\(\{[^}]*\bflushSync\b[^}]*\}\);/);
+  });
+
+  test(".borgo/page-routes.d.ts names every page's address for href", async () => {
+    const types = await Bun.file(join(dir, ".borgo/page-routes.d.ts")).text();
+    expect(types).toContain('declare module "borgo-framework" {');
+    expect(types).toContain("interface PageRoutes {");
+    expect(types).toMatch(/^ {4}"\/": true;$/m);
+  });
 
   test("the runtime subpath is untouched by the move", async () => {
     const entry = await Bun.file(join(dir, ".borgo/client.tsx")).text();
@@ -953,6 +970,22 @@ describe("build inventory", () => {
       expect(readBuildInventory(path)).toBeNull();
       await writeBuildInventory(["b.js", "a.js", "b.js"], null, path);
       expect(readBuildInventory(path)).toEqual(["a.js", "b.js"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // what `borgo start` compares its own environment against: the client values
+  // the bundle froze, as fingerprints
+  test("the client env the bundle froze is recorded, and read back", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "borgo-inventory-"));
+    const path = join(dir, "build-output.json");
+    try {
+      expect(readBuildClientEnv(path)).toBeNull();
+      await writeBuildInventory(["a.js"], null, path);
+      expect(readBuildClientEnv(path)).toBeNull();
+      await writeBuildInventory(["a.js"], null, path, {}, null, null, null, null, { BORGO_PUBLIC_A: "f00d" });
+      expect(readBuildClientEnv(path)).toEqual({ BORGO_PUBLIC_A: "f00d" });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

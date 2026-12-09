@@ -25,11 +25,16 @@ const sources = [
   "examples/tasks/README.md",
 ];
 
+// the ids GitHub gives headings, as site/scripts/content.ts's slugger reads
+// them: letters, marks, digits, hyphens and connector punctuation stay - the
+// underscore of "What /_image answers" is in its id, what-_image-answers.
+// This check dropped it, so a link it passed was one the site's own check,
+// and GitHub, did not find
 const slug = (heading: string) =>
   heading
     .toLowerCase()
     .replace(/[`*]/g, "")
-    .replace(/[^\p{L}\p{N} -]/gu, "")
+    .replace(/[^\p{L}\p{M}\p{N}\p{Pc} -]/gu, "")
     .trim()
     .replace(/ /g, "-");
 
@@ -156,7 +161,7 @@ if (snippets.length) {
   writeFileSync(
     join(scratch, "tsconfig.json"),
     JSON.stringify(
-      { extends: "../tsconfig.json", include: ["./**/*", "../.borgo/api-types.d.ts", "../ws-events.d.ts"] },
+      { extends: "../tsconfig.json", include: ["./**/*", "../.borgo/api-types.d.ts", "../ws-events.d.ts", "../content.ts"] },
       null,
       2,
     ),
@@ -200,6 +205,7 @@ const GO_IMPORTS = `import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"mime"
 	"mime/quotedprintable"
@@ -208,6 +214,7 @@ const GO_IMPORTS = `import (
 	"net/mail"
 	"net/smtp"
 	"net/textproto"
+	"os"
 	"path"
 	"regexp"
 	"strconv"
@@ -219,7 +226,12 @@ const GO_IMPORTS = `import (
 	"unicode/utf8"
 
 	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/cron"
 	"github.com/LuigiDavideMicca/borgo/jobs"
+	"github.com/LuigiDavideMicca/borgo/limitpg"
+	"github.com/LuigiDavideMicca/borgo/oidc"
+	"github.com/LuigiDavideMicca/borgo/migrate"
+	"github.com/LuigiDavideMicca/borgo/storage"
 )
 
 var (
@@ -227,6 +239,8 @@ var (
 	_ = context.Background
 	_ = tls.Dial
 	_ = fmt.Sprintf
+	_ = fs.Sub
+	_ = os.Exit
 	_ = mime.QEncoding
 	_ = quotedprintable.NewWriter
 	_ = mail.ParseAddress
@@ -248,7 +262,12 @@ var (
 	_ = sync.Mutex{}
 	_ = time.Now
 	_ = borgo.Serve
+	_ = cron.New
 	_ = jobs.New
+	_ = limitpg.New
+	_ = oidc.Challenge
+	_ = storage.ValidKey
+	_ = migrate.New
 )
 `;
 

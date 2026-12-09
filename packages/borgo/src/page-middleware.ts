@@ -17,6 +17,7 @@
 // for permission on every api call would put back the hop the go front
 // removed. A matcher that names /api or /__borgo is refused, not ignored.
 import { catchAll, type Locals, type Session } from "./router";
+import type { Site } from "./sites";
 
 export type MiddlewareResult = {
   readonly __borgoMiddleware: "next" | "rewrite";
@@ -48,7 +49,8 @@ export type PageMiddlewareContext = {
   locals: Locals;
   // the visitor's country, as loaders see it; optional so a test that builds
   // this context by hand still compiles, and always set by borgo
-  country?: string;
+  country?: string;  // in an app with sites.ts: the site the request is for
+  site?: Site;
 };
 
 export type PageMiddleware = (
@@ -228,7 +230,7 @@ export async function decidePage(
   mw: ResolvedPageMiddleware,
   request: Request,
   url: URL,
-  facts: { session: Session | null; locals: Locals; country?: string },
+  facts: { session: Session | null; locals: Locals; country?: string; site?: Site | null },
 ): Promise<MiddlewareDecision> {
   const params = mw.covers(url.pathname);
   if (!params) return { kind: "continue", pathname: url.pathname, headers: {} };
@@ -238,6 +240,7 @@ export async function decidePage(
     session: facts.session,
     locals: facts.locals,
     country: facts.country ?? "",
+    ...(facts.site ? { site: facts.site } : {}),
   });
   if (result instanceof Response) return { kind: "respond", response: result };
   if (result !== null && typeof result === "object" && "__borgoMiddleware" in result) {

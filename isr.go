@@ -72,6 +72,10 @@ type isrPolicy struct {
 	// the answer does not depend on the Host asked (a social card, drawn at
 	// its page's origin): one copy for every host
 	anyHost bool
+	// in an app with theme.ts, the theme a visitor who chose none is painted
+	// in: one copy is kept for each theme visitors chose, the default's under
+	// the plain key. Empty: the page does not depend on the theme
+	theme string
 }
 
 type policyEntry struct {
@@ -95,6 +99,7 @@ func parsePolicyTable(raw []byte) (boot string, entries []policyEntry, err error
 			Tags      []string        `json:"tags"`
 			Languages []string        `json:"languages"`
 			AnyHost   bool            `json:"anyHost"`
+			Theme     string          `json:"theme"`
 		} `json:"routes"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
@@ -123,6 +128,9 @@ func parsePolicyTable(raw []byte) (boot string, entries []policyEntry, err error
 			}
 			e.policy.languages = policyLanguages(r.Languages)
 			e.policy.anyHost = r.AnyHost
+			if isTheme(r.Theme) {
+				e.policy.theme = r.Theme
+			}
 		}
 		entries = append(entries, e)
 	}
@@ -225,32 +233,71 @@ func negotiateLanguage(accept string, languages []string) string {
 // inPageLanguage is the request as a page with languages is to see it:
 // Accept-Language is the one tag negotiated for this visitor, and the answer
 // says which. A page without languages gets the request as it came.
+//
+// Since 1.4, in an app whose i18n.ts chooses the language per request, the
+// copy is the language decided for the visitor when the page has it - the
+// app's word or the cookie before the browser's - and the request is told
+// that language, so the render of a visitor's own answers in it too.
 func inPageLanguage(w http.ResponseWriter, r *http.Request, policy *isrPolicy) *http.Request {
-	language := negotiateLanguage(r.Header.Get("Accept-Language"), policy.languages)
+	language := copyLanguage(r, policy.languages)
 	if language == "" {
 		return r
 	}
-	sayLanguage(w.Header(), language)
+	sayLanguage(w.Header(), language, languageVariesOnCookie(r))
 	told := r.Clone(r.Context())
 	told.Header.Set("Accept-Language", language)
+	if Language(r) != "" {
+		told = withChosenLanguage(told, language)
+	}
 	return told
 }
 
 // sayLanguage marks an answer as one of several: for a cache further out,
 // this address has more than one. Said once however many hands it passes.
-func sayLanguage(h http.Header, language string) {
+// cookie: the language may be the cookie's i18n.ts names, which a cache
+// further out keys on only when told to
+func sayLanguage(h http.Header, language string, cookie bool) {
 	if language == "" {
 		return
 	}
 	h.Set("Content-Language", language)
+	addVary(h, "Accept-Language")
+	if cookie {
+		addVary(h, "Cookie")
+	}
+}
+
+// addVary names a request header the answer depends on, once.
+func addVary(h http.Header, name string) {
 	for _, line := range h.Values("Vary") {
 		for _, field := range strings.Split(line, ",") {
-			if field = strings.TrimSpace(field); field == "*" || strings.EqualFold(field, "Accept-Language") {
+			if field = strings.TrimSpace(field); field == "*" || strings.EqualFold(field, name) {
 				return
 			}
 		}
 	}
-	h.Add("Vary", "Accept-Language")
+	h.Add("Vary", name)
+}
+
+// themeCookie is theme.ts's cookie, THEME_COOKIE in theme.ts: what the
+// visitor chose, light, dark or system.
+const themeCookie = "borgo_theme"
+
+func isTheme(s string) bool { return s == "light" || s == "dark" || s == "system" }
+
+// pageTheme is which copy of a themed page this visitor is served: the
+// theme their cookie names, "" for the default's copy - no cookie, a value
+// that is none of the three (themeFromCookie in theme.ts reads it the same),
+// or the default itself. One of three words, never the visitor's string.
+func pageTheme(r *http.Request, policy *isrPolicy) string {
+	if policy.theme == "" {
+		return ""
+	}
+	c, err := r.Cookie(themeCookie)
+	if err != nil || !isTheme(c.Value) || c.Value == policy.theme {
+		return ""
+	}
+	return c.Value
 }
 
 // matchLanguage: the tag itself, or else the page's first tag of the same
@@ -296,6 +343,11 @@ type routeTable struct {
 	rests []int
 	// redirects.ts, matched by the same rule; nil when there is none
 	redirects *redirectTable
+	// and its hosts, nil for none, and trailingSlash = "always"
+	hosts         *hostTable
+	trailingSlash bool
+	// sites.ts, as the render service declares it: what borgo dev decides by
+	sites *siteTable
 }
 
 type routePattern struct {
@@ -452,8 +504,6 @@ func matchPolicy(entries []policyEntry, pathname string) (*isrPolicy, bool) {
 
 var (
 	csrfFieldRe   = regexp.MustCompile(`<input\b[^>]*\bname="` + csrfFieldName + `"`)
-	nonceTagRe    = regexp.MustCompile(`(?i)<(?:script|style)\b[^>]*\snonce="`)
-	nonceAttrRe   = regexp.MustCompile(`<[^>]*\snonce="([^"]*)"`)
 	cspNonceRe    = regexp.MustCompile(`'nonce-([^']+)'`)
 	errUnstorable = errors.New("unstorable")
 )
@@ -463,13 +513,18 @@ var (
 // than this render is not ours to re-mint. Safe because the key was minted
 // during the render itself: content that wants to smuggle a nonce past the
 // swap would have to contain a value that did not exist when it was written.
+//
+// Every nonce attribute counts, read as the browser reads it - any case,
+// either quote or none, repeated on one tag: a pattern that knew only
+// nonce="..." let a NONCE='other' through, and the page was stored.
 func remintableNonce(h http.Header, html string) string {
 	m := cspNonceRe.FindStringSubmatch(h.Get("Content-Security-Policy"))
 	if m == nil {
 		return ""
 	}
-	for _, attr := range nonceAttrRe.FindAllStringSubmatch(html, -1) {
-		if attr[1] != m[1] {
+	values, _ := nonceValues(html)
+	for _, v := range values {
+		if v != m[1] {
 			return ""
 		}
 	}
@@ -510,7 +565,7 @@ func unstorable(status int, h http.Header, html string) string {
 	if csrfFieldRe.MatchString(html) {
 		residue = append(residue, "a <CsrfField /> token")
 	}
-	if nonceTagRe.MatchString(html) && remintableNonce(h, html) == "" {
+	if values, _ := nonceValues(html); len(values) > 0 && remintableNonce(h, html) == "" {
 		residue = append(residue, "a csp nonce")
 	}
 	if len(residue) > 0 {
@@ -553,6 +608,10 @@ type cachedPage struct {
 	headers  [][2]string
 	storedAt time.Time
 	tags     []string
+	// the hashes of its inline scripts, for a replay a cdn may keep: cdn.go
+	edgeOnce   sync.Once
+	edgeHashes string
+	edgeOK     bool
 }
 
 type pageCache struct {
@@ -666,6 +725,32 @@ const keyHostSep = "\x00"
 // no header and no url can carry it.
 const keyLangSep = "\x01"
 
+// keyThemeSep separates the host, and the language when there is one, from
+// the theme of a copy, for a page of an app with theme.ts. In the host's half
+// for the same reason as the language: every theme of a path is dropped by
+// an invalidation of that path. No header and no url can carry it.
+const keyThemeSep = "\x02"
+
+// themeKey is the key of the copy in one theme; "" is the default's, the
+// plain key.
+func themeKey(key, theme string) string {
+	if theme == "" {
+		return key
+	}
+	host, rest, ok := strings.Cut(key, keyHostSep)
+	if !ok {
+		return key
+	}
+	return host + keyThemeSep + theme + keyHostSep + rest
+}
+
+// keyTheme reads the theme back out of a key, "" for the default's copy.
+func keyTheme(key string) string {
+	host, _, _ := strings.Cut(key, keyHostSep)
+	_, theme, _ := strings.Cut(host, keyThemeSep)
+	return theme
+}
+
 // languageKey is the key of the copy in one language.
 func languageKey(key, language string) string {
 	if language == "" {
@@ -681,6 +766,7 @@ func languageKey(key, language string) string {
 // keyLanguage reads the language back out of a key, "" for a page kept in one.
 func keyLanguage(key string) string {
 	host, _, _ := strings.Cut(key, keyHostSep)
+	host, _, _ = strings.Cut(host, keyThemeSep)
 	_, language, _ := strings.Cut(host, keyLangSep)
 	return language
 }
@@ -696,6 +782,11 @@ func cacheKey(r *http.Request, anyHost bool) string {
 	key := scheme + "://" + cacheHost(r.Host, scheme) + keyHostSep + canonicalPath(r.URL.EscapedPath())
 	if anyHost {
 		key = keyHostSep + canonicalPath(r.URL.EscapedPath())
+	} else if id := Site(r); id != "" {
+		// sites.ts: the site, not the name it was asked under - every name of
+		// a site shares one copy, rendered under the site's origin (shared,
+		// isr_front.go), so nothing of the Host that asked first is in it
+		key = siteTagPrefix + id + keyHostSep + canonicalPath(r.URL.EscapedPath())
 	}
 	if r.URL.RawQuery != "" {
 		key += "?" + r.URL.RawQuery
@@ -737,8 +828,16 @@ func keyPath(key string) string {
 // keyLabel renders a key for a human: "https://app.example/news?page=2".
 func keyLabel(key string) string {
 	if host, p, ok := strings.Cut(key, keyHostSep); ok {
-		if h, language, ok := strings.Cut(host, keyLangSep); ok {
-			return h + p + " [" + language + "]"
+		host, theme, _ := strings.Cut(host, keyThemeSep)
+		host, language, _ := strings.Cut(host, keyLangSep)
+		var said []string
+		for _, s := range []string{language, theme} {
+			if s != "" {
+				said = append(said, s)
+			}
+		}
+		if len(said) > 0 {
+			return host + p + " [" + strings.Join(said, ", ") + "]"
 		}
 		return host + p
 	}
@@ -982,9 +1081,18 @@ func (i *isr) handle(w http.ResponseWriter, r *http.Request, policy *isrPolicy) 
 	// that property was what dropped it).
 	// a page kept in more than one language: the copy is chosen by what the
 	// browser asks for, among the languages the page declared and no others
-	language := negotiateLanguage(r.Header.Get("Accept-Language"), policy.languages)
-	key := languageKey(cacheKey(r, policy.anyHost), language)
-	sayLanguage(w.Header(), language)
+	language := copyLanguage(r, policy.languages)
+	// and in the theme the visitor chose, of the three theme.ts knows: the
+	// copy is painted from its first byte, so each theme is a copy of its own.
+	// The two compose: at most three copies per language of the page
+	theme := pageTheme(r, policy)
+	key := themeKey(languageKey(cacheKey(r, policy.anyHost), language), theme)
+	sayLanguage(w.Header(), language, languageVariesOnCookie(r))
+	if policy.theme != "" {
+		// every copy of a themed page, the default's too: which one a cache
+		// further out may hand on depends on the cookie it was asked with
+		addVary(w.Header(), "Cookie")
+	}
 	now := i.now()
 
 	i.mu.Lock()
@@ -1047,11 +1155,32 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 	meta := &flightMeta{tags: policy.tags, done: make(chan struct{})}
 	i.inflight[key] = meta
 	anon := anonymised(r)
+	// the render is part of the trace of the request that asked for it: a
+	// trace of its own to carry, since the render may outlive that request
+	// and the hop it would write belongs to one goroutine
+	if t := traceOf(r); t != nil {
+		anon = anon.WithContext(withTrace(anon.Context(), &traceContext{trace: t.trace, span: t.span, sampled: t.sampled, state: t.state}, nil))
+	}
+	// the site of sites.ts the copy is for, as the front says it to every
+	// render: the host is in the key, and the site follows from the host
+	if id := Site(r); id != "" {
+		anon.Header.Set(siteHeader, id)
+	}
 	if language := keyLanguage(key); language != "" {
 		// the one thing the render is told about who asked: which of the
 		// page's own languages this copy is in. One of the page's strings,
 		// never the visitor's header
 		anon.Header.Set("Accept-Language", language)
+		// and, where i18n.ts chooses the language per request, said as the
+		// front says it to every render, so the api calls of its loaders carry it
+		if Language(r) != "" {
+			anon.Header.Set(languageHeader, language)
+		}
+	}
+	if theme := keyTheme(key); theme != "" {
+		// and which theme: the one cookie the render is handed, written
+		// here from one of three words, never the visitor's own header
+		anon.Header.Set("Cookie", themeCookie+"="+theme)
 	}
 	go func() {
 		// registered first so it runs LAST: after the unlock, and after the
@@ -1269,8 +1398,9 @@ func (i *isr) respond(w http.ResponseWriter, r *http.Request, entry *cachedPage,
 	h.Set(cacheStateHeader, state)
 	wantsGzip := pickEncoding(r.Header.Get("Accept-Encoding"), []string{"gzip"}) == "gzip"
 	var body []byte
+	fresh := ""
 	if entry.nonce != "" {
-		fresh := i.mint()
+		fresh = i.mint()
 		if csp := h.Get("Content-Security-Policy"); csp != "" {
 			h.Set("Content-Security-Policy", strings.ReplaceAll(csp, entry.nonce, fresh))
 		}
@@ -1304,6 +1434,13 @@ func (i *isr) respond(w http.ResponseWriter, r *http.Request, entry *cachedPage,
 	// took the gzip, because the response varies by what it asked
 	if entry.nonce != "" || entry.gz != nil {
 		varyAcceptEncoding(h)
+	}
+	// a cache further out may keep this answer: the front said so, and
+	// shareAtEdge still refuses what would cost the page its csp
+	// A stale answer is one visitor's while the next copy renders: kept by
+	// nobody further out
+	if e := edgeFrom(r); e != nil && state != "stale" {
+		shareAtEdge(h, entry, e.aged(i.now().Sub(entry.storedAt)), fresh)
 	}
 	h.Set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(entry.status)

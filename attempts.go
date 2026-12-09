@@ -1,6 +1,7 @@
 package borgo
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/http"
@@ -186,9 +187,83 @@ func (l *attemptLimiter) refuseAttempt(w http.ResponseWriter, key string) bool {
 	if wait <= 0 {
 		return false
 	}
+	refuseLogin(w, wait)
+	return true
+}
+
+// refuseLogin is the 429 of an address that has used up its sign-ins
+func refuseLogin(w http.ResponseWriter, wait time.Duration) {
 	seconds := int(wait/time.Second) + 1
 	loginRefusals.Add(1)
 	w.Header().Set("Retry-After", strconv.Itoa(seconds))
 	writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many failed sign-in attempts from this address, retry in a moment"})
-	return true
+}
+
+// loginLimitKey is the key a sign-in is counted under in Auth.LimitStore:
+// a name LimitWith's grammar cannot spell without the borgo. prefix, so an
+// app's limit in the same store does not share it by accident
+const loginLimitKey = "borgo.login:"
+
+// LimitForgiver is a LimitStore that can give back one count of a key: an
+// attempt that turned out not to be a failure. Auth.LimitStore uses it to
+// count failed sign-ins only; with a store that lacks it, every sign-in an
+// address makes is counted, the right ones too. MemoryLimitStore and
+// limitpg's Store have it.
+type LimitForgiver interface {
+	Forgive(ctx context.Context, key string) error
+}
+
+// Forgive is LimitForgiver's: one count of key given back, in every window
+// this store keeps for it. It never fails.
+func (s *MemoryLimitStore) Forgive(_ context.Context, key string) error {
+	s.mu.Lock()
+	books := make([]*attemptLimiter, 0, len(s.books))
+	for _, b := range s.books {
+		books = append(books, b)
+	}
+	s.mu.Unlock()
+	for _, b := range books {
+		b.forgive(key)
+	}
+	return nil
+}
+
+// refuseSignIn counts a sign-in before its password is looked at, in the
+// Auth's LimitStore when it has one and in the process's book otherwise,
+// and answers when the address has used up its failures - 429 - or the
+// store could not be asked - 503, as LimitWith answers. It reports whether
+// it answered, and whether that was the limit
+func refuseSignIn(w http.ResponseWriter, r *http.Request, store LimitStore, from string) (answered, limited bool) {
+	if store == nil {
+		limited = loginAttempts.refuseAttempt(w, from)
+		return limited, limited
+	}
+	if loginAttempts.most <= 0 {
+		return false, false
+	}
+	wait, err := takeWithin(r.Context(), store, loginLimitKey+from, loginAttempts.most, loginAttemptWindow)
+	if err != nil {
+		Log(r).Error("borgo: the sign-in limit's store failed; the sign-in is refused", "err", err)
+		w.Header().Set("Retry-After", "1")
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "unavailable, retry in a moment"})
+		return true, false
+	}
+	if wait > 0 {
+		refuseLogin(w, wait)
+		return true, true
+	}
+	return false, false
+}
+
+// forgiveSignIn gives back the count of a sign-in that was not a failure
+func forgiveSignIn(r *http.Request, store LimitStore, from string) {
+	if store == nil {
+		loginAttempts.forgive(from)
+		return
+	}
+	if f, ok := store.(LimitForgiver); ok && loginAttempts.most > 0 {
+		if err := f.Forgive(r.Context(), loginLimitKey+from); err != nil {
+			Log(r).Warn("borgo: the sign-in limit's store could not give a count back", "err", err)
+		}
+	}
 }

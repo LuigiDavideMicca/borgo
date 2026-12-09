@@ -41,6 +41,8 @@ type metrics struct {
 	requests  map[string]int64 // route + "\x00" + status
 	durations map[string]*series
 	order     []string // routes in first-seen order, for a stable exposition
+	// BORGO_VITALS: the visitors' web vitals, written after the gauges; nil when off
+	vitals *vitalsBook
 }
 
 func newMetrics(start time.Time) *metrics {
@@ -131,6 +133,10 @@ type routeLabel struct {
 	redirect string
 	// what the request was, for the access log; empty is kindOther
 	kind string
+	// what a mirror did with it: hit, stale, miss, bypass, error; "" elsewhere
+	mirror string
+	// the site of sites.ts it was for; "" without one
+	site string
 }
 
 type routeLabelKey struct{}
@@ -170,12 +176,49 @@ type statusWriter struct {
 	status int
 	// what the body weighed, for the access log
 	bytes int64
+	// BORGO_SERVER_TIMING: written on the first final status, nil when off
+	timing *requestTiming
+	timed  bool
 }
 
 func (s *statusWriter) commit(code int) {
 	if s.status == 0 {
 		s.status = code
 	}
+	// on the headers the response goes out with: after every layer inside
+	// has written its own, before the first byte. Not on an interim answer
+	if !s.timed && code >= 200 {
+		s.timed = true
+		h := s.ResponseWriter.Header()
+		// an answer a cache in front may store is replayed to every later
+		// visitor: how long this one exchange took is not written on it, as
+		// a mirror does not keep it. X-Request-Id stays - on every response
+		// since 1.1, and what the access log is joined by: a cache that
+		// stores the answer replays the id of the request that filled it
+		if sharedCacheMayStore(h) {
+			h.Del("Server-Timing")
+		} else if s.timing != nil {
+			h.Add("Server-Timing", s.timing.header(h))
+		}
+	}
+}
+
+// sharedCacheMayStore reads the Cache-Control an answer leaves with: public
+// or s-maxage, and neither private nor no-store
+func sharedCacheMayStore(h http.Header) bool {
+	may := false
+	for _, value := range h.Values("Cache-Control") {
+		for _, part := range strings.Split(value, ",") {
+			name, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(part)), "=")
+			switch name {
+			case "private", "no-store":
+				return false
+			case "public", "s-maxage":
+				may = true
+			}
+		}
+	}
+	return may
 }
 
 func (s *statusWriter) WriteHeader(code int) {
@@ -215,8 +258,14 @@ func observeRequests(m *metrics, dev bool, watch observation, next http.Handler)
 		defer forms.removeAll()
 		label := &routeLabel{}
 		ctx = context.WithValue(ctx, requestIDKey{}, nameRequest(w, r, watch.trusted))
+		trace := startTrace(r, watch.trusted, traceSampler())
+		var timing *requestTiming
+		if watch.timing {
+			timing = &requestTiming{started: started}
+		}
+		ctx = withTrace(ctx, trace, timing)
 		r = withCountry(r.WithContext(context.WithValue(ctx, routeLabelKey{}, label)), watch.country)
-		sw := &statusWriter{ResponseWriter: w}
+		sw := &statusWriter{ResponseWriter: w, timing: timing}
 		inFlight.Add(1)
 		defer inFlight.Add(-1)
 		next.ServeHTTP(sw, r)
@@ -235,7 +284,37 @@ func observeRequests(m *metrics, dev bool, watch observation, next http.Handler)
 		if watch.accessLog {
 			accessRecord(r, label, watch.names, status, sw.bytes, elapsed, watch.country.enabled())
 		}
+		if trace.sampled && activeExporter() != nil {
+			recordSpan(trace, serverSpan(r, trace, label.pattern, label.loggedKind(), loggedPath(r.URL.Path, label, watch.names), status, started, started.Add(elapsed), sw.Header().Get(cacheStateHeader)))
+		}
 	})
+}
+
+// serverSpan is the span of a request this process answered: named by its
+// route, never by its address, and with the path as the access log writes
+// it - a token in an address is not for a collector either
+func serverSpan(r *http.Request, t *traceContext, route, kind, path string, status int, start, end time.Time, cache string) spanRecord {
+	// an api route's pattern names its method already
+	name := r.Method
+	if strings.Contains(route, " ") {
+		name = route
+	} else if route != "" {
+		name += " " + route
+	}
+	attrs := []spanAttr{
+		strAttr("http.request.method", r.Method),
+		strAttr("url.path", path),
+		intAttr("http.response.status_code", int64(status)),
+		strAttr("borgo.kind", kind),
+		strAttr("borgo.request_id", RequestID(r)),
+	}
+	if route != "" {
+		attrs = append(attrs, strAttr("http.route", route))
+	}
+	if cache != "" {
+		attrs = append(attrs, strAttr("borgo.cache", cache))
+	}
+	return spanRecord{trace: t.trace, span: t.span, parent: t.parent, name: name, kind: spanServer, start: start, end: end, attrs: attrs, failed: status >= 500}
 }
 
 // observation is what observeRequests is told besides the counters: whose
@@ -247,6 +326,8 @@ type observation struct {
 	names *pathNames
 	// how the visitor's country is decided; nil decides none
 	country *countryConfig
+	// BORGO_SERVER_TIMING, as serverTimingEnabled read it
+	timing bool
 }
 
 // metricsHandler answers /metrics, out of the counters itself, to whoever
@@ -261,5 +342,8 @@ func metricsHandler(m *metrics, trusted []*net.IPNet) http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		fmt.Fprint(w, m.render(time.Now()))
 		fmt.Fprint(w, renderGauges())
+		if m.vitals != nil {
+			fmt.Fprint(w, m.vitals.render())
+		}
 	})
 }

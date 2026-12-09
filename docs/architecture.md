@@ -58,7 +58,7 @@ The long sequence is the render service's. `serve()` in `packages/borgo/src/serv
 
 **1. Build or verify the assets.** In production the boot serves what `borgo build` left on disk only when it can establish that a finished production build is there; anything else is rebuilt, and the reason is printed. Four things have to hold. `.borgo/routes.gen.tsx` exists. Every name the build recorded is on disk as a file, of the length recorded — not merely present, because an entry truncated to nothing answers 204 with no body and nothing hydrates, silently. `.borgo/build-mode` says `production` in so many words: absent, empty or unreadable is not a licence to serve, since a half-copied `.borgo` is exactly how a tree reaches that state and the cost of guessing wrong is a development bundle on a production port. And `.borgo/build-incomplete` is gone — it is written before the first generated file and removed after the last byte of a successful build, so a build that died in the middle cannot be mistaken for one that finished. Under `borgo dev` the assets are built every time.
 
-**2. Load the route manifests.** `.borgo/routes.gen.tsx` is imported as a module. It exports `routes` (each with its pattern, its file, its module, its resolved layout chain and whether it uses islands), plus `notFound` and `serverError` for `_404.tsx` and `_500.tsx`. The array is already sorted by the build so that static segments beat dynamic ones — `/tasks/new` is ahead of `/tasks/:id` in the list, so a linear scan finds the right one first.
+**2. Load the route manifests.** `.borgo/routes.gen.tsx` is imported as a module. It exports `routes` (each with its pattern, its file, its module, its resolved layout chain), plus `notFound` and `serverError` for `_404.tsx` and `_500.tsx`. The array is already sorted by the build so that static segments beat dynamic ones — `/tasks/new` is ahead of `/tasks/:id` in the list, so a linear scan finds the right one first.
 
 **3. Register the islands and the CSRF runtime.** `.borgo/islands.gen.ts` maps island names to components. React is passed in at registration rather than imported by the framework package, so a linked checkout can never introduce a second copy of React and break hooks.
 
@@ -90,7 +90,7 @@ The front's, on the public port:
     +-- /ws ................ the websocket relay: Origin checked, CanSubscribe asked per topic
     +-- /api/* ............. your go handlers, in this process
     |
-    +-- GET|HEAD + a file under public/ ... from memory, or opened per request
+    +-- GET|HEAD + a file under public/ ... from memory, or opened per request past the budget
     +-- a page that exports revalidate .... the shared cache, when it may
     +-- everything else ................... forwarded to the render service
 ```
@@ -139,9 +139,9 @@ The deadline on the hop (`BORGO_RENDER_TIMEOUT`) covers the wait for response *h
 2. A CSRF token is resolved: the one in the request's cookie, or a fresh one minted alongside this page.
 3. A nonce is minted, before the render, because React's own streaming scripts need the same one as the props script.
 4. The props are serialized to JSON *before* the render starts. A loader returning something JSON cannot carry fails here, cheaply, instead of abandoning a render already in flight.
-5. `renderToReadableStream` produces the React stream. `documentStream` wraps it: shell head, React's chunks, shell tail with the props script.
+5. `renderToReadableStream` produces the React stream. When nothing in it is still pending as it resolves — no Suspense boundary waiting on data — the document is one body: shell head, React's bytes and the shell tail with the props script, joined, with a `Content-Length`. Otherwise `documentStream` wraps the stream in the same three parts and the document streams.
 6. The stream is scanned for the path of the machine it runs on and every occurrence is replaced with `[redacted]`. A loader that renders `import.meta.url` or `new URL("./x.png", import.meta.url)` into markup writes the server's own directory into the document; on Windows the root's native, forward-slash and JSON-escaped spellings are all needles, and the `file://` form is one everywhere. A bare POSIX root such as `/app` is *not* redacted — it is textually a valid root-relative URL — which is why the build refuses the expressions that produce it (see below). The same scan runs on the props JSON, on the head a page computes from it, and on every JSON answer.
-7. In production the whole thing goes through a gzip stream with a sync flush per chunk, so streamed Suspense boundaries still arrive progressively.
+7. In production a gzip client gets the whole body deflated in one call, or, for a streamed document, a gzip stream with a sync flush per chunk, so streamed Suspense boundaries still arrive progressively.
 
 The response carries `Content-Type: text/html; charset=utf-8`, `Cache-Control: private, no-store`, `Vary: Accept-Encoding`, the CSP with this render's nonce, and any cookies the loader's API calls produced. Documents are not cached by default, because a document embeds the session-shaped props of whoever asked for it; the exception is a page that exports `revalidate`, whose anonymised render is cached and shared under guards of its own — see [cached pages](pages-and-routing.md#cached-pages).
 
@@ -164,7 +164,7 @@ Two more middlewares sit between `ServeMux` and your handler, and both are delib
 
 ### A static asset
 
-`GET /assets/client-a1b2c3d4.js` is answered by the front, in Go. The path is decoded, checked for traversal and separator tricks (on Windows also for the NTFS alternate-stream and reserved characters that alias a file under a name the path checks never saw), and looked up in the boot-time index. A name the build vouched for is served from memory — measured, and the reason this moved: the same 31 kB file read from disk per request queued badly under 64 connections where memory answered four times as fast. Anything else under `public/` is opened per request. A hit answers with the ETag, `Last-Modified`, `Content-Length` and — when the client accepts it — the `.br` or `.gz` sibling written at build time. `If-None-Match` gets a `304` with no file read at all.
+`GET /assets/client-a1b2c3d4.js` is answered by the front, in Go. The path is decoded, checked for traversal and separator tricks (on Windows also for the NTFS alternate-stream and reserved characters that alias a file under a name the path checks never saw), and looked up in the boot-time index. A name the build vouched for is served from memory — measured, and the reason this moved: the same 31 kB file read from disk per request queued badly under 64 connections where memory answered four times as fast. Since 1.4 so is the rest of `public/`, each file up to a megabyte and after the build's outputs, while the 64 MiB budget lasts; what is left over is opened per request. A hit answers with the ETag, `Last-Modified`, `Content-Length` and — when the client accepts it — the `.br` or `.gz` sibling written at build time. `If-None-Match` gets a `304` with no file read at all.
 
 `Cache-Control: public, max-age=31536000, immutable` needs three facts at once, none of which is the shape of the name: the build recorded this exact path, the length on disk matches what it recorded, and so does the length of the identity behind the representation being sent. A partial deploy that left a stale `.gz` beside a fresh file must not pin either for a year.
 
@@ -201,6 +201,7 @@ The same endpoint is what hover prefetching warms. See [client navigation](clien
     client-<hash>.js          entry: runtime + react + layouts
     islands-client-<hash>.js  entry: island hydration only (when islands/ exists)
     <page>-<hash>.js          one chunk per hydrated page, content-hashed
+    <entry>-<hash>.js         each entry of client/, bundled apart with client.config.ts's plugins
     style-<hash>.css          compiled from style.scss, or from tailwind
     fonts-<hash>.css          the @font-face rules of fonts.ts, and its fitted fallbacks
     <font>-<hash>.woff2       each font file fonts.ts names, copied under its hash
@@ -214,6 +215,8 @@ The same endpoint is what hover prefetching warms. See [client navigation](clien
 The asset build is one `Bun.build` call with `splitting: true` and two entry points. A plugin transpiles your own `pages/*.tsx` with the `loader`, `action`, `prerender` and `prerenderPaths` exports eliminated and unused imports trimmed, which is why a page can `import { db } from "@/db"` at the top of its loader and ship none of it to the browser. In production every output is named `[name]-[hash]`, entry points included; `index.html` keeps naming `/assets/client.js` and `/assets/style.css`, and the build records which hashed file each logical name became so the server resolves them at boot. A dev build names its entries `client.js` and `islands-client.js` whatever they contain, which is why `precache.json` carries a content stamp rather than trusting the names.
 
 The build also refuses output it would not serve. Importing a file from beside a source — `import logo from "./logo.png"`, `import "./x.css"`, `new URL("./x.png", import.meta.url)` aimed at a path `public/` does not hold, or `import.meta.dir + "/x.png"` — emits a URL no route answers and, in the SSR pass, writes the machine's absolute path into the document. An image of [`images/`](images.md) is the one file a page may import, and the build makes it into the sizes `<Image>` shows. The check reads the *emitted* bundles, never the sources, because the same pattern is correct in a loader; any hit throws `AssetChannelRefused` before the build mark is cleared, so the next `borgo start` rebuilds and refuses again rather than serving the leak.
+
+The [client entries](client-entries.md) of `client/` are a second `Bun.build` call, after the first, with the plugins of `client.config.ts` and nothing of the pages': hashed in dev too, since their names are looked up per render rather than written into `index.html`, and recorded in `build-output.json` with the chunks and stylesheets each one needs, for the head of the pages that name it in `scripts`.
 
 `borgo export` is a fourth output path — it drives the same render machinery to write plain HTML into `dist/site/`. See [static export](deploy.md#static-export).
 

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { generateManifest } from "../src/build";
 import { defineI18n } from "../src/i18n";
 import { localizeRoutes } from "../src/localized";
-import { policyRoutes, refuseSiteFileConflicts, siteFileRoutes, sitemapUrls, type SiteFiles } from "../src/metadata-routes";
+import { originsNeeded, policyRoutes, refuseSiteFileConflicts, runtimeOrigin, siteFileRoutes, siteOrigin, sitemapUrls, type SiteFiles } from "../src/metadata-routes";
 import { encodePath, sitemapFiles, xmlCdata, xmlChars, xmlEscape } from "../src/metadata-xml";
 import { compileRedirects } from "../src/redirects";
 import { compareRoutes, filePathToPattern } from "../src/router";
@@ -121,6 +121,17 @@ describe("the addresses of a site in one language", () => {
       { loc: "https://example.com/about", priority: 0.9 },
       { loc: "https://example.com/blog/hello", lastmod: "2026-12-01", changefreq: "yearly", priority: 0.6 },
       { loc: "https://example.com/blog/citt%C3%A0%20&%20mare" },
+    ]);
+  });
+
+  test("trailingSlash = \"always\" spells every page as the front answers it", () => {
+    expect(locs(sitemapUrls(plain({ origin: "https://example.com" }, files, { trailingSlash: "always" }), []))).toEqual([
+      "https://example.com/",
+      "https://example.com/about/",
+      "https://example.com/admin/users/",
+      "https://example.com/caf%C3%A9/",
+      "https://example.com/login/",
+      "https://example.com/old/",
     ]);
   });
 
@@ -390,6 +401,45 @@ describe("the answers", () => {
   });
 });
 
+// an app whose origin is known only where it runs: a product strangers
+// host. BORGO_ORIGIN gives it at boot; a declared origin still wins
+describe("the origin given where the app runs", () => {
+  test("BORGO_ORIGIN is a scheme and a host, read from the environment alone", () => {
+    expect(runtimeOrigin({})).toBeNull();
+    expect(runtimeOrigin({ BORGO_ORIGIN: "" })).toBeNull();
+    expect(runtimeOrigin({ BORGO_ORIGIN: "https://piazza.example" })).toBe("https://piazza.example");
+    expect(runtimeOrigin({ BORGO_ORIGIN: "https://piazza.example/" })).toBe("https://piazza.example");
+    expect(runtimeOrigin({ BORGO_ORIGIN: "http://127.0.0.1:8080" })).toBe("http://127.0.0.1:8080");
+    for (const bad of ["piazza.example", "https://piazza.example/app", "https://piazza.example?x=1", "https://user:pw@piazza.example", "ftp://piazza.example", "https://Piazza.example", "https://piazza.example:443", "https://piazza.example\r"]) {
+      expect(() => runtimeOrigin({ BORGO_ORIGIN: bad }), bad).toThrow(/^BORGO_ORIGIN: /);
+    }
+  });
+
+  test("the file's own origin, then i18n.ts's, then BORGO_ORIGIN's", () => {
+    const i18n = defineI18n({ languages: ["en"], defaultLanguage: "en", origin: "https://i18n.example" });
+    const bare = defineI18n({ languages: ["en"], defaultLanguage: "en" });
+    expect(siteOrigin("https://own.example", i18n, "https://env.example")).toBe("https://own.example");
+    expect(siteOrigin(undefined, i18n, "https://env.example")).toBe("https://i18n.example");
+    expect(siteOrigin(undefined, bare, "https://env.example")).toBe("https://env.example");
+    expect(siteOrigin(undefined, null, null)).toBeNull();
+  });
+
+  test("a sitemap with no origin of its own is written under BORGO_ORIGIN, and robots.txt points there", async () => {
+    const routes = siteFileRoutes({ routes: pages("index.tsx", "about.tsx"), sitemap: defineSitemap({}), robots: { rules: { allow: "/" } }, origin: "https://piazza.example" });
+    const doc = parseXml(await (await routes.match("/sitemap.xml")!(context)).text());
+    expect(children(doc, "url").map((u) => child(u, "loc")!.text)).toEqual(["https://piazza.example/", "https://piazza.example/about"]);
+    expect(await (await routes.match("/robots.txt")!(context)).text()).toContain("Sitemap: https://piazza.example/sitemap.xml");
+  });
+
+  test("a feed with no origin of its own is written under BORGO_ORIGIN", async () => {
+    const feeds = { feeds: [{ path: "/feed.xml", title: "posts", items: () => [{ title: "one", url: "/one", date: "2026-12-01" }] }] };
+    const routes = siteFileRoutes({ routes: pages("index.tsx", "[slug].tsx"), feeds, origin: "https://piazza.example" });
+    const text = await (await routes.match("/feed.xml")!(context)).text();
+    expect(text).toContain("<link>https://piazza.example/one</link>");
+    expect(() => siteFileRoutes({ routes: pages("index.tsx"), feeds })).toThrow("feeds.ts: no origin - every address of a feed is absolute: set origin in feeds.ts or in i18n.ts, or BORGO_ORIGIN where the app runs");
+  });
+});
+
 describe("the policy table the front reads", () => {
   test("these addresses first, as the render service answers them before its router: no page that could match one comes before it", () => {
     const routes = pages("index.tsx", "[slug].tsx", "[...all].tsx", "a/[b].tsx", "docs/[x]/[y].tsx", "[x]/1.xml.tsx");
@@ -418,8 +468,13 @@ describe("the build's checks", () => {
     expect(() => refuseSiteFileConflicts(base({ sitemap }), none, none)).not.toThrow();
   });
 
-  test("no origin anywhere fails the build", () => {
-    expect(() => refuseSiteFileConflicts(base({ sitemap: defineSitemap({}) }), none, none)).toThrow("sitemap.ts: no origin");
+  test("no origin anywhere is no conflict: the build names the file, and the boot refuses it", () => {
+    const bare = base({ sitemap: defineSitemap({}) });
+    expect(() => refuseSiteFileConflicts(bare, none, none)).not.toThrow();
+    expect(originsNeeded(bare)).toEqual(["sitemap.ts"]);
+    expect(originsNeeded({ ...bare, origin: "https://example.com" })).toEqual([]);
+    expect(originsNeeded(base({ sitemap }))).toEqual([]);
+    expect(() => siteFileRoutes(bare)).toThrow("sitemap.ts: no origin - every address of a sitemap is absolute: set origin in sitemap.ts or in i18n.ts, or BORGO_ORIGIN where the app runs");
   });
 
   test("a file of public/ at the address fails the build", () => {
@@ -495,10 +550,21 @@ describe("sitemap.ts, robots.ts and feeds.ts at build", () => {
     await expect(generateManifest()).rejects.toThrow("sitemap.ts must export const sitemap = defineSitemap({ ... })");
   }, 30_000);
 
-  test("a sitemap.ts without an origin fails the build", async () => {
+  test("a sitemap.ts without an origin builds, and the build says BORGO_ORIGIN is needed where it runs", async () => {
     write("sitemap.ts", "export const sitemap = {};\n");
     process.chdir(dir);
-    await expect(generateManifest()).rejects.toThrow("sitemap.ts: no origin");
+    const said: string[] = [];
+    const warn = console.warn;
+    console.warn = (line: string) => void said.push(String(line));
+    const saved = process.env.BORGO_ORIGIN;
+    delete process.env.BORGO_ORIGIN;
+    try {
+      await generateManifest();
+    } finally {
+      console.warn = warn;
+      if (saved !== undefined) process.env.BORGO_ORIGIN = saved;
+    }
+    expect(said.some((line) => line.includes("sitemap.ts names no origin") && line.includes("BORGO_ORIGIN"))).toBe(true);
   }, 30_000);
 
   test("public/robots.txt beside robots.ts fails the build", async () => {

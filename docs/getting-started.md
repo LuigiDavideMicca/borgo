@@ -333,3 +333,16 @@ Read [security](security.md#before-you-go-live) before a real deploy - it ends w
 A server-rendered React app on a Go API: a migrated database, types shared across the bridge, a guarded page, a form that works with and without JavaScript, a typed setting both halves check, live updates with an authorization rule, and a production build that is two processes and no platform.
 
 What this walkthrough left out, each with the page that covers it: [islands](client-navigation.md#islands), one interactive component on a page that ships no JavaScript of its own; [uploads](typed-bridge.md#uploads-borgobindmultipart), typed and stored by `borgo.Uploads`; [cached pages](pages-and-routing.md#cached-pages) the API invalidates with `borgo.RevalidateTag` - `pages/news.tsx` in this app is one; [layouts and error pages](pages-and-routing.md), [streaming SSR](pages-and-routing.md#streaming-ssr), [static export](deploy.md#static-export), and the [dev loop](dev-experience.md): fast refresh, `borgo doctor`, Tailwind.
+
+## Templates
+
+`create-borgo` has four starting points, chosen with `-t`:
+
+- **`base`** *(the default)* - the tour: a page with a loader and a form action, a zero-JS page with an island, a cached page, live server-sent events from a goroutine.
+- **`minimal`** - one page and one Go route, nothing else.
+- **`full`** - the app this guide builds on: users, sessions and CSRF, notes over SQLite with migrations, a guarded page, a typed WebSocket channel.
+- **`site`** - a public website rather than an app: a home page, an about page and a blog whose words live in one module, `lib/content.ts`. Every page ships no JavaScript (`hydrate = false`) and is cached by the front (`revalidate`); the site is painted in the visitor's theme from the first byte, with a toggle that works without JavaScript ([`theme.ts`](theme.md)); one font family is served by the site itself ([`fonts.ts`](fonts.md)), the picture of the home page is made at build ([`images/`](images.md)), every page has a [social card](social-cards.md), and [`sitemap.ts`, `robots.ts` and `feeds.ts`](sitemaps-and-feeds.md) are written. It has no `api/`: the Go binary is the front, and a route of its own is one file away. The scaffold writes a `.env` with `BORGO_ORIGIN=http://localhost:3000`, the address the sitemap, the feed and the cards are written under; on the server it is the site's own, as `.env.example` says. The visit counter is a line of `index.html`, commented out, and [the recipe](recipes.md#counting-visits-without-following-anyone) turns it on; `deploy/Caddyfile` is the block for a Caddy in front.
+
+```bash
+bunx create-borgo@latest my-site -t site
+```

@@ -1,10 +1,10 @@
 # Recipes
 
-What this covers: what borgo deliberately does not ship, each built from what it does ship — a background job, a password reset by mail, a contact form, a route another origin may call, file storage that is not the local disk, being found by search engines, a staging copy of the app, counting visits, moving addresses, a site in several languages, fonts from Google Fonts, images from `next/image`, and social cards. Each recipe says which parts are borgo's and which are yours.
+What this covers: what borgo deliberately does not ship, each built from what it does ship — a background job, a password reset by mail, a contact form, a route another origin may call, file storage that is not the local disk, being found by search engines, a staging copy of the app, counting visits, moving addresses, a site in several languages, fonts from Google Fonts, images from `next/image`, social cards, and widgets in Vue, Solid and Svelte. Each recipe says which parts are borgo's and which are yours.
 
 ## A background job
 
-borgo has no scheduler. A job is a goroutine started from `main`, and the one thing it needs from the framework is to know when the process is stopping. `borgo.Serve` owns the signals and tells nobody; `borgo.ServeContext` takes a context of yours, so the job and the server can share one.
+Since 1.4 work on a schedule is [`borgo.Cron`](cron.md): a spec, a name and a function, stopped with the server, run once across instances with a store. What follows is the shape underneath it, for a loop that is not a schedule - a watcher, a poller with a backoff of its own. A job is a goroutine started from `main`, and the one thing it needs from the framework is to know when the process is stopping. `borgo.Serve` owns the signals and tells nobody; `borgo.ServeContext` takes a context of yours, so the job and the server can share one.
 
 ```go
 // every runs job at once and then every interval, until ctx ends. One run at
@@ -66,7 +66,7 @@ func main() {
 - **The job has to honour its context.** `jobs.Wait()` waits for as long as a run takes to notice that `ctx` ended; pass `ctx` to every query and outgoing call the job makes. The supervisor's stop grace covers the server's shutdown and the job's last run together.
 - **It runs in every instance.** With [more than one](more-than-one-instance.md), each has its own ticker and the job runs once per instance per interval. Make the job safe to run twice, or let the database decide who runs it — a row claimed in a transaction, an advisory lock.
 - **Under `borgo dev` it restarts with the binary**, on every Go change, and runs at once each time.
-- **It is not a queue.** Nothing is kept between runs. Work that must survive a restart, be retried, or run once across instances belongs in [package `jobs`](jobs.md), a queue in Postgres.
+- **It is not a queue.** Nothing is kept between runs. Work that must survive a restart, be retried, or run once across instances belongs in [package `jobs`](jobs.md), a queue in Postgres or SQLite.
 
 ## Password reset by mail
 
@@ -210,7 +210,7 @@ func newToken() (token, digest string, err error) {
 
 A form anyone may fill in, which sends its owner a letter: the page and its action, a Go route that decides what is a message and what is not, and a [job](jobs.md) that sends the letter by mail, retried until the mail server takes it. It works with JavaScript off, keeps the message no longer than it takes to send it, and gives a bot nothing to aim at but a limit. The example app has all of it running, [`pages/contact.tsx`](../examples/tasks/pages/contact.tsx) and [`api/contact.go`](../examples/tasks/api/contact.go) beside [`api/contact_mail.go`](../examples/tasks/api/contact_mail.go), and the e2e drives it with JavaScript on and off.
 
-The pieces that are borgo's: the [form action](pages-and-routing.md#form-actions), `borgo.Bind` and `borgo.Invalid`, `borgo.Limit`, and package `jobs`. The parts that are yours: a Postgres for the queue (`jobs` does not run on SQLite), and a mail server that will relay for your own address.
+The pieces that are borgo's: the [form action](pages-and-routing.md#form-actions), `borgo.Bind` and `borgo.Invalid`, `borgo.Limit`, and package `jobs`. The parts that are yours: a database for the queue - Postgres, or SQLite ([the queue on SQLite](jobs.md#on-sqlite)) - and a mail server that will relay for your own address.
 
 **The page.** A form with a hidden id the loader makes, so that the same form sent twice is one letter, and a field people never see:
 
@@ -616,7 +616,7 @@ func init() {
 
 ## File storage beyond local disk
 
-`borgo.Uploads` is two fields, `Dir` and `Types`, and five operations that all read and write files in `Dir`. There is no storage interface to implement and nothing to plug an object store into. What can be changed is where `Dir` is:
+From 1.4, `borgo.Uploads` stores through a [`storage.Store`](storage.md) when its `Store` is set - a bucket of an S3-compatible service, with `storage.FromEnv()` - keeping the sniffing, the keys and the headers. Without one, it reads and writes files in `Dir`, and what can be changed is where `Dir` is:
 
 ```go
 // every instance mounts the same share at this path
@@ -628,7 +628,7 @@ var shared = borgo.Uploads{
 
 A network file system or a volume attached to every instance, mounted at the same path, is the whole change: `Save`, `SaveReader`, `Serve`, `ServePreview` and `Remove` work as on one disk. The files are created `0600` in a directory created `0700`, so every instance has to run as the same user.
 
-For an object store — S3 and the like — `Uploads` does not apply to the stored file, and the app owns what `Uploads` decided for it. Here is the list, so that nothing on it is dropped by accident:
+For an object store `Uploads` does not drive - one with no S3 protocol - the app owns what `Uploads` decided for it. Here is the list, so that nothing on it is dropped by accident:
 
 - **What the bytes are.** `Save` sniffs the content (`http.DetectContentType`) and refuses what `Types` does not list. The client's `Content-Type` is a claim.
 - **The name they live under.** A random key, never the client's file name.
@@ -687,11 +687,15 @@ export const sitemap = defineSitemap({
 });
 ```
 
+With `indexNow: { key }` in it, `borgo indexnow` run after a deploy tells the engines that take part in [IndexNow](sitemaps-and-feeds.md#indexnow) which addresses changed.
+
 On a site in several languages, every page of `pages/[lang]/` is listed once per language with its `hreflang` alternates, and an entry says which languages a post exists in - [in several languages](sitemaps-and-feeds.md#in-several-languages).
 
 **A feed** is `feeds.ts`, RSS or Atom, linked from the head of every page: [feeds](sitemaps-and-feeds.md#feeds).
 
-**From Next.js.** `app/sitemap.ts` returns `MetadataRoute.Sitemap`; its entries become `entries()` with `url` written as `path` - the origin is said once - and `alternates.languages` replaced by `languages`, since the addresses of each language are borgo's to compute from `i18n.ts`. A list of the static pages written by hand is not needed: they are listed already, and an entry for one replaces it with its `priority`. `app/robots.ts` moves as it is: the same `rules`, `sitemap` and `host`, and the same output. A route handler that writes RSS by hand - `app/[locale]/blog/rss.xml/route.ts` - becomes a declaration of `feeds.ts` with `path: "/[lang]/blog/rss.xml"`, its escaping and its CDATA borgo's; `export const dynamic = "force-static"` is `revalidate: "manual"`, computed once per build. A link the layout wrote to the feed is no longer needed.
+**`llms.txt`**, the index a language model reads, is `llms.ts`: a title, a summary and sections of links, from the api like the sitemap's entries - [llms.txt](sitemaps-and-feeds.md#llmstxt).
+
+**From Next.js.** `app/sitemap.ts` returns `MetadataRoute.Sitemap`; its entries become `entries()` with `url` written as `path` - the origin is said once - and `alternates.languages` replaced by `languages`, since the addresses of each language are borgo's to compute from `i18n.ts`. A list of the static pages written by hand is not needed: they are listed already, and an entry for one replaces it with its `priority`. `app/robots.ts` moves as it is: the same `rules`, `sitemap` and `host`, and the same output. A route handler that writes RSS by hand - `app/[locale]/blog/rss.xml/route.ts` - becomes a declaration of `feeds.ts` with `path: "/[lang]/blog/rss.xml"`, its escaping and its CDATA borgo's; `export const dynamic = "force-static"` is `revalidate: "manual"`, computed once per build. A link the layout wrote to the feed is no longer needed. Next.js has no file for `llms.txt`: a route handler that writes it by hand, `app/llms.txt/route.ts`, becomes `llms.ts`, its sections what the handler listed and its markdown borgo's to escape.
 
 ## A staging copy of the app
 
@@ -718,6 +722,9 @@ services:
     environment:
       DB_PATH: /data/app.db
       BORGO_NOINDEX: "1"
+      # the same build: redirects.ts's hosts would send this copy's visitors
+      # to the live names. Or leave canonical's to out and set BORGO_ORIGIN
+      BORGO_HOSTS: "off"
     volumes:
       - staging-data:/data
     ports:
@@ -731,6 +738,7 @@ volumes:
 
 What has to differ between the two environment files, and why:
 
+- **The names it moves.** `redirects.ts`'s [hosts](pages-and-routing.md#hosts) are the build's, so the staging copy would send a visitor under a live name - or, with a `canonical` name, every visitor - to the live site. `BORGO_HOSTS=off` answers none of them on this copy. A `canonical` written without a `to` is `BORGO_ORIGIN` instead, which each copy sets to its own address, and then the staging copy keeps its moves, to its own name.
 - **`SESSION_SECRET`.** With the same key a session cookie of one copy is a session on the other, and staging is where people try things.
 - **The database.** Its own file, its own Postgres database (`DATABASE_URL`), never a second name for production's: a migration under test runs against it. Copy data across on purpose when you need it, with whatever in it that names real people taken out.
 - **What reaches people.** Letters from staging go to you, not to the addresses in its data: a `CONTACT_TO` of your own, and a mail server that keeps what it is sent instead of delivering it - [Mailpit](https://mailpit.axllent.org) beside the container is one - or a provider's sandbox key. The same for push keys and webhooks.
@@ -909,17 +917,26 @@ Caddy writes a request it could not pass on, the app restarting for instance, to
 
 Two things this does not do. It does not make the log anonymous: a network, a user-agent and a time are still about somebody, so the site's privacy page should say the log exists, what is in it and for how long. And it is not part of what `borgo deploy init caddy` writes: whether visits are counted is a decision of whoever runs the site, and a generated file is the wrong place to take it for them.
 
-**A counter of your own: Umami.** For what a log cannot say - where visitors came from, which browser, how long they stayed, an event of your own such as a signup - [Umami](https://umami.is) is an open-source counter that runs beside the app, on a Postgres of its own, and per its documentation sets no cookie. Its image is `ghcr.io/umami-software/umami`; with the app's compose file:
+**A counter of your own: Umami, at the site's own `/_u/`.** For what a log cannot say - where visitors came from, which browser and screen, which pages they went on to, an event of your own such as a signup - [Umami](https://umami.is) is an open-source counter that sets no cookie and stores no IP address. This is how [borgo's own site](https://borgo.luigimicca.com/privacy) and the other sites on its machine count visits in production: one Umami on the same server as the sites, on a Postgres of its own, reached by each site at its own origin under `/_u/`, through the reverse proxy that already holds ports 80 and 443.
+
+Umami and its database, in a compose file of their own beside the app's:
 
 ```yaml
 services:
   umami:
-    image: ghcr.io/umami-software/umami:latest
+    # a version you chose, never latest: Umami migrates its database when it
+    # starts, so an upgrade is a step you take, after a backup
+    image: ghcr.io/umami-software/umami:${UMAMI_VERSION}
     environment:
       DATABASE_URL: postgresql://umami:${UMAMI_DB_PASSWORD}@umami-db:5432/umami
       APP_SECRET: ${UMAMI_APP_SECRET} # openssl rand -hex 32
-    ports:
-      - "127.0.0.1:3100:3000"
+      # the one header the visitor's address is read from: the one the proxy
+      # writes from the peer. Left to its default, Umami believes the first of
+      # a list of headers, some of which any client can send
+      CLIENT_IP_HEADER: x-real-ip
+    # no port on the host: the proxy reaches it by name, over the network
+    # it shares with the sites
+    networks: [sites]
     depends_on:
       - umami-db
     restart: unless-stopped
@@ -932,40 +949,75 @@ services:
       POSTGRES_PASSWORD: ${UMAMI_DB_PASSWORD}
     volumes:
       - umami-db:/var/lib/postgresql/data
+    networks: [sites]
     restart: unless-stopped
 
 volumes:
   umami-db:
+
+networks:
+  sites:
+    external: true
 ```
 
-The two secrets live in the `.env` beside the compose file, never in it. The dashboard gets a host of its own, and the site lends Umami one path of its own origin, `/u/`, for the tracker and what it sends:
+The two secrets live in the `.env` beside the compose file, never in it, and so does `UMAMI_VERSION`: the tag of the release you run, from [Umami's releases](https://github.com/umami-software/umami/releases), changed by hand after reading what the new one migrates. **Its own Postgres, not the app's:** visits are not the app's data. A separate database has its own credentials, so a hole in one opens nothing of the other; its own backups and retention, so a restore of the app does not bring last month's visits back or take this month's away; and Umami's upgrades migrate a schema nothing else reads. A site without a database of its own - most public sites - needs none for this either: the one Postgres belongs to Umami.
+
+In Caddy, the counter is a snippet defined once at the top of the Caddyfile and imported by every site that is counted:
 
 ```caddy
+# the visit counter at a site's own /_u/: the tracker and the endpoint it
+# sends to, and nothing else of Umami - its login, its api and its
+# dashboard are not reachable through any site
+(umami_counter) {
+	handle_path /_u/* {
+		@counter path /script.js /api/send
+		handle @counter {
+			reverse_proxy umami:3000 {
+				# written from the peer, never from what the client sent
+				header_up X-Real-IP {remote_host}
+			}
+		}
+		handle {
+			respond 404
+		}
+	}
+}
+
+# the dashboard, on a host of its own
 stats.example.com {
-	reverse_proxy 127.0.0.1:3100
+	reverse_proxy umami:3000
 }
 
 example.com {
-	# the tracker and its endpoint, under the site's own origin
-	handle_path /u/* {
-		reverse_proxy 127.0.0.1:3100
-	}
-	handle {
-		reverse_proxy 127.0.0.1:3000
+	import umami_counter
+	reverse_proxy app:3000 {
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-For {remote_host}
 	}
 }
 ```
+
+`handle_path` takes `/_u` off before the two paths are matched, so Umami sees `/script.js` and `/api/send`, its own addresses. A Caddy on the host rather than in a container names `127.0.0.1:3100` instead of `umami:3000`, with `ports: ["127.0.0.1:3100:3000"]` on the service. `/_u/` is no address of a borgo app - a file of `pages/` starting with `_` is no page - so nothing of the site is shadowed; a `[slug]` page at the root would be, at `/_u/` alone, which the proxy answers first.
 
 Then the tag in `index.html`, with the website id the dashboard gives when the site is added:
 
 ```html
-<script defer src="/u/script.js" data-website-id="<the id>" data-host-url="https://example.com/u" data-do-not-track="true" data-exclude-search="true"></script>
+<!-- the visit counter: Umami, on this same server, at this site's own
+     address under /_u/. No cookie, no IP address kept: see /privacy -->
+<script defer src="/_u/script.js" data-website-id="<the id>" data-host-url="https://example.com/_u" data-domains="example.com" data-exclude-search="true"></script>
 ```
 
-- **No change to the Content-Security-Policy.** The script comes from the site's own origin, and borgo [gives every script of `index.html` the nonce](security.md#your-own-scripts-in-indexhtml); what it sends goes to `/u/api/send`, under `connect-src 'self'`. Served from `stats.example.com` instead, the policy needs that host in both places: `BORGO_CSP="… connect-src 'self' https://stats.example.com; script-src 'self' {nonce} https://stats.example.com"`, the rest as [the default](security.md#changing-the-policy).
-- **`data-exclude-search`** keeps the query string out of what is sent - search terms, a token in a link from a letter. `data-do-not-track` honours the browser's setting.
+- **Why the site's own origin.** The script comes from the site and what it sends goes back to it, so the [Content-Security-Policy](security.md#content-security-policy) stays as it is: borgo [gives every script of `index.html` the nonce](security.md#your-own-scripts-in-indexhtml), and `/_u/api/send` is under `connect-src 'self'`. No third-party host is named in a page, looked up by the visitor's browser or listed on the privacy page, and a blocklist that blocks counters by their host has none to block. Served from `stats.example.com` instead, the policy needs that host in two places, `BORGO_CSP="… connect-src 'self' https://stats.example.com; script-src 'self' {nonce} https://stats.example.com"`, and every site counted names it.
+- **`data-host-url`** is where the script sends, the site's own `/_u`: without it Umami sends to the origin the script came from, which here is the same, but a copy of the page saved elsewhere would not be. **`data-domains`** counts the site only at its real host: a staging copy, `localhost` and a mirror record nothing.
+- **`data-exclude-search`** keeps the query string out of what is sent - search terms, a token in a link from a letter. `data-do-not-track="true"` honours the browser's setting, for a site that wants to.
+- **A headless browser is a bot to Umami**, and a bot is not recorded: `/api/send` answers, and the dashboard does not move. A check with Playwright, `curl` or a monitoring probe shows nothing; check the counter from a real browser, after the deploy. The upside is that the smoke tests of a deploy pipeline are not counted as visits.
 - **Client navigation is counted.** The tracker sees the address change and sends a page view, as the runtime sends the access log its `view`.
 - **Events of your own** are `umami.track("signup")` or `umami.track("signup", { plan: "free" })` from a component, with `window.umami` declared for TypeScript.
+- **The [`site` template](getting-started.md#templates)** ships the tag commented out in its `index.html`, pointing here.
+
+What the privacy page says about it, in the words borgo's own site uses:
+
+> **A count of visits.** On each page, a small script sends one request to `/_u/api/send` at this same address, where Umami, running on this same server, records it: the page, the page you came from, your browser, operating system and screen size, your language, and your country, which the server works out from your IP address. Umami sets no cookie and stores no IP address. It tells visits apart by a value derived from your address and browser; that value is never stored and cannot be turned back into either. What it keeps are counts, which only the site's owner reads. Blocking `/_u/script.js` stops the counting and nothing else.
 
 **What is lost, next to Vercel Analytics and Speed Insights.** Umami covers the analytics half: page views, visitors, referrers, countries, browsers and devices, events. What it does not run for you is the other half, Speed Insights: the Core Web Vitals measured in your visitors' browsers - LCP, INP, CLS, with FCP and TTFB - per page, as the 75th percentile the field data is judged by. The browser half of that is Google's [`web-vitals`](https://github.com/GoogleChrome/web-vitals) library, a few kilobytes, and a layout that reports once per document load:
 
@@ -1109,7 +1161,7 @@ export default function Unknown() {
 }
 ```
 
-**The visitor's language** for an address without one - `/` above all - is a `middleware.ts` that runs on those addresses only, so that every page under a language stays cacheable. A choice the visitor made wins, then the visitor's country, then the browser, then the default:
+**The visitor's language** for an address without one - `/` above all - is, from 1.4, two lines of `i18n.ts`: `cookie: "NEXT_LOCALE"` and `detect: { countries: { IT: "it", SM: "it", VA: "it" } }`, which send `/`, `/about` and every other address with no language to the same page in the language of the switcher's cookie, then of the country, then of the browser, then the default ([an address with no language in it](i18n.md#an-address-with-no-language-in-it), and the whole move in [porting a Next.js site](porting-from-nextjs.md)). By hand, it is a `middleware.ts` that runs on those addresses only, so that every page under a language stays cacheable:
 
 ```ts
 // middleware.ts
@@ -1145,6 +1197,8 @@ export const head = (props: { title: string }, { lang }: HeadContext): Head => (
   links: [{ rel: "canonical", href: i18n.origin + i18n.href(i18n.languages.find((l) => l === lang) ?? i18n.defaultLanguage, "/about") }],
 });
 ```
+
+**An app, not a site.** next-intl's setup "without i18n routing" - no `[locale]` segment, the language read in `i18n/request.ts` from a cookie or the user's settings - is `localePrefix: "never"` in `i18n.ts`, and [its own section](i18n.md#an-app-without-a-language-in-its-addresses). The pages stay where they are, out of `pages/[lang]/`; `cookie: "NEXT_LOCALE"` keeps the choice visitors already made, under next-intl's name for it; what `getRequestConfig` read from the session is a line of `api/middleware.go` calling `borgo.SetLanguage`; and the messages, `useT()` and `borgo i18n check` move as above.
 
 ## Fonts from Google Fonts, served by the app
 
@@ -1250,7 +1304,7 @@ export const Portrait = () => <Image src={portrait} alt="The founder" sizes="(mi
 | `next/image` | `<Image>` |
 | --- | --- |
 | `src="/x.jpg"` with `width` and `height`, or a static import | a static import of `images/` only; `width` and `height` come with it, and either one given sets the size shown |
-| `src` of another host, `remotePatterns`, a `loader` | not in 1.3: an `<img>` with `width` and `height` ([an image from elsewhere](images.md#an-image-from-elsewhere)) |
+| `src` of another host, `remotePatterns`, a `loader` | never fetched: an `<img>` with `width` and `height` ([a picture from another site](images.md#a-picture-from-another-site)); a picture of `public/`, of `images/` or of the store resized on request is [`<Image>` with a string `src`](images.md#a-picture-named-at-run-time) |
 | `sizes` | `sizes`, the same attribute |
 | `priority`, or `preload` and `fetchPriority` | `priority`: eager, `fetchpriority="high"` and preloaded |
 | `loading`, `placeholder="blur"`, `blurDataURL` | `loading`, `placeholder="blur"`; the blurred pixels are made by the build for every opaque image |
@@ -1291,7 +1345,7 @@ export default async function Image({ params }: { params: Promise<{ locale: stri
 
 **Install the renderer**: `bun add satori @resvg/resvg-wasm`. `next/og` carries its own copy; here the app has it.
 
-**Declare the font** in `fonts.ts`, where the page's fonts are. A `.ttf` is read as it is, and a `.woff2` too - the files `borgo font add` downloads serve the page and the card alike:
+**Declare the font** in `fonts.ts`, where the page's fonts are. A `.ttf` is read as it is, and a `.woff2` too - the files `borgo font add` downloads serve the page and the card alike. `ImageResponse`'s `fonts` named a weight per file; here a static file's weight is its `src` entry's, and a variable font the pages use gets [`card` files](fonts.md#the-files-of-a-card), static, one per weight the card asks for - `borgo font add --card-weights 600` - since a card draws a variable file at its default weight only:
 
 ```ts no-check
 // fonts.ts
@@ -1334,3 +1388,307 @@ export const card = defineCard<{ post: { title: string } }>({
 **One difference in the drawing.** The satori inside `next/og` sizes a box with its padding inside its width; the one `bun add` installs sizes it as a browser does, the padding added. A frame of `width: "100%"` with a `padding` runs past the card's edge - its second half off the image - until it says `boxSizing: "border-box"`, as above.
 
 **Check it.** View the source of a post: `og:image` names `https://<origin>/og/<lang>/blog/<slug>.png` and `og:image:alt` the post. Open that address: the card, `image/png`, 1200 by 630. A second request says `X-Borgo-Cache: hit`. Then paste the address of the post into a platform's preview tool.
+
+## Widgets in Vue, Solid and Svelte
+
+A page whose widgets are written in another framework than React: a Vue counter, a Solid one, a Svelte one, on one page, each bundled by borgo as a [client entry](client-entries.md) with the framework's own compiler. The frameworks and their compilers are the app's dependencies, never borgo's, and each recipe below is what `e2e/fixtures/client-entries` builds and its spec clicks in a browser.
+
+**One entry per widget**, so a page loads only the ones it shows, and **a mount point the page renders**:
+
+```tsx
+// pages/widgets.tsx
+export const hydrate = false;
+export const scripts = ["vue", "solid", "svelte"];
+
+export default function Widgets() {
+  return (
+    <main>
+      <div id="vue-demo" />
+      <div id="solid-demo" />
+      <div id="svelte-demo" />
+    </main>
+  );
+}
+```
+
+**The plugins** go in one `client.config.ts`; each section below adds one to `plugins`.
+
+### Vue
+
+`bun add -d vue`. `vue` resolves to its runtime build, which has no template compiler, and needs none for a render function:
+
+```ts no-check
+// client/vue.ts
+import { createApp, defineComponent, h, ref } from "vue";
+
+const Counter = defineComponent({
+  setup() {
+    const count = ref(0);
+    return () => h("button", { onClick: () => count.value++ }, `vue ${count.value}`);
+  },
+});
+
+const target = document.getElementById("vue-demo");
+if (target) createApp(Counter).mount(target);
+```
+
+Single-file components are compiled at build by `vue/compiler-sfc`, which comes with `vue`: the template becomes the render function of `<script setup>`, so the browser compiles nothing. A component with a `template` string, compiled in the browser, needs `'unsafe-eval'`, which the [default policy](security.md#content-security-policy) refuses: it is not supported.
+
+```ts no-check
+// client.config.ts
+import { defineClient, type ClientPlugin } from "borgo-framework";
+
+// <script setup> components; their styles go in a .css file the entry imports
+const vue: ClientPlugin = {
+  name: "vue",
+  setup(build) {
+    build.onLoad({ filter: /\.vue$/ }, async ({ path }: { path: string }) => {
+      const { parse, compileScript } = await import("vue/compiler-sfc");
+      const { descriptor } = parse(await Bun.file(path).text(), { filename: path });
+      const script = compileScript(descriptor, { id: String(Bun.hash(path)), inlineTemplate: true });
+      return { contents: script.content, loader: script.lang === "ts" ? "ts" : "js" };
+    });
+  },
+};
+
+export const client = defineClient({
+  plugins: [vue],
+  // Vue's compile-time flags: no Options API, no devtools in production
+  define: {
+    __VUE_OPTIONS_API__: "false",
+    __VUE_PROD_DEVTOOLS__: "false",
+    __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: "false",
+  },
+});
+```
+
+`import Greeting from "./components/Greeting.vue"` then works in `client/vue.ts`.
+
+### Solid
+
+`bun add -d solid-js babel-preset-solid @babel/core @babel/preset-typescript`. Solid's JSX is not React's: babel-preset-solid turns it into DOM expressions, and the plugin's filter keeps it to Solid's own folder, so a React `.tsx` elsewhere is never handed to it:
+
+```ts no-check
+import { transformAsync } from "@babel/core";
+import type { ClientPlugin } from "borgo-framework";
+
+const solid: ClientPlugin = {
+  name: "solid",
+  setup(build) {
+    build.onLoad({ filter: /[\\/]client[\\/]solid[\\/][^\\/]+\.tsx$/ }, async ({ path }: { path: string }) => {
+      const result = await transformAsync(await Bun.file(path).text(), {
+        filename: path,
+        presets: [["babel-preset-solid", { generate: "dom" }], ["@babel/preset-typescript", { isTSX: true, allExtensions: true }]],
+      });
+      return { contents: result!.code!, loader: "js" };
+    });
+  },
+};
+```
+
+```tsx no-check
+// client/solid/Counter.tsx
+import { createSignal } from "solid-js";
+
+export function Counter() {
+  const [count, setCount] = createSignal(0);
+  return <button onClick={() => setCount(count() + 1)}>solid {count()}</button>;
+}
+```
+
+```ts no-check
+// client/solid.ts
+import { render } from "solid-js/web";
+import { Counter } from "./solid/Counter";
+
+const target = document.getElementById("solid-demo");
+if (target) render(Counter, target);
+```
+
+The filter is written with `[\\/]` for the separator: the bundler hands a plugin the path as the platform spells it, backslashes on Windows.
+
+### Svelte 5
+
+`bun add -d svelte`. Each `.svelte` file is compiled by Svelte's own compiler for the browser; with `css: "injected"` a component's scoped style is inserted when it mounts, which `style-src 'unsafe-inline'` allows:
+
+```ts no-check
+import type { ClientPlugin } from "borgo-framework";
+
+const svelte: ClientPlugin = {
+  name: "svelte",
+  setup(build) {
+    build.onLoad({ filter: /\.svelte$/ }, async ({ path }: { path: string }) => {
+      const { compile } = await import("svelte/compiler");
+      const { js } = compile(await Bun.file(path).text(), { filename: path, generate: "client", css: "injected" });
+      return { contents: js.code, loader: "js" };
+    });
+  },
+};
+```
+
+```ts no-check
+// client/svelte.ts
+import { mount } from "svelte";
+import Counter from "./components/Counter.svelte";
+
+const target = document.getElementById("svelte-demo");
+if (target) mount(Counter, { target });
+```
+
+`svelte` resolves to its browser build, since entries are bundled for the browser. A `.svelte.ts` module of runes needs the compiler's `compileModule` in a plugin of its own.
+
+### Plain DOM
+
+No plugin and no dependency: a `client/widgets.ts` that finds its elements and fills them, as in [an entry](client-entries.md#an-entry).
+
+**Check it.** View the source of the page: a `<script type="module" data-borgo-entry="…">` per entry in the head, each under `/assets/` with a hash in its name and the nonce of the `Content-Security-Policy` header, and no `/assets/client-*.js` on a `hydrate = false` page. Click each widget; the console stays empty. `borgo build` lists each entry as `client entry`, and a line naming `eval or new Function` means a bundle the default policy would refuse.
+
+## A blog or docs from scripts/content.ts
+
+A site that carries its own `scripts/content.ts` - read the Markdown with `marked`, colour the code with highlight.js, give the headings GitHub's ids, collect a table of contents, check the links, write a search index, print it all into a `content.gen.ts` the pages import, run before `borgo dev` and `borgo build` - and the same site with a [`content.ts`](content.md), where the build does all of it.
+
+**Before.** The script, the generated module, and the package scripts that run it first:
+
+```json
+"scripts": {
+  "dev": "bun scripts/content.ts && borgo dev",
+  "build": "bun scripts/content.ts && borgo build"
+}
+```
+
+```tsx no-check
+export async function loader({ params }: LoaderContext) {
+  const { docs } = await import("@/content.gen");
+  const doc = docs.find((d) => d.slug === params.slug);
+  if (!doc) return notFound();
+  return { doc };
+}
+```
+
+**After.** One file at the root:
+
+```ts no-check
+// content.ts
+import { defineContent, type CollectionsOf } from "borgo-framework";
+
+const REPO = "https://github.com/me/project";
+
+export const content = defineContent({
+  collections: {
+    docs: {
+      dir: "../docs",
+      exclude: ["README.md"],
+      url: "/docs/[slug]",
+      search: true,
+      // a link to a file of the repository that is no page of the docs goes to GitHub
+      link: ({ path }) => `${REPO}/blob/main/${path.replace(/^\.\.\//, "")}`,
+    },
+  },
+});
+
+declare module "borgo-framework" {
+  interface ContentCollections extends CollectionsOf<typeof content> {}
+}
+```
+
+```tsx no-check
+// pages/docs/[slug].tsx
+import { content, notFound, type LoaderContext } from "borgo-framework";
+
+export async function loader({ params }: LoaderContext<"/docs/[slug]">) {
+  const doc = content.getEntry("docs", params.slug);
+  if (!doc) return notFound();
+  return { doc: { title: doc.title, description: doc.excerpt, minutes: doc.minutes, html: doc.html, toc: doc.toc }, search: content.searchIndex("docs") };
+}
+```
+
+The package scripts go back to `borgo dev` and `borgo build`, and `content.gen.ts`, the script and its dependencies on `marked` go; `highlight.js` stays, as a dev dependency the build loads.
+
+| `scripts/content.ts` | `content.ts` |
+| --- | --- |
+| `readdirSync` of the folder, a `.md` filter | `dir`, and `exclude` for what is not a page |
+| the title from the `#` heading, the description from the first paragraph | `title` and `excerpt`, the frontmatter's when it has them |
+| github-slugger ids, an anchor in each heading, a `toc` of `##` and `###` | the same ids and anchor, and `toc` |
+| `hljs.registerLanguage` per language, `<pre class="code" data-lang>` | every language of highlight.js, the same `<pre class="code" data-lang>` |
+| a list of the links to check, a `throw` at the end | every link inside the site checked, all the problems listed at their file and line |
+| a relative link to a file of the repository, rewritten to GitHub | `link`, called for every relative link that names no entry |
+| a raw-HTML allowlist in the `html` renderer | `html: ["details", "summary", "kbd"]`, attributes checked too |
+| `<div class="table-wrap">` around a table | the same class, with `tabindex="0"` |
+| `minutes` at 220 words | `minutes` at 220 words, code included |
+| a `searchIndex` array served from `/search.json` | `search: true`: one file under `/assets` per language, named by its hash - the island takes its address from the loader instead of a fixed path |
+| the reading order and the groups of the sidebar | the order is `sort`'s; a grouping of the app's own stays in the app, over `getCollection` |
+
+What a site keeps: data that is not Markdown - a version read from a `package.json`, a benchmark's JSON - is not content, and stays in the code that reads it. A changelog of one file, cut into releases by its `##` headings, is one entry: its `toc` is the releases.
+
+**Check it.** `borgo build` prints `content · docs 30`; break a link in a page, build again, and the build stops at that file and line. View the source of a page: the headings carry their ids and anchors, the code its `hljs-` classes.
+
+## A Markdown blog from Next.js
+
+A blog of Markdown files in Next.js - `content/blog/{locale}/{slug}.md`, frontmatter read with `gray-matter`, rendered with `marked` or MDX, next-intl for the languages, `generateStaticParams` for the pages - and the same blog with [`content.ts`](content.md).
+
+**The files stay where they are.** `content/blog/en/hello.md`, `content/blog/it/hello.md`: the folder is the language, and the same file name in two folders is the same post translated - the rule a next-intl blog already follows for its `hreflang`. A folder starting with `_`, `_drafts/`, is left out.
+
+**The frontmatter gets a schema.** What `lib/blog.ts` checked by hand - a title, a description, a date, a topic of a list - is a schema, and a post that fails it stops the build at its line instead of vanishing from the list:
+
+```ts
+// content.ts
+import { defineContent } from "borgo-framework";
+import { z } from "zod";
+
+export const content = defineContent({
+  collections: {
+    blog: {
+      dir: "content/blog",
+      languages: true,
+      url: "/blog/[slug]",
+      // the ids lib/blog.ts gave the headings: #perche, not #perché
+      headingIds: "ascii",
+      schema: z.object({
+        title: z.string(),
+        seoTitle: z.string().optional(),
+        description: z.string(),
+        date: z.iso.date(),
+        updated: z.iso.date().optional(),
+        tags: z.array(z.string()).default([]),
+        topic: z.enum(["frontend-architecture", "security", "regulation"]),
+      }),
+      sort: (a, b) => b.data.date.localeCompare(a.data.date),
+    },
+  },
+});
+```
+
+```ts no-check
+// content.ts, below: the entries' data, typed for every loader
+declare module "borgo-framework" {
+  interface ContentCollections extends CollectionsOf<typeof content> {}
+}
+```
+
+**The pages read the collection.** `generateStaticParams` and `getPost(locale, slug)` become a loader; the page lives under `pages/[lang]/`, and [`i18n.ts`](i18n.md) translates its address - `"/blog/[slug]": { it: "/diario/[slug]" }` - for the links between posts too:
+
+```tsx no-check
+// pages/[lang]/blog/[slug].tsx
+import { content, notFound, type Head, type LoaderContext } from "borgo-framework";
+
+export async function loader({ params, lang }: LoaderContext<"/[lang]/blog/[slug]">) {
+  const post = content.getEntry("blog", params.slug, { lang });
+  if (!post) return notFound();
+  const related = content.getCollection("blog", { lang }).filter((p) => p.slug !== post.slug && p.data.topic === post.data.topic).slice(0, 3);
+  return { post: { title: post.title, date: post.data.date, html: post.html, toc: post.toc, minutes: post.minutes }, related: related.map((p) => ({ url: p.url!, title: p.title })) };
+}
+```
+
+| Next.js | here |
+| --- | --- |
+| `gray-matter`, and a check of each field in `lib/blog.ts` | `schema`, any Standard Schema: zod, valibot, arktype |
+| `marked` with a renderer for heading ids and code figures | the build's renderer: `headingIds: "ascii"` for the ids a `slugify` that strips accents gave (`normalize("NFKD")`, every other run a `-`, a second heading `-2`), `toc`, `ts title="app.ts"` as a `<figure class="code">` with its caption |
+| `readingMinutes` from a word count | `minutes` |
+| `getPostLocales(slug)` for `hreflang` | `alternates`, and `content.sitemap("blog")`, which lists each post in the languages it is written in |
+| `app/[locale]/blog/rss.xml/route.ts` | one feed in `feeds.ts`: `items: ({ lang }) => content.feed("blog", { lang, origin: "https://example.com" })` |
+| `generateStaticParams` | `prerenderPaths` for `borgo export`, from `content.getCollection("blog", { lang })`; under `borgo start`, a `revalidate` |
+| `next/image` for a post's picture | `![](./picture.jpg)` beside the Markdown, made by the image build |
+| MDX's components inside the prose | not in Markdown: the page renders `html` and puts its components beside it |
+| the `mtime` cache of parsed posts | nothing to cache: the build renders each post once |
+
+**Check it.** `borgo build` prints `content · blog 44`. Open a post in each language: with `headingIds: "ascii"` its `<h2 id>` and `<h3 id>` are the ones the Next.js site wrote, so a link to a section from a search result or another site still lands; leave it out and the ids are GitHub's, `#perché` where the old site had `#perche`. A `####` heading has an id too, which the old site gave none, numbered apart so it moves none of theirs. The translation is in `alternates`.

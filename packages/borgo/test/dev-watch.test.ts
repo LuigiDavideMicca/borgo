@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,6 +8,7 @@ import {
   applyEnvFiles,
   createChangeBatcher,
   createContentDedup,
+  createRebuildQueue,
   envFileOwnership,
   gitignoredMatcher,
   ignored,
@@ -84,6 +85,115 @@ describe("createChangeBatcher", () => {
   });
 });
 
+// Found on windows, traced in e2e/fastrefresh: a save of ping.go 400 ms after
+// another. Each queued a whole rebuild of its own; the one already running
+// compiled what was on disk by then, the second save's bytes, and the one
+// that waited compiled them again. From there every rebuild ran one save
+// late, and the page saved after the last of them waited 12 s behind an
+// "api binary unchanged" for a reload the test gives 20 s
+describe("createRebuildQueue", () => {
+  type Run = { side: string; files: string[]; signal: AbortSignal; finish: () => void };
+  const harness = () => {
+    const runs: Run[] = [];
+    const push = createRebuildQueue(
+      (side, files, signal) => new Promise<void>((resolve) => runs.push({ side, files, signal, finish: resolve })),
+    );
+    return { runs, push };
+  };
+
+  test("one rebuild at a time, in the order the saves came", async () => {
+    const { runs, push } = harness();
+    push("api", ["main.go"]);
+    push("app", ["pages/index.tsx"]);
+    await sleep(5);
+    expect(runs.map((r) => r.side)).toEqual(["api"]);
+    runs[0].finish();
+    await sleep(5);
+    expect(runs.map((r) => r.side)).toEqual(["api", "app"]);
+    expect(runs[1].files).toEqual(["pages/index.tsx"]);
+  });
+
+  test("a save of the side being rebuilt tells that rebuild it is building what is no longer on disk", async () => {
+    const { runs, push } = harness();
+    push("api", ["api/ping.go"]);
+    await sleep(5);
+    expect(runs[0].signal.aborted).toBe(false);
+    push("api", ["api/users.go"]);
+    expect(runs[0].signal.aborted).toBe(true);
+    // the one that replaces it starts when the first has let go, and builds for both saves
+    expect(runs).toHaveLength(1);
+    runs[0].finish();
+    await sleep(5);
+    expect(runs).toHaveLength(2);
+    expect(runs[1].files).toEqual(["api/ping.go", "api/users.go"]);
+    expect(runs[1].signal.aborted).toBe(false);
+  });
+
+  test("three saves during one slow build are two rebuilds, not four, and a page saved after them waits for one", async () => {
+    const { runs, push } = harness();
+    push("api", ["api/ping.go"]);
+    await sleep(5);
+    push("api", ["api/ping.go"]);
+    push("api", ["api/ping.go"]);
+    push("api", ["api/ping.go"]);
+    push("app", ["pages/_layout.tsx"]);
+    runs[0].finish();
+    await sleep(5);
+    expect(runs.map((r) => r.side)).toEqual(["api", "api"]);
+    expect(runs[1].files).toEqual(["api/ping.go"]);
+    runs[1].finish();
+    await sleep(5);
+    expect(runs.map((r) => r.side)).toEqual(["api", "api", "app"]);
+    expect(runs[2].signal.aborted).toBe(false);
+  });
+
+  test("a save of another side leaves the running rebuild alone", async () => {
+    const { runs, push } = harness();
+    push("api", ["main.go"]);
+    await sleep(5);
+    push("app", ["pages/index.tsx"]);
+    push("css", ["style.scss"]);
+    expect(runs[0].signal.aborted).toBe(false);
+  });
+
+  test("a save of a side that waits joins the rebuild that waits, with its files", async () => {
+    const { runs, push } = harness();
+    push("api", ["main.go"]);
+    await sleep(5);
+    push("app", ["pages/index.tsx"]);
+    push("app", ["pages/about.tsx"]);
+    push("app", ["pages/index.tsx"]);
+    runs[0].finish();
+    await sleep(5);
+    expect(runs).toHaveLength(2);
+    expect(runs[1].files).toEqual(["pages/index.tsx", "pages/about.tsx"]);
+    runs[1].finish();
+    await sleep(5);
+    expect(runs).toHaveLength(2);
+  });
+
+  test("a rebuild that throws is reported, and the next one still runs", async () => {
+    const seen: string[] = [];
+    const reported: unknown[] = [];
+    const push = createRebuildQueue(
+      async (side) => {
+        seen.push(side);
+        if (side === "api") throw new Error("boom");
+      },
+      (error) => reported.push(error),
+    );
+    push("api", ["main.go"]);
+    push("app", ["pages/index.tsx"]);
+    await sleep(10);
+    expect(seen).toEqual(["api", "app"]);
+    expect(reported).toHaveLength(1);
+    // and the queue is not left thinking the failed one still runs
+    push("api", ["main.go"]);
+    await sleep(10);
+    expect(seen).toEqual(["api", "app", "api"]);
+  });
+});
+
 // "kill it and save again" must be actionable: that save writes identical bytes
 describe("createContentDedup", () => {
   const withFile = (fn: (file: string, write: (text: string) => void) => void) => {
@@ -150,6 +260,78 @@ describe("createContentDedup", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  // windows reports a "change" for a file the build only read, when the read
+  // moved a stale last-access time. Traced in e2e/fastrefresh: one save of
+  // pages/refresh.tsx, then "i18n.ts changed", "feeds.ts, fonts.ts, ...
+  // changed" and four more, each a restart of the render service
+  describe("an event for a file that was only read", () => {
+    const SINCE = 1_000_000;
+    const at = (mtimeMs: number, ctimeMs = mtimeMs) => () => ({ mtimeMs, ctimeMs });
+
+    test("the first event for a file not written since the session began is not a change", () => {
+      const dedup = createContentDedup(() => Buffer.from("source"), { since: SINCE, times: at(SINCE - 5_000) });
+      expect(dedup.isUnchanged("i18n.ts")).toBe(true);
+      expect(dedup.isUnchanged("i18n.ts")).toBe(true);
+    });
+
+    test("a save made after one is a change: the read left its hash to compare with", () => {
+      let text = "before";
+      let times = at(SINCE - 5_000);
+      const dedup = createContentDedup(() => Buffer.from(text), { since: SINCE, times: () => times() });
+      expect(dedup.isUnchanged("i18n.ts")).toBe(true);
+      text = "after";
+      times = at(SINCE + 60_000);
+      expect(dedup.isUnchanged("i18n.ts")).toBe(false);
+    });
+
+    test("the first event for a file written since the session began is a change", () => {
+      const dedup = createContentDedup(() => Buffer.from("source"), { since: SINCE, times: at(SINCE + 1) });
+      expect(dedup.isUnchanged("pages/index.tsx")).toBe(false);
+    });
+
+    test("a file put back with its old modification time is a change: its ctime says it was replaced", () => {
+      const dedup = createContentDedup(() => Buffer.from("restored"), { since: SINCE, times: at(SINCE - 86_400_000, SINCE + 1) });
+      expect(dedup.isUnchanged("pages/index.tsx")).toBe(false);
+    });
+
+    test("after forget(), the identical save the user is told to make still rebuilds", () => {
+      let times = at(SINCE - 5_000);
+      const dedup = createContentDedup(() => Buffer.from("same bytes"), { since: SINCE, times: () => times() });
+      expect(dedup.isUnchanged("main.go")).toBe(true);
+      dedup.forget();
+      times = at(SINCE + 60_000);
+      expect(dedup.isUnchanged("main.go")).toBe(false);
+    });
+
+    test("a file whose times cannot be read is a change, as one with no session start is", () => {
+      const unreadable = createContentDedup(() => Buffer.from("source"), {
+        since: SINCE,
+        times: () => {
+          throw new Error("ENOENT");
+        },
+      });
+      expect(unreadable.isUnchanged("a.ts")).toBe(false);
+      expect(createContentDedup(() => Buffer.from("source"), { times: at(0) }).isUnchanged("a.ts")).toBe(false);
+    });
+
+    test("on a real disk: a file from before the session, read, is not a change; saved, it is", () => {
+      const dir = mkdtempSync(join(tmpdir(), "borgo-dedup-"));
+      try {
+        const file = join(dir, "feeds.ts");
+        writeFileSync(file, "export default {};");
+        const made = statSync(file);
+        const since = Math.max(made.mtimeMs, made.ctimeMs) + 1;
+        const dedup = createContentDedup(readFileSync, { since, times: statSync });
+        expect(dedup.isUnchanged(file)).toBe(true);
+        writeFileSync(file, "export default { changed: true };");
+        utimesSync(file, new Date(since + 5_000), new Date(since + 5_000));
+        expect(dedup.isUnchanged(file)).toBe(false);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
   });
 });
 
@@ -268,6 +450,13 @@ test("a changed file asks for the rebuild of the side that embeds it", () => {
   expect(watchedSide("images/hero.jpg")).toBe("app");
   expect(watchedSide("images\\trips\\boat.WEBP")).toBe("app");
   expect(watchedSide("pages/photo.jpg")).toBe(null);
+  // the Markdown of content.ts's folders and the images beside it, and nothing outside them
+  expect(watchedSide("content/blog/en/hello.md", ["content/blog"])).toBe("app");
+  expect(watchedSide("content\\blog\\boat.jpg", ["content/blog"])).toBe("app");
+  expect(watchedSide("../docs/start.md", ["../docs"])).toBe("app");
+  expect(watchedSide("README.md", ["content/blog"])).toBe(null);
+  expect(watchedSide("content/blogs/x.md", ["content/blog"])).toBe(null);
+  expect(watchedSide("content/blog/x.md")).toBe(null);
   expect(watchedSide("index.html")).toBe("app");
   // fonts.ts reads them at build, and the render service builds at boot
   expect(watchedSide("fonts/inter-400.woff2")).toBe("app");
@@ -282,6 +471,20 @@ test("a changed file asks for the rebuild of the side that embeds it", () => {
   expect(watchedSide("messages" + String.fromCharCode(92) + "it.json")).toBe("app");
   expect(watchedSide("data/it.json")).toBeNull();
   expect(watchedSide("messages/deep/it.json")).toBeNull();
+  // client/'s entries: every file of the folder, whatever a plugin compiles,
+  // and a component of vue, svelte or jsx wherever it sits - not any .js
+  expect(watchedSide("client/widgets.ts")).toBe("app");
+  // a stylesheet an entry imports is bundled with it: the css swap would
+  // compile style.scss and leave it as it was
+  expect(watchedSide("client/look.css")).toBe("app");
+  expect(watchedSide("components/card.css")).toBe("css");
+  expect(watchedSide("client/data/strings.txt")).toBe("app");
+  expect(watchedSide("client" + String.fromCharCode(92) + "legacy.mjs")).toBe("app");
+  expect(watchedSide("client.config.ts")).toBe("app");
+  expect(watchedSide("components/Counter.svelte")).toBe("app");
+  expect(watchedSide("components/Greeting.vue")).toBe("app");
+  expect(watchedSide("components/Counter.jsx")).toBe("app");
+  expect(watchedSide("scripts/generated.js")).toBeNull();
 });
 
 // what the build writes itself never rebuilds anything: env/env.gen.go is

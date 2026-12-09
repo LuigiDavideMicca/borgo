@@ -10,6 +10,8 @@
 // change, or vanish, in any release.
 import type { ComponentType, Context, ReactNode } from "react";
 import type { I18nPayload } from "./i18n";
+import type { Site } from "./sites";
+import { colorScheme, isTheme, themeFromCookie, type Theme } from "./theme";
 import { registerFragment } from "./messages";
 import type {
   createContext as CreateContext,
@@ -44,11 +46,19 @@ export type CsrfReact = {
 // context: the token. read: told when a <CsrfField /> reads it, so the
 // server knows a document has a use for the cookie; null in the browser
 // i18n: the page's language, its messages and its alternates, for useT and useLanguage
+// island: told when an <Island> renders, so the server knows a page that
+// ships no bundle needs the islands entry; null in the browser
+// theme: the theme the document is painted in, in an app with theme.ts, for
+// useTheme on the server; the browser reads it off <html>
+// site: the site of sites.ts the page is served for, for useSite
 let runtime: {
   react: CsrfReact;
   context: Context<string>;
   read: Context<(() => void) | null>;
   i18n: Context<I18nPayload | null>;
+  island: Context<(() => void) | null>;
+  theme: Context<Theme | null>;
+  site: Context<Site | null>;
 } | null = null;
 
 // react is injected (like islands) so this package never bundles its own copy
@@ -61,6 +71,9 @@ export function registerCsrf(react: CsrfReact | null) {
         context: react.createContext(""),
         read: react.createContext<(() => void) | null>(null),
         i18n: react.createContext<I18nPayload | null>(null),
+        island: react.createContext<(() => void) | null>(null),
+        theme: react.createContext<Theme | null>(null),
+        site: react.createContext<Site | null>(null),
       }
     : null;
   registerFragment(react?.Fragment ?? null);
@@ -82,6 +95,51 @@ export function withCsrf(element: ReactNode, token: string, onRead?: () => void)
 export function withI18n(element: ReactNode, payload: I18nPayload | null) {
   if (!runtime || !payload) return element;
   return runtime.react.createElement(runtime.i18n.Provider, { value: payload }, element);
+}
+
+// the site the page is served for, for what renders under it; null outside an app with sites.ts
+export function withSite(element: ReactNode, site: Site | null) {
+  if (!runtime || !site) return element;
+  return runtime.react.createElement(runtime.site.Provider, { value: site }, element);
+}
+
+// The theme a static export's document was rendered in, once the visitor's
+// choice has repainted it: what hydration must read, since the markup says it.
+// undefined on a served page, where the render read the cookie and the two agree
+let renderedTheme: Theme | undefined;
+export const renderedThemeOf = (): Theme | undefined => renderedTheme;
+
+// An exported page is rendered without a cookie, in the app's default, and a
+// static host reads no cookie: the choice setTheme kept for the pages after
+// it was never read again. Called before hydration, on an exported page only -
+// a served one was rendered from the cookie. It paints <html> at once, and
+// keeps the rendered word for hydration, which then moves to the choice
+// without a mismatch. A page without theme.ts has no data-theme, and is left
+export function adoptChosenTheme(): void {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  const said = root.getAttribute("data-theme");
+  if (!isTheme(said)) return;
+  const chosen = themeFromCookie(document.cookie, said);
+  if (chosen === said) return;
+  renderedTheme = said;
+  root.setAttribute("data-theme", chosen);
+  root.style.colorScheme = colorScheme(chosen);
+}
+
+// the theme of the document for what renders under it; null outside an app with theme.ts
+export function withTheme(element: ReactNode, theme: Theme | null) {
+  if (!runtime || !theme) return element;
+  return runtime.react.createElement(runtime.theme.Provider, { value: theme }, element);
+}
+
+// told of every <Island> that renders under element. What the render
+// actually drew decides whether a page that ships no bundle gets the islands
+// entry: an island inside a component, a component of a component or a
+// layout is found where reading the page's own source could not find it
+export function withIslandWatch(element: ReactNode, onIsland: () => void) {
+  if (!runtime) return element;
+  return runtime.react.createElement(runtime.island.Provider, { value: onIsland }, element);
 }
 
 // The double-submit cookie's name. Not on the root entry: borgo owns two
@@ -161,3 +219,79 @@ export function islandRegistry() {
 
 // what the generated .borgo/go.ts calls for each //borgo:export function
 export { callExport } from "./go-call";
+
+// images.ts's runtime widths and formats, for an <Image> of a picture named
+// at run time: registered by the server at boot and by the generated client
+// entries, from the one value the build wrote, so both sides write the same
+// srcset. null where runtime images are off
+export type ImageRuntime = { widths: readonly number[]; formats: readonly ("avif" | "webp")[] };
+const IMAGE_RUNTIME = Symbol.for("borgo.imageRuntime");
+type ImageRuntimeHolder = { [IMAGE_RUNTIME]?: ImageRuntime | null };
+
+export function registerImageRuntime(value: unknown): void {
+  const v = value as { widths?: unknown; formats?: unknown } | null;
+  const ok =
+    !!v &&
+    Array.isArray(v.widths) &&
+    v.widths.length > 0 &&
+    v.widths.every((w) => Number.isInteger(w) && w >= 16 && w <= 4096) &&
+    Array.isArray(v.formats) &&
+    v.formats.every((f) => f === "avif" || f === "webp");
+  (globalThis as ImageRuntimeHolder)[IMAGE_RUNTIME] = ok ? { widths: [...(v!.widths as number[])], formats: [...(v!.formats as ("avif" | "webp")[])] } : null;
+}
+
+export function imageRuntime(): ImageRuntime | null {
+  return (globalThis as ImageRuntimeHolder)[IMAGE_RUNTIME] ?? null;
+}
+
+// the form action in flight, for useActionPending: set by the runtime while
+// an enhanced form's post is on its way, and never on the server, where
+// nothing is pending
+export type ActionPendingState = {
+  pending: boolean;
+  // the named action, "default" for a form without one; null when idle
+  action: string | null;
+  // what the form sent; null when idle
+  formData: FormData | null;
+  // the form being sent; null when idle
+  form: HTMLFormElement | null;
+};
+export const IDLE_ACTION: ActionPendingState = Object.freeze({ pending: false, action: null, formData: null, form: null });
+const PENDING = Symbol.for("borgo.actionPending");
+type PendingHolder = { [PENDING]?: { state: ActionPendingState; listeners: Set<() => void> } };
+
+function pendingStore() {
+  const holder = globalThis as PendingHolder;
+  return (holder[PENDING] ??= { state: IDLE_ACTION, listeners: new Set() });
+}
+
+export function setActionPending(state: ActionPendingState): void {
+  const store = pendingStore();
+  store.state = state;
+  for (const listener of [...store.listeners]) listener();
+}
+
+export function actionPendingSnapshot(): ActionPendingState {
+  return pendingStore().state;
+}
+
+export function subscribeActionPending(listener: () => void): () => void {
+  const store = pendingStore();
+  store.listeners.add(listener);
+  return () => store.listeners.delete(listener);
+}
+
+// the name a post's address gives its action: "?/delete" is "delete", and an
+// address without one is "default". null for a name no action may have
+export const ACTION_NAME = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
+export function actionNameOf(search: string): string | null {
+  if (!search.startsWith("?/")) return "default";
+  const raw = search.slice(2).split("&")[0]!;
+  let name: string;
+  try {
+    name = decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+  return ACTION_NAME.test(name) ? name : null;
+}

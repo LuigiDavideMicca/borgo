@@ -1,10 +1,10 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { generateManifest, readRedirects } from "../src/build";
+import { generateManifest, readRedirects, readRedirectsFile } from "../src/build";
 import { writeStaticRedirects } from "../src/export";
-import { compileRedirects, defineRedirects, fillTarget, patternsIntersect, staticHostRedirects, type Redirect } from "../src/redirects";
+import { checkTrailingSlash, compileHosts, compileRedirects, defineHosts, defineRedirects, fillTarget, hostMatches, patternsIntersect, slashed, staticHostRedirects, type Redirect } from "../src/redirects";
 
 const r = (from: string, to: string, status: Redirect["status"] = 308, override?: boolean): Redirect => ({
   from,
@@ -339,4 +339,140 @@ describe("borgo export writes _redirects", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+describe("hosts", () => {
+  test("lines and a canonical name, compiled", () => {
+    expect(
+      compileHosts({
+        redirects: [
+          { from: "WWW.Example.com.", to: "https://example.com/", status: 308 },
+          { from: "*.example.dev", to: "https://example.com", status: 301 },
+        ],
+        canonical: { to: "https://Example.com", status: 308 },
+      }),
+    ).toEqual({
+      redirects: [
+        { from: "www.example.com", to: "https://example.com", status: 308 },
+        { from: "*.example.dev", to: "https://example.com", status: 301 },
+      ],
+      canonical: { to: "https://example.com", status: 308 },
+    });
+    expect(defineHosts({})).toEqual({});
+    // without a to, the canonical name is BORGO_ORIGIN, read where the app runs
+    expect(compileHosts({ canonical: { status: 308 } })).toEqual({ redirects: [], canonical: { status: 308 } });
+  });
+
+  const line = (from: unknown, to: unknown = "https://example.com", status: unknown = 308) => ({ redirects: [{ from, to, status }] });
+  test.each([
+    [line("https://www.example.com"), "a host name alone"],
+    [line("www.example.com:8080"), "a host name alone"],
+    [line("www.example.com/x"), "a host name alone"],
+    [line("*"), "as the first label only"],
+    [line("*.com"), "not under a top-level domain"],
+    [line("a.*.example.com"), "as the first label only"],
+    [line("localhost"), "ip address or localhost"],
+    [line("127.0.0.1"), "ip address or localhost"],
+    [line("[::1]"), "a host name alone"],
+    [line("café.example"), "xn-- form"],
+    [line(""), "from is a host name"],
+    [line("www.example.com", "example.com"), "is not an origin"],
+    [line("www.example.com", "ftp://example.com"), "is an http(s) origin"],
+    [line("www.example.com", "https://example.com/new"), "is an origin alone"],
+    [line("www.example.com", "https://example.com?x=1"), "is an origin alone"],
+    [line("www.example.com", "https://user@example.com"), "no user or password"],
+    [line("www.example.com", "https://example.com", 303), "status must be 301, 302, 307 or 308"],
+    [{ redirects: [{ from: "a.example.com", to: "https://b.example.com", status: 308 }, { from: "b.example.com", to: "https://a.example.com", status: 308 }] }, "is sent on by the line for"],
+    [{ redirects: [{ from: "*.example.com", to: "https://www.example.com", status: 308 }] }, "is sent on by the line for *.example.com"],
+    [{ redirects: [{ from: "example.com", to: "https://www.example.com", status: 308 }], canonical: { to: "https://example.com", status: 308 } }, "hosts.canonical: https://example.com is sent on"],
+    [{ redirects: [line("a.example.com").redirects[0], line("A.example.com").redirects[0]] }, "is named twice"],
+    [{ canonical: "https://example.com" }, "hosts.canonical is { to, status }"],
+    [{ hosts: [] }, "hosts is not an option"],
+    [[], "pass { redirects?"],
+  ] as [unknown, string][])("refuses %j", (hosts, why) => {
+    expect(() => compileHosts(hosts)).toThrow(why);
+  });
+
+  test("a wildcard covers the names under a domain, never the domain or a look-alike", () => {
+    expect(hostMatches("*.example.com", "a.example.com")).toBe(true);
+    expect(hostMatches("*.example.com", "a.b.example.com")).toBe(true);
+    expect(hostMatches("*.example.com", "example.com")).toBe(false);
+    expect(hostMatches("*.example.com", "evilexample.com")).toBe(false);
+    expect(hostMatches("www.example.com", "www.example.com")).toBe(true);
+  });
+});
+
+describe("trailingSlash", () => {
+  test("one of two words", () => {
+    expect(checkTrailingSlash("always")).toBe("always");
+    expect(checkTrailingSlash("never")).toBe("never");
+    expect(() => checkTrailingSlash(true)).toThrow('trailingSlash is "never"');
+    expect(() => checkTrailingSlash("Always")).toThrow('trailingSlash is "never"');
+  });
+
+  test("a page's address ends in a slash, a file's and the root keep theirs", () => {
+    expect(slashed("/about", "always")).toBe("/about/");
+    expect(slashed("/about?x=1#y", "always")).toBe("/about/?x=1#y");
+    expect(slashed("https://example.com/it/chi-siamo", "always")).toBe("https://example.com/it/chi-siamo/");
+    expect(slashed("https://example.com/", "always")).toBe("https://example.com/");
+    expect(slashed("/", "always")).toBe("/");
+    expect(slashed("/feed.xml", "always")).toBe("/feed.xml");
+    expect(slashed("/about/", "always")).toBe("/about/");
+    expect(slashed("/about", "never")).toBe("/about");
+    expect(slashed("/about", null)).toBe("/about");
+  });
+});
+
+describe("redirects.ts with hosts and a trailing slash", () => {
+  const cwd = process.cwd();
+  const dir = mkdtempSync(join(tmpdir(), "borgo-hosts-build-"));
+  const src = (name: string) => join(import.meta.dir, "../src", name).replaceAll("\\", "/");
+  const write = (path: string, content: string) => {
+    mkdirSync(join(dir, path, ".."), { recursive: true });
+    writeFileSync(join(dir, path), content);
+  };
+  afterAll(() => {
+    process.chdir(cwd);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("reach the manifest, and the client hears of the slash", async () => {
+    write("pages/index.tsx", "export default function Home() { return null; }");
+    write(
+      "redirects.ts",
+      [
+        `import { defineHosts } from "${src("redirects.ts")}";`,
+        `export const hosts = defineHosts({ redirects: [{ from: "www.example.com", to: "https://example.com", status: 308 }] });`,
+        `export const trailingSlash = "always";`,
+      ].join("\n"),
+    );
+    const read = await readRedirectsFile(dir);
+    expect(read).toEqual({ redirects: null, hosts: { redirects: [{ from: "www.example.com", to: "https://example.com", status: 308 }] }, trailingSlash: "always" });
+    process.chdir(dir);
+    await generateManifest();
+    const manifest = await Bun.file(join(dir, ".borgo/routes.gen.tsx")).text();
+    expect(manifest).toContain(`export const hosts: unknown = {"redirects":[{"from":"www.example.com","to":"https://example.com","status":308}]};`);
+    expect(manifest).toContain(`export const trailingSlash: unknown = "always";`);
+    expect(manifest).not.toContain("export const redirects");
+    expect(await Bun.file(join(dir, ".borgo/client.tsx")).text()).toContain("notFound, flushSync, trailingSlash: true });");
+    // and the go front reads them at boot, before the render service says anything
+    expect(JSON.parse(await Bun.file(join(dir, ".borgo/site.json")).text())).toEqual({
+      hosts: { redirects: [{ from: "www.example.com", to: "https://example.com", status: 308 }] },
+      trailingSlash: "always",
+    });
+  }, 30_000);
+
+  test("a build without them leaves no site file behind", async () => {
+    write("redirects.ts", `export const redirects = [{ from: "/old", to: "/", status: 308 }];`);
+    process.chdir(dir);
+    await generateManifest();
+    expect(existsSync(join(dir, ".borgo/site.json"))).toBe(false);
+  }, 30_000);
+
+  test("a file that exports nothing borgo reads fails the build saying what to export", async () => {
+    write("redirects.ts", "export const trailing = 1;");
+    await expect(readRedirectsFile(dir)).rejects.toThrow("or hosts = defineHosts");
+    write("redirects.ts", `export const trailingSlash = "sometimes";`);
+    await expect(readRedirectsFile(dir)).rejects.toThrow('trailingSlash is "never"');
+  }, 30_000);
 });

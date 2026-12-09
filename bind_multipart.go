@@ -423,9 +423,10 @@ func bindErrorStatus(err error) int {
 		// to read (found by the verifier of phase 5)
 		log.Printf("borgo: storing an upload: %v", err)
 		return http.StatusInternalServerError
-	case errors.As(err, &tooLarge), errors.Is(err, multipart.ErrMessageTooLarge):
+	case errors.As(err, &tooLarge), errors.Is(err, multipart.ErrMessageTooLarge),
+		errors.Is(err, ErrUploadTooLarge), errors.Is(err, errTooManyParts):
 		return http.StatusRequestEntityTooLarge
-	case errors.Is(err, errContentType), errors.Is(err, errMultipartContentType):
+	case errors.Is(err, errContentType), errors.Is(err, errMultipartContentType), errors.Is(err, ErrUploadType):
 		return http.StatusUnsupportedMediaType
 	}
 	return http.StatusBadRequest

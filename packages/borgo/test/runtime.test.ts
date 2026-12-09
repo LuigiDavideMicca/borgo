@@ -64,6 +64,21 @@ describe("devUpdatePlan", () => {
     expect(devUpdatePlan(["pages/about.tsx", "pages/contact.tsx"], "index.tsx")).toBe("skip");
   });
 
+  // a document that loaded client/'s entries: nothing refreshes them, and
+  // anything may be what they import
+  test("a page with client entries reloads on every change", () => {
+    expect(devUpdatePlan(["client/widgets.ts"], "index.tsx", true)).toBe("reload");
+    expect(devUpdatePlan(["lib/format.ts"], "index.tsx", true)).toBe("reload");
+    expect(devUpdatePlan(["pages/about.tsx"], "index.tsx", true)).toBe("reload");
+    expect(devUpdatePlan([], "index.tsx", true)).toBe("skip");
+  });
+
+  test("a page without them is not touched by client/", () => {
+    expect(devUpdatePlan(["client/widgets.ts"], "index.tsx")).toBe("skip");
+    expect(devUpdatePlan(["client.config.ts", "client/components/Counter.svelte"], "index.tsx")).toBe("skip");
+    expect(devUpdatePlan(["client/widgets.ts", "pages/index.tsx"], "index.tsx")).toBe("apply");
+  });
+
   test("a module outside pages/ may be under any page, so it applies", () => {
     expect(devUpdatePlan(["components/Nav.tsx"], "index.tsx")).toBe("apply");
     expect(devUpdatePlan(["lib/use-counter.ts"], "about.tsx")).toBe("apply");

@@ -958,7 +958,8 @@ describe("the example Caddyfile issues from a local CA, not from Let's Encrypt",
 // deploy.md prints every one of these files, and a reader edits the page's
 // version into their server: two copies drift the moment one is fixed
 describe("deploy.md prints what deploy init writes", () => {
-  const page = readFileSync(join(repoRoot, "docs/deploy.md"), "utf8");
+  // a windows checkout has the page in crlf, and the blocks would match nothing
+  const page = readFileSync(join(repoRoot, "docs/deploy.md"), "utf8").replaceAll("\r\n", "\n");
   const blocks = [...page.matchAll(/```(\w+)\n([\s\S]*?)```/g)].map(([, lang, body]) => ({ lang, body }));
   const block = (lang: string, needle: string) => {
     const found = blocks.filter((b) => b.lang === lang && b.body.includes(needle));

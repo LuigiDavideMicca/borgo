@@ -21,10 +21,16 @@ a {
   color: $terracotta;
 }
 
+// On a phone: nothing is wider than the screen. The header and its menu wrap
+// onto as many lines as they need, a form's fields wrap under each other,
+// and a picture or a frame is at most as wide as the column - what
+// borgo check --browser holds every page to at 360, 393 and 430 pixels.
 header {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
+  gap: 0.5rem 1rem;
   padding: 1.25rem 0;
   border-bottom: 1px solid rgba($ink, 0.12);
 
@@ -39,7 +45,8 @@ header {
 
   nav {
     display: flex;
-    gap: 1rem;
+    flex-wrap: wrap;
+    gap: 0.25rem 1rem;
 
     a {
       color: rgba($ink, 0.7);
@@ -75,14 +82,55 @@ header {
 
 main {
   padding: 2rem 0 3rem;
+  // a long word, an address, a token: broken rather than pushed off the screen
+  overflow-wrap: anywhere;
+
+  img,
+  picture,
+  video,
+  iframe {
+    max-width: 100%;
+  }
+
+  img {
+    height: auto;
+  }
+
+  picture {
+    display: block;
+  }
+
+  pre,
+  table {
+    max-width: 100%;
+    overflow-x: auto;
+  }
 
   form {
     display: flex;
+    flex-wrap: wrap;
     gap: 0.5rem;
     margin: 1.25rem 0;
 
+    label {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.25rem 0.5rem;
+      flex: 1 1 100%;
+      min-width: 0;
+    }
+
+    input,
+    select,
+    textarea {
+      box-sizing: border-box;
+      min-width: 0;
+      max-width: 100%;
+    }
+
     input {
-      flex: 1;
+      flex: 1 1 10rem;
       background: #fffdf8;
       border: 1px solid rgba($ink, 0.2);
       border-radius: 8px;

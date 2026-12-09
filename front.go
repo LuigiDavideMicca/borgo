@@ -224,7 +224,7 @@ func requireInternalKey(key string, next http.Handler) http.Handler {
 				r.RemoteAddr = peer
 			}
 		}
-		next.ServeHTTP(w, withStatedCountry(r))
+		next.ServeHTTP(w, withStatedSite(withStatedLanguage(withStatedCountry(r))))
 	})
 }
 
@@ -276,13 +276,32 @@ type frontOptions struct {
 	devCh *devChannel
 	// BORGO_COUNTRY_HEADER and BORGO_GEOIP_DB; nil decides no country
 	country *countryConfig
+	// redirects.ts's hosts and trailing slash, read from the build at boot
+	site bootSite
+	// BORGO_CDN: a shared page says a cache further out may keep it
+	cdn bool
+	// BORGO_ASSET_ORIGIN, "" for the page's own
+	assetOrigin string
+	// the csp is borgo's own policy, not BORGO_CSP's
+	ownCSP bool
+	// BORGO_MIRRORS: the mirrors whose requests are believed, each by its key
+	mirrors []mirrorTarget
+	// BORGO_SERVER_TIMING
+	timing bool
+	// /_image, when images.ts turns runtime images on; nil answers it 404
+	images http.Handler
+	// BORGO_VITALS: the reports of visitors' browsers, answered on /_vitals;
+	// nil leaves the address to the pages
+	vitals *vitalsBook
 }
 
 // front is the public handler: the api and the files in-process, the rest
 // forwarded.
 type front struct {
-	api http.Handler
-	ws  http.Handler
+	// redirects.ts's hosts and trailing slash, as the build wrote them
+	site bootSite
+	api  http.Handler
+	ws   http.Handler
 	// borgo dev's fast-refresh channel, answered on /__borgo/dev; nil in production
 	devCh    *devChannel
 	assets   *assetIndex
@@ -293,12 +312,28 @@ type front struct {
 	// /readyz: the status a load balancer reads, in ready.go
 	ready   http.Handler
 	metrics http.Handler
-	dev     bool
-	csrf    bool
+	// POST /_vitals, in vitals.go; nil when BORGO_VITALS is off
+	vitals http.Handler
+	dev    bool
+	csrf   bool
 	// serveGuarded behind the app's middleware
 	guarded http.Handler
 	// the proxies whose X-Forwarded-Proto is believed, for the cache key
 	trusted []*net.IPNet
+	// api/middleware.go, asked whether it stands in front of a page a cdn
+	// would otherwise keep; nil when the app has none
+	app         *appMiddleware
+	cdn         bool
+	assetOrigin string
+	ownCSP      bool
+	// i18n.ts's rules when it chooses the language per request, else nil
+	languages func() *languageRules
+	// /_image; nil when runtime images are off
+	images http.Handler
+	// the middleware in front of a picture of public/ it guards under the
+	// file's own address, and that address read from a query of /_image
+	guardedImage http.Handler
+	imageSource  func(rawQuery string) string
 }
 
 // inProcess names what the api mux answers on the public port; /healthz
@@ -324,6 +359,8 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// handler reads it (found by the verifier of phase 7)
 	r.Header.Del(peerHeader)
 	r.Header.Del(countryHeader)
+	r.Header.Del(languageHeader)
+	r.Header.Del(siteHeader)
 	if slashAlias(r) {
 		http.Error(w, "an encoded segment that steps up the path is refused", http.StatusBadRequest)
 		return
@@ -364,6 +401,26 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.metrics.ServeHTTP(w, r)
 		return
 	}
+	// hosts of redirects.ts: before anything reads the request, so a name the
+	// site moved away from is answered by this and nothing else
+	if f.serveHost(w, r, cleaned) {
+		return
+	}
+	// sites.ts: the site the request is for, from its Host, once; a name no
+	// site answers under is answered here and goes no further
+	r, ok := f.serveSite(w, r)
+	if !ok {
+		return
+	}
+	// the reports of the vitals script, the front's own like /metrics: no
+	// middleware of the app reads them and no page answers there. After the
+	// site is decided, so a report is filed under the site of its page, and a
+	// name no site answers under is refused as every request of it is
+	if cleaned == vitalsPath && f.vitals != nil {
+		setKind(r, kindVitals)
+		f.vitals.ServeHTTP(w, r)
+		return
+	}
 	switch {
 	case inProcess(cleaned):
 		setKind(r, kindAPI)
@@ -377,10 +434,16 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// and it applying it ALONE is what let one request for an alias turn the
 	// cache off for the real page: see canonical.go. /api is exempt. And it
 	// comes before the app's middleware, whose matcher must see one spelling
-	if !inProcess(cleaned) {
-		if redirectToCanonical(w, r, canonicalPath(r.URL.EscapedPath())) {
+	// /_image is never a page and has one spelling: its picture is in the query
+	if !inProcess(cleaned) && cleaned != imagePath {
+		spelled, slash, status := f.pageSpelling(r, cleaned)
+		if redirectToSpelling(w, r, spelled, status) {
 			setKind(r, kindRedirect)
 			return
+		}
+		// trailingSlash = "always": /about/ is answered, and goes on as /about
+		if slash {
+			withoutTrailingSlash(r)
 		}
 		// this side decides on the decoded path, and the render service
 		// routes the path as written, where %2F stays inside a segment: an
@@ -391,6 +454,29 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if hasEncodedSlash(r.URL.EscapedPath()) {
 			http.Error(w, "an encoded slash in a page path is refused: a param cannot carry a slash, put it in the query", http.StatusBadRequest)
 			return
+		}
+	}
+	// the language, decided when asked for: by the app's middleware with
+	// borgo.Language, by the cache, by the hop that states it (language.go).
+	// Nothing to decide once the table is read and declares no rules, which
+	// is every app whose addresses carry their language: no memo is made
+	if f.languages != nil && (f.policies == nil || f.policies.current.Load() == nil || f.languages() != nil) {
+		r = withLanguage(r, f.languages)
+	}
+	// a picture of public/ at another size: the file is named in the query,
+	// where no Matcher looks and no middleware that decides by path reads.
+	// The middleware judges the file's own address - once, with this
+	// request's method, headers and cookies - whether the Matcher names the
+	// file or /_image, and what it lets through is that visitor's
+	if cleaned == imagePath && f.guardedImage != nil {
+		if source := f.imageSource(r.URL.RawQuery); source != "" {
+			if f.app.covers(source) || f.app.covers(imagePath) {
+				as := r.Clone(context.WithValue(r.Context(), guardedImageKey{}, r))
+				as.URL.Path, as.URL.RawPath, as.URL.RawQuery = source, "", ""
+				as.RequestURI = source
+				f.guardedImage.ServeHTTP(w, as)
+				return
+			}
 		}
 	}
 	f.guarded.ServeHTTP(w, r)
@@ -434,6 +520,9 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if inProcess(cleaned) {
+		if timing := timingOf(r); timing != nil {
+			timing.apiStarted.Store(time.Now().UnixNano())
+		}
 		f.api.ServeHTTP(w, r)
 		// the mux wrote the pattern it matched onto the request; a miss
 		// is counted under the prefix, as the old front counted everything
@@ -443,6 +532,25 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 			setRouteLabel(r, "/api/*")
 		}
 		return
+	}
+	// a picture of the app at another size, behind the app's middleware like
+	// every file of public/: a site that middleware keeps private keeps its
+	// pictures private too
+	if cleaned == imagePath {
+		setRouteLabel(r, imagePath)
+		if f.images == nil {
+			http.NotFound(w, r)
+			return
+		}
+		f.images.ServeHTTP(w, r)
+		return
+	}
+	// a page request reads the table below in any case: a name hosts moves,
+	// asked for before anything had read it, is answered here once it has
+	if f.policies != nil && !f.site.known && pageLike(cleaned) && f.loadedTable() == nil {
+		if _, ok := f.policies.routes(); ok && f.serveHost(w, r, cleaned) {
+			return
+		}
 	}
 	// one reading of the route table and one match of the path for the
 	// request, where there were three of each: taken by routeOwns when it
@@ -481,7 +589,7 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 	// a page that declared itself shareable: answered from the cache when
 	// it can be; bypass means this visitor gets their own render, marked
 	if f.isr != nil {
-		if policy := route.policy; route.found && policy != nil {
+		if policy := sitePolicy(r, route.policy); route.found && policy != nil {
 			// a session whose csrf cookie has ended with the browser
 			// session: a shared copy mints no token, and the page's next
 			// form post to /api would be refused. Its own render mints one,
@@ -496,6 +604,21 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 				r = markBypass(r)
 			} else {
 				r = withScheme(r, f.trusted)
+				// whether a cache further out may keep what the cache
+				// answers: never where the app's middleware stands in front,
+				// since that cache would answer without running it. Nor
+				// the loader data of a client navigation, which the cache
+				// here shares too: a cdn that leaves the query out of its
+				// key - Bunny's default - would answer a visit with json
+				// A mirror (mirror_link.go) is such a cache, told by the same
+				// decision whether BORGO_CDN is on or not
+				if (f.cdn || fromMirror(r) != nil) && !r.URL.Query().Has("__borgo") {
+					reaches := purgeReaches
+					if fromMirror(r) != nil {
+						reaches = func(tagged bool) bool { return mirrorPurgeReaches(f.cdn, tagged) }
+					}
+					r = withEdge(r, edgeFor(policy, f.app != nil && f.app.covers(cleaned), languageVariesOnCookie(r), f.assetOrigin, f.ownCSP, reaches))
+				}
 				switch f.isr.handle(w, r, policy) {
 				case isrServed:
 					return
@@ -510,7 +633,14 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// where i18n.ts chooses the language per request, every page answered
+	// says so - not only a cached one - or a cache further out that honours
+	// Vary would hand one visitor's language to the next
+	if language := Language(r); language != "" {
+		sayLanguage(w.Header(), language, languageVariesOnCookie(r))
+	}
 	f.proxy.ServeHTTP(w, r)
+	traceOf(r).hopDone()
 }
 
 // newFrontHandler builds the public handler. api is the mounted route mux,
@@ -536,7 +666,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 		forwardFacts(in, out, opts.trusted)
 	}, timeout)
 	// the policy table also names pages for the counters, cache or no cache
-	policies := &policySource{fetch: rc.policies}
+	policies := &policySource{fetch: rc.policies, fetchSite: rc.lastSite}
 	// and it is told the boot stamp of every shared render too, not only of
 	// what the proxy carried: a render service restarted under a live front
 	// answers cached traffic without the proxy ever seeing a response
@@ -551,6 +681,9 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 		metricsEndpoint = metricsHandler(opts.metrics, opts.trusted)
 	}
 
+	// the front the proxy answers for, set below: the spelling of a redirect
+	// a loader or middleware.ts returned is its route table's
+	var self *front
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(renderer)
@@ -581,8 +714,23 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			if country := Country(pr.In); country != "" {
 				pr.Out.Header.Set(countryHeader, country)
 			}
+			// the language the front decided, the client's own spelling gone
+			pr.Out.Header.Del(languageHeader)
+			if language := Language(pr.In); language != "" {
+				pr.Out.Header.Set(languageHeader, language)
+			}
+			// the site of sites.ts the front decided, the client's own spelling gone
+			pr.Out.Header.Del(siteHeader)
+			if id := Site(pr.In); id != "" {
+				pr.Out.Header.Set(siteHeader, id)
+			}
 			if data, ok := sessionData(pr.In); ok {
 				pr.Out.Header.Set(sessionHeader, base64.RawURLEncoding.EncodeToString(data))
+			}
+			// the hop is a span of the trace, and the render service's api
+			// calls are its children
+			if t := traceOf(pr.In); t != nil {
+				t.toRender(pr.Out.Header, timingOf(pr.In))
 			}
 			// the same for the middleware's forwarded values: a client's own
 			// spelling is a forged decision, deleted before ours is set
@@ -598,6 +746,8 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			res.Header.Del(sessionHeader)
 			res.Header.Del(localsHeader)
 			res.Header.Del(countryHeader)
+			res.Header.Del(languageHeader)
+			res.Header.Del(siteHeader)
 			// a proxied event stream ends with the server, like borgo.SSE's
 			// own: Shutdown waits for every active request, and this one is a
 			// ReverseProxy copy loop no latch reached, so with
@@ -615,6 +765,9 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			// - by authorship, on the whole port, with no exceptions left
 			if res.StatusCode == http.StatusSwitchingProtocols {
 				opts.security.apply(res.Header)
+			}
+			if self != nil && res.StatusCode >= 300 && res.StatusCode < 400 {
+				self.slashLocation(res.Header)
 			}
 			// the stamp says which boot of the render service answered: a new
 			// one may declare new pages, and the policy table is asked again
@@ -635,9 +788,15 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			if res.Request != nil && isBypass(res.Request) {
 				res.Header.Set(cacheStateHeader, "bypass")
 			}
+			if res.Request != nil {
+				if t := traceOf(res.Request); t != nil {
+					t.rendered(res.StatusCode, timingOf(res.Request))
+				}
+			}
 			return nil
 		},
-		Transport: transport,
+		// a head the render service would not read is refused here: render_head.go
+		Transport: headLimited{transport},
 		// the buffer a response body is copied through: without a pool
 		// ReverseProxy makes one of 32 KiB for every proxied response
 		BufferPool: proxyCopyBuffers,
@@ -649,10 +808,49 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 		FlushInterval: -1,
 		ErrorHandler:  renderUnavailable,
 	}
-	f := &front{api: api, ws: opts.ws, devCh: opts.devCh, assets: opts.assets, isr: opts.isr, policies: policies, proxy: proxy, health: health, ready: readyz(probe.reachability), metrics: metricsEndpoint, dev: opts.dev, csrf: opts.csrf, trusted: opts.trusted}
+	f := &front{api: api, ws: opts.ws, devCh: opts.devCh, assets: opts.assets, isr: opts.isr, policies: policies, proxy: proxy, health: health, ready: readyz(probe.reachability), metrics: metricsEndpoint, dev: opts.dev, csrf: opts.csrf, trusted: opts.trusted, app: opts.app, cdn: opts.cdn, assetOrigin: opts.assetOrigin, ownCSP: opts.ownCSP, site: opts.site, images: opts.images}
+	if opts.vitals != nil {
+		// a report is filed under the pattern of the page its path is, the
+		// label the counters of requests use, so the two series join on it:
+		// never the path, which may hold a token
+		f.vitals = vitalsHandler(opts.vitals, opts.trusted, func(r *http.Request, p string) (string, string) {
+			if route := policies.resolve(p); route.found {
+				return route.pattern, Site(r)
+			}
+			return "other", Site(r)
+		})
+	}
+	self = f
 	// api/middleware.go in front of everything the front does not answer
 	// itself; middleware.go says why each position is where it is
 	f.guarded = withAppMiddleware(opts.app, http.HandlerFunc(f.serveGuarded))
+	if opts.app != nil && opts.images != nil {
+		if ri, ok := opts.images.(*runtimeImages); ok {
+			f.imageSource = ri.publicSource
+			// what the middleware lets through is answered as the request
+			// that was made, and to that visitor alone
+			f.guardedImage = recoverMiddleware(opts.app.wrap(http.HandlerFunc(func(w http.ResponseWriter, as *http.Request) {
+				asked, _ := as.Context().Value(guardedImageKey{}).(*http.Request)
+				if asked == nil {
+					http.NotFound(w, as)
+					return
+				}
+				asked = asked.WithContext(as.Context())
+				setRouteLabel(asked, imagePath)
+				ri.ServeHTTP(w, asked)
+			})))
+		}
+	}
+	// read with the route table, which the first page request loads
+	f.languages = func() *languageRules {
+		if rules := rc.languages.load(); rules != nil {
+			return rules
+		}
+		if _, ok := policies.routes(); !ok {
+			return nil
+		}
+		return rc.languages.load()
+	}
 	// every read of the session in one request shares one check: session_check.go
 	h := withSessionOnce(f)
 	// on the whole public port, including the proxy's own refusals: by
@@ -661,11 +859,13 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 	// deadlines on progress, not on the whole exchange: front_deadlines.go
 	// observeRequests is the outermost layer, and collects the spilled
 	// upload files of the port as withFormCleanup does on the others
-	watch := observation{trusted: opts.trusted, accessLog: opts.access, country: opts.country}
+	watch := observation{trusted: opts.trusted, accessLog: opts.access, country: opts.country, timing: opts.timing}
 	if opts.access {
 		watch.names = newPathNames(opts.apiPatterns, policies.current.Load)
 	}
-	return observeRequests(opts.metrics, opts.dev, watch, opts.security.middleware(progressDeadlines(h)))
+	// a mirror's statement about the visitor is read before anything reads
+	// the visitor: the id, the access log, the country
+	return acceptMirrors(opts.mirrors, observeRequests(opts.metrics, opts.dev, watch, opts.security.middleware(progressDeadlines(h))))
 }
 
 // proxyBufferSize is the size ReverseProxy allocates when it has no pool, so
@@ -695,10 +895,24 @@ func (c *copyBuffers) Put(b []byte) {
 	}
 }
 
+// statusClientClosed is what a request whose client left before its answer
+// is recorded with, in the access log and the counters
+const statusClientClosed = 499
+
 // renderUnavailable answers for a render service that did not: the api is
 // still up, so the page says so and asks the browser to come back rather
 // than reading as an outage. A deadline reads as 504, anything else as 503.
 func renderUnavailable(w http.ResponseWriter, r *http.Request, err error) {
+	// the visitor went away first - a closed tab, a crawler's own deadline,
+	// a connection the shutdown grace cut: nothing failed behind the front.
+	// That was logged as the render service not answering and counted a 503,
+	// a line and an error for every abandoned page, which a client could
+	// write into the log at will (found by the 1.4 stability soak). 499 is
+	// the render service's own word for it, and reaches nobody
+	if errors.Is(err, context.Canceled) && r.Context().Err() != nil {
+		w.WriteHeader(statusClientClosed)
+		return
+	}
 	status := http.StatusServiceUnavailable
 	var ne net.Error
 	if errors.As(err, &ne) && ne.Timeout() {
@@ -752,6 +966,11 @@ func withScheme(r *http.Request, trusted []*net.IPNet) *http.Request {
 // the render is told: the key took the first value lowercased while the
 // render was handed the raw header (found by the verifier of hunt 3's fixes)
 func schemeOf(r *http.Request, believed bool) string {
+	// a mirror's statement, past its key (mirror_link.go): the scheme the
+	// visitor reached the mirror with, which is the one the page is for
+	if m := fromMirror(r); m != nil && m.proto != "" {
+		return m.proto
+	}
 	scheme := "http"
 	if r.TLS != nil {
 		scheme = "https"
@@ -769,6 +988,9 @@ func schemeOf(r *http.Request, believed bool) string {
 func requestScheme(r *http.Request) string {
 	if s, ok := r.Context().Value(schemeKey{}).(string); ok {
 		return s
+	}
+	if m := fromMirror(r); m != nil && m.proto != "" {
+		return m.proto
 	}
 	if r.TLS != nil {
 		return "https"
@@ -789,4 +1011,8 @@ func forwardFacts(in *http.Request, out http.Header, trusted []*net.IPNet) {
 	out.Set("X-Forwarded-For", chain)
 	out.Set("X-Forwarded-Host", in.Host)
 	out.Set("X-Forwarded-Proto", schemeOf(in, believed))
+	// a shared render is part of the trace of the request that asked for it
+	if parent := Traceparent(in); parent != "" {
+		out.Set(traceparentHeader, parent)
+	}
 }

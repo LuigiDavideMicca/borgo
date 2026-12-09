@@ -1,10 +1,8 @@
 import { useState } from "react";
 import { env } from "@/env";
+import { pageHead } from "@/lib/head";
 
-export const head = {
-  title: "{{name}}",
-  meta: [{ name: "description", content: "react pages server-rendered by bun, api routes in go" }],
-};
+export const head = pageHead("{{name}}", "/", "react pages server-rendered by bun, api routes in go");
 
 // no loader and no action: this page is the same for every visitor, so
 // `bun run export` writes it to dist/site as it is

@@ -561,6 +561,18 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 		return fmt.Errorf("borgo: parent process %d has already exited; not starting", parentPID)
 	}
 	warnParentMismatch(parentPID, os.Getppid())
+	// a mirror of another server's app (mirror.go): no route of this binary
+	// is mounted and no render service is asked for
+	mirrorCfg, err := mirrorConfigFromEnv()
+	if err != nil {
+		return err
+	}
+	if mirrorCfg != nil {
+		if os.Getenv("BORGO_RENDER_URL") != "" {
+			return fmt.Errorf("borgo: %s is set under a render service: a mirror renders nothing and is started with `borgo mirror` (or the binary alone), not `borgo start`", mirrorOfEnv)
+		}
+		return serveMirror(ctx, onShutdown, mirrorCfg, grace, delay, parentPID)
+	}
 	// a render service to be the front of, and this run is that front; none,
 	// and this is an api serving its own port as it always did
 	renderer, err := renderURL()
@@ -572,6 +584,11 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 	}
 	if srv.Addr, err = apiOnlyAddr(port); err != nil {
 		return err
+	}
+	// borgo export's api, on loopback for its loaders alone: the language
+	// rules of a localePrefix "never" app, which no front is here to read
+	if v := os.Getenv("BORGO_EXPORT_I18N"); v != "" && strings.HasPrefix(srv.Addr, "127.0.0.1:") {
+		exportLanguageRules.Store(parseLanguageRules([]byte(v)))
 	}
 	// bound here, not in ListenAndServe: a port in use is a refusal like the
 	// others, with the registry untouched and no banner printed
@@ -628,7 +645,17 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 		return err
 	}
 	countrySettings.Store(country)
-	watch := observation{trusted: processTrust(), accessLog: accessLog, country: country}
+	devAPI, _ := strconv.ParseBool(os.Getenv("BORGO_DEV"))
+	timing, err := serverTimingEnabled(devAPI)
+	if err != nil {
+		return err
+	}
+	stopTracing, err := startTracing()
+	if err != nil {
+		return err
+	}
+	defer stopTracing()
+	watch := observation{trusted: processTrust(), accessLog: accessLog, country: country, timing: timing}
 	if accessLog {
 		watch.names = newPathNames(patterns, nil)
 	}
@@ -636,6 +663,13 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 	// armed before anything can connect, dropped however this run ends
 	defer armStreamShutdown(srv)()
 	printStartup(patterns, port)
+	// the jobs of borgo.Cron, once the port is bound: a run that refused
+	// to start ran none of them
+	if err := startCrons(); err != nil {
+		ln.Close()
+		return err
+	}
+	defer servingEnded()
 
 	parentExited, stopWatchingParent := watchParent(parentPID)
 	defer stopWatchingParent()
@@ -735,6 +769,61 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	app := registeredMiddleware()
 	dev, _ := strconv.ParseBool(os.Getenv("BORGO_DEV"))
 	outputs := readBuildOutputs(inventoryFile)
+	// redirects.ts's hosts and trailing slash, from the first request on
+	site, err := siteFromBuild(siteFile)
+	if err != nil {
+		return err
+	}
+	// a cdn in front: read in dev too, so a refusal is the same in both;
+	// applied in production alone, where the assets carry hashed names and
+	// pages are cached at all
+	assetOrigin, err := assetOriginFromEnv()
+	if err != nil {
+		return err
+	}
+	cdn, err := cdnFromEnv()
+	if err != nil {
+		return err
+	}
+	purges, err := purgeConfigFromEnv()
+	if err != nil {
+		return err
+	}
+	// the mirrors this origin believes, each by its own key: the purge
+	// config read the same list, and refused it already if it was wrong
+	var mirrors []mirrorTarget
+	if purges != nil {
+		mirrors = purges.mirrors
+	}
+	if dev {
+		assetOrigin, cdn, purges = "", false, nil
+	}
+	security.useAssetOrigin(assetOrigin)
+	if security != nil {
+		security.cdn = cdn
+	}
+	assets := newAssetIndexLogged(outputs, dev)
+	assets.crossOrigin = assetOrigin != ""
+	// /_image, when images.ts turns it on: refused here, before a port is
+	// served, when a format it lists has no encoder in this binary
+	images, err := newRuntimeImages(imagesFile, assets.serves, cdn, imageCacheDirFromEnv())
+	if err != nil {
+		return err
+	}
+	var imagesHandler http.Handler
+	if images != nil {
+		imagesHandler = images
+		liveImages.Store(images)
+		defer liveImages.Store(nil)
+	}
+	if !dev {
+		defer startPurges(ctx, purges)()
+		// once, at boot: an invalidation that does not reach the cdn would
+		// otherwise be a page that stays old there with nothing said
+		if gaps := purgeGaps(purges, registeredPurgeHook() != nil); cdn && gaps != "" {
+			log.Print("borgo: BORGO_CDN: " + gaps)
+		}
+	}
 	// the page cache, production only like the asset index: dev rebuilds
 	// under stable names and a cached page would fight the reload
 	var pages *isr
@@ -759,9 +848,28 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 		return err
 	}
 	countrySettings.Store(country)
+	timing, err := serverTimingEnabled(dev)
+	if err != nil {
+		return err
+	}
+	stopTracing, err := startTracing()
+	if err != nil {
+		return err
+	}
+	defer stopTracing()
 	var counters *metrics
 	if metricsOn {
 		counters = newMetrics(startTime)
+	}
+	// on only with the counters on, which vitalsEnabled holds it to
+	vitalsOn, err := vitalsEnabled()
+	if err != nil {
+		return err
+	}
+	var vitals *vitalsBook
+	if vitalsOn && counters != nil {
+		vitals = newVitalsBook()
+		counters.vitals = vitals
 	}
 	relay, err := mountRelay(security)
 	if err != nil {
@@ -780,7 +888,7 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 		security:    security,
 		maxBody:     maxBody,
 		trusted:     trusted,
-		assets:      newAssetIndexLogged(outputs, dev),
+		assets:      assets,
 		isr:         pages,
 		metrics:     counters,
 		access:      accessLog,
@@ -790,11 +898,25 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 		ws:          relay,
 		devCh:       devCh,
 		country:     country,
+		cdn:         cdn,
+		assetOrigin: assetOrigin,
+		ownCSP:      security != nil && security.ownCSP,
+		mirrors:     mirrors,
+		site:        site,
+		timing:      timing,
+		images:      imagesHandler,
+		vitals:      vitals,
 	}, renderer, key, renderTimeout)
 	internal.Handler = internalHandler(key, app, api, pokes)
 	defer armStreamShutdown(public)()
 	defer armStreamShutdown(internal)()
 	printFrontStartup(patterns, publicPort, internal.Addr, renderer)
+	if err := startCrons(); err != nil {
+		publicLn.Close()
+		internalLn.Close()
+		return err
+	}
+	defer servingEnded()
 
 	parentExited, stopWatchingParent := watchParent(parentPID)
 	defer stopWatchingParent()
@@ -976,6 +1098,9 @@ func CheckEnv() error {
 	if _, err := accessLogEnabled(); err != nil {
 		return err
 	}
+	if _, err := vitalsEnabled(); err != nil {
+		return err
+	}
 	if _, err := countryFromEnv(nil); err != nil {
 		return err
 	}
@@ -986,6 +1111,12 @@ func CheckEnv() error {
 		return err
 	}
 	if _, err := logFormat(); err != nil {
+		return err
+	}
+	if _, err := serverTimingEnabled(false); err != nil {
+		return err
+	}
+	if _, _, err := otelFromEnv(); err != nil {
 		return err
 	}
 	secret := os.Getenv("SESSION_SECRET")
@@ -1113,8 +1244,13 @@ func apiOnlyHandler(security *securityConfig, maxBody int64, app *appMiddleware,
 	// both shapes - absent (found by the verifier of phase 7)
 	// the headers outside the slash refusal, as on the front: its 400 is an answer of this port too
 	return withFormCleanup(security.middleware(refuseSlashAlias(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if rules := exportLanguageRules.Load(); rules != nil {
+			r = withExportLanguage(r, rules)
+		}
 		r.Header.Del(peerHeader)
 		r.Header.Del(countryHeader)
+		r.Header.Del(languageHeader)
+		r.Header.Del(siteHeader)
 		switch cleaned := path.Clean(r.URL.Path); {
 		case cleaned == "/healthz" || cleaned == "/readyz":
 			setKind(r, kindMonitor)
@@ -1137,14 +1273,40 @@ func internalHandler(key string, app *appMiddleware, api http.Handler, pokes htt
 	inner := withDevPokes(pokes, withSessionOnce(withExports(withAppMiddleware(app, api))))
 	// behind the key the caller is the render service, on this machine: the
 	// id it passes on is the one the front gave the page's request
+	// and the trace it passes on is the page request's, with the hop to it as
+	// the parent of each call: a span of its own, and the call's time counted
+	// toward the render's Server-Timing
 	identified := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		inner.ServeHTTP(w, identify(w, r, loopbackNets))
+		started := time.Now()
+		// believed whatever address the request carries: requireInternalKey
+		// has put the visitor's in RemoteAddr by now, and the id and the
+		// trace are the render service's word, not the visitor's
+		r = identify(w, r, everyPeer)
+		trace := startTrace(r, everyPeer, traceSampler())
+		r = r.WithContext(withTrace(r.Context(), trace, nil))
+		sw := &statusWriter{ResponseWriter: w}
+		inner.ServeHTTP(sw, r)
+		took := time.Since(started)
+		countRenderCall(r, took)
+		if trace.sampled && activeExporter() != nil {
+			status := sw.status
+			if status == 0 {
+				status = http.StatusOK
+			}
+			route, logged := "/api/*", "/api/*"
+			if r.Pattern != "" {
+				route, logged = r.Pattern, loggedPath(r.URL.Path, &routeLabel{pattern: r.Pattern}, nil)
+			}
+			recordSpan(trace, serverSpan(r, trace, route, kindAPI, logged, status, started, started.Add(took), ""))
+		}
 	})
 	return withFormCleanup(requireInternalKey(key, refuseSlashAlias(identified)))
 }
 
-var loopbackNets = func() []*net.IPNet {
-	_, four, _ := net.ParseCIDR("127.0.0.0/8")
-	_, six, _ := net.ParseCIDR("::1/128")
-	return []*net.IPNet{four, six}
+// everyPeer is the trusted list of a listener whose callers have already
+// proved who they are - the internal one, behind the boot's key
+var everyPeer = func() []*net.IPNet {
+	_, v4, _ := net.ParseCIDR("0.0.0.0/0")
+	_, v6, _ := net.ParseCIDR("::/0")
+	return []*net.IPNet{v4, v6}
 }()

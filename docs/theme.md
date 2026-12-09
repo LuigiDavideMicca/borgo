@@ -1,0 +1,152 @@
+# Light and dark: theme.ts
+
+What this covers: a site painted light, dark or as the visitor's system says, chosen by the visitor and right from the first byte - no script in the head, no flash of the wrong colours, with JavaScript off too. `theme.ts`, the `borgo_theme` cookie, `useTheme()` and `<ThemeToggle />`, what a cached page does with them, and the limits. New in 1.4.
+
+## Why it is built in
+
+Every site built on borgo so far wrote this by hand, and most wrote it the usual way: a small script in the `<head>` that reads `localStorage` and sets an attribute on `<html>` before the first paint. It works, and it costs three things. The script blocks the first paint while it runs. It needs a nonce or a hash to pass the [Content-Security-Policy](security.md), or it is a file of `public/` that the browser asks for before it shows anything. And the server never knows the theme, so what it renders - an icon, the state of a toggle - is wrong for half the visitors until the page hydrates.
+
+The other way is to keep the choice in a cookie and read it on the server. The document then leaves already saying which theme it is in, and a page that ships no JavaScript is painted right as well. This is the way borgo builds in.
+
+## The file
+
+```ts
+// theme.ts, at the root of the app
+import { defineTheme } from "borgo-framework";
+
+export const theme = defineTheme({ default: "system" });
+```
+
+With `theme.ts` in place, every document the app renders is told the visitor's theme on its `<html>`:
+
+```html
+<html lang="en" data-theme="dark" style="color-scheme:dark">
+```
+
+- **`data-theme`** is `light`, `dark` or `system`: what the visitor chose, or `default` when they never chose. `default` is `"system"` when absent.
+- **`color-scheme`** is `light`, `dark`, or `light dark` for `system`: what the browser draws its own parts in - form controls, scrollbars, the page behind the content - and what the CSS function `light-dark()` picks from.
+
+The choice lives in one cookie, `borgo_theme`, holding one of the three words, kept for a year, `Path=/` and `SameSite=Lax`, and not `HttpOnly`, since the page writes it too. It is `Secure` when the server sets it under [`SESSION_SECURE`](auth-and-sessions.md), as `borgo_csrf` is, and when the page sets it over https. A value that is none of the three is the default.
+
+## The stylesheet
+
+With `color-scheme` set on `<html>`, `light-dark()` does the work, `system` included - the browser answers it from `prefers-color-scheme`:
+
+```scss
+:root {
+  --paper: light-dark(#fbf6ec, #14161c);
+  --ink: light-dark(#2b2420, #ece6dc);
+}
+
+body {
+  background: var(--paper);
+  color: var(--ink);
+}
+```
+
+A stylesheet that needs more than colours - an image swapped, a shadow taken away - reads the attribute, and the media query for `system`:
+
+```scss
+:root[data-theme="dark"] .hero {
+  background-image: url("/night.svg");
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] .hero {
+    background-image: url("/night.svg");
+  }
+}
+```
+
+The `color-scheme` is written as a `style` attribute, which the default policy allows (`style-src 'self' 'unsafe-inline'`). A policy without `'unsafe-inline'` for styles drops the attribute: the stylesheet then says it itself, `:root[data-theme="dark"] { color-scheme: dark }` and the same for the other two. A `style` the shell's own `<html>` carries is kept, after the one borgo writes, so the app's word wins.
+
+## Changing it
+
+`<ThemeToggle />` is three buttons, Light, Dark and System, the one in use marked `aria-pressed="true"`. It is a form: on a page that ships no JavaScript a button posts it to `/_theme`, which sets the cookie and sends the visitor back to the page they were on, now in that theme. Drawn in an island, or on a page that hydrates, the same buttons repaint the page at once and post nothing:
+
+```tsx
+// islands/ThemeToggle.tsx
+import { ThemeToggle } from "borgo-framework";
+
+export default function Toggle() {
+  return <ThemeToggle labels={{ system: "Auto" }} />;
+}
+```
+
+```tsx no-check
+// pages/_layout.tsx
+<Island name="ThemeToggle" />
+```
+
+Its props, all optional: `labels`, the words on the buttons, English when absent; `label`, the accessible name of the group, `"Theme"`; `className`; and `back`, the path the form sends a visitor without JavaScript back to - the page they posted from, read from its `Referer`, when absent, and `/` when that is unknown or another site's.
+
+For a control of your own, `useTheme()` gives the theme and the setter, in a page and in an island, on the server and in the browser:
+
+```tsx
+import { useTheme } from "borgo-framework";
+
+export function Switch() {
+  const { theme, setTheme } = useTheme();
+  return (
+    <button type="button" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
+      {theme === "dark" ? "Light" : "Dark"}
+    </button>
+  );
+}
+```
+
+`setTheme(theme)` is also exported on its own, for code outside a component. It writes the cookie, sets `data-theme` and `color-scheme` on `<html>`, and every `useTheme()` on the page renders again. On the server `useTheme()` reads the theme the document was rendered in; in the browser it reads `<html>`, which the server wrote, so hydration sees the same word on both sides. In an app without `theme.ts` it throws, saying so.
+
+A loader is told the theme too, as `theme` in its context - `undefined` in an app without `theme.ts`:
+
+```tsx
+import type { LoaderContext } from "borgo-framework";
+
+export async function loader({ theme }: LoaderContext) {
+  return { chart: theme === "dark" ? "/chart-dark.svg" : "/chart-light.svg" };
+}
+
+export default function Page({ chart }: { chart: string }) {
+  return <img src={chart} alt="" />;
+}
+```
+
+Mind `system`: the server cannot know what the visitor's system says, so a loader that picks an image for `system` picks one for both, and the stylesheet chooses.
+
+## The form post
+
+`POST /_theme` is answered by the render service ahead of `middleware.ts` and every page, in an app with `theme.ts` only. It takes a form of `theme` - `light`, `dark` or `system` - and an optional `back`, at most 4 kB, and answers `303` to the page with the cookie set. Refused, with no cookie: a theme that is none of the three (`400`), a bigger body (`413`), a post another site's page made, by the browser's own word (`Sec-Fetch-Site`, or the `Origin` against the host asked: `403`), and any other method (`405`). `back` and the `Referer` are taken only as a path of this site: `//evil.example`, `/\evil.example`, another origin and a control character are no path, and the answer goes to `/`.
+
+**A reserved path.** With `theme.ts`, `/_theme` is borgo's: the build refuses a page that answers there exactly (`pages/_theme/index.tsx` - a file starting with `_` is no page, a folder is), a redirect from it, and a file `public/_theme`. A `[slug]` page steps aside for it, as for a file.
+
+**Not behind `middleware.ts`, on purpose.** The post is answered before `middleware.ts` runs: it sets one of three words in a cookie of the visitor's own and reads nothing of the app, so a page guard has nothing to guard there, and a guard that sent a visitor to `/login` would break the toggle on every public page. `api/middleware.go` still stands in front of it, as in front of every request the front passes to the render service its `Matcher` covers: a rate limit or a block list there reaches it.
+
+It needs no CSRF token. The worst a forged post could do is change a visitor's colours, the browser's word already refuses another site's post, and a token would make every page that draws the toggle unshareable by the page cache - a page holding a `<CsrfField />` is [never cached](pages-and-routing.md#cached-pages).
+
+## Cached pages
+
+A page with `revalidate` is one copy the go front serves to everybody, rendered as nobody: no cookie reaches it. Painted in the default, it would be wrong for every visitor who chose otherwise - the very flash this exists to remove. So in an app with `theme.ts` the front keeps up to three copies of each page, one per theme, and serves each visitor the one their `borgo_theme` cookie names:
+
+- The copy of a visitor without the cookie, or with a value that is none of the three, or with the default itself, is the default's, under the page's own key. On most sites that is nearly every visitor, and the one copy most of them share.
+- The other two are made the first time somebody asks for them, rendered with one cookie, `borgo_theme`, that the front writes itself from one of the three words. Nothing else of the visitor's reaches the render: not their session, not their other cookies, not the value as they wrote it.
+- An invalidation by path or by tag drops every theme of a page, and every language of each.
+- Every answer of such a page says `Vary: Cookie`, the copy of the default too: a cache further out must not hand one visitor's theme to another.
+
+Three copies per page and language is the bound: a fourth spelling of the cookie is the default's copy, never a copy of its own. The sitemap, the feeds and the cards depend on no theme and stay one copy each.
+
+**Not at a CDN.** Under [`BORGO_CDN`](cdn.md) a page of an app with `theme.ts` is never handed to the CDN: the common CDNs leave `Cookie` out of their key whatever `Vary` says, so one visitor's theme would be served to everybody. Its answers stay `private, no-store`, and the app's own cache keeps the copies. The files of the build still go to a CDN under [`BORGO_ASSET_ORIGIN`](cdn.md), and so do the sitemap, the feeds and the cards.
+
+**With languages.** A page kept per language, under `languages` or `i18n.ts`'s `localePrefix: "never"`, is kept per language and per theme: up to three copies for each of its languages, each rendered told both.
+
+The alternative was to render every cached page in `system` and leave the rest to a stylesheet media query. That paints a visitor who chose dark on a light system light, or needs a script in the head to correct it - the two things this is here to remove.
+
+## borgo export
+
+A static export is rendered without a cookie, so every page is in the default, and the form post has no server to answer it. A page that loads borgo's script - one that hydrates, or a `hydrate = false` page with an island - reads the cookie `setTheme` kept as soon as that script runs, before it hydrates: `<html>` is repainted in the visitor's choice, and every `useTheme()` moves to it once hydrated, without a mismatch. Until the script runs the page is in the default, so a dark visitor can see it flash; a `hydrate = false` page without an island loads no script and stays in the default. A site that is exported and offers a toggle wants the toggle in an island.
+
+## Limits
+
+- **Three themes, by name.** Not a palette of your own: a site with a sepia theme keeps it in a cookie and a stylesheet of its own, and the [head script it needs](security.md#your-own-scripts-in-indexhtml) gets the nonce.
+- **`system` is the browser's to resolve.** The server renders `system` as `system`; what the visitor's system says is known only in the browser, by CSS and by `matchMedia`.
+- **A page served from the back-forward cache** is the page as it was: a theme changed in another tab shows on the next page loaded, not on one restored.
+- **Up to three times the renders** for a cached page whose visitors use all three themes, and three times its copies in the cache's 512.

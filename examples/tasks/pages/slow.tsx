@@ -1,6 +1,7 @@
 import { Suspense, use } from "react";
+import { pageHead } from "@/lib/head";
 
-export const head = { title: "Streaming · borgo tasks" };
+export const head = pageHead("Streaming · borgo tasks", "/slow");
 
 // module-level cache so ssr suspends exactly once per process
 let slow: Promise<string> | null = null;

@@ -1,10 +1,12 @@
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Subprocess } from "bun";
 
-setDefaultTimeout(300_000);
+// above the sum of the waits of the longest test, a cold go build included:
+// a test cut by its own timeout while every wait is within its budget says nothing
+setDefaultTimeout(900_000);
 
 const repo = join(import.meta.dir, "..", "..", "..");
 const cli = join(repo, "packages", "borgo", "src", "cli.ts");
@@ -16,8 +18,10 @@ function fixture(): string {
   dirs.push(dir);
   writeFileSync(
     join(dir, "go.mod"),
-    ["module devenv", "", "go 1.27.4", "", "require github.com/LuigiDavideMicca/borgo v0.0.0", "", `replace github.com/LuigiDavideMicca/borgo => ${repo.replaceAll("\\", "/")}`, ""].join("\n"),
+    ["module devenv", "", "go 1.27.4", "", "require github.com/LuigiDavideMicca/borgo v0.0.0", "", "require golang.org/x/image v0.48.0 // indirect", "", `replace github.com/LuigiDavideMicca/borgo => ${repo.replaceAll("\\", "/")}`, ""].join("\n"),
   );
+  // the module's own sums: borgo requires golang.org/x/image since 1.4
+  writeFileSync(join(dir, "go.sum"), readFileSync(join(repo, "go.sum")));
   writeFileSync(join(dir, "main.go"), 'package main\n\nimport "github.com/LuigiDavideMicca/borgo"\n\nfunc main() { borgo.Serve() }\n');
   writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "devenv", private: true, type: "module" }));
   writeFileSync(
@@ -76,6 +80,25 @@ function session(dir: string, ports: [string, string, string]) {
   return s;
 }
 
+// borgo dev arms its watcher once the first boot has settled, which is the
+// moment the refusal is printed: a save made at once, as a test makes it, can
+// land before the watcher and be missed - a person is never that quick. Saved
+// again until borgo dev says it saw the file, so the test waits on what the dev
+// loop does with a save, not on a race to its first one
+async function save(s: ReturnType<typeof session>, path: string, text: string, ms = 60_000) {
+  const name = path.replaceAll("\\", "/").split("/").at(-1)!;
+  const seen = () => s.output.split(`${name} changed, rebuilding`).length - 1;
+  const before = seen();
+  const deadline = Date.now() + ms;
+  for (;;) {
+    writeFileSync(path, text);
+    const again = Date.now() + 3_000;
+    while (seen() === before && Date.now() < again) await Bun.sleep(100);
+    if (seen() > before) return;
+    if (Date.now() > deadline) throw new Error(`borgo dev never saw ${name} change; it printed:\n${s.output}`);
+  }
+}
+
 test("borgo dev says the app is not running while the environment refuses the api, and starts it once .env is fixed", async () => {
   const dir = fixture();
   const port = "5960";
@@ -92,12 +115,12 @@ test("borgo dev says the app is not running while the environment refuses the ap
   await expect(fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(2_000) })).rejects.toThrow();
 
   // a page saved meanwhile does not start the render service behind nothing
-  writeFileSync(join(dir, "pages", "index.tsx"), "export default function Home() { return <h1>env fixed</h1>; }\n// saved\n");
+  await save(s, join(dir, "pages", "index.tsx"), "export default function Home() { return <h1>env fixed</h1>; }\n// saved\n");
   await s.waitFor(/not running until the api starts/, 30_000);
   await Bun.sleep(5_000);
   expect(s.output).not.toMatch(/ready in/);
 
-  writeFileSync(join(dir, ".env"), "BORGO_LOGIN_ATTEMPTS=5\n");
+  await save(s, join(dir, ".env"), "BORGO_LOGIN_ATTEMPTS=5\n");
   await s.waitFor(/ready in/, 120_000);
   const page = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(10_000) });
   expect(page.status).toBe(200);
@@ -106,7 +129,7 @@ test("borgo dev says the app is not running while the environment refuses the ap
   // the same binary under a changed environment is restarted, not kept
   const refusals = () => s.output.match(/the app is not running: the api refused to start/g)?.length ?? 0;
   expect(refusals()).toBe(1);
-  writeFileSync(join(dir, ".env"), "BORGO_LOGIN_ATTEMPTS=again\n");
+  await save(s, join(dir, ".env"), "BORGO_LOGIN_ATTEMPTS=again\n");
   await s.waitFor(/BORGO_LOGIN_ATTEMPTS: invalid value "again"/, 60_000);
   const deadline = Date.now() + 30_000;
   while (refusals() < 2 && Date.now() < deadline) await Bun.sleep(100);
@@ -131,7 +154,7 @@ test("a render service the environment refuses is named, and started once .env i
   expect(s.output).not.toMatch(/ready in/);
   expect(s.output).not.toMatch(/exited on its own/);
 
-  writeFileSync(join(dir, ".env"), "GREETING=hello\n");
+  await save(s, join(dir, ".env"), "GREETING=hello\n");
   await s.waitFor(/ready in/, 120_000);
   const page = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(10_000) });
   expect(page.status).toBe(200);

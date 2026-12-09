@@ -1,6 +1,7 @@
 import { Island } from "borgo-framework";
+import { pageHead } from "@/lib/head";
 
-export const head = { title: "About · {{name}}" };
+export const head = pageHead("About · {{name}}", "/about");
 
 // this page ships zero page javascript: only the island below hydrates
 export const hydrate = false;

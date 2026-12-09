@@ -73,6 +73,36 @@ const ROOT_VALUES = [
   "defineFeeds",
   // 1.3: a page's social card, drawn from JSX
   "defineCard",
+  // 1.4: a page's own sources in the content security policy
+  "defineCsp",
+  // 1.4: redirects.ts's hosts, the names the front moves to another origin
+  "defineHosts",
+  // 1.4: client.config.ts, the plugins client/'s entries are bundled with
+  "defineClient",
+  // 1.4: content.ts, Markdown collections rendered at build, and what loaders read of them
+  "defineContent",
+  "content",
+  // 1.4: llms.ts, the markdown index of the site for language models
+  "defineLlms",
+  // 1.4: theme.ts, a theme painted from the first byte, and the
+  // hook, the setter and the toggle that change it
+  "defineTheme",
+  "useTheme",
+  "setTheme",
+  "ThemeToggle",
+  // 1.4: typed form input - a schema of fields, parsed to typed values or an
+  // error for each field - and the pending state of an enhanced form
+  "defineForm",
+  "field",
+  "DEFAULT_FORM_MESSAGES",
+  "useActionPending",
+  // 1.4: the address of a page, from its route and its params, checked by tsc
+  // against the .borgo/page-routes.d.ts the build writes
+  "href",
+  // 1.4: sites.ts, more than one site from one process, and the hook a page
+  // reads its site with
+  "defineSites",
+  "useSite",
 ].sort();
 
 const INTERNAL_VALUES = [
@@ -98,6 +128,28 @@ const INTERNAL_VALUES = [
   "withCsrf",
   // 1.3: the language of the page, for what renders under it
   "withI18n",
+  // 1.4: told when an <Island> renders, so a page without a bundle gets the islands entry
+  "withIslandWatch",
+  // 1.4: the theme of the document, for useTheme on the server
+  "withTheme",
+  // 1.4: an exported page takes the visitor's theme from the cookie, and
+  // useTheme hydrates the word the markup was rendered with
+  "adoptChosenTheme",
+  "renderedThemeOf",
+  // 1.4: images.ts's runtime widths and formats, registered by the server and
+  // the generated client entries for <Image> of a picture named at run time
+  "registerImageRuntime",
+  "imageRuntime",
+  // 1.4: the form action in flight, which the runtime sets and useActionPending reads
+  "IDLE_ACTION",
+  "setActionPending",
+  "actionPendingSnapshot",
+  "subscribeActionPending",
+  // 1.4: the name a post's address gives its action, "?/delete"
+  "ACTION_NAME",
+  "actionNameOf",
+  // 1.4: the site of sites.ts the page is served for, for useSite
+  "withSite",
 ].sort();
 
 describe("root entry: borgo-framework", () => {

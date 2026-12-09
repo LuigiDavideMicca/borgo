@@ -1,0 +1,8 @@
+node_modules
+.env
+.borgo/*
+!.borgo/api-types.d.ts
+!.borgo/page-routes.d.ts
+dist
+public/assets
+.DS_Store

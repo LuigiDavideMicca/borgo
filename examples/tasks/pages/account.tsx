@@ -1,8 +1,9 @@
 import { useEffect } from "react";
 import { CsrfField, defineCard, redirect, subscribe, type ActionContext, type LoaderContext } from "borgo-framework";
 import type { Me } from "@/.borgo/api-types";
+import { pageHead } from "@/lib/head";
 
-export const head = { title: "Account · borgo tasks" };
+export const head = pageHead("Account · borgo tasks", "/account");
 
 // guarded by middleware.ts, which runs before this loader, before the props a
 // client navigation fetches and before the action below. So there is always a

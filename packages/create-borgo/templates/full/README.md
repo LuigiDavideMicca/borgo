@@ -19,6 +19,8 @@ bun run dev
 
 Open http://localhost:3000.
 
+`create-borgo` wrote `BORGO_ORIGIN=http://localhost:3000` into `.env`, beside the key below: the address people reach this app at, a scheme and a host. Every page's canonical link and a shared link's preview are written under it. Nothing to edit in the code for a deploy: the server sets its own, `BORGO_ORIGIN=https://your-domain`, in its environment, and `borgo start` says so when the one it was given is plain http or names this machine. Without it the pages still render, with no canonical link, which `bunx borgo check` reports.
+
 This template signs session cookies, so it needs `SESSION_SECRET`: without one the api boots and then answers 500 to every login and register, and a key under 32 bytes is refused at startup. `create-borgo` generated a random one into `.env` when it scaffolded this app — nothing to fill in, and nothing to commit: `.env` is gitignored, and it is the one file worth copying to the server by hand, whichever way you deploy. Replacing the key invalidates every session it signed, so everyone logged in is logged out; regenerate it on purpose with `openssl rand -base64 48`.
 
 If you are developing against a local borgo checkout, uncomment the `replace` directive in `go.mod` and point it at the checkout; drop it again once you depend on the published module.
@@ -32,6 +34,7 @@ If you are developing against a local borgo checkout, uncomment the `replace` di
 - `bun run start` — run from the build output (supervises both processes)
 - `bun run export` — prerender the statically exportable pages into `dist/site/`
 - `bun run doctor` — diagnose the environment (bun and go versions, the bun shim on `PATH`, node, docker, the two ports and who holds them, disk space, the generated types, your dependencies, write access) with a fix beside each failing check
+- `bun run typecheck` — the types of the api's routes generated afresh from `api/`, then `tsc` over the app: a `.borgo/api-types.d.ts` older than the Go it describes never hides a type error
 
 The `borgo` CLI also has `deploy init <caddy|nginx|systemd|compose>` (write the blessed deploy configs) and `pwa init` (manifest and service worker) — run them with `bunx borgo <cmd>`. The [deploy guide](https://github.com/LuigiDavideMicca/borgo/blob/main/docs/deploy.md) covers reverse proxy samples, systemd and compose.
 
@@ -39,7 +42,7 @@ The `borgo` CLI also has `deploy init <caddy|nginx|systemd|compose>` (write the 
 
 `docker compose up -d` builds the multi-stage `Dockerfile` (small `oven/bun:slim` runtime, static Go binary) and serves the app on port 3000.
 
-The compose file reads `SESSION_SECRET` from the `.env` described under [Setup](#setup) and declares the variable *required*, so a missing key stops `docker compose up` with a message instead of producing an app whose every login answers 500. Serving over https? Uncomment `SESSION_SECURE: "1"` so the session and CSRF cookies carry `Secure`.
+The compose file reads `SESSION_SECRET` from the `.env` described under [Setup](#setup) and declares the variable *required*, so a missing key stops `docker compose up` with a message instead of producing an app whose every login answers 500. It asks for `BORGO_ORIGIN` the same way: on the server the `.env` beside it says `BORGO_ORIGIN=https://your-domain`, the address every canonical link is written under. Serving over https? Uncomment `SESSION_SECURE: "1"` so the session and CSRF cookies carry `Secure`.
 
 `docker-compose.yml` keeps the database on a volume at `/data` (`DB_PATH=/data/app.db`), so it survives a new image.
 
@@ -52,10 +55,12 @@ The compose file reads `SESSION_SECRET` from the `.env` described under [Setup](
 - `middleware.ts` — the page middleware: it guards `/account` with a redirect to `/login` before the loader, the props of a client navigation and the form action run, and reads what `api/middleware.go` forwarded as `locals`. A matcher here may not name `/api`. The [middleware guide](https://github.com/LuigiDavideMicca/borgo/blob/main/docs/middleware-and-authorization.md) says which rule goes where.
 - `ws-events.d.ts` — declares the payload of an event the *browser* publishes. Events Go pushes are generated from the `borgo.Push` calls; one going the other way has no Go source to read, so it is declared by hand here and typed just as strictly.
 - `env.ts` — the app's typed environment. `SESSION_SECRET` mirrors the go half's rule (set but shorter than 32 characters refuses the boot); `BORGO_PUBLIC_APP_NAME` is a client variable, allowlisted into the bundle by its prefix and read by the layout's brand. Add your own variables here and every read is typed and validated before the server binds.
-- `main.go` — imports `api` and calls `borgo.Serve()`.
+
+- `lib/head.ts` — the head of every page: its title, its canonical address and a shared link's preview (`public/preview.png`), both written under `BORGO_ORIGIN`, which borgo hands to every head as `origin` — the address set where the app runs, never the `Host` a request carried. `bunx borgo check --strict` passes on the app as it is made.
+- `main.go` — imports `api`, answers `migrate status` and `migrate up` with `db.Command`, and calls `borgo.Serve()`.
 - `index.html` — HTML shell. `style.scss` — global styles. `public/` — served as-is, which is where `logo.svg` comes from.
 
-`env/env.gen.go` is written from `env.ts` by `borgo build` and `borgo dev`, so the Go side reads `DB_PATH` with the same rules and default as the render service — edit `env.ts`, never the generated file. A change to the schema is a new file in `db/migrations/` (`0002_what.sql`): it applies at the next boot, once, and an applied file is never edited — `db/migrate.go` refuses one that changed. The [auth guide](https://github.com/LuigiDavideMicca/borgo/blob/main/docs/auth-and-sessions.md) explains what the framework guarantees and what stays yours.
+`env/env.gen.go` is written from `env.ts` by `borgo build` and `borgo dev`, so the Go side reads `DB_PATH` with the same rules and default as the render service — edit `env.ts`, never the generated file. A change to the schema is a new file in `db/migrations/` (`0002_what.sql`): it applies at the next boot, once, and an applied file is never edited — borgo's runner, [package `migrate`](https://github.com/LuigiDavideMicca/borgo/blob/main/docs/migrate.md), refuses one that changed. `borgo migrate status` says where each file stands, and `borgo migrate up` applies them without serving. The [auth guide](https://github.com/LuigiDavideMicca/borgo/blob/main/docs/auth-and-sessions.md) explains what the framework guarantees and what stays yours.
 
 Ports: the go binary answers `PORT` (default 3000), the only public one. Its api also listens on `API_PORT` (default 3501) and the bun render service on a free loopback port each boot (`BORGO_RENDER_PORT` pins one), both on loopback.
 

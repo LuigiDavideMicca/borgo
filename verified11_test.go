@@ -262,7 +262,7 @@ func TestVerifierP12DeliverForgesTheCountEvent(t *testing.T) {
 // no sandbox, as application/pdf with nosniff and default-src 'none': holds.
 func TestVerifierP9PreviewOfHtmlStoredAsPdf(t *testing.T) {
 	u := &Uploads{Dir: t.TempDir()}
-	s, err := u.save(strings.NewReader("<html><script>alert(document.domain)</script></html>"), "x.pdf")
+	s, err := u.SaveReader("x.pdf", strings.NewReader("<html><script>alert(document.domain)</script></html>"), 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}

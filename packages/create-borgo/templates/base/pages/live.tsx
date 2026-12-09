@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
+import { pageHead } from "@/lib/head";
 
-export const head = { title: "Live · {{name}}" };
+export const head = pageHead("Live · {{name}}", "/live");
 
 export default function Live() {
   const [tick, setTick] = useState<string | null>(null);

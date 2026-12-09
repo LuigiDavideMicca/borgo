@@ -1,7 +1,6 @@
-export const head = {
-  title: "Now · {{name}}",
-  meta: [{ name: "description", content: "a page cached and re-rendered on a clock" }],
-};
+import { pageHead } from "@/lib/head";
+
+export const head = pageHead("Now · {{name}}", "/now", "a page cached and re-rendered on a clock");
 
 // isr, the easy version: one export and this page is rendered once, cached,
 // and shared with every visitor for 60 seconds, then re-rendered on the next

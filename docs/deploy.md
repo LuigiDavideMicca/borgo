@@ -56,7 +56,7 @@ The two ways `SESSION_SECRET` can be wrong fail in opposite directions, and only
 
 The two halves cannot be split across containers or hosts. The render service binds loopback and answers only requests carrying the boot key the front minted, which is the property that lets it skip verifying anything for itself; reaching it from another container would mean a key on the wire, a listener on a routable address, and a deployment shape that has been neither designed nor tested. `borgo start --front-only`, which used to run the Bun front against a remote API, refuses with that explanation rather than starting a renderer nothing can reach.
 
-So one container runs both, as the generated `Dockerfile` and compose file do. Scale by running more of them behind your reverse proxy, each with its own public port; nothing in a borgo process is shared between instances anyway — the SSE hub, the topic relay and the page cache are per-process, which the [realtime](realtime.md#honest-limits) page states as a limit in its own right. Sessions are signed cookies, so they work on any instance. [More than one instance](more-than-one-instance.md) goes through each of those, and what an app does about it.
+So one container runs both, as the generated `Dockerfile` and compose file do. A [mirror](mirror.md) is not a split: it is a second front, on another server, that keeps what the origin shares and forwards the rest to the origin over https; the origin still runs both halves together. Scale by running more of them behind your reverse proxy, each with its own public port; nothing in a borgo process is shared between instances anyway — the SSE hub, the topic relay and the page cache are per-process, which the [realtime](realtime.md#honest-limits) page states as a limit in its own right. Sessions are signed cookies, so they work on any instance. [More than one instance](more-than-one-instance.md) goes through each of those, and what an app does about it.
 
 ## Cold start, measured — and the serverless question
 
@@ -146,6 +146,45 @@ Behind https, set `SESSION_SECURE=1` so session cookies carry the `Secure` attri
 
 **The public port listens on every interface unless `BORGO_HOST` names one.** With the proxy on the same machine, `BORGO_HOST=127.0.0.1` makes the app reachable through the proxy and no other way, whatever the firewall says: a request that skipped the proxy would also have skipped its body cap and its TLS. The value is an IP address. A host name is refused at boot — `borgo: BORGO_HOST="localhost" is not an IP address` — because a name is resolved once, at start, and the port would listen on whichever of its addresses came first. Leave it unset in a container: a published port reaches the container on its own interface, not on its loopback, and the healthcheck `deploy init compose` writes probes `127.0.0.1`. The api's internal listener is on `127.0.0.1` whatever this is set to.
 
+### What you can remove from your reverse proxy
+
+Redirects between names and spellings were the proxy's because borgo had no word for them. From 1.4 it has, in [`redirects.ts`](pages-and-routing.md#hosts), and a proxy that only moves names can lose those blocks:
+
+```caddyfile
+# before: three site blocks, two of them redirects
+www.example.com {
+    redir https://example.com{uri} permanent
+}
+example.dev, www.example.dev {
+    redir https://example.com{uri} permanent
+}
+example.com {
+    reverse_proxy localhost:3000
+}
+
+# after: one block serving every name; redirects.ts says where each goes
+example.com, www.example.com, example.dev, www.example.dev {
+    reverse_proxy localhost:3000
+}
+```
+
+```ts
+// redirects.ts
+import { defineHosts } from "borgo-framework";
+
+export const hosts = defineHosts({
+  redirects: [
+    { from: "www.example.com", to: "https://example.com", status: 308 },
+    { from: "example.dev", to: "https://example.com", status: 308 },
+    { from: "*.example.dev", to: "https://example.com", status: 308 },
+  ],
+});
+```
+
+The names still have to reach borgo: the proxy holds their certificates, so each one stays in its site block - or `server_name` - and only the `redir` goes. A `rewrite` or `redir` that adds or strips a trailing slash goes too, for [`trailingSlash`](pages-and-routing.md#the-trailing-slash), and so does one that sends an old path to a new one, for [the table](pages-and-routing.md#redirects). What borgo answers is in the access log, with the `to` it sent each request to, and in the tests the app already has.
+
+What stays with the proxy: TLS and the http to https redirect - borgo is told the scheme by the proxy and never sees the plain request - the body cap, the forwarding headers above, and anything that is not about this one app, such as a name another app is served under. The hosts are read at boot from `.borgo/site.json`, so they hold from the first request, `/api` and the files included. A move during a rollout is a `307` until it is right - a `308` or a `301` is kept by every browser that saw it.
+
 ## Static export
 
 `borgo export` prerenders every statically exportable page into `dist/site/`: plain HTML next to the built assets, precompressed siblings included. Pages without a loader export as-is; a page with a loader opts in with `export const prerender = true` — its loader runs once, at export time, against a temporary api process, so exporting needs the Go toolchain just like `borgo build` (borgogen runs, a scratch api binary is compiled and booted on an ephemeral port). Dynamic routes list their param sets:
@@ -177,7 +216,7 @@ server {
 
 [`sitemap.ts`, `robots.ts` and `feeds.ts`](sitemaps-and-feeds.md#borgo-export) are written as `dist/site/sitemap.xml`, `robots.txt` and each feed at its path; an address the sitemap lists that the export has no page for is left out of it, and said.
 
-[`redirects.ts`](pages-and-routing.md#redirects) is written as `dist/site/_redirects`, in the format Netlify and Cloudflare Pages read: `/blog/:slug /articles/:slug 301`, a catch-all as `*` and `:splat`, an entry with `override` forced with `!` since those hosts serve an existing file first. A `_redirects` of your own in `public/` is kept, after the table. Check on your host that the query string is carried, and that a `[...name]` - one segment or more - is not also matched by the bare prefix, which `*` may be. A host that reads no such file needs the table written in its own terms; for nginx, a `location` per entry:
+[`redirects.ts`](pages-and-routing.md#redirects) is written as `dist/site/_redirects`, in the format Netlify and Cloudflare Pages read: `/blog/:slug /articles/:slug 301`, a catch-all as `*` and `:splat`, an entry with `override` forced with `!` since those hosts serve an existing file first. A `_redirects` of your own in `public/` is kept, after the table. The `hosts` and `trailingSlash` of `redirects.ts` are not written there: a static host has its own settings for the names it answers to and for the slash, and those are the ones to set. A form that posts to `/_theme`, which [theme.ts](theme.md#borgo-export)'s `<ThemeToggle />` writes, has no server to answer it either. Check on your host that the query string is carried, and that a `[...name]` - one segment or more - is not also matched by the bare prefix, which `*` may be. A host that reads no such file needs the table written in its own terms; for nginx, a `location` per entry:
 
 ```nginx
 location = /about-us { return 308 /about$is_args$args; }
@@ -193,6 +232,8 @@ An exported site is pages only: [form actions](pages-and-routing.md#form-actions
 ## Caching
 
 `borgo.Cache(w, 5*time.Minute)` sets `Cache-Control: public, max-age=300` (optional second argument adds `stale-while-revalidate`); `borgo.NoCache(w)` sets `no-store` for anything personalized. A reverse proxy in front turns these headers into actual caching — enable `proxy_cache` in nginx or `cache` in Caddy plugins if you want the proxy to serve them.
+
+A CDN in front - the build's files from its nodes, the shared pages kept there too, a purge on every `borgo.Revalidate` - is [behind a CDN](cdn.md): three variables, off unless set, with ready-made settings for Bunny and Cloudflare.
 
 Rendered HTML has its own cache: pages that export `revalidate` are rendered once and shared — see [cached pages](pages-and-routing.md#cached-pages). Two deployment notes belong here. The copies persist under `.borgo/cache/html` (`BORGO_CACHE_DIR` moves it), keyed to the build that rendered them, so a restart on the same build boots warm and a redeploy sweeps them — mount the directory as a volume if you want the warmth to survive a container replacement, and nothing breaks if you do not. And the cache is per instance: `borgo.Revalidate`/`RevalidateTag` drop copies in the process they are called in — the cache lives in the Go front, beside your handlers — so with several instances behind a load balancer each holds its own copies and the invalidation reaches only the instance whose handler made the call — keep `revalidate` windows short in that layout, or invalidate against each instance.
 
@@ -337,6 +378,8 @@ Since 1.1 the page also says how close the process is to its limits, which is wh
 - `borgo_login_refusals_total` — counter: sign-ins answered `429` by the attempt limit
 - `borgo_go_goroutines`, `borgo_go_heap_bytes` — gauges from the Go runtime
 
+Since 1.4, an app with [scheduled jobs](cron.md#metrics) has `borgo_cron_runs_total`, `borgo_cron_skipped_total`, `borgo_cron_running`, `borgo_cron_last_success_timestamp_seconds`, `borgo_cron_last_duration_seconds` and `borgo_cron_next_run_timestamp_seconds` too, labelled by the job's `name`.
+
 An app adds counters of its own, written out after borgo's:
 
 ```go
@@ -363,9 +406,59 @@ BORGO_METRICS_TOKEN="$(openssl rand -hex 32)"
 
 With a token set, `/metrics` answers a request carrying `Authorization: Bearer <token>` — Prometheus's `authorization` block with `credentials` sends exactly that — and answers `404` to every other, wherever it came from.
 
+### Web Vitals from real visitors
+
+What the server measures is how long it took to answer. What a visitor waits for is what their browser did with the answer: when the largest thing on the page was painted, how far the page jumped while it loaded, how long a tap took to show. `BORGO_VITALS=1` measures those in the browsers of the people using the site, and writes them on `/metrics` beside the rest:
+
+```bash
+BORGO_METRICS=1
+BORGO_VITALS=1
+# optional: one page view in ten reports; unset, every one
+BORGO_VITALS_SAMPLE=0.1
+```
+
+The render service writes a script of under 2 kB into the head of every document - a page that hydrates and a page that ships no JavaScript alike - under the document's [nonce](security.md#content-security-policy). It measures the five metrics [web.dev](https://web.dev/articles/vitals) defines, the way the `web-vitals` library does and without it:
+
+| Metric | What it is | Good up to | Poor past |
+| --- | --- | --- | --- |
+| LCP | when the largest image or text block was painted, until the visitor first pressed a key or a pointer | 2.5 s | 4 s |
+| INP | how long the slowest interaction took to paint, near the 98th percentile: one interaction in fifty is left out as an outlier | 200 ms | 500 ms |
+| CLS | how far the page moved under the visitor, the largest burst of layout shifts not caused by their own input | 0.1 | 0.25 |
+| FCP | when anything was first painted | 1.8 s | 3 s |
+| TTFB | when the first byte of the document arrived | 0.8 s | 1.8 s |
+
+A prerendered page is measured from the moment it was shown. When the page is first hidden - the tab switched, the browser closed, another page loaded in its place - the script posts what it has, once, to `POST /_vitals` on the page's own origin: a `fetch` with `keepalive`, which outlives the page, and with `credentials: "omit"`, so no cookie goes with it. It sends the path the page was loaded at, the numbers, and the device: `mobile` where the main pointer is coarse and cannot hover - a phone, a tablet - and `desktop` otherwise, read from the screen and never from the user agent. A page view the sample leaves out runs nothing past the toss of a coin.
+
+The front answers `/_vitals` itself, as it answers `/metrics`: ahead of the pages and of `api/middleware.go`. A name `redirects.ts`'s `hosts` moves is redirected first, as its pages are. It takes a report of at most 1 KiB, `204` with nothing in it, and refuses with a `4xx` what is not one: another method (`405`), a request a browser says came from another site, `Sec-Fetch-Site` other than `same-origin` or, where the browser sends none, an `Origin` that is not the host asked for (`403`), a larger body (`413`), more than 30 reports in a minute from one client (`429` with `Retry-After`; an IPv6 address counted by its `/64`), and a body that is not a path and numbers within reason - a time is at most two minutes, a CLS at most 100 - (`400`). Each report is filed under the route pattern of the page its path is, the label the request series use, `route="/blog/:slug"`, or `other` for an address no page answers; after 100 patterns the rest fold into `other` too, as the request series do. The path itself is never written down.
+
+On `/metrics`, one histogram per metric, by `route` and `device`, times in seconds. In an app with [`sites.ts`](sites.md) each series has a `site` label as well, the id of the site the report's request was for, decided from its `Host` as every request's is: a site's pages are measured apart from another's, and the ids are the table's, so the label is as bounded as `sites.ts`. Without `sites.ts` there is no `site` label, and the series are the ones above.
+
+- `borgo_web_vitals_lcp_seconds`, `borgo_web_vitals_inp_seconds`, `borgo_web_vitals_fcp_seconds`, `borgo_web_vitals_ttfb_seconds`, and `borgo_web_vitals_cls`, which has no unit
+- `borgo_web_vitals_reports_total` — counter: reports taken
+- `borgo_web_vitals_refused_total{reason}` — counter: reports refused, as `method`, `cross_site`, `too_large`, `rate_limited` or `malformed`
+
+The buckets hold both thresholds of each metric, so the share of good page views is one bucket over the count, exactly, and the 75th percentile web.dev rates a site by is a `histogram_quantile` away:
+
+```promql
+# the share of page views with a good LCP, per route, phones only
+sum by (route) (rate(borgo_web_vitals_lcp_seconds_bucket{le="2.5",device="mobile"}[1d]))
+  / sum by (route) (rate(borgo_web_vitals_lcp_seconds_count{device="mobile"}[1d]))
+
+# the 75th percentile of INP, per route
+histogram_quantile(0.75, sum by (route, le) (rate(borgo_web_vitals_inp_seconds_bucket[1d])))
+```
+
+A page with no interaction reports no INP, and a browser that cannot measure a metric - one without the Largest Contentful Paint or the Event Timing API - reports none of it rather than a zero, so each histogram counts the page views that measured it. Sampling cuts the counts, not the shape: with `BORGO_VITALS_SAMPLE=0.1` the counts are a tenth of the page views and the shares are the same.
+
+**Nothing personal is kept.** No cookie is sent or set, no user agent is read, and the address of the visitor is not stored: the rate limit counts by a hash of it under a key made at each boot and never written anywhere, for one minute. A report is a path, a device class and five numbers, and the path becomes a route pattern before anything is counted. It cannot tell you which visitor had the slow page - only that some did, where, and on what kind of device.
+
+**Where it works.** Under the default policy and one of your own: the script is inline and carries the document's nonce, and the report goes to the page's own origin, which `connect-src 'self'` allows. In a copy [a CDN keeps](cdn.md#the-csp-of-a-page-a-cdn-keeps), the script's text holds no nonce and never changes, so it is allowed by its hash as borgo's other inline scripts are; and `/_vitals` is the front's own, never cached, `Cache-Control: no-store`. Through a [mirror](mirror.md) a report goes on to the origin, which counts it. A cached page is kept with the script it was rendered with: `BORGO_VITALS` and `BORGO_VITALS_SAMPLE` are part of the key the copies on disk are kept under, so turning it on renders the pages again. `borgo export` writes no script, since a static host has nobody at `/_vitals` to take the reports; measure an exported site where it is served from.
+
+`BORGO_VITALS=1` without `BORGO_METRICS=1` refuses the boot - the numbers would be counted for nobody - and so does a `BORGO_VITALS_SAMPLE` that is not a number above 0 and at most 1. Off, `/_vitals` is an address like any other, and a page there answers as before.
+
 ### Request ids and logs
 
-Every request on the public port has an id. It is on the response as `X-Request-Id`, on the request as your handler and the render service see it, and in Go as `borgo.RequestID(r)`. A proxy borgo believes may name the request itself: an inbound `X-Request-Id` from a peer in `BORGO_TRUSTED_PROXIES` is kept, if it is at most 128 characters of letters, digits, `-`, `_`, `.` and `:`, so the id in borgo's log is the one in the proxy's. From anybody else it is replaced — a caller who can choose the id can write another request's name into your log.
+Every request on the public port has an id. It is on the response as `X-Request-Id` - a cache in front that stores an answer replays the id of the request that filled it - on the request as your handler and the render service see it, and in Go as `borgo.RequestID(r)`. A proxy borgo believes may name the request itself: an inbound `X-Request-Id` from a peer in `BORGO_TRUSTED_PROXIES` is kept, if it is at most 128 characters of letters, digits, `-`, `_`, `.` and `:`, so the id in borgo's log is the one in the proxy's. From anybody else it is replaced — a caller who can choose the id can write another request's name into your log.
 
 `borgo.Log(r)` is the default `slog` logger with that id on every record, so what a handler logs can be found from the header a user quotes back:
 
@@ -387,9 +480,9 @@ func charge(w http.ResponseWriter, r *http.Request) {
 
 Two switches, both off unless set:
 
-- **`BORGO_ACCESS_LOG=1`** writes one record per request when it ends: `request_id`, `method`, `path`, `route` (the pattern the metrics use), `kind` (what the request was, below), `status`, `bytes`, `duration_ms` and `client` (what `borgo.ClientIP` reads), `country` (what [`borgo.Country`](middleware-and-authorization.md#the-visitors-country) decided, when `BORGO_COUNTRY_HEADER` or `BORGO_GEOIP_DB` is set), and for an answer of [`redirects.ts`](pages-and-routing.md#redirects) `redirect`, the `to` of the entry as the file writes it. Never the query, and the path as the app's routes name it, so that a token in either stays out of the log: a request for `/invite/8f3a…` is written `/invite/[token]`, one for `/api/files/42` is written `/api/files/[id]`, whatever answered it — the page, a `405`, a redirect to the canonical spelling, a refusal of `api/middleware.go`. A file of `public/` is written as it was asked for. An address no route names keeps its first segment only, `/wp-admin/[...]`, because the rest is something a client typed and nothing the app gave out; while the render service has not yet handed the front its table of pages, an address outside `/api` is written `/[...]`.
+- **`BORGO_ACCESS_LOG=1`** writes one record per request when it ends: `request_id`, `trace_id` (since 1.4, [below](#traces-and-server-timing)), `method`, `path`, `route` (the pattern the metrics use), `kind` (what the request was, below), `status`, `bytes`, `duration_ms` and `client` (what `borgo.ClientIP` reads), `country` (what [`borgo.Country`](middleware-and-authorization.md#the-visitors-country) decided, when `BORGO_COUNTRY_HEADER` or `BORGO_GEOIP_DB` is set), and for an answer of [`redirects.ts`](pages-and-routing.md#redirects) `redirect`, the `to` of the entry as the file writes it. Never the query, and the path as the app's routes name it, so that a token in either stays out of the log: a request for `/invite/8f3a…` is written `/invite/[token]`, one for `/api/files/42` is written `/api/files/[id]`, whatever answered it — the page, a `405`, a redirect to the canonical spelling, a refusal of `api/middleware.go`. A file of `public/` is written as it was asked for. An address no route names keeps its first segment only, `/wp-admin/[...]`, because the rest is something a client typed and nothing the app gave out; while the render service has not yet handed the front its table of pages, an address outside `/api` is written `/[...]`.
 
-  `kind` is one of eleven names, decided by the shape of the request and by what answered it, never by anything personal:
+  `kind` is one of twelve names, decided by the shape of the request and by what answered it, never by anything personal:
 
   | `kind` | the request |
   |---|---|
@@ -403,6 +496,7 @@ Two switches, both off unless set:
   | `asset` | a file of `public/` or of the build |
   | `redirect` | an answer of `redirects.ts`, or the redirect to a page's one spelling |
   | `monitor` | `/healthz`, `/readyz`, `/metrics` |
+  | `vitals` | a report of [web vitals](#web-vitals-from-real-visitors), `/_vitals`, with `BORGO_VITALS` on; new in 1.4 |
   | `other` | anything else: an address refused before it was routed, a name the two processes keep between themselves |
 
   A page view is a `document` answered `200` or `304`, or a `view` answered `204`; [counting visits](recipes.md#counting-visits-without-following-anyone) says exactly what that leaves out. The kind of a request for a page - the first five - is decided before the app's middleware runs, so a refusal of it - a redirect to `/login` - keeps the kind of what was refused, and the `status` says it was refused.
@@ -419,6 +513,39 @@ func init() {
 	})
 }
 ```
+
+### Traces and Server-Timing
+
+New in 1.4. Every request on the public port is part of a [W3C trace](https://www.w3.org/TR/trace-context/), whether or not anything collects it:
+
+- **The trace is the proxy's, or a new one.** A `traceparent` from a peer in `BORGO_TRUSTED_PROXIES` - a load balancer, a CDN, a gateway that traces - is believed, and its `tracestate` passed on; from anybody else both are replaced, as an `X-Request-Id` is, since a caller who chooses the trace id can join another request's trace. A `traceparent` that is not one by the standard's rules starts a new trace.
+- **The front is a span of it**, named by the route as the metrics name it (`GET /posts/[slug]`, `GET /api/tasks/{id}`), never by the address. **The hop to the render service is another**, whose id the render service passes on: each api call a loader or an action makes arrives on the internal listener as a child of it, a span of its own. On the request your handler sees, the `Traceparent` and `Tracestate` headers are this hop's, so a client that copies them on carries the trace to the next service; `borgo.Traceparent(r)` is the same value, for a call you build yourself:
+
+```go
+func fetchRates(w http.ResponseWriter, r *http.Request) {
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, "https://rates.example/today", nil)
+	if err != nil {
+		borgo.Error(w, http.StatusInternalServerError, map[string]string{"error": "no request"})
+		return
+	}
+	// the rates service's span is a child of this request's
+	req.Header.Set("traceparent", borgo.Traceparent(r))
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		borgo.Log(r).Error("rates", "err", err)
+		borgo.Error(w, http.StatusBadGateway, map[string]string{"error": "no rates"})
+		return
+	}
+	defer res.Body.Close()
+	w.WriteHeader(http.StatusNoContent)
+}
+```
+
+- **The trace id is in the logs**: `trace_id` in every access-log record, on every record `borgo.Log(r)` writes, and `borgo.TraceID(r)` in a handler - the same 32 hex digits a collector files the trace under.
+
+**`BORGO_SERVER_TIMING`** puts a [`Server-Timing`](https://developer.mozilla.org/docs/Web/HTTP/Headers/Server-Timing) header on every response of the public port, which the browser's developer tools show beside the request: `front;dur=` the time in the go front until the headers went out, `render;dur=` the hop to the render service until its headers came back, `api;dur=` the api's part - the handler of an `/api` route, or the sum of the calls a page's loaders made - and `cache;desc=` the page cache's state (`hit`, `stale`, `miss`, `bypass`). On under `borgo dev`; off in production unless `BORGO_SERVER_TIMING=1`, since how long each part of a page took is something a visitor needs no more than a competitor does; `0` turns it off in dev too. The header is added as the response leaves and is never kept in the page cache, and never written on an answer a cache in front may store - one that leaves `public` or with `s-maxage`: a build's file, a shared page under `BORGO_CDN` - which would replay one visitor's timing to the next.
+
+**OpenTelemetry.** `BORGO_OTEL_ENDPOINT` names an [OTLP/HTTP](https://opentelemetry.io/docs/specs/otlp/#otlphttp) collector's traces address - `http://otel-collector:4318/v1/traces` - and borgo sends it the spans above, in OTLP's JSON encoding, with the standard library alone: no SDK is added to the app. `BORGO_OTEL_HEADERS` (`Authorization=Bearer%20<token>`, comma separated, percent-decoded) goes with every export, and is never logged; `BORGO_OTEL_SERVICE` is the `service.name` (`borgo`); `BORGO_OTEL_SAMPLE`, a ratio from 0 to 1 (`1`), is how many new traces are recorded - a trace a believed proxy began keeps the decision its `traceparent` carries. Spans are sent in batches, every two seconds or 512 spans, from a queue of 4096; a full queue drops spans and a collector that is down loses them, each said in the log at most once a minute, and neither ever holds a request. The last batch is sent within the shutdown's grace. A span carries the method, the route, the path as the access log writes it, the status, the kind, the request id and the cache's state: never the query, a header or a body.
 
 ## A cap on requests in flight, and a time for a handler
 
@@ -457,6 +584,7 @@ These are borgo's own variables. Your application's variables get the same disci
 | `BORGO_RENDER_URL` | set by `borgo start` | the render service the front forwards pages to. Setting it is what makes the binary a front; unset, it is an api alone on its single listener |
 | `BORGO_RENDER_PORT` | a free port | the loopback port the render service binds. Unset, `borgo start` picks a free one at boot and configures both halves from it; set, a port that already answers on `127.0.0.1` refuses the boot |
 | `BORGO_INTERNAL_KEY` | minted per boot | the key that authorises the front's requests to the render service, 32 bytes minimum. Normally never set by hand: the CLI mints one per boot for both halves. A render service without a usable one refuses to boot |
+| `BORGO_ORIGIN` | unset | render service: the origin - `https://example.com`, a scheme and a host only - the sitemap, the feeds, the cards and the `hreflang` alternates are written under when the app declares none, and what a page's `head` is told as [`origin`](pages-and-routing.md#the-origin-of-a-page) for its canonical link, for an app whose public address is known only where it runs. Read once at boot from the environment, never from a request's `Host`; a declared origin wins. A value that is not a scheme and a host is refused at startup - see [an origin known only where the app runs](sitemaps-and-feeds.md#an-origin-known-only-where-the-app-runs) |
 | `BORGO_COUNTRY_HEADER` | unset | the header the CDN or proxy in front writes the visitor's country in (`CF-IPCountry`, `CloudFront-Viewer-Country`, `X-Vercel-IP-Country`), believed only from a peer in `BORGO_TRUSTED_PROXIES` — see [the visitor's country](middleware-and-authorization.md#the-visitors-country). A name that is not a header name, a blank one, one of borgo's own `X-Borgo-` names or one no handler can read (`Host`, the hop-by-hop names) is refused at startup |
 | `BORGO_GEOIP_DB` | unset | a MaxMind DB country file (DB-IP Lite or GeoLite2 Country), looked up with the client's address; read at startup, where a missing or unreadable file, or one with no country in it, is refused, and read again within thirty seconds of a change. Never downloaded by borgo |
 | `BORGO_COUNTRY_ORDER` | `header,geoip` | which of the two is asked first; `geoip,header` is the other order, anything else is refused at startup |
@@ -467,14 +595,37 @@ These are borgo's own variables. Your application's variables get the same disci
 | `BORGO_CSRF` | unset | `0` disables both csrf checks (form actions on the render service, unsafe `/api/*` requests on the front), `1` forces them in dev |
 | `BORGO_METRICS` | unset | `1` exposes `/metrics` (Prometheus text) on the public port |
 | `BORGO_METRICS_TOKEN` | unset | set, `/metrics` answers `Authorization: Bearer <token>` and `404`s every other request; unset, it answers a request that reached the port itself and `404`s one that came through a proxy — see [health and metrics](#health-and-metrics). Any value is a token: none is refused |
+| `BORGO_VITALS` | unset | `1`/`true` measures [web vitals in visitors' browsers](#web-vitals-from-real-visitors): a script in every document, `POST /_vitals`, and histograms on `/metrics`. Needs `BORGO_METRICS=1`, or the boot is refused |
+| `BORGO_VITALS_SAMPLE` | `1` | the share of page views that report, above `0` and at most `1`; anything else refuses the boot |
 | `BORGO_ACCESS_LOG` | unset | `1`/`true` writes one record per request on the public port, when it ends. A value that is not a boolean is refused at startup |
 | `BORGO_LOG_FORMAT` | `text` | `json` makes every line the Go process logs a JSON object on stderr. Anything but `json` or `text` is refused at startup: `invalid value "yaml" (want "json" or "text"; unset means text)` |
+| `BORGO_SERVER_TIMING` | on under `borgo dev`, off otherwise | `1`/`true` puts a `Server-Timing` header (`front`, `render`, `api`, `cache`) on every response of the public port; `0`/`false` keeps it off in dev too. A value that is not a boolean is refused at startup - see [traces and Server-Timing](#traces-and-server-timing) |
+| `BORGO_OTEL_ENDPOINT` | unset | an OTLP/HTTP collector's traces address, `http://collector:4318/v1/traces`, the spans of every sampled trace are sent to in OTLP JSON. An address that is not `http(s)://`, or carries credentials, is refused at startup |
+| `BORGO_OTEL_HEADERS` | unset | `name=value` pairs, comma separated and percent-decoded, sent with every export: the collector's token. Never logged; a pair without `=` is refused at startup |
+| `BORGO_OTEL_SERVICE` | `borgo` | the `service.name` the spans are filed under |
+| `BORGO_OTEL_SAMPLE` | `1` | the ratio of new traces recorded, from `0` to `1`; a trace a trusted proxy began keeps its own decision. Anything else is refused at startup |
 | `BORGO_HOST` | every interface | the IP address the public port listens on; `127.0.0.1` for this machine alone. A host name, or anything else that is not an IP address, is refused at startup |
 | `BORGO_CACHE_DIR` | `.borgo/cache/html` | where [cached pages](pages-and-routing.md#cached-pages) persist across restarts. The front owns the cache; swept at boot when the build changed |
+| `BORGO_IMAGE_CACHE` | `.borgo/cache/served-images` | where [`/_image`](images.md#a-picture-named-at-run-time) keeps the pictures it made, bounded by `images.ts`'s `runtime.cacheSize` |
+| `BORGO_STORAGE`, `BORGO_STORAGE_DIR` and the `BORGO_S3_*` variables | unset | read by `storage.FromEnv()` alone, in an app that calls it: a directory, or a bucket of an S3-compatible service - [file storage](storage.md#a-store) lists them |
+| `BORGO_ASSET_ORIGIN` | unset | an origin, `https://cdn.example.com`, the build's files are written under, for a CDN that pulls them from the app; read by both halves at startup, ignored by `borgo dev`, refused at startup if it is not an origin alone - see [behind a CDN](cdn.md#the-files-of-the-build) |
+| `BORGO_CDN` | unset | `1`/`true` tells a CDN it may keep the shared pages (`public, s-maxage`, the tag headers) and makes every response that says nothing of caching `private, no-store` - see [behind a CDN](cdn.md#pages-a-cdn-may-keep) |
+| `BORGO_CDN_PURGE_PATH`, `BORGO_CDN_PURGE_PREFIX`, `BORGO_CDN_PURGE_TAG` and their `_BODY` | unset | the request a `borgo.Revalidate` or `RevalidateTag` sends to the CDN, as a template; `BORGO_CDN_PURGE_HEADER` is the header carrying its secret, never logged, and `BORGO_CDN_PURGE_ORIGIN` the public origins `{url}` is built on. A malformed template, a url that is not `https://` (or `http://` to this machine), or a placeholder it cannot fill refuses the boot - see [invalidation out to the CDN](cdn.md#invalidation-out-to-the-cdn) |
+| `BORGO_MIRRORS` | unset | on the origin: its [mirrors](mirror.md), `name=origin` pairs separated by commas (`mad=https://mad.example.com`), `https://` or `http://` to this machine. A request that carries one's key is that mirror's, whose statement of the visitor's address and scheme is believed; one that names a mirror with no listed key is refused `403`; `borgo.Revalidate` and `RevalidateTag` reach every one. Refused at startup when malformed - see [the link to the origin](mirror.md#the-link-to-the-origin) |
+| `BORGO_MIRROR_KEY_<NAME>` | unset | on the origin: the key of the mirror `BORGO_MIRRORS` names `<name>`, 32 bytes minimum, never logged, its own and no other's. Missing, short or shared with another mirror refuses the boot |
+| `BORGO_MIRROR_KEY` | unset | on a mirror: its own key, the value of its `BORGO_MIRROR_KEY_<NAME>` on the origin. Refused on an origin, where each mirror has its own |
+| `BORGO_MIRROR_OF` | unset | makes the binary a [mirror](mirror.md) of the origin it names (`https://origin.example.com`, or `http://` to this machine): no route of the app mounted, no render service. Refused under `borgo start`; `borgo mirror` starts it |
+| `BORGO_MIRROR_SITE` | required with `BORGO_MIRROR_OF` | the site the mirror serves, `https://www.example.com`: the host and scheme the origin is told on every request, whatever the request said |
+| `BORGO_MIRROR_CACHE_DIR` | unset | where a mirror keeps its copies on disk across restarts; unset, in memory alone |
+| `BORGO_MIRROR_MEMORY`, `BORGO_MIRROR_DISK` | `67108864`, `1073741824` | the bytes of copies a mirror holds in memory and on disk, a whole number at least 1048576 |
+| `BORGO_MIRROR_STALE_IF_ERROR` | `1h` | how long past its window a mirror answers with a copy while the origin cannot, when the origin's answer named no `stale-if-error` (duration string) |
+| `BORGO_MIRROR_PURGE_ADDR` | unset | an `ip:port` a mirror takes purges on, alone; its public port then answers the purge path `404` |
 | `BORGO_SECURITY_HEADERS` | unset | `0` drops the security headers *and* the CSP — see [security](security.md#changing-the-policy) |
-| `BORGO_CSP` | unset | `0` drops the CSP alone and `1` keeps borgo's own; any other value replaces the policy, with `{nonce}` substituted per request. A single bare word is refused at startup |
+| `BORGO_CSP` | unset | `0` drops the CSP alone and `1` keeps borgo's own; any other value replaces the policy, with `{nonce}` substituted per request and `{asset-origin}` by `BORGO_ASSET_ORIGIN`. A single bare word is refused at startup |
 | `BORGO_HSTS` | follows `SESSION_SECURE` | `0`/`false` never sends `Strict-Transport-Security`; `1`/`true` sends `max-age=31536000` even without `SESSION_SECURE`; the header's own value, `max-age=<seconds>` with `; includeSubDomains` and `; preload` if wanted, is sent as written. Anything else is refused at startup — see [security](security.md#security-headers) |
 | `BORGO_PERMISSIONS_POLICY` | unset | sent as written in a `Permissions-Policy` header on every response that carries none. Unset, no such header. A control character in the value is refused at startup |
+| `BORGO_SITE` | unset | New in 1.4, in an app with [`sites.ts`](sites.md): the id of the one site every request is for, whatever its `Host` - a deployment of one site of the table, a local run of another than the default, `borgo export` of one site. Read at boot by the go front, the render service and `borgo export`; a value that is no site's id refuses the boot, and so does any value in an app without `sites.ts` |
+| `BORGO_HOSTS` | unset | New in 1.4. `off` (or `0`/`false`) answers none of `redirects.ts`'s [hosts](pages-and-routing.md#hosts), lines or canonical name: a copy of the build served under another name, a staging copy. Read at boot by the go front, with `.borgo/site.json`; another value is refused at startup, and so is a canonical name without a `to` where `BORGO_ORIGIN` is not set - see [a staging copy](recipes.md#a-staging-copy-of-the-app) |
 | `BORGO_NOINDEX` | unset | `1`/`true` for a deployment search engines are not to list, a staging copy or a preview: every response on the public port carries `X-Robots-Tag: noindex, nofollow`, replacing one the app set, and `/robots.txt` answers `Disallow: /` whatever `public/` or `robots.ts` holds. Independent of `BORGO_SECURITY_HEADERS`; not applied by `borgo export`. A value that is not a boolean is refused at startup - see [a staging copy](recipes.md#a-staging-copy-of-the-app) |
 | `BORGO_MAX_BODY` | `33554432` (32 MB) | most either half will read of a request body, in bytes, counted as it arrives; `0` means no limit |
 | `BORGO_RENDER_TIMEOUT` | `30s` | how long the front waits for the render service's response headers before answering `504`. The body is then unbounded, so streaming renders and websockets are not cut |
@@ -484,14 +635,15 @@ These are borgo's own variables. Your application's variables get the same disci
 | `BORGO_IDLE_TIMEOUT` | `2m` | idle keep-alive reclaim (duration string) |
 | `BORGO_READ_TIMEOUT` | `60s` on the public port, `0` for an api alone | how long a request body may go without progress (duration string); each read moves it, so a slow upload that keeps arriving is not cut |
 | `BORGO_WRITE_TIMEOUT` | `60s` on the public port, `0` for an api alone | how long a response may go without a write; each write moves it, so a streaming render is not cut, and an event stream keeps its own |
-| `BORGO_SHUTDOWN_TIMEOUT` | `10s` | grace period for in-flight requests, and the runs of a [job queue](jobs.md#shutdown), on shutdown; `0` waits indefinitely |
+| `BORGO_SHUTDOWN_TIMEOUT` | `10s` | grace period for in-flight requests, and the runs of a [job queue](jobs.md#shutdown) and of the [scheduled jobs](cron.md#shutdown), on shutdown; `0` waits indefinitely |
 | `BORGO_SHUTDOWN_DELAY` | `0` | how long the process goes on serving after a stop signal, with `/readyz` already at `503`, before the listeners close (duration string) |
+| `BORGO_CRON` | on | `0`/`false`: this process serves and starts none of the jobs [`borgo.Cron`](cron.md) registered, an instance kept out of the schedule. A value that is not a boolean refuses the boot |
 | `BORGO_MAX_INFLIGHT` | no limit | api requests served at once; the next is answered `503` with `Retry-After`. `0` is no limit. A value that is not a whole number is refused at startup: `invalid value "many" (want a whole number of requests; 0 or unset means no limit)` |
 | `BORGO_HANDLER_TIMEOUT` | no limit | how long an api handler has before its context is cancelled (duration string; `0` is no limit) |
 | `BORGO_HASH_SLOTS` | `max(1, GOMAXPROCS/2)` | password hashes that may run at once. One costs ~140 ms of cpu, so the cap is what keeps a login flood from starving every other route. A value that is not a positive integer is refused at startup rather than ignored |
 | `NO_COLOR` | unset | disable ANSI colors in logs |
 
-Every timeout is a Go duration string now (`5s`, `2m`; `0` disables one) and a malformed value fails loudly at boot, naming the variable — `BORGO_SHUTDOWN_DELAY` and `BORGO_HANDLER_TIMEOUT` included: `borgo: BORGO_SHUTDOWN_DELAY: invalid duration "soon" (want e.g. "5s"; "0" disables)`. `BORGO_MAX_BODY` is the one plain number, in bytes, and it is refused the same way rather than replaced by the default — that changed in 0.21, and the direction matters because `0` means *no limit*. The booleans — `SESSION_SECURE`, `BORGO_CSRF`, `BORGO_METRICS`, `BORGO_ACCESS_LOG`, `BORGO_SECURITY_HEADERS`, `BORGO_NOINDEX`, `BORGO_WS_ALLOW_NO_ORIGIN` — share one grammar on both halves: `1`/`true` and `0`/`false` in Go's `strconv.ParseBool` spellings (`t`/`f`/`True` included); anything else is refused at boot naming the variable, and a control character such as the `\r` a Windows-authored `.env` carries is shown in the refusal rather than swallowed. `DB_PATH` in the samples above is the app's own variable, not the framework's.
+Every timeout is a Go duration string now (`5s`, `2m`; `0` disables one) and a malformed value fails loudly at boot, naming the variable — `BORGO_SHUTDOWN_DELAY` and `BORGO_HANDLER_TIMEOUT` included: `borgo: BORGO_SHUTDOWN_DELAY: invalid duration "soon" (want e.g. "5s"; "0" disables)`. `BORGO_MAX_BODY` is the one plain number, in bytes, and it is refused the same way rather than replaced by the default — that changed in 0.21, and the direction matters because `0` means *no limit*. The booleans — `SESSION_SECURE`, `BORGO_CSRF`, `BORGO_METRICS`, `BORGO_ACCESS_LOG`, `BORGO_SERVER_TIMING`, `BORGO_SECURITY_HEADERS`, `BORGO_NOINDEX`, `BORGO_WS_ALLOW_NO_ORIGIN` — share one grammar on both halves: `1`/`true` and `0`/`false` in Go's `strconv.ParseBool` spellings (`t`/`f`/`True` included); anything else is refused at boot naming the variable, and a control character such as the `\r` a Windows-authored `.env` carries is shown in the refusal rather than swallowed. `DB_PATH` in the samples above is the app's own variable, not the framework's.
 
 > **Where `BORGO_FRONT_READ_TIMEOUT` and `BORGO_API_TIMEOUT` went.** Both belonged to the Bun front server, which stopped answering the public port in 0.30. The first is `BORGO_READ_TIMEOUT`, in Go's grammar; the second has no successor, because `/api/*` no longer crosses a process boundary. Neither old name is honoured as an alias, and the collision that made the first one spell out `FRONT` — one environment reaching two halves that parsed the same name differently — cannot happen now that one half reads every deadline.
 
@@ -499,7 +651,7 @@ Four more exist for the build, not the runtime: `BORGO_SOURCEMAP=1` asks a produ
 
 ## Shutdown and zero-downtime redeploys
 
-`borgo.Serve` traps `SIGINT` and `SIGTERM`. On either, `/readyz` turns to `503` at once; after `BORGO_SHUTDOWN_DELAY`, which is `0` unless set, the server stops accepting new connections, lets in-flight requests finish, and ends every open event stream immediately through a shutdown hook — `borgo.SSE`'s own and any the front proxies from the render service alike — so a long-lived stream does not hold the process hostage for the whole grace period. Anything still open when `BORGO_SHUTDOWN_TIMEOUT` expires is cut. `0` is the one value that does not cut: it waits for the last ordinary request however long it takes, which is why the streams are ended regardless of it. A [job queue](jobs.md#shutdown) started in the process stops at the same moment as the listeners, and its runs get the same grace as the requests.
+`borgo.Serve` traps `SIGINT` and `SIGTERM`. On either, `/readyz` turns to `503` at once; after `BORGO_SHUTDOWN_DELAY`, which is `0` unless set, the server stops accepting new connections, lets in-flight requests finish, and ends every open event stream immediately through a shutdown hook — `borgo.SSE`'s own and any the front proxies from the render service alike — so a long-lived stream does not hold the process hostage for the whole grace period. Anything still open when `BORGO_SHUTDOWN_TIMEOUT` expires is cut. `0` is the one value that does not cut: it waits for the last ordinary request however long it takes, which is why the streams are ended regardless of it. A [job queue](jobs.md#shutdown) started in the process, and the [scheduled jobs](cron.md#shutdown), stop at the same moment as the listeners, and their runs get the same grace as the requests.
 
 **`BORGO_SHUTDOWN_DELAY` is the time a balancer takes to notice.** A balancer that probes every five seconds goes on sending requests to an instance for up to that long after it was told to stop, and with no delay those requests meet a closed port. With `BORGO_SHUTDOWN_DELAY=10s`, a process that receives the stop signal turns `/readyz` to `503 {"status":"draining"}`, logs that it is draining, and serves everything as before for ten seconds — the balancer's probe fails and it stops sending — and only then closes the listeners and waits for what is in flight. Set it a little above the probe interval times the number of failures the balancer needs. The supervisor's own patience has to cover the sum of the delay and `BORGO_SHUTDOWN_TIMEOUT`: `docker stop` kills after 10 seconds unless `stop_grace_period` (compose) or `-t` says otherwise, so a delay of 10 seconds beside the default grace of 10 needs more than 20 there, and systemd's `TimeoutStopSec` is the same limit under another name. A listener that fails during the delay ends it, and a process whose launcher died does not drain at all: whoever would have waited is gone.
 

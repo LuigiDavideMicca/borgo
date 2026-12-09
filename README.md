@@ -42,7 +42,7 @@ go mod tidy   # fetches the borgo go module
 bun run dev
 ```
 
-Three templates: `base` (default — a tour of loaders, actions, islands and SSE), `minimal` (one page, one route) and `full` (notes on SQLite with migrations, auth with page and API middleware, a cached page, typed WebSockets) — pick with `--template`, or let the interactive prompt ask.
+Four templates: `base` (default — a tour of loaders, actions, islands and SSE), `minimal` (one page, one route), `full` (notes on SQLite with migrations, auth with page and API middleware, a cached page, typed WebSockets) and `site` (a public website: zero-JS cached pages painted in the visitor's theme, a self-served font, images, social cards, a sitemap and a feed) — pick with `--template`, or let the interactive prompt ask.
 
 Open http://localhost:3000 — edit a page and watch fast refresh keep your state. For a guided build instead of a tour, [getting started](docs/getting-started.md) takes you from here to a working feature in about half an hour. When it's time to ship: `docker compose up -d` (the scaffold includes the Dockerfile), or see the [deploy guide](docs/deploy.md).
 
@@ -92,9 +92,9 @@ export async function loader({ params, api }: LoaderContext) {
 export default function TaskDetail({ task }: { task: Task }) { /* ... */ }
 ```
 
-Layouts (`_layout.tsx`, nested), catch-all routes (`[...slug].tsx`, `[[...slug]].tsx`), a redirect table the Go front answers before any render (`redirects.ts`), per-page `head` exports, streaming SSR through Suspense, and custom `_404.tsx`/`_500.tsx` error pages round out the page model. Deep dive: [pages and routing](docs/pages-and-routing.md). `sitemap.ts`, `robots.ts` and `feeds.ts` write `/sitemap.xml` from the routes with its `hreflang` alternates, `/robots.txt`, and RSS or Atom feeds linked from every page: [sitemap, robots.txt and feeds](docs/sitemaps-and-feeds.md). A page that exports a `card` gets the image a shared link shows, drawn from JSX with its own props and named by `og:image`: [social cards](docs/social-cards.md).
+Layouts (`_layout.tsx`, nested), catch-all routes (`[...slug].tsx`, `[[...slug]].tsx`), a redirect table the Go front answers before any render (`redirects.ts`), per-page `head` exports, streaming SSR through Suspense, and custom `_404.tsx`/`_500.tsx` error pages round out the page model. Deep dive: [pages and routing](docs/pages-and-routing.md). `sitemap.ts`, `robots.ts` and `feeds.ts` write `/sitemap.xml` from the routes with its `hreflang` alternates, `/robots.txt`, RSS or Atom feeds linked from every page, and `llms.ts` writes `/llms.txt` for language models: [sitemap, robots.txt, feeds and llms.txt](docs/sitemaps-and-feeds.md). A page that exports a `card` gets the image a shared link shows, drawn from JSX with its own props and named by `og:image`: [social cards](docs/social-cards.md).
 
-A site in several languages names them in `i18n.ts`: every page under `pages/[lang]/` is served once per language at a translated address, with its `hreflang` alternates, and `useT()` reads `messages/<lang>.json` in the shape next-intl reads. Deep dive: [a site in several languages](docs/i18n.md).
+A site in several languages names them in `i18n.ts`: every page under `pages/[lang]/` is served once per language at a translated address, with its `hreflang` alternates, and `useT()` reads `messages/<lang>.json` in the shape next-intl reads; an app behind a sign-in says `localePrefix: "never"` instead, and each request is in the language its reader chose. Deep dive: [a site in several languages](docs/i18n.md).
 
 ### API routes and the typed bridge
 
@@ -186,7 +186,7 @@ Two processes, one front door:
 
 ```
 packages/borgo          npm: the bun/typescript core (cli, ssr server, router, build, runtime, typed api client)
-packages/create-borgo   npm: project scaffolder (three templates: base, minimal, full)
+packages/create-borgo   npm: project scaffolder (four templates: base, minimal, full, site)
 *.go                    go module github.com/LuigiDavideMicca/borgo: the public front (static files,
                         page cache, render proxy, health, metrics), route registry, sse, websocket
                         relay and push, sessions, middleware, uploads (standard library only)
@@ -297,7 +297,7 @@ Everything here is a deliberate choice, with the reason attached:
 
 - **No React Server Components.** Loaders returning serialized props are the model: they cover data-on-the-server with a runtime small enough to read. RSC needs deep bundler/runtime integration that would be most of the framework's weight for one feature — [the argument, its costs, and what would reopen it](docs/why.md#why-no-react-server-components).
 - **No edge or serverless targets.** borgo is self-hosted by conviction — one box, two processes, a reverse proxy. Pages that declare `revalidate` are rendered once and shared with on-demand invalidation from Go — ISR economics without the edge — and `borgo export` covers the fully static case; what borgo will not do is deploy you to someone else's runtime.
-- **Images of the app only, made at build.** The images of [`images/`](docs/images.md) are made into AVIF, WebP and their own kind at a ladder of widths and shown by `<Image>` as a `<picture>`; an image a user uploads, or one from another host, is served as it is, and there is no endpoint that resizes on request - put an image CDN in front of those. Fonts get the same treatment as files of the app: [`fonts.ts`](docs/fonts.md) serves the files you give it under hashed names, preloads them and fits a fallback to them, and converts or subsets nothing.
+- **Images of the app only, made at build.** The images of [`images/`](docs/images.md) are made into AVIF, WebP and their own kind at a ladder of widths and shown by `<Image>` as a `<picture>`; a picture of `public/`, of `images/` or of the app's store named at run time is resized by [`/_image`](docs/images.md#a-picture-named-at-run-time) when `images.ts` turns it on, at a width of the list and nothing else; one from another host is never fetched. Fonts get the same treatment as files of the app: [`fonts.ts`](docs/fonts.md) serves the files you give it under hashed names, preloads them and fits a fallback to them, and converts or subsets nothing.
 - **No plugin system.** The framework is small enough that the extension mechanism is reading the source and changing it.
 - **Loader data is not streamed on client navigations** — one JSON payload, fetched in parallel with the route chunk (and usually prefetched on hover). Streaming applies to initial SSR, where it matters most.
 - **Auth is mechanics, not policy.** Signed cookie, hashing, login/logout/register handlers and CSRF for actions are provided; the user store, its schema, OAuth and everything beyond username/password stay in your hands.

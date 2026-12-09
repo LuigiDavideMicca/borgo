@@ -174,10 +174,37 @@ describe("template selection", () => {
     ["minimal", "pages/index.tsx"],
     ["base", "islands/Counter.tsx"],
     ["full", "pages/login.tsx"],
+    ["site", "theme.ts"],
   ] as const) {
     test(`--template ${template} scaffolds its own shape`, () => {
       expect(run(["app", "--template", template, NG]).code).toBe(0);
       expect(existsSync(join(cwd, "app", marker))).toBe(true);
+    });
+  }
+
+  // what borgo check --strict asks of every page, shipped with the app: the
+  // head helper, and the picture of a shared link, a png the scaffold copies
+  // byte for byte
+  for (const template of ["base", "full"] as const) {
+    test(`${template} writes every page's canonical address and a link's preview`, () => {
+      expect(run(["app", "--template", template, NG]).code).toBe(0);
+      const app = join(cwd, "app");
+      const head = readFileSync(join(app, "lib", "head.ts"), "utf8");
+      expect(head).toContain('rel: "canonical"');
+      // under the origin borgo hands the head, which is BORGO_ORIGIN where the
+      // app runs: no address in the source to remember to edit before a
+      // deploy, and nothing of a request read for one
+      expect(head).toContain("{ origin }: HeadContext");
+      const code = head.split(/\r?\n/).filter((line) => !line.trimStart().startsWith("//")).join("\n");
+      expect(code).not.toMatch(/https?:\/\//);
+      expect(code).not.toMatch(/request|process\.env|location\./);
+      expect(readFileSync(join(app, ".env"), "utf8")).toContain("BORGO_ORIGIN=http://localhost:3000\n");
+      expect(readFileSync(join(app, ".gitignore"), "utf8").split(/\r?\n/)).toContain(".env");
+      expect(readFileSync(join(app, "docker-compose.yml"), "utf8")).toContain('BORGO_ORIGIN: "${BORGO_ORIGIN:?');
+      expect(readFileSync(join(app, "pages", "index.tsx"), "utf8")).toMatch(/pageHead\("[^"]*app", "\/"/);
+      const png = readFileSync(join(app, "public", "preview.png"));
+      expect(png.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+      expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([1200, 630]);
     });
   }
 
@@ -198,6 +225,54 @@ describe("template selection", () => {
     ]) {
       expect(existsSync(join(cwd, "app", f))).toBe(true);
     }
+  });
+
+  test("site is a public website: no api, its address in .env, the rest of a site wired", () => {
+    expect(run(["web", "--template", "site", NG]).code).toBe(0);
+    const app = join(cwd, "web");
+    for (const f of [
+      "pages/index.tsx",
+      "pages/about.tsx",
+      "pages/blog/index.tsx",
+      "pages/blog/[slug].tsx",
+      "pages/_layout.tsx",
+      "pages/_404.tsx",
+      "lib/content.ts",
+      "lib/head.ts",
+      "lib/card.tsx",
+      "islands/ThemeToggle.tsx",
+      "fonts.ts",
+      "fonts/newsreader/LICENSE.txt",
+      "images/hero.jpg",
+      "sitemap.ts",
+      "robots.ts",
+      "feeds.ts",
+      "deploy/Caddyfile",
+      ".borgo/api-types.d.ts",
+      ".env.example",
+    ]) {
+      expect(existsSync(join(app, f)), f).toBe(true);
+    }
+    expect(existsSync(join(app, "api"))).toBe(false);
+    expect(existsSync(join(app, "env.example"))).toBe(false);
+    // the origin the sitemap, the feed and the cards are written under, for
+    // development; .env is gitignored and .env.example says what production sets
+    expect(readFileSync(join(app, ".env"), "utf8")).toContain("BORGO_ORIGIN=http://localhost:3000\n");
+    expect(readFileSync(join(app, ".env.example"), "utf8")).toContain("BORGO_ORIGIN=https://example.com");
+    expect(readFileSync(join(app, ".gitignore"), "utf8").split(/\r?\n/)).toContain(".env");
+    // every page ships no javascript and is cached, and the name reached the content
+    for (const page of ["index.tsx", "about.tsx", "blog/index.tsx", "blog/[slug].tsx"]) {
+      const source = readFileSync(join(app, "pages", page), "utf8");
+      expect(source, page).toContain("export const hydrate = false;");
+      expect(source, page).toContain("export const revalidate = 3600;");
+    }
+    expect(readFileSync(join(app, "lib", "content.ts"), "utf8")).toContain('name: "web"');
+    // the visit counter is there to turn on, not on
+    const shell = readFileSync(join(app, "index.html"), "utf8");
+    expect(shell).toMatch(/<!--[^]*<script defer src="\/_u\/script\.js"[^]*-->/);
+    expect(shell).toContain("recipes.md#counting-visits-without-following-anyone");
+    expect(pkg("web").dependencies.satori).toBeTruthy();
+    expect(pkg("web").devDependencies.sharp).toBeTruthy();
   });
 
   test("-t and --template=x are the same flag", () => {
@@ -254,6 +329,21 @@ describe("tailwind", () => {
   // native watcher from source: bun blocks it and the very first thing a new
   // user sees is `Blocked 1 postinstall`. borgo drives the postcss plugin
   // instead and never uses that watcher.
+  test("--tailwind wires site: its look survives, both themes included", () => {
+    expect(run(["web", "--template", "site", "--tailwind", NG]).code).toBe(0);
+    const app = join(cwd, "web");
+    expect(existsSync(join(app, "style.scss"))).toBe(false);
+    expect(existsSync(join(app, "tailwind.css"))).toBe(false);
+    const css = readFileSync(join(app, "style.css"), "utf8");
+    expect(css).toContain('@import "tailwindcss"');
+    expect(css).toContain("light-dark(");
+    expect(css).toContain(".theme button[aria-pressed=true]");
+    const p = pkg("web");
+    for (const script of ["dev", "build", "start"] as const) {
+      expect(`${script}: ${p.scripts[script]}`).toContain("--tailwind");
+    }
+  });
+
   test("the tailwind deps do not drag in the cli that blocks a postinstall", () => {
     run(["app", "--tailwind", NG]);
     const p = pkg("app");
@@ -1117,9 +1207,10 @@ describe("docker", () => {
   });
 
   test("--no-docker holds for every template", () => {
-    for (const t of ["minimal", "base", "full"] as const) {
+    for (const t of ["minimal", "base", "full", "site"] as const) {
       run([t, "--template", t, "--no-docker", NG]);
       expect(existsSync(join(cwd, t, "Dockerfile"))).toBe(false);
+      expect(readFileSync(join(cwd, t, "README.md"), "utf8")).not.toContain("## Deploy");
     }
   });
 });
@@ -1371,6 +1462,10 @@ describe("the scaffolded tree", () => {
     run(["app", NG]);
     const tsconfig = readFileSync(join(cwd, "app", "tsconfig.json"), "utf8");
     expect(tsconfig).toContain(".borgo/api-types.d.ts");
+    // 1.4: the routes href() is typed by, which the build writes
+    expect(tsconfig).toContain(".borgo/page-routes.d.ts");
+    // and kept, like the api's types, so a clone that was never built checks its links
+    expect(readFileSync(join(cwd, "app", ".gitignore"), "utf8").split(/\r?\n/)).toContain("!.borgo/page-routes.d.ts");
   });
 
   // allowJs puts every bundle the build wrote into the program, and a checkJs
@@ -2194,10 +2289,11 @@ describe("the generated signing key", () => {
   // a key in a file git will commit is a key in the repository history, and the
   // .env is the only place it exists
   test(".env is gitignored by every template, and never committed", () => {
-    for (const template of ["minimal", "base", "full"] as const) {
+    for (const template of ["minimal", "base", "full", "site"] as const) {
       const app = `ig-${template}`;
       run([app, "--template", template, NG]);
-      expect(readFileSync(join(cwd, app, ".gitignore"), "utf8").split("\n")).toContain(".env");
+      // a windows checkout carries the template with crlf endings
+      expect(readFileSync(join(cwd, app, ".gitignore"), "utf8").split(/\r?\n/)).toContain(".env");
     }
     // and with git on, the initial commit really does leave it out
     run(["committed", "--template", "full"]);

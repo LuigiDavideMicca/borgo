@@ -1,18 +1,25 @@
 import { timingSafeEqual } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { connect, createServer } from "node:net";
 import { makeApiClient, type ApiClient } from "./api";
 import { c, g } from "./colors";
 import { writeGoEnv } from "./env-go";
 import { documentStream, gzipStream, pickEncoding } from "./compress";
+import { routeCsp, withCsp } from "./csp";
 import { CSRF_FIELD, csrfCookieValue } from "./index";
 import { CSRF_COOKIE } from "./internal";
-import { localizeHead, type I18nPayload } from "./i18n";
+import { ASSET_ORIGIN_META } from "./asset-origin";
+import { LANGUAGE_HEADER, localizeHead, type I18nPayload } from "./i18n";
 import { createTranslator, type Translate } from "./messages";
-import { withCsrf, withI18n } from "./internal";
+import { actionNameOf, withCsrf, withI18n, withIslandWatch, withSite, withTheme } from "./internal";
+import { SITE_HEADER, type Site } from "./sites";
+import { themeAttributes, type Theme } from "./theme";
+import { vitalsTag, type VitalsSetting } from "./vitals";
 import {
   NOT_FOUND_HEADER,
   guardRoute,
+  jsonLdTexts,
   loadRoute,
   resolveHead,
   safeHeadAttrs,
@@ -54,6 +61,10 @@ export function headHtml(head: Head): string {
     for (const [name, value] of safe) attrs += ` ${name}="${escapeHtml(value)}"`;
     html += `<link${attrs} data-borgo-head>`;
   }
+  // a data block, which the browser never runs and the content security
+  // policy does not govern: no nonce, so a copy kept by a CDN or written by
+  // borgo export carries none, and the text is escaped by jsonLdTexts
+  for (const text of jsonLdTexts(head)) html += `<script type="application/ld+json" data-borgo-head>${text}</script>`;
   return html;
 }
 
@@ -82,6 +93,9 @@ const STATIC_SECURITY = [
 export type Security = {
   needsNonce: boolean;
   cspFor: (nonce: string) => string;
+  // the policy a document gets, its nonce in it when it has one; "" when
+  // BORGO_CSP=0. What a page's own additions (csp.ts) are written into
+  policyFor?: (nonce: string) => string;
   apply: (res: Response) => Response;
 };
 
@@ -151,20 +165,76 @@ export function cspSetting(value: string | undefined): string | false | null {
   return raw;
 }
 
+// an origin as both halves read it (originShape in cdn.go): a scheme, a host
+// of ascii letters, digits, dots and dashes or a bracketed ipv6 address, a
+// port, and at most a trailing slash. A grammar rather than new URL(), whose
+// reading of ports, case and international names is not go's
+const ORIGIN_SHAPE = /^(https?):\/\/([a-z0-9.-]+|\[[0-9a-f:.]+\])(?::([0-9]{1,5}))?\/?$/i;
+
+// an origin in its one spelling: lowercase, no default port, no slash
+export function parseOrigin(name: string, value: string): string {
+  const raw = envText(name, value) ?? "";
+  const m = ORIGIN_SHAPE.exec(raw);
+  if (!m || m[2]!.replace(/^[.-]+|[.-]+$/g, "") === "") {
+    throw new Error(
+      `borgo: ${name}: ${JSON.stringify(raw)} is not an origin (want a scheme and a host, https://cdn.example.com - no path, query or credentials)`,
+    );
+  }
+  const scheme = m[1]!.toLowerCase();
+  let host = m[2]!.toLowerCase();
+  if (m[3] !== undefined) {
+    const n = Number(m[3]);
+    if (n < 1 || n > 65535) throw new Error(`borgo: ${name}: ${JSON.stringify(raw)} has no usable port (want 1-65535)`);
+    if (!((scheme === "https" && n === 443) || (scheme === "http" && n === 80))) host += `:${n}`;
+  }
+  return `${scheme}://${host}`;
+}
+
+// BORGO_ASSET_ORIGIN: "" unset, and in dev, where the assets keep plain names
+// and are rebuilt behind the page. Read in dev all the same, so a value the
+// production server would refuse is refused there first
+export function assetOriginSetting(value: string | undefined, dev: boolean): string {
+  if (value === undefined || value === "") return "";
+  const origin = parseOrigin("BORGO_ASSET_ORIGIN", value);
+  return dev ? "" : origin;
+}
+
+// the asset origin in the four directives the build's files are fetched
+// under, in borgo's own policy alone (cspWithAssetOrigin in cdn.go)
+export function cspWithAssetOrigin(policy: string, origin: string): string {
+  if (!origin) return policy;
+  const moved = new Set(["script-src", "style-src", "font-src", "img-src"]);
+  return policy
+    .split(";")
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((d) => (moved.has(d.split(" ")[0]!.toLowerCase()) ? `${d} ${origin}` : d))
+    .join("; ");
+}
+
+// an operator's BORGO_CSP names the asset origin where it says {asset-origin};
+// with none, the placeholder goes with the space before it (fillAssetOrigin in security.go)
+export function fillAssetOrigin(policy: string, origin: string): string {
+  return origin ? policy.replaceAll("{asset-origin}", origin) : policy.replaceAll(" {asset-origin}", "").replaceAll("{asset-origin}", "");
+}
+
 export function createSecurity(
   dev: boolean,
-  env: { headers?: string; csp?: string } = {},
+  env: { headers?: string; csp?: string; assetOrigin?: string } = {},
 ): Security | null {
   // fails towards on: unset and empty keep the headers, unreadable refuses
   if (envBool("BORGO_SECURITY_HEADERS", env.headers, "every header on") === false) return null;
   const csp = cspSetting(env.csp);
   const enabled = csp !== false;
   const template =
-    typeof csp === "string" ? csp : CSP_DEFAULT + (dev ? " 'unsafe-inline'" : "{nonce}");
+    typeof csp === "string"
+      ? fillAssetOrigin(csp, env.assetOrigin ?? "")
+      : cspWithAssetOrigin(CSP_DEFAULT, env.assetOrigin ?? "") + (dev ? " 'unsafe-inline'" : "{nonce}");
   const withoutNonce = template.replaceAll("{nonce}", "");
   return {
     needsNonce: enabled && template.includes("{nonce}"),
     cspFor: (nonce) => template.replaceAll("{nonce}", ` 'nonce-${nonce}'`),
+    policyFor: (nonce) => (!enabled ? "" : nonce ? template.replaceAll("{nonce}", ` 'nonce-${nonce}'`) : withoutNonce),
     apply(res) {
       const headers = res.headers;
       for (const [name, value] of STATIC_SECURITY) {
@@ -453,7 +523,30 @@ export type Switches = {
   render: boolean;
   internalKey: string;
   renderPort: number;
+  // BORGO_ASSET_ORIGIN: where the shell and <Image> point /assets; "" for the page's own
+  assetOrigin: string;
+  // BORGO_VITALS: the share of page views whose browser reports web vitals,
+  // or null when off (vitals.ts). Optional, so a Switches built by hand compiles
+  vitals?: VitalsSetting | null;
 };
+
+// BORGO_VITALS and BORGO_VITALS_SAMPLE, refused at boot as the go front
+// refuses them, the sample whether or not the vitals are on. Off under borgo
+// export: a static host has nobody to post the reports to
+export function vitalsSetting(env: Record<string, string | undefined>): VitalsSetting | null {
+  let sample = 1;
+  const given = envText("BORGO_VITALS_SAMPLE", env.BORGO_VITALS_SAMPLE);
+  if (given !== undefined) {
+    sample = given.trim() === "" ? Number.NaN : Number(given);
+    if (!(Number.isFinite(sample) && sample > 0 && sample <= 1)) {
+      throw new Error(
+        `borgo: BORGO_VITALS_SAMPLE: invalid value ${JSON.stringify(given)} (want a number above 0 and at most 1, the share of page views that report: 0.1 for one in ten; unset is 1)`,
+      );
+    }
+  }
+  const on = envBool("BORGO_VITALS", env.BORGO_VITALS, "off") ?? false;
+  return on && env.BORGO_STATIC !== "1" ? { sample } : null;
+}
 
 // the header both processes put the boot key in, and the one the front
 // uses to hand over a session it has already verified
@@ -497,7 +590,22 @@ export function forwardedClient(req: Request, render: boolean): Record<string, s
   const out: Record<string, string> = {};
   // and the id the front gave the request: a loader's api call is part of
   // the same request, and its log lines say so
-  for (const name of [PEER_HEADER, COUNTRY_HEADER, "X-Forwarded-For", "X-Forwarded-Proto", "X-Request-Id"]) {
+  // the language the front decided too, under localePrefix "never": a handler
+  // a loader calls reads its page's with borgo.Language
+  // and the site of sites.ts: a handler a loader calls reads its page's with borgo.Site
+  // and the trace: the front names its hop to this process as the parent,
+  // so each api call is a span under the render that made it (trace.go)
+  for (const name of [
+    PEER_HEADER,
+    COUNTRY_HEADER,
+    LANGUAGE_HEADER,
+    SITE_HEADER,
+    "X-Forwarded-For",
+    "X-Forwarded-Proto",
+    "X-Request-Id",
+    "traceparent",
+    "tracestate",
+  ]) {
     const value = req.headers.get(name);
     if (value) out[name] = value;
   }
@@ -643,13 +751,16 @@ export function resolveSwitches(
   env: Record<string, string | undefined>,
   dev: boolean = devMode(env),
 ): Switches {
+  const assetOrigin = assetOriginSetting(env.BORGO_ASSET_ORIGIN, dev);
   return {
     dev,
-    security: createSecurity(dev, { headers: env.BORGO_SECURITY_HEADERS, csp: env.BORGO_CSP }),
+    assetOrigin,
+    security: createSecurity(dev, { headers: env.BORGO_SECURITY_HEADERS, csp: env.BORGO_CSP, assetOrigin }),
     csrfEnforced: csrfEnabled(dev, env),
     csrfCookieAttrs: `Path=/; SameSite=Lax${sessionSecure(env) ? "; Secure" : ""}`,
     reloading: reloadBanner(env),
     maxBody: envInt("BORGO_MAX_BODY", env.BORGO_MAX_BODY, `${MAX_BODY_BYTES} bytes`) ?? MAX_BODY_BYTES,
+    vitals: vitalsSetting(env),
     ...renderSwitches(env),
   };
 }
@@ -1089,13 +1200,39 @@ export function withHtmlLang(start: string, lang: string): string {
   return start.slice(0, tag.from) + `<html${others} lang="${lang}">` + start.slice(tag.to);
 }
 
+// the same shell with <html> painted in a theme: data-theme, and the
+// color-scheme the browser draws its own parts in. A style the shell's
+// <html> already carries is kept after it, so the app's own word wins
+export function withHtmlTheme(start: string, theme: Theme): string {
+  const tag = htmlTag(start);
+  if (!tag) return start;
+  const attrs = themeAttributes(theme);
+  const style = tag.attrs.find((a) => a.name === "style")?.value.trim() ?? "";
+  const others = tag.attrs.filter((a) => a.name !== "data-theme" && a.name !== "style").map((a) => " " + a.raw).join("");
+  const kept = style ? `;${style.replaceAll('"', "&quot;")}` : "";
+  return start.slice(0, tag.from) + `<html${others} data-theme="${attrs["data-theme"]}" style="${attrs.style}${kept}">` + start.slice(tag.to);
+}
+
 const shellLang = (start: string): string => {
   const lang = safeLang(htmlTag(start)?.attrs.find((a) => a.name === "lang")?.value);
   return lang ? `;window.__BORGO_LANG__=${scriptJson(lang)}` : "";
 };
 
-export function prepareShell(source: string, dev: boolean, names: AssetNames = {}): ShellParts {
-  let shell = resolveAssetUrls(source, names);
+// the build's files under another origin: every src and href of the shell
+// that names /assets - the client entry, the stylesheet, the fonts and their
+// preloads - and a meta tag that tells <Image> in the browser the same
+export function withAssetOrigin(shell: string, origin: string): string {
+  if (!origin) return shell;
+  const moved = shell.replace(/(\s(?:src|href)\s*=\s*["'])\/assets\//gi, `$1${origin}/assets/`);
+  const at = moved.indexOf("</head>");
+  if (at === -1) return moved;
+  return `${moved.slice(0, at)}<meta name="${ASSET_ORIGIN_META}" content="${origin}">${moved.slice(at)}`;
+}
+
+export function prepareShell(source: string, dev: boolean, names: AssetNames = {}, assetOrigin = ""): ShellParts {
+  const origin = dev ? "" : assetOrigin;
+  let shell = withAssetOrigin(resolveAssetUrls(source, names), origin);
+  const assets = `${origin}/assets/`;
   // the refresh prelude must finish before any app chunk evaluates, and
   // module scripts in document order are the one sequencing the chunk graph
   // cannot reshuffle: injected ahead of the client tag, dev only
@@ -1122,7 +1259,7 @@ export function prepareShell(source: string, dev: boolean, names: AssetNames = {
   // name the shell now carries
   const clientSrc = escapeRe(names["client.js"] ?? "client.js");
   const clientScriptRe = new RegExp(
-    `[ \\t]*<script\\b[^>]*src="/assets/${clientSrc}"[^>]*></script>\\r?\\n?`,
+    `[ \\t]*<script\\b[^>]*src="${escapeRe(assets)}${clientSrc}"[^>]*></script>\\r?\\n?`,
   );
   const islandsSrc = names["islands-client.js"] ?? "islands-client.js";
   const zeroJsTail = (islands: boolean) =>
@@ -1130,7 +1267,7 @@ export function prepareShell(source: string, dev: boolean, names: AssetNames = {
       .replace(PROPS_SLOT, dev ? DEV_INLINE_CLIENT : "")
       .replace(
         clientScriptRe,
-        islands ? `<script${NONCE_SLOT} type="module" src="/assets/${islandsSrc}"></script>` : "",
+        islands ? `<script${NONCE_SLOT} type="module" src="${assets}${islandsSrc}"></script>` : "",
       );
   return {
     start,
@@ -1150,14 +1287,18 @@ export type LoaderResult = Record<string, unknown> | Response;
 
 // the messages the page ships, not every one the server holds: the title a
 // client navigation reads must be the one the document was written with
-const headContextOf = (language: I18nPayload | null) =>
-  language
+const headContextOf = (language: I18nPayload | null, site: Site | null = null, origin: string | null = null) => ({
+  ...(language
     ? {
         lang: language.lang,
         t: createTranslator(language.lang, language.messages ?? {}),
         ...(language.alternates ? { alternates: language.alternates } : {}),
       }
-    : {};
+    : {}),
+  ...(site ? { site } : {}),
+  // a site's origin is the one origin of what is served for it
+  ...((site?.origin ?? origin) ? { origin: (site?.origin ?? origin)! } : {}),
+});
 
 function actionLanguage(options: ActionOptions, req: Request, route: Route): { lang?: string; t: Translate } {
   const lang = options.languageFor?.(req, route);
@@ -1167,6 +1308,15 @@ function actionLanguage(options: ActionOptions, req: Request, route: Route): { l
 // the page's language for the browser, where the runtime and the islands
 // read it: json, which a content security policy does not run
 export const I18N_SCRIPT_ID = "borgo-i18n";
+// the site of sites.ts the document was served for, read by useSite in the browser
+export const SITE_SCRIPT_ID = "borgo-site";
+const siteScript = (site: Site, nonceAttr: string) =>
+  `<script type="application/json" id="${SITE_SCRIPT_ID}"${nonceAttr}>${scriptJson(site)}</script>`;
+// the origin a head is told (HeadContext.origin) in an app without sites.ts,
+// for the head a client navigation writes: the same on both sides
+export const ORIGIN_SCRIPT_ID = "borgo-origin";
+const originScript = (origin: string, nonceAttr: string) =>
+  `<script type="application/json" id="${ORIGIN_SCRIPT_ID}"${nonceAttr}>${scriptJson(origin)}</script>`;
 // the nonce of the response, like every other script of the document,
 // json or not: a policy that names the nonce is read the same on every tag
 const i18nScript = (language: I18nPayload, nonceAttr: string) =>
@@ -1196,17 +1346,67 @@ export type RenderPageOptions = {
   renderToStream: (
     element: import("react").ReactNode,
     init: { nonce?: string; onError: (error: unknown) => void },
-  ) => Promise<AsyncIterable<Uint8Array>>;
+  ) => Promise<RenderStream>;
   // the local-path redaction, over the props json and the head alike
   redactText?: (text: string) => string;
   // the page's language, in an app with i18n.ts: on <html>, in the head's
   // alternates, and handed to the browser for what renders there
   i18n?: (req: Request, route: Route, params: RouteParamValues, held?: string | null) => I18nPayload | null;
+  // the scripts of client/ the route's page and layouts ask for, as the
+  // tags of its head, each carrying this render's nonce
+  entryTags?: (route: Route, nonceAttr: string, preloaded: ReadonlySet<string>) => string;
+  // the theme the visitor's cookie asks for, in an app with theme.ts: on
+  // <html> from the first byte, and what useTheme reads on the server
+  theme?: (req: Request) => Theme | null;
   // the page's card, named in its head
   cardHead?: (req: Request, route: Route, head: Head, props: Record<string, unknown>, language: I18nPayload | null, params: RouteParamValues) => Head;
+  // in an app with sites.ts: the site the request is for, and the shell of
+  // that site - its feeds and its analytics in the head
+  site?: (req: Request) => Site | null;
+  shellFor?: (req: Request) => ShellParts;
+  // in an app without sites.ts: the origin its addresses are written under,
+  // i18n.ts's or BORGO_ORIGIN's, which a head is told. Configuration, read
+  // at boot: nothing of a request
+  origin?: string | null;
+  // the scripts a page needs before its entry has run, by url: one
+  // <link rel="modulepreload"> each in its head (modulePreloads in build.ts)
+  modulePreloads?: (route: Route) => readonly string[];
+  // BORGO_VITALS: the text of the vitals script (vitals.ts), written into
+  // every document's head under the render's nonce; absent when off
+  vitals?: string;
   // injectable for tests
   randomToken?: () => string;
   onError?: (value: unknown) => void;
+};
+
+// what renderToStream hands back: the rendered body as a stream, and, when
+// it can tell, whether anything is still pending. allReady is react's own:
+// settled once every suspense boundary has resolved. whole is the body at
+// once, the same bytes the iteration would yield, for a render with nothing
+// pending: gathered without a stream layer per chunk
+export type RenderStream = AsyncIterable<Uint8Array> & {
+  allReady?: Promise<unknown>;
+  whole?: () => Promise<Uint8Array>;
+};
+
+// whether a promise has already settled as fulfilled, asked without waiting
+// on it: a reaction attached to a settled promise runs before the
+// continuation of an await queued after it. A pending or rejected one is no
+const fulfilledNow = async (promise: Promise<unknown> | undefined): Promise<boolean> => {
+  if (!promise) return false;
+  let fulfilled = false;
+  promise.then(
+    () => (fulfilled = true),
+    () => {},
+  );
+  await Promise.resolve();
+  return fulfilled;
+};
+
+const gatherBody = async (chunks: AsyncIterable<Uint8Array>): Promise<Uint8Array> => {
+  const parts: Uint8Array[] = [];
+  for await (const chunk of chunks) parts.push(chunk);
+  return Buffer.concat(parts);
 };
 
 export async function renderPage(
@@ -1220,7 +1420,6 @@ export async function renderPage(
 ): Promise<Response> {
   const {
     dev,
-    shell,
     security,
     csrfCookieAttrs,
     runLoader,
@@ -1231,6 +1430,8 @@ export async function renderPage(
     onError = console.error,
   } = options;
 
+  const shell = options.shellFor?.(req) ?? options.shell;
+  const site = options.site?.(req) ?? null;
   const apiCookies = [...extraCookies];
   const loaded = await runLoader(req, route, params, (c) => apiCookies.push(...c));
   // a loader may short-circuit with a response, e.g. redirect() as a guard
@@ -1256,15 +1457,27 @@ export async function renderPage(
 
   // minted before the render: react's own suspense scripts need the nonce
   const nonce = security?.needsNonce ? randomToken() : "";
+  // what the page and its layouts add to the policy, checked at boot
+  const pageCsp = routeCsp(route);
 
   // serialized before the render: a bigint or a cycle throws here, and a
   // render already in flight would be walked to the end for nobody
   const propsJson = route.module.hydrate === false ? "" : redactText(scriptJson(props));
 
   const language = options.i18n?.(req, route, params) ?? null;
-  const localized = localizeHead(resolveHead(route.module, props, headContextOf(language)), language);
+  const localized = localizeHead(resolveHead(route.module, props, headContextOf(language, site, options.origin ?? null)), language);
   const head = options.cardHead && status === 200 ? options.cardHead(req, route, localized, props, language, params) : localized;
-  const stream = await renderToStream(withCsrf(withI18n(compose(route, props), language), csrfToken, () => (csrf.used = true)), {
+  // whether an <Island> rendered, wherever it sits: the page, a layout, a
+  // component either of them draws. Read when the stream has ended, which
+  // is after every suspense boundary has resolved
+  const islands = { rendered: false };
+  const theme = options.theme?.(req) ?? null;
+  const tree = withCsrf(
+    withTheme(withSite(withI18n(withIslandWatch(compose(route, props), () => (islands.rendered = true)), language), site), theme),
+    csrfToken,
+    () => (csrf.used = true),
+  );
+  const stream = await renderToStream(tree, {
     nonce: nonce || undefined,
     onError(error) {
       onError(error);
@@ -1276,7 +1489,17 @@ export async function renderPage(
   const nonceAttr = nonce ? ` nonce="${nonce}"` : "";
   const fill = shell.scripts ? (part: string) => part.replaceAll(NONCE_SLOT, nonceAttr) : (part: string) => part;
   let start = fill(shell.start);
-  const injected = redactText(headHtml(head));
+  // a page that ships no javascript is asked for none
+  const preloads = route.module.hydrate === false ? [] : (options.modulePreloads?.(route) ?? []);
+  let injected = redactText(headHtml(head));
+  for (const href of preloads) injected += `<link rel="modulepreload" href="${escapeHtml(href)}"${nonceAttr}>`;
+  // the entries of client/ are borgo's own markup, from the build's record:
+  // past the redaction, and without a chunk the page's own preloads named
+  injected += options.entryTags?.(route, nonceAttr, new Set(preloads)) ?? "";
+  // the vitals script, borgo's own as well, on every page - one that ships no
+  // javascript of its own too: what a visitor waits for is measured where
+  // nothing hydrates as much as where something does
+  if (options.vitals) injected += vitalsTag(options.vitals, nonceAttr);
   if (injected) {
     const [before, after] = head.title ? shell.headNoTitle : shell.head;
     start = fill(before) + injected + fill(after);
@@ -1287,22 +1510,33 @@ export async function renderPage(
   if (lang) {
     start = withHtmlLang(start, lang);
   }
+  if (theme) start = withHtmlTheme(start, theme);
 
   // what renders in the browser is told the language too: the islands of a
-  // page without a bundle, and the page that hydrates
-  const said = language && (route.module.hydrate !== false || route.islands) ? i18nScript(language, nonceAttr) : "";
-  let end: string;
-  if (route.module.hydrate === false) {
-    // no props and no client script; islands get their own entry
-    end = said + fill(route.islands ? shell.zeroJsEnd.islands : shell.zeroJsEnd.plain);
-  } else {
+  // page without a bundle, and the page that hydrates. Written once the body
+  // has streamed: only then is it known whether an island rendered
+  const end = (): string => {
+    if (route.module.hydrate === false) {
+      // no props and no client script; islands get their own entry, and a
+      // page that rendered none ships no javascript at all
+      const said = islands.rendered ? (language ? i18nScript(language, nonceAttr) : "") + (site ? siteScript(site, nonceAttr) : "") : "";
+      return said + fill(islands.rendered ? shell.zeroJsEnd.islands : shell.zeroJsEnd.plain);
+    }
+    // the origin only to a page whose head is written again in the browser:
+    // a site carries its own, and an island reads no head
+    const said =
+      (language ? i18nScript(language, nonceAttr) : "") +
+      (site ? siteScript(site, nonceAttr) : options.origin ? originScript(options.origin, nonceAttr) : "");
     const tag = nonce ? `<script nonce="${nonce}">` : "<script>";
     // which page this document is, by its file: the address does not say -
     // middleware.ts may have rewritten it, and _404 and _500 answer at
     // addresses of other pages. The client hydrates what it is told was
     // rendered, not what it would have matched
-    end = `${said}${fill(shell.endProps[0])}${tag}window.__PROPS__=${propsJson};window.__BORGO_ROUTE__=${scriptJson(route.file)}${shell.stateTail}${fill(shell.endProps[1])}`;
-  }
+    // the policy this document was served under, when the page adds to it:
+    // a client navigation to a page under another one is the browser's
+    const policy = pageCsp.key ? `;window.__BORGO_CSP__=${scriptJson(pageCsp.key)}` : "";
+    return `${said}${fill(shell.endProps[0])}${tag}window.__PROPS__=${propsJson};window.__BORGO_ROUTE__=${scriptJson(route.file)}${policy}${shell.stateTail}${fill(shell.endProps[1])}`;
+  };
 
   // the shell is rendered: a field in it has been read by now
   const signedIn =
@@ -1322,24 +1556,49 @@ export async function renderPage(
       ? `<script${nonce ? ` nonce="${nonce}"` : ""}>document.cookie=${scriptJson(`${CSRF_COOKIE}=${csrfToken}; ${csrfCookieAttrs}`)}</script>`
       : "";
 
-  // react-dom's bun build misbehaves under a manual reader pump
-  const body = documentStream(start, stream, () => lateCookie() + end);
-
   const headers = new Headers({
     "Content-Type": "text/html; charset=utf-8",
     "Cache-Control": "private, no-store",
     Vary: "Accept-Encoding",
   });
-  if (nonce) headers.set("Content-Security-Policy", security!.cspFor(nonce));
+  // the page's own additions go into its document's policy alone: a policy
+  // with no nonce in it is the security layer's to add when the page adds
+  // nothing, and written here when it does
+  if (pageCsp.key && security?.policyFor) {
+    const policy = withCsp(security.policyFor(nonce), pageCsp.csp);
+    if (policy) headers.set("Content-Security-Policy", policy);
+  } else if (nonce) headers.set("Content-Security-Policy", security!.cspFor(nonce));
   for (const c of apiCookies) headers.append("Set-Cookie", c);
-  // gzip only, brotli is too slow for dynamic responses; no size threshold,
-  // a stream's length is unknown up front
-  if (!dev && pickEncoding(req.headers.get("accept-encoding"), ["gzip"])) {
-    headers.set("Content-Encoding", "gzip");
-    return new Response(gzipStream(body), { status, headers });
+  // gzip only, brotli is too slow for dynamic responses
+  const gzip = !dev && !!pickEncoding(req.headers.get("accept-encoding"), ["gzip"]);
+  if (gzip) headers.set("Content-Encoding", "gzip");
+
+  // A render with nothing pending leaves as one body: the shell, react's
+  // bytes and the tail joined, deflated by Bun.gzipSync for a gzip client,
+  // with its length. Through the streams below, a 2 kB page cost three
+  // stream layers of promises per chunk and a node:zlib stream with a flush
+  // per chunk, on the thread that renders: three times the identity render
+  // for a gzip client, and five pieces for the front to read and flush. The
+  // bytes are the stream's: the same tail, written after the body, so the
+  // islands and the late cookie are read when they are now. Anything still
+  // pending streams as before - a suspense boundary arrives when it
+  // resolves - and a promise that cannot be read as settled right now only
+  // costs the fast path, never correctness
+  if (await fulfilledNow(stream.allReady)) {
+    const rendered = await (stream.whole ? stream.whole() : gatherBody(stream));
+    const document = Buffer.concat([encoder.encode(start), rendered, encoder.encode(lateCookie() + end())]);
+    const sent = gzip ? Bun.gzipSync(document) : document;
+    headers.set("Content-Length", String(sent.byteLength));
+    return new Response(sent, { status, headers });
   }
-  return new Response(body, { status, headers });
+
+  // react-dom's bun build misbehaves under a manual reader pump
+  const body = documentStream(start, stream, () => lateCookie() + end());
+  // no length: a stream's is unknown up front
+  return new Response(gzip ? gzipStream(body) : body, { status, headers });
 }
+
+const encoder = new TextEncoder();
 
 // an action's own headers survive the translation to json. location and
 // set-cookie are re-stated by the envelope and the append below, content-*
@@ -1407,12 +1666,16 @@ export function routeLoaders(wiring: {
   translatorFor?: (lang: string) => Translate;
   // the visitor's country (countryFrom); "" when absent
   countryFor?: (req: Request) => string;
+  // the theme of theme.ts the request's cookie asks for; absent without one
+  themeFor?: (req: Request) => Theme;
+  // the site of sites.ts the request is for; absent without one
+  siteFor?: (req: Request) => Site | null;
   // whether the request is the go front's cache asking for the copy every
   // visitor is served, and where to say that a loader read the country there
   sharedRender?: (req: Request) => boolean;
   warn?: (line: string) => void;
 }): { runLoader: RunLoaderFn; runGuards: NonNullable<ActionOptions["runGuards"]> } {
-  const { apiUrl, serverError, apiFor, sessionFor, localsFor, languageFor, translatorFor, countryFor, sharedRender } = wiring;
+  const { apiUrl, serverError, apiFor, sessionFor, localsFor, languageFor, translatorFor, countryFor, themeFor, siteFor, sharedRender } = wiring;
   const warn = wiring.warn ?? ((line: string) => console.error(line));
   // said once per page: a shared copy is rendered for nobody, so the country
   // it reads is "" for every visitor it is served to
@@ -1427,6 +1690,8 @@ export function routeLoaders(wiring: {
   ): LoaderContext<RouteParamValues> => {
     const lang = languageFor?.(req, route);
     const country = countryFor?.(req) ?? "";
+    const theme = themeFor?.(req);
+    const site = siteFor?.(req) ?? null;
     const shared = sharedRender?.(req) ?? false;
     const ctx: LoaderContext<RouteParamValues> = {
       request: asked,
@@ -1439,6 +1704,8 @@ export function routeLoaders(wiring: {
       ...(lang ? { lang } : {}),
       t: lang && translatorFor ? translatorFor(lang) : createTranslator(lang ?? "en", {}),
       country,
+      ...(theme ? { theme } : {}),
+      ...(site ? { site } : {}),
     };
     if (!shared) return ctx;
     return Object.defineProperty(ctx, "country", {
@@ -1503,6 +1770,8 @@ export type ActionOptions = {
   translatorFor?: (lang: string) => Translate;
   // the visitor's country (countryFrom); "" when absent
   countryFor?: (req: Request) => string;
+  // the site of sites.ts the request is for; absent without one
+  siteFor?: (req: Request) => Site | null;
   runLoader: RunLoaderFn;
   // the layouts' loaders alone, before an action: a Response refuses it
   runGuards?: (
@@ -1518,6 +1787,12 @@ export type ActionOptions = {
   // injectable for tests
   onError?: (value: unknown) => void;
 };
+
+// what bun's request.formData() throws for a body it cannot read as a form:
+// a json post, a multipart one without its boundary
+function unreadableForm(error: unknown): boolean {
+  return error instanceof TypeError && (error as { code?: unknown }).code === "ERR_FORMDATA_PARSE_ERROR";
+}
 
 // a POST on the page routes; null for "not mine" (the caller answers 405).
 // X-Borgo-Action: 1 gets json (props + actionData, or a redirect), a no-js
@@ -1546,8 +1821,37 @@ export async function runAction(
     onError = console.error,
   } = options;
 
-  const action = target?.route.module.action;
   const wantsJson = original.headers.get("x-borgo-action") === "1";
+  // the action the address names: "?/delete" runs actions.delete, an address
+  // without a name runs action (or actions.default, the same thing)
+  const pageModule = target?.route.module;
+  const named = pageModule?.actions;
+  if (named !== undefined && (named === null || typeof named !== "object" || Array.isArray(named))) {
+    throw new Error(`the actions export of pages/${target!.route.file} must be an object of functions: export const actions = { create, remove }`);
+  }
+  if (pageModule?.action && named && Object.hasOwn(named, "default")) {
+    throw new Error(`pages/${target!.route.file} exports action and actions.default: a page has one default action - keep one of the two`);
+  }
+  const hasActions = !!pageModule && (!!pageModule.action || (!!named && Object.keys(named).length > 0));
+  const actionName = actionNameOf(new URL(original.url).search);
+  const action =
+    !pageModule || actionName === null
+      ? undefined
+      : actionName === "default"
+        ? (pageModule.action ?? (named && Object.hasOwn(named, "default") ? named.default : undefined))
+        : named && Object.hasOwn(named, actionName)
+          ? named[actionName]
+          : undefined;
+  if (target && hasActions && !action) {
+    // a name the page has no action for: a mistake in the form, said as one.
+    // The enhanced post goes native, and the document says it
+    if (wantsJson) {
+      const headers = new Headers({ Allow: "GET, HEAD", "X-Borgo": "action", "Cache-Control": "private, no-store" });
+      return sendJson(original, { unsupported: true }, { status: 405, headers });
+    }
+    const said = actionName === null ? "an action name is letters, digits, '_' and '-'" : `pages/${target.route.file} has no action named "${actionName}"`;
+    return new Response(`${said}\n`, { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+  }
   const actionJson = (value: unknown, init: ResponseInit = {}) => {
     const headers = new Headers(init.headers);
     headers.set("X-Borgo", "action");
@@ -1595,6 +1899,8 @@ export async function runAction(
         locals: localsFor(req),
         ...actionLanguage(options, req, target.route),
         country: countryFor(req),
+        action: actionName ?? "default",
+        ...(options.siteFor?.(req) ? { site: options.siteFor(req)! } : {}),
       });
       if (result instanceof Response) {
         const location = result.headers.get("Location");
@@ -1636,6 +1942,19 @@ export async function runAction(
       // a client already gone is serve()'s 499, enhanced or native alike, and
       // is checked first so a cookie-less client cannot buy a _500 render
       if (req.signal.aborted) throw error;
+      // a body that is not a form, read by the action as one: the client's
+      // mistake, so a 400 - it was a _500 render and a stack trace in the log
+      // for every json post anyone sent to a page with an action (found by
+      // the 1.4 stability soak)
+      if (unreadableForm(error)) {
+        return withCookies(
+          new Response("the request body is not a form\n", {
+            status: 400,
+            headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "private, no-store" },
+          }),
+          apiCookies,
+        );
+      }
       if (!wantsJson && !apiCookies.length) throw error;
       onError(error);
       if (!wantsJson) {
@@ -1714,15 +2033,61 @@ export async function runPropsRequest(
   // one from the one the address matches
   // the version of the messages this tab holds: the same version is not sent twice
   const language = i18n?.(req, route, params, new URL(req.url).searchParams.get("__borgo_i18n")) ?? null;
+  const policy = routeCsp(route).key;
   return withCookies(
-    sendJson(req, { props, route: route.file, ...(build ? { build } : {}), ...(language ? { i18n: language } : {}) }, noStore),
+    // the page's additions to the policy: a document served under another
+    // one cannot take this page in, and the runtime hands it to the browser
+    sendJson(req, { props, route: route.file, ...(build ? { build } : {}), ...(language ? { i18n: language } : {}), ...(policy ? { csp: policy } : {}) }, noStore),
     apiCookies,
   );
 }
 
+// what borgogen writes for an api with no routes, byte for byte
+export const NO_API_TYPES = [
+  "// generated by borgogen - do not edit",
+  "",
+  'declare module "borgo-framework" {',
+  "  interface ApiRoutes {",
+  "  }",
+  "}",
+  "",
+  "export {};",
+  "",
+].join("\n");
+
+// an app without api/: the types of no routes, and none of what borgogen
+// writes from an api - the typed exports and the middleware cover - left
+// behind by one that had it
+export function clearApiTypes(root = process.cwd()): void {
+  const types = join(root, ".borgo", "api-types.d.ts");
+  if (!existsSync(types) || readFileSync(types, "utf8") !== NO_API_TYPES) {
+    mkdirSync(join(root, ".borgo"), { recursive: true });
+    writeFileSync(types, NO_API_TYPES);
+  }
+  for (const stale of ["go.ts", "middleware.json"]) rmSync(join(root, ".borgo", stale), { force: true });
+}
+
 // regenerates .borgo/api-types.d.ts via go.mod's `tool` directive; build and
 // export refuse on false, dev keeps serving
-export async function runBorgogen({ fresh = false }: { fresh?: boolean } = {}): Promise<boolean> {
+// Ends a build that was given up, with the processes it started: go runs the
+// compiler, the linker and its tools as processes of their own, and on
+// windows a kill reaches only the one it names - the rest would go on
+// building for nobody
+export function stopTree(proc: { pid: number; kill: () => void }): void {
+  if (process.platform === "win32") {
+    try {
+      Bun.spawn(["taskkill", "/pid", String(proc.pid), "/T", "/F"], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+      return;
+    } catch {
+      // no taskkill: the one process, then
+    }
+  }
+  proc.kill();
+}
+
+// `signal`: borgo dev's, for a generation a newer save made pointless. Aborted,
+// it stops and answers false without a word - nothing failed
+export async function runBorgogen({ fresh = false, signal }: { fresh?: boolean; signal?: AbortSignal } = {}): Promise<boolean> {
   // env/env.gen.go first: the go build that follows compiles it, and an
   // app with no api/ still has a go side that may read the environment
   try {
@@ -1731,9 +2096,21 @@ export async function runBorgogen({ fresh = false }: { fresh?: boolean } = {}): 
     console.error(`  ${c.red(g.err)} ${(error as Error).message}`);
     return false;
   }
-  if (!existsSync("api")) return true;
+  // no api/ is no routes: the types say so. A file kept from a template or
+  // from a copied app went on declaring routes nobody serves - GET /api/hello
+  // of the sample - and every api() call to them typechecked
+  if (!existsSync("api")) {
+    clearApiTypes();
+    return true;
+  }
+  if (signal?.aborted) return false;
   const proc = Bun.spawn(["go", "tool", "borgogen"], { stdout: "ignore", stderr: "pipe" });
-  if ((await proc.exited) !== 0) {
+  const stop = () => stopTree(proc);
+  signal?.addEventListener("abort", stop, { once: true });
+  const code = await proc.exited;
+  signal?.removeEventListener("abort", stop);
+  if (signal?.aborted) return false;
+  if (code !== 0) {
     const stderr = await new Response(proc.stderr).text();
     console.error(stderr.trimEnd());
     // the go.mod hint only when the failure IS the missing tool: printed on

@@ -4,8 +4,21 @@ import type { hydrateRoot as HydrateRoot, Root } from "react-dom/client";
 import { CSRF_FIELD, csrfCookieValue } from "./index";
 import { localizeHead, type I18nPayload } from "./i18n";
 import { createTranslator, type Messages } from "./messages";
-import { registerNavigator, reportClientError, withCsrf, withI18n } from "./internal";
 import {
+  IDLE_ACTION,
+  actionNameOf,
+  actionPendingSnapshot,
+  adoptChosenTheme,
+  registerNavigator,
+  reportClientError,
+  setActionPending,
+  withCsrf,
+  withI18n,
+  withSite,
+} from "./internal";
+import type { Site } from "./sites";
+import {
+  jsonLdTexts,
   matchRoute,
   resolveHead,
   makeRouteBoundary,
@@ -18,6 +31,7 @@ import {
   type PageModule,
   type RouteParamValues,
 } from "./router";
+import { commitInTransition, transitionsAvailable, viewTransitionOf, type TransitionDirection } from "./view-transition";
 
 // the double-submit cookie was set by the response that carried this page
 // when the page had a use for it. A page that had none holds none, and a
@@ -28,6 +42,8 @@ declare global {
   interface Window {
     __PROPS__?: Record<string, unknown>;
     __BORGO_ROUTE__?: string;
+    // the page's additions to the policy this document was served under, when it has any
+    __BORGO_CSP__?: string;
     __BORGO_TITLE__?: string;
     __BORGO_LANG__?: string;
     __BORGO_DEV__?: number;
@@ -87,6 +103,7 @@ export type MountIslandsOptions = {
 
 // hydrates every <Island> marker on a page that ships no page bundle; client="visible" waits for the viewport
 export function mountIslands({ createElement, hydrateRoot, islands }: MountIslandsOptions) {
+  if (!propsPathEnabled()) adoptChosenTheme();
   for (const el of document.querySelectorAll("[data-borgo-island]")) {
     const name = el.getAttribute("data-borgo-island")!;
     const component = islands[name];
@@ -98,7 +115,7 @@ export function mountIslands({ createElement, hydrateRoot, islands }: MountIslan
       // one unreadable marker must not stop the rest of the page
       continue;
     }
-    const hydrate = () => hydrateRoot(el, withCsrf(withI18n(createElement(component, props), pageLanguage()), csrfToken()));
+    const hydrate = () => hydrateRoot(el, withCsrf(withSite(withI18n(createElement(component, props), pageLanguage()), pageSite()), csrfToken()));
     if (el.getAttribute("data-borgo-client") === "visible") {
       const observer = new IntersectionObserver((entries) => {
         if (entries.some((e) => e.isIntersecting)) {
@@ -111,6 +128,23 @@ export function mountIslands({ createElement, hydrateRoot, islands }: MountIslan
       hydrate();
     }
   }
+}
+
+// The site of sites.ts the document was served for, read once from it: a
+// tab stays on its host, so every page it navigates to is of the same site.
+// Null in an app without sites.ts.
+let site: Site | null | undefined;
+
+export function pageSite(): Site | null {
+  if (site === undefined) {
+    const said = document.getElementById("borgo-site")?.textContent;
+    try {
+      site = said ? (JSON.parse(said) as Site) : null;
+    } catch {
+      site = null;
+    }
+  }
+  return site;
 }
 
 // What the server said of the page's language, read once from the document
@@ -146,14 +180,43 @@ export function adoptLanguage(said: I18nPayload): I18nPayload | null {
   return held ? { ...said, messages: held } : null;
 }
 
-const headContext = (payload: I18nPayload | null) =>
-  payload
-    ? {
-        lang: payload.lang,
-        t: createTranslator(payload.lang, payload.messages ?? {}),
-        ...(payload.alternates ? { alternates: payload.alternates } : {}),
-      }
-    : {};
+// The origin the server told this document's head (HeadContext.origin): the
+// site's, or the one the document says for an app without sites.ts. From
+// what the server wrote, never from location: the address in the bar is the
+// name the visitor asked under, which is not for a canonical link to repeat
+export function originSaid(said: string | null | undefined, site: Site | null): string | null {
+  if (site?.origin) return site.origin;
+  try {
+    const parsed: unknown = said ? JSON.parse(said) : null;
+    return typeof parsed === "string" && parsed ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+// read once, as the site is: the app's configuration, the same on every page
+let origin: string | null | undefined;
+
+export function pageOrigin(): string | null {
+  if (origin === undefined) origin = originSaid(document.getElementById("borgo-origin")?.textContent, pageSite());
+  return origin;
+}
+
+const headContext = (payload: I18nPayload | null) => {
+  const site = pageSite();
+  const origin = pageOrigin();
+  return {
+    ...(payload
+      ? {
+          lang: payload.lang,
+          t: createTranslator(payload.lang, payload.messages ?? {}),
+          ...(payload.alternates ? { alternates: payload.alternates } : {}),
+        }
+      : {}),
+    ...(site ? { site } : {}),
+    ...(origin ? { origin } : {}),
+  };
+};
 
 // never handed to location.assign: "javascript:" executes in the page's origin
 export function redirectUrl(raw: string): URL | null {
@@ -177,7 +240,13 @@ export const propsPathEnabled = (): boolean => process.env.BORGO_STATIC !== "1";
 // "reload" for what fast refresh cannot express, "apply" for a refreshable
 // change touching what is rendered, "skip" for other pages. decided on the
 // whole set: index.tsx and about.tsx in one rebuild while on `/` has to apply
-export function devUpdatePlan(files: string[], currentFile: string | null): "reload" | "apply" | "skip" {
+// `entries`: the document loaded scripts of client/, which nothing refreshes
+// in place - a change to anything they may import reloads it. On a page
+// without them, a file of client/ is none of its business
+export function devUpdatePlan(files: string[], currentFile: string | null, entries = false): "reload" | "apply" | "skip" {
+  if (!files.length) return "skip";
+  if (entries) return "reload";
+  files = files.filter((f) => !f.startsWith("client/") && f !== "client.config.ts");
   if (!files.length) return "skip";
   // layouts, the shell, _404/_500 and anything not a module: not refreshable
   if (files.some((f) => !/\.tsx?$/.test(f) || /(^|\/)_(layout|404|500)\.tsx$/.test(f))) {
@@ -225,6 +294,11 @@ export type MountOptions = {
   Component?: unknown;
   routes: ClientRoute[];
   notFound: ClientRoute | null;
+  // redirects.ts says trailingSlash = "always": a page's address ends in a slash
+  trailingSlash?: boolean;
+  // react-dom's flushSync: a view transition's callback has to leave the new
+  // page in the document when it returns. Without it, no view transitions
+  flushSync?: (fn: () => void) => void;
 };
 
 // set by mount, once it knows react's Component: the boundary of server.ts
@@ -246,11 +320,13 @@ function compose(
   for (let i = bare ? -1 : route.layouts.length - 1; i >= 0; i--) {
     element = createElement(route.layouts[i].default, layouts[i] ?? null, element);
   }
-  return withCsrf(withI18n(element, pageLanguage()), csrfToken());
+  return withCsrf(withSite(withI18n(element, pageLanguage()), pageSite()), csrfToken());
 }
 
-export function mount({ createElement, hydrateRoot, Component, routes, notFound }: MountOptions) {
+export function mount({ createElement, hydrateRoot, Component, routes, notFound, trailingSlash = false, flushSync }: MountOptions) {
   if (Component) Boundary = makeRouteBoundary(Component as never, createElement as never);
+  // an exported page was painted in the default: the visitor's choice, before it hydrates
+  if (!propsPathEnabled()) adoptChosenTheme();
   if (window.__BORGO_DEV__) attachDevOverlay();
 
   // the page that a document or a props answer says it is, named by its
@@ -268,8 +344,16 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
   const initialRoute = told === undefined ? (initial?.route ?? notFound) : told;
 
   const container = document.getElementById("root")!;
+  // client/'s entries ran against this document: another page cannot be put
+  // under them, and a page that asks for them is loaded whole, so that they
+  // run against the document it renders
+  const ownEntries = document.querySelector("script[data-borgo-entry]") !== null;
+  const loadsEntries = (route: ClientRoute, module: ClientPageModule) =>
+    ownEntries || [...route.layouts, module].some((m) => Array.isArray(m.scripts) && m.scripts.length > 0);
   let root: Root;
   let currentRoute: ClientRoute | null = null;
+  // the module of the page on screen, for what it says of view transitions
+  let currentModule: ClientPageModule | null = null;
   // what root shows, without the hash: popstate tells a route change from a fragment move by it
   let renderedUrl = location.pathname + location.search;
 
@@ -285,6 +369,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
   async function hydrate(route: ClientRoute) {
     const module = await route.load();
     currentRoute = route;
+    currentModule = module;
     root = hydrateRoot(container, compose(createElement, route, module, window.__PROPS__ ?? {}), {
       // what no boundary caught, and what react recovered from by itself:
       // told to onClientError, where before only the console heard
@@ -320,9 +405,10 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
     hydrate(initialRoute).catch(hydrationFailed);
   }
 
-  // the build this tab runs: its client entry, by the name the shell loaded it under
+  // the build this tab runs: its client entry, by the name the shell loaded it
+  // under - on this origin, or on BORGO_ASSET_ORIGIN's
   const ownBuild =
-    document.querySelector('script[src^="/assets/client"]')?.getAttribute("src")?.split("/").pop()?.split("?")[0] ?? "";
+    document.querySelector('script[src*="/assets/client"]')?.getAttribute("src")?.split("?")[0]?.split("/").pop() ?? "";
   const defaultTitle = window.__BORGO_TITLE__ || document.title;
   // the language the shell was written in: what a page with no lang of its own is in
   const defaultLang = window.__BORGO_LANG__ ?? "";
@@ -369,6 +455,14 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
       if (!safe) continue;
       const el = document.createElement("link");
       for (const [key, value] of safe) el.setAttribute(key, value);
+      el.setAttribute("data-borgo-head", "");
+      document.head.appendChild(el);
+    }
+    // a data block: a script element of this type is never run, inserted or not
+    for (const text of jsonLdTexts(head)) {
+      const el = document.createElement("script");
+      el.type = "application/ld+json";
+      el.textContent = text;
       el.setAttribute("data-borgo-head", "");
       document.head.appendChild(el);
     }
@@ -436,6 +530,63 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
   // every history entry gets a key; positions are saved to sessionStorage
   const newKey = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   let entryKey: string = history.state?.__borgo ?? newKey();
+  // the position of the current entry among those this document made, one
+  // more with each push: what tells a step back from a step forward when the
+  // browser moves through history, for the view transition's direction
+  let entryAt: number = typeof history.state?.__borgo_at === "number" ? history.state.__borgo_at : 0;
+
+  // the commits of navigations, in the order they were decided: one that
+  // waits inside a view transition's callback does not render over a later
+  // one that has already rendered
+  let commitsDecided = 0;
+  let lastCommitted = 0;
+
+  // whether a navigation from the page on screen to this one runs inside a
+  // view transition: the browser can, the visitor has not asked for less
+  // motion, and both pages - or their nearest layouts that say - asked for
+  // one. Opt-in: an app that says nothing navigates as it did before 1.4
+  function transitionWanted(route: ClientRoute, module: ClientPageModule): boolean {
+    if (!flushSync || !transitionsAvailable()) return false;
+    if (!currentRoute || !currentModule || !viewTransitionOf(currentModule, currentRoute.layouts)) return false;
+    return viewTransitionOf(module, route.layouts);
+  }
+
+  // commit puts the new page on screen; scroll moves to where it is read;
+  // then is what follows once it is painted. Inside a transition the commit
+  // and the scroll run in its callback, so the browser's picture of the new
+  // page is taken scrolled; without one the scroll waits for the render to be
+  // painted, as it always did. Neither is done for a navigation a later one
+  // has overtaken
+  function show(commit: () => void, scroll: () => void, then: () => void, direction: TransitionDirection | null, seq: number) {
+    const ticket = ++commitsDecided;
+    const run = () => {
+      if (ticket < lastCommitted) return;
+      lastCommitted = ticket;
+      commit();
+    };
+    const settle = () => {
+      if (seq !== navSeq) return;
+      then();
+    };
+    if (direction && flushSync) {
+      commitInTransition(
+        () => {
+          run();
+          if (seq === navSeq) scroll();
+          afterRender(settle);
+        },
+        flushSync,
+        direction,
+      );
+      return;
+    }
+    run();
+    afterRender(() => {
+      if (seq !== navSeq) return;
+      scroll();
+      then();
+    });
+  }
 
   function saveScroll() {
     try {
@@ -477,7 +628,8 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
   // push: true adds a history entry, "replace" rewrites it, false is a back/forward render.
   // arriving: a back/forward destination's key, which becomes the current entry
   // only when its page renders
-  async function navigate(to: URL, push: boolean | "replace", keepScroll = false, hops = 0, arriving?: string) {
+  // back: a step back through history, for the view transition's direction
+  async function navigate(to: URL, push: boolean | "replace", keepScroll = false, hops = 0, arriving?: string, back = false) {
     const seq = ++navSeq;
     // where the client cannot take the navigation, the browser does, and a
     // replace stays a replace: assign would leave the page being replaced one
@@ -490,6 +642,13 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
     // the browser instead, the page was loaded whole and lost what it held.
     const matched =
       matchRoute(to.pathname, routes) ?? (currentRoute && to.pathname === location.pathname ? { route: currentRoute, params: {} } : null);
+    // the address as the site spells it: a link written /about in a site
+    // whose pages end in a slash is pushed, and asked for, as /about/ - the
+    // front would answer the other spelling with a 308
+    if (trailingSlash && matched && !to.pathname.endsWith("/") && !to.pathname.split("/").pop()!.includes(".")) {
+      to = new URL(to.href);
+      to.pathname += "/";
+    }
     // a static export has no props endpoint: the navigation goes to the browser
     // at once instead of fetching that document twice to discover it
     if (!matched || !propsPathEnabled()) {
@@ -542,9 +701,21 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
         }
         // a redirect followed without a push (back/forward) must still fix the address bar
         if (!push) {
-          history.replaceState({ __borgo: arriving ?? entryKey }, "", dest.pathname + dest.search + dest.hash);
+          history.replaceState({ __borgo: arriving ?? entryKey, __borgo_at: entryAt }, "", dest.pathname + dest.search + dest.hash);
         }
-        navigate(dest, push, keepScroll, hops + 1, arriving);
+        navigate(dest, push, keepScroll, hops + 1, arriving, back);
+        return;
+      }
+      // a policy is the document's, and a document cannot widen the one it
+      // was served under: a page that adds to it - an embed, a widget - is
+      // loaded whole, and so is a page that adds less than this one, which
+      // would otherwise run under sources it never asked for
+      if ((typeof data.csp === "string" ? data.csp : "") !== (window.__BORGO_CSP__ ?? "")) {
+        throw new Error("the page is served under another policy");
+      }
+      // another address, from or to a page with client entries: the browser's
+      if (to.pathname + to.search !== renderedUrl && loadsEntries(matched.route, module)) {
+        browserGoes(to.href);
         return;
       }
       props = asProps(data.props);
@@ -559,12 +730,16 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
       return;
     }
 
+    // decided before the page on screen stops being the current one: a view
+    // transition asks both pages
+    const transition = !keepScroll && to.pathname + to.search !== renderedUrl && transitionWanted(matched.route, module);
     if (push === true) {
       saveScroll();
       entryKey = newKey();
-      history.pushState({ __borgo: entryKey }, "", to.pathname + to.search + to.hash);
+      entryAt++;
+      history.pushState({ __borgo: entryKey, __borgo_at: entryAt }, "", to.pathname + to.search + to.hash);
     } else if (push === "replace") {
-      history.replaceState({ __borgo: entryKey }, "", to.pathname + to.search + to.hash);
+      history.replaceState({ __borgo: entryKey, __borgo_at: entryAt }, "", to.pathname + to.search + to.hash);
     } else if (arriving) {
       // the destination becomes the current entry now, with its page. Taken at
       // popstate, while the page being left was still on screen, a scroll event
@@ -576,28 +751,37 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
     const moved = to.pathname !== location.pathname || currentRoute !== matched.route || push === true;
     const arrivedAt = renderedUrl;
     currentRoute = matched.route;
+    currentModule = module;
     renderedUrl = to.pathname + to.search;
     shown++;
-    root.render(compose(createElement, matched.route, module, props));
-    applyHead(localizeHead(resolveHead(module, props, headContext(pageLanguage())), pageLanguage()));
-    // a new page was put on screen without the browser loading one: nothing
-    // told a screen reader, and the keyboard was still on the link that was
-    // clicked, in a page that is gone. Not for the same page shown again
-    if (moved && arrivedAt !== renderedUrl && !to.hash) afterRender(() => seq === navSeq && arrive());
-    if (arrivedAt !== renderedUrl) noteView(to);
     const key = entryKey;
-    afterRender(() => {
-      if (seq !== navSeq) return;
-      if (keepScroll) {
-        // nothing: the browser keeps the current position
-      } else if (push) {
-        const target = to.hash && document.getElementById(to.hash.slice(1));
-        target ? target.scrollIntoView() : scrollTo(0, 0);
-      } else {
-        restoreScroll(key);
-      }
-      observeLinks();
-    });
+    show(
+      () => {
+        root.render(compose(createElement, matched.route, module, props));
+        applyHead(localizeHead(resolveHead(module, props, headContext(pageLanguage())), pageLanguage()));
+      },
+      () => {
+        if (keepScroll) {
+          // nothing: the browser keeps the current position
+        } else if (push) {
+          const target = to.hash && document.getElementById(to.hash.slice(1));
+          target ? target.scrollIntoView() : scrollTo(0, 0);
+        } else {
+          restoreScroll(key);
+        }
+      },
+      () => {
+        // a new page was put on screen without the browser loading one:
+        // nothing told a screen reader, and the keyboard was still on the
+        // link that was clicked, in a page that is gone. Not for the same
+        // page shown again
+        if (moved && arrivedAt !== renderedUrl && !to.hash) arrive();
+        observeLinks();
+      },
+      transition ? (push === "replace" ? "replace" : back ? "back" : "forward") : null,
+      seq,
+    );
+    if (arrivedAt !== renderedUrl) noteView(to);
   }
 
   // post forms run the action over fetch and re-render in place; data-borgo-native
@@ -623,11 +807,29 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
     matched: { route: ClientRoute; params: RouteParamValues },
   ) {
     inFlight.add(form);
+    // what useActionPending reads, and what a stylesheet can: the form says
+    // it is busy until the action's answer has been handled
+    form.setAttribute("aria-busy", "true");
+    form.setAttribute("data-borgo-pending", "");
     try {
       await runSubmit(form, submitter, to, matched);
     } finally {
       inFlight.delete(form);
+      form.removeAttribute("aria-busy");
+      form.removeAttribute("data-borgo-pending");
+      // another form sent meanwhile is still pending: only this one's state ends
+      if (actionPendingSnapshot().form === form) setActionPending(IDLE_ACTION);
     }
+  }
+
+  // the page an action's answer is shown at: its address without the action's
+  // name, so a post to "?/delete" leaves the page where it was
+  function pageAddress(to: URL): URL {
+    if (!to.search.startsWith("?/")) return to;
+    const page = new URL(to.href);
+    const rest = to.search.slice(2).split("&").slice(1).join("&");
+    page.search = rest ? `?${rest}` : "";
+    return page;
   }
 
   async function runSubmit(
@@ -638,6 +840,8 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
   ) {
     const seq = ++navSeq;
     const data = new FormData(form, submitter ?? undefined);
+    setActionPending({ pending: true, action: actionNameOf(to.search) ?? "default", formData: data, form });
+    const page = pageAddress(to);
     // the cookie may have rotated since the last render (a login in another
     // tab); the server compares field to cookie, so the live cookie is echoed.
     // a form without the field is left alone: adding it would mask a missing
@@ -744,23 +948,37 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
     }
     if (seq !== navSeq) return;
     const props = { ...asProps(payload.props), actionData: payload.actionData };
-    const samePage = to.pathname === location.pathname && to.search === location.search;
+    const samePage = page.pathname === location.pathname && page.search === location.search;
+    // the action ran: the page it answers with is loaded whole when client entries are involved
+    if (!samePage && loadsEntries(matched.route, module)) {
+      location.assign(page.href);
+      return;
+    }
+    // an action that answers with another page is a navigation to it
+    const transition = !samePage && transitionWanted(matched.route, module);
     if (!samePage) {
       saveScroll();
       entryKey = newKey();
-      history.pushState({ __borgo: entryKey }, "", to.pathname + to.search);
+      entryAt++;
+      history.pushState({ __borgo: entryKey, __borgo_at: entryAt }, "", page.pathname + page.search);
     }
     currentRoute = matched.route;
+    currentModule = module;
     const arrivedAt = renderedUrl;
-    renderedUrl = to.pathname + to.search;
-    root.render(compose(createElement, matched.route, module, props));
-    applyHead(localizeHead(resolveHead(module, props, headContext(pageLanguage())), pageLanguage()));
-    if (arrivedAt !== renderedUrl) noteView(to);
-    afterRender(() => {
-      if (seq !== navSeq) return;
-      if (!samePage) scrollTo(0, 0);
-      observeLinks();
-    });
+    renderedUrl = page.pathname + page.search;
+    show(
+      () => {
+        root.render(compose(createElement, matched.route, module, props));
+        applyHead(localizeHead(resolveHead(module, props, headContext(pageLanguage())), pageLanguage()));
+      },
+      () => {
+        if (!samePage) scrollTo(0, 0);
+      },
+      observeLinks,
+      transition ? "forward" : null,
+      seq,
+    );
+    if (arrivedAt !== renderedUrl) noteView(page);
   }
 
   function attachFormEnhancement() {
@@ -834,7 +1052,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
     attachFormEnhancement();
     history.scrollRestoration = "manual";
     if (!history.state?.__borgo) {
-      history.replaceState({ ...history.state, __borgo: entryKey }, "");
+      history.replaceState({ ...history.state, __borgo: entryKey, __borgo_at: entryAt }, "");
     }
     let scrollTimer: ReturnType<typeof setTimeout> | undefined;
     addEventListener(
@@ -895,7 +1113,8 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
     window.addEventListener("hashchange", () => {
       if (history.state?.__borgo) return;
       entryKey = newKey();
-      history.replaceState({ ...history.state, __borgo: entryKey }, "");
+      entryAt++;
+      history.replaceState({ ...history.state, __borgo: entryKey, __borgo_at: entryAt }, "");
     });
 
     window.addEventListener("popstate", () => {
@@ -905,10 +1124,14 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
       saveScroll();
       const stamped = history.state?.__borgo;
       const arriving = stamped ?? newKey();
+      // where this entry stands against the one being left: a step back or forward
+      const at = history.state?.__borgo_at;
+      const back = typeof at === "number" && at < entryAt;
+      if (typeof at === "number") entryAt = at;
       if (location.pathname + location.search === renderedUrl) {
         // a fragment entry the browser pushed on its own: page and loader data unchanged
         entryKey = arriving;
-        if (!stamped) history.replaceState({ ...history.state, __borgo: entryKey }, "");
+        if (!stamped) history.replaceState({ ...history.state, __borgo: entryKey, __borgo_at: entryAt }, "");
         const target = location.hash && document.getElementById(location.hash.slice(1));
         target ? target.scrollIntoView() : restoreScroll(entryKey);
         return;
@@ -916,7 +1139,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
       // the page on screen stays the current entry until the destination
       // renders: navigate takes the key then, and a navigation superseded
       // before it renders never takes it at all
-      navigate(new URL(location.href), false, false, 0, arriving);
+      navigate(new URL(location.href), false, false, 0, arriving, back);
     });
   }
 
@@ -947,7 +1170,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
         if (chunk) route.load = () => import(chunk + bust);
       }
       if (!currentRoute || !root) return location.reload();
-      const plan = devUpdatePlan(files, currentRoute.file);
+      const plan = devUpdatePlan(files, currentRoute.file, ownEntries);
       if (plan === "reload") return location.reload();
       if (plan === "skip") return;
       const chunk = chunks[currentRoute.file];
@@ -984,6 +1207,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound 
         // refresh first: families must swap (and hook-signature changes remount)
         // before the new module renders against existing fibers
         (globalThis as { $RefreshRuntime$?: { performReactRefresh: () => void } }).$RefreshRuntime$?.performReactRefresh();
+        currentModule = module;
         root.render(compose(createElement, route, module, props));
         applyHead(localizeHead(resolveHead(module, props, headContext(pageLanguage())), pageLanguage()));
       } catch {

@@ -63,8 +63,9 @@ test("a cached page in two languages keeps a copy for each", async ({ request })
 // a render for one visitor - here a session whose token has to be issued,
 // which the cache steps aside for - is asked in the same one tag: the page
 // reads one of its own languages whichever way it is answered
-test("a page with languages rendered for one visitor is told the same one tag", async ({ playwright }) => {
-  const alone = await playwright.request.newContext({ baseURL: "http://localhost:3400" });
+test("a page with languages rendered for one visitor is told the same one tag", async ({ playwright, baseURL }) => {
+  // the port of the server under test, which BORGO_E2E_PORT may have moved
+  const alone = await playwright.request.newContext({ baseURL });
   const res = await alone.get("/news", {
     headers: { Cookie: "borgo_session=not-a-real-one", "Accept-Language": "de-DE,de;q=0.9,it;q=0.8" },
   });
@@ -200,7 +201,12 @@ test("a restarted server serves the persisted copy of the page", async ({}, test
     for (;;) {
       try {
         const res = await fetch(base + "/news", { signal: AbortSignal.timeout(1_000) });
-        if (res.ok) return child;
+        // up is not enough: a front that asked the render service for its
+        // route table before it answered serves pages fresh, with no cache
+        // state, and asks again a second later. A page answered then says
+        // nothing of the copy on disk - seen on a loaded machine, where the
+        // request after the restart fell in that second
+        if (res.ok && res.headers.get("x-borgo-cache")) return child;
       } catch {}
       if (Date.now() > deadline) throw new Error("isr prod server never became ready");
       await new Promise((r) => setTimeout(r, 500));

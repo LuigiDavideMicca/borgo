@@ -3,8 +3,10 @@
 // service answers them, the go front caches them as it caches a page, and
 // every document links the ones of its language from its head.
 import { readIsrPolicy } from "./isr";
+import { LLMS_FULL_PATH, LLMS_PATH } from "./llms";
 import { RESERVED_PATHS } from "./redirects";
 import { addressPatternRefusal, originRefusal, type SitemapContext } from "./sitemap";
+import type { Site } from "./sites";
 
 export type FeedAuthor = string | { name: string; email?: string; url?: string };
 
@@ -29,7 +31,8 @@ export type FeedContext = SitemapContext & {
   lang?: string;
 };
 
-type PerLanguage = string | ((context: { lang?: string }) => string);
+// the site, in an app with sites.ts: a feed's title is often its name
+type PerLanguage = string | ((context: { lang?: string; site?: Site }) => string);
 
 export type FeedDeclaration = {
   // /feed.xml, or /[lang]/blog/feed.xml for one feed per language
@@ -75,6 +78,7 @@ export function feedPathRefusal(path: unknown): string | null {
   const reserved = RESERVED_PATHS.find((r) => rest === r || rest.startsWith(r + "/") || p === r || p.startsWith(r + "/"));
   if (reserved) return `is under ${reserved}, which is borgo's own`;
   if (p === SITEMAP_PATH || p === ROBOTS_PATH || p === SITEMAP_PARTS_DIR || p.startsWith(SITEMAP_PARTS_DIR + "/")) return "is an address of sitemap.ts or robots.ts";
+  if (p === LLMS_PATH || p === LLMS_FULL_PATH) return "is an address of llms.ts";
   return null;
 }
 
@@ -109,7 +113,7 @@ export function checkFeedsShape(config: FeedsConfig | Record<string, unknown>): 
     // functions are dropped when the build reads the module: absent there is not a mistake
     for (const name of ["title", "description"] as const) {
       const v = (feed as Record<string, unknown>)[name];
-      if (v !== undefined && typeof v !== "string" && typeof v !== "function") throw new Error(`${at}: ${name} is a string or a function of { lang }`);
+      if (v !== undefined && typeof v !== "string" && typeof v !== "function") throw new Error(`${at}: ${name} is a string or a function of { lang, site }`);
     }
     if (feed.link !== undefined && (typeof feed.link !== "string" || !(/^\/(?!\/)/.test(feed.link) || /^https?:\/\//i.test(feed.link)) || /\s/.test(feed.link))) {
       throw new Error(`${at}: link is a path of the site or an http(s) address`);

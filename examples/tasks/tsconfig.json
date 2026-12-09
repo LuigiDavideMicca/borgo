@@ -46,6 +46,7 @@
     ".borgo/client.tsx",
     ".borgo/islands-client.tsx",
     ".borgo/islands.gen.ts",
+    ".borgo/page-routes.d.ts",
     ".borgo/routes.gen.tsx"
   ],
   // build output, not source: `**/*` plus allowJs was pulling in 49 minified

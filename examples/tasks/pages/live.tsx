@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { subscribe, type Channel } from "borgo-framework";
+import { pageHead } from "@/lib/head";
 
-export const head = { title: "Live · borgo tasks" };
+export const head = pageHead("Live · borgo tasks", "/live");
 
 export default function Live() {
   const [log, setLog] = useState<string[]>([]);

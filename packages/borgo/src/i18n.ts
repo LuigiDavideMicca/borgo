@@ -22,13 +22,53 @@ export type I18nConfig<L extends string = string, P extends Pathnames<L> = Pathn
   // https://example.com: alternates are written as absolute addresses, which
   // search engines want for hreflang. Without it they are paths of the site
   origin?: string;
+  // next-intl's name. "always", the default: every address starts with its
+  // language, pages/[lang]/. "never": no address names one, and each request
+  // is in the language chosen for it - borgo.SetLanguage in api/middleware.go,
+  // then the cookie, then Accept-Language, then defaultLanguage. For an app
+  // behind a sign-in, not for a site search engines list in each language
+  localePrefix?: "always" | "never";
+  // with "never": the cookie holding a visitor's choice, or false for none.
+  // With "always" and detect: the cookie detect reads, set by the app's
+  // language switcher and never by borgo
+  cookie?: string | false;
+  // with "always": an address with no language in it - /about, / - is sent
+  // to the same page in the visitor's language, by the sources in order (the
+  // cookie, the country, Accept-Language), else defaultLanguage. Off when
+  // absent, where such an address is a page of its own or a 404
+  detect?: boolean | DetectConfig<L> | null;
 };
+
+// where detect looks for the visitor's language, in the order given
+export type DetectSource = "cookie" | "country" | "accept-language";
+export const DETECT_SOURCES: readonly DetectSource[] = ["cookie", "country", "accept-language"];
+
+export type DetectConfig<L extends string = string> = {
+  // ["cookie", "country", "accept-language"] with countries, else without "country"
+  order?: readonly DetectSource[];
+  // ISO 3166-1 alpha-2 in upper case -> a language: { IT: "it", MX: "es" }.
+  // The country is the go front's (borgo.Country): a CDN's header or a GeoIP file
+  countries?: Readonly<Record<string, L>>;
+};
+
+// the cookie a visitor's choice is kept in, when i18n.ts names none
+export const LANGUAGE_COOKIE = "borgo_lang";
+
+// what the go front states the language it decided in, under "never": believed
+// in render mode only, where the front deleted any client's own spelling
+export const LANGUAGE_HEADER = "X-Borgo-Language";
 
 export type I18n<L extends string = string, P extends Pathnames<L> = Pathnames<L>> = {
   readonly languages: readonly L[];
   readonly defaultLanguage: L;
   readonly pathnames: P;
   readonly origin: string;
+  readonly localePrefix: "always" | "never";
+  // the cookie of a visitor's choice under "never", or the one detect reads
+  // under "always"; "" for none
+  readonly cookie: string;
+  // under "always": how an address with no language is sent to one; null for not at all
+  readonly detect?: { readonly order: readonly DetectSource[]; readonly countries: Readonly<Record<string, L>> } | null;
   // the address of a page in a language, from its key: an address as the
   // pages under pages/[lang]/ name it, a key of pathnames or any other
   //   i18n.href("es", "/work/[slug]", { slug: "ferry" }) -> /es/proyectos/ferry
@@ -67,14 +107,70 @@ export function defineI18n<const L extends string, const P extends Pathnames<L> 
   // the sitemap and the feeds fall back to it, and refuse it no differently
   const refusal = config.origin === undefined || config.origin === "" ? null : originRefusal(config.origin);
   if (refusal) throw new Error(`defineI18n: origin ${refusal}`);
+  const localePrefix = config.localePrefix ?? "always";
+  if (localePrefix !== "always" && localePrefix !== "never") throw new Error(`defineI18n: localePrefix is "always" or "never"`);
+  if (localePrefix === "never" && Object.keys(pathnames).length) {
+    throw new Error('defineI18n: pathnames translates addresses, and with localePrefix: "never" no address is in a language - leave pathnames out');
+  }
+  const detect = detectOf(config.detect, localePrefix, languages);
+  // "" is what defineI18n itself gives a prefixed site, read back by the build
+  if (config.cookie !== undefined && config.cookie !== "" && config.cookie !== false && localePrefix !== "never" && !detect) {
+    throw new Error(`defineI18n: cookie is the visitor's choice under localePrefix: "never" - with a prefix, the address is the choice, and the cookie is read only by detect`);
+  }
+  const cookieWanted = localePrefix === "never" || (detect?.order.includes("cookie") ?? false);
+  const cookie = cookieWanted && config.cookie !== false && config.cookie !== "" ? (config.cookie ?? LANGUAGE_COOKIE) : "";
+  if (detect?.order.includes("cookie") && !cookie) throw new Error('defineI18n: detect reads the cookie, and cookie is false - leave "cookie" out of detect.order, or name the cookie');
+  // a cookie's name is a token: nothing that ends the header or the pair
+  if (cookie && !/^[!#$%&'*+\-.^_`|~0-9A-Za-z]{1,64}$/.test(cookie)) throw new Error(`defineI18n: cookie ${JSON.stringify(config.cookie)} is not a cookie name - letters, digits and !#$%&'*+-.^_\`|~`);
   const i18n: I18n<L, P> = {
     languages,
     defaultLanguage,
     pathnames,
     origin,
+    localePrefix,
+    cookie,
+    detect,
     href: (lang, key, params) => localizedPath(i18n as I18n, lang, key, (params ?? {}) as Record<string, string | string[]>),
   };
   return i18n;
+}
+
+// The x-default of a page: its address in the default language - or, where
+// detect sends an address with no language to the visitor's, that address,
+// the default language's without its prefix, as next-intl writes it: the one
+// that chooses for whoever follows it
+export function xDefault(i18n: Pick<I18n, "defaultLanguage" | "detect" | "localePrefix">, path: string): string {
+  if (!i18n.detect || i18n.localePrefix === "never") return path;
+  const prefix = `/${i18n.defaultLanguage}`;
+  if (path === prefix) return "/";
+  return path.startsWith(prefix + "/") ? path.slice(prefix.length) : path;
+}
+
+// detect, checked and with its defaults: the order, and the countries
+function detectOf<L extends string>(value: unknown, localePrefix: string, languages: readonly L[]): I18n<L>["detect"] {
+  if (value === undefined || value === false || value === null) return null;
+  if (localePrefix !== "always") throw new Error('defineI18n: detect sends an address with no language to one, and with localePrefix: "never" no address names one - each request is in its language already');
+  const config = (value === true ? {} : value) as DetectConfig<L>;
+  if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error("defineI18n: detect is true, or { order?, countries? }");
+  const unknown = Object.keys(config).filter((k) => k !== "order" && k !== "countries");
+  if (unknown.length) throw new Error(`defineI18n: detect.${unknown[0]} is not an option - order and countries are`);
+  const countries: Record<string, L> = {};
+  if (config.countries !== undefined) {
+    if (!config.countries || typeof config.countries !== "object" || Array.isArray(config.countries)) throw new Error('defineI18n: detect.countries is { IT: "it", MX: "es" }');
+    for (const [country, lang] of Object.entries(config.countries)) {
+      if (!/^[A-Z]{2}$/.test(country)) throw new Error(`defineI18n: detect.countries: ${JSON.stringify(country)} is not a country - two upper-case letters, ISO 3166-1, as borgo.Country says it`);
+      if (!languages.includes(lang as L)) throw new Error(`defineI18n: detect.countries.${country} is ${JSON.stringify(lang)}, which is not one of languages`);
+      countries[country] = lang as L;
+    }
+  }
+  const order = config.order ?? (Object.keys(countries).length ? DETECT_SOURCES : DETECT_SOURCES.filter((s) => s !== "country"));
+  if (!Array.isArray(order) || order.length === 0) throw new Error(`defineI18n: detect.order is a list of ${DETECT_SOURCES.join(", ")}`);
+  for (const source of order) {
+    if (!DETECT_SOURCES.includes(source)) throw new Error(`defineI18n: detect.order names ${JSON.stringify(source)} - ${DETECT_SOURCES.join(", ")} are the sources`);
+  }
+  if (new Set(order).size !== order.length) throw new Error("defineI18n: detect.order names a source twice");
+  if (order.includes("country") && !Object.keys(countries).length) throw new Error("defineI18n: detect.order reads the country, and detect.countries says no language of any");
+  return { order: [...order], countries };
 }
 
 // the params of a path, as a comparable string: "slug" and "...rest"
@@ -101,6 +197,8 @@ export function localizedPath(i18n: I18n, lang: string, key: string, params: Rec
     return list.map((v) => encodeURIComponent(v)).join("/");
   });
   const path = filled.replace(/\/{2,}/g, "/").replace(/(.)\/$/, "$1");
+  // no address names a language: the same page is the same address in all of them
+  if (i18n.localePrefix === "never") return path;
   return `/${lang}${path === "/" ? "" : path}`;
 }
 
@@ -133,7 +231,7 @@ export function routeAlternates(i18n: I18n, route: RouteI18n, params: Record<str
   for (const [k, v] of Object.entries(params)) if (k !== "lang") own[k] = v;
   const out: Record<string, string> = {};
   for (const lang of i18n.languages) out[lang] = localizedPath(i18n, lang, route.key, own);
-  out["x-default"] = out[i18n.defaultLanguage]!;
+  out["x-default"] = xDefault(i18n, out[i18n.defaultLanguage]!);
   return out;
 }
 

@@ -51,3 +51,31 @@ test("an unknown island marker is skipped without taking the page down", async (
   await expect(page.locator('[data-borgo-island="GhostFromOldDeploy"]')).toHaveText("stale markup");
   expect(errors).toEqual([]);
 });
+
+// an <Island> inside a component of a layout, on a page that names none:
+// whether a zero-js page gets the islands entry is decided by what the render
+// drew. Reading the page's own source gave this page no script, and the
+// island was dead markup
+test("an island inside a layout's component hydrates on a page without islands of its own", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  await page.goto("/framed");
+
+  const scripts = await page.$$eval("script[src]", (els) => els.map((e) => e.getAttribute("src")));
+  expect(scripts.filter((s) => /^\/assets\/client-.*\.js$/.test(s ?? ""))).toEqual([]);
+  expect(scripts.filter((s) => /^\/assets\/islands-client-.*\.js$/.test(s ?? ""))).toHaveLength(1);
+  expect(await page.evaluate(() => "__PROPS__" in window)).toBe(false);
+
+  const island = page.locator(".frame-bar [data-borgo-island]");
+  await expect(island.locator("[data-testid=count]")).toHaveText("2");
+  await island.locator("button").click();
+  await expect(island.locator("[data-testid=count]")).toHaveText("3");
+  expect(errors).toEqual([]);
+});
+
+// and the other side: a zero-js page that renders no island ships no script
+test("a zero-js page that renders no island ships no javascript", async ({ page }) => {
+  await page.goto("/about");
+  const scripts = await page.$$eval("script[src]", (els) => els.map((e) => e.getAttribute("src")));
+  expect(scripts.filter((s) => /^\/assets\/(islands-)?client-.*\.js$/.test(s ?? ""))).toEqual([]);
+});

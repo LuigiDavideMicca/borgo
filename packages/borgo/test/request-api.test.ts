@@ -67,3 +67,14 @@ test("forwardedClient restates what the front saw, in render mode only", async (
   expect(forwardedClient(req, false)).toEqual({});
   expect(forwardedClient(new Request("http://app/"), true)).toEqual({});
 });
+
+// the trace the front names for its hop to the render service travels with
+// the page's api calls, so each is a span under that hop; a client's own
+// never does, since outside render mode nothing is restated
+test("forwardedClient passes the front's traceparent and tracestate on, in render mode only", async () => {
+  const { forwardedClient } = await import("../src/util");
+  const parent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+  const req = new Request("http://app/posts/1", { headers: { traceparent: parent, tracestate: "vendor=x" } });
+  expect(forwardedClient(req, true)).toEqual({ traceparent: parent, tracestate: "vendor=x" });
+  expect(forwardedClient(req, false)).toEqual({});
+});

@@ -42,5 +42,8 @@
   //
   // .d.ts bodies are checked nowhere here, because skipLibCheck is on in every
   // project - see tsconfig.dts.json, which exists only to check them.
-  "include": ["e2e", "scripts", "playwright.config.ts"]
+  "include": ["e2e", "scripts", "playwright.config.ts"],
+  // apps the e2e specs build and run, outside this program: see the
+  // e2e/fixtures entry of outOfScope in scripts/typecheck.ts
+  "exclude": ["e2e/fixtures"]
 }

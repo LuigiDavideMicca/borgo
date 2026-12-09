@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
+import { pageHead } from "@/lib/head";
 
-export const head = { title: "Hydration · borgo tasks" };
+export const head = pageHead("Hydration · borgo tasks", "/hydration");
 
 // the page chunk is fetched and hydrated only when the marked
 // section scrolls into view

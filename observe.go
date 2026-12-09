@@ -40,14 +40,20 @@ func RequestID(r *http.Request) string {
 	return id
 }
 
-// Log is the default slog logger with the request's id on every record it
-// writes, so what a handler logs can be found from the access log's line and
+// Log is the default slog logger with the request's id, and its trace id,
+// on every record it writes, so what a handler logs can be found from the access log's line and
 // from the header a client quotes back.
 //
 //	borgo.Log(r).Error("charge failed", "order", id, "err", err)
 func Log(r *http.Request) *slog.Logger {
-	if id := RequestID(r); id != "" {
+	id, trace := RequestID(r), TraceID(r)
+	switch {
+	case id != "" && trace != "":
+		return slog.Default().With("request_id", id, "trace_id", trace)
+	case id != "":
 		return slog.Default().With("request_id", id)
+	case trace != "":
+		return slog.Default().With("trace_id", trace)
 	}
 	return slog.Default()
 }
@@ -152,7 +158,11 @@ const (
 	kindAsset     = "asset"
 	kindRedirect  = "redirect"
 	kindMonitor   = "monitor"
-	kindOther     = "other"
+	// a report of the vitals script, POST /_vitals (vitals.go)
+	kindVitals = "vitals"
+	kindOther  = "other"
+	// answered by a mirror from its store, fresh or stale (mirror.go)
+	kindMirror = "mirror"
 )
 
 // pageKind is what a request for a page's address was, by its shape alone:
@@ -214,6 +224,7 @@ func (l *routeLabel) loggedKind() string {
 func accessRecord(r *http.Request, label *routeLabel, names *pathNames, status int, bytes int64, elapsed time.Duration, country bool) {
 	attrs := []slog.Attr{
 		slog.String("request_id", RequestID(r)),
+		slog.String("trace_id", TraceID(r)),
 		slog.String("method", r.Method),
 		slog.String("path", loggedPath(r.URL.Path, label, names)),
 		slog.String("route", label.pattern),
@@ -225,6 +236,16 @@ func accessRecord(r *http.Request, label *routeLabel, names *pathNames, status i
 	}
 	if country {
 		attrs = append(attrs, slog.String("country", Country(r)))
+	}
+	if label.site != "" {
+		attrs = append(attrs, slog.String("site", label.site))
+	}
+	if label.mirror != "" {
+		attrs = append(attrs, slog.String("mirror", label.mirror))
+	}
+	// on the origin: the mirror the request came through, by its name
+	if m := fromMirror(r); m != nil && m.name != "" {
+		attrs = append(attrs, slog.String("via_mirror", m.name))
 	}
 	if label.redirect != "" {
 		attrs = append(attrs, slog.String("redirect", label.redirect))

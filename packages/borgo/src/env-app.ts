@@ -1,6 +1,7 @@
 // the server half of the app-env story: find the app's env.ts, read the meta
 // off every borgo env it exports. lives apart from env.ts so the browser
 // bundle never carries the process imports.
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -193,4 +194,46 @@ export function clientEnvDefine(metas: EnvMeta[]): Record<string, string> {
     Object.assign(values, meta.clientValues);
   }
   return { __BORGO_CLIENT_ENV__: JSON.stringify(values) };
+}
+
+// what the build froze, as one fingerprint per client variable: the values
+// themselves are public - they are in every bundle - but a record that names
+// them would be one more file to keep out of a backup or an image layer, and
+// a fingerprint is all the comparison at boot needs. undefined is spelled
+// null: json, which carried the metas here, has already dropped it
+export function clientEnvFingerprint(metas: EnvMeta[]): Record<string, string> {
+  const record: Record<string, string> = {};
+  for (const meta of metas) {
+    for (const name of meta.clientNames) {
+      const value = JSON.stringify(meta.clientValues[name] ?? null);
+      record[name] = createHash("sha256").update(`${name}\0${value}`).digest("hex").slice(0, 16);
+    }
+  }
+  return record;
+}
+
+// the client variables whose value at this boot is not the one the bundle
+// froze - changed, declared since, or no longer declared - sorted by name
+export function clientEnvDrift(recorded: Record<string, string>, metas: EnvMeta[]): string[] {
+  const now = clientEnvFingerprint(metas);
+  const names = new Set([...Object.keys(recorded), ...Object.keys(now)]);
+  return [...names].filter((name) => recorded[name] !== now[name]).sort();
+}
+
+// the line `borgo start` prints: the server renders a client variable from the
+// environment it runs in, the browser reads the one the build froze, and two
+// different values hydrate as React's #418 with no other sign of why. A
+// warning and not a refusal: a deploy that sets a variable only at build is
+// legitimate, and refusing it would take a site down over a footer. null when
+// the build recorded nothing (an older borgo) or nothing moved
+export function clientEnvDriftWarning(recorded: Record<string, string> | null, metas: EnvMeta[]): string | null {
+  if (!recorded) return null;
+  const drifted = clientEnvDrift(recorded, metas);
+  if (drifted.length === 0) return null;
+  const one = drifted.length === 1;
+  return (
+    `client environment differs from the build: ${drifted.join(", ")} ${one ? "has" : "have"} a value here that is not the one \`borgo build\` froze into the bundle. ` +
+    `the server renders with this value and the browser hydrates with the built one, so pages that read ${one ? "it" : "them"} will not hydrate cleanly (React error #418). ` +
+    "run `borgo build` with the environment you start with, or start with the one you built with"
+  );
 }
