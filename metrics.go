@@ -187,11 +187,37 @@ func (s *statusWriter) commit(code int) {
 	}
 	// on the headers the response goes out with: after every layer inside
 	// has written its own, before the first byte. Not on an interim answer
-	if s.timing != nil && !s.timed && code >= 200 {
+	if !s.timed && code >= 200 {
 		s.timed = true
 		h := s.ResponseWriter.Header()
-		h.Add("Server-Timing", s.timing.header(h))
+		// an answer a cache in front may store is replayed to every later
+		// visitor: what belongs to this one exchange - its id, how long it
+		// took - is not written on it, as a mirror does not keep them
+		if sharedCacheMayStore(h) {
+			h.Del(requestIDHeader)
+			h.Del("Server-Timing")
+		} else if s.timing != nil {
+			h.Add("Server-Timing", s.timing.header(h))
+		}
 	}
+}
+
+// sharedCacheMayStore reads the Cache-Control an answer leaves with: public
+// or s-maxage, and neither private nor no-store
+func sharedCacheMayStore(h http.Header) bool {
+	may := false
+	for _, value := range h.Values("Cache-Control") {
+		for _, part := range strings.Split(value, ",") {
+			name, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(part)), "=")
+			switch name {
+			case "private", "no-store":
+				return false
+			case "public", "s-maxage":
+				may = true
+			}
+		}
+	}
+	return may
 }
 
 func (s *statusWriter) WriteHeader(code int) {

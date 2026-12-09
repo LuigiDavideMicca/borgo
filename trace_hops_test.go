@@ -163,7 +163,9 @@ func TestMirrorDoesNotReplayTheOriginsServerTiming(t *testing.T) {
 		return res
 	}
 	first := get()
-	if state(first) != mirrorMiss || first.Header.Get("Server-Timing") == "" {
+	// the origin writes no timing on an answer a cache may store, and the
+	// mirror keeps none with a copy: neither the fill nor a hit carries one
+	if state(first) != mirrorMiss || first.Header.Get("Server-Timing") != "" {
 		t.Fatalf("the fill: %q %q", state(first), first.Header.Get("Server-Timing"))
 	}
 	var second *http.Response
@@ -326,4 +328,35 @@ func TestASharedRenderIsPartOfTheTraceOfTheRequestThatAskedForIt(t *testing.T) {
 		t.Errorf("the shared render of a cold page carried traceparent %q, not the trace of the request that asked for it", sharedParent)
 	}
 	t.Logf("Server-Timing of the miss: %q; X-Request-Id on the shared render: %q", rec.Header().Get("Server-Timing"), sharedID)
+}
+
+// Server-Timing and X-Request-Id are one exchange's. An answer a CDN or a
+// browser's shared cache may store - public, or with s-maxage - is replayed
+// to every later visitor with them: neither is written on one
+func TestAnAnswerACacheMayStoreCarriesNothingOfItsOwnExchange(t *testing.T) {
+	for policy, stored := range map[string]bool{
+		"public, max-age=0, s-maxage=60, stale-while-revalidate=60": true,
+		"public, max-age=31536000, immutable":                       true,
+		"s-maxage=10":                                               true,
+		"private, no-store":                                         false,
+		"private, max-age=3600":                                     false,
+		"no-cache":                                                  false,
+		"":                                                          false,
+	} {
+		h := observeRequests(nil, false, observation{timing: true}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if policy != "" {
+				w.Header().Set("Cache-Control", policy)
+			}
+			io.WriteString(w, "ok")
+		}))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", "/page", nil))
+		timing, id := rec.Header().Get("Server-Timing"), rec.Header().Get("X-Request-Id")
+		if stored && (timing != "" || id != "") {
+			t.Errorf("%q: Server-Timing %q and X-Request-Id %q would be stored and replayed", policy, timing, id)
+		}
+		if !stored && (timing == "" || id == "") {
+			t.Errorf("%q: Server-Timing %q, X-Request-Id %q: one visitor's answer says both", policy, timing, id)
+		}
+	}
 }
