@@ -806,7 +806,7 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	assets.crossOrigin = assetOrigin != ""
 	// /_image, when images.ts turns it on: refused here, before a port is
 	// served, when a format it lists has no encoder in this binary
-	images, err := newRuntimeImages(imagesFile, assets.has, cdn, imageCacheDirFromEnv())
+	images, err := newRuntimeImages(imagesFile, assets.serves, cdn, imageCacheDirFromEnv())
 	if err != nil {
 		return err
 	}

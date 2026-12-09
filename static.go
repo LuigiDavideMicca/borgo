@@ -572,6 +572,26 @@ func (ix *assetIndex) has(p string) bool {
 	return ix.lookup(p) != nil
 }
 
+// serves is whether tryServe answers a GET of the path: the index, or the
+// disk for a file put in public/ since the boot. /_image asks it, so that a
+// picture the front serves as itself is one it shows resized
+func (ix *assetIndex) serves(p string) bool {
+	if p == "/" || strings.Contains(p, "..") || strings.ContainsAny(p, "\\\x00") || inHiddenDirectory(p) {
+		return false
+	}
+	if runtime.GOOS == "windows" && strings.ContainsAny(p, windowsReserved) {
+		return false
+	}
+	if ix.lookup(p) != nil {
+		return true
+	}
+	if isHiddenAsset(p) {
+		return false
+	}
+	_, _, ok := ix.liveFile(p)
+	return ok
+}
+
 func (ix *assetIndex) lookup(url string) *assetInfo {
 	if info := ix.byURL[url]; info != nil || !ix.folds {
 		return info

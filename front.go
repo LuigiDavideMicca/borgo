@@ -330,6 +330,10 @@ type front struct {
 	languages func() *languageRules
 	// /_image; nil when runtime images are off
 	images http.Handler
+	// the middleware in front of a picture of public/ it guards under the
+	// file's own address, and that address read from a query of /_image
+	guardedImage http.Handler
+	imageSource  func(rawQuery string) string
 }
 
 // inProcess names what the api mux answers on the public port; /healthz
@@ -521,6 +525,18 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 		if f.images == nil {
 			http.NotFound(w, r)
 			return
+		}
+		// the picture is named in the query, where no Matcher looks: a file
+		// of public/ the middleware guards as itself is asked of the
+		// middleware by its own address before it is shown resized
+		if f.guardedImage != nil && !f.app.covers(cleaned) {
+			if source := f.imageSource(r.URL.RawQuery); source != "" && f.app.covers(source) {
+				as := r.Clone(context.WithValue(r.Context(), guardedImageKey{}, r))
+				as.URL.Path, as.URL.RawPath, as.URL.RawQuery = source, "", ""
+				as.RequestURI = source
+				f.guardedImage.ServeHTTP(w, as)
+				return
+			}
 		}
 		f.images.ServeHTTP(w, r)
 		return
@@ -804,6 +820,21 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 	// api/middleware.go in front of everything the front does not answer
 	// itself; middleware.go says why each position is where it is
 	f.guarded = withAppMiddleware(opts.app, http.HandlerFunc(f.serveGuarded))
+	if opts.app != nil && opts.images != nil {
+		if ri, ok := opts.images.(*runtimeImages); ok {
+			f.imageSource = ri.publicSource
+			// what the middleware lets through is answered as the request
+			// that was made, and to that visitor alone
+			f.guardedImage = recoverMiddleware(opts.app.wrap(http.HandlerFunc(func(w http.ResponseWriter, as *http.Request) {
+				asked, _ := as.Context().Value(guardedImageKey{}).(*http.Request)
+				if asked == nil {
+					http.NotFound(w, as)
+					return
+				}
+				ri.ServeHTTP(w, asked.WithContext(as.Context()))
+			})))
+		}
+	}
 	// read with the route table, which the first page request loads
 	f.languages = func() *languageRules {
 		if rules := rc.languages.load(); rules != nil {

@@ -77,8 +77,9 @@ func TestAMirrorKeepsAPictureOfImageAndDropsItByItsTag(t *testing.T) {
 	if miss.StatusCode != 200 || state(miss) != mirrorMiss || miss.Header.Get("Content-Type") != "image/jpeg" || len(body) == 0 {
 		t.Fatalf("first: %d %s %s", miss.StatusCode, state(miss), miss.Header.Get("Content-Type"))
 	}
-	// the mirror was given the edge decision: kept a year, since the tag purge reaches it
-	if cc := miss.Header.Get("Cache-Control"); !strings.Contains(cc, "s-maxage=31536000") {
+	// the mirror was given the edge decision: a file of public/ is kept as
+	// long as a browser keeps it, whatever purge reaches the mirror
+	if cc := miss.Header.Get("Cache-Control"); !strings.Contains(cc, "s-maxage=3600") {
 		t.Errorf("Cache-Control to the mirror: %q", cc)
 	}
 	// tags are the purge's business: never handed to the visitor

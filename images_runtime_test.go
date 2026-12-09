@@ -14,7 +14,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -111,7 +110,7 @@ func decoded(t *testing.T, rec *httptest.ResponseRecorder) image.Image {
 	return img
 }
 
-func src(s string) string { return "src=" + url.QueryEscape(s) }
+func src(s string) string { return "src=" + encodeURIComponent(s) }
 
 func TestImageServesAPictureOfPublicAtAWidthOfTheList(t *testing.T) {
 	ri, root := newTestImages(t, testImageSettings(), nil, ImageAccess{})
@@ -535,10 +534,8 @@ func TestImageCdnKeepsAPictureAsLongAsAPurgeReachesIt(t *testing.T) {
 	if cc := getImage(ri, src("/a.jpg")+"&w=64").Header().Get("Cache-Control"); !strings.HasSuffix(cc, "s-maxage=3600") {
 		t.Errorf("no purge: %q", cc)
 	}
-	ri.tagsPurged = func() bool { return true }
-	if cc := getImage(ri, src("/a.jpg")+"&w=64").Header().Get("Cache-Control"); !strings.HasSuffix(cc, "s-maxage=31536000") {
-		t.Errorf("a purge by tag: %q", cc)
-	}
+	// with a purge by tag: a year for a picture of the store, and still no
+	// longer than a browser for a file (images_guard_test.go)
 }
 
 func FuzzImageRequest(f *testing.F) {

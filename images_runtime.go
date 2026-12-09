@@ -262,11 +262,69 @@ type imageRequest struct {
 
 var errImageRequest = errors.New("bad image request")
 
+// guardedImageKey marks a request for a picture of public/ that the app's
+// middleware guards under its own address and has let through: its value is
+// the request as it was made
+type guardedImageKey struct{}
+
+// publicSource is the address of the file of public/ a query of /_image
+// names, or "" when it names none
+func (ri *runtimeImages) publicSource(rawQuery string) string {
+	req, err := ri.parseImageRequest(rawQuery)
+	if err != nil || req.kind != "public" {
+		return ""
+	}
+	return req.src
+}
+
 // parseImageRequest reads the query, and only a query of the shape
 // <Image> writes: src, w, and f when it names one, each once and nothing
 // else. Every other spelling is refused, so a cache in front never keeps two
 // copies of one picture under two addresses
 func (ri *runtimeImages) parseImageRequest(raw string) (imageRequest, error) {
+	req, err := ri.parseImageQuery(raw)
+	if err != nil {
+		return req, err
+	}
+	// and spelled as <Image> spells it: the parameters in its order, src
+	// escaped as encodeURIComponent escapes it. "w=64&src=..." and
+	// "src=/a.jpg" name the same picture, and were a second and a third
+	// copy of it at a cdn
+	if raw != imageQuery(req.src, req.width, req.format) {
+		return imageRequest{}, fmt.Errorf("%w: the address is not spelled as <Image> writes it: src, w and f in that order, src percent-encoded", errImageRequest)
+	}
+	return req, nil
+}
+
+// imageQuery is the query of a picture's one address, as images.ts writes it
+func imageQuery(src string, width int, format string) string {
+	q := "src=" + encodeURIComponent(src) + "&w=" + strconv.Itoa(width)
+	if format != "" {
+		q += "&f=" + format
+	}
+	return q
+}
+
+// encodeURIComponent is JavaScript's: everything percent-encoded as utf-8
+// but letters, digits and -_.!~*'()
+func encodeURIComponent(s string) string {
+	const hex = "0123456789ABCDEF"
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', strings.IndexByte("-_.!~*'()", c) >= 0:
+			b.WriteByte(c)
+		default:
+			b.WriteByte('%')
+			b.WriteByte(hex[c>>4])
+			b.WriteByte(hex[c&15])
+		}
+	}
+	return b.String()
+}
+
+func (ri *runtimeImages) parseImageQuery(raw string) (imageRequest, error) {
 	q, err := url.ParseQuery(raw)
 	if err != nil {
 		return imageRequest{}, fmt.Errorf("%w: the query does not parse", errImageRequest)
@@ -352,12 +410,22 @@ func (ri *runtimeImages) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		imageRefusal(w, http.StatusMethodNotAllowed, "GET or HEAD")
 		return
 	}
+	// one address: /_image/, //_image and /x/../_image clean to this path
+	// and are other addresses to a cache in front
+	if r.URL.EscapedPath() != imagePath {
+		imageRefusal(w, http.StatusBadRequest, "a picture is asked at "+imagePath)
+		return
+	}
 	req, err := ri.parseImageRequest(r.URL.RawQuery)
 	if err != nil {
 		imageRefusal(w, http.StatusBadRequest, strings.TrimPrefix(err.Error(), errImageRequest.Error()+": "))
 		return
 	}
 	shared := true
+	// a file the middleware guards was shown to one visitor it let through
+	if r.Context().Value(guardedImageKey{}) != nil {
+		shared = false
+	}
 	if req.kind == "store" {
 		if ri.store == nil || !ri.access.Allow(r, req.name) {
 			imageRefusal(w, http.StatusNotFound, "no such picture")
@@ -411,15 +479,18 @@ func (ri *runtimeImages) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if shared {
 		value := "public, max-age=" + maxAge + ", stale-while-revalidate=" + maxAge
 		// a cdn, or a mirror (mirror.go) - a cache further out told by the
-		// same decision a page is - keeps it a year where RevalidateImage
-		// reaches it, and as long as a browser does where nothing would tell it
+		// same decision a page is - keeps a picture of the store a year
+		// where RevalidateImage reaches it, and as long as a browser does
+		// where nothing would tell it. A file of public/ or images/ is kept
+		// that long too, and no longer: a deploy replaces one without a
+		// word, and the edge that holds every size never asks again
 		if mirrored := fromMirror(r) != nil; ri.cdn || mirrored {
 			reaches := ri.tagsPurged()
 			if mirrored {
 				reaches = ri.mirrorsPurged(ri.cdn)
 			}
 			edge := maxAge
-			if reaches {
+			if reaches && req.kind == "store" {
 				edge = "31536000"
 			}
 			value += ", s-maxage=" + edge
@@ -633,10 +704,11 @@ func (ri *runtimeImages) render(data []byte, width int, format string) ([]byte, 
 // RevalidateImage forgets every size made of the picture src names - the
 // same src an <Image> was given: "/photos/a.jpg", "images/team/a.jpg",
 // "store:avatars/0f3a" - and asks a CDN that keeps them to drop them, by the
-// tag each answer carried. Call it after replacing the file under a key; a
-// file of public/ or images/ that changes is a new picture on the next
-// request anyway, and this only hurries the caches. A no-op where runtime
-// images are off.
+// tag each answer carried. Call it after replacing the file under a key: a
+// CDN told of the purge keeps a picture of the store for a year. A file of
+// public/ or images/ that changes is a new picture on the next request
+// anyway, and a cache in front keeps the old one for maxAge at most, which
+// this hurries. A no-op where runtime images are off.
 func RevalidateImage(src string) error {
 	if strings.TrimSpace(src) == "" {
 		return errors.New("borgo.RevalidateImage: an empty src names no picture")
