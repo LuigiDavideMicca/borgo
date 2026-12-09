@@ -124,7 +124,7 @@ A page marked `noindex` is not asked for a canonical, languages or social tags.
 
 **At a phone's width.** With Playwright in the app - `@playwright/test`, `playwright` or `playwright-core` - and its Chromium installed (`bunx playwright install chromium`), every page is opened at 360, 393 and 430 pixels (`--widths` changes them), as a phone with touch and a pixel ratio of 3, and measured after it loads and hydrates: the overflow and the policy's refusals above. Without it that part is skipped, and the report says so; `--browser` makes a skip a failure, `--no-browser` skips it on purpose. borgo depends on no Playwright of its own.
 
-**Exit codes, for CI**: `0` when nothing is wrong (warnings allowed), `1` when something is - an error, or a warning under `--strict` - and `2` when the check could not run: an unknown option, a build that would not start, an address that does not answer. `--json` prints the report as one JSON object, `{ target, pages, findings, browser, errors, warnings }`, each finding `{ severity, kind, url, detail }`.
+**Exit codes, for CI**: `0` when nothing is wrong (warnings allowed), `1` when something is - an error, or a warning under `--strict` - and `2` when the check could not run: an unknown option, a build that would not start, an address that does not answer. `--json` prints the report as one JSON object, `{ target, pages, findings, browser, errors, warnings }`, each finding `{ severity, kind, url, detail }`. A check that could not run has no report: with `--json` too, exit `2` says why in a line of plain text.
 
 Every request it makes is to the site it checks; the server it starts listens on `127.0.0.1` alone.
 
