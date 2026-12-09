@@ -2,7 +2,7 @@
 
 What this covers: keeping an app's schema current with ordered SQL files, on Postgres or SQLite, from one process or several started together; what the runner refuses and why; files that build an index `CONCURRENTLY`; `borgo migrate status` and `up`; and moving onto it from the runner the `full` template copies into an app. It is package `github.com/LuigiDavideMicca/borgo/migrate`, new in 1.4 and [stable](api-stability.md).
 
-It is the runner the `full` template and piazza ran in production, made a package an app imports, so that a fix reaches every app with `go get` instead of with a copy. [The database](database.md) has the rest: the driver, where the runner is called, tests.
+It is the runner the `full` template and piazza ran in production, made a package an app imports - the `full` template imports it since 1.4 - so that a fix reaches every app with `go get` instead of with a copy. [The database](database.md) has the rest: the driver, where the runner is called, tests.
 
 ## Files and order
 
@@ -144,7 +144,7 @@ func main() {
 
 The table of an older runner is read as it is, so an app moves onto the package without a migration:
 
-- **The `full` template's** `db/migrate.go` records `name` and `checksum`. Replace its `Migrate(ctx, db, dir)` with `migrate.Up(ctx, db, dir, migrate.SQLite)` and delete the file; the files and the table stay as they are.
+- **The `full` template's** copy, `db/migrate.go` in an app made before 1.4, records `name` and `checksum`. Replace its `Migrate(ctx, db, dir)` with `migrate.Up(ctx, db, dir, migrate.SQLite)` and delete the file; the files and the table stay as they are. A 1.4 template's `db/db.go` is [that change made](database.md#migrations).
 - **piazza's** runner records `version` and `applied_at`, and no checksum, and takes advisory lock `7142086`. Set `Lock` to that number, so that an old build and a new one started together during the deploy still take turns. The first `Up` adds a `checksum` column and fills it with the checksum of each applied file as this build has it - those files are taken to be the ones that ran - and from then on a change to one is refused. Its `-- outside a transaction` files run as they did.
 
 `Table` names a table of another name. A table that has neither a `version` nor a `name` column is refused: it is not a table of migrations.

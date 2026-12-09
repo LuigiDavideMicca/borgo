@@ -185,7 +185,9 @@ What to check: an app that ran a ticker goroutine for the same work can drop it;
 
 1.4 adds [package `migrate`](migrate.md), stable: the runner the `full` template copies into an app, as a package, for Postgres and SQLite, with an advisory lock on Postgres, checksums, and files that build an index `CONCURRENTLY` run outside a transaction. And `borgo migrate status` and `borgo migrate up [--dry-run]`, which build the app and run it with `migrate` and the arguments: they do something only in an app whose `main` hands those to `migrate.Command`.
 
-What to check: nothing, unless you move onto it. An app made from the `full` template moves by replacing its `db.Migrate` call with `migrate.Up(ctx, db, dir, migrate.SQLite)`; the table it kept is read as it is. An app with a runner of its own that kept no checksum - piazza's - has a `checksum` column added to its table by the first `Up`, filled from the files as they are then: [from an older runner](migrate.md#from-an-older-runner).
+The `full` template uses it: a new app's `db/db.go` calls `migrate`, and its `main` answers `migrate status` and `migrate up`; `db/migrate.go` and its test are gone.
+
+What to check: nothing, unless you move onto it. An app made from the `full` template before 1.4 moves by replacing its `db.Migrate` call with `migrate.Up(ctx, db, dir, migrate.SQLite)` and deleting `db/migrate.go`; the table it kept is read as it is. An app with a runner of its own that kept no checksum - piazza's - has a `checksum` column added to its table by the first `Up`, filled from the files as they are then: [from an older runner](migrate.md#from-an-older-runner).
 
 ### Templates
 
