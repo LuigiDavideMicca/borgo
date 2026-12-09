@@ -30,7 +30,8 @@ describe("/_theme, the door", () => {
     // Referer of another host is not a way back
     const viaReferer = await answerThemePost(post("theme=dark", { referer: "https://evil.example/x" }), "Path=/");
     expect(viaReferer.headers.get("location")).toBe("/");
-    for (const headers of [{ "sec-fetch-site": "cross-site" }, { "sec-fetch-site": "same-site" }, { origin: "https://evil.example" }, { origin: "null" }]) {
+    const foreign: Record<string, string>[] = [{ "sec-fetch-site": "cross-site" }, { "sec-fetch-site": "same-site" }, { origin: "https://evil.example" }, { origin: "null" }];
+    for (const headers of foreign) {
       expect([(await answerThemePost(post("theme=dark", headers), "Path=/")).status, headers]).toEqual([403, headers]);
     }
     expect((await answerThemePost(new Request("http://www.example.com/_theme"), "Path=/")).status).toBe(405);
