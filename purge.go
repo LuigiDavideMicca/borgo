@@ -248,11 +248,14 @@ func purgeConfigFromEnv() (*purgeConfig, error) {
 		}
 	}
 	// sites.ts: every site's origin, when the operator named none - a page
-	// of each is kept under its own address at the cdn
+	// of each is kept under its own address at the cdn. A process BORGO_SITE
+	// pins answers for one site, and purges that one's
 	if len(cfg.origins) == 0 {
 		if sites := processSites.Load(); sites != nil {
 			for _, id := range sites.ids {
-				cfg.origins = append(cfg.origins, sites.origins[id])
+				if sites.pinned == "" || sites.pinned == id {
+					cfg.origins = append(cfg.origins, sites.origins[id])
+				}
 			}
 		}
 	}

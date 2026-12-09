@@ -39,3 +39,21 @@ func TestOneSitesRefusedPurgeDoesNotKeepItFromTheOtherSites(t *testing.T) {
 		t.Errorf("the cdn was asked to purge %q: the react site's copy of /news was never purged", asked)
 	}
 }
+
+// BORGO_SITE pins the process to one site: it keeps that site's copies and
+// no other's, so a purge by url goes to that site's origin alone
+func TestAPinnedSitePurgesItsOwnOriginAlone(t *testing.T) {
+	t.Setenv("BORGO_HOSTS", "")
+	t.Setenv("BORGO_ORIGIN", "")
+	t.Setenv("BORGO_SITE", "react")
+	site, err := siteFromBuild(writeSite(t, map[string]any{"sites": siteList}))
+	if err != nil || site.rules.sites == nil {
+		t.Fatalf("%+v %v", site, err)
+	}
+	t.Cleanup(func() { processSites.Store(nil) })
+	t.Setenv(mirrorTargetsEnv, "")
+	cfg := purgeEnv(t, map[string]string{purgePathEnv: "POST https://cdn.example/purge?url={url}"})
+	if len(cfg.origins) != 1 || cfg.origins[0] != site.rules.sites.origins["react"] {
+		t.Errorf("a process pinned to react purges at %q", cfg.origins)
+	}
+}

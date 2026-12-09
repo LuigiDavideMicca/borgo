@@ -226,5 +226,5 @@ Where a third party terminating TLS is the objection, a [mirror](mirror.md) give
 - Purges kept in memory are lost with the process; `OnPurge` with a job queue keeps them.
 - A page in several languages by `Accept-Language` is cached by the app alone.
 - No Subresource Integrity on the build's files (see above).
-- In an app with [`sites.ts`](sites.md#the-page-cache-and-a-cdn), every shared answer also carries `site:<id>`, and a purge template with `{url}` or `{host}` goes to every site's origin when `BORGO_CDN_PURGE_ORIGIN` names none.
+- In an app with [`sites.ts`](sites.md#the-page-cache-and-a-cdn), every shared answer also carries `site:<id>`, and a purge template with `{url}` or `{host}` goes to every site's origin when `BORGO_CDN_PURGE_ORIGIN` names none - each tried, whichever the CDN refused before it - or to the one site's that `BORGO_SITE` pins.
 - The tag headers are sent to whatever is in front; a CDN that does not take its own off passes the page's tags to the browser.
