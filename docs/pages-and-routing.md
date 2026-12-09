@@ -400,6 +400,28 @@ export const head = { title: "Compiti", lang: "it" };
 
 On the server it replaces the `lang` attribute of the shell's `<html>`, or adds one. After a client navigation the runtime sets it on the document, and a page without a `lang` goes back to the one `index.html` was written with. The value has to be a language tag — letters, then groups of letters and digits after hyphens, `it` or `en-GB` or `zh-Hant-TW` — and anything else is ignored silently on both sides, since it is written into an attribute.
 
+### The origin of a page
+
+New in 1.4. A canonical link, an `og:url` and an `og:image` are absolute addresses, and the scheme and host they start with are the app's configuration, not something a request can say. `HeadContext` carries it as `origin`:
+
+```tsx
+import type { Head, HeadContext } from "borgo-framework";
+
+export const head = (_props: unknown, { origin }: HeadContext): Head => ({
+  title: "Pricing",
+  meta: origin ? [{ property: "og:url", content: `${origin}/pricing` }] : [],
+  links: origin ? [{ rel: "canonical", href: `${origin}/pricing` }] : [],
+});
+```
+
+`origin` is a scheme and a host with no `/` after it, `https://example.com`. It is the site's origin in an app with [`sites.ts`](sites.md); otherwise the `origin` of [`i18n.ts`](i18n.md), and where that names none [`BORGO_ORIGIN`](sitemaps-and-feeds.md#an-origin-known-only-where-the-app-runs), set where the app runs: `BORGO_ORIGIN=http://localhost:3000` in `.env` on a laptop, the real address in the server's environment, and the same build under both. It is read once at boot, and the head written after a client navigation is told the same one.
+
+- **Never the request's.** Nothing of a request reaches `origin`: not `Host`, not `X-Forwarded-Host`, not `Forwarded`. A canonical link built from `new URL(request.url).origin` in a loader is whatever name the client asked under, and on a page the front or a CDN caches, the name one client made up is served to every visitor after. Use `origin`.
+- **Left out when nothing names one.** With no `sites.ts`, no `origin` in `i18n.ts` and no `BORGO_ORIGIN`, `origin` is `undefined` and the head above writes no canonical link, which [`borgo check`](testing.md#the-whole-site-borgo-check) reports as a warning on every page. `borgo dev` and `borgo start` do not refuse to boot over it.
+- **A weak one is said.** `borgo start` prints a line when the origin is plain `http` or names this machine, as it does for the sitemap's.
+
+The templates of `create-borgo` write every page's head this way, in `lib/head.ts`.
+
 ### Structured data
 
 `jsonLd` is what a search engine reads about the page beyond its text: an article and its author, a product and its price, the breadcrumbs to it. One object, or a list of them, each written as its own `<script type="application/ld+json">` in the head:

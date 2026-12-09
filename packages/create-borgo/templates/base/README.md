@@ -19,6 +19,8 @@ bun run dev
 
 Open http://localhost:3000.
 
+`create-borgo` wrote `BORGO_ORIGIN=http://localhost:3000` into `.env`: the address people reach this app at, a scheme and a host. Every page's canonical link and a shared link's preview are written under it. Nothing to edit in the code for a deploy: the server sets its own, `BORGO_ORIGIN=https://your-domain`, in its environment, and `borgo start` says so when the one it was given is plain http or names this machine. Without it the pages still render, with no canonical link, which `bunx borgo check` reports.
+
 If you are developing against a local borgo checkout, uncomment the `replace` directive in `go.mod` and point it at the checkout; drop it again once you depend on the published module.
 
 > **`error: bun is not installed in %PATH%`?** Start the app with `bun run dev` — Bun resolves its own bin shims even when `bun` is not on `PATH`. The error appears when the shim is spawned by something else (`npm run dev`, or `node_modules/.bin/borgo` directly). To call the shim from anywhere, install Bun with the [official installer](https://bun.sh).
@@ -36,15 +38,16 @@ The `borgo` CLI also has `deploy init <caddy|nginx|systemd|compose>` (write the 
 
 ## Deploy
 
-`docker compose up -d` builds the multi-stage `Dockerfile` (small `oven/bun:slim` runtime, static Go binary) and serves the app on port 3000. The compose file is deliberately bare, because this app is: everything it shows off keeps its state in memory, so there is no database to mount a volume for and no sessions to sign. Both are commented into `docker-compose.yml` for the day you add one.
+`docker compose up -d` builds the multi-stage `Dockerfile` (small `oven/bun:slim` runtime, static Go binary) and serves the app on port 3000. The compose file is deliberately bare, because this app is: everything it shows off keeps its state in memory, so there is no database to mount a volume for and no sessions to sign. Both are commented into `docker-compose.yml` for the day you add one. The one thing it asks for is `BORGO_ORIGIN`, read from the `.env` beside it and declared *required*: on the server that file says `BORGO_ORIGIN=https://your-domain`, and a deploy that forgot it stops with a message instead of publishing pages with no canonical address.
 
 ## Layout
 
 - `pages/` — React pages; the file name is the route. This template ships five: `index.tsx` → `/`, `about.tsx` → `/about`, `live.tsx` → `/live`, `now.tsx` → `/now`, and `hello/[name].tsx` → `/hello/:name`, where `[name]` matches one path segment and arrives as `params.name`. A page may export a `loader` (props fetched on the server before rendering — `hello/[name].tsx` calls the Go route from one), `head` (title and metas), `action` (form posts — `hello/[name].tsx` handles its own form's post beside its loader), and `hydrate` (`false` or `"visible"`) to ship less JavaScript. `now.tsx` exports `revalidate = 60`: in production it is rendered once, cached, and shared with every visitor for a minute at a time. `index.tsx` exports neither a loader nor an action, so `bun run export` writes `/`, `/about` and `/live` and skips `/hello/:name` and `/now`, which need `borgo start`. A file whose name starts with `_` is never routed: `_layout.tsx` wraps its directory, `_404.tsx` and `_500.tsx` are the error pages, and anything else with that prefix is simply not served.
 - `islands/Counter.tsx` — an island: a component that hydrates on its own inside a page that ships no bundle of its own. `pages/about.tsx` sets `hydrate = false` and drops `<Island name="Counter" />` into the markup, so that page loads only the counter's JavaScript and nothing else. Any default-exported component in `islands/` can be used the same way, by its file name.
 - `api/` — Go API routes; annotate a handler with `//borgo:route GET /api/path` (or register manually in `init()` with `borgo.Handle`). `hello.go` responds with `borgo.JSON`, and that call is what types the route: `borgogen` reads the Go type and writes `.borgo/api-types.d.ts`, so the `api` client in a loader knows the response shape. `events.go` opens a `borgo.NewSSEHub()` and a goroutine publishes into it, which is what `/live` subscribes to — server-sent events, written straight to the browser by the process that answered the port.
-- `env.ts` — the app's typed environment: variables declared once, validated before the server binds, typed at every read. The template ships one client variable (`BORGO_PUBLIC_APP_NAME`, shown in the home footer); server variables go in a `server` block beside it and never reach the browser.
-- `lib/head.ts` — the head of every page: its title, its canonical address and a shared link's preview (`public/preview.png`), under `ORIGIN`, a constant there. Set it to the app's own address before the first deploy; `bunx borgo check --strict` passes on the app as it is made.
+- `env.ts` — the app's typed environment: variables declared once, validated before the server binds, typed at every read. The template ships one client variable (`BORGO_PUBLIC_APP_NAME`, shown in the home footer); server variables go in a `server` block beside it and never reach the browser.
+
+- `lib/head.ts` — the head of every page: its title, its canonical address and a shared link's preview (`public/preview.png`), both written under `BORGO_ORIGIN`, which borgo hands to every head as `origin` — the address set where the app runs, never the `Host` a request carried. `bunx borgo check --strict` passes on the app as it is made.
 - `main.go` — imports `api` and calls `borgo.Serve()`.
 - `index.html` — HTML shell. `style.scss` — global styles. `public/` — served as-is, which is where `logo.svg` comes from.
 

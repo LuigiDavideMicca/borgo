@@ -5,6 +5,7 @@ import { gunzipSync } from "node:zlib";
 import { Island } from "../src/index";
 import { registerCsrf, registerIslands } from "../src/internal";
 import type { PageModule, Route } from "../src/router";
+import { originSaid } from "../src/runtime";
 import {
   DEV_INLINE_CLIENT,
   NONCE_SLOT,
@@ -583,6 +584,71 @@ describe("renderPage: head injection", () => {
     const res = await render(opts());
     const body = await res.text();
     expect(body.startsWith(SHELL.split("<!--app-->")[0])).toBe(true);
+  });
+});
+
+// HeadContext.origin: the configured origin, for a canonical link. A request
+// that names another host - the Host header, X-Forwarded-Host, an absolute
+// request line - changes nothing of it: a copy cached under that name would
+// carry it to every later visitor
+describe("renderPage: the origin a head is told", () => {
+  const canonical = route({
+    head: (_props, { origin }) => ({ title: "x", links: origin ? [{ rel: "canonical", href: `${origin}/x` }] : [] }),
+  });
+
+  test("the configured origin is what the head writes its canonical link under", async () => {
+    const body = await (await render(opts({ origin: "https://example.com" }), { route: canonical })).text();
+    expect(body).toContain('<link rel="canonical" href="https://example.com/x" data-borgo-head>');
+  });
+
+  test("whatever host the request names, the origin is the configured one", async () => {
+    const req = new Request("http://evil.test/x", {
+      headers: { Host: "evil.test", "X-Forwarded-Host": "evil.test", "X-Forwarded-Proto": "https", Forwarded: "host=evil.test" },
+    });
+    const body = await (await render(opts({ origin: "https://example.com" }), { req, route: canonical })).text();
+    expect(body).toContain('href="https://example.com/x"');
+    expect(body).not.toContain("evil.test");
+  });
+
+  test("with no origin configured the head is told none, and nothing of the request stands in for it", async () => {
+    const req = new Request("http://evil.test/x", { headers: { Host: "evil.test" } });
+    const body = await (await render(opts(), { req, route: canonical })).text();
+    expect(body).not.toContain('rel="canonical"');
+    expect(body).not.toContain("evil.test");
+    expect(body).not.toContain('id="borgo-origin"');
+  });
+
+  test("a page that hydrates is sent the origin, for the head a client navigation writes", async () => {
+    const body = await (await render(opts({ origin: "https://example.com" }), { route: canonical })).text();
+    expect(body).toContain('id="borgo-origin"');
+    expect(body).toMatch(/<script type="application\/json" id="borgo-origin"[^>]*>"https:\/\/example\.com"<\/script>/);
+  });
+
+  test("a page with no javascript is not sent it", async () => {
+    const body = await (await render(opts({ origin: "https://example.com" }), { route: route({ ...canonical.module, hydrate: false }) })).text();
+    expect(body).toContain('href="https://example.com/x"');
+    expect(body).not.toContain('id="borgo-origin"');
+  });
+
+  test("in an app with sites.ts the origin is the site's", async () => {
+    const site = { id: "shop", origin: "https://shop.example", data: null };
+    const body = await (await render(opts({ site: () => site, origin: "https://example.com" }), { route: canonical })).text();
+    expect(body).toContain('href="https://shop.example/x"');
+    expect(body).not.toContain('id="borgo-origin"');
+  });
+});
+
+// the browser's half: the head a client navigation writes is told what the
+// document said, and a document that said nothing leaves it out
+describe("originSaid", () => {
+  test("what the document's script says", () => {
+    expect(originSaid('"https://example.com"', null)).toBe("https://example.com");
+  });
+  test("the site's, in an app with sites.ts", () => {
+    expect(originSaid('"https://example.com"', { id: "shop", origin: "https://shop.example", data: null })).toBe("https://shop.example");
+  });
+  test("nothing said, or something that is not an origin's text, is no origin", () => {
+    for (const said of [null, undefined, "", "{", "null", "42", '""', '{"origin":"https://x.test"}']) expect(originSaid(said, null)).toBeNull();
   });
 });
 

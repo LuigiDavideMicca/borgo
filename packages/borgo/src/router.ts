@@ -169,6 +169,12 @@ export type HeadContext = {
   t: Translate;
   // in an app with sites.ts: the site the page is served for
   site?: Site;
+  // the origin the app's addresses are written under, a scheme and a host
+  // with no slash after it: the site's in an app with sites.ts, else
+  // i18n.ts's, else BORGO_ORIGIN's where the app runs. What a canonical link
+  // and an og:url are written under; left out when none of them names one.
+  // Never the Host of a request, which is whatever the client wrote
+  origin?: string;
 };
 
 export type HydrateMode = boolean | "visible";
