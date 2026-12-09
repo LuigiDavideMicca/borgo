@@ -1,6 +1,6 @@
 # Sitemap, robots.txt, feeds and llms.txt
 
-What this covers: the files a site hands to crawlers and to feed readers. `sitemap.ts` lists the site's addresses, from the pages it has and the entries it adds, with the `hreflang` alternates of every language filled in; `robots.ts` writes `/robots.txt`; `feeds.ts` writes RSS 2.0 and Atom feeds, one per language if the site has several, and links them from the head of every page; `llms.ts`, new in 1.4, writes `/llms.txt` for language models. The render service answers them, the go front caches them as it caches a page, and `borgo export` writes them as files. New in 1.3 and [provisional](api-stability.md#what-the-promise-does-not-cover): the job of `app/sitemap.ts`, `app/robots.ts` and a hand-written feed route in Next.js.
+What this covers: the files a site hands to crawlers and to feed readers. `sitemap.ts` lists the site's addresses, from the pages it has and the entries it adds, with the `hreflang` alternates of every language filled in; `robots.ts` writes `/robots.txt`; `feeds.ts` writes RSS 2.0 and Atom feeds, one per language if the site has several, and links them from the head of every page; `llms.ts`, new in 1.4, writes `/llms.txt` for language models. The render service answers them, the go front caches them as it caches a page, and `borgo export` writes them as files. New in 1.3: the job of `app/sitemap.ts`, `app/robots.ts` and a hand-written feed route in Next.js.
 
 Each is a file at the app root, beside `index.html`, and each is optional: without it nothing changes, and a `robots.txt` of `public/` is served as it was.
 
@@ -83,7 +83,7 @@ The protocol allows 50,000 addresses or 50 MiB to a file. Past either, `/sitemap
 
 ### IndexNow
 
-[IndexNow](https://www.indexnow.org) is how a site tells Bing, Yandex, Seznam, Naver and the other engines that take part that an address changed, instead of waiting to be crawled. New in 1.4 and provisional. It takes two things: a key the site serves, and a request naming the addresses.
+[IndexNow](https://www.indexnow.org) is how a site tells Bing, Yandex, Seznam, Naver and the other engines that take part that an address changed, instead of waiting to be crawled. New in 1.4. It takes two things: a key the site serves, and a request naming the addresses.
 
 ```ts
 // sitemap.ts

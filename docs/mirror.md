@@ -1,6 +1,6 @@
 # A mirror near the visitors
 
-What this covers: running a second, small server near the visitors of a borgo app, which answers from its own copies what the app shares with everybody and passes everything else on to the app. How it decides what to keep, how the app and the mirror recognise each other, how a purge reaches it, how a visitor is sent to the nearest one, what it costs, and when not to run one. A mirror is new in 1.4 and [provisional](api-stability.md#what-the-promise-does-not-cover), its variables and its behaviour alike.
+What this covers: running a second, small server near the visitors of a borgo app, which answers from its own copies what the app shares with everybody and passes everything else on to the app. How it decides what to keep, how the app and the mirror recognise each other, how a purge reaches it, how a visitor is sent to the nearest one, what it costs, and when not to run one. A mirror is new in 1.4, its variables and its behaviour alike.
 
 None of it is needed to run borgo. An app that sets none of these variables answers exactly as it did before.
 

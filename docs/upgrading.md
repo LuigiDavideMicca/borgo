@@ -18,7 +18,31 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 ## 1.4
 
-A minor under the [stability policy](api-stability.md). What it adds is provisional and changes nothing for an app that does not use it - but for scheduled jobs and package `migrate`, which are stable from their first release, and package `jobs`, promoted to stable; what an upgrade can notice is below: first what any app can see, then the files and exports borgo reads from 1.4 on, then what a deployment turns on.
+A minor under the [stability policy](api-stability.md). What it adds is stable, and changes nothing for an app that does not use it; and what earlier minors shipped as provisional is stable from 1.4 on ([below](#everything-provisional-is-stable)). What an upgrade can notice is below: first what any app can see, then the files and exports borgo reads from 1.4 on, then what a deployment turns on.
+
+### Everything provisional is stable
+
+Nothing is provisional in 1.4. Every API, convention, command and variable that 1.0, 1.1, 1.2, 1.3 or 1.4 itself marked provisional is stable from this release, under the [stability policy](api-stability.md): its name, its shape and its meaning hold through 1.x, and a change to one is a deprecation, not a migration note. Nothing changes at run time; what changes is the promise. They are:
+
+- **Go**: `Ready`, `RequestID`, `Log`, `OnPanic`, `NewCounter` and `Counter`; `Error`, `BindValid`, `Invalid` and `OrNil`; `(*Uploads).ServePreview`, `SaveReader` and `ErrUploadTooLarge`; `RenewSession` and `WithSession`; package `borgotest`; `Auth.Principal`, `Auth.Rehash`, `Auth.OnEvent`, `AuthEvent`, `AuthEventKind` and `Rehasher`; `ClientIP`, `Limit` and `ByClient`; `Country`, `SetLanguage` and `Language`; `ErrTooManyStreams`; `Disconnect`, `OnPublish`, `PublishStamp`, `Subscribers`, `FanOut` and `Deliver`; `Purge`, `OnPurge` and `SendPurge`; and package `jobs` whole - `Schema` and the `borgo_jobs` table, `New`, `Queue` and its methods, `Kind`, `Job`, `Executor`, `ErrUnknownKind`, `Permanent`, `IsPermanent`, `Backoff`, `Count`, `Dead` and `Scrub`. Its tables, `borgo_jobs` on Postgres and SQLite, change only in a major.
+- **TypeScript**: `navigate`, `revalidate`, `useHydrated`, `notFound`, the browser's `api` and `ApiError.fields()`; `LoaderContext`'s `once`, typed `params`, `lang`, `t`, `country` and `theme`, and `PageMiddlewareContext`'s `country`; a page's `languages` export; `defineI18n`, `useLanguage`, `useT` and the types `I18n`, `I18nConfig`, `Pathnames`, `Translate`, `Messages`, `TranslationValues`, `RichValues`; `defineRedirects`, `defineHosts` and `Redirect`, `RedirectStatus`, `Hosts`, `HostRedirect`, `TrailingSlash`; `defineCsp`, `Csp` and `CspDirective`; `defineFont` and its types; `defineSitemap`, `defineRobots`, `defineFeeds`, `defineLlms` and their types, `indexNow` included; `defineCard` and its types; `defineImages`, `Image` and their types; `defineContent`, `content` and their types; `defineTheme`, `useTheme`, `setTheme`, `ThemeToggle` and their types; `defineClient`, `ClientConfig` and `ClientPlugin`; `onClientError`, `onServerError` and `ErrorBoundary`; `RouteParams`, `HeadContext`, `LayoutModule`, `PageModule` and `LayoutProps`.
+- **Files and conventions**: catch-all routes, `[...name]` and `[[...name]]`; `i18n.ts`, `pages/[lang]/`, `messages/<lang>.json` and `localePrefix`; `redirects.ts`, its `hosts` and `trailingSlash`; `fonts.ts`; `images/` and `images.ts`; `sitemap.ts`, `robots.ts`, `feeds.ts` and `llms.ts`; a page's and a layout's `card`, `csp` and `scripts`, and the `/og/` addresses; `content.ts`; `theme.ts`, the `borgo_theme` cookie, `POST /_theme` and `data-theme`; `client/` and `client.config.ts`; the access log's `kind` and its names (a minor may still add one, which a reader takes as `other`); `X-Request-Id` as the internal listener reads it.
+- **Commands**: `borgo mirror`, `borgo font`, `borgo indexnow`, `borgo i18n check`, `borgo export --language`, `borgo build --sourcemap`, and `create-borgo --template site`.
+- **Variables**: `SESSION_SECRET_PREVIOUS`, `BORGO_ORIGIN`, `BORGO_ASSET_ORIGIN`, `BORGO_COUNTRY_HEADER`, `BORGO_GEOIP_DB`, `BORGO_COUNTRY_ORDER`, `BORGO_METRICS_TOKEN`, `BORGO_HOST`, `BORGO_ACCESS_LOG`, `BORGO_LOG_FORMAT`, `BORGO_HSTS`, `BORGO_PERMISSIONS_POLICY`, `BORGO_HOSTS`, `BORGO_NOINDEX`, `BORGO_MAX_INFLIGHT`, `BORGO_HANDLER_TIMEOUT`, `BORGO_SHUTDOWN_DELAY`, `BORGO_CDN` and the `BORGO_CDN_PURGE_*` templates, the `BORGO_MIRROR*` variables, `BORGO_MAX_SOCKETS`, `BORGO_MAX_STREAMS`, `BORGO_LOGIN_ATTEMPTS` and `BORGO_SOURCEMAP`.
+
+What to check: nothing. An app that pinned borgo to a patch range to be safe from a provisional change can take minors again.
+
+### A request's traceparent is borgo's, and the logs carry a trace id
+
+Every request on the public port is part of a [W3C trace](deploy.md#traces-and-server-timing) now, whether or not anything collects it. A `traceparent` from a peer `BORGO_TRUSTED_PROXIES` believes is kept as the trace; from anybody else it is replaced, and its `tracestate` deleted, as an `X-Request-Id` is. The `Traceparent` header a handler reads is this hop's - the trace, and a span id of borgo's - not the one the client sent, and a call a loader or an action makes carries the trace to the internal listener. The access log has one more field, `trace_id`, and `borgo.Log(r)` writes `trace_id` beside `request_id`.
+
+What to check: a handler that read `Traceparent` to pass a browser's own trace on sees borgo's instead, which is the browser's only through a trusted proxy. A log pipeline that refused records with fields it does not know.
+
+### Server-Timing under borgo dev
+
+`borgo dev` puts a `Server-Timing` header on every response - `front`, `render`, `api` and `cache` - which the browser's developer tools show beside each request. Production does not, unless `BORGO_SERVER_TIMING=1`; `BORGO_SERVER_TIMING=0` turns it off in dev too. A value that is not a boolean refuses the boot, like the other switches, and so do `BORGO_OTEL_ENDPOINT`, `BORGO_OTEL_HEADERS` and `BORGO_OTEL_SAMPLE` when malformed.
+
+What to check: a variable of one of those names already set for a purpose of its own.
 
 ### An island inside a component is found on every page that draws it
 
@@ -148,7 +172,7 @@ What to check: a reverse proxy that redirected `www.` or another name, or added 
 
 ### An i18n.ts may put no language in its addresses
 
-`localePrefix: "never"` in `i18n.ts` is new and provisional: [no language in any address](i18n.md#an-app-without-a-language-in-its-addresses), each request's decided by the front from `borgo.SetLanguage`, the cookie and `Accept-Language`, and read by `borgo.Language(r)` in Go. An `i18n.ts` without it answers as in 1.3, with one change underneath: a request header `X-Borgo-Language` is now borgo's, the way the front tells the render service and the api the language it decided, and a client's own is deleted before the app reads it, on every app.
+`localePrefix: "never"` in `i18n.ts` is new: [no language in any address](i18n.md#an-app-without-a-language-in-its-addresses), each request's decided by the front from `borgo.SetLanguage`, the cookie and `Accept-Language`, and read by `borgo.Language(r)` in Go. An `i18n.ts` without it answers as in 1.3, with one change underneath: a request header `X-Borgo-Language` is now borgo's, the way the front tells the render service and the api the language it decided, and a client's own is deleted before the app reads it, on every app.
 
 What to check: an app or a proxy that sent a header of that name for a purpose of its own renames it. `borgo export` of an app with `"never"` needs `--language`.
 
@@ -170,11 +194,11 @@ An entry of `redirects.ts` may say `keepQuery: false`, and the request's query i
 
 ### sitemap.ts may name an IndexNow key
 
-`sitemap.ts` takes [`indexNow: { key }`](sitemaps-and-feeds.md#indexnow), provisional: the render service then answers `/<key>.txt` with the key, ahead of the pages, and `borgo indexnow` tells the engines that take part which addresses of the deployed sitemap changed. Without it nothing is answered there and nothing is sent.
+`sitemap.ts` takes [`indexNow: { key }`](sitemaps-and-feeds.md#indexnow): the render service then answers `/<key>.txt` with the key, ahead of the pages, and `borgo indexnow` tells the engines that take part which addresses of the deployed sitemap changed. Without it nothing is answered there and nothing is sent.
 
 ### A CDN in front: three settings, off unless set
 
-1.4 adds [behind a CDN](cdn.md): `BORGO_ASSET_ORIGIN`, `BORGO_CDN` and the `BORGO_CDN_PURGE_*` templates, all provisional. An app that sets none of them answers as it did in 1.3: a cached page still goes out `private, no-store`, and `borgo.Revalidate` still drops the app's copies and nothing else.
+1.4 adds [behind a CDN](cdn.md): `BORGO_ASSET_ORIGIN`, `BORGO_CDN` and the `BORGO_CDN_PURGE_*` templates. An app that sets none of them answers as it did in 1.3: a cached page still goes out `private, no-store`, and `borgo.Revalidate` still drops the app's copies and nothing else.
 
 `BORGO_CDN` is a switch and not a default because it changes what `Revalidate` promises. With it on, a CDN may keep a `revalidate` page for its window, so the call makes the page new at the CDN only where a purge reaches it, and within `s-maxage` otherwise; and every response that leaves without a `Cache-Control` - an `/api` answer, a 404 - is given `private, no-store`, which a browser also reads. Set it together with a purge template, and check the routes that relied on saying nothing.
 
@@ -182,7 +206,21 @@ An entry of `redirects.ts` may say `keepQuery: false`, and the request's query i
 
 ### A mirror: a second front near the visitors, off unless set
 
-1.4 adds [a mirror](mirror.md), provisional: `borgo mirror` with `BORGO_MIRROR_OF` and its own `BORGO_MIRROR_KEY` on a second server, `BORGO_MIRRORS` and a `BORGO_MIRROR_KEY_<NAME>` per mirror on the origin. An origin with none set answers as it did, except that three request headers no client should send - `X-Borgo-Mirror-Key`, `X-Borgo-Mirror-Client` and `X-Borgo-Mirror-Proto` - are now deleted before the app reads them. With `BORGO_MIRRORS` set, a request naming any of them without the key of a listed mirror is refused `403`, and a mirror's request is given the edge decision of `BORGO_CDN` whether `BORGO_CDN` is on or not; a visitor asking the origin directly is not.
+1.4 adds [a mirror](mirror.md): `borgo mirror` with `BORGO_MIRROR_OF` and its own `BORGO_MIRROR_KEY` on a second server, `BORGO_MIRRORS` and a `BORGO_MIRROR_KEY_<NAME>` per mirror on the origin. An origin with none set answers as it did, except that three request headers no client should send - `X-Borgo-Mirror-Key`, `X-Borgo-Mirror-Client` and `X-Borgo-Mirror-Proto` - are now deleted before the app reads them. With `BORGO_MIRRORS` set, a request naming any of them without the key of a listed mirror is refused `403`, and a mirror's request is given the edge decision of `BORGO_CDN` whether `BORGO_CDN` is on or not; a visitor asking the origin directly is not.
+
+### Traces to a collector, off unless set
+
+1.4 sends the spans of every sampled trace to an [OpenTelemetry collector](deploy.md#traces-and-server-timing) when `BORGO_OTEL_ENDPOINT` names one's OTLP/HTTP traces address, with `BORGO_OTEL_HEADERS`, `BORGO_OTEL_SERVICE` and `BORGO_OTEL_SAMPLE` beside it: the standard library alone, nothing added to the app's dependencies. Unset, nothing leaves the process. A span carries the route, the path as the access log writes it, the status, the kind, the request id and the cache's state; never the query, a header or a body.
+
+### Signing in through a provider, a shared limit, and borgo check
+
+Three additions that change nothing until an app uses them:
+
+- package [`borgo/oidc`](auth-and-sessions.md#signing-in-through-a-provider-borgooidc): sign-in through an OpenID Connect provider - code flow, PKCE, state and nonce, the id token checked against the provider's keys - onto borgo's session, with `Flow`'s `Start`, `Callback` and `Logout` handlers. An app that wrote its own, as piazza did, can move to it.
+- [`borgo.LimitWith`](security.md#a-count-every-instance-shares-borgolimitwith) with a `LimitStore`: a limit whose count lives where every instance reads it - `limitpg` on Postgres, with its `borgo_limits` table, or a store of the app's own. `borgo.Limit` is unchanged. `Auth.LimitStore` puts the sign-in limit in the same store; unset, `LoginHandler` counts in the process as before.
+- [`borgo check`](testing.md#the-whole-site-borgo-check): the production build crawled for broken links, redirect chains, a missing canonical, hreflang or og tag and viewport, and, with Playwright in the app, opened at 360, 393 and 430 pixels for pages wider than the screen and refusals of the policy. Exit codes for CI: 0, 1, 2.
+
+[A design note](design/plugins.md) says how a package would add pages, api routes, migrations, jobs, admin screens and settings to an app; nothing of it is built.
 
 ### The Go module requires golang.org/x/image, and builds with -tags nodynamic
 

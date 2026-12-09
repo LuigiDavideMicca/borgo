@@ -1,6 +1,6 @@
 # Images
 
-What this covers: the photographs and pictures an app shows. You put them in `images/` at the app root and import them where they are shown; the build makes each one at a ladder of widths in AVIF, WebP and its own kind, under content-hashed names, and `<Image>` renders them as one `<picture>` the browser picks from - with the box reserved so nothing moves when the bytes arrive, lazy below the fold, and fetched first when it is the page's main image. Rendered, zero-JS and `borgo export` pages alike. New in 1.3 and [provisional](api-stability.md#what-the-promise-does-not-cover): the job `next/image` does in Next.js, done when the app is built rather than when a visitor asks - and, from 1.4, for a picture known only at run time, by the go front when it is first asked for.
+What this covers: the photographs and pictures an app shows. You put them in `images/` at the app root and import them where they are shown; the build makes each one at a ladder of widths in AVIF, WebP and its own kind, under content-hashed names, and `<Image>` renders them as one `<picture>` the browser picks from - with the box reserved so nothing moves when the bytes arrive, lazy below the fold, and fetched first when it is the page's main image. Rendered, zero-JS and `borgo export` pages alike. New in 1.3: the job `next/image` does in Next.js, done when the app is built rather than when a visitor asks - and, from 1.4, for a picture known only at run time, by the go front when it is first asked for.
 
 ## Showing an image
 

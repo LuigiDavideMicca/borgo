@@ -1,6 +1,6 @@
 # Fonts
 
-What this covers: the typefaces an app serves itself. You put the font files in the app and declare each family once in `fonts.ts`; the build copies the files under content-hashed names, writes their `@font-face` rules, fits a fallback face to each font so the page does not move when the font arrives, and puts the preloads and the stylesheet in the head of every document - rendered, zero-JS, error page and `borgo export` alike. No request leaves for Google or any other host when the page loads. New in 1.3 and [provisional](api-stability.md#what-the-promise-does-not-cover): the job `next/font` does in Next.js.
+What this covers: the typefaces an app serves itself. You put the font files in the app and declare each family once in `fonts.ts`; the build copies the files under content-hashed names, writes their `@font-face` rules, fits a fallback face to each font so the page does not move when the font arrives, and puts the preloads and the stylesheet in the head of every document - rendered, zero-JS, error page and `borgo export` alike. No request leaves for Google or any other host when the page loads. New in 1.3: the job `next/font` does in Next.js.
 
 ## Downloading a font
 

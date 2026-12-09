@@ -18,7 +18,7 @@ import (
 // request that carries anything else under those names is a client's, and
 // the names are deleted before anything reads them. The purges of
 // borgo.Revalidate reach the mirrors named in BORGO_MIRRORS with the same
-// key. Provisional, like everything of 1.4's cdn.
+// key.
 
 const (
 	mirrorKeyEnv     = "BORGO_MIRROR_KEY"

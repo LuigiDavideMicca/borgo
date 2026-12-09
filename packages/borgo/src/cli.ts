@@ -379,8 +379,13 @@ switch (command) {
     process.exit(await migrateCommand(process.argv.slice(3)));
   }
 
+  case "check": {
+    const { check } = await import("./check");
+    process.exit(await check(process.argv.slice(3)));
+  }
+
   default: {
-    console.log(`\n  ${banner()}\n\n  usage: borgo <dev|build|start|mirror|export|deploy|pwa|doctor|i18n|font|indexnow|migrate>\n`);
+    console.log(`\n  ${banner()}\n\n  usage: borgo <dev|build|start|mirror|export|deploy|pwa|doctor|i18n|font|indexnow|migrate|check>\n`);
     // the banner answers --help and --version, which must not exit 1
     process.exit(!command || /^(-h|--help|-v|--version)$/.test(command) ? 0 : 1);
   }

@@ -2,7 +2,7 @@
 
 A handler is a function of a request, a loader is a function of its context, and both are tested by calling them. borgo ships two small sets of helpers so that a test says what it is about and not how a request is built.
 
-Nothing on this page listens on a port. For the app as a whole — a build, a browser, a database — use whatever you already use; this repository's `e2e/` directory is Playwright against the example app under `borgo start`.
+Nothing on this page listens on a port but [`borgo check`](#the-whole-site-borgo-check), which looks at the production build from outside. For the app as a whole — a build, a browser, a database — use whatever you already use; this repository's `e2e/` directory is Playwright against the example app under `borgo start`.
 
 ## Go: `borgotest`
 
@@ -93,3 +93,38 @@ A route the loader calls and the test gave no answer for fails the test with the
 `actionContext` is the same for an action, with `form` for the fields a form posts — a string, or several for a field sent more than once — and `POST` for a method.
 
 The `api` given here is not typed against your routes: a wrong route name is caught by the loader's own types, where it is called, and an answer of the wrong shape by whatever the loader does with it.
+
+## The whole site: borgo check
+
+`borgo check`, new in 1.4, looks at a production build the way a crawler and a phone do, and says what a release should not ship. Run in the app's root, it starts the build with `borgo start` on `127.0.0.1` and two free ports, and stops it at the end; given an address, `borgo check http://127.0.0.1:3000`, it checks the app already running there instead.
+
+```bash
+bun run build
+borgo check                 # starts the build, checks it, stops it
+borgo check --strict --json # in CI: warnings fail too, and the report is JSON
+```
+
+It reads `/sitemap.xml` (an index's parts too), starts at `/` and every address listed, and follows every link of the site from there, up to `--max-pages` pages (500). Addresses the sitemap and the pages write at the production origin - `https://example.com/about` - are read from the copy being checked, so a build on this machine is checked as it will be deployed. Links to other sites are not followed.
+
+| Finding | Severity | What it means |
+| --- | --- | --- |
+| `broken` | error | an address of the site - a page, a link, an image, a script, a stylesheet, a part of the sitemap, an `og:image` - answers 4xx or 5xx, or not at all; the report names the page that links to it, or the sitemap |
+| `redirect-chain` | warning | an address that redirects to another redirect before it answers, with the chain |
+| `sitemap` | warning | the sitemap lists an address that redirects, or one of another site |
+| `canonical` | warning | a page with no `<link rel="canonical">`, or one whose canonical redirects or does not answer 200 |
+| `hreflang` | warning | in a site whose pages name their languages with `hreflang`, a page that names none |
+| `og` | warning | a page with no `og:title` or no `og:image` |
+| `viewport` | warning | a page with no `<meta name="viewport" content="width=device-width">`, which a phone lays out 980px wide |
+| `overflow` | error | at a phone's width, a page wider than the screen: by how much, and the first elements that reach past the edge |
+| `csp` | error | what the browser said the Content-Security-Policy refused on a page: the directive and what it blocked |
+| `console` | warning | another error the page wrote to the console, or threw |
+| `limit` | warning | the crawl stopped at `--max-pages` |
+
+A page marked `noindex` is not asked for a canonical, languages or social tags.
+
+**At a phone's width.** With Playwright in the app - `@playwright/test`, `playwright` or `playwright-core` - and its Chromium installed (`bunx playwright install chromium`), every page is opened at 360, 393 and 430 pixels (`--widths` changes them), as a phone with touch and a pixel ratio of 3, and measured after it loads and hydrates: the overflow and the policy's refusals above. Without it that part is skipped, and the report says so; `--browser` makes a skip a failure, `--no-browser` skips it on purpose. borgo depends on no Playwright of its own.
+
+**Exit codes, for CI**: `0` when nothing is wrong (warnings allowed), `1` when something is - an error, or a warning under `--strict` - and `2` when the check could not run: an unknown option, a build that would not start, an address that does not answer. `--json` prints the report as one JSON object, `{ target, pages, findings, browser, errors, warnings }`, each finding `{ severity, kind, url, detail }`.
+
+Every request it makes is to the site it checks; the server it starts listens on `127.0.0.1` alone.
+

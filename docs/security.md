@@ -358,10 +358,56 @@ func init() {
 - **An IPv6 address is counted by its /64.** One customer line holds a whole /64, and counted by address it would hold eighteen quintillion separate allowances. The sign-in limit counts the same way since 1.1.
 - **The window is fixed.** It opens at a key's first request and lasts `per`; the `most`-th request in it is the last one answered.
 - **Each call to `Limit` is its own count.** Two routes wrapped by one value share it; two calls do not.
-- **It is this process's count.** With more than one instance behind a balancer each keeps its own, and the limit a client meets is the sum — see [more than one instance](more-than-one-instance.md#limits-counted-in-memory). A key is forgotten once its window is over, and a book holds at most 50,000 keys at a time.
+- **It is this process's count.** With more than one instance behind a balancer each keeps its own, and the limit a client meets is the sum — see [more than one instance](more-than-one-instance.md#limits-counted-in-memory). A key is forgotten once its window is over, and a book holds at most 50,000 keys at a time. [A count every instance shares](#a-count-every-instance-shares-borgolimitwith) is `LimitWith` with a store.
 - **borgogen does not read through it.** `borgo.Authed(h)` keeps `h`'s generated types; a route mounted as `borgo.Limit(...)(h)` serves, and borgogen warns that its request and response types stay `unknown`. Where the types matter, apply the limit in [`api/middleware.go`](middleware-and-authorization.md#rate-limiting) and mount the handler bare.
 
 `Limit` panics when built with a count or a duration that is not positive, which happens at startup.
+
+### A count every instance shares: borgo.LimitWith
+
+`borgo.LimitWith(borgo.LimitOptions{...})` is `Limit` with its options named, and one more: `Store`, where the counts are kept. `Limit(most, per, key)` is `LimitWith` with no store, which is a book of the call's own in the process's memory. With a store every instance shares, a client meets the limit once however many instances answer it. Package [`limitpg`](https://github.com/LuigiDavideMicca/borgo/blob/main/limitpg/limitpg.go) is such a store, a table in the Postgres the instances already share:
+
+```go
+// limits is opened once, at boot, on the app's own database:
+//
+//	db.Exec(limitpg.Schema) // with the app's migrations
+//	limits = limitpg.New(db)
+var limits borgo.LimitStore = borgo.NewMemoryLimitStore()
+
+func sendLetter(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusAccepted) }
+
+func init() {
+	borgo.Handle("POST /api/letters", borgo.LimitWith(borgo.LimitOptions{
+		Most:  5,
+		Per:   time.Minute,
+		Store: limits,
+		// the limit's name in the store: the same on every instance
+		Name: "letters",
+	})(sendLetter))
+}
+```
+
+- **A limit in a store has a `Name`**, of letters, digits and `._-`, at most 64. The store counts `name:key`, so two limits in one store are two counts, and one name on two routes - or on two instances - is one. `LimitWith` panics on a store without a name.
+- **The window is the one `Limit` has**: fixed, opened by a key's first request, `per` long. `limitpg` decides it on the database's clock, in one statement per request, so two instances cannot both take the last request of a window, and instances whose clocks disagree agree on when it ends.
+- **A store that fails refuses the request**: `503` with `Retry-After: 1` and `{"error":"unavailable, retry in a moment"}`, and a line in the log with the request's id. Neither the door left open nor the server down: a limit that cannot be counted is not passed.
+- **`limitpg.Schema`** is the `borgo_limits` table, to run with the app's migrations; it can be run again without harm. A row whose window is over is deleted in the background, at most once a minute, by the next request; `(*limitpg.Store).Sweep` does it when called.
+- **Another store is one method**: `Take(ctx, key string, most int, per time.Duration) (wait time.Duration, err error)`, which counts one for `key` and says how long the caller must wait, zero to go on. A SQLite table - `insert ... on conflict do update ... returning`, as `limitpg` writes it - or Redis's `INCR` with an expiry fits it. `borgo.NewMemoryLimitStore()` is the memory `Limit` uses, to share one book between limits of one process by name.
+
+The sign-in limit of `LoginHandler` takes the same store: `Auth.LimitStore`, below.
+
+**The sign-in limit in a store.** `Auth.LimitStore` is where `LoginHandler` counts the failed sign-ins of an address - `BORGO_LOGIN_ATTEMPTS` in a minute, ten when unset - when instances are to share the count; nil, the default, is the process's own, as before. Each attempt is counted before its password is looked at and given back when it was not a failure, which the store does when it is also a `borgo.LimitForgiver` (`Forgive(ctx, key) error`): `MemoryLimitStore` and `limitpg`'s store are. With a store that is not, every sign-in counts, the right ones too. A store that fails refuses the sign-in `503` with `Retry-After: 1`, as `LimitWith` does - never a sign-in let past a limit nobody could count. The address is counted under `borgo.login:<address>`, a key no `LimitWith` name can spell, so one store serves both:
+
+```go
+var signInLimits borgo.LimitStore = borgo.NewMemoryLimitStore() // limitpg.New(db) on Postgres
+
+var members = borgo.Auth[Me]{
+	Lookup: func(ctx context.Context, username string) (Me, string, error) {
+		return Me{Username: username}, "", errors.New("look the user up")
+	},
+	LimitStore: signInLimits,
+}
+```
+
 
 ## An audit trail: Auth.OnEvent
 

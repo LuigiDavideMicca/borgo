@@ -181,7 +181,7 @@ func withChosenLanguage(r *http.Request, language string) *http.Request {
 // a signed-in user picked in their settings, read from the session by
 // api/middleware.go - and comes before the cookie and Accept-Language. It is
 // one of i18n.ts's languages, or the same language of another region; any
-// other is ignored and the next source decides. Provisional, new in 1.4:
+// other is ignored and the next source decides. New in 1.4:
 // it means something in an app whose i18n.ts has localePrefix: "never", and
 // nothing elsewhere, where the address says the language.
 //
@@ -205,8 +205,7 @@ func SetLanguage(r *http.Request, tag string) *http.Request {
 // else the cookie i18n.ts names, else the first of the browser's
 // Accept-Language the app has, else i18n.ts's default. A handler a loader
 // calls reads the language of the loader's page. "" in an app without such
-// an i18n.ts, and before the front has read the route table. Provisional,
-// new in 1.4.
+// an i18n.ts, and before the front has read the route table. New in 1.4.
 func Language(r *http.Request) string {
 	if m := languageMemoOf(r); m != nil {
 		return m.get()

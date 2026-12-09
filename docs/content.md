@@ -1,6 +1,6 @@
 # Content in Markdown
 
-What this covers: the pages of an app that are written rather than computed - a blog, the docs, a changelog - kept as Markdown files beside the code. A `content.ts` at the app root names the folders, each a collection; the build reads every file once, checks its frontmatter against a schema the app chooses, renders it to HTML, colours its code, makes its images into sizes, checks every link it makes inside the site, and writes the result where loaders read it through `content`. Nothing is parsed at request time. New in 1.4 and [provisional](api-stability.md#what-the-promise-does-not-cover): the job of the hand-written `scripts/content.ts` a site carried until now, and of `gray-matter` with `marked` or MDX in Next.js.
+What this covers: the pages of an app that are written rather than computed - a blog, the docs, a changelog - kept as Markdown files beside the code. A `content.ts` at the app root names the folders, each a collection; the build reads every file once, checks its frontmatter against a schema the app chooses, renders it to HTML, colours its code, makes its images into sizes, checks every link it makes inside the site, and writes the result where loaders read it through `content`. Nothing is parsed at request time. New in 1.4: the job of the hand-written `scripts/content.ts` a site carried until now, and of `gray-matter` with `marked` or MDX in Next.js.
 
 ## A collection
 

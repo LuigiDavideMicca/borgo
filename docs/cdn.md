@@ -1,6 +1,6 @@
 # Behind a CDN
 
-What this covers: putting a borgo app behind a content delivery network so that a visitor far from the server gets the page and its files from a cache near them, without the cache ever handing one visitor's page to another. Three settings do it, all new in 1.4 and [provisional](api-stability.md#what-the-promise-does-not-cover): `BORGO_ASSET_ORIGIN` writes the build's files under the CDN's address, `BORGO_CDN` tells a CDN which pages it may keep, and the `BORGO_CDN_PURGE_*` templates carry `borgo.Revalidate` and `borgo.RevalidateTag` out to it. Then two ready-made setups, Bunny and Cloudflare, how to check one with `curl`, and what a CDN costs you.
+What this covers: putting a borgo app behind a content delivery network so that a visitor far from the server gets the page and its files from a cache near them, without the cache ever handing one visitor's page to another. Three settings do it, all new in 1.4: `BORGO_ASSET_ORIGIN` writes the build's files under the CDN's address, `BORGO_CDN` tells a CDN which pages it may keep, and the `BORGO_CDN_PURGE_*` templates carry `borgo.Revalidate` and `borgo.RevalidateTag` out to it. Then two ready-made setups, Bunny and Cloudflare, how to check one with `curl`, and what a CDN costs you.
 
 None of it is needed to run borgo. An app with none of these variables set answers exactly as it did in 1.3.
 

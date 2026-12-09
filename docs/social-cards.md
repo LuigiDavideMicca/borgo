@@ -1,6 +1,6 @@
 # Social cards
 
-What this covers: the image a link to a page shows where it is shared - a chat, a social network, a search result - drawn from JSX with the page's own props, rendered to a PNG by the app, and named in the page's head with `og:image` and `twitter:card`. One per page, per language and per address: each blog post its own, each in its own language. New in 1.3 and [provisional](api-stability.md#what-the-promise-does-not-cover): the job of `opengraph-image.tsx` and `ImageResponse` from `next/og` in Next.js ([the move from it](recipes.md#social-cards-from-nextog)).
+What this covers: the image a link to a page shows where it is shared - a chat, a social network, a search result - drawn from JSX with the page's own props, rendered to a PNG by the app, and named in the page's head with `og:image` and `twitter:card`. One per page, per language and per address: each blog post its own, each in its own language. New in 1.3: the job of `opengraph-image.tsx` and `ImageResponse` from `next/og` in Next.js ([the move from it](recipes.md#social-cards-from-nextog)).
 
 ## Installing the renderer
 
