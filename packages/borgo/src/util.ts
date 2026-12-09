@@ -2069,7 +2069,25 @@ export function clearApiTypes(root = process.cwd()): void {
 
 // regenerates .borgo/api-types.d.ts via go.mod's `tool` directive; build and
 // export refuse on false, dev keeps serving
-export async function runBorgogen({ fresh = false }: { fresh?: boolean } = {}): Promise<boolean> {
+// Ends a build that was given up, with the processes it started: go runs the
+// compiler, the linker and its tools as processes of their own, and on
+// windows a kill reaches only the one it names - the rest would go on
+// building for nobody
+export function stopTree(proc: { pid: number; kill: () => void }): void {
+  if (process.platform === "win32") {
+    try {
+      Bun.spawn(["taskkill", "/pid", String(proc.pid), "/T", "/F"], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+      return;
+    } catch {
+      // no taskkill: the one process, then
+    }
+  }
+  proc.kill();
+}
+
+// `signal`: borgo dev's, for a generation a newer save made pointless. Aborted,
+// it stops and answers false without a word - nothing failed
+export async function runBorgogen({ fresh = false, signal }: { fresh?: boolean; signal?: AbortSignal } = {}): Promise<boolean> {
   // env/env.gen.go first: the go build that follows compiles it, and an
   // app with no api/ still has a go side that may read the environment
   try {
@@ -2085,8 +2103,14 @@ export async function runBorgogen({ fresh = false }: { fresh?: boolean } = {}): 
     clearApiTypes();
     return true;
   }
+  if (signal?.aborted) return false;
   const proc = Bun.spawn(["go", "tool", "borgogen"], { stdout: "ignore", stderr: "pipe" });
-  if ((await proc.exited) !== 0) {
+  const stop = () => stopTree(proc);
+  signal?.addEventListener("abort", stop, { once: true });
+  const code = await proc.exited;
+  signal?.removeEventListener("abort", stop);
+  if (signal?.aborted) return false;
+  if (code !== 0) {
     const stderr = await new Response(proc.stderr).text();
     console.error(stderr.trimEnd());
     // the go.mod hint only when the failure IS the missing tool: printed on

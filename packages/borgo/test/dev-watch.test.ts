@@ -8,6 +8,7 @@ import {
   applyEnvFiles,
   createChangeBatcher,
   createContentDedup,
+  createRebuildQueue,
   envFileOwnership,
   gitignoredMatcher,
   ignored,
@@ -81,6 +82,115 @@ describe("createChangeBatcher", () => {
     schedule("c.tsx", "app");
     await sleep(70);
     expect(flushes).toEqual([["a.tsx", "b.tsx", "c.tsx"]]);
+  });
+});
+
+// Found on windows, traced in e2e/fastrefresh: a save of ping.go 400 ms after
+// another. Each queued a whole rebuild of its own; the one already running
+// compiled what was on disk by then, the second save's bytes, and the one
+// that waited compiled them again. From there every rebuild ran one save
+// late, and the page saved after the last of them waited 12 s behind an
+// "api binary unchanged" for a reload the test gives 20 s
+describe("createRebuildQueue", () => {
+  type Run = { side: string; files: string[]; signal: AbortSignal; finish: () => void };
+  const harness = () => {
+    const runs: Run[] = [];
+    const push = createRebuildQueue(
+      (side, files, signal) => new Promise<void>((resolve) => runs.push({ side, files, signal, finish: resolve })),
+    );
+    return { runs, push };
+  };
+
+  test("one rebuild at a time, in the order the saves came", async () => {
+    const { runs, push } = harness();
+    push("api", ["main.go"]);
+    push("app", ["pages/index.tsx"]);
+    await sleep(5);
+    expect(runs.map((r) => r.side)).toEqual(["api"]);
+    runs[0].finish();
+    await sleep(5);
+    expect(runs.map((r) => r.side)).toEqual(["api", "app"]);
+    expect(runs[1].files).toEqual(["pages/index.tsx"]);
+  });
+
+  test("a save of the side being rebuilt tells that rebuild it is building what is no longer on disk", async () => {
+    const { runs, push } = harness();
+    push("api", ["api/ping.go"]);
+    await sleep(5);
+    expect(runs[0].signal.aborted).toBe(false);
+    push("api", ["api/users.go"]);
+    expect(runs[0].signal.aborted).toBe(true);
+    // the one that replaces it starts when the first has let go, and builds for both saves
+    expect(runs).toHaveLength(1);
+    runs[0].finish();
+    await sleep(5);
+    expect(runs).toHaveLength(2);
+    expect(runs[1].files).toEqual(["api/ping.go", "api/users.go"]);
+    expect(runs[1].signal.aborted).toBe(false);
+  });
+
+  test("three saves during one slow build are two rebuilds, not four, and a page saved after them waits for one", async () => {
+    const { runs, push } = harness();
+    push("api", ["api/ping.go"]);
+    await sleep(5);
+    push("api", ["api/ping.go"]);
+    push("api", ["api/ping.go"]);
+    push("api", ["api/ping.go"]);
+    push("app", ["pages/_layout.tsx"]);
+    runs[0].finish();
+    await sleep(5);
+    expect(runs.map((r) => r.side)).toEqual(["api", "api"]);
+    expect(runs[1].files).toEqual(["api/ping.go"]);
+    runs[1].finish();
+    await sleep(5);
+    expect(runs.map((r) => r.side)).toEqual(["api", "api", "app"]);
+    expect(runs[2].signal.aborted).toBe(false);
+  });
+
+  test("a save of another side leaves the running rebuild alone", async () => {
+    const { runs, push } = harness();
+    push("api", ["main.go"]);
+    await sleep(5);
+    push("app", ["pages/index.tsx"]);
+    push("css", ["style.scss"]);
+    expect(runs[0].signal.aborted).toBe(false);
+  });
+
+  test("a save of a side that waits joins the rebuild that waits, with its files", async () => {
+    const { runs, push } = harness();
+    push("api", ["main.go"]);
+    await sleep(5);
+    push("app", ["pages/index.tsx"]);
+    push("app", ["pages/about.tsx"]);
+    push("app", ["pages/index.tsx"]);
+    runs[0].finish();
+    await sleep(5);
+    expect(runs).toHaveLength(2);
+    expect(runs[1].files).toEqual(["pages/index.tsx", "pages/about.tsx"]);
+    runs[1].finish();
+    await sleep(5);
+    expect(runs).toHaveLength(2);
+  });
+
+  test("a rebuild that throws is reported, and the next one still runs", async () => {
+    const seen: string[] = [];
+    const reported: unknown[] = [];
+    const push = createRebuildQueue(
+      async (side) => {
+        seen.push(side);
+        if (side === "api") throw new Error("boom");
+      },
+      (error) => reported.push(error),
+    );
+    push("api", ["main.go"]);
+    push("app", ["pages/index.tsx"]);
+    await sleep(10);
+    expect(seen).toEqual(["api", "app"]);
+    expect(reported).toHaveLength(1);
+    // and the queue is not left thinking the failed one still runs
+    push("api", ["main.go"]);
+    await sleep(10);
+    expect(seen).toEqual(["api", "app", "api"]);
   });
 });
 

@@ -14,6 +14,7 @@ import {
   pickRenderPort,
   renderEnv,
   runBorgogen,
+  stopTree,
   UNKNOWN_CHANGE,
 } from "./util";
 import { goBuildEnv } from "./go-build";
@@ -43,6 +44,54 @@ export function createChangeBatcher(
         flush(side, [...files]);
       }, delayMs),
     );
+  };
+}
+
+// One rebuild at a time, in the order the saves came - and never one more
+// than the saves need. A go build can take longer than the pause between two
+// saves, and a rebuild reads what is on disk when it runs, not what was
+// there when it was asked for: queued one per save, the rebuild that waited
+// built the very bytes the one before it had just built, and from then on
+// every rebuild ran one save late, with a page saved meanwhile waiting out a
+// whole go build that changed nothing (measured on windows, e2e/fastrefresh:
+// 12 s behind an "api binary unchanged" before the page's own 5). So:
+//
+//   - a save of a side whose rebuild is still waiting joins it, with its files;
+//   - a save of the side being rebuilt tells that rebuild, through its
+//     signal, that what it builds is no longer what is on disk. It may give
+//     up; the rebuild queued for the save carries its files too, so nothing
+//     the browser has to be told about is lost either way.
+export function createRebuildQueue(
+  run: (side: string, files: string[], signal: AbortSignal) => Promise<unknown>,
+  report: (error: unknown) => void = (error) => console.error(error),
+): (side: string, files: string[]) => void {
+  type Job = { side: string; files: Set<string>; controller: AbortController };
+  const waiting: Job[] = [];
+  let running: Job | null = null;
+  const drain = async () => {
+    if (running) return;
+    while ((running = waiting.shift() ?? null)) {
+      try {
+        await run(running.side, [...running.files], running.controller.signal);
+      } catch (error) {
+        // errors must not poison the chain, or every later rebuild is skipped
+        report(error);
+      }
+    }
+  };
+  return (side, files) => {
+    const queued = waiting.find((job) => job.side === side);
+    if (queued) {
+      for (const file of files) queued.files.add(file);
+      return;
+    }
+    const job: Job = { side, files: new Set(files), controller: new AbortController() };
+    if (running?.side === side) {
+      job.files = new Set([...running.files, ...files]);
+      running.controller.abort();
+    }
+    waiting.push(job);
+    void drain();
   };
 }
 
@@ -508,15 +557,28 @@ export async function dev() {
     );
   const apiFiles = ".env, env.ts, or a .go or .sql file";
 
+  // a build given up for a newer save (createRebuildQueue): said, since
+  // "rebuilding api" followed by nothing reads as a hang
+  const superseded = () => {
+    console.log(`  ${c.dim(`${g.dot} saved again - building that instead`)}`);
+    return false;
+  };
+
   // build to a scratch name while the old api keeps serving; windows can hold
-  // the old file briefly after exit. True when an api is running afterwards
+  // the old file briefly after exit. True when an api is running afterwards.
+  // `signal`: aborted while the code is generated or built, the build is
+  // stopped and nothing is replaced - false, and the rebuild queued for the
+  // save that aborted it does the work. Past the build it runs to the end:
+  // the old api is being replaced, and half of that is no api at all
   let liveGoHash = "";
-  const startGo = async (force = false): Promise<boolean> => {
+  const startGo = async (force = false, signal?: AbortSignal): Promise<boolean> => {
     // checked like the cli's build checks it: a borgogen-only failure with
     // a clean go build restarted the api with STALE types - the drift the
     // generator exists to make impossible. the api keeps serving; the types
     // wait for the fix, and the line says which of the two is stale
-    if (!(await runBorgogen({ fresh: true }))) {
+    const generated = await runBorgogen({ fresh: true, signal });
+    if (signal?.aborted) return superseded();
+    if (!generated) {
       console.error(`  ${c.red(g.err)} code generation failed (api types or the go env package) - the api restarts, but generated code is stale until the next good save`);
     }
     const build = Bun.spawn(["go", "build", "-o", goNext, "."], {
@@ -524,7 +586,12 @@ export async function dev() {
       stdout: "inherit",
       stderr: "inherit",
     });
-    if ((await build.exited) !== 0) {
+    const stopBuild = () => stopTree(build);
+    signal?.addEventListener("abort", stopBuild, { once: true });
+    const built = await build.exited;
+    signal?.removeEventListener("abort", stopBuild);
+    if (signal?.aborted) return superseded();
+    if (built !== 0) {
       console.error(
         goProc
           ? `  ${c.red(g.err)} go build failed, the previous api keeps serving...`
@@ -702,15 +769,14 @@ export async function dev() {
   // it stands behind is running
   if (await startGo()) await startFront();
 
-  let queue = Promise.resolve();
   let busy = 0;
 
   const waitingForApi = () =>
     console.error(`  ${c.dim(`${g.dot} the app is not running until the api starts - save ${apiFiles} once it is fixed`)}`);
 
-  const rebuild: Record<string, (files: string[]) => Promise<unknown>> = {
-    api: async () => {
-      if ((await startGo()) && !frontProc) await startFront();
+  const rebuild: Record<string, (files: string[], signal: AbortSignal) => Promise<unknown>> = {
+    api: async (_files, signal) => {
+      if ((await startGo(false, signal)) && !frontProc) await startFront();
     },
     css: async (files) => {
       if (frontProc) return swapCss(files);
@@ -724,7 +790,7 @@ export async function dev() {
     },
     // bun read the env files into this process when it started: read again,
     // they reach the next api and render service
-    env: async () => {
+    env: async (_files, signal) => {
       const owned = await envOwned;
       let files: Record<string, string>;
       try {
@@ -742,24 +808,23 @@ export async function dev() {
         return;
       }
       if (changed.length) console.log(`  ${c.dim(`${g.dot} environment: ${changed.join(", ")} changed`)}`);
-      if (await startGo(true)) await startFront();
+      if (await startGo(true, signal)) await startFront();
     },
   };
+
+  const enqueue = createRebuildQueue(async (side, files, signal) => {
+    busy++;
+    try {
+      await rebuild[side](files, signal);
+    } finally {
+      setTimeout(() => busy--, 1_000);
+    }
+  });
 
   const schedule = createChangeBatcher(100, (side, files) => {
     const named = files.map((f) => (f === UNKNOWN_CHANGE ? "(events lost)" : f)).join(", ");
     console.log(`  ${c.terracotta(g.change)} ${named} ${c.dim(`changed, rebuilding ${side}`)}`);
-    // errors must not poison the chain, or every later rebuild is skipped
-    queue = queue
-      .then(async () => {
-        busy++;
-        try {
-          await rebuild[side](files);
-        } finally {
-          setTimeout(() => busy--, 1_000);
-        }
-      })
-      .catch((error) => console.error(error));
+    enqueue(side, files);
   });
 
   let gitignored = readGitignore();
