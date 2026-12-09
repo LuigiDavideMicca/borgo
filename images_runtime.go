@@ -159,6 +159,8 @@ type runtimeImages struct {
 	// BORGO_CDN, and whether a purge by tag reaches it
 	cdn        bool
 	tagsPurged func() bool
+	// whether a purge by tag reaches the mirrors, and the cdn in front of them
+	mirrorsPurged func(cdn bool) bool
 	// a worker per slot; waiting counts who stands in front of the slots
 	slots   chan struct{}
 	waiting atomic.Int32
@@ -210,19 +212,20 @@ func newRuntimeImages(file string, isPublic func(string) bool, cdn bool, cacheDi
 	workers := runtime.NumCPU() / 2
 	workers = min(max(workers, 1), 4)
 	ri := &runtimeImages{
-		settings:   *settings,
-		widths:     map[int]bool{},
-		formats:    map[string]bool{},
-		publicDir:  publicDir,
-		imagesDir:  "images",
-		isPublic:   isPublic,
-		store:      store,
-		access:     access,
-		cache:      cache,
-		cdn:        cdn,
-		tagsPurged: func() bool { k := purgeCovered.Load(); return k != nil && k.tag },
-		slots:      make(chan struct{}, workers),
-		making:     map[string]*imageMaking{},
+		settings:      *settings,
+		widths:        map[int]bool{},
+		formats:       map[string]bool{},
+		publicDir:     publicDir,
+		imagesDir:     "images",
+		isPublic:      isPublic,
+		store:         store,
+		access:        access,
+		cache:         cache,
+		cdn:           cdn,
+		tagsPurged:    func() bool { k := purgeCovered.Load(); return k != nil && k.tag },
+		mirrorsPurged: func(cdn bool) bool { return mirrorPurgeReaches(cdn, true) },
+		slots:         make(chan struct{}, workers),
+		making:        map[string]*imageMaking{},
 	}
 	for _, w := range settings.Widths {
 		ri.widths[w] = true
@@ -407,11 +410,16 @@ func (ri *runtimeImages) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	maxAge := strconv.Itoa(ri.settings.MaxAge)
 	if shared {
 		value := "public, max-age=" + maxAge + ", stale-while-revalidate=" + maxAge
-		if ri.cdn {
-			// a cdn keeps it a year where RevalidateImage reaches it, and as
-			// long as a browser does where nothing would tell it
+		// a cdn, or a mirror (mirror.go) - a cache further out told by the
+		// same decision a page is - keeps it a year where RevalidateImage
+		// reaches it, and as long as a browser does where nothing would tell it
+		if mirrored := fromMirror(r) != nil; ri.cdn || mirrored {
+			reaches := ri.tagsPurged()
+			if mirrored {
+				reaches = ri.mirrorsPurged(ri.cdn)
+			}
 			edge := maxAge
-			if ri.tagsPurged() {
+			if reaches {
 				edge = "31536000"
 			}
 			value += ", s-maxage=" + edge

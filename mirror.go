@@ -356,7 +356,9 @@ func (m *mirror) serve(w http.ResponseWriter, r *http.Request) {
 		setKind(r, kindAPI)
 	case cleaned == "/ws":
 		setKind(r, kindWebSocket)
-	case strings.HasPrefix(cleaned, "/assets/"):
+	case strings.HasPrefix(cleaned, "/assets/"), cleaned == imagePath:
+		// a picture of /_image is passed to the origin and kept like a file
+		// of the build: by what its Cache-Control says, dropped by its tag
 		setKind(r, kindAsset)
 	default:
 		setKind(r, pageKind(r))

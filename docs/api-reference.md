@@ -212,7 +212,7 @@ New in 1.4: [a picture named at run time](images.md#a-picture-named-at-run-time)
 | `ImageEncoder`, `RegisterImageEncoder(format, enc)` | An encoder of `"avif"` or `"webp"`, `func(w io.Writer, img image.Image, quality, effort int) error`. Registered before `Serve`. A format `images.ts` lists with no encoder refuses the boot. | stable |
 | `ImageDecoder{Config, Decode, Magic}`, `RegisterImageDecoder(format, dec)` | A decoder of `"avif"`; JPEG, PNG, GIF and WebP are read by borgo itself. | stable |
 
-Package `github.com/LuigiDavideMicca/borgo/imagecodec`, imported for its side effect (`import _`), registers the AVIF and WebP encoders and the AVIF decoder: libavif with aom and libwebp compiled to WebAssembly and run in the binary, with no cgo. `borgo build`, `dev` and `export` compile with `-tags nodynamic`, which keeps the binary static. Stable.
+Module `github.com/LuigiDavideMicca/borgo/imagecodec` - a module of its own, so its third-party dependencies are no requirement of borgo's ([what it brings](images.md#the-encoders)) - imported for its side effect (`import _`), registers the AVIF and WebP encoders and the AVIF decoder: libavif with aom and libwebp compiled to WebAssembly and run in the binary, with no cgo. `borgo build`, `dev` and `export` compile with `-tags nodynamic`, which keeps the binary static. Stable.
 
 ### File storage: package `storage`
 
