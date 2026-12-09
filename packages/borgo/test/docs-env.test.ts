@@ -60,7 +60,14 @@ const runtime = [
 ];
 // the tests pin behaviour and may be the only place a name appears in full;
 // enough to answer "something reads this", not enough to be runtime
-const anywhere = [...runtime, ...walk(join(repoRoot, "packages/borgo/test"), code), ...walk(join(repoRoot, "e2e"), code)];
+const anywhere = [
+  ...runtime,
+  ...walk(join(repoRoot, "packages/borgo/test"), code),
+  ...walk(join(repoRoot, "e2e"), code),
+  // and the go tests of those packages: BORGO_TEST_S3_REQUIRED, which
+  // docs/storage.md names, is read by storage's suite alone
+  ...["storage", "dbtest"].flatMap((dir) => walk(join(repoRoot, dir), (f) => f.endsWith("_test.go"))),
+];
 
 const runtimeText = read(runtime);
 const anywhereText = read(anywhere);
