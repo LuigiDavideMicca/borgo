@@ -285,7 +285,7 @@ What to check: nothing, unless you move onto it. An app made from the `full` tem
 
 ### Templates
 
-`create-borgo` has a fourth template, `site` - `bunx create-borgo@latest my-site --template site` - for a public website rather than an app: home, about and a blog, every page zero-JS and cached by the front, `theme.ts` with a toggle that works without JavaScript, a font of its own, a card per page, `sitemap.ts`, `robots.ts`, an Atom feed and `deploy/Caddyfile`, and no `api/`; its address, `BORGO_ORIGIN`, goes in `.env`. The other three change only by what the entries above say: every new app names `.borgo/page-routes.d.ts` in its `tsconfig.json` and has `bun run typecheck`, and the `full` template runs its migrations through package `migrate`. An app made from one before 1.4 keeps working as it is.
+`create-borgo` has a fourth template, `site` - `bunx create-borgo@latest my-site --template site` - for a public website rather than an app: home, about and a blog, every page zero-JS and cached by the front, `theme.ts` with a toggle that works without JavaScript, a font of its own, a card per page, `sitemap.ts`, `robots.ts`, an Atom feed and `deploy/Caddyfile`, and no `api/`; its address, `BORGO_ORIGIN`, goes in `.env`. The other three change only by what the entries above say: every new app names `.borgo/page-routes.d.ts` in its `tsconfig.json` and has `bun run typecheck`, the `base` and `full` templates write every page's canonical address and a shared link's preview through `lib/head.ts`, under an `ORIGIN` to set before the first deploy, so that a new app passes `borgo check --strict`; and the `full` template runs its migrations through package `migrate`. An app made from one before 1.4 keeps working as it is.
 
 ## 1.3
 

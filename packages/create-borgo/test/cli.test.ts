@@ -182,6 +182,21 @@ describe("template selection", () => {
     });
   }
 
+  // what borgo check --strict asks of every page, shipped with the app: the
+  // head helper, and the picture of a shared link, a png the scaffold copies
+  // byte for byte
+  for (const template of ["base", "full"] as const) {
+    test(`${template} writes every page's canonical address and a link's preview`, () => {
+      expect(run(["app", "--template", template, NG]).code).toBe(0);
+      const app = join(cwd, "app");
+      expect(readFileSync(join(app, "lib", "head.ts"), "utf8")).toContain('rel: "canonical"');
+      expect(readFileSync(join(app, "pages", "index.tsx"), "utf8")).toMatch(/pageHead\("[^"]*app", "\/"/);
+      const png = readFileSync(join(app, "public", "preview.png"));
+      expect(png.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+      expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([1200, 630]);
+    });
+  }
+
   test("minimal really is minimal", () => {
     run(["app", "--template", "minimal", NG]);
     expect(existsSync(join(cwd, "app", "islands"))).toBe(false);

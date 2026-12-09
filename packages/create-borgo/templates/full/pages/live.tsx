@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { subscribe, type Channel } from "borgo-framework";
+import { pageHead } from "@/lib/head";
 
-export const head = { title: "Live · {{name}}" };
+export const head = pageHead("Live · {{name}}", "/live");
 
 // the log only ever grows, so an entry's position when it arrives is a stable
 // key - the array index at render time is not, it shifts under every entry

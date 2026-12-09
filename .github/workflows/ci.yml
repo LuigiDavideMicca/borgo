@@ -304,6 +304,10 @@ jobs:
           curl -fs http://localhost:3100/ | grep -q "Get started by editing"
           curl -fs http://localhost:3100/hello/ci | grep -q "hello, ci"
           curl -fs http://localhost:3100/api/hello | grep -q "hello from go"
+          # a new app is what borgo check asks a site to be: every page with
+          # its canonical address and a link's preview, no link broken.
+          # --strict, so a warning fails; it starts the build on ports of its own
+          bunx borgo check --no-browser --strict
 
       # the other two templates get the same day-zero guarantees (fresh
       # borgogen output matches the shipped types, tsc clean, build passes)
@@ -331,6 +335,8 @@ jobs:
             bun run build
             # the shipped go env package is the one the build writes from env.ts
             if [ -f "$tmp/shipped-env-$t.go" ]; then diff "$tmp/shipped-env-$t.go" env/env.gen.go; else [ ! -e env/env.gen.go ]; fi
+            # the full template passes borgo check as it is made, like base and site
+            if [ "$t" = full ]; then bunx borgo check --no-browser --strict; fi
           done
 
           # the site template: no api/, so no borgogen to diff - its types
@@ -359,6 +365,8 @@ jobs:
           curl -fs http://localhost:3200/feed.xml | grep -q "Hello, world"
           curl -fs -o card.png http://localhost:3200/og/blog/hello.png && head -c 8 card.png | od -An -tx1 | grep -q "89 50 4e 47 0d 0a 1a 0a"
           curl -fs -o /dev/null -w "%{http_code} %{redirect_url}\n" -H "Origin: http://localhost:3200" -d "theme=dark&back=/about" http://localhost:3200/_theme | grep -q "^303 http://localhost:3200/about$"
+          # the site passes borgo check as it is made: --strict, so a warning fails
+          bunx borgo check http://localhost:3200 --no-browser --strict
           kill "$site"
 
           # the tailwind-wired scaffold must also build day zero: utilities

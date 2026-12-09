@@ -1,7 +1,8 @@
 import { CsrfField, redirect, type ActionContext, type LoaderContext } from "borgo-framework";
 import type { Me } from "@/.borgo/api-types";
+import { pageHead } from "@/lib/head";
 
-export const head = { title: "Account · {{name}}" };
+export const head = pageHead("Account · {{name}}", "/account");
 
 // the guard is middleware.ts: an unauthenticated visit is redirected to
 // /login before this loader runs, on full loads and client navigations alike

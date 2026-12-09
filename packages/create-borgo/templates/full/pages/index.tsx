@@ -1,11 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { CsrfField, apiFetch, redirect, type ActionContext, type LoaderContext } from "borgo-framework";
 import type { Note } from "@/.borgo/api-types";
+import { pageHead } from "@/lib/head";
 
-export const head = {
-  title: "Notes · {{name}}",
-  meta: [{ name: "description", content: "a borgo app with auth, crud and realtime" }],
-};
+export const head = pageHead("Notes · {{name}}", "/", "a borgo app with auth, crud and realtime");
 
 // props are fetched on the server before rendering; the route and the
 // response shape both come from the generated api types
