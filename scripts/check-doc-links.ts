@@ -224,6 +224,7 @@ const GO_IMPORTS = `import (
 	"github.com/LuigiDavideMicca/borgo/cron"
 	"github.com/LuigiDavideMicca/borgo/jobs"
 	"github.com/LuigiDavideMicca/borgo/migrate"
+	"github.com/LuigiDavideMicca/borgo/storage"
 )
 
 var (
@@ -256,6 +257,7 @@ var (
 	_ = borgo.Serve
 	_ = cron.New
 	_ = jobs.New
+	_ = storage.ValidKey
 	_ = migrate.New
 )
 `;

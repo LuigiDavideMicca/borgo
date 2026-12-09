@@ -53,10 +53,14 @@ const settle = async () => {
 beforeAll(async () => {
   document.body.innerHTML = '<div id="root"></div>';
   // the server's props answer for any page, naming the page it rendered
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), location.href);
     if (url.searchParams.get("__borgo") === "view") return new Response(null, { status: 204 });
     const found = routes.find((r) => r.pattern === url.pathname);
+    // an enhanced form's post: the action's answer, as runAction writes it
+    if (init?.method === "POST") {
+      return Response.json({ props: {}, actionData: { saved: true }, route: found?.file }, { headers: { "X-Borgo": "action" } });
+    }
     return Response.json({ props: {}, route: found?.file });
   }) as typeof fetch;
   (window as unknown as { matchMedia: unknown }).matchMedia = (query: string) => ({
@@ -172,6 +176,50 @@ describe("a client navigation runs inside a view transition", () => {
     await navigate("/a", { replace: true });
     await settle();
     expect(transitions()).toEqual([{ kind: "transition", types: ["replace"] }]);
+  });
+});
+
+describe("a named action and a view transition", () => {
+  const post = (action: string) => {
+    const form = document.createElement("form");
+    form.setAttribute("method", "post");
+    form.setAttribute("action", action);
+    form.innerHTML = '<input name="title" value="x"><button type="submit">save</button>';
+    document.body.appendChild(form);
+    (form.querySelector("button") as HTMLButtonElement).click();
+    // set as the post leaves, before anything is awaited
+    const busy = form.getAttribute("aria-busy") === "true" && form.hasAttribute("data-borgo-pending");
+    return { form, busy, stop: () => {} };
+  };
+
+  test("an action that answers with another page is a navigation to it, in a transition, at the page's own address", async () => {
+    await navigate("/a");
+    await settle();
+    events = [];
+    const sent = post("/c?/save");
+    await settle();
+    sent.stop();
+    expect(transitions()).toEqual([{ kind: "transition", types: ["forward"] }]);
+    expect(renders()).toEqual([{ kind: "render", page: "c", inside: true }]);
+    // the page's address, not the action's
+    expect(location.pathname + location.search).toBe("/c");
+    // the form was busy while it was sent, and is not once it is answered
+    expect(sent.busy).toBe(true);
+    expect(sent.form.hasAttribute("aria-busy")).toBe(false);
+    sent.form.remove();
+  });
+
+  test("an action answering on the page it was sent from is rendered in place, no transition", async () => {
+    await navigate("/b");
+    await settle();
+    events = [];
+    const sent = post("/b?/save");
+    await settle();
+    sent.stop();
+    expect(transitions()).toEqual([]);
+    expect(renders()).toEqual([{ kind: "render", page: "b", inside: false }]);
+    expect(location.pathname + location.search).toBe("/b");
+    sent.form.remove();
   });
 });
 

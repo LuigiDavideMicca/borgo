@@ -34,7 +34,7 @@ import {
   serveIndexed,
   type AssetInfo,
 } from "./compress";
-import { registerCsrf, registerIslands, reportServerError } from "./internal";
+import { registerCsrf, registerImageRuntime, registerIslands, reportServerError } from "./internal";
 import { appEnvMetas, clientEnvDriftWarning, envRefusal } from "./env-app";
 import type { I18n, I18nPayload } from "./i18n";
 import type { CompiledHosts, CompiledRedirect, TrailingSlash } from "./redirects";
@@ -407,7 +407,7 @@ export async function serve({
   // content.ts's entries, read from what the build wrote when a loader first asks
   installContent();
   const manifest = pathToFileURL(join(process.cwd(), ".borgo/routes.gen.tsx")).href;
-  const { routes, notFound, serverError, pageMiddleware, i18n, redirects, hosts, trailingSlash, sitemap, robots, feeds, llms, theme: themeSettings, sites } = (await import(manifest)) as {
+  const { routes, notFound, serverError, pageMiddleware, i18n, redirects, hosts, trailingSlash, sitemap, robots, feeds, llms, theme: themeSettings, imagesRuntime, sites } = (await import(manifest)) as {
     routes: Route[];
     notFound: Route | null;
     serverError: Route | null;
@@ -427,9 +427,12 @@ export async function serve({
     llms?: Llms;
     // theme.ts, checked at build: its settings, as data
     theme?: ThemeSettings;
+    // images.ts's runtime widths and formats, for an <Image> of a picture known at run time
+    imagesRuntime?: unknown;
     // sites.ts: the sites this process serves, each under its own origin
     sites?: Sites;
   };
+  registerImageRuntime(imagesRuntime ?? null);
   // BORGO_ORIGIN: the origin of last resort for the sitemap, the feeds, the
   // cards, the alternates and llms.txt, for an app whose address is known only
   // where it runs. From the environment alone, never from a request's Host.

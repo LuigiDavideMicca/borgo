@@ -15,6 +15,7 @@ import { banner, c, fmtMs, g } from "./colors";
 import { exportArgv, parseInitArgv, unknownArg } from "./deploy";
 import { registerImageImports } from "./images-build";
 import { goBinName, runBorgogen, startEnv, startNeedsReexec } from "./util";
+import { goBuildEnv } from "./go-build";
 
 const command = process.argv[2];
 
@@ -96,6 +97,7 @@ switch (command) {
 
     const bin = `dist/${goBinName()}`;
     const goBuild = Bun.spawn(["go", "build", "-o", bin, "."], {
+      env: goBuildEnv(),
       stdout: "inherit",
       stderr: "inherit",
     });

@@ -219,3 +219,79 @@ export function islandRegistry() {
 
 // what the generated .borgo/go.ts calls for each //borgo:export function
 export { callExport } from "./go-call";
+
+// images.ts's runtime widths and formats, for an <Image> of a picture named
+// at run time: registered by the server at boot and by the generated client
+// entries, from the one value the build wrote, so both sides write the same
+// srcset. null where runtime images are off
+export type ImageRuntime = { widths: readonly number[]; formats: readonly ("avif" | "webp")[] };
+const IMAGE_RUNTIME = Symbol.for("borgo.imageRuntime");
+type ImageRuntimeHolder = { [IMAGE_RUNTIME]?: ImageRuntime | null };
+
+export function registerImageRuntime(value: unknown): void {
+  const v = value as { widths?: unknown; formats?: unknown } | null;
+  const ok =
+    !!v &&
+    Array.isArray(v.widths) &&
+    v.widths.length > 0 &&
+    v.widths.every((w) => Number.isInteger(w) && w >= 16 && w <= 4096) &&
+    Array.isArray(v.formats) &&
+    v.formats.every((f) => f === "avif" || f === "webp");
+  (globalThis as ImageRuntimeHolder)[IMAGE_RUNTIME] = ok ? { widths: [...(v!.widths as number[])], formats: [...(v!.formats as ("avif" | "webp")[])] } : null;
+}
+
+export function imageRuntime(): ImageRuntime | null {
+  return (globalThis as ImageRuntimeHolder)[IMAGE_RUNTIME] ?? null;
+}
+
+// the form action in flight, for useActionPending: set by the runtime while
+// an enhanced form's post is on its way, and never on the server, where
+// nothing is pending
+export type ActionPendingState = {
+  pending: boolean;
+  // the named action, "default" for a form without one; null when idle
+  action: string | null;
+  // what the form sent; null when idle
+  formData: FormData | null;
+  // the form being sent; null when idle
+  form: HTMLFormElement | null;
+};
+export const IDLE_ACTION: ActionPendingState = Object.freeze({ pending: false, action: null, formData: null, form: null });
+const PENDING = Symbol.for("borgo.actionPending");
+type PendingHolder = { [PENDING]?: { state: ActionPendingState; listeners: Set<() => void> } };
+
+function pendingStore() {
+  const holder = globalThis as PendingHolder;
+  return (holder[PENDING] ??= { state: IDLE_ACTION, listeners: new Set() });
+}
+
+export function setActionPending(state: ActionPendingState): void {
+  const store = pendingStore();
+  store.state = state;
+  for (const listener of [...store.listeners]) listener();
+}
+
+export function actionPendingSnapshot(): ActionPendingState {
+  return pendingStore().state;
+}
+
+export function subscribeActionPending(listener: () => void): () => void {
+  const store = pendingStore();
+  store.listeners.add(listener);
+  return () => store.listeners.delete(listener);
+}
+
+// the name a post's address gives its action: "?/delete" is "delete", and an
+// address without one is "default". null for a name no action may have
+export const ACTION_NAME = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
+export function actionNameOf(search: string): string | null {
+  if (!search.startsWith("?/")) return "default";
+  const raw = search.slice(2).split("&")[0]!;
+  let name: string;
+  try {
+    name = decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+  return ACTION_NAME.test(name) ? name : null;
+}

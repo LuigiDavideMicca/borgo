@@ -10,9 +10,61 @@ export type ImageSettings = {
   png?: { compressionLevel?: number };
 };
 
+export type RuntimeImageFormat = "avif" | "webp";
+
+// what /_image makes at request time, of a picture of public/, of images/ or
+// of the Go side's store: the widths and formats it may be asked for, and the
+// disk it keeps them on
+export type RuntimeImages = {
+  // the widths /_image may be asked for; the build's ladder when left out
+  widths?: readonly number[];
+  // offered in this order before the fallback (a JPEG, or a PNG where something is see-through)
+  formats?: readonly RuntimeImageFormat[];
+  // the encoders at request time: quality as the build's, effort lower, since a visitor waits
+  avif?: { quality?: number; effort?: number };
+  webp?: { quality?: number; effort?: number };
+  jpeg?: { quality?: number };
+  png?: { compressionLevel?: number };
+  // the most pixels a picture may have to be decoded
+  maxPixels?: number;
+  // bytes of disk the made pictures are kept in, the least recently used dropped past it
+  cacheSize?: number;
+  // seconds a browser keeps a picture
+  maxAge?: number;
+};
+
 export type ImagesConfig = ImageSettings & {
   // a folder of images/, as "diagrams" or "team/portraits": its images take these over the rest
   folders?: Readonly<Record<string, ImageSettings>>;
+  // /_image: pictures resized when they are asked for; off when left out
+  runtime?: boolean | RuntimeImages;
+};
+
+// what the build writes to .borgo/images.json for the go front, and what
+// <Image> reads of it: every value filled
+export type ResolvedRuntimeImages = {
+  widths: number[];
+  formats: RuntimeImageFormat[];
+  encoding: Record<"avif" | "webp" | "jpeg" | "png", { quality: number; effort: number }>;
+  maxPixels: number;
+  cacheSize: number;
+  maxAge: number;
+};
+
+export const RUNTIME_IMAGE_DEFAULTS = {
+  formats: ["avif", "webp"] as RuntimeImageFormat[],
+  // aom at speed 8, libwebp at method 4: a 1280-pixel picture in seconds, not tens of them
+  avifEffort: 2,
+  webpEffort: 4,
+  maxPixels: 40_000_000,
+  cacheSize: 512 * 1024 * 1024,
+  maxAge: 3600,
+};
+const RUNTIME_KEYS = ["widths", "formats", "avif", "webp", "jpeg", "png", "maxPixels", "cacheSize", "maxAge"];
+const RUNTIME_NUMBERS: Record<string, readonly [number, number]> = {
+  maxPixels: [1_000_000, 100_000_000],
+  cacheSize: [1024 * 1024, 1024 ** 4],
+  maxAge: [0, 31_536_000],
 };
 
 export type ResolvedImageSettings = {
@@ -95,8 +147,54 @@ export function folderRefusal(folder: string): string | null {
   return null;
 }
 
+function checkRuntime(value: unknown, at: string): void {
+  if (value === true || value === false) return;
+  if (!isPlainObject(value)) throw new Error(`${at} is true, or an object of settings: { widths, formats, cacheSize, maxAge }`);
+  for (const key of Object.keys(value)) {
+    if (!RUNTIME_KEYS.includes(key)) throw new Error(`${at} has "${key}", which is none of ${list(RUNTIME_KEYS)}`);
+  }
+  const { formats, widths, ...rest } = value;
+  checkSettings({ ...(widths !== undefined ? { widths } : {}), avif: rest.avif, webp: rest.webp, jpeg: rest.jpeg, png: rest.png }, at, SETTING_KEYS);
+  if (formats !== undefined) {
+    if (!Array.isArray(formats) || formats.some((f) => f !== "avif" && f !== "webp") || new Set(formats).size !== formats.length) {
+      throw new Error(`${at}.formats is a list of "avif" and "webp", each once, in the order they are offered - the fallback is always made`);
+    }
+  }
+  for (const [name, [low, high]] of Object.entries(RUNTIME_NUMBERS)) {
+    const n = (value as Record<string, unknown>)[name];
+    if (n === undefined) continue;
+    if (typeof n !== "number" || !Number.isInteger(n) || n < low || n > high) {
+      throw new Error(`${at}.${name} is ${JSON.stringify(n) ?? String(n)} - a whole number from ${low} to ${high}`);
+    }
+  }
+}
+
+// the runtime settings with every value filled: the build's widths and
+// qualities where runtime says nothing, and a lower effort
+export function resolveRuntimeImages(config: ImagesConfig | null): ResolvedRuntimeImages | null {
+  const runtime = config?.runtime;
+  if (!runtime) return null;
+  const r: RuntimeImages = runtime === true ? {} : runtime;
+  const build = settingsFor(config, "images/x");
+  return {
+    widths: [...(r.widths ?? build.widths)],
+    formats: [...(r.formats ?? RUNTIME_IMAGE_DEFAULTS.formats)],
+    encoding: {
+      avif: { quality: r.avif?.quality ?? build.avif.quality, effort: r.avif?.effort ?? RUNTIME_IMAGE_DEFAULTS.avifEffort },
+      webp: { quality: r.webp?.quality ?? build.webp.quality, effort: r.webp?.effort ?? RUNTIME_IMAGE_DEFAULTS.webpEffort },
+      jpeg: { quality: r.jpeg?.quality ?? build.jpeg.quality, effort: 0 },
+      png: { quality: 100, effort: r.png?.compressionLevel ?? build.png.compressionLevel },
+    },
+    maxPixels: r.maxPixels ?? RUNTIME_IMAGE_DEFAULTS.maxPixels,
+    cacheSize: r.cacheSize ?? RUNTIME_IMAGE_DEFAULTS.cacheSize,
+    maxAge: r.maxAge ?? RUNTIME_IMAGE_DEFAULTS.maxAge,
+  };
+}
+
 export function checkImagesConfig(value: unknown, at = "images"): ImagesConfig {
-  checkSettings(value, at, [...SETTING_KEYS, "folders"]);
+  if (!isPlainObject(value)) throw new Error(`${at} is an object of settings`);
+  checkSettings({ ...value, runtime: undefined }, at, [...SETTING_KEYS, "folders", "runtime"]);
+  if (isPlainObject(value) && value.runtime !== undefined) checkRuntime(value.runtime, `${at}.runtime`);
   const folders = (value as ImagesConfig).folders;
   if (folders !== undefined) {
     if (!isPlainObject(folders)) throw new Error(`${at}.folders is an object: { "diagrams": { ... } }`);

@@ -90,6 +90,12 @@ const ROOT_VALUES = [
   "useTheme",
   "setTheme",
   "ThemeToggle",
+  // 1.4: typed form input - a schema of fields, parsed to typed values or an
+  // error for each field - and the pending state of an enhanced form
+  "defineForm",
+  "field",
+  "DEFAULT_FORM_MESSAGES",
+  "useActionPending",
   // 1.4: the address of a page, from its route and its params, checked by tsc
   // against the .borgo/page-routes.d.ts the build writes
   "href",
@@ -130,6 +136,18 @@ const INTERNAL_VALUES = [
   // useTheme hydrates the word the markup was rendered with
   "adoptChosenTheme",
   "renderedThemeOf",
+  // 1.4: images.ts's runtime widths and formats, registered by the server and
+  // the generated client entries for <Image> of a picture named at run time
+  "registerImageRuntime",
+  "imageRuntime",
+  // 1.4: the form action in flight, which the runtime sets and useActionPending reads
+  "IDLE_ACTION",
+  "setActionPending",
+  "actionPendingSnapshot",
+  "subscribeActionPending",
+  // 1.4: the name a post's address gives its action, "?/delete"
+  "ACTION_NAME",
+  "actionNameOf",
   // 1.4: the site of sites.ts the page is served for, for useSite
   "withSite",
 ].sort();

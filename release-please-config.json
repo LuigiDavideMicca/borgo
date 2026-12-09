@@ -6,11 +6,31 @@
       "release-type": "simple",
       "include-component-in-tag": false,
       "changelog-path": "packages/borgo/CHANGELOG.md",
-      "exclude-paths": ["site", "bench", "examples", ".github"],
+      "exclude-paths": [
+        "site",
+        "bench",
+        "examples",
+        ".github"
+      ],
       "extra-files": [
-        { "type": "json", "path": "packages/borgo/package.json", "jsonpath": "$.version" },
-        { "type": "json", "path": "packages/create-borgo/package.json", "jsonpath": "$.version" },
-        { "type": "generic", "path": "borgo.go" }
+        {
+          "type": "json",
+          "path": "packages/borgo/package.json",
+          "jsonpath": "$.version"
+        },
+        {
+          "type": "json",
+          "path": "packages/create-borgo/package.json",
+          "jsonpath": "$.version"
+        },
+        {
+          "type": "generic",
+          "path": "borgo.go"
+        },
+        {
+          "type": "generic",
+          "path": "imagecodec/go.mod"
+        }
       ]
     }
   }

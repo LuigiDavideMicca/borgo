@@ -160,7 +160,7 @@ func TestAnUnsniffableUploadTypeIsNamed(t *testing.T) {
 	defer log.SetOutput(os.Stderr)
 	u := Uploads{Dir: t.TempDir(), Types: []string{"image/PNG", "image/svg+xml", "Text/CSV"}}
 	for i := 0; i < 2; i++ {
-		u.save(strings.NewReader("<svg xmlns='http://www.w3.org/2000/svg'/>"), "a.svg")
+		u.SaveReader("a.svg", strings.NewReader("<svg xmlns='http://www.w3.org/2000/svg'/>"), 1<<20)
 	}
 	out := logs.String()
 	if !strings.Contains(out, `"image/svg+xml"`) || !strings.Contains(out, `"Text/CSV"`) || strings.Contains(out, "image/PNG") {
