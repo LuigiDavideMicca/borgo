@@ -351,3 +351,23 @@ func TestACollectorThatIsDownDoesNotHoldARequest(t *testing.T) {
 		t.Error("nothing said of the spans that were not sent")
 	}
 }
+
+// /_image is a front answer like the others: in the trace, and timed
+func TestTheImageEndpointCarriesTheTraceAndServerTiming(t *testing.T) {
+	renderer := fakeRenderer(t, nil)
+	defer renderer.Close()
+	var trace string
+	images := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		trace = TraceID(r)
+		w.Header().Set("Content-Type", "image/webp")
+		w.Write([]byte("webp"))
+	})
+	front := frontWith(t, renderer, frontOptions{trusted: trustAll, timing: true, images: images})
+	req := httptest.NewRequest("GET", "/_image?src=a&w=640", nil)
+	req.Header.Set("traceparent", "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01")
+	rec := httptest.NewRecorder()
+	front.ServeHTTP(rec, req)
+	if rec.Code != 200 || trace != "0af7651916cd43dd8448eb211c80319c" || !strings.HasPrefix(rec.Header().Get("Server-Timing"), "front;dur=") {
+		t.Fatalf("%d, trace %q, Server-Timing %q", rec.Code, trace, rec.Header().Get("Server-Timing"))
+	}
+}
