@@ -90,6 +90,10 @@ const ROOT_VALUES = [
   "useTheme",
   "setTheme",
   "ThemeToggle",
+  // 1.4: sites.ts, more than one site from one process, and the hook a page
+  // reads its site with
+  "defineSites",
+  "useSite",
 ].sort();
 
 const INTERNAL_VALUES = [
@@ -123,6 +127,8 @@ const INTERNAL_VALUES = [
   // useTheme hydrates the word the markup was rendered with
   "adoptChosenTheme",
   "renderedThemeOf",
+  // 1.4: the site of sites.ts the page is served for, for useSite
+  "withSite",
 ].sort();
 
 describe("root entry: borgo-framework", () => {

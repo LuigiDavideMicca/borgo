@@ -129,7 +129,7 @@ func (p *policySource) routes() (*routeTable, bool) {
 	// patterns are split here, once per table, not once per request
 	t := compileRoutes(boot, entries)
 	t.redirects = compileRedirectTable(redirects)
-	t.hosts, t.trailingSlash = p.site.hosts, p.site.trailingSlash
+	t.hosts, t.trailingSlash, t.sites = p.site.hosts, p.site.trailingSlash, p.site.sites
 	p.current.Store(t)
 	p.mu.Unlock()
 	close(done)
@@ -144,7 +144,7 @@ func (p *policySource) compiled() *routeTable {
 	if t == nil {
 		t = compileRoutes(p.boot, p.entries)
 		t.redirects = compileRedirectTable(p.redirects)
-		t.hosts, t.trailingSlash = p.site.hosts, p.site.trailingSlash
+		t.hosts, t.trailingSlash, t.sites = p.site.hosts, p.site.trailingSlash, p.site.sites
 		p.current.Store(t)
 	}
 	return t
@@ -283,7 +283,12 @@ func (c *renderClient) policies() (string, []policyEntry, []redirectRule, error)
 	redirects, err := parseRedirectTable(raw)
 	if err == nil {
 		c.mu.Lock()
-		c.site = siteRules{hosts: parseHosts(raw), trailingSlash: parseTrailingSlash(raw)}
+		c.site = siteRules{trailingSlash: parseTrailingSlash(raw), sites: tableSites(raw)}
+		c.site.hosts = parseHostsAt(raw, c.site.sites.defaultOrigin())
+		// a site's own names are its own, as in the site file
+		if c.site.hosts != nil {
+			c.site.hosts.sites = c.site.sites
+		}
 		c.mu.Unlock()
 		c.languages.store(raw)
 	}
@@ -294,6 +299,8 @@ func (c *renderClient) policies() (string, []policyEntry, []redirectRule, error)
 type siteRules struct {
 	hosts         *hostTable
 	trailingSlash bool
+	// sites.ts's names and origins, from the site file alone; nil without one
+	sites *siteTable
 }
 
 // lastSite is what the policies fetch just read beside the table
@@ -322,6 +329,16 @@ func (c *renderClient) shared(anon *http.Request) (int, http.Header, string, err
 	}
 	req.Host = anon.Host
 	c.forward(anon, req.Header)
+	// sites.ts: the copy is the site's, for every name it answers under, so
+	// it is rendered under the site's origin and never under the name that
+	// happened to ask first
+	if origin := siteOriginOf(anon.Header.Get(siteHeader)); origin != "" {
+		if u, err := url.Parse(origin); err == nil {
+			req.Host = u.Host
+			req.Header.Set("X-Forwarded-Host", u.Host)
+			req.Header.Set("X-Forwarded-Proto", u.Scheme)
+		}
+	}
 	// the host and the scheme build the page's public url; the address
 	// chain is somebody's, and a shared render is about nobody - its loaders
 	// would hand it to the api, and the cached copy would replay it (found

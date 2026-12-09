@@ -20,6 +20,9 @@ type redirectRule struct {
 	// the address as redirects.ts wrote it, [name] standing for a param
 	to     string
 	status int
+	// redirects.ts's keepQuery: false - the request's query is not carried
+	// to the target, which names its own or none
+	dropQuery bool
 }
 
 type redirectTable struct {
@@ -36,9 +39,10 @@ func parseRedirects(raw []json.RawMessage) []redirectRule {
 	var rules []redirectRule
 	for _, item := range raw {
 		var e struct {
-			From   string `json:"from"`
-			To     string `json:"to"`
-			Status int    `json:"status"`
+			From      string `json:"from"`
+			To        string `json:"to"`
+			Status    int    `json:"status"`
+			KeepQuery *bool  `json:"keepQuery"`
 		}
 		if json.Unmarshal(item, &e) != nil {
 			continue
@@ -57,7 +61,7 @@ func parseRedirects(raw []json.RawMessage) []redirectRule {
 		if toHasDotSegment(e.To) {
 			continue
 		}
-		rules = append(rules, redirectRule{from: e.From, to: e.To, status: e.Status})
+		rules = append(rules, redirectRule{from: e.From, to: e.To, status: e.Status, dropQuery: e.KeepQuery != nil && !*e.KeepQuery})
 	}
 	return rules
 }
@@ -132,7 +136,7 @@ func (t *redirectTable) lookup(escaped, query string) (redirectRule, string, boo
 	if !ok {
 		return redirectRule{}, "", false
 	}
-	if query != "" {
+	if query != "" && !rule.dropQuery {
 		head, fragment, hasFragment := strings.Cut(location, "#")
 		if strings.Contains(head, "?") {
 			head += "&" + query

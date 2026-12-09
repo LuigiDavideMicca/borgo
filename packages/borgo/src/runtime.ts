@@ -4,7 +4,8 @@ import type { hydrateRoot as HydrateRoot, Root } from "react-dom/client";
 import { CSRF_FIELD, csrfCookieValue } from "./index";
 import { localizeHead, type I18nPayload } from "./i18n";
 import { createTranslator, type Messages } from "./messages";
-import { adoptChosenTheme, registerNavigator, reportClientError, withCsrf, withI18n } from "./internal";
+import { adoptChosenTheme, registerNavigator, reportClientError, withCsrf, withI18n, withSite } from "./internal";
+import type { Site } from "./sites";
 import {
   matchRoute,
   resolveHead,
@@ -101,7 +102,7 @@ export function mountIslands({ createElement, hydrateRoot, islands }: MountIslan
       // one unreadable marker must not stop the rest of the page
       continue;
     }
-    const hydrate = () => hydrateRoot(el, withCsrf(withI18n(createElement(component, props), pageLanguage()), csrfToken()));
+    const hydrate = () => hydrateRoot(el, withCsrf(withSite(withI18n(createElement(component, props), pageLanguage()), pageSite()), csrfToken()));
     if (el.getAttribute("data-borgo-client") === "visible") {
       const observer = new IntersectionObserver((entries) => {
         if (entries.some((e) => e.isIntersecting)) {
@@ -114,6 +115,23 @@ export function mountIslands({ createElement, hydrateRoot, islands }: MountIslan
       hydrate();
     }
   }
+}
+
+// The site of sites.ts the document was served for, read once from it: a
+// tab stays on its host, so every page it navigates to is of the same site.
+// Null in an app without sites.ts.
+let site: Site | null | undefined;
+
+export function pageSite(): Site | null {
+  if (site === undefined) {
+    const said = document.getElementById("borgo-site")?.textContent;
+    try {
+      site = said ? (JSON.parse(said) as Site) : null;
+    } catch {
+      site = null;
+    }
+  }
+  return site;
 }
 
 // What the server said of the page's language, read once from the document
@@ -149,14 +167,19 @@ export function adoptLanguage(said: I18nPayload): I18nPayload | null {
   return held ? { ...said, messages: held } : null;
 }
 
-const headContext = (payload: I18nPayload | null) =>
-  payload
-    ? {
-        lang: payload.lang,
-        t: createTranslator(payload.lang, payload.messages ?? {}),
-        ...(payload.alternates ? { alternates: payload.alternates } : {}),
-      }
-    : {};
+const headContext = (payload: I18nPayload | null) => {
+  const site = pageSite();
+  return {
+    ...(payload
+      ? {
+          lang: payload.lang,
+          t: createTranslator(payload.lang, payload.messages ?? {}),
+          ...(payload.alternates ? { alternates: payload.alternates } : {}),
+        }
+      : {}),
+    ...(site ? { site } : {}),
+  };
+};
 
 // never handed to location.assign: "javascript:" executes in the page's origin
 export function redirectUrl(raw: string): URL | null {
@@ -257,7 +280,7 @@ function compose(
   for (let i = bare ? -1 : route.layouts.length - 1; i >= 0; i--) {
     element = createElement(route.layouts[i].default, layouts[i] ?? null, element);
   }
-  return withCsrf(withI18n(element, pageLanguage()), csrfToken());
+  return withCsrf(withSite(withI18n(element, pageLanguage()), pageSite()), csrfToken());
 }
 
 export function mount({ createElement, hydrateRoot, Component, routes, notFound, trailingSlash = false }: MountOptions) {

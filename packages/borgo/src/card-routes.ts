@@ -18,8 +18,11 @@ export type CardWiring = {
   i18n?: I18n | null;
   sitemap?: Sitemap | null;
   redirects?: readonly CompiledRedirect[] | null;
-  // BORGO_ORIGIN, the origin of last resort
+  // BORGO_ORIGIN, the origin of last resort; in an app with sites.ts, the
+  // origin of the site these cards are drawn for, and the only one
   origin?: string | null;
+  // sites.ts: each site draws its own cards, kept apart by host
+  perSite?: boolean;
   // why no card is served for a page of this pattern, or null
   routeGuard: (pattern: string) => string | null;
   // whether api/middleware.go covers this page path, decoded
@@ -31,8 +34,9 @@ export type CardWiring = {
 
 export type CardRoutes = {
   any: boolean;
-  // anyHost: a card is drawn at its page's origin, whatever Host asked
-  policies: Array<{ pattern: string; module: { revalidate?: unknown; tags?: unknown }; anyHost: true }>;
+  // anyHost: a card is drawn at its page's origin, whatever Host asked -
+  // but for an app with sites.ts, where the host names the site
+  policies: Array<{ pattern: string; module: { revalidate?: unknown; tags?: unknown }; anyHost: boolean }>;
   // the head of a document, with its card's metas when it has one
   head(route: Route, pathname: string, head: Head, props: Record<string, unknown>, context: Omit<HeadContext, "layouts">, params: RouteParamValues): Head;
   // the page a card address names, or why there is none
@@ -65,6 +69,9 @@ export function cardRoutes(w: CardWiring): CardRoutes {
     const at = layout === null ? `pages/${route.file}: card` : `the _layout.tsx above pages/${route.file}: card`;
     if (!isCard(card)) throw new Error(`${at} is made with defineCard from "borgo-framework"`);
     checkCard(card, at);
+    if (w.perSite && card.origin !== undefined) {
+      throw new Error(`${at}: origin - with sites.ts a card is drawn at the origin of the site it is asked for; leave origin out of defineCard`);
+    }
     const origin = cardOrigin(card, w.i18n?.origin, w.sitemap?.origin, w.origin);
     if (!origin) throw new Error(`${at}: a card is named by an absolute address - set origin in its defineCard, in i18n.ts or in sitemap.ts, ${SET_ORIGIN}`);
     const guard = w.routeGuard(route.pattern);
@@ -102,7 +109,7 @@ export function cardRoutes(w: CardWiring): CardRoutes {
       : page.revalidate !== undefined
         ? { revalidate: page.revalidate, tags: card.tags ?? page.tags }
         : { revalidate: CARD_REVALIDATE, tags: card.tags };
-    for (const pattern of cardPatterns(route.pattern)) policies.push({ pattern, module, anyHost: true });
+    for (const pattern of cardPatterns(route.pattern)) policies.push({ pattern, module, anyHost: !w.perSite });
   }
 
   const decoded = (path: string) => {
@@ -156,6 +163,8 @@ export type CardAnswerWiring = {
   root: string;
   publicDir: string;
   warn: (line: string) => void;
+  // what the loader's request carries that the front stated: the site of sites.ts
+  headers?: Record<string, string>;
 };
 
 // a card that failed is not drawn again for a minute: the front caches no 500, and every
@@ -179,7 +188,7 @@ export async function answerCard(req: Request, url: URL, cards: CardRoutes, w: C
   if (req.method !== "GET" && req.method !== "HEAD") return text("method not allowed", 405, { Allow: "GET, HEAD" });
   if ("missing" in found) return text(`not found: ${found.missing}`, 404);
   // at the origin, not at the Host this request named: nothing of who asked reaches the loader
-  const asked = new Request(found.origin + found.path);
+  const asked = new Request(found.origin + found.path, w.headers ? { headers: w.headers } : undefined);
   const key = found.origin + found.path;
   const failed = recentFailures.get(key);
   if (failed !== undefined && Date.now() - failed < FAILURE_MEMORY_MS) return text("the card was not drawn", 500);

@@ -248,9 +248,9 @@ Every task has an address of its own, and the api is documented at /docs/api.
 
 | Field | What it is | Default |
 | --- | --- | --- |
-| `title` | The name of the site: one line. | required |
-| `summary` | The site in a sentence: one line. | none |
-| `details` | More prose before the sections: paragraphs and lists, no heading. | none |
+| `title` | The name of the site: one line. A function of `{ api, apiUrl, site? }` too, new in 1.4, for an app with [several sites](sites.md#the-files-of-each-site), checked on what it returns. | required |
+| `summary` | The site in a sentence: one line. A function too, as `title`. | none |
+| `details` | More prose before the sections: paragraphs and lists, no heading. A function too, as `title`. | none |
 | `sections` | A list of `{ title, links }`, or a function of `{ api, apiUrl }` returning one, async or not. A link is `{ title, url, description?, content? }`. | required |
 | `full` | Also `/llms-full.txt`: every link of every section as a `###` heading, its address, its description and its `content`, the text it leads to, as markdown. | `false` |
 | `origin` | `https://example.com`, what a path is written under. | `origin` of `sitemap.ts`, then of `i18n.ts`, then [`BORGO_ORIGIN`](#an-origin-known-only-where-the-app-runs) |
@@ -266,7 +266,7 @@ The render service answers `/sitemap.xml`, `/sitemaps/<n>.xml`, `/robots.txt`, e
 
 Each address is declared to the go front as a page is, with the `revalidate` and `tags` of its file - `robots.txt` as `"manual"` - so with `revalidate` the front answers from its cache, a `RevalidateTag("posts")` from Go drops the sitemap and the feed that declared `posts`, and the access log names the address by its route. Without `revalidate`, the sitemap and the feeds are computed on every request, as a page without it is rendered on every request. Under `borgo dev` nothing is cached.
 
-**The origin is declared, never read from the request.** Every absolute address is written under `origin` of the file, or of `i18n.ts`, or of `BORGO_ORIGIN` - `llms.ts` asks `sitemap.ts` after its own, then the same two: not the `Host` a request carried, not `X-Forwarded-Host`, not `Forwarded`. A copy of the site reached under another name - a staging host, an IP address, a header a client made up - answers the same bytes, and the front's cached copy is the same for everybody.
+**The origin is declared, never read from the request.** In an app with [`sites.ts`](sites.md#the-files-of-each-site), every file answers for each site under that site's origin, and its functions are told the site; the rest of this paragraph is an app without one. Every absolute address is written under `origin` of the file, or of `i18n.ts`, or of `BORGO_ORIGIN` - `llms.ts` asks `sitemap.ts` after its own, then the same two: not the `Host` a request carried, not `X-Forwarded-Host`, not `Forwarded`. A copy of the site reached under another name - a staging host, an IP address, a header a client made up - answers the same bytes, and the front's cached copy is the same for everybody.
 
 ### An origin known only where the app runs
 
