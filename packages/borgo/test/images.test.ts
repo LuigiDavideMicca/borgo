@@ -219,8 +219,10 @@ describe("<Image>", () => {
     expect(html).toContain('data-k="v"');
   });
 
-  test("a string src, or no alt, is refused with what to write instead", () => {
-    expect(() => render({ src: "/hero.jpg", alt: "" })).toThrow('import hero from "@/images/hero.jpg"');
+  // since 1.4 a string is a picture named at run time: refused, with both ways
+  // out, where images.ts turns no runtime images on
+  test("a string src without runtime images, or no alt, is refused with what to write instead", () => {
+    expect(() => render({ src: "/hero.jpg", alt: "" })).toThrow("add runtime: {} to defineImages, or import the image from images/");
     expect(() => render({ src: image })).toThrow("<Image alt> is required");
   });
 });
