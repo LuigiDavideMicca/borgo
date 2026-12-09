@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, unlinkSync, watch, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, watch, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { Subprocess } from "bun";
 import { c, g } from "./colors";
@@ -48,15 +48,42 @@ export function createChangeBatcher(
 
 // windows delivers a straggler event for a write already rebuilt. `forget`:
 // after a failed rebuild the "save again" the user is told to make writes
-// identical bytes, and the dedup would swallow it
-export function createContentDedup(read: (file: string) => Uint8Array | Buffer) {
+// identical bytes, and the dedup would swallow it.
+//
+// `since` and `times`: windows also delivers a "change" for a file that was
+// only READ, when the read moved a last-access time gone stale - ntfs keeps
+// it to the hour (measured with one three hours old: readFileSync of an
+// untouched file, one event; a second read, none). The build reads every
+// source file, so in a session long enough one save of a page was followed
+// by "i18n.ts changed", "feeds.ts, fonts.ts... changed", each a restart of
+// the render service and a reload of the page being edited, and a go build
+// by "db/db.go, api/users.go... changed, rebuilding api". The first event
+// for a file has no hash to compare with: there, a file neither written nor
+// replaced since the session began (`since`, on the clock of the same disk)
+// is one that was read. Its ctime is asked too - a file restored with its
+// old mtime is a change
+export function createContentDedup(
+  read: (file: string) => Uint8Array | Buffer,
+  { since, times }: { since?: number; times?: (file: string) => { mtimeMs: number; ctimeMs: number } } = {},
+) {
   const lastSeen = new Map<string, string>();
+  const untouched = (file: string): boolean => {
+    if (since === undefined || !times) return false;
+    try {
+      const { mtimeMs, ctimeMs } = times(file);
+      return mtimeMs < since && ctimeMs < since;
+    } catch {
+      return false;
+    }
+  };
   return {
     isUnchanged(file: string): boolean {
       try {
         const hash = String(Bun.hash(read(file)));
-        if (lastSeen.get(file) === hash) return true;
+        const known = lastSeen.get(file);
+        if (known === hash) return true;
         lastSeen.set(file, hash);
+        if (known === undefined && untouched(file)) return true;
       } catch {
         // deleted: forget, or recreating it with identical content (git stash
         // pop) would never rebuild
@@ -462,7 +489,15 @@ export async function dev() {
     return false;
   };
 
-  const dedup = createContentDedup(readFileSync);
+  // the lock was written as this session began, on the disk the app is on:
+  // its time is that disk's word for "since the session began"
+  let sessionStart: number | undefined;
+  try {
+    sessionStart = statSync(DEV_LOCK).mtimeMs;
+  } catch {
+    // no reading of it: every first event is a change, as before
+  }
+  const dedup = createContentDedup(readFileSync, { since: sessionStart, times: statSync });
 
   // a process that exits before it answers refused to start: what it printed
   // is the reason, and until a save fixes it nothing serves the app
