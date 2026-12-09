@@ -330,10 +330,11 @@ func TestASharedRenderIsPartOfTheTraceOfTheRequestThatAskedForIt(t *testing.T) {
 	t.Logf("Server-Timing of the miss: %q; X-Request-Id on the shared render: %q", rec.Header().Get("Server-Timing"), sharedID)
 }
 
-// Server-Timing and X-Request-Id are one exchange's. An answer a CDN or a
-// browser's shared cache may store - public, or with s-maxage - is replayed
-// to every later visitor with them: neither is written on one
-func TestAnAnswerACacheMayStoreCarriesNothingOfItsOwnExchange(t *testing.T) {
+// Server-Timing is one exchange's. An answer a CDN or a browser's shared
+// cache may store - public, or with s-maxage - is replayed to every later
+// visitor with it: it is not written on one. X-Request-Id is, as on every
+// response: the access log is joined by it
+func TestAnAnswerACacheMayStoreCarriesNoTimingOfItsOwnExchange(t *testing.T) {
 	for policy, stored := range map[string]bool{
 		"public, max-age=0, s-maxage=60, stale-while-revalidate=60": true,
 		"public, max-age=31536000, immutable":                       true,
@@ -352,8 +353,8 @@ func TestAnAnswerACacheMayStoreCarriesNothingOfItsOwnExchange(t *testing.T) {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest("GET", "/page", nil))
 		timing, id := rec.Header().Get("Server-Timing"), rec.Header().Get("X-Request-Id")
-		if stored && (timing != "" || id != "") {
-			t.Errorf("%q: Server-Timing %q and X-Request-Id %q would be stored and replayed", policy, timing, id)
+		if stored && (timing != "" || id == "") {
+			t.Errorf("%q: Server-Timing %q would be stored and replayed (X-Request-Id %q)", policy, timing, id)
 		}
 		if !stored && (timing == "" || id == "") {
 			t.Errorf("%q: Server-Timing %q, X-Request-Id %q: one visitor's answer says both", policy, timing, id)

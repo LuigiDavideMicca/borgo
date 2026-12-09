@@ -458,7 +458,7 @@ A page with no interaction reports no INP, and a browser that cannot measure a m
 
 ### Request ids and logs
 
-Every request on the public port has an id. It is on the response as `X-Request-Id` - but for an answer a cache in front may store, `public` or with `s-maxage`, where the id of the request that filled the cache would be every later visitor's - on the request as your handler and the render service see it, and in Go as `borgo.RequestID(r)`. A proxy borgo believes may name the request itself: an inbound `X-Request-Id` from a peer in `BORGO_TRUSTED_PROXIES` is kept, if it is at most 128 characters of letters, digits, `-`, `_`, `.` and `:`, so the id in borgo's log is the one in the proxy's. From anybody else it is replaced — a caller who can choose the id can write another request's name into your log.
+Every request on the public port has an id. It is on the response as `X-Request-Id` - a cache in front that stores an answer replays the id of the request that filled it - on the request as your handler and the render service see it, and in Go as `borgo.RequestID(r)`. A proxy borgo believes may name the request itself: an inbound `X-Request-Id` from a peer in `BORGO_TRUSTED_PROXIES` is kept, if it is at most 128 characters of letters, digits, `-`, `_`, `.` and `:`, so the id in borgo's log is the one in the proxy's. From anybody else it is replaced — a caller who can choose the id can write another request's name into your log.
 
 `borgo.Log(r)` is the default `slog` logger with that id on every record, so what a handler logs can be found from the header a user quotes back:
 

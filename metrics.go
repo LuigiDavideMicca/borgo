@@ -191,10 +191,11 @@ func (s *statusWriter) commit(code int) {
 		s.timed = true
 		h := s.ResponseWriter.Header()
 		// an answer a cache in front may store is replayed to every later
-		// visitor: what belongs to this one exchange - its id, how long it
-		// took - is not written on it, as a mirror does not keep them
+		// visitor: how long this one exchange took is not written on it, as
+		// a mirror does not keep it. X-Request-Id stays - on every response
+		// since 1.1, and what the access log is joined by: a cache that
+		// stores the answer replays the id of the request that filled it
 		if sharedCacheMayStore(h) {
-			h.Del(requestIDHeader)
 			h.Del("Server-Timing")
 		} else if s.timing != nil {
 			h.Add("Server-Timing", s.timing.header(h))
