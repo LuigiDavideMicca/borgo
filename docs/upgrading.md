@@ -16,6 +16,26 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 `bun run build` regenerates `.borgo/api-types.d.ts`; commit it. A type error after an upgrade is usually the upgrade telling you something, and the sections below say what.
 
+## 1.4.1
+
+A patch: fixes, and the completions of 1.4's own features that the first sites built on it asked for. Nothing to do to upgrade, and no API changes meaning; the five things an app can notice are below, then what is new, all of it off unless used.
+
+What can be noticed:
+
+- **`borgo check` reports a link to a section that is not there**, as a `fragment` warning: `/docs/start#install` where the page has no element with the id `install`. A warning fails a run under `--strict`, so a CI that was green may name links it never looked at; they are broken links, and the fix is theirs. [borgo check](testing.md#the-whole-site-borgo-check).
+- **An `icon`, `apple-touch-icon` or `manifest` link of a page's `head` is written.** 1.4 dropped it, though [sites.md](sites.md) said a site's favicon belongs there. A head that names one, as a path of the site, now replaces `index.html`'s links of the same `rel` in that document. An app whose `head` carried such a link all along gets it honoured: check that it is the one you want. [The page head](pages-and-routing.md#the-page-head).
+- **A fenced block of Markdown with a `key=value` in its info string** - ` ```tsx fw=react ` - carries it on its `<pre>`, `data-fw="react"`. The html of such an entry of [`content.ts`](content.md#code) changes by that attribute; a fence with a language and a title alone is written as before.
+- **The access log names `/metrics`, `/healthz`, `/readyz`, `/_vitals` and `/ws` by their own names.** In an app with a parameter at the root - `pages/[slug].tsx` - 1.4 wrote them as `path=/[slug]`, the page that would have matched. A query that counted that page by `path` loses the monitor's requests from its count, which is the count it wanted.
+- **A compose file is YAML first.** The templates and `site/deploy` now write every `${VAR:?message}` inside double quotes: unquoted, a message with `: ` in it is a mapping inside a value and `docker compose` refuses the file. A compose file made from an older template parses as it did - its messages have no colon - but quote the line before you edit the message. [Deploy](deploy.md).
+
+What is new, each where it is documented:
+
+- [`borgo check`](testing.md#the-whole-site-borgo-check): `--ignore <path>` for an address the reverse proxy answers and the app does not, such as a counter at `/_u/`; `--site <id>`, `--host <name>` and `--all-sites` for the sites of one process, without `BORGO_SITE` and a restart.
+- [`content.ts`](content.md): a collection of one `file`; `split`, one file as an entry per heading; `site`, a collection of one site of `sites.ts`, so that two sites may each have a `/docs/getting-started`; `externalLinks`, the `rel` and `target` of a link to another site; `code`, the html of a fenced block. A Windows checkout's `\r\n` never reaches an entry - it did not in 1.4 either, and a test now holds it there.
+- [`client.config.ts`](client-entries.md#one-module-for-the-islands-and-the-entries-shared): `shared`, the packages the islands and the entries of `client/` load as one module.
+- [`theme.ts`](theme.md#a-choice-kept-before-themets-and-other-tabs): `migrateFrom`, a choice an older toggle kept in `localStorage` carried into the cookie once, and `sync`, a choice repainting the visitor's other tabs.
+- [`llms.ts`](sitemaps-and-feeds.md#llmstxt): `title`, `summary` and `details` may be async functions, as `sections` could.
+
 ## 1.4
 
 A minor under the [stability policy](api-stability.md). What it adds is stable, and changes nothing for an app that does not use it; and what earlier minors shipped as provisional is stable from 1.4 on ([below](#everything-provisional-is-stable)). What an upgrade can notice is below: first what any app can see, then the files and exports borgo reads from 1.4 on, then what a deployment turns on, then the packages and commands it adds.
