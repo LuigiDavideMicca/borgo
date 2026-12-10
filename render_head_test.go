@@ -60,9 +60,10 @@ func TestAPageHeadTheRenderServiceWouldNotReadIsRefusedAtTheFront(t *testing.T) 
 			t.Fatalf("the refusal says %q", body)
 		}
 	}
-	// a long query is the same head
-	if code, _ := get("/page?q="+strings.Repeat("q", 20<<10), ""); code != http.StatusRequestHeaderFieldsTooLarge {
-		t.Fatalf("a 20 KiB query on a page: status %d, want 431", code)
+	// a long query is the same head, and since 1.4.1 an address past
+	// BORGO_MAX_URL is refused at the door before it is weighed as one: 414
+	if code, _ := get("/page?q="+strings.Repeat("q", 20<<10), ""); code != http.StatusRequestURITooLong {
+		t.Fatalf("a 20 KiB query on a page: status %d, want 414", code)
 	}
 	if renders.Load() != 1 {
 		t.Fatalf("the render service was asked %d times, want only the first", renders.Load())
