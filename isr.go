@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -79,6 +80,12 @@ type isrPolicy struct {
 	// the route the policy is of, as the table names it: what a note of the
 	// cache is said once per, and names
 	pattern string
+	// the names of the query the page reads, when it says (cacheQuery): the
+	// copy is keyed on those and rendered with those, and every other
+	// parameter a client appends is neither. Undeclared, the query as sent
+	// is the key, as it always was
+	queryDeclared bool
+	query         []string
 }
 
 type policyEntry struct {
@@ -103,6 +110,7 @@ func parsePolicyTable(raw []byte) (boot string, entries []policyEntry, err error
 			Languages []string        `json:"languages"`
 			AnyHost   bool            `json:"anyHost"`
 			Theme     string          `json:"theme"`
+			Query     *[]string       `json:"query"`
 		} `json:"routes"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
@@ -132,6 +140,10 @@ func parsePolicyTable(raw []byte) (boot string, entries []policyEntry, err error
 			}
 			e.policy.languages = policyLanguages(r.Languages)
 			e.policy.anyHost = r.AnyHost
+			if r.Query != nil {
+				e.policy.queryDeclared = true
+				e.policy.query = append([]string(nil), (*r.Query)...)
+			}
 			if isTheme(r.Theme) {
 				e.policy.theme = r.Theme
 			}
@@ -623,6 +635,74 @@ type pageCache struct {
 	pages  map[string]*list.Element
 	byTag  map[string]map[string]bool
 	onDrop func(key string)
+	// the bytes of every copy kept, and the most there may be; 0 for no limit
+	bytes  int64
+	budget int64
+	// how many copies each page keeps of its queries, by the key without one
+	queries map[string]int
+}
+
+// maxQueryCopies is how many copies one page keeps of its queries, when it
+// does not say which names it reads: enough for the pages of a list, and not
+// a number a client can fill the cache with. The copy longest unread goes
+// when a new one arrives; the page's own copy is not one of them.
+const maxQueryCopies = 16
+
+// defaultCacheBytes is BORGO_CACHE_BYTES's default: what the copies in
+// memory may hold between them. The cache counted copies, 512 of them, and
+// a copy may be 8 MiB.
+const defaultCacheBytes = 64 << 20
+
+// processCacheBytes is BORGO_CACHE_BYTES as Serve read it: 0 while unread,
+// negative for no limit
+var processCacheBytes atomic.Int64
+
+// envCacheBytes reads BORGO_CACHE_BYTES: 0 is no limit
+func envCacheBytes() (int64, error) {
+	v := os.Getenv("BORGO_CACHE_BYTES")
+	if v == "" {
+		return defaultCacheBytes, nil
+	}
+	bad := fmt.Errorf(`borgo: BORGO_CACHE_BYTES: invalid value %q (want a whole number of bytes; 0 means no limit; unset uses %d)`, v, defaultCacheBytes)
+	if strings.Trim(v, "0123456789") != "" {
+		return 0, bad
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil {
+		return 0, bad
+	}
+	return n, nil
+}
+
+func setCacheBytes(limit int64) {
+	if limit == 0 {
+		limit = -1
+	}
+	processCacheBytes.Store(limit)
+}
+
+func cacheBudget() int64 {
+	switch n := processCacheBytes.Load(); {
+	case n < 0:
+		return 0
+	case n == 0:
+		return defaultCacheBytes
+	default:
+		return n
+	}
+}
+
+// what a copy weighs in the budget
+func (e *cachedPage) weight() int64 { return int64(len(e.body) + len(e.gz)) }
+
+// the key of the page a copy is a query of, and whether it is one
+func queryBase(key string) (string, bool) {
+	host, p, ok := strings.Cut(key, keyHostSep)
+	if !ok {
+		return key, false
+	}
+	p, _, query := strings.Cut(p, "?")
+	return host + keyHostSep + p, query
 }
 
 type cacheItem struct {
@@ -631,7 +711,7 @@ type cacheItem struct {
 }
 
 func newPageCache(onDrop func(string)) *pageCache {
-	return &pageCache{order: list.New(), pages: map[string]*list.Element{}, byTag: map[string]map[string]bool{}, onDrop: onDrop}
+	return &pageCache{order: list.New(), pages: map[string]*list.Element{}, byTag: map[string]map[string]bool{}, onDrop: onDrop, budget: cacheBudget(), queries: map[string]int{}}
 }
 
 func (c *pageCache) get(key string) *cachedPage {
@@ -650,10 +730,51 @@ func fresh(entry *cachedPage, policy *isrPolicy, now time.Time) bool {
 	return now.Sub(entry.storedAt) < time.Duration(policy.seconds*float64(time.Second))
 }
 
+// oldestQuery is the copy of a query longest unread: of one page when base is
+// given, of any otherwise. "" for none
+func (c *pageCache) oldestQuery(base string) string {
+	for el := c.order.Front(); el != nil; el = el.Next() {
+		key := el.Value.(*cacheItem).key
+		if of, query := queryBase(key); query && (base == "" || of == base) {
+			return key
+		}
+	}
+	return ""
+}
+
+// evictOne drops the copy that matters least: a query's before a page's,
+// each by how long it went unread. The copy just stored is the last resort
+func (c *pageCache) evictOne() {
+	if len(c.queries) > 0 {
+		if key := c.oldestQuery(""); key != "" {
+			c.remove(key, true)
+			return
+		}
+	}
+	c.remove(c.order.Front().Value.(*cacheItem).key, true)
+}
+
 func (c *pageCache) store(key string, entry *cachedPage) {
 	if el := c.pages[key]; el != nil {
 		c.remove(key, false)
 	}
+	// a copy the whole budget could not hold is not kept: it would take every other with it
+	if c.budget > 0 && entry.weight() > c.budget {
+		return
+	}
+	base, query := queryBase(key)
+	if query {
+		// a page's queries are few: the one longest unread makes room for this one
+		for c.queries[base] >= maxQueryCopies {
+			oldest := c.oldestQuery(base)
+			if oldest == "" {
+				break
+			}
+			c.remove(oldest, true)
+		}
+		c.queries[base]++
+	}
+	c.bytes += entry.weight()
 	el := c.order.PushBack(&cacheItem{key: key, entry: entry})
 	c.pages[key] = el
 	for _, tag := range entry.tags {
@@ -664,9 +785,8 @@ func (c *pageCache) store(key string, entry *cachedPage) {
 		}
 		keys[key] = true
 	}
-	for c.order.Len() > maxCachedPages {
-		oldest := c.order.Front().Value.(*cacheItem).key
-		c.remove(oldest, true)
+	for c.order.Len() > maxCachedPages || (c.budget > 0 && c.bytes > c.budget && c.order.Len() > 1) {
+		c.evictOne()
 	}
 }
 
@@ -678,6 +798,12 @@ func (c *pageCache) remove(key string, notify bool) {
 	entry := el.Value.(*cacheItem).entry
 	c.order.Remove(el)
 	delete(c.pages, key)
+	c.bytes -= entry.weight()
+	if base, query := queryBase(key); query {
+		if c.queries[base]--; c.queries[base] <= 0 {
+			delete(c.queries, base)
+		}
+	}
 	for _, tag := range entry.tags {
 		if keys := c.byTag[tag]; keys != nil {
 			delete(keys, key)
@@ -778,6 +904,35 @@ func keyLanguage(key string) string {
 // cacheKey is the identity of a shared copy: scheme, host, path, query; the
 // path and query alone for an answer no host changes.
 func cacheKey(r *http.Request, anyHost bool) string {
+	return cacheKeyWith(r, anyHost, r.URL.RawQuery)
+}
+
+// keyQuery is the query a copy is keyed on and rendered with: as sent, for a
+// page that declares nothing; for one that names what it reads (cacheQuery),
+// the pairs of those names alone - in the order the page named them, each
+// pair as the client wrote it - and nothing of any other parameter. A name is
+// matched as written: "Page" and "%70age" are not "page", and are dropped.
+func keyQuery(raw string, policy *isrPolicy) string {
+	if policy == nil || !policy.queryDeclared || raw == "" {
+		return raw
+	}
+	if len(policy.query) == 0 {
+		return ""
+	}
+	var kept []string
+	pairs := strings.Split(raw, "&")
+	for _, name := range policy.query {
+		for _, pair := range pairs {
+			if key, _, _ := strings.Cut(pair, "="); key == name {
+				kept = append(kept, pair)
+			}
+		}
+	}
+	return strings.Join(kept, "&")
+}
+
+// cacheKeyWith is cacheKey with the query given, which is keyQuery's
+func cacheKeyWith(r *http.Request, anyHost bool, query string) string {
 	// the scheme too: a page that builds its public url from it rendered once
 	// for http and was served to https visitors (found by hunt 3)
 	scheme := requestScheme(r)
@@ -792,8 +947,8 @@ func cacheKey(r *http.Request, anyHost bool) string {
 		// isr_front.go), so nothing of the Host that asked first is in it
 		key = siteTagPrefix + id + keyHostSep + canonicalPath(r.URL.EscapedPath())
 	}
-	if r.URL.RawQuery != "" {
-		key += "?" + r.URL.RawQuery
+	if query != "" {
+		key += "?" + query
 	}
 	return key
 }
@@ -1124,7 +1279,7 @@ func (i *isr) handle(w http.ResponseWriter, r *http.Request, policy *isrPolicy) 
 	// copy is painted from its first byte, so each theme is a copy of its own.
 	// The two compose: at most three copies per language of the page
 	theme := pageTheme(r, policy)
-	key := themeKey(languageKey(cacheKey(r, policy.anyHost), language), theme)
+	key := themeKey(languageKey(cacheKeyWith(r, policy.anyHost, keyQuery(r.URL.RawQuery, policy)), language), theme)
 	sayLanguage(w.Header(), language, languageVariesOnCookie(r))
 	if policy.theme != "" {
 		// every copy of a themed page, the default's too: which one a cache
@@ -1193,6 +1348,13 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 	meta := &flightMeta{tags: policy.tags, done: make(chan struct{})}
 	i.inflight[key] = meta
 	anon := anonymised(r)
+	// rendered with the query the copy is keyed on, and no other: a parameter
+	// that is not in the key must not be able to change what everybody gets
+	if policy.queryDeclared {
+		u := *anon.URL
+		u.RawQuery = keyQuery(r.URL.RawQuery, policy)
+		anon.URL = &u
+	}
 	// the render is part of the trace of the request that asked for it: a
 	// trace of its own to carry, since the render may outlive that request
 	// and the hop it would write belongs to one goroutine

@@ -29,7 +29,10 @@
 import type { Theme } from "./theme";
 import { safeLang } from "./router";
 
-export type IsrPolicy = { seconds: number | "manual"; tags: string[]; languages?: string[] };
+export type IsrPolicy = { seconds: number | "manual"; tags: string[]; languages?: string[]; query?: string[] };
+
+// how many names of the query a page may say it reads
+const MAX_QUERY_NAMES = 32;
 
 // how many copies one address may hold; isr.go's maxPolicyLanguages
 const MAX_LANGUAGES = 64;
@@ -40,8 +43,9 @@ export function readIsrPolicy(module: {
   revalidate?: unknown;
   tags?: unknown;
   languages?: unknown;
+  cacheQuery?: unknown;
 }): IsrPolicy | string | null {
-  const { revalidate, tags, languages } = module;
+  const { revalidate, tags, languages, cacheQuery } = module;
   if (revalidate === undefined) return null;
   let seconds: number | "manual";
   if (revalidate === "manual") {
@@ -51,7 +55,7 @@ export function readIsrPolicy(module: {
   } else {
     return `revalidate must be a positive number of seconds or "manual", got ${JSON.stringify(revalidate)}`;
   }
-  let spoken: { languages?: string[] } = {};
+  let spoken: { languages?: string[]; query?: string[] } = {};
   if (languages !== undefined) {
     if (
       !Array.isArray(languages) ||
@@ -64,6 +68,21 @@ export function readIsrPolicy(module: {
       return `languages must be an array of 1 to ${MAX_LANGUAGES} language tags such as "en" or "pt-BR", got ${JSON.stringify(languages)}`;
     }
     spoken = { languages: [...new Set(languages.map((tag: string) => tag.toLowerCase()))] };
+  }
+  // cacheQuery: the names of the query the page reads. The front keys the
+  // copy on those and renders it with those; a parameter the page did not
+  // name is in neither. A name is a parameter's as written, so one that
+  // would need encoding - or could end a pair - is none
+  if (cacheQuery !== undefined) {
+    if (
+      !Array.isArray(cacheQuery) ||
+      cacheQuery.length > MAX_QUERY_NAMES ||
+      cacheQuery.some((name) => typeof name !== "string" || !/^[A-Za-z0-9_.~\[\]-]{1,64}$/.test(name)) ||
+      new Set(cacheQuery).size !== cacheQuery.length
+    ) {
+      return `cacheQuery must be an array of at most ${MAX_QUERY_NAMES} different query names such as "page" - letters, digits, _ . ~ - and [], or [] for a page that reads none - got ${JSON.stringify(cacheQuery)}`;
+    }
+    spoken = { ...spoken, query: [...(cacheQuery as string[])] } as typeof spoken;
   }
   if (tags === undefined) return { seconds, tags: [], ...spoken };
   if (!Array.isArray(tags) || tags.some((t) => typeof t !== "string" || t.trim() === "")) {
@@ -83,7 +102,7 @@ export const normalizeTag = (tag: string): string => tag.trim().normalize("NFC")
 
 // a page as this file needs to see it: its url pattern and the module it
 // was imported from
-type RouteLike = { pattern: string; module: { revalidate?: unknown; tags?: unknown; languages?: unknown }; anyHost?: boolean };
+type RouteLike = { pattern: string; module: { revalidate?: unknown; tags?: unknown; languages?: unknown; cacheQuery?: unknown }; anyHost?: boolean };
 
 // what the render service declares to the go front, which owns the page
 // cache in the new topology: every route's policy, read once. an invalid
@@ -93,7 +112,7 @@ type RouteLike = { pattern: string; module: { revalidate?: unknown; tags?: unkno
 // theme: in an app with theme.ts, the theme a copy without a borgo_theme
 // cookie is painted in. The front keeps one copy of the page per theme its
 // visitors chose, and the default's under the page's own key
-export type IsrPolicyEntry = { pattern: string; seconds: number | "manual" | null; tags: string[]; languages?: string[]; anyHost?: true; theme?: Theme };
+export type IsrPolicyEntry = { pattern: string; seconds: number | "manual" | null; tags: string[]; languages?: string[]; anyHost?: true; theme?: Theme; query?: string[] };
 
 // The table with theme.ts's default on every cacheable page: a page is
 // painted in the theme of its visitor, so its copies are too. Not on what
@@ -140,6 +159,7 @@ export function isrPolicyTable(
       seconds: read.seconds,
       tags: read.tags,
       ...(read.languages ? { languages: read.languages } : {}),
+      ...(read.query ? { query: read.query } : {}),
       ...(route.anyHost ? { anyHost: true as const } : {}),
     };
   });

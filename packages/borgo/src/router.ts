@@ -218,6 +218,11 @@ export type PageModule = {
   // kept per tag, a visitor is served the one their browser asks for, and
   // each is rendered with Accept-Language set to its one tag
   languages?: string[];
+  // isr: the names of the query the page reads. The shared copy is keyed on
+  // those and rendered with those alone; any other parameter a client
+  // appends is ignored. [] for a page that reads none. Absent, the query as
+  // sent is the key, and the page keeps a few copies of its queries
+  cacheQuery?: string[];
   // in an app with i18n.ts: the namespaces of messages/<lang>.json the
   // browser is sent for this page, all of them when absent
   messages?: string[];

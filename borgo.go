@@ -628,6 +628,11 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 		return err
 	}
 	setMaxRenders(renders)
+	cacheBytes, err := envCacheBytes()
+	if err != nil {
+		return err
+	}
+	setCacheBytes(cacheBytes)
 	guard, err := guardFromEnv()
 	if err != nil {
 		return err
@@ -752,6 +757,11 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 		return err
 	}
 	setMaxRenders(renders)
+	cacheBytes, err := envCacheBytes()
+	if err != nil {
+		return err
+	}
+	setCacheBytes(cacheBytes)
 	guard, err := guardFromEnv()
 	if err != nil {
 		return err
