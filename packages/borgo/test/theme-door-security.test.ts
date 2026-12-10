@@ -158,7 +158,7 @@ describe("who may post to /_theme, and what", () => {
       { origin: "https://www.example.com:8443" },
       { origin: "https://www.example.com.evil.example" },
       { "sec-fetch-site": "cross-site", origin: "https://www.example.com" },
-    ]) {
+    ] as Array<Record<string, string>>) {
       expect([headers, await status(headers)]).toEqual([headers, [403, null]]);
     }
     // the site's own page, said either way, and a form posted by a browser that says nothing
