@@ -74,7 +74,10 @@ const NOT: Array<{ title: string; say: string }> = [
 ];
 
 export async function loader({ api }: LoaderContext) {
-  const [{ bench }, status] = await Promise.all([import("@/bench.gen"), api("GET /api/status")]);
+  const status = await api("GET /api/status");
+  // the newest campaign of bench/results, as content.ts's schema cut it down
+  const bench = content.getCollection("bench")[0]?.data;
+  if (!bench) throw new Error("no benchmark run in bench/results");
   const page = bench.scenarios.find((s) => s.id === "ssr-page");
   const rows = (page?.rows ?? []).map((r) => ({ app: r.app, label: r.label, median: r.median }));
   return {

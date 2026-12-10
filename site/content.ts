@@ -1,11 +1,12 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { defineContent, type CollectionsOf } from "borgo-framework";
+import { benchRun } from "@/lib/bench";
 import { GROUPED_LAST } from "@/lib/docs";
 
 // What this site is written from, as collections the build renders, links,
-// colours and checks: the framework's docs, its changelog, and the two blocks
-// of code the home page shows. The folders are the repository's own, which is
+// colours and checks: the framework's docs, its changelog, the two blocks of
+// code the home page shows, and the benchmark runs. The folders are the repository's own, which is
 // why the image is built from its root.
 const REPO = "https://github.com/LuigiDavideMicca/borgo";
 const root = import.meta.dir;
@@ -59,6 +60,16 @@ export const content = defineContent({
     },
     snippets: {
       dir: "content/snippets",
+    },
+    // the benchmark campaigns, one entry per run-*.json, each cut down by its
+    // schema (lib/bench.ts) to the figures the pages draw; newest first. The
+    // folders below the results are spikes and comparisons, not campaigns
+    bench: {
+      dir: "../bench/results",
+      kind: "data",
+      exclude: ["*/**"],
+      schema: benchRun,
+      sort: (a, b) => (a.slug < b.slug ? 1 : -1),
     },
   },
 });

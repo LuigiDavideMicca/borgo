@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/LuigiDavideMicca/borgo"
@@ -49,8 +50,15 @@ type Welcome struct {
 	Door int `json:"door"`
 }
 
+// One visitor fills the form a few times; a script filling it hundreds of
+// times a minute is answered 429 before the body is read.
+var greetLimit = borgo.Limit(20, time.Minute, nil)
+
 //borgo:route POST /api/greet
 func Greet(w http.ResponseWriter, r *http.Request) {
+	if !within(greetLimit, w, r) {
+		return
+	}
 	a, err := borgo.BindValid[Arrival](r)
 	if err != nil {
 		borgo.BindError(w, err)
@@ -72,4 +80,13 @@ func itoa(n int) string {
 		return string(rune('0'+n/10)) + string(rune('0'+n%10))
 	}
 	return string(rune('0' + n))
+}
+
+// within reports whether r is inside limit, a borgo.Limit, and when it is
+// not has already answered 429. The limit is applied inside the handler, not
+// around it, so that borgogen still reads the route's types from its body.
+func within(limit func(http.HandlerFunc) http.HandlerFunc, w http.ResponseWriter, r *http.Request) bool {
+	ok := false
+	limit(func(http.ResponseWriter, *http.Request) { ok = true })(w, r)
+	return ok
 }

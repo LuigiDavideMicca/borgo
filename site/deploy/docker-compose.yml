@@ -1,9 +1,13 @@
 # borgo.luigimicca.com on the machine it shares with piazza: one container
 # with no port of its own on the host. piazza's caddy already holds 80 and
-# 443 there, and reaches this one by name over the network they share; the
-# block it needs is in Caddyfile.snippet, beside this file.
+# 443 there, and reaches this one by name over the "sites" network, which has
+# nothing of piazza on it; the block it needs is in Caddyfile.snippet, beside
+# this file.
 #
 #   docker compose pull && docker compose up -d
+#
+# On the server a timer (borgo-site-update.timer) runs the same every five
+# minutes, so a push to main is live a few minutes after its image is.
 #
 # One secret, in the .env beside this file and never in it:
 #
@@ -13,12 +17,36 @@ services:
     image: ghcr.io/luigidavidemicca/borgo-site:latest
     container_name: borgo-site
     restart: unless-stopped
-    networks: [front]
+    # a log that cannot fill the disk piazza's database lives on
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+    networks: [sites]
+    # nothing in the container is written but /tmp: the app, its build and
+    # its node_modules are the image's. No capability, no way to gain one,
+    # and a bounded number of processes
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
     environment:
+      SESSION_SECURE: "1"
+      # the page cache's copies on disk go to the tmpfs, the one place the
+      # read-only container may write: kept across requests, not restarts
+      BORGO_CACHE_DIR: /tmp/borgo-cache
       # the site's address: what the canonical links, the sitemap, the feed,
       # the social cards and llms.txt are written under. The image does not
       # know it, and refuses to start without it
       BORGO_ORIGIN: https://borgo.luigimicca.com
+      # the caddy in front, as the "sites" network addresses it: its
+      # X-Forwarded-For is believed, so the per-client limits (borgo.Limit on
+      # /api/greet and /api/pulse, the 200 streams of one client) count each
+      # visitor, not caddy. The network holds caddy, the sites and umami only
+      BORGO_TRUSTED_PROXIES: 172.19.0.0/16
+      # the strip under the hero is one event stream per open tab: 500 at
+      # once is far more than the site has readers, and a bound on memory
+      BORGO_MAX_STREAMS: "500"
       # /metrics, and in it the Web Vitals measured in visitors' browsers
       # (LCP, INP, CLS, FCP, TTFB by route and device): /privacy says what a
       # report holds. /metrics answers the token and nobody else, and the
@@ -33,11 +61,15 @@ services:
       timeout: 5s
       retries: 5
       start_period: 15s
-    # a site of pages and one small form: it should never need more
+    # a site of pages and one small form: it should never need more. Killed
+    # at its limit, never swapping the memory piazza shares
     mem_limit: 384m
+    memswap_limit: 384m
+    # half a core at most: a spike here never takes the CPU from piazza
+    cpus: 0.5
 
 networks:
-  front:
+  sites:
     external: true
-    # the network piazza's compose project made
-    name: piazza_default
+    # shared with the caddy in front, and with nothing of piazza
+    name: sites

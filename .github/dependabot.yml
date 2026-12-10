@@ -24,3 +24,27 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+  # the site (site/): its packages, its Go module and the base images of its
+  # Dockerfile, which are pinned by digest. Its workflow's actions are the
+  # repository's, under github-actions above
+  - package-ecosystem: bun
+    directory: /site
+    schedule:
+      interval: weekly
+    groups:
+      site-bun:
+        patterns: ["*"]
+  - package-ecosystem: gomod
+    directory: /site
+    schedule:
+      interval: weekly
+    groups:
+      site-go:
+        patterns: ["*"]
+  - package-ecosystem: docker
+    directory: /site
+    schedule:
+      interval: weekly
+    groups:
+      site-docker:
+        patterns: ["*"]

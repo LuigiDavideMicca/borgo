@@ -1,5 +1,5 @@
 import type { HeadContext } from "borgo-framework";
-import { href } from "borgo-framework";
+import { content, href } from "borgo-framework";
 import { REPO, seo } from "@/lib/site";
 
 const WORDS = "borgo measured beside Next.js, Astro, Hono, Elysia, Express, Fastify and plain Go: five scenarios, the biases stated first, and the rows borgo does not win.";
@@ -9,9 +9,11 @@ export const hydrate = false;
 // the same for every reader until the next deploy: rendered once and shared, an hour at a time
 export const revalidate = 3600;
 
-export async function loader() {
-  const { bench } = await import("@/bench.gen");
-  return { bench };
+export function loader() {
+  // the newest campaign of bench/results, as content.ts's schema cut it down
+  const [run] = content.getCollection("bench");
+  if (!run) throw new Error("no benchmark run in bench/results");
+  return { bench: { file: `${run.slug}.json`, ...run.data } };
 }
 
 type Props = Exclude<Awaited<ReturnType<typeof loader>>, Response>;

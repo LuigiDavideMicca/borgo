@@ -10,5 +10,7 @@
 **/*.db
 bench/.tools
 bench/results/spikes/**/*.json
-**/.env
-site/bench.gen.ts
+# secrets never enter a build context: env files, keys, registry tokens
+**/.env*
+**/*.pem
+**/.npmrc

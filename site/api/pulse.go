@@ -39,8 +39,16 @@ func GetStatus(w http.ResponseWriter, r *http.Request) {
 	borgo.JSON(w, http.StatusOK, Status{Borgo: borgo.Version, Go: runtime.Version(), Beat: beat()})
 }
 
+// A tab opens the stream once per page; a client opening it more than thirty
+// times a minute is answered 429. BORGO_MAX_STREAMS and borgo's per-client
+// bound (BORGO_MAX_CONNECTIONS_PER_CLIENT) cap how many stay open.
+var pulseLimit = borgo.Limit(30, time.Minute, nil)
+
 //borgo:route GET /api/pulse
 func Pulse(w http.ResponseWriter, r *http.Request) {
+	if !within(pulseLimit, w, r) {
+		return
+	}
 	pulse.ServeHTTP(w, r)
 }
 

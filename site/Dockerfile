@@ -10,8 +10,10 @@
 #
 # The image does not know its address: BORGO_ORIGIN is set where it runs
 # (deploy/docker-compose.yml), and the start is refused without it.
-FROM golang:1.27 AS build
-COPY --from=oven/bun:1.4 /usr/local/bin/bun /usr/local/bin/bun
+# the base images are pinned by digest, the tag beside it for the reader:
+# a tag moves, a digest does not, and Dependabot proposes the next one
+FROM golang:1.27@sha256:a9a48511c94092783cd3f8021dc1588e1a8c38c7a1a1365dc14014785c9da7bc AS build
+COPY --from=oven/bun:1.4@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 /usr/local/bin/bun /usr/local/bin/bun
 WORKDIR /repo/site
 
 COPY site/package.json site/bun.lock* ./
@@ -44,7 +46,7 @@ RUN mkdir /out \
  && rm -rf /out/.borgo/cache \
  && cd /out && bun install --production --frozen-lockfile
 
-FROM oven/bun:1.4-slim
+FROM oven/bun:1.4-slim@sha256:b780593f3e10918cbdaec3d5a08d52224b9198069a65eb47812085c2ec007643
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="borgo-site" \
       org.opencontainers.image.description="The site of borgo, a borgo app" \
@@ -60,6 +62,10 @@ ENV BUN_CONFIG_MAX_HTTP_REQUESTS=16384
 USER bun
 COPY --from=build --chown=bun:bun /out /app
 EXPOSE 3000
+# ready when both processes answer: the same probe the compose file runs,
+# so a plain docker run reports healthy too
+HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \
+  CMD ["bun", "-e", "fetch('http://127.0.0.1:3000/readyz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
 # borgo start supervises both processes: it renders, and the go binary it
 # spawns answers the port exposed above
 CMD ["bun", "run", "start"]
