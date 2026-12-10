@@ -76,6 +76,9 @@ type isrPolicy struct {
 	// in: one copy is kept for each theme visitors chose, the default's under
 	// the plain key. Empty: the page does not depend on the theme
 	theme string
+	// the route the policy is of, as the table names it: what a note of the
+	// cache is said once per, and names
+	pattern string
 }
 
 type policyEntry struct {
@@ -121,6 +124,7 @@ func parsePolicyTable(raw []byte) (boot string, entries []policyEntry, err error
 			}
 		}
 		if e.policy != nil {
+			e.policy.pattern = r.Pattern
 			for _, t := range r.Tags {
 				if t = normalizeTag(t); t != "" {
 					e.policy.tags = append(e.policy.tags, t)
@@ -825,9 +829,14 @@ func keyPath(key string) string {
 	return key
 }
 
-// keyLabel renders a key for a human: "https://app.example/news?page=2".
+// keyLabel renders a key for a human, and for a log: "https://app.example/news".
+// Never its query - a token in one is not something to keep in a log, and a
+// query is as long as a client likes - and its path as logText leaves it.
 func keyLabel(key string) string {
 	if host, p, ok := strings.Cut(key, keyHostSep); ok {
+		p, _, _ = strings.Cut(p, "?")
+		p = logText(p, logPathMax)
+		host = logText(host, 300)
 		host, theme, _ := strings.Cut(host, keyThemeSep)
 		host, language, _ := strings.Cut(host, keyLangSep)
 		var said []string
@@ -842,6 +851,35 @@ func keyLabel(key string) string {
 		return host + p
 	}
 	return key
+}
+
+// noteScope is what a note of the cache is said once per: the route, and the
+// host or site half of the key with its language and theme. Not the key: the
+// key carries the path and the query, and a note per key was a line per
+// address a client could spell - 80 kB each on the sites that found it.
+func noteScope(key string, policy *isrPolicy) string {
+	host, p, _ := strings.Cut(key, keyHostSep)
+	if policy != nil && policy.pattern != "" {
+		return host + keyHostSep + policy.pattern
+	}
+	p, _, _ = strings.Cut(p, "?")
+	return host + keyHostSep + p
+}
+
+// noteLabel names the route a note is about, and the address that caused it
+// this time when the route has parameters: "https://app.example/posts/:slug
+// (asked as /posts/hello)".
+func noteLabel(key string, policy *isrPolicy) string {
+	label := keyLabel(key)
+	if policy == nil || policy.pattern == "" {
+		return label
+	}
+	host, p, _ := strings.Cut(key, keyHostSep)
+	p, _, _ = strings.Cut(p, "?")
+	if p == policy.pattern {
+		return label
+	}
+	return keyLabel(host+keyHostSep+policy.pattern) + " (asked as " + logText(p, logPathMax) + ")"
 }
 
 // revalidatePath is a Revalidate argument in the spelling keys are stored
@@ -1224,7 +1262,7 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 		if err != nil {
 			meta.err = err
 			if background {
-				i.note("regen:"+key, keyLabel(key)+": regeneration failed, serving the last good copy ("+err.Error()+")")
+				i.note("regen:"+noteScope(key, policy), noteLabel(key, policy)+": regeneration failed, serving the last good copy ("+logText(err.Error(), 300)+")")
 				return
 			}
 			// a cold page whose shared render failed: without a memory of it
@@ -1242,7 +1280,7 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 			return
 		}
 		if reason := unstorable(status, header, html); reason != "" {
-			i.note("store:"+key, keyLabel(key)+": declares revalidate but "+reason+" - served fresh, never cached")
+			i.note("store:"+noteScope(key, policy), noteLabel(key, policy)+": declares revalidate but "+reason+" - served fresh, never cached")
 			meta.err = errUnstorable
 			// a doomed refusal marks nothing: the data changed under it
 			if meta.doomed {

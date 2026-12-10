@@ -618,6 +618,11 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 	if err != nil {
 		return err
 	}
+	maxAddress, err := envMaxURL()
+	if err != nil {
+		return err
+	}
+	setMaxURL(maxAddress)
 	guard, err := guardFromEnv()
 	if err != nil {
 		return err
@@ -732,6 +737,11 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	if err != nil {
 		return err
 	}
+	maxAddress, err := envMaxURL()
+	if err != nil {
+		return err
+	}
+	setMaxURL(maxAddress)
 	guard, err := guardFromEnv()
 	if err != nil {
 		return err
@@ -1248,6 +1258,9 @@ func apiOnlyHandler(security *securityConfig, maxBody int64, app *appMiddleware,
 			r = withExportLanguage(r, rules)
 		}
 		dropStatedNames(r)
+		if refuseLongURL(w, r, maxURL(0)) {
+			return
+		}
 		switch cleaned := path.Clean(r.URL.Path); {
 		case cleaned == "/healthz" || cleaned == "/readyz":
 			setKind(r, kindMonitor)

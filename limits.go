@@ -1,0 +1,144 @@
+package borgo
+
+import (
+	"fmt"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// What a stranger can make the process write, hold and do, bounded: the
+// length of an address, what a log line may carry of a request, how often a
+// thing that every request can cause is said. Each bound here was found by
+// asking the live 1.4 sites for what no page of theirs has.
+
+// defaultMaxURL is the longest request target - the path and the query, as
+// sent - the public port reads, in bytes: BORGO_MAX_URL's default. No page
+// of an app has an address near it; the render service refuses a request
+// whose whole head is over 16 KiB, so an address past half of that was never
+// going to be rendered - only logged, keyed and carried across the hop first.
+const defaultMaxURL = 8 << 10
+
+// processMaxURL is BORGO_MAX_URL as Serve read it: 0 while unread (the
+// default applies), negative for no limit.
+var processMaxURL atomic.Int64
+
+// envMaxURL reads BORGO_MAX_URL in bytes: 0 is no limit, a fraction or a
+// sign is refused rather than floored.
+func envMaxURL() (int, error) {
+	v := os.Getenv("BORGO_MAX_URL")
+	if v == "" {
+		return defaultMaxURL, nil
+	}
+	bad := fmt.Errorf(`borgo: BORGO_MAX_URL: invalid value %q (want a whole number of bytes; 0 means no limit; unset uses %d)`, v, defaultMaxURL)
+	if strings.Trim(v, "0123456789") != "" {
+		return 0, bad
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return 0, bad
+	}
+	return n, nil
+}
+
+// setMaxURL records what Serve read, for the doors that are not handed it
+func setMaxURL(limit int) {
+	if limit == 0 {
+		limit = -1
+	}
+	processMaxURL.Store(int64(limit))
+}
+
+// maxURL is the limit a door applies: its own when it was given one, the
+// process's, or the default. 0 for none.
+func maxURL(own int) int {
+	if own == 0 {
+		own = int(processMaxURL.Load())
+	}
+	switch {
+	case own < 0:
+		return 0
+	case own == 0:
+		return defaultMaxURL
+	}
+	return own
+}
+
+// refuseLongURL answers 414 for a request target past the limit and says
+// whether it did. Before anything keys, logs or forwards the request: the
+// refusal repeats nothing of it.
+func refuseLongURL(w http.ResponseWriter, r *http.Request, limit int) bool {
+	if limit <= 0 {
+		return false
+	}
+	target := r.RequestURI
+	if target == "" {
+		target = r.URL.RequestURI()
+	}
+	if len(target) <= limit {
+		return false
+	}
+	h := w.Header()
+	h.Set("Content-Type", "text/plain; charset=utf-8")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusRequestURITooLong)
+	fmt.Fprintf(w, "the address is longer than %d bytes\n", limit)
+	return true
+}
+
+// logText is a piece of a request as a log line may carry it: no control
+// character - a %0A in a path was a line of the log a client wrote - and no
+// longer than a name is. What is cut is said, with an ellipsis.
+func logText(s string, max int) string {
+	cut := len(s) > max
+	if cut {
+		s = s[:max]
+	}
+	clean := strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || r == 0x2028 || r == 0x2029 || r == 0xFFFD {
+			return '?'
+		}
+		return r
+	}, s)
+	if cut {
+		return clean + "..."
+	}
+	return clean
+}
+
+// the most of a path a line carries
+const logPathMax = 160
+
+// sparseLog says a thing that every request can cause at most once in a
+// while: the first at once, then one line for the interval with how many it
+// stood for. A render service that is down was a line per page request.
+type sparseLog struct {
+	mu       sync.Mutex
+	every    time.Duration
+	last     time.Time
+	silenced int
+}
+
+// say calls write with the line, and with how many like it were not written
+// since the last one, or does nothing when one was said a moment ago
+func (s *sparseLog) say(line string, write func(string)) {
+	s.mu.Lock()
+	now := time.Now()
+	if !s.last.IsZero() && now.Sub(s.last) < s.every {
+		s.silenced++
+		s.mu.Unlock()
+		return
+	}
+	silenced := s.silenced
+	s.last, s.silenced = now, 0
+	s.mu.Unlock()
+	if silenced > 0 {
+		line += " (and " + strconv.Itoa(silenced) + " more like it since the last line)"
+	}
+	write(line)
+}

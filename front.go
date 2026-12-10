@@ -254,6 +254,9 @@ type frontOptions struct {
 	security *securityConfig
 	// bytes a public /api handler may read; 0 is no limit
 	maxBody int64
+	// bytes of a request target the door reads; 0 is the process's
+	// BORGO_MAX_URL, or its default, and a negative number no limit
+	maxURL int
 	// peers whose X-Forwarded-* are believed; nil believes nobody
 	trusted []*net.IPNet
 	// public/ as indexed at boot; nil forwards every file request
@@ -298,6 +301,8 @@ type frontOptions struct {
 // front is the public handler: the api and the files in-process, the rest
 // forwarded.
 type front struct {
+	// frontOptions.maxURL
+	maxURL int
 	// redirects.ts's hosts and trailing slash, as the build wrote them
 	site bootSite
 	api  http.Handler
@@ -371,6 +376,10 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// sending it is answered as if it had not, before any middleware or
 	// handler reads it (found by the verifier of phase 7)
 	dropStatedNames(r)
+	// an address no page has, before anything keys, logs or forwards it
+	if refuseLongURL(w, r, maxURL(f.maxURL)) {
+		return
+	}
 	if slashAlias(r) {
 		http.Error(w, "an encoded segment that steps up the path is refused", http.StatusBadRequest)
 		return
@@ -694,6 +703,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 	// the front the proxy answers for, set below: the spelling of a redirect
 	// a loader or middleware.ts returned is its route table's
 	var self *front
+	renderDown := &renderOutage{log: sparseLog{every: time.Second}}
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(renderer)
@@ -821,9 +831,9 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 		// and writes it in parts, which at 0 would sit in a buffer until it
 		// filled or ended
 		FlushInterval: -1,
-		ErrorHandler:  renderUnavailable,
+		ErrorHandler:  renderDown.unavailable,
 	}
-	f := &front{api: api, ws: opts.ws, devCh: opts.devCh, assets: opts.assets, isr: opts.isr, policies: policies, proxy: proxy, health: health, ready: readyz(probe.reachability), metrics: metricsEndpoint, dev: opts.dev, csrf: opts.csrf, trusted: opts.trusted, app: opts.app, cdn: opts.cdn, assetOrigin: opts.assetOrigin, ownCSP: opts.ownCSP, site: opts.site, images: opts.images}
+	f := &front{maxURL: opts.maxURL, api: api, ws: opts.ws, devCh: opts.devCh, assets: opts.assets, isr: opts.isr, policies: policies, proxy: proxy, health: health, ready: readyz(probe.reachability), metrics: metricsEndpoint, dev: opts.dev, csrf: opts.csrf, trusted: opts.trusted, app: opts.app, cdn: opts.cdn, assetOrigin: opts.assetOrigin, ownCSP: opts.ownCSP, site: opts.site, images: opts.images}
 	if opts.vitals != nil {
 		// a report is filed under the pattern of the page its path is, the
 		// label the counters of requests use, so the two series join on it:
@@ -910,6 +920,14 @@ func (c *copyBuffers) Put(b []byte) {
 	}
 }
 
+// renderOutage is a front's own word on a render service that does not
+// answer: one front, one line a second
+type renderOutage struct{ log sparseLog }
+
+func (o *renderOutage) unavailable(w http.ResponseWriter, r *http.Request, err error) {
+	renderUnavailable(w, r, err, &o.log)
+}
+
 // statusClientClosed is what a request whose client left before its answer
 // is recorded with, in the access log and the counters
 const statusClientClosed = 499
@@ -917,7 +935,7 @@ const statusClientClosed = 499
 // renderUnavailable answers for a render service that did not: the api is
 // still up, so the page says so and asks the browser to come back rather
 // than reading as an outage. A deadline reads as 504, anything else as 503.
-func renderUnavailable(w http.ResponseWriter, r *http.Request, err error) {
+func renderUnavailable(w http.ResponseWriter, r *http.Request, err error, said *sparseLog) {
 	// the visitor went away first - a closed tab, a crawler's own deadline,
 	// a connection the shutdown grace cut: nothing failed behind the front.
 	// That was logged as the render service not answering and counted a 503,
@@ -933,7 +951,11 @@ func renderUnavailable(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.As(err, &ne) && ne.Timeout() {
 		status = http.StatusGatewayTimeout
 	}
-	log.Printf("borgo: render service did not answer %s %s: %v", r.Method, r.URL.Path, err)
+	// once a moment, not once a request: while the render service is down
+	// every page request comes here, and a line each was the outage written
+	// into the log by whoever kept asking. The path as logText leaves it: a
+	// %0A in one was a line of the log a client wrote
+	said.say(fmt.Sprintf("borgo: render service did not answer %s %s: %s", logText(r.Method, 16), logText(r.URL.Path, logPathMax), logText(err.Error(), 300)), func(line string) { log.Print(line) })
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")
