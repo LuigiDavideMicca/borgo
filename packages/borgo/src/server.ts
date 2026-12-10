@@ -50,7 +50,7 @@ import { registerImageImports } from "./images-build";
 import { installContent } from "./content-runtime";
 import { detectedAddress, detectLanguage, i18nRuntime, pageLanguage, pagePayload, serverTranslator } from "./i18n-server";
 import { analyticsTag, compileSites, SITE_HEADER, SITE_TAG_PREFIX, sitePayload, type Site, type SiteEntry, type Sites } from "./sites";
-import { RENDER_ERRORED_HEADER, isrPolicyTable, themedPolicies } from "./isr";
+import { NOT_FOUND_SHARED_PATH, RENDER_ERRORED_HEADER, isrPolicyTable, notFoundPolicy, themedPolicies } from "./isr";
 import { THEME_PATH, themeFromCookie, type ThemeSettings } from "./theme";
 import { answerThemePost } from "./theme-server";
 import { overlayHtml } from "./overlay";
@@ -771,6 +771,10 @@ export async function serve({
     new Set(routes.map((r) => r.pattern)),
     themeSettings?.default ?? null,
   );
+  // pages/_404.tsx that exports revalidate: its answer is kept by the front,
+  // one copy per site, language and theme, for every address no route answers
+  const kept404 = notFoundPolicy(notFound?.module as never, themeSettings?.default ?? null, (line) => console.error(`  ${c.red(g.err)} ${line}`));
+  if (kept404) policyTable.push(kept404);
   // site:<id> is every shared answer's tag in an app with sites.ts: a page's
   // own of that shape would be dropped with a site it is not of
   const borrowed = sites ? policyTable.find((entry) => entry.tags.some((tag) => tag.startsWith(SITE_TAG_PREFIX))) : undefined;
@@ -830,6 +834,13 @@ export async function serve({
   const middlewareHeaders = new WeakMap<Request, Record<string, string>>();
 
   async function handle(req: Request, url: URL): Promise<Response> {
+    // the copy of the 404 page the front keeps, asked for under the name the
+    // two processes use for it: rendered for nobody, at no address of a
+    // visitor's. Past the internal key, which only the front holds; anybody
+    // else asking for the name was answered 404 at the front's door
+    if (render && notFound && url.pathname === NOT_FOUND_SHARED_PATH && req.headers.get(SHARED_RENDER_HEADER) === "1") {
+      return renderPage(req, notFound, {}, 404, undefined, [], true);
+    }
     // decoded form, so files with spaces or unicode resolve and traversal is
     // checked on what will be opened; on windows also ntfs alternate streams
     // (file.css::$DATA) and reserved characters, which alias a file under names

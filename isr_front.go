@@ -161,6 +161,8 @@ type pageRoute struct {
 	// the pattern ends in [...name] or [[...name]]
 	catchAll bool
 	policy   *isrPolicy // nil: not cacheable
+	// no route claims the path, and the app's 404 page asked to be kept: its policy
+	notFound *isrPolicy
 }
 
 // resolve reads the table once and matches the path once. The front asks
@@ -173,7 +175,7 @@ func (p *policySource) resolve(pathname string) pageRoute {
 	}
 	i, ok := t.match(pathname)
 	if !ok {
-		return pageRoute{loaded: true}
+		return pageRoute{loaded: true, notFound: t.notFound}
 	}
 	return pageRoute{loaded: true, found: true, pattern: t.entries[i].pattern, policy: t.entries[i].policy, catchAll: t.routes[i].rest != 0}
 }

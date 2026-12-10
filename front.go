@@ -659,7 +659,15 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 	// a page that declared itself shareable: answered from the cache when
 	// it can be; bypass means this visitor gets their own render, marked
 	if f.isr != nil {
-		if policy := sitePolicy(r, route.policy); route.found && policy != nil {
+		// an address no route answers, in an app whose 404 page asked to be
+		// kept: the visit of a document is answered with its copy. Not a
+		// post, and not the data of a client navigation, which is no document
+		asked := route.policy
+		kept404 := !route.found && route.notFound != nil && (r.Method == http.MethodGet || r.Method == http.MethodHead) && !r.URL.Query().Has("__borgo")
+		if kept404 {
+			asked = route.notFound
+		}
+		if policy := sitePolicy(r, asked); (route.found || kept404) && policy != nil {
 			// a session whose csrf cookie has ended with the browser
 			// session: a shared copy mints no token, and the page's next
 			// form post to /api would be refused. Its own render mints one,
@@ -682,7 +690,9 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 				// key - Bunny's default - would answer a visit with json
 				// A mirror (mirror_link.go) is such a cache, told by the same
 				// decision whether BORGO_CDN is on or not
-				if (f.cdn || fromMirror(r) != nil) && !r.URL.Query().Has("__borgo") {
+				// nor a kept 404: it is the answer to this address for this
+				// visitor, and a cache further out keys on the address
+				if (f.cdn || fromMirror(r) != nil) && !r.URL.Query().Has("__borgo") && !kept404 {
 					reaches := purgeReaches
 					if fromMirror(r) != nil {
 						reaches = func(tagged bool) bool { return mirrorPurgeReaches(f.cdn, tagged) }

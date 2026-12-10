@@ -86,7 +86,16 @@ type isrPolicy struct {
 	// is the key, as it always was
 	queryDeclared bool
 	query         []string
+	// the policy of the app's 404 page, which opted in (_404.tsx exports
+	// revalidate): one copy per site, language and theme, kept under the one
+	// name the two processes use for it and given to every address no route
+	// answers. Its status is 404, the only one a copy may have beside 200
+	notFound bool
 }
+
+// notFoundSharedPath is the name the shared copy of the 404 page is asked
+// for and kept under: one of the two processes' own, which no visitor can ask
+const notFoundSharedPath = "/__borgo/not-found"
 
 type policyEntry struct {
 	pattern string
@@ -111,6 +120,7 @@ func parsePolicyTable(raw []byte) (boot string, entries []policyEntry, err error
 			AnyHost   bool            `json:"anyHost"`
 			Theme     string          `json:"theme"`
 			Query     *[]string       `json:"query"`
+			NotFound  bool            `json:"notFound"`
 		} `json:"routes"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
@@ -147,6 +157,8 @@ func parsePolicyTable(raw []byte) (boot string, entries []policyEntry, err error
 			if isTheme(r.Theme) {
 				e.policy.theme = r.Theme
 			}
+			// said of the one name it is kept under, and of no page's
+			e.policy.notFound = r.NotFound && r.Pattern == notFoundSharedPath
 		}
 		entries = append(entries, e)
 	}
@@ -347,6 +359,8 @@ func matchLanguage(tag string, languages []string) string {
 // a last ":name+" takes one or more segments and ":name*" zero or more, and
 // the first pattern in the table's order that matches is the page.
 type routeTable struct {
+	// the policy of the app's 404 page, when it asked to be kept; nil otherwise
+	notFound *isrPolicy
 	// the boot stamp the table was read under
 	boot    string
 	entries []policyEntry
@@ -378,6 +392,15 @@ type routePattern struct {
 func compileRoutes(boot string, entries []policyEntry) *routeTable {
 	t := &routeTable{boot: boot, entries: entries, routes: make([]routePattern, len(entries)), bySegments: map[int][]int{}}
 	for i, e := range entries {
+		// the 404 page's policy is no route: it matches no address, and is
+		// what an address no route matches is answered under
+		if e.policy != nil && e.policy.notFound {
+			t.notFound = e.policy
+			continue
+		}
+		if e.pattern == notFoundSharedPath {
+			continue
+		}
 		segments := strings.Split(e.pattern, "/")
 		var rest byte
 		if last := segments[len(segments)-1]; len(last) > 2 && last[0] == ':' && (last[len(last)-1] == '+' || last[len(last)-1] == '*') {
@@ -904,6 +927,17 @@ func keyLanguage(key string) string {
 	return language
 }
 
+// atPath is the request as if it had asked for another path, with no query:
+// a copy of its own to change, the request left as it was
+func atPath(r *http.Request, path string) *http.Request {
+	at := new(http.Request)
+	*at = *r
+	u := *r.URL
+	u.Path, u.RawPath, u.RawQuery = path, "", ""
+	at.URL = &u
+	return at
+}
+
 // cacheKey is the identity of a shared copy: scheme, host, path, query; the
 // path and query alone for an answer no host changes.
 func cacheKey(r *http.Request, anyHost bool) string {
@@ -1282,7 +1316,13 @@ func (i *isr) handle(w http.ResponseWriter, r *http.Request, policy *isrPolicy) 
 	// copy is painted from its first byte, so each theme is a copy of its own.
 	// The two compose: at most three copies per language of the page
 	theme := pageTheme(r, policy)
-	key := themeKey(languageKey(cacheKeyWith(r, policy.anyHost, keyQuery(r.URL.RawQuery, policy)), language), theme)
+	keyed, query := r, keyQuery(r.URL.RawQuery, policy)
+	if policy.notFound {
+		// one copy for every address no page answers: the address asked is
+		// not in its key, and not in what it is rendered from
+		keyed, query = atPath(r, notFoundSharedPath), ""
+	}
+	key := themeKey(languageKey(cacheKeyWith(keyed, policy.anyHost, query), language), theme)
 	sayLanguage(w.Header(), language, languageVariesOnCookie(r))
 	if policy.theme != "" {
 		// every copy of a themed page, the default's too: which one a cache
@@ -1357,6 +1397,9 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 		u := *anon.URL
 		u.RawQuery = keyQuery(r.URL.RawQuery, policy)
 		anon.URL = &u
+	}
+	if policy.notFound {
+		anon = atPath(anon, notFoundSharedPath)
 	}
 	// the render is part of the trace of the request that asked for it: a
 	// trace of its own to carry, since the render may outlive that request
@@ -1444,7 +1487,12 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 			}
 			return
 		}
-		if reason := unstorable(status, header, html); reason != "" {
+		// the 404 page that asked to be kept answers 404, and is kept as one
+		storedAs := status
+		if policy.notFound && status == http.StatusNotFound {
+			storedAs = http.StatusOK
+		}
+		if reason := unstorable(storedAs, header, html); reason != "" {
 			i.note("store:"+noteScope(key, policy), noteLabel(key, policy)+": declares revalidate but "+reason+" - served fresh, never cached")
 			meta.err = errUnstorable
 			// a doomed refusal marks nothing: the data changed under it

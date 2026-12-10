@@ -777,6 +777,33 @@ export default function News({ page, sort }: { page: number; sort: string }) {
 
 Both go through the normal layout chain, and both may have loaders. In development an SSR error renders as a readable overlay instead of `_500`, and the client runtime surfaces uncaught errors and unhandled rejections in the browser. If `_500` itself throws, the response degrades to a plain text 500 rather than a loop.
 
+### A 404 page kept for everybody
+
+Every address no page answers is a render of `_404.tsx`, and on a public site most of them are asked by nobody who reads the answer: scanners, old links, a typo in a crawler. Since 1.4.1 the page may say its answer is the same for everybody, the way a page does:
+
+```tsx
+// pages/_404.tsx
+export const hydrate = false;
+export const revalidate = 3600;
+
+export default function NotFound() {
+  return (
+    <main>
+      <h1>Nothing here</h1>
+      <a href="/">Home</a>
+    </main>
+  );
+}
+```
+
+The front then keeps one copy of it - per [site](sites.md), per language when the page declares `languages`, per theme in an app with [`theme.ts`](theme.md) - and answers every address no route claims with that copy, status `404`, a fresh nonce for each visitor, without asking the render service. `tags` drop it as they drop any copy; `revalidate = "manual"` keeps it until one does.
+
+- **Off unless the page exports `revalidate`.** Without it the 404 page is rendered for each request, as it always was.
+- **The copy knows no address and no visitor.** It is rendered as nobody, like every shared copy, and at no address of a visitor's: its loader's `request.url` is a name of borgo's own, not the address somebody typed, and no cookie reaches it. A 404 page that shows the address it was asked for, or the signed-in visitor's name in its layout, must not export `revalidate` - or reads both in the browser.
+- **It answers the visit of a document.** A post, and the data a client navigation asks for, are answered as before. A route whose loader returns `notFound()` is rendered as before too: it is a page that ran.
+- **Only where no route claims the address**, and after the files of `public/`, which the front serves first. An address that `middleware.ts` would have rewritten to a page is no route's either: with the copy kept it is answered with the copy, since the front answers before `middleware.ts` runs. Move such a rewrite to [`redirects.ts`](recipes.md#moving-addresses-redirectsts), which the front reads, or give the address a page.
+- **Never public.** The answer is `private, no-store` to anything in front of the app: a 404 is the answer to one address, and a cache further out would keep it for that address after the page exists.
+
 On the Go side, `borgo.Handle` panics with an actionable message on a malformed or duplicate pattern rather than failing silently at request time, and a handler that panics answers a JSON 500 instead of dropping the connection.
 
 ### A page that throws in the browser

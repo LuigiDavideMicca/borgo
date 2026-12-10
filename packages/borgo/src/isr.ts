@@ -112,7 +112,39 @@ type RouteLike = { pattern: string; module: { revalidate?: unknown; tags?: unkno
 // theme: in an app with theme.ts, the theme a copy without a borgo_theme
 // cookie is painted in. The front keeps one copy of the page per theme its
 // visitors chose, and the default's under the page's own key
-export type IsrPolicyEntry = { pattern: string; seconds: number | "manual" | null; tags: string[]; languages?: string[]; anyHost?: true; theme?: Theme; query?: string[] };
+export type IsrPolicyEntry = { pattern: string; seconds: number | "manual" | null; tags: string[]; languages?: string[]; anyHost?: true; theme?: Theme; query?: string[]; notFound?: true };
+
+// The name the shared copy of the 404 page is asked for and kept under: one
+// of the two processes' own (isr.go's notFoundSharedPath), which the front
+// answers 404 to anybody else
+export const NOT_FOUND_SHARED_PATH = "/__borgo/not-found";
+
+// The policy of pages/_404.tsx, when it exports revalidate: the page says its
+// answer is the same for everybody, and the front keeps one copy of it per
+// site, language and theme for every address no route answers. Null when it
+// exports none - the 404 page is then rendered for each request, as it always
+// was - and when what it exports is no policy, which is said
+export function notFoundPolicy(
+  module: { revalidate?: unknown; tags?: unknown; languages?: unknown; cacheQuery?: unknown } | null | undefined,
+  theme: Theme | null,
+  warn: (line: string) => void = (line) => console.error(line),
+): IsrPolicyEntry | null {
+  if (!module) return null;
+  const read = readIsrPolicy(module);
+  if (read === null) return null;
+  if (typeof read === "string") {
+    warn(`_404.tsx: ${read} - rendered for each request, never kept`);
+    return null;
+  }
+  return {
+    pattern: NOT_FOUND_SHARED_PATH,
+    seconds: read.seconds,
+    tags: read.tags,
+    ...(read.languages ? { languages: read.languages } : {}),
+    ...(theme ? { theme } : {}),
+    notFound: true,
+  };
+}
 
 // The table with theme.ts's default on every cacheable page: a page is
 // painted in the theme of its visitor, so its copies are too. Not on what

@@ -51,6 +51,7 @@ What is new, each where it is documented:
 - [`client.config.ts`](client-entries.md#one-module-for-the-islands-and-the-entries-shared): `shared`, the packages and the modules of the app the islands and the entries of `client/` load as one module; and [`islands: true`](client-entries.md#a-component-of-another-framework-in-an-island-islands), which compiles what an island imports - a `.svelte` or `.vue` component - with the plugins of the file.
 - [`theme.ts`](theme.md#a-choice-kept-before-themets-and-other-tabs): `migrateFrom`, a choice an older toggle kept in `localStorage` carried into the cookie once, and `sync`, a choice repainting the visitor's other tabs.
 - [`llms.ts`](sitemaps-and-feeds.md#llmstxt): `title`, `summary` and `details` may be async functions, as `sections` could.
+- [`pages/_404.tsx`](pages-and-routing.md#a-404-page-kept-for-everybody) may export `revalidate`: the front then keeps one copy of the 404 page and answers every address no route claims with it, without a render. A `_404.tsx` that already exported `revalidate` - it did nothing - is kept from 1.4.1 on: check that it shows no address and no visitor.
 
 ## 1.4
 

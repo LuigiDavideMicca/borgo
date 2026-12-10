@@ -350,6 +350,7 @@ New in 1.4. See [scheduled jobs](cron.md).
 | Export | What it is for | Stability |
 | --- | --- | --- |
 | `redirect(to: string, status = 303)` | Builds a redirect `Response` for a loader, an action or `middleware.ts`. | stable |
+| `revalidate` (an export of `pages/_404.tsx`) | New in 1.4.1. The 404 page says its answer is the same for everybody: the front keeps one copy per site, language and theme and answers every address no route claims with it, status 404, without a render. Absent, the page is rendered for each request ([a 404 page kept for everybody](pages-and-routing.md#a-404-page-kept-for-everybody)). | stable |
 | `cacheQuery` (a page export) | New in 1.4.1. With `revalidate`: the names of the query the page reads, `["page", "sort"]`, or `[]` for none. The shared copy is keyed on those and rendered with those alone; any other parameter a client appends is ignored. Absent, the query as sent is the key, and a page keeps 16 copies of its queries ([cached pages](pages-and-routing.md#cached-pages)). | stable |
 | `languages` (a page export) | New in 1.2. With `revalidate`: the language tags a cached page is written in. One shared copy is kept for each, chosen from the visitor's `Accept-Language` and rendered with that header set to that copy's tag. | stable |
 | `notFound()` | New in 1.2. What a loader, a layout's loader or `middleware.ts` returns for an address that matched a route but names nothing: the visitor gets `pages/_404.tsx` with status 404, as for an address no route matches. | stable |
