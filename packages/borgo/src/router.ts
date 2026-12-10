@@ -605,23 +605,68 @@ export function safeHeadAttrs(meta: Record<string, unknown>): Array<[string, str
 }
 
 // The rel values a page may declare from head(): relations between
-// documents. A stylesheet, a preload, a modulepreload or an icon makes the
-// browser fetch something, which is the build's business and the content
-// security policy's - not something a loader's data should be able to ask.
+// documents. A stylesheet, a preload or a modulepreload makes the browser
+// fetch and run or apply something, which is the build's business and the
+// content security policy's - not something a loader's data should be able
+// to ask.
 const HEAD_RELS = new Set(["canonical", "alternate", "prev", "next", "author", "license", "help", "me"]);
 
+// What a site is shown as, which an app with sites.ts has one of per site and
+// index.html can name once: its icon, its home-screen icon, its manifest.
+// These do load a file, so they are held tighter than a relation is: a path
+// of this site and nothing else, and no attribute but the ones that say what
+// the file is. Nothing here runs or styles the page
+const SHOWN_RELS = new Set(["icon", "apple-touch-icon", "manifest"]);
+const SHOWN_ATTRS = ["type", "sizes", "media"] as const;
+
 // One link, as the attributes to write, or null when it is not one a page
-// may declare: a rel outside the list, or an href that is not a path of
-// this site or an http(s) address.
+// may declare: a rel outside the two lists, an href that is not a path of
+// this site or an http(s) address, or an icon or manifest of another origin.
 export function safeHeadLink(link: Record<string, unknown>): Array<[string, string]> | null {
   const rel = String(link.rel ?? "").toLowerCase().trim();
   const href = String(link.href ?? "").trim();
-  if (!HEAD_RELS.has(rel)) return null;
+  const shown = SHOWN_RELS.has(rel);
+  if (!shown && !HEAD_RELS.has(rel)) return null;
   // no space, no control character, no backslash: an address is none of those
   if (/[\x00-\x20\x7f\\]/.test(href)) return null;
   const local = href.startsWith("/") && !href.startsWith("//");
+  if (shown) {
+    if (!local) return null;
+    const kept: Record<string, unknown> = { rel, href };
+    for (const name of SHOWN_ATTRS) if (typeof link[name] === "string") kept[name] = link[name];
+    return safeHeadAttrs(kept);
+  }
   if (!local && !/^https?:\/\//i.test(href)) return null;
   return safeHeadAttrs({ ...link, rel, href });
+}
+
+// The icon and manifest rels a head names with a link that is written: the
+// links of index.html with the same rel step aside for them, in the document
+// and after a client navigation, so a browser is never left to pick between
+// the shell's icon and the page's - or to read the shell's manifest, the
+// first of two being the one it reads
+export function shownRels(head: Head): Set<string> {
+  const rels = new Set<string>();
+  for (const link of head.links ?? []) {
+    const rel = String(link.rel ?? "").toLowerCase().trim();
+    if (SHOWN_RELS.has(rel) && safeHeadLink(link)) rels.add(rel);
+  }
+  return rels;
+}
+
+// the rel tokens of a link of index.html that are an icon's or a manifest's:
+// "shortcut icon" is an icon
+export const shownRelOf = (rel: string | null | undefined): string | null =>
+  (rel ?? "").toLowerCase().split(/\s+/).find((token) => SHOWN_RELS.has(token)) ?? null;
+
+// index.html's text without its links of these rels
+export function withoutShellLinks(html: string, rels: ReadonlySet<string>): string {
+  if (rels.size === 0) return html;
+  return html.replace(/[ \t]*<link\b[^>]*>(?:\r?\n)?/gi, (tag) => {
+    const rel = /\brel\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag);
+    const shown = shownRelOf(rel?.[1] ?? rel?.[2] ?? rel?.[3]);
+    return shown && rels.has(shown) ? "" : tag;
+  });
 }
 
 // a catch-all is a list of segments, and an element that is not one - empty,

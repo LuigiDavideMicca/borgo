@@ -390,7 +390,23 @@ export const head = (props: { slug: string }): Head => ({
 });
 ```
 
-Only relations between documents are written: `canonical`, `alternate`, `prev`, `next`, `author`, `license`, `help`, `me`. A link that makes the browser fetch something — a stylesheet, a preload, an icon — belongs to `index.html` and to the build, and one given here is dropped, on the server and in the browser alike: `head` is often built from data, and data should not be able to ask a page to load a file. The `href` is a path of the site or an `http(s)` address.
+Relations between documents are written: `canonical`, `alternate`, `prev`, `next`, `author`, `license`, `help`, `me`, their `href` a path of the site or an `http(s)` address. A link that makes the browser fetch and run or apply something — a stylesheet, a preload, a modulepreload — belongs to `index.html` and to the build, and one given here is dropped, on the server and in the browser alike: `head` is often built from data, and data should not be able to ask a page to load code.
+
+Since 1.4.1 three more are written, for what a site is shown as: `icon`, `apple-touch-icon` and `manifest`. They are held tighter than a relation: the `href` is a path of this site and nothing else - an icon of another origin is dropped - and only `type`, `sizes` and `media` travel with it.
+
+```tsx
+import type { Head } from "borgo-framework";
+
+export const head: Head = {
+  title: "Pricing",
+  links: [
+    { rel: "icon", href: "/favicon-dark.svg", type: "image/svg+xml" },
+    { rel: "manifest", href: "/app.webmanifest" },
+  ],
+};
+```
+
+A head that names one replaces `index.html`'s links of the same `rel` in that document, `rel="shortcut icon"` included: a browser is never left to choose between two icons, or to read the first of two manifests. After a client navigation the runtime does the same, and puts the links of `index.html` back for a page that names none - the ones the document arrived with, so in an app where the icon differs by page or by [site](sites.md), every page names its own, from one helper, as it names its canonical link.
 
 `lang` is the language of this page, for a site in more than one language.
 
