@@ -31,7 +31,7 @@ import { compileSites, defineSites, type Sites, type SitesConfig } from "./sites
 import { checkCsp } from "./csp";
 import { ORIGIN_ENV, originsNeeded, refuseSiteFileConflicts, runtimeOrigin } from "./metadata-routes";
 import { checkSitemapShape, type Sitemap } from "./sitemap";
-import { defineTheme, themePathConflict, type ThemeConfig, type ThemeSettings } from "./theme";
+import { defineTheme, themeClientSettings, themePathConflict, type ThemeConfig, type ThemeSettings } from "./theme";
 import { checkRobotsShape, type Robots } from "./robots";
 import { checkLlmsShape, type Llms } from "./llms";
 import { checkFeedsShape, type Feeds } from "./feeds";
@@ -1158,6 +1158,12 @@ export async function generateManifest(dev = false) {
     await writeIfChanged(`${genDir}/refresh.ts`, refresh);
   }
 
+  // theme.ts's migrateFrom and sync are the browser's to act on, before
+  // anything hydrates: an app that sets neither gets the entries it always got
+  const themeClient = themeClientSettings(theme);
+  const themeImport = themeClient ? ['import { configureTheme } from "borgo-framework/internal";'] : [];
+  const themeLines = themeClient ? [`configureTheme(${JSON.stringify(themeClient)});`] : [];
+
   // react is imported from inside the app and handed to the runtime, so a
   // linked borgo checkout never brings a second copy into the bundle
   const entry = [
@@ -1167,6 +1173,7 @@ export async function generateManifest(dev = false) {
     'import { flushSync, preload } from "react-dom";',
     'import { hydrateRoot } from "react-dom/client";',
     'import { registerCsrf, registerImageRuntime, registerIslands } from "borgo-framework/internal";',
+    ...themeImport,
     'import { mount } from "borgo-framework/runtime";',
     'import { routes, notFound } from "./client-routes.gen";',
     'import { islands } from "./islands.gen";',
@@ -1175,6 +1182,7 @@ export async function generateManifest(dev = false) {
     "registerImageRuntime(imagesRuntime);",
     "registerIslands(islands, createElement);",
     "registerCsrf({ createElement, createContext, useContext, useSyncExternalStore, Fragment, preload });",
+    ...themeLines,
     `mount({ createElement, hydrateRoot, Component, routes, notFound, flushSync${trailingSlash === "always" ? ", trailingSlash: true" : ""} });`,
     "",
   ].join("\n");
@@ -1187,6 +1195,7 @@ export async function generateManifest(dev = false) {
     'import { preload } from "react-dom";',
     'import { hydrateRoot } from "react-dom/client";',
     'import { registerCsrf, registerImageRuntime, registerIslands } from "borgo-framework/internal";',
+    ...themeImport,
     'import { mountIslands } from "borgo-framework/runtime";',
     'import { islands } from "./islands.gen";',
     'import { imagesRuntime } from "./images-runtime.gen";',
@@ -1194,6 +1203,7 @@ export async function generateManifest(dev = false) {
     "registerImageRuntime(imagesRuntime);",
     "registerIslands(islands, createElement);",
     "registerCsrf({ createElement, createContext, useContext, useSyncExternalStore, Fragment, preload });",
+    ...themeLines,
     "mountIslands({ createElement, hydrateRoot, islands });",
     "",
   ].join("\n");

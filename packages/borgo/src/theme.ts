@@ -17,9 +17,21 @@ export type ThemeConfig = {
   // what a visitor who never chose is painted in: "system" when absent,
   // which follows prefers-color-scheme
   default?: Theme;
+  // the localStorage key a site kept the choice in before it had theme.ts: a
+  // visitor who chose then, and has no cookie yet, keeps the choice - carried
+  // into the cookie once, by the first page that loads borgo's script, and
+  // the entry removed. Absent, localStorage is never read
+  migrateFrom?: string;
+  // a choice made in one tab repaints the others at once, over a
+  // BroadcastChannel of this origin. Absent or false, a tab changes when it
+  // next loads a page
+  sync?: boolean;
 };
 
-export type ThemeSettings = { default: Theme };
+export type ThemeSettings = { default: Theme; migrateFrom?: string; sync?: boolean };
+
+// the two settings the browser acts on, as the generated entries hand them over
+export type ThemeClientSettings = { migrateFrom?: string; sync?: boolean };
 
 // The cookie the choice is kept in. A wire contract, like borgo_csrf and
 // borgo_session: the go front reads it to pick the cached copy (isr.go)
@@ -40,13 +52,92 @@ export function defineTheme(config: ThemeConfig = {}): ThemeSettings {
     throw new Error("theme.ts: defineTheme takes an object, { default?: \"light\" | \"dark\" | \"system\" }");
   }
   for (const key of Object.keys(config)) {
-    if (key !== "default") throw new Error(`theme.ts: unknown option ${JSON.stringify(key)} - the one option is default`);
+    if (key !== "default" && key !== "migrateFrom" && key !== "sync") {
+      throw new Error(`theme.ts: unknown option ${JSON.stringify(key)} - the options are default, migrateFrom and sync`);
+    }
   }
   const fallback = config.default ?? "system";
   if (!isTheme(fallback)) {
     throw new Error(`theme.ts: default must be "light", "dark" or "system", got ${JSON.stringify(config.default)}`);
   }
-  return { default: fallback };
+  const { migrateFrom, sync } = config;
+  if (migrateFrom !== undefined && (typeof migrateFrom !== "string" || migrateFrom === "" || migrateFrom.length > 200 || [...migrateFrom].some((ch) => ch.charCodeAt(0) < 0x20 || ch.charCodeAt(0) === 0x7f))) {
+    throw new Error(`theme.ts: migrateFrom is the localStorage key the theme was kept in, "site:theme", got ${JSON.stringify(migrateFrom)}`);
+  }
+  if (sync !== undefined && typeof sync !== "boolean") throw new Error(`theme.ts: sync is true or false, got ${JSON.stringify(sync)}`);
+  return { default: fallback, ...(migrateFrom !== undefined ? { migrateFrom } : {}), ...(sync ? { sync: true } : {}) };
+}
+
+// what of theme.ts the browser acts on, or null when it asks for nothing there
+export function themeClientSettings(settings: ThemeSettings | null | undefined): ThemeClientSettings | null {
+  if (!settings || (settings.migrateFrom === undefined && !settings.sync)) return null;
+  return { ...(settings.migrateFrom !== undefined ? { migrateFrom: settings.migrateFrom } : {}), ...(settings.sync ? { sync: true } : {}) };
+}
+
+// whether a cookie header carries a borgo_theme at all, whatever it says
+export function hasThemeCookie(header: string | null | undefined): boolean {
+  return (header ?? "").split(";").some((part) => {
+    const eq = part.indexOf("=");
+    return eq !== -1 && part.slice(0, eq).trim() === THEME_COOKIE;
+  });
+}
+
+// The theme an entry of localStorage holds, or null: the word itself, or the
+// word as JSON wrote it - "dark" in its quotes - which is how a state library
+// keeps a string. Anything else is not a choice of theme, and is left alone
+export function storedTheme(raw: string | null | undefined): Theme | null {
+  if (typeof raw !== "string" || raw.length > 16) return null;
+  const word = raw.trim().replace(/^"(.*)"$/, "$1");
+  return isTheme(word) ? word : null;
+}
+
+// the cookie as the page writes it, the one the server reads on the next request
+export const themeCookie = (theme: Theme, secure: boolean): string =>
+  `${THEME_COOKIE}=${theme}; Path=/; SameSite=Lax; Max-Age=${THEME_MAX_AGE}${secure ? "; Secure" : ""}`;
+
+// The channel the tabs of one origin tell each other a choice on, in an app
+// whose theme.ts says sync. A wire name, like the cookie's
+export const THEME_CHANNEL = "borgo_theme";
+
+// every useTheme on the page, told when the document's theme changes
+const themeListeners = new Set<() => void>();
+export const subscribeToTheme = (listener: () => void) => {
+  themeListeners.add(listener);
+  return () => themeListeners.delete(listener);
+};
+
+// Writes a theme on <html> and tells every useTheme. Browser-only
+export function paintTheme(theme: Theme): void {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  root.setAttribute("data-theme", theme);
+  root.style.colorScheme = colorScheme(theme);
+  for (const listener of themeListeners) listener();
+}
+
+type ThemeChannel = { postMessage(message: unknown): void; onmessage: ((event: { data: unknown }) => void) | null };
+let channel: ThemeChannel | null = null;
+
+// Opens the channel, once: what another tab chose is painted here, and never
+// said back. The message is one of the three words or it is nothing - the
+// channel is this origin's alone, and its word is still checked
+export function followOtherTabs(): void {
+  if (channel || typeof document === "undefined" || typeof BroadcastChannel === "undefined") return;
+  try {
+    channel = new BroadcastChannel(THEME_CHANNEL) as unknown as ThemeChannel;
+  } catch {
+    return;
+  }
+  channel.onmessage = (event) => {
+    if (isTheme(event.data) && document.documentElement.getAttribute("data-theme") !== event.data) paintTheme(event.data);
+  };
+}
+
+// tells the other tabs a choice made in this one; nothing without sync
+export function announceTheme(theme: Theme): void {
+  try {
+    channel?.postMessage(theme);
+  } catch {}
 }
 
 // The theme a cookie header asks for: the first borgo_theme, as the go front

@@ -71,7 +71,7 @@ export type { ActionPendingState as ActionPending } from "./internal";
 export { defineSites } from "./sites";
 export type { Site, SiteAnalytics, SiteDeclaration, SiteEntry, Sites, SitesConfig } from "./sites";
 export type { Theme, ThemeConfig, ThemeSettings } from "./theme";
-import { THEME_COOKIE, THEME_MAX_AGE, THEME_PATH, colorScheme, isTheme, type Theme } from "./theme";
+import { THEME_PATH, announceTheme, isTheme, paintTheme, subscribeToTheme, themeCookie, type Theme } from "./theme";
 export type { Card, CardContext, CardDeclaration, CardSize } from "./card";
 export type { Messages, RichValues, Translate, TranslationValues } from "./messages";
 import { createTranslator, type Translate } from "./messages";
@@ -551,26 +551,20 @@ export function useTheme(): { theme: Theme; setTheme: (theme: Theme) => void } {
   return { theme, setTheme };
 }
 
-const themeListeners = new Set<() => void>();
-const subscribeToTheme = (listener: () => void) => {
-  themeListeners.add(listener);
-  return () => themeListeners.delete(listener);
-};
 const documentTheme = (): Theme | null => {
   if (typeof document === "undefined") return null;
   const said = document.documentElement.getAttribute("data-theme");
   return isTheme(said) ? said : null;
 };
 
-// Paints the page in a theme and keeps the choice for the pages after it.
+// Paints the page in a theme and keeps the choice for the pages after it -
+// and, in an app whose theme.ts says sync, repaints the visitor's other tabs.
 // Browser-only; on the server there is no page to paint
 export function setTheme(theme: Theme): void {
   if (typeof document === "undefined" || !isTheme(theme)) return;
-  document.cookie = `${THEME_COOKIE}=${theme}; Path=/; SameSite=Lax; Max-Age=${THEME_MAX_AGE}${location.protocol === "https:" ? "; Secure" : ""}`;
-  const root = document.documentElement;
-  root.setAttribute("data-theme", theme);
-  root.style.colorScheme = colorScheme(theme);
-  for (const listener of themeListeners) listener();
+  document.cookie = themeCookie(theme, location.protocol === "https:");
+  paintTheme(theme);
+  announceTheme(theme);
 }
 
 const THEME_LABELS: Record<Theme, string> = { light: "Light", dark: "Dark", system: "System" };
