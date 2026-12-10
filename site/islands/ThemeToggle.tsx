@@ -5,5 +5,5 @@ import { ThemeToggle } from "borgo-framework";
 // buttons repaint the page at once. Either way the choice is the borgo_theme
 // cookie, which the server reads before it sends a byte.
 export default function Toggle() {
-  return <ThemeToggle className="theme" label="Colours" labels={{ light: "Light", dark: "Dark", system: "As the system" }} />;
+  return <ThemeToggle className="theme" label="Colours" labels={{ light: "Light", dark: "Dark", system: "System" }} />;
 }

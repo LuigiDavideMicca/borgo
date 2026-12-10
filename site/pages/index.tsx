@@ -39,16 +39,16 @@ const APP_BOX: Array<{ title: string; say: string; href: string }> = [
 // setting is there
 const NEW: Array<{ title: string; say: string; href: string }> = [
   { title: "Content in Markdown", say: "A folder of Markdown is a collection: its frontmatter checked by your schema, its code coloured, its images sized, and every link it makes checked when the app builds.", href: doc("content") },
-  { title: "Light and dark, with no flash", say: "The visitor's theme is a cookie the server reads, so a page leaves already painted in it. No script in the head, and the toggle works with JavaScript off.", href: doc("theme") },
-  { title: "Several sites from one process", say: "One app answers under several names, each with its own origin, sitemap, feeds, cards and metrics.", href: doc("sites") },
+  { title: "Light and dark, with no flash", say: "The visitor's theme is a cookie the server reads, so a page leaves the server already painted in it. No script in the head, and the toggle works with JavaScript off.", href: doc("theme") },
+  { title: "Several sites from one process", say: "One app answers under several names, each with its own origin, sitemap, feeds, cards and analytics.", href: doc("sites") },
   { title: "A CDN in front, or a mirror of your own", say: "Pages a CDN may keep and a purge that reaches it, or a second small borgo near the visitors that keeps what the app shares with everybody.", href: doc("cdn") },
   { title: "Web Vitals from real visitors", say: "LCP, INP and CLS measured in your visitors' browsers and written on /metrics by route and device. No cookie, and nothing sent to anyone else.", href: doc("deploy", "web-vitals-from-real-visitors") },
-  { title: "The whole site, checked", say: "borgo check crawls the production build and opens it at a phone's width: a broken link, a missing canonical, a page wider than the screen.", href: doc("testing", "the-whole-site-borgo-check") },
-  { title: "Scheduled jobs and migrations", say: "borgo.Cron runs work on a schedule, in one instance at a time. Package migrate keeps the schema current from ordered SQL files, on Postgres or SQLite.", href: doc("cron") },
+  { title: "The whole site, checked", say: "borgo check crawls the production build and opens it at a phone's width, and reports a broken link, a missing canonical, a page wider than the screen.", href: doc("testing", "the-whole-site-borgo-check") },
+  { title: "Scheduled jobs and migrations", say: "borgo.Cron runs work on a schedule, each run in one instance only. Package migrate keeps the schema current from ordered SQL files, on Postgres or SQLite.", href: doc("cron") },
   { title: "Files in a bucket", say: "Uploads stored in a directory or in S3-compatible storage through one interface, received as they stream, and downloaded from an address that expires.", href: doc("storage") },
-  { title: "Sign-in through a provider", say: "OpenID Connect onto borgo's own session: the code flow with PKCE, and the id token checked against the provider's keys.", href: doc("auth-and-sessions", "signing-in-through-a-provider-borgooidc") },
+  { title: "Sign-in through a provider", say: "OpenID Connect, ending in borgo's own session: the code flow with PKCE, and the ID token checked against the provider's keys.", href: doc("auth-and-sessions", "signing-in-through-a-provider-borgooidc") },
   { title: "Scripts that are not React", say: "A widget in Vue, Solid or Svelte, or plain DOM code, bundled from client/ with a hashed name and the page's nonce, and loaded only where a page asks for it.", href: doc("client-entries") },
-  { title: "Typed links and structured data", say: "href() is checked against your pages by the compiler, a page's head takes JSON-LD, and llms.ts and IndexNow tell models and search engines what is there.", href: doc("pages-and-routing", "links-to-pages") },
+  { title: "Typed links and structured data", say: "href() is checked against your pages by the compiler, a page's head takes JSON-LD, and llms.ts and IndexNow tell language models and search engines what is there.", href: doc("pages-and-routing", "links-to-pages") },
   { title: "Coming from Next.js", say: "A guide written while moving a real site: what each convention of the App Router and next-intl becomes in borgo, and what changes on the way.", href: doc("porting-from-nextjs") },
 ];
 
@@ -70,7 +70,7 @@ const NOT: Array<{ title: string; say: string }> = [
   { title: "No React Server Components", say: "Loaders returning serialized props are the model, with a runtime small enough to read." },
   { title: "No edge or serverless targets", say: "One box, two processes, a reverse proxy. borgo will not deploy you to someone else's runtime." },
   { title: "No plugin system", say: "The framework is small enough that the extension mechanism is reading the source and changing it." },
-  { title: "Auth is mechanics, not policy", say: "Cookies, hashing, handlers, CSRF and sign-in through an OpenID provider are there. The user store, and who may do what, stay in your hands." },
+  { title: "Auth is mechanics, not policy", say: "Cookies, hashing, handlers, CSRF and sign-in through an OpenID Connect provider are provided. The user store, and who may do what, stay in your hands." },
 ];
 
 export async function loader({ api }: LoaderContext) {
@@ -307,11 +307,11 @@ export default function Home({ status, quickstart, greetGo, ssr, drift }: Props)
             New in 1.4
           </p>
           <h2 id="new-h" data-reveal>
-            What sites kept writing by hand, in the box.
+            What sites kept writing by hand, now in the box.
           </h2>
           <p className="sub" data-reveal>
-            Each of these was first written by hand in an app built on borgo, this site among them. Each stays off until you add the file or the setting it
-            reads. This site moved onto them the day 1.4 shipped: its docs and its changelog are content collections, its colours are theme.ts, and its links,
+            Nearly every one of these was first written by hand in an app built on borgo, this site included. Each stays off until you add the file or the setting it
+            reads. This site moved onto them the day 1.4 shipped: its docs and its changelog are content collections, its colours come from theme.ts, and its links,
             its structured data, its llms.txt and its Web Vitals are borgo's.
           </p>
           <ul className="box">

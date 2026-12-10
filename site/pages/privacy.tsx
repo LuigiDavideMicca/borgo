@@ -24,9 +24,9 @@ export default function Privacy() {
         <ul>
           <li>
             <strong>No cookie for reading.</strong> No page sets one, not even the 404 page. There are two exceptions, and each is your choice. Switching
-            the colours keeps <code>borgo_theme</code>, described below. And submitting the form in the gate section of the home page makes your browser
-            keep <code>borgo_csrf</code>, a random value the framework uses to tell this site's own forms from forged ones. It says nothing about you, is
-            not written to the log, and is deleted when you close the browser.
+            the colours makes your browser keep <code>borgo_theme</code>, described below. Submitting the form in the gate section of the home page makes
+            it keep <code>borgo_csrf</code>, a random value the framework uses to tell this site's own forms from forged ones. That one says nothing about
+            you, is not written to the log, and is deleted when you close the browser.
           </li>
           <li>
             <strong>Nothing from anyone else.</strong> Every file a page loads comes from this server, the visit counter included: no fonts, scripts,
@@ -56,18 +56,18 @@ export default function Privacy() {
             and no identifier of its own. The log starts a new file every day, and files older than thirty days are deleted.
           </li>
           <li>
-            <strong>How fast the page was, and nothing about who read it.</strong> When you leave a page, a small script that is part of the page itself
-            sends one report to <code>/_vitals</code> at this same address: the address of the page, whether the screen is a phone's or a desktop's, and
-            five numbers, the Web Vitals. They are how long the first byte, the first paint and the largest paint took, how far the page moved while it
-            loaded, and how long the slowest tap or key press took to show. No cookie is sent with the report and none is set, the name of your browser
+            <strong>How fast the page was, and nothing about who read it.</strong> When you leave a page or switch away from it, a small script that is part of the page
+            itself sends one report to <code>/_vitals</code> at this same address: the address of the page, whether the device is a touch one, such as a
+            phone, or a desktop, and five numbers, the Web Vitals. They are how long the first byte, the first paint and the largest paint took, how far the page moved while it
+            loaded, and how long the slowest tap or key press took to show on screen. No cookie is sent with the report and none is set, the name of your browser
             is not read, and your IP address is not stored: for one minute a scrambled form of it is held in memory, to refuse a flood of reports, and
-            it is never written anywhere. The address of the page is turned into the kind of page it is before anything is counted, and what is kept
-            are totals by kind of page and of screen, which only the site's owner reads. Nothing in them can say which visitor had the slow page.
+            that is never written anywhere. The address of the page is turned into the kind of page it is before anything is counted, and what is kept
+            are totals by kind of page and kind of device, which only the site's owner reads. Nothing in them can say which visitor had the slow page.
           </li>
           <li>
-            <strong>Your choice of colours, in a cookie of one word.</strong> If you switch between light, dark and your system's colours, your browser
+            <strong>Your choice of colours, in a one-word cookie.</strong> If you switch between light, dark and your system's colours, your browser
             keeps the choice for a year in the cookie <code>borgo_theme</code>, which holds that one word and nothing else. Your browser sends it with
-            each request, so that the page arrives already in your colours. The server keeps it nowhere, and cookies are not written to the log.
+            each request, so that the page arrives already in your colours. The server does not store it, and cookies are not written to the log.
           </li>
         </ul>
 
@@ -85,7 +85,7 @@ export default function Privacy() {
             <strong>The docs search</strong> fetches one file, the index, and searches it in your browser. What you type never leaves your browser.
           </li>
           <li>
-            <strong>The report of how fast the page was</strong>, described above: one request, when you leave the page.
+            <strong>The report of how fast the page was</strong>, described above: one request, when you leave the page or switch away from it.
           </li>
         </ul>
 

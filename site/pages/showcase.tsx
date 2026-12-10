@@ -102,7 +102,7 @@ export default function Showcase() {
               <h3>This site</h3>
               <p>
                 A borgo app from the published packages: pages that ship no page bundle, five islands, a Go process that answers the port, and the docs
-                and the changelog rendered from the repository's Markdown as content collections. On 1.4 since the day it shipped.
+                and the changelog rendered from the repository's Markdown as content collections. On 1.4 since the day 1.4 shipped.
               </p>
               <span className="go" aria-hidden="true">
                 Its source →

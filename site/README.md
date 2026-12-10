@@ -7,8 +7,8 @@
 - **The Go half** (`api/`) is three routes: who is reading (`/api/status`, `/api/pulse`) and the form's handler (`/api/greet`), which answers a bad form with `borgo.Invalid`.
 - **The docs and the changelog** are not written here. `content.ts` names `../docs` and `../packages/borgo/CHANGELOG.md` as collections: the build renders them, colours their code, writes the search index, and stops on a link that leads nowhere. `lib/docs.ts` cuts the docs into the sidebar's groups and `lib/releases.ts` cuts the changelog into releases. The two blocks of code on the home page are Markdown too, in `content/snippets/`.
 - **The benchmarks** are JSON, which no collection reads: `scripts/bench.ts` turns the newest run in `../bench/results` into `bench.gen.ts`, the one file the site generates itself.
-- **The colours** are `theme.ts`: light, dark or the visitor's system, kept in the `borgo_theme` cookie and written on `<html>` by the server, so there is nothing to correct after the first paint.
-- **What a browser runs** beside the islands: `client/site.ts`, a client entry (the copy buttons, the menu, the sections that arrive as they are scrolled to), and `public/phase.js`, which gives the village the visitor's own hour before the first paint: the sky, the sun or the moon on its arc, the lit windows, the hands of the clock.
+- **The colours** are `theme.ts`: light, dark or the visitor's system setting, kept in the `borgo_theme` cookie and written on `<html>` by the server, so there is nothing to correct after the first paint.
+- **What a browser runs** beside the islands: `client/site.ts`, a client entry (the copy buttons, the menu, the sections that appear as they are scrolled to), and `public/phase.js`, which gives the village the visitor's own hour before the first paint: the sky, the sun or the moon on its arc, the lit windows, the hands of the clock.
 - **What borgo gives a public site**, used here as any app would: `fonts.ts` serves Newsreader from the site itself, the showcase screenshots in `images/` are made into AVIF and WebP at build time, every page has a card drawn by `lib/card.tsx` (the docs one each), `sitemap.ts` (with its IndexNow key) and `robots.ts` write what crawlers read, `llms.ts` what a language model reads, `feeds.ts` an Atom feed of the releases at `/releases.xml`, and `redirects.ts` the addresses people guess.
 - **The village** in the hero is one inline SVG (`components/Scene.tsx`).
 
@@ -21,7 +21,7 @@ bun test scripts     # the benchmark figures, and every link written by hand int
 bun run typecheck
 ```
 
-The site does not know its own address: `BORGO_ORIGIN` says it, where the site runs, and the start is refused without it.
+The site does not know its own address: `BORGO_ORIGIN` supplies it wherever the site runs, and the server refuses to start without it.
 
 The image is built from the root of the repository, because the pages are made from it:
 
