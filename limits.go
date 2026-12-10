@@ -262,3 +262,52 @@ func rendersBusy(w http.ResponseWriter) {
 	w.WriteHeader(http.StatusServiceUnavailable)
 	fmt.Fprint(w, "the server is rendering as many pages as it can; retry in a moment\n")
 }
+
+// envRenderDownExit reads BORGO_RENDER_DOWN_EXIT: how long the render
+// service may go without answering the front's probe before the front
+// exits, for a restart policy to start both again. Unset or 0: never, as
+// before. Under ten seconds is refused: a render service busy for a moment
+// is not one to restart.
+func envRenderDownExit() (time.Duration, error) {
+	d, err := envDuration("BORGO_RENDER_DOWN_EXIT", 0)
+	if err != nil {
+		return 0, err
+	}
+	if d != 0 && d < 10*time.Second {
+		return 0, fmt.Errorf(`borgo: BORGO_RENDER_DOWN_EXIT: invalid value %q (want a duration of ten seconds or more, as "90s"; 0 or unset means the front never exits over it)`, os.Getenv("BORGO_RENDER_DOWN_EXIT"))
+	}
+	return d, nil
+}
+
+// watchRenderDown asks the probe every so often and calls leave, once, when
+// the render service has been down for `after` without a break. The clock
+// starts at the first answer it ever gave: a render service that is still
+// building has not hung. A front that is draining is leaving already.
+func watchRenderDown(probe func() string, after, every time.Duration, stop <-chan struct{}, leave func(why string)) {
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	answered := false
+	var downSince time.Time
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+		}
+		if probe() == "reachable" {
+			answered, downSince = true, time.Time{}
+			continue
+		}
+		if !answered || draining.Load() {
+			continue
+		}
+		if downSince.IsZero() {
+			downSince = time.Now()
+			continue
+		}
+		if down := time.Since(downSince); down >= after {
+			leave(fmt.Sprintf("the render service has not answered for %s, past BORGO_RENDER_DOWN_EXIT (%s): exiting, for the restart policy to start both again", down.Round(time.Second), after))
+			return
+		}
+	}
+}

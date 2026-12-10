@@ -262,6 +262,9 @@ type frontOptions struct {
 	maxRenders int
 	// how long a request waits for a place among them; 0 is renderQueueWait
 	renderWait time.Duration
+	// BORGO_RENDER_DOWN_EXIT: the process exits when the render service has
+	// not answered its probe for this long; 0 never
+	renderDownExit time.Duration
 	// peers whose X-Forwarded-* are believed; nil believes nobody
 	trusted []*net.IPNet
 	// public/ as indexed at boot; nil forwards every file request
@@ -764,6 +767,16 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 		opts.isr.render = rc.shared
 	}
 	probe := newRenderProbe(renderer, key, transport)
+	if opts.renderDownExit > 0 && !opts.dev {
+		every := opts.renderDownExit / 6
+		if every > 5*time.Second {
+			every = 5 * time.Second
+		}
+		go watchRenderDown(probe.reachability, opts.renderDownExit, every, nil, func(why string) {
+			log.Print("borgo: " + why)
+			os.Exit(1)
+		})
+	}
 	health := frontHealthz(probe)
 	var metricsEndpoint http.Handler
 	if opts.metrics != nil {
