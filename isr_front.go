@@ -215,6 +215,8 @@ func (p *policySource) sawBoot(stamp string) {
 // renderClient talks to the render service outside the proxy: the policy
 // table, and shared renders that must be read whole before they are judged.
 type renderClient struct {
+	// the front's bound on renders in flight: a shared render takes a place too
+	gate     *renderGate
 	renderer *url.URL
 	key      string
 	client   *http.Client
@@ -315,7 +317,13 @@ func (c *renderClient) lastSite() siteRules {
 // one place that property is built (anonymised, isr.go) - and the forwarded
 // facts are the same the proxy would state, so a loader that builds an
 // absolute url builds the public one.
+var errRendersBusy = fmt.Errorf("the render service is at its limit of renders in flight")
+
 func (c *renderClient) shared(anon *http.Request) (int, http.Header, string, error) {
+	if !c.gate.enter(nil) {
+		return 0, nil, "", errRendersBusy
+	}
+	defer c.gate.leave()
 	target := *c.renderer
 	target.Path = anon.URL.Path
 	target.RawPath = anon.URL.RawPath

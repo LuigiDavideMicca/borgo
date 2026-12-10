@@ -623,6 +623,11 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 		return err
 	}
 	setMaxURL(maxAddress)
+	renders, err := envMaxRenders()
+	if err != nil {
+		return err
+	}
+	setMaxRenders(renders)
 	guard, err := guardFromEnv()
 	if err != nil {
 		return err
@@ -742,6 +747,11 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 		return err
 	}
 	setMaxURL(maxAddress)
+	renders, err := envMaxRenders()
+	if err != nil {
+		return err
+	}
+	setMaxRenders(renders)
 	guard, err := guardFromEnv()
 	if err != nil {
 		return err

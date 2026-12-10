@@ -142,3 +142,123 @@ func (s *sparseLog) say(line string, write func(string)) {
 	}
 	write(line)
 }
+
+// defaultMaxRenders is how many requests the render service is asked at
+// once: BORGO_MAX_RENDERS's default. The render service is one event loop -
+// past a few dozen pages in flight it renders no more pages a second, only
+// each one later and all of them in memory at once: 400 addresses a second
+// that no page answers took both processes of a live site to their memory
+// limit, and the front was killed with every visitor of a cached page on it.
+const defaultMaxRenders = 64
+
+// how long a request waits for a place before it is told to come back
+const renderQueueWait = time.Second
+
+var processMaxRenders atomic.Int64
+
+// envMaxRenders reads BORGO_MAX_RENDERS: 0 is no limit
+func envMaxRenders() (int, error) {
+	v := os.Getenv("BORGO_MAX_RENDERS")
+	if v == "" {
+		return defaultMaxRenders, nil
+	}
+	bad := fmt.Errorf(`borgo: BORGO_MAX_RENDERS: invalid value %q (want a whole number of renders in flight; 0 means no limit; unset uses %d)`, v, defaultMaxRenders)
+	if strings.Trim(v, "0123456789") != "" {
+		return 0, bad
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return 0, bad
+	}
+	return n, nil
+}
+
+func setMaxRenders(limit int) {
+	if limit == 0 {
+		limit = -1
+	}
+	processMaxRenders.Store(int64(limit))
+}
+
+// maxRenders is the limit a front applies: its own, the process's, or the default; 0 for none
+func maxRenders(own int) int {
+	if own == 0 {
+		own = int(processMaxRenders.Load())
+	}
+	switch {
+	case own < 0:
+		return 0
+	case own == 0:
+		return defaultMaxRenders
+	}
+	return own
+}
+
+// renderGate bounds what the render service is asked at once: max in flight,
+// as many again waiting at most a moment for a place, and everybody past
+// that told at once to come back. What needs no render - a cached copy, a
+// file, the api, the monitors - never comes here, and is served while every
+// place is taken. A nil gate bounds nothing.
+type renderGate struct {
+	slots   chan struct{}
+	waiting atomic.Int64
+	wait    time.Duration
+	// how many were turned away, for the metrics
+	refused atomic.Int64
+}
+
+func newRenderGate(max int, wait time.Duration) *renderGate {
+	if max <= 0 {
+		return nil
+	}
+	return &renderGate{slots: make(chan struct{}, max), wait: wait}
+}
+
+// enter takes a place, waiting for one at most the gate's moment; false when
+// there is none, or the request ended first
+func (g *renderGate) enter(done <-chan struct{}) bool {
+	if g == nil {
+		return true
+	}
+	select {
+	case g.slots <- struct{}{}:
+		return true
+	default:
+	}
+	// a queue as long as the room: longer, and it is the memory the gate is there to keep
+	if g.waiting.Add(1) > int64(cap(g.slots)) {
+		g.waiting.Add(-1)
+		g.refused.Add(1)
+		return false
+	}
+	defer g.waiting.Add(-1)
+	timer := time.NewTimer(g.wait)
+	defer timer.Stop()
+	select {
+	case g.slots <- struct{}{}:
+		return true
+	case <-timer.C:
+		g.refused.Add(1)
+		return false
+	case <-done:
+		return false
+	}
+}
+
+func (g *renderGate) leave() {
+	if g != nil {
+		<-g.slots
+	}
+}
+
+// rendersBusy answers a page request the render service has no place for:
+// busy, not down, and worth asking again in a moment
+func rendersBusy(w http.ResponseWriter) {
+	h := w.Header()
+	h.Set("Content-Type", "text/plain; charset=utf-8")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Cache-Control", "no-store")
+	h.Set("Retry-After", "1")
+	w.WriteHeader(http.StatusServiceUnavailable)
+	fmt.Fprint(w, "the server is rendering as many pages as it can; retry in a moment\n")
+}

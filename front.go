@@ -257,6 +257,11 @@ type frontOptions struct {
 	// bytes of a request target the door reads; 0 is the process's
 	// BORGO_MAX_URL, or its default, and a negative number no limit
 	maxURL int
+	// requests the render service is asked at once; 0 is the process's
+	// BORGO_MAX_RENDERS, or its default, and a negative number no limit
+	maxRenders int
+	// how long a request waits for a place among them; 0 is renderQueueWait
+	renderWait time.Duration
 	// peers whose X-Forwarded-* are believed; nil believes nobody
 	trusted []*net.IPNet
 	// public/ as indexed at boot; nil forwards every file request
@@ -303,6 +308,8 @@ type frontOptions struct {
 type front struct {
 	// frontOptions.maxURL
 	maxURL int
+	// the bound on what the render service is asked at once; nil for none
+	gate *renderGate
 	// redirects.ts's hosts and trailing slash, as the build wrote them
 	site bootSite
 	api  http.Handler
@@ -658,6 +665,19 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 	if language := Language(r); language != "" {
 		sayLanguage(w.Header(), language, languageVariesOnCookie(r))
 	}
+	// a place among the renders in flight, or the word to come back: an
+	// upgrade is not a render, and holds no place for as long as it is open
+	if r.Header.Get("Upgrade") == "" {
+		if !f.gate.enter(r.Context().Done()) {
+			if r.Context().Err() != nil {
+				w.WriteHeader(statusClientClosed)
+				return
+			}
+			rendersBusy(w)
+			return
+		}
+		defer f.gate.leave()
+	}
 	f.proxy.ServeHTTP(w, r)
 	traceOf(r).hopDone()
 }
@@ -673,6 +693,17 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 	// one host, many concurrent pages: the default of two idle connections
 	// per host would open a socket per request under any load
 	transport.MaxIdleConnsPerHost = 256
+	// what the render service is asked at once: bounded here, by the gate,
+	// and on the wire, where nothing else of this process may open more
+	// connections to it than the gate admits and its own few calls need
+	wait := opts.renderWait
+	if wait <= 0 {
+		wait = renderQueueWait
+	}
+	gate := newRenderGate(maxRenders(opts.maxRenders), wait)
+	if gate != nil {
+		transport.MaxConnsPerHost = cap(gate.slots) + 16
+	}
 	// headers only: an ssr page streams for as long as it streams
 	transport.ResponseHeaderTimeout = timeout
 	// the render service compresses nothing the browser did not ask for, and
@@ -833,7 +864,8 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 		FlushInterval: -1,
 		ErrorHandler:  renderDown.unavailable,
 	}
-	f := &front{maxURL: opts.maxURL, api: api, ws: opts.ws, devCh: opts.devCh, assets: opts.assets, isr: opts.isr, policies: policies, proxy: proxy, health: health, ready: readyz(probe.reachability), metrics: metricsEndpoint, dev: opts.dev, csrf: opts.csrf, trusted: opts.trusted, app: opts.app, cdn: opts.cdn, assetOrigin: opts.assetOrigin, ownCSP: opts.ownCSP, site: opts.site, images: opts.images}
+	rc.gate = gate
+	f := &front{maxURL: opts.maxURL, gate: gate, api: api, ws: opts.ws, devCh: opts.devCh, assets: opts.assets, isr: opts.isr, policies: policies, proxy: proxy, health: health, ready: readyz(probe.reachability), metrics: metricsEndpoint, dev: opts.dev, csrf: opts.csrf, trusted: opts.trusted, app: opts.app, cdn: opts.cdn, assetOrigin: opts.assetOrigin, ownCSP: opts.ownCSP, site: opts.site, images: opts.images}
 	if opts.vitals != nil {
 		// a report is filed under the pattern of the page its path is, the
 		// label the counters of requests use, so the two series join on it:
