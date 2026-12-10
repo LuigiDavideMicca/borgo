@@ -4,7 +4,7 @@ What [security.md](../security.md) and [sites.md](../sites.md) promise, property
 
 How to read it. **Before** is what the suite held when the matrix was drawn; **1.4.1** is what was added for it. A test is named `file::Test`, Go tests in the repository root, bun tests in `packages/borgo/test/`, Playwright in `e2e/`. **Fixed** marks a property that did not hold: the test was written first and failed, and the fix is in the same release. **Unproven** is said where it is true.
 
-Summary: 44 properties in seven groups. Before 1.4.1, 3 were held whole by a test of the door a request comes through, 29 in part - a unit of the mechanism, or one case of many - and 12 by none. After it, 42 are held whole and 2 in part; 15 of them did not hold, each has a test that failed first, and each fix is in 1.4.1.
+Summary: 45 properties in seven groups. Before 1.4.1, 3 were held whole by a test of the door a request comes through, 29 in part - a unit of the mechanism, or one case of many - and 13 by none. After it, 43 are held whole and 2 in part; 16 of them did not hold, each has a test that failed first, and each fix is in 1.4.1.
 
 ## 1. Which site a request is for
 
@@ -42,6 +42,7 @@ Unproven: that a card's policy never arrives at the front with `anyHost` in an a
 | A copy asked for through a mirror is rendered for the scheme it is keyed on | none | **Fixed.** The mirror's scheme was in the key and not in what the render was told: an `https` key held an `http` page. `security_cache_test.go::TestACopyAskedThroughAMirrorIsRenderedForTheSchemeItIsKeyedOn` |
 | The queries of one page never evict another page, and the cache has a size in bytes | none | **Fixed.** `security_cache_budget_test.go::TestQueriesOfOnePageNeverEvictAnotherPage`, `::TestThePageCacheStaysUnderItsBytes` |
 | A page that declares its query is keyed on, and rendered with, those names alone | none (new) | `security_cache_budget_test.go::TestAPageThatDeclaresItsQueryIsKeyedOnThoseNamesAlone`, `::TestTheQueryOfAKeyIsWhatThePageDeclared`; `isr-query.test.ts` |
+| A mirror's copies follow the same two rules: a page keeps 16 copies of queries it never declared, and a declared query is the key | none | **Fixed.** A mirror keyed on the query as sent, and the queries of a page could push out the page's own copy. `mirror_query_test.go::TestTheQueriesOfOnePageNeverTakeItsOwnPlaceOnAMirror`, `::TestAMirrorKeysAPageOnTheQueryThePageDeclared`, `::TestTheOriginTellsAMirrorTheQueryAPageDeclared` | whole |
 
 In part: `User-Agent` and `Accept` of whoever asked first do reach a shared render, by design and documented; a loader that branches on them writes one visitor's branch into everybody's copy, and nothing stops it. Unproven: what a third-party CDN does with these answers - whether it honours `Vary`, `private` and the surrogate keys - is that CDN's, and no test here can say.
 

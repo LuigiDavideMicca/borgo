@@ -1323,6 +1323,15 @@ func (i *isr) handle(w http.ResponseWriter, r *http.Request, policy *isrPolicy) 
 		keyed, query = atPath(r, notFoundSharedPath), ""
 	}
 	key := themeKey(languageKey(cacheKeyWith(keyed, policy.anyHost, query), language), theme)
+	// a mirror keys its own copy of the page: it is told which names of the
+	// query the page reads, since it has no other way to know
+	if policy.queryDeclared && fromMirror(r) != nil {
+		names := "-"
+		if len(policy.query) > 0 {
+			names = strings.Join(policy.query, ",")
+		}
+		w.Header().Set(mirrorQueryHeader, names)
+	}
 	sayLanguage(w.Header(), language, languageVariesOnCookie(r))
 	if policy.theme != "" {
 		// every copy of a themed page, the default's too: which one a cache

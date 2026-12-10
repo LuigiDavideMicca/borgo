@@ -373,6 +373,18 @@ func (m *mirror) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target := r.URL.EscapedPath()
+	// the query a copy is keyed on, and the origin asked with: the names the
+	// page declared, when the origin said so on an answer of it - as the
+	// origin's own cache keys it. What is not in the key is not sent: the
+	// copy must be the answer to what it is kept under
+	if query := m.cache.queryOf(target, r.URL.RawQuery); query != r.URL.RawQuery {
+		at := new(http.Request)
+		*at = *r
+		u := *r.URL
+		u.RawQuery = query
+		at.URL = &u
+		r = at
+	}
 	if r.URL.RawQuery != "" {
 		target += "?" + r.URL.RawQuery
 	}
@@ -555,7 +567,28 @@ func (m *mirror) modifyResponse(res *http.Response) error {
 	for _, h := range []string{mirrorKeyHeader, mirrorClientHeader, mirrorProtoHeader, mirrorStateHeader} {
 		res.Header.Del(h)
 	}
+	// what the origin says of the page's query is for this mirror: learned,
+	// for the next request's key, and gone from what the visitor is sent
+	said, declared := res.Header[mirrorQueryHeader]
+	res.Header.Del(mirrorQueryHeader)
 	fill := fillOf(res.Request)
+	if fill != nil && res.StatusCode < 500 {
+		path, _, _ := strings.Cut(fill.target, "?")
+		first := ""
+		if len(said) > 0 {
+			first = said[0]
+		}
+		m.cache.learnQuery(path, first, declared)
+		// this answer is the origin's copy of the declared query: kept under
+		// that, though the request that fetched it named more
+		if declared {
+			fill.target = path
+			if query := m.cache.queryOf(path, res.Request.URL.RawQuery); query != "" {
+				fill.target += "?" + query
+			}
+			fill.key = http.MethodGet + " " + fill.target
+		}
+	}
 	if fill == nil {
 		res.Header.Set(mirrorStateHeader, mirrorBypass)
 		dropEdgeTags(res.Header)
