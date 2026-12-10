@@ -302,14 +302,14 @@ type assetInfo struct {
 }
 
 type assetIndex struct {
-	root    string
-	byURL   map[string]*assetInfo
-	folds   bool
+	root  string
+	byURL map[string]*assetInfo
+	folds bool
 	// served under the name a file has on disk and no other, though the disk
 	// folds case: set where api/middleware.go guards the app, whose Matcher
 	// names addresses in one spelling - /PRIVATE/report.txt was the file a
 	// Matcher of "/private/*" guards, served past it
-	exact bool
+	exact   bool
 	outputs buildOutputs
 	// dev rebuilds under stable names: nothing is indexed and no sibling is
 	// offered, every request is a live look at the disk
