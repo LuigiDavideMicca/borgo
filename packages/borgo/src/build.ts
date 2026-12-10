@@ -45,6 +45,11 @@ import { type AssetNames } from "./util";
 import {
   ClientBundleFailed,
   buildClientEntries,
+  buildSharedModules,
+  graphWithShared,
+  listClientEntries,
+  readClientConfig,
+  type SharedBuild,
   evaluatesCode,
   moveClientMaps,
   readClientEntryIndex,
@@ -2031,6 +2036,21 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
   // borgo build --sourcemap, or BORGO_SOURCEMAP=1: never in dev, where the
   // code is not minified and bun maps it by itself
   const sourceMaps = !dev && (process.argv.includes("--sourcemap") || process.env.BORGO_SOURCEMAP === "1");
+  // client/ and client.config.ts, read before the pages are bundled: a
+  // package the config shares is built first, into a file of its own, and
+  // the pages' bundle and the entries' both import it from there - one
+  // module in the browser. Only where there are entries to share it with
+  const clientEntries = listClientEntries();
+  const clientConfig = await readClientConfig();
+  const kept = new Set([...FIXED_OUTPUT, ...(previous ?? [])]);
+  // a file this build wrote and the last one that worked did not: taken back when the build is refused
+  const takeBack = (paths: Iterable<string>) => {
+    for (const path of paths) if (!kept.has(basename(path))) rmSync(path, { force: true });
+  };
+  const shared: SharedBuild | null =
+    clientEntries.length && clientConfig?.shared?.length
+      ? await buildSharedModules(clientConfig.shared, { dev, outDir, define: { ...(clientConfig.define ?? {}), ...define }, sourceMaps }, formatBuildLog)
+      : null;
   const result = await Bun.build({
     entrypoints: [
       `${genDir}/client.tsx`,
@@ -2051,7 +2071,7 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
     // dev keeps the entry name fixed: the shell is resolved once at boot
     naming: { entry: dev ? "[name].[ext]" : "[name]-[hash].[ext]", chunk: "[name]-[hash].[ext]" },
     define,
-    plugins: [appTranspile(define, dev, envSwap), imageImportPlugin(imagePlan?.images ?? null)],
+    plugins: [...(shared ? [shared.plugin] : []), appTranspile(define, dev, envSwap), imageImportPlugin(imagePlan?.images ?? null)],
     // bun's own fast-refresh transform, in place of the babel plugin this
     // codebase carried for it. the option is real but absent from bun's
     // types, so it rides through a cast and a test pins its existence -
@@ -2064,7 +2084,15 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
     // bun's own throw is an AggregateError whose message is a bare trace
     throw: false,
   });
-  if (!result.success) throw new BundleFailed(result.logs);
+  if (!result.success) {
+    if (shared) takeBack(shared.outputs.map((o) => o.path));
+    throw new BundleFailed(result.logs);
+  }
+  // a page or an island took a part of a shared package the config does not name
+  if (shared?.unnamed.length) {
+    takeBack([...result.outputs.map((o) => o.path), ...shared.outputs.map((o) => o.path)]);
+    throw new ClientBundleFailed(shared.unnamed);
+  }
   // client/'s entries, a bundle of their own: the plugins of client.config.ts
   // (a jsx transform that is not react's, a compiler) must never reach a page.
   // A failure takes back what the pages' bundle just wrote under new names -
@@ -2072,14 +2100,17 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
   // left as the last build that worked left them
   let clientBuild: ClientBuild | null;
   try {
-    clientBuild = await buildClientEntries({ dev, outDir, define, envSwap, sourceMaps, rename: renameUnsafeChunks, previous }, formatBuildLog);
+    clientBuild = await buildClientEntries(
+      { dev, outDir, define, envSwap, sourceMaps, rename: renameUnsafeChunks, previous, entries: clientEntries, config: clientConfig, shared },
+      formatBuildLog,
+    );
   } catch (error) {
-    const kept = new Set([...FIXED_OUTPUT, ...(previous ?? [])]);
-    for (const output of result.outputs) {
-      if (!kept.has(basename(output.path))) rmSync(output.path, { force: true });
-    }
+    takeBack([...result.outputs.map((o) => o.path), ...(shared?.outputs ?? []).map((o) => o.path)]);
     throw error;
   }
+  // the shared files are the entries' from here: moved with their maps,
+  // recorded, pinned, precached and swept as the entries' own files are
+  if (clientBuild && shared) clientBuild.outputs.push(...shared.outputs);
   // only once both bundles are built: a build without maps leaves none from
   // the build before, which would be maps of other chunks under names that
   // look current
@@ -2149,7 +2180,8 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
     names,
     fontPlan?.built ?? null,
     imagePlan?.images ?? null,
-    dev ? null : modulePreloads(result.metafile, (name) => renamedNames.get(name) ?? name),
+    // with the shared files in the graph: a page whose chunk imports one preloads it
+    dev ? null : modulePreloads(shared ? { outputs: graphWithShared(result.metafile, shared) } : result.metafile, (name) => renamedNames.get(name) ?? name),
     clientBuild?.index ?? null,
     clientEnvFingerprint(appEnv.metas),
   );

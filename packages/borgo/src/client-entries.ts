@@ -11,7 +11,7 @@ import { existsSync, readdirSync, realpathSync, renameSync, rmSync, statSync } f
 import { basename, dirname, extname, isAbsolute, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { BunPlugin } from "bun";
-import { checkClientConfig, type ClientConfig } from "./client-config";
+import { checkClientConfig, packageOf, type ClientConfig } from "./client-config";
 import { c, g } from "./colors";
 
 export const CLIENT_DIR = "client";
@@ -86,7 +86,8 @@ export async function readClientConfig(dir = process.cwd()): Promise<ClientConfi
 export type BuiltClientEntry = { js: string; preload: string[]; css: string[] };
 export type ClientEntryIndex = Record<string, BuiltClientEntry>;
 
-type MetaOutput = { imports?: Array<{ path: string; kind: string }>; entryPoint?: string; cssBundle?: string };
+type MetaOutput = { imports?: Array<{ path: string; kind: string }>; entryPoint?: string; cssBundle?: string; inputs?: Record<string, unknown> };
+type MetaInput = { imports?: Array<{ path: string; kind: string; external?: boolean }> };
 
 const fileName = (path: string) => path.replaceAll("\\", "/").split("/").pop()!;
 
@@ -133,6 +134,158 @@ export type ClientBuild = {
   outputs: Array<{ path: string; kind: string; hash: string | null; size: number }>;
 };
 
+// What `shared` of client.config.ts was built into: each package named there
+// as a file of /assets/ of its own, which the pages' bundle and the entries'
+// both import - one module in the browser, where each bundle had its copy
+export type SharedBuild = {
+  // specifier -> the file it was built into, a name under /assets/
+  files: Map<string, string>;
+  // every file written, maps included: recorded and swept with the entries'
+  outputs: ClientBuild["outputs"];
+  // the bundler's chunk graph of them, for the preloads of whoever imports one
+  meta: Record<string, MetaOutput>;
+  // sends every import of a shared package, in a bundle it is given to, to its file
+  plugin: BunPlugin;
+  // an import of a part of a shared package that `shared` does not name, met
+  // by a bundle the plugin was given to: that part would be bundled with the
+  // package's own modules inside it, a second copy of what is shared
+  unnamed: string[];
+};
+
+// A bundle's chunk graph with the shared files in it. The bundler was told to
+// leave their addresses alone, so its outputs name no import of them: they
+// are read from the sources each output was made of, and the shared files'
+// own graph is put beside the bundle's
+export function graphWithShared(metafile: unknown, shared: SharedBuild | null | undefined): Record<string, MetaOutput> {
+  const parsed = (typeof metafile === "string" ? JSON.parse(metafile) : metafile) as { inputs?: Record<string, MetaInput>; outputs?: Record<string, MetaOutput> } | null;
+  const outputs = parsed?.outputs ?? {};
+  if (!shared) return outputs;
+  const names = new Set(shared.files.values());
+  const merged: Record<string, MetaOutput> = { ...shared.meta };
+  for (const [path, output] of Object.entries(outputs)) {
+    const extra: Array<{ path: string; kind: string }> = [];
+    for (const source of Object.keys(output.inputs ?? {})) {
+      for (const imported of parsed?.inputs?.[source]?.imports ?? []) {
+        if (imported.external && names.has(fileName(imported.path)) && !extra.some((e) => e.path === imported.path && e.kind === imported.kind)) {
+          extra.push({ path: imported.path, kind: imported.kind });
+        }
+      }
+    }
+    merged[path] = extra.length ? { ...output, imports: [...(output.imports ?? []), ...extra] } : output;
+  }
+  return merged;
+}
+
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// The packages of `shared`, built once, before the bundles that import them.
+// Each specifier is an entry of one Bun.build with splitting, so two of them
+// that reach one module - "pkg" and "pkg/extra" - hold it once between them.
+// The files are named by their content like every other, and the two bundles
+// import them by that name from the folder they are all served from: one url,
+// so one module, whichever bundle asked first
+export async function buildSharedModules(
+  specifiers: readonly string[],
+  options: { dev: boolean; outDir: string; define: Record<string, string>; sourceMaps: boolean; root?: string },
+  format: (log: unknown) => string = String,
+): Promise<SharedBuild> {
+  const root = options.root ?? process.cwd();
+  const resolved = new Map<string, string>();
+  const missing: string[] = [];
+  for (const specifier of specifiers) {
+    try {
+      resolved.set(specifier, Bun.resolveSync(specifier, root));
+    } catch {
+      missing.push(`${CLIENT_CONFIG}: shared names "${specifier}", which this app cannot import - bun add ${packageOf(specifier)}`);
+    }
+  }
+  if (missing.length) throw new ClientBundleFailed(missing);
+  // a module that needs react needs the pages' one copy of it: bundled here,
+  // it would bring a second, and every hook under it would throw
+  const refused: string[] = [];
+  const noSecondReact: BunPlugin = {
+    name: "borgo-shared-react",
+    setup(build) {
+      build.onResolve({ filter: /^(react|react-dom|borgo-framework)(\/|$)/ }, (args) => {
+        if (!args.importer) return undefined;
+        const line =
+          `${CLIENT_CONFIG}: a package of shared imports ${args.path} (${args.importer.replaceAll("\\", "/").split("/node_modules/").pop()}) - ` +
+          `the pages hold the one copy of it, and what needs it stays in their bundle: share what the islands and the entries both read instead, the store beneath the adapter`;
+        if (!refused.includes(line)) refused.push(line);
+        return { path: args.path, external: true };
+      });
+    },
+  };
+  const entrypoints = [...new Set(resolved.values())];
+  const result = await Bun.build({
+    entrypoints,
+    outdir: options.outDir,
+    target: "browser",
+    format: "esm",
+    splitting: true,
+    minify: !options.dev,
+    naming: { entry: "shared-[hash].[ext]", chunk: "shared-[hash].[ext]", asset: "[name]-[hash].[ext]" },
+    publicPath: "/assets/",
+    define: options.define,
+    plugins: [noSecondReact],
+    metafile: true,
+    ...(options.dev ? { sourcemap: "inline" as const } : options.sourceMaps ? { sourcemap: "external" as const } : {}),
+    throw: false,
+  } as Parameters<typeof Bun.build>[0] & { metafile: boolean });
+  const outputs = result.outputs.map((o) => ({ path: o.path, kind: o.kind, hash: o.hash, size: o.size }));
+  const discard = () => {
+    for (const output of result.outputs) rmSync(output.path, { force: true });
+  };
+  if (refused.length) {
+    discard();
+    throw new ClientBundleFailed(refused);
+  }
+  if (!result.success) {
+    discard();
+    throw new ClientBundleFailed(result.logs.map(format));
+  }
+  const meta = (result as unknown as { metafile?: { outputs?: Record<string, MetaOutput> } }).metafile?.outputs;
+  if (!meta) throw new Error("the bundler returned no metafile for the shared modules - borgo needs bun 1.4.5 or later");
+  const slashed = (path: string) => path.replaceAll("\\", "/");
+  const files = new Map<string, string>();
+  for (const [specifier, file] of resolved) {
+    const at = Object.entries(meta).find(([out, m]) => {
+      const point = m.entryPoint ? slashed(m.entryPoint).replace(/^\.\//, "") : "";
+      return out.endsWith(".js") && point !== "" && (slashed(file) === point || slashed(file).endsWith(`/${point}`));
+    });
+    if (!at) {
+      discard();
+      throw new Error(`the bundler wrote no file for the shared module "${specifier}"`);
+    }
+    files.set(specifier, fileName(at[0]));
+  }
+  // every import of a shared package, whole or in part: "pkg", "pkg/sub"
+  const packages = [...new Set([...files.keys()].map(packageOf))];
+  const ofShared = new RegExp(`^(?:${packages.map(escapeRegExp).join("|")})(?:/.*)?$`);
+  const unnamed: string[] = [];
+  const plugin: BunPlugin = {
+    name: "borgo-shared-modules",
+    setup(build) {
+      build.onResolve({ filter: ofShared }, (args) => {
+        if (!args.importer) return undefined;
+        // relative, from a file of /assets/ to its neighbour: the same address
+        // from the pages' bundle and from the entries', and under an asset origin
+        const file = files.get(args.path);
+        if (file) return { path: `./${file}`, external: true };
+        // "pkg/sub" beside a shared "pkg": bundled, it would carry the modules
+        // of pkg it imports with it - the copy `shared` is there to prevent
+        const from = args.importer.replaceAll("\\", "/");
+        const line =
+          `${from.includes("/node_modules/") ? from.split("/node_modules/").pop() : relative(root, args.importer).replaceAll("\\", "/")} imports ${args.path}, ` +
+          `a part of the shared package ${packageOf(args.path)} that ${CLIENT_CONFIG} does not name - add "${args.path}" to shared, or it is bundled with a second copy of what ${packageOf(args.path)} holds`;
+        if (!unnamed.includes(line)) unnamed.push(line);
+        return undefined;
+      });
+    },
+  };
+  return { files, outputs, meta, plugin, unnamed };
+}
+
 export type ClientBuildOptions = {
   dev: boolean;
   outDir: string;
@@ -146,6 +299,8 @@ export type ClientBuildOptions = {
   entries?: ClientEntrySource[];
   // the files of the last build that worked, which a refused build leaves
   previous?: readonly string[] | null;
+  // what `shared` of client.config.ts was built into, when it names any
+  shared?: SharedBuild | null;
 };
 
 // borgo's modules a browser may run: what its browser entry points - the
@@ -286,7 +441,8 @@ export async function buildClientEntries(options: ClientBuildOptions, format: (l
     define,
     // the env shim first: a plugin of the app must not get env.ts as written
     // the guard before everything: it watches every import, the plugins' own
-    plugins: [guard.plugin, ...(envShim ? [envShim] : []), ...((config?.plugins ?? []) as BunPlugin[])],
+    // a shared package is sent to its file before a plugin of the app can load it
+    plugins: [guard.plugin, ...(options.shared ? [options.shared.plugin] : []), ...(envShim ? [envShim] : []), ...((config?.plugins ?? []) as BunPlugin[])],
     metafile: true,
     // dev reads the source in the browser's tools; production writes a map
     // only on request, and it is taken out of what is served
@@ -302,12 +458,19 @@ export async function buildClientEntries(options: ClientBuildOptions, format: (l
     throw new ClientBundleFailed(guard.refused);
   }
   if (!result.success) throw new ClientBundleFailed(result.logs.map(format));
+  // an entry took a part of a shared package the config does not name
+  if (options.shared?.unnamed.length) {
+    const kept = new Set(options.previous ?? []);
+    for (const output of result.outputs) if (!kept.has(fileName(output.path))) rmSync(output.path, { force: true });
+    throw new ClientBundleFailed(options.shared.unnamed);
+  }
   const metafile = (result as unknown as { metafile?: { outputs?: Record<string, MetaOutput> } }).metafile;
   if (!metafile?.outputs) throw new Error("the bundler returned no metafile for the client entries - borgo needs bun 1.4.5 or later");
   const renamed = await options.rename(result.outputs.filter((o) => !o.path.endsWith(".map")).map((o) => o.path));
   const after = (path: string) => renamed.get(path) ?? path;
   const renamedNames = new Map([...renamed].map(([from, to]) => [fileName(from), fileName(to)]));
-  const index = entryIndexFromMeta(entries, metafile.outputs, (file) => renamedNames.get(file) ?? file);
+  // with the shared files in the graph: an entry that imports one preloads it, and what it imports
+  const index = entryIndexFromMeta(entries, graphWithShared(metafile, options.shared), (file) => renamedNames.get(file) ?? file);
   const outputs = result.outputs.map((o) => ({ path: after(o.path), kind: o.kind, hash: o.hash, size: o.size }));
   return { index, outputs };
 }
