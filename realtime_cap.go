@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"sync"
 	"sync/atomic"
 )
 
@@ -54,6 +55,68 @@ func connCapFromEnv(name string, fallback int64) (int64, error) {
 		return fallback, fmt.Errorf("borgo: %s: invalid value %q (want a whole number of connections; 0 means no limit, unset is %d)", name, v, fallback)
 	}
 	return n, nil
+}
+
+// defaultMaxPerClient is BORGO_MAX_CONNECTIONS_PER_CLIENT's default: how many
+// event streams and websockets, together, one client address holds. The two
+// limits above count the process; one client could take all of either - a
+// live site had three thousand streams held from one address. An office
+// behind one address opens a few each; nobody opens two hundred.
+const defaultMaxPerClient = 200
+
+// clientCap counts the open connections of each client, by the address
+// ClientIP gives - the peer's, or the one a trusted proxy names; never one a
+// client names for itself - an IPv6 subscriber's /64 as one. An address with
+// nothing open is not kept.
+type clientCap struct {
+	max  atomic.Int64
+	mu   sync.Mutex
+	held map[string]int64
+}
+
+var clientConnections = func() *clientCap {
+	n, _ := connCapFromEnv("BORGO_MAX_CONNECTIONS_PER_CLIENT", defaultMaxPerClient)
+	return newClientCap(n)
+}()
+
+func newClientCap(max int64) *clientCap {
+	c := &clientCap{held: map[string]int64{}}
+	c.max.Store(max)
+	return c
+}
+
+// take reserves a place for the request's client: the function gives it
+// back, once however often it is called. False at the client's limit.
+func (c *clientCap) take(r *http.Request) (func(), bool) {
+	max := c.max.Load()
+	if max <= 0 {
+		return func() {}, true
+	}
+	// ByClient: the address ClientIP gives, an IPv6 /64 as one
+	key := ByClient(r)
+	c.mu.Lock()
+	if c.held[key] >= max {
+		c.mu.Unlock()
+		return nil, false
+	}
+	c.held[key]++
+	c.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			c.mu.Lock()
+			if c.held[key]--; c.held[key] <= 0 {
+				delete(c.held, key)
+			}
+			c.mu.Unlock()
+		})
+	}, true
+}
+
+// refuse answers 429: it is this client's own count, and its own to lower
+func (c *clientCap) refuse(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "5")
+	http.Error(w, "too many connections are open from this address, close one and retry", http.StatusTooManyRequests)
 }
 
 // take reserves one, or reports that the limit is reached.

@@ -25,6 +25,8 @@ import {
   safeHeadAttrs,
   safeHeadLink,
   safeLang,
+  shownRels,
+  withoutShellLinks,
   type ActionContext,
   type Head,
   type LoaderContext,
@@ -1502,7 +1504,9 @@ export async function renderPage(
   if (options.vitals) injected += vitalsTag(options.vitals, nonceAttr);
   if (injected) {
     const [before, after] = head.title ? shell.headNoTitle : shell.head;
-    start = fill(before) + injected + fill(after);
+    // an icon or a manifest the head names is the document's: index.html's own steps aside
+    const shown = shownRels(head);
+    start = fill(withoutShellLinks(before, shown)) + injected + fill(after);
   }
   // a page in a language of its own says so on <html>, in place of the
   // shell's: one attribute, whatever the shell wrote there

@@ -30,8 +30,10 @@ export type LlmsSection = {
 export type LlmsContext = SitemapContext;
 
 // a line or a paragraph of the head: as written, or computed for the site
-// being answered (sites.ts), called as nobody when the file is written
-type PerSite = string | ((context: LlmsContext) => string);
+// being answered (sites.ts), called as nobody when the file is written. The
+// function may be async, as sections is: a summary read from the api, a
+// version from a file
+type PerSite = string | ((context: LlmsContext) => string | Promise<string>);
 
 export type LlmsConfig = {
   // https://example.com; sitemap.ts's, then i18n.ts's, when absent
@@ -161,17 +163,19 @@ export type ResolvedSection = { title: string; links: Array<{ title: string; hre
 // they return refused as the strings would have been
 export type ResolvedLlms = { title: string; summary?: string; details?: string };
 
-export function resolveLlmsHead(config: Llms, context: LlmsContext): ResolvedLlms {
-  const value = (v: PerSite | undefined) => (typeof v === "function" ? v(context) : v);
-  const title = value(config.title);
+export async function resolveLlmsHead(config: Llms, context: LlmsContext): Promise<ResolvedLlms> {
+  const value = async (v: PerSite | undefined) => (typeof v === "function" ? await v(context) : v);
+  // one after the other, in the order they are written: three calls of the
+  // api at once is not what a file read once an hour needs
+  const title = await value(config.title);
   const t = lineRefusal(title);
   if (t) throw new Error(`llms.ts: title ${t} - it is the name of the site, one line`);
-  const summary = value(config.summary);
+  const summary = await value(config.summary);
   if (summary !== undefined) {
     const why = lineRefusal(summary);
     if (why) throw new Error(`llms.ts: summary ${why} - it is one line, the > under the title`);
   }
-  const details = value(config.details);
+  const details = await value(config.details);
   if (details !== undefined) {
     const why = proseRefusal(details);
     if (why) throw new Error(`llms.ts: details ${why}`);

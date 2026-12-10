@@ -34,6 +34,10 @@ const (
 	// what the mirror did with a request, to the visitor: hit, stale, miss,
 	// bypass, error
 	mirrorStateHeader = "X-Borgo-Mirror"
+	// what the origin tells a mirror of a cached page's query: the names the
+	// page declared (cacheQuery), separated by commas, or "-" for a page
+	// that reads none. Said to a mirror alone, and the mirror keeps it to itself
+	mirrorQueryHeader = "X-Borgo-Mirror-Query"
 	// where a mirror takes a purge
 	mirrorPurgePath = "/__borgo/mirror/purge"
 	// the shortest key either side accepts: the floor of the internal key

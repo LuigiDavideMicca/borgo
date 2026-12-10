@@ -31,7 +31,7 @@ import { compileSites, defineSites, type Sites, type SitesConfig } from "./sites
 import { checkCsp } from "./csp";
 import { ORIGIN_ENV, originsNeeded, refuseSiteFileConflicts, runtimeOrigin } from "./metadata-routes";
 import { checkSitemapShape, type Sitemap } from "./sitemap";
-import { defineTheme, themePathConflict, type ThemeConfig, type ThemeSettings } from "./theme";
+import { defineTheme, themeClientSettings, themePathConflict, type ThemeConfig, type ThemeSettings } from "./theme";
 import { checkRobotsShape, type Robots } from "./robots";
 import { checkLlmsShape, type Llms } from "./llms";
 import { checkFeedsShape, type Feeds } from "./feeds";
@@ -45,6 +45,12 @@ import { type AssetNames } from "./util";
 import {
   ClientBundleFailed,
   buildClientEntries,
+  buildSharedModules,
+  graphWithShared,
+  islandPlugins,
+  listClientEntries,
+  readClientConfig,
+  type SharedBuild,
   evaluatesCode,
   moveClientMaps,
   readClientEntryIndex,
@@ -1158,6 +1164,12 @@ export async function generateManifest(dev = false) {
     await writeIfChanged(`${genDir}/refresh.ts`, refresh);
   }
 
+  // theme.ts's migrateFrom and sync are the browser's to act on, before
+  // anything hydrates: an app that sets neither gets the entries it always got
+  const themeClient = themeClientSettings(theme);
+  const themeImport = themeClient ? ['import { configureTheme } from "borgo-framework/internal";'] : [];
+  const themeLines = themeClient ? [`configureTheme(${JSON.stringify(themeClient)});`] : [];
+
   // react is imported from inside the app and handed to the runtime, so a
   // linked borgo checkout never brings a second copy into the bundle
   const entry = [
@@ -1167,6 +1179,7 @@ export async function generateManifest(dev = false) {
     'import { flushSync, preload } from "react-dom";',
     'import { hydrateRoot } from "react-dom/client";',
     'import { registerCsrf, registerImageRuntime, registerIslands } from "borgo-framework/internal";',
+    ...themeImport,
     'import { mount } from "borgo-framework/runtime";',
     'import { routes, notFound } from "./client-routes.gen";',
     'import { islands } from "./islands.gen";',
@@ -1175,6 +1188,7 @@ export async function generateManifest(dev = false) {
     "registerImageRuntime(imagesRuntime);",
     "registerIslands(islands, createElement);",
     "registerCsrf({ createElement, createContext, useContext, useSyncExternalStore, Fragment, preload });",
+    ...themeLines,
     `mount({ createElement, hydrateRoot, Component, routes, notFound, flushSync${trailingSlash === "always" ? ", trailingSlash: true" : ""} });`,
     "",
   ].join("\n");
@@ -1187,6 +1201,7 @@ export async function generateManifest(dev = false) {
     'import { preload } from "react-dom";',
     'import { hydrateRoot } from "react-dom/client";',
     'import { registerCsrf, registerImageRuntime, registerIslands } from "borgo-framework/internal";',
+    ...themeImport,
     'import { mountIslands } from "borgo-framework/runtime";',
     'import { islands } from "./islands.gen";',
     'import { imagesRuntime } from "./images-runtime.gen";',
@@ -1194,6 +1209,7 @@ export async function generateManifest(dev = false) {
     "registerImageRuntime(imagesRuntime);",
     "registerIslands(islands, createElement);",
     "registerCsrf({ createElement, createContext, useContext, useSyncExternalStore, Fragment, preload });",
+    ...themeLines,
     "mountIslands({ createElement, hydrateRoot, islands });",
     "",
   ].join("\n");
@@ -2021,6 +2037,28 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
   // borgo build --sourcemap, or BORGO_SOURCEMAP=1: never in dev, where the
   // code is not minified and bun maps it by itself
   const sourceMaps = !dev && (process.argv.includes("--sourcemap") || process.env.BORGO_SOURCEMAP === "1");
+  // client/ and client.config.ts, read before the pages are bundled: a
+  // package the config shares is built first, into a file of its own, and
+  // the pages' bundle and the entries' both import it from there - one
+  // module in the browser. Only where there are entries to share it with
+  const clientEntries = listClientEntries();
+  const clientConfig = await readClientConfig();
+  const kept = new Set([...FIXED_OUTPUT, ...(previous ?? [])]);
+  // a file this build wrote and the last one that worked did not: taken back when the build is refused
+  const takeBack = (paths: Iterable<string>) => {
+    for (const path of paths) if (!kept.has(basename(path))) rmSync(path, { force: true });
+  };
+  const shared: SharedBuild | null =
+    clientEntries.length && clientConfig?.shared?.length
+      ? await buildSharedModules(
+          clientConfig.shared,
+          { dev, outDir, define: { ...(clientConfig.define ?? {}), ...define }, sourceMaps, plugins: (clientConfig.plugins ?? []) as import("bun").BunPlugin[], envSwap },
+          formatBuildLog,
+        )
+      : null;
+  // client.config.ts's `islands: true`: its plugins compile what the islands
+  // import too, narrowed so that none of them is ever shown a page
+  const forIslands = clientConfig?.islands ? islandPlugins((clientConfig.plugins ?? []) as import("bun").BunPlugin[]) : [];
   const result = await Bun.build({
     entrypoints: [
       `${genDir}/client.tsx`,
@@ -2041,7 +2079,7 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
     // dev keeps the entry name fixed: the shell is resolved once at boot
     naming: { entry: dev ? "[name].[ext]" : "[name]-[hash].[ext]", chunk: "[name]-[hash].[ext]" },
     define,
-    plugins: [appTranspile(define, dev, envSwap), imageImportPlugin(imagePlan?.images ?? null)],
+    plugins: [...(shared ? [shared.plugin] : []), ...forIslands, appTranspile(define, dev, envSwap), imageImportPlugin(imagePlan?.images ?? null)],
     // bun's own fast-refresh transform, in place of the babel plugin this
     // codebase carried for it. the option is real but absent from bun's
     // types, so it rides through a cast and a test pins its existence -
@@ -2054,7 +2092,15 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
     // bun's own throw is an AggregateError whose message is a bare trace
     throw: false,
   });
-  if (!result.success) throw new BundleFailed(result.logs);
+  if (!result.success) {
+    if (shared) takeBack(shared.outputs.map((o) => o.path));
+    throw new BundleFailed(result.logs);
+  }
+  // a page or an island took a part of a shared package the config does not name
+  if (shared?.unnamed.length) {
+    takeBack([...result.outputs.map((o) => o.path), ...shared.outputs.map((o) => o.path)]);
+    throw new ClientBundleFailed(shared.unnamed);
+  }
   // client/'s entries, a bundle of their own: the plugins of client.config.ts
   // (a jsx transform that is not react's, a compiler) must never reach a page.
   // A failure takes back what the pages' bundle just wrote under new names -
@@ -2062,13 +2108,22 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
   // left as the last build that worked left them
   let clientBuild: ClientBuild | null;
   try {
-    clientBuild = await buildClientEntries({ dev, outDir, define, envSwap, sourceMaps, rename: renameUnsafeChunks, previous }, formatBuildLog);
+    clientBuild = await buildClientEntries(
+      { dev, outDir, define, envSwap, sourceMaps, rename: renameUnsafeChunks, previous, entries: clientEntries, config: clientConfig, shared },
+      formatBuildLog,
+    );
   } catch (error) {
-    const kept = new Set([...FIXED_OUTPUT, ...(previous ?? [])]);
-    for (const output of result.outputs) {
-      if (!kept.has(basename(output.path))) rmSync(output.path, { force: true });
-    }
+    takeBack([...result.outputs.map((o) => o.path), ...(shared?.outputs ?? []).map((o) => o.path)]);
     throw error;
+  }
+  // the shared files are the entries' from here: moved with their maps,
+  // recorded, pinned, precached and swept as the entries' own files are
+  if (clientBuild && shared) clientBuild.outputs.push(...shared.outputs);
+  if (shared?.twice.length) {
+    console.warn(
+      `  ${c.terracotta(g.change)} ${shared.twice.join(", ")} ${shared.twice.length === 1 ? "is" : "are"} in a shared file and in another bundle too: two copies in the browser ${g.dot} ` +
+        `harmless for code without state, and for a module that holds some, name it in shared of client.config.ts as well`,
+    );
   }
   // only once both bundles are built: a build without maps leaves none from
   // the build before, which would be maps of other chunks under names that
@@ -2139,7 +2194,8 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
     names,
     fontPlan?.built ?? null,
     imagePlan?.images ?? null,
-    dev ? null : modulePreloads(result.metafile, (name) => renamedNames.get(name) ?? name),
+    // with the shared files in the graph: a page whose chunk imports one preloads it
+    dev ? null : modulePreloads(shared ? { outputs: graphWithShared(result.metafile, shared) } : result.metafile, (name) => renamedNames.get(name) ?? name),
     clientBuild?.index ?? null,
     clientEnvFingerprint(appEnv.metas),
   );

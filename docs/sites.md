@@ -47,7 +47,7 @@ The build reads `sites.ts` and writes its names and origins into `.borgo/site.js
 
 The go front decides, once, at the door, from the request's `Host` and the table - never from anything else the request says:
 
-1. **`BORGO_SITE`**, when set, pins every request to that site, whatever its `Host`: a deployment that runs one site of the table, or a local run of another than the default. A value that is not a site's id refuses the boot.
+1. **`BORGO_SITE`**, when set, pins every request to that site, whatever its `Host`: a deployment that runs one site of the table, or a local run of another than the default. A value that is not a site's id refuses the boot. To read one site of a running process - `curl -H 'Host: react.example.com' http://127.0.0.1:3000/` - or to check it, [`borgo check --site react`](testing.md#the-whole-site-borgo-check) and `--all-sites`, nothing is pinned and nothing restarted.
 2. **A name of a site** is that site.
 3. **A loopback name** - `localhost`, `127.0.0.1`, `[::1]` - is the default site's, so a health check and a local run answer. Under `borgo dev`, `<id>.localhost` is the site of that id: `http://react.localhost:3000` is the `react` site, and browsers send every `*.localhost` name to this machine.
 4. **Any other name** is answered `421 Misdirected Request`, and nothing renders - or, when `redirects.ts`'s [`hosts`](pages-and-routing.md#hosts) has a `canonical` line, it is sent there: the default site's origin when the line names no `to`, or another site's origin when it does. A site's own names are never sent there.
@@ -152,8 +152,9 @@ export const llms = defineLlms({
 - A **sitemap** lists the site's pages under its origin; with `routes: false` and `entries`, each site lists its own.
 - **`robots.txt`** names the site's own sitemap.
 - A **feed**'s `title` and `description` may be functions of `{ lang, site }`, and its `items` are asked with `site` in the context; the `<link rel="alternate">` in the head of a document is the feed of the document's site.
-- **`llms.txt`** takes `title`, `summary` and `details` as functions of the context too, checked on what they return as the strings would have been.
+- **`llms.txt`** takes `title`, `summary` and `details` as functions of the context too, async or not, checked on what they return as the strings would have been.
 - **Cards** are drawn for the site they are asked for, with `site` in their context, named by `og:image` under the site's origin, and cached apart per site.
+- **Markdown** is a collection per site: since 1.4.1 a collection of [`content.ts`](content.md#several-sites) says the `site` it is on, two sites may each have a `/docs/getting-started`, and a link is checked against the entries of its own site.
 
 With `sites.ts`, an origin of a file of its own - in `i18n.ts`, `sitemap.ts`, `feeds.ts`, `llms.ts` or a `defineCard` - is refused by the build and the boot: each site has one origin, and it is the site's. `BORGO_ORIGIN` is not read, and the boot says so when it is set.
 
@@ -171,7 +172,7 @@ The access log names the site of every request in `site`, beside `route` and `co
 
 ## The page cache and a CDN
 
-A cached page is kept in one copy per site: the copy's key is the site and the path, not the `Host`, so every name of a site shares one copy - `www.` and the bare name alike. The copy is rendered under the site's origin, its `Host` and `X-Forwarded-Proto` the origin's, so whichever name asked first leaves nothing of itself in it: a loader that builds an address from the request builds the site's. A visitor's own render, never shared, keeps the name they asked under. Every shared answer of a site carries the tag `site:<id>`, beside the page's own tags, in the page cache and in the `Surrogate-Key`, `Cache-Tag` and `CDN-Tag` headers a CDN purges by:
+A cached page is kept in one copy per site: the copy's key is the site, the path in its one spelling and [the query](pages-and-routing.md#the-query-of-a-cached-page) - then the language and the theme, for a page kept in several - and never the `Host`, so every name of a site shares one copy, `www.` and the bare name alike. The copy is rendered under the site's origin, its `Host` and `X-Forwarded-Proto` the origin's, so whichever name asked first leaves nothing of itself in it: a loader that builds an address from the request builds the site's. A visitor's own render, never shared, keeps the name they asked under. Every shared answer of a site carries the tag `site:<id>`, beside the page's own tags, in the page cache and in the `Surrogate-Key`, `Cache-Tag` and `CDN-Tag` headers a CDN purges by:
 
 ```go no-check
 borgo.RevalidateTag("site:react") // every cached copy of the react site, here and at the CDN
@@ -213,5 +214,5 @@ The smart-state family - a site for the family and one per framework - ran one c
 - **One route table.** Every site has every page; a page that belongs to some says so in its loader. Sites with nothing in common are better as apps of their own.
 - **Under `borgo dev`, the very first request** - before the front has read the route table, when it has no site file of an earlier build - is answered `421` on a name that is no loopback one; the next is not.
 - **An edit to the names of `sites.ts` under `borgo dev`** reaches the front with the route table the next time the render service starts, which an edit does; a production front reads them once, at boot.
-- **One `index.html`** for every site: what differs per site in the head - a favicon, a theme colour - is the page's or the layout's `head`, read from `site.data`.
+- **One `index.html`** for every site: what differs per site in the head - a favicon, a manifest, a theme colour - is the page's `head`, read from the `site` of its context. Since 1.4.1 a `head` may name `icon`, `apple-touch-icon` and `manifest` links, as paths of the site, and they replace `index.html`'s ([the head of a page](pages-and-routing.md#the-page-head)): `links: [{ rel: "icon", href: `/favicon-${site.id}.svg`, type: "image/svg+xml" }]`, from the helper that writes the canonical link.
 - **`borgo export`** writes one site, `BORGO_SITE`'s or the default's: a static host serves one name per directory.

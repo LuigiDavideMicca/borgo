@@ -144,6 +144,15 @@ func loggedPath(requested string, label *routeLabel, names *pathNames) string {
 	if label != nil && label.file {
 		return requested
 	}
+	// the front's own doors - /healthz, /readyz, /metrics, /_vitals, /ws -
+	// have one name each, and no page table renames them: in an app with
+	// pages/[fw].tsx a GET /metrics was written as /[fw], a page nobody asked
+	if label != nil {
+		switch label.kind {
+		case kindMonitor, kindVitals, kindWebSocket:
+			return path.Clean("/" + requested)
+		}
+	}
 	if label != nil {
 		if p := label.pattern; strings.Contains(p, " ") {
 			if a, ok := compileAPIPattern(p); ok {

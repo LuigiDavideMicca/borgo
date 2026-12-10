@@ -324,6 +324,10 @@ type mirrorCache struct {
 	doomed []string
 	// copies held at most: mirrorEntriesMax
 	entriesMax int
+	// the names of the query each page reads, as the origin said on an
+	// answer of it (cacheQuery): path -> names. A page that is not here
+	// declared nothing, and its query as sent is the key
+	queryNames map[string][]string
 	now        func() time.Time
 	logf       func(format string, args ...any)
 }
@@ -363,6 +367,7 @@ func newMirrorCache(dir string, memMax, diskMax int64, key string, logf func(str
 		entries:     map[string]*mirrorEntry{},
 		lru:         list.New(),
 		paths:       map[string]map[*mirrorEntry]bool{},
+		queryNames:  map[string][]string{},
 		memMax:      memMax,
 		diskMax:     diskMax,
 		dir:         dir,
@@ -501,7 +506,7 @@ func (c *mirrorCache) put(e *mirrorEntry, body []byte, since uint64) {
 	if old := c.entries[e.id]; old != nil {
 		c.removeLocked(old)
 	}
-	c.makeRoomForVariantLocked(e.path)
+	c.makeRoomForVariantLocked(e.path, e)
 	c.entries[e.id] = e
 	e.elem = c.lru.PushFront(e)
 	if c.paths[e.path] == nil {
@@ -542,18 +547,107 @@ func (c *mirrorCache) stillValidLocked(e *mirrorEntry, since uint64) bool {
 	return true
 }
 
+// mirrorQueryPagesMax is how many pages' declared queries a mirror remembers
+const mirrorQueryPagesMax = 4096
+
+// queryOf is the query a copy of the page is keyed on and asked for with: as
+// sent, for a page the origin said nothing of; the pairs of the names it
+// declared, for one it did (keyQuery, as on the front)
+func (c *mirrorCache) queryOf(path, raw string) string {
+	c.mu.Lock()
+	names, declared := c.queryNames[path]
+	c.mu.Unlock()
+	if !declared {
+		return raw
+	}
+	return keyQuery(raw, &isrPolicy{queryDeclared: true, query: names})
+}
+
+// learnQuery keeps what the origin said of a page's query on an answer of
+// it: names separated by commas, "-" for a page that reads none; not said,
+// the page declares nothing (any more). Names are names - what could end a
+// pair or a header is not believed - and the memory of them is bounded.
+func (c *mirrorCache) learnQuery(path, said string, present bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !present {
+		delete(c.queryNames, path)
+		return
+	}
+	var names []string
+	if said != "-" {
+		names = strings.Split(said, ",")
+		if len(names) > 32 {
+			delete(c.queryNames, path)
+			return
+		}
+		for _, name := range names {
+			if name == "" || len(name) > 64 || strings.ContainsAny(name, "&=?#;, \t\r\n") {
+				delete(c.queryNames, path)
+				return
+			}
+		}
+	}
+	if _, known := c.queryNames[path]; !known && len(c.queryNames) >= mirrorQueryPagesMax {
+		// full: forgotten whole, and learned again from the next answers
+		c.queryNames = map[string][]string{}
+	}
+	c.queryNames[path] = names
+}
+
+// a copy of a query its page never declared: one of the few a page keeps
+func (c *mirrorCache) undeclaredQueryLocked(e *mirrorEntry) bool {
+	if !strings.Contains(e.target, "?") {
+		return false
+	}
+	_, declared := c.queryNames[e.path]
+	return !declared
+}
+
 // makeRoomForVariantLocked takes out the least recently used copy of a path
-// that already holds as many as it may
-func (c *mirrorCache) makeRoomForVariantLocked(path string) {
+// that already holds as many as it may: a copy of a query before the page's
+// own, and for a new copy of an undeclared query, the oldest of those once
+// the page holds as many as the front's cache would (maxQueryCopies)
+func (c *mirrorCache) makeRoomForVariantLocked(path string, incoming *mirrorEntry) {
 	set := c.paths[path]
+	oldestOf := func(only func(*mirrorEntry) bool) *mirrorEntry {
+		var oldest *mirrorEntry
+		for e := range set {
+			if only(e) && (oldest == nil || e.used.Before(oldest.used)) {
+				oldest = e
+			}
+		}
+		return oldest
+	}
+	if incoming != nil && c.undeclaredQueryLocked(incoming) {
+		for {
+			queries := map[string]bool{}
+			for e := range set {
+				if c.undeclaredQueryLocked(e) {
+					queries[e.target] = true
+				}
+			}
+			if len(queries) < maxQueryCopies || queries[incoming.target] {
+				break
+			}
+			oldest := oldestOf(c.undeclaredQueryLocked)
+			if oldest == nil {
+				break
+			}
+			// every coding of that query goes with it
+			for e := range set {
+				if e.target == oldest.target {
+					c.removeLocked(e)
+				}
+			}
+		}
+	}
 	if len(set) < mirrorVariantsMax {
 		return
 	}
-	var oldest *mirrorEntry
-	for e := range set {
-		if oldest == nil || e.used.Before(oldest.used) {
-			oldest = e
-		}
+	oldest := oldestOf(func(e *mirrorEntry) bool { return strings.Contains(e.target, "?") })
+	if oldest == nil {
+		oldest = oldestOf(func(*mirrorEntry) bool { return true })
 	}
 	c.removeLocked(oldest)
 }
@@ -802,7 +896,7 @@ func (c *mirrorCache) load() {
 	// a path over its variants, read back from a run with another bound
 	for path, set := range c.paths {
 		for len(set) > mirrorVariantsMax {
-			c.makeRoomForVariantLocked(path)
+			c.makeRoomForVariantLocked(path, nil)
 		}
 	}
 	c.trimLocked()

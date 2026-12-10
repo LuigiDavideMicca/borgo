@@ -176,6 +176,8 @@ type streamEnd struct {
 	// the stream's place among BORGO_MAX_STREAMS, given back once however
 	// it ends
 	freed sync.Once
+	// and its place among its client's connections
+	freeClient func()
 	// what the stream registered on its request and on the server's latch,
 	// taken back when it ends: watch. ended is set under watching
 	watching sync.Mutex
@@ -185,7 +187,12 @@ type streamEnd struct {
 
 func (e *streamEnd) trip() {
 	e.streamLatch.trip()
-	e.freed.Do(sseStreams.release)
+	e.freed.Do(func() {
+		sseStreams.release()
+		if e.freeClient != nil {
+			e.freeClient()
+		}
+	})
 	e.watching.Lock()
 	e.ended = true
 	unwatch := e.unwatch
@@ -264,6 +271,13 @@ func SSE(w http.ResponseWriter, r *http.Request) (*SSEStream, error) {
 		sseStreams.refuse(w)
 		return nil, ErrTooManyStreams
 	}
+	// and one client holds only so many of the process's connections
+	freeClient, ok := clientConnections.take(r)
+	if !ok {
+		sseStreams.release()
+		clientConnections.refuse(w)
+		return nil, ErrTooManyStreams
+	}
 	// a stream is not a request in flight, and has no time to finish in
 	longLived(r)
 	// a stream outlives any server-wide read/write timeout; each write re-arms
@@ -280,7 +294,7 @@ func SSE(w http.ResponseWriter, r *http.Request) (*SSEStream, error) {
 	// asking for the latch, a shutdown walking the hooks) must find the
 	// watch already in place - armed after, a preemption between flush and
 	// arm was a red die-roll under -race
-	stream := &SSEStream{w: w, f: f, r: r, rc: rc, state: &streamEnd{streamLatch: streamLatch{done: make(chan struct{})}}}
+	stream := &SSEStream{w: w, f: f, r: r, rc: rc, state: &streamEnd{streamLatch: streamLatch{done: make(chan struct{})}, freeClient: freeClient}}
 	stream.watch(r)
 	// flushing the headers alone is not enough: Bun.serve holds a response's
 	// headers until the first body byte, so a quiet stream would leave the

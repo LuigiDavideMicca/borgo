@@ -16,7 +16,7 @@ services:
       - "127.0.0.1:3000:3000"
     environment:
       PORT: "3000"
-      BORGO_ORIGIN: ${BORGO_ORIGIN:?set BORGO_ORIGIN in .env to the site's address, https://example.com}
+      BORGO_ORIGIN: "${BORGO_ORIGIN:?set BORGO_ORIGIN in .env to the site's address, https://example.com}"
     healthcheck:
       test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:3000/readyz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 15s

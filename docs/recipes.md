@@ -997,7 +997,7 @@ example.com {
 }
 ```
 
-`handle_path` takes `/_u` off before the two paths are matched, so Umami sees `/script.js` and `/api/send`, its own addresses. A Caddy on the host rather than in a container names `127.0.0.1:3100` instead of `umami:3000`, with `ports: ["127.0.0.1:3100:3000"]` on the service. `/_u/` is no address of a borgo app - a file of `pages/` starting with `_` is no page - so nothing of the site is shadowed; a `[slug]` page at the root would be, at `/_u/` alone, which the proxy answers first.
+`handle_path` takes `/_u` off before the two paths are matched, so Umami sees `/script.js` and `/api/send`, its own addresses. A Caddy on the host rather than in a container names `127.0.0.1:3100` instead of `umami:3000`, with `ports: ["127.0.0.1:3100:3000"]` on the service. `/_u/` is no address of a borgo app - a file of `pages/` starting with `_` is no page - so nothing of the site is shadowed; a `[slug]` page at the root would be, at `/_u/` alone, which the proxy answers first. On a machine without the proxy nothing answers at `/_u/`, so [`borgo check`](testing.md#the-whole-site-borgo-check) is told the address is not the app's: `borgo check --ignore /_u/`.
 
 Then the tag in `index.html`, with the website id the dashboard gives when the site is added:
 
@@ -1630,9 +1630,9 @@ A blog of Markdown files in Next.js - `content/blog/{locale}/{slug}.md`, frontma
 
 **The frontmatter gets a schema.** What `lib/blog.ts` checked by hand - a title, a description, a date, a topic of a list - is a schema, and a post that fails it stops the build at its line instead of vanishing from the list:
 
-```ts
+```ts alone
 // content.ts
-import { defineContent } from "borgo-framework";
+import { defineContent, type CollectionsOf } from "borgo-framework";
 import { z } from "zod";
 
 export const content = defineContent({
@@ -1658,7 +1658,7 @@ export const content = defineContent({
 });
 ```
 
-```ts no-check
+```ts continues
 // content.ts, below: the entries' data, typed for every loader
 declare module "borgo-framework" {
   interface ContentCollections extends CollectionsOf<typeof content> {}

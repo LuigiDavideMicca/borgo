@@ -94,6 +94,8 @@ func renderGauges() string {
 	gauge("borgo_api_requests_in_flight", "api requests counted against BORGO_MAX_INFLIGHT", guardServing.Load())
 	counter("borgo_overload_refusals_total", "api requests answered 503 past BORGO_MAX_INFLIGHT", overloadsTotal.Load())
 	counter("borgo_handler_timeouts_total", "handlers that ran past BORGO_HANDLER_TIMEOUT", timeoutsTotal.Load())
+	counter("borgo_untrusted_forwarded_requests_total", "requests carrying X-Forwarded-For or Forwarded from a public peer that is not in BORGO_TRUSTED_PROXIES", untrustedForwarded.total.Load())
+	counter("borgo_render_refusals_total", "page requests answered 503 past BORGO_MAX_RENDERS", rendersRefused.Load())
 	counter("borgo_login_refusals_total", "sign-ins answered 429 by the attempt limit", loginRefusals.Load())
 	gauge("borgo_go_goroutines", "goroutines in the process", int64(runtime.NumGoroutine()))
 	var mem runtime.MemStats

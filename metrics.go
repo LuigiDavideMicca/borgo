@@ -333,8 +333,38 @@ type observation struct {
 // metricsHandler answers /metrics, out of the counters itself, to whoever
 // mayReadMetrics lets read it; to anybody else there is no such page
 func metricsHandler(m *metrics, trusted []*net.IPNet) http.Handler {
+	return metricsHandlerLimited(m, trusted, newMetricsGuesses())
+}
+
+// metricsGuessesPerWindow is how many wrong tokens one address may send
+// /metrics in a minute before it is no longer listened to. The comparison
+// is constant-time; this is what makes guessing slow as well.
+const metricsGuessesPerWindow = 10
+
+func newMetricsGuesses() *attemptLimiter {
+	return &attemptLimiter{most: metricsGuessesPerWindow, per: time.Minute, now: time.Now, book: map[string]*attemptWindow{}}
+}
+
+func metricsHandlerLimited(m *metrics, trusted []*net.IPNet, guesses *attemptLimiter) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// with a token: an address that sent wrong ones is refused for the
+		// rest of its window, whatever it sends now. Counted by the address
+		// the trusted proxies give, never one a client names for itself
+		guarded := os.Getenv("BORGO_METRICS_TOKEN") != ""
+		key := ""
+		if guarded {
+			key = clientKey(clientAddress(r, trusted))
+			if wait := guesses.wait(key); wait > 0 {
+				w.Header().Set("Retry-After", strconv.Itoa(int(wait/time.Second)+1))
+				http.Error(w, "too many wrong tokens from this address", http.StatusTooManyRequests)
+				return
+			}
+		}
 		if !mayReadMetrics(r, trusted) {
+			// a token that is not the token is a guess; no token is a question
+			if guarded && r.Header.Get("Authorization") != "" {
+				guesses.failed(key)
+			}
 			http.NotFound(w, r)
 			return
 		}

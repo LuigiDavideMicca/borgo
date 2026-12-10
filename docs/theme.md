@@ -23,7 +23,7 @@ With `theme.ts` in place, every document the app renders is told the visitor's t
 <html lang="en" data-theme="dark" style="color-scheme:dark">
 ```
 
-- **`data-theme`** is `light`, `dark` or `system`: what the visitor chose, or `default` when they never chose. `default` is `"system"` when absent.
+- **`data-theme`** is `light`, `dark` or `system`: what the visitor chose, or `default` when they never chose. `default` is `"system"` when absent. The two other options, [`migrateFrom` and `sync`](#a-choice-kept-before-themets-and-other-tabs), are off unless set.
 - **`color-scheme`** is `light`, `dark`, or `light dark` for `system`: what the browser draws its own parts in - form controls, scrollbars, the page behind the content - and what the CSS function `light-dark()` picks from.
 
 The choice lives in one cookie, `borgo_theme`, holding one of the three words, kept for a year, `Path=/` and `SameSite=Lax`, and not `HttpOnly`, since the page writes it too. It is `Secure` when the server sets it under [`SESSION_SECURE`](auth-and-sessions.md), as `borgo_csrf` is, and when the page sets it over https. A value that is none of the three is the default.
@@ -112,6 +112,29 @@ export default function Page({ chart }: { chart: string }) {
 ```
 
 Mind `system`: the server cannot know what the visitor's system says, so a loader that picks an image for `system` picks one for both, and the stylesheet chooses.
+
+## A choice kept before theme.ts, and other tabs
+
+Two options, new in 1.4.1 and off unless set:
+
+```ts
+// theme.ts
+import { defineTheme } from "borgo-framework";
+
+export const theme = defineTheme({
+  default: "system",
+  // the localStorage key the site's old toggle kept the choice in
+  migrateFrom: "my-site:theme",
+  // a choice made in one tab repaints the others
+  sync: true,
+});
+```
+
+**`migrateFrom`** is for a site that had a toggle before it had `theme.ts`, and kept the choice in `localStorage`, where the server never reads. A visitor who chose dark then would be painted in the default until they chose again. With `migrateFrom`, the first page that loads borgo's script - a page that hydrates, or one with an island - reads that one entry: if it holds `light`, `dark` or `system`, as the word itself or as JSON writes a string (`"dark"`, the way a state library keeps it), and the visitor has no `borgo_theme` cookie yet, the word becomes the cookie and the page is repainted in it; the entry is then removed, cookie or not, so it happens once. Hydration reads the word the server rendered and then moves to the choice, without a mismatch. An entry that holds anything else is not read as a theme and is left where it is, and no other key is touched. That one first page is painted in the default until the script runs - the flash the old script-in-the-head site did not have, once per visitor - and every page after it is right from the first byte. A `hydrate = false` page without an island loads no script, and the carrying waits for a page that does. Take the option out when the old visitors have come back: it costs one read of `localStorage` per page load.
+
+**`sync`** repaints a visitor's other tabs of the site when they choose in one: `setTheme`, and so `<ThemeToggle />`, says the word on a [`BroadcastChannel`](https://developer.mozilla.org/docs/Web/API/BroadcastChannel) named `borgo_theme`, which only documents of the same origin can open, and a tab that hears one of the three words paints it and tells its `useTheme()`s; anything else on the channel is ignored. Nothing is sent to the server. Like `migrateFrom` it lives in borgo's script: a tab showing a page without one changes when it next loads a page, as every tab does without `sync`, since the cookie is the same for all of them. A browser without `BroadcastChannel` does the same.
+
+Both are settings the browser acts on, so the build writes them into the scripts it generates; an app that sets neither gets the scripts it always got.
 
 ## The form post
 

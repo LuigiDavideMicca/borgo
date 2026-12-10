@@ -1,0 +1,8 @@
+{
+  "capturedAt": "2026-09-10T17:12:42Z",
+  "by": "ada",
+  "results": [
+    { "app": "borgo", "requestsPerSec": 38000 },
+    { "app": "other", "requestsPerSec": 9100 }
+  ]
+}
