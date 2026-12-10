@@ -13,6 +13,10 @@ func TestMain(m *testing.M) {
 	if os.Getenv("BORGO_HOST") == "" {
 		os.Setenv("BORGO_HOST", "127.0.0.1")
 	}
+	// every test's client is one address, and several open hundreds of
+	// streams from it: the per-client limit is off here, and on in the tests
+	// that are about it (security_streams_test.go)
+	clientConnections.max.Store(0)
 	os.Exit(m.Run())
 }
 

@@ -1116,6 +1116,9 @@ func CheckEnv() error {
 	if _, err := connCapFromEnv(wsSockets.name, defaultMaxSockets); err != nil {
 		return err
 	}
+	if _, err := connCapFromEnv("BORGO_MAX_CONNECTIONS_PER_CLIENT", defaultMaxPerClient); err != nil {
+		return err
+	}
 	if _, err := connCapFromEnv(sseStreams.name, defaultMaxStreams); err != nil {
 		return err
 	}

@@ -184,10 +184,18 @@ func (h *wsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		wsSockets.refuse(w)
 		return
 	}
+	// and one client holds only so many of the process's connections
+	freeClient, ok := clientConnections.take(r)
+	if !ok {
+		wsSockets.release()
+		clientConnections.refuse(w)
+		return
+	}
 	kept := false
 	defer func() {
 		if !kept {
 			wsSockets.release()
+			freeClient()
 		}
 	}()
 	hctx, checksDone := context.WithCancel(r.Context())
@@ -248,6 +256,7 @@ func (h *wsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		func() {
 			h.leave(c, topics)
 			wsSockets.release()
+			freeClient()
 		})
 }
 
