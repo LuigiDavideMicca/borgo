@@ -589,6 +589,29 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 			markFile(r)
 			return
 		}
+		// a file of the build that is not there: /assets/ is what the build
+		// wrote and nothing else, so the answer is known here. It was a
+		// render each - the app's 404 page, drawn for a script tag of the
+		// deploy before, or for a scanner. Not in dev, where the render
+		// service answers for a build in the making, and not where a page
+		// of the app lives under that name
+		if !f.dev && (r.Method == http.MethodGet || r.Method == http.MethodHead) && (cleaned == "/assets" || strings.HasPrefix(cleaned, "/assets/")) && f.policies != nil {
+			if !read {
+				route, read = f.policies.resolve(cleaned), true
+			}
+			if route.loaded && !route.found {
+				setKind(r, kindAsset)
+				h := w.Header()
+				h.Set("Content-Type", "text/plain; charset=utf-8")
+				h.Set("X-Content-Type-Options", "nosniff")
+				h.Set("Cache-Control", "no-store")
+				w.WriteHeader(http.StatusNotFound)
+				if r.Method != http.MethodHead {
+					fmt.Fprint(w, "not found\n")
+				}
+				return
+			}
+		}
 	}
 	if f.policies != nil {
 		if !read {

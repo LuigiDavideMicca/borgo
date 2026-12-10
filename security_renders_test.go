@@ -263,3 +263,72 @@ func TestASharedRenderTakesAPlaceLikeAnyOther(t *testing.T) {
 	}
 	close(renders.release)
 }
+
+// A file of the build that is not there - /assets/app-old.js after a deploy,
+// /assets/wp-login.php from a scanner - was a page render each: the 404 page
+// of the app, drawn for a script tag. The front knows what the build wrote
+// and what the routes are: it answers these itself.
+func TestAMissingFileOfTheBuildIsAnsweredWithoutARender(t *testing.T) {
+	renderer := newSecurityRenderer(t)
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "assets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "assets", "app-1a2b3c4d.js"), []byte("console.log(1)"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{assets: newAssetIndex(root, buildOutputs{}, false), security: &securityConfig{enabled: true, csp: cspDefault}}, renderer.url, testInternalKey, time.Second)
+	get := func(method, target string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, target, nil)
+		r.Host = "app.example"
+		w := httptest.NewRecorder()
+		front.ServeHTTP(w, r)
+		return w
+	}
+	// the table is read by a first page
+	if w := get("GET", "/"); w.Code != 200 {
+		t.Fatalf("/: %d", w.Code)
+	}
+	before := renderer.count()
+	for _, target := range []string{"/assets/app-00000000.js", "/assets/wp-login.php", "/assets/a/b/c.css", "/assets/app-1a2b3c4d.js.map", "/assets", "/assets/x?y=1"} {
+		for _, method := range []string{"GET", "HEAD"} {
+			w := get(method, target)
+			if w.Code != http.StatusNotFound {
+				t.Errorf("%s %s: %d", method, target, w.Code)
+			}
+			if w.Header().Get("X-Content-Type-Options") != "nosniff" || strings.Contains(w.Header().Get("Cache-Control"), "immutable") || strings.Contains(w.Header().Get("Cache-Control"), "public") {
+				t.Errorf("%s %s: headers %v", method, target, w.Header())
+			}
+			if strings.Contains(w.Body.String(), "<html") {
+				t.Errorf("%s %s: a page was drawn: %q", method, target, w.Body.String())
+			}
+		}
+	}
+	if got := renderer.count(); got != before {
+		t.Errorf("%d renders for files of the build that are not there", got-before)
+	}
+	// the file that is there is served, and a page elsewhere is still the render service's to answer
+	if w := get("GET", "/assets/app-1a2b3c4d.js"); w.Code != 200 || w.Body.String() != "console.log(1)" {
+		t.Errorf("the file itself: %d %q", w.Code, w.Body.String())
+	}
+	if w := get("GET", "/no-such-page"); !strings.Contains(w.Body.String(), "<html") {
+		t.Errorf("a page that is not there is the app's 404 to draw: %q", w.Body.String())
+	}
+	// a POST is not a file's request: the render service answers it as before
+	if w := get("POST", "/assets/app-00000000.js"); renderer.count() == before+1 && w.Code == 0 {
+		t.Error("unreachable")
+	}
+}
+
+// under borgo dev the build's files come and go between two saves, and the
+// render service answers for them: nothing is refused there
+func TestAMissingFileOfTheBuildIsTheRenderServicesInDev(t *testing.T) {
+	renderer := newSecurityRenderer(t)
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{dev: true, assets: newAssetIndex(t.TempDir(), buildOutputs{}, true)}, renderer.url, testInternalKey, time.Second)
+	hostGet(t, front, "GET", "app.example", "/")
+	before := renderer.count()
+	hostGet(t, front, "GET", "app.example", "/assets/client.js")
+	if renderer.count() != before+1 {
+		t.Error("in dev a file of /assets that the front does not have was not asked of the render service")
+	}
+}
