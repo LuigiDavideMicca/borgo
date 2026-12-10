@@ -102,6 +102,7 @@ describe("the tailwind path and the version that ships it", () => {
     const written = root["extra-files"].map((f) => `${f.type}:${f.path}:${f.jsonpath ?? ""}`).sort();
     expect(written).toEqual([
       "generic:borgo.go:",
+      "generic:examples/tasks/go.mod:",
       "generic:imagecodec/go.mod:",
       "json:packages/borgo/package.json:$.version",
       "json:packages/create-borgo/package.json:$.version",
@@ -120,6 +121,16 @@ describe("the tailwind path and the version that ships it", () => {
       .map((line) => line.trim())
       .filter((line) => line.includes("x-release-please-version"));
     expect(codec).toEqual(["github.com/LuigiDavideMicca/borgo v" + version + " // x-release-please-version"]);
+    // the example requires borgo and imagecodec at the version imagecodec
+    // requires: left behind, go build asks for a tidy and ci fails
+    const example = readFileSync(join(repo, "examples/tasks/go.mod"), "utf8")
+      .split(String.fromCharCode(10))
+      .map((line) => line.trim())
+      .filter((line) => line.includes("x-release-please-version"));
+    expect(example).toEqual([
+      "github.com/LuigiDavideMicca/borgo v" + version + " // x-release-please-version",
+      "github.com/LuigiDavideMicca/borgo/imagecodec v" + version + " // x-release-please-version",
+    ]);
   });
 
   test("the templates depend on the framework through that caret, not a pin", () => {
