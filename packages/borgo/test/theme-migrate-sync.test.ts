@@ -1,5 +1,7 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import * as React from "react";
 import { renderToString } from "react-dom/server";
 import { configureTheme, registerCsrf, renderedThemeOf } from "../src/internal";
@@ -192,4 +194,44 @@ describe("sync", () => {
       other.close();
     }
   });
+});
+
+// the build's half: what theme.ts asks of the browser reaches the scripts
+// the build generates, and an app that asks for nothing gets the entries it
+// always got. Inside examples/tasks, whose react the pages' bundle needs
+describe.skipIf(!existsSync(join(import.meta.dir, "../../../examples/tasks/node_modules/react")))("the generated entries", () => {
+  const build = async (theme: string) => {
+    const dir = mkdtempSync(join(import.meta.dir, "../../../examples/tasks", "borgo-theme-entries-"));
+    const cwd = process.cwd();
+    try {
+      mkdirSync(join(dir, "pages"));
+      mkdirSync(join(dir, "islands"));
+      writeFileSync(join(dir, "pages/index.tsx"), "import { Island } from 'borgo-framework';\nexport const hydrate = false;\nexport default () => <main><Island name=\"Toggle\" /></main>;\n");
+      writeFileSync(join(dir, "pages/app.tsx"), "export default () => <main>hydrated</main>;\n");
+      writeFileSync(join(dir, "islands/Toggle.tsx"), "import { ThemeToggle } from 'borgo-framework';\nexport default function Toggle() { return <ThemeToggle />; }\n");
+      writeFileSync(join(dir, "theme.ts"), theme);
+      process.chdir(dir);
+      const { generateManifest } = await import("../src/build");
+      await generateManifest(false);
+      return { client: readFileSync(".borgo/client.tsx", "utf8"), islands: readFileSync(".borgo/islands-client.tsx", "utf8") };
+    } finally {
+      process.chdir(cwd);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  test("migrateFrom and sync are handed to the page's entry and to the islands' entry, before either mounts", async () => {
+    const { client, islands } = await build("import { defineTheme } from 'borgo-framework';\nexport const theme = defineTheme({ default: 'system', migrateFrom: 'old-site:theme', sync: true });\n");
+    for (const entry of [client, islands]) {
+      expect(entry).toContain('import { configureTheme } from "borgo-framework/internal";');
+      expect(entry).toContain('configureTheme({"migrateFrom":"old-site:theme","sync":true});');
+      expect(entry.indexOf("configureTheme({")).toBeLessThan(entry.search(/\bmount(Islands)?\(\{/));
+    }
+  }, 60_000);
+
+  test("a theme.ts with a default alone generates the entries of 1.4.0, with nothing of the theme in them", async () => {
+    const { client, islands } = await build("import { defineTheme } from 'borgo-framework';\nexport const theme = defineTheme({ default: 'dark' });\n");
+    expect(client).not.toContain("configureTheme");
+    expect(islands).not.toContain("configureTheme");
+  }, 60_000);
 });
