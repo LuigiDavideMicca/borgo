@@ -12,7 +12,9 @@
 // Exit codes, for CI: 0 nothing wrong (warnings allowed), 1 something wrong
 // (an error, or a warning under --strict), 2 the check could not run.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:net";
+import { join } from "node:path";
 import { banner, c, g } from "./colors";
 import { blocks, readLimited, unescapeXml } from "./indexnow";
 
@@ -30,10 +32,26 @@ export type CheckOptions = {
   concurrency?: number;
   fetcher?: (url: string, init?: RequestInit) => Promise<Response>;
   log?: (line: string) => void;
+  // addresses the app does not answer and something in front of it does - a
+  // counter the reverse proxy serves at /_u/: never asked for, never reported.
+  // "/_u/" is everything under it, "/_u/script.js" that address alone
+  ignore?: readonly string[];
+  // the site of a process that serves several (sites.ts), by the name it
+  // answers under: sent as the Host of every request, and the name the
+  // browser is sent to, resolved to the target
+  host?: string;
+  // the site's id, for the report
+  site?: string;
+  // origins the site writes its addresses under, beside the target's and the
+  // one its sitemap names
+  origins?: readonly string[];
 };
 
 export type CheckReport = {
   target: string;
+  // with --site, --host or --all-sites: the site checked, and the name it was asked under
+  site?: string;
+  host?: string;
   pages: string[];
   findings: Finding[];
   browser: "ran" | "skipped" | "off";
@@ -43,10 +61,24 @@ export type CheckReport = {
 };
 
 export type CheckArgv =
-  | { ok: true; url?: string; maxPages: number; browser: "auto" | "off" | "require"; strict: boolean; json: boolean; widths: number[]; help: boolean }
+  | {
+      ok: true;
+      url?: string;
+      maxPages: number;
+      browser: "auto" | "off" | "require";
+      strict: boolean;
+      json: boolean;
+      widths: number[];
+      help: boolean;
+      ignore: string[];
+      site?: string;
+      host?: string;
+      allSites: boolean;
+    }
   | { ok: false; reason: string };
 
-export const CHECK_USAGE = "borgo check [http://127.0.0.1:3000] [--max-pages 500] [--widths 360,393,430] [--no-browser | --browser] [--strict] [--json]";
+export const CHECK_USAGE =
+  "borgo check [http://127.0.0.1:3000] [--max-pages 500] [--widths 360,393,430] [--no-browser | --browser] [--ignore /_u/] [--site <id> | --host <name> | --all-sites] [--strict] [--json]";
 export const PHONE_WIDTHS = [360, 393, 430];
 const TIMEOUT_MS = 20_000;
 const HTML_BYTES = 10 * 1024 * 1024;
@@ -61,6 +93,10 @@ export function parseCheckArgv(argv: readonly string[]): CheckArgv {
   let json = false;
   let help = false;
   let widths = PHONE_WIDTHS;
+  const ignore: string[] = [];
+  let site: string | undefined;
+  let host: string | undefined;
+  let allSites = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     const value = () => (arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : argv[++i]);
@@ -78,7 +114,19 @@ export function parseCheckArgv(argv: readonly string[]): CheckArgv {
       const list = (value() ?? "").split(",").map((w) => Number(w.trim()));
       if (!list.length || list.some((w) => !Number.isInteger(w) || w < 200 || w > 4000)) return { ok: false, reason: "--widths is a list of widths in pixels, from 200 to 4000: 360,393,430" };
       widths = list;
-    } else if (arg.startsWith("-")) return { ok: false, reason: `unknown option "${arg}"` };
+    } else if (arg === "--ignore" || arg.startsWith("--ignore=")) {
+      const list = (value() ?? "").split(",").map((p) => p.trim()).filter(Boolean);
+      const bad = list.find((p) => ignoreRefusal(p));
+      if (!list.length || bad !== undefined) return { ok: false, reason: `--ignore is a path of the site, or the start of one ending in /: /_u/${bad !== undefined ? ` - got ${JSON.stringify(bad)}` : ""}` };
+      ignore.push(...list);
+    } else if (arg === "--site" || arg.startsWith("--site=")) {
+      site = value() ?? "";
+      if (!/^[a-z][a-z0-9-]{0,31}$/.test(site)) return { ok: false, reason: "--site is the id of a site of sites.ts: --site react" };
+    } else if (arg === "--host" || arg.startsWith("--host=")) {
+      host = (value() ?? "").toLowerCase();
+      if (!HOST_NAME.test(host)) return { ok: false, reason: "--host is a name a site answers under, with no scheme, port or path: --host react.example.com" };
+    } else if (arg === "--all-sites") allSites = true;
+    else if (arg.startsWith("-")) return { ok: false, reason: `unknown option "${arg}"` };
     else if (url === undefined) {
       let parsed: URL;
       try {
@@ -90,7 +138,45 @@ export function parseCheckArgv(argv: readonly string[]): CheckArgv {
       url = parsed.origin;
     } else return { ok: false, reason: `unexpected argument "${arg}"` };
   }
-  return { ok: true, url, maxPages, browser, strict, json, widths, help };
+  if ([site !== undefined, host !== undefined, allSites].filter(Boolean).length > 1) return { ok: false, reason: "--site, --host and --all-sites each say which site: give one" };
+  return { ok: true, url, maxPages, browser, strict, json, widths, help, ignore, ...(site !== undefined ? { site } : {}), ...(host !== undefined ? { host } : {}), allSites };
+}
+
+// a host name as a request states it: letters, digits, hyphens and dots
+const HOST_NAME = /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/;
+
+// why a path is not one --ignore takes, or null
+export function ignoreRefusal(path: string): string | null {
+  if (!path.startsWith("/") || path.startsWith("//")) return "is a path starting with /";
+  if (/[?#\\\s*]/.test(path)) return "is a path alone - no query, fragment, blank or wildcard";
+  if (path === "/") return "is the whole site";
+  return null;
+}
+
+// whether a path is one of the ignored: under a prefix that ends in /, or the address itself
+export const ignoredPath = (pathname: string, ignore: readonly string[]): boolean =>
+  ignore.some((p) => (p.endsWith("/") ? pathname.startsWith(p) || pathname === p.slice(0, -1) : pathname === p));
+
+export type SiteTarget = { id: string; origin: string; host?: string };
+
+// The sites of the app in this folder, as the build wrote them for the front
+// (.borgo/site.json): each with the name --site asks it under, the first of
+// its hosts. Null in an app without sites.ts, or one never built
+export function readSites(dir = process.cwd()): { default: string; list: SiteTarget[] } | null {
+  let parsed: { sites?: { default?: unknown; list?: Array<{ id?: unknown; origin?: unknown; hosts?: unknown }> } };
+  try {
+    parsed = JSON.parse(readFileSync(join(dir, ".borgo", "site.json"), "utf8"));
+  } catch {
+    return null;
+  }
+  const list: SiteTarget[] = [];
+  for (const s of parsed.sites?.list ?? []) {
+    if (typeof s.id !== "string" || typeof s.origin !== "string") return null;
+    const host = Array.isArray(s.hosts) ? s.hosts.find((h): h is string => typeof h === "string" && HOST_NAME.test(h)) : undefined;
+    list.push({ id: s.id, origin: s.origin, ...(host ? { host } : {}) });
+  }
+  if (!list.length || typeof parsed.sites?.default !== "string") return null;
+  return { default: parsed.sites.default, list };
 }
 
 // ---------------------------------------------------------------------------
@@ -105,6 +191,8 @@ export type PageFacts = {
   viewport: boolean;
   // addresses of the page's own links and resources, as written
   links: { href: string; kind: "a" | "img" | "script" | "link" }[];
+  // what a #fragment can land on: every id, and the name of every <a name>
+  ids: Set<string>;
 };
 
 // HTMLRewriter hands an attribute as it is written, character references
@@ -121,8 +209,20 @@ export const decodeAttribute = (value: string): string =>
 // read with Bun's HTMLRewriter: a parser, not a pattern, so a link in a
 // comment or a script's text is not a link
 export async function pageFacts(html: string): Promise<PageFacts> {
-  const facts: PageFacts = { hreflang: [], og: {}, noindex: false, viewport: false, links: [] };
+  const facts: PageFacts = { hreflang: [], og: {}, noindex: false, viewport: false, links: [], ids: new Set() };
   const rewriter = new HTMLRewriter()
+    .on("[id]", {
+      element(e) {
+        const id = decodeAttribute(e.getAttribute("id") ?? "");
+        if (id) facts.ids.add(id);
+      },
+    })
+    .on("a[name]", {
+      element(e) {
+        const name = decodeAttribute(e.getAttribute("name") ?? "");
+        if (name) facts.ids.add(name);
+      },
+    })
     .on("a[href]", {
       element(e) {
         facts.links.push({ href: decodeAttribute(e.getAttribute("href")!), kind: "a" });
@@ -170,11 +270,34 @@ type Fetched = { status: number; chain: string[]; finalUrl: string; contentType:
 // here from a copy on this machine. An address of one is read from the target
 class Site {
   origins = new Set<string>();
-  constructor(readonly target: string) {
+  // the address a browser is sent to: the target's, or the site's own name on the target's port
+  browserBase: string;
+  constructor(
+    readonly target: string,
+    readonly ignore: readonly string[] = [],
+    host?: string,
+  ) {
     this.origins.add(target);
+    this.browserBase = target;
+    if (host) {
+      const at = new URL(target);
+      at.hostname = host;
+      this.browserBase = at.origin;
+      this.origins.add(at.origin);
+      this.origins.add(`https://${host}`);
+      this.origins.add(`http://${host}`);
+    }
   }
   own(url: URL) {
     return this.origins.has(url.origin);
+  }
+  // an address of the site that something in front of the app answers (--ignore)
+  ignored(local: string): boolean {
+    return this.ignore.length > 0 && ignoredPath(new URL(local).pathname, this.ignore);
+  }
+  // the address in a browser, for a page of the target
+  inBrowser(url: string): string {
+    return url.startsWith(this.target) ? this.browserBase + url.slice(this.target.length) : url;
   }
   // the address on the target, or null for another site's
   local(raw: string, base: string): string | null {
@@ -269,16 +392,46 @@ async function sitemapUrls(site: Site, fetcher: NonNullable<CheckOptions["fetche
   return out;
 }
 
-const shown = (url: string, site: Site) => (url.startsWith(site.target) ? url.slice(site.target.length) || "/" : url);
+const shown = (url: string, site: Site) => {
+  for (const base of [site.target, site.browserBase]) if (url.startsWith(base)) return url.slice(base.length) || "/";
+  return url;
+};
+
+// the id a fragment names, or null for one that names none: an empty one,
+// #top, which every document has, and a text directive (#:~:text=)
+export function fragmentId(hash: string): string | null {
+  const raw = hash.startsWith("#") ? hash.slice(1) : hash;
+  if (raw === "" || raw.startsWith(":~:") || raw.toLowerCase() === "top") return null;
+  const id = raw.split(":~:")[0]!;
+  try {
+    return decodeURIComponent(id);
+  } catch {
+    return id;
+  }
+}
 
 export async function runCheck(options: CheckOptions): Promise<CheckReport> {
-  const fetcher = options.fetcher ?? fetch;
+  const base = options.fetcher ?? fetch;
+  // one site of several: every request states the name the site answers under
+  const fetcher: NonNullable<CheckOptions["fetcher"]> = options.host
+    ? (url, init) => base(url, { ...init, headers: { ...(init?.headers as Record<string, string> | undefined), Host: options.host! } })
+    : base;
   const log = options.log ?? (() => {});
-  const site = new Site(options.target);
+  const site = new Site(options.target, options.ignore ?? [], options.host);
+  for (const origin of options.origins ?? []) site.origins.add(origin.replace(/\/+$/, ""));
   const findings: Finding[] = [];
   const add = (severity: Severity, kind: string, url: string, detail: string) => findings.push({ severity, kind, url: shown(url, site), detail });
+  // addresses left to what is in front of the app, counted for the log
+  const left = new Set<string>();
+  const leftOut = (local: string) => {
+    if (!site.ignored(local)) return false;
+    left.add(local);
+    return true;
+  };
+  // every link that names a #fragment: the page it is on, the page it leads to, the id
+  const fragments: { from: string; to: string; id: string; href: string }[] = [];
 
-  const listed = await sitemapUrls(site, fetcher, findings);
+  const listed = (await sitemapUrls(site, fetcher, findings)).filter((url) => !leftOut(url));
   const fromSitemap = new Set(listed);
   log(listed.length ? `${listed.length} addresses in the sitemap` : "no sitemap.xml: the crawl starts at /");
 
@@ -328,9 +481,15 @@ export async function runCheck(options: CheckOptions): Promise<CheckReport> {
     const f = await pageFacts(got.html);
     facts.set(final, f);
     for (const link of f.links) {
-      if (/^(mailto|tel|javascript|data|blob):/i.test(link.href) || link.href.startsWith("#")) continue;
+      if (/^(mailto|tel|javascript|data|blob):/i.test(link.href)) continue;
       const local = site.local(link.href, final);
-      if (!local) continue;
+      if (!local || leftOut(local)) continue;
+      if (link.kind === "a" && link.href.includes("#")) {
+        const id = fragmentId(link.href.slice(link.href.indexOf("#")));
+        if (id !== null) fragments.push({ from: final, to: link.href.startsWith("#") ? final : local, id, href: link.href });
+      }
+      // a link to a place on this page asks for nothing
+      if (link.href.startsWith("#")) continue;
       if (!linkedFrom.has(local)) linkedFrom.set(local, final);
       if (link.kind === "a") {
         if (queued.has(local)) continue;
@@ -346,7 +505,7 @@ export async function runCheck(options: CheckOptions): Promise<CheckReport> {
     }
     for (const alt of f.hreflang) {
       const local = site.local(alt.href, final);
-      if (local && !queued.has(local)) {
+      if (local && !leftOut(local) && !queued.has(local)) {
         queued.add(local);
         linkedFrom.set(local, final);
         queue.push(local);
@@ -355,7 +514,7 @@ export async function runCheck(options: CheckOptions): Promise<CheckReport> {
     const image = f.og["og:image"];
     if (image) {
       const local = site.local(image, final);
-      if (local && !queued.has(local)) {
+      if (local && !leftOut(local) && !queued.has(local)) {
         queued.add(local);
         linkedFrom.set(local, final);
         resources.push(local);
@@ -374,6 +533,7 @@ export async function runCheck(options: CheckOptions): Promise<CheckReport> {
     add("warning", "limit", options.target + "/", `stopped after ${options.maxPages} pages, ${queue.length + dropped} more not visited: --max-pages raises it`);
   }
   log(`${pages.length} pages read`);
+  if (left.size) log(`${left.size} address${left.size === 1 ? "" : "es"} not asked for (--ignore)`);
 
   // the files the pages use: asked for, never parsed
   for (let i = 0; i < resources.length; i += concurrency) {
@@ -389,6 +549,22 @@ export async function runCheck(options: CheckOptions): Promise<CheckReport> {
     );
   }
 
+  // a link that names a place on a page: the page was read, and has an
+  // element with that id. Asked only of pages the crawl read - one past
+  // --max-pages, or one that is no document, says nothing either way
+  const namedTwice = new Set<string>();
+  for (const { from, to, id, href } of fragments) {
+    const got = await checked.get(to);
+    if (!got?.html) continue;
+    const target = facts.get(got.finalUrl);
+    if (!target || target.ids.has(id)) continue;
+    const key = `${from} ${got.finalUrl} ${id}`;
+    if (namedTwice.has(key)) continue;
+    namedTwice.add(key);
+    const where = got.finalUrl === from ? "this page" : shown(got.finalUrl, site);
+    add("warning", "fragment", from, `the link ${href} names #${id}, and ${where} has no element with that id`);
+  }
+
   // what each page says of itself
   const multilingual = [...facts.values()].some((f) => f.hreflang.length > 0);
   for (const [url, f] of facts) {
@@ -397,7 +573,7 @@ export async function runCheck(options: CheckOptions): Promise<CheckReport> {
     if (!f.canonical) add("warning", "canonical", url, "no <link rel=\"canonical\">");
     else {
       const local = site.local(f.canonical, url);
-      if (local) {
+      if (local && !site.ignored(local)) {
         const got = await ask(local, "GET");
         if (got.status !== 200 || got.chain.length) add("warning", "canonical", url, `the canonical ${shown(local, site)} answers ${got.chain.length ? "with a redirect" : got.status || "nothing"}`);
       }
@@ -417,6 +593,8 @@ export async function runCheck(options: CheckOptions): Promise<CheckReport> {
   const sorted = findings.sort((a, b) => (a.severity === b.severity ? a.url.localeCompare(b.url) : a.severity === "error" ? -1 : 1));
   return {
     target: options.target,
+    ...(options.site ? { site: options.site } : {}),
+    ...(options.host ? { host: options.host } : {}),
     pages: pages.map((p) => shown(p, site)),
     findings: sorted,
     browser,
@@ -483,7 +661,13 @@ async function browserChecks(
   if (!pw) return { ok: false, note: "Playwright is not installed in this app (bun add -d @playwright/test, bunx playwright install chromium)" };
   let browser: any;
   try {
-    browser = await pw.chromium.launch({ headless: true });
+    // one site of several: the browser asks for the site's own name, which is
+    // made to resolve to the target, so the server sees the Host a visitor sends
+    const named = site.browserBase !== site.target;
+    browser = await pw.chromium.launch({
+      headless: true,
+      ...(named ? { args: [`--host-resolver-rules=MAP ${new URL(site.browserBase).hostname} ${new URL(site.target).hostname}`] } : {}),
+    });
   } catch (error) {
     return { ok: false, note: `Chromium could not start (bunx playwright install chromium): ${String((error as Error).message).split("\n")[0]}` };
   }
@@ -491,7 +675,19 @@ async function browserChecks(
     for (const width of widths) {
       const context = await browser.newContext({ viewport: { width, height: 800 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
       await context.addInitScript(LISTEN_CSP);
-      for (const url of pages) {
+      // what --ignore leaves to the proxy is not asked of the app here either:
+      // answered empty, so a counter's script is no 404 in the console
+      if (site.ignore.length) {
+        await context.route(
+          (url: URL) => url.origin === site.browserBase && ignoredPath(url.pathname, site.ignore),
+          (route: any) =>
+            route.request().resourceType() === "script"
+              ? route.fulfill({ status: 200, contentType: "text/javascript", body: "" })
+              : route.fulfill({ status: 204, body: "" }),
+        );
+      }
+      for (const target of pages) {
+        const url = site.inBrowser(target);
         const page = await context.newPage();
         const consoleCsp: string[] = [];
         const errors: string[] = [];
@@ -603,6 +799,25 @@ export async function check(argv: readonly string[]): Promise<number> {
   const log = (line: string) => {
     if (!quiet) console.log(`  ${c.dim(line)}`);
   };
+  // which sites: one named by its id or by a name it answers under, every
+  // one of sites.ts, or the one the target answers as it is asked
+  let wanted: Array<{ site?: string; host?: string; origin?: string }> = [{}];
+  if (parsed.host) wanted = [{ host: parsed.host }];
+  if (parsed.site !== undefined || parsed.allSites) {
+    const sites = readSites();
+    const flag = parsed.allSites ? "--all-sites" : "--site";
+    if (!sites) {
+      console.log(`  ${c.red(g.err)} ${flag}: this folder has no .borgo/site.json with sites in it - the app has no sites.ts, or was never built; --host <name> names a site from anywhere\n`);
+      return 2;
+    }
+    const chosen = parsed.allSites ? sites.list : sites.list.filter((s) => s.id === parsed.site);
+    if (!chosen.length) {
+      console.log(`  ${c.red(g.err)} --site: ${JSON.stringify(parsed.site)} is not a site of sites.ts (want one of ${sites.list.map((s) => s.id).join(", ")})\n`);
+      return 2;
+    }
+    // a site with no name of its own - an origin on this machine - is the one a loopback request gets
+    wanted = chosen.map((s) => ({ site: s.id, origin: s.origin, ...(s.host ? { host: s.host } : {}) }));
+  }
   let target = parsed.url;
   let stop = () => {};
   if (!target) {
@@ -613,34 +828,65 @@ export async function check(argv: readonly string[]): Promise<number> {
     }
     ({ target, stop } = started);
   }
-  let report: CheckReport;
+  const reports: CheckReport[] = [];
   try {
-    const home = await fetch(target + "/", { redirect: "manual", signal: AbortSignal.timeout(TIMEOUT_MS) }).catch((error: Error) => error);
-    if (home instanceof Error) {
-      console.log(`  ${c.red(g.err)} ${target} does not answer: ${home.message}\n`);
-      return 2;
+    for (const one of wanted) {
+      const named = one.site ?? one.host;
+      if (named && wanted.length > 1) log(`the site ${named}${one.host && one.site ? `, asked as ${one.host}` : ""}`);
+      const home = await fetch(target + "/", { redirect: "manual", headers: one.host ? { Host: one.host } : {}, signal: AbortSignal.timeout(TIMEOUT_MS) }).catch((error: Error) => error);
+      if (home instanceof Error) {
+        console.log(`  ${c.red(g.err)} ${target} does not answer: ${home.message}\n`);
+        return 2;
+      }
+      await home.body?.cancel().catch(() => {});
+      // a name no site answers under is told so by the front, in one line
+      if (one.host && home.status === 421) {
+        console.log(`  ${c.red(g.err)} ${target} answers no site under the name ${one.host}\n`);
+        return 2;
+      }
+      reports.push(
+        await runCheck({
+          target,
+          maxPages: parsed.maxPages,
+          browser: parsed.browser,
+          widths: parsed.widths,
+          strict: parsed.strict,
+          log,
+          ignore: parsed.ignore,
+          ...(one.host ? { host: one.host } : {}),
+          ...(one.site ? { site: one.site } : {}),
+          ...(one.origin ? { origins: [one.origin] } : {}),
+        }),
+      );
     }
-    await home.body?.cancel().catch(() => {});
-    report = await runCheck({ target, maxPages: parsed.maxPages, browser: parsed.browser, widths: parsed.widths, strict: parsed.strict, log });
   } finally {
     stop();
   }
-  if (parsed.browser === "require" && report.browser !== "ran") {
-    if (quiet) console.log(JSON.stringify(report, null, 2));
-    else console.log(`  ${c.red(g.err)} --browser: ${report.browserNote ?? "the browser checks did not run"}\n`);
+  // one report as it always was; several under "sites", with the totals
+  const errors = reports.reduce((n, r) => n + r.errors, 0);
+  const warnings = reports.reduce((n, r) => n + r.warnings, 0);
+  const whole = parsed.allSites ? { target, sites: reports, errors, warnings } : reports[0]!;
+  const unran = reports.find((r) => r.browser !== "ran");
+  if (parsed.browser === "require" && unran) {
+    if (quiet) console.log(JSON.stringify(whole, null, 2));
+    else console.log(`  ${c.red(g.err)} --browser: ${unran.browserNote ?? "the browser checks did not run"}\n`);
     return 2;
   }
-  const failed = report.errors > 0 || (parsed.strict && report.warnings > 0);
+  const failed = errors > 0 || (parsed.strict && warnings > 0);
   if (quiet) {
-    console.log(JSON.stringify(report, null, 2));
+    console.log(JSON.stringify(whole, null, 2));
     return failed ? 1 : 0;
   }
-  for (const f of report.findings) {
-    const mark = f.severity === "error" ? c.red(g.err) : c.dim("!");
-    console.log(`  ${mark} ${f.kind.padEnd(14)} ${f.url}  ${c.dim(f.detail)}`);
+  for (const report of reports) {
+    const of = reports.length > 1 ? `${(report.site ?? report.host ?? "").padEnd(10)} ` : "";
+    for (const f of report.findings) {
+      const mark = f.severity === "error" ? c.red(g.err) : c.dim("!");
+      console.log(`  ${mark} ${of}${f.kind.padEnd(14)} ${f.url}  ${c.dim(f.detail)}`);
+    }
+    if (report.browser === "skipped") console.log(`  ${c.dim("!")} ${of}${"browser".padEnd(14)} ${c.dim(`skipped: ${report.browserNote}`)}`);
   }
-  if (report.browser === "skipped") console.log(`  ${c.dim("!")} ${"browser".padEnd(14)} ${c.dim(`skipped: ${report.browserNote}`)}`);
-  const summary = `${report.pages.length} pages, ${report.errors} errors, ${report.warnings} warnings${report.browser === "ran" ? `, checked at ${parsed.widths.join(", ")}px` : ""}`;
+  const pages = reports.reduce((n, r) => n + r.pages.length, 0);
+  const summary = `${reports.length > 1 ? `${reports.length} sites, ` : ""}${pages} pages, ${errors} errors, ${warnings} warnings${reports.every((r) => r.browser === "ran") ? `, checked at ${parsed.widths.join(", ")}px` : ""}`;
   console.log(`\n  ${failed ? c.red(g.err) : c.sage(g.ok)} ${summary}\n`);
   return failed ? 1 : 0;
 }

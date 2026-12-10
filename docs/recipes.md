@@ -997,7 +997,7 @@ example.com {
 }
 ```
 
-`handle_path` takes `/_u` off before the two paths are matched, so Umami sees `/script.js` and `/api/send`, its own addresses. A Caddy on the host rather than in a container names `127.0.0.1:3100` instead of `umami:3000`, with `ports: ["127.0.0.1:3100:3000"]` on the service. `/_u/` is no address of a borgo app - a file of `pages/` starting with `_` is no page - so nothing of the site is shadowed; a `[slug]` page at the root would be, at `/_u/` alone, which the proxy answers first.
+`handle_path` takes `/_u` off before the two paths are matched, so Umami sees `/script.js` and `/api/send`, its own addresses. A Caddy on the host rather than in a container names `127.0.0.1:3100` instead of `umami:3000`, with `ports: ["127.0.0.1:3100:3000"]` on the service. `/_u/` is no address of a borgo app - a file of `pages/` starting with `_` is no page - so nothing of the site is shadowed; a `[slug]` page at the root would be, at `/_u/` alone, which the proxy answers first. On a machine without the proxy nothing answers at `/_u/`, so [`borgo check`](testing.md#the-whole-site-borgo-check) is told the address is not the app's: `borgo check --ignore /_u/`.
 
 Then the tag in `index.html`, with the website id the dashboard gives when the site is added:
 

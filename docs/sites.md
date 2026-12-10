@@ -47,7 +47,7 @@ The build reads `sites.ts` and writes its names and origins into `.borgo/site.js
 
 The go front decides, once, at the door, from the request's `Host` and the table - never from anything else the request says:
 
-1. **`BORGO_SITE`**, when set, pins every request to that site, whatever its `Host`: a deployment that runs one site of the table, or a local run of another than the default. A value that is not a site's id refuses the boot.
+1. **`BORGO_SITE`**, when set, pins every request to that site, whatever its `Host`: a deployment that runs one site of the table, or a local run of another than the default. A value that is not a site's id refuses the boot. To read one site of a running process - `curl -H 'Host: react.example.com' http://127.0.0.1:3000/` - or to check it, [`borgo check --site react`](testing.md#the-whole-site-borgo-check) and `--all-sites`, nothing is pinned and nothing restarted.
 2. **A name of a site** is that site.
 3. **A loopback name** - `localhost`, `127.0.0.1`, `[::1]` - is the default site's, so a health check and a local run answer. Under `borgo dev`, `<id>.localhost` is the site of that id: `http://react.localhost:3000` is the `react` site, and browsers send every `*.localhost` name to this machine.
 4. **Any other name** is answered `421 Misdirected Request`, and nothing renders - or, when `redirects.ts`'s [`hosts`](pages-and-routing.md#hosts) has a `canonical` line, it is sent there: the default site's origin when the line names no `to`, or another site's origin when it does. A site's own names are never sent there.
