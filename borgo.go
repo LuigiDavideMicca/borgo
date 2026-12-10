@@ -1285,6 +1285,7 @@ func apiOnlyHandler(security *securityConfig, maxBody int64, app *appMiddleware,
 		if rules := exportLanguageRules.Load(); rules != nil {
 			r = withExportLanguage(r, rules)
 		}
+		untrustedForwarded.see(r, processTrust())
 		dropStatedNames(r)
 		if refuseLongURL(w, r, maxURL(0)) {
 			return

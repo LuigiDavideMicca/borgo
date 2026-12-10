@@ -2,6 +2,8 @@ package borgo
 
 import (
 	"fmt"
+	"log"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
@@ -156,6 +158,9 @@ const renderQueueWait = time.Second
 
 var processMaxRenders atomic.Int64
 
+// rendersRefused counts the page requests turned away at the limit, for /metrics
+var rendersRefused atomic.Int64
+
 // envMaxRenders reads BORGO_MAX_RENDERS: 0 is no limit
 func envMaxRenders() (int, error) {
 	v := os.Getenv("BORGO_MAX_RENDERS")
@@ -229,6 +234,7 @@ func (g *renderGate) enter(done <-chan struct{}) bool {
 	if g.waiting.Add(1) > int64(cap(g.slots)) {
 		g.waiting.Add(-1)
 		g.refused.Add(1)
+		rendersRefused.Add(1)
 		return false
 	}
 	defer g.waiting.Add(-1)
@@ -239,6 +245,7 @@ func (g *renderGate) enter(done <-chan struct{}) bool {
 		return true
 	case <-timer.C:
 		g.refused.Add(1)
+		rendersRefused.Add(1)
 		return false
 	case <-done:
 		return false
@@ -309,5 +316,87 @@ func watchRenderDown(probe func() string, after, every time.Duration, stop <-cha
 			leave(fmt.Sprintf("the render service has not answered for %s, past BORGO_RENDER_DOWN_EXIT (%s): exiting, for the restart policy to start both again", down.Round(time.Second), after))
 			return
 		}
+	}
+}
+
+// forwardedWatch notices a proxy the app does not trust. A request that
+// carries X-Forwarded-For or Forwarded from a peer that is neither in
+// BORGO_TRUSTED_PROXIES nor on this machine or a private network is counted;
+// a peer that forwards for several different clients is a proxy - a CDN's
+// edge, a load balancer nobody named - and every visitor behind it is being
+// counted as that one address: one login limit, one borgo.Limit, one
+// BORGO_MAX_CONNECTIONS_PER_CLIENT between all of them. Said once for the
+// process, in the log; the count is on /metrics. One client that writes the
+// header itself names one address, or the same again, and says nothing.
+type forwardedWatch struct {
+	total atomic.Int64
+	said  atomic.Bool
+	say   func(string)
+	mu    sync.Mutex
+	// the first clients each untrusted peer forwarded for
+	peers map[string]map[string]struct{}
+}
+
+const (
+	// how many peers are remembered, and how many clients of one make it a proxy
+	forwardedWatchPeers   = 64
+	forwardedWatchClients = 5
+)
+
+func newForwardedWatch(say func(string)) *forwardedWatch {
+	return &forwardedWatch{say: say, peers: map[string]map[string]struct{}{}}
+}
+
+var untrustedForwarded = newForwardedWatch(func(line string) { log.Print(line) })
+
+func (f *forwardedWatch) see(r *http.Request, trusted []*net.IPNet) {
+	forwarded := r.Header.Get("X-Forwarded-For")
+	if forwarded == "" {
+		forwarded = r.Header.Get("Forwarded")
+		if forwarded == "" {
+			return
+		}
+	}
+	if peerTrusted(r.RemoteAddr, trusted) {
+		return
+	}
+	peer, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		peer = r.RemoteAddr
+	}
+	ip := net.ParseIP(peer)
+	if ip == nil || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() {
+		return
+	}
+	f.total.Add(1)
+	if f.said.Load() {
+		return
+	}
+	client, _, _ := strings.Cut(forwarded, ",")
+	client = strings.TrimSpace(client)
+	if len(client) > 64 {
+		client = client[:64]
+	}
+	f.mu.Lock()
+	clients := f.peers[peer]
+	if clients == nil {
+		if len(f.peers) >= forwardedWatchPeers {
+			f.mu.Unlock()
+			return
+		}
+		clients = map[string]struct{}{}
+		f.peers[peer] = clients
+	}
+	clients[client] = struct{}{}
+	proxy := len(clients) >= forwardedWatchClients
+	f.mu.Unlock()
+	if proxy && f.said.CompareAndSwap(false, true) {
+		f.mu.Lock()
+		f.peers = map[string]map[string]struct{}{}
+		f.mu.Unlock()
+		f.say("borgo: requests from " + logText(peer, 64) + " are forwarded for several clients, and that address is not in BORGO_TRUSTED_PROXIES: " +
+			"a proxy in front of the app is being counted as one visitor, so every limit by client - sign-in attempts, borgo.Limit, " +
+			"BORGO_MAX_CONNECTIONS_PER_CLIENT - is shared by everybody behind it, and ClientIP is the proxy's. " +
+			"Name its addresses in BORGO_TRUSTED_PROXIES (said once; borgo_untrusted_forwarded_requests_total on /metrics counts them)")
 	}
 }

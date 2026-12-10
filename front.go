@@ -395,6 +395,8 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// a name only this process may state, to the render service; a client
 	// sending it is answered as if it had not, before any middleware or
 	// handler reads it (found by the verifier of phase 7)
+	// a proxy nobody named, before its headers are dropped: said once
+	untrustedForwarded.see(r, f.trusted)
 	dropStatedNames(r)
 	// an address no page has, before anything keys, logs or forwards it
 	if refuseLongURL(w, r, maxURL(f.maxURL)) {
