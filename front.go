@@ -786,6 +786,10 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 	// the front the proxy answers for, set below: the spelling of a redirect
 	// a loader or middleware.ts returned is its route table's
 	var self *front
+	// a guarded app serves a file under its one name: see assetIndex.exact
+	if opts.app != nil && opts.assets != nil {
+		opts.assets.exact = true
+	}
 	renderDown := &renderOutage{log: sparseLog{every: time.Second}}
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
