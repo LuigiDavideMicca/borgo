@@ -572,7 +572,9 @@ func (m *mirror) modifyResponse(res *http.Response) error {
 	said, declared := res.Header[mirrorQueryHeader]
 	res.Header.Del(mirrorQueryHeader)
 	fill := fillOf(res.Request)
-	if fill != nil && res.StatusCode < 500 {
+	// learned from an answer that is everybody's, and from no other: a
+	// visitor's own render says nothing of the page's copy
+	if _, shared := mirrorStorable(res.StatusCode, res.Header, m.cfg.staleIfError); fill != nil && shared {
 		path, _, _ := strings.Cut(fill.target, "?")
 		first := ""
 		if len(said) > 0 {

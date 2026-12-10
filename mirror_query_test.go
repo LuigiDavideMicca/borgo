@@ -3,9 +3,13 @@ package borgo
 import (
 	"context"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -140,5 +144,72 @@ func TestTheOriginTellsAMirrorTheQueryAPageDeclared(t *testing.T) {
 		if got := ask(target, false).Get(mirrorQueryHeader); got != "" {
 			t.Errorf("%s to a visitor: the header %q is the mirror's alone", target, got)
 		}
+	}
+}
+
+// the two halves joined: a mirror in front of an origin that declares "page"
+func TestAMirrorAsksAndKeepsADeclaredPageUnderItsDeclaredQuery(t *testing.T) {
+	var mu sync.Mutex
+	var asked []string
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		asked = append(asked, r.URL.RequestURI())
+		mu.Unlock()
+		w.Header().Set("Cache-Control", "public, max-age=0, s-maxage=60")
+		w.Header().Set(mirrorQueryHeader, "page")
+		// what the origin's cache answers: the copy of the declared pairs
+		io.WriteString(w, "list page="+r.URL.Query().Get("page"))
+	}))
+	defer origin.Close()
+	originURL, _ := url.Parse(origin.URL)
+	cfg := &mirrorConfig{origin: originURL, siteHost: "www.example.com", siteScheme: "https", key: testMirrorKey,
+		memMax: 1 << 20, diskMax: 1 << 20, staleIfError: time.Hour, timeout: 2 * time.Second}
+	cache, err := newMirrorCache("", cfg.memMax, 0, cfg.key, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, loopback, _ := net.ParseCIDR("127.0.0.0/8")
+	m := newMirror(cfg, cache, []*net.IPNet{loopback}, newMetrics(time.Now()))
+	front := httptest.NewServer(m)
+	defer front.Close()
+	get := func(target string) (string, string, http.Header) {
+		req, _ := http.NewRequest("GET", front.URL+target, nil)
+		req.Host = "www.example.com"
+		req.Header.Set("X-Forwarded-Proto", "https")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		body, _ := io.ReadAll(res.Body)
+		return string(body), res.Header.Get(mirrorStateHeader), res.Header
+	}
+	// the first answer teaches the mirror; what it says is not passed on
+	body, state, header := get("/list?page=2&utm=first")
+	if body != "list page=2" || state != mirrorMiss || header.Get(mirrorQueryHeader) != "" {
+		t.Fatalf("first: %q %q, the origin's word passed on: %q", body, state, header.Get(mirrorQueryHeader))
+	}
+	// kept under the declared pair: any other spelling of the same page is that copy
+	deadline := time.Now().Add(2 * time.Second)
+	for !keptAt(t, cache, "/list?page=2") && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	for i := range 50 {
+		body, state, _ := get(fmt.Sprintf("/list?junk=%d&page=2&more=%d", i, i))
+		if body != "list page=2" || state != mirrorHit {
+			t.Fatalf("spelling %d: %q %q", i, body, state)
+		}
+	}
+	if entries, _, _ := cache.stats(); entries != 1 {
+		t.Errorf("%d copies for one page of the list", entries)
+	}
+	// another page of the list is another copy, asked with its pair alone
+	if body, state, _ := get("/list?utm=x&page=3"); body != "list page=3" || state != mirrorMiss {
+		t.Errorf("page 3: %q %q", body, state)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(asked) != 2 || asked[0] != "/list?page=2&utm=first" || asked[1] != "/list?page=3" {
+		t.Errorf("the origin was asked %q", asked)
 	}
 }
