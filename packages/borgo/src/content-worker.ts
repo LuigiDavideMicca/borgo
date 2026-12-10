@@ -36,7 +36,14 @@ async function run(input: WorkerInput): Promise<WorkerAnswer> {
     const site = JSON.parse(readFileSync(join(root, ".borgo", "site.json"), "utf8")) as { trailingSlash?: unknown };
     if (site.trailingSlash === "always") trailingSlash = "always";
   } catch {}
-  const result = await compileContent(config, { root, images: input.images, i18n, highlighter: loadHighlighter(root), trailingSlash });
+  // sites.ts's ids, which a collection's `site` names; null in an app without one
+  let sites: readonly string[] | null | undefined;
+  if (Object.values(config.collections).some((c) => c.site !== undefined)) {
+    sites = existsSync(join(root, "sites.ts"))
+      ? (((await import(pathToFileURL(join(root, "sites.ts")).href)) as { sites?: { ids?: readonly string[] } }).sites?.ids ?? null)
+      : null;
+  }
+  const result = await compileContent(config, { root, images: input.images, i18n, highlighter: loadHighlighter(root), trailingSlash, ...(sites !== undefined ? { sites } : {}) });
   mkdirSync(join(root, ".borgo"), { recursive: true });
   const text = serializeContent(result.content);
   const path = join(root, BUILT_CONTENT);

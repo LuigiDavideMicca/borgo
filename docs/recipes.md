@@ -1630,9 +1630,9 @@ A blog of Markdown files in Next.js - `content/blog/{locale}/{slug}.md`, frontma
 
 **The frontmatter gets a schema.** What `lib/blog.ts` checked by hand - a title, a description, a date, a topic of a list - is a schema, and a post that fails it stops the build at its line instead of vanishing from the list:
 
-```ts
+```ts alone
 // content.ts
-import { defineContent } from "borgo-framework";
+import { defineContent, type CollectionsOf } from "borgo-framework";
 import { z } from "zod";
 
 export const content = defineContent({
@@ -1658,7 +1658,7 @@ export const content = defineContent({
 });
 ```
 
-```ts no-check
+```ts continues
 // content.ts, below: the entries' data, typed for every loader
 declare module "borgo-framework" {
   interface ContentCollections extends CollectionsOf<typeof content> {}

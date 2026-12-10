@@ -288,7 +288,16 @@ export function applyEnvFiles(
 export function watchedSide(file: string, contentDirs: readonly string[] = []): "api" | "css" | "app" | "env" | null {
   if (ENV_FILE.test(file)) return "env";
   // the Markdown of content.ts and the images beside it are rendered by the build
-  if (/\.(md|jpe?g|png|webp|avif)$/i.test(file) && contentDirs.some((dir) => file.replaceAll("\\", "/").startsWith(`${dir.replace(/\/+$/, "")}/`))) return "app";
+  if (
+    /\.(md|jpe?g|png|webp|avif)$/i.test(file) &&
+    contentDirs.some((dir) => {
+      const at = file.replaceAll("\\", "/");
+      const named = dir.replace(/\/+$/, "");
+      // a folder of content.ts, or the one file a collection names
+      return at === named || at.startsWith(`${named}/`);
+    })
+  )
+    return "app";
   if (/\.(go|sql)$/.test(file)) return "api";
   // every file of client/ goes into its entries' bundle, a stylesheet too:
   // the css swap compiles style.scss alone
@@ -835,7 +844,13 @@ export async function dev() {
   const readContentDirs = async () => {
     let dirs: string[] = [];
     try {
-      dirs = Object.values((await readContentFolders())?.collections ?? {}).map((col) => col.dir.replace(/^\.\//, "").replace(/\/+$/, ""));
+      dirs = Object.values((await readContentFolders())?.collections ?? {}).map((col) => {
+        if (col.file === undefined) return col.dir!.replace(/^\.\//, "").replace(/\/+$/, "");
+        // a collection of one file: the file itself inside the app; outside
+        // it, the folder it is in, which is what a watcher can be given
+        const file = col.file.replace(/^\.\//, "");
+        return file.startsWith("../") ? file.slice(0, file.lastIndexOf("/")) : file;
+      });
     } catch {
       // the build says what is wrong with content.ts; the watcher keeps the folders it had
       return;

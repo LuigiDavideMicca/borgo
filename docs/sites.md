@@ -154,6 +154,7 @@ export const llms = defineLlms({
 - A **feed**'s `title` and `description` may be functions of `{ lang, site }`, and its `items` are asked with `site` in the context; the `<link rel="alternate">` in the head of a document is the feed of the document's site.
 - **`llms.txt`** takes `title`, `summary` and `details` as functions of the context too, async or not, checked on what they return as the strings would have been.
 - **Cards** are drawn for the site they are asked for, with `site` in their context, named by `og:image` under the site's origin, and cached apart per site.
+- **Markdown** is a collection per site: since 1.4.1 a collection of [`content.ts`](content.md#several-sites) says the `site` it is on, two sites may each have a `/docs/getting-started`, and a link is checked against the entries of its own site.
 
 With `sites.ts`, an origin of a file of its own - in `i18n.ts`, `sitemap.ts`, `feeds.ts`, `llms.ts` or a `defineCard` - is refused by the build and the boot: each site has one origin, and it is the site's. `BORGO_ORIGIN` is not read, and the boot says so when it is set.
 
