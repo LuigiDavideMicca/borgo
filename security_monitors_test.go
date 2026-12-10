@@ -61,3 +61,81 @@ func TestNoOtherSpellingOfMetricsSkipsItsToken(t *testing.T) {
 		}
 	}
 }
+
+// /metrics with a token: a wrong one is answered as a site without metrics
+// is, and an address that keeps guessing stops being listened to - the right
+// token from it too, until the window is over. Asking with no token at all is
+// no guess, and counts for nothing.
+func TestAnAddressThatGuessesTheMetricsTokenIsNoLongerListenedTo(t *testing.T) {
+	const token = "a-token-of-thirty-two-characters!!"
+	t.Setenv("BORGO_METRICS_TOKEN", token)
+	h := metricsHandlerLimited(newMetrics(time.Now()), nil, newMetricsGuesses())
+	ask := func(remote, authorization string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", "/metrics", nil)
+		r.RemoteAddr = remote
+		if authorization != "" {
+			r.Header.Set("Authorization", authorization)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	// what is no token: nothing of it is the metrics
+	for _, wrong := range []string{"", "Bearer", "Bearer ", "bearer " + token, "Bearer " + token + "x", "Bearer " + token[:len(token)-1], "Basic " + token, "Bearer  " + token, token} {
+		if w := ask("198.51.100.1:1", wrong); w.Code == 200 || strings.Contains(w.Body.String(), "borgo_") {
+			t.Errorf("Authorization %q read the metrics: %d", wrong, w.Code)
+		}
+	}
+	// not in the address either
+	r := httptest.NewRequest("GET", "/metrics?token="+token+"&access_token="+token, nil)
+	r.RemoteAddr = "198.51.100.2:1"
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code == 200 {
+		t.Error("a token in the query read the metrics")
+	}
+	if w := ask("198.51.100.3:1", "Bearer "+token); w.Code != 200 || !strings.Contains(w.Body.String(), "borgo_") {
+		t.Fatalf("the token itself: %d", w.Code)
+	}
+	// asking without a token is not guessing: a hundred of them lock nobody out
+	for range 100 {
+		ask("203.0.113.7:4000", "")
+	}
+	if w := ask("203.0.113.7:4001", "Bearer "+token); w.Code != 200 {
+		t.Errorf("after a hundred requests with no token, the right one: %d", w.Code)
+	}
+	// guessing is: after a few wrong tokens the address is refused, the right token included
+	refusedAt := 0
+	for i := range 40 {
+		w := ask("203.0.113.9:4000", "Bearer guess-"+strings.Repeat("x", i))
+		if w.Code == http.StatusTooManyRequests {
+			if w.Header().Get("Retry-After") == "" {
+				t.Error("a 429 without Retry-After")
+			}
+			refusedAt = i + 1
+			break
+		}
+		if w.Code == 200 {
+			t.Fatal("a guess read the metrics")
+		}
+	}
+	if refusedAt == 0 || refusedAt > metricsGuessesPerWindow+1 {
+		t.Fatalf("forty wrong tokens from one address, refused at %d", refusedAt)
+	}
+	if w := ask("203.0.113.9:4002", "Bearer "+token); w.Code != http.StatusTooManyRequests {
+		t.Errorf("the right token from the address that guessed: %d", w.Code)
+	}
+	// another address is not the one that guessed, and a forged one is no other address
+	if w := ask("198.51.100.3:9", "Bearer "+token); w.Code != 200 {
+		t.Errorf("the scraper, while another address is refused: %d", w.Code)
+	}
+	forged := httptest.NewRequest("GET", "/metrics", nil)
+	forged.RemoteAddr = "203.0.113.9:4003"
+	forged.Header.Set("X-Forwarded-For", "198.51.100.77")
+	forged.Header.Set("Authorization", "Bearer another-guess")
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, forged)
+	if w.Code != http.StatusTooManyRequests {
+		t.Errorf("a guess under a forged address was listened to: %d", w.Code)
+	}
+}
