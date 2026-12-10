@@ -61,7 +61,8 @@ export default function Privacy() {
             phone, or a desktop, and five numbers, the Web Vitals. They are how long the first byte, the first paint and the largest paint took, how far the page moved while it
             loaded, and how long the slowest tap or key press took to show on screen. No cookie is sent with the report and none is set, the name of your browser
             is not read, and your IP address is not stored: for one minute a scrambled form of it is held in memory, to refuse a flood of reports, and
-            that is never written anywhere. The address of the page is turned into the kind of page it is before anything is counted, and what is kept
+            that is never written anywhere. The report is a request like any other, so it leaves the same line in the access log described above
+            and nothing more. The address of the page is turned into the kind of page it is before anything is counted, and what is kept
             are totals by kind of page and kind of device, which only the site's owner reads. Nothing in them can say which visitor had the slow page.
           </li>
           <li>
