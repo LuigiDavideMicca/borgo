@@ -1,5 +1,41 @@
 # Changelog
 
+## [1.4.1](https://github.com/LuigiDavideMicca/borgo/compare/v1.4.0...v1.4.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* /_theme answers 405 to every method that is no POST, where a GET went on to the router ([234ee37](https://github.com/LuigiDavideMicca/borgo/commit/234ee37401c9e481351469dc470bc08565711ece))
+* /metrics, /healthz and /readyz answer on their exact address, and no other spelling of it ([7f127e0](https://github.com/LuigiDavideMicca/borgo/commit/7f127e0859dcddb7c875c3881c790a9893cf027f))
+* a _404.tsx that exports revalidate is kept by the front, one copy per site, language and theme, for every address no route answers ([68f99c0](https://github.com/LuigiDavideMicca/borgo/commit/68f99c0da85eb869946b1601d855d05304c5c959))
+* a cache key's label reads its language and theme before it is made safe for a log ([a87384d](https://github.com/LuigiDavideMicca/borgo/commit/a87384da4871a00362c0a6cd526764ad58bb93bd))
+* a cached copy asked for through a mirror is rendered for the scheme it is keyed on ([560fe31](https://github.com/LuigiDavideMicca/borgo/commit/560fe3109a2a9b92aa6e227258558f142e574f7c))
+* a file of the build that is not there is answered 404 by the front, without a render of the app's 404 page ([76d6f78](https://github.com/LuigiDavideMicca/borgo/commit/76d6f78096dfb76887947fe8b924de8f7d9fac3d))
+* a head may name the icon, the home-screen icon and the manifest of its site, as docs/sites.md said it could ([fce2703](https://github.com/LuigiDavideMicca/borgo/commit/fce270397cae18c78e293c946901af71a6b1ddb7))
+* a mirror keeps 16 copies of a page's undeclared queries and keys a page on the query it declared, as the origin does ([69e00cb](https://github.com/LuigiDavideMicca/borgo/commit/69e00cbed833d10c8bfeb6190fedae65b5606042))
+* a mirror learns a page's declared query from shared answers alone ([bdaabd7](https://github.com/LuigiDavideMicca/borgo/commit/bdaabd702737f6496a4df6c9ef16b93e0f8aa9ea))
+* a package named in shared of client.config.ts is one module for the islands and the entries of client/, not a copy in each bundle ([cd79607](https://github.com/LuigiDavideMicca/borgo/commit/cd796075ba21bd4d48b1c03ccf1410505aef1ad6))
+* a proxy the app does not trust is said once, and counted on /metrics: every visitor behind it shares one client's limits ([2ee7248](https://github.com/LuigiDavideMicca/borgo/commit/2ee7248e294d05540f9b8998d398df9af4bc17e4))
+* an address that sends /metrics wrong tokens is refused for the rest of its minute ([5e0d96f](https://github.com/LuigiDavideMicca/borgo/commit/5e0d96fbdff3c98af41723d886ae97d625c86044))
+* an app with a middleware.ts keeps no 404, and the security spec tests eval from the page's own task ([3c21cb9](https://github.com/LuigiDavideMicca/borgo/commit/3c21cb95fdb5b0124acc70d70d21c193a8dcfb90))
+* **check:** --fragments says whether a link to a missing section is an error, a warning or not read ([e51dc13](https://github.com/LuigiDavideMicca/borgo/commit/e51dc13a4e5ce623bdca4cfcf0f7e7691ff1d47e))
+* **check:** an address the proxy answers can be left out, a link to a section is held to the page's ids, and one site of several is asked for by name ([a596a5e](https://github.com/LuigiDavideMicca/borgo/commit/a596a5ebd5bde594573e28c71cbfa3638c90e6de))
+* **content:** a collection may be data - JSON, YAML and TOML files as entries, checked by the schema - and a field may name an entry of another ([4b0ca8d](https://github.com/LuigiDavideMicca/borgo/commit/4b0ca8d10e4936aed8a2b09e47255e8a4299f0f5))
+* **content:** a collection may be one file, one file many entries, and one site's; a fence keeps its info string and a link out its rel ([eb00fb3](https://github.com/LuigiDavideMicca/borgo/commit/eb00fb353c3617364ecfd0f4e6d94e0d87d3bbcd))
+* every compose file quotes the interpolation that carries a message, and a test parses each one as YAML ([b7d0b9e](https://github.com/LuigiDavideMicca/borgo/commit/b7d0b9eb7f066de9939237030a3dfae7cce63758))
+* every name borgo states between its processes is dropped from a client's request at the door, and X-Real-IP from a peer that is no trusted proxy ([82b775b](https://github.com/LuigiDavideMicca/borgo/commit/82b775b581febfd73542ecea30148da2abbd2f9e))
+* no query reaches a log line, a note of the cache is said once per route, and an address past BORGO_MAX_URL is refused 414 at the door ([f2cf97b](https://github.com/LuigiDavideMicca/borgo/commit/f2cf97b9c1d971935a3ef4a58481b5df63fe1a66))
+* no source map is served in production, and under api/middleware.go a file is served under the one name it has on disk ([39d51e5](https://github.com/LuigiDavideMicca/borgo/commit/39d51e5d9f9a5c7953b2407349fdbed5d0c84498))
+* one client address holds at most BORGO_MAX_CONNECTIONS_PER_CLIENT event streams and websockets ([c1d26bc](https://github.com/LuigiDavideMicca/borgo/commit/c1d26bc6d0e0648026cc7916366846b012660ba3))
+* shared takes a module of the app by its file, and islands: true compiles what an island imports with the plugins of client.config.ts ([e2d12b7](https://github.com/LuigiDavideMicca/borgo/commit/e2d12b71a746943095aeac8674434862e57a3e4f))
+* the access log names /metrics, /healthz, /readyz, /_vitals and /ws by their own names, beside a page with a parameter at the root ([4daa37b](https://github.com/LuigiDavideMicca/borgo/commit/4daa37b4bc52183de69c9b254a4db9b4c0c4f931))
+* the copies of a query a page declared are not among the few, and the bounds of 1.4.1 are documented with the variable that moves each ([10893ef](https://github.com/LuigiDavideMicca/borgo/commit/10893ef72d1ae569ed40f20324f8c4441fd1242b))
+* the page cache counts bytes, a page keeps few copies of its queries and they go first, and a page may say which names of the query it reads ([d18ec35](https://github.com/LuigiDavideMicca/borgo/commit/d18ec35d9781ddbb93b8d98fc6c5dba0c95461ae))
+* the render service is asked for at most BORGO_MAX_RENDERS pages at once, the rest wait a moment or are told to come back, and what needs no render is served meanwhile ([fca491d](https://github.com/LuigiDavideMicca/borgo/commit/fca491d638b3b7cfe26fdd7013480d08e3d0fcce))
+* the title, the summary and the details of llms.ts may be async, as its sections are ([b0a5170](https://github.com/LuigiDavideMicca/borgo/commit/b0a51706bd90681b7f5967efa9cc46fabe8293af))
+* theme.ts may carry over a choice an older toggle kept in localStorage, once, and repaint the other tabs ([e805767](https://github.com/LuigiDavideMicca/borgo/commit/e805767bf8c57a03f53780886089ece6d409842e))
+* with BORGO_RENDER_DOWN_EXIT the front exits when the render service has stayed down that long, for the restart policy to take over ([7554283](https://github.com/LuigiDavideMicca/borgo/commit/75542831d95cf465b91a1de7e0cbff757f32f1be))
+
 ## [1.4.0](https://github.com/LuigiDavideMicca/borgo/compare/v1.3.0...v1.4.0) (2026-12-09)
 
 
