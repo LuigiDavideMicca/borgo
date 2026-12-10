@@ -3,8 +3,8 @@ module tasks
 go 1.27.4
 
 require (
-	github.com/LuigiDavideMicca/borgo v1.4.0
-	github.com/LuigiDavideMicca/borgo/imagecodec v1.4.0
+	github.com/LuigiDavideMicca/borgo v1.4.1 // x-release-please-version
+	github.com/LuigiDavideMicca/borgo/imagecodec v1.4.1 // x-release-please-version
 	github.com/glebarez/sqlite v1.11.0
 	github.com/jackc/pgx/v5 v5.13.0
 	gorm.io/gorm v1.31.2
