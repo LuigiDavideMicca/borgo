@@ -347,6 +347,19 @@ func internalName(cleaned string) bool {
 	return cleaned == "/__borgo" || strings.HasPrefix(cleaned, "/__borgo/")
 }
 
+// dropStatedNames deletes, from what a client sent, every name the two
+// processes state to each other: the peer, the country, the language and the
+// site, which a handler reads through borgo, and the key, the session, the
+// locals and the shared-render mark, which only the hop to the render
+// service used to delete - so api/middleware.go and a handler in this
+// process read a client's (found by the security matrix of 1.4.1). A mirror
+// deletes the same list at its own door.
+func dropStatedNames(r *http.Request) {
+	for _, name := range [...]string{peerHeader, countryHeader, languageHeader, siteHeader, internalKeyHeader, sessionHeader, localsHeader, sharedRenderHeader} {
+		r.Header.Del(name)
+	}
+}
+
 func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// decided on the cleaned path: go leaves dot segments in URL.Path and the
 	// render service normalises them, so /x/../__borgo/routes would pass a
@@ -357,10 +370,7 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// a name only this process may state, to the render service; a client
 	// sending it is answered as if it had not, before any middleware or
 	// handler reads it (found by the verifier of phase 7)
-	r.Header.Del(peerHeader)
-	r.Header.Del(countryHeader)
-	r.Header.Del(languageHeader)
-	r.Header.Del(siteHeader)
+	dropStatedNames(r)
 	if slashAlias(r) {
 		http.Error(w, "an encoded segment that steps up the path is refused", http.StatusBadRequest)
 		return
@@ -700,6 +710,11 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			trusted := peerTrusted(pr.In.RemoteAddr, opts.trusted)
 			if trusted {
 				pr.Out.Header["X-Forwarded-For"] = pr.In.Header["X-Forwarded-For"]
+			} else {
+				// the proxy drops a client's X-Forwarded-*, and Forwarded;
+				// X-Real-IP is the same claim under another name, and a
+				// loader that read it read whatever the client typed
+				pr.Out.Header.Del("X-Real-IP")
 			}
 			pr.SetXForwarded()
 			// by schemeOf's rule, the one the cache key is built on
