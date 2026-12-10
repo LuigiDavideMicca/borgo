@@ -47,6 +47,7 @@ import {
   buildClientEntries,
   buildSharedModules,
   graphWithShared,
+  islandPlugins,
   listClientEntries,
   readClientConfig,
   type SharedBuild,
@@ -2049,8 +2050,15 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
   };
   const shared: SharedBuild | null =
     clientEntries.length && clientConfig?.shared?.length
-      ? await buildSharedModules(clientConfig.shared, { dev, outDir, define: { ...(clientConfig.define ?? {}), ...define }, sourceMaps }, formatBuildLog)
+      ? await buildSharedModules(
+          clientConfig.shared,
+          { dev, outDir, define: { ...(clientConfig.define ?? {}), ...define }, sourceMaps, plugins: (clientConfig.plugins ?? []) as import("bun").BunPlugin[], envSwap },
+          formatBuildLog,
+        )
       : null;
+  // client.config.ts's `islands: true`: its plugins compile what the islands
+  // import too, narrowed so that none of them is ever shown a page
+  const forIslands = clientConfig?.islands ? islandPlugins((clientConfig.plugins ?? []) as import("bun").BunPlugin[]) : [];
   const result = await Bun.build({
     entrypoints: [
       `${genDir}/client.tsx`,
@@ -2071,7 +2079,7 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
     // dev keeps the entry name fixed: the shell is resolved once at boot
     naming: { entry: dev ? "[name].[ext]" : "[name]-[hash].[ext]", chunk: "[name]-[hash].[ext]" },
     define,
-    plugins: [...(shared ? [shared.plugin] : []), appTranspile(define, dev, envSwap), imageImportPlugin(imagePlan?.images ?? null)],
+    plugins: [...(shared ? [shared.plugin] : []), ...forIslands, appTranspile(define, dev, envSwap), imageImportPlugin(imagePlan?.images ?? null)],
     // bun's own fast-refresh transform, in place of the babel plugin this
     // codebase carried for it. the option is real but absent from bun's
     // types, so it rides through a cast and a test pins its existence -
@@ -2111,6 +2119,12 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
   // the shared files are the entries' from here: moved with their maps,
   // recorded, pinned, precached and swept as the entries' own files are
   if (clientBuild && shared) clientBuild.outputs.push(...shared.outputs);
+  if (shared?.twice.length) {
+    console.warn(
+      `  ${c.terracotta(g.change)} ${shared.twice.join(", ")} ${shared.twice.length === 1 ? "is" : "are"} in a shared file and in another bundle too: two copies in the browser ${g.dot} ` +
+        `harmless for code without state, and for a module that holds some, name it in shared of client.config.ts as well`,
+    );
+  }
   // only once both bundles are built: a build without maps leaves none from
   // the build before, which would be maps of other chunks under names that
   // look current

@@ -22,7 +22,7 @@ describe("client.config.ts: shared", () => {
   });
 
   test.each([
-    [["./lib/store"], "is a package as an import names it"],
+    [["./lib/store"], "with its extension"],
     [["@/lib/store"], "is a package as an import names it"],
     [["../store.ts"], "is a package as an import names it"],
     [["https://esm.sh/x"], "is a package as an import names it"],
@@ -208,7 +208,7 @@ describe.skipIf(!hasReact)("a real build with a shared package", () => {
           expect((missing as ClientBundleFailed).details).toEqual(['client.config.ts: shared names "not-installed/sub", which this app cannot import - bun add not-installed']);
           const withReact = await buildSharedModules(["needs-react"], { dev: false, outDir: "public/assets", define, sourceMaps: false }).then(() => null, (e: unknown) => e);
           expect(withReact).toBeInstanceOf(ClientBundleFailed);
-          expect((withReact as ClientBundleFailed).details[0]).toContain("a package of shared imports react (needs-react/index.js)");
+          expect((withReact as ClientBundleFailed).details[0]).toContain("a module of shared imports react (needs-react/index.js)");
           expect(readdirSync("public/assets").filter((f) => f.startsWith("shared-"))).toEqual([]);
           // and through the build: refused before the pages are bundled, nothing recorded
           writeFileSync("client.config.ts", "export const client = { shared: ['needs-react'] };\n// react inside\n");
