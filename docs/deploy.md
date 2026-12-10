@@ -640,6 +640,11 @@ These are borgo's own variables. Your application's variables get the same disci
 | `BORGO_SHUTDOWN_TIMEOUT` | `10s` | grace period for in-flight requests, and the runs of a [job queue](jobs.md#shutdown) and of the [scheduled jobs](cron.md#shutdown), on shutdown; `0` waits indefinitely |
 | `BORGO_SHUTDOWN_DELAY` | `0` | how long the process goes on serving after a stop signal, with `/readyz` already at `503`, before the listeners close (duration string) |
 | `BORGO_CRON` | on | `0`/`false`: this process serves and starts none of the jobs [`borgo.Cron`](cron.md) registered, an instance kept out of the schedule. A value that is not a boolean refuses the boot |
+| `BORGO_MAX_URL` | `8192` | bytes of a request's path and query; a longer one is answered `414` at the door. `0` is no limit |
+| `BORGO_MAX_RENDERS` | `64` | requests the render service is asked at once; the rest wait a second or are answered `503` with `Retry-After`, while cached pages, files and the api are served. `0` is no limit |
+| `BORGO_CACHE_BYTES` | `67108864` | bytes the page cache keeps in memory. `0` is no limit on the bytes |
+| `BORGO_MAX_CONNECTIONS_PER_CLIENT` | `200` | event streams and websockets one client address holds; the next is answered `429`. `0` is no limit |
+| `BORGO_RENDER_DOWN_EXIT` | never | a duration, `90s`: the front exits when the render service has not answered for that long, for the restart policy to start both again |
 | `BORGO_MAX_INFLIGHT` | no limit | api requests served at once; the next is answered `503` with `Retry-After`. `0` is no limit. A value that is not a whole number is refused at startup: `invalid value "many" (want a whole number of requests; 0 or unset means no limit)` |
 | `BORGO_HANDLER_TIMEOUT` | no limit | how long an api handler has before its context is cancelled (duration string; `0` is no limit) |
 | `BORGO_HASH_SLOTS` | `max(1, GOMAXPROCS/2)` | password hashes that may run at once. One costs ~140 ms of cpu, so the cap is what keeps a login flood from starving every other route. A value that is not a positive integer is refused at startup rather than ignored |

@@ -250,3 +250,19 @@ func TestTheQueryOfAKeyIsWhatThePageDeclared(t *testing.T) {
 		t.Errorf("declared empty: %q", got)
 	}
 }
+
+// the queries a page declared are its pages, not a client's inventions: a
+// list of forty is forty copies, where an undeclared page keeps sixteen
+func TestTheQueriesAPageDeclaredAreNotAmongTheFew(t *testing.T) {
+	renderer := newQueryRenderer(t, []map[string]any{{"pattern": "/"}, {"pattern": "/list", "seconds": 600, "query": []string{"page"}}})
+	pages := newIsr(nil, nil, func(string) {})
+	front := newFrontHandler(http.NotFoundHandler(), frontOptions{isr: pages}, renderer.url, testInternalKey, time.Second)
+	for i := range 40 {
+		cacheGet(front, fmt.Sprintf("/list?page=%d", i))
+	}
+	for i := range 40 {
+		if w := cacheGet(front, fmt.Sprintf("/list?page=%d&junk=%d", i, i)); w.Header().Get("X-Borgo-Cache") != "hit" {
+			t.Fatalf("page %d of a declared list was let go: %q", i, w.Header().Get("X-Borgo-Cache"))
+		}
+	}
+}

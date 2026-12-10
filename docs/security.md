@@ -6,7 +6,7 @@ The short version: borgo ships a locked-down default posture — security header
 
 ## Security headers
 
-Every response on the public port leaves with four headers set, only where it does not already carry them — so you can override any of them per route. That is every response, by where it leaves and not by who wrote it: a rendered document, a static file, what an `/api/*` handler returns, and the refusals borgo writes itself — the `403` of a failed csrf check, the `413` over `BORGO_MAX_BODY`, the `503`/`504` of a render service that did not answer.
+Every response on the public port leaves with four headers set, only where it does not already carry them — so you can override any of them per route. That is every response, by where it leaves and not by who wrote it: a rendered document, a static file, what an `/api/*` handler returns, and the refusals borgo writes itself — the `403` of a failed csrf check, the `413` over `BORGO_MAX_BODY`, the `414` over `BORGO_MAX_URL`, the `421` of a name no site answers under, the `503`/`504` of a render service that did not answer or has no place for one more render. One kind of answer is written before any of borgo runs, by Go's `net/http` itself, and carries none of them: the `400` of a request line or a header that is not HTTP, and the `431` of a request whose headers pass 1 MiB. They have a few bytes of plain text for a body and nothing of the app in them.
 
 | Header | Value |
 | --- | --- |
@@ -27,7 +27,7 @@ Two more headers are the operator's to set, and borgo sends neither by default:
 BORGO_HSTS=0                                           # never send Strict-Transport-Security: the proxy sends its own
 BORGO_HSTS=1                                           # send it though SESSION_SECURE is unset
 BORGO_HSTS="max-age=63072000; includeSubDomains; preload"   # the whole value, as written
-BORGO_PERMISSIONS_POLICY="camera=(), microphone=(), geolocation=()"
+BORGO_PERMISSIONS_POLICY="camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()"
 ```
 
 `BORGO_HSTS` separates the header from the cookies. Unset, it follows `SESSION_SECURE` as before. A boolean turns it off or on by itself; the header's own value — `max-age=` and a number of seconds, then `includeSubDomains` and `preload` if wanted — is sent as written, which is how to state those two once you can promise them for the names involved. Anything else refuses the boot. `BORGO_PERMISSIONS_POLICY` is sent as a `Permissions-Policy` header, as written, on every response that carries none. It has no default: which browser features an app uses is the app's to say, and a guess would turn a camera or a map off in somebody's product. Both are dropped with the rest by `BORGO_SECURITY_HEADERS=0`.
@@ -311,6 +311,13 @@ This defends against **cookie tossing**. A cookie on a sibling subdomain (`blog.
 | Reading a client's request headers | 5 s | `BORGO_READ_HEADER_TIMEOUT` |
 | Idle keep-alive connection | 2 m | `BORGO_IDLE_TIMEOUT` (duration; malformed is refused before the port binds — `borgo.Serve` exits naming the variable, `ServeContext` returns the error) |
 | A request body without progress, a response without a write | 60 s on the public port | `BORGO_READ_TIMEOUT`, `BORGO_WRITE_TIMEOUT` (duration, `0` disables) |
+| The request target - the path and the query, as sent | 8 KiB | `BORGO_MAX_URL` (bytes, `0` for no limit; past it the answer is `414`, before anything is keyed, logged or rendered) |
+| A request's headers, all of them | 1 MiB on the public port (Go's own `431`); 16 KiB for a request that goes on to the render service (borgo's `431`) | not configurable |
+| Requests the render service is asked at once | 64, and as many again waiting at most a second | `BORGO_MAX_RENDERS` (a whole number, `0` for no limit; past it and its queue the answer is `503` with `Retry-After`) |
+| What the page cache keeps in memory | 64 MiB and 512 copies, 16 copies of one page's queries | `BORGO_CACHE_BYTES` (bytes, `0` for no limit on the bytes) |
+| Event streams and websockets one client address holds | 200 | `BORGO_MAX_CONNECTIONS_PER_CLIENT` (`0` for no limit; the next is answered `429`) |
+| Wrong tokens one address may send `/metrics` | 10 a minute | not configurable |
+| The render service not answering its probe | for ever | `BORGO_RENDER_DOWN_EXIT` (a duration of ten seconds or more; the front exits) |
 | Api requests served at once | no limit | `BORGO_MAX_INFLIGHT` (a whole number; the next request is answered `503`) |
 | An api handler, from its first line to its last | no limit | `BORGO_HANDLER_TIMEOUT` (duration; the request's context is cancelled) |
 | Requests one client makes to one route | no limit | `borgo.Limit(most, per, key)` around the handler |
@@ -322,6 +329,19 @@ The read and write deadlines are not limits on the whole exchange. net/http's ow
 The deadlines a client meets are all on the public port, which is Go's, and they are separate numbers by construction: `BORGO_READ_HEADER_TIMEOUT` and `BORGO_READ_TIMEOUT` bound what a client sends, `BORGO_WRITE_TIMEOUT` what the server writes. Setting a read deadline therefore cannot cut a stream, and that is the whole reason this section is now a few paragraphs instead of a page.
 
 It used to be a page. The public port was bun's, and bun's `idleTimeout` bounds the wait for an inbound request's headers *and* body *and* the response write with one number — so the deadline that stopped a slowloris was the same one that cut an event stream. Switching it off left every body-reading path unbounded and did not come back: `server.timeout(req, 0)` disarms the connection, not the request, and bun re-arms one only when a next request **completes**, so a client that sent one `GET /healthz`, read the 200 and went silent held the socket until the process restarted. What borgo ran instead was a two-second sweep that re-armed a short fixed deadline for a request already fully received — measured, documented, and deleted in 0.30 with the listener it protected. If you are looking for `BORGO_FRONT_READ_TIMEOUT`, that is where it went.
+
+**What a stranger can make the process do**, new in 1.4.1, each found on a live site and each with a test that holds it (`security_*_test.go`):
+
+- **An address has a length.** Past `BORGO_MAX_URL` a request is answered `414` at the door. No page has an address of 8 KiB, and the request that had one was carried to the render service, refused there, and logged with its whole query.
+- **A log line holds no query, and is said once.** The page cache's notes name the route and the site - `https://example.com/posts/:slug (asked as /posts/hello)` - never the query, cut any path at 160 bytes and write a control character as `?`; a note is said once per route, not once per address a client can spell, and a render service that is down is one line a second with a count, not one per request.
+- **The render service is asked for a bounded number of pages.** `BORGO_MAX_RENDERS`, 64 unless set: one more waits up to a second for a place, the queue is as long as the room, and the rest are answered `503` with `Retry-After: 1`. A cached copy, a file of `public/`, the api and the monitors need no render and are served while every place is taken. A websocket the proxy carries is not a render and holds no place.
+- **A file of the build that is not there is not a page.** `/assets/…` that the build did not write is answered `404` by the front, without drawing the app's 404 page for it. Any other address no page answers is still the app's `_404.tsx` to draw, bounded by the limit above.
+- **The page cache counts bytes**, `BORGO_CACHE_BYTES`, and a page keeps at most 16 copies of its queries, which are the first to be let go: no number of queries of one page takes the place of another page or of the page itself. A page that says which names of the query it reads - [`cacheQuery`](pages-and-routing.md#cached-pages) - is keyed on those alone.
+- **One client holds only so many connections that stay open.** `BORGO_MAX_CONNECTIONS_PER_CLIENT`, by the address [`ClientIP`](#rate-limiting-a-route-borgolimit) gives - behind a proxy that is not in `BORGO_TRUSTED_PROXIES` every visitor is the proxy's address, so name the proxy before relying on the default.
+- **The monitors have one address each.** `/metrics`, `/healthz` and `/readyz` answer on exactly those bytes: `/metrics/` and `/metrics%2F` are addresses like any other, so a proxy told to keep `/metrics` off the internet keeps it off. With `BORGO_METRICS_TOKEN`, an address that sends ten wrong tokens in a minute is answered `429` for the rest of it, the right token included.
+- **No source map is served in production**: a `.js.map`, `.mjs.map` or `.css.map` under `public/` is refused, whoever left it there. `borgo build --sourcemap` writes its maps to `dist/sourcemaps/`, outside what is served.
+- **A file `api/middleware.go` guards is served under its one name.** On a disk that folds case - a Mac, a Windows server - `/PRIVATE/report.txt` is the file `public/private/report.txt`, and a `Matcher` of `/private/*` does not name it. In an app with `api/middleware.go` the front serves a file of `public/` under the name it has on disk and no other; without one, as the disk does.
+- **A render service that hangs can end the process.** Docker restarts a container that exits, not one that is unhealthy. With `BORGO_RENDER_DOWN_EXIT=90s` the front exits once the render service has not answered its probe for that long - counted from the first answer it ever gave, so a first build is not an outage - and the restart policy starts both again. Unset, the front waits for ever, as before.
 
 A hung render cannot take the front with it: past `BORGO_RENDER_TIMEOUT` the request answers `504` and the render's body is cancelled. A hung Go handler is a hung handler in the process that answered the port, and by default no deadline stops one that writes nothing. `BORGO_HANDLER_TIMEOUT` is that deadline: when it passes the request's context is cancelled, and a handler that then wrote nothing is answered `503`. It reaches a handler through its context and no other way, so a query made without `r.Context()` runs on. `BORGO_MAX_INFLIGHT` bounds the other axis, how many handlers run at once. [Deploy](deploy.md#a-cap-on-requests-in-flight-and-a-time-for-a-handler) has both.
 

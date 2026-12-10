@@ -172,7 +172,7 @@ The access log names the site of every request in `site`, beside `route` and `co
 
 ## The page cache and a CDN
 
-A cached page is kept in one copy per site: the copy's key is the site and the path, not the `Host`, so every name of a site shares one copy - `www.` and the bare name alike. The copy is rendered under the site's origin, its `Host` and `X-Forwarded-Proto` the origin's, so whichever name asked first leaves nothing of itself in it: a loader that builds an address from the request builds the site's. A visitor's own render, never shared, keeps the name they asked under. Every shared answer of a site carries the tag `site:<id>`, beside the page's own tags, in the page cache and in the `Surrogate-Key`, `Cache-Tag` and `CDN-Tag` headers a CDN purges by:
+A cached page is kept in one copy per site: the copy's key is the site, the path in its one spelling and [the query](pages-and-routing.md#the-query-of-a-cached-page) - then the language and the theme, for a page kept in several - and never the `Host`, so every name of a site shares one copy, `www.` and the bare name alike. The copy is rendered under the site's origin, its `Host` and `X-Forwarded-Proto` the origin's, so whichever name asked first leaves nothing of itself in it: a loader that builds an address from the request builds the site's. A visitor's own render, never shared, keeps the name they asked under. Every shared answer of a site carries the tag `site:<id>`, beside the page's own tags, in the page cache and in the `Surrogate-Key`, `Cache-Tag` and `CDN-Tag` headers a CDN purges by:
 
 ```go no-check
 borgo.RevalidateTag("site:react") // every cached copy of the react site, here and at the CDN

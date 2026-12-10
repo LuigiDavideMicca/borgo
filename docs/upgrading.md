@@ -18,9 +18,25 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 ## 1.4.1
 
-A patch: fixes, and the completions of 1.4's own features that the first sites built on it asked for. Nothing to do to upgrade, and no API changes meaning; the five things an app can notice are below, then what is new, all of it off unless used.
+A patch: fixes, the completions of 1.4's own features that the first sites built on it asked for, and the bounds a hardening audit of those sites found missing. Nothing to do to upgrade, and no API changes meaning. What an app can notice is below - first the bounds, which are on by default, each with the variable that moves it - then what is new and off unless used.
 
-What can be noticed:
+**The bounds, on by default.** Each was found by asking a live 1.4 site for what no page of it has; [security](security.md#request-limits-and-timeouts) has the reasoning.
+
+- **An address longer than 8 KiB is answered `414`**, path and query together, before anything else reads the request. `BORGO_MAX_URL` moves the limit; `0` removes it. An app that puts kilobytes of state in a query string - a long filter, a signed blob - should check its longest.
+- **The render service is asked for 64 requests at once.** One more waits up to a second, and past that a page request is answered `503` with `Retry-After: 1`, as an api request past `BORGO_MAX_INFLIGHT` is. Cached pages, files and the api are served meanwhile. An app whose pages are slow by design - each waits seconds on something - and that serves more than 64 of them at once sets `BORGO_MAX_RENDERS` higher, or `0` for no limit as before.
+- **The page cache holds 64 MiB**, beside its 512 copies, and **a page keeps 16 copies of its queries**: `/news?page=1` to `?page=16` are cached as before, and the seventeenth takes the place of the one longest unread - where it used to take the place of any page. A cached list with more pages than that says which names it reads, `export const cacheQuery = ["page"]`, and is bounded by the cache alone; [cached pages](pages-and-routing.md#the-query-of-a-cached-page). `BORGO_CACHE_BYTES` moves the bytes.
+- **One client address holds 200 event streams and websockets**, together; the next is answered `429`. Behind a proxy that `BORGO_TRUSTED_PROXIES` does not name, every visitor is the proxy's address: name it, or set `BORGO_MAX_CONNECTIONS_PER_CLIENT=0`.
+- **`/metrics`, `/healthz` and `/readyz` answer on exactly those addresses.** `/healthz/` is now an address like any other - redirected to `/healthz` - where it was the monitor. A probe written with a trailing slash follows the redirect or loses it: write the address as it is.
+- **A source map under `public/` is not served in production** - `.js.map`, `.mjs.map`, `.css.map`. The build never put its own there; one copied in by hand answered `200`.
+- **In an app with `api/middleware.go`, a file of `public/` is served under the name it has on disk**, on a disk that folds case too. `/Logo.PNG` for `public/logo.png` is a 404 there, where a Mac or a Windows server answered it - and answered a guarded file past its `Matcher` the same way.
+- **A file of `/assets/` that the build did not write is a plain `404`** from the front, not the app's 404 page.
+- **`/_theme` answers `405` to a `GET`**, as [theme.md](theme.md#the-form-post) said; it went on to the router.
+- **Lines of the log changed.** The page cache's notes name the route - `https://example.com/posts/:slug (asked as /posts/hello): declares revalidate but …` - and never the query; they are said once per route. `render service did not answer` is one line a second with a count. A filter that matched the old lines by an address with its query matches nothing now.
+- **Four more names are dropped from a client's request at the door**: `X-Borgo-Internal`, `X-Borgo-Session`, `X-Borgo-Locals` and `X-Borgo-Shared`, which `api/middleware.go` and a handler could read as the client sent them - nothing of borgo believed them - and `X-Real-IP` from a peer that is no trusted proxy no longer reaches a loader.
+
+With `BORGO_RENDER_DOWN_EXIT=90s`, off unless set, the front exits when the render service has stayed down that long, so that a restart policy starts both again: a container that is only "unhealthy" is never restarted by Docker.
+
+The other things an app can notice:
 
 - **`borgo check` reports a link to a section that is not there**, as a `fragment` warning: `/docs/start#install` where the page has no element with the id `install`. A warning fails a run under `--strict`, so a CI that was green may name links it never looked at; they are broken links, and the fix is theirs - `--fragments=off` is there for the run that cannot wait, and `--fragments=error` for the one that wants them refused without `--strict`. [borgo check](testing.md#the-whole-site-borgo-check).
 - **An `icon`, `apple-touch-icon` or `manifest` link of a page's `head` is written.** 1.4 dropped it, though [sites.md](sites.md) said a site's favicon belongs there. A head that names one, as a path of the site, now replaces `index.html`'s links of the same `rel` in that document. An app whose `head` carried such a link all along gets it honoured: check that it is the one you want. [The page head](pages-and-routing.md#the-page-head).

@@ -624,6 +624,9 @@ type cachedPage struct {
 	headers  [][2]string
 	storedAt time.Time
 	tags     []string
+	// the copy's query is one its page declared (cacheQuery): not one of the
+	// few copies a page keeps of queries it never named
+	declaredQuery bool
 	// the hashes of its inline scripts, for a replay a cdn may keep: cdn.go
 	edgeOnce   sync.Once
 	edgeHashes string
@@ -734,9 +737,9 @@ func fresh(entry *cachedPage, policy *isrPolicy, now time.Time) bool {
 // given, of any otherwise. "" for none
 func (c *pageCache) oldestQuery(base string) string {
 	for el := c.order.Front(); el != nil; el = el.Next() {
-		key := el.Value.(*cacheItem).key
-		if of, query := queryBase(key); query && (base == "" || of == base) {
-			return key
+		item := el.Value.(*cacheItem)
+		if of, query := queryBase(item.key); query && !item.entry.declaredQuery && (base == "" || of == base) {
+			return item.key
 		}
 	}
 	return ""
@@ -763,7 +766,7 @@ func (c *pageCache) store(key string, entry *cachedPage) {
 		return
 	}
 	base, query := queryBase(key)
-	if query {
+	if query && !entry.declaredQuery {
 		// a page's queries are few: the one longest unread makes room for this one
 		for c.queries[base] >= maxQueryCopies {
 			oldest := c.oldestQuery(base)
@@ -799,7 +802,7 @@ func (c *pageCache) remove(key string, notify bool) {
 	c.order.Remove(el)
 	delete(c.pages, key)
 	c.bytes -= entry.weight()
-	if base, query := queryBase(key); query {
+	if base, query := queryBase(key); query && !entry.declaredQuery {
 		if c.queries[base]--; c.queries[base] <= 0 {
 			delete(c.queries, base)
 		}
@@ -1455,11 +1458,12 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 		}
 		body := []byte(html)
 		entry := &cachedPage{
-			body:     body,
-			nonce:    remintableNonce(header, html),
-			status:   status,
-			storedAt: i.now(),
-			tags:     policy.tags,
+			body:          body,
+			nonce:         remintableNonce(header, html),
+			status:        status,
+			storedAt:      i.now(),
+			tags:          policy.tags,
+			declaredQuery: policy.queryDeclared,
 		}
 		if entry.nonce == "" {
 			entry.gz = gzipBytes(body)
