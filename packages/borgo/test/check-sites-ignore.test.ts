@@ -110,6 +110,32 @@ test("a link's #fragment is an id of the page it leads to, on the same page and 
   expect(report.errors).toBe(0);
 });
 
+test("--fragments makes a link to a missing section an error, or leaves it unread; a warning without it", async () => {
+  const count = async (fragments?: "error" | "warn" | "off") => {
+    const report = await runCheck({ ...base, target, ignore: ["/_u/"], ...(fragments ? { fragments } : {}) });
+    return { severities: [...new Set(kinds(report, "fragment").map((f) => f.severity))], errors: report.errors, warnings: report.warnings };
+  };
+  expect(await count()).toEqual({ severities: ["warning"], errors: 0, warnings: 3 });
+  expect(await count("warn")).toEqual(await count());
+  expect(await count("error")).toEqual({ severities: ["error"], errors: 3, warnings: 0 });
+  expect(await count("off")).toEqual({ severities: [], errors: 0, warnings: 0 });
+  expect(parseCheckArgv([])).toMatchObject({ ok: true, fragments: "warn" });
+  expect(parseCheckArgv(["--fragments=error"])).toMatchObject({ ok: true, fragments: "error" });
+  expect(parseCheckArgv(["--fragments", "off"])).toMatchObject({ ok: true, fragments: "off" });
+  for (const bad of [["--fragments"], ["--fragments=strict"], ["--fragments", "warning"]]) expect(parseCheckArgv(bad).ok).toBe(false);
+  // through the command: exit 1 with error, 0 with off, and 0 with warn unless --strict
+  const app = mkdtempSync(join(tmpdir(), "borgo-check-fragments-"));
+  try {
+    const code = async (...args: string[]) => (await run(app, target, "--no-browser", "--ignore", "/_u/", ...args)).exitCode;
+    expect(await code()).toBe(0);
+    expect(await code("--strict")).toBe(1);
+    expect(await code("--fragments=error")).toBe(1);
+    expect(await code("--fragments=off", "--strict")).toBe(0);
+  } finally {
+    rmSync(app, { recursive: true, force: true });
+  }
+}, 60_000);
+
 test("what a fragment names: decoded, and nothing for the ones every page has", () => {
   expect(fragmentId("#install")).toBe("install");
   expect(fragmentId("#caf%C3%A9")).toBe("café");

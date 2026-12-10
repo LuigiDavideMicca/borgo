@@ -277,7 +277,8 @@ describe("CollectionsOf", () => {
     // @ts-expect-error an entry of data has no html
     entry.html;
     const prose = {} as ContentEntry<Run>;
-    expect([runs, loose, wrong, typeof prose.html]).toEqual([null, null, null, "undefined"]);
+    expect([runs, loose, wrong] as unknown[]).toEqual([null, null, null]);
+    expect(typeof prose.html).toBe("undefined");
     expect(entry.data.best).toBe(1);
   });
 });

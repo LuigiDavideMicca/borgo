@@ -40,6 +40,8 @@ export type CheckOptions = {
   // answers under: sent as the Host of every request, and the name the
   // browser is sent to, resolved to the target
   host?: string;
+  // a link to a section that is not there: "warn" when absent, an "error", or not looked at ("off")
+  fragments?: "error" | "warn" | "off";
   // the site's id, for the report
   site?: string;
   // origins the site writes its addresses under, beside the target's and the
@@ -74,11 +76,12 @@ export type CheckArgv =
       site?: string;
       host?: string;
       allSites: boolean;
+      fragments: "error" | "warn" | "off";
     }
   | { ok: false; reason: string };
 
 export const CHECK_USAGE =
-  "borgo check [http://127.0.0.1:3000] [--max-pages 500] [--widths 360,393,430] [--no-browser | --browser] [--ignore /_u/] [--site <id> | --host <name> | --all-sites] [--strict] [--json]";
+  "borgo check [http://127.0.0.1:3000] [--max-pages 500] [--widths 360,393,430] [--no-browser | --browser] [--ignore /_u/] [--fragments error|warn|off] [--site <id> | --host <name> | --all-sites] [--strict] [--json]";
 export const PHONE_WIDTHS = [360, 393, 430];
 const TIMEOUT_MS = 20_000;
 const HTML_BYTES = 10 * 1024 * 1024;
@@ -97,6 +100,7 @@ export function parseCheckArgv(argv: readonly string[]): CheckArgv {
   let site: string | undefined;
   let host: string | undefined;
   let allSites = false;
+  let fragments: "error" | "warn" | "off" = "warn";
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     const value = () => (arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : argv[++i]);
@@ -125,6 +129,10 @@ export function parseCheckArgv(argv: readonly string[]): CheckArgv {
     } else if (arg === "--host" || arg.startsWith("--host=")) {
       host = (value() ?? "").toLowerCase();
       if (!HOST_NAME.test(host)) return { ok: false, reason: "--host is a name a site answers under, with no scheme, port or path: --host react.example.com" };
+    } else if (arg === "--fragments" || arg.startsWith("--fragments=")) {
+      const how = value();
+      if (how !== "error" && how !== "warn" && how !== "off") return { ok: false, reason: "--fragments is error, warn or off: what a link to a section that is not there is" };
+      fragments = how;
     } else if (arg === "--all-sites") allSites = true;
     else if (arg.startsWith("-")) return { ok: false, reason: `unknown option "${arg}"` };
     else if (url === undefined) {
@@ -139,7 +147,7 @@ export function parseCheckArgv(argv: readonly string[]): CheckArgv {
     } else return { ok: false, reason: `unexpected argument "${arg}"` };
   }
   if ([site !== undefined, host !== undefined, allSites].filter(Boolean).length > 1) return { ok: false, reason: "--site, --host and --all-sites each say which site: give one" };
-  return { ok: true, url, maxPages, browser, strict, json, widths, help, ignore, ...(site !== undefined ? { site } : {}), ...(host !== undefined ? { host } : {}), allSites };
+  return { ok: true, url, maxPages, browser, strict, json, widths, help, ignore, ...(site !== undefined ? { site } : {}), ...(host !== undefined ? { host } : {}), allSites, fragments };
 }
 
 // a host name as a request states it: letters, digits, hyphens and dots
@@ -553,7 +561,7 @@ export async function runCheck(options: CheckOptions): Promise<CheckReport> {
   // element with that id. Asked only of pages the crawl read - one past
   // --max-pages, or one that is no document, says nothing either way
   const namedTwice = new Set<string>();
-  for (const { from, to, id, href } of fragments) {
+  for (const { from, to, id, href } of options.fragments === "off" ? [] : fragments) {
     const got = await checked.get(to);
     if (!got?.html) continue;
     const target = facts.get(got.finalUrl);
@@ -562,7 +570,7 @@ export async function runCheck(options: CheckOptions): Promise<CheckReport> {
     if (namedTwice.has(key)) continue;
     namedTwice.add(key);
     const where = got.finalUrl === from ? "this page" : shown(got.finalUrl, site);
-    add("warning", "fragment", from, `the link ${href} names #${id}, and ${where} has no element with that id`);
+    add(options.fragments === "error" ? "error" : "warning", "fragment", from, `the link ${href} names #${id}, and ${where} has no element with that id`);
   }
 
   // what each page says of itself
@@ -853,6 +861,7 @@ export async function check(argv: readonly string[]): Promise<number> {
           strict: parsed.strict,
           log,
           ignore: parsed.ignore,
+          fragments: parsed.fragments,
           ...(one.host ? { host: one.host } : {}),
           ...(one.site ? { site: one.site } : {}),
           ...(one.origin ? { origins: [one.origin] } : {}),
