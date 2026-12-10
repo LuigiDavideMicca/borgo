@@ -50,7 +50,7 @@ import { registerImageImports } from "./images-build";
 import { installContent } from "./content-runtime";
 import { detectedAddress, detectLanguage, i18nRuntime, pageLanguage, pagePayload, serverTranslator } from "./i18n-server";
 import { analyticsTag, compileSites, SITE_HEADER, SITE_TAG_PREFIX, sitePayload, type Site, type SiteEntry, type Sites } from "./sites";
-import { RENDER_ERRORED_HEADER, isrPolicyTable, themedPolicies } from "./isr";
+import { NOT_FOUND_SHARED_PATH, RENDER_ERRORED_HEADER, isrPolicyTable, notFoundPolicy, themedPolicies } from "./isr";
 import { THEME_PATH, themeFromCookie, type ThemeSettings } from "./theme";
 import { answerThemePost } from "./theme-server";
 import { overlayHtml } from "./overlay";
@@ -771,6 +771,10 @@ export async function serve({
     new Set(routes.map((r) => r.pattern)),
     themeSettings?.default ?? null,
   );
+  // pages/_404.tsx that exports revalidate: its answer is kept by the front,
+  // one copy per site, language and theme, for every address no route answers
+  const kept404 = notFoundPolicy(notFound?.module as never, themeSettings?.default ?? null, (line) => console.error(`  ${c.red(g.err)} ${line}`), Boolean(pageMw));
+  if (kept404) policyTable.push(kept404);
   // site:<id> is every shared answer's tag in an app with sites.ts: a page's
   // own of that shape would be dropped with a site it is not of
   const borrowed = sites ? policyTable.find((entry) => entry.tags.some((tag) => tag.startsWith(SITE_TAG_PREFIX))) : undefined;
@@ -875,8 +879,11 @@ export async function serve({
     // shared render the go front's cache asks for. A guard on two doors of
     // three is not a guard
     // theme.ts's form post, for a page without javascript: ahead of
-    // middleware.ts and the pages, since it is neither, and it only sets a cookie
-    if (themeSettings && url.pathname === THEME_PATH && req.method === "POST") {
+    // middleware.ts and the pages, since it is neither, and it only sets a cookie.
+    // Every method: the door answers 405 to what is no post, as docs/theme.md
+    // says - asked for a POST alone, a GET went on to the router, and a [slug]
+    // page drew itself for the slug "_theme"
+    if (themeSettings && url.pathname === THEME_PATH) {
       return answerThemePost(req, csrfCookieAttrs);
     }
 
@@ -891,6 +898,14 @@ export async function serve({
       if (decision.kind === "respond") return answerForDoor(req, url, decision.response, sendJson);
       pathname = decision.pathname;
       if (Object.keys(decision.headers).length > 0) middlewareHeaders.set(req, decision.headers);
+    }
+
+    // the copy of the 404 page the front keeps, asked for under the name the
+    // two processes use for it: rendered for nobody, at no address of a
+    // visitor's. Past the internal key, which only the front holds; anybody
+    // else asking for the name was answered 404 at the front's door
+    if (render && notFound && url.pathname === NOT_FOUND_SHARED_PATH && req.headers.get(SHARED_RENDER_HEADER) === "1") {
+      return renderPage(req, notFound, {}, 404, undefined, [], true);
     }
 
     // behind middleware.ts like a page, ahead of the router: a [slug] page

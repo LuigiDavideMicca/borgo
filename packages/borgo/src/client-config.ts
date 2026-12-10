@@ -16,9 +16,51 @@ export type ClientConfig = {
   // identifiers replaced in the bundles, each by the code its value spells
   // (a JSON literal): Vue's __VUE_OPTIONS_API__, for one
   define?: Readonly<Record<string, string>>;
+  // packages the entries of client/ and the pages' own bundle - the islands
+  // with it - load as ONE module: a store both read and write. Each is named
+  // as it is imported, "@smart-state/core", and built once into a file of its
+  // own that both bundles import. Absent, each bundle holds its own copy.
+  // A module of the app is named by its file from the app root, with ./ :
+  // "./widgets/store.ts"
+  shared?: readonly string[];
+  // true: the plugins also compile what the islands and the components of
+  // the pages import - a .svelte or .vue file loaded by an island - though
+  // never a file of pages/ itself. Absent, they run on client/ alone
+  islands?: boolean;
 };
 
-const KEYS = ["plugins", "define"];
+const KEYS = ["plugins", "define", "shared", "islands"];
+
+// a module of the app, as `shared` names one: its file from the app root
+const SHARED_FILE = /^\.\/(?:[A-Za-z0-9_@~][A-Za-z0-9._@~-]*\/)*[A-Za-z0-9_@~][A-Za-z0-9._@~-]*\.(?:ts|tsx|js|jsx|mjs)$/;
+// where a module the server alone runs, or one borgo bundles its own way, lives
+const SHARED_FILE_REFUSED = /^\.\/(?:pages|api|islands|client|node_modules|public|\.borgo)\/|^\.\/(?:middleware|env|content|sites|theme|i18n|redirects|sitemap|robots|feeds|llms|fonts|images|client\.config)\.tsx?$/;
+export const isSharedFile = (specifier: string): boolean => specifier.startsWith("./");
+
+// a package as an import names it: "pkg", "@scope/pkg", either with a subpath
+const SHARED_SPECIFIER = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(?:\/[A-Za-z0-9._-]+)*$/;
+// the packages the pages' bundle is built around: one copy of each is already
+// there, registered with the runtime, and it is not a file to load from outside
+const SHARED_REFUSED = ["react", "react-dom", "borgo-framework", "scheduler"];
+
+// the package of a specifier: "@scope/pkg/sub" is "@scope/pkg"
+export const packageOf = (specifier: string): string => specifier.split("/").slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
+
+// why a specifier is not one `shared` takes, or null
+export function sharedRefusal(specifier: unknown): string | null {
+  if (typeof specifier === "string" && isSharedFile(specifier)) {
+    if (!SHARED_FILE.test(specifier)) return `is a module of the app as its file from the app root, "./widgets/store.ts" - with its extension, no .. and no pattern`;
+    if (SHARED_FILE_REFUSED.test(specifier)) return `is a file borgo reads or bundles its own way - a page, an island, an entry of client/, a file of the api or of the app's root conventions - and not a module to share: move what both sides need into a module of its own, "./lib/store.ts"`;
+    return null;
+  }
+  if (typeof specifier !== "string" || !SHARED_SPECIFIER.test(specifier)) {
+    return `is a package as an import names it, "@smart-state/core", or a module of the app as its file from the root, "./widgets/store.ts" - not a pattern, an alias or an address`;
+  }
+  if (SHARED_REFUSED.includes(packageOf(specifier))) {
+    return `is ${packageOf(specifier)}, which the pages' bundle holds one copy of and registers with borgo's runtime - it is not shared with client/`;
+  }
+  return null;
+}
 
 // what borgo already defines in every client bundle, and any value of the
 // environment: a define is frozen into a served file, and a secret written
@@ -31,7 +73,7 @@ export function checkClientConfig(value: unknown, at = "client.config.ts: client
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${at} is an object: { plugins, define }`);
   const config = value as Record<string, unknown>;
   for (const key of Object.keys(config)) {
-    if (!KEYS.includes(key)) throw new Error(`${at} has "${key}", which is neither "plugins" nor "define"`);
+    if (!KEYS.includes(key)) throw new Error(`${at} has "${key}", which is neither "plugins" nor "define" nor "shared" nor "islands"`);
   }
   if (config.plugins !== undefined) {
     if (!Array.isArray(config.plugins)) throw new Error(`${at}.plugins is a list of bun plugins`);
@@ -55,6 +97,16 @@ export function checkClientConfig(value: unknown, at = "client.config.ts: client
         );
       }
     }
+  }
+  if (config.islands !== undefined && typeof config.islands !== "boolean") throw new Error(`${at}.islands is true or false`);
+  if (config.shared !== undefined) {
+    if (!Array.isArray(config.shared)) throw new Error(`${at}.shared is a list of packages: ["@smart-state/core"]`);
+    const shared = config.shared as unknown[];
+    shared.forEach((specifier, i) => {
+      const why = sharedRefusal(specifier);
+      if (why) throw new Error(`${at}.shared[${i}] ${typeof specifier === "string" ? `"${specifier}" ` : ""}${why}`);
+      if (shared.indexOf(specifier) !== i) throw new Error(`${at}.shared names "${specifier}" twice`);
+    });
   }
   return config as ClientConfig;
 }

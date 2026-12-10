@@ -2,7 +2,11 @@
 // href/src, bare docs/*.md mention) points at a file that exists with the
 // anchors it names, and every ts/tsx fenced block typechecks against the
 // example app's tsconfig and generated types. blocks marked `no-check` in
-// the fence info string are intentionally partial and skipped. no deps.
+// the fence info string are intentionally partial and skipped; one marked
+// `continues` is the next lines of the block before it - "and in the same
+// file" - and is compiled as part of that file; one marked `alone` is
+// compiled in a program of its own, for a file that augments a type the
+// example app augments another way. no deps.
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
@@ -127,8 +131,16 @@ process.on("exit", () => {
   }
 });
 
-type Snippet = { file: string; source: string; fenceLine: number };
+// parts: a snippet a `continues` block was appended to has one per block -
+// the line of the scratch file its body starts after, and the line of its fence
+type Snippet = { file: string; source: string; fenceLine: number; body?: string[]; parts?: { after: number; fenceLine: number }[]; alone?: boolean };
 const snippets: Snippet[] = [];
+
+// the line of the docs a line of a scratch file is
+const docLine = (s: Snippet, line: number) => {
+  const part = [...(s.parts ?? [])].reverse().find((p) => line > p.after) ?? { after: 0, fenceLine: s.fenceLine };
+  return part.fenceLine + (line - part.after);
+};
 
 // retried like the cleanup on exit, and for the same holder - measured the
 // same day: EBUSY on docsnippets while an editor's language server had it
@@ -147,13 +159,45 @@ for (const source of sources) {
     const body: string[] = [];
     while (++i < lines.length && !/^```\s*$/.test(lines[i])) body.push(lines[i]);
     if (fence[2].includes("no-check")) continue;
+    // "and in the same file": the lines that follow the block before it, in
+    // one module with it. A block that was marked no-check to say so was
+    // checked by nothing - docs/content.md's `declare module` used a type
+    // the file above it never imported, and an app that copied the two got
+    // TS2304 from the page that taught it
+    if (/(^|\s)continues(\s|$)/.test(fence[2])) {
+      const before = snippets.at(-1);
+      if (!before || before.source !== source || !before.body) {
+        fail(`${source}:${start + 1}: a block marked continues follows no checked ts block of this file`);
+        continue;
+      }
+      before.parts ??= [{ after: 0, fenceLine: before.fenceLine }];
+      // a blank line between the two, as a file would have
+      before.body.push("");
+      before.parts.push({ after: before.body.length, fenceLine: start + 1 });
+      before.body.push(...body);
+      continue;
+    }
     const ext = fence[1] === "tsx" ? "tsx" : "ts";
-    const file = `snippet-${snippets.length}.${ext}`;
-    // a block without imports or exports must still be a module, not a
-    // global script: snippets cannot collide, augmentations must augment
-    const isModule = body.some((l) => /^(import|export)[\s{]/.test(l));
-    writeFileSync(join(scratch, file), body.join("\n") + (isModule ? "\n" : "\nexport {};\n"));
-    snippets.push({ file, source, fenceLine: start + 1 });
+    // a content.ts with its `declare module` beside the example app's own
+    // would be two declarations of one interface that disagree: such a file
+    // is a program of its own, where its augmentation is the only one
+    const alone = /(^|\s)alone(\s|$)/.test(fence[2]);
+    const file = alone ? `alone-${snippets.length}/snippet-${snippets.length}.${ext}` : `snippet-${snippets.length}.${ext}`;
+    snippets.push({ file, source, fenceLine: start + 1, body, ...(alone ? { alone } : {}) });
+  }
+}
+for (const s of snippets) {
+  const body = s.body!;
+  // a block without imports or exports must still be a module, not a
+  // global script: snippets cannot collide, augmentations must augment
+  const isModule = body.some((l) => /^(import|export)[\s{]/.test(l));
+  mkdirSync(dirname(join(scratch, s.file)), { recursive: true });
+  writeFileSync(join(scratch, s.file), body.join("\n") + (isModule ? "\n" : "\nexport {};\n"));
+  if (s.alone) {
+    writeFileSync(
+      join(scratch, dirname(s.file), "tsconfig.json"),
+      JSON.stringify({ extends: "../../tsconfig.json", include: ["./*", "../../.borgo/api-types.d.ts", "../../ws-events.d.ts"] }, null, 2),
+    );
   }
 }
 
@@ -161,25 +205,29 @@ if (snippets.length) {
   writeFileSync(
     join(scratch, "tsconfig.json"),
     JSON.stringify(
-      { extends: "../tsconfig.json", include: ["./**/*", "../.borgo/api-types.d.ts", "../ws-events.d.ts", "../content.ts"] },
+      { extends: "../tsconfig.json", include: ["./**/*", "../.borgo/api-types.d.ts", "../ws-events.d.ts", "../content.ts"], exclude: ["./alone-*"] },
       null,
       2,
     ),
   );
-  const tsc = Bun.spawnSync(["bunx", "tsc", "--noEmit", "-p", ".doc-snippets"], {
-    cwd: appDir,
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  if (tsc.exitCode !== 0) {
-    const out = tsc.stdout.toString() + tsc.stderr.toString();
+  // one pass for the snippets that share a program, and one for each that is alone, all at once
+  const projects = [".doc-snippets", ...snippets.filter((s) => s.alone).map((s) => `.doc-snippets/${dirname(s.file)}`)];
+  const runs = await Promise.all(
+    projects.map(async (project) => {
+      const tsc = Bun.spawn(["bunx", "tsc", "--noEmit", "-p", project], { cwd: appDir, stdout: "pipe", stderr: "pipe" });
+      const [stdout, stderr, exitCode] = await Promise.all([new Response(tsc.stdout).text(), new Response(tsc.stderr).text(), tsc.exited]);
+      return { exitCode, out: stdout + stderr };
+    }),
+  );
+  for (const { exitCode, out } of runs) {
+    if (exitCode === 0) continue;
     const before = failures;
     for (const line of out.split(/\r?\n/)) {
       // .doc-snippets/snippet-3.tsx(12,5): error ... -> doc file and line
       const m = line.match(/snippet-(\d+)\.tsx?\((\d+),(\d+)\)(.*)$/);
       if (!m) continue;
       const s = snippets[Number(m[1])];
-      fail(`${s.source}:${s.fenceLine + Number(m[2])}${m[4]}`);
+      fail(`${s.source}:${docLine(s, Number(m[2]))}${m[4]}`);
     }
     if (failures === before) fail(`snippet typecheck failed:\n${out}`);
   }

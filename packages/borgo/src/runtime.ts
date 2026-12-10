@@ -24,6 +24,8 @@ import {
   makeRouteBoundary,
   safeHeadAttrs,
   safeHeadLink,
+  shownRelOf,
+  shownRels,
   safeLang,
   splitLayoutData,
   type Head,
@@ -437,6 +439,10 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     target.focus({ preventScroll: true });
   }
 
+  // index.html's icon and manifest links, taken out of the document while a
+  // page's head names its own and put back when one does not
+  const shellShown: HTMLLinkElement[] = [];
+
   function applyHead(head: Head) {
     document.title = head.title ?? defaultTitle;
     const lang = safeLang(head.lang) ?? defaultLang;
@@ -448,6 +454,18 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       // the server's filter, not a looser one: setAttribute throws on names the server merely dropped
       for (const [key, value] of safeHeadAttrs(meta)) el.setAttribute(key, value);
       el.setAttribute("data-borgo-head", "");
+      document.head.appendChild(el);
+    }
+    const shown = shownRels(head);
+    for (const el of document.head.querySelectorAll<HTMLLinkElement>("link[rel]:not([data-borgo-head])")) {
+      const rel = shownRelOf(el.getAttribute("rel"));
+      if (rel && shown.has(rel)) {
+        shellShown.push(el);
+        el.remove();
+      }
+    }
+    for (const el of shellShown.filter((el) => !shown.has(shownRelOf(el.getAttribute("rel"))!))) {
+      shellShown.splice(shellShown.indexOf(el), 1);
       document.head.appendChild(el);
     }
     for (const link of head.links ?? []) {

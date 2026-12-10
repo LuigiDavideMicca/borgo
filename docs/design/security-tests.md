@@ -1,0 +1,99 @@
+# The security properties, and the tests that hold them
+
+What [security.md](../security.md) and [sites.md](../sites.md) promise, property by property: the test that proves each one, what that test asks, and what is still unproven. Written for 1.4.1, when the first sites on 1.4 were audited; kept so that a release that breaks a property breaks a test with its name on it.
+
+How to read it. **Before** is what the suite held when the matrix was drawn; **1.4.1** is what was added for it. A test is named `file::Test`, Go tests in the repository root, bun tests in `packages/borgo/test/`, Playwright in `e2e/`. **Fixed** marks a property that did not hold: the test was written first and failed, and the fix is in the same release. **Unproven** is said where it is true.
+
+Summary: 45 properties in seven groups. Before 1.4.1, 3 were held whole by a test of the door a request comes through, 29 in part - a unit of the mechanism, or one case of many - and 13 by none. After it, 43 are held whole and 2 in part; 16 of them did not hold, each has a test that failed first, and each fix is in 1.4.1.
+
+## 1. Which site a request is for
+
+| Property | Before | 1.4.1 |
+| --- | --- | --- |
+| A name no site answers under is refused, `421`, on every door: pages, props, actions, `/api`, files, `/_vitals`, `/_theme`, `/_image`, the sitemap, `robots.txt`, `llms.txt`, feeds, cards, `/ws`; nothing is rendered, handled or stored under it | `sites_test.go::TestANameNoSiteAnswersIsRefusedOrSentToTheDefaultSite`, a page alone | `security_sites_test.go::TestANameNoSiteAnswersIsRefusedOnEveryDoor`: 25 doors under 6 names, the render service and the api never asked, the refusal never storable |
+| The monitors answer whatever the name; the names of the two processes answer under none | `/healthz` in the test above | `security_sites_test.go::TestTheMonitorsAnswerAnyNameAndTheInternalNamesNone` |
+| A port, a dot at the end, capitals: the same site, and the same cached copy | `sites_test.go::TestAHostIsItsSiteLoopbackTheDefaultsAndAnyOtherIsRefused`, the lookup alone | `security_sites_test.go::TestASiteIsItsNameHoweverItIsSpelled`, through the front and the cache; look-alike names refused |
+| `X-Forwarded-Host`, `Forwarded`, `X-Host`, `Origin` and the like never select a site, from a trusted proxy neither | `trace_hops_test.go::TestNoInternalNameOfAClientReachesTheRenderService`, one name | `security_sites_test.go::TestNoHeaderBesideTheHostSelectsASite`: nine headers, both trust settings, on the cached copy too |
+| An absolute request target is the one name of the request: the site, the render and the cache key are decided from it, and a `Host` header that disagrees decides nothing | none | `security_sites_test.go::TestAnAbsoluteRequestTargetIsTheOneNameOfTheRequest`, over a real connection. Go follows RFC 9112 here: the target's name replaces `Host`; what is proven is that there is never a second name |
+| One site's cached page, sitemap, `robots.txt`, `llms.txt`, feed, card, canonical and analytics id are never an answer of another | `sites_test.go::TestACachedPageIsOneCopyPerSiteAndCarriesItsSiteTag`, a page; `packages/borgo/test/sites.test.ts`; `e2e/sites.e2e.ts` | `security_sites_test.go::TestNoCopyOfOneSiteIsAnAnswerOfAnother`: six kinds, both orders, GET and HEAD, on a hit; `::TestACopyKeptOnDiskIsItsSitesAfterARestart` |
+
+Unproven: that a card's policy never arrives at the front with `anyHost` in an app with `sites.ts` is the render service's doing (`card-routes.ts`), held by `sites.test.ts` on that side alone.
+
+## 2. What a client says of itself
+
+| Property | Before | 1.4.1 |
+| --- | --- | --- |
+| The eight names the processes state to each other never reach the render service from a client | `trace_hops_test.go::TestNoInternalNameOfAClientReachesTheRenderService` | unchanged |
+| The same eight never reach a handler of the api or `api/middleware.go` | four of them: `sites_test.go`, `country_test.go`, `isr_front_test.go` | **Fixed.** `X-Borgo-Internal`, `-Session`, `-Locals` and `-Shared` were deleted only on the way to the render service. `security_headers_test.go::TestNoStatedNameOfAClientReachesAHandlerOrTheMiddleware`, on the front and on an api alone |
+| `X-Request-Id`, `traceparent` and `tracestate` from a client outside the trusted proxies are replaced: in what a handler reads, in what the render service is sent, in the access log | `observe_test.go`, `trace_test.go`, the units | `security_headers_test.go::TestWhatAnUntrustedClientSaysOfItselfIsBelievedNowhere`, through the front |
+| `X-Forwarded-For`, `X-Real-IP` and `Forwarded` from such a client are not `ClientIP`, not the log's `client`, and not sent on | `attempts_test.go`, `front_test.go` | **Fixed.** `X-Real-IP` reached the render service as the client wrote it. Same test |
+| None of it is in a cache key or a limit's key: `borgo.Limit`, the vitals limit | `attempts_test.go`, the login limit | `security_headers_test.go::TestNoForgedHeaderIsInACacheKeyOrALimitsKey` |
+| A trusted proxy's word is kept, and borgo's own names are not a proxy's to state either | `front_test.go::TestFrontKeepsTheForwardedChainItWasHanded` | `security_headers_test.go::TestATrustedProxysWordIsKept` |
+
+## 3. What a cached copy depends on
+
+| Property | Before | 1.4.1 |
+| --- | --- | --- |
+| No header and no cookie of a visitor reaches the render of a copy for everybody, and none chooses another copy | `isr_test.go::TestAnonymisedDropsEveryPersonalHeader`, the function | `security_cache_test.go::TestNoHeaderOrCookieOfAVisitorIsInACopyForEverybody`: thirty headers on the wire, read back from the copy |
+| A `borgo_theme` outside the three words, a language the page is not written in: the default's copy, and no copy of their own | `isr_theme_test.go`, `isr_language_test.go` | `security_cache_test.go::TestAThemeOrALanguageThatIsNoneChoosesTheDefaultsCopy`, through the front |
+| Another spelling of an address is redirected to the one, a look-alike is another address, a suffix that looks like a file is never the page's copy nor marked public | `isr_front_test.go::TestFrontKeysTheCacheOnTheCanonicalPath` | `security_cache_test.go::TestACopyIsOneAddressAndNoOtherSpellingOfIt`: case, `.css`, `;`, `%2E`, `%00`, and an uncached page under a file's name |
+| `Vary` says what the copy varies on | contains-checks in `isr_*_test.go`, `cdn_test.go` | `security_cache_test.go::TestAnAnswerThatIsSomebodysIsNeverKept`: exactly `Accept-Encoding` on a plain page |
+| An answer that set a cookie is never kept and never public | `isr_test.go::TestIsrRefusesWhatCannotBeShared`, `cache_test.go` | same test, through the front under `BORGO_CDN` |
+| A copy asked for through a mirror is rendered for the scheme it is keyed on | none | **Fixed.** The mirror's scheme was in the key and not in what the render was told: an `https` key held an `http` page. `security_cache_test.go::TestACopyAskedThroughAMirrorIsRenderedForTheSchemeItIsKeyedOn` |
+| The queries of one page never evict another page, and the cache has a size in bytes | none | **Fixed.** `security_cache_budget_test.go::TestQueriesOfOnePageNeverEvictAnotherPage`, `::TestThePageCacheStaysUnderItsBytes` |
+| A page that declares its query is keyed on, and rendered with, those names alone | none (new) | `security_cache_budget_test.go::TestAPageThatDeclaresItsQueryIsKeyedOnThoseNamesAlone`, `::TestTheQueryOfAKeyIsWhatThePageDeclared`; `isr-query.test.ts` |
+| A mirror's copies follow the same two rules: a page keeps 16 copies of queries it never declared, and a declared query is the key | none | **Fixed.** A mirror keyed on the query as sent, and the queries of a page could push out the page's own copy. `mirror_query_test.go::TestTheQueriesOfOnePageNeverTakeItsOwnPlaceOnAMirror`, `::TestAMirrorKeysAPageOnTheQueryThePageDeclared`, `::TestTheOriginTellsAMirrorTheQueryAPageDeclared` | whole |
+
+In part: `User-Agent` and `Accept` of whoever asked first do reach a shared render, by design and documented; a loader that branches on them writes one visitor's branch into everybody's copy, and nothing stops it. Unproven: what a third-party CDN does with these answers - whether it honours `Vary`, `private` and the surrogate keys - is that CDN's, and no test here can say.
+
+## 4. The small doors
+
+| Property | Before | 1.4.1 |
+| --- | --- | --- |
+| `/_vitals`: its site's pages alone, with `Sec-Fetch-Site` and without | `vitals_test.go::TestVitalsRefusals`, `vitals_door_test.go` | `security_vitals_test.go::TestVitalsAreReportedByThisSitesPagesAndNobodyElse`: eleven shapes of origin |
+| `/_vitals`: a body of a kilobyte, values within reason, nothing refused in the metrics, an address nobody wrote a page for folded into one label | `vitals_test.go` | `security_vitals_test.go::TestAReportOfVitalsIsAFewNumbersWithinReason`: `1e400`, `NaN`, a chunked body, 300 made-up addresses |
+| `/_vitals`: the limit counts the peer, or the client a trusted proxy names | every test trusted everybody | `security_vitals_test.go::TestTheVitalsLimitCountsTheClientAProxyNamesAndNoOther` |
+| `/_theme`: the way back is a path of this site for every `back` and every `Referer`; no line of a client's in a header; the cookie's attributes | `theme.test.ts`, `theme-door.test.ts` - whose backslash cases were escapes that wrote no backslash | `theme-door-security.test.ts`: 60 shapes, each checked by where a browser would land |
+| `/_theme`: another origin is refused; a theme is one of three words; any other method is `405` | the handler alone | **Fixed.** The render service called the door for a POST alone, and a GET went on to the router. Same file |
+| `/_image`: listed sources, widths and formats; a guarded file judged by its own address; the name it has on disk | `images_runtime_test.go`, `images_guard_test.go` | unchanged, and held whole |
+| `/metrics`: `404` without the token, on its one address | `metrics_more_test.go::TestMetricsAreNotReadThroughTheProxy` | **Fixed.** `/metrics/` and `/metrics%2F` were `/metrics`. `security_monitors_test.go::TestTheMonitorsAnswerOnTheirExactAddressAlone`, `::TestNoOtherSpellingOfMetricsSkipsItsToken` |
+| `/metrics`: the token compared in constant time, and guessing it limited | `subtle.ConstantTimeCompare`, untested; no limit | **Fixed.** `security_monitors_test.go::TestAnAddressThatGuessesTheMetricsTokenIsNoLongerListenedTo`. In part: that the comparison is constant-time is read from the source, not measured |
+
+## 5. Paths
+
+| Property | Before | 1.4.1 |
+| --- | --- | --- |
+| No spelling of an address - encoded steps, double encoding, backslashes, NUL, overlong UTF-8, dots and blanks a filesystem drops, `::$DATA` - reaches a file outside `public/`, a hidden file, the app's source or a name of the two processes | `static_test.go` on the file server alone; `slash_alias_test.go` for `/api`; `front_test.go::TestFrontInternalNamesAreNotPublic` for requests built by hand. `e2e/static.e2e.ts` sends what a browser normalises first | `security_paths_test.go::TestNoSpellingOfAnAddressReachesWhatIsNotPublic`: 90 addresses over a real connection, through the whole front |
+| No source map is served in production | the build keeps its own out; one left there answered `200` | **Fixed.** `security_paths_test.go::TestNoSourceMapIsServedInProduction` |
+| A file `api/middleware.go` guards is guarded under every name the disk answers to | none | **Fixed.** On a disk that folds case `/PRIVATE/report.txt` was served past a `Matcher` of `/private/*`. `security_paths_test.go::TestAGuardedFileIsGuardedUnderEveryNameTheDiskAnswersTo` - which proves it only where the disk folds case; on Linux it passes without asking the question |
+| `.borgo/`, dotfiles and the app's source are not addresses | `static_test.go`, `serve-assets.test.ts` | the first test above, and `e2e/security.e2e.ts` on a real build |
+
+In part: a `[param]` of a page may hold a backslash or a NUL, where a catch-all refuses them; a loader that joins a param into a path of the disk is the app's to guard.
+
+## 6. Documents
+
+| Property | Before | 1.4.1 |
+| --- | --- | --- |
+| Every kind of answer leaves with the headers: a page, a cached copy, a 404, an action, the api, a file, an svg, the redirect to an address's one spelling, and borgo's own `400`, `404`, `414` and `421` | `security_test.go` on the middleware; `front_test.go::TestFrontPutsSecurityHeadersOnWhatItAuthors`, two headers on five answers | `security_documents_test.go::TestEveryKindOfAnswerLeavesWithTheSecurityHeaders`: six headers on seventeen answers, and the policy's `script-src` |
+| A copy for everybody carries a nonce for each visitor, never the render's | `isr_test.go::TestIsrRemintsTheNoncePerReplay`, `isr_front_test.go`, `isr_replay_test.go` | `security_documents_test.go::TestACopyForEverybodyCarriesANonceForEachVisitor`: twelve answers, gzip and not; `e2e/security.e2e.ts` in a browser |
+| `script-src` never says `unsafe-inline` or `unsafe-eval`, and the browser enforces it | `util.test.ts`, `csp.test.ts` | `e2e/security.e2e.ts`: an inline script, a handler, `eval` and a script of another origin, each refused by the browser |
+| Text from a param, a query, a search box or a frontmatter is text: in the title, the meta, the links, the language, the body | `util.test.ts` "headHtml", "head links", the functions | `document-escaping.test.ts`: 17 strings through a real render, read back with a parser; `e2e/security.e2e.ts` on the 404 page and a page |
+| The props, the JSON-LD, the site and the language a document carries cannot be closed from data: `</script>`, `<!--`, U+2028, U+2029 | `util.test.ts` "scriptJson", `json-ld.test.ts`, `render-page.test.ts` for `</script>` in props | `document-escaping.test.ts`: the same 17, parsed back to the value that went in, with nothing run |
+
+Unproven, and said in security.md: an answer Go's `net/http` writes before any handler - a request line that is not HTTP, headers past 1 MiB - carries none of the headers.
+
+## 7. What a stranger can make the process do
+
+All new in 1.4.1, each found on a live site.
+
+| Property | Test |
+| --- | --- |
+| An address past `BORGO_MAX_URL` is refused `414` at the door, before the cache, the log or the render service | **Fixed.** `security_logs_test.go::TestAnAddressLongerThanTheLimitIsRefusedAtTheDoor`, `::TestTheLimitOfAnAddressIsTheOperatorsToSay` |
+| No log line holds a query, a control character a client sent, or more than a line's worth of a path | **Fixed.** `security_logs_test.go::TestAKeysLabelIsItsPageNotWhatAClientTyped` |
+| A note of the cache is said once per route, not once per address; a render service that is down, once a second | **Fixed.** `security_logs_test.go::TestTheCacheSaysAThingOncePerRouteAndNeverAQuery`, `::TestARenderServiceThatIsDownIsSaidOnceAMomentNotOncePerRequest` |
+| The render service is asked for `BORGO_MAX_RENDERS` pages at once; the rest wait a moment or are told to come back; a cached copy, a file, the api and the monitors are served meanwhile | **Fixed.** `security_renders_test.go::TestTheRenderServiceIsAskedForAsManyPagesAsTheLimitAndNoMore`, `::TestARequestWaitsAMomentForAPlace`, `::TestASharedRenderTakesAPlaceLikeAnyOther` |
+| A file of the build that is not there is answered without a render | **Fixed.** `security_renders_test.go::TestAMissingFileOfTheBuildIsAnsweredWithoutARender` |
+| One client holds `BORGO_MAX_CONNECTIONS_PER_CLIENT` streams and sockets, by the address a trusted proxy gives | **Fixed.** `security_streams_test.go::TestOneClientHoldsOnlySoManyConnections`, `::TestAnEventStreamPastTheClientsLimitIsRefused` |
+| With `BORGO_RENDER_DOWN_EXIT`, a render service that stays down ends the process | `security_render_down_test.go::TestTheFrontLeavesWhenTheRenderServiceStaysDown`, `::TestARenderServiceThatNeverAnsweredIsNotAnOutage` |
+
+Unproven: the figures. These tests hold that each bound exists and is kept; that 64 renders, 64 MiB and 200 connections are the right numbers for a given machine is a measurement, made on replicas of the live sites and not repeated by the suite. A page no route answers is a render each, bounded by the render limit, unless the app's `_404.tsx` exports `revalidate` and says its answer is everybody's: `not_found_cache_test.go` holds that the copy is then one per site and theme, holds no address and no cookie, is never public, and is not kept when the render set a cookie.

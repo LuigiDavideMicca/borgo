@@ -15,7 +15,7 @@ import type { StaticImage } from "./image-types";
 // schemas, which are code and do not cross a process
 const PICK =
   "m.content && typeof m.content === 'object' ? { collections: Object.fromEntries(Object.entries(m.content.collections ?? {}).map(([k, v]) => " +
-  "[k, v && typeof v === 'object' ? { dir: v.dir, exclude: v.exclude } : v])) } : null";
+  "[k, v && typeof v === 'object' ? (v.file !== undefined ? { file: v.file, kind: v.kind } : { dir: v.dir, exclude: v.exclude, kind: v.kind }) : v])) } : null";
 
 export async function readContentFolders(dir = process.cwd()): Promise<ContentConfig | null> {
   const read = await readAppModule(dir, CONTENT_FILE, PICK);

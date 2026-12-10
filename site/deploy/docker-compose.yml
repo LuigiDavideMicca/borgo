@@ -26,7 +26,7 @@ services:
       # inside this network, at http://borgo-site:3000/metrics
       BORGO_METRICS: "1"
       BORGO_VITALS: "1"
-      BORGO_METRICS_TOKEN: ${BORGO_METRICS_TOKEN:?set BORGO_METRICS_TOKEN in .env - openssl rand -hex 32}
+      BORGO_METRICS_TOKEN: "${BORGO_METRICS_TOKEN:?set BORGO_METRICS_TOKEN in .env - openssl rand -hex 32}"
     healthcheck:
       test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:3000/readyz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 15s

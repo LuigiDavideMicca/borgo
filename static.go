@@ -302,9 +302,14 @@ type assetInfo struct {
 }
 
 type assetIndex struct {
-	root    string
-	byURL   map[string]*assetInfo
-	folds   bool
+	root  string
+	byURL map[string]*assetInfo
+	folds bool
+	// served under the name a file has on disk and no other, though the disk
+	// folds case: set where api/middleware.go guards the app, whose Matcher
+	// names addresses in one spelling - /PRIVATE/report.txt was the file a
+	// Matcher of "/private/*" guards, served past it
+	exact   bool
 	outputs buildOutputs
 	// dev rebuilds under stable names: nothing is indexed and no sibling is
 	// offered, every request is a live look at the disk
@@ -576,6 +581,9 @@ func (ix *assetIndex) has(p string) bool {
 // disk for a file put in public/ since the boot. /_image asks it, so that a
 // picture the front serves as itself is one it shows resized
 func (ix *assetIndex) serves(p string) bool {
+	if !ix.dev && sourceMap(p) {
+		return false
+	}
 	if p == "/" || strings.Contains(p, "..") || strings.ContainsAny(p, "\\\x00") || inHiddenDirectory(p) {
 		return false
 	}
@@ -593,7 +601,7 @@ func (ix *assetIndex) serves(p string) bool {
 }
 
 func (ix *assetIndex) lookup(url string) *assetInfo {
-	if info := ix.byURL[url]; info != nil || !ix.folds {
+	if info := ix.byURL[url]; info != nil || !ix.folds || ix.exact {
 		return info
 	}
 	return ix.byURL[strings.ToLower(url)]
@@ -609,11 +617,23 @@ var windowsReserved = `:*?"<>|`
 // extension-less path reaches here only when no route owns it
 // (front.routeOwns), so the disk is never probed on a page request - that
 // probe once cost 4.6% of the ssr profile.
+// sourceMap: a file a bundler wrote beside a script or a stylesheet, which
+// holds their source. The build keeps its own out of public/assets; one left
+// there by an older build, a copy by hand or a vendored library is not
+// served in production either. A file that merely ends in .map is a file.
+func sourceMap(p string) bool {
+	lower := strings.ToLower(p)
+	return strings.HasSuffix(lower, ".js.map") || strings.HasSuffix(lower, ".mjs.map") || strings.HasSuffix(lower, ".css.map")
+}
+
 func (ix *assetIndex) tryServe(w http.ResponseWriter, r *http.Request) bool {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		return false
 	}
 	p := r.URL.Path
+	if !ix.dev && sourceMap(p) {
+		return false
+	}
 	if p == "/" || strings.Contains(p, "..") || strings.ContainsAny(p, "\\\x00") || inHiddenDirectory(p) {
 		return false
 	}
@@ -663,7 +683,7 @@ func (ix *assetIndex) liveFile(p string) (string, os.FileInfo, bool) {
 	if isHiddenAsset(relURL) || inHiddenDirectory(relURL) {
 		return "", nil, false
 	}
-	if relURL != p && !(ix.folds && strings.EqualFold(relURL, p)) {
+	if relURL != p && !(ix.folds && !ix.exact && strings.EqualFold(relURL, p)) {
 		return "", nil, false
 	}
 	st, err := os.Stat(real)

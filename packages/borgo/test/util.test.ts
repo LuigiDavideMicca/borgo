@@ -972,7 +972,8 @@ describe("head links", () => {
       { rel: "stylesheet", href: "/evil.css" },
       { rel: "preload", href: "/x.js", as: "script" },
       { rel: "modulepreload", href: "/x.js" },
-      { rel: "icon", href: "/favicon.ico" },
+      // an icon is a path of this site (head-icon.test.ts): another origin's is not written
+      { rel: "icon", href: "https://elsewhere.example/favicon.ico" },
       { rel: "canonical", href: "javascript:alert(1)" },
       { rel: "canonical", href: "//evil.test/x" },
       { rel: "canonical", href: "data:text/html,x" },

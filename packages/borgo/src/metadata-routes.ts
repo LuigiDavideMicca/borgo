@@ -482,7 +482,7 @@ export function siteFileRoutes(files: SiteFiles, limits = SITEMAP_LIMITS): SiteF
       const llms = files.llms;
       if (llms && (path === LLMS_PATH || (path === LLMS_FULL_PATH && llms.full))) {
         const write = path === LLMS_PATH ? llmsText : llmsFullText;
-        return async (context) => reply(write(resolveLlmsHead(llms, context), await llmsSections(llms, llmsAt!, context)), LLMS_TYPE);
+        return async (context) => reply(write(await resolveLlmsHead(llms, context), await llmsSections(llms, llmsAt!, context)), LLMS_TYPE);
       }
       return null;
     }

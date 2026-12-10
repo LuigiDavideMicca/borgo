@@ -1,0 +1,9 @@
+{
+  "capturedAt": "2026-12-05T19:23:16Z",
+  "by": "grace",
+  "results": [
+    { "app": "other", "requestsPerSec": 9400 },
+    { "app": "borgo", "requestsPerSec": 41250 }
+  ],
+  "raw": "what the schema leaves out never reaches the page: <script>alert(1)</script>"
+}

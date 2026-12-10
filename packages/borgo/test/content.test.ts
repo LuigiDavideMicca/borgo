@@ -195,9 +195,10 @@ describe("entries", () => {
   });
 
   test("fence info: the language and a title, quoted or not", () => {
-    expect(fenceInfo('ts title="a b.ts"')).toEqual({ lang: "ts", title: "a b.ts" });
-    expect(fenceInfo("go file=main.go")).toEqual({ lang: "go", title: "main.go" });
-    expect(fenceInfo("")).toEqual({ lang: "" });
+    expect(fenceInfo('ts title="a b.ts"')).toMatchObject({ lang: "ts", title: "a b.ts" });
+    expect(fenceInfo("go file=main.go")).toMatchObject({ lang: "go", title: "main.go" });
+    expect(fenceInfo("").lang).toBe("");
+    expect(fenceInfo("").title).toBeUndefined();
   });
 
   test("a table scrolls in a box of its own", async () => {

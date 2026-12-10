@@ -254,6 +254,17 @@ type frontOptions struct {
 	security *securityConfig
 	// bytes a public /api handler may read; 0 is no limit
 	maxBody int64
+	// bytes of a request target the door reads; 0 is the process's
+	// BORGO_MAX_URL, or its default, and a negative number no limit
+	maxURL int
+	// requests the render service is asked at once; 0 is the process's
+	// BORGO_MAX_RENDERS, or its default, and a negative number no limit
+	maxRenders int
+	// how long a request waits for a place among them; 0 is renderQueueWait
+	renderWait time.Duration
+	// BORGO_RENDER_DOWN_EXIT: the process exits when the render service has
+	// not answered its probe for this long; 0 never
+	renderDownExit time.Duration
 	// peers whose X-Forwarded-* are believed; nil believes nobody
 	trusted []*net.IPNet
 	// public/ as indexed at boot; nil forwards every file request
@@ -298,6 +309,10 @@ type frontOptions struct {
 // front is the public handler: the api and the files in-process, the rest
 // forwarded.
 type front struct {
+	// frontOptions.maxURL
+	maxURL int
+	// the bound on what the render service is asked at once; nil for none
+	gate *renderGate
 	// redirects.ts's hosts and trailing slash, as the build wrote them
 	site bootSite
 	api  http.Handler
@@ -347,6 +362,29 @@ func internalName(cleaned string) bool {
 	return cleaned == "/__borgo" || strings.HasPrefix(cleaned, "/__borgo/")
 }
 
+// monitorPath is the monitor a request asks for - /healthz, /readyz or
+// /metrics - or "": the address as it was sent, byte for byte.
+func monitorPath(r *http.Request) string {
+	switch p := r.URL.EscapedPath(); p {
+	case "/healthz", "/readyz", "/metrics":
+		return p
+	}
+	return ""
+}
+
+// dropStatedNames deletes, from what a client sent, every name the two
+// processes state to each other: the peer, the country, the language and the
+// site, which a handler reads through borgo, and the key, the session, the
+// locals and the shared-render mark, which only the hop to the render
+// service used to delete - so api/middleware.go and a handler in this
+// process read a client's (found by the security matrix of 1.4.1). A mirror
+// deletes the same list at its own door.
+func dropStatedNames(r *http.Request) {
+	for _, name := range [...]string{peerHeader, countryHeader, languageHeader, siteHeader, internalKeyHeader, sessionHeader, localsHeader, sharedRenderHeader} {
+		r.Header.Del(name)
+	}
+}
+
 func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// decided on the cleaned path: go leaves dot segments in URL.Path and the
 	// render service normalises them, so /x/../__borgo/routes would pass a
@@ -357,10 +395,13 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// a name only this process may state, to the render service; a client
 	// sending it is answered as if it had not, before any middleware or
 	// handler reads it (found by the verifier of phase 7)
-	r.Header.Del(peerHeader)
-	r.Header.Del(countryHeader)
-	r.Header.Del(languageHeader)
-	r.Header.Del(siteHeader)
+	// a proxy nobody named, before its headers are dropped: said once
+	untrustedForwarded.see(r, f.trusted)
+	dropStatedNames(r)
+	// an address no page has, before anything keys, logs or forwards it
+	if refuseLongURL(w, r, maxURL(f.maxURL)) {
+		return
+	}
 	if slashAlias(r) {
 		http.Error(w, "an encoded segment that steps up the path is refused", http.StatusBadRequest)
 		return
@@ -380,19 +421,25 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	// the front's own endpoints: out of the counters, like on the bun side
-	if cleaned == "/healthz" || cleaned == "/readyz" || cleaned == "/metrics" {
+	// the front's own endpoints: out of the counters, like on the bun side.
+	// On their exact address and no other spelling of it: matched on the
+	// cleaned path, /metrics/ and /metrics%2F were /metrics too - past a
+	// proxy told to keep "/metrics" off the internet, which compares the
+	// address it was sent. Any other spelling is an address like any other:
+	// redirected to its one spelling, or no page
+	monitor := monitorPath(r)
+	if monitor != "" {
 		setKind(r, kindMonitor)
 	}
-	if cleaned == "/healthz" {
+	if monitor == "/healthz" {
 		f.health.ServeHTTP(w, r)
 		return
 	}
-	if cleaned == "/readyz" {
+	if monitor == "/readyz" {
 		f.ready.ServeHTTP(w, r)
 		return
 	}
-	if cleaned == "/metrics" {
+	if monitor == "/metrics" {
 		if f.metrics == nil {
 			// off is off: never a page named /metrics rendered for whoever asks
 			http.NotFound(w, r)
@@ -563,6 +610,29 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 			markFile(r)
 			return
 		}
+		// a file of the build that is not there: /assets/ is what the build
+		// wrote and nothing else, so the answer is known here. It was a
+		// render each - the app's 404 page, drawn for a script tag of the
+		// deploy before, or for a scanner. Not in dev, where the render
+		// service answers for a build in the making, and not where a page
+		// of the app lives under that name
+		if !f.dev && (r.Method == http.MethodGet || r.Method == http.MethodHead) && (cleaned == "/assets" || strings.HasPrefix(cleaned, "/assets/")) && f.policies != nil {
+			if !read {
+				route, read = f.policies.resolve(cleaned), true
+			}
+			if route.loaded && !route.found {
+				setKind(r, kindAsset)
+				h := w.Header()
+				h.Set("Content-Type", "text/plain; charset=utf-8")
+				h.Set("X-Content-Type-Options", "nosniff")
+				h.Set("Cache-Control", "no-store")
+				w.WriteHeader(http.StatusNotFound)
+				if r.Method != http.MethodHead {
+					fmt.Fprint(w, "not found\n")
+				}
+				return
+			}
+		}
 	}
 	if f.policies != nil {
 		if !read {
@@ -589,7 +659,15 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 	// a page that declared itself shareable: answered from the cache when
 	// it can be; bypass means this visitor gets their own render, marked
 	if f.isr != nil {
-		if policy := sitePolicy(r, route.policy); route.found && policy != nil {
+		// an address no route answers, in an app whose 404 page asked to be
+		// kept: the visit of a document is answered with its copy. Not a
+		// post, and not the data of a client navigation, which is no document
+		asked := route.policy
+		kept404 := !route.found && route.notFound != nil && (r.Method == http.MethodGet || r.Method == http.MethodHead) && !r.URL.Query().Has("__borgo")
+		if kept404 {
+			asked = route.notFound
+		}
+		if policy := sitePolicy(r, asked); (route.found || kept404) && policy != nil {
 			// a session whose csrf cookie has ended with the browser
 			// session: a shared copy mints no token, and the page's next
 			// form post to /api would be refused. Its own render mints one,
@@ -612,7 +690,9 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 				// key - Bunny's default - would answer a visit with json
 				// A mirror (mirror_link.go) is such a cache, told by the same
 				// decision whether BORGO_CDN is on or not
-				if (f.cdn || fromMirror(r) != nil) && !r.URL.Query().Has("__borgo") {
+				// nor a kept 404: it is the answer to this address for this
+				// visitor, and a cache further out keys on the address
+				if (f.cdn || fromMirror(r) != nil) && !r.URL.Query().Has("__borgo") && !kept404 {
 					reaches := purgeReaches
 					if fromMirror(r) != nil {
 						reaches = func(tagged bool) bool { return mirrorPurgeReaches(f.cdn, tagged) }
@@ -639,6 +719,19 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 	if language := Language(r); language != "" {
 		sayLanguage(w.Header(), language, languageVariesOnCookie(r))
 	}
+	// a place among the renders in flight, or the word to come back: an
+	// upgrade is not a render, and holds no place for as long as it is open
+	if r.Header.Get("Upgrade") == "" {
+		if !f.gate.enter(r.Context().Done()) {
+			if r.Context().Err() != nil {
+				w.WriteHeader(statusClientClosed)
+				return
+			}
+			rendersBusy(w)
+			return
+		}
+		defer f.gate.leave()
+	}
 	f.proxy.ServeHTTP(w, r)
 	traceOf(r).hopDone()
 }
@@ -654,6 +747,17 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 	// one host, many concurrent pages: the default of two idle connections
 	// per host would open a socket per request under any load
 	transport.MaxIdleConnsPerHost = 256
+	// what the render service is asked at once: bounded here, by the gate,
+	// and on the wire, where nothing else of this process may open more
+	// connections to it than the gate admits and its own few calls need
+	wait := opts.renderWait
+	if wait <= 0 {
+		wait = renderQueueWait
+	}
+	gate := newRenderGate(maxRenders(opts.maxRenders), wait)
+	if gate != nil {
+		transport.MaxConnsPerHost = cap(gate.slots) + 16
+	}
 	// headers only: an ssr page streams for as long as it streams
 	transport.ResponseHeaderTimeout = timeout
 	// the render service compresses nothing the browser did not ask for, and
@@ -675,6 +779,16 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 		opts.isr.render = rc.shared
 	}
 	probe := newRenderProbe(renderer, key, transport)
+	if opts.renderDownExit > 0 && !opts.dev {
+		every := opts.renderDownExit / 6
+		if every > 5*time.Second {
+			every = 5 * time.Second
+		}
+		go watchRenderDown(probe.reachability, opts.renderDownExit, every, nil, func(why string) {
+			log.Print("borgo: " + why)
+			os.Exit(1)
+		})
+	}
 	health := frontHealthz(probe)
 	var metricsEndpoint http.Handler
 	if opts.metrics != nil {
@@ -684,6 +798,11 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 	// the front the proxy answers for, set below: the spelling of a redirect
 	// a loader or middleware.ts returned is its route table's
 	var self *front
+	// a guarded app serves a file under its one name: see assetIndex.exact
+	if opts.app != nil && opts.assets != nil {
+		opts.assets.exact = true
+	}
+	renderDown := &renderOutage{log: sparseLog{every: time.Second}}
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(renderer)
@@ -700,6 +819,11 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			trusted := peerTrusted(pr.In.RemoteAddr, opts.trusted)
 			if trusted {
 				pr.Out.Header["X-Forwarded-For"] = pr.In.Header["X-Forwarded-For"]
+			} else {
+				// the proxy drops a client's X-Forwarded-*, and Forwarded;
+				// X-Real-IP is the same claim under another name, and a
+				// loader that read it read whatever the client typed
+				pr.Out.Header.Del("X-Real-IP")
 			}
 			pr.SetXForwarded()
 			// by schemeOf's rule, the one the cache key is built on
@@ -806,9 +930,10 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 		// and writes it in parts, which at 0 would sit in a buffer until it
 		// filled or ended
 		FlushInterval: -1,
-		ErrorHandler:  renderUnavailable,
+		ErrorHandler:  renderDown.unavailable,
 	}
-	f := &front{api: api, ws: opts.ws, devCh: opts.devCh, assets: opts.assets, isr: opts.isr, policies: policies, proxy: proxy, health: health, ready: readyz(probe.reachability), metrics: metricsEndpoint, dev: opts.dev, csrf: opts.csrf, trusted: opts.trusted, app: opts.app, cdn: opts.cdn, assetOrigin: opts.assetOrigin, ownCSP: opts.ownCSP, site: opts.site, images: opts.images}
+	rc.gate = gate
+	f := &front{maxURL: opts.maxURL, gate: gate, api: api, ws: opts.ws, devCh: opts.devCh, assets: opts.assets, isr: opts.isr, policies: policies, proxy: proxy, health: health, ready: readyz(probe.reachability), metrics: metricsEndpoint, dev: opts.dev, csrf: opts.csrf, trusted: opts.trusted, app: opts.app, cdn: opts.cdn, assetOrigin: opts.assetOrigin, ownCSP: opts.ownCSP, site: opts.site, images: opts.images}
 	if opts.vitals != nil {
 		// a report is filed under the pattern of the page its path is, the
 		// label the counters of requests use, so the two series join on it:
@@ -895,6 +1020,14 @@ func (c *copyBuffers) Put(b []byte) {
 	}
 }
 
+// renderOutage is a front's own word on a render service that does not
+// answer: one front, one line a second
+type renderOutage struct{ log sparseLog }
+
+func (o *renderOutage) unavailable(w http.ResponseWriter, r *http.Request, err error) {
+	renderUnavailable(w, r, err, &o.log)
+}
+
 // statusClientClosed is what a request whose client left before its answer
 // is recorded with, in the access log and the counters
 const statusClientClosed = 499
@@ -902,7 +1035,7 @@ const statusClientClosed = 499
 // renderUnavailable answers for a render service that did not: the api is
 // still up, so the page says so and asks the browser to come back rather
 // than reading as an outage. A deadline reads as 504, anything else as 503.
-func renderUnavailable(w http.ResponseWriter, r *http.Request, err error) {
+func renderUnavailable(w http.ResponseWriter, r *http.Request, err error, said *sparseLog) {
 	// the visitor went away first - a closed tab, a crawler's own deadline,
 	// a connection the shutdown grace cut: nothing failed behind the front.
 	// That was logged as the render service not answering and counted a 503,
@@ -918,7 +1051,11 @@ func renderUnavailable(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.As(err, &ne) && ne.Timeout() {
 		status = http.StatusGatewayTimeout
 	}
-	log.Printf("borgo: render service did not answer %s %s: %v", r.Method, r.URL.Path, err)
+	// once a moment, not once a request: while the render service is down
+	// every page request comes here, and a line each was the outage written
+	// into the log by whoever kept asking. The path as logText leaves it: a
+	// %0A in one was a line of the log a client wrote
+	said.say(fmt.Sprintf("borgo: render service did not answer %s %s: %s", logText(r.Method, 16), logText(r.URL.Path, logPathMax), logText(err.Error(), 300)), func(line string) { log.Print(line) })
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")

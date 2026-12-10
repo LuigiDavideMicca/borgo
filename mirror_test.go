@@ -244,8 +244,10 @@ func TestQueryVariantsOfOnePathPushOutOnlyThatPath(t *testing.T) {
 	if c.lookup("GET /other", "") == nil {
 		t.Error("a flood of one path's variants pushed out another path")
 	}
-	if len(c.paths["/x"]) != mirrorVariantsMax {
-		t.Errorf("%d variants of /x kept, the cap is %d", len(c.paths["/x"]), mirrorVariantsMax)
+	// since 1.4.1 the queries a page never declared are kept as the origin's
+	// cache keeps them: maxQueryCopies of them, under the bound of the path
+	if len(c.paths["/x"]) != maxQueryCopies {
+		t.Errorf("%d variants of /x kept, the cap is %d", len(c.paths["/x"]), maxQueryCopies)
 	}
 	if c.lookup("GET /x?wash="+strconv.Itoa(mirrorVariantsMax+9), "") == nil || c.lookup("GET /x?wash=0", "") != nil {
 		t.Error("not the least recently used variant that went")

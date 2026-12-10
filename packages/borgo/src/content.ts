@@ -50,9 +50,92 @@ export declare namespace StandardSchemaV1 {
 // what an entry is told of itself when its address is computed
 export type ContentUrlContext = { slug: string; lang?: string; data: Record<string, unknown> };
 
+// A fenced block of code, as the `code` of a collection is handed it
+export type ContentFence = {
+  // the first word of the info string, in lower case: "tsx"; "" for none
+  lang: string;
+  // title=, file= or filename= of the info string
+  title?: string;
+  // every key=value of the info string: ```tsx fw=react title="App.tsx" is { fw: "react", title: "App.tsx" }
+  meta: Readonly<Record<string, string>>;
+  // the info string as written, after the fence
+  info: string;
+  // the code as written, without its last line break
+  code: string;
+  // the html borgo writes for the block, escaped and coloured: return it wrapped, or something else
+  html: string;
+  // the fences that follow one another with nothing between them, this one
+  // among them, in order - a set of tabs is one such run - and where this one is
+  group: ReadonlyArray<{ lang: string; title?: string; meta: Readonly<Record<string, string>>; info: string }>;
+  index: number;
+  // the file, from the app root, and the line the fence opens at
+  file: string;
+  line: number;
+};
+
+// A heading a file is split at, as the `entry` of `split` is handed it
+export type ContentSplitHeading = {
+  // the heading as a reader sees it: "1.4.0 (2026-12-09)"
+  text: string;
+  // and as it is written: "[1.4.0](https://example.com/compare/v1.3.0...v1.4.0) (2026-12-09)"
+  raw: string;
+  // the id the heading would have had, unique in the file
+  id: string;
+  // its place among the headings the file is split at, from 0
+  index: number;
+  // the file's own slug, and its frontmatter as written
+  slug: string;
+  data: Record<string, unknown>;
+};
+
+export type ContentSplit = {
+  // the level of the headings an entry starts at: 2 for ##
+  level: 1 | 2 | 3 | 4 | 5 | 6;
+  // what the entry under a heading is: its slug, its title and data added to
+  // the file's frontmatter before the schema reads it. null or undefined
+  // leaves the section out. Absent, the slug is the heading's id and the title its text
+  entry?: (heading: ContentSplitHeading) => { slug?: string; title?: string; data?: Record<string, unknown> } | null | undefined;
+};
+
+export type ContentExternalLinks = {
+  // the rel of a link to another site: "noopener noreferrer", "nofollow"
+  rel?: string;
+  // "_blank" opens it in a new tab; rel then says noopener whether it was written or not
+  target?: "_blank";
+};
+
 export type CollectionConfig<S extends StandardSchemaV1 = StandardSchemaV1> = {
-  // the folder of Markdown files, from the app root: "content/blog", or "../docs"
-  dir: string;
+  // what the files are: "markdown" when absent, prose rendered to html; or
+  // "data" - .json, .jsonc, .yaml, .yml and .toml files, each an entry that is
+  // its data and nothing else: no html, no title, no address
+  kind?: "markdown" | "data";
+  // in a data collection: each file is a list, and every element of it an
+  // entry, named by its id (or slug) field, or by its place in the list
+  items?: boolean;
+  // fields of an entry's data that name entries of another collection by
+  // their slug - { author: "people" } - one or a list of them: a name the
+  // other collection does not have fails the build at the file
+  references?: Readonly<Record<string, string>>;
+  // the folder of Markdown files, from the app root: "content/blog", or "../docs".
+  // Either this or file
+  dir?: string;
+  // one Markdown file, from the app root, as a collection of its own:
+  // "../CHANGELOG.md". Its slug is its name, and with split it is many entries
+  file?: string;
+  // in an app with sites.ts: the site, or the sites, the collection is on.
+  // Two collections on different sites may hold the same addresses - a
+  // /docs/getting-started each - and a link is checked against the entries
+  // of its own site. Absent, the collection is on every site
+  site?: string | readonly string[];
+  // one file, several entries: a new entry at every heading of this level - 2
+  // for ## - or { level, entry } to name each one. A CHANGELOG.md, a release an entry
+  split?: 1 | 2 | 3 | 4 | 5 | 6 | ContentSplit;
+  // what a link to another site carries: its rel, and a target. Absent, such
+  // a link is written as any other is
+  externalLinks?: ContentExternalLinks;
+  // the html of a fenced block of code, or undefined for borgo's own. What it
+  // returns is written as it is: escape what it takes from the code
+  code?: (fence: ContentFence) => string | undefined;
   // checks and types the frontmatter; without one, data is the frontmatter as written
   schema?: S;
   // the entry's address: a page's pattern with [slug] or [...slug] - "/blog/[slug]" -
@@ -127,13 +210,38 @@ export type ContentEntry<D = Record<string, unknown>> = {
 
 type DataOf<C> = C extends { schema: infer S extends StandardSchemaV1 } ? StandardSchemaV1.InferOutput<S> : Record<string, unknown>;
 
+// An entry of a data collection: a file of JSON, YAML or TOML - or one
+// element of a file that is a list - as the schema returned it. None of what
+// a Markdown entry has beside its data: no html, no title, no address
+export type ContentDataEntry<D = Record<string, unknown>> = {
+  collection: string;
+  // the file's path from the collection's folder without its extension, "people/ada"; of an element of a list, its id after it
+  slug: string;
+  // the last part of the slug: the file's name, or the element's id
+  id: string;
+  // the file, from the app root
+  file: string;
+  data: D;
+};
+
+// how CollectionsOf says a collection is data, for what `content` returns of it: a type alone
+export type ContentDataOf<D> = { readonly "~borgo.data": D };
+
 // the entries' data, collection by collection, of a defineContent result
-export type CollectionsOf<C extends ContentConfig> = { [K in keyof C["collections"]]: DataOf<C["collections"][K]> };
+export type CollectionsOf<C extends ContentConfig> = {
+  [K in keyof C["collections"]]: C["collections"][K] extends { kind: "data" } ? ContentDataOf<DataOf<C["collections"][K]>> : DataOf<C["collections"][K]>;
+};
 
 type Known = keyof ContentCollections extends never ? string : Extract<keyof ContentCollections, string>;
-type EntryOf<N> = ContentEntry<N extends keyof ContentCollections ? ContentCollections[N] : Record<string, unknown>>;
+type EntryOf<N> = N extends keyof ContentCollections
+  ? ContentCollections[N] extends ContentDataOf<infer D>
+    ? ContentDataEntry<D>
+    : ContentEntry<ContentCollections[N]>
+  : ContentEntry<Record<string, unknown>>;
 
-export type ContentQuery = { lang?: string };
+// lang: the entries of one language. site: asked for a site of sites.ts - a
+// collection that is on other sites answers with none of its entries
+export type ContentQuery = { lang?: string; site?: string };
 
 // what the build wrote, as the render service reads it
 export type BuiltContent = {
@@ -147,6 +255,10 @@ export type BuiltContent = {
       // the url's pattern, when it is one: under i18n, the language-free path the sitemap names
       pattern?: string;
       languages: boolean;
+      // "data" for a data collection, whose entries are ContentDataEntry; absent for Markdown
+      kind?: "data";
+      // the sites of sites.ts the collection is on; absent, every one
+      sites?: string[];
     }
   >;
 };
@@ -180,8 +292,24 @@ function collection(name: string): BuiltContent["collections"][string] {
   return found;
 }
 
+// whether a collection is on the site a query asks for; every collection is, asked for none
+const onSite = (c: BuiltContent["collections"][string], query?: { site?: string }) =>
+  query?.site === undefined || !c.sites || c.sites.includes(query.site);
+
+const NONE: ContentEntry[] = [];
+
 const inLanguage = (entries: ContentEntry[], query?: ContentQuery) =>
   query?.lang === undefined ? entries : entries.filter((e) => e.lang === query.lang);
+
+// a collection of pages: what a sitemap, a feed, llms.txt and a search index are made of
+function prose(name: string, what: string): BuiltContent["collections"][string] {
+  const c = collection(name);
+  if (c.kind === "data") throw new Error(`content: ${JSON.stringify(name)} is a data collection, and has no ${what} - read it with getCollection and getEntry`);
+  return c;
+}
+
+// the entries a query reads: of its site, then of its language
+const read = (c: BuiltContent["collections"][string], query?: ContentQuery) => (onSite(c, query) ? inLanguage(c.entries, query) : NONE);
 
 // a date of the frontmatter, for a feed or the sitemap: a Date, or a string as YAML wrote it
 const dateOf = (value: unknown): Date | string | undefined =>
@@ -210,16 +338,18 @@ function sitemapPath(name: string, c: BuiltContent["collections"][string], entry
 
 export const content = {
   // the entries of a collection, in its order; of one language when lang is given
+  // with site, in an app with sites.ts: none of them when the collection is another site's
   getCollection<N extends Known>(name: N, query?: ContentQuery): EntryOf<N>[] {
-    return inLanguage(collection(name).entries, query) as EntryOf<N>[];
+    return read(collection(name), query) as EntryOf<N>[];
   },
   // one entry by its slug, and its language in a collection with languages; undefined when there is none
   getEntry<N extends Known>(name: N, slug: string, query?: ContentQuery): EntryOf<N> | undefined {
-    return inLanguage(collection(name).entries, query).find((e) => e.slug === slug) as EntryOf<N> | undefined;
+    return read(collection(name), query).find((e) => e.slug === slug) as EntryOf<N> | undefined;
   },
   // the address of the collection's search index in a language: a file of /assets, for the browser to fetch
   searchIndex(name: Known, query?: ContentQuery): string {
-    const c = collection(name);
+    const c = prose(name, "search index");
+    if (!onSite(c, query)) throw new Error(`content: ${JSON.stringify(name)} is on ${c.sites!.map((s) => JSON.stringify(s)).join(", ")}, and has no search index for the site ${JSON.stringify(query!.site)}`);
     const key = query?.lang ?? "";
     const url = c.search[key];
     if (!url) {
@@ -231,12 +361,12 @@ export const content = {
   // sitemap.ts: entries: () => content.sitemap("blog"). One address per
   // entry, once per translation under i18n, its lastModified the updated or
   // date of the frontmatter
-  sitemap(name: Known): SitemapEntry[] {
-    const c = collection(name);
+  sitemap(name: Known, query?: { site?: string }): SitemapEntry[] {
+    const c = prose(name, "addresses to list");
     if (!c.url) throw new Error(`content: ${JSON.stringify(name)} has no url in content.ts, so its entries have no address to list`);
     const seen = new Set<string>();
     const out: SitemapEntry[] = [];
-    for (const entry of c.entries) {
+    for (const entry of onSite(c, query) ? c.entries : NONE) {
       const { path, languages } = sitemapPath(name, c, entry);
       if (seen.has(path)) continue;
       seen.add(path);
@@ -250,10 +380,10 @@ export const content = {
   // link per entry, in the collection's order: its title, its address, its
   // excerpt, and its Markdown for /llms-full.txt, HTML comments taken out
   llms(name: Known, query?: ContentQuery): LlmsLink[] {
-    const c = collection(name);
+    const c = prose(name, "pages for llms.txt");
     if (!c.url) throw new Error(`content: ${JSON.stringify(name)} has no url in content.ts, so its entries have no address for llms.txt`);
     const line = (text: string) => text.replace(/[\s\x00-\x1f\x7f]+/g, " ").trim();
-    return inLanguage(c.entries, query).map((entry) => {
+    return read(c, query).map((entry) => {
       const description = line(entry.excerpt);
       return {
         title: line(entry.title),
@@ -266,11 +396,11 @@ export const content = {
   // feeds.ts: items: ({ lang }) => content.feed("blog", { lang }). Newest
   // first, from the date of the frontmatter, which every entry needs
   feed(name: Known, query?: ContentQuery & { limit?: number; origin?: string }): FeedItem[] {
-    const c = collection(name);
+    const c = prose(name, "items for a feed");
     const origin = query?.origin?.replace(/\/+$/, "");
     if (origin !== undefined && !/^https?:\/\/[^/\s"'<>]+$/.test(origin)) throw new Error(`content.feed: origin ${JSON.stringify(query!.origin)} is a scheme and a host, https://example.com`);
     if (!c.url) throw new Error(`content: ${JSON.stringify(name)} has no url in content.ts, so its entries have no address for a feed`);
-    const items = inLanguage(c.entries, query).map((entry) => {
+    const items = read(c, query).map((entry) => {
       const data = entry.data as Record<string, unknown>;
       const date = dateOf(data.date);
       if (!date) throw new Error(`content: ${entry.file} has no date in its frontmatter, and a feed item needs one`);
@@ -290,6 +420,10 @@ export function defineContent<const C extends ContentConfig>(config: C): Content
 }
 
 export const COLLECTION_NAME = /^[a-z][a-z0-9-]*$/;
+// the files of a data collection
+export const DATA_FILE = /\.(json|jsonc|ya?ml|toml)$/i;
+// a site id, as sites.ts takes one
+const SITE_ID = /^[a-z][a-z0-9-]{0,31}$/;
 
 // also what the build asks of the module's data, its functions dropped
 export function checkContentShape(config: unknown, withFunctions = false): void {
@@ -299,22 +433,78 @@ export function checkContentShape(config: unknown, withFunctions = false): void 
   }
   const names = Object.keys(c.collections);
   if (names.length === 0) throw new Error("content.ts: collections is empty - name at least one");
-  const dirs = new Map<string, string>();
+  // every dir and file named so far: [path, collection, whether it is a file]
+  const dirs: Array<[string, string, boolean]> = [];
   for (const name of names) {
     const at = `content.ts: collections.${name}`;
     if (!COLLECTION_NAME.test(name)) throw new Error(`content.ts: collection ${JSON.stringify(name)} is named in lower case letters, digits and -, starting with a letter`);
     const col = c.collections[name] as Record<string, unknown> | null;
     if (!col || typeof col !== "object") throw new Error(`${at} is { dir, schema?, url? }`);
-    const known = ["dir", "schema", "url", "languages", "exclude", "html", "search", "imageSizes", "remoteImages", "headingIds", "sort", "link"];
+    const known = ["kind", "items", "references", "dir", "file", "schema", "url", "languages", "site", "exclude", "split", "html", "externalLinks", "search", "imageSizes", "remoteImages", "headingIds", "sort", "link", "code"];
     const unknown = Object.keys(col).find((k) => !known.includes(k));
     if (unknown) throw new Error(`${at}.${unknown} is not a setting - the settings are ${known.join(", ")}`);
-    if (typeof col.dir !== "string" || col.dir.trim() === "" || /[\\\0]/.test(col.dir) || col.dir.startsWith("/") || /^[a-z]:/i.test(col.dir)) {
-      throw new Error(`${at}.dir is a folder from the app root, written with /: "content/blog"`);
+    const path = (value: unknown): value is string =>
+      typeof value === "string" && value.trim() !== "" && !/[\\\0]/.test(value) && !value.startsWith("/") && !/^[a-z]:/i.test(value);
+    if (col.kind !== undefined && col.kind !== "markdown" && col.kind !== "data") throw new Error(`${at}.kind is "markdown" or "data"`);
+    const data = col.kind === "data";
+    if (data) {
+      // what renders, addresses and searches prose has nothing to say of a file of data
+      const prose = ["url", "languages", "split", "html", "externalLinks", "search", "imageSizes", "remoteImages", "headingIds", "link", "code"].find((k) => col[k] !== undefined);
+      if (prose) throw new Error(`${at}.${prose} is a setting of a Markdown collection, and ${name} is data - its entries are their data alone`);
+      if (col.items !== undefined && typeof col.items !== "boolean") throw new Error(`${at}.items is true or false`);
+    } else if (col.items !== undefined) throw new Error(`${at}.items is a setting of a data collection: give it kind: "data"`);
+    if (col.references !== undefined) {
+      const refs = col.references as Record<string, unknown> | null;
+      if (!refs || typeof refs !== "object" || Array.isArray(refs)) throw new Error(`${at}.references is { field: "collection" }: { author: "people" }`);
+      for (const [field, target] of Object.entries(refs)) {
+        if (field === "" || field === "__proto__") throw new Error(`${at}.references names a field that is none`);
+        if (typeof target !== "string" || !Object.hasOwn(c.collections, target)) {
+          throw new Error(`${at}.references.${field} names ${JSON.stringify(target)}, which is no collection of content.ts - it has ${names.map((n) => JSON.stringify(n)).join(", ")}`);
+        }
+      }
     }
-    const dir = col.dir.replace(/\/+$/, "");
-    const other = [...dirs].find(([d]) => d === dir || d.startsWith(dir + "/") || dir.startsWith(d + "/"));
-    if (other) throw new Error(`${at}.dir ${JSON.stringify(col.dir)} overlaps the dir of ${other[1]} - a file belongs to one collection`);
-    dirs.set(dir, name);
+    if (col.file !== undefined) {
+      if (col.dir !== undefined) throw new Error(`${at} has a dir and a file - a collection is a folder or one file`);
+      if (data ? !path(col.file) || !DATA_FILE.test(col.file) : !path(col.file) || !/\.md$/i.test(col.file)) {
+        throw new Error(data ? `${at}.file is one .json, .jsonc, .yaml, .yml or .toml file from the app root, written with /: "data/people.json"` : `${at}.file is one Markdown file from the app root, written with /: "../CHANGELOG.md"`);
+      }
+      if (col.exclude !== undefined) throw new Error(`${at}.exclude leaves files of a dir out, and this collection is one file`);
+      const within = [...dirs].find(([d, , isFile]) => (isFile ? d === col.file : (col.file as string).startsWith(d + "/")));
+      if (within) throw new Error(`${at}.file ${JSON.stringify(col.file)} is ${within[2] ? "the file" : "inside the dir"} of ${within[1]} - a file belongs to one collection`);
+      dirs.push([col.file as string, name, true]);
+    } else {
+      if (!path(col.dir)) throw new Error(`${at}.dir is a folder from the app root, written with /: "content/blog" - or give it file, one Markdown file`);
+      const dir = col.dir.replace(/\/+$/, "");
+      const other = dirs.find(([d, , isFile]) => (isFile ? d.startsWith(dir + "/") : d === dir || d.startsWith(dir + "/") || dir.startsWith(d + "/")));
+      if (other) throw new Error(`${at}.dir ${JSON.stringify(col.dir)} overlaps the ${other[2] ? "file" : "dir"} of ${other[1]} - a file belongs to one collection`);
+      dirs.push([dir, name, false]);
+    }
+    if (col.site !== undefined) {
+      const list = typeof col.site === "string" ? [col.site] : col.site;
+      if (!Array.isArray(list) || list.length === 0 || list.some((s) => typeof s !== "string" || !SITE_ID.test(s)) || new Set(list).size !== list.length) {
+        throw new Error(`${at}.site is the id of a site of sites.ts, or a list of them: "react", ["react", "vue"]`);
+      }
+    }
+    if (col.split !== undefined) {
+      const split = col.split as number | { level?: unknown; entry?: unknown } | null;
+      const level = typeof split === "number" ? split : split && typeof split === "object" ? split.level : undefined;
+      if (typeof level !== "number" || !Number.isInteger(level) || level < 1 || level > 6) throw new Error(`${at}.split is the level of the headings an entry starts at, 2 for ##, or { level, entry }`);
+      if (split && typeof split === "object") {
+        const extra = Object.keys(split).find((k) => k !== "level" && k !== "entry");
+        if (extra) throw new Error(`${at}.split.${extra} is not a setting - level and entry are`);
+        if (split.entry !== undefined && typeof split.entry !== "function") throw new Error(`${at}.split.entry is a function of the heading`);
+      }
+    }
+    if (col.externalLinks !== undefined) {
+      const ext = col.externalLinks as { rel?: unknown; target?: unknown } | null;
+      if (!ext || typeof ext !== "object" || Array.isArray(ext)) throw new Error(`${at}.externalLinks is { rel?, target? }`);
+      const extra = Object.keys(ext).find((k) => k !== "rel" && k !== "target");
+      if (extra) throw new Error(`${at}.externalLinks.${extra} is not a setting - rel and target are`);
+      if (ext.rel !== undefined && (typeof ext.rel !== "string" || !/^[a-z]+(-[a-z]+)*( [a-z]+(-[a-z]+)*)*$/.test(ext.rel))) {
+        throw new Error(`${at}.externalLinks.rel is link types in lower case, separated by one space: "noopener noreferrer"`);
+      }
+      if (ext.target !== undefined && ext.target !== "_blank") throw new Error(`${at}.externalLinks.target is "_blank", or left out`);
+    }
     if (col.url !== undefined) {
       if (typeof col.url === "string") {
         const why = urlPatternRefusal(col.url);
@@ -339,7 +529,7 @@ export function checkContentShape(config: unknown, withFunctions = false): void 
       throw new Error(`${at}.imageSizes is an <img sizes> value: "(min-width: 48rem) 48rem, 100vw"`);
     }
     // functions are dropped when the build reads the module's data: absent there is not a mistake
-    for (const fn of ["sort", "link"] as const) {
+    for (const fn of ["sort", "link", "code"] as const) {
       if (col[fn] !== undefined && typeof col[fn] !== "function") throw new Error(`${at}.${fn} is a function`);
     }
     if (withFunctions && col.schema !== undefined) {

@@ -6,7 +6,7 @@ What this covers: the pages of an app that are written rather than computed - a 
 
 ```ts
 // content.ts
-import { defineContent } from "borgo-framework";
+import { defineContent, type CollectionsOf } from "borgo-framework";
 import { z } from "zod";
 
 export const content = defineContent({
@@ -26,9 +26,9 @@ export const content = defineContent({
 });
 ```
 
-And in the same file, the line that types the entries' data for every loader that reads them:
+And in the same file, the line that types the entries' data for every loader that reads them - `CollectionsOf` is the type imported above:
 
-```ts no-check
+```ts continues
 declare module "borgo-framework" {
   interface ContentCollections extends CollectionsOf<typeof content> {}
 }
@@ -57,7 +57,12 @@ The first paragraph is the excerpt when the frontmatter has no description.
 
 | Setting | What it is | Default |
 | --- | --- | --- |
-| `dir` | The folder, from the app root, written with `/`: `"content/blog"`, or `"../docs"` for the docs of a repository the app lives in. Every `.md` file under it is an entry; two collections may not share a folder. | required |
+| `dir` | The folder, from the app root, written with `/`: `"content/blog"`, or `"../docs"` for the docs of a repository the app lives in. Every `.md` file under it is an entry; two collections may not share a folder. | required, or `file` |
+| `file` | New in 1.4.1. One Markdown file as a collection of its own, in place of `dir`: `"../CHANGELOG.md"`. See [one file](#one-file-and-one-file-as-many-entries). | none |
+| `split` | New in 1.4.1. One file, several entries: `2` starts an entry at every `##`, `{ level, entry }` names each one. See [one file](#one-file-and-one-file-as-many-entries). | none |
+| `site` | New in 1.4.1. In an app with [`sites.ts`](sites.md): the id of the site the collection is on, or a list of them. See [several sites](#several-sites). | every site |
+| `kind` | New in 1.4.1. `"data"`: the files are `.json`, `.jsonc`, `.yaml`, `.yml` and `.toml`, each an entry that is its data alone, with `items` for a file that is a list. See [data](#data-json-yaml-and-toml). | `"markdown"` |
+| `references` | New in 1.4.1. `{ field: "collection" }`: fields of the data that name entries of another collection by slug, checked at build. See [references](#references). | none |
 | `schema` | A [Standard Schema](https://standardschema.dev) - a schema of zod, valibot or arktype - that checks the frontmatter and whose output is the entry's `data`. | none: `data` is the frontmatter as written |
 | `url` | The entry's address: a pattern with `[slug]` or `[...slug]`, `"/blog/[slug]"`, or a function of `{ slug, lang?, data }`. | none: the entries have no address, and a link to one is refused |
 | `languages` | `true`: each entry is in one language of [`i18n.ts`](i18n.md). See [in several languages](#in-several-languages). | `false` |
@@ -69,8 +74,10 @@ The first paragraph is the excerpt when the frontmatter has no description.
 | `imageSizes` | The `<img sizes>` of the collection's images: how wide its prose shows them. | `"(min-width: 48rem) 48rem, 100vw"` |
 | `sort` | `(a, b) => number` over two entries: the order `getCollection` returns. | by file path |
 | `link` | `({ href, path, file }) => string \| undefined`: the address of a relative link to a file that is no entry. See [links](#links). | none |
+| `externalLinks` | New in 1.4.1. `{ rel?, target? }`: what a link to another site carries. See [links](#links). | none: written as any other link |
+| `code` | New in 1.4.1. `(fence) => string \| undefined`: the html of a fenced block, or `undefined` for borgo's own. See [code](#code). | none |
 
-`defineContent` refuses a setting it does not know, a name that is not lower case letters, digits and `-`, a folder that overlaps another collection's, a `url` with a param other than `slug`, and a schema that is not a Standard Schema, where `content.ts` is written. The schema library is the app's own dependency - `bun add -d zod` - and nothing of it reaches a browser: `content.ts` is run by the build, and the `declare module` block is a type.
+`defineContent` refuses a setting it does not know, a name that is not lower case letters, digits and `-`, a folder that overlaps another collection's or holds its `file`, a `dir` and a `file` together, a `url` with a param other than `slug`, and a schema that is not a Standard Schema, where `content.ts` is written. The schema library is the app's own dependency - `bun add -d zod` - and nothing of it reaches a browser: `content.ts` is run by the build, and the `declare module` block is a type.
 
 ## Reading it in a loader
 
@@ -108,18 +115,20 @@ export default function Post({ title, date, html, toc }: Props) {
 
 | Call | What it returns |
 | --- | --- |
-| `content.getCollection(name, { lang? })` | The entries of a collection in its order; of one language when `lang` is given. |
-| `content.getEntry(name, slug, { lang? })` | One entry, or `undefined`. |
-| `content.searchIndex(name, { lang? })` | The address of the collection's search index, `/assets/search-blog-en-<hash>.json`. |
-| `content.sitemap(name)` | The collection's addresses as [sitemap entries](#the-sitemap-and-a-feed). |
-| `content.llms(name, { lang? })` | The collection's entries as [`llms.txt` links](#the-sitemap-and-a-feed): title, address, excerpt and Markdown. |
-| `content.feed(name, { lang?, limit?, origin? })` | The collection's entries as [feed items](#the-sitemap-and-a-feed), newest first. |
+| `content.getCollection(name, { lang?, site? })` | The entries of a collection in its order; of one language when `lang` is given. |
+| `content.getEntry(name, slug, { lang?, site? })` | One entry, or `undefined`. |
+| `content.searchIndex(name, { lang?, site? })` | The address of the collection's search index, `/assets/search-blog-en-<hash>.json`. |
+| `content.sitemap(name, { site? })` | The collection's addresses as [sitemap entries](#the-sitemap-and-a-feed). |
+| `content.llms(name, { lang?, site? })` | The collection's entries as [`llms.txt` links](#the-sitemap-and-a-feed): title, address, excerpt and Markdown. |
+| `content.feed(name, { lang?, limit?, origin?, site? })` | The collection's entries as [feed items](#the-sitemap-and-a-feed), newest first. |
+
+`site`, new in 1.4.1, is for an app with [several sites](#several-sites): asked for a site the collection is not on, each of these answers with no entry - an empty list, `undefined` - and `searchIndex` throws.
 
 An entry is:
 
 | Field | What it is |
 | --- | --- |
-| `collection`, `slug` | Its collection, and its path from the collection's folder without the extension (and without the language's folder): `hello`, `guide/install`. |
+| `collection`, `slug` | Its collection, and its path from the collection's folder without the extension (and without the language's folder): `hello`, `guide/install`. Of a file [split into entries](#one-file-and-one-file-as-many-entries), the slug its heading gave it. |
 | `lang` | Its language, in a collection with `languages`. |
 | `file` | The file, from the app root. |
 | `url` | Its address, in a collection with `url`, spelled as the site spells its pages: with the slash at the end under [`trailingSlash = "always"`](pages-and-routing.md#the-trailing-slash), `/blog/hello/`, and without it otherwise, whether or not the pattern ends in one. |
@@ -129,7 +138,7 @@ An entry is:
 | `html` | The body, rendered. |
 | `toc` | The `##` and `###` headings: `{ id, text, depth }`. |
 | `words`, `minutes` | The words, code included, and the minutes of reading at 220 a minute, at least 1. |
-| `markdown` | The body as written, without the frontmatter: for an `llms.txt`, or a page that shows the source. It holds what the HTML drops - comments, raw HTML shown as text - so it stays on the server unless the page means to publish the source. |
+| `markdown` | The body as written, without the frontmatter, its lines ending in `\n` whatever the checkout wrote - a Windows checkout's `\r\n` never reaches an entry: for an `llms.txt`, or a page that shows the source. It holds what the HTML drops - comments, raw HTML shown as text - so it stays on the server unless the page means to publish the source. |
 | `alternates` | Language -> address of the same entry in every language it is written in, itself included. `{}` without `languages`. A page of an entry not written in every language writes its head's `hreflang` links from these ([the alternates](i18n.md#the-alternates)): borgo's own name every language of the route, the missing one's 404 included. |
 
 `content` reads `.borgo/content.json`, which the build writes, the first time a loader asks, and keeps it for the life of the process: a lookup is a search of an array in memory, and nothing touches a Markdown file or a disk after that. It is read on the server only - a loader, an action, `sitemap.ts`, `feeds.ts`, a card's `render` - and a call from the browser throws. Hand the page the fields it shows, not the whole entry: the props of a hydrated page travel to the browser.
@@ -139,7 +148,7 @@ An entry is:
 [GitHub Flavored Markdown](https://github.github.com/gfm/): tables, task lists, strikethrough, autolinks. Each file may open with YAML frontmatter between two `---` lines. The rest, as the build renders it:
 
 - **Headings.** Every heading gets the id GitHub gives it - `## Install it` is `#install-it`, the second one `#install-it-1`, `## Perché` is `#perché` - so a link written for GitHub works here too; with `headingIds: "ascii"`, the id a hand-written slugify gave it - `#perche`, the second one `#install-it-2`, a heading of no Latin letter `#section` - the `##` and `###` numbered among themselves, as such a slugify numbered the only headings it gave ids to, and the others apart. Then an anchor after its text: `<h2 id="install-it">Install it<a class="anchor" href="#install-it" aria-label="Link to the section Install it">#</a></h2>`. Style `.anchor` to show it on hover.
-- **Code.** A fenced block is `<pre class="code" data-lang="ts"><code class="hljs language-ts">`, coloured by [highlight.js](https://highlightjs.org) at build when the app has it (`bun add -d highlight.js`), and escaped without it: any highlight.js theme, as a stylesheet of the app, colours it, and no script runs in the browser. `ts title="app.ts"` - or `file=app.ts` - wraps it in a `<figure class="code">` with the name as its `<figcaption>`. An unknown language is escaped and not coloured.
+- **Code.** A fenced block is `<pre class="code" data-lang="ts"><code class="hljs language-ts">`, coloured by [highlight.js](https://highlightjs.org) at build when the app has it (`bun add -d highlight.js`), and escaped without it: any highlight.js theme, as a stylesheet of the app, colours it, and no script runs in the browser. `ts title="app.ts"` - or `file=app.ts` - wraps it in a `<figure class="code">` with the name as its `<figcaption>`. An unknown language is escaped and not coloured. The rest of the info string is kept too, and a collection may write the block itself: see [code](#code).
 - **Tables** are wrapped in `<div class="table-wrap" tabindex="0">`, to scroll inside their own box on a narrow screen and be reachable by the keyboard.
 - **Images** beside the Markdown, `![The harbour](./harbour.jpg)`, are made by the [image build](images.md) - the same ladder of widths in AVIF, WebP and the image's own kind, the same cache - and written as the `<picture>` `<Image>` renders, lazy, its box reserved, with the collection's `imageSizes`. The file lives in the collection's folder; one outside it, one that is not a `.jpg`, `.jpeg`, `.png`, `.webp` or `.avif`, or one that is not there stops the build, as does an app without `sharp`. An image of `public/`, `![](/logo.svg)`, and one on another site, `![](https://...)`, are an `<img loading="lazy">` as written; one of another site warns at build unless the collection says otherwise (`remoteImages`). An address with a `\`, a blank or an entity in it is refused. **Every image of a collection's folder is published** with the build, used or not, as every image of `images/` is: a draft's picture goes in a folder whose name starts with `_`, which the build leaves out with its Markdown.
 
@@ -164,6 +173,61 @@ content.ts: 2 problems in the content
 
 - An address with a scheme is left alone when it is `http`, `https`, `mailto` or `tel`, and refused otherwise: `javascript:`, `data:`, `vbscript:`, however they are spelled - in any case, with entities, with a blank before it or a tab inside it. What `link` returns is asked the same, and refused rather than rewritten.
 
+**Links to other sites.** New in 1.4.1. A link out is written like any other, `<a href="https://example.com">`: in the same tab, with no `rel`, which hands the other site nothing but the `Referer` borgo's [`Referrer-Policy`](security.md) already cuts to the origin. A collection that wants more says so:
+
+```ts no-check
+docs: { dir: "../docs", url: "/docs/[slug]", externalLinks: { rel: "noreferrer", target: "_blank" } },
+```
+
+- `rel` is link types in lower case, separated by a space - `"noopener noreferrer"`, `"nofollow"` for a collection whose links are not the site's own word - and `target` is `"_blank"`, a new tab, or left out. Anything else is refused where it is written, so nothing of the setting can reach an attribute it is not.
+- **With `target: "_blank"` the `rel` always says `noopener`**, whether it was written or not: the page that opens must never be reachable through `window.opener` by the one it opened. Browsers do this by themselves today; the attribute says it to the ones that do not.
+- A link out is one whose address has a host in it: `https://…`, `http://…` or `//…`. A page of this site written with its full address is one too - write the site's own pages as paths, which are also the links the build checks. `mailto:`, `tel:`, paths and `#fragments` are never touched, and neither is a link in [raw HTML](#raw-html), whose `<a>` gets `rel="noopener"` when it names no `rel`.
+
+### Code
+
+New in 1.4.1. The info string of a fence is kept whole. Every `key=value` after the language is its `meta`, and the ones that can be a `data-*` name are written on the `<pre>`, for a stylesheet or a script of the app to read:
+
+````md
+```tsx fw=react title="Theme.tsx"
+export function Theme() {}
+```
+````
+
+```html
+<figure class="code"><figcaption>Theme.tsx</figcaption><pre class="code" data-lang="tsx" data-fw="react"><code class="language-tsx">…</code></pre></figure>
+```
+
+A name is lower case letters, digits and single hyphens; `title`, `file`, `filename` and `lang` are not repeated, a name starting with `borgo` is never written - the runtime finds its islands by `data-borgo-*`, and a fence must not make one - and eight at most are. The value is escaped like any attribute. A fence with nothing but a language is written as it always was.
+
+A collection that wants more than an attribute - a set of tabs out of a run of fences, a copy button in the html, a diagram drawn at build - writes the block itself with `code`:
+
+```ts no-check
+docs: {
+  dir: "../docs",
+  url: "/docs/[slug]",
+  // ```tsx fw=react, ```ts fw=vue, one after the other: one set, a pane per framework
+  code: ({ meta, html, group, index }) => {
+    if (!meta.fw) return undefined; // borgo's own html
+    const open = index === 0 ? `<div class="code-set" data-frameworks="${group.map((f) => f.meta.fw).join(" ")}">` : "";
+    const close = index === group.length - 1 ? "</div>" : "";
+    return `${open}<div class="pane" data-fw="${meta.fw}">${html}</div>${close}`;
+  },
+},
+```
+
+| Field of the fence | What it is |
+| --- | --- |
+| `lang` | The first word of the info string, in lower case; `""` for none. |
+| `title` | `title=`, `file=` or `filename=`, when there is one. |
+| `meta` | Every `key=value` of the info string, `{ fw: "react", title: "Theme.tsx" }`; a bare word such as `no-check` is in `info` alone. |
+| `info` | The info string as written. |
+| `code` | The code as written, without its last line break. |
+| `html` | What borgo writes for the block - escaped, coloured, captioned: wrap it, or leave it out. |
+| `group`, `index` | The fences that follow one another with nothing but blank lines between them, this one included, each as `{ lang, title?, meta, info }`, and this one's place among them. A fence alone is a group of one; so is a fence inside a list or a quote. |
+| `file`, `line` | Where the fence opens, for a message of your own. |
+
+`undefined` keeps borgo's html. A function that throws, or returns anything but a string or `undefined`, fails the build at the fence's file and line. **What `code` returns is written as it is.** It is code of the app, run by the build, like `link` and the schema - not something a Markdown file can supply - and it is trusted the way a component is: `html` is already escaped, and anything the function takes from `code`, `meta` or `title` itself is its own to escape before it writes it. The [Content-Security-Policy](security.md#content-security-policy) still stands over the page: a `<script>` or an `onclick` returned here is refused by the browser as anywhere else.
+
 ### Raw HTML
 
 Off by default: a tag written in the Markdown is shown as text, `<details>` and all, and an HTML comment is dropped. A collection that wants some opts in:
@@ -172,6 +236,139 @@ Off by default: a tag written in the Markdown is shown as text, `<details>` and 
 - `html: ["details", "summary"]` keeps those tags alone, with the same attributes.
 
 No `data-*` attribute is kept: borgo's runtime reads `data-borgo-island` and its siblings off the page, and a tag of the Markdown must not mount an island of the app. The tags are balanced over the entry: a closer that names no tag the entry opened is dropped, one that names an outer tag closes the inner ones first, and what is still open at the end of the entry is closed there - so a `<details>` may wrap Markdown, and no tag of the content closes an element of the page around it or swallows what follows. `id` is among the attributes kept, so a tag of the Markdown can be a link's target; an author can also give it an id the page itself uses, which is the author's to avoid. Either way, an event handler (`onclick`), `style`, an address of any scheme but `http`, `https`, `mailto` and `tel`, and any tag not kept are dropped or shown as text, and `script`, `style`, `iframe`, `object`, `embed`, `form`, `input`, `svg`, `math`, `template`, `base`, `link` and `meta` cannot be asked for. There is no setting that keeps HTML as it is: an embed is a component of the page, not a line of the Markdown.
+
+## One file, and one file as many entries
+
+New in 1.4.1. A collection is usually a folder, and sometimes one file: a `CHANGELOG.md`, a `ROADMAP.md`, the README of a package. `file` names it, in place of `dir`:
+
+```ts no-check
+changelog: { file: "../packages/borgo/CHANGELOG.md", url: () => "/changelog" },
+```
+
+The file is the collection's only entry, its slug the file's name, `CHANGELOG`. Nothing else of its folder is read, so two collections may each be a file of the same folder, which two `dir`s cannot; a file inside another collection's `dir` is refused, as a file belongs to one collection. Such a collection keeps no images: an image beside the file is refused with where to put it, since the folder - a package, the repository's root - is not the collection's to publish. `exclude` is for a `dir`, and `["!CHANGELOG.md"]`, the way to say this before `file`, is no longer needed. Under `borgo dev` an edit to the file rebuilds; another Markdown file beside it does not.
+
+A file that is many things under many headings - a changelog is a release per `##` - is cut into entries with `split`:
+
+```ts
+// content.ts
+import { defineContent } from "borgo-framework";
+import { z } from "zod";
+
+export const content = defineContent({
+  collections: {
+    releases: {
+      file: "CHANGELOG.md",
+      url: "/changelog/[slug]",
+      schema: z.object({ date: z.iso.date(), compare: z.string().optional() }),
+      split: {
+        level: 2,
+        // "## [1.4.0](https://github.com/me/app/compare/v1.3.0...v1.4.0) (2026-12-09)", as release-please writes it
+        entry: ({ text, raw }) => {
+          const release = text.match(/^(\d+\.\d+\.\d+\S*) \((\d{4}-\d{2}-\d{2})\)$/);
+          if (!release) return null; // not a release: left out
+          return { slug: release[1], title: release[1], data: { date: release[2], compare: raw.match(/\]\(([^)]+)\)/)?.[1] } };
+        },
+      },
+    },
+  },
+});
+```
+
+- **An entry starts at each heading of `level`** and runs to the next heading of that level or of one above it. The heading is the entry's title and is left out of its `html`, as the `#` a file opens with is; what the file says before the first such heading - `# Changelog`, a line of introduction - belongs to no entry.
+- **`split: 2`** alone is enough when the headings are the names: the title is the heading's text and the slug the id it would have had, `march-2026`, a second heading of the same text `march-2026-1`. In a collection that is one `file` that is the whole slug; in a `dir`, it follows the file's own, `2026/march-2026`, which a `url` with `[...slug]` takes.
+- **`entry`** names each one: it is handed `{ text, raw, id, index, slug, data }` - the heading as a reader sees it, as it is written, its id, its place among the file's entries, and the file's slug and frontmatter - and returns `{ slug?, title?, data? }`, or `null` to leave the section out. `data` is added to the file's frontmatter, and the collection's `schema` reads the two together, once per entry: a release with no date is refused at its heading's line.
+- **Each entry is an entry like any other**: its own `html`, `markdown`, `toc`, `excerpt`, `words` and address, in `content.feed`, `content.sitemap`, `content.llms` and the search index. Its headings are numbered by themselves, so the fifteen `### Features` of fifteen releases are each `#features` on their own page; on one page that draws them all, give each release's section an id of its own and leave the headings' aside.
+- **A link to the file** from another collection - `[the changelog](../CHANGELOG.md)` - names no one entry, and is refused unless that collection's [`link`](#links) says where the file is shown. A link inside the file to another section's heading, `#section`, is asked of the entry it is in.
+
+## Data: JSON, YAML and TOML
+
+New in 1.4.1. Not everything a site is written from is prose: the runs of a benchmark, the people of a team, a price list. They are files of data beside the code, and a site used to turn them into a generated module with a script of its own. A collection with `kind: "data"` reads them as `content.ts` reads Markdown - once, at build, through the app's schema:
+
+```ts alone
+// content.ts
+import { defineContent, type CollectionsOf } from "borgo-framework";
+import { z } from "zod";
+
+export const content = defineContent({
+  collections: {
+    // bench/results/run-2026-12-05.json, one entry per run: the schema keeps the figures a page draws
+    runs: {
+      dir: "bench/results",
+      kind: "data",
+      schema: z
+        .object({ capturedAt: z.iso.datetime(), results: z.array(z.object({ app: z.string(), requestsPerSec: z.number() })) })
+        .transform((run) => ({ captured: run.capturedAt, fastest: run.results.toSorted((a, b) => b.requestsPerSec - a.requestsPerSec)[0]?.app })),
+      sort: (a, b) => (a.slug < b.slug ? 1 : -1),
+    },
+    // data/people.yaml, a list: one entry per person
+    people: { file: "data/people.yaml", kind: "data", items: true, schema: z.object({ id: z.string(), name: z.string() }) },
+  },
+});
+
+declare module "borgo-framework" {
+  interface ContentCollections extends CollectionsOf<typeof content> {}
+}
+```
+
+```tsx no-check
+// pages/benchmarks.tsx
+export async function loader() {
+  const [latest] = content.getCollection("runs");
+  return { fastest: latest?.data.fastest, people: content.getCollection("people").map((p) => p.data.name) };
+}
+```
+
+- **The files** are every `.json`, `.jsonc`, `.yaml`, `.yml` and `.toml` under `dir`, or the one `file`; a name starting with `_` or `.` and what `exclude` names are left out, a symbolic link is refused, and a Markdown file or an image in the same folder is not the collection's - a run's report beside its JSON is simply not read.
+- **An entry** is `{ collection, slug, id, file, data }` and nothing else: no `html`, no `title`, no `url`. `slug` is the file's path from the folder without its extension, `people/ada`; `id` its last part. `data` is what the schema returned, an object - or, without a schema, the file as written, which must then be an object.
+- **The schema is where a large file becomes small.** It reads the whole file and its output is what the build keeps, so a 200 kB run reduced to the forty figures a page shows is forty figures in `.borgo/content.json` and in the render service's memory. A `Date` comes back a `Date`, as in a Markdown entry.
+- **`items: true`** is for a file that is a list: each element is an entry, named by its `id` field, or its `slug`, or its place in the list from 1. In a collection that is one `file` that name is the whole slug, `ada`; in a `dir` it follows the file's, `teams/core/lead`. A file that is a list without `items` is refused, saying so.
+- **`content.getCollection` and `content.getEntry`** read it as they read any collection, `site` included; `sort` orders it. `content.sitemap`, `content.feed`, `content.llms` and `content.searchIndex` throw for a data collection, which has no pages to list. With the `declare module` line, an entry is typed `ContentDataEntry` of the schema's output, and `entry.html` does not compile.
+- **Checked like a frontmatter, at a file's size**: a key `__proto__` or `$borgoDate` anywhere in it, a YAML alias (`*name`) that repeats a value, more than a million values, nesting deeper than 64 and a file over 4 MiB are refused before the schema sees the file; so is a file that does not parse, with the parser's own first line, two files of one slug (`people.json` beside `people.yaml`), and a name that could not be a slug. A YAML tag is read as the plain value it tags.
+- **The settings of prose** - `url`, `languages`, `split`, `html`, `search`, `link`, `code` and the rest - are refused on a data collection, and `items` on a Markdown one, where `content.ts` is written. `site` works as for any collection: two sites may each have a `pricing` entry in a collection of their own.
+- **Under `borgo dev`** an edit to a file of data in the collection's folder rebuilds, as an edit to a Markdown file does; `borgo export` and `borgo start` read what the build wrote.
+
+### References
+
+A field that names an entry of another collection - a post's author, a project's owner - is declared, and the build checks it:
+
+```ts no-check
+people: { file: "data/people.yaml", kind: "data", items: true },
+blog: { dir: "content/blog", url: "/blog/[slug]", references: { author: "people", reviewers: "people" } },
+```
+
+`author: ada` in a post's frontmatter must then be the slug of an entry of `people`, and `reviewers: [ada, grace]` every one of them; a name nobody has fails the build at the file, as a link that leads nowhere does. A field that is absent or null is no reference. It works from Markdown to data, from data to Markdown, and between two of a kind; the field is one of the data as the schema returned it, and the page reads the other entry itself, `content.getEntry("people", post.data.author)`.
+
+## Several sites
+
+New in 1.4.1. In an app with [`sites.ts`](sites.md) every site routes the same `pages/`, so `/docs/getting-started` is a page of each of them - and each has its own guide to show there. A collection says which site it is on with `site`, and two collections on different sites may hold the same addresses:
+
+```ts no-check
+// content.ts
+const guide = (site: string, dir: string) => ({ dir, url: "/docs/[slug]", site, search: true });
+
+export const content = defineContent({
+  collections: {
+    "docs-family": guide("family", "docs"),
+    "docs-react": guide("react", "sites/react/docs"),
+    "docs-vue": guide("vue", "sites/vue/docs"),
+    // no site: on every one of them
+    legal: { dir: "legal", url: "/legal/[slug]" },
+  },
+});
+```
+
+```tsx no-check
+// pages/docs/[slug].tsx
+export async function loader({ params, site }: LoaderContext<"/docs/[slug]">) {
+  return { doc: content.getEntry(`docs-${site!.id}`, params.slug) ?? notFound() };
+}
+```
+
+- **`site`** is an id of `sites.ts`, or a list of ids for a collection several sites share. One that `sites.ts` does not have, or a `site` in an app without `sites.ts`, fails the build by name.
+- **An address is one entry per site.** Two entries at one address is still an error when a site has both - two collections of the site `vue`, or a collection of every site and one of a site - and the message says which site.
+- **A link is checked against its own site.** `/docs/hooks` in a file of the site `vue` is asked of the entries on `vue`: that the site `react` has a page there does not make it one. A relative link to the file of an entry of another site is refused, since the path it would become is read under the site the page is on; a link from one site to another is that site's full address.
+- **A collection is still one name.** Each has its own entries, its own search index, and its own answer to `content.sitemap`, `content.llms` and `content.feed`, so the files of each site read the collection of their site - `entries: ({ site }) => content.sitemap(`docs-${site.id}`)` in `sitemap.ts`. The `site` of a query is the guard for a name that is not computed: `content.sitemap("docs-react", { site: site.id })` is empty on every site but `react`.
+- **The types** follow the names: `CollectionsOf<typeof content>` has a key per collection, and a name built from the site's id is checked when the id is typed.
 
 ## In several languages
 
@@ -285,7 +482,7 @@ Neither runs at request time, and nothing of either reaches a browser.
 
 ## In development
 
-`borgo dev` renders the content again when a Markdown file or an image of a collection's folder changes, or `content.ts`, and restarts the render service with it, as for a page; the browser reloads. A link broken by the edit is a build error like any other: the terminal lists the problems with their lines, and the pages show it until a save fixes it. A collection whose folder is outside the app, `../docs`, is watched as well. `borgo start` reads what `borgo build` wrote.
+`borgo dev` renders the content again when a Markdown file or an image of a collection's folder changes, or the one `file` of a collection, or `content.ts`, and restarts the render service with it, as for a page; the browser reloads. A link broken by the edit is a build error like any other: the terminal lists the problems with their lines, and the pages show it until a save fixes it. A collection whose folder is outside the app, `../docs`, is watched as well. `borgo start` reads what `borgo build` wrote.
 
 ## Security
 
@@ -298,7 +495,8 @@ Neither runs at request time, and nothing of either reaches a browser.
 ## Limits
 
 - **Markdown, not MDX.** A component inside the prose is a page's job: render the entry's `html` and put the component beside it. MDX's JSX in a file is code, compiled with the app, and that is a different feature.
-- **One folder per collection, one collection per folder.**
+- **One folder per collection, one collection per folder**; or one [file](#one-file-and-one-file-as-many-entries) per collection.
+- **A data entry is its data.** A [data collection](#data-json-yaml-and-toml) renders nothing and has no address: a page of its own reads it in a loader. CSV is not read.
 - **Ids come from the headings**, by one of the two rules of `headingIds`; there is no `{#custom-id}`.
 - **Link checking covers the site's own addresses.** An address on another host is not fetched.
 - **The whole content is in the render service's memory.** Thousands of long articles are megabytes; a site with far more content than that wants a database and a page of its own.

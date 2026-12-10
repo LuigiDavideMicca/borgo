@@ -844,7 +844,9 @@ func TestIsrEvictionKeepsTheTagIndexHonest(t *testing.T) {
 	i := newIsr(render, nil, func(string) {})
 	policy := &isrPolicy{seconds: 3600, tags: []string{"all"}}
 	for k := 0; k < maxCachedPages+88; k++ {
-		serve(t, i, policy, fmt.Sprintf("/p?k=%d", k))
+		// pages, not queries of one page: since 1.4.1 a page keeps a few
+		// copies of its queries, and never the cache's whole room
+		serve(t, i, policy, fmt.Sprintf("/p/%d", k))
 	}
 	if size := cachedPages(i); size != maxCachedPages {
 		t.Errorf("the cache holds %d copies, want the %d bound", size, maxCachedPages)

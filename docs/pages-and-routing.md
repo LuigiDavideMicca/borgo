@@ -390,7 +390,23 @@ export const head = (props: { slug: string }): Head => ({
 });
 ```
 
-Only relations between documents are written: `canonical`, `alternate`, `prev`, `next`, `author`, `license`, `help`, `me`. A link that makes the browser fetch something — a stylesheet, a preload, an icon — belongs to `index.html` and to the build, and one given here is dropped, on the server and in the browser alike: `head` is often built from data, and data should not be able to ask a page to load a file. The `href` is a path of the site or an `http(s)` address.
+Relations between documents are written: `canonical`, `alternate`, `prev`, `next`, `author`, `license`, `help`, `me`, their `href` a path of the site or an `http(s)` address. A link that makes the browser fetch and run or apply something — a stylesheet, a preload, a modulepreload — belongs to `index.html` and to the build, and one given here is dropped, on the server and in the browser alike: `head` is often built from data, and data should not be able to ask a page to load code.
+
+Since 1.4.1 three more are written, for what a site is shown as: `icon`, `apple-touch-icon` and `manifest`. They are held tighter than a relation: the `href` is a path of this site and nothing else - an icon of another origin is dropped - and only `type`, `sizes` and `media` travel with it.
+
+```tsx
+import type { Head } from "borgo-framework";
+
+export const head: Head = {
+  title: "Pricing",
+  links: [
+    { rel: "icon", href: "/favicon-dark.svg", type: "image/svg+xml" },
+    { rel: "manifest", href: "/app.webmanifest" },
+  ],
+};
+```
+
+A head that names one replaces `index.html`'s links of the same `rel` in that document, `rel="shortcut icon"` included: a browser is never left to choose between two icons, or to read the first of two manifests. After a client navigation the runtime does the same, and puts the links of `index.html` back for a page that names none - the ones the document arrived with, so in an app where the icon differs by page or by [site](sites.md), every page names its own, from one helper, as it names its canonical link.
 
 `lang` is the language of this page, for a site in more than one language.
 
@@ -690,7 +706,7 @@ export default function Summary({ count }: { count: number }) {
 }
 ```
 
-In production the first request renders the page **as nobody**: a plain GET carrying only `Accept` and `User-Agent` of what the visitor sent - no cookies, no `Authorization`, no verified session, no address of the visitor who triggered it, none of the negotiation a render could personalise on, and no other header a loader could read and bake into everybody's copy. The copy is cached and shared under the scheme and host that were asked, the path as written in its one spelling, and the query. Within the window every request is served from memory; past it the stale copy is served immediately while one background render replaces it, however many requests arrive at once. `revalidate = "manual"` never goes stale by clock: the copy lives until the data drops it.
+In production the first request renders the page **as nobody**: a plain GET carrying only `Accept` and `User-Agent` of what the visitor sent - no cookies, no `Authorization`, no verified session, no address of the visitor who triggered it, none of the negotiation a render could personalise on, and no other header a loader could read and bake into everybody's copy. The copy is cached and shared under the scheme and host that were asked, the path as written in its one spelling, and the query - see [below](#the-query-of-a-cached-page) for which of it. Within the window every request is served from memory; past it the stale copy is served immediately while one background render replaces it, however many requests arrive at once. `revalidate = "manual"` never goes stale by clock: the copy lives until the data drops it.
 
 Dropping it is the api's side of the contract. The moment a Go handler writes the data a page depends on, it names the tag — `borgo.RevalidateTag("tasks")` — and every page that declared it re-renders on its next request. `borgo.Revalidate("/path")` drops one page instead (its query variants with it, and every host that holds a copy of it; a trailing `*` drops a prefix). Both are local calls: the cache lives in the process your handler runs in, so an invalidation is a function call and not a round trip. It is also per instance — two borgo processes behind a load balancer each hold their own copies.
 
@@ -725,12 +741,69 @@ What the cache does not know is a choice kept somewhere else: a language a signe
 
 In development every request renders fresh — the cache would fight the reload the dev channel just asked for. `borgo export` skips a `revalidate` page by name: a frozen file would honour neither the clock nor an invalidation, so the page asked for a server. Cached copies also survive a restart: they persist under `.borgo/cache/html`, keyed to the build that rendered them - each `borgo build` is a new key, so a source change served without one keeps the old copies. [Performance](performance.md#cached-pages-incremental-regeneration) has the mechanism end to end; the `tasks` example's `/news` page and its `api/tasks.go` handlers are the working pair.
 
+### The query of a cached page
+
+A cached copy is the answer to an address, and the query is part of the address: `/news?page=2` is another copy than `/news`. That is right for the parameters a page reads, and a gift for whoever appends one it does not: `/news?x=1`, `/news?x=2` and so on are each a render and each a copy.
+
+A page says which names it reads with `cacheQuery`, new in 1.4.1:
+
+```tsx
+// pages/news.tsx
+import type { LoaderContext } from "borgo-framework";
+
+export const revalidate = 60;
+export const cacheQuery = ["page", "sort"];
+
+export async function loader({ request }: LoaderContext) {
+  const query = new URL(request.url).searchParams;
+  return { page: Number(query.get("page") ?? 1), sort: query.get("sort") ?? "new" };
+}
+
+export default function News({ page, sort }: { page: number; sort: string }) {
+  return <h1>{`News, page ${page}, ${sort} first`}</h1>;
+}
+```
+
+- **The copy is keyed on those names alone**, in the order the page lists them, each pair as the client wrote it: `/news?page=2&utm_source=mail` and `/news?fbclid=x&page=2` are the copy of `/news?page=2`.
+- **And rendered with those alone.** The shared render is asked for `/news?page=2`: a parameter that is not in the key never reaches the loader of a copy, so it cannot change what everybody is given. A visitor's own render - a page that is not cached, or a cached one the cache could not keep - sees the query as sent.
+- **`cacheQuery = []`** is a page that reads none: one copy, whatever is appended.
+- **A name is matched as it is written.** `Page=2` and `%70age=2` are not `page`, and are dropped like any name the page did not list. Names are letters, digits, `_ . ~ -` and `[]`, at most 32 of them; anything else is refused where the page is read, and the page is served fresh with the reason in the log.
+- **Without `cacheQuery`** nothing changes for the page: the query as sent is the key, as in 1.4. What changed in 1.4.1 is the room it may take: a page keeps the 16 copies of its queries most recently read, and they are the first to go when the cache is full - 512 copies and [`BORGO_CACHE_BYTES`](security.md#request-limits-and-timeouts), 64 MiB - so the queries of one page never evict another page, nor the page's own copy. A list with more than 16 pages that are all read often wants `cacheQuery`: the copies of a declared query are the page's own pages, not among the 16, and bounded by the cache alone.
+
 ## Error pages
 
 - `pages/_404.tsx` renders unmatched routes, and routes whose loader returned [`notFound()`](#a-loader-can-answer-instead-of-returning-props), with status 404.
 - `pages/_500.tsx` renders server errors in production with status 500, without leaking the error.
 
 Both go through the normal layout chain, and both may have loaders. In development an SSR error renders as a readable overlay instead of `_500`, and the client runtime surfaces uncaught errors and unhandled rejections in the browser. If `_500` itself throws, the response degrades to a plain text 500 rather than a loop.
+
+### A 404 page kept for everybody
+
+Every address no page answers is a render of `_404.tsx`, and on a public site most of them are asked by nobody who reads the answer: scanners, old links, a typo in a crawler. Since 1.4.1 the page may say its answer is the same for everybody, the way a page does:
+
+```tsx
+// pages/_404.tsx
+export const hydrate = false;
+export const revalidate = 3600;
+
+export default function NotFound() {
+  return (
+    <main>
+      <h1>Nothing here</h1>
+      <a href="/">Home</a>
+    </main>
+  );
+}
+```
+
+The front then keeps one copy of it - per [site](sites.md), per language when the page declares `languages`, per theme in an app with [`theme.ts`](theme.md) - and answers every address no route claims with that copy, status `404`, a fresh nonce for each visitor, without asking the render service. `tags` drop it as they drop any copy; `revalidate = "manual"` keeps it until one does.
+
+- **Off unless the page exports `revalidate`.** Without it the 404 page is rendered for each request, as it always was.
+- **The copy knows no address and no visitor.** It is rendered as nobody, like every shared copy, and at no address of a visitor's: its loader's `request.url` is a name of borgo's own, not the address somebody typed, and no cookie reaches it. A 404 page that shows the address it was asked for, or the signed-in visitor's name in its layout, must not export `revalidate` - or reads both in the browser.
+- **It answers the visit of a document.** A post, and the data a client navigation asks for, are answered as before. A route whose loader returns `notFound()` is rendered as before too: it is a page that ran.
+- **Only where no route claims the address**, and after the files of `public/`, which the front serves first.
+- **Not in an app with a `middleware.ts`.** The front would answer with the copy before the middleware ran - past a rewrite, a redirect or a guard it would have made - so there the export is said at boot and the page is rendered for each request, as a page the middleware guards is never shared.
+- **Never public.** The answer is `private, no-store` to anything in front of the app: a 404 is the answer to one address, and a cache further out would keep it for that address after the page exists.
 
 On the Go side, `borgo.Handle` panics with an actionable message on a malformed or duplicate pattern rather than failing silently at request time, and a handler that panics answers a JSON 500 instead of dropping the connection.
 

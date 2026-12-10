@@ -136,6 +136,8 @@ const INTERNAL_VALUES = [
   // useTheme hydrates the word the markup was rendered with
   "adoptChosenTheme",
   "renderedThemeOf",
+  // 1.4.1: theme.ts's migrateFrom and sync, which the generated entries hand the browser
+  "configureTheme",
   // 1.4: images.ts's runtime widths and formats, registered by the server and
   // the generated client entries for <Image> of a picture named at run time
   "registerImageRuntime",

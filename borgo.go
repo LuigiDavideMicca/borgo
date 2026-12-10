@@ -618,6 +618,21 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 	if err != nil {
 		return err
 	}
+	maxAddress, err := envMaxURL()
+	if err != nil {
+		return err
+	}
+	setMaxURL(maxAddress)
+	renders, err := envMaxRenders()
+	if err != nil {
+		return err
+	}
+	setMaxRenders(renders)
+	cacheBytes, err := envCacheBytes()
+	if err != nil {
+		return err
+	}
+	setCacheBytes(cacheBytes)
 	guard, err := guardFromEnv()
 	if err != nil {
 		return err
@@ -732,6 +747,21 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	if err != nil {
 		return err
 	}
+	maxAddress, err := envMaxURL()
+	if err != nil {
+		return err
+	}
+	setMaxURL(maxAddress)
+	renders, err := envMaxRenders()
+	if err != nil {
+		return err
+	}
+	setMaxRenders(renders)
+	cacheBytes, err := envCacheBytes()
+	if err != nil {
+		return err
+	}
+	setCacheBytes(cacheBytes)
 	guard, err := guardFromEnv()
 	if err != nil {
 		return err
@@ -862,6 +892,10 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 		counters = newMetrics(startTime)
 	}
 	// on only with the counters on, which vitalsEnabled holds it to
+	renderDownExit, err := envRenderDownExit()
+	if err != nil {
+		return err
+	}
 	vitalsOn, err := vitalsEnabled()
 	if err != nil {
 		return err
@@ -884,28 +918,29 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 		pokes = devCh.pokes()
 	}
 	public.Handler = newFrontHandler(api, frontOptions{
-		csrf:        csrf,
-		security:    security,
-		maxBody:     maxBody,
-		trusted:     trusted,
-		assets:      assets,
-		isr:         pages,
-		metrics:     counters,
-		access:      accessLog,
-		apiPatterns: patterns,
-		dev:         dev,
-		app:         app,
-		ws:          relay,
-		devCh:       devCh,
-		country:     country,
-		cdn:         cdn,
-		assetOrigin: assetOrigin,
-		ownCSP:      security != nil && security.ownCSP,
-		mirrors:     mirrors,
-		site:        site,
-		timing:      timing,
-		images:      imagesHandler,
-		vitals:      vitals,
+		csrf:           csrf,
+		security:       security,
+		maxBody:        maxBody,
+		renderDownExit: renderDownExit,
+		trusted:        trusted,
+		assets:         assets,
+		isr:            pages,
+		metrics:        counters,
+		access:         accessLog,
+		apiPatterns:    patterns,
+		dev:            dev,
+		app:            app,
+		ws:             relay,
+		devCh:          devCh,
+		country:        country,
+		cdn:            cdn,
+		assetOrigin:    assetOrigin,
+		ownCSP:         security != nil && security.ownCSP,
+		mirrors:        mirrors,
+		site:           site,
+		timing:         timing,
+		images:         imagesHandler,
+		vitals:         vitals,
 	}, renderer, key, renderTimeout)
 	internal.Handler = internalHandler(key, app, api, pokes)
 	defer armStreamShutdown(public)()
@@ -1086,6 +1121,9 @@ func CheckEnv() error {
 	if _, err := connCapFromEnv(wsSockets.name, defaultMaxSockets); err != nil {
 		return err
 	}
+	if _, err := connCapFromEnv("BORGO_MAX_CONNECTIONS_PER_CLIENT", defaultMaxPerClient); err != nil {
+		return err
+	}
 	if _, err := connCapFromEnv(sseStreams.name, defaultMaxStreams); err != nil {
 		return err
 	}
@@ -1247,10 +1285,11 @@ func apiOnlyHandler(security *securityConfig, maxBody int64, app *appMiddleware,
 		if rules := exportLanguageRules.Load(); rules != nil {
 			r = withExportLanguage(r, rules)
 		}
-		r.Header.Del(peerHeader)
-		r.Header.Del(countryHeader)
-		r.Header.Del(languageHeader)
-		r.Header.Del(siteHeader)
+		untrustedForwarded.see(r, processTrust())
+		dropStatedNames(r)
+		if refuseLongURL(w, r, maxURL(0)) {
+			return
+		}
 		switch cleaned := path.Clean(r.URL.Path); {
 		case cleaned == "/healthz" || cleaned == "/readyz":
 			setKind(r, kindMonitor)

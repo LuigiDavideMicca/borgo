@@ -11,7 +11,7 @@
 import type { ComponentType, Context, ReactNode } from "react";
 import type { I18nPayload } from "./i18n";
 import type { Site } from "./sites";
-import { colorScheme, isTheme, themeFromCookie, type Theme } from "./theme";
+import { colorScheme, followOtherTabs, hasThemeCookie, isTheme, storedTheme, themeCookie, themeFromCookie, type Theme, type ThemeClientSettings } from "./theme";
 import { registerFragment } from "./messages";
 import type {
   createContext as CreateContext,
@@ -125,6 +125,47 @@ export function adoptChosenTheme(): void {
   renderedTheme = said;
   root.setAttribute("data-theme", chosen);
   root.style.colorScheme = colorScheme(chosen);
+}
+
+// What theme.ts asks of the browser, called by the generated entries before
+// anything hydrates, in an app whose theme.ts sets migrateFrom or sync.
+//
+// migrateFrom: a site that kept the theme in localStorage before it had
+// theme.ts has visitors whose choice is there and nowhere the server reads.
+// The first page that loads borgo's script carries it over: with no
+// borgo_theme cookie yet, the stored word becomes the cookie and the page is
+// repainted in it; either way the entry is removed, so this happens once.
+// The rendered word is kept for hydration, as on an exported page, which then
+// moves to the choice without a mismatch. An entry that holds no theme is not
+// this one's to touch.
+//
+// sync: see followOtherTabs
+export function configureTheme(settings: ThemeClientSettings): void {
+  if (typeof document === "undefined" || !settings) return;
+  if (typeof settings.migrateFrom === "string" && settings.migrateFrom !== "") migrateStoredTheme(settings.migrateFrom);
+  if (settings.sync) followOtherTabs();
+}
+
+function migrateStoredTheme(key: string): void {
+  const root = document.documentElement;
+  const said = root.getAttribute("data-theme");
+  if (!isTheme(said)) return;
+  let stored: Theme | null;
+  try {
+    stored = storedTheme(localStorage.getItem(key));
+    if (!stored) return;
+    localStorage.removeItem(key);
+  } catch {
+    // no storage here - a private window, a policy: nothing to carry
+    return;
+  }
+  // a visitor who chose again since is not taken back to the older choice
+  if (hasThemeCookie(document.cookie)) return;
+  document.cookie = themeCookie(stored, location.protocol === "https:");
+  if (stored === said) return;
+  renderedTheme ??= said;
+  root.setAttribute("data-theme", stored);
+  root.style.colorScheme = colorScheme(stored);
 }
 
 // the theme of the document for what renders under it; null outside an app with theme.ts
