@@ -337,10 +337,10 @@ func (m *mirror) serve(w http.ResponseWriter, r *http.Request) {
 	for _, h := range mirrorStatedNames {
 		r.Header.Del(h)
 	}
-	switch cleaned {
-	case "/healthz", "/readyz", "/metrics":
+	// on their exact address, as on the front (monitorPath)
+	if monitor := monitorPath(r); monitor != "" {
 		setKind(r, kindMonitor)
-		m.serveMonitor(w, r, cleaned)
+		m.serveMonitor(w, r, monitor)
 		return
 	}
 	if internalName(cleaned) {

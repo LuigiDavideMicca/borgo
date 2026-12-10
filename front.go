@@ -359,6 +359,16 @@ func internalName(cleaned string) bool {
 	return cleaned == "/__borgo" || strings.HasPrefix(cleaned, "/__borgo/")
 }
 
+// monitorPath is the monitor a request asks for - /healthz, /readyz or
+// /metrics - or "": the address as it was sent, byte for byte.
+func monitorPath(r *http.Request) string {
+	switch p := r.URL.EscapedPath(); p {
+	case "/healthz", "/readyz", "/metrics":
+		return p
+	}
+	return ""
+}
+
 // dropStatedNames deletes, from what a client sent, every name the two
 // processes state to each other: the peer, the country, the language and the
 // site, which a handler reads through borgo, and the key, the session, the
@@ -406,19 +416,25 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	// the front's own endpoints: out of the counters, like on the bun side
-	if cleaned == "/healthz" || cleaned == "/readyz" || cleaned == "/metrics" {
+	// the front's own endpoints: out of the counters, like on the bun side.
+	// On their exact address and no other spelling of it: matched on the
+	// cleaned path, /metrics/ and /metrics%2F were /metrics too - past a
+	// proxy told to keep "/metrics" off the internet, which compares the
+	// address it was sent. Any other spelling is an address like any other:
+	// redirected to its one spelling, or no page
+	monitor := monitorPath(r)
+	if monitor != "" {
 		setKind(r, kindMonitor)
 	}
-	if cleaned == "/healthz" {
+	if monitor == "/healthz" {
 		f.health.ServeHTTP(w, r)
 		return
 	}
-	if cleaned == "/readyz" {
+	if monitor == "/readyz" {
 		f.ready.ServeHTTP(w, r)
 		return
 	}
-	if cleaned == "/metrics" {
+	if monitor == "/metrics" {
 		if f.metrics == nil {
 			// off is off: never a page named /metrics rendered for whoever asks
 			http.NotFound(w, r)
