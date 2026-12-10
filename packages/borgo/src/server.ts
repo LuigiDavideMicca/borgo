@@ -875,8 +875,11 @@ export async function serve({
     // shared render the go front's cache asks for. A guard on two doors of
     // three is not a guard
     // theme.ts's form post, for a page without javascript: ahead of
-    // middleware.ts and the pages, since it is neither, and it only sets a cookie
-    if (themeSettings && url.pathname === THEME_PATH && req.method === "POST") {
+    // middleware.ts and the pages, since it is neither, and it only sets a cookie.
+    // Every method: the door answers 405 to what is no post, as docs/theme.md
+    // says - asked for a POST alone, a GET went on to the router, and a [slug]
+    // page drew itself for the slug "_theme"
+    if (themeSettings && url.pathname === THEME_PATH) {
       return answerThemePost(req, csrfCookieAttrs);
     }
 
