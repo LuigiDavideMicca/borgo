@@ -287,9 +287,9 @@ export function applyEnvFiles(
 // rebuilt (found by the verifier of phase 6)
 export function watchedSide(file: string, contentDirs: readonly string[] = []): "api" | "css" | "app" | "env" | null {
   if (ENV_FILE.test(file)) return "env";
-  // the Markdown of content.ts and the images beside it are rendered by the build
+  // the Markdown of content.ts, the images beside it and the files of its data collections are read by the build
   if (
-    /\.(md|jpe?g|png|webp|avif)$/i.test(file) &&
+    /\.(md|jpe?g|png|webp|avif|json|jsonc|ya?ml|toml)$/i.test(file) &&
     contentDirs.some((dir) => {
       const at = file.replaceAll("\\", "/");
       const named = dir.replace(/\/+$/, "");

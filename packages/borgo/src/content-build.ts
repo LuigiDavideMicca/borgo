@@ -11,6 +11,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { Marked, Renderer, type Token, type Tokens } from "marked";
 import {
   CONTENT_DATE_KEY,
+  DATA_FILE,
   NEVER_KEPT,
   fillPattern,
   type BuiltContent,
@@ -171,7 +172,9 @@ const globMatches = (glob: string, path: string) => new Bun.Glob(glob).match(pat
 // the Markdown files of a collection and the images beside them, as absolute
 // paths. A name starting with _ or . is left out - drafts, notes - and a
 // symbolic link is refused: whatever it points at would be published
-export function listCollection(root: string, dir: string, exclude: readonly string[] = []): { markdown: string[]; images: string[] } {
+// With `data`, the files are the collection's .json, .jsonc, .yaml, .yml and
+// .toml instead, and no image is one of its own
+export function listCollection(root: string, dir: string, exclude: readonly string[] = [], data = false): { markdown: string[]; images: string[] } {
   const top = resolve(root, dir);
   if (!existsSync(top) || !statSync(top).isDirectory()) throw new ContentRefused([`content.ts: the folder ${JSON.stringify(dir)} is not there`]);
   const markdown: string[] = [];
@@ -186,8 +189,8 @@ export function listCollection(root: string, dir: string, exclude: readonly stri
         throw new ContentRefused([`${fromRoot(root, full)} is a symbolic link - put the file itself in ${dir}`]);
       }
       if (entry.isDirectory()) walk(full);
-      else if (entry.isFile() && MARKDOWN.test(entry.name)) markdown.push(full);
-      else if (entry.isFile() && CONTENT_IMAGE.test(entry.name)) images.push(full);
+      else if (entry.isFile() && (data ? DATA_FILE : MARKDOWN).test(entry.name)) markdown.push(full);
+      else if (!data && entry.isFile() && CONTENT_IMAGE.test(entry.name)) images.push(full);
     }
   };
   walk(top);
@@ -196,8 +199,8 @@ export function listCollection(root: string, dir: string, exclude: readonly stri
 
 // the files of a collection: a folder's, or the one file it names. A
 // collection of one file keeps no images beside it - its folder is not its own
-export function collectionFiles(root: string, col: Pick<CollectionConfig, "dir" | "file" | "exclude">): { markdown: string[]; images: string[] } {
-  if (col.file === undefined) return listCollection(root, col.dir!, col.exclude);
+export function collectionFiles(root: string, col: Pick<CollectionConfig, "dir" | "file" | "exclude" | "kind">): { markdown: string[]; images: string[] } {
+  if (col.file === undefined) return listCollection(root, col.dir!, col.exclude, col.kind === "data");
   const abs = resolve(root, col.file);
   if (!existsSync(abs) || !statSync(abs).isFile()) throw new ContentRefused([`content.ts: the file ${JSON.stringify(col.file)} is not there`]);
   if (lstatSync(abs).isSymbolicLink()) throw new ContentRefused([`${fromRoot(root, abs)} is a symbolic link - name the file itself`]);
@@ -826,7 +829,10 @@ function urlOf(entry: Parsed, i18n: ContentI18n | null | undefined): string | un
 
 // the frontmatter of a file, or of one section of a split file, through the
 // collection's schema: the entry's data, or null with the problems said
-async function entryData(config: CollectionConfig, raw: Record<string, unknown>, file: string, lineOfKey: (key: string) => number, problems: string[]): Promise<Record<string, unknown> | null> {
+async function entryData(config: CollectionConfig, raw: Record<string, unknown>, named: string, line: (key: string) => number, problems: string[]): Promise<Record<string, unknown> | null> {
+  // 0 is no line: a file of data is named by itself, and by the element
+  const lineOfKey = (key: string) => (line(key) > 0 ? `:${line(key)}` : "");
+  const file = named;
   let data: unknown = raw;
   if (config.schema) {
     let result = config.schema["~standard"].validate(raw);
@@ -835,19 +841,19 @@ async function entryData(config: CollectionConfig, raw: Record<string, unknown>,
       for (const issue of result.issues) {
         const path = issuePath(issue);
         const key = path.length ? String(path[0]) : "";
-        problems.push(`${file}:${lineOfKey(key)}: ${path.length ? `${path.map(String).join(".")}: ` : ""}${issue.message}`);
+        problems.push(`${file}${lineOfKey(key)}: ${path.length ? `${path.map(String).join(".")}: ` : ""}${issue.message}`);
       }
       return null;
     }
     data = result.value;
   }
   if (!data || typeof data !== "object" || Array.isArray(data)) {
-    problems.push(`${file}:${lineOfKey("")}: the schema returned ${Array.isArray(data) ? "a list" : typeof data}, and an entry's data is an object`);
+    problems.push(`${file}${lineOfKey("")}: the schema returned ${Array.isArray(data) ? "a list" : typeof data}, and an entry's data is an object`);
     return null;
   }
   const refusal = jsonRefusal(data, "data");
   if (refusal) {
-    problems.push(`${file}:${lineOfKey("")}: ${refusal}`);
+    problems.push(`${file}${lineOfKey("")}: ${refusal}`);
     return null;
   }
   return data as Record<string, unknown>;
@@ -1058,6 +1064,117 @@ async function parseFile(name: string, config: CollectionConfig, abs: string, ro
   return out;
 }
 
+// ---------------------------------------------------------------------------
+// data collections: files of JSON, YAML and TOML, each an entry that is its data
+
+// A file of data is not a frontmatter: a benchmark run is tens of thousands
+// of values. Bounded all the same - more than this, or nested deeper, is not
+// a file somebody keeps beside the code
+export const MAX_DATA_NODES = 1_000_000;
+export const MAX_DATA_DEPTH = 64;
+
+// What yamlRefusal asks of a frontmatter, at a data file's size: no value
+// repeated through a YAML alias, no key that would set a prototype, and a
+// bound on how many values and how deep
+export function dataRefusal(value: unknown): string | null {
+  const seen = new Set<object>();
+  let nodes = 0;
+  const walk = (v: unknown, at: string, depth: number): string | null => {
+    if (++nodes > MAX_DATA_NODES) return `has more than ${MAX_DATA_NODES} values`;
+    if (!v || typeof v !== "object") return null;
+    if (depth > MAX_DATA_DEPTH) return `is nested more than ${MAX_DATA_DEPTH} deep at ${at.length > 48 ? `${at.slice(0, 48)}…` : at}`;
+    if (seen.has(v)) return `repeats a value at ${at} through an alias (*name) - write each value where it is used`;
+    seen.add(v);
+    if (Array.isArray(v)) {
+      for (let i = 0; i < v.length; i++) {
+        const why = walk(v[i], `${at}[${i}]`, depth + 1);
+        if (why) return why;
+      }
+      return null;
+    }
+    for (const key of Object.keys(v)) {
+      if (REFUSED_KEYS.has(key)) return `has the key ${JSON.stringify(key)} at ${at || "the top"}, which the build does not take`;
+      const why = walk((v as Record<string, unknown>)[key], at ? `${at}.${key}` : key, depth + 1);
+      if (why) return why;
+    }
+    return null;
+  };
+  return walk(value, "", 0);
+}
+
+// the text of a data file as the value it holds, by its extension
+function parseData(text: string, abs: string): unknown {
+  if (/\.json$/i.test(abs)) return JSON.parse(text);
+  if (/\.jsonc$/i.test(abs)) return (Bun as unknown as { JSONC: { parse(text: string): unknown } }).JSONC.parse(text);
+  if (/\.toml$/i.test(abs)) return Bun.TOML.parse(text);
+  return Bun.YAML.parse(text);
+}
+
+type DataParsed = { name: string; file: string; slug: string; id: string; data: Record<string, unknown>; sites: readonly string[] | null };
+
+// One file of a data collection, as the entries it becomes: one, or with
+// `items` one per element of the list it holds
+async function parseDataFile(name: string, config: CollectionConfig, abs: string, root: string, problems: string[]): Promise<DataParsed[]> {
+  const file = fromRoot(root, abs);
+  const size = statSync(abs).size;
+  if (size > MAX_FILE_BYTES) {
+    problems.push(`${file}: is ${size} bytes - a file of a collection is at most ${MAX_FILE_BYTES / 1024 / 1024} MiB`);
+    return [];
+  }
+  let value: unknown;
+  try {
+    value = parseData(readFileSync(abs, "utf8").replace(/^﻿/, "").replace(/\r\n?/g, "\n"), abs);
+  } catch (error) {
+    const line = (error as { line?: number }).line;
+    problems.push(`${file}${typeof line === "number" ? `:${line}` : ""}: is not ${abs.split(".").pop()!.toUpperCase()}: ${((error as Error).message || "it does not parse").split("\n")[0]}`);
+    return [];
+  }
+  const why = dataRefusal(value);
+  if (why) {
+    problems.push(`${file}: ${why}`);
+    return [];
+  }
+  const rel = posix(relative(collectionDir(root, config), abs)).replace(DATA_FILE, "");
+  const bad = rel.split("/").find((p) => !SLUG_SEGMENT.test(p));
+  if (bad !== undefined) {
+    problems.push(`${file}: the name ${JSON.stringify(bad)} names an entry - use letters, digits, - _ . and ~, no spaces`);
+    return [];
+  }
+  const sites = sitesOf(config);
+  const one = async (raw: unknown, slug: string, where: string): Promise<DataParsed | null> => {
+    if (!config.schema && (!raw || typeof raw !== "object" || Array.isArray(raw))) {
+      problems.push(
+        `${where}: is ${Array.isArray(raw) ? "a list" : raw === null ? "null" : `a ${typeof raw}`}, and an entry's data is an object - ${Array.isArray(raw) && !config.items ? "give the collection items: true to make an entry of each element, or " : ""}a schema that returns one`,
+      );
+      return null;
+    }
+    const data = await entryData(config, raw as Record<string, unknown>, where, () => 0, problems);
+    return data ? { name, file, slug, id: slug.split("/").pop()!, data, sites } : null;
+  };
+  // entryData writes "file:line:" - a data file's problems are named by the file, and the element
+  if (!config.items) {
+    const entry = await one(value, rel, file);
+    return entry ? [entry] : [];
+  }
+  if (!Array.isArray(value)) {
+    problems.push(`${file}: the collection has items: true, and the file holds ${value === null ? "null" : `a ${typeof value}`}, not a list`);
+    return [];
+  }
+  const alone = config.file !== undefined;
+  const out: DataParsed[] = [];
+  for (const [index, item] of value.entries()) {
+    const named = item && typeof item === "object" && !Array.isArray(item) ? ((item as Record<string, unknown>).id ?? (item as Record<string, unknown>).slug) : undefined;
+    const id = typeof named === "string" || (typeof named === "number" && Number.isFinite(named)) ? String(named) : String(index + 1);
+    if (!SLUG_SEGMENT.test(id)) {
+      problems.push(`${file}[${index}]: its id ${JSON.stringify(id)} names an entry - use letters, digits, - _ . and ~, no spaces or /`);
+      continue;
+    }
+    const entry = await one(item, alone ? id : `${rel}/${id}`, `${file}[${index}]`);
+    if (entry) out.push(entry);
+  }
+  return out;
+}
+
 function codeWords(tokens: Token[]): number {
   let words = 0;
   markdown.walkTokens(tokens, (token) => {
@@ -1089,6 +1206,7 @@ export async function compileContent(config: ContentConfig, options: CompileOpti
   const problems: string[] = [];
   const parsed: Parsed[] = [];
   const perCollection = new Map<string, Parsed[]>();
+  const dataCollections = new Map<string, DataParsed[]>();
   for (const [name, col] of Object.entries(config.collections)) {
     // the sites a collection names are sites.ts's: a name it does not have is a collection no site shows
     if (col.site !== undefined && options.sites !== undefined) {
@@ -1097,6 +1215,19 @@ export async function compileContent(config: ContentConfig, options: CompileOpti
       else for (const id of named) if (!options.sites.includes(id)) problems.push(`content.ts: collections.${name}.site names ${JSON.stringify(id)}, and sites.ts has ${options.sites.join(", ")}`);
     }
     const { markdown: files } = collectionFiles(root, col);
+    if (col.kind === "data") {
+      const entries: DataParsed[] = [];
+      for (const abs of files) entries.push(...(await parseDataFile(name, col, abs, root, problems)));
+      const seen = new Map<string, DataParsed>();
+      for (const entry of entries) {
+        const other = seen.get(entry.slug);
+        if (other) problems.push(`${entry.file}: has the slug ${JSON.stringify(entry.slug)}, as ${other.file} does - a slug names one entry`);
+        seen.set(entry.slug, entry);
+      }
+      dataCollections.set(name, entries);
+      perCollection.set(name, []);
+      continue;
+    }
     const list: Parsed[] = [];
     for (const abs of files) list.push(...(await parseFile(name, col, abs, root, i18n, problems)));
     const seen = new Map<string, Parsed>();
@@ -1108,6 +1239,24 @@ export async function compileContent(config: ContentConfig, options: CompileOpti
     }
     perCollection.set(name, list);
     parsed.push(...list);
+  }
+  // references: a field of an entry's data that names entries of another
+  // collection by their slug, one or a list. A name nobody has is a page
+  // that would show nothing where a person, a product, a tag belongs
+  const slugsOf = (name: string) => new Set([...(perCollection.get(name) ?? []), ...(dataCollections.get(name) ?? [])].map((e) => e.slug));
+  for (const [name, col] of Object.entries(config.collections)) {
+    for (const [field, target] of Object.entries(col.references ?? {})) {
+      const known = slugsOf(target);
+      for (const entry of [...(perCollection.get(name) ?? []), ...(dataCollections.get(name) ?? [])]) {
+        const value = (entry.data as Record<string, unknown>)[field];
+        if (value === undefined || value === null) continue;
+        const names = Array.isArray(value) ? value : [value];
+        for (const one of names) {
+          if (typeof one !== "string") problems.push(`${entry.file}: ${field} is a reference to the collection ${target}: the slug of an entry, or a list of slugs, and it holds ${one === null ? "null" : `a ${typeof one}`}`);
+          else if (!known.has(one)) problems.push(`${entry.file}: ${field} names ${JSON.stringify(one)}, and the collection ${target} has no entry with that slug`);
+        }
+      }
+    }
   }
   if (problems.length) throw new ContentRefused(problems);
 
@@ -1154,6 +1303,14 @@ export async function compileContent(config: ContentConfig, options: CompileOpti
   const out: BuiltContent = { collections: {} };
   const search: CompileResult["search"] = [];
   for (const [name, col] of Object.entries(config.collections)) {
+    const data = dataCollections.get(name);
+    if (data) {
+      // an entry of data is its data: what content.ts's schema returned, and where it came from
+      const entries = data.map((e) => ({ collection: name, slug: e.slug, id: e.id, file: e.file, data: e.data })) as unknown as ContentEntry[];
+      if (col.sort) entries.sort(col.sort as (a: ContentEntry, b: ContentEntry) => number);
+      out.collections[name] = { entries, search: {}, url: false, languages: false, kind: "data", ...(col.site !== undefined ? { sites: [...sitesOf(col)!] } : {}) };
+      continue;
+    }
     const list = perCollection.get(name)!;
     const allowed = col.html === true ? new Set(DEFAULT_HTML_TAGS) : Array.isArray(col.html) ? new Set(col.html as string[]) : null;
     const entries: ContentEntry[] = [];

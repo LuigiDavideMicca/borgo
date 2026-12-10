@@ -61,6 +61,8 @@ The first paragraph is the excerpt when the frontmatter has no description.
 | `file` | New in 1.4.1. One Markdown file as a collection of its own, in place of `dir`: `"../CHANGELOG.md"`. See [one file](#one-file-and-one-file-as-many-entries). | none |
 | `split` | New in 1.4.1. One file, several entries: `2` starts an entry at every `##`, `{ level, entry }` names each one. See [one file](#one-file-and-one-file-as-many-entries). | none |
 | `site` | New in 1.4.1. In an app with [`sites.ts`](sites.md): the id of the site the collection is on, or a list of them. See [several sites](#several-sites). | every site |
+| `kind` | New in 1.4.1. `"data"`: the files are `.json`, `.jsonc`, `.yaml`, `.yml` and `.toml`, each an entry that is its data alone, with `items` for a file that is a list. See [data](#data-json-yaml-and-toml). | `"markdown"` |
+| `references` | New in 1.4.1. `{ field: "collection" }`: fields of the data that name entries of another collection by slug, checked at build. See [references](#references). | none |
 | `schema` | A [Standard Schema](https://standardschema.dev) - a schema of zod, valibot or arktype - that checks the frontmatter and whose output is the entry's `data`. | none: `data` is the frontmatter as written |
 | `url` | The entry's address: a pattern with `[slug]` or `[...slug]`, `"/blog/[slug]"`, or a function of `{ slug, lang?, data }`. | none: the entries have no address, and a link to one is refused |
 | `languages` | `true`: each entry is in one language of [`i18n.ts`](i18n.md). See [in several languages](#in-several-languages). | `false` |
@@ -278,6 +280,64 @@ export const content = defineContent({
 - **Each entry is an entry like any other**: its own `html`, `markdown`, `toc`, `excerpt`, `words` and address, in `content.feed`, `content.sitemap`, `content.llms` and the search index. Its headings are numbered by themselves, so the fifteen `### Features` of fifteen releases are each `#features` on their own page; on one page that draws them all, give each release's section an id of its own and leave the headings' aside.
 - **A link to the file** from another collection - `[the changelog](../CHANGELOG.md)` - names no one entry, and is refused unless that collection's [`link`](#links) says where the file is shown. A link inside the file to another section's heading, `#section`, is asked of the entry it is in.
 
+## Data: JSON, YAML and TOML
+
+New in 1.4.1. Not everything a site is written from is prose: the runs of a benchmark, the people of a team, a price list. They are files of data beside the code, and a site used to turn them into a generated module with a script of its own. A collection with `kind: "data"` reads them as `content.ts` reads Markdown - once, at build, through the app's schema:
+
+```ts alone
+// content.ts
+import { defineContent, type CollectionsOf } from "borgo-framework";
+import { z } from "zod";
+
+export const content = defineContent({
+  collections: {
+    // bench/results/run-2026-12-05.json, one entry per run: the schema keeps the figures a page draws
+    runs: {
+      dir: "bench/results",
+      kind: "data",
+      schema: z
+        .object({ capturedAt: z.iso.datetime(), results: z.array(z.object({ app: z.string(), requestsPerSec: z.number() })) })
+        .transform((run) => ({ captured: run.capturedAt, fastest: run.results.toSorted((a, b) => b.requestsPerSec - a.requestsPerSec)[0]?.app })),
+      sort: (a, b) => (a.slug < b.slug ? 1 : -1),
+    },
+    // data/people.yaml, a list: one entry per person
+    people: { file: "data/people.yaml", kind: "data", items: true, schema: z.object({ id: z.string(), name: z.string() }) },
+  },
+});
+
+declare module "borgo-framework" {
+  interface ContentCollections extends CollectionsOf<typeof content> {}
+}
+```
+
+```tsx no-check
+// pages/benchmarks.tsx
+export async function loader() {
+  const [latest] = content.getCollection("runs");
+  return { fastest: latest?.data.fastest, people: content.getCollection("people").map((p) => p.data.name) };
+}
+```
+
+- **The files** are every `.json`, `.jsonc`, `.yaml`, `.yml` and `.toml` under `dir`, or the one `file`; a name starting with `_` or `.` and what `exclude` names are left out, a symbolic link is refused, and a Markdown file or an image in the same folder is not the collection's - a run's report beside its JSON is simply not read.
+- **An entry** is `{ collection, slug, id, file, data }` and nothing else: no `html`, no `title`, no `url`. `slug` is the file's path from the folder without its extension, `people/ada`; `id` its last part. `data` is what the schema returned, an object - or, without a schema, the file as written, which must then be an object.
+- **The schema is where a large file becomes small.** It reads the whole file and its output is what the build keeps, so a 200 kB run reduced to the forty figures a page shows is forty figures in `.borgo/content.json` and in the render service's memory. A `Date` comes back a `Date`, as in a Markdown entry.
+- **`items: true`** is for a file that is a list: each element is an entry, named by its `id` field, or its `slug`, or its place in the list from 1. In a collection that is one `file` that name is the whole slug, `ada`; in a `dir` it follows the file's, `teams/core/lead`. A file that is a list without `items` is refused, saying so.
+- **`content.getCollection` and `content.getEntry`** read it as they read any collection, `site` included; `sort` orders it. `content.sitemap`, `content.feed`, `content.llms` and `content.searchIndex` throw for a data collection, which has no pages to list. With the `declare module` line, an entry is typed `ContentDataEntry` of the schema's output, and `entry.html` does not compile.
+- **Checked like a frontmatter, at a file's size**: a key `__proto__` or `$borgoDate` anywhere in it, a YAML alias (`*name`) that repeats a value, more than a million values, nesting deeper than 64 and a file over 4 MiB are refused before the schema sees the file; so is a file that does not parse, with the parser's own first line, two files of one slug (`people.json` beside `people.yaml`), and a name that could not be a slug. A YAML tag is read as the plain value it tags.
+- **The settings of prose** - `url`, `languages`, `split`, `html`, `search`, `link`, `code` and the rest - are refused on a data collection, and `items` on a Markdown one, where `content.ts` is written. `site` works as for any collection: two sites may each have a `pricing` entry in a collection of their own.
+- **Under `borgo dev`** an edit to a file of data in the collection's folder rebuilds, as an edit to a Markdown file does; `borgo export` and `borgo start` read what the build wrote.
+
+### References
+
+A field that names an entry of another collection - a post's author, a project's owner - is declared, and the build checks it:
+
+```ts no-check
+people: { file: "data/people.yaml", kind: "data", items: true },
+blog: { dir: "content/blog", url: "/blog/[slug]", references: { author: "people", reviewers: "people" } },
+```
+
+`author: ada` in a post's frontmatter must then be the slug of an entry of `people`, and `reviewers: [ada, grace]` every one of them; a name nobody has fails the build at the file, as a link that leads nowhere does. A field that is absent or null is no reference. It works from Markdown to data, from data to Markdown, and between two of a kind; the field is one of the data as the schema returned it, and the page reads the other entry itself, `content.getEntry("people", post.data.author)`.
+
 ## Several sites
 
 New in 1.4.1. In an app with [`sites.ts`](sites.md) every site routes the same `pages/`, so `/docs/getting-started` is a page of each of them - and each has its own guide to show there. A collection says which site it is on with `site`, and two collections on different sites may hold the same addresses:
@@ -436,7 +496,7 @@ Neither runs at request time, and nothing of either reaches a browser.
 
 - **Markdown, not MDX.** A component inside the prose is a page's job: render the entry's `html` and put the component beside it. MDX's JSX in a file is code, compiled with the app, and that is a different feature.
 - **One folder per collection, one collection per folder**; or one [file](#one-file-and-one-file-as-many-entries) per collection.
-- **Entries are Markdown.** A collection of JSON or YAML files - a list of people, of products - with a schema and no body is not read: import the file in a loader, or keep it as frontmatter. Planned for 1.5.
+- **A data entry is its data.** A [data collection](#data-json-yaml-and-toml) renders nothing and has no address: a page of its own reads it in a loader. CSV is not read.
 - **Ids come from the headings**, by one of the two rules of `headingIds`; there is no `{#custom-id}`.
 - **Link checking covers the site's own addresses.** An address on another host is not fetched.
 - **The whole content is in the render service's memory.** Thousands of long articles are megabytes; a site with far more content than that wants a database and a page of its own.

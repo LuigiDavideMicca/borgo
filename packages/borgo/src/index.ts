@@ -49,6 +49,8 @@ export type {
   CollectionsOf,
   Content,
   ContentConfig,
+  ContentDataEntry,
+  ContentDataOf,
   ContentEntry,
   ContentExternalLinks,
   ContentFence,
