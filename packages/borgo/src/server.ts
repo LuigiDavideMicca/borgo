@@ -773,7 +773,7 @@ export async function serve({
   );
   // pages/_404.tsx that exports revalidate: its answer is kept by the front,
   // one copy per site, language and theme, for every address no route answers
-  const kept404 = notFoundPolicy(notFound?.module as never, themeSettings?.default ?? null, (line) => console.error(`  ${c.red(g.err)} ${line}`));
+  const kept404 = notFoundPolicy(notFound?.module as never, themeSettings?.default ?? null, (line) => console.error(`  ${c.red(g.err)} ${line}`), Boolean(pageMw));
   if (kept404) policyTable.push(kept404);
   // site:<id> is every shared answer's tag in an app with sites.ts: a page's
   // own of that shape would be dropped with a site it is not of
@@ -834,13 +834,6 @@ export async function serve({
   const middlewareHeaders = new WeakMap<Request, Record<string, string>>();
 
   async function handle(req: Request, url: URL): Promise<Response> {
-    // the copy of the 404 page the front keeps, asked for under the name the
-    // two processes use for it: rendered for nobody, at no address of a
-    // visitor's. Past the internal key, which only the front holds; anybody
-    // else asking for the name was answered 404 at the front's door
-    if (render && notFound && url.pathname === NOT_FOUND_SHARED_PATH && req.headers.get(SHARED_RENDER_HEADER) === "1") {
-      return renderPage(req, notFound, {}, 404, undefined, [], true);
-    }
     // decoded form, so files with spaces or unicode resolve and traversal is
     // checked on what will be opened; on windows also ntfs alternate streams
     // (file.css::$DATA) and reserved characters, which alias a file under names
@@ -905,6 +898,14 @@ export async function serve({
       if (decision.kind === "respond") return answerForDoor(req, url, decision.response, sendJson);
       pathname = decision.pathname;
       if (Object.keys(decision.headers).length > 0) middlewareHeaders.set(req, decision.headers);
+    }
+
+    // the copy of the 404 page the front keeps, asked for under the name the
+    // two processes use for it: rendered for nobody, at no address of a
+    // visitor's. Past the internal key, which only the front holds; anybody
+    // else asking for the name was answered 404 at the front's door
+    if (render && notFound && url.pathname === NOT_FOUND_SHARED_PATH && req.headers.get(SHARED_RENDER_HEADER) === "1") {
+      return renderPage(req, notFound, {}, 404, undefined, [], true);
     }
 
     // behind middleware.ts like a page, ahead of the router: a [slug] page

@@ -128,10 +128,17 @@ export function notFoundPolicy(
   module: { revalidate?: unknown; tags?: unknown; languages?: unknown; cacheQuery?: unknown } | null | undefined,
   theme: Theme | null,
   warn: (line: string) => void = (line) => console.error(line),
+  // the app has a middleware.ts: the front would answer with the copy before
+  // the middleware ran, so nothing is kept - as a page it guards is never shared
+  guarded = false,
 ): IsrPolicyEntry | null {
   if (!module) return null;
   const read = readIsrPolicy(module);
   if (read === null) return null;
+  if (guarded) {
+    warn("_404.tsx exports revalidate, and the app has a middleware.ts that decides before a page is drawn - rendered for each request, never kept");
+    return null;
+  }
   if (typeof read === "string") {
     warn(`_404.tsx: ${read} - rendered for each request, never kept`);
     return null;

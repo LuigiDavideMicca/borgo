@@ -37,6 +37,15 @@ test("a revalidate that is none is said, and the page is rendered each time", ()
   expect(said[0]).toContain("rendered for each request, never kept");
 });
 
+test("an app with a middleware.ts keeps no 404: the front would answer before the middleware ran", () => {
+  const said: string[] = [];
+  expect(notFoundPolicy({ revalidate: 60 }, null, (line) => said.push(line), true)).toBeNull();
+  expect(said[0]).toContain("middleware.ts");
+  // and one that exports nothing says nothing
+  expect(notFoundPolicy({}, null, (line) => said.push(line), true)).toBeNull();
+  expect(said).toHaveLength(1);
+});
+
 // the two places of the render service that this is wired through sit inside
 // its request handler; held by its source, as the head's and the theme door's are
 test("the render service declares the policy to the front, and renders the copy for the front alone", () => {
