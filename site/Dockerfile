@@ -7,6 +7,9 @@
 # Two stages: go and bun in the builder, a small bun image to run. The render
 # service renders pages from source, so the runtime keeps the pages and the
 # production node_modules; go ships as one static binary in dist/.
+#
+# The image does not know its address: BORGO_ORIGIN is set where it runs
+# (deploy/docker-compose.yml), and the start is refused without it.
 FROM golang:1.27 AS build
 COPY --from=oven/bun:1.4 /usr/local/bin/bun /usr/local/bin/bun
 WORKDIR /repo/site
@@ -18,8 +21,8 @@ COPY site/go.mod site/go.sum* ./
 RUN go mod download
 
 # the whole checkout, less what Dockerfile.dockerignore leaves out: the pages
-# are made from the docs, the changelog and the benchmark results, and the
-# generator checks every link the docs make into the repository against the
+# are made from the docs, the changelog and the benchmark results, and
+# content.ts checks every link the docs make into the repository against the
 # files that are there
 COPY . /repo
 ENV CGO_ENABLED=0
@@ -29,11 +32,12 @@ RUN bun run build
 # source. Chosen by what is left out, not by a list of what to take: a list
 # goes stale the day somebody adds a directory, the image still builds, and
 # the page that imports from it fails on its first request. The build's image
-# cache goes: its files are already in public/assets
+# cache goes: its files are already in public/assets. The Markdown of
+# content/ stays behind too: the build rendered it into .borgo/content.json
 RUN mkdir /out \
  && for f in * .borgo; do \
       case "$f" in \
-        node_modules|api|scripts|main.go|go.mod|go.sum|Dockerfile*|docker-compose.yml|README.md) ;; \
+        node_modules|api|scripts|content|deploy|main.go|go.mod|go.sum|Dockerfile*|docker-compose.yml|README.md) ;; \
         *) cp -r "$f" /out/ ;; \
       esac; \
     done \

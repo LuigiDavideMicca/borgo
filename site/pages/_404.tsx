@@ -1,3 +1,4 @@
+import { href } from "borgo-framework";
 import { Scene } from "@/components/Scene";
 
 export const head = { title: "Nothing lives at this address · borgo", meta: [{ name: "robots", content: "noindex" }] };
@@ -13,10 +14,10 @@ export default function NotFound() {
         </h1>
         <p className="lede">The lane ends here. The village is the other way.</p>
         <p className="actions">
-          <a className="btn primary" href="/">
+          <a className="btn primary" href={href("/")}>
             Back to the square
           </a>
-          <a className="btn" href="/docs">
+          <a className="btn" href={href("/docs")}>
             Read the docs
           </a>
         </p>

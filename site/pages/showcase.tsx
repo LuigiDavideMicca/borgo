@@ -1,11 +1,12 @@
-import { Image } from "borgo-framework";
+import type { HeadContext } from "borgo-framework";
+import { href, Image } from "borgo-framework";
 import piazzaShot from "@/images/showcase/piazza.png";
 import piazzaNight from "@/images/showcase/piazza-night.png";
 import { ISSUES, PIAZZA, PIAZZA_REPO, REPO, SOURCE_OF_SITE, seo } from "@/lib/site";
 
 const WORDS = "What is built with borgo: piazza, a self-hosted team chat in nine languages, this site, and the example app the framework's own tests run against.";
 
-export const head = () => seo("/showcase", "Showcase", WORDS);
+export const head = (_: unknown, ctx: HeadContext) => seo(ctx, href("/showcase"), "Showcase", WORDS);
 export const hydrate = false;
 // the same for every reader until the next deploy: rendered once and shared, an hour at a time
 export const revalidate = 3600;
@@ -100,8 +101,8 @@ export default function Showcase() {
             <a href={SOURCE_OF_SITE} rel="noopener">
               <h3>This site</h3>
               <p>
-                A borgo app from the published packages: pages that ship no page bundle (two small hand-written scripts do the copy button, the theme and the sky),
-                four islands, a Go process that answers the port, and the docs built from the repository's markdown.
+                A borgo app from the published packages: pages that ship no page bundle, five islands, a Go process that answers the port, and the docs
+                and the changelog rendered from the repository's Markdown as content collections. On 1.4 since the day it shipped.
               </p>
               <span className="go" aria-hidden="true">
                 Its source →
@@ -118,7 +119,7 @@ export default function Showcase() {
             </a>
           </li>
           <li>
-            <a href="/benchmarks">
+            <a href={href("/benchmarks")}>
               <h3>The benchmark apps</h3>
               <p>The same routes written in borgo, Next.js, Astro, Hono, Elysia, Express, Fastify and plain Go, checked against one contract. Only the three that render pages take the page scenario.</p>
               <span className="go" aria-hidden="true">

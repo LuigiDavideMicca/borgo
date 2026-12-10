@@ -2,6 +2,7 @@ node_modules
 .env
 .borgo/*
 !.borgo/api-types.d.ts
+!.borgo/page-routes.d.ts
 dist
 public/assets
 *.db
@@ -9,5 +10,4 @@ public/assets
 # borgo.Uploads in development: ignored here, so the dev watcher never
 # rebuilds on an upload
 uploads/
-content.gen.ts
-public/search.json
+bench.gen.ts

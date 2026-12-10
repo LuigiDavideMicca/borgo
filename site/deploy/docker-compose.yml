@@ -4,12 +4,29 @@
 # block it needs is in Caddyfile.snippet, beside this file.
 #
 #   docker compose pull && docker compose up -d
+#
+# One secret, in the .env beside this file and never in it:
+#
+#   BORGO_METRICS_TOKEN=<openssl rand -hex 32>
 services:
   site:
     image: ghcr.io/luigidavidemicca/borgo-site:latest
     container_name: borgo-site
     restart: unless-stopped
     networks: [front]
+    environment:
+      # the site's address: what the canonical links, the sitemap, the feed,
+      # the social cards and llms.txt are written under. The image does not
+      # know it, and refuses to start without it
+      BORGO_ORIGIN: https://borgo.luigimicca.com
+      # /metrics, and in it the Web Vitals measured in visitors' browsers
+      # (LCP, INP, CLS, FCP, TTFB by route and device): /privacy says what a
+      # report holds. /metrics answers the token and nobody else, and the
+      # caddy block refuses the address before it gets here: it is read from
+      # inside this network, at http://borgo-site:3000/metrics
+      BORGO_METRICS: "1"
+      BORGO_VITALS: "1"
+      BORGO_METRICS_TOKEN: ${BORGO_METRICS_TOKEN:?set BORGO_METRICS_TOKEN in .env - openssl rand -hex 32}
     healthcheck:
       test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:3000/readyz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 15s

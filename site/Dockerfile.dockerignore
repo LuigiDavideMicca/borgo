@@ -10,6 +10,5 @@
 **/*.db
 bench/.tools
 bench/results/spikes/**/*.json
-site/content.gen.ts
-site/public/search.json
-site/public/sitemap.xml
+**/.env
+site/bench.gen.ts

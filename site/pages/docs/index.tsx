@@ -1,27 +1,22 @@
-import { Island } from "borgo-framework";
-import { seo } from "@/lib/site";
+import type { HeadContext } from "borgo-framework";
+import { content, href, Island } from "borgo-framework";
+import { docGroups } from "@/lib/docs";
+import { doc, seo } from "@/lib/site";
 
 const WORDS = "Every page of borgo's documentation: getting started, pages and routing, the typed bridge, realtime, auth, security, deploying, and the reference.";
 
-export const head = () => seo("/docs", "Docs", WORDS);
+export const head = (_: unknown, ctx: HeadContext) => seo(ctx, href("/docs"), "Docs", WORDS);
 export const hydrate = false;
 // the same for every reader until the next deploy: rendered once and shared, an hour at a time
 export const revalidate = 3600;
 
 export async function loader() {
-  const { docs, docGroups } = await import("@/content.gen");
-  const by = new Map(docs.map((d) => [d.slug, d]));
-  return {
-    groups: docGroups.map((g) => ({
-      name: g.name,
-      pages: g.slugs.map((s) => by.get(s)!).map((d) => ({ slug: d.slug, title: d.title, description: d.description, minutes: d.minutes })),
-    })),
-  };
+  return { groups: docGroups(), search: content.searchIndex("docs") };
 }
 
 type Props = Exclude<Awaited<ReturnType<typeof loader>>, Response>;
 
-export default function Docs({ groups }: Props) {
+export default function Docs({ groups, search }: Props) {
   return (
     <main className="docs-home">
       <header className="page-head">
@@ -34,8 +29,8 @@ export default function Docs({ groups }: Props) {
           checked against it, snippet by snippet.
         </p>
         <div className="page-tools">
-          <Island name="Search" />
-          <a className="btn primary" href="/docs/getting-started">
+          <Island name="Search" props={{ index: search }} />
+          <a className="btn primary" href={doc("getting-started")}>
             Begin with Getting started
           </a>
         </div>
@@ -46,7 +41,7 @@ export default function Docs({ groups }: Props) {
           <ul className="doc-cards">
             {g.pages.map((p) => (
               <li key={p.slug}>
-                <a href={`/docs/${p.slug}`}>
+                <a href={doc(p.slug)}>
                   <h3>{p.title}</h3>
                   <p>{p.description}</p>
                   <span className="mins">{p.minutes} min read</span>

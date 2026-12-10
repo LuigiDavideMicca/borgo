@@ -36,6 +36,16 @@ borgo.luigimicca.com {
 			}
 		}
 	}
+	# the visit counter, Umami, at this site's own /_u/: the (umami_counter)
+	# snippet at the top of the Caddyfile, as docs/recipes.md writes it
+	import umami_counter
+
+	# /metrics is read from inside the docker network, with its token, and
+	# never from here: the internet gets the same 404 a site without metrics
+	# gives. /_vitals, where the pages post their Web Vitals, passes
+	@metrics path /metrics
+	respond @metrics 404
+
 	reverse_proxy borgo-site:3000 {
 		# written from the peer, never from what the client sent
 		header_up X-Real-IP {remote_host}

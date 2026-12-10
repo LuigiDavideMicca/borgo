@@ -1,24 +1,16 @@
 // The village keeps the hour of whoever is looking at it: the sky, the sun or
 // the moon on its arc, the windows, and the hands of the campanile's clock.
-// The page's colours follow the visitor's system, unless they chose.
-// Loaded in the head, before the first paint.
+// Loaded in the head, before the first paint, so a visitor at midnight never
+// sees noon. The colours are not decided here: <html> arrives saying
+// data-theme (theme.ts), light, dark or system, and the sky follows it.
 (function () {
   var root = document.documentElement;
-  var KEY = "borgo-theme";
-
-  function saved() {
-    try {
-      var v = localStorage.getItem(KEY);
-      return v === "light" || v === "dark" ? v : null;
-    } catch (e) {
-      return null;
-    }
-  }
+  var dark = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
 
   function theme() {
-    var chosen = saved();
-    if (chosen) return chosen;
-    return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    var chosen = root.dataset.theme;
+    if (chosen === "light" || chosen === "dark") return chosen;
+    return dark && dark.matches ? "dark" : "light";
   }
 
   function phaseAt(hour) {
@@ -33,9 +25,8 @@
     var now = new Date();
     var hour = now.getHours() + now.getMinutes() / 60;
     var t = theme();
-    root.dataset.theme = t;
-    // a dark page under a noon sky reads as a mistake: the chosen theme
-    // decides between the day's hours and the night's
+    // a dark page under a noon sky reads as a mistake: the theme decides
+    // between the day's hours and the night's
     var phase = phaseAt(hour);
     if (t === "dark" && phase !== "notte") phase = "notte";
     if (t === "light" && phase === "notte") phase = "giorno";
@@ -52,19 +43,7 @@
 
   apply();
   setInterval(apply, 30000);
-  if (window.matchMedia) {
-    var q = window.matchMedia("(prefers-color-scheme: dark)");
-    if (q.addEventListener) q.addEventListener("change", apply);
-  }
-
-  window.borgoTheme = {
-    toggle: function () {
-      var next = theme() === "dark" ? "light" : "dark";
-      try {
-        localStorage.setItem(KEY, next);
-      } catch (e) {}
-      apply();
-      return next;
-    },
-  };
+  if (dark && dark.addEventListener) dark.addEventListener("change", apply);
+  // the toggle in the header changes data-theme in place: the sky changes with it
+  if (window.MutationObserver) new MutationObserver(apply).observe(root, { attributes: true, attributeFilter: ["data-theme"] });
 })();

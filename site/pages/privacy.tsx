@@ -1,8 +1,10 @@
+import type { HeadContext } from "borgo-framework";
+import { href } from "borgo-framework";
 import { AUTHOR, AUTHOR_SITE, REPO, seo } from "@/lib/site";
 
 const WORDS = "What borgo.luigimicca.com keeps about a visit: no cookie while you read, a visit count that stores no IP address, and an access log with shortened IP addresses, kept for about a month.";
 
-export const head = () => seo("/privacy", "Privacy", WORDS);
+export const head = (_: unknown, ctx: HeadContext) => seo(ctx, href("/privacy"), "Privacy", WORDS);
 export const hydrate = false;
 // the same for every reader until the next deploy: rendered once and shared, an hour at a time
 export const revalidate = 3600;
@@ -21,9 +23,10 @@ export default function Privacy() {
         <h2>What it does not do</h2>
         <ul>
           <li>
-            <strong>No cookie for reading.</strong> No page sets one, not even the 404 page. There is one exception, and it is your choice: submitting the form
-            in the gate section of the home page makes your browser keep <code>borgo_csrf</code>, a random value the framework uses to tell this site's
-            own forms from forged ones. It says nothing about you, is not written to the log, and is deleted when you close the browser.
+            <strong>No cookie for reading.</strong> No page sets one, not even the 404 page. There are two exceptions, and each is your choice. Switching
+            the colours keeps <code>borgo_theme</code>, described below. And submitting the form in the gate section of the home page makes your browser
+            keep <code>borgo_csrf</code>, a random value the framework uses to tell this site's own forms from forged ones. It says nothing about you, is
+            not written to the log, and is deleted when you close the browser.
           </li>
           <li>
             <strong>Nothing from anyone else.</strong> Every file a page loads comes from this server, the visit counter included: no fonts, scripts,
@@ -53,12 +56,22 @@ export default function Privacy() {
             and no identifier of its own. The log starts a new file every day, and files older than thirty days are deleted.
           </li>
           <li>
-            <strong>Your choice of colours, in your own browser.</strong> If you switch between light and dark, the choice is kept in your browser's local
-            storage under <code>borgo-theme</code>. It is never sent anywhere.
+            <strong>How fast the page was, and nothing about who read it.</strong> When you leave a page, a small script that is part of the page itself
+            sends one report to <code>/_vitals</code> at this same address: the address of the page, whether the screen is a phone's or a desktop's, and
+            five numbers, the Web Vitals. They are how long the first byte, the first paint and the largest paint took, how far the page moved while it
+            loaded, and how long the slowest tap or key press took to show. No cookie is sent with the report and none is set, the name of your browser
+            is not read, and your IP address is not stored: for one minute a scrambled form of it is held in memory, to refuse a flood of reports, and
+            it is never written anywhere. The address of the page is turned into the kind of page it is before anything is counted, and what is kept
+            are totals by kind of page and of screen, which only the site's owner reads. Nothing in them can say which visitor had the slow page.
+          </li>
+          <li>
+            <strong>Your choice of colours, in a cookie of one word.</strong> If you switch between light, dark and your system's colours, your browser
+            keeps the choice for a year in the cookie <code>borgo_theme</code>, which holds that one word and nothing else. Your browser sends it with
+            each request, so that the page arrives already in your colours. The server keeps it nowhere, and cookies are not written to the log.
           </li>
         </ul>
 
-        <h2>The three things that talk to the server after a page has loaded</h2>
+        <h2>The four things that talk to the server after a page has loaded</h2>
         <ul>
           <li>
             <strong>The strip under the village</strong> holds one event stream open for as long as the home page is open. The server counts the open streams
@@ -70,6 +83,9 @@ export default function Privacy() {
           </li>
           <li>
             <strong>The docs search</strong> fetches one file, the index, and searches it in your browser. What you type never leaves your browser.
+          </li>
+          <li>
+            <strong>The report of how fast the page was</strong>, described above: one request, when you leave the page.
           </li>
         </ul>
 

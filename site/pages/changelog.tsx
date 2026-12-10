@@ -1,15 +1,17 @@
-import { RELEASES, seo } from "@/lib/site";
+import type { HeadContext } from "borgo-framework";
+import { href } from "borgo-framework";
+import { releases } from "@/lib/releases";
+import { RELEASES, doc, seo } from "@/lib/site";
 
 const WORDS = "What changed in each release of borgo, newest first, with an upgrade guide for every change you would notice.";
 
-export const head = () => seo("/changelog", "Changelog", WORDS);
+export const head = (_: unknown, ctx: HeadContext) => seo(ctx, href("/changelog"), "Changelog", WORDS);
 export const hydrate = false;
 // the same for every reader until the next deploy: rendered once and shared, an hour at a time
 export const revalidate = 3600;
 
 export async function loader() {
-  const { releases } = await import("@/content.gen");
-  return { releases };
+  return { releases: releases() };
 }
 
 type Props = Exclude<Awaited<ReturnType<typeof loader>>, Response>;
@@ -27,10 +29,10 @@ export default function Changelog({ releases }: Props) {
           in the upgrade guide, with a checklist.
         </p>
         <div className="page-tools">
-          <a className="btn primary" href="/docs/upgrading">
+          <a className="btn primary" href={doc("upgrading")}>
             The upgrade guide
           </a>
-          <a className="btn" href="/docs/api-stability">
+          <a className="btn" href={doc("api-stability")}>
             The stability policy
           </a>
           <a className="btn ghost" href={RELEASES} rel="noopener">

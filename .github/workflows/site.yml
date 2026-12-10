@@ -36,14 +36,12 @@ jobs:
 
       - run: bun install --frozen-lockfile
 
-      # the generator fails on a link in the docs that leads nowhere, and the
-      # tests on one written by hand in a page
-      - name: content, and every link into it
-        run: |
-          bun scripts/content.ts
-          bun test scripts
-
+      # the build renders the docs and the changelog (content.ts) and stops on
+      # a link in them that leads nowhere; the tests then read what it
+      # rendered, for a link written by hand in a page
       - run: bun run build
+      - name: the benchmark figures, and every link into the docs
+        run: bun test scripts
       - run: bunx tsc --noEmit -p .
       - name: go
         run: |
@@ -72,13 +70,24 @@ jobs:
 
       - name: the image serves its pages
         run: |
-          docker run -d --name site -p 127.0.0.1:3900:3000 borgo-site:ci
+          docker run -d --name site -p 127.0.0.1:3900:3000 -e BORGO_ORIGIN=https://borgo.luigimicca.com -e BORGO_METRICS=1 -e BORGO_VITALS=1 -e BORGO_METRICS_TOKEN=ci borgo-site:ci
           for i in $(seq 1 60); do curl -fs http://127.0.0.1:3900/readyz > /dev/null && break; sleep 1; done
           curl -fsS http://127.0.0.1:3900/readyz
-          for page in / /docs /docs/getting-started /docs/api-reference /showcase /benchmarks /changelog /sitemap.xml /search.json /robots.txt /releases.xml /og.png /og/docs/getting-started.png /favicon.svg /favicon.ico /api/status; do
+          for page in / /docs /docs/getting-started /docs/api-reference /showcase /benchmarks /changelog /privacy /sitemap.xml /robots.txt /releases.xml /llms.txt /llms-full.txt /og.png /og/docs/getting-started.png /favicon.svg /favicon.ico /api/status; do
             curl -fsS -o /dev/null "http://127.0.0.1:3900$page" || { echo "::error::$page did not answer"; exit 1; }
           done
           curl -fsS http://127.0.0.1:3900/docs/getting-started | grep -q '<h1>Getting started'
+          # the search index is a file of the build, named by the page that draws the search
+          index="$(curl -fsS http://127.0.0.1:3900/docs | grep -o '/assets/search-docs-[a-z0-9]*\.json' | head -n 1)"
+          curl -fsS "http://127.0.0.1:3900$index" | grep -q '"heading"'
+          # the links are written under the origin the container was told
+          curl -fsS http://127.0.0.1:3900/docs/fonts | grep -q '<link rel="canonical" href="https://borgo.luigimicca.com/docs/fonts"'
+          # a page leaves painted in the theme the visitor chose
+          curl -fsS -H 'Cookie: borgo_theme=dark' http://127.0.0.1:3900/changelog | grep -q '<html lang="en" data-theme="dark"'
+          # /metrics answers its token, and nobody else
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3900/metrics)" = 404
+          curl -fsS -H 'Authorization: Bearer ci' http://127.0.0.1:3900/metrics | grep -q '^borgo_'
+
           # the cards are drawn by the image itself, from lib/card.tsx
           test "$(curl -fsS -o /dev/null -w '%{content_type}' http://127.0.0.1:3900/og.png)" = image/png
           curl -fsS http://127.0.0.1:3900/docs/fonts | grep -q 'og/docs/fonts.png'

@@ -1,10 +1,9 @@
-import type { LoaderContext } from "borgo-framework";
-import { Image, Island } from "borgo-framework";
+import type { Head, HeadContext, LoaderContext } from "borgo-framework";
+import { content, href, Image, Island } from "borgo-framework";
 import piazzaShot from "@/images/showcase/piazza.png";
 import { Scene } from "@/components/Scene";
-import { AUTHOR, AUTHOR_GITHUB, AUTHOR_SITE, CASE_STUDY, COMMAND, DESCRIPTION, PIAZZA, PIAZZA_REPO, REPO, SITE, SPONSOR, seo } from "@/lib/site";
-
-export const head = () => seo("/", "borgo");
+import { version } from "@/lib/releases";
+import { AUTHOR, AUTHOR_GITHUB, AUTHOR_SITE, CASE_STUDY, COMMAND, DESCRIPTION, PIAZZA, PIAZZA_REPO, RELEASES, REPO, SPONSOR, doc, seo } from "@/lib/site";
 
 // Not one byte of page JavaScript: the things on this page that move are
 // islands, and each ships only itself.
@@ -12,91 +11,78 @@ export const hydrate = false;
 // rendered once and shared for half a minute: the strip's numbers are a few seconds old on arrival, and the island brings them up to the second
 export const revalidate = 30;
 
-const QUICKSTART = `
-bunx create-borgo@latest my-app
-cd my-app
-bun install
-go mod tidy
-bun run dev
-`;
-
-const GREET_GO = `
-// asked by borgo.BindValid, after the body is decoded
-func (a Arrival) Validate() error {
-	bad := borgo.Invalid{}
-	if strings.TrimSpace(a.Name) == "" {
-		bad["name"] = "the gatekeeper needs a name"
-	}
-	if strings.EqualFold(a.From, "vercel") {
-		bad["from"] = "you can stay, but you host yourself here"
-	}
-	return bad.OrNil()
-}
-
-//borgo:route POST /api/greet
-func Greet(w http.ResponseWriter, r *http.Request) {
-	a, err := borgo.BindValid[Arrival](r)
-	if err != nil {
-		borgo.BindError(w, err) // 422 {error, fields}
-		return
-	}
-	borgo.JSON(w, http.StatusOK, welcome(a))
-}
-`;
-
 const MODES: Array<{ write: string; name: string; what: string; weight: number; href: string }> = [
-  { write: "nothing", name: "SSR", what: "Rendered on every request, streamed through Suspense.", weight: 100, href: "/docs/pages-and-routing" },
-  { write: "export const revalidate = 300", name: "ISR", what: "Rendered once, cached and shared; rendered again when the clock runs out, or, with tags, the moment Go says the data changed.", weight: 100, href: "/docs/pages-and-routing#cached-pages" },
-  { write: 'export const hydrate = "visible"', name: "Deferred", what: "Hydration waits until the marked part of the page scrolls into view.", weight: 100, href: "/docs/client-navigation#partial-hydration" },
-  { write: '<Island name="Counter" />', name: "Islands", what: "Only that component's JavaScript, inside an otherwise static page. This page is built that way.", weight: 22, href: "/docs/client-navigation#islands" },
-  { write: "export const hydrate = false", name: "Zero JS", what: "Server HTML only. Not one byte of JavaScript shipped.", weight: 0, href: "/docs/client-navigation" },
-  { write: "export const prerender = true", name: "Static", what: "Baked to plain HTML by borgo export, for nginx or any CDN. No borgo process at all.", weight: 0, href: "/docs/deploy#static-export" },
+  { write: "nothing", name: "SSR", what: "Rendered on every request, streamed through Suspense.", weight: 100, href: doc("pages-and-routing") },
+  { write: "export const revalidate = 300", name: "ISR", what: "Rendered once, cached and shared; rendered again when the clock runs out, or, with tags, the moment Go says the data changed.", weight: 100, href: doc("pages-and-routing", "cached-pages") },
+  { write: 'export const hydrate = "visible"', name: "Deferred", what: "Hydration waits until the marked part of the page scrolls into view.", weight: 100, href: doc("client-navigation", "partial-hydration") },
+  { write: '<Island name="Counter" />', name: "Islands", what: "Only that component's JavaScript, inside an otherwise static page. This page is built that way.", weight: 22, href: doc("client-navigation", "islands") },
+  { write: "export const hydrate = false", name: "Zero JS", what: "Server HTML only. Not one byte of JavaScript shipped.", weight: 0, href: doc("client-navigation") },
+  { write: "export const prerender = true", name: "Static", what: "Baked to plain HTML by borgo export, for nginx or any CDN. No borgo process at all.", weight: 0, href: doc("deploy", "static-export") },
 ];
 
-const BOX: Array<{ title: string; say: string; href: string }> = [
-  { title: "Layouts and streaming SSR", say: "A file is a route, a folder's _layout wraps it, and a slow part of a page streams in behind a Suspense boundary.", href: "/docs/pages-and-routing" },
-  { title: "Form actions", say: "A form posts to the page that drew it and works with JavaScript off. With it on, the same form answers without a reload.", href: "/docs/pages-and-routing#form-actions" },
-  { title: "SSE and typed WebSockets", say: "An event stream is a hub and a goroutine. A WebSocket topic carries payloads typed from the Go call that pushed them.", href: "/docs/realtime" },
-  { title: "Sessions and auth", say: "Signed cookies, password hashing, login, logout and register handlers, CSRF on every action. The user store stays yours.", href: "/docs/auth-and-sessions" },
-  { title: "Middleware, in both halves", say: "A guard in Go in front of the API and the pages, and one in TypeScript in front of loaders, props and actions.", href: "/docs/middleware-and-authorization" },
-  { title: "A nonced CSP by default", say: "Security headers and a strict Content-Security-Policy are on from the first request, with a nonce per response.", href: "/docs/security" },
-  { title: "A typed environment", say: "Variables declared once, validated before the server binds, typed at every read, and the same contract on the Go side.", href: "/docs/environment" },
-  { title: "Health, readiness, metrics", say: "/healthz, /readyz with your own checks, a stop that drains, a request id on everything and metrics you can alert on.", href: "/docs/deploy#health-and-metrics" },
-  { title: "Deploy files, written for you", say: "A Dockerfile in every scaffold, and borgo deploy init for Caddy, nginx, systemd or Compose.", href: "/docs/deploy" },
-  { title: "Tests that say what they are about", say: "borgotest for handlers in Go, and loaderContext and actionContext for loaders and actions in TypeScript.", href: "/docs/testing" },
-  { title: "A second instance", say: "FanOut and Deliver put the realtime relay on a bus of your choosing, so Push reaches every instance.", href: "/docs/more-than-one-instance" },
-  { title: "PWA plumbing", say: "A manifest and a service worker from one command, served with the headers they need.", href: "/docs/pwa" },
+const APP_BOX: Array<{ title: string; say: string; href: string }> = [
+  { title: "Layouts and streaming SSR", say: "A file is a route, a folder's _layout wraps it, and a slow part of a page streams in behind a Suspense boundary.", href: doc("pages-and-routing") },
+  { title: "Form actions", say: "A form posts to the page that drew it and works with JavaScript off. With it on, the same form answers without a reload.", href: doc("pages-and-routing", "form-actions") },
+  { title: "SSE and typed WebSockets", say: "An event stream is a hub and a goroutine. A WebSocket topic carries payloads typed from the Go call that pushed them.", href: doc("realtime") },
+  { title: "Sessions and auth", say: "Signed cookies, password hashing, login, logout and register handlers, CSRF on every action. The user store stays yours.", href: doc("auth-and-sessions") },
+  { title: "Middleware, in both halves", say: "A guard in Go in front of the API and the pages, and one in TypeScript in front of loaders, props and actions.", href: doc("middleware-and-authorization") },
+  { title: "A nonced CSP by default", say: "Security headers and a strict Content-Security-Policy are on from the first request, with a nonce per response.", href: doc("security") },
+  { title: "A typed environment", say: "Variables declared once, validated before the server binds, typed at every read, and the same contract on the Go side.", href: doc("environment") },
+  { title: "Health, readiness, metrics", say: "/healthz, /readyz with your own checks, a stop that drains, a request id on everything and metrics you can alert on.", href: doc("deploy", "health-and-metrics") },
+  { title: "Deploy files, written for you", say: "A Dockerfile in every scaffold, and borgo deploy init for Caddy, nginx, systemd or Compose.", href: doc("deploy") },
+  { title: "Tests that say what they are about", say: "borgotest for handlers in Go, and loaderContext and actionContext for loaders and actions in TypeScript.", href: doc("testing") },
+  { title: "A second instance", say: "FanOut and Deliver put the realtime relay on a bus of your choosing, so Push reaches every instance.", href: doc("more-than-one-instance") },
+  { title: "PWA plumbing", say: "A manifest and a service worker from one command, served with the headers they need.", href: doc("pwa") },
 ];
 
-// what 1.3 added for a public site, each on the same server and fetching
-// nothing from another host
+// what 1.4 added, each on the same server and off until its file or its
+// setting is there
 const NEW: Array<{ title: string; say: string; href: string }> = [
-  { title: "A site in several languages", say: "A URL per language, next-intl message files used as-is, hreflang alternates in the head, and a check that every language has every key.", href: "/docs/i18n" },
-  { title: "Catch-all routes and redirects", say: "One page for a path of any depth, and a table of moved URLs the Go server answers before anything is rendered.", href: "/docs/pages-and-routing#catch-all-routes" },
-  { title: "The visitor's country", say: "From your CDN's header or a country database on the server, in Go, middleware and loaders. Nothing about the visitor leaves the server.", href: "/docs/middleware-and-authorization#the-visitors-country" },
-  { title: "Fonts the app serves", say: "One command downloads a family into the app. A fallback matched to its metrics keeps the page from shifting when the font loads.", href: "/docs/fonts" },
-  { title: "Images made at build time", say: "Every width in AVIF, WebP and the original, metadata stripped, and no image codec in the production container.", href: "/docs/images" },
-  { title: "Social cards", say: "The image a shared link displays, drawn from JSX with the page's own data, one per page and per language.", href: "/docs/social-cards" },
-  { title: "Sitemap, robots.txt and feeds", say: "Generated from your pages and data, with alternates for every language, on the origin you set.", href: "/docs/sitemaps-and-feeds" },
-  { title: "Background jobs", say: "A queue in your own Postgres: enqueued in the same transaction as the change, retried with backoff, shut down cleanly with the server.", href: "/docs/jobs" },
+  { title: "Content in Markdown", say: "A folder of Markdown is a collection: its frontmatter checked by your schema, its code coloured, its images sized, and every link it makes checked when the app builds.", href: doc("content") },
+  { title: "Light and dark, with no flash", say: "The visitor's theme is a cookie the server reads, so a page leaves already painted in it. No script in the head, and the toggle works with JavaScript off.", href: doc("theme") },
+  { title: "Several sites from one process", say: "One app answers under several names, each with its own origin, sitemap, feeds, cards and metrics.", href: doc("sites") },
+  { title: "A CDN in front, or a mirror of your own", say: "Pages a CDN may keep and a purge that reaches it, or a second small borgo near the visitors that keeps what the app shares with everybody.", href: doc("cdn") },
+  { title: "Web Vitals from real visitors", say: "LCP, INP and CLS measured in your visitors' browsers and written on /metrics by route and device. No cookie, and nothing sent to anyone else.", href: doc("deploy", "web-vitals-from-real-visitors") },
+  { title: "The whole site, checked", say: "borgo check crawls the production build and opens it at a phone's width: a broken link, a missing canonical, a page wider than the screen.", href: doc("testing", "the-whole-site-borgo-check") },
+  { title: "Scheduled jobs and migrations", say: "borgo.Cron runs work on a schedule, in one instance at a time. Package migrate keeps the schema current from ordered SQL files, on Postgres or SQLite.", href: doc("cron") },
+  { title: "Files in a bucket", say: "Uploads stored in a directory or in S3-compatible storage through one interface, received as they stream, and downloaded from an address that expires.", href: doc("storage") },
+  { title: "Sign-in through a provider", say: "OpenID Connect onto borgo's own session: the code flow with PKCE, and the id token checked against the provider's keys.", href: doc("auth-and-sessions", "signing-in-through-a-provider-borgooidc") },
+  { title: "Scripts that are not React", say: "A widget in Vue, Solid or Svelte, or plain DOM code, bundled from client/ with a hashed name and the page's nonce, and loaded only where a page asks for it.", href: doc("client-entries") },
+  { title: "Typed links and structured data", say: "href() is checked against your pages by the compiler, a page's head takes JSON-LD, and llms.ts and IndexNow tell models and search engines what is there.", href: doc("pages-and-routing", "links-to-pages") },
+  { title: "Coming from Next.js", say: "A guide written while moving a real site: what each convention of the App Router and next-intl becomes in borgo, and what changes on the way.", href: doc("porting-from-nextjs") },
 ];
+
+// what 1.3 added for a public site: in the box since, beside the rest
+const SITE_BOX: Array<{ title: string; say: string; href: string }> = [
+  { title: "A site in several languages", say: "A URL per language, next-intl message files used as-is, hreflang alternates in the head, and a check that every language has every key.", href: doc("i18n") },
+  { title: "Catch-all routes and redirects", say: "One page for a path of any depth, and a table of moved URLs the Go server answers before anything is rendered.", href: doc("pages-and-routing", "catch-all-routes") },
+  { title: "The visitor's country", say: "From your CDN's header or a country database on the server, in Go, middleware and loaders. Nothing about the visitor leaves the server.", href: doc("middleware-and-authorization", "the-visitors-country") },
+  { title: "Fonts the app serves", say: "One command downloads a family into the app. A fallback matched to its metrics keeps the page from shifting when the font loads.", href: doc("fonts") },
+  { title: "Images made at build time", say: "Every width in AVIF, WebP and the original, metadata stripped, and no image codec in the production container.", href: doc("images") },
+  { title: "Social cards", say: "The image a shared link displays, drawn from JSX with the page's own data, one per page and per language.", href: doc("social-cards") },
+  { title: "Sitemap, robots.txt and feeds", say: "Generated from your pages and data, with alternates for every language, on the origin you set.", href: doc("sitemaps-and-feeds") },
+  { title: "Background jobs", say: "A queue in your own Postgres: enqueued in the same transaction as the change, retried with backoff, shut down cleanly with the server.", href: doc("jobs") },
+];
+
+const BOX = [...APP_BOX, ...SITE_BOX];
 
 const NOT: Array<{ title: string; say: string }> = [
   { title: "No React Server Components", say: "Loaders returning serialized props are the model, with a runtime small enough to read." },
   { title: "No edge or serverless targets", say: "One box, two processes, a reverse proxy. borgo will not deploy you to someone else's runtime." },
   { title: "No plugin system", say: "The framework is small enough that the extension mechanism is reading the source and changing it." },
-  { title: "Auth is mechanics, not policy", say: "Cookies, hashing, handlers and CSRF are provided. The user store, OAuth and everything beyond stay in your hands." },
+  { title: "Auth is mechanics, not policy", say: "Cookies, hashing, handlers, CSRF and sign-in through an OpenID provider are there. The user store, and who may do what, stay in your hands." },
 ];
 
 export async function loader({ api }: LoaderContext) {
-  const [{ bench, version }, { hl }, status] = await Promise.all([import("@/content.gen"), import("@/lib/hl"), api("GET /api/status")]);
+  const [{ bench }, status] = await Promise.all([import("@/bench.gen"), api("GET /api/status")]);
   const page = bench.scenarios.find((s) => s.id === "ssr-page");
   const rows = (page?.rows ?? []).map((r) => ({ app: r.app, label: r.label, median: r.median }));
   return {
-    version,
+    version: version(),
     status,
-    quickstart: hl(QUICKSTART, "bash"),
-    greetGo: hl(GREET_GO, "go"),
+    // the two blocks of code are Markdown of content/snippets, coloured by the build
+    quickstart: content.getEntry("snippets", "quickstart")!.html,
+    greetGo: content.getEntry("snippets", "greet")!.html,
     ssr: rows,
     drift: { count: bench.driftCount, of: bench.comparisons },
   };
@@ -104,36 +90,43 @@ export async function loader({ api }: LoaderContext) {
 
 type Props = Exclude<Awaited<ReturnType<typeof loader>>, Response>;
 
+export const head = ({ version }: Props, ctx: HeadContext): Head => {
+  const { origin } = ctx;
+  return {
+    ...seo(ctx, href("/"), "borgo"),
+    // what a search engine reads about the project beyond the page's text
+    jsonLd: origin
+      ? {
+          "@context": "https://schema.org",
+          "@graph": [
+            {
+              "@type": "SoftwareSourceCode",
+              "@id": `${origin}/#software`,
+              name: "borgo",
+              description: DESCRIPTION,
+              url: origin,
+              codeRepository: REPO,
+              programmingLanguage: ["TypeScript", "Go"],
+              runtimePlatform: ["Bun", "Go"],
+              license: "https://opensource.org/licenses/MIT",
+              version,
+              author: { "@id": `${AUTHOR_SITE}/#person` },
+              maintainer: { "@id": `${AUTHOR_SITE}/#person` },
+            },
+            { "@type": "Person", "@id": `${AUTHOR_SITE}/#person`, name: AUTHOR, url: AUTHOR_SITE, sameAs: [AUTHOR_GITHUB] },
+            { "@type": "WebSite", "@id": `${origin}/#website`, url: origin, name: "borgo", description: DESCRIPTION, inLanguage: "en", publisher: { "@id": `${AUTHOR_SITE}/#person` } },
+          ],
+        }
+      : [],
+  };
+};
+
 const fmt = (n: number) => Math.round(n).toLocaleString("en-US");
 
-export default function Home({ version, status, quickstart, greetGo, ssr, drift }: Props) {
+export default function Home({ status, quickstart, greetGo, ssr, drift }: Props) {
   const top = Math.max(1, ...ssr.map((r) => r.median));
-  const ld = {
-    "@context": "https://schema.org",
-    "@graph": [
-      {
-        "@type": "SoftwareSourceCode",
-        "@id": `${SITE}/#software`,
-        name: "borgo",
-        description: DESCRIPTION,
-        url: SITE,
-        codeRepository: REPO,
-        programmingLanguage: ["TypeScript", "Go"],
-        runtimePlatform: ["Bun", "Go"],
-        license: "https://opensource.org/licenses/MIT",
-        version,
-        author: { "@id": `${AUTHOR_SITE}/#person` },
-        maintainer: { "@id": `${AUTHOR_SITE}/#person` },
-      },
-      { "@type": "Person", "@id": `${AUTHOR_SITE}/#person`, name: AUTHOR, url: AUTHOR_SITE, sameAs: [AUTHOR_GITHUB] },
-      { "@type": "WebSite", "@id": `${SITE}/#website`, url: SITE, name: "borgo", description: DESCRIPTION, inLanguage: "en", publisher: { "@id": `${AUTHOR_SITE}/#person` } },
-    ],
-  };
-
   return (
     <main className="home">
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(ld).replace(/</g, "\\u003c") }} />
-
       <section className="hero">
         <div className="hero-text">
           <p className="eyebrow">Open source · MIT · Self-hosted</p>
@@ -145,7 +138,7 @@ export default function Home({ version, status, quickstart, greetGo, ssr, drift 
             control, with no platform underneath.
           </p>
           <div className="actions">
-            <a className="btn primary" href="/docs/getting-started">
+            <a className="btn primary" href={doc("getting-started")}>
               Get started
               <span aria-hidden="true">→</span>
             </a>
@@ -220,7 +213,7 @@ export default function Home({ version, status, quickstart, greetGo, ssr, drift 
             <Island name="Bridge" client="visible" />
           </div>
           <p className="more" data-reveal>
-            <a href="/docs/typed-bridge">How the bridge reads your Go, and where it stops →</a>
+            <a href={doc("typed-bridge")}>How the bridge reads your Go, and where it stops →</a>
           </p>
         </div>
       </section>
@@ -279,9 +272,7 @@ export default function Home({ version, status, quickstart, greetGo, ssr, drift 
                 api/greet.go on GitHub
               </a>
             </figcaption>
-            <pre className="code" data-lang="go">
-              <code dangerouslySetInnerHTML={{ __html: greetGo }} />
-            </pre>
+            <div dangerouslySetInnerHTML={{ __html: greetGo }} />
           </figure>
         </div>
       </section>
@@ -313,14 +304,15 @@ export default function Home({ version, status, quickstart, greetGo, ssr, drift 
       <section className="band tinted" aria-labelledby="new-h">
         <div className="wrap">
           <p className="eyebrow" data-reveal>
-            New in 1.3
+            New in 1.4
           </p>
           <h2 id="new-h" data-reveal>
-            What a public site needs, from the same box.
+            What sites kept writing by hand, in the box.
           </h2>
           <p className="sub" data-reveal>
-            The pieces a site usually gets from its host. Each stays off until you add the file or the setting it reads. This site uses five of them: its fonts, its
-            images, the card shown when a link to it is shared, its sitemap and robots.txt, and a feed of releases.
+            Each of these was first written by hand in an app built on borgo, this site among them. Each stays off until you add the file or the setting it
+            reads. This site moved onto them the day 1.4 shipped: its docs and its changelog are content collections, its colours are theme.ts, and its links,
+            its structured data, its llms.txt and its Web Vitals are borgo's.
           </p>
           <ul className="box">
             {NEW.map((b) => (
@@ -336,7 +328,7 @@ export default function Home({ version, status, quickstart, greetGo, ssr, drift 
             ))}
           </ul>
           <p className="more" data-reveal>
-            <a href="https://github.com/LuigiDavideMicca/borgo/releases/tag/v1.3.0" rel="noopener">
+            <a href={`${RELEASES}/tag/v1.4.0`} rel="noopener">
               The release notes, with everything else that changed →
             </a>
           </p>
@@ -361,11 +353,12 @@ export default function Home({ version, status, quickstart, greetGo, ssr, drift 
               <a href="https://go.dev" rel="noopener">
                 Go
               </a>{" "}
-              1.27.4 or later. Three templates: <code>base</code> is a tour of loaders, actions, islands and SSE; <code>minimal</code> is one page and one route;{" "}
-              <code>full</code> is notes on SQLite with auth, middleware, a cached page and typed WebSockets.
+              1.27.4 or later. Four templates: <code>base</code> is a tour of loaders, actions, islands and SSE; <code>minimal</code> is one page and one route;{" "}
+              <code>full</code> is notes on SQLite with auth, middleware, a cached page and typed WebSockets; <code>site</code> is a public website, every page
+              zero-JS and cached.
             </p>
             <p className="more" data-reveal>
-              <a href="/docs/getting-started">From here to a working feature, in about half an hour →</a>
+              <a href={doc("getting-started")}>From here to a working feature, in about half an hour →</a>
             </p>
           </div>
           <figure className="pane term" data-reveal data-copy-root>
@@ -380,9 +373,7 @@ export default function Home({ version, status, quickstart, greetGo, ssr, drift 
                 <span data-copy-label>Copy</span>
               </button>
             </figcaption>
-            <pre className="code" data-lang="bash">
-              <code dangerouslySetInnerHTML={{ __html: quickstart }} />
-            </pre>
+            <div dangerouslySetInnerHTML={{ __html: quickstart }} />
           </figure>
         </div>
       </section>
@@ -416,7 +407,7 @@ export default function Home({ version, status, quickstart, greetGo, ssr, drift 
               <a className="btn" href={PIAZZA_REPO} rel="noopener">
                 Read its source
               </a>
-              <a className="btn ghost" href="/showcase">
+              <a className="btn ghost" href={href("/showcase")}>
                 See the showcase
               </a>
             </p>
@@ -438,7 +429,7 @@ export default function Home({ version, status, quickstart, greetGo, ssr, drift 
               own noise. The three documents are not the same size either. Read it for what it is, then run it yourself.
             </p>
             <p className="more" data-reveal>
-              <a href="/benchmarks">Every scenario, including the ones borgo does not win →</a>
+              <a href={href("/benchmarks")}>Every scenario, including the ones borgo does not win →</a>
             </p>
           </div>
           <ul className="bars" data-reveal aria-label="Requests per second for a server-rendered page, median of two sweeps">
@@ -477,7 +468,7 @@ export default function Home({ version, status, quickstart, greetGo, ssr, drift 
             ))}
           </ul>
           <p className="more" data-reveal>
-            <a href="/docs/why">Every position, argued: why borgo works this way →</a>
+            <a href={doc("why")}>Every position, argued: why borgo works this way →</a>
           </p>
         </div>
       </section>
@@ -531,7 +522,7 @@ export default function Home({ version, status, quickstart, greetGo, ssr, drift 
             You can read the whole thing: roughly thirty thousand lines of TypeScript and Go, comments included, with the reasoning threaded through them.
           </p>
           <p className="actions" data-reveal>
-            <a className="btn primary" href="/docs/getting-started">
+            <a className="btn primary" href={doc("getting-started")}>
               Get started
             </a>
             <a className="btn" href={REPO} rel="noopener">

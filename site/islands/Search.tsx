@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
-type Entry = { slug: string; page: string; heading: string; id: string; text: string };
+// a row of the index the build writes for the docs (content.ts, search: true):
+// the opening of a page, then one per section
+type Entry = { url: string; slug: string; title: string; heading: string; id: string; text: string };
 
 const score = (e: Entry, words: string[]) => {
   let total = 0;
-  const heading = (e.heading || e.page).toLowerCase();
-  const page = e.page.toLowerCase();
+  const heading = (e.heading || e.title).toLowerCase();
+  const page = e.title.toLowerCase();
   const text = e.text.toLowerCase();
   for (const w of words) {
     if (heading.startsWith(w)) total += 12;
@@ -19,8 +21,8 @@ const score = (e: Entry, words: string[]) => {
 };
 
 // Find a page or a section of the docs by a few letters. The index is one
-// file, fetched the first time the field is opened and not before.
-export default function Search() {
+// file of the build, fetched the first time the field is opened and not before.
+export default function Search({ index: file }: { index: string }) {
   const [open, setOpen] = useState(false);
   const [index, setIndex] = useState<Entry[] | null>(null);
   const [q, setQ] = useState("");
@@ -48,13 +50,13 @@ export default function Search() {
     input.current?.focus();
     document.documentElement.setAttribute("data-search-open", "");
     if (!index) {
-      fetch("/search.json")
+      fetch(file)
         .then((r) => (r.ok ? r.json() : []))
         .then((entries: Entry[]) => setIndex(entries))
         .catch(() => setIndex([]));
     }
     return () => document.documentElement.removeAttribute("data-search-open");
-  }, [open, index]);
+  }, [open, index, file]);
 
   const found = useMemo(() => {
     const words = q.toLowerCase().split(/\s+/).filter(Boolean);
@@ -73,7 +75,7 @@ export default function Search() {
     list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
   }, [at]);
 
-  const href = (e: Entry) => `/docs/${e.slug}${e.id ? `#${e.id}` : ""}`;
+  const href = (e: Entry) => `${e.url}${e.id ? `#${e.id}` : ""}`;
   const go = (e: Entry) => {
     setOpen(false);
     window.location.href = href(e);
@@ -121,8 +123,8 @@ export default function Search() {
               {found.map((e, i) => (
                 <li key={e.slug + e.id} id={`hit-${i}`} role="option" aria-selected={i === at} onMouseEnter={() => setAt(i)}>
                   <a href={href(e)} onClick={() => setOpen(false)} tabIndex={-1}>
-                    <b>{e.heading || e.page}</b>
-                    {e.id !== "" && <span className="hit-page">{e.page}</span>}
+                    <b>{e.heading || e.title}</b>
+                    {e.id !== "" && <span className="hit-page">{e.title}</span>}
                     <span className="hit-text">{e.text}</span>
                   </a>
                 </li>

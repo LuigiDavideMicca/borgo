@@ -65,7 +65,7 @@ const PAGES: Record<string, Omit<CardText, "eyebrow">> = {
   "/benchmarks": { title: "Benchmarks, biases up front", sub: "Every scenario, including the ones borgo does not win." },
   "/changelog": { title: "Every release", sub: "What changed in each version of borgo, and why." },
   "/showcase": { title: "Built with borgo", sub: "piazza: a whole team chat, on one small server." },
-  "/privacy": { title: "Privacy", sub: "No cookies just to read, no analytics script, and an access log kept for a month." },
+  "/privacy": { title: "Privacy", sub: "No cookie to read, a visit count that keeps no IP address, and an access log kept for a month." },
 };
 
 // the default card of every page, from the root layout: a page that knows

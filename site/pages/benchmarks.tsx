@@ -1,14 +1,16 @@
+import type { HeadContext } from "borgo-framework";
+import { href } from "borgo-framework";
 import { REPO, seo } from "@/lib/site";
 
 const WORDS = "borgo measured beside Next.js, Astro, Hono, Elysia, Express, Fastify and plain Go: five scenarios, the biases stated first, and the rows borgo does not win.";
 
-export const head = () => seo("/benchmarks", "Benchmarks", WORDS);
+export const head = (_: unknown, ctx: HeadContext) => seo(ctx, href("/benchmarks"), "Benchmarks", WORDS);
 export const hydrate = false;
 // the same for every reader until the next deploy: rendered once and shared, an hour at a time
 export const revalidate = 3600;
 
 export async function loader() {
-  const { bench } = await import("@/content.gen");
+  const { bench } = await import("@/bench.gen");
   return { bench };
 }
 
