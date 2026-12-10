@@ -248,7 +248,7 @@ Every task has an address of its own, and the api is documented at /docs/api.
 
 | Field | What it is | Default |
 | --- | --- | --- |
-| `title` | The name of the site: one line. A function of `{ api, apiUrl, site? }` too, new in 1.4, for an app with [several sites](sites.md#the-files-of-each-site), checked on what it returns. | required |
+| `title` | The name of the site: one line. A function of `{ api, apiUrl, site? }` too, new in 1.4, for an app with [several sites](sites.md#the-files-of-each-site), checked on what it returns; async or not since 1.4.1, as `sections` is. | required |
 | `summary` | The site in a sentence: one line. A function too, as `title`. | none |
 | `details` | More prose before the sections: paragraphs and lists, no heading. A function too, as `title`. | none |
 | `sections` | A list of `{ title, links }`, or a function of `{ api, apiUrl }` returning one, async or not. A link is `{ title, url, description?, content? }`. | required |
