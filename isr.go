@@ -1028,9 +1028,11 @@ func keyLabel(key string) string {
 	if host, p, ok := strings.Cut(key, keyHostSep); ok {
 		p, _, _ = strings.Cut(p, "?")
 		p = logText(p, logPathMax)
-		host = logText(host, 300)
+		// cut on the separators first: they are control characters, and
+		// logText would write them over
 		host, theme, _ := strings.Cut(host, keyThemeSep)
 		host, language, _ := strings.Cut(host, keyLangSep)
+		host, theme, language = logText(host, 300), logText(theme, 32), logText(language, 64)
 		var said []string
 		for _, s := range []string{language, theme} {
 			if s != "" {
