@@ -1494,6 +1494,13 @@ const anonHeaderLimit = 1024
 
 func anonymised(r *http.Request) *http.Request {
 	anon := r.Clone(context.Background())
+	// the scheme a mirror stated is in the copy's key, and nothing else of
+	// what it stated is anybody's business here: without it the copy keyed
+	// as https was rendered as http - the mirror's word was left with the
+	// context - and every https visitor after was given it
+	if m := fromMirror(r); m != nil && m.proto != "" {
+		anon = anon.WithContext(context.WithValue(anon.Context(), mirrorFactsKey{}, &mirrorFacts{proto: m.proto}))
+	}
 	anon.Method = http.MethodGet
 	anon.Body = http.NoBody
 	anon.ContentLength = 0
