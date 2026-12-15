@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 // a row of the index the build writes for the docs (content.ts, search: true):
 // the opening of a page, then one per section
@@ -91,52 +92,63 @@ export default function Search({ index: file }: { index: string }) {
         <span>Search the docs</span>
         <kbd>{mac ? "⌘" : "Ctrl"} K</kbd>
       </button>
-      {open && (
-        <div className="search-veil" onMouseDown={(e) => e.target === e.currentTarget && setOpen(false)}>
-          <div className="search" role="dialog" aria-modal="true" aria-label="Search the docs">
-            <input
-              ref={input}
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              placeholder="A page, a function, a setting…"
-              aria-label="Search"
-              role="combobox"
-              aria-expanded="true"
-              aria-controls="search-list"
-              aria-activedescendant={found[at] ? `hit-${at}` : undefined}
-              autoComplete="off"
-              spellCheck={false}
-              onKeyDown={(e) => {
-                if (e.key === "Escape") setOpen(false);
-                else if (e.key === "ArrowDown") {
-                  e.preventDefault();
-                  setAt((i) => Math.min(found.length - 1, i + 1));
-                } else if (e.key === "ArrowUp") {
-                  e.preventDefault();
-                  setAt((i) => Math.max(0, i - 1));
-                } else if (e.key === "Enter" && found[at]) go(found[at]);
-              }}
-            />
-            <ul id="search-list" role="listbox" ref={list}>
-              {index === null && <li className="search-note">Fetching the index…</li>}
-              {index !== null && found.length === 0 && <li className="search-note">Nothing matches that.</li>}
-              {found.map((e, i) => (
-                <li key={e.slug + e.id} id={`hit-${i}`} role="option" aria-selected={i === at} onMouseEnter={() => setAt(i)}>
-                  <a href={href(e)} onClick={() => setOpen(false)} tabIndex={-1}>
-                    <b>{e.heading || e.title}</b>
-                    {e.id !== "" && <span className="hit-page">{e.title}</span>}
-                    <span className="hit-text">{e.text}</span>
-                  </a>
-                </li>
-              ))}
-            </ul>
-            <p className="search-keys">
-              <kbd>↑</kbd>
-              <kbd>↓</kbd> to move, <kbd>Enter</kbd> to open, <kbd>Esc</kbd> to close
-            </p>
-          </div>
-        </div>
-      )}
+      {/* the dialog hangs from <body>: inside the sticky side column it would
+          share that column's stacking context, and the page's code blocks and
+          headings would paint over it */}
+      {open &&
+        createPortal(
+          <div className="search-veil" onMouseDown={(e) => e.target === e.currentTarget && setOpen(false)}>
+            <div className="search" role="dialog" aria-modal="true" aria-label="Search the docs">
+              <div className="search-head">
+                <input
+                  ref={input}
+                  value={q}
+                  onChange={(e) => setQ(e.target.value)}
+                  placeholder="A page, a function, a setting…"
+                  aria-label="Search"
+                  role="combobox"
+                  aria-expanded="true"
+                  aria-controls="search-list"
+                  aria-activedescendant={found[at] ? `hit-${at}` : undefined}
+                  autoComplete="off"
+                  spellCheck={false}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") setOpen(false);
+                    else if (e.key === "ArrowDown") {
+                      e.preventDefault();
+                      setAt((i) => Math.min(found.length - 1, i + 1));
+                    } else if (e.key === "ArrowUp") {
+                      e.preventDefault();
+                      setAt((i) => Math.max(0, i - 1));
+                    } else if (e.key === "Enter" && found[at]) go(found[at]);
+                  }}
+                />
+                {/* a phone has no Esc: the dialog fills its screen and closes here */}
+                <button type="button" className="search-close" onClick={() => setOpen(false)}>
+                  Close
+                </button>
+              </div>
+              <ul id="search-list" role="listbox" ref={list}>
+                {index === null && <li className="search-note">Fetching the index…</li>}
+                {index !== null && found.length === 0 && <li className="search-note">Nothing matches that.</li>}
+                {found.map((e, i) => (
+                  <li key={e.slug + e.id} id={`hit-${i}`} role="option" aria-selected={i === at} onMouseEnter={() => setAt(i)}>
+                    <a href={href(e)} onClick={() => setOpen(false)} tabIndex={-1}>
+                      <b>{e.heading || e.title}</b>
+                      {e.id !== "" && <span className="hit-page">{e.title}</span>}
+                      <span className="hit-text">{e.text}</span>
+                    </a>
+                  </li>
+                ))}
+              </ul>
+              <p className="search-keys">
+                <kbd>↑</kbd>
+                <kbd>↓</kbd> to move, <kbd>Enter</kbd> to open, <kbd>Esc</kbd> to close
+              </p>
+            </div>
+          </div>,
+          document.body,
+        )}
     </>
   );
 }
