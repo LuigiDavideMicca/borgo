@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -686,11 +687,39 @@ func (ix *assetIndex) liveFile(p string) (string, os.FileInfo, bool) {
 	if relURL != p && !(ix.folds && !ix.exact && strings.EqualFold(relURL, p)) {
 		return "", nil, false
 	}
+	// windows answers EvalSymlinks in the disk's own spelling, a mac in the
+	// one asked: /PRIVATE/report.txt came back as itself and passed the
+	// check above. Where one name is the rule, each segment is looked up
+	// among the names its directory holds
+	if ix.folds && ix.exact && !spelledAsOnDisk(root, rel) {
+		return "", nil, false
+	}
 	st, err := os.Stat(real)
 	if err != nil || st.IsDir() {
 		return "", nil, false
 	}
 	return real, st, true
+}
+
+// spelledAsOnDisk reports whether every segment of rel, a path under root,
+// is spelled as its directory holds it, byte for byte: on a disk that folds
+// case or unicode normalization, a name that opens a file is not always its
+// name.
+func spelledAsOnDisk(root, rel string) bool {
+	dir := root
+	for _, segment := range strings.Split(rel, string(filepath.Separator)) {
+		f, err := os.Open(dir)
+		if err != nil {
+			return false
+		}
+		names, err := f.Readdirnames(-1)
+		f.Close()
+		if err != nil || !slices.Contains(names, segment) {
+			return false
+		}
+		dir = filepath.Join(dir, segment)
+	}
+	return true
 }
 
 // statHeld is statLive for a variant whose bytes are held: inside
