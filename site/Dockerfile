@@ -12,7 +12,7 @@
 # (deploy/docker-compose.yml), and the start is refused without it.
 # the base images are pinned by digest, the tag beside it for the reader:
 # a tag moves, a digest does not, and Dependabot proposes the next one
-FROM golang:1.27@sha256:a9a48511c94092783cd3f8021dc1588e1a8c38c7a1a1365dc14014785c9da7bc AS build
+FROM golang:1.27@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS build
 COPY --from=oven/bun:1.4@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 /usr/local/bin/bun /usr/local/bin/bun
 WORKDIR /repo/site
 
