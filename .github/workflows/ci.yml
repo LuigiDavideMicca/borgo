@@ -438,6 +438,12 @@ jobs:
       - name: watchdog tests
         run: go test -race -timeout 20m -count=1 -run '^(TestProcess|TestWaitParentExit|TestKinfo|TestProcStat|TestHelper)' .
 
+      # a mac's disk folds case and gives a path back as it was asked, where
+      # ubuntu's does not fold and windows answers its own spelling: the
+      # guard of a file in public/ is only tested for that here
+      - name: public files on a disk that folds case
+        run: go test -race -count=1 -run '^(TestAGuardedFileIsGuardedUnderEveryNameTheDiskAnswersTo|TestASegmentIsSpelledAsItsDirectoryHoldsIt)$' .
+
   # Windows is a platform borgo claims, and nothing above runs its branches:
   # the parent watchdog that replaces a signal nobody delivers, the console
   # setup, the static guards for names NTFS reads as another file. The go
