@@ -80,6 +80,18 @@ What stays refused is function-per-request — bundling the server into a FaaS r
 Only the public port needs to be reachable — the Go front answers `/api/*` itself, serves the files, answers `/ws` itself, and forwards the pages to the render service. Compression is built-in — static assets are precompressed to `.gz`/`.br` at build time, dynamic responses are gzipped on the fly — so the proxy should not compress again (no `encode` directive in Caddy, `gzip off` is nginx's default). `borgo deploy init caddy` (or `nginx`) writes these configs into your project — `Caddyfile` and `site.conf` respectively — templated with your app's name and port; an existing file is never overwritten unless you pass `--force`. Caddy gives you TLS in one block, and the rest of it is the policy nginx has to spell out longhand:
 
 ```caddy
+{
+    servers {
+        # caddy has no timeouts of its own: a client that sends its headers
+        # a line every few seconds is kept for as long as it likes. a body is
+        # borgo's to bound, by its progress and by how many one address sends
+        timeouts {
+            read_header 10s
+            idle 2m
+        }
+    }
+}
+
 example.com {
     # local CA, no ACME, no network. delete when the domain above is real.
     tls internal
@@ -645,7 +657,7 @@ These are borgo's own variables. Your application's variables get the same disci
 | `BORGO_CACHE_BYTES` | `67108864` | bytes the page cache keeps in memory. `0` is no limit on the bytes |
 | `BORGO_MAX_CONNECTIONS_PER_CLIENT` | `200` | event streams and websockets one client address holds; the next is answered `429`. `0` is no limit |
 | `BORGO_RENDER_DOWN_EXIT` | never | a duration, `90s`: the front exits when the render service has not answered for that long, for the restart policy to start both again |
-| `BORGO_MAX_INFLIGHT` | no limit | api requests served at once; the next is answered `503` with `Retry-After`. `0` is no limit. A value that is not a whole number is refused at startup: `invalid value "many" (want a whole number of requests; 0 or unset means no limit)` |
+| `BORGO_MAX_INFLIGHT` | 1024 | api requests served at once; the next is answered `503` with `Retry-After`. `0` is no limit. A value that is not a whole number is refused at startup: `invalid value "many" (want a whole number of requests; 0 means no limit, unset is 1024)` |
 | `BORGO_HANDLER_TIMEOUT` | no limit | how long an api handler has before its context is cancelled (duration string; `0` is no limit) |
 | `BORGO_HASH_SLOTS` | `max(1, GOMAXPROCS/2)` | password hashes that may run at once. One costs ~140 ms of cpu, so the cap is what keeps a login flood from starving every other route. A value that is not a positive integer is refused at startup rather than ignored |
 | `NO_COLOR` | unset | disable ANSI colors in logs |

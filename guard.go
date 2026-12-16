@@ -13,9 +13,10 @@ import (
 	"time"
 )
 
-// Two limits on the app's own handlers, both off unless asked for.
+// Two limits on the app's own handlers.
 //
-// BORGO_MAX_INFLIGHT is how many api requests are served at once. Past it a
+// BORGO_MAX_INFLIGHT is how many api requests are served at once, 1024
+// unless the operator says (0 for no limit; unset meant none before 1.4.2). Past it a
 // request is answered 503 with Retry-After at once, instead of joining a
 // queue that makes every request slow and the process large: a database
 // with a hundred connections is not helped by a thousand handlers waiting
@@ -43,19 +44,25 @@ var (
 	timeoutsTotal  atomic.Int64
 )
 
+// defaultMaxInflight is BORGO_MAX_INFLIGHT when nobody set it: far more
+// than an app's handlers serve at once from a database, and a bound on the
+// memory a flood of slow requests from many addresses can hold (1.4.2; before,
+// unset meant no limit)
+const defaultMaxInflight = 1024
+
 var errHandlerTimeout = errors.New("borgo: the handler ran past BORGO_HANDLER_TIMEOUT")
 
 // guardFromEnv reads the two variables; called by Serve before it listens,
 // and by CheckEnv.
 func guardFromEnv() (*guardConfig, error) {
-	cfg := &guardConfig{}
+	cfg := &guardConfig{max: defaultMaxInflight}
 	if v := os.Getenv("BORGO_MAX_INFLIGHT"); v != "" {
 		if strings.Trim(v, "0123456789") != "" {
-			return nil, fmt.Errorf(`borgo: BORGO_MAX_INFLIGHT: invalid value %q (want a whole number of requests; 0 or unset means no limit)`, v)
+			return nil, fmt.Errorf(`borgo: BORGO_MAX_INFLIGHT: invalid value %q (want a whole number of requests; 0 means no limit, unset is 1024)`, v)
 		}
 		n, err := strconv.ParseInt(v, 10, 64)
 		if err != nil {
-			return nil, fmt.Errorf(`borgo: BORGO_MAX_INFLIGHT: invalid value %q (want a whole number of requests; 0 or unset means no limit)`, v)
+			return nil, fmt.Errorf(`borgo: BORGO_MAX_INFLIGHT: invalid value %q (want a whole number of requests; 0 means no limit, unset is 1024)`, v)
 		}
 		cfg.max = n
 	}
@@ -117,15 +124,21 @@ func guardRequests(next http.Handler) http.Handler {
 		}
 		defer hold.release()
 		ctx := context.WithValue(r.Context(), guardKey{}, hold)
+		// the handler gets a copy, and the mux writes the pattern it matched
+		// on the copy: given back, or the front counts every api request
+		// under /api/* - which the default limit of 1.4.2 made everybody's
+		inner := r.WithContext(ctx)
+		defer func() { r.Pattern = inner.Pattern }()
 		if cfg.timeout <= 0 {
-			next.ServeHTTP(w, r.WithContext(ctx))
+			next.ServeHTTP(w, inner)
 			return
 		}
 		ctx, cancel := context.WithCancelCause(ctx)
 		defer cancel(nil)
 		hold.timer = time.AfterFunc(cfg.timeout, func() { cancel(errHandlerTimeout) })
 		sw := &statusWriter{ResponseWriter: w}
-		next.ServeHTTP(sw, r.WithContext(ctx))
+		inner = r.WithContext(ctx)
+		next.ServeHTTP(sw, inner)
 		if context.Cause(ctx) == errHandlerTimeout {
 			timeoutsTotal.Add(1)
 			Log(r).Warn("borgo: a handler ran past BORGO_HANDLER_TIMEOUT", "method", r.Method, "path", r.URL.Path, "timeout", cfg.timeout.String())

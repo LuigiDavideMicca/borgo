@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -270,5 +271,108 @@ func TestAnApiAloneStreamsPastTheWriteDeadline(t *testing.T) {
 	body, err := io.ReadAll(res.Body)
 	if n := strings.Count(string(body), "chunk"); err != nil || n != 4 {
 		t.Fatalf("an api alone cut its stream at the write deadline: %d of 4 chunks (%v)", n, err)
+	}
+}
+
+// 1.4.2, found in the attack round: any byte moved the deadline, so a body
+// sent one byte every few seconds was never cut - three thousand of them from
+// one address held half a site's memory. The deadline now moves for a KiB of
+// progress; a trickle below that is cut at the deadline like silence is.
+func TestABodyThatTricklesIsCut(t *testing.T) {
+	received := make(chan int, 1)
+	renderer := deadlineRenderer(t, func(w http.ResponseWriter, r *http.Request) {
+		n, _ := io.Copy(io.Discard, r.Body)
+		received <- int(n)
+		w.WriteHeader(http.StatusNoContent)
+	})
+	front := frontWithDeadlines(t, renderer, 300*time.Millisecond)
+
+	body, writer := io.Pipe()
+	go func() {
+		// a byte every 50 ms for three seconds: ten deadlines of trickle
+		for i := 0; i < 60; i++ {
+			if _, err := writer.Write([]byte("x")); err != nil {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		writer.Write(bytes.Repeat([]byte("x"), 4036))
+		writer.Close()
+	}()
+	req, err := http.NewRequest(http.MethodPost, front.URL+"/upload", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/octet-stream")
+	res, err := http.DefaultClient.Do(req)
+	if err == nil {
+		res.Body.Close()
+	}
+	select {
+	case n := <-received:
+		if n == 4096 {
+			t.Fatal("a body that trickled a byte at a time for ten read deadlines arrived whole")
+		}
+	case <-time.After(6 * time.Second):
+	}
+}
+
+// 1.4.2: one client address holds BORGO_MAX_BODIES_PER_CLIENT requests whose
+// body is being read or handled; the next is answered 429 at once, before a
+// byte of its body is read. Others are not affected.
+func TestOneClientHoldsOnlySoManyBodies(t *testing.T) {
+	saved := clientBodies
+	clientBodies = newClientCap(2)
+	t.Cleanup(func() { clientBodies = saved })
+
+	hold := make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(hold) }) }
+	t.Cleanup(release)
+	entered := make(chan struct{}, 4)
+	srv := httptest.NewServer(progressDeadlines(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		entered <- struct{}{}
+		<-hold
+		io.Copy(io.Discard, r.Body)
+		w.WriteHeader(http.StatusNoContent)
+	})))
+	t.Cleanup(srv.Close)
+
+	client := &http.Client{Timeout: 3 * time.Second}
+	post := func() (int, error) {
+		res, err := client.Post(srv.URL+"/x", "text/plain", strings.NewReader("body"))
+		if err != nil {
+			return 0, err
+		}
+		res.Body.Close()
+		return res.StatusCode, nil
+	}
+	codes := make(chan int, 2)
+	for i := 0; i < 2; i++ {
+		go func() { c, _ := post(); codes <- c }()
+		<-entered
+	}
+	if c, err := post(); err != nil || c != http.StatusTooManyRequests {
+		t.Fatalf("a third body from the same address: %d %v, want 429", c, err)
+	}
+	// a request with no body is not counted: it reaches the handler
+	go func() {
+		if res, err := http.Get(srv.URL + "/x"); err == nil {
+			res.Body.Close()
+		}
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a request with no body was held back by the bodies' limit")
+	}
+	release()
+	for i := 0; i < 2; i++ {
+		if c := <-codes; c != http.StatusNoContent {
+			t.Errorf("a body within the limit: %d", c)
+		}
+	}
+	if c, err := post(); err != nil || c != http.StatusNoContent {
+		t.Errorf("after the two finished: %d %v", c, err)
 	}
 }

@@ -133,6 +133,14 @@ describe("templates", () => {
     expect(balanced(out)).toBe(true);
   });
 
+  // 1.4.2, the attack round: a caddy with no timeouts kept every client that
+  // sent its headers a line every few seconds, for as long as it liked
+  test("caddyfile cuts a client slow to send its headers, before the site block", () => {
+    const out = caddyfile(ctx);
+    expect(out).toMatch(/^\{\n[\s\S]*servers \{[\s\S]*timeouts \{[\s\S]*read_header 10s[\s\S]*\}\n\nexample\.com \{/m);
+    expect(out.indexOf("read_header")).toBeLessThan(out.indexOf("example.com {"));
+  });
+
   test("nginx conf keeps websockets and sse working", () => {
     const out = nginxConf(ctx);
     expect(out).toContain("proxy_pass http://localhost:3000;");
