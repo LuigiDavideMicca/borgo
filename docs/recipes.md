@@ -972,9 +972,18 @@ In Caddy, the counter is a snippet defined once at the top of the Caddyfile and 
 	handle_path /_u/* {
 		@counter path /script.js /api/send
 		handle @counter {
+			# a visit is a few hundred bytes: nothing larger reaches Umami
+			request_body {
+				max_size 16KB
+			}
 			reverse_proxy umami:3000 {
 				# written from the peer, never from what the client sent
 				header_up X-Real-IP {remote_host}
+				# the script and the endpoint are the site's own: no other
+				# site needs to read them, and the script is never sniffed
+				# as anything but what it says it is
+				header_down -Access-Control-Allow-Origin
+				header_down X-Content-Type-Options nosniff
 			}
 		}
 		handle {
