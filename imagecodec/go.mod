@@ -16,8 +16,8 @@ require (
 require (
 	github.com/ebitengine/purego v0.10.1 // indirect
 	github.com/tetratelabs/wazero v1.12.0 // indirect
-	golang.org/x/image v0.48.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/image v0.49.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
 )
 
 // developed beside the borgo it registers with; ignored where the module is

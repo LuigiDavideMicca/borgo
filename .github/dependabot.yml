@@ -3,8 +3,23 @@
 # worth a human's look is that something moved, and CI says whether it broke.
 version: 2
 updates:
+  # every Go module of the repository in one pull request: the modules
+  # beside the framework's (imagecodec, the example, the site, the fixtures,
+  # the benchmarks) require it through a replace, so a bump of the root alone
+  # leaves their go.mod behind and CI's `go mod tidy` check fails. Indirect
+  # requirements are bumped too, since that is what those modules hold.
   - package-ecosystem: gomod
-    directory: /
+    directories:
+      - /
+      - /imagecodec
+      - /examples/*
+      - /site
+      - /dbtest
+      - /bench/apps/*
+      - /bench/site
+      - /e2e/fixtures/*
+    allow:
+      - dependency-type: all
     schedule:
       interval: weekly
     groups:
@@ -17,6 +32,16 @@ updates:
     groups:
       bun:
         patterns: ["*"]
+    # Solid 2 and Babel 8 change what the solid client entries are built
+    # with (no solid-js/web, no isTSX in the TypeScript preset): moving to
+    # them is a piece of work of its own, not a weekly bump
+    ignore:
+      - dependency-name: solid-js
+        update-types: ["version-update:semver-major"]
+      - dependency-name: babel-preset-solid
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@babel/*"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
@@ -24,22 +49,15 @@ updates:
     groups:
       actions:
         patterns: ["*"]
-  # the site (site/): its packages, its Go module and the base images of its
-  # Dockerfile, which are pinned by digest. Its workflow's actions are the
-  # repository's, under github-actions above
+  # the site (site/): its packages and the base images of its Dockerfile,
+  # which are pinned by digest. Its Go module is with the others under gomod
+  # above, its workflow's actions are the repository's under github-actions
   - package-ecosystem: bun
     directory: /site
     schedule:
       interval: weekly
     groups:
       site-bun:
-        patterns: ["*"]
-  - package-ecosystem: gomod
-    directory: /site
-    schedule:
-      interval: weekly
-    groups:
-      site-go:
         patterns: ["*"]
   - package-ecosystem: docker
     directory: /site
