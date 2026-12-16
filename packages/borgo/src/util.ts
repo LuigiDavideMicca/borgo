@@ -500,8 +500,13 @@ export function envBool(name: string, v: string | undefined, unsetMeans: string)
   );
 }
 
+// unset follows the origin, as session.go's unsetSessionSecure does: Secure
+// when BORGO_ORIGIN is https, outside borgo dev (1.4.2)
 export function sessionSecure(env: Record<string, string | undefined>): boolean {
-  return envBool("SESSION_SECURE", env.SESSION_SECURE, "not secure") ?? false;
+  return (
+    envBool("SESSION_SECURE", env.SESSION_SECURE, "secure when BORGO_ORIGIN is https, outside borgo dev") ??
+    (boolish(env.BORGO_DEV ?? "") !== true && /^https:\/\/./i.test(env.BORGO_ORIGIN ?? ""))
+  );
 }
 
 // BORGO_CSRF: unset = on in production, off in dev

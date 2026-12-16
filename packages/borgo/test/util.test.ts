@@ -536,9 +536,16 @@ describe("sessionSecure", () => {
     }
   });
 
-  test("unset and empty mean not secure", () => {
+  test("unset and empty mean not secure, unless the origin is https outside dev", () => {
     expect(sessionSecure({})).toBe(false);
     expect(sessionSecure({ SESSION_SECURE: "" })).toBe(false);
+    // 1.4.2, the same rule as the go half: the operator's word wins either way
+    expect(sessionSecure({ BORGO_ORIGIN: "https://example.com" })).toBe(true);
+    expect(sessionSecure({ SESSION_SECURE: "", BORGO_ORIGIN: "HTTPS://example.com" })).toBe(true);
+    expect(sessionSecure({ BORGO_ORIGIN: "http://example.com" })).toBe(false);
+    expect(sessionSecure({ BORGO_ORIGIN: "https://example.com", BORGO_DEV: "1" })).toBe(false);
+    expect(sessionSecure({ SESSION_SECURE: "0", BORGO_ORIGIN: "https://example.com" })).toBe(false);
+    expect(sessionSecure({ SESSION_SECURE: "1", BORGO_ORIGIN: "http://example.com" })).toBe(true);
   });
 
   // the go half returns an error rather than reading a typo as false

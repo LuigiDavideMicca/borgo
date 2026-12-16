@@ -277,7 +277,7 @@ Session cookies are signed with HMAC-SHA256 over a payload that includes the exp
 | `Path` | `/` |
 | `Secure` | when `SESSION_SECURE` is `1`/`true` |
 
-Set `SESSION_SECURE=1` in production. It is off by default only so that `http://localhost` works. A value that is neither a true nor a false spelling is refused at startup rather than read as "not secure" — that check used to be `== "1"`, which meant `SESSION_SECURE=true` silently issued a cookie the browser would send back over plain http.
+Set `SESSION_SECURE=1` in production. Unset, it follows the origin the app declares: on when `BORGO_ORIGIN` is https and the app is not under `borgo dev`, off otherwise, so that `http://localhost` works (before 1.4.2 unset was always off, and an operator who forgot it issued a session cookie a browser sends back over plain http). A value that is neither a true nor a false spelling is refused at startup rather than read as "not secure" — that check used to be `== "1"`, which meant `SESSION_SECURE=true` silently issued a cookie the browser would send back over plain http.
 
 `SESSION_SECRET` is treated differently depending on how it is wrong, because the two cases fail in opposite directions.
 
