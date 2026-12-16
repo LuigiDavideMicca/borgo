@@ -277,7 +277,7 @@ Session cookies are signed with HMAC-SHA256 over a payload that includes the exp
 | `Path` | `/` |
 | `Secure` | when `SESSION_SECURE` is `1`/`true` |
 
-Set `SESSION_SECURE=1` in production. It is off by default only so that `http://localhost` works. A value that is neither a true nor a false spelling is refused at startup rather than read as "not secure" — that check used to be `== "1"`, which meant `SESSION_SECURE=true` silently issued a cookie the browser would send back over plain http.
+Set `SESSION_SECURE=1` in production. Unset, it follows the origin the app declares: on when `BORGO_ORIGIN` is https and the app is not under `borgo dev`, off otherwise, so that `http://localhost` works (before 1.4.2 unset was always off, and an operator who forgot it issued a session cookie a browser sends back over plain http). A value that is neither a true nor a false spelling is refused at startup rather than read as "not secure" — that check used to be `== "1"`, which meant `SESSION_SECURE=true` silently issued a cookie the browser would send back over plain http.
 
 `SESSION_SECRET` is treated differently depending on how it is wrong, because the two cases fail in opposite directions.
 
@@ -310,15 +310,16 @@ This defends against **cookie tossing**. A cookie on a sibling subdomain (`blog.
 | Waiting for the render service's response headers | 30 s | `BORGO_RENDER_TIMEOUT` (duration, `0` disables) |
 | Reading a client's request headers | 5 s | `BORGO_READ_HEADER_TIMEOUT` |
 | Idle keep-alive connection | 2 m | `BORGO_IDLE_TIMEOUT` (duration; malformed is refused before the port binds — `borgo.Serve` exits naming the variable, `ServeContext` returns the error) |
-| A request body without progress, a response without a write | 60 s on the public port | `BORGO_READ_TIMEOUT`, `BORGO_WRITE_TIMEOUT` (duration, `0` disables) |
+| A request body without progress (less than a KiB), a response without a write | 60 s on the public port | `BORGO_READ_TIMEOUT`, `BORGO_WRITE_TIMEOUT` (duration, `0` disables) |
 | The request target - the path and the query, as sent | 8 KiB | `BORGO_MAX_URL` (bytes, `0` for no limit; past it the answer is `414`, before anything is keyed, logged or rendered) |
 | A request's headers, all of them | 1 MiB on the public port (Go's own `431`); 16 KiB for a request that goes on to the render service (borgo's `431`) | not configurable |
 | Requests the render service is asked at once | 64, and as many again waiting at most a second | `BORGO_MAX_RENDERS` (a whole number, `0` for no limit; past it and its queue the answer is `503` with `Retry-After`) |
 | What the page cache keeps in memory | 64 MiB and 512 copies, 16 copies of one page's queries | `BORGO_CACHE_BYTES` (bytes, `0` for no limit on the bytes) |
+| Requests with a body one client address has in flight | 64 | `BORGO_MAX_BODIES_PER_CLIENT` (`0` for no limit; the next is answered `429` before its body is read) |
 | Event streams and websockets one client address holds | 200 | `BORGO_MAX_CONNECTIONS_PER_CLIENT` (`0` for no limit; the next is answered `429`) |
 | Wrong tokens one address may send `/metrics` | 10 a minute | not configurable |
 | The render service not answering its probe | for ever | `BORGO_RENDER_DOWN_EXIT` (a duration of ten seconds or more; the front exits) |
-| Api requests served at once | no limit | `BORGO_MAX_INFLIGHT` (a whole number; the next request is answered `503`) |
+| Api requests served at once | 1024 | `BORGO_MAX_INFLIGHT` (a whole number; the next request is answered `503`) |
 | An api handler, from its first line to its last | no limit | `BORGO_HANDLER_TIMEOUT` (duration; the request's context is cancelled) |
 | Requests one client makes to one route | no limit | `borgo.Limit(most, per, key)` around the handler |
 

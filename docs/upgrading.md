@@ -16,6 +16,21 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 `bun run build` regenerates `.borgo/api-types.d.ts`; commit it. A type error after an upgrade is usually the upgrade telling you something, and the sections below say what.
 
+## 1.4.2
+
+A patch of security fixes, from an attack round on the live 1.4 sites: [the security matrix](design/security-tests.md#8-found-in-the-attack-round-of-142) has each property and the test that holds it. Upgrade if an app's forms use `field.number()`: one request could hold its render service for minutes. Nothing else needs a change to upgrade; what an app can notice is below, each with the variable that moves it.
+
+- **Go 1.27.5 is the floor.** Built with 1.27.4, an app reaches six denials of service of the standard library that 1.27.5 fixes - in `mime/multipart`, which `Bind` and uploads read, `encoding/json`, IDNA, and `httputil.ReverseProxy`, which the front uses toward the render service. Install Go 1.27.5 or newer; `go get github.com/LuigiDavideMicca/borgo@latest && go mod tidy` raises your `go.mod`, and a `golang:1.27` image pulled before December needs `docker build --pull`.
+- **A number field of a form reads at most 256 characters**, with a pattern that has one way to match: a megabyte of digits with a letter at its end held the render service for minutes. A number longer than that is refused as not a number, which no `<input type="number">` sends.
+- **A slow client is cut.** A body's read deadline moves for a KiB of progress, where any byte moved it: an upload that keeps arriving is never cut, and a body that trickles less than a KiB in `BORGO_READ_TIMEOUT` (60 s) is, as a silent one always was.
+- **One client address has 64 requests with a body in flight**, on every port; the next is answered `429` with `Retry-After: 1` before its body is read. `BORGO_MAX_BODIES_PER_CLIENT` moves the number, `0` removes it. Behind a proxy that `BORGO_TRUSTED_PROXIES` does not name, every visitor is the proxy's address: name the proxy.
+- **`BORGO_MAX_INFLIGHT` is 1024 when unset**, where unset meant no limit: past it an api request is answered `503` at once. `0` is no limit as before. With any limit set, api requests used to be counted under `/api/*` on `/metrics`; they are counted under their pattern again.
+- **An unset `SESSION_SECURE` follows `BORGO_ORIGIN`**: when the origin is `https://…` and the app is not under `borgo dev`, the session and csrf cookies are `Secure` and every response carries `Strict-Transport-Security`, as `SESSION_SECURE=1` does. An app served over https that never set it gets the cookies it should have had; one that must not - an https origin reached over plain http on purpose - sets `SESSION_SECURE=0`.
+- **The page cache's directory is the owner's alone** - `0700`, its copies `0600` - and one an earlier release left open is closed at boot, said once in the log. A process of another user that read `BORGO_CACHE_DIR` cannot.
+- **`borgo deploy init caddy` writes timeouts**: `read_header 10s` and `idle 2m`, in a global block at the top of the file. A Caddyfile written by an earlier release has none; add the block ([reverse proxy](deploy.md#reverse-proxy)).
+
+Two documents changed with the fixes: the [Umami counter recipe](recipes.md) drops the `Access-Control-Allow-Origin: *` Umami sends and adds `nosniff` - a Caddyfile made from it gains three lines - and [`BindMultipartMax`](api-reference.md) says what no cap means on a public route.
+
 ## 1.4.1
 
 A patch: fixes, the completions of 1.4's own features that the first sites built on it asked for, and the bounds a hardening audit of those sites found missing. Nothing to do to upgrade, and no API changes meaning. What an app can notice is below - first the bounds, which are on by default, each with the variable that moves it - then what is new and off unless used.

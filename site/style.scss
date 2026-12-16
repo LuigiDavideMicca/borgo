@@ -2214,10 +2214,29 @@ a.verdict:hover {
     transform: translateY(-10px) scale(0.98);
   }
 }
+.search-head {
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+}
+.search-close {
+  display: none;
+  flex: none;
+  margin-right: 0.6rem;
+  padding: 0.55rem 0.8rem;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--accent-strong);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
 .search input {
+  flex: 1;
+  min-width: 0;
   width: 100%;
   border: 0;
-  border-bottom: 1px solid var(--line);
   padding: 1.1rem 1.3rem;
   background: transparent;
   color: var(--ink);
@@ -2275,6 +2294,48 @@ a.verdict:hover {
 }
 :root[data-search-open] {
   overflow: hidden;
+}
+// a touch screen has no keys to name
+@media (hover: none) {
+  .search-open kbd,
+  .search-keys {
+    display: none;
+  }
+}
+// a phone: the search takes the whole screen, its field at the top, where the
+// keyboard cannot cover it, and its list scrolls inside, never the page
+@media (max-width: 620px) {
+  .search-veil {
+    padding: 0;
+    align-items: stretch;
+    overscroll-behavior: contain;
+  }
+  .search {
+    width: 100%;
+    height: 100dvh;
+    border: 0;
+    border-radius: 0;
+    display: flex;
+    flex-direction: column;
+    animation: none;
+  }
+  .search-close {
+    display: block;
+  }
+  .search input {
+    padding: 1rem;
+  }
+  .search ul {
+    flex: 1;
+    max-height: none;
+    overscroll-behavior: contain;
+  }
+  .search li a {
+    grid-template-columns: 1fr;
+  }
+  .hit-page {
+    align-self: start;
+  }
 }
 
 // ------------------------------------------------- bench, log, showcase

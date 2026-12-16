@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -1839,13 +1840,17 @@ func (i *isr) saveEntry(key string, entry *cachedPage) {
 		tmp := fmt.Sprintf("%s.%d.%s.tmp", base, gen, mintNonce()[:8])
 		raw, err := json.Marshal(meta)
 		if err == nil {
-			err = os.MkdirAll(i.persist.dir, 0o755)
+			// the owner's alone, as the mirror's, the images' and the
+			// uploads' are: a copy is everybody's page, but its saved
+			// headers and a page cached by mistake are nobody else's on
+			// the machine to read
+			err = os.MkdirAll(i.persist.dir, 0o700)
 		}
 		if err == nil {
-			err = os.WriteFile(tmp+".html", body, 0o644)
+			err = os.WriteFile(tmp+".html", body, 0o600)
 		}
 		if err == nil {
-			err = os.WriteFile(tmp+".json", raw, 0o644)
+			err = os.WriteFile(tmp+".json", raw, 0o600)
 		}
 		if err == nil {
 			// the pair lands only if the key is still on this generation: an
@@ -1918,6 +1923,20 @@ func (i *isr) loadSaved() {
 	names, err := os.ReadDir(i.persist.dir)
 	if err != nil {
 		return
+	}
+	// a directory an earlier release made open to others is closed, and
+	// so are the copies in it that this build keeps
+	if runtime.GOOS != "windows" {
+		if info, err := os.Stat(i.persist.dir); err == nil && info.Mode().Perm()&0o077 != 0 {
+			if os.Chmod(i.persist.dir, 0o700) == nil {
+				i.log(fmt.Sprintf("borgo: cache: %s was open to others (%v), now 0700", i.persist.dir, info.Mode().Perm()))
+			}
+		}
+		for _, n := range names {
+			if info, err := n.Info(); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o077 != 0 {
+				os.Chmod(filepath.Join(i.persist.dir, n.Name()), 0o600)
+			}
+		}
 	}
 	type loaded struct {
 		key   string

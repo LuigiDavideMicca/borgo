@@ -190,3 +190,24 @@ func TestAGuardedFileIsGuardedUnderEveryNameTheDiskAnswersTo(t *testing.T) {
 		t.Errorf("/open/readme.txt: %d %q", code, body)
 	}
 }
+
+// The check liveFile leans on where a mac gives a path back as it was asked:
+// each segment is the directory's own name or the file is not served. Run
+// on every disk, so a case-sensitive one tests the same function the mac
+// relies on.
+func TestASegmentIsSpelledAsItsDirectoryHoldsIt(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "private", "report.txt")
+	os.MkdirAll(filepath.Dir(path), 0o755)
+	if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !spelledAsOnDisk(root, filepath.Join("private", "report.txt")) {
+		t.Fatal("the file under its own name was refused")
+	}
+	for _, rel := range []string{filepath.Join("PRIVATE", "report.txt"), filepath.Join("private", "REPORT.TXT"), filepath.Join("pRiVaTe", "Report.txt"), filepath.Join("private", "missing.txt")} {
+		if spelledAsOnDisk(root, rel) {
+			t.Errorf("%s was taken for the disk's own spelling", rel)
+		}
+	}
+}

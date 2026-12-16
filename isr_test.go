@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1123,4 +1124,29 @@ func cachedPages(i *isr) int {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	return i.cache.size()
+}
+
+// found in the attack round of 1.4.2: the copies kept on disk were written
+// for anyone on the machine to read, where the mirror's, the images' and the
+// uploads' are the owner's alone. A copy is everybody's page today, but a
+// page cached by mistake would be one visitor's, and its saved headers too
+func TestTheCopiesKeptOnDiskAreTheOwnersAlone(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix permissions")
+	}
+	dir := filepath.Join(t.TempDir(), "pages")
+	render, _ := countingRenderer(plainPage("<html>kept</html>"))
+	i := newIsr(render, &isrPersist{dir: dir, buildID: "b"}, func(string) {})
+	serve(t, i, &isrPolicy{manual: true}, "/kept")
+	waitForPairs(t, dir, 2)
+	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("the directory: %v %v", info.Mode().Perm(), err)
+	}
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil || info.Mode().Perm() != 0o600 {
+			t.Errorf("%s: %v %v", e.Name(), info.Mode().Perm(), err)
+		}
+	}
 }

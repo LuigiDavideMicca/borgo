@@ -169,10 +169,15 @@ func TestTheGuardReadsItsEnvironmentAndRefusesWhatItCannot(t *testing.T) {
 	if err != nil || cfg.max != 200 || cfg.timeout != 30*time.Second {
 		t.Fatalf("%+v %v", cfg, err)
 	}
+	// 1.4.2: unset is a bound, as the other limits of 1.4.1 are; 0 is none
 	t.Setenv("BORGO_MAX_INFLIGHT", "")
 	t.Setenv("BORGO_HANDLER_TIMEOUT", "")
-	if cfg, err = guardFromEnv(); err != nil || cfg.max != 0 || cfg.timeout != 0 {
+	if cfg, err = guardFromEnv(); err != nil || cfg.max != defaultMaxInflight || cfg.timeout != 0 {
 		t.Fatalf("unset: %+v %v", cfg, err)
+	}
+	t.Setenv("BORGO_MAX_INFLIGHT", "0")
+	if cfg, err = guardFromEnv(); err != nil || cfg.max != 0 {
+		t.Fatalf("0: %+v %v", cfg, err)
 	}
 	for _, bad := range []string{"-1", "1.5", "many"} {
 		t.Setenv("BORGO_MAX_INFLIGHT", bad)

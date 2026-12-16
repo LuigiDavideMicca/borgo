@@ -139,6 +139,10 @@ function textField<O extends TextOptions>(kind: string, options: O, check?: (s: 
 
 const EMAIL = /^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/;
 
+// the longest text a number field reads: a double has 17 significant digits,
+// and a number input never sends hundreds of them
+const MAX_NUMBER_TEXT = 256;
+
 // The fields a schema is made of. Each reads the entries of its name in the
 // form data the way a browser sends them: a text input's string, a checkbox's
 // "on" or nothing, every checked box of a group, a file input's File.
@@ -164,8 +168,12 @@ export const field = {
       read: (entries, m) => {
         const raw = text(entries)?.trim() ?? "";
         if (raw === "") return optional ? ok(undefined as Optional<O>) : bad(m.required);
-        // what an <input type="number"> sends: no hex, no exponent games, no Infinity
-        if (!/^-?(\d+\.?\d*|\.\d+)$/.test(raw)) return bad(m.notNumber);
+        // what an <input type="number"> sends: no hex, no exponent games, no
+        // Infinity. Never longer than a number is written, and read by a
+        // pattern that has one way to match a run of digits: `\d+\.?\d*`
+        // had many, and a megabyte of digits with a letter at its end took
+        // the render service minutes to refuse
+        if (raw.length > MAX_NUMBER_TEXT || !/^-?(?:\d+(?:\.\d*)?|\.\d+)$/.test(raw)) return bad(m.notNumber);
         const n = Number(raw);
         if (!Number.isFinite(n)) return bad(m.notNumber);
         if (integer && !Number.isSafeInteger(n)) return bad(m.notWhole);

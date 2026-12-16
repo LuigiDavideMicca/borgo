@@ -46,13 +46,27 @@ func newSessionCookie() (*http.Cookie, error) {
 func sessionSecure() (bool, error) {
 	v := os.Getenv("SESSION_SECURE")
 	if v == "" {
-		return false, nil
+		return unsetSessionSecure(), nil
 	}
 	secure, err := strconv.ParseBool(v)
 	if err != nil {
-		return false, fmt.Errorf(`borgo: SESSION_SECURE: invalid value %q (want "1"/"true" or "0"/"false"; unset means not secure)`, v)
+		return false, fmt.Errorf(`borgo: SESSION_SECURE: invalid value %q (want "1"/"true" or "0"/"false"; unset means secure when BORGO_ORIGIN is https, outside borgo dev)`, v)
 	}
 	return secure, nil
+}
+
+// unsetSessionSecure is what SESSION_SECURE means when nobody set it: an
+// app whose declared origin is https is served over https, so its cookies
+// are Secure - before 1.4.2 an operator who forgot the variable issued a
+// session a browser sends back over plain http. Under borgo dev it stays
+// off, where a Secure cookie on http://localhost is one Safari does not
+// keep. util.ts's sessionSecure reads the same rule.
+func unsetSessionSecure() bool {
+	if dev, _ := strconv.ParseBool(os.Getenv("BORGO_DEV")); dev {
+		return false
+	}
+	origin := os.Getenv("BORGO_ORIGIN")
+	return len(origin) > len("https://") && strings.EqualFold(origin[:len("https://")], "https://")
 }
 
 type sessionEnvelope struct {

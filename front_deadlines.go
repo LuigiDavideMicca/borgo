@@ -29,6 +29,20 @@ import (
 // write deadline should measure.
 func progressDeadlines(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// a body holds the connection for as long as its sender likes: each
+		// client address has BORGO_MAX_BODIES_PER_CLIENT of them at once,
+		// with the timeouts or without. The next is refused before a byte of
+		// it is read, and its connection closed rather than drained
+		if r.Body != nil && r.Body != http.NoBody {
+			release, ok := clientBodies.take(r)
+			if !ok {
+				w.Header().Set("Retry-After", "1")
+				w.Header().Set("Connection", "close")
+				http.Error(w, "too many requests with a body are in flight from this address, retry in a moment", http.StatusTooManyRequests)
+				return
+			}
+			defer release()
+		}
 		srv, _ := r.Context().Value(http.ServerContextKey).(*http.Server)
 		if srv == nil || (srv.ReadTimeout <= 0 && srv.WriteTimeout <= 0) {
 			next.ServeHTTP(w, r)
@@ -49,13 +63,25 @@ type progressBody struct {
 	io.ReadCloser
 	rc      *http.ResponseController
 	timeout time.Duration
+	// since is when the body last made minBodyProgress of progress, got
+	// what arrived after it
+	since time.Time
+	got   int
 }
 
-// a Read returns when bytes arrived or the deadline passed, so moving the
-// deadline before each one bounds the silence, not the length
+// a Read returns when bytes arrived or the deadline passed. The deadline is
+// a timeout after the last KiB of progress, so it bounds the silence and the
+// trickle, never the length: an upload that keeps arriving is never cut
 func (b *progressBody) Read(p []byte) (int, error) {
-	b.rc.SetReadDeadline(time.Now().Add(b.timeout))
-	return b.ReadCloser.Read(p)
+	if b.since.IsZero() {
+		b.since = time.Now()
+	}
+	b.rc.SetReadDeadline(b.since.Add(b.timeout))
+	n, err := b.ReadCloser.Read(p)
+	if b.got += n; b.got >= minBodyProgress {
+		b.since, b.got = time.Now(), 0
+	}
+	return n, err
 }
 
 type progressWriter struct {
@@ -102,3 +128,22 @@ func (p *progressWriter) Flush() { p.FlushError() }
 // ResponseController reaches the connection through here: SetReadDeadline,
 // Hijack for a websocket, EnableFullDuplex
 func (p *progressWriter) Unwrap() http.ResponseWriter { return p.ResponseWriter }
+
+// defaultMaxBodiesPerClient is BORGO_MAX_BODIES_PER_CLIENT's default: how
+// many requests with a body one client address has being read or handled at
+// once. A form, an upload, an api call each take one for as long as they
+// last; an office behind one address posts a few at a time. Before 1.4.2
+// nothing counted them, and three thousand bodies trickled from one address
+// held half a site's memory (found in the attack round).
+const defaultMaxBodiesPerClient = 64
+
+var clientBodies = func() *clientCap {
+	n, _ := connCapFromEnv("BORGO_MAX_BODIES_PER_CLIENT", defaultMaxBodiesPerClient)
+	return newClientCap(n)
+}()
+
+// minBodyProgress is the progress that moves a body's read deadline: a
+// KiB. Any byte used to move it, so a body that trickled a byte every few
+// seconds was never cut; now one that sends less than this in a read
+// timeout is cut at it, as one that sends nothing is.
+const minBodyProgress = 1024

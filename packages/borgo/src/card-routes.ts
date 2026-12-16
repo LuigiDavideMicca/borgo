@@ -7,7 +7,7 @@ import type { I18n } from "./i18n";
 import { SET_ORIGIN } from "./metadata-routes";
 import { encodePath } from "./metadata-xml";
 import { patternsIntersect, type CompiledRedirect } from "./redirects";
-import { canonicalPath, matchRoute, splitLayoutData, type Head, type HeadContext, type Route, type RouteParamValues } from "./router";
+import { canonicalPath, matchRoute, trimTrailingSlashes, splitLayoutData, type Head, type HeadContext, type Route, type RouteParamValues } from "./router";
 import type { Sitemap } from "./sitemap";
 
 // layout: the index in route.layouts of the layout whose card it is, null for the page's own
@@ -128,7 +128,8 @@ export function cardRoutes(w: CardWiring): CardRoutes {
     head(route, pathname, head, props, context, params) {
       const entry = cards.get(route);
       if (!entry) return head;
-      const path = canonicalPath(encodePath(pathname)).replace(/(.)\/+$/, "$1");
+      const canonical = canonicalPath(encodePath(pathname));
+      const path = canonical.length > 1 ? canonical[0] + trimTrailingSlashes(canonical.slice(1)) : canonical;
       // a middleware.ts rewrite renders this page at another page's address
       if (matchRoute(path, w.routes as Route[])?.route !== route || w.pathGuard(decoded(path))) return head;
       try {

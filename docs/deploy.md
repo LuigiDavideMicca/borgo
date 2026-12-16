@@ -80,6 +80,18 @@ What stays refused is function-per-request — bundling the server into a FaaS r
 Only the public port needs to be reachable — the Go front answers `/api/*` itself, serves the files, answers `/ws` itself, and forwards the pages to the render service. Compression is built-in — static assets are precompressed to `.gz`/`.br` at build time, dynamic responses are gzipped on the fly — so the proxy should not compress again (no `encode` directive in Caddy, `gzip off` is nginx's default). `borgo deploy init caddy` (or `nginx`) writes these configs into your project — `Caddyfile` and `site.conf` respectively — templated with your app's name and port; an existing file is never overwritten unless you pass `--force`. Caddy gives you TLS in one block, and the rest of it is the policy nginx has to spell out longhand:
 
 ```caddy
+{
+    servers {
+        # caddy has no timeouts of its own: a client that sends its headers
+        # a line every few seconds is kept for as long as it likes. a body is
+        # borgo's to bound, by its progress and by how many one address sends
+        timeouts {
+            read_header 10s
+            idle 2m
+        }
+    }
+}
+
 example.com {
     # local CA, no ACME, no network. delete when the domain above is real.
     tls internal
@@ -593,7 +605,7 @@ These are borgo's own variables. Your application's variables get the same disci
 | `BORGO_TRUSTED_PROXIES` | loopback and the private ranges | CIDRs or addresses whose `X-Forwarded-For` and `X-Forwarded-Proto` are believed. Behind nginx or Caddy, set it to your proxy — a TLS terminator whose `X-Forwarded-Proto` is not trusted has every websocket origin compared against `http`. The default is what makes the recipes on this page work unconfigured, and on a shared private network it lets any peer that can reach the port forge the client address in your logs; `none` trusts nobody |
 | `SESSION_SECRET` | unset | HMAC key for signed-cookie sessions, **32 bytes minimum**. Unset boots anyway, and warns once at the first session use — session routes then fail per request, closed in both directions. Set but shorter than 32 is fatal at startup: `borgo.Serve` refuses to bind |
 | `SESSION_SECRET_PREVIOUS` | unset | the keys that signed before `SESSION_SECRET`, comma separated: a session one of them signed is still read, and none of them signs. A key shorter than 32 bytes is refused at startup, by its position in the list — see [rotating the session key](#rotating-the-session-key) |
-| `SESSION_SECURE` | unset | `1`/`true` adds `Secure` to the session and csrf cookies; `0`/`false` and unset do not. A value that is neither is refused at startup by both halves, rather than read as "not secure" |
+| `SESSION_SECURE` | unset | `1`/`true` adds `Secure` to the session and csrf cookies, and `0`/`false` does not; unset follows `BORGO_ORIGIN` - on when it is https, outside `borgo dev` (1.4.2). A value that is neither is refused at startup by both halves, rather than read as "not secure" |
 | `BORGO_CSRF` | unset | `0` disables both csrf checks (form actions on the render service, unsafe `/api/*` requests on the front), `1` forces them in dev |
 | `BORGO_METRICS` | unset | `1` exposes `/metrics` (Prometheus text) on the public port |
 | `BORGO_METRICS_TOKEN` | unset | set, `/metrics` answers `Authorization: Bearer <token>` and `404`s every other request; unset, it answers a request that reached the port itself and `404`s one that came through a proxy — see [health and metrics](#health-and-metrics). Any value is a token: none is refused |
@@ -645,7 +657,7 @@ These are borgo's own variables. Your application's variables get the same disci
 | `BORGO_CACHE_BYTES` | `67108864` | bytes the page cache keeps in memory. `0` is no limit on the bytes |
 | `BORGO_MAX_CONNECTIONS_PER_CLIENT` | `200` | event streams and websockets one client address holds; the next is answered `429`. `0` is no limit |
 | `BORGO_RENDER_DOWN_EXIT` | never | a duration, `90s`: the front exits when the render service has not answered for that long, for the restart policy to start both again |
-| `BORGO_MAX_INFLIGHT` | no limit | api requests served at once; the next is answered `503` with `Retry-After`. `0` is no limit. A value that is not a whole number is refused at startup: `invalid value "many" (want a whole number of requests; 0 or unset means no limit)` |
+| `BORGO_MAX_INFLIGHT` | 1024 | api requests served at once; the next is answered `503` with `Retry-After`. `0` is no limit. A value that is not a whole number is refused at startup: `invalid value "many" (want a whole number of requests; 0 means no limit, unset is 1024)` |
 | `BORGO_HANDLER_TIMEOUT` | no limit | how long an api handler has before its context is cancelled (duration string; `0` is no limit) |
 | `BORGO_HASH_SLOTS` | `max(1, GOMAXPROCS/2)` | password hashes that may run at once. One costs ~140 ms of cpu, so the cap is what keeps a login flood from starving every other route. A value that is not a positive integer is refused at startup rather than ignored |
 | `NO_COLOR` | unset | disable ANSI colors in logs |

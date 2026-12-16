@@ -165,6 +165,33 @@ func TestSessionSecureAcceptsTheUsualSpellings(t *testing.T) {
 	}
 }
 
+// 1.4.2: an operator who serves the app over https and forgot
+// SESSION_SECURE issued a session cookie a browser sends back over plain
+// http. Unset now follows the origin the app declares, outside dev, where
+// a Secure cookie on http://localhost is one Safari does not keep. A value
+// that is set is the operator's word, either way.
+func TestAnUnsetSessionSecureFollowsTheOrigin(t *testing.T) {
+	for _, c := range []struct {
+		secure, origin, dev string
+		want                bool
+	}{
+		{"", "https://example.com", "", true},
+		{"", "HTTPS://example.com", "", true},
+		{"", "http://example.com", "", false},
+		{"", "", "", false},
+		{"", "https://example.com", "1", false},
+		{"0", "https://example.com", "", false},
+		{"1", "http://example.com", "", true},
+	} {
+		t.Setenv("SESSION_SECURE", c.secure)
+		t.Setenv("BORGO_ORIGIN", c.origin)
+		t.Setenv("BORGO_DEV", c.dev)
+		if got, err := sessionSecure(); got != c.want || err != nil {
+			t.Errorf("SESSION_SECURE=%q BORGO_ORIGIN=%q BORGO_DEV=%q: %v, %v; want %v", c.secure, c.origin, c.dev, got, err, c.want)
+		}
+	}
+}
+
 // like the BORGO_*_TIMEOUT family: a value the package does not understand is
 // a refusal, not a fallback to the insecure default
 func TestSessionSecureRejectsGarbage(t *testing.T) {

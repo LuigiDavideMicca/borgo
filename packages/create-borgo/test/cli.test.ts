@@ -2051,9 +2051,9 @@ describe("installing and starting", () => {
   );
 
   // the floor is a patch release: a go one patch short is refused, and the
-  // parts compare as numbers, so 1.27.10 is not read as older than 1.27.4
+  // parts compare as numbers, so 1.27.10 is not read as older than 1.27.5
   test.if(process.platform !== "win32")("the go check compares to the patch", () => {
-    const tooOld = "older than 1.27.4";
+    const tooOld = "older than 1.27.5";
     const said = (version: string) => {
       const dir = join(cwd, `.go-${version}`);
       mkdirSync(dir, { recursive: true });
@@ -2062,9 +2062,9 @@ describe("installing and starting", () => {
       rmSync(join(cwd, "app"), { recursive: true, force: true });
       return withoutToolchain(["app", "--install", "--no-start"], { PATH: dir }).out;
     };
-    expect(said("1.27.3")).toContain(`go 1.27.3 is ${tooOld}`);
+    expect(said("1.27.4")).toContain(`go 1.27.4 is ${tooOld}`);
     expect(said("1.26.11")).toContain(`go 1.26.11 is ${tooOld}`);
-    for (const fine of ["1.27.4", "1.27.10", "1.28.0", "1.28rc1", "2.0.0"]) {
+    for (const fine of ["1.27.5", "1.27.10", "1.28.0", "1.28rc1", "2.0.0"]) {
       const out = said(fine);
       expect(`${fine}: ${out.includes(tooOld)}`).toBe(`${fine}: false`);
       expect(out).not.toContain("go is not on PATH");
@@ -2089,7 +2089,7 @@ describe("installing and starting", () => {
     const steps = out.slice(out.indexOf("next steps"));
     expect(steps).toContain("cd app");
     expect(steps).toContain("bun install");
-    expect(steps).toMatch(/install go 1\.27\.4\+/);
+    expect(steps).toMatch(/install go 1\.27\.5\+/);
   });
 
   test("--start carries its own install rather than starting on an empty tree", () => {

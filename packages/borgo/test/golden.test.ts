@@ -271,7 +271,7 @@ describe("golden: generated api types", () => {
     );
     writeFileSync(
       join(work, "go.mod"),
-      `module borgogolden\n\ngo 1.27.4\n\nrequire github.com/LuigiDavideMicca/borgo v0.0.0\n\n` +
+      `module borgogolden\n\ngo 1.27.5\n\nrequire github.com/LuigiDavideMicca/borgo v0.0.0\n\n` +
         // what borgo's own go.mod requires of the packages it imports
         `require golang.org/x/image ${readFileSync(join(REPO_ROOT, "go.mod"), "utf8").match(/golang\.org\/x\/image (v\S+)/)![1]} // indirect\n\n` +
         `replace github.com/LuigiDavideMicca/borgo => ${REPO_ROOT.replaceAll("\\", "/")}\n`,

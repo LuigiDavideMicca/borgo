@@ -86,7 +86,11 @@ func BindMultipart[T any](r *http.Request) (T, error) {
 }
 
 // BindMultipartMax is BindMultipart with an explicit body size limit in
-// bytes; limit <= 0 disables the cap.
+// bytes; limit <= 0 disables the cap. With no cap, the file parts of one
+// request are written to the temporary directory for as long as the client
+// keeps sending: on a route anyone can reach, a stranger can fill the disk.
+// Keep it for a route behind a sign-in that trusts its uploaders, and give
+// every other one a number.
 func BindMultipartMax[T any](r *http.Request, limit int64) (T, error) {
 	var v T
 	rv := reflect.ValueOf(&v).Elem()

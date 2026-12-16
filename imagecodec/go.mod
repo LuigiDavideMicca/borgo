@@ -1,6 +1,6 @@
 module github.com/LuigiDavideMicca/borgo/imagecodec
 
-go 1.27.4
+go 1.27.5
 
 // borgo's AVIF and WebP codecs, a module of its own so that what it depends
 // on - the codecs compiled to WebAssembly, and the runtime that runs them - is
@@ -16,8 +16,8 @@ require (
 require (
 	github.com/ebitengine/purego v0.10.1 // indirect
 	github.com/tetratelabs/wazero v1.12.0 // indirect
-	golang.org/x/image v0.48.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/image v0.49.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
 )
 
 // developed beside the borgo it registers with; ignored where the module is

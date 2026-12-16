@@ -17,6 +17,12 @@ concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
+# no job here writes to the repository: checkout, the toolchains, the caches
+# and upload-artifact all work with a token that can only read. A push or a
+# scheduled run would otherwise get whatever the repository's default is
+permissions:
+  contents: read
+
 jobs:
   ci:
     if: github.event_name == 'push' || github.event_name == 'pull_request'
@@ -29,7 +35,7 @@ jobs:
           # nobody keeps: 0.21 shipped after weeks of green on a stable that
           # was two minors past what the module admits
           - column: go-floor
-            go: "1.27.4"
+            go: "1.27.5"
             bun: 1.4.5
           # what users actually install today; go1.27 moving encoding/json
           # under a green tree is why this column and the floor are both here
@@ -437,6 +443,12 @@ jobs:
 
       - name: watchdog tests
         run: go test -race -timeout 20m -count=1 -run '^(TestProcess|TestWaitParentExit|TestKinfo|TestProcStat|TestHelper)' .
+
+      # a mac's disk folds case and gives a path back as it was asked, where
+      # ubuntu's does not fold and windows answers its own spelling: the
+      # guard of a file in public/ is only tested for that here
+      - name: public files on a disk that folds case
+        run: go test -race -count=1 -run '^(TestAGuardedFileIsGuardedUnderEveryNameTheDiskAnswersTo|TestASegmentIsSpelledAsItsDirectoryHoldsIt)$' .
 
   # Windows is a platform borgo claims, and nothing above runs its branches:
   # the parent watchdog that replaces a signal nobody delivers, the console
