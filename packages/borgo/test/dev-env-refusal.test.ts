@@ -10,6 +10,8 @@ setDefaultTimeout(900_000);
 
 const repo = join(import.meta.dir, "..", "..", "..");
 const cli = join(repo, "packages", "borgo", "src", "cli.ts");
+// the version borgo itself requires, so the sums copied below always cover it
+const xImage = /golang\.org\/x\/image (v\S+)/.exec(readFileSync(join(repo, "go.mod"), "utf8"))![1];
 
 // a one-page app beside the example's dependencies: what borgo dev runs is
 // the real go build, the real api and the real render service
@@ -18,7 +20,7 @@ function fixture(): string {
   dirs.push(dir);
   writeFileSync(
     join(dir, "go.mod"),
-    ["module devenv", "", "go 1.27.4", "", "require github.com/LuigiDavideMicca/borgo v0.0.0", "", "require golang.org/x/image v0.48.0 // indirect", "", `replace github.com/LuigiDavideMicca/borgo => ${repo.replaceAll("\\", "/")}`, ""].join("\n"),
+    ["module devenv", "", "go 1.27.4", "", "require github.com/LuigiDavideMicca/borgo v0.0.0", "", `require golang.org/x/image ${xImage} // indirect`, "", `replace github.com/LuigiDavideMicca/borgo => ${repo.replaceAll("\\", "/")}`, ""].join("\n"),
   );
   // the module's own sums: borgo requires golang.org/x/image since 1.4
   writeFileSync(join(dir, "go.sum"), readFileSync(join(repo, "go.sum")));
