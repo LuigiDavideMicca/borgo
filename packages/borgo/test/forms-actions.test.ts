@@ -110,6 +110,25 @@ describe("defineForm", () => {
     }
   });
 
+  // found in the attack round of 1.4.2: the number's pattern could match a run
+  // of digits in many ways, so a long one with a letter at its end took the
+  // render service seconds to refuse - one post, every page waiting
+  test("a number field refuses a megabyte of digits at once, not after seconds", async () => {
+    const n = defineForm({ n: field.number() });
+    for (const raw of ["1".repeat(1 << 20) + "x", "1".repeat(1 << 20), "-" + "9".repeat(80_000) + ".", "." + "5".repeat(80_000) + "e"]) {
+      const start = performance.now();
+      const r = await n.parse(formOf([["n", raw]]));
+      expect(performance.now() - start).toBeLessThan(50);
+      expect(r.ok).toBe(false);
+      expect(r.failure!.errors.n).toBe(DEFAULT_FORM_MESSAGES.notNumber);
+    }
+    for (const [raw, want] of [["12", 12], ["-3.5", -3.5], [".25", 0.25], ["7.", 7], ["0.000001", 0.000001]] as const) {
+      const r = await n.parse(formOf([["n", raw]]));
+      expect(r.ok).toBe(true);
+      expect(r.ok && r.data.n).toBe(want);
+    }
+  });
+
   test("the words can be the site's own", async () => {
     const r = await defineForm({ title: field.text() }).parse(formOf([]), { required: "Obbligatorio." });
     expect(r.failure?.errors.title).toBe("Obbligatorio.");
