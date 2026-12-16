@@ -15,7 +15,7 @@
     "borgo-framework": "^1.4.1",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
-    "satori": "^0.64.3"
+    "satori": "^0.65.0"
   },
   "devDependencies": {
     "@types/bun": "^1.4.5",
