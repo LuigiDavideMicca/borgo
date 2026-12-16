@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/LuigiDavideMicca/borgo"
@@ -36,7 +37,7 @@ func beat() Beat {
 
 //borgo:route GET /api/status
 func GetStatus(w http.ResponseWriter, r *http.Request) {
-	borgo.JSON(w, http.StatusOK, Status{Borgo: borgo.Version, Go: runtime.Version(), Beat: beat()})
+	borgo.JSON(w, http.StatusOK, Status{Borgo: borgo.Version, Go: goMinor(runtime.Version()), Beat: beat()})
 }
 
 // A tab opens the stream once per page; a client opening it more than thirty
@@ -60,4 +61,16 @@ func init() {
 			}
 		}
 	}()
+}
+
+// goMinor is the Go release the site runs, without its patch: "go1.27" for
+// go1.27.5. The page shows which Go borgo is built with; which security
+// release of it is not a stranger's to read.
+func goMinor(v string) string {
+	if first := strings.IndexByte(v, '.'); first >= 0 {
+		if second := strings.IndexByte(v[first+1:], '.'); second >= 0 {
+			return v[:first+1+second]
+		}
+	}
+	return v
 }
