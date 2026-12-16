@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.4.2](https://github.com/LuigiDavideMicca/borgo/compare/v1.4.1...v1.4.2) (2026-12-16)
+
+
+### Bug Fixes
+
+* a number field refuses a long run of digits at once ([ee6c8ee](https://github.com/LuigiDavideMicca/borgo/commit/ee6c8eeaff4338225b1ecbb9b3cf1f79b78a7968))
+* a slow client is cut, and one address holds 64 bodies at once ([d80a82a](https://github.com/LuigiDavideMicca/borgo/commit/d80a82aef98aef5984de17f6c6e6e5b68beb9831))
+* an unset SESSION_SECURE follows an https BORGO_ORIGIN ([1e7f372](https://github.com/LuigiDavideMicca/borgo/commit/1e7f372fca2dcbb90a4a0278abfb71f3c62d1a98))
+* Go 1.27.5 is the floor, and ci reads the repository and nothing more ([aaf65ed](https://github.com/LuigiDavideMicca/borgo/commit/aaf65ed33670cb6188dd4c917161ff0fd4ef0c2e))
+* on a mac a guarded file is served under its one name too ([4370e72](https://github.com/LuigiDavideMicca/borgo/commit/4370e72d6277496db280d883e86d7eebbb47b815))
+* the page copies kept on disk are the owner's alone ([67e9e04](https://github.com/LuigiDavideMicca/borgo/commit/67e9e04bfd9db082738ec1783f492ce717b17dcb))
+* the render service reads slashes and svg comments in linear time ([d4d35b2](https://github.com/LuigiDavideMicca/borgo/commit/d4d35b214a9b6226a0c83b090a251eb760f03a32))
+
 ## [1.4.1](https://github.com/LuigiDavideMicca/borgo/compare/v1.4.0...v1.4.1) (2026-12-10)
 
 
