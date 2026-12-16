@@ -4,7 +4,7 @@ What [security.md](../security.md) and [sites.md](../sites.md) promise, property
 
 How to read it. **Before** is what the suite held when the matrix was drawn; **1.4.1** is what was added for it. A test is named `file::Test`, Go tests in the repository root, bun tests in `packages/borgo/test/`, Playwright in `e2e/`. **Fixed** marks a property that did not hold: the test was written first and failed, and the fix is in the same release. **Unproven** is said where it is true.
 
-Summary: 45 properties in seven groups. Before 1.4.1, 3 were held whole by a test of the door a request comes through, 29 in part - a unit of the mechanism, or one case of many - and 13 by none. After it, 43 are held whole and 2 in part; 16 of them did not hold, each has a test that failed first, and each fix is in 1.4.1.
+Summary: 45 properties in seven groups, and nine more found in the attack round of 1.4.2 (section 8). Before 1.4.1, 3 were held whole by a test of the door a request comes through, 29 in part - a unit of the mechanism, or one case of many - and 13 by none. After it, 43 are held whole and 2 in part; 16 of them did not hold, each has a test that failed first, and each fix is in 1.4.1.
 
 ## 1. Which site a request is for
 
@@ -97,3 +97,23 @@ All new in 1.4.1, each found on a live site.
 | With `BORGO_RENDER_DOWN_EXIT`, a render service that stays down ends the process | `security_render_down_test.go::TestTheFrontLeavesWhenTheRenderServiceStaysDown`, `::TestARenderServiceThatNeverAnsweredIsNotAnOutage` |
 
 Unproven: the figures. These tests hold that each bound exists and is kept; that 64 renders, 64 MiB and 200 connections are the right numbers for a given machine is a measurement, made on replicas of the live sites and not repeated by the suite. A page no route answers is a render each, bounded by the render limit, unless the app's `_404.tsx` exports `revalidate` and says its answer is everybody's: `not_found_cache_test.go` holds that the copy is then one per site and theme, holds no address and no cookie, is never public, and is not kept when the render set a cookie.
+
+## 8. Found in the attack round of 1.4.2
+
+The live 1.4 sites, a replica of them with the server's limits, and borgo's own example were attacked in December 2026: scanners, the doors by hand, fuzzing (19 targets, 307 million inputs), load and slow clients, and two static analysers read against the code. Each property below did not hold, or was held by no test of the door; each test failed first, and each fix is in 1.4.2.
+
+| Property | Test |
+| --- | --- |
+| A number field of a form refuses a megabyte of digits at once (it took 545 seconds of the render service) | **Fixed.** `packages/borgo/test/forms-actions.test.ts`, "a number field refuses a megabyte of digits at once" |
+| A path, and a card's image, are read in time linear in their length (`/\/+$/` and the comment group of `isSvg` were quadratic) | **Fixed.** `packages/borgo/test/regex-time.test.ts` |
+| A body that trickles less than a KiB a read timeout is cut at it, as a silent one is; one that keeps arriving never is | **Fixed.** `front_deadline_test.go::TestABodyThatTricklesIsCut`, with `::TestASlowUploadOutlivesTheReadDeadline` unchanged |
+| One client address holds `BORGO_MAX_BODIES_PER_CLIENT` requests with a body; the next is refused before its body is read; a request with no body is not counted | **Fixed.** `front_deadline_test.go::TestOneClientHoldsOnlySoManyBodies` |
+| Api requests in flight are bounded by default, and a limit does not cost the route label of the counters | **Fixed.** `guard_test.go::TestTheGuardReadsItsEnvironmentAndRefusesWhatItCannot`, `front_chain_test.go::TestThePublicPortHandsAHandlerItsIDItsLabelAndItsCollector` (which failed with the default on) |
+| The page copies kept on disk are the owner's alone, and a directory an earlier release left open is closed | **Fixed.** `isr_test.go::TestTheCopiesKeptOnDiskAreTheOwnersAlone` |
+| An app served over https issues Secure session and csrf cookies without being told, outside dev | **Fixed.** `session_test.go::TestAnUnsetSessionSecureFollowsTheOrigin`, `packages/borgo/test/util.test.ts` (both halves, one rule) |
+| A report to `/_vitals`, an `Accept-Language`, a theme cookie: whatever the bytes, nothing accepted is outside its grammar, and no visitor's string becomes a language or a key | `fuzz_strangers_test.go::FuzzVitalsReport`, `::FuzzNegotiateLanguage`, `::FuzzPageTheme` (were unit tests alone) |
+| The proxy `borgo deploy init` writes cuts a client slow to send its headers | **Fixed.** `packages/borgo/test/deploy.test.ts`, "caddyfile cuts a client slow to send its headers" |
+
+Held, and tested in the round without a change: request smuggling between Caddy and the front, cache poisoning by 23 headers and cache deception, `/_image` (no fetch from anywhere, pixel bombs refused from the header), reflected markup in every page, the per-client limits of 1.4.1 behind a proxy that rewrites `X-Forwarded-For`.
+
+Unproven: that 64 bodies per address and 1024 api requests are the right numbers for a given machine. Measured on a replica of the live sites (half a core, 384 MiB): 3,000 trickling bodies from one address held 183 MiB before 1.4.2.
