@@ -7,7 +7,7 @@ Read [VISION.md](VISION.md) first if you are proposing a feature — it says wha
 | Tool | Version | Why |
 | --- | --- | --- |
 | [Bun](https://bun.sh) | `>= 1.4.5` | Declared in `engines.bun` for both packages. The CLI, the render service, the build and the TypeScript tests all run on it. |
-| [Go](https://go.dev) | `>= 1.27.4` | The floor declared in the `go` directive of every module, raised with the toolchains the suite proves. |
+| [Go](https://go.dev) | `>= 1.27.5` | The floor declared in the `go` directive of every module, raised with the toolchains the suite proves. |
 | [React](https://react.dev) | `>= 19.3.0` | The peer range of `borgo-framework`; the workspace installs it. |
 | Git | any recent | — |
 

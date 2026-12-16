@@ -1,6 +1,6 @@
 module github.com/LuigiDavideMicca/borgo/imagecodec
 
-go 1.27.4
+go 1.27.5
 
 // borgo's AVIF and WebP codecs, a module of its own so that what it depends
 // on - the codecs compiled to WebAssembly, and the runtime that runs them - is

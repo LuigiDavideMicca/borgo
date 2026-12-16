@@ -837,7 +837,7 @@ ${included}`);
 // what the templates' go.mod actually asks for, to the patch: a floor below it
 // let an older go pass this check green and then fail hard at `go mod tidy` -
 // the check exists to say it FIRST
-const GO_MIN = [1, 27, 4] as const;
+const GO_MIN = [1, 27, 5] as const;
 const goCheck = (): { ok: true; version: string } | { ok: false; reason: string } => {
   let probe;
   try {

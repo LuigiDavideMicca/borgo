@@ -28,7 +28,7 @@ describe("borgo migrate", () => {
   test("the app's binary is run with migrate and the arguments, and its exit code is borgo's", async () => {
     const dir = mkdtempSync(join(tmpdir(), "borgo-migrate-"));
     dirs.push(dir);
-    writeFileSync(join(dir, "go.mod"), "module m\n\ngo 1.27.4\n");
+    writeFileSync(join(dir, "go.mod"), "module m\n\ngo 1.27.5\n");
     writeFileSync(
       join(dir, "main.go"),
       'package main\n\nimport (\n\t"os"\n\t"strings"\n)\n\nfunc main() {\n\tos.WriteFile("args.txt", []byte(strings.Join(os.Args[1:], " ")), 0o644)\n\tos.Exit(3)\n}\n',

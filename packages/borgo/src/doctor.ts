@@ -229,7 +229,7 @@ export function versionAtLeast(version: string, min: string): boolean {
 // the floors are the versions the ci floor column runs, not a hope: engines.bun
 // and the go directive of every module say the same numbers
 const MIN_BUN = "1.4.5";
-const MIN_GO = "1.27.4";
+const MIN_GO = "1.27.5";
 // the peer range of react and react-dom in borgo-framework's package.json
 const MIN_REACT = "19.3.0";
 // enough for node_modules, a go build cache and the emitted bundle

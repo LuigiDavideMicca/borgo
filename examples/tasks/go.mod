@@ -1,6 +1,6 @@
 module tasks
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/LuigiDavideMicca/borgo v1.4.1 // x-release-please-version

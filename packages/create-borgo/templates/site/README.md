@@ -7,7 +7,7 @@ This is the `site` template: a home page, an about page and a blog whose words l
 ## Prerequisites
 
 - [Bun](https://bun.sh) >= 1.4.5
-- [Go](https://go.dev) >= 1.27.4
+- [Go](https://go.dev) >= 1.27.5
 
 ## Setup
 

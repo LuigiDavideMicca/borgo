@@ -587,7 +587,7 @@ describe("the exit code contract", () => {
     const results = await runChecks(
       fakeEnv({
         which: (cmd) => (cmd === "node" || cmd === "docker" ? null : "/usr/bin/tool"),
-        exec: (cmd) => ({ code: 0, out: cmd[0] === "go" ? "go version go1.27.4 linux/amd64" : "1.4.5" }),
+        exec: (cmd) => ({ code: 0, out: cmd[0] === "go" ? "go version go1.27.5 linux/amd64" : "1.4.5" }),
       }),
     );
     const notes = results.filter((r) => !r.ok && r.info);
@@ -599,7 +599,7 @@ describe("the exit code contract", () => {
     const results = await runChecks(
       fakeEnv({
         which: (cmd) => (cmd === "docker" ? null : cmd === "bun" ? null : "/usr/bin/tool"),
-        exec: () => ({ code: 0, out: "go version go1.27.4 linux/amd64" }),
+        exec: () => ({ code: 0, out: "go version go1.27.5 linux/amd64" }),
       }),
     );
     expect(results.filter(isFailure).map((r) => r.name)).toEqual(["bun"]);
@@ -634,17 +634,17 @@ describe("checkGo", () => {
     );
     expect(r.ok).toBe(false);
     expect(r.detail).toContain("go1.27.3");
-    expect(r.detail).toContain("1.27.4");
+    expect(r.detail).toContain("1.27.5");
   });
 
   test("one patch short of the floor", () => {
-    const r = checkGo(fakeEnv({ exec: () => ({ code: 0, out: "go version go1.27.3 windows/amd64" }) }));
+    const r = checkGo(fakeEnv({ exec: () => ({ code: 0, out: "go version go1.27.4 windows/amd64" }) }));
     expect(r.ok).toBe(false);
-    expect(r.detail).toContain("1.27.4");
+    expect(r.detail).toContain("1.27.5");
   });
 
   test("recent enough", () => {
-    for (const v of ["1.27.4", "1.27.10", "1.28.0"]) {
+    for (const v of ["1.27.5", "1.27.10", "1.28.0"]) {
       const r = checkGo(fakeEnv({ exec: () => ({ code: 0, out: `go version go${v} windows/amd64` }) }));
       expect(`${v}: ${r.ok}`).toBe(`${v}: true`);
       expect(r.detail).toContain(`go${v}`);
