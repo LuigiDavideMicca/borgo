@@ -495,7 +495,7 @@ export function canonicalPath(pathname: string): string {
   // "manual" forever (measured). collapsed here with the percent aliases,
   // one door for the whole alias family
   out = out.replace(/\/{2,}/g, "/");
-  if (out.length > 1 && out.endsWith("/")) out = out.replace(/\/+$/, "");
+  if (out.length > 1 && out.endsWith("/")) out = trimTrailingSlashes(out);
   return out;
 }
 
@@ -571,8 +571,17 @@ export function compareRoutes(a: string, b: string): number {
   return dynamic(a) - dynamic(b) || a.localeCompare(b);
 }
 
+// the slashes at the end of a path, gone. Read from the end, once: the
+// pattern /\/+$/ tried every run of slashes from each of its starts, which
+// a path of a hundred thousand slashes and a letter made seconds of work
+export const trimTrailingSlashes = (s: string): string => {
+  let end = s.length;
+  while (end > 0 && s.charCodeAt(end - 1) === 47) end--;
+  return end === s.length ? s : s.slice(0, end);
+};
+
 export function matchRoute<R extends { pattern: string; fixed?: Record<string, string> }>(pathname: string, routes: R[]) {
-  const path = pathname.replace(/\/+$/, "") || "/";
+  const path = trimTrailingSlashes(pathname) || "/";
   for (const route of routes) {
     const params = matchPattern(route.pattern, path);
     if (params) return { route, params: route.fixed ? { ...route.fixed, ...params } : params };

@@ -66,9 +66,12 @@ export function imageDimensions(bytes: Uint8Array): { type: "image/png" | "image
   return null;
 }
 
-const isSvg = (bytes: Uint8Array) => {
+export const isSvg = (bytes: Uint8Array) => {
   const head = new TextDecoder().decode(bytes.subarray(0, 1024)).replace(/^﻿/, "").trimStart();
-  return /^(<\?xml[^>]*>\s*)?(<!--[\s\S]*?-->\s*)*(<!DOCTYPE svg[^>]*>\s*)?<svg[\s>]/i.test(head);
+  // a comment is read as "<!--", then what is not "-->", then "-->": one way
+  // to match each, where [\s\S]*? let a run of empty comments be split a
+  // thousand ways and a kilobyte took a second
+  return /^(<\?xml[^>]*>\s*)?(<!--(?:[^-]|-(?!->))*-->\s*)*(<!DOCTYPE svg[^>]*>\s*)?<svg[\s>]/i.test(head);
 };
 
 function charge(budget: Budget, bytes: number, pixels: number, what: string) {

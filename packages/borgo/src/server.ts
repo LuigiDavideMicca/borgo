@@ -55,7 +55,7 @@ import { THEME_PATH, themeFromCookie, type ThemeSettings } from "./theme";
 import { answerThemePost } from "./theme-server";
 import { overlayHtml } from "./overlay";
 import { answerForDoor, decidePage, resolvePageMiddleware } from "./page-middleware";
-import { NOT_FOUND_HEADER, canonicalPath, makeRouteBoundary, matchRoute, safeDecode, splitLayoutData, type Head, type Route, type RouteParamValues } from "./router";
+import { NOT_FOUND_HEADER, canonicalPath, makeRouteBoundary, matchRoute, safeDecode, trimTrailingSlashes, splitLayoutData, type Head, type Route, type RouteParamValues } from "./router";
 import {
   answerNotFound,
   csrfRejects,
@@ -459,7 +459,7 @@ export async function serve({
   // a declared origin is the app's word and wins: said, so a host who set
   // BORGO_ORIGIN is not left wondering why it changed nothing
   const declared = [["i18n.ts", i18n?.origin], ["sitemap.ts", sitemap?.origin], ["feeds.ts", feeds?.origin], ["llms.ts", llms?.origin]].filter(
-    (pair): pair is [string, string] => !!pair[1] && pair[1].replace(/\/+$/, "") !== origin,
+    (pair): pair is [string, string] => !!pair[1] && trimTrailingSlashes(pair[1]) !== origin,
   );
   if (origin && declared.length) {
     console.error(`  ${c.yellow("!")} ${ORIGIN_ENV} is ${origin}, and ${declared.map(([file, o]) => `${file} declares ${o}`).join(", ")} ${g.dot} a declared origin wins where it is given`);
@@ -470,7 +470,7 @@ export async function serve({
     const named = new Map<string, string>();
     if (origin) named.set(origin, ORIGIN_ENV);
     for (const [file, o] of [["i18n.ts", i18n?.origin], ["sitemap.ts", sitemap?.origin], ["feeds.ts", feeds?.origin], ["llms.ts", llms?.origin]] as const) {
-      const bare = o?.replace(/\/+$/, "");
+      const bare = o === undefined ? undefined : trimTrailingSlashes(o);
       if (bare && !named.has(bare)) named.set(bare, file);
     }
     for (const [o, where] of named) {
