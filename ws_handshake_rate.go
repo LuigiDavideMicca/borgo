@@ -55,12 +55,15 @@ func newWsHandshakeRateFromEnv() *wsHandshakeRate {
 }
 
 // handshakeCap is a count read from the environment as an int: a value past
-// what an int holds on this platform (a 32-bit build) is as good as no limit,
-// so it is held at the largest int rather than wrapped round to a small or
-// negative one.
+// what an int holds on every platform (a 32-bit build's) is as good as no
+// limit, so it is held at the largest such int rather than wrapped round to a
+// small or negative one.
 func handshakeCap(n int64) int {
-	if n > int64(math.MaxInt) {
-		return math.MaxInt
+	if n < 0 {
+		return 0
+	}
+	if n > math.MaxInt32 {
+		return math.MaxInt32
 	}
 	return int(n)
 }
