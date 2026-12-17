@@ -44,6 +44,10 @@ type idp struct {
 	clientID  string
 	secret    string
 	refuseAll string
+	// the refresh token the token endpoint takes, and whether discovery
+	// says back-channel logout is spoken
+	refresh     string
+	backchannel bool
 }
 
 type authorized struct {
@@ -111,6 +115,10 @@ func newIdP(t *testing.T) (*idp, *Provider) {
 		if f.methods != nil {
 			doc["token_endpoint_auth_methods_supported"] = f.methods
 		}
+		if f.backchannel {
+			doc["backchannel_logout_supported"] = true
+			doc["backchannel_logout_session_supported"] = true
+		}
 		json.NewEncoder(w).Encode(doc)
 	})
 	mux.HandleFunc("/keys", func(w http.ResponseWriter, r *http.Request) {
@@ -158,6 +166,15 @@ func newIdP(t *testing.T) (*idp, *Provider) {
 		} else {
 			id, secret = r.PostForm.Get("client_id"), r.PostForm.Get("client_secret")
 		}
+		if r.PostForm.Get("grant_type") == "refresh_token" {
+			if id != f.clientID || (f.secret != "" && secret != f.secret) || f.refresh == "" || r.PostForm.Get("refresh_token") != f.refresh {
+				w.WriteHeader(http.StatusBadRequest)
+				w.Write([]byte(`{"error":"invalid_grant","error_description":"Session not active"}`))
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]any{"access_token": "access-2", "token_type": "Bearer", "expires_in": "300"})
+			return
+		}
 		a, ok := f.codes[r.PostForm.Get("code")]
 		// a code is good once
 		delete(f.codes, r.PostForm.Get("code"))
@@ -167,7 +184,7 @@ func newIdP(t *testing.T) (*idp, *Provider) {
 			return
 		}
 		f.claims["nonce"] = a.nonce
-		json.NewEncoder(w).Encode(map[string]string{"id_token": f.tokenLocked(), "access_token": "x", "token_type": "Bearer"})
+		json.NewEncoder(w).Encode(map[string]any{"id_token": f.tokenLocked(), "access_token": "x", "token_type": "Bearer", "refresh_token": "refresh-1", "expires_in": 3600})
 	})
 	mux.HandleFunc("/logout", func(w http.ResponseWriter, r *http.Request) {
 		to := r.URL.Query().Get("post_logout_redirect_uri")
@@ -196,4 +213,14 @@ func (f *idp) rotate(t *testing.T, kid string) {
 	f.rsa, f.kid = key, kid
 	f.header["kid"] = kid
 	f.mu.Unlock()
+}
+
+// signWith signs any header and claims with the provider's current key
+func (f *idp) signWith(header, claims map[string]any) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	h, c := f.header, f.claims
+	f.header, f.claims = header, claims
+	defer func() { f.header, f.claims = h, c }()
+	return f.tokenLocked()
 }
