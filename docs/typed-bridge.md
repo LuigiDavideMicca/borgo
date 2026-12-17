@@ -532,7 +532,36 @@ It is the page's own request: it crosses the proxy, with the session cookie the 
 
 On the server the imported `api` throws, naming the one to use: in a loader or an action, the `api` the context carries, which reaches Go without crossing the proxy.
 
-## Generated files and CI
+## What each route reads and answers: api-routes.json
+
+Since 1.4.3 borgogen also writes `.borgo/api-routes.json`: one record per route, for whatever an app builds from its routes - an OpenAPI document, a list for an admin page, a client's query string - without reading the Go itself. Beside the method, the path, the handler's name, its doc comment and the two types of `api-types.d.ts`, each record says what the walk that finds `Bind` and `JSON` sees on its way:
+
+```json
+{
+  "version": 1,
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/messages",
+      "pattern": "GET /api/messages",
+      "handler": "history",
+      "doc": "history lists the messages before a point.",
+      "response": "Array<Message> | null",
+      "query": ["before", "limit"],
+      "status": [200],
+      "session": "required",
+      "auth": ["session"]
+    }
+  ]
+}
+```
+
+- **`query`**: the constant names the handler reads from the request's query - `r.URL.Query().Get("before")`, `.Has`, a `q := r.URL.Query()` read later as `q.Get("x")` or `q["x"]`, and `r.FormValue("x")` on a `GET`, `HEAD`, `DELETE` or `OPTIONS` route, where a form value is the query's. A helper that reads a name it is handed - `pageSize(r, "limit")` - is read with the name each call hands it, in the api package and in the module's other packages as far as the walk goes for types.
+- **`status`**: every constant status under 400 the route answers with when it does what was asked - `borgo.JSON`, `borgo.WriteJSON`, `w.WriteHeader`, `http.Redirect`, and borgo's own handlers (`LoginHandler` 200, `RegisterHandler` and `Signup` 201, `LogoutHandler` 204) - and `200` for an answer Go writes without naming one: `w.Write`, a `json.Encoder` on the writer, `io.Copy`, `fmt.Fprint`, a template executed into it, `http.ServeContent` or `ServeFile`, `Uploads.Serve`, `borgo.SSE`. A status a helper is handed as a constant - `answer(w, http.StatusCreated, v)` - is read at the call; one that is not constant is left out, so an empty list is a route whose status the code does not say.
+- **`session`**: `required` when the route is wrapped in `borgo.Authed`, or reads `borgo.GetSession` and returns when its `ok` is false - `if !ok { ...; return }`, `!ok || !me.Admin` too, in the handler or in a helper it calls; `optional` when it reads one and goes on without; `none` when it never reads one. A session your `api/middleware.go` refuses without is not seen: that file decides by paths borgogen does not evaluate.
+- **`auth`**: how a caller is known - `session` for borgo's session (the `borgo_session` cookie, or what the middleware set with `WithSession`), and `authorization` for a route that reads the `Authorization` header itself.
+
+The file is a record of the code, not a promise the code is checked against: what it cannot see is left out rather than guessed, as with the types. `version` changes when a field changes meaning; new fields may be added. It is under `.borgo/` with the rest and gitignored by the templates; `bun run build` and `borgo dev` write it.
 
 Both generated files are committed to your repository, so a fresh clone typechecks before anyone runs `dev`. Keep them in sync the way this repo does: run the generator in CI and fail if the output differs from what is checked in.
 
