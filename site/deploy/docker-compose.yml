@@ -41,8 +41,9 @@ services:
       BORGO_ORIGIN: https://borgo.luigimicca.com
       # the caddy in front, as the "sites" network addresses it: its
       # X-Forwarded-For is believed, so the per-client limits (borgo.Limit on
-      # /api/greet and /api/pulse, the 200 streams of one client) count each
-      # visitor, not caddy. The network holds caddy, the sites and umami only
+      # /api/greet and /api/pulse, the 1000 streams of one client) count each
+      # visitor, not caddy. Since 1.5.0 no proxy is believed unless named
+      # here. The network holds caddy, the sites and umami only
       BORGO_TRUSTED_PROXIES: 172.19.0.0/16
       # the strip under the hero is one event stream per open tab: 500 at
       # once is far more than the site has readers, and a bound on memory
