@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
+import { unmaskCsrfToken } from "../src/csrf-mask";
 import { createContext, createElement, Suspense, use, useContext, type ReactNode } from "react";
 import { renderToReadableStream } from "react-dom/server";
 import { gunzipSync } from "node:zlib";
@@ -113,7 +114,10 @@ describe("a complete document is one body", () => {
           expect(headersOf(whole)).toEqual(headersOf(streamed));
           const wire = Buffer.from(await whole.clone().arrayBuffer());
           expect(Number(whole.headers.get("Content-Length"))).toBe(wire.byteLength);
-          expect(await decoded(whole)).toBe(await decoded(streamed));
+          // the csrf field is masked afresh in every response (BREACH): the
+          // two bodies are the same document with a different pad
+          const unpadded = async (res: Response) => (await decoded(res)).replace(/value="m[0-9a-f]+"/g, 'value="masked"');
+          expect(await unpadded(whole)).toBe(await unpadded(streamed));
         });
       }
     }
@@ -154,6 +158,23 @@ describe("a complete document is one body", () => {
     const streamed = await renderPage(request(), route(), {}, 200, options(tree, true));
     expect(whole.headers.getSetCookie()).toEqual(streamed.headers.getSetCookie());
     expect(whole.headers.getSetCookie().join()).toContain("borgo_csrf=");
+  });
+
+  // BREACH: the field holds the token masked, a different string in every
+  // response, and never the token itself
+  test("the field is the cookie's token masked afresh, never the token", async () => {
+    const tree = pages["a page with a csrf field and an island"];
+    const held = "deadbeefcafe4444aaaa000011112222";
+    const field = async () => {
+      const body = await (await renderPage(request(undefined, `borgo_csrf=${held}`), route(), {}, 200, options(tree, false))).text();
+      expect(body).not.toContain(held);
+      return /name="__borgo_csrf" value="([^"]*)"/.exec(body)?.[1] ?? "";
+    };
+    const a = await field();
+    const b = await field();
+    expect(a).not.toBe(b);
+    expect(unmaskCsrfToken(a)).toBe(held);
+    expect(unmaskCsrfToken(b)).toBe(held);
   });
 });
 
