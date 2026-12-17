@@ -201,6 +201,24 @@ type Auth[U any] struct {
 	// also a LimitForgiver counts failures only; one that is not counts
 	// every sign-in.
 	LimitStore LimitStore
+	// OnLogout ends the session on the server, for an app that keeps its
+	// sessions there: LogoutHandler calls it with the session the request
+	// carries - signature and expiry verified, whatever CheckSession says of
+	// it - before the cookie is cleared, and only when there is one.
+	// Optional.
+	//
+	// A borgo session is a signed cookie and nothing else: the server keeps
+	// no copy, so clearing the cookie ends it in this browser only. A copy
+	// taken before - a stolen cookie, a browser left signed in elsewhere -
+	// verifies until MaxAge runs out. To end it everywhere the app keeps
+	// what it needs to refuse it - a session id in the principal and a table
+	// of revoked ids, or a cutoff per user compared with IssuedAt - writes
+	// it here, and refuses it in CheckSession.
+	//
+	// An error, or a panic, is logged and answered 503 with Retry-After: 1,
+	// and the cookie is kept: a sign-out that did not reach the store has not
+	// happened, and the browser that asked can ask again.
+	OnLogout func(r *http.Request, s SessionInfo) error
 
 	dummyOnce sync.Once
 	dummy     string
@@ -422,11 +440,36 @@ func (a *Auth[U]) LoginHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, principal)
 }
 
-// LogoutHandler clears the session cookie.
+// LogoutHandler ends the session: OnLogout, when the app keeps its sessions
+// on the server, and then the cookie, answering 204.
 func (a *Auth[U]) LogoutHandler(w http.ResponseWriter, r *http.Request) {
+	if a.OnLogout != nil {
+		// the session as signed, not as CheckSession judges it: one the app
+		// revoked already is the app's to see again, and harmless to revoke
+		// twice. The middleware's SessionAs is not a cookie and is not ended
+		// here
+		if envelope, ok := verifiedEnvelope(r); ok {
+			if err := a.revoke(r, SessionInfo{IssuedAt: time.UnixMilli(envelope.Iat), Data: envelope.Data}); err != nil {
+				log.Printf("borgo: Auth.OnLogout: %v - the session stays, and the sign-out is answered 503", err)
+				w.Header().Set("Retry-After", "1")
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "sign-out did not complete, try again"})
+				return
+			}
+		}
+	}
 	a.event(r, AuthLogout, "")
 	ClearSession(w)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// revoke runs OnLogout, a panic read as the error it is
+func (a *Auth[U]) revoke(r *http.Request, s SessionInfo) (err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			err = fmt.Errorf("panicked: %v", v)
+		}
+	}()
+	return a.OnLogout(r, s)
 }
 
 // RegisterHandler hashes the posted password, creates the user through
