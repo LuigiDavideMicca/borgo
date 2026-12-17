@@ -126,7 +126,7 @@ func (u *Uploads) Receive(w http.ResponseWriter, r *http.Request) (*Received, er
 				part.Close()
 				return fail(fmt.Errorf("%w: more than %d files", errTooManyParts, receiveMaxFiles))
 			}
-			stored, err := u.save(r.Context(), part, filename, -1, perFile)
+			stored, err := u.save(r.Context(), part, "", filename, -1, perFile)
 			part.Close()
 			if err != nil {
 				return fail(err)

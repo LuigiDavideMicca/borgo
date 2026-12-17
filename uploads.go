@@ -46,12 +46,24 @@ type Uploads struct {
 	// MaxSize is the most bytes one file may have, for Receive; 0 is as many
 	// as the body may carry, which BORGO_MAX_BODY bounds.
 	MaxSize int64
+	// Prefix is the folder of the store - or of Dir - the files are kept in:
+	// "avatars/" keeps faces apart from attachments in one bucket, each kind
+	// of file with an Uploads of its own. Lower-case letters, digits, dots,
+	// dashes and underscores, in segments joined by slashes; the slash at
+	// its end may be left out. Stored.Key never carries it, so a key stays a
+	// key wherever the folder moves. Empty is the top of the store, as it
+	// always was.
+	Prefix string
 }
 
 // Stored is what Save learned and Serve needs: keep it beside whatever the
 // app knows about the file.
 type Stored struct {
-	// Key names the file in Dir: 32 hex characters, never the client's name.
+	// Key names the file in Dir, or in Store, below Prefix: 32 hex
+	// characters, never the client's name. A copy the app made of a file -
+	// a smaller picture, a page of a document - may be kept under the key
+	// of the file and a suffix of its own, "<key>.640", by SaveAs; Serve,
+	// ServePreview, SignedURL and Remove take those keys too.
 	Key string `json:"key"`
 	// Name is the client's file name with any path and control characters
 	// removed: shown back to people, never used as a path.
@@ -83,12 +95,19 @@ var previewTypes = []string{"application/pdf"}
 // Save writes the file under a random key. A write that fails leaves nothing
 // behind.
 func (u *Uploads) Save(f File) (Stored, error) {
+	return u.SaveContext(context.Background(), f)
+}
+
+// SaveContext is Save with the request's context: a client that leaves
+// in the middle of an upload ends the write to a bucket with it, and
+// nothing is left behind.
+func (u *Uploads) SaveContext(ctx context.Context, f File) (Stored, error) {
 	src, err := f.Open()
 	if err != nil {
 		return Stored{}, err
 	}
 	defer src.Close()
-	return u.save(context.Background(), src, f.Name, f.Size, -1)
+	return u.save(ctx, src, "", f.Name, f.Size, -1)
 }
 
 // SaveReader is Save for bytes that did not arrive in a form: a file the
@@ -100,15 +119,45 @@ func (u *Uploads) Save(f File) (Stored, error) {
 // nothing - a response body can go on for as long as the other side likes.
 // One byte more is ErrUploadTooLarge.
 func (u *Uploads) SaveReader(name string, r io.Reader, maxBytes int64) (Stored, error) {
+	return u.SaveReaderContext(context.Background(), name, r, maxBytes)
+}
+
+// SaveReaderContext is SaveReader with a context, which ends the write to
+// a bucket when it ends.
+func (u *Uploads) SaveReaderContext(ctx context.Context, name string, r io.Reader, maxBytes int64) (Stored, error) {
 	if r == nil {
 		return Stored{}, ErrNoUpload
 	}
-	return u.save(context.Background(), r, name, -1, max(maxBytes, 0))
+	return u.save(ctx, r, "", name, -1, max(maxBytes, 0))
+}
+
+// SaveAs is SaveReaderContext under a key the app chose: a copy of a file
+// it already keeps, named by that file's key and a suffix of the app's own
+// - "<key>.640" for a smaller picture, "<key>.p1" for a page - so that the
+// copy is found from the file, and goes where the file goes. The suffix is
+// a dot and 1 to 16 lower-case letters, digits, dashes and underscores; a
+// key of 32 hex characters alone is taken too. A key SaveAs wrote before
+// is written again, whole or not at all. The same sniffing and Types as
+// Save, the same headers from Serve.
+func (u *Uploads) SaveAs(ctx context.Context, key, name string, r io.Reader, maxBytes int64) (Stored, error) {
+	if !validUploadKey(key) {
+		return Stored{}, fmt.Errorf("borgo.Uploads: %q is not a key Save made, with or without a suffix", key)
+	}
+	if r == nil {
+		return Stored{}, ErrNoUpload
+	}
+	return u.save(ctx, r, key, name, -1, max(maxBytes, 0))
 }
 
 // save stores what src holds: size bytes, or -1 when not known; at most max
-// bytes, or any number when max is negative
-func (u *Uploads) save(ctx context.Context, src io.Reader, name string, size, max int64) (Stored, error) {
+// bytes, or any number when max is negative. key is the one to keep it
+// under, written again if it is there; "" is a new random one, never
+// written over
+func (u *Uploads) save(ctx context.Context, src io.Reader, key, name string, size, max int64) (Stored, error) {
+	prefix, err := u.prefix()
+	if err != nil {
+		return Stored{}, err
+	}
 	head := make([]byte, 512)
 	n, err := io.ReadFull(src, head)
 	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
@@ -126,41 +175,80 @@ func (u *Uploads) save(ctx context.Context, src io.Reader, name string, size, ma
 		return Stored{}, fmt.Errorf("%w: more than %d bytes", ErrUploadTooLarge, max)
 	}
 	if u.Store != nil {
-		return u.saveInStore(ctx, src, head[:n], name, kind, size, max)
+		return u.saveInStore(ctx, u.Store, prefix, src, head[:n], key, name, kind, size, max)
+	}
+	if key != "" {
+		// a key of the app's: written again whole, which the directory store
+		// does by a part renamed over the old file
+		return u.saveInStore(ctx, storage.Disk{Dir: u.dir(prefix)}, "", src, head[:n], key, name, kind, size, max)
 	}
 	if max >= 0 {
 		// one past the limit, so "exactly max" and "more than max" are told apart
 		src = io.LimitReader(src, max+1-int64(n))
 	}
-	stored, err := u.saveOnDisk(head[:n], src, name, kind)
+	stored, err := u.saveOnDisk(u.dir(prefix), head[:n], src, name, kind)
 	if err != nil {
 		return Stored{}, err
 	}
 	if max >= 0 && stored.Size > max {
-		os.Remove(filepath.Join(u.Dir, stored.Key))
+		os.Remove(filepath.Join(u.dir(prefix), stored.Key))
 		return Stored{}, fmt.Errorf("%w: more than %d bytes", ErrUploadTooLarge, max)
 	}
 	return stored, nil
 }
 
+// prefix is Prefix as the store's keys begin with it: "" or segments
+// ending in a slash
+func (u *Uploads) prefix() (string, error) {
+	p := strings.TrimSuffix(u.Prefix, "/")
+	if p == "" {
+		return "", nil
+	}
+	if len(p) > 200 {
+		return "", fmt.Errorf("borgo.Uploads: Prefix %q is longer than 200", u.Prefix)
+	}
+	for _, seg := range strings.Split(p, "/") {
+		ok := seg != "" && seg[0] != '.' && seg[len(seg)-1] != '.'
+		for i := 0; ok && i < len(seg); i++ {
+			c := seg[i]
+			ok = 'a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '.' || c == '-' || c == '_'
+		}
+		if !ok {
+			return "", fmt.Errorf("borgo.Uploads: Prefix %q is not a folder: lower-case letters, digits, dots, dashes and underscores, in segments joined by slashes", u.Prefix)
+		}
+	}
+	return p + "/", nil
+}
+
+// dir is the directory the files are in when there is no Store
+func (u *Uploads) dir(prefix string) string {
+	if prefix == "" {
+		return u.Dir
+	}
+	return filepath.Join(u.Dir, filepath.FromSlash(prefix))
+}
+
 // saveInStore puts the bytes in the Store: a file that can be read again from
 // its start is handed over as it is, so a bucket hashes it where it lies;
 // anything else goes over as the bytes already read and the rest
-func (u *Uploads) saveInStore(ctx context.Context, src io.Reader, head []byte, name, kind string, size, max int64) (Stored, error) {
+func (u *Uploads) saveInStore(ctx context.Context, store storage.Store, prefix string, src io.Reader, head []byte, key, name, kind string, size, max int64) (Stored, error) {
 	body := io.MultiReader(bytes.NewReader(head), src)
 	if rs, ok := src.(io.ReadSeeker); ok && size >= 0 {
 		if _, err := rs.Seek(0, io.SeekStart); err == nil {
 			body = rs
 		}
 	}
-	stored := Stored{Key: newUploadKey(), Name: cleanUploadName(name), Type: kind}
+	if key == "" {
+		key = newUploadKey()
+	}
+	stored := Stored{Key: key, Name: cleanUploadName(name), Type: kind}
 	// the store's Max of 0 is no limit; a limit of 0 was refused above for
 	// any byte, so only an empty body comes here with it
 	limit := max
 	if limit < 0 {
 		limit = 0
 	}
-	info, err := u.Store.Put(ctx, stored.Key, body, size, storage.PutOptions{ContentType: kind, Max: limit})
+	info, err := store.Put(ctx, prefix+stored.Key, body, size, storage.PutOptions{ContentType: kind, Max: limit})
 	if errors.Is(err, storage.ErrTooLarge) {
 		return Stored{}, fmt.Errorf("%w: more than %d bytes", ErrUploadTooLarge, max)
 	}
@@ -171,15 +259,15 @@ func (u *Uploads) saveInStore(ctx context.Context, src io.Reader, head []byte, n
 	return stored, nil
 }
 
-func (u *Uploads) saveOnDisk(head []byte, src io.Reader, name, kind string) (Stored, error) {
-	if err := os.MkdirAll(u.Dir, 0o700); err != nil {
-		return Stored{}, dirError(u.Dir, err)
+func (u *Uploads) saveOnDisk(dir string, head []byte, src io.Reader, name, kind string) (Stored, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return Stored{}, dirError(dir, err)
 	}
 	stored := Stored{Key: newUploadKey(), Name: cleanUploadName(name), Type: kind}
-	path := filepath.Join(u.Dir, stored.Key)
+	path := filepath.Join(dir, stored.Key)
 	dst, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
-		return Stored{}, dirError(u.Dir, err)
+		return Stored{}, dirError(dir, err)
 	}
 	written, err := dst.Write(head)
 	if err == nil {
@@ -223,12 +311,18 @@ func (u *Uploads) serve(w http.ResponseWriter, r *http.Request, s Stored, previe
 		http.NotFound(w, r)
 		return
 	}
+	prefix, err := u.prefix()
+	if err != nil {
+		log.Print(err)
+		http.Error(w, "the file store is not configured", http.StatusInternalServerError)
+		return
+	}
 	var (
 		content io.ReadSeeker
 		modTime time.Time
 	)
 	if u.Store != nil {
-		obj, err := u.Store.Open(r.Context(), s.Key)
+		obj, err := u.Store.Open(r.Context(), prefix+s.Key)
 		if errors.Is(err, storage.ErrNotFound) {
 			http.NotFound(w, r)
 			return
@@ -243,7 +337,7 @@ func (u *Uploads) serve(w http.ResponseWriter, r *http.Request, s Stored, previe
 	} else {
 		// only a file Save could have written: a link in Dir pointing out of it
 		// is not one
-		path := filepath.Join(u.Dir, s.Key)
+		path := filepath.Join(u.dir(prefix), s.Key)
 		link, err := os.Lstat(path)
 		if err != nil || !link.Mode().IsRegular() {
 			http.NotFound(w, r)
@@ -304,6 +398,10 @@ func (u *Uploads) SignedURL(ctx context.Context, s Stored, ttl time.Duration) (s
 	if !ok {
 		return "", storage.ErrUnsupported
 	}
+	prefix, err := u.prefix()
+	if err != nil {
+		return "", err
+	}
 	media, _, _ := mime.ParseMediaType(s.Type)
 	disposition := "attachment"
 	if slices.Contains(inlineTypes, media) {
@@ -313,21 +411,27 @@ func (u *Uploads) SignedURL(ctx context.Context, s Stored, ttl time.Duration) (s
 	if contentType == "" {
 		contentType = "application/octet-stream"
 	}
-	return signer.SignedURL(ctx, s.Key, ttl, storage.SignOptions{
+	return signer.SignedURL(ctx, prefix+s.Key, ttl, storage.SignOptions{
 		ContentType: contentType,
 		Disposition: mime.FormatMediaType(disposition, map[string]string{"filename": cleanUploadName(s.Name)}),
 	})
 }
 
-// Remove deletes the file; one already gone is not an error.
+// Remove deletes the file; one already gone is not an error. The copies
+// SaveAs kept under the file's key and a suffix are the app's to remove,
+// each by its own key.
 func (u *Uploads) Remove(key string) error {
 	if !validUploadKey(key) {
 		return fmt.Errorf("borgo.Uploads: %q is not a key Save made", key)
 	}
-	if u.Store != nil {
-		return u.Store.Delete(context.Background(), key)
+	prefix, err := u.prefix()
+	if err != nil {
+		return err
 	}
-	if err := os.Remove(filepath.Join(u.Dir, key)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if u.Store != nil {
+		return u.Store.Delete(context.Background(), prefix+key)
+	}
+	if err := os.Remove(filepath.Join(u.dir(prefix), key)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	return nil
@@ -348,13 +452,30 @@ func sameMediaType(entry, media string) bool {
 	return err == nil && want == media
 }
 
+// validUploadKey is a key Save made - 32 lower-case hex characters - or
+// one with a suffix SaveAs takes: a dot and 1 to 16 lower-case letters,
+// digits, dashes and underscores. Neither has a path in it, and neither
+// is a name Windows keeps for a device
 func validUploadKey(key string) bool {
-	if len(key) != 32 {
+	if len(key) < 32 {
 		return false
 	}
-	for i := 0; i < len(key); i++ {
+	for i := 0; i < 32; i++ {
 		c := key[i]
 		if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f') {
+			return false
+		}
+	}
+	suffix := key[32:]
+	if suffix == "" {
+		return true
+	}
+	if suffix[0] != '.' || len(suffix) < 2 || len(suffix) > 17 {
+		return false
+	}
+	for i := 1; i < len(suffix); i++ {
+		c := suffix[i]
+		if !('a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '-' || c == '_') {
 			return false
 		}
 	}
