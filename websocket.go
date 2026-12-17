@@ -413,7 +413,10 @@ func wsTopicSeparatorRefusal(topic string) string {
 	if !strings.Contains(topic, ",") {
 		return ""
 	}
-	return "topic " + jsQuote(topic) + ` contains ",", which separates topics on the wire (/ws?topics=a,b) and cannot appear inside one - rename the topic`
+	// the topic as much of it as a person needs to find it: the whole of
+	// one a client chose was 4,671 characters of log a request (I6 of the
+	// attack round of 1.4.3)
+	return "topic " + shownTopic(topic, wsShownTopic) + ` contains ",", which separates topics on the wire (/ws?topics=a,b) and cannot appear inside one - rename the topic`
 }
 
 // wsTopics reads the topics of a handshake as today's relay does: the first
@@ -532,7 +535,7 @@ func wsOriginRefusal(r *http.Request, trusted []*net.IPNet, allowNoOrigin bool) 
 	u, err := url.Parse(origin)
 	if err != nil || u.Host == "" || !strings.EqualFold(withoutDefaultPort(u.Host, scheme), withoutDefaultPort(r.Host, scheme)) ||
 		!strings.EqualFold(u.Scheme, scheme) {
-		return fmt.Sprintf("origin %s is not this server (%s): /ws accepts the page's own origin only", jsQuote(utf16Prefix(origin, 80)), r.Host)
+		return fmt.Sprintf("origin %s is not this server (%s): /ws accepts the page's own origin only", jsQuote(utf16Prefix(origin, 80)), logText(r.Host, 80))
 	}
 	return ""
 }

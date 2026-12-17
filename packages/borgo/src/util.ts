@@ -8,6 +8,7 @@ import { writeGoEnv } from "./env-go";
 import { documentStream, gzipStream, pickEncoding } from "./compress";
 import { routeCsp, withCsp } from "./csp";
 import { CSRF_FIELD, csrfCookieValue } from "./index";
+import { maskedTokenScript, unmaskCsrfToken } from "./csrf-mask";
 import { CSRF_COOKIE } from "./internal";
 import { ASSET_ORIGIN_META } from "./asset-origin";
 import { LANGUAGE_HEADER, localizeHead, type I18nPayload } from "./i18n";
@@ -398,7 +399,9 @@ export async function csrfRejects(req: Request, { enforced }: CsrfOptions): Prom
     const form = await req.clone().formData();
     given = String(form.get(CSRF_FIELD) ?? "");
   } catch {}
-  return !given || !keysEqual(given, expected);
+  // the field a page rendered is masked (csrf-mask.ts); one written by a
+  // script, or by a page rendered before masking, is the token itself
+  return !given || !(keysEqual(given, expected) || keysEqual(unmaskCsrfToken(given) ?? "", expected));
 }
 
 // every variable parsed here reads 0 as "no limit", so a fraction is refused
@@ -1562,7 +1565,7 @@ export async function renderPage(
   // browser's word on who posted
   const lateCookie = () =>
     mintable && csrf.used && !csrf.sent
-      ? `<script${nonce ? ` nonce="${nonce}"` : ""}>document.cookie=${scriptJson(`${CSRF_COOKIE}=${csrfToken}; ${csrfCookieAttrs}`)}</script>`
+      ? `<script${nonce ? ` nonce="${nonce}"` : ""}>document.cookie=${scriptJson(`${CSRF_COOKIE}=`)}+${maskedTokenScript(csrfToken)}+${scriptJson(`; ${csrfCookieAttrs}`)}</script>`
       : "";
 
   const headers = new Headers({
@@ -2065,15 +2068,15 @@ export const NO_API_TYPES = [
 ].join("\n");
 
 // an app without api/: the types of no routes, and none of what borgogen
-// writes from an api - the typed exports and the middleware cover - left
-// behind by one that had it
+// writes from an api - the typed exports, the middleware cover and the
+// routes' record - left behind by one that had it
 export function clearApiTypes(root = process.cwd()): void {
   const types = join(root, ".borgo", "api-types.d.ts");
   if (!existsSync(types) || readFileSync(types, "utf8") !== NO_API_TYPES) {
     mkdirSync(join(root, ".borgo"), { recursive: true });
     writeFileSync(types, NO_API_TYPES);
   }
-  for (const stale of ["go.ts", "middleware.json"]) rmSync(join(root, ".borgo", stale), { force: true });
+  for (const stale of ["go.ts", "middleware.json", "api-routes.json"]) rmSync(join(root, ".borgo", stale), { force: true });
 }
 
 // regenerates .borgo/api-types.d.ts via go.mod's `tool` directive; build and

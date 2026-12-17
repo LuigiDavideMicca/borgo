@@ -22,6 +22,7 @@ export type {
 export { ApiError } from "./api";
 import { NOT_FOUND_HEADER } from "./router";
 import { makeApiClient, type ApiClient, type ApiOptions } from "./api";
+import { maskCsrfToken } from "./csrf-mask";
 // what a //borgo:export call throws when the Go function returned an error
 export { GoError } from "./go-call";
 // middleware.ts: what the page middleware returns, beside redirect below
@@ -433,10 +434,17 @@ export function CsrfField() {
   const given = react.useContext(context);
   // on the server: this document has a use for the cookie
   react.useContext(read)?.();
+  const onServer = typeof document === "undefined";
   // in the browser, on a page the server issued no token with - it had no
-  // field, and this one was reached by a client navigation - one is issued now
-  const token = given || (typeof document === "undefined" ? "" : browserCsrfToken());
-  return react.createElement("input", { type: "hidden", name: CSRF_FIELD, value: token });
+  // field, and this one was reached by a client navigation - one is issued now.
+  // On the server the token is written masked, a different string in every
+  // response, so a compressed page that also reflects its address cannot be
+  // read a character at a time by its size (BREACH; csrf-mask.ts). The
+  // browser takes the page over with the cookie's own token in the same
+  // field, which is not a difference worth a hydration warning: the check
+  // accepts both forms
+  const token = given ? (onServer ? maskCsrfToken(given) : given) : onServer ? "" : browserCsrfToken();
+  return react.createElement("input", { type: "hidden", name: CSRF_FIELD, value: token, suppressHydrationWarning: true });
 }
 
 // False while the page is rendered on the server and while the browser

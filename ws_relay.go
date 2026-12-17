@@ -133,7 +133,7 @@ func (h *wsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	handshake := wsHandshakeRefusal(r)
 	if why := wsOriginRefusal(r, h.opts.trusted, h.opts.allowNoOrigin); why != "" {
 		// logged: the browser is told nothing it can show
-		log.Printf("borgo: /ws refused: %s", why)
+		wsRefusals.say(r, why)
 		if handshake.status != 0 {
 			http.Error(w, handshake.reason, handshake.status)
 			return
@@ -158,7 +158,7 @@ func (h *wsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		why = "no topics: a socket subscribes at its handshake, /ws?topics=a,b"
 	}
 	if why != "" {
-		log.Printf("borgo: /ws refused: %s", why)
+		wsRefusals.say(r, why)
 		http.Error(w, why, http.StatusBadRequest)
 		return
 	}
@@ -180,6 +180,12 @@ func (h *wsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// handshake costs a 503 and not a question to the app's store for each
 	// topic. Given back here on every way out but the one that keeps the
 	// socket, which gives it back when the socket ends
+	// how often this client and this session open sockets, before the
+	// sockets they hold: a handshake past the rate costs the app nothing
+	if wait := wsHandshakes.take(r); wait > 0 {
+		wsHandshakes.refuse(w, wait)
+		return
+	}
 	if !wsSockets.take() {
 		wsSockets.refuse(w)
 		return
@@ -212,7 +218,7 @@ func (h *wsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	policy := h.policy()
 	for _, topic := range topics {
 		if why := policy.subscribeRefusal(r.WithContext(hctx), topic); why != "" {
-			log.Printf("borgo: /ws refused: %s", why)
+			wsRefusals.say(r, why)
 			c := h.upgrade(w, r)
 			if c == nil {
 				return

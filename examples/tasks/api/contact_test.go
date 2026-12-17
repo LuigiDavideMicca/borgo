@@ -125,6 +125,13 @@ func TestContactRefusesWhatWouldBreakTheLetter(t *testing.T) {
 			m[k], field = v, k
 		}
 		w := postContact(t, SendContact, "192.0.2.3", m)
+		// a NUL never reaches the handler: borgo refuses it while binding, 400 naming the field
+		if strings.ContainsRune(m[field], 0) {
+			if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), `field \"`+field+`\"`) {
+				t.Fatalf("%s: status %d: %s", name, w.Code, w.Body)
+			}
+			continue
+		}
 		if w.Code != http.StatusUnprocessableEntity {
 			t.Fatalf("%s: status %d: %s", name, w.Code, w.Body)
 		}

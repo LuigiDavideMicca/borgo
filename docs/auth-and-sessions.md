@@ -199,11 +199,60 @@ func init() {
 
 - `LoginHandler` decodes `{username, password}` (`borgo.Credentials`), verifies against the stored hash, starts the session and responds with the principal as JSON. Empty fields are a 400 before any lookup; wrong password and unknown user are both a 401 `{"error": "invalid credentials"}` — and a failed lookup still runs a hash verification, so usernames cannot be enumerated by timing. An address that fails ten times in a minute is answered `429` with `Retry-After` until the minute is over, before its body is read: `BORGO_LOGIN_ATTEMPTS` changes the number, and [rate limiting](middleware-and-authorization.md#rate-limiting) says what that does and does not cover. Since 1.1 an IPv6 address is counted by its /64: one customer line holds a whole /64, and counted address by address it had as many allowances as it cared to use.
 - `RegisterHandler` hashes the password, calls `Register`, starts the session, responds 201. `borgo.ErrUserExists` becomes a 409; with no `Register` configured the route answers 404.
-- `LogoutHandler` clears the cookie, responds 204.
+- `LogoutHandler` clears the cookie, responds 204 — and before that, since 1.4.3, calls `OnLogout` when the `Auth` has one. See [ending a session on the server](#ending-a-session-on-the-server-onlogout).
 
 These handlers can report what they see: set `OnEvent` on the `Auth` and it is called for every sign-in, failed sign-in, sign-in refused by the limit, sign-out and new account, with the kind, the username as typed, the client's address and the time. It is where an audit log or a "new sign-in" mail starts; [security](security.md#an-audit-trail-authonevent) has the kinds and the rules.
 
 These routes are typed like the ones you write. `Principal` returns `any`, so the type is not in its signature; `borgogen` reads it where it is, in the source: the `Auth` declared as a package-level literal, and the values its `Principal` returns — or the user type itself when there is no `Principal`. `api("POST /api/login", ...)` then resolves to that shape, a union when `Principal` returns more than one type, and takes `borgo.Credentials` as its body. Where the source does not say, the response stays `unknown` rather than being guessed. That is when the `Auth` is built by a function or is exported, a return is already an interface, or the value is used in any way that could change its `Principal` - assigned to, copied, its address kept or handed to a function of yours. Keep it an unexported package-level `var`. Mounting its handlers and passing it to `borgo.Signup` are fine: those uses are read.
+
+### Ending a session on the server: OnLogout
+
+A borgo session is a signed cookie and nothing else. The server keeps no copy of it, so `LogoutHandler` on its own ends it in the browser that asked and nowhere else: a copy of the cookie taken before — from a shared computer, a stolen backup, a browser left signed in — goes on verifying until `MaxAge` runs out. A "sign out" button that the user trusts to end a session on a machine they no longer control needs the app to remember that the session ended, and to refuse it in [`CheckSession`](#revoking-sessions).
+
+`OnLogout` is where the app writes it down. `LogoutHandler` calls it with the session the request carries, signature and expiry verified, before the cookie is cleared:
+
+```go no-check
+type Me struct {
+	Username string `json:"username"`
+	// a random id minted at sign-in: what the revocation is keyed on
+	SID string `json:"sid"`
+}
+
+var ended sync.Map // sid -> struct{}; a table the instances share, in a real app
+
+var auth = borgo.Auth[User]{
+	Lookup: lookupUser,
+	Principal: func(u User) any {
+		return Me{Username: u.Username, SID: newSessionID()}
+	},
+	OnLogout: func(r *http.Request, s borgo.SessionInfo) error {
+		var me Me
+		if err := json.Unmarshal(s.Data, &me); err != nil {
+			return err
+		}
+		ended.Store(me.SID, struct{}{})
+		return nil
+	},
+}
+
+func init() {
+	borgo.CheckSession(func(r *http.Request, s borgo.SessionInfo) bool {
+		var me Me
+		if json.Unmarshal(s.Data, &me) != nil {
+			return false
+		}
+		_, gone := ended.Load(me.SID)
+		return !gone
+	})
+}
+```
+
+- **It runs only when there is a session**: a request with no cookie, or one whose signature does not verify, is answered 204 with nothing to end. A session `CheckSession` already refuses is still handed over; ending it twice is harmless.
+- **An error, or a panic, keeps the session**: it is logged, the answer is `503` with `Retry-After: 1`, the cookie is not cleared and no `logout` event is reported. A sign-out that did not reach the store has not happened, and the browser that asked can ask again.
+- **A socket or a stream already open** was judged at its handshake: close the ones of that session yourself, as for any [revocation](#revoking-sessions).
+- **Without a session id**, `s.IssuedAt` is enough for "sign out everywhere": store a cutoff per user, as in [revoking sessions](#revoking-sessions), and every session issued before it ends.
+
+An app with no `OnLogout` behaves as before 1.4.3. A session as a signed cookie is a choice that saves a query on every request; it is also why a sign-out is only as complete as the list the app keeps.
 
 ### A signup form of your own shape: borgo.Signup
 
@@ -406,7 +455,66 @@ A link to `/api/sso/start?next=/projects` sends the browser to the provider; it 
 - **`Provider.Usable()`** says what is wrong with the settings: an issuer and a redirect address that are https, or http on this machine, a client id. Call it at boot and refuse to start, as above.
 - **Limit the two doors** like any route an anonymous browser can call: `borgo.Limit(30, time.Minute, nil)` around `Start` and `Callback` costs a person nothing.
 
-`Provider` is also usable without `Flow`, for an app that keeps the half-way state its own way: `AuthURL(ctx, state, nonce, verifier)`, `Exchange(ctx, code, verifier, nonce)`, `Verify(ctx, token, nonce, now)`, `EndSessionURL(ctx, idTokenHint, postLogout)` and `Challenge(verifier)`.
+`Provider` is also usable without `Flow`, for an app that keeps the half-way state its own way: `AuthURL(ctx, state, nonce, verifier)`, `Exchange(ctx, code, verifier, nonce)`, `Verify(ctx, token, nonce, now)`, `EndSessionURL(ctx, idTokenHint, postLogout)`, `Challenge(verifier)`, and since 1.4.3 `Refresh(ctx, refreshToken)`, `VerifyLogout(ctx, token, now)` and `BackChannelLogout(ctx)`.
+
+### A second step of the app's own
+
+An app that asks something of its own after the provider - a code by mail, a key - gives the flow a `Then`, new in 1.4.3. It is asked after `SignIn`, with who the person is and `next`, the path the sign-in was going to, already checked to be one of this site. `false` lets the callback set the session and redirect, as it does without `Then`; `true` says `Then` answered the request itself, and nothing more is written. The provider's word is then half a sign-in: `Then` keeps it the app's way - a short cookie, a row - and sends the browser to the second step, which calls `Finish(w, r, who, next)` when it is passed: the session set for `MaxAge` and the browser sent to `next`, as the callback would have.
+
+```go
+// needsCode and holdForCode stand for the app's own second step: whether
+// this member has one, and keeping the half-done sign-in until it is passed
+func needsCode(m Member) bool                                      { return false }
+func holdForCode(w http.ResponseWriter, m Member, next string) error { return nil }
+
+func init() {
+	sso.Then = func(w http.ResponseWriter, r *http.Request, m Member, next string) (bool, error) {
+		if !needsCode(m) {
+			return false, nil
+		}
+		if err := holdForCode(w, m, next); err != nil {
+			return false, err // handed to Fail
+		}
+		// next is kept with the rest, for Finish once the code is right
+		http.Redirect(w, r, "/login/code", http.StatusSeeOther)
+		return true, nil
+	}
+}
+```
+
+An error from `Then` is a failure, as `SignIn`'s is.
+
+### Signed out at the provider: back-channel logout
+
+A provider that speaks [OpenID Connect Back-Channel Logout 1.0](https://openid.net/specs/openid-connect-backchannel-1_0.html) - Keycloak, Auth0, Okta among others; Entra ID does not - calls an address of the app's the moment somebody signs out there, or is disabled, with a `logout_token`: a JWT signed with the keys of the id tokens. New in 1.4.3, `Provider.VerifyLogout(ctx, token, now)` believes one as section 2.6 of the specification says - signed by the provider (RS256 or ES256 as the key allows, never `none`), its `iss`, `aud`, `azp`, `iat` and `exp` checked as an id token's and `iat` and `exp` both there, a `sub` or a `sid` or both, the back-channel logout event in `events`, a `jti`, and **no `nonce`**, which tells an id token and a logout token apart whoever signed them; a `typ` in the header, when there is one, is `logout+jwt` or `JWT`. Every refusal is an `ErrToken`. What it gives back is a `Logout`: `Subject`, `SessionID`, the token's `ID` and its times.
+
+`Flow.BackChannel` is the address, for an app on `Flow`:
+
+```go
+// signOutEverywhere stands for the app's own: borgo's session is a cookie
+// the server keeps no list of, so ending one is a mark CheckSession reads
+func signOutEverywhere(ctx context.Context, issuer, subject, sessionID string) error { return nil }
+
+func init() {
+	sso.SignOut = func(ctx context.Context, l oidc.Logout) error {
+		// SessionID "" is every session of the person; otherwise that one
+		return signOutEverywhere(ctx, l.Issuer, l.Subject, l.SessionID)
+	}
+	borgo.Handle("POST /api/sso/backchannel", sso.BackChannel)
+}
+```
+
+Register its address with the provider as the client's back-channel logout URI. It reads the form's `logout_token`, believes it by `VerifyLogout`, refuses a token whose `jti` it has seen, and hands it to `SignOut`; it answers `200` with `Cache-Control: no-store` when the sessions were ended, and `400` with `{"error":"invalid_request"}` for a token it does not believe - `{"error":"server_error"}` when `SignOut` failed - as section 2.8 asks, with the reason in the log and not in the answer. The caller is the provider's server, with no cookie and no browser's headers: borgo's [CSRF check](#csrf-protection-for-actions-and-api-calls) lets it through as it lets any client that holds no cookie of the app's, and nothing needs exempting.
+
+- **Which session.** `Claims.SessionID`, new in 1.4.3, is the id token's `sid`: kept beside the app's session at sign-in, it is what a logout token naming a session is matched against, so one sign-out at the provider ends that session and not every one the person has.
+- **Replays.** A logout token seen twice is refused. `SeenLogout` is the memory: unset, the flow keeps the ids in this process until each token's time is over, which holds for one instance; an app of several gives a function on the store they share. A token whose `SignOut` failed stays seen in a `SeenLogout` of the app's, so make `SignOut` reliable rather than counting on the provider's second try.
+- **Whether the provider can.** `Provider.BackChannelLogout(ctx)` says what its discovery document says: whether it calls back at all, and whether its tokens name the session - for an admin page that says if a sign-out at the provider reaches the app.
+
+An app that keeps its own `Start` and `Callback` uses `VerifyLogout` alone, and its own answers.
+
+### Asking the provider again
+
+New in 1.4.3, `Claims.Tokens` holds what the token endpoint answered beside the id token: `AccessToken`, `RefreshToken` - most providers give one only when `offline_access` is among the `Scopes`, or the client is set up for it - `TokenType`, `Expiry` and `Scope`. They are credentials: keep them server-side, or not at all. `Provider.Refresh(ctx, refreshToken)` asks the provider for new ones, hours or days after a sign-in - the way to ask whether it still stands behind it. A provider that disabled the person, or ended their session there, refuses with a `*ProviderError`, `invalid_grant` as a rule, and the app signs them out; any other error is the provider not answering, which says nothing about the person. The refresh token given back is the old one when the provider sends no new one.
 
 ## What the framework protects, and what you still owe
 
@@ -416,7 +524,7 @@ borgo gives you the mechanics. These remain your decisions, and none of them are
 - **Lockout, and limits on anything but sign-in.** `LoginHandler` counts failures by address — ten a minute, `BORGO_LOGIN_ATTEMPTS` — and answers `429` past them, which slows one address guessing at any account. It does not count per account, on purpose: that is a way for anybody to lock somebody else out. With more than one instance, `Auth.LimitStore` keeps that count where every instance reads it ([a count every instance shares](security.md#a-count-every-instance-shares-borgolimitwith)). A guesser with many addresses is a matter for your proxy or your own store — `OnEvent` is where such a store hears of each failure — and every other route is limited only if you say so: [`borgo.Limit`](security.md#rate-limiting-a-route-borgolimit) on the route, or the recipe in [rate limiting](middleware-and-authorization.md#rate-limiting).
 - **Registration abuse.** No email verification, no captcha, no duplicate-signup throttling. `RegisterHandler` answers `409` on a taken username, which is an existence oracle you accept in exchange for a usable signup form — mask it if your threat model cannot.
 - **Password reset, email change, 2FA.** Absent by design. They are product decisions with wildly different answers per app, and each needs a channel (email, TOTP) that borgo has no business owning. [Recipes](recipes.md#password-reset-by-mail) has a reset built from the pieces that are here. Signing in through an identity provider is [`borgo/oidc`](#signing-in-through-a-provider-borgooidc); who the person is in your app, and whether they may have an account, stays yours.
-- **Session revocation is a check you write.** Sessions are self-contained signed cookies, so borgo keeps no list to delete from: without [`CheckSession`](#revoking-sessions) a stolen cookie is valid until it expires. The check is where you choose what revocation costs — a map, a cache, a query. Replacing `SESSION_SECRET` still logs everyone out at once, unless the old key is listed in `SESSION_SECRET_PREVIOUS`, which is how a key is [rotated](deploy.md#rotating-the-session-key) without signing anyone out.
+- **Session revocation is a check you write.** Sessions are self-contained signed cookies, so borgo keeps no list to delete from: without [`CheckSession`](#revoking-sessions) a stolen cookie is valid until it expires, and a sign-out ends it only in the browser that signed out unless [`OnLogout`](#ending-a-session-on-the-server-onlogout) writes it down. The check is where you choose what revocation costs — a map, a cache, a query. Replacing `SESSION_SECRET` still logs everyone out at once, unless the old key is listed in `SESSION_SECRET_PREVIOUS`, which is how a key is [rotated](deploy.md#rotating-the-session-key) without signing anyone out.
 
 The trade that buys: no session store, no lookup per request, and a server that can be restarted or replicated without anybody being logged out.
 

@@ -185,6 +185,7 @@ The same endpoint is what hover prefetching warms. See [client navigation](clien
 ```
   .borgo/                     generated, rebuilt at will - gitignored except api-types.d.ts
     api-types.d.ts            route pattern -> response and request types (borgogen)
+    api-routes.json           each route's query, success statuses and session (borgogen)
                               the one file here you commit: it is what makes a fresh
                               checkout typecheck before anyone has run the generator
     routes.gen.tsx            the server route table: patterns, modules, layout chains

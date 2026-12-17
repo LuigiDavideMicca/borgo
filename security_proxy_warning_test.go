@@ -15,6 +15,9 @@ import (
 // A public peer that forwards for several clients is a proxy: said once, in
 // the log, and counted on /metrics.
 func TestAProxyTheAppDoesNotTrustIsSaidOnce(t *testing.T) {
+	// a list the operator wrote: the case of a private peer with the
+	// variable unset is TestAPrivatePeerForwardingWithTheDefaultIsSaidOnce
+	t.Setenv("BORGO_TRUSTED_PROXIES", "10.0.0.0/8")
 	_, private, _ := net.ParseCIDR("10.0.0.0/8")
 	trusted := []*net.IPNet{private}
 	var lines []string
@@ -102,5 +105,94 @@ func TestTheFrontWatchesForAProxyItDoesNotTrust(t *testing.T) {
 	front.ServeHTTP(httptest.NewRecorder(), r)
 	if untrustedForwarded.total.Load() != before+1 {
 		t.Error("a forwarded request from an untrusted public peer was not counted at the door")
+	}
+}
+
+// I5 of the attack round of 1.4.3: unset, a private peer is no longer
+// believed. A proxy in the next container then counts every visitor as
+// itself, and a port forwarder (Docker Desktop, Podman) hands over a header
+// each visitor wrote: either way the operator is told, once, at the first
+// such request, and the request is counted
+func TestAPrivatePeerForwardingWithTheDefaultIsSaidOnce(t *testing.T) {
+	t.Setenv("BORGO_TRUSTED_PROXIES", "")
+	trusted, err := trustedProxies()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	watch := newForwardedWatch(func(line string) { lines = append(lines, line) })
+	from := func(remote, forwarded string) {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.RemoteAddr = remote
+		if forwarded != "" {
+			r.Header.Set("X-Forwarded-For", forwarded)
+		}
+		watch.see(r, trusted)
+	}
+	// loopback is believed, and a private peer that forwards nothing is a visitor
+	from("127.0.0.1:4000", "198.51.100.1")
+	from("[::1]:4000", "198.51.100.1")
+	from("172.17.0.1:4000", "")
+	if len(lines) != 0 || watch.total.Load() != 0 {
+		t.Fatalf("said of what is no forwarding: %q", lines)
+	}
+	for i := range 20 {
+		from("172.17.0.1:4000", fmt.Sprintf("198.51.100.%d", i))
+	}
+	if len(lines) != 1 {
+		t.Fatalf("%d lines, want one: %q", len(lines), lines)
+	}
+	for _, must := range []string{"172.17.0.1", "BORGO_TRUSTED_PROXIES", `"private"`, "1.4.3", "port forwarder"} {
+		if !strings.Contains(lines[0], must) {
+			t.Errorf("the line does not say %s: %q", must, lines[0])
+		}
+	}
+	if got := watch.total.Load(); got != 20 {
+		t.Errorf("counted %d, want 20", got)
+	}
+	// named, the operator has decided: nothing more is said or counted for it
+	t.Setenv("BORGO_TRUSTED_PROXIES", "172.16.0.0/12")
+	named, _ := trustedProxies()
+	quiet := newForwardedWatch(func(line string) { lines = append(lines, line) })
+	r := httptest.NewRequest("GET", "/", nil)
+	r.RemoteAddr = "172.17.0.1:4000"
+	r.Header.Set("X-Forwarded-For", "198.51.100.1")
+	quiet.see(r, named)
+	if len(lines) != 1 || quiet.total.Load() != 0 {
+		t.Errorf("a named proxy was said or counted: %q, %d", lines, quiet.total.Load())
+	}
+}
+
+// what the banner says at boot while the default is the one 1.4.3 changed
+func TestTheBannerSaysTheTrustDefaultChanged(t *testing.T) {
+	t.Setenv("BORGO_TRUSTED_PROXIES", "")
+	if n := trustNotice(false); !strings.Contains(n, "BORGO_TRUSTED_PROXIES") || !strings.Contains(n, "loopback") || !strings.Contains(n, "private") {
+		t.Errorf("unset, production: %q", n)
+	}
+	if n := trustNotice(true); n != "" {
+		t.Errorf("under dev: %q", n)
+	}
+	t.Setenv("BORGO_TRUSTED_PROXIES", "none")
+	if n := trustNotice(false); n != "" {
+		t.Errorf("named: %q", n)
+	}
+}
+
+// the forged header of the report, end to end through ClientIP's rule: from
+// the gateway of a docker bridge, with the variable unset, the address is the
+// peer's and not the header's
+func TestAForgedForwardedForFromAPrivatePeerIsNotTheClient(t *testing.T) {
+	t.Setenv("BORGO_TRUSTED_PROXIES", "")
+	trusted, _ := trustedProxies()
+	r := httptest.NewRequest("POST", "/api/login", nil)
+	r.RemoteAddr = "172.17.0.1:51234"
+	r.Header.Set("X-Forwarded-For", "8.8.8.8")
+	if got := clientAddress(r, trusted); got != "172.17.0.1" {
+		t.Errorf("the client is %q, want the peer", got)
+	}
+	t.Setenv("BORGO_TRUSTED_PROXIES", "private")
+	old, _ := trustedProxies()
+	if got := clientAddress(r, old); got != "8.8.8.8" {
+		t.Errorf(`with "private" the proxy's header is believed as before: %q`, got)
 	}
 }

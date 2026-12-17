@@ -152,6 +152,12 @@ func BindMultipartMax[T any](r *http.Request, limit int64) (T, error) {
 		if err != nil {
 			return v, err
 		}
+		// a NUL in a text part, refused as in a JSON body (bind_nul.go)
+		for _, value := range values {
+			if strings.IndexByte(value, 0) >= 0 {
+				return v, &nulFieldError{field: f.name}
+			}
+		}
 		if err := setTextField(field, f.name, values); err != nil {
 			return v, err
 		}

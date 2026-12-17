@@ -234,6 +234,10 @@ BORGO_CSRF=1    # force both checks on in development
 BORGO_CSRF=0    # disable both (do not do this in production)
 ```
 
+### BREACH: the token in a compressed page
+
+A page is gzip-compressed, and a page may reflect what its address asked for - a `?next=` written into a sign-in form. Then the size of the compressed response says how much of the reflected text matched something else in it, and an attacker who can watch the encrypted traffic and make the victim's browser ask for many addresses can learn a secret in the page one character at a time. Since 1.4.3 the token `<CsrfField />` renders is **masked**: a fresh random pad XORed with the token, sent beside it, so the field is a different string in every response and unmasks to the same token. The check accepts the masked form and the token as it is: a field written by a script, a page rendered before 1.4.3 and still open in a tab, and `apiFetch`'s header - which reads the cookie and never passes through a compressed response - all pass as before. The cookie set at the end of a streamed document is written masked too, and unmasked by its own script. Nothing to change in an app; a test that compared the field with the cookie compares what it unmasks to.
+
 ### What this is actually defending against
 
 Worth being precise, because the token is not the only thing holding this line. `SameSite=Lax` on both cookies already stops the classic cross-*site* `POST`: a form on `evil.com` aimed at your app is sent without your cookies, so it is anonymous, and the token cookie is not there to arm anything.
@@ -316,7 +320,12 @@ This defends against **cookie tossing**. A cookie on a sibling subdomain (`blog.
 | Requests the render service is asked at once | 64, and as many again waiting at most a second | `BORGO_MAX_RENDERS` (a whole number, `0` for no limit; past it and its queue the answer is `503` with `Retry-After`) |
 | What the page cache keeps in memory | 64 MiB and 512 copies, 16 copies of one page's queries | `BORGO_CACHE_BYTES` (bytes, `0` for no limit on the bytes) |
 | Requests with a body one client address has in flight | 64 | `BORGO_MAX_BODIES_PER_CLIENT` (`0` for no limit; the next is answered `429` before its body is read) |
-| Event streams and websockets one client address holds | 200 | `BORGO_MAX_CONNECTIONS_PER_CLIENT` (`0` for no limit; the next is answered `429`) |
+| Event streams and websockets one client address holds | 1000 (200 before 1.4.3) | `BORGO_MAX_CONNECTIONS_PER_CLIENT` (`0` for no limit; the next is answered `429`) |
+| Websocket handshakes one client address opens in a minute | 1200 | `BORGO_WS_HANDSHAKES_PER_CLIENT` (`0` for no limit; the next is answered `429` before any topic is judged) |
+| Websocket handshakes one session opens in a minute | 120 | `BORGO_WS_HANDSHAKES_PER_SESSION` (`0` for no limit) |
+| Lines a refused `/ws` handshake writes to the log | one a client in 10 s, 10 a second in all, 300 characters each | not configurable; the rest are counted in `borgo_ws_refusals_unlogged_total` |
+| Text with a NUL character (U+0000) in a bound body | refused, `400` naming the field | not configurable: a binary value goes in a `[]byte` (base64) or a `json.RawMessage` |
+| Waiting for a database connection | as long as the request's context | [`borgo.PoolConn`](database.md#a-pool-that-runs-dry) per handler, or `BORGO_HANDLER_TIMEOUT` for all of them |
 | Wrong tokens one address may send `/metrics` | 10 a minute | not configurable |
 | The render service not answering its probe | for ever | `BORGO_RENDER_DOWN_EXIT` (a duration of ten seconds or more; the front exits) |
 | Api requests served at once | 1024 | `BORGO_MAX_INFLIGHT` (a whole number; the next request is answered `503`) |
@@ -330,6 +339,14 @@ The read and write deadlines are not limits on the whole exchange. net/http's ow
 The deadlines a client meets are all on the public port, which is Go's, and they are separate numbers by construction: `BORGO_READ_HEADER_TIMEOUT` and `BORGO_READ_TIMEOUT` bound what a client sends, `BORGO_WRITE_TIMEOUT` what the server writes. Setting a read deadline therefore cannot cut a stream, and that is the whole reason this section is now a few paragraphs instead of a page.
 
 It used to be a page. The public port was bun's, and bun's `idleTimeout` bounds the wait for an inbound request's headers *and* body *and* the response write with one number — so the deadline that stopped a slowloris was the same one that cut an event stream. Switching it off left every body-reading path unbounded and did not come back: `server.timeout(req, 0)` disarms the connection, not the request, and bun re-arms one only when a next request **completes**, so a client that sent one `GET /healthz`, read the 200 and went silent held the socket until the process restarted. What borgo ran instead was a two-second sweep that re-armed a short fixed deadline for a request already fully received — measured, documented, and deleted in 0.30 with the listener it protected. If you are looking for `BORGO_FRONT_READ_TIMEOUT`, that is where it went.
+
+**Found in the attack round of 1.4.3**, on piazza, a chat built on borgo, each with a test that holds it:
+
+- **A handshake has a rate.** Each websocket handshake is a question to the app's `CanSubscribe` for each of its topics - a query each in an app that keeps memberships in a database - and one account opening and closing 28 sockets a second made every other user's api calls thirty times slower. A client address opens `BORGO_WS_HANDSHAKES_PER_CLIENT` a minute, 1200, and a session `BORGO_WS_HANDSHAKES_PER_SESSION`, 120; the next is answered `429` with `Retry-After` before a place among the sockets is taken or a topic judged, and the browser's client redials later with its own backoff. The address count is generous because an office behind one NAT reconnects all its tabs at once after a deploy.
+- **A refusal is a short line, now and then.** A refused `/ws` handshake was logged with what it asked for in full: one client with no account wrote 17 MB of log in ten seconds. A line now carries 300 characters at most and a topic 64; one client address gets one line in ten seconds and the process ten a second; the rest are counted in `borgo_ws_refusals_unlogged_total` and said in the next line written. The client is still answered every time.
+- **No NUL in text.** `borgo.Bind` and `borgo.BindMultipart` refuse a body with a NUL character (U+0000) in any of its text, `400` naming the field, and so do the text fields of a [form parsed with `defineForm`](pages-and-routing.md#typed-form-input), with the words of `pattern`. Postgres refuses `0x00` in text, and every route that stored such a body answered `500`.
+- **A private address is not a proxy unless named.** `BORGO_TRUSTED_PROXIES` unset believes `X-Forwarded-For` from loopback alone: Docker Desktop, rootless Docker and Podman hand every visitor over from a private address, and each visitor chose the address the sign-in limit counted them by. The [upgrading guide](upgrading.md#143) says what a deployment behind a proxy in a container sets.
+- **The csrf token in a page is masked** - see [BREACH](#breach-the-token-in-a-compressed-page).
 
 **What a stranger can make the process do**, new in 1.4.1, each found on a live site and each with a test that holds it (`security_*_test.go`):
 

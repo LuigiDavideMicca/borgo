@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"os"
 	"testing"
+	"time"
 )
 
 // The suite's own servers listen on this machine and nowhere else: nothing
@@ -17,6 +18,8 @@ func TestMain(m *testing.M) {
 	// streams from it: the per-client limit is off here, and on in the tests
 	// that are about it (security_streams_test.go)
 	clientConnections.max.Store(0)
+	// and the rate of handshakes, likewise: ws_handshake_rate_test.go
+	wsHandshakes = newWsHandshakeRate(0, 0, time.Now)
 	os.Exit(m.Run())
 }
 

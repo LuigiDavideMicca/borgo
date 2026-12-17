@@ -127,6 +127,10 @@ function textField<O extends TextOptions>(kind: string, options: O, check?: (s: 
       const raw = text(entries);
       const value = raw === undefined ? "" : trim ? raw.trim() : raw;
       if (value === "") return optional ? ok(undefined as Optional<O>) : bad(m.required);
+      // a NUL (U+0000) is in nothing a person types, and Postgres refuses it
+      // in text: refused here as Go's Bind refuses it (bind_nul.go), with the
+      // words of a value not in the expected format
+      if (value.includes("\u0000")) return bad(m.pattern);
       const length = [...value].length;
       if (min !== undefined && length < min) return bad(m.tooShort(min));
       if (length > cap) return bad(m.tooLong(cap));

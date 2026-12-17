@@ -113,6 +113,18 @@ describe("defineForm", () => {
   // found in the attack round of 1.4.2: the number's pattern could match a run
   // of digits in many ways, so a long one with a letter at its end took the
   // render service seconds to refuse - one post, every page waiting
+  // I10 of the attack round of 1.4.3: a NUL reached Postgres and answered 500
+  test("a text field refuses a NUL, as Go's Bind does", async () => {
+    const f = defineForm({ title: field.text(), body: field.text({ optional: true, trim: false }), mail: field.email({ optional: true }) });
+    for (const [name, raw] of [["title", "a\u0000b"], ["body", "\u0000"], ["mail", "a\u0000@b.co"]] as const) {
+      const r = await f.parse(formOf(name === "title" ? [[name, raw]] : [["title", "fine"], [name, raw]]));
+      expect(r.ok).toBe(false);
+      expect(r.failure!.errors[name]).toBeTruthy();
+    }
+    const fine = await f.parse(formOf([["title", "tab\there é"]]));
+    expect(fine.ok).toBe(true);
+  });
+
   test("a number field refuses a megabyte of digits at once, not after seconds", async () => {
     const n = defineForm({ n: field.number() });
     for (const raw of ["1".repeat(1 << 20) + "x", "1".repeat(1 << 20), "-" + "9".repeat(80_000) + ".", "." + "5".repeat(80_000) + "e"]) {

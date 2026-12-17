@@ -31,7 +31,7 @@ var crons struct {
 // every instance of the app.
 //
 //	nightly := borgo.Cron("0 3 * * *", "nightly-report", sendReport)
-//	nightly.Store = cron.NewStore(db, cron.Postgres)
+//	nightly.Store = cron.NewStore(db, cron.Postgres) // in main, once db is open
 //
 // It panics on a spec cron cannot read, a name taken, and once serving has
 // started: a typo is cheapest at boot.
