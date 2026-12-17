@@ -7,7 +7,7 @@ tool github.com/LuigiDavideMicca/borgo/cmd/borgogen
 // the version this app was scaffolded with, the same as borgo-framework in
 // package.json: the two halves are released together and must agree.
 // `go mod tidy` fetches it and writes go.sum.
-require github.com/LuigiDavideMicca/borgo v1.4.2
+require github.com/LuigiDavideMicca/borgo v1.5.0
 
 require (
 	golang.org/x/image v0.49.0 // indirect

@@ -6,7 +6,7 @@
       "name": "site",
       "dependencies": {
         "@resvg/resvg-wasm": "^2.6.2",
-        "borgo-framework": "^1.4.2",
+        "borgo-framework": "^1.5.0",
         "react": "^19.3.0",
         "react-dom": "^19.3.0",
         "satori": "^0.65.0",
@@ -160,7 +160,7 @@
 
     "base64-js": ["base64-js@0.0.8", "", {}, "sha512-3XSA2cR/h/73EzlXXdU6YNycmYI7+kicTxks4eJg2g39biHR84slg2+des+p7iHYhbRg/udIS4TD53WabcOUkw=="],
 
-    "borgo-framework": ["borgo-framework@1.4.2", "", { "dependencies": { "marked": "^18.4.1", "react-refresh": "^0.19.0", "sass-embedded": "^1.109.0" }, "peerDependencies": { "@resvg/resvg-wasm": "^2.6.2", "highlight.js": "^11.12.0", "react": "^19.3.0", "react-dom": "^19.3.0", "satori": ">=0.64.0" }, "optionalPeers": ["@resvg/resvg-wasm", "highlight.js", "satori"], "bin": { "borgo": "src/cli.ts" } }, "sha512-4MrTxRKNSCHGte+AaG01FQcoV3dEY8Wz1sNdQJQKX9FANKOWAIPekCoa6vWt323LnmsoGhTVXcHb6ARKa/4f4Q=="],
+    "borgo-framework": ["borgo-framework@1.5.0", "", { "dependencies": { "marked": "^18.4.1", "react-refresh": "^0.19.0", "sass-embedded": "^1.109.0" }, "peerDependencies": { "@resvg/resvg-wasm": "^2.6.2", "highlight.js": "^11.12.0", "react": "^19.3.0", "react-dom": "^19.3.0", "satori": ">=0.64.0" }, "optionalPeers": ["@resvg/resvg-wasm", "highlight.js", "satori"], "bin": { "borgo": "src/cli.ts" } }, "sha512-Z/pjv1QwW9q4pieKn4MzBlh6M+XZwW6PfF+1YCSrH/Ii1KkuCeTUYhQNcXwGNFNhkDAQyG3xwCjQdY1kRKVZew=="],
 
     "bun-types": ["bun-types@1.4.5", "", { "dependencies": { "@types/node": "*", "undici-types": "*" } }, "sha512-ECHn+9dhL3wv0G6u0+7dQvrnaimXiRDxxerYBmhTaLyJEEuvTPWk2Fye3XIf5Y++JIIiHKfQw4Z7V5D8KuiXbg=="],
 
