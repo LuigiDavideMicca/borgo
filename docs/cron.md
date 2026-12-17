@@ -119,15 +119,25 @@ Without a store, the times that passed while the process was down are not known 
 Each process that registers a job runs it, so three instances of an app run a job three times. A **store** makes it once: a table in the database the instances share, where each time of the schedule is taken by one of them only, and where a run going in one holds a lease the others see.
 
 ```go
-var reportDB *sql.DB
-
-func init() {
+// registerJobs is called from main, once the database is open
+func registerJobs(db *sql.DB) {
 	j := borgo.Cron("0 3 * * *", "nightly-report", func(ctx context.Context) error { return nil })
-	j.Store = cron.NewStore(reportDB, cron.Postgres)
+	j.Store = cron.NewStore(db, cron.Postgres)
 }
 ```
 
-The `*sql.DB` is read when serving starts, so a pool opened in `main` before `borgo.Serve` is in time. The table is a migration of yours, as [the jobs table](jobs.md#the-table) is: `cron.SchemaPostgres`, or `cron.SchemaSQLite` for an app on SQLite.
+```go no-check
+func main() {
+	db, err := sql.Open("pgx", os.Getenv("DATABASE_URL"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	registerJobs(db)
+	borgo.Serve()
+}
+```
+
+A job with a store is registered from `main`, after the pool is open and before `borgo.Serve`: `NewStore` keeps the `*sql.DB` it is handed, and in `init()` nothing is open yet. Since 1.4.3 `NewStore(nil, …)` panics there and then, naming this; before, the nil was kept and `Serve` refused to start with "a Store with no database". A job without a store can stay in `init()`. The table is a migration of yours, as [the jobs table](jobs.md#the-table) is: `cron.SchemaPostgres`, or `cron.SchemaSQLite` for an app on SQLite.
 
 ```sql
 create table borgo_cron (

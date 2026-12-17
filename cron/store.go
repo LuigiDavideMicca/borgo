@@ -57,8 +57,20 @@ const pgNow = `(extract(epoch from clock_timestamp()) * 1000)::bigint`
 const sqliteNow = `cast((julianday('now') - 2440587.5) * 86400000 as integer)`
 
 // NewStore is a Store on db, whose borgo_cron table is SchemaPostgres or
-// SchemaSQLite. It panics on a dialect that is neither.
+// SchemaSQLite. It panics on a dialect that is neither, and on a nil db.
+//
+// The db is kept as it is given, so it must be open already: a NewStore in
+// init() runs before main has opened anything, and would keep a nil that
+// only Serve found, far from the line that made it. Set the job's Store
+// from main, once the pool is open, and before Serve:
+//
+//	db := openDB()
+//	nightly.Store = cron.NewStore(db, cron.Postgres)
+//	borgo.Serve(...)
 func NewStore(db *sql.DB, dialect Dialect) *Store {
+	if db == nil {
+		panic("cron: NewStore was given a nil *sql.DB - called from init(), before main opened the database? Set the job's Store from main, after the pool is open and before borgo.Serve")
+	}
 	switch dialect {
 	case Postgres:
 		return &Store{db: db, q: storeQueries{
