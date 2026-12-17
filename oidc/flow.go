@@ -348,8 +348,8 @@ const maxLogoutBody = 64 << 10
 // BackChannel is the address the provider calls when somebody signs out
 // there, or is disabled: OpenID Connect Back-Channel Logout 1.0. Register
 // it with the provider as the client's backchannel_logout_uri, and mount it
-// on POST, outside borgo's CSRF check - the caller is the provider's
-// server, with no cookie and no token of the app's:
+// on POST. The caller is the provider's server, with no cookie of the
+// app's and no browser's headers, which borgo's CSRF check lets through:
 //
 //	borgo.Handle("POST /api/sso/backchannel", sso.BackChannel)
 //
