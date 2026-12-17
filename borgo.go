@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/signal"
 	"path"
+	"reflect"
 	"regexp"
 	"runtime"
 	"runtime/debug"
@@ -210,6 +211,10 @@ func BindMax[T any](r *http.Request, limit int64) (T, error) {
 			return v, err
 		}
 		return v, errors.New("unexpected data after JSON body")
+	}
+	// a NUL in any text of it is refused here, naming the field (bind_nul.go)
+	if err := refuseNul(reflect.ValueOf(&v).Elem()); err != nil {
+		return v, err
 	}
 	return v, nil
 }
