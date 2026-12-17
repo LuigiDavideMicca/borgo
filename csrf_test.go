@@ -186,7 +186,7 @@ func TestCsrfEnforcedFollowsTheFrontServersRule(t *testing.T) {
 	}
 }
 
-// BREACH (attack round of 1.4.3): a page carries the token masked, "m" +
+// BREACH (attack round of 1.5.0): a page carries the token masked, "m" +
 // hex(pad) + hex(pad XOR token), a different string in every response. The
 // header takes it as the action half does, beside the token as it is. The
 // vectors are written by hand, so the two halves are held to one format:

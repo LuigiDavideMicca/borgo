@@ -280,7 +280,7 @@ describe("keysEqual", () => {
   });
 });
 
-// BREACH (attack round of 1.4.3): a page writes the token masked, a different
+// BREACH (attack round of 1.5.0): a page writes the token masked, a different
 // string in every response; the check unmasks it, and still takes the token
 // as it is from a field a script wrote or a page rendered before masking
 describe("csrfRejects: the masked token", () => {

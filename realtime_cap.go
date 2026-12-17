@@ -61,7 +61,7 @@ func connCapFromEnv(name string, fallback int64) (int64, error) {
 // event streams and websockets, together, one client address holds. The two
 // limits above count the process; one client could take all of either - a
 // live site had three thousand streams held from one address. 200 until
-// 1.4.3, which was right for a site and wrong for a chat: every open tab is
+// 1.5.0, which was right for a site and wrong for a chat: every open tab is
 // a socket, and a company reaches its server from one public address, so
 // past two hundred tabs the next got a 429 and no messages (F37 of piazza).
 // A thousand is a tenth of the process's sockets, so one address still

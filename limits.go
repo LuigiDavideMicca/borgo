@@ -368,13 +368,13 @@ func (f *forwardedWatch) see(r *http.Request, trusted []*net.IPNet) {
 	}
 	ip := net.ParseIP(peer)
 	if ip != nil && ip.IsPrivate() && trustUnset() {
-		// what every release before 1.4.3 believed unasked: a proxy in the
+		// what every release before 1.5.0 believed unasked: a proxy in the
 		// next container, or a port forwarder handing over every visitor
 		// with the header they wrote themselves. Which one, only the
 		// operator knows, and either way they should: said once
 		f.total.Add(1)
 		if f.privateSaid.CompareAndSwap(false, true) {
-			f.say("borgo: requests from " + logText(peer, 64) + " carry X-Forwarded-For or Forwarded, and BORGO_TRUSTED_PROXIES is unset: since 1.4.3 a private address is not believed unasked. " +
+			f.say("borgo: requests from " + logText(peer, 64) + " carry X-Forwarded-For or Forwarded, and BORGO_TRUSTED_PROXIES is unset: since 1.5.0 a private address is not believed unasked. " +
 				"If it is your reverse proxy, name it in BORGO_TRUSTED_PROXIES - its address, its network's cidr, or \"private\" for the rule of earlier releases - or every visitor is counted as the proxy, sign-in limit and BORGO_MAX_CONNECTIONS_PER_CLIENT included. " +
 				"If it is a port forwarder - Docker Desktop, Podman, rootless Docker - leave it unset: the header is a visitor's own (said once; borgo_untrusted_forwarded_requests_total on /metrics counts them)")
 		}

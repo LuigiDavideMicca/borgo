@@ -144,11 +144,11 @@ func envMaxBody() (int64, error) {
 // trustedProxies reads BORGO_TRUSTED_PROXIES: the peers whose X-Forwarded-*
 // headers are believed. A comma-separated list of addresses or cidrs;
 // "none" trusts nobody; "private" is loopback and the private ranges, the
-// default of every release before 1.4.3; unset is loopback alone - a
+// default of every release before 1.5.0; unset is loopback alone - a
 // reverse proxy on the same machine, the one topology in which nobody else
 // can be the peer.
 //
-// Why not the private ranges any more (I5 of the attack round of 1.4.3): a
+// Why not the private ranges any more (I5 of the attack round of 1.5.0): a
 // private peer is not always a proxy. Docker Desktop, rootless Docker,
 // Podman, and docker-proxy carrying IPv6 onto an IPv4 bridge all hand the
 // app every visitor from the bridge's gateway, a private address, and
@@ -207,7 +207,7 @@ const (
 // believed
 func trustUnset() bool { return strings.TrimSpace(os.Getenv("BORGO_TRUSTED_PROXIES")) == "" }
 
-// privatePeer is what every release before 1.4.3 believed unasked: this
+// privatePeer is what every release before 1.5.0 believed unasked: this
 // machine and the private networks
 func privatePeer(ip net.IP) bool {
 	return ip.IsLoopback() || ip.IsPrivate()

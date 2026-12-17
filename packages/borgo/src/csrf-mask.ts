@@ -16,7 +16,7 @@
 // token. A token borgo mints is 32 hex characters and never begins with "m",
 // and the check compares both readings anyway - the token as given, and the
 // token unmasked - so a client that echoes the cookie as it is (apiFetch,
-// a field rendered in the browser, a page rendered before 1.4.3 and still
+// a field rendered in the browser, a page rendered before 1.5.0 and still
 // open in a tab) passes as it always did. Masking is for what a server
 // writes into a document; what a script reads from document.cookie and
 // sends never passes through a compressed response.

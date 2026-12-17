@@ -492,7 +492,7 @@ func TestFrontBelievesForwardedHeadersFromTrustedPeersOnly(t *testing.T) {
 func TestTrustedProxiesGrammar(t *testing.T) {
 	t.Setenv("BORGO_TRUSTED_PROXIES", "")
 	nets, err := trustedProxies()
-	// I5 of the attack round of 1.4.3: a private peer may be a port
+	// I5 of the attack round of 1.5.0: a private peer may be a port
 	// forwarder handing over every visitor, so unset is loopback alone
 	if err != nil || !peerTrusted("127.0.0.1:1", nets) || !peerTrusted("[::1]:1", nets) || peerTrusted("192.168.1.9:1", nets) ||
 		peerTrusted("172.17.0.1:1", nets) || peerTrusted("10.0.0.2:1", nets) || peerTrusted("[fd00::1]:1", nets) || peerTrusted("8.8.8.8:1", nets) {
@@ -503,7 +503,7 @@ func TestTrustedProxiesGrammar(t *testing.T) {
 		nets, err = trustedProxies()
 		if err != nil || !peerTrusted("127.0.0.1:1", nets) || !peerTrusted("192.168.1.9:1", nets) || !peerTrusted("172.17.0.1:1", nets) ||
 			!peerTrusted("10.0.0.2:1", nets) || !peerTrusted("[fd00::1]:1", nets) || peerTrusted("8.8.8.8:1", nets) {
-			t.Errorf("%q is loopback and the private ranges, the rule before 1.4.3: %v %v", word, nets, err)
+			t.Errorf("%q is loopback and the private ranges, the rule before 1.5.0: %v %v", word, nets, err)
 		}
 	}
 	t.Setenv("BORGO_TRUSTED_PROXIES", "none")

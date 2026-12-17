@@ -108,7 +108,7 @@ func TestTheFrontWatchesForAProxyItDoesNotTrust(t *testing.T) {
 	}
 }
 
-// I5 of the attack round of 1.4.3: unset, a private peer is no longer
+// I5 of the attack round of 1.5.0: unset, a private peer is no longer
 // believed. A proxy in the next container then counts every visitor as
 // itself, and a port forwarder (Docker Desktop, Podman) hands over a header
 // each visitor wrote: either way the operator is told, once, at the first
@@ -142,7 +142,7 @@ func TestAPrivatePeerForwardingWithTheDefaultIsSaidOnce(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("%d lines, want one: %q", len(lines), lines)
 	}
-	for _, must := range []string{"172.17.0.1", "BORGO_TRUSTED_PROXIES", `"private"`, "1.4.3", "port forwarder"} {
+	for _, must := range []string{"172.17.0.1", "BORGO_TRUSTED_PROXIES", `"private"`, "1.5.0", "port forwarder"} {
 		if !strings.Contains(lines[0], must) {
 			t.Errorf("the line does not say %s: %q", must, lines[0])
 		}
@@ -163,7 +163,7 @@ func TestAPrivatePeerForwardingWithTheDefaultIsSaidOnce(t *testing.T) {
 	}
 }
 
-// what the banner says at boot while the default is the one 1.4.3 changed
+// what the banner says at boot while the default is the one 1.5.0 changed
 func TestTheBannerSaysTheTrustDefaultChanged(t *testing.T) {
 	t.Setenv("BORGO_TRUSTED_PROXIES", "")
 	if n := trustNotice(false); !strings.Contains(n, "BORGO_TRUSTED_PROXIES") || !strings.Contains(n, "loopback") || !strings.Contains(n, "private") {

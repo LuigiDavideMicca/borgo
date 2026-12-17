@@ -21,7 +21,7 @@ func (nothingConn) Begin() (driver.Tx, error)           { return nil, errors.New
 
 func init() { sql.Register("borgo-nothing", nothingDriver{}) }
 
-// I2 of the attack round of 1.4.3: a pool held by a slow route made every
+// I2 of the attack round of 1.5.0: a pool held by a slow route made every
 // other route wait with no end. PoolConn bounds the wait for a connection
 func TestPoolConnWaitsOnlySoLongForAConnection(t *testing.T) {
 	db, err := sql.Open("borgo-nothing", "")

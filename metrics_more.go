@@ -142,10 +142,10 @@ func mayReadMetrics(r *http.Request, trusted []*net.IPNet) bool {
 	if !trustUnset() {
 		return !peerTrusted(r.RemoteAddr, trusted)
 	}
-	// unset, loopback alone is believed for its headers (1.4.3), but a
+	// unset, loopback alone is believed for its headers (1.5.0), but a
 	// private peer may still be a proxy nobody named - a Caddy in the next
 	// container - forwarding the internet's requests: judged as before
-	// 1.4.3, by what a proxy adds, on loopback and the private ranges alike
+	// 1.5.0, by what a proxy adds, on loopback and the private ranges alike
 	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		if ip := net.ParseIP(host); ip == nil || !privatePeer(ip) {
 			return true

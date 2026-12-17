@@ -534,7 +534,7 @@ On the server the imported `api` throws, naming the one to use: in a loader or a
 
 ## What each route reads and answers: api-routes.json
 
-Since 1.4.3 borgogen also writes `.borgo/api-routes.json`: one record per route, for whatever an app builds from its routes - an OpenAPI document, a list for an admin page, a client's query string - without reading the Go itself. Beside the method, the path, the handler's name, its doc comment and the two types of `api-types.d.ts`, each record says what the walk that finds `Bind` and `JSON` sees on its way:
+Since 1.5.0 borgogen also writes `.borgo/api-routes.json`: one record per route, for whatever an app builds from its routes - an OpenAPI document, a list for an admin page, a client's query string - without reading the Go itself. Beside the method, the path, the handler's name, its doc comment and the two types of `api-types.d.ts`, each record says what the walk that finds `Bind` and `JSON` sees on its way:
 
 ```json
 {

@@ -137,7 +137,7 @@ func main() {
 }
 ```
 
-A job with a store is registered from `main`, after the pool is open and before `borgo.Serve`: `NewStore` keeps the `*sql.DB` it is handed, and in `init()` nothing is open yet. Since 1.4.3 `NewStore(nil, …)` panics there and then, naming this; before, the nil was kept and `Serve` refused to start with "a Store with no database". A job without a store can stay in `init()`. The table is a migration of yours, as [the jobs table](jobs.md#the-table) is: `cron.SchemaPostgres`, or `cron.SchemaSQLite` for an app on SQLite.
+A job with a store is registered from `main`, after the pool is open and before `borgo.Serve`: `NewStore` keeps the `*sql.DB` it is handed, and in `init()` nothing is open yet. Since 1.5.0 `NewStore(nil, …)` panics there and then, naming this; before, the nil was kept and `Serve` refused to start with "a Store with no database". A job without a store can stay in `init()`. The table is a migration of yours, as [the jobs table](jobs.md#the-table) is: `cron.SchemaPostgres`, or `cron.SchemaSQLite` for an app on SQLite.
 
 ```sql
 create table borgo_cron (

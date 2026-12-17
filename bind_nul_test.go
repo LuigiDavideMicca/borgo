@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-// I10 of the attack round of 1.4.3: "a\u0000b" as a message, a name, a
+// I10 of the attack round of 1.5.0: "a\u0000b" as a message, a name, a
 // search answered 500 - Postgres refuses 0x00 in text. Refused at binding,
 // 400 naming the field
 

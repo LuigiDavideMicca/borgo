@@ -15,7 +15,7 @@ import (
 // Every refused handshake was a line, and each line quoted what the client
 // asked for in full: one client with no account and sixteen connections
 // wrote 17 MB of log in ten seconds, about 6 GB an hour, through topics
-// with a comma in them (I6 of the attack round of 1.4.3). A refusal is the
+// with a comma in them (I6 of the attack round of 1.5.0). A refusal is the
 // operator's to see - a page on another origin, a topic nobody may hold -
 // and seeing it once in a while is what that needs. So:
 //

@@ -415,7 +415,7 @@ func wsTopicSeparatorRefusal(topic string) string {
 	}
 	// the topic as much of it as a person needs to find it: the whole of
 	// one a client chose was 4,671 characters of log a request (I6 of the
-	// attack round of 1.4.3)
+	// attack round of 1.5.0)
 	return "topic " + shownTopic(topic, wsShownTopic) + ` contains ",", which separates topics on the wire (/ws?topics=a,b) and cannot appear inside one - rename the topic`
 }
 

@@ -12,7 +12,7 @@ import (
 // nothing a person types holds one; what reached the app with it was a 500
 // from wherever it went next - Postgres refuses 0x00 in text outright, and a
 // C library, a log line or a file name cut the string there (I10 of the
-// attack round of 1.4.3, where a message body, a display name and a search
+// attack round of 1.5.0, where a message body, a display name and a search
 // each answered 500). One place to refuse it is better than every handler
 // remembering to.
 //

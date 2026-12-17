@@ -16,7 +16,7 @@ import (
 // an app that keeps membership in a database. One ordinary account opening
 // and closing sockets of 32 topics, 40 at a time, made 28 handshakes a
 // second, and every other user's api calls went from 20 ms to 600 (I7 of the
-// attack round of 1.4.3).
+// attack round of 1.5.0).
 //
 // Two counts, each a window of a minute, checked before a place among the
 // sockets is taken and before any topic is judged:

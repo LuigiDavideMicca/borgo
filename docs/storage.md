@@ -75,7 +75,7 @@ var photos = &borgo.Uploads{
 
 ### Folders, and copies of a file
 
-An app keeps more than one kind of file in one store: attachments, faces, the small copies of pictures. Since 1.4.3 each kind has an `Uploads` of its own with a `Prefix`, the folder of the store - or of `Dir` - its files are kept in. The keys it hands out do not carry the folder, so `Stored.Key` stays 32 characters wherever the folder moves, and nothing of one folder is served or removed through another.
+An app keeps more than one kind of file in one store: attachments, faces, the small copies of pictures. Since 1.5.0 each kind has an `Uploads` of its own with a `Prefix`, the folder of the store - or of `Dir` - its files are kept in. The keys it hands out do not carry the folder, so `Stored.Key` stays 32 characters wherever the folder moves, and nothing of one folder is served or removed through another.
 
 ```go
 var (

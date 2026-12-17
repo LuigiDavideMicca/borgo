@@ -118,9 +118,9 @@ Held, and tested in the round without a change: request smuggling between Caddy 
 
 Unproven: that 64 bodies per address and 1024 api requests are the right numbers for a given machine. Measured on a replica of the live sites (half a core, 384 MiB): 3,000 trickling bodies from one address held 183 MiB before 1.4.2.
 
-## 9. Found in the attack round of 1.4.3
+## 9. Found in the attack round of 1.5.0
 
-piazza, a chat built on borgo, was attacked in December 2026 on a replica of its public instance: the inputs and parsers, the outside, and the identity flows. Each property below is borgo's part of a finding; the app's part is piazza's. Each test failed first, and each fix is in 1.4.3.
+piazza, a chat built on borgo, was attacked in December 2026 on a replica of its public instance: the inputs and parsers, the outside, and the identity flows. Each property below is borgo's part of a finding; the app's part is piazza's. Each test failed first, and each fix is in 1.5.0.
 
 | Property | Test |
 | --- | --- |

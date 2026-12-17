@@ -29,7 +29,7 @@ func refusalFrom(addr string) *http.Request {
 	return r
 }
 
-// I6 of the attack round of 1.4.3: one client with no account wrote 17 MB
+// I6 of the attack round of 1.5.0: one client with no account wrote 17 MB
 // of log in ten seconds through /ws refusals. A client has one line in ten
 // seconds, the process ten a second, and the rest are counted
 func TestARefusedHandshakeIsLoggedOnceInAWhilePerClient(t *testing.T) {

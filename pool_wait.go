@@ -15,7 +15,7 @@ import (
 // every other route of the app waits behind them, with no answer and no
 // end. One account dripping 30 uploads into a route that read its body
 // inside a transaction held a pool of 25 for as long as it liked, and every
-// other person's page waited too (I2 of the attack round of 1.4.3).
+// other person's page waited too (I2 of the attack round of 1.5.0).
 //
 // The fix of such a route is the route's: read the body before the
 // transaction begins. What the framework adds is the bound under every

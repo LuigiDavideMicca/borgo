@@ -113,7 +113,7 @@ describe("defineForm", () => {
   // found in the attack round of 1.4.2: the number's pattern could match a run
   // of digits in many ways, so a long one with a letter at its end took the
   // render service seconds to refuse - one post, every page waiting
-  // I10 of the attack round of 1.4.3: a NUL reached Postgres and answered 500
+  // I10 of the attack round of 1.5.0: a NUL reached Postgres and answered 500
   test("a text field refuses a NUL, as Go's Bind does", async () => {
     const f = defineForm({ title: field.text(), body: field.text({ optional: true, trim: false }), mail: field.email({ optional: true }) });
     for (const [name, raw] of [["title", "a\u0000b"], ["body", "\u0000"], ["mail", "a\u0000@b.co"]] as const) {

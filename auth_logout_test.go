@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// A2 of the attack round of 1.4.3: logout cleared the cookie and nothing
+// A2 of the attack round of 1.5.0: logout cleared the cookie and nothing
 // else, so a copy of the cookie taken before kept verifying. OnLogout is
 // where an app that keeps sessions on the server ends one; these hold when
 // it runs, with what, and that a sign-out the store did not take is not

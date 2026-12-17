@@ -24,7 +24,7 @@ func handshakeFrom(addr string) *http.Request {
 	return r
 }
 
-// I7 of the attack round of 1.4.3: one account opened 28 handshakes a
+// I7 of the attack round of 1.5.0: one account opened 28 handshakes a
 // second, each a check of the app's per topic, and slowed every other user
 // thirtyfold. A client address and a session each have so many a minute
 func TestHandshakesAreCountedPerClientInAWindow(t *testing.T) {
