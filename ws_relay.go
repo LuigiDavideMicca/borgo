@@ -180,6 +180,12 @@ func (h *wsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// handshake costs a 503 and not a question to the app's store for each
 	// topic. Given back here on every way out but the one that keeps the
 	// socket, which gives it back when the socket ends
+	// how often this client and this session open sockets, before the
+	// sockets they hold: a handshake past the rate costs the app nothing
+	if wait := wsHandshakes.take(r); wait > 0 {
+		wsHandshakes.refuse(w, wait)
+		return
+	}
 	if !wsSockets.take() {
 		wsSockets.refuse(w)
 		return

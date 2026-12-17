@@ -95,6 +95,7 @@ func renderGauges() string {
 	counter("borgo_overload_refusals_total", "api requests answered 503 past BORGO_MAX_INFLIGHT", overloadsTotal.Load())
 	counter("borgo_handler_timeouts_total", "handlers that ran past BORGO_HANDLER_TIMEOUT", timeoutsTotal.Load())
 	counter("borgo_untrusted_forwarded_requests_total", "requests carrying X-Forwarded-For or Forwarded from a peer that is not in BORGO_TRUSTED_PROXIES: a public one, or a private one while the variable is unset", untrustedForwarded.total.Load())
+	counter("borgo_ws_handshake_refusals_total", "websocket handshakes answered 429 past BORGO_WS_HANDSHAKES_PER_CLIENT or BORGO_WS_HANDSHAKES_PER_SESSION", wsHandshakes.refused.Load())
 	counter("borgo_ws_refusals_unlogged_total", "refused /ws handshakes whose log line was not written: one a client in 10 s, 10 a second in all", wsRefusals.unlogged.Load())
 	counter("borgo_render_refusals_total", "page requests answered 503 past BORGO_MAX_RENDERS", rendersRefused.Load())
 	counter("borgo_login_refusals_total", "sign-ins answered 429 by the attempt limit", loginRefusals.Load())
