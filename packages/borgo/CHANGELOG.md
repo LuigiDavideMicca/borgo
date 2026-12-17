@@ -1,5 +1,29 @@
 # Changelog
 
+## [1.5.0](https://github.com/LuigiDavideMicca/borgo/compare/v1.4.2...v1.5.0) (2026-12-17)
+
+
+### Features
+
+* borgo.LogContext logs with a context's request and trace ids ([23e5b5a](https://github.com/LuigiDavideMicca/borgo/commit/23e5b5a436e054c07f5032d62dcbb257b200177b))
+* **borgogen:** record each route's query, success statuses and session in .borgo/api-routes.json ([9a574b2](https://github.com/LuigiDavideMicca/borgo/commit/9a574b204b4496d4828a8e0830b5e86ed8458efa))
+* **oidc:** back-channel logout, a second step after the provider, and the provider's tokens ([0abef90](https://github.com/LuigiDavideMicca/borgo/commit/0abef90334661c23d1a975ae080dca046dc9c80e))
+* Uploads.Prefix, SaveAs for a file's copies, and Save with a context ([508b7e3](https://github.com/LuigiDavideMicca/borgo/commit/508b7e3a44d8a9068f0e9f7c458b3a21bc4380a4))
+
+
+### Bug Fixes
+
+* a handshake count past an int is held at the largest one, and the token's script string escapes what ends a script ([e20659f](https://github.com/LuigiDavideMicca/borgo/commit/e20659f1aa82ad3b8762ac7a87f9d6ca28911b3c))
+* a NUL character in a text field is refused at binding, as 400 naming the field ([8855077](https://github.com/LuigiDavideMicca/borgo/commit/8855077a1d4af4658a47aa612211ddda6bc60c60))
+* a refused /ws handshake writes a short line, one a client in ten seconds and ten a second in all ([f805041](https://github.com/LuigiDavideMicca/borgo/commit/f80504178cf505d4902202598613a53508209e7d))
+* a route that holds the database pool no longer stops every other route, through borgo.PoolConn ([c710cc0](https://github.com/LuigiDavideMicca/borgo/commit/c710cc01ce6f132e822ff36691218fb671211fee))
+* **cron:** NewStore refuses a nil database where it is called ([cb9c21d](https://github.com/LuigiDavideMicca/borgo/commit/cb9c21dcb87a6e1759f638d7a79a2bbcb935d3fa))
+* logout can end a session the app keeps on the server, through Auth.OnLogout ([616cee3](https://github.com/LuigiDavideMicca/borgo/commit/616cee340558ae380d3d263d0ef0ea0c2779e396))
+* one client address and one session open only so many websockets a minute, and an address holds a thousand ([34d1977](https://github.com/LuigiDavideMicca/borgo/commit/34d197754dd62b947ce5c58713bac3478184b9bc))
+* the csrf token a page carries is masked afresh in every response, against BREACH ([06ab80e](https://github.com/LuigiDavideMicca/borgo/commit/06ab80e0755ed3c27af1176ce92559bceac56a9a))
+* the handshake count is bounded by what an int holds on a 32-bit build ([2e1f4b8](https://github.com/LuigiDavideMicca/borgo/commit/2e1f4b8f0eb1b06270536c01a82d37c2ce473cb7))
+* X-Forwarded-For is believed from loopback alone unless BORGO_TRUSTED_PROXIES names more ([08fffe8](https://github.com/LuigiDavideMicca/borgo/commit/08fffe844d6e25e4d810ab3d9a02f0e8bc84df79))
+
 ## [1.4.2](https://github.com/LuigiDavideMicca/borgo/compare/v1.4.1...v1.4.2) (2026-12-16)
 
 
