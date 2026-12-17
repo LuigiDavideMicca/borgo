@@ -334,6 +334,13 @@ export function composeYml({ port, secret, database }: DeployContext): string {
     "      # flight. The api and the render service listen on loopback only,",
     "      # so the one port above is the whole public surface",
     '      BUN_CONFIG_MAX_HTTP_REQUESTS: "16384"',
+    "      # whose X-Forwarded-For is believed: unset, loopback alone. A",
+    "      # reverse proxy on the host reaches this container from the",
+    "      # bridge's gateway, and one in this compose file from its own",
+    "      # address: name it, or every visitor counts as the proxy. Without",
+    "      # a proxy leave it unset - Docker Desktop and Podman hand over",
+    "      # every visitor from a private address, and the header is theirs.",
+    '      # BORGO_TRUSTED_PROXIES: "172.16.0.0/12"',
     ...(database ? ["      DB_PATH: /data/app.db"] : []),
     "    restart: unless-stopped",
     // /healthz answers 200 with the render service down - the state is in the

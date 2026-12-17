@@ -1215,6 +1215,22 @@ func printRelayNotice(terra, reset string) {
 	if n := wsPolicyNotice(dev); n != "" {
 		fmt.Printf("  %s%s%s\n", terra, n, reset)
 	}
+	if n := trustNotice(dev); n != "" {
+		fmt.Printf("  %s%s%s\n", terra, n, reset)
+	}
+}
+
+// trustNotice is the banner's line on whose X-Forwarded-For is believed,
+// while the default is the one 1.4.3 changed: an app upgraded behind a proxy
+// on another container or host is told at boot, before its first visitor,
+// that the proxy is no longer believed unasked. Nothing to say under dev,
+// whose proxy is borgo's own, or once the variable names anything
+func trustNotice(dev bool) string {
+	if dev || !trustUnset() {
+		return ""
+	}
+	return "BORGO_TRUSTED_PROXIES is unset: X-Forwarded-For is believed from loopback alone, no longer from the private ranges (1.4.3). " +
+		"Behind a proxy in another container or on another host, name it - an address, a cidr, or \"private\" for the old rule - or every visitor is counted as the proxy"
 }
 
 // printFrontStartup is printStartup for front mode: the public port first,

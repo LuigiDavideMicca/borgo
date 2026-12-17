@@ -94,7 +94,7 @@ func renderGauges() string {
 	gauge("borgo_api_requests_in_flight", "api requests counted against BORGO_MAX_INFLIGHT", guardServing.Load())
 	counter("borgo_overload_refusals_total", "api requests answered 503 past BORGO_MAX_INFLIGHT", overloadsTotal.Load())
 	counter("borgo_handler_timeouts_total", "handlers that ran past BORGO_HANDLER_TIMEOUT", timeoutsTotal.Load())
-	counter("borgo_untrusted_forwarded_requests_total", "requests carrying X-Forwarded-For or Forwarded from a public peer that is not in BORGO_TRUSTED_PROXIES", untrustedForwarded.total.Load())
+	counter("borgo_untrusted_forwarded_requests_total", "requests carrying X-Forwarded-For or Forwarded from a peer that is not in BORGO_TRUSTED_PROXIES: a public one, or a private one while the variable is unset", untrustedForwarded.total.Load())
 	counter("borgo_ws_refusals_unlogged_total", "refused /ws handshakes whose log line was not written: one a client in 10 s, 10 a second in all", wsRefusals.unlogged.Load())
 	counter("borgo_render_refusals_total", "page requests answered 503 past BORGO_MAX_RENDERS", rendersRefused.Load())
 	counter("borgo_login_refusals_total", "sign-ins answered 429 by the attempt limit", loginRefusals.Load())
@@ -136,13 +136,21 @@ func mayReadMetrics(r *http.Request, trusted []*net.IPNet) bool {
 		sent, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		return ok && subtle.ConstantTimeCompare([]byte(sent), []byte(token)) == 1
 	}
-	if !peerTrusted(r.RemoteAddr, trusted) {
-		return true
-	}
 	// the operator named the proxies: what comes from one of them came
 	// through it, whatever it carries
-	if os.Getenv("BORGO_TRUSTED_PROXIES") != "" {
-		return false
+	if !trustUnset() {
+		return !peerTrusted(r.RemoteAddr, trusted)
+	}
+	// unset, loopback alone is believed for its headers (1.4.3), but a
+	// private peer may still be a proxy nobody named - a Caddy in the next
+	// container - forwarding the internet's requests: judged as before
+	// 1.4.3, by what a proxy adds, on loopback and the private ranges alike
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		if ip := net.ParseIP(host); ip == nil || !privatePeer(ip) {
+			return true
+		}
+	} else {
+		return true
 	}
 	// by default every private peer may be a proxy, and a scraper is a
 	// private peer too. What tells them apart is what a proxy adds - any
