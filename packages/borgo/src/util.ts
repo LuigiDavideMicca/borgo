@@ -2065,15 +2065,15 @@ export const NO_API_TYPES = [
 ].join("\n");
 
 // an app without api/: the types of no routes, and none of what borgogen
-// writes from an api - the typed exports and the middleware cover - left
-// behind by one that had it
+// writes from an api - the typed exports, the middleware cover and the
+// routes' record - left behind by one that had it
 export function clearApiTypes(root = process.cwd()): void {
   const types = join(root, ".borgo", "api-types.d.ts");
   if (!existsSync(types) || readFileSync(types, "utf8") !== NO_API_TYPES) {
     mkdirSync(join(root, ".borgo"), { recursive: true });
     writeFileSync(types, NO_API_TYPES);
   }
-  for (const stale of ["go.ts", "middleware.json"]) rmSync(join(root, ".borgo", stale), { force: true });
+  for (const stale of ["go.ts", "middleware.json", "api-routes.json"]) rmSync(join(root, ".borgo", stale), { force: true });
 }
 
 // regenerates .borgo/api-types.d.ts via go.mod's `tool` directive; build and

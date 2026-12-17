@@ -492,6 +492,24 @@ func charge(w http.ResponseWriter, r *http.Request) {
 }
 ```
 
+Most of what an app logs has no request at hand: a goroutine a handler started, a job it queued, a sweep. `borgo.LogContext(ctx)` is the same logger read from a context - the request's id and trace id when the context came from one, nothing when it did not - so a line written after the handler returned is found from the request's all the same:
+
+```go
+// notifyCustomer stands for a call that may outlast the request
+func notifyCustomer(ctx context.Context, order string) error { return nil }
+
+func paid(w http.ResponseWriter, r *http.Request) {
+	order := r.PathValue("id")
+	// WithoutCancel: the ids stay, and the request's end does not stop it
+	go func(ctx context.Context) {
+		if err := notifyCustomer(ctx, order); err != nil {
+			borgo.LogContext(ctx).Error("notify failed", "order", order, "err", err)
+		}
+	}(context.WithoutCancel(r.Context()))
+	w.WriteHeader(http.StatusAccepted)
+}
+```
+
 Two switches, both off unless set:
 
 - **`BORGO_ACCESS_LOG=1`** writes one record per request when it ends: `request_id`, `trace_id` (since 1.4, [below](#traces-and-server-timing)), `method`, `path`, `route` (the pattern the metrics use), `kind` (what the request was, below), `status`, `bytes`, `duration_ms` and `client` (what `borgo.ClientIP` reads), `country` (what [`borgo.Country`](middleware-and-authorization.md#the-visitors-country) decided, when `BORGO_COUNTRY_HEADER` or `BORGO_GEOIP_DB` is set), and for an answer of [`redirects.ts`](pages-and-routing.md#redirects) `redirect`, the `to` of the entry as the file writes it. Never the query, and the path as the app's routes name it, so that a token in either stays out of the log: a request for `/invite/8f3a…` is written `/invite/[token]`, one for `/api/files/42` is written `/api/files/[id]`, whatever answered it — the page, a `405`, a redirect to the canonical spelling, a refusal of `api/middleware.go`. A file of `public/` is written as it was asked for. An address no route names keeps its first segment only, `/wp-admin/[...]`, because the rest is something a client typed and nothing the app gave out; while the render service has not yet handed the front its table of pages, an address outside `/api` is written `/[...]`.

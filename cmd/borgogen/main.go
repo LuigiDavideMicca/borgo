@@ -66,7 +66,10 @@ type route struct {
 	// auth is set for a route mounted on one of borgo.Auth's own handlers:
 	// what it answers is read from the Auth's Principal, in authroutes.go
 	auth *authAnswer
-	pos  token.Position
+	// authed: the handler is wrapped in borgo.Authed, and answers nobody
+	// without a session
+	authed bool
+	pos    token.Position
 }
 
 type genError struct{ msg string }
@@ -175,6 +178,7 @@ func run(root string) (err error) {
 	}
 	loader := newHelperLoader(root, pkg)
 	entries := make(map[string]string, len(routes))
+	var records []routeRecord
 	first := make(map[string]token.Position, len(routes))
 	patterns := make([]string, 0, len(routes))
 	for _, r := range routes {
@@ -222,6 +226,25 @@ func run(root string) (err error) {
 		}
 		entries[r.pattern] = entry + " }"
 		patterns = append(patterns, r.pattern)
+
+		method, path := splitPattern(r.pattern)
+		rf := routeFactsOf(hpkg, hdecls, body, loader)
+		query, status, session, auth := rf.record(method, r.authed)
+		if own := borgoHandlerStatus(r); own != nil {
+			status = own
+		}
+		handler := ""
+		if r.handler != nil {
+			handler = r.handler.Name()
+			if hp := r.handler.Pkg(); hp != nil && hp != pkg.Types {
+				handler = hp.Name() + "." + handler
+			}
+		}
+		records = append(records, routeRecord{
+			Method: method, Path: path, Pattern: r.pattern, Handler: handler, Doc: docOf(body),
+			Response: resp, Request: req, Multipart: gen.multipart,
+			Query: query, Status: status, Session: session, Auth: auth,
+		})
 	}
 
 	wsKeys, wsEntries, wsPatterns := collectPushes(pushSources(pkg, loader), gen)
@@ -272,6 +295,10 @@ func run(root string) (err error) {
 		fail("%v", mkErr)
 	}
 	writeIfChanged(filepath.Join(root, ".borgo", "api-types.d.ts"), out.String())
+	if records == nil {
+		records = []routeRecord{}
+	}
+	writeIfChanged(filepath.Join(root, ".borgo", "api-routes.json"), routeFile{Version: routeFileVersion, Routes: records}.encode())
 	writeMiddlewareCover(root, mw)
 	fmt.Printf("borgogen: %d routes -> .borgo/api-types.d.ts\n", len(patterns))
 	goPath := filepath.Join(root, ".borgo", "go.ts")
@@ -1080,6 +1107,7 @@ func collectRoutes(pkg *packages.Package) []route {
 				decl:    decl,
 				signup:  signup,
 				auth:    authRoute(pkg, call.Args[1]),
+				authed:  isAuthed(pkg.TypesInfo, call.Args[1]),
 				pos:     pos,
 			})
 			return true

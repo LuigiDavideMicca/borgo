@@ -73,6 +73,30 @@ var photos = &borgo.Uploads{
 
 `Save`, `SaveReader`, `Serve`, `ServePreview` and `Remove` work as they did on a directory, wherever the store keeps the bytes; a store that does not answer is a `503` from `Serve`, with the error in the log and not in the answer. Apps with `Dir` alone change nothing.
 
+### Folders, and copies of a file
+
+An app keeps more than one kind of file in one store: attachments, faces, the small copies of pictures. Since 1.4.3 each kind has an `Uploads` of its own with a `Prefix`, the folder of the store - or of `Dir` - its files are kept in. The keys it hands out do not carry the folder, so `Stored.Key` stays 32 characters wherever the folder moves, and nothing of one folder is served or removed through another.
+
+```go
+var (
+	attachments = &borgo.Uploads{Store: store}
+	faces       = &borgo.Uploads{Store: store, Prefix: "avatars/", Types: []string{"image/png", "image/jpeg", "image/webp"}}
+	thumbs      = &borgo.Uploads{Store: store, Prefix: "thumbs/", Types: []string{"image/png", "image/jpeg", "image/webp"}}
+)
+
+// keepThumb stores a smaller copy of a picture the app already keeps,
+// next to nothing but its own kind, under the picture's key and a suffix
+func keepThumb(ctx context.Context, picture borgo.Stored, small []byte) (borgo.Stored, error) {
+	return thumbs.SaveAs(ctx, picture.Key+".640", picture.Name, bytes.NewReader(small), 4<<20)
+}
+```
+
+`Prefix` is lower-case letters, digits, dots, dashes and underscores, in segments joined by slashes; the slash at its end may be left out. One that is not - `..`, a capital, a backslash - is refused by every call, and `Serve` answers `500` with the reason in the log.
+
+`SaveAs(ctx, key, name, r, max)` is `SaveReader` under a key the app chose: a file's key and a suffix of its own, a dot and 1 to 16 lower-case letters, digits, dashes and underscores - `<key>.640`, `<key>.p1`. The copy is sniffed and checked against `Types` and `max` as an upload is, written again whole when it is made again, and `Serve`, `ServePreview`, `SignedURL` and `Remove` take its key as they take the file's. Removing a file does not remove its copies: each is removed by its own key.
+
+`SaveContext(ctx, f)` and `SaveReaderContext(ctx, name, r, max)` are `Save` and `SaveReader` with the request's context, so a client that leaves in the middle of an upload ends the write to the bucket and nothing is kept. `Receive` always wrote with the request's.
+
 ### A form received as it streams
 
 `BindMultipart` parses the whole form before the handler sees it, spilling files past 8 MiB to temporary files, and gives a typed struct. `(*Uploads).Receive` is the other way, for a route that takes a large file: it reads the body as it arrives and hands each file part from the connection to the store, sniffed and checked as `Save` checks it, without holding it in memory or writing it twice.

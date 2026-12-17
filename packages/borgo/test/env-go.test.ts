@@ -242,6 +242,7 @@ test("runBorgogen writes the types of no routes for an app without api/, and dro
   writeFileSync(join(dir, ".borgo", "api-types.d.ts"), stale);
   writeFileSync(join(dir, ".borgo", "go.ts"), "// generated\n");
   writeFileSync(join(dir, ".borgo", "middleware.json"), '{"covers":"all"}\n');
+  writeFileSync(join(dir, ".borgo", "api-routes.json"), '{"version":1,"routes":[]}\n');
   const cwd = process.cwd();
   process.chdir(dir);
   try {
@@ -252,6 +253,7 @@ test("runBorgogen writes the types of no routes for an app without api/, and dro
   expect(readFileSync(join(dir, ".borgo", "api-types.d.ts"), "utf8")).toBe(NO_API_TYPES);
   expect(existsSync(join(dir, ".borgo", "go.ts"))).toBe(false);
   expect(existsSync(join(dir, ".borgo", "middleware.json"))).toBe(false);
+  expect(existsSync(join(dir, ".borgo", "api-routes.json"))).toBe(false);
 });
 
 // and the types of no routes are what borgogen itself writes for an api

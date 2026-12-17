@@ -16,6 +16,15 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 `bun run build` regenerates `.borgo/api-types.d.ts`; commit it. A type error after an upgrade is usually the upgrade telling you something, and the sections below say what.
 
+## 1.4.3
+
+A patch. Nothing needs a change to upgrade; what an app can notice is below.
+
+- **`cron.NewStore(nil, …)` panics** where it is called. It used to keep the nil, and `Serve` refused to start with "a Store with no database": a job given a store in `init()`, before `main` opened the pool, as [the cron docs](cron.md#one-run-across-every-instance) used to show. Register such a job from `main`, after the pool is open and before `borgo.Serve`.
+- **borgogen writes `.borgo/api-routes.json`** beside `api-types.d.ts`: each route's query parameters, success statuses and whether it needs a session ([what each route reads and answers](typed-bridge.md#what-each-route-reads-and-answers-api-routesjson)). `api-types.d.ts` is unchanged. A `.gitignore` that lists `.borgo/` files one by one, rather than `.borgo/*` as the templates do, gains a file to ignore.
+- **`oidc.ErrToken` reads "the token is not believed"**, where it said "the id token", since it now refuses logout tokens too. `errors.Is` is unchanged; a test that compared the message needs the new one.
+- **Added, nothing to do**: `borgo.LogContext(ctx)`; `Uploads.Prefix`, `SaveAs`, `SaveContext` and `SaveReaderContext`, and keys with a suffix (`<key>.640`) taken by `Serve`, `ServePreview`, `SignedURL` and `Remove`; in `oidc`, `Flow.Then` and `Finish` for a second step after the provider, back-channel logout (`Provider.VerifyLogout`, `Flow.BackChannel`, `Claims.SessionID`, `Provider.BackChannelLogout`), and the provider's tokens (`Claims.Tokens`, `Provider.Refresh`).
+
 ## 1.4.2
 
 A patch of security fixes, from an attack round on the live 1.4 sites: [the security matrix](design/security-tests.md#8-found-in-the-attack-round-of-142) has each property and the test that holds it. Upgrade if an app's forms use `field.number()`: one request could hold its render service for minutes. Nothing else needs a change to upgrade; what an app can notice is below, each with the variable that moves it.

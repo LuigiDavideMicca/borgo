@@ -46,7 +46,36 @@ func RequestID(r *http.Request) string {
 //
 //	borgo.Log(r).Error("charge failed", "order", id, "err", err)
 func Log(r *http.Request) *slog.Logger {
-	id, trace := RequestID(r), TraceID(r)
+	return LogContext(r.Context())
+}
+
+// LogContext is Log for code that holds a context and no request: a
+// goroutine a handler started, a job, a sweep, the listening end of a bus.
+// The records carry the request id and the trace id the context came with,
+// the same fields under the same names Log(r) writes, so a line written
+// after the handler returned is found from the access log's line all the
+// same; a context no request made - context.Background(), a job's own -
+// carries neither, and the logger is slog.Default() as it is. nil is taken
+// as a context with nothing in it.
+//
+// A goroutine that outlives the handler is better handed
+// context.WithoutCancel(r.Context()): the ids are kept, and the request's
+// end does not cancel the work.
+//
+//	go func(ctx context.Context) {
+//		if err := notify(ctx, order); err != nil {
+//			borgo.LogContext(ctx).Error("notify failed", "order", order, "err", err)
+//		}
+//	}(context.WithoutCancel(r.Context()))
+func LogContext(ctx context.Context) *slog.Logger {
+	if ctx == nil {
+		return slog.Default()
+	}
+	id, _ := ctx.Value(requestIDKey{}).(string)
+	trace := ""
+	if t, _ := ctx.Value(traceKey{}).(*traceContext); t != nil {
+		trace = hex.EncodeToString(t.trace[:])
+	}
 	switch {
 	case id != "" && trace != "":
 		return slog.Default().With("request_id", id, "trace_id", trace)

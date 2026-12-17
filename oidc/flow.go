@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/LuigiDavideMicca/borgo"
@@ -46,6 +47,33 @@ type Flow[U any] struct {
 	// Fail. Find the account by Claims.Issuer and Claims.Subject; an address
 	// is somebody's only when Claims.EmailVerified says so.
 	SignIn func(ctx context.Context, r *http.Request, c Claims) (U, error)
+	// Then, when set, is asked after SignIn what becomes of the sign-in:
+	// false lets Callback set the session and send the browser to next, as
+	// it does without Then; true says Then has answered the request itself
+	// and Callback writes nothing more. It is where an app with a second
+	// step of its own - a code by mail, a key - holds the sign-in: the
+	// provider's word is half of it, Then sets a short cookie of the app's
+	// instead of the session and sends the browser to the second step,
+	// carrying next, and the second step calls Finish when it is passed.
+	// next is the path the sign-in was going to, already checked to be one
+	// of this site. An error is handed to Fail, as SignIn's is.
+	Then func(w http.ResponseWriter, r *http.Request, who U, next string) (handled bool, err error)
+	// SignOut ends the app's sessions a logout token names, for
+	// BackChannel: every session of Logout.Subject when Logout.SessionID
+	// is "", that one session of theirs otherwise - matched against the
+	// Claims.SessionID the sign-in kept. borgo's session is a cookie the
+	// server keeps no list of, so this is the app's: a CheckSession that
+	// refuses what SignOut marked, a row deleted. An error answers the
+	// provider 400, as the specification asks of a sign-out that failed
+	SignOut func(ctx context.Context, l Logout) error
+	// SeenLogout says whether a logout token's id was seen before and
+	// remembers it until the token's time is over, for BackChannel's
+	// replay check. Unset, the flow remembers in this process, which holds
+	// for one instance; an app of several gives one on the store they
+	// share. A token whose SignOut failed stays seen there, so a provider
+	// that sends it again is refused: make SignOut reliable rather than
+	// counting on a second try
+	SeenLogout func(ctx context.Context, id string, until time.Time) (seen bool, err error)
 	// how long the session lasts: seven days when unset, as Auth's
 	MaxAge time.Duration
 	// where a sign-in goes when Start was given no next, or one that is not
@@ -69,6 +97,8 @@ type Flow[U any] struct {
 	// the name of the cookie a sign-in in progress is kept in:
 	// "borgo_oidc" when unset
 	Cookie string
+
+	seen seenLogouts
 }
 
 // ErrState is a callback that does not belong to a sign-in this browser
@@ -213,16 +243,39 @@ func (f *Flow[U]) Callback(w http.ResponseWriter, r *http.Request) {
 		f.fail(w, r, err)
 		return
 	}
+	next := f.next(t.Next)
+	if f.Then != nil {
+		handled, err := f.Then(w, r, who, next)
+		if err != nil {
+			f.fail(w, r, err)
+			return
+		}
+		if handled {
+			return
+		}
+	}
+	if err := f.Finish(w, r, who, next); err != nil {
+		f.fail(w, r, err)
+	}
+}
+
+// Finish is the end of a sign-in: the session set to who for MaxAge, and
+// the browser sent to next - a path of this site, or the Flow's Next.
+// Callback ends with it; an app whose Then held the sign-in for a second
+// step calls it when that step is passed. On an error nothing is written,
+// and the caller answers.
+func (f *Flow[U]) Finish(w http.ResponseWriter, r *http.Request, who U, next string) error {
 	maxAge := f.MaxAge
 	if maxAge <= 0 {
 		maxAge = 7 * 24 * time.Hour
 	}
 	if err := borgo.SetSession(w, who, maxAge); err != nil {
 		borgo.Log(r).Error("oidc: the session could not be set", "err", err)
-		f.fail(w, r, err)
-		return
+		return err
 	}
-	http.Redirect(w, r, f.next(t.Next), http.StatusSeeOther)
+	w.Header().Set("Cache-Control", "no-store")
+	http.Redirect(w, r, f.next(next), http.StatusSeeOther)
+	return nil
 }
 
 // Logout ends the session, and sends the browser to the provider to end
@@ -286,4 +339,128 @@ func clip(s string, n int) string {
 		}
 		return r
 	}, s)
+}
+
+// the most a logout request's body may be: a form of one token, which no
+// provider writes past a few KiB
+const maxLogoutBody = 64 << 10
+
+// BackChannel is the address the provider calls when somebody signs out
+// there, or is disabled: OpenID Connect Back-Channel Logout 1.0. Register
+// it with the provider as the client's backchannel_logout_uri, and mount it
+// on POST. The caller is the provider's server, with no cookie of the
+// app's and no browser's headers, which borgo's CSRF check lets through:
+//
+//	borgo.Handle("POST /api/sso/backchannel", sso.BackChannel)
+//
+// It reads the form's logout_token, believes it by VerifyLogout, refuses
+// a token whose id was seen before (SeenLogout), and hands it to SignOut.
+// It answers 200 with Cache-Control: no-store when the sessions were
+// ended, and 400 with {"error": "invalid_request"} for a token it does not
+// believe - or {"error": "server_error"} when SignOut failed - as section
+// 2.8 asks. The reason is in the log, never in the answer.
+func (f *Flow[U]) BackChannel(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	refuse := func(code string) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte(`{"error":"` + code + `"}`))
+	}
+	if r.Method != http.MethodPost {
+		refuse("invalid_request")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxLogoutBody)
+	if err := r.ParseForm(); err != nil || r.PostForm.Get("logout_token") == "" {
+		refuse("invalid_request")
+		return
+	}
+	if f.SignOut == nil {
+		borgo.Log(r).Error("oidc: a logout token came, and the Flow has no SignOut")
+		refuse("server_error")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	l, err := f.Provider.VerifyLogout(ctx, r.PostForm.Get("logout_token"), time.Now())
+	if err != nil {
+		borgo.Log(r).Warn("oidc: a logout token was refused", "err", err)
+		refuse("invalid_request")
+		return
+	}
+	// remembered a minute past its time, the leeway VerifyLogout gives it
+	until := l.Expires.Add(leeway)
+	seen := f.seen.check
+	if f.SeenLogout != nil {
+		seen = f.SeenLogout
+	}
+	replayed, err := seen(ctx, l.ID, until)
+	if err != nil {
+		borgo.Log(r).Error("oidc: a logout token's id could not be checked", "err", err)
+		refuse("server_error")
+		return
+	}
+	if replayed {
+		borgo.Log(r).Warn("oidc: a logout token was sent again", "jti", l.ID)
+		refuse("invalid_request")
+		return
+	}
+	if err := f.SignOut(ctx, l); err != nil {
+		borgo.Log(r).Error("oidc: the sessions a logout token named could not be ended", "err", err)
+		if f.SeenLogout == nil {
+			// this process's memory can forget it, so a provider that tries
+			// again is heard
+			f.seen.forget(l.ID)
+		}
+		refuse("server_error")
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+// seenLogouts is the ids of the logout tokens this process believed, each
+// until its token's time is over: at most maxSeenLogouts, the ones whose
+// time is over swept when it is full, and past that the oldest dropped -
+// a replay of a token forgotten so signs out again, which is what it asked
+type seenLogouts struct {
+	mu  sync.Mutex
+	ids map[string]time.Time
+}
+
+const maxSeenLogouts = 10000
+
+func (s *seenLogouts) check(_ context.Context, id string, until time.Time) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	if end, ok := s.ids[id]; ok && now.Before(end) {
+		return true, nil
+	}
+	if s.ids == nil {
+		s.ids = map[string]time.Time{}
+	}
+	if len(s.ids) >= maxSeenLogouts {
+		var oldest string
+		var oldestEnd time.Time
+		for k, end := range s.ids {
+			if !now.Before(end) {
+				delete(s.ids, k)
+				continue
+			}
+			if oldest == "" || end.Before(oldestEnd) {
+				oldest, oldestEnd = k, end
+			}
+		}
+		if len(s.ids) >= maxSeenLogouts {
+			delete(s.ids, oldest)
+		}
+	}
+	s.ids[id] = until
+	return false, nil
+}
+
+func (s *seenLogouts) forget(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.ids, id)
 }
