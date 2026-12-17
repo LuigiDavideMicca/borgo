@@ -199,11 +199,60 @@ func init() {
 
 - `LoginHandler` decodes `{username, password}` (`borgo.Credentials`), verifies against the stored hash, starts the session and responds with the principal as JSON. Empty fields are a 400 before any lookup; wrong password and unknown user are both a 401 `{"error": "invalid credentials"}` — and a failed lookup still runs a hash verification, so usernames cannot be enumerated by timing. An address that fails ten times in a minute is answered `429` with `Retry-After` until the minute is over, before its body is read: `BORGO_LOGIN_ATTEMPTS` changes the number, and [rate limiting](middleware-and-authorization.md#rate-limiting) says what that does and does not cover. Since 1.1 an IPv6 address is counted by its /64: one customer line holds a whole /64, and counted address by address it had as many allowances as it cared to use.
 - `RegisterHandler` hashes the password, calls `Register`, starts the session, responds 201. `borgo.ErrUserExists` becomes a 409; with no `Register` configured the route answers 404.
-- `LogoutHandler` clears the cookie, responds 204.
+- `LogoutHandler` clears the cookie, responds 204 — and before that, since 1.4.3, calls `OnLogout` when the `Auth` has one. See [ending a session on the server](#ending-a-session-on-the-server-onlogout).
 
 These handlers can report what they see: set `OnEvent` on the `Auth` and it is called for every sign-in, failed sign-in, sign-in refused by the limit, sign-out and new account, with the kind, the username as typed, the client's address and the time. It is where an audit log or a "new sign-in" mail starts; [security](security.md#an-audit-trail-authonevent) has the kinds and the rules.
 
 These routes are typed like the ones you write. `Principal` returns `any`, so the type is not in its signature; `borgogen` reads it where it is, in the source: the `Auth` declared as a package-level literal, and the values its `Principal` returns — or the user type itself when there is no `Principal`. `api("POST /api/login", ...)` then resolves to that shape, a union when `Principal` returns more than one type, and takes `borgo.Credentials` as its body. Where the source does not say, the response stays `unknown` rather than being guessed. That is when the `Auth` is built by a function or is exported, a return is already an interface, or the value is used in any way that could change its `Principal` - assigned to, copied, its address kept or handed to a function of yours. Keep it an unexported package-level `var`. Mounting its handlers and passing it to `borgo.Signup` are fine: those uses are read.
+
+### Ending a session on the server: OnLogout
+
+A borgo session is a signed cookie and nothing else. The server keeps no copy of it, so `LogoutHandler` on its own ends it in the browser that asked and nowhere else: a copy of the cookie taken before — from a shared computer, a stolen backup, a browser left signed in — goes on verifying until `MaxAge` runs out. A "sign out" button that the user trusts to end a session on a machine they no longer control needs the app to remember that the session ended, and to refuse it in [`CheckSession`](#revoking-sessions).
+
+`OnLogout` is where the app writes it down. `LogoutHandler` calls it with the session the request carries, signature and expiry verified, before the cookie is cleared:
+
+```go no-check
+type Me struct {
+	Username string `json:"username"`
+	// a random id minted at sign-in: what the revocation is keyed on
+	SID string `json:"sid"`
+}
+
+var ended sync.Map // sid -> struct{}; a table the instances share, in a real app
+
+var auth = borgo.Auth[User]{
+	Lookup: lookupUser,
+	Principal: func(u User) any {
+		return Me{Username: u.Username, SID: newSessionID()}
+	},
+	OnLogout: func(r *http.Request, s borgo.SessionInfo) error {
+		var me Me
+		if err := json.Unmarshal(s.Data, &me); err != nil {
+			return err
+		}
+		ended.Store(me.SID, struct{}{})
+		return nil
+	},
+}
+
+func init() {
+	borgo.CheckSession(func(r *http.Request, s borgo.SessionInfo) bool {
+		var me Me
+		if json.Unmarshal(s.Data, &me) != nil {
+			return false
+		}
+		_, gone := ended.Load(me.SID)
+		return !gone
+	})
+}
+```
+
+- **It runs only when there is a session**: a request with no cookie, or one whose signature does not verify, is answered 204 with nothing to end. A session `CheckSession` already refuses is still handed over; ending it twice is harmless.
+- **An error, or a panic, keeps the session**: it is logged, the answer is `503` with `Retry-After: 1`, the cookie is not cleared and no `logout` event is reported. A sign-out that did not reach the store has not happened, and the browser that asked can ask again.
+- **A socket or a stream already open** was judged at its handshake: close the ones of that session yourself, as for any [revocation](#revoking-sessions).
+- **Without a session id**, `s.IssuedAt` is enough for "sign out everywhere": store a cutoff per user, as in [revoking sessions](#revoking-sessions), and every session issued before it ends.
+
+An app with no `OnLogout` behaves as before 1.4.3. A session as a signed cookie is a choice that saves a query on every request; it is also why a sign-out is only as complete as the list the app keeps.
 
 ### A signup form of your own shape: borgo.Signup
 
@@ -475,7 +524,7 @@ borgo gives you the mechanics. These remain your decisions, and none of them are
 - **Lockout, and limits on anything but sign-in.** `LoginHandler` counts failures by address — ten a minute, `BORGO_LOGIN_ATTEMPTS` — and answers `429` past them, which slows one address guessing at any account. It does not count per account, on purpose: that is a way for anybody to lock somebody else out. With more than one instance, `Auth.LimitStore` keeps that count where every instance reads it ([a count every instance shares](security.md#a-count-every-instance-shares-borgolimitwith)). A guesser with many addresses is a matter for your proxy or your own store — `OnEvent` is where such a store hears of each failure — and every other route is limited only if you say so: [`borgo.Limit`](security.md#rate-limiting-a-route-borgolimit) on the route, or the recipe in [rate limiting](middleware-and-authorization.md#rate-limiting).
 - **Registration abuse.** No email verification, no captcha, no duplicate-signup throttling. `RegisterHandler` answers `409` on a taken username, which is an existence oracle you accept in exchange for a usable signup form — mask it if your threat model cannot.
 - **Password reset, email change, 2FA.** Absent by design. They are product decisions with wildly different answers per app, and each needs a channel (email, TOTP) that borgo has no business owning. [Recipes](recipes.md#password-reset-by-mail) has a reset built from the pieces that are here. Signing in through an identity provider is [`borgo/oidc`](#signing-in-through-a-provider-borgooidc); who the person is in your app, and whether they may have an account, stays yours.
-- **Session revocation is a check you write.** Sessions are self-contained signed cookies, so borgo keeps no list to delete from: without [`CheckSession`](#revoking-sessions) a stolen cookie is valid until it expires. The check is where you choose what revocation costs — a map, a cache, a query. Replacing `SESSION_SECRET` still logs everyone out at once, unless the old key is listed in `SESSION_SECRET_PREVIOUS`, which is how a key is [rotated](deploy.md#rotating-the-session-key) without signing anyone out.
+- **Session revocation is a check you write.** Sessions are self-contained signed cookies, so borgo keeps no list to delete from: without [`CheckSession`](#revoking-sessions) a stolen cookie is valid until it expires, and a sign-out ends it only in the browser that signed out unless [`OnLogout`](#ending-a-session-on-the-server-onlogout) writes it down. The check is where you choose what revocation costs — a map, a cache, a query. Replacing `SESSION_SECRET` still logs everyone out at once, unless the old key is listed in `SESSION_SECRET_PREVIOUS`, which is how a key is [rotated](deploy.md#rotating-the-session-key) without signing anyone out.
 
 The trade that buys: no session store, no lookup per request, and a server that can be restarted or replicated without anybody being logged out.
 

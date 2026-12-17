@@ -2,6 +2,7 @@ package borgo
 
 import (
 	"context"
+	"encoding/hex"
 	"net/http/httptest"
 	"testing"
 )
@@ -182,5 +183,55 @@ func TestCsrfEnforcedFollowsTheFrontServersRule(t *testing.T) {
 	t.Setenv("BORGO_CSRF", "yes")
 	if _, err := csrfEnforced(); err == nil {
 		t.Error("BORGO_CSRF=yes was read as something")
+	}
+}
+
+// BREACH (attack round of 1.4.3): a page carries the token masked, "m" +
+// hex(pad) + hex(pad XOR token), a different string in every response. The
+// header takes it as the action half does, beside the token as it is. The
+// vectors are written by hand, so the two halves are held to one format:
+// "t" is 0x74, and with the pad 0x01 it is 0x75
+func TestApiCsrfAcceptsTheMaskedToken(t *testing.T) {
+	cases := []struct {
+		header string
+		want   bool
+	}{
+		{"t", false},
+		{"m0175", false},
+		{"mff8b", false},      // the same token under another pad
+		{"m0174", true},       // a mask of another token
+		{"m01", true},         // half a mask
+		{"m", true},           // the prefix alone
+		{"mzz75", true},       // not hex
+		{"m017500", true},     // odd: not a pad and its half
+		{"m0000747400", true}, // a mask of "tt" with a byte too many
+		{"m00007474", true},   // a mask of "tt", not the token
+		{"M0175", true},       // the prefix is lower case
+	}
+	for _, c := range cases {
+		r := httptest.NewRequest("POST", "/api/x", nil)
+		r.Header.Set("Cookie", "borgo_csrf=t")
+		r.Header.Set(csrfHeader, c.header)
+		if got := apiCsrfRejects(r); got != c.want {
+			t.Errorf("header=%q: rejects=%v, want %v", c.header, got, c.want)
+		}
+	}
+	// a real token, masked twice: two strings, one token
+	token := "deadbeefcafe4444aaaa000011112222"
+	mask := func(pad byte) string {
+		raw := []byte(token)
+		pads := make([]byte, len(raw))
+		out := make([]byte, len(raw))
+		for i := range raw {
+			pads[i] = pad + byte(i)
+			out[i] = raw[i] ^ pads[i]
+		}
+		return "m" + hex.EncodeToString(pads) + hex.EncodeToString(out)
+	}
+	for _, pad := range []byte{7, 200} {
+		got, ok := unmaskCsrfToken(mask(pad))
+		if !ok || got != token {
+			t.Errorf("pad %d: unmasked %q, %v", pad, got, ok)
+		}
 	}
 }

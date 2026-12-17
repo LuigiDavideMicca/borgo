@@ -294,8 +294,39 @@ describe("renderPage: csrf token and cookies", () => {
     expect(res.headers.getSetCookie()).toEqual([]);
     const body = await res.text();
     // t0 is the token, t1 the nonce of the page
-    expect(body).toContain('<script nonce="t1">document.cookie="borgo_csrf=t0; Path=/; SameSite=Lax"</script>');
+    // a token that is not hex - only a test mints one - is written as it is
+    expect(body).toContain('<script nonce="t1">document.cookie="borgo_csrf="+"t0"+"; Path=/; SameSite=Lax"</script>');
     expect(body.indexOf("document.cookie")).toBeGreaterThan(body.indexOf("<form></form>"));
+  });
+
+  // BREACH: the late cookie is the one place the token is written into a
+  // document as a value. It is written masked, and unmasked by the script
+  test("the late cookie carries the token masked, and the script sets the token itself", async () => {
+    fakeReact();
+    const token = "deadbeefcafe4444aaaa000011112222";
+    let n = 0;
+    const late = () =>
+      render(
+        opts({
+          randomToken: () => (n++ === 0 ? token : `nonce${n}`),
+          renderToStream: async (element) => ({
+            async *[Symbol.asyncIterator]() {
+              yield encoder.encode("<h1>shell</h1>");
+              readField(element);
+              yield encoder.encode("<form></form>");
+            },
+          }),
+        }),
+      ).then((res) => res.text());
+    const body = await late();
+    expect(body).not.toContain(token);
+    const script = /<script nonce="[^"]+">(document\.cookie=.*?)<\/script>/.exec(body)?.[1];
+    expect(script).toBeTruthy();
+    const document = { cookie: "" };
+    new Function("document", script!)(document);
+    expect(document.cookie).toBe(`borgo_csrf=${token}; Path=/; SameSite=Lax`);
+    n = 0;
+    expect(await late()).not.toBe(body);
   });
 
   test("a shared render that read a field sets nothing, by header or by script", async () => {

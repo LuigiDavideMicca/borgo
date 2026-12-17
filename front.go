@@ -142,19 +142,35 @@ func envMaxBody() (int64, error) {
 }
 
 // trustedProxies reads BORGO_TRUSTED_PROXIES: the peers whose X-Forwarded-*
-// headers are believed. Unset trusts loopback and the private ranges - a
-// reverse proxy on the same box or lan, which is every nginx and caddy
-// recipe borgo emits; "none" trusts nobody; otherwise a comma-separated
-// list of addresses or cidrs. A public port cannot believe a header anyone
-// on the internet can write, and the old front believed the first hop
-// because the first hop was always bun.
+// headers are believed. A comma-separated list of addresses or cidrs;
+// "none" trusts nobody; "private" is loopback and the private ranges, the
+// default of every release before 1.4.3; unset is loopback alone - a
+// reverse proxy on the same machine, the one topology in which nobody else
+// can be the peer.
+//
+// Why not the private ranges any more (I5 of the attack round of 1.4.3): a
+// private peer is not always a proxy. Docker Desktop, rootless Docker,
+// Podman, and docker-proxy carrying IPv6 onto an IPv4 bridge all hand the
+// app every visitor from the bridge's gateway, a private address, and
+// every visitor could then write the X-Forwarded-For the app counted them
+// by: one sign-in limit per header, which is no limit. Nothing on the wire
+// tells that forwarder from a proxy in the next container, so the operator
+// says which one theirs is. A proxy on a private network still forwarding
+// with the variable unset is said once in the log (forwardedWatch).
+//
+// A public port cannot believe a header anyone on the internet can write,
+// and the old front believed the first hop because the first hop was
+// always bun.
 func trustedProxies() ([]*net.IPNet, error) {
 	v := strings.TrimSpace(os.Getenv("BORGO_TRUSTED_PROXIES"))
 	if v == "" {
-		v = "127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7"
+		v = loopbackProxies
 	}
 	if strings.EqualFold(v, "none") {
 		return nil, nil
+	}
+	if strings.EqualFold(v, "private") {
+		v = privateProxies
 	}
 	var nets []*net.IPNet
 	for _, part := range strings.Split(v, ",") {
@@ -165,7 +181,7 @@ func trustedProxies() ([]*net.IPNet, error) {
 		if !strings.Contains(s, "/") {
 			ip := net.ParseIP(s)
 			if ip == nil {
-				return nil, fmt.Errorf(`borgo: BORGO_TRUSTED_PROXIES: %q is not an ip address or cidr (unset trusts loopback and the private ranges; "none" trusts nobody)`, s)
+				return nil, fmt.Errorf(`borgo: BORGO_TRUSTED_PROXIES: %q is not an ip address or cidr (unset trusts loopback; "private" adds the private ranges; "none" trusts nobody)`, s)
 			}
 			bits := 32
 			if ip.To4() == nil {
@@ -175,11 +191,26 @@ func trustedProxies() ([]*net.IPNet, error) {
 		}
 		_, n, err := net.ParseCIDR(s)
 		if err != nil {
-			return nil, fmt.Errorf(`borgo: BORGO_TRUSTED_PROXIES: %q is not an ip address or cidr (unset trusts loopback and the private ranges; "none" trusts nobody)`, part)
+			return nil, fmt.Errorf(`borgo: BORGO_TRUSTED_PROXIES: %q is not an ip address or cidr (unset trusts loopback; "private" adds the private ranges; "none" trusts nobody)`, part)
 		}
 		nets = append(nets, n)
 	}
 	return nets, nil
+}
+
+const (
+	loopbackProxies = "127.0.0.0/8,::1/128"
+	privateProxies  = "127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7"
+)
+
+// trustUnset: BORGO_TRUSTED_PROXIES says nothing, and loopback alone is
+// believed
+func trustUnset() bool { return strings.TrimSpace(os.Getenv("BORGO_TRUSTED_PROXIES")) == "" }
+
+// privatePeer is what every release before 1.4.3 believed unasked: this
+// machine and the private networks
+func privatePeer(ip net.IP) bool {
+	return ip.IsLoopback() || ip.IsPrivate()
 }
 
 func peerTrusted(remoteAddr string, trusted []*net.IPNet) bool {

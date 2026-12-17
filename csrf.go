@@ -1,6 +1,7 @@
 package borgo
 
 import (
+	"encoding/hex"
 	"fmt"
 	"mime"
 	"net/http"
@@ -117,7 +118,41 @@ func apiCsrfRejects(r *http.Request) bool {
 		return true
 	}
 	given := r.Header.Get(csrfHeader)
-	return given == "" || !keysEqual(given, expected)
+	if given == "" {
+		return true
+	}
+	// the token as it is - what apiFetch reads from the cookie - or masked,
+	// as a page writes it into a document (packages/borgo/src/csrf-mask.ts):
+	// the two halves accept the same values
+	if keysEqual(given, expected) {
+		return false
+	}
+	plain, ok := unmaskCsrfToken(given)
+	return !ok || !keysEqual(plain, expected)
+}
+
+// unmaskCsrfToken reads the form a page carries the token in, against
+// BREACH: "m" + hex(pad) + hex(pad XOR token). A page is gzip-compressed and
+// may reflect its address, and a secret that is the same bytes in every
+// response can then be read a character at a time from the sizes of
+// responses; masked with a fresh pad it is a different string every time.
+// The bun half writes it and checks a form's field; this half takes it in
+// the header too, so that both give one verdict on one value.
+func unmaskCsrfToken(given string) (string, bool) {
+	both, ok := strings.CutPrefix(given, "m")
+	if !ok || both == "" || len(both)%4 != 0 {
+		return "", false
+	}
+	raw, err := hex.DecodeString(both)
+	if err != nil {
+		return "", false
+	}
+	pad, masked := raw[:len(raw)/2], raw[len(raw)/2:]
+	out := make([]byte, len(pad))
+	for i := range pad {
+		out[i] = pad[i] ^ masked[i]
+	}
+	return string(out), true
 }
 
 // needsCsrfToken: a session the /api guard arms for, holding no token to

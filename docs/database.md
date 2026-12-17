@@ -117,6 +117,42 @@ func main() {
 
 `log.Fatal` is the right answer to a failed migration: the process exits, the supervisor or the container's restart policy brings it back, and the error is the last line in the log.
 
+## A pool that runs dry
+
+`database/sql` keeps a pool of connections, `SetMaxOpenConns` of them at most, and a query that finds none free waits for one — for as long as its context lets it. The context a handler has is the request's, which lives as long as the client is there. So one route that holds connections for a long time stops every other route of the app, and nothing answers anybody: a route that reads an upload inside a transaction, sent to slowly by one client thirty times, held a pool of 25 and every page of the app with it.
+
+Two things keep that from happening, and they go together:
+
+- **Hold no connection while waiting on the client.** Read the body, then begin the transaction; do not begin it and then read. A transaction waiting on a row lock is also a connection held: `select … for update nowait` (Postgres) answers at once instead of joining the queue.
+- **Bound the wait for a connection.** `borgo.PoolConn` takes one connection of the pool, waiting at most as long as you say, and returns `borgo.ErrPoolBusy` past it. Only the wait is bounded: the connection is the handler's for as long as its work takes, under the request's context.
+
+```go no-check
+func saveNote(w http.ResponseWriter, r *http.Request) {
+	note, err := borgo.Bind[Note](r) // the body first, with no connection held
+	if err != nil {
+		borgo.BindError(w, err)
+		return
+	}
+	conn, err := borgo.PoolConn(r.Context(), db.DB, 2*time.Second)
+	if errors.Is(err, borgo.ErrPoolBusy) {
+		w.Header().Set("Retry-After", "1")
+		borgo.Error(w, http.StatusServiceUnavailable, map[string]string{"error": "busy, try again"})
+		return
+	}
+	if err != nil {
+		borgo.Error(w, http.StatusInternalServerError, map[string]string{"error": "database"})
+		return
+	}
+	defer conn.Close() // gives it back to the pool
+	tx, err := conn.BeginTx(r.Context(), nil)
+	// ...
+}
+```
+
+A pool run dry is then a quick `503` for the requests past it, and the route that ran it dry is the one to fix. For every query of the app at once there is the blunter bound, [`BORGO_HANDLER_TIMEOUT`](deploy.md#environment-reference): when it passes the request's context ends, a query waiting for a connection returns, and a handler that wrote nothing is answered `503`. It bounds the whole handler, an upload's body included, so it is a number for an app whose routes are all quick.
+
+`db.Stats()` says how the pool is doing: `WaitCount` and `WaitDuration` growing is a pool that is too small or held too long, and a [`borgo.NewCounter`](api-reference.md#readiness-logs-and-metrics) counting the `ErrPoolBusy` answers puts the refusals on `/metrics`.
+
 ## More than one instance
 
 Two instances booting at once take turns: on SQLite each migration takes the file's write lock with `BEGIN IMMEDIATE` and reads the record again under it, so the second finds the work done and goes on; on Postgres the runner holds an advisory lock for the whole run. Either way each file is applied once - [several instances](migrate.md#more-than-one-instance) has the details. With Postgres behind several instances, the cleaner shape is a step that runs once per deploy - the same binary, `./app migrate up` - before the new instances start.

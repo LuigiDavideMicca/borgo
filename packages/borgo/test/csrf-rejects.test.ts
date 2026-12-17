@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { csrfRejects, foreignOrigin, keysEqual } from "../src/util";
+import { maskCsrfToken, unmaskCsrfToken } from "../src/csrf-mask";
 
 const TOKEN = "deadbeefcafe4444aaaa000011112222";
 
@@ -276,5 +277,62 @@ describe("keysEqual", () => {
   test("multi-byte strings compare by bytes, not by chars", () => {
     expect(keysEqual("caffè", "caffè")).toBe(true);
     expect(keysEqual("caffè", "caffè")).toBe(false);
+  });
+});
+
+// BREACH (attack round of 1.4.3): a page writes the token masked, a different
+// string in every response; the check unmasks it, and still takes the token
+// as it is from a field a script wrote or a page rendered before masking
+describe("csrfRejects: the masked token", () => {
+  const masked = () => maskCsrfToken(TOKEN);
+  const withField = (value: string) => post({ cookie: `borgo_csrf=${TOKEN}`, ...form({ __borgo_csrf: value }) });
+
+  test("every mask is a different string that does not contain the token", () => {
+    const a = masked();
+    const b = masked();
+    expect(a).not.toBe(b);
+    expect(a).not.toContain(TOKEN);
+    expect(a).toMatch(/^m[0-9a-f]{128}$/);
+    expect(unmaskCsrfToken(a)).toBe(TOKEN);
+    expect(unmaskCsrfToken(b)).toBe(TOKEN);
+  });
+
+  test("a masked field passes", async () => {
+    expect(await csrfRejects(withField(masked()), enforced)).toBe(false);
+  });
+
+  test("the token as it is still passes", async () => {
+    expect(await csrfRejects(withField(TOKEN), enforced)).toBe(false);
+  });
+
+  test("a mask of another token is refused", async () => {
+    expect(await csrfRejects(withField(maskCsrfToken("0000feed0000feed0000feed0000feed")), enforced)).toBe(true);
+  });
+
+  test("a mask with one byte changed is refused", async () => {
+    const m = masked();
+    const flipped = m.slice(0, -1) + (m.endsWith("0") ? "1" : "0");
+    expect(await csrfRejects(withField(flipped), enforced)).toBe(true);
+  });
+
+  test("what only looks masked is refused, and never throws", async () => {
+    for (const junk of ["m", "mzz", "m0", `m${"0".repeat(63)}`, `m${"ff".repeat(32)}`, "m\u0000"]) {
+      expect(await csrfRejects(withField(junk), enforced)).toBe(true);
+    }
+    expect(unmaskCsrfToken("mzz")).toBeNull();
+    expect(unmaskCsrfToken("plain")).toBeNull();
+  });
+
+  // the vectors of TestApiCsrfAcceptsTheMaskedToken in csrf_test.go: the two
+  // halves read one format
+  test("the go half's vectors read the same here", () => {
+    expect(unmaskCsrfToken("m0175")).toBe("t");
+    expect(unmaskCsrfToken("mff8b")).toBe("t");
+    expect(unmaskCsrfToken("m0174")).toBe("u");
+    for (const refused of ["m01", "m", "mzz75", "m017500", "M0175"]) expect(unmaskCsrfToken(refused)).toBeNull();
+  });
+
+  test("an empty token masks to empty", () => {
+    expect(maskCsrfToken("")).toBe("");
   });
 });
