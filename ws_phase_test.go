@@ -248,10 +248,14 @@ func TestTheRelayLogsWhatItRefuses(t *testing.T) {
 	var logged syncBuffer
 	log.SetOutput(&logged)
 	defer log.SetOutput(os.Stderr)
+	freshWsRefusals(t)
 	srv := httptest.NewServer(relay)
 	defer srv.Close()
 	q := dialWSRaw(t, srv.URL, bytes.Replace(wsHandshakeOn("/ws?topics=a"), []byte("Origin: http://app.test"), []byte("Origin: http://evil.test"), 1))
 	q.closed(wsCloseOriginRefused, "origin", 2*time.Second)
+	// one line a client in ten seconds: the second refusal is another
+	// client's, as far as the log is concerned
+	freshWsRefusals(t)
 	bad := dialWSRaw(t, srv.URL, wsHandshakeOn("/ws"))
 	if bad.res.StatusCode != http.StatusBadRequest {
 		t.Fatalf("no topics answered %d", bad.res.StatusCode)

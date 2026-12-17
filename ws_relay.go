@@ -133,7 +133,7 @@ func (h *wsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	handshake := wsHandshakeRefusal(r)
 	if why := wsOriginRefusal(r, h.opts.trusted, h.opts.allowNoOrigin); why != "" {
 		// logged: the browser is told nothing it can show
-		log.Printf("borgo: /ws refused: %s", why)
+		wsRefusals.say(r, why)
 		if handshake.status != 0 {
 			http.Error(w, handshake.reason, handshake.status)
 			return
@@ -158,7 +158,7 @@ func (h *wsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		why = "no topics: a socket subscribes at its handshake, /ws?topics=a,b"
 	}
 	if why != "" {
-		log.Printf("borgo: /ws refused: %s", why)
+		wsRefusals.say(r, why)
 		http.Error(w, why, http.StatusBadRequest)
 		return
 	}
@@ -212,7 +212,7 @@ func (h *wsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	policy := h.policy()
 	for _, topic := range topics {
 		if why := policy.subscribeRefusal(r.WithContext(hctx), topic); why != "" {
-			log.Printf("borgo: /ws refused: %s", why)
+			wsRefusals.say(r, why)
 			c := h.upgrade(w, r)
 			if c == nil {
 				return
