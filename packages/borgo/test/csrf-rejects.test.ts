@@ -336,3 +336,12 @@ describe("csrfRejects: the masked token", () => {
     expect(maskCsrfToken("")).toBe("");
   });
 });
+
+test("the token's script string cannot close the script element", async () => {
+  const { maskedTokenScript } = await import("../src/csrf-mask");
+  const out = maskedTokenScript("</script><script>alert(1)</script>\u2028");
+  expect(out).not.toContain("<");
+  expect(out).not.toContain(">");
+  expect(out).not.toContain("\u2028");
+  expect(JSON.parse(out)).toBe("</script><script>alert(1)</script>\u2028");
+});

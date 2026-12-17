@@ -76,7 +76,14 @@ export function unmaskCsrfToken(given: string): string | null {
  * literal, as it was before masking.
  */
 export function maskedTokenScript(token: string): string {
-  if (!/^[0-9a-f]+$/i.test(token)) return JSON.stringify(token);
+  if (!/^[0-9a-f]+$/i.test(token)) return scriptString(token);
   const masked = maskCsrfToken(token).slice(MASK_PREFIX.length);
-  return `((m,h)=>{let s="";for(let i=0;i<h;i+=2)s+=String.fromCharCode(parseInt(m.slice(i,i+2),16)^parseInt(m.slice(h+i,h+i+2),16));return s})(${JSON.stringify(masked)},${masked.length / 2})`;
+  return `((m,h)=>{let s="";for(let i=0;i<h;i+=2)s+=String.fromCharCode(parseInt(m.slice(i,i+2),16)^parseInt(m.slice(h+i,h+i+2),16));return s})(${scriptString(masked)},${masked.length / 2})`;
+}
+
+// A string literal that is safe inside an inline <script>: JSON's own
+// escaping, plus the characters that end or confuse a script element in HTML
+// (<, >, &) and the two line separators older parsers took for line ends.
+function scriptString(value: string): string {
+  return JSON.stringify(value).replace(/[<>&\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 }

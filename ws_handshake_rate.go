@@ -3,6 +3,7 @@ package borgo
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"math"
 	"net/http"
 	"strconv"
 	"sync/atomic"
@@ -50,7 +51,18 @@ var wsHandshakes = newWsHandshakeRateFromEnv()
 func newWsHandshakeRateFromEnv() *wsHandshakeRate {
 	perClient, _ := connCapFromEnv("BORGO_WS_HANDSHAKES_PER_CLIENT", defaultWsHandshakesPerClient)
 	perSession, _ := connCapFromEnv("BORGO_WS_HANDSHAKES_PER_SESSION", defaultWsHandshakesPerSession)
-	return newWsHandshakeRate(int(perClient), int(perSession), time.Now)
+	return newWsHandshakeRate(handshakeCap(perClient), handshakeCap(perSession), time.Now)
+}
+
+// handshakeCap is a count read from the environment as an int: a value past
+// what an int holds on this platform (a 32-bit build) is as good as no limit,
+// so it is held at the largest int rather than wrapped round to a small or
+// negative one.
+func handshakeCap(n int64) int {
+	if n > int64(math.MaxInt) {
+		return math.MaxInt
+	}
+	return int(n)
 }
 
 func newWsHandshakeRate(perClient, perSession int, now func() time.Time) *wsHandshakeRate {
