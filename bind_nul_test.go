@@ -19,15 +19,16 @@ type nulInner struct {
 }
 
 type nulForm struct {
-	Title  string            `json:"title"`
-	Tags   []string          `json:"tags"`
-	Inner  nulInner          `json:"inner"`
-	Ptr    *nulInner         `json:"ptr"`
-	Meta   map[string]string `json:"meta"`
-	Any    any               `json:"any"`
-	Bytes  []byte            `json:"bytes"`
-	Raw    json.RawMessage   `json:"raw"`
-	Count  int               `json:"count"`
+	Title string            `json:"title"`
+	Tags  []string          `json:"tags"`
+	Inner nulInner          `json:"inner"`
+	Ptr   *nulInner         `json:"ptr"`
+	Meta  map[string]string `json:"meta"`
+	Any   any               `json:"any"`
+	Bytes []byte            `json:"bytes"`
+	Raw   json.RawMessage   `json:"raw"`
+	Count int               `json:"count"`
+	//lint:ignore U1000 an unexported field is never decoded, so never checked: it is here to show that
 	hidden string
 	nulInner
 }
@@ -46,15 +47,15 @@ func bindJSON(t *testing.T, body string) (nulForm, *httptest.ResponseRecorder) {
 
 func TestANulInATextFieldIsRefusedNamingTheField(t *testing.T) {
 	for body, field := range map[string]string{
-		`{"title":"a\u0000b"}`:                  "title",
-		`{"tags":["ok","x\u0000"]}`:             "tags[1]",
-		`{"inner":{"label":"\u0000"}}`:          "inner.label",
-		`{"ptr":{"label":"\u0000"}}`:            "ptr.label",
-		`{"meta":{"k":"v\u0000"}}`:              "meta.k",
-		`{"meta":{"k\u0000":"v"}}`:              "meta.k\x00",
-		`{"any":{"deep":[1,{"x":"\u0000"}]}}`:   "any.deep[1].x",
-		`{"label":"promoted\u0000"}`:            "label",
-		`{"title":"fine","any":"\u0000"}`:       "any",
+		`{"title":"a\u0000b"}`:                "title",
+		`{"tags":["ok","x\u0000"]}`:           "tags[1]",
+		`{"inner":{"label":"\u0000"}}`:        "inner.label",
+		`{"ptr":{"label":"\u0000"}}`:          "ptr.label",
+		`{"meta":{"k":"v\u0000"}}`:            "meta.k",
+		`{"meta":{"k\u0000":"v"}}`:            "meta.k\x00",
+		`{"any":{"deep":[1,{"x":"\u0000"}]}}`: "any.deep[1].x",
+		`{"label":"promoted\u0000"}`:          "label",
+		`{"title":"fine","any":"\u0000"}`:     "any",
 	} {
 		_, w := bindJSON(t, body)
 		if w.Code != http.StatusBadRequest {

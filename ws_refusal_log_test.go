@@ -139,4 +139,3 @@ func relayGet(t *testing.T, srv *httptest.Server, path string) int {
 	res.Body.Close()
 	return res.StatusCode
 }
-

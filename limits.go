@@ -333,8 +333,8 @@ type forwardedWatch struct {
 	said  atomic.Bool
 	// the private peer's line, said apart from the public one's
 	privateSaid atomic.Bool
-	say   func(string)
-	mu    sync.Mutex
+	say         func(string)
+	mu          sync.Mutex
 	// the first clients each untrusted peer forwarded for
 	peers map[string]map[string]struct{}
 }

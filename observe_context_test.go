@@ -33,7 +33,8 @@ func TestLogContextCarriesTheRequestsIdsOutsideTheHandler(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	LogContext(kept).Warn("later")
 	LogContext(context.Background()).Info("a sweep")
-	LogContext(nil).Info("no context at all") //nolint:staticcheck // a nil context is what a careless caller passes
+	//lint:ignore SA1012 a nil context is what a careless caller passes, and it is the subject here
+	LogContext(nil).Info("no context at all")
 
 	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
 	if len(lines) != 4 {
