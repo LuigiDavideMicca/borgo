@@ -1,2 +1,4 @@
 - **A store that fails during `Uploads.Receive` is a `500`.** `BindError` answered it `400` with the store's own words, a bucket's address among them; the words are in the log now. A client that is told apart by status sees the difference.
 - **Requests cut short are counted.** A response that ended in `http.ErrAbortHandler` - a client gone half way, an upstream that broke - was missing from the access log, `/metrics` and the traces, and is in them with the status it had begun with. A rate drawn from them may rise a little. A `103` no longer stands for the status of the answer after it.
+- **`Uploads.Receive` refuses a NUL character in a text field**, `400` naming the field through `BindError`, and keeps none of the form's files. `Bind` and `BindMultipart` have since 1.5.0.
+- **`/_image` answers `503` with `Retry-After` when the store does not answer**, where it was a `404` or a `500`. A picture that is not there is a `404` as before.
