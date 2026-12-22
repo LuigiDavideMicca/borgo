@@ -126,3 +126,27 @@ test("a redirect to an address left to the proxy is not followed into the app", 
   expect(report.findings.filter((f) => f.kind === "broken")).toEqual([]);
 });
 
+// eight at a time, and a slow page holds one of the eight - not the other seven
+test("a slow page does not hold up the pages beside it", async () => {
+  const pages = Array.from({ length: 40 }, (_, i) => `/p${i}`);
+  const routes = site({ "/sitemap.xml": () => sitemap(pages.map((p) => target + p)), "/": () => html("home"), "/i.png": () => new Response("png"), ...Object.fromEntries(pages.map((p) => [p, () => html(p)])) });
+  let inFlight = 0;
+  let most = 0;
+  let slowDone = false;
+  let beforeSlow = 0;
+  const report = await crawl({}, {
+    fetcher: async (url) => {
+      inFlight++;
+      most = Math.max(most, inFlight);
+      const slow = url.endsWith("/p0");
+      await Bun.sleep(slow ? 400 : 1);
+      if (slow) slowDone = true;
+      else if (!slowDone) beforeSlow++;
+      inFlight--;
+      return routes(url);
+    },
+  });
+  expect(report.pages.length).toBe(41);
+  expect(most).toBeLessThanOrEqual(8);
+  expect(beforeSlow).toBeGreaterThan(38);
+});
