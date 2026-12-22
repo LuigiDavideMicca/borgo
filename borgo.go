@@ -602,7 +602,13 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 		return err
 	}
 
-	mux, patterns := mountRoutes()
+	mux, patterns, latched := mountRoutes()
+	serving := false
+	defer func() {
+		if !serving {
+			undoRefusedRun(latched, ln)
+		}
+	}()
 	// the same public port protections the front applies, minus the one that
 	// would break this shape. An api alone is still on a public port, and
 	// what guarded it through 0.22 was the bun front server that is no
@@ -685,11 +691,11 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 	printStartup(patterns, port)
 	// the jobs of borgo.Cron, once the port is bound: a run that refused
 	// to start ran none of them
+	defer servingEnded()
 	if err := startCrons(); err != nil {
-		ln.Close()
 		return err
 	}
-	defer servingEnded()
+	serving = true
 
 	parentExited, stopWatchingParent := watchParent(parentPID)
 	defer stopWatchingParent()
@@ -798,7 +804,13 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 		return err
 	}
 
-	mux, patterns := mountRoutes()
+	mux, patterns, latched := mountRoutes()
+	serving := false
+	defer func() {
+		if !serving {
+			undoRefusedRun(latched, publicLn, internalLn)
+		}
+	}()
 	api := Middleware(mux)
 	// read after mountRoutes latched the registry: nothing can register now
 	app := registeredMiddleware()
@@ -951,12 +963,11 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	defer armStreamShutdown(public)()
 	defer armStreamShutdown(internal)()
 	printFrontStartup(patterns, publicPort, internal.Addr, renderer)
+	defer servingEnded()
 	if err := startCrons(); err != nil {
-		publicLn.Close()
-		internalLn.Close()
 		return err
 	}
-	defer servingEnded()
+	serving = true
 
 	parentExited, stopWatchingParent := watchParent(parentPID)
 	defer stopWatchingParent()
@@ -993,16 +1004,18 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 // mountRoutes snapshots the registry into a mux, adds /healthz unless a route
 // claims it, and returns the patterns sorted for the banner. The latch is set
 // in the same hold of the lock as the snapshot: a Handle landing between the
-// two would be accepted and never mounted.
-func mountRoutes() (*http.ServeMux, []string) {
-	mux := http.NewServeMux()
+// two would be accepted and never mounted. latched says it was this call that
+// set it, which is whose it is to undo.
+func mountRoutes() (mux *http.ServeMux, patterns []string, latched bool) {
+	mux = http.NewServeMux()
 	routesMu.Lock()
-	patterns := make([]string, 0, len(routes))
+	patterns = make([]string, 0, len(routes))
 	for pattern, handler := range routes {
 		mux.HandleFunc(pattern, handler)
 		patterns = append(patterns, pattern)
 	}
 	_, healthzTaken := routes["GET /healthz"]
+	latched = !served
 	served = true
 	routesMu.Unlock()
 	if !healthzTaken {
@@ -1019,7 +1032,21 @@ func mountRoutes() (*http.ServeMux, []string) {
 		}
 		return a[0] < b[0]
 	})
-	return mux, patterns
+	return mux, patterns, latched
+}
+
+// undoRefusedRun gives back what a run took before a setting refused it: the
+// ports, which the corrected run binds again, and the registry, unless
+// another run had mounted it first.
+func undoRefusedRun(latched bool, listeners ...net.Listener) {
+	for _, ln := range listeners {
+		ln.Close()
+	}
+	if latched {
+		routesMu.Lock()
+		served = false
+		routesMu.Unlock()
+	}
 }
 
 // watchParent returns a channel that closes when the process named by pid
