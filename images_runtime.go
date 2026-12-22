@@ -451,7 +451,19 @@ func (ri *runtimeImages) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	key := ri.cacheKey(req, src.version)
 	tag := imageTag(req.src)
-	body, ext, hit, err := ri.cached(r.Context(), key, tag, req, src)
+	etag := `"` + key[:32] + `"`
+	var (
+		body []byte
+		ext  string
+		hit  bool
+	)
+	// a visitor who has the picture is told so without its being read
+	if asked := strings.TrimPrefix(r.Header.Get("If-None-Match"), "W/"); asked == etag && r.Header.Get("If-Match") == "" && r.Header.Get("If-Unmodified-Since") == "" {
+		ext, hit = ri.cache.touch(tag, key)
+	}
+	if !hit {
+		body, ext, hit, err = ri.cached(r.Context(), key, tag, req, src)
+	}
 	if err != nil {
 		switch {
 		case errors.Is(err, errImageBusy):
@@ -473,7 +485,7 @@ func (ri *runtimeImages) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Type", imageTypes[ext])
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
-	h.Set("ETag", `"`+key[:32]+`"`)
+	h.Set("ETag", etag)
 	if hit {
 		h.Set(cacheStateHeader, "HIT")
 	} else {
@@ -645,6 +657,11 @@ func (ri *runtimeImages) cached(ctx context.Context, key, tag string, req imageR
 		ri.makingMu.Unlock()
 		close(m.done)
 	}()
+	// kept by a making that ended between the look above and this one
+	if body, ext, ok := ri.cache.get(tag, key); ok {
+		m.body, m.ext, m.err = body, ext, nil
+		return body, ext, true, nil
+	}
 	// the making is everybody's who waits for it, not only the first
 	// request's: a client that leaves does not fail the others, and a
 	// picture half made is finished for the next. Bounded all the same
@@ -779,8 +796,23 @@ func openImageCache(dir string, limit int64) (*imageCache, error) {
 	return c, nil
 }
 
+// touch is get without the picture: the format it is kept in, and whether it is
+func (c *imageCache) touch(tag, key string) (string, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, ext := range imageExtensions {
+		if e := c.entries[tag+"/"+key+"."+ext]; e != nil {
+			e.used = time.Now()
+			return ext, true
+		}
+	}
+	return "", false
+}
+
+var imageExtensions = []string{"avif", "webp", "jpeg", "png"}
+
 func (c *imageCache) get(tag, key string) ([]byte, string, bool) {
-	for _, ext := range []string{"avif", "webp", "jpeg", "png"} {
+	for _, ext := range imageExtensions {
 		rel := tag + "/" + key + "." + ext
 		c.mu.Lock()
 		e := c.entries[rel]
