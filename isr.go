@@ -852,8 +852,9 @@ func (c *pageCache) remove(key string, notify bool) {
 
 func (c *pageCache) invalidatePath(path string) int {
 	dropped := 0
+	matches := pathMatcher(path)
 	for key := range c.pages {
-		if pathMatchesKey(path, key) {
+		if matches(key) {
 			c.remove(key, true)
 			dropped++
 		}
@@ -1104,28 +1105,44 @@ func revalidatePath(p string) string {
 // pathMatchesKey answers whether a Revalidate path names this key. The host
 // is not part of the question: the operator is saying the data changed, and
 // the data is not one vhost's.
-func pathMatchesKey(path, key string) bool {
-	key = keyPath(key)
-	matches := func(p, k string) bool {
-		if strings.HasSuffix(p, "/*") {
-			base := strings.TrimSuffix(p, "/*")
+func pathMatchesKey(path, key string) bool { return pathMatcher(path)(key) }
+
+// pathMatcher is pathMatchesKey for many keys: an invalidation asks it of
+// every copy, under the lock, and the path is read once
+func pathMatcher(path string) func(key string) bool {
+	matches := func(p string) func(k string) bool {
+		if base, ok := strings.CutSuffix(p, "/*"); ok {
+			under := base + "/"
 			if base == "" {
 				base = "/"
 			}
-			return k == base || strings.HasPrefix(k, base+"?") || strings.HasPrefix(k, strings.TrimSuffix(p, "*"))
+			return func(k string) bool { return strings.HasPrefix(k, under) || isPathOf(base, k) }
 		}
-		if strings.HasSuffix(p, "*") {
-			return strings.HasPrefix(k, strings.TrimSuffix(p, "*"))
+		if prefix, ok := strings.CutSuffix(p, "*"); ok {
+			return func(k string) bool { return strings.HasPrefix(k, prefix) }
 		}
-		return k == p || strings.HasPrefix(k, p+"?")
+		return func(k string) bool { return isPathOf(p, k) }
 	}
 	decoded := func(s string) string {
+		if !strings.Contains(s, "%") {
+			return s
+		}
 		if d, err := url.PathUnescape(s); err == nil {
 			return d
 		}
 		return s
 	}
-	return matches(path, key) || matches(decoded(path), decoded(key))
+	asWritten, asDecoded := matches(path), matches(decoded(path))
+	return func(key string) bool {
+		key = keyPath(key)
+		return asWritten(key) || asDecoded(decoded(key))
+	}
+}
+
+// isPathOf: k is the path p, or a query of it
+func isPathOf(p, k string) bool {
+	rest, ok := strings.CutPrefix(k, p)
+	return ok && (rest == "" || rest[0] == '?')
 }
 
 // --- the orchestrator -------------------------------------------------------
@@ -1778,13 +1795,14 @@ func (i *isr) invalidatePath(path string) int {
 	dropped := i.cache.invalidatePath(path)
 	// a refusal is state about the data too: the operator saying "this
 	// changed" is what lets a page turned personal be tried again
+	matches := pathMatcher(path)
 	for key := range i.refused {
-		if pathMatchesKey(path, key) {
+		if matches(key) {
 			delete(i.refused, key)
 		}
 	}
 	for key, meta := range i.inflight {
-		if pathMatchesKey(path, key) {
+		if matches(key) {
 			meta.doomed = true
 		}
 	}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -144,4 +145,45 @@ func TestIsrAVisitorWhoLeavesDoesNotWaitForTheRender(t *testing.T) {
 	// and the render goes on, for whoever asks next
 	close(release)
 	waitFor(t, func() bool { return cachedPages(i) == 1 }, "the copy to be kept")
+}
+
+// pathMatchesKeyByKey is pathMatchesKey as it was written before the path was
+// read once for every key
+func pathMatchesKeyByKey(path, key string) bool {
+	key = keyPath(key)
+	matches := func(p, k string) bool {
+		if strings.HasSuffix(p, "/*") {
+			base := strings.TrimSuffix(p, "/*")
+			if base == "" {
+				base = "/"
+			}
+			return k == base || strings.HasPrefix(k, base+"?") || strings.HasPrefix(k, strings.TrimSuffix(p, "*"))
+		}
+		if strings.HasSuffix(p, "*") {
+			return strings.HasPrefix(k, strings.TrimSuffix(p, "*"))
+		}
+		return k == p || strings.HasPrefix(k, p+"?")
+	}
+	decoded := func(s string) string {
+		if d, err := url.PathUnescape(s); err == nil {
+			return d
+		}
+		return s
+	}
+	return matches(path, key) || matches(decoded(path), decoded(key))
+}
+
+func TestAnInvalidationNamesTheKeysItAlwaysNamed(t *testing.T) {
+	parts := []string{"", "/", "/a", "/a/", "/a/b", "/ab", "/a%20b", "/a b", "/a%3Fb", "/a?b", "/a?b=/a/b", "/%zz", "/a*", "/%2A", "*"}
+	for _, p := range parts {
+		for _, end := range []string{"", "*", "/*"} {
+			for _, key := range parts {
+				for _, host := range []string{"", "https://app.example" + keyHostSep} {
+					if got, want := pathMatchesKey(p+end, host+key), pathMatchesKeyByKey(p+end, host+key); got != want {
+						t.Errorf("%q names %q: %v, was %v", p+end, key, got, want)
+					}
+				}
+			}
+		}
+	}
 }

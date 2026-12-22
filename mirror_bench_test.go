@@ -3,6 +3,7 @@ package borgo
 import (
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -49,4 +50,21 @@ func BenchmarkMirrorHit(b *testing.B)             { benchMirrorHit(b, "") }
 func BenchmarkMirrorHitAfterRestart(b *testing.B) { benchMirrorHit(b, b.TempDir()) }
 func BenchmarkMirrorNotModifiedAfterRestart(b *testing.B) {
 	benchMirrorHit(b, b.TempDir(), "If-None-Match", `W/"page"`)
+}
+
+// one purge by path against a full store, under the lock every hit takes
+func BenchmarkMirrorPurgePathOfAFullStore(b *testing.B) {
+	match := mirrorPurgeMatch(purgeKindPath, "/blog/a-page-that-changed")
+	targets := make([]string, mirrorEntriesMax)
+	for i := range targets {
+		targets[i] = "/blog/a-page-of-the-blog-" + strconv.Itoa(i) + "?page=2"
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		for _, target := range targets {
+			if match(target, nil) {
+				b.Fatal(target)
+			}
+		}
+	}
 }

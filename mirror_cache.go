@@ -760,13 +760,13 @@ func (c *mirrorCache) remove(e *mirrorEntry) {
 func mirrorPurgeMatch(kind, value string) func(target string, tags []string) bool {
 	switch kind {
 	case purgeKindPath:
-		p := revalidatePath(value)
-		return func(target string, _ []string) bool { return pathMatchesKey(p, purgeTarget(target)) }
+		matches := pathMatcher(revalidatePath(value))
+		return func(target string, _ []string) bool { return matches(purgeTarget(target)) }
 	case purgeKindPrefix:
 		// the value is the prefix as Revalidate spelled it, without its star:
 		// "/blog/" of "/blog/*", which names /blog itself too
-		p := value + "*"
-		return func(target string, _ []string) bool { return pathMatchesKey(p, purgeTarget(target)) }
+		matches := pathMatcher(value + "*")
+		return func(target string, _ []string) bool { return matches(purgeTarget(target)) }
 	case purgeKindTag:
 		tag := edgeTag(normalizeTag(value))
 		return func(_ string, tags []string) bool {
@@ -788,9 +788,10 @@ func mirrorPurgeMatch(kind, value string) func(target string, tags []string) boo
 // names it
 func purgeTarget(target string) string {
 	path, query, hasQuery := strings.Cut(target, "?")
-	if len(path) > 1 {
-		path = strings.TrimSuffix(path, "/")
+	if len(path) < 2 || path[len(path)-1] != '/' {
+		return target
 	}
+	path = path[:len(path)-1]
 	if hasQuery {
 		return path + "?" + query
 	}
