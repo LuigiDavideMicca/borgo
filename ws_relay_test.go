@@ -706,3 +706,66 @@ func TestWSRelaySpikeServer(t *testing.T) {
 	mux.HandleFunc("/api/hello", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
 	t.Fatal(http.ListenAndServe(addr, mux))
 }
+
+// the envelope is written by hand around the data: byte for byte what
+// encoding/json wrote for the same three fields, but for a U+2028 already in
+// the json, which it escaped and which JSON.parse reads alike either way
+func TestWSEventIsWhatTheEncoderWrote(t *testing.T) {
+	type envelope struct {
+		Topic string          `json:"topic"`
+		Event json.RawMessage `json:"event"`
+		Data  json.RawMessage `json:"data,omitempty"`
+	}
+	old := func(topic string, event, data json.RawMessage) string {
+		var b strings.Builder
+		enc := json.NewEncoder(&b)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(envelope{topic, event, data}); err != nil {
+			return "error"
+		}
+		return strings.TrimSuffix(b.String(), "\n")
+	}
+	// a frame's message, once its header is seen to be its own
+	message := func(frame []byte, body []byte) string {
+		if string(frame) != string(wsFrame(wsOpText, body)) {
+			t.Errorf("not one text frame of its body: %.40q", frame)
+		}
+		return strings.ReplaceAll(string(body), "\u2028", `\u2028`)
+	}
+	topics := []string{"a", "channel:7", "<t>&", `q"uo\te`, "é", "\u2028", "a\tb", "\x01\x7f", "😀"}
+	events := []string{"say", "", `"`, "<b>", "\u2028é"}
+	datas := []json.RawMessage{nil, []byte("null"), []byte(` { "a" : [ 1 , 2 ] } `), []byte("\"<\u2028\\u2028>\""), []byte(`"\ud800"`), []byte("1.50e3"), []byte("{"), []byte("[1,]")}
+	for _, n := range []int{100, 125, 126, 300, 0xffff, 70000} {
+		datas = append(datas, []byte(`"`+strings.Repeat("e", n)+`"`))
+	}
+	for _, topic := range topics {
+		for _, event := range events {
+			for _, data := range datas {
+				want := old(topic, jsonText(event), data)
+				frame, err := wsEventFrame(topic, jsonText(event), data)
+				if (err != nil) != (want == "error") {
+					t.Fatalf("%q %q %.20q: %v, the encoder %.40q", topic, event, data, err, want)
+				}
+				if err == nil {
+					body, _ := wsEventJSON(topic, jsonText(event), data)
+					if got := message(frame, body); got != want {
+						t.Errorf("%q %q %.20q:\n got %.80q\nwant %.80q", topic, event, data, got, want)
+					}
+				}
+				if data == nil {
+					continue
+				}
+				raw, sent, err := (&wsRelay{}).encodeEvent("a", "e", data)
+				want = old("a", jsonText("e"), data)
+				if (err != nil) != (want == "error") {
+					t.Fatalf("Push of %.20q: %v, the encoder %.40q", data, err, want)
+				}
+				if err == nil {
+					if got := message(sent.frame(), sent.body()); got != want || !strings.HasSuffix(string(sent.body()), `"data":`+string(raw)+"}") {
+						t.Errorf("Push of %.20q: %.80q with %.40q, want %.80q", data, got, raw, want)
+					}
+				}
+			}
+		}
+	}
+}

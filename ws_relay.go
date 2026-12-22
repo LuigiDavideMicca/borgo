@@ -95,39 +95,101 @@ func newWSRelay(opts wsRelayOptions) *wsRelay {
 	}
 }
 
-// wsEnvelope is an event as bun's JSON.stringify wrote it: these three names
-// in this order, and no "data" when a browser sent none. The event is JSON
-// text, not a string: a browser's event name travels as it was written, lone
-// surrogate escapes included, which a go string would turn into U+FFFD
-type wsEnvelope struct {
-	Topic string          `json:"topic"`
-	Event json.RawMessage `json:"event"`
-	Data  json.RawMessage `json:"data,omitempty"`
-}
-
 // jsonText is a string as JSON.stringify writes it
 func jsonText(s string) json.RawMessage {
 	return json.RawMessage(jsQuote(s))
 }
 
-// wsEventJSON encodes an event once for every subscriber it goes to, without
-// the html escaping encoding/json adds and JSON.stringify never did
-func wsEventJSON(topic string, event, data json.RawMessage) ([]byte, error) {
-	var b bytes.Buffer
-	enc := json.NewEncoder(&b)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(wsEnvelope{Topic: topic, Event: event, Data: data}); err != nil {
-		return nil, err
-	}
-	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
+// An event is what bun's JSON.stringify wrote: "topic", "event" and "data" in
+// this order, and no "data" when a browser sent none. The event is JSON text,
+// not a string: a browser's event name travels as it was written, lone
+// surrogate escapes included, which a go string would turn into U+FFFD.
+//
+// wsEventWriter writes an event once for every subscriber it goes to, in the
+// buffer the socket's frame is then cut from: the envelope was a second pass
+// over the data and the frame a copy of both. The first bytes are kept for
+// the longest header a frame can have
+type wsEventWriter struct{ bytes.Buffer }
+
+const wsHeadRoom = 10
+
+// begin writes the envelope up to its data. size is what the data is
+// expected to take
+func (b *wsEventWriter) begin(topic string, event json.RawMessage, size int) {
+	b.Grow(wsHeadRoom + len(`{"topic":"","event":,"data":}`) + len(topic) + len(event) + size + 1)
+	b.Write(make([]byte, wsHeadRoom))
+	b.WriteString(`{"topic":`)
+	b.topic(topic)
+	b.WriteString(`,"event":`)
+	b.Write(event)
 }
 
-func wsEventFrame(topic string, event, data json.RawMessage) ([]byte, error) {
-	body, err := wsEventJSON(topic, event, data)
+// topic is the topic as encoding/json writes it with no html escaping; most
+// are letters and digits, which it writes as they are
+func (b *wsEventWriter) topic(topic string) {
+	for i := 0; i < len(topic); i++ {
+		if c := topic[i]; c < 0x20 || c > 0x7e || c == '"' || c == '\\' {
+			b.value(topic)
+			return
+		}
+	}
+	b.WriteByte('"')
+	b.WriteString(topic)
+	b.WriteByte('"')
+}
+
+// value writes v without the html escaping encoding/json adds and
+// JSON.stringify never did
+func (b *wsEventWriter) value(v any) error {
+	enc := json.NewEncoder(&b.Buffer)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return err
+	}
+	// the newline Encode ends with
+	b.Truncate(b.Len() - 1)
+	return nil
+}
+
+// body is the message written so far, without the room for a header
+func (b *wsEventWriter) body() []byte { return b.Bytes()[wsHeadRoom:] }
+
+// frame is the whole message as one text frame, in place
+func (b *wsEventWriter) frame() []byte {
+	head := wsFrameHead(wsOpText, len(b.body()))
+	start := wsHeadRoom - len(head)
+	copy(b.Bytes()[start:], head)
+	return b.Bytes()[start:]
+}
+
+// wsEvent is an event from its parts, the data any json and none when nil
+func wsEvent(topic string, event, data json.RawMessage) (*wsEventWriter, error) {
+	b := &wsEventWriter{}
+	b.begin(topic, event, len(data))
+	if len(data) > 0 {
+		b.WriteString(`,"data":`)
+		if err := json.Compact(&b.Buffer, data); err != nil {
+			return nil, err
+		}
+	}
+	b.WriteByte('}')
+	return b, nil
+}
+
+func wsEventJSON(topic string, event, data json.RawMessage) ([]byte, error) {
+	b, err := wsEvent(topic, event, data)
 	if err != nil {
 		return nil, err
 	}
-	return wsFrame(wsOpText, body), nil
+	return b.body(), nil
+}
+
+func wsEventFrame(topic string, event, data json.RawMessage) ([]byte, error) {
+	b, err := wsEvent(topic, event, data)
+	if err != nil {
+		return nil, err
+	}
+	return b.frame(), nil
 }
 
 // ServeHTTP answers /ws in bun's order: the origin, then the topics, then the
@@ -492,15 +554,11 @@ func (h *wsRelay) fromClient(c *wsConn, r *http.Request, topics []string, refuse
 		return
 	}
 	// and what it says is the stamp's, when there is one
-	data, ok := stamped(r, topic, event, fields["event"], fields["data"], refusedOnce)
+	message, ok := stamped(r, topic, event, fields["event"], fields["data"], refusedOnce)
 	if !ok {
 		return
 	}
-	frame, err := wsEventFrame(topic, fields["event"], data)
-	if err != nil {
-		return
-	}
-	h.publishFrom(c, topic, frame)
+	h.publishFrom(c, topic, message.frame())
 }
 
 // jsonString is a JSON string value, and not anything else that would decode
@@ -612,18 +670,18 @@ func wsDecodeUTF8(b []byte) []byte {
 // client may send, which could not fit a subscriber's queue with anything
 // else in it.
 func (h *wsRelay) publishEvent(topic, event string, data any) error {
-	_, body, err := h.encodeEvent(topic, event, data)
+	_, message, err := h.encodeEvent(topic, event, data)
 	if err != nil {
 		return err
 	}
-	h.publishFrame(topic, wsFrame(wsOpText, body))
+	h.publishFrame(topic, message.frame())
 	return nil
 }
 
 // encodeEvent is every refusal of publishEvent without the delivery: the
 // data as json, which is what a FanOut is handed, and the message a socket
-// would be sent
-func (h *wsRelay) encodeEvent(topic, event string, data any) (raw json.RawMessage, body []byte, err error) {
+// would be sent, which it lies in
+func (h *wsRelay) encodeEvent(topic, event string, data any) (raw json.RawMessage, message *wsEventWriter, err error) {
 	if why := wsPublishTopicRefusal(topic); why != "" {
 		return nil, nil, fmt.Errorf("borgo.Push: %s", why)
 	}
@@ -632,27 +690,39 @@ func (h *wsRelay) encodeEvent(topic, event string, data any) (raw json.RawMessag
 	if event == wsCountEvent {
 		return nil, nil, fmt.Errorf("borgo.Push: %s is the relay's own event, sent when a topic's subscribers change", wsCountEvent)
 	}
-	var b bytes.Buffer
-	enc := json.NewEncoder(&b)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(data); err != nil {
+	given, isJSON := data.(json.RawMessage)
+	isJSON = isJSON && given != nil
+	size := 256
+	if isJSON {
+		size = len(given)
+	}
+	b := &wsEventWriter{}
+	b.begin(topic, jsonText(event), size)
+	b.WriteString(`,"data":`)
+	start := b.Len()
+	if isJSON {
+		// what a bus brought: checked and copied in one pass
+		err = json.Compact(&b.Buffer, given)
+	} else {
+		err = b.value(data)
+	}
+	if err != nil {
 		return nil, nil, fmt.Errorf("borgo.Push: the data for %s/%s does not encode as json: %w", topic, event, err)
 	}
-	raw = bytes.TrimSuffix(b.Bytes(), []byte("\n"))
+	end := b.Len()
+	b.WriteByte('}')
+	// full, so that a bus appending to it writes in memory of its own
+	raw = b.Bytes()[start:end:end]
 	// what the encoder writes is utf-8, except what it was handed as json
 	// already - a RawMessage, a MarshalJSON of the app's: a text frame that is
 	// not closes every browser it reaches, and each redials into the next
 	if !utf8.Valid(raw) {
 		return nil, nil, fmt.Errorf("borgo.Push: the data for %s/%s is not utf-8: every browser it reached would close its socket", topic, event)
 	}
-	body, err = wsEventJSON(topic, jsonText(event), raw)
-	if err != nil {
-		return nil, nil, fmt.Errorf("borgo.Push: %w", err)
+	if n := len(b.body()); n > wsMaxMessage {
+		return nil, nil, fmt.Errorf("borgo.Push: the event %s/%s is %d bytes, over the %d a websocket message may be here - push an id and let the page fetch the rest", topic, event, n, wsMaxMessage)
 	}
-	if len(body) > wsMaxMessage {
-		return nil, nil, fmt.Errorf("borgo.Push: the event %s/%s is %d bytes, over the %d a websocket message may be here - push an id and let the page fetch the rest", topic, event, len(body), wsMaxMessage)
-	}
-	return raw, body, nil
+	return raw, b, nil
 }
 
 func wsPublishTopicRefusal(topic string) string {
