@@ -2,8 +2,8 @@
 // the navigation. runtime.ts hands it on, which is where the entry finds it.
 import type { createElement as CreateElement } from "react";
 import type { hydrateRoot as HydrateRoot } from "react-dom/client";
-import { adoptChosenTheme, withCsrf, withI18n, withSite } from "./internal";
-import { csrfToken, pageLanguage, pageSite, propsPathEnabled } from "./page-state";
+import { withCsrf, withI18n, withSite } from "./internal";
+import { csrfToken, pageLanguage, pageSite } from "./page-state";
 
 export type MountIslandsOptions = {
   createElement: typeof CreateElement;
@@ -13,7 +13,6 @@ export type MountIslandsOptions = {
 
 // hydrates every <Island> marker on a page that ships no page bundle; client="visible" waits for the viewport
 export function mountIslands({ createElement, hydrateRoot, islands }: MountIslandsOptions) {
-  if (!propsPathEnabled()) adoptChosenTheme();
   for (const el of document.querySelectorAll("[data-borgo-island]")) {
     const name = el.getAttribute("data-borgo-island")!;
     const component = islands[name];

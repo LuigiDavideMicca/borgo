@@ -6,6 +6,21 @@ What happens after the first paint: client-side transitions and what they tell a
 
 Plain `<a>` tags become client-side transitions — no `<Link>` component. The runtime intercepts same-origin left clicks (no modifier keys, no `target`, no `download`), fetches the destination's route chunk and its loader props as JSON (`?__borgo=props`) in parallel, swaps the composed tree in place and updates head, history and scroll. Anything it cannot handle — external links, unknown routes, a failed fetch — falls back to a normal full navigation.
 
+**A link that is the browser's own.** `data-borgo-native` on an `<a>`, new in 1.6, leaves it to the browser: it is not intercepted and nothing of it is prefetched, as the same attribute does for a [form](pages-and-routing.md). A link to `/api` needs nothing: no page can answer there, so the runtime never takes it - a plain link to a handler that sets a cookie and redirects works as written.
+
+```tsx
+export default function Links() {
+  return (
+    <nav>
+      <a href="/report" data-borgo-native>
+        The report, loaded whole
+      </a>
+      <a href="/api/language?to=it">Italiano</a>
+    </nav>
+  );
+}
+```
+
 The build emits one lazy chunk per route; React, the runtime and layouts live in the shared entry chunk, loaded once.
 
 The same applies to `<form method="post">`: submits run the page action over `fetch` and re-render in place, keeping the scroll position — see [form actions](pages-and-routing.md#form-actions).

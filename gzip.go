@@ -498,7 +498,10 @@ func (g *gzipResponseWriter) send(w io.Writer, p []byte) (int, error) {
 
 // Flush lets streamed handlers deliver progressively: an active gzip writer
 // is sync-flushed, a still-buffering response is committed as identity.
-func (g *gzipResponseWriter) Flush() {
+func (g *gzipResponseWriter) Flush() { g.FlushError() }
+
+// FlushError is what http.ResponseController asks for: whether it went out
+func (g *gzipResponseWriter) FlushError() error {
 	if g.status == 0 {
 		g.status = http.StatusOK
 		g.declared = declaredLength(g.rw.Header())
@@ -508,9 +511,7 @@ func (g *gzipResponseWriter) Flush() {
 	} else if !g.passthrough {
 		g.startPassthrough(0)
 	}
-	if f, ok := g.rw.(http.Flusher); ok {
-		f.Flush()
-	}
+	return http.NewResponseController(g.rw).Flush()
 }
 
 func (g *gzipResponseWriter) startGzip() {

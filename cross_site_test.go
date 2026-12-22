@@ -52,7 +52,7 @@ func crossSiteFront(t *testing.T, app *appMiddleware, m *metrics, maxBody int64)
 	// the pattern that would swallow its neighbour, were the neighbour not
 	// the more specific of the two
 	HandleCrossSite("POST /api"+base+"/{x}", says("acs"))
-	mux, _ := mountRoutes()
+	mux, _, _ := mountRoutes()
 	u, _ := url.Parse("http://127.0.0.1:1")
 	return newFrontHandler(Middleware(mux), frontOptions{csrf: true, app: app, metrics: m, maxBody: maxBody}, u, testInternalKey, time.Second)
 }

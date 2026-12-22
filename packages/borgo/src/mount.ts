@@ -9,7 +9,7 @@ import {
   IDLE_ACTION,
   actionNameOf,
   actionPendingSnapshot,
-  adoptChosenTheme,
+  pageShown,
   registerNavigator,
   reportClientError,
   setActionPending,
@@ -212,8 +212,6 @@ function compose(
 
 export function mount({ createElement, hydrateRoot, Component, routes, notFound, trailingSlash = false, flushSync }: MountOptions) {
   Boundary = Component ? makeRouteBoundary(Component as never, createElement as never) : null;
-  // an exported page was painted in the default: the visitor's choice, before it hydrates
-  if (!propsPathEnabled()) adoptChosenTheme();
   if (process.env.NODE_ENV !== "production" && window.__BORGO_DEV__) attachDevOverlay();
 
   // the page that a document or a props answer says it is, named by its
@@ -226,6 +224,10 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     if (typeof file !== "string") return undefined;
     return routes.find((r) => r.file === file) ?? (notFound?.file === file ? notFound : null);
   };
+  // /api is go's and never a page, whatever a [...all] page would match: read
+  // as one, a link there had its handler run on hover, and again on the click
+  const isApi = (path: string) => path === "/api" || path.startsWith("/api/");
+  const pageAt = (path: string) => (isApi(path) ? null : matchRoute(path, routes));
   const initial = matchRoute(location.pathname, routes);
   const told = named(window.__BORGO_ROUTE__);
   const initialRoute = told === undefined ? (initial?.route ?? notFound) : told;
@@ -438,7 +440,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
   const loadedAhead = new WeakSet<ClientRoute["load"]>();
 
   function prefetch(to: URL, withProps: boolean) {
-    const matched = matchRoute(to.pathname, routes);
+    const matched = pageAt(to.pathname);
     if (!matched) return;
     // an import failing here (offline, dev server mid-restart) must not surface
     // as an unhandled rejection, in dev the error overlay, over a healthy page
@@ -497,6 +499,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       if (ticket < lastCommitted) return;
       lastCommitted = ticket;
       commit();
+      pageShown();
     };
     const settle = () => {
       if (seq !== navSeq) return;
@@ -635,7 +638,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     // is being asked about: its props say which page they are for. Sent to
     // the browser instead, the page was loaded whole and lost what it held.
     const matched =
-      matchRoute(to.pathname, routes) ?? (currentRoute && to.pathname === location.pathname ? { route: currentRoute, params: {} } : null);
+      pageAt(to.pathname) ?? (currentRoute && to.pathname === location.pathname ? { route: currentRoute, params: {} } : null);
     // the address as the site spells it: a link written /about in a site
     // whose pages end in a slash is pushed, and asked for, as /about/ - the
     // front would answer the other spelling with a 308
@@ -886,6 +889,11 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       refused ||= event.disposition === "enforce" && event.effectiveDirective === "connect-src" && refusesOwnOrigin(event.originalPolicy);
     };
     document.addEventListener("securitypolicyviolation", onRefused);
+    // listened to while a post is out and no longer: a page that always
+    // listens for it is one some browsers do not keep for the way back
+    let leaving = false;
+    const onLeave = () => void (leaving = true);
+    window.addEventListener("beforeunload", onLeave);
     try {
       res = await fetch(to.pathname + to.search, {
         method: "POST",
@@ -900,11 +908,21 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       // connection that broke says nothing of whether the action ran - the
       // server may have saved it and died answering - and sent again it would
       // run twice: said to whoever sent it, on whatever page they are by now
-      if (!unsent) showOverlay("no answer from the server", UNANSWERED);
-      else if (seq === navSeq) nativeResubmit(form, submitter);
+      if (unsent) {
+        if (seq === navSeq) nativeResubmit(form, submitter);
+        return;
+      }
+      // Firefox and Safari cut it off as the visitor leaves, a moment before
+      // the page goes - as long as the next one takes to answer - and that is
+      // no news to tell. The wait dies with the page, and goes on in one that
+      // is kept and comes back. A short one where nothing said it is being
+      // left: Safari on a phone does not
+      await new Promise((resolve) => setTimeout(resolve, leaving ? 5_000 : 1_000));
+      showOverlay("no answer from the server", UNANSWERED);
       return;
     } finally {
       document.removeEventListener("securitypolicyviolation", onRefused);
+      window.removeEventListener("beforeunload", onLeave);
     }
     clearProps();
     const outcome = actionOutcome(res);
@@ -1060,7 +1078,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       const raw = submitter?.getAttribute("formaction") || form.getAttribute("action") || "";
       const to = new URL(raw, location.href);
       if (to.origin !== location.origin) return;
-      const matched = matchRoute(to.pathname, routes);
+      const matched = pageAt(to.pathname);
       if (!matched) return;
       event.preventDefault();
       const work: Promise<unknown> = submitForm(form, submitter, to, matched)
@@ -1072,11 +1090,11 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
 
   function linkTarget(anchor: HTMLAnchorElement | null): URL | null {
     // an <a> without href is no link: a control, whose click asks for no page
-    if (!anchor || !anchor.hasAttribute("href") || anchor.hasAttribute("download")) return null;
+    if (!anchor || !anchor.hasAttribute("href") || anchor.hasAttribute("download") || anchor.hasAttribute("data-borgo-native")) return null;
     if (anchor.target && anchor.target !== "_self") return null;
     try {
       const to = new URL(anchor.href, location.href);
-      return to.origin === location.origin ? to : null;
+      return to.origin === location.origin && !isApi(to.pathname) ? to : null;
     } catch {
       return null;
     }

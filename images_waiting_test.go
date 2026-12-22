@@ -1,7 +1,9 @@
 package borgo
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -63,5 +65,58 @@ func (s *heldStore) Stat(ctx context.Context, key string) (storage.Info, error) 
 func (s *heldStore) Open(ctx context.Context, key string) (storage.Object, error) {
 	<-s.hold
 	time.Sleep(50 * time.Millisecond)
+	return s.Store.Open(ctx, key)
+}
+
+// a bucket that does not answer is not a picture that is not there: a 404
+// is what a page's <img> gives up on, and what a cache may remember
+func TestAStoreThatFailsIsNotAPictureThatIsMissing(t *testing.T) {
+	disk := storage.Disk{Dir: t.TempDir()}
+	if _, err := disk.Put(context.Background(), "a.jpg", bytes.NewReader(jpegOf(t, photo(400, 300, 255))), -1, storage.PutOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	open := ImageAccess{Allow: func(*http.Request, string) bool { return true }}
+	store := &refusingStore{Store: disk}
+	ri, _ := newTestImages(t, testImageSettings(), store, open)
+	for _, failing := range []string{"stat", "open"} {
+		store.failing = failing
+		w := getImage(ri, src("store:a.jpg")+"&w=128")
+		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" || strings.Contains(w.Body.String(), "bucket.internal") {
+			t.Errorf("%s: %d %v %s", failing, w.Code, w.Header(), w.Body.String())
+		}
+	}
+	// gone between the two questions: missing after all
+	store.failing = "gone"
+	if w := getImage(ri, src("store:a.jpg")+"&w=128"); w.Code != http.StatusNotFound {
+		t.Errorf("removed meanwhile: %d", w.Code)
+	}
+	store.failing = ""
+	if w := getImage(ri, src("store:a.jpg")+"&w=128"); w.Code != http.StatusOK {
+		t.Errorf("back again: %d", w.Code)
+	}
+	if w := getImage(ri, src("store:b.jpg")+"&w=128"); w.Code != http.StatusNotFound {
+		t.Errorf("missing: %d", w.Code)
+	}
+}
+
+type refusingStore struct {
+	storage.Store
+	failing string
+}
+
+func (s *refusingStore) Stat(ctx context.Context, key string) (storage.Info, error) {
+	if s.failing == "stat" {
+		return storage.Info{}, errors.New("storage: head bucket.internal: refused")
+	}
+	return s.Store.Stat(ctx, key)
+}
+
+func (s *refusingStore) Open(ctx context.Context, key string) (storage.Object, error) {
+	switch s.failing {
+	case "open":
+		return nil, errors.New("storage: get bucket.internal: refused")
+	case "gone":
+		return nil, storage.ErrNotFound
+	}
 	return s.Store.Open(ctx, key)
 }

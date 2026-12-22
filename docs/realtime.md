@@ -215,6 +215,54 @@ Go stays stdlib-only: the WebSocket server is borgo's own, an RFC 6455 implement
 
 The relay itself stays dumb by design: it forwards `{event, data}` between subscribers and `Push`. Per-message business logic belongs in Go routes, and in `CanPublish` when the logic is a yes or a no.
 
+## A busy topic
+
+New in 1.6. An event is encoded once and written to every socket that holds its topic: with two thousand people in one room, each line said there is two thousand system calls, and at a few dozen lines a second that is most of what the server does. Three functions are for that room; an app that calls none of them sees no difference.
+
+**`borgo.Coalesce`** lets the events of a busy topic go out together. One function, registered in `init()`, says how long an event may wait for others:
+
+```go
+func init() {
+	borgo.Coalesce(func(topic, event string) time.Duration {
+		if event == "message" && strings.HasPrefix(topic, "room:") {
+			return 100 * time.Millisecond
+		}
+		return 0
+	})
+}
+```
+
+The first event of a quiet topic goes out at once, so a room where somebody speaks now and then feels no delay. What follows within the window goes out at its end, in one write for each socket. An event with no window sends what waits first, so an edit never arrives before the message it edits. The page has nothing to do: its callback is called once for each event, in order. A shared subscription ([below](#one-socket-for-a-page)) gets them in one WebSocket frame, and its calls come in one task, which React renders once; any other, a tab still running the bundle of an earlier release included, gets the frames it always did.
+
+What waits goes to the sockets that hold the topic when it is sent: one that `Disconnect` took away hears nothing of it, and one that joined within the window may hear an event said just before, which the state it fetched may already hold. A restart loses what waits, as it loses what is queued.
+
+**`borgo.PushEach(topics, event, data)`** tells many topics one thing, encoding it once - "something was said" to each member of a room, on a topic of their own. A topic nobody holds costs a map lookup. Its events are typed as those of `Push`: a topic written as a constant in the list is a key of its own, and a list built elsewhere takes the `//borgo:topic` of the shape its topics share.
+
+**`borgo.SubscriberCount(topic)`** is `__count` for the server to read, when the work behind an event is worth skipping if nobody is there. It is the count of this process: behind several instances, zero does not mean that nobody is listening.
+
+## One socket for a page
+
+New in 1.6. Each `subscribe` opens a socket of its own. A page made of parts that each subscribe - a sidebar, a room, a bell - can hold one instead:
+
+```tsx
+import { useEffect } from "react";
+import { subscribe } from "borgo-framework";
+
+export function Bell({ userId, onRing }: { userId: string; onRing: () => void }) {
+  useEffect(() => {
+    const channel = subscribe(`user:${userId}`, () => onRing(), { shared: true });
+    return () => channel.close();
+  }, [userId, onRing]);
+  return null;
+}
+```
+
+What subscribes in one go, as the effects of one render do, dials together. A topic the page already holds is joined with no socket at all: the callback gets `onOpen` and the last `__count`, and both parts hear every event. Closing one leaves that topic and keeps the others; closing the last closes the socket. A topic `CanSubscribe` refuses ends its own subscription, and the others dial again without it.
+
+A new topic later, a room the reader moves to, dials a socket of its own, because a topic is judged at a handshake, with the session of that moment, and never added to a socket already open. When sockets drop, they come back as one.
+
+It is asked for, not the default, because it can be seen: the page counts once in `__count` and in `Subscribers` however many of its parts hold the topic; the socket is dialled after the running code rather than during the call; `onOpen` comes with the relay's first word, up to a twentieth of a second after the connection; and the topics share one send queue, so a page too slow for a busy one loses the connection of them all. The code behind it is a file of its own, fetched by the first subscription that asks; if it cannot be fetched, that subscription opens a socket of its own.
+
 ## Honest limits
 
 - **One process.** `Push`, the hubs and the relay reach the sockets of the process that holds them. Behind several instances, a subscriber connected to another one never sees the event, unless the instances share a bus: since 1.1 `borgo.FanOut` hands every `Push` to a function of yours in place of the local sockets, and `borgo.Deliver` is what each instance calls with what the bus brought. borgo does not choose the bus. [More than one instance](more-than-one-instance.md#websocket-topics-fanout-and-deliver) has the recipe, built on Postgres `LISTEN`/`NOTIFY`. `Subscribers`, `Disconnect`, the `__count` event and an `SSEHub` stay per process either way.

@@ -2,6 +2,7 @@ package borgo
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"container/list"
 	"context"
@@ -18,6 +19,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -78,6 +80,8 @@ type isrPolicy struct {
 	// in: one copy is kept for each theme visitors chose, the default's under
 	// the plain key. Empty: the page does not depend on the theme
 	theme string
+	// the themes and the axes theme.ts has; nil for the three words alone
+	themes *themeRules
 	// the route the policy is of, as the table names it: what a note of the
 	// cache is said once per, and names
 	pattern string
@@ -127,6 +131,7 @@ func parsePolicyTable(raw []byte) (boot string, entries []policyEntry, err error
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return "", nil, err
 	}
+	themes := parseThemeRules(raw)
 	for _, r := range parsed.Routes {
 		if r.Pattern == "" {
 			continue
@@ -155,8 +160,8 @@ func parsePolicyTable(raw []byte) (boot string, entries []policyEntry, err error
 				e.policy.queryDeclared = true
 				e.policy.query = append([]string(nil), (*r.Query)...)
 			}
-			if isTheme(r.Theme) {
-				e.policy.theme = r.Theme
+			if rules := cmp.Or(themes, builtinThemes); slices.Contains(rules.themes, r.Theme) {
+				e.policy.theme, e.policy.themes = r.Theme, rules
 			}
 			// said of the one name it is kept under, and of no page's
 			e.policy.notFound = r.NotFound && r.Pattern == notFoundSharedPath
@@ -308,26 +313,9 @@ func addVary(h http.Header, name string) {
 	h.Add("Vary", name)
 }
 
-// themeCookie is theme.ts's cookie, THEME_COOKIE in theme.ts: what the
-// visitor chose, light, dark or system.
+// themeCookie is theme.ts's cookie, THEME_COOKIE in theme.ts: the theme the
+// visitor chose. Which words it may hold, and the axes beside it: theme.go
 const themeCookie = "borgo_theme"
-
-func isTheme(s string) bool { return s == "light" || s == "dark" || s == "system" }
-
-// pageTheme is which copy of a themed page this visitor is served: the
-// theme their cookie names, "" for the default's copy - no cookie, a value
-// that is none of the three (themeFromCookie in theme.ts reads it the same),
-// or the default itself. One of three words, never the visitor's string.
-func pageTheme(r *http.Request, policy *isrPolicy) string {
-	if policy.theme == "" {
-		return ""
-	}
-	c, err := r.Cookie(themeCookie)
-	if err != nil || !isTheme(c.Value) || c.Value == policy.theme {
-		return ""
-	}
-	return c.Value
-}
 
 // matchLanguage: the tag itself, or else the page's first tag of the same
 // language - "pt-br" is served "pt", and "pt" is served "pt-br" when that
@@ -1040,7 +1028,7 @@ func keyLabel(key string) string {
 		// logText would write them over
 		host, theme, _ := strings.Cut(host, keyThemeSep)
 		host, language, _ := strings.Cut(host, keyLangSep)
-		host, theme, language = logText(host, 300), logText(theme, 32), logText(language, 64)
+		host, theme, language = logText(host, 300), logText(theme, 200), logText(language, 64)
 		var said []string
 		for _, s := range []string{language, theme} {
 			if s != "" {
@@ -1225,6 +1213,12 @@ type isr struct {
 	// the generation gone before the rename, so an invalidated copy cannot
 	// come back on the next restart and two saves cannot interleave
 	saveGen map[string]uint64
+	// the keys whose generation above has its files on disk, and the lock
+	// under which files take or leave their final names: taken before mu,
+	// never while holding it. A removal queued by a drop is of the files of
+	// that moment, and leaves alone those of a copy that landed since
+	landed map[string]bool
+	diskMu sync.Mutex
 	// one counter for every key, never repeating: a dropped key may leave the
 	// map and a save in flight can still never see its own generation again
 	lastGen  uint64
@@ -1247,6 +1241,7 @@ type isr struct {
 func newIsr(render sharedRenderer, persist *isrPersist, logf func(string)) *isr {
 	i := &isr{
 		saveGen:  map[string]uint64{},
+		landed:   map[string]bool{},
 		inflight: map[string]*flightMeta{},
 		noted:    map[string]bool{},
 		refused:  map[string]isrRefusal{},
@@ -1338,9 +1333,9 @@ func (i *isr) handle(w http.ResponseWriter, r *http.Request, policy *isrPolicy) 
 	// a page kept in more than one language: the copy is chosen by what the
 	// browser asks for, among the languages the page declared and no others
 	language := copyLanguage(r, policy.languages)
-	// and in the theme the visitor chose, of the three theme.ts knows: the
-	// copy is painted from its first byte, so each theme is a copy of its own.
-	// The two compose: at most three copies per language of the page
+	// and in the look the visitor chose, of those theme.ts has: the copy is
+	// painted from its first byte, so each is a copy of its own. The two
+	// compose: at most maxLooks copies per language of the page
 	theme := pageTheme(r, policy)
 	keyed, query := r, keyQuery(r.URL.RawQuery, policy)
 	if policy.notFound {
@@ -1406,6 +1401,12 @@ func (i *isr) handle(w http.ResponseWriter, r *http.Request, policy *isrPolicy) 
 		w.WriteHeader(statusClientClosed)
 		return isrServed
 	}
+	if errors.Is(flight.err, errRendersBusy) {
+		// no room for the one render everybody waited for, so none for a
+		// render each
+		rendersBusy(w)
+		return isrServed
+	}
 	if flight.err != nil || flight.result == nil {
 		return isrBypass
 	}
@@ -1466,9 +1467,9 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 		}
 	}
 	if theme := keyTheme(key); theme != "" {
-		// and which theme: the one cookie the render is handed, written
-		// here from one of three words, never the visitor's own header
-		anon.Header.Set("Cookie", themeCookie+"="+theme)
+		// and which look: the only cookies the render is handed, written
+		// here from theme.ts's words, never the visitor's own header
+		anon.Header.Set("Cookie", lookCookies(theme))
 	}
 	go func() {
 		// registered first so it runs LAST: after the unlock, and after the
@@ -1538,7 +1539,9 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 			// past the deadline). Short, and not the policy's window: this
 			// says the render service is unwell, not that the page is
 			// unshareable, so it must clear itself
-			if !meta.doomed {
+			// The render limit is not a failure and leaves no memory: the
+			// next visitor asks for the shared render again, one between all
+			if !meta.doomed && !errors.Is(err, errRendersBusy) {
 				i.refused[key] = isrRefusal{at: i.now(), tags: policy.tags, cool: renderFailureCool}
 				i.trimRefused()
 			}
@@ -1734,6 +1737,7 @@ func (i *isr) respond(w http.ResponseWriter, r *http.Request, entry *cachedPage,
 		h[name] = values[len(values)-1 : len(values) : len(values)]
 	}
 	set(cacheStateHeader, state)
+	keepTheme(h, r)
 	wantsGzip := pickEncoding(r.Header.Get("Accept-Encoding"), gzipAlone) == "gzip"
 	var body []byte
 	fresh := ""
@@ -1896,6 +1900,7 @@ func (i *isr) saveEntry(key string, entry *cachedPage) {
 	i.lastGen++
 	gen := i.lastGen
 	i.saveGen[key] = gen
+	delete(i.landed, key)
 	base := i.fileFor(key)
 	meta := savedMeta{Key: key, Status: entry.status, Headers: append([][2]string{}, entry.headers...), StoredAt: entry.storedAt.UnixMilli(), Tags: append([]string{}, entry.tags...), Nonce: entry.nonce, BuildID: i.persist.buildID, Bytes: len(entry.body), DeclaredQuery: entry.declaredQuery}
 	body := entry.body
@@ -1929,15 +1934,28 @@ func (i *isr) saveEntry(key string, entry *cachedPage) {
 			// the pair lands only if the key is still on this generation: an
 			// invalidation or a newer store in between wins, and the temp
 			// files go instead of the pair
+			// A drop that comes during the renames queues a removal, which
+			// waits for diskMu: the renames need not hold up a page
+			i.diskMu.Lock()
 			i.mu.Lock()
 			current := i.saveGen[key] == gen
+			if current {
+				i.landed[key] = true
+			}
+			i.mu.Unlock()
 			if current {
 				err = os.Rename(tmp+".html", base+".html")
 				if err == nil {
 					err = os.Rename(tmp+".json", base+".json")
 				}
+				if err != nil {
+					// an older copy's files may stand there, and a removal
+					// of them may have been skipped for these
+					os.Remove(base + ".html")
+					os.Remove(base + ".json")
+				}
 			}
-			i.mu.Unlock()
+			i.diskMu.Unlock()
 			if !current {
 				os.Remove(tmp + ".html")
 				os.Remove(tmp + ".json")
@@ -1968,6 +1986,7 @@ func (i *isr) forgetSaved(key string) {
 		return
 	}
 	delete(i.saveGen, key)
+	delete(i.landed, key)
 	i.sweep = append(i.sweep, key)
 }
 
@@ -1980,9 +1999,16 @@ func (i *isr) drain() {
 	i.sweep, i.pending = nil, nil
 	i.mu.Unlock()
 	for _, key := range sweep {
-		base := i.fileFor(key)
-		os.Remove(base + ".html")
-		os.Remove(base + ".json")
+		i.diskMu.Lock()
+		i.mu.Lock()
+		newer := i.landed[key]
+		i.mu.Unlock()
+		if !newer {
+			base := i.fileFor(key)
+			os.Remove(base + ".html")
+			os.Remove(base + ".json")
+		}
+		i.diskMu.Unlock()
 	}
 	for _, line := range lines {
 		i.log(line)
@@ -2018,6 +2044,7 @@ func (i *isr) loadSaved() {
 	var found []loaded
 	unreadable := 0
 	jsonBases := map[string]bool{}
+	var bases []string
 	for _, d := range names {
 		name := d.Name()
 		if strings.HasSuffix(name, ".tmp.json") || strings.HasSuffix(name, ".tmp.html") {
@@ -2028,10 +2055,23 @@ func (i *isr) loadSaved() {
 		if !strings.HasSuffix(name, ".json") {
 			continue
 		}
-		base := filepath.Join(i.persist.dir, strings.TrimSuffix(name, ".json"))
 		jsonBases[strings.TrimSuffix(name, ".json")] = true
-		entry, key, verdict := i.readSaved(base)
-		switch verdict {
+		bases = append(bases, filepath.Join(i.persist.dir, strings.TrimSuffix(name, ".json")))
+	}
+	// read, checked and compressed several at a time: one after the other,
+	// the opens alone kept a server from answering
+	type read struct {
+		entry   *cachedPage
+		key     string
+		verdict savedVerdict
+	}
+	reads := make([]read, len(bases))
+	atOnce(len(bases), func(n int) {
+		reads[n].entry, reads[n].key, reads[n].verdict = i.readSaved(bases[n])
+	})
+	for n, base := range bases {
+		entry, key := reads[n].entry, reads[n].key
+		switch reads[n].verdict {
 		case savedSweep:
 			os.Remove(base + ".json")
 			os.Remove(base + ".html")

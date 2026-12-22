@@ -12,7 +12,7 @@ declare module "borgo-framework" {
   interface ApiRoutes {
     "DELETE /api/things/{id}": { response: unknown };
     "GET /api/things/{id}": { response: Thing };
-    "GET /api/typed/{id}": { response: Refusal | Thing };
+    "GET /api/typed/{id}": { response: Thing };
   }
 }
 

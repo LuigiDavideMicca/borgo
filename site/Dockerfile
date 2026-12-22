@@ -34,7 +34,9 @@ RUN bun run build
 # source. Chosen by what is left out, not by a list of what to take: a list
 # goes stale the day somebody adds a directory, the image still builds, and
 # the page that imports from it fails on its first request. The build's image
-# cache goes: its files are already in public/assets. The Markdown of
+# cache goes: its files are already in public/assets, and so does
+# sass-embedded with what it alone brought: a compiler, for
+# the build above. The Markdown of
 # content/ stays behind too: the build rendered it into .borgo/content.json
 RUN mkdir /out \
  && for f in * .borgo; do \
@@ -44,7 +46,12 @@ RUN mkdir /out \
       esac; \
     done \
  && rm -rf /out/.borgo/cache \
- && cd /out && bun install --production --frozen-lockfile
+ && cd /out && bun install --production --frozen-lockfile \
+ && rm -rf node_modules/sass-embedded* \
+ && for p in colorjs.io rxjs immutable @bufbuild/protobuf; do \
+      grep -rlF --include=package.json "\"$p\"" package.json node_modules \
+        | grep -qvF "node_modules/$p/" || rm -rf "node_modules/$p"; \
+    done
 
 FROM oven/bun:1.5-slim@sha256:87bb0c95059d336a4f0eeb75385e4035a6027e7323ac0d91587c2fa83e44123d
 ARG VERSION=dev

@@ -35,6 +35,7 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf16"
+	"unicode/utf8"
 
 	"golang.org/x/tools/go/packages"
 )
@@ -196,7 +197,8 @@ func run(root string) (err error) {
 		first[r.pattern] = r.pos
 		hpkg, hdecls, body := handlerBody(pkg, decls, r, loader)
 		gen.multipart = false
-		resp, req := gen.bridgeTypes(hpkg, hdecls, body, loader)
+		flow := statusesOf(hpkg, hdecls, body, loader)
+		resp, req := gen.bridgeTypes(hpkg, hdecls, body, loader, flow)
 		if r.signup != nil {
 			// decoded by Bind inside Signup: addressable, inbound
 			refuseJSONFile(r.signup, r.pos, "borgo.Signup")
@@ -233,16 +235,22 @@ func run(root string) (err error) {
 
 		method, path := splitPattern(r.pattern)
 		rf := routeFactsOf(hpkg, hdecls, body, loader)
-		query, status, session, auth := rf.record(method, r.authed)
-		if own := borgoHandlerStatus(r); own != nil {
-			status = own
+		if own := borgoAnswer(r.handler); own != nil {
+			flow.status[own.status] = true
+			for _, q := range own.query {
+				rf.query[q] = true
+			}
 		}
+		if r.signup != nil {
+			flow.status[201] = true
+		}
+		query, status, session, auth := rf.record(method, r.authed, flow.status)
 		if r.crossSite && session != "none" {
 			if session == "required" {
 				fail("%s: %q is a cross-site route and answers nobody without a session: a route open to other sites is lent no session, so it would refuse every request", r.pos, r.pattern)
 			}
 			warn("%s: %q is a cross-site route and reads the session: a route open to other sites is lent none, so there is never one there", r.pos, r.pattern)
-			_, _, session, auth = (&facts{readsAuthz: rf.readsAuthz}).record(method, false)
+			_, _, session, auth = (&facts{readsAuthz: rf.readsAuthz}).record(method, false, nil)
 		}
 		handler := ""
 		if r.handler != nil {
@@ -395,8 +403,9 @@ func isHandlerSig(fn *types.Func) bool {
 // splitPattern splits "METHOD /path" tolerantly: manual borgo.Handle patterns
 // may be method-less serve-mux patterns like "/path".
 func splitPattern(p string) (method, path string) {
-	if i := strings.IndexByte(p, ' '); i >= 0 {
-		return p[:i], p[i+1:]
+	// any run of blanks between the two, as net/http takes it
+	if i := strings.IndexAny(p, " \t"); i >= 0 {
+		return p[:i], strings.TrimLeft(p[i+1:], " \t")
 	}
 	return "", p
 }
@@ -836,7 +845,7 @@ var tsKeywords = map[string]bool{
 	"package": true, "private": true, "protected": true, "public": true, "await": true, "arguments": true, "eval": true,
 }
 
-var tsIdentRe = regexp.MustCompile(`[A-Za-z_$][A-Za-z0-9_$]*`)
+var tsIdentRe = regexp.MustCompile(`[\p{L}_$][\p{L}\p{Nd}_$]*`)
 
 // exportsTS writes .borgo/go.ts: one typed stub per export, calling
 // callExport with the Go function's name and the arguments in its order.
@@ -852,6 +861,9 @@ func (g *tsGen) exportsTS(fns []exportFn) string {
 		sig := e.fn.Type().(*types.Signature)
 		names := paramNames(e.decl)
 		var params, args []string
+		// two of one name are no parameter list, and one called callExport
+		// would hide the function the stub calls
+		taken := map[string]bool{"callExport": true}
 		for i := 1; i < sig.Params().Len(); i++ {
 			name := ""
 			if i < len(names) {
@@ -863,6 +875,10 @@ func (g *tsGen) exportsTS(fns []exportFn) string {
 			if tsKeywords[name] {
 				name += "_"
 			}
+			for taken[name] {
+				name += "_"
+			}
+			taken[name] = true
 			params = append(params, name+": "+g.tsType(sig.Params().At(i).Type(), inbound()).String())
 			args = append(args, name)
 		}
@@ -922,7 +938,8 @@ func lowerFirst(s string) string {
 	if s == "" {
 		return s
 	}
-	return strings.ToLower(s[:1]) + s[1:]
+	r, size := utf8.DecodeRuneInString(s)
+	return string(unicode.ToLower(r)) + s[size:]
 }
 
 // freeName is base, or base with underscores until nothing in the package
@@ -1145,7 +1162,7 @@ func constString(pkg *packages.Package, expr ast.Expr) (string, bool) {
 	return constant.StringVal(tv.Value), true
 }
 
-// collectPushes gathers every borgo.Push call into a "topic/event" -> payload
+// collectPushes gathers every borgo.Push and borgo.PushEach call into a "topic/event" -> payload
 // type map; payloads pushed under the same key union like response types do.
 // Only calls with constant topic and event strings can be recorded: a computed
 // name is not a mistake, it is how you publish something decided at runtime, so
@@ -1170,11 +1187,11 @@ func collectPushes(pkgs []*packages.Package, gen *tsGen) ([]string, map[string]s
 					return true
 				}
 				name, sel := borgoFunc(pkg.TypesInfo, call)
-				if name != "Push" || len(call.Args) != 3 {
+				if (name != "Push" && name != "PushEach") || len(call.Args) != 3 {
 					return true
 				}
 				pos := pkg.Fset.Position(call.Pos())
-				topic, topicOK := constString(pkg, call.Args[0])
+				topics, computed := pushTopics(pkg, name, call.Args[0])
 				event, eventOK := constString(pkg, call.Args[1])
 				// a //borgo:topic directive names the shape of a computed
 				// topic, so the generator can key the map by it and keep
@@ -1190,50 +1207,54 @@ func collectPushes(pkgs []*packages.Package, gen *tsGen) ([]string, map[string]s
 						d = directives[pos.Line-1]
 					}
 					if d.claimed.IsValid() {
-						fail("%s: //borgo:topic %q already names the borgo.Push at %s; a directive names one call, so give this one its own", d.pos, d.pattern, d.claimed)
+						fail("%s: //borgo:topic %q already names the borgo.%s at %s; a directive names one call, so give this one its own", d.pos, d.pattern, d.call, d.claimed)
 					}
-					d.claimed = pos
-					if topicOK {
-						fail("%s: //borgo:topic %q on a borgo.Push whose topic is the literal %q: the literal is the shape, drop the directive", d.pos, d.pattern, topic)
+					d.claimed, d.call = pos, name
+					if !computed {
+						fail("%s: //borgo:topic %q on a borgo.%s whose topic is the literal %q: the literal is the shape, drop the directive", d.pos, d.pattern, name, strings.Join(topics, ", "))
 					}
 					if !eventOK {
-						fail("%s: //borgo:topic %q on a borgo.Push whose event name is computed: the event must be a literal for the payload to be typed", d.pos, d.pattern)
+						fail("%s: //borgo:topic %q on a borgo.%s whose event name is computed: the event must be a literal for the payload to be typed", d.pos, d.pattern, name)
 					}
-					topic, topicOK = d.pattern, true
+					topic := d.pattern
 					if d.template {
 						topic = d.key
 						patterns[topic+"/"+event] = true
 						rawPatterns[topic+"/"+event] = d.pattern
 					}
+					topics = append(topics, topic)
 				}
 				// a computed topic or event is the documented way to publish
 				// something that cannot be typed: the push still happens, the
 				// event stays out of the map, and the browser keeps the untyped
 				// callback. Nothing to report - it is a choice, not a mistake
-				if !topicOK || !eventOK {
-					return true
-				}
-				if strings.Contains(topic, "/") {
-					// it compiles and it delivers, but "topic/event" keys make the
-					// split ambiguous, so the browser would subscribe to the part
-					// before the slash. Say so rather than drop it silently
-					warn(`%s: borgo.Push topic %q contains "/", so its events stay untyped - WsEvents keys are "topic/event"`, pos, topic)
+				if !eventOK {
 					return true
 				}
 				inst, ok := pkg.TypesInfo.Instances[sel]
-				if !ok || inst.TypeArgs.Len() != 1 {
-					return true
+				typed := ok && inst.TypeArgs.Len() == 1
+				for _, topic := range topics {
+					if strings.Contains(topic, "/") {
+						// it compiles and it delivers, but "topic/event" keys make the
+						// split ambiguous, so the browser would subscribe to the part
+						// before the slash. Say so rather than drop it silently
+						warn(`%s: borgo.%s topic %q contains "/", so its events stay untyped - WsEvents keys are "topic/event"`, pos, name, topic)
+						continue
+					}
+					if !typed {
+						continue
+					}
+					key := topic + "/" + event
+					if unions[key] == nil {
+						unions[key] = &union{}
+						keys = append(keys, key)
+						firstPos[key] = pos
+					}
+					// borgo.Push marshals the payload as a map value of type any:
+					// unaddressable twice over, so a pointer-receiver marshaler
+					// on the payload itself never runs
+					unions[key].add(gen.tsType(inst.TypeArgs.At(0), site{}))
 				}
-				key := topic + "/" + event
-				if unions[key] == nil {
-					unions[key] = &union{}
-					keys = append(keys, key)
-					firstPos[key] = pos
-				}
-				// borgo.Push marshals the payload as a map value of type any:
-				// unaddressable twice over, so a pointer-receiver marshaler
-				// on the payload itself never runs
-				unions[key].add(gen.tsType(inst.TypeArgs.At(0), site{}))
 				return true
 			})
 			for _, d := range directives {
@@ -1252,6 +1273,30 @@ func collectPushes(pkgs []*packages.Package, gen *tsGen) ([]string, map[string]s
 	}
 	refuseTopicCollisions(keys, unions, patterns, rawPatterns, firstPos)
 	return keys, entries, patterns
+}
+
+// pushTopics is the constant topics of a Push, or of a PushEach whose list is
+// written in the call, and whether any topic of it is computed
+func pushTopics(pkg *packages.Package, name string, arg ast.Expr) (topics []string, computed bool) {
+	elems := []ast.Expr{arg}
+	if name == "PushEach" {
+		list, ok := ast.Unparen(arg).(*ast.CompositeLit)
+		if !ok {
+			return nil, true
+		}
+		elems = list.Elts
+	}
+	for _, e := range elems {
+		if kv, ok := e.(*ast.KeyValueExpr); ok {
+			e = kv.Value
+		}
+		if topic, ok := constString(pkg, e); ok {
+			topics = append(topics, topic)
+		} else {
+			computed = true
+		}
+	}
+	return topics, computed
 }
 
 // refuseTopicCollisions fails the run when a pattern key admits a literal key
@@ -1319,6 +1364,7 @@ type topicDirective struct {
 	template bool
 	pos      token.Position
 	claimed  token.Position
+	call     string // Push or PushEach
 }
 
 // topicDirectives finds every //borgo:topic comment of a file, keyed by the
@@ -1393,7 +1439,9 @@ func pushSources(pkg *packages.Package, loader *helperLoader) []*packages.Packag
 	frontier := []*packages.Package{pkg}
 	for hop := 0; hop < maxCrossPkgDepth && len(frontier) > 0; hop++ {
 		var next []*packages.Package
-		for _, path := range nextPushHop(frontier, seen, loader) {
+		paths := nextPushHop(frontier, seen, loader)
+		loader.fetch(paths)
+		for _, path := range paths {
 			if hp := loader.load(path, ""); hp != nil {
 				out = append(out, hp.pkg)
 				next = append(next, hp.pkg)
@@ -1504,7 +1552,7 @@ func handlerBody(pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl, r r
 		return pkg, decls, decls[r.handler]
 	}
 	hpkg := r.handler.Pkg()
-	if hpkg != nil && hpkg.Path() == borgoPath {
+	if hpkg != nil && (hpkg.Path() == borgoPath || borgoAnswer(r.handler) != nil) {
 		// borgo's own handlers (the built-in auth ones) have no body to read
 		// here, and are typed in authroutes.go: a warning would fire on every run of every
 		// app that uses them, and nobody could act on it
@@ -1915,18 +1963,61 @@ type helperLoader struct {
 	root   string
 	module string // module path of the app; "" disables cross-package following
 	cache  map[string]*helperPkg
+	// loaded and not asked for yet; nil for one that did not load, which is
+	// said where it is first needed and not before
+	ready map[string]*packages.Package
+	// what api/ imports of the module: read together, the first time any is
+	first []string
 }
 
 func newHelperLoader(root string, apiPkg *packages.Package) *helperLoader {
-	l := &helperLoader{root: root, cache: map[string]*helperPkg{}}
+	l := &helperLoader{root: root, cache: map[string]*helperPkg{}, ready: map[string]*packages.Package{}}
 	if apiPkg.Module != nil {
 		l.module = apiPkg.Module.Path
+	}
+	for path := range apiPkg.Imports {
+		if path != borgoPath && l.sameModule(path) {
+			l.first = append(l.first, path)
+		}
 	}
 	return l
 }
 
 func (l *helperLoader) sameModule(path string) bool {
 	return l.module != "" && (path == l.module || strings.HasPrefix(path, l.module+"/"))
+}
+
+// fetch reads packages in one go: a packages.Load is a go list of its own,
+// and an app with ten packages under api/ paid for ten of them
+func (l *helperLoader) fetch(paths []string) {
+	var ask []string
+	for _, path := range paths {
+		if _, known := l.ready[path]; known {
+			continue
+		}
+		if _, asked := l.cache[path]; asked {
+			continue
+		}
+		l.ready[path] = nil
+		ask = append(ask, path)
+	}
+	if len(ask) == 0 {
+		return
+	}
+	cfg := &packages.Config{
+		Dir: l.root,
+		Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax |
+			packages.NeedTypes | packages.NeedTypesInfo | packages.NeedImports,
+	}
+	pkgs, err := packages.Load(cfg, ask...)
+	if err != nil {
+		return
+	}
+	for _, p := range pkgs {
+		if len(p.Errors) == 0 {
+			l.ready[p.PkgPath] = p
+		}
+	}
 }
 
 // load returns the analyzed helper package, or nil when it cannot be loaded.
@@ -1936,18 +2027,18 @@ func (l *helperLoader) load(path, from string) *helperPkg {
 	if hp, ok := l.cache[path]; ok {
 		return hp
 	}
-	l.cache[path] = nil
-	cfg := &packages.Config{
-		Dir: l.root,
-		Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax |
-			packages.NeedTypes | packages.NeedTypesInfo | packages.NeedImports,
+	if _, ok := l.ready[path]; !ok {
+		l.fetch(append(l.first, path))
+		l.first = nil
 	}
-	pkgs, err := packages.Load(cfg, path)
-	if err != nil || len(pkgs) != 1 || len(pkgs[0].Errors) > 0 {
+	pkg := l.ready[path]
+	delete(l.ready, path)
+	l.cache[path] = nil
+	if pkg == nil {
 		warn("%shelper package %s could not be analyzed; the response types and pushes behind it are not followed", from, path)
 		return nil
 	}
-	hp := &helperPkg{pkg: pkgs[0], decls: funcDecls(pkgs[0]), byName: map[string]*ast.FuncDecl{}}
+	hp := &helperPkg{pkg: pkg, decls: funcDecls(pkg), byName: map[string]*ast.FuncDecl{}}
 	for _, file := range hp.pkg.Syntax {
 		for _, d := range file.Decls {
 			if fd, ok := d.(*ast.FuncDecl); ok && fd.Recv == nil {
@@ -2027,8 +2118,17 @@ func takesHTTP(fn *types.Func) bool {
 // handler. Helper calls are followed: freely within the same package, and
 // into other packages of the same module when the helper is a package-level
 // function taking a writer or request, capped at maxCrossPkgDepth hops.
-func (g *tsGen) bridgeTypes(pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl, decl *ast.FuncDecl, loader *helperLoader) (response, request string) {
-	var resp, req union
+func (g *tsGen) bridgeTypes(pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl, decl *ast.FuncDecl, loader *helperLoader, flow *statusWalker) (response, request string) {
+	var resp, refused, req union
+	// a body whose status is known to be an error only by the constant a
+	// helper was handed, or by a WriteHeader before it, is a refusal, which
+	// the client throws. Its type is still declared: an app may import it
+	answer := func(call *ast.CallExpr) *union {
+		if flow.refusalOnly(call) {
+			return &refused
+		}
+		return &resp
+	}
 	visited := map[*ast.FuncDecl]bool{}
 	capped := map[*types.Func]bool{} // warned about once per route, not per call site
 
@@ -2058,18 +2158,18 @@ func (g *tsGen) bridgeTypes(pkg *packages.Package, decls map[*types.Func]*ast.Fu
 					} else if len(call.Args) != 3 || !isErrorStatus(pkg.TypesInfo, call.Args[1]) {
 						// JSON hands the value to encoding/json through an any,
 						// so what reaches the wire is the unaddressable shape
-						resp.add(g.tsType(inst.TypeArgs.At(0), site{}))
+						answer(call).add(g.tsType(inst.TypeArgs.At(0), site{}))
 					}
 				}
 			case "WriteJSON":
 				if len(call.Args) == 3 && !isErrorStatus(pkg.TypesInfo, call.Args[1]) {
 					if tv := pkg.TypesInfo.Types[call.Args[2]]; tv.Type != nil {
-						resp.add(g.tsType(types.Default(tv.Type), site{}))
+						answer(call).add(g.tsType(types.Default(tv.Type), site{}))
 					}
 				}
 			case "":
 				if t := encodedType(pkg.TypesInfo, call); t != nil {
-					resp.add(g.tsType(t, site{}))
+					answer(call).add(g.tsType(t, site{}))
 					return true
 				}
 				fn := callee(pkg.TypesInfo, call)
@@ -2109,6 +2209,10 @@ func (g *tsGen) bridgeTypes(pkg *packages.Package, decls map[*types.Func]*ast.Fu
 	// a route nothing answered from has no response type to promise; an empty
 	// request union renders "" and drops the request key altogether
 	if resp.empty() {
+		if !refused.empty() {
+			// refusals are all this could read of it: unknown would say less
+			return refused.String(), req.String()
+		}
 		return "unknown", req.String()
 	}
 	return resp.String(), req.String()
@@ -2715,7 +2819,39 @@ func typeKey(t *types.Named) string {
 	if scope := obj.Parent(); scope != nil && obj.Pkg() != nil && scope != obj.Pkg().Scope() {
 		key = fmt.Sprintf("%s#%d", key, obj.Pos())
 	}
+	// and Page[row] of two handlers, each with a row of its own
+	for arg := range t.TypeArgs().Types() {
+		for _, pos := range localTypes(arg, nil) {
+			key = fmt.Sprintf("%s#%d", key, pos)
+		}
+	}
 	return key
+}
+
+// localTypes is where the function-local types a type is made of are declared
+func localTypes(t types.Type, out []token.Pos) []token.Pos {
+	switch t := types.Unalias(t).(type) {
+	case *types.Named:
+		if obj := t.Obj(); obj.Pkg() != nil && obj.Parent() != obj.Pkg().Scope() {
+			out = append(out, obj.Pos())
+		}
+		for arg := range t.TypeArgs().Types() {
+			out = localTypes(arg, out)
+		}
+	case *types.Pointer:
+		out = localTypes(t.Elem(), out)
+	case *types.Slice:
+		out = localTypes(t.Elem(), out)
+	case *types.Array:
+		out = localTypes(t.Elem(), out)
+	case *types.Map:
+		out = localTypes(t.Elem(), localTypes(t.Key(), out))
+	case *types.Struct:
+		for f := range t.Fields() {
+			out = localTypes(f.Type(), out)
+		}
+	}
+	return out
 }
 
 // pointerCycle reports whether expanding t re-enters t through pointers alone -
@@ -2874,10 +3010,8 @@ func planField(s *types.Struct, i int) fieldPlan {
 	if ptr {
 		et = p.Elem()
 	}
-	var embedded *types.Struct
-	if named, ok := types.Unalias(et).(*types.Named); ok {
-		embedded, _ = named.Underlying().(*types.Struct)
-	}
+	// the struct behind a name, or behind an alias of a struct that has none
+	embedded, _ := et.Underlying().(*types.Struct)
 	if skip || (!f.Exported() && !(f.Embedded() && embedded != nil)) {
 		return fieldPlan{skip: true}
 	}

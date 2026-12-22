@@ -1,6 +1,7 @@
 package borgo
 
 import (
+	"bufio"
 	"context"
 	"log"
 	"net"
@@ -380,4 +381,75 @@ func TestWSRelayChecksReadTheSessionOnTheHandshake(t *testing.T) {
 	other := dialWSRaw(t, base, relayRequest("topics=channel:4", "http://app.test",
 		"Sec-WebSocket-Version: 13\r\nCookie: "+cookie.Name+"="+cookie.Value+"\r\n"))
 	other.closed(wsCloseOriginRefused, "channel:4", time.Second)
+}
+
+// a check let go by the shutdown did not refuse anybody: 4403 is final to a
+// browser, and a page whose handshake was being judged when the server was
+// restarted would never dial the new one
+func TestWSRelayAShutdownDuringAHandshakeCheckIsNotARefusal(t *testing.T) {
+	resetTopicChecks(t)
+	asked := make(chan struct{})
+	CanSubscribe(func(r *http.Request, _ string) bool {
+		close(asked)
+		<-r.Context().Done()
+		return false
+	})
+	relay := newWSRelay(wsRelayOptions{})
+	srv := &http.Server{Handler: relay}
+	armStreamShutdown(srv)
+	base := serveOn(t, srv)
+	defer srv.Close()
+	conn, err := net.Dial("tcp", strings.TrimPrefix(base, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.Write(relayRequest("topics=a", "http://app.test", "Sec-WebSocket-Version: 13\r\n"))
+	<-asked
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	go srv.Shutdown(ctx)
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	br := bufio.NewReader(conn)
+	res, err := http.ReadResponse(br, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &wsPeer{t: t, conn: conn, br: br, res: res}
+	p.closed(wsCloseGoingAway, "shutting down", time.Second)
+}
+
+// and a topic the check admitted while the server was stopping is held by a
+// socket the shutdown still closes
+func TestWSRelayASocketAdmittedDuringTheShutdownIsClosedByIt(t *testing.T) {
+	resetTopicChecks(t)
+	asked := make(chan struct{})
+	CanSubscribe(func(r *http.Request, _ string) bool {
+		close(asked)
+		<-r.Context().Done()
+		return true
+	})
+	relay := newWSRelay(wsRelayOptions{})
+	srv := &http.Server{Handler: relay}
+	armStreamShutdown(srv)
+	base := serveOn(t, srv)
+	defer srv.Close()
+	conn, err := net.Dial("tcp", strings.TrimPrefix(base, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.Write(relayRequest("topics=a", "http://app.test", "Sec-WebSocket-Version: 13\r\n"))
+	<-asked
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	go srv.Shutdown(ctx)
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	br := bufio.NewReader(conn)
+	res, err := http.ReadResponse(br, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &wsPeer{t: t, conn: conn, br: br, res: res}
+	p.closed(wsCloseGoingAway, "shutting down", time.Second)
 }

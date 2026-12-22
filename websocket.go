@@ -151,6 +151,9 @@ type wsReader struct {
 	opcode     byte
 	partial    []byte
 	head       [14]byte
+	// called as the bytes of a message still incomplete arrive: a peer that
+	// is sending is not silent. nil for nobody
+	arriving func()
 }
 
 func newWSReader(src io.Reader, limit int) *wsReader {
@@ -220,7 +223,7 @@ func (rd *wsReader) next() (wsMessage, error) {
 		// a megabyte and sending nothing held a megabyte for the whole read
 		// deadline, per socket, for 14 bytes on the wire (found by the
 		// verifier of the phase)
-		payload, err := wsReadPayload(rd.src, length)
+		payload, err := rd.payload(length)
 		if err != nil {
 			return wsMessage{}, err
 		}
@@ -239,6 +242,7 @@ func (rd *wsReader) next() (wsMessage, error) {
 				return wsComplete(opcode, payload)
 			}
 			rd.fragmented, rd.opcode, rd.partial = true, opcode, payload
+			rd.moved()
 		case wsOpContinuation:
 			if !rd.fragmented {
 				return wsMessage{}, wsProtocolError("a continuation frame with no message to continue")
@@ -249,26 +253,43 @@ func (rd *wsReader) next() (wsMessage, error) {
 				rd.fragmented, rd.opcode, rd.partial = false, 0, nil
 				return wsComplete(opcode, whole)
 			}
+			rd.moved()
 		default:
 			return wsMessage{}, wsProtocolError(fmt.Sprintf("opcode %#x is not defined", opcode))
 		}
 	}
 }
 
+func (rd *wsReader) moved() {
+	if rd.arriving != nil {
+		rd.arriving()
+	}
+}
+
 // wsReadChunk is how much a frame's payload is allocated ahead of its bytes
 const wsReadChunk = 64 << 10
 
-// wsReadPayload reads length bytes, growing the buffer as they arrive: a
+// payload reads length bytes, growing the buffer as they arrive: a
 // declared length is a claim, and the memory follows the bytes, not the
 // claim. A message under the chunk is one allocation, as before
-func wsReadPayload(src io.Reader, length uint64) ([]byte, error) {
+func (rd *wsReader) payload(length uint64) ([]byte, error) {
 	buf := make([]byte, 0, min(length, wsReadChunk))
 	for uint64(len(buf)) < length {
 		n := int(min(uint64(wsReadChunk), length-uint64(len(buf))))
 		start := len(buf)
 		buf = slices.Grow(buf, n)[:start+n]
-		if _, err := io.ReadFull(src, buf[start:]); err != nil {
-			return nil, err
+		for start < len(buf) {
+			n, err := rd.src.Read(buf[start:])
+			start += n
+			if start < len(buf) && err != nil {
+				if err == io.EOF && start > 0 {
+					err = io.ErrUnexpectedEOF
+				}
+				return nil, err
+			}
+			if n > 0 && uint64(start) < length {
+				rd.moved()
+			}
 		}
 	}
 	return buf, nil
@@ -306,23 +327,25 @@ func wsCloseCode(payload []byte) (int, error) {
 
 // wsFrame is one unmasked, unfragmented server frame.
 func wsFrame(opcode byte, payload []byte) []byte {
-	n := len(payload)
-	var frame []byte
+	head := wsFrameHead(opcode, len(payload))
+	return append(append(make([]byte, 0, len(head)+len(payload)), head...), payload...)
+}
+
+// wsFrameHead is the header of that frame, for a payload of n bytes
+func wsFrameHead(opcode byte, n int) []byte {
+	head := make([]byte, 2, 10)
+	head[0] = 0x80 | opcode
 	switch {
 	case n < 126:
-		frame = make([]byte, 2, 2+n)
-		frame[1] = byte(n)
+		head[1] = byte(n)
 	case n <= 0xffff:
-		frame = make([]byte, 4, 4+n)
-		frame[1] = 126
-		binary.BigEndian.PutUint16(frame[2:], uint16(n))
+		head[1] = 126
+		head = binary.BigEndian.AppendUint16(head, uint16(n))
 	default:
-		frame = make([]byte, 10, 10+n)
-		frame[1] = 127
-		binary.BigEndian.PutUint64(frame[2:], uint64(n))
+		head[1] = 127
+		head = binary.BigEndian.AppendUint64(head, uint64(n))
 	}
-	frame[0] = 0x80 | opcode
-	return append(frame, payload...)
+	return head
 }
 
 // wsCloseFrame carries a code and a reason cut to fit a control frame's 125
@@ -379,7 +402,14 @@ func jsQuote(s string) string {
 // utf16Len is a javascript string's length, which is what the client's cap
 // and today's relay measure a topic by
 func utf16Len(s string) int {
-	return len(utf16.Encode([]rune(s)))
+	units := 0
+	for _, r := range s {
+		units++
+		if r > 0xFFFF {
+			units++
+		}
+	}
+	return units
 }
 
 // utf16Prefix is s.slice(0, n) in javascript terms, cut on a character

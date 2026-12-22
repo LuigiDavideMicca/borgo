@@ -5,7 +5,7 @@ import { renderToString } from "react-dom/server";
 import { adoptChosenTheme, registerCsrf } from "../src/internal";
 import { useTheme } from "../src/index";
 
-const native = { Response: globalThis.Response, Request: globalThis.Request, Headers: globalThis.Headers };
+const native = { Response: globalThis.Response, Request: globalThis.Request, Headers: globalThis.Headers, queueMicrotask: globalThis.queueMicrotask };
 GlobalRegistrator.register({ url: "https://app.test/" });
 Object.assign(globalThis, native, { IS_REACT_ACT_ENVIRONMENT: true });
 const { hydrateRoot } = await import("react-dom/client");

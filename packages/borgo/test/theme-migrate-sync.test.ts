@@ -12,7 +12,7 @@ import { THEME_CHANNEL, defineTheme, hasThemeCookie, storedTheme, themeClientSet
 // localStorage entry the old toggle kept, carry it into the cookie, remove
 // it. And neither repainted a second tab. theme.ts does both when asked.
 
-const native = { Response: globalThis.Response, Request: globalThis.Request, Headers: globalThis.Headers, BroadcastChannel: globalThis.BroadcastChannel };
+const native = { Response: globalThis.Response, Request: globalThis.Request, Headers: globalThis.Headers, queueMicrotask: globalThis.queueMicrotask, BroadcastChannel: globalThis.BroadcastChannel };
 GlobalRegistrator.register({ url: "https://app.test/" });
 Object.assign(globalThis, native, { IS_REACT_ACT_ENVIRONMENT: true });
 const { hydrateRoot } = await import("react-dom/client");
@@ -209,7 +209,7 @@ describe.skipIf(!existsSync(join(import.meta.dir, "../../../examples/tasks/node_
       writeFileSync(join(dir, "pages/index.tsx"), "import { Island } from 'borgo-framework';\nexport const hydrate = false;\nexport default () => <main><Island name=\"Toggle\" /></main>;\n");
       writeFileSync(join(dir, "pages/app.tsx"), "export default () => <main>hydrated</main>;\n");
       writeFileSync(join(dir, "islands/Toggle.tsx"), "import { ThemeToggle } from 'borgo-framework';\nexport default function Toggle() { return <ThemeToggle />; }\n");
-      writeFileSync(join(dir, "theme.ts"), theme);
+      if (theme) writeFileSync(join(dir, "theme.ts"), theme);
       process.chdir(dir);
       const { generateManifest } = await import("../src/build");
       await generateManifest(false);
@@ -229,8 +229,16 @@ describe.skipIf(!existsSync(join(import.meta.dir, "../../../examples/tasks/node_
     }
   }, 60_000);
 
-  test("a theme.ts with a default alone generates the entries of 1.4.0, with nothing of the theme in them", async () => {
+  // the entries of 1.4.0 held nothing of the theme, and that was the bug of a
+  // page restored from the back-forward cache in the theme it was left in
+  test("a theme.ts with a default alone asks for neither, only for its cookie to be read again", async () => {
     const { client, islands } = await build("import { defineTheme } from 'borgo-framework';\nexport const theme = defineTheme({ default: 'dark' });\n");
+    expect(client).toContain("configureTheme({});");
+    expect(islands).toContain("configureTheme({});");
+  }, 60_000);
+
+  test("an app without theme.ts generates entries with nothing of the theme in them", async () => {
+    const { client, islands } = await build("");
     expect(client).not.toContain("configureTheme");
     expect(islands).not.toContain("configureTheme");
   }, 60_000);

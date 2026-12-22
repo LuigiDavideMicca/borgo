@@ -2,6 +2,7 @@ package borgo
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -194,3 +195,6 @@ func TestIsrThemeTimesLanguageIsBounded(t *testing.T) {
 		t.Errorf("rendered %d copies for two languages and three themes", got)
 	}
 }
+
+// the three words alone, for what is held to an app with a plain theme.ts
+func isTheme(s string) bool { return slices.Contains(builtinThemes.themes, s) }

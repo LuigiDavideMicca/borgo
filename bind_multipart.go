@@ -497,6 +497,23 @@ func collectForms(ctx context.Context) (context.Context, *formCleanup) {
 	return context.WithValue(ctx, formCleanupKey{}, c), c
 }
 
+// collectParsed is the collector's innermost layer, where the app's own code
+// is called: a form that code parsed itself, with ParseMultipartForm or
+// FormFile, is on this copy of the request, and is collected with borgo's
+func collectParsed(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if r.MultipartForm == nil {
+				return
+			}
+			if c, ok := r.Context().Value(formCleanupKey{}).(*formCleanup); ok {
+				c.add(r.MultipartForm)
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
 func withFormCleanup(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx, c := collectForms(r.Context())

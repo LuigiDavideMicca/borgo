@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -426,9 +427,6 @@ func newAssetIndex(root string, outputs buildOutputs, dev bool) *assetIndex {
 
 	var budget int64 = memoryBudget
 	load := func(v *assetVariant) {
-		if !v.pinnedOK || v.recorded > budget {
-			return
-		}
 		data, err := os.ReadFile(v.path)
 		if err != nil || int64(len(data)) != v.recorded {
 			return
@@ -438,19 +436,12 @@ func newAssetIndex(root string, outputs buildOutputs, dev bool) *assetIndex {
 			return
 		}
 		v.keep(data, st)
-		budget -= v.recorded
 	}
 	// a file the build did not write: its length is the walk's, and the
 	// stat before the read and the one after must agree, so a file being
 	// written at boot is left on disk rather than held half-written
 	loadUnvouched := func(v *assetVariant) {
-		if v.pinnedOK || v.data != nil {
-			return
-		}
-		walked, ok := files[v.path]
-		if !ok || walked.size <= 0 || walked.size > unvouchedFileCap || walked.size > budget {
-			return
-		}
+		walked := files[v.path]
 		before, err := os.Stat(v.path)
 		if err != nil || before.Size() != walked.size {
 			return
@@ -464,7 +455,20 @@ func newAssetIndex(root string, outputs buildOutputs, dev bool) *assetIndex {
 			return
 		}
 		v.keep(data, after)
-		budget -= walked.size
+	}
+	// what is read is decided first, in order and by the lengths the walk
+	// found, and read after, several at a time: the budget is spent the same
+	// way on every boot, and a build of a few hundred files is not opened one
+	// by one before the port answers
+	read := func(all []*assetVariant, wanted func(*assetVariant) (int64, bool), load func(*assetVariant)) {
+		var chosen []*assetVariant
+		for _, v := range all {
+			if size, ok := wanted(v); ok && size <= budget {
+				budget -= size
+				chosen = append(chosen, v)
+			}
+		}
+		atOnce(len(chosen), func(n int) { load(chosen[n]) })
 	}
 	base := filepath.ToSlash(root)
 	// images wait for everything else: a gallery's photographs filling the
@@ -516,15 +520,35 @@ func newAssetIndex(root string, outputs buildOutputs, dev bool) *assetIndex {
 		}
 	}
 	all := append(first, images...)
-	for _, v := range all {
-		load(v)
-	}
+	read(all, func(v *assetVariant) (int64, bool) {
+		return v.recorded, v.pinnedOK && files[v.path].size == v.recorded
+	}, load)
 	// after every output of the build, in the same order: what the build
 	// vouched for is never sent to disk by a file it did not write
-	for _, v := range all {
-		loadUnvouched(v)
-	}
+	read(all, func(v *assetVariant) (int64, bool) {
+		size := files[v.path].size
+		return size, !v.pinnedOK && size > 0 && size <= unvouchedFileCap
+	}, loadUnvouched)
 	return ix
+}
+
+// atOnce calls do for 0 to n-1, a few at a time, and returns when all have:
+// for what a boot reads, where most of the time is spent opening files
+func atOnce(n int, do func(int)) {
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range min(n, 8) {
+		wg.Go(func() {
+			for {
+				at := int(next.Add(1)) - 1
+				if at >= n {
+					return
+				}
+				do(at)
+			}
+		})
+	}
+	wg.Wait()
 }
 
 // foldsCase is measured on the names just read, not guessed from the

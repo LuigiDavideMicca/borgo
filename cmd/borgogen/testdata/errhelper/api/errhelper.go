@@ -20,8 +20,7 @@ func fail(w http.ResponseWriter, status int, message string) {
 	borgo.Error(w, status, Refusal{Error: message})
 }
 
-// the same helper through JSON: the status cannot be read, and the refusal
-// is typed as something the route answers
+// the same helper through JSON: the status is read at the call
 func failTyped(w http.ResponseWriter, status int, message string) {
 	borgo.JSON(w, status, Refusal{Error: message})
 }

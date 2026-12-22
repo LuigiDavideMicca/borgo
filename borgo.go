@@ -265,7 +265,7 @@ func BindError(w http.ResponseWriter, err error) {
 func Middleware(h http.Handler) http.Handler {
 	// an app serving this on a server of its own gets the upload cleanup
 	// borgo's ports carry (found by the verifier of hunt 3's fixes)
-	return withFormCleanup(recoverMiddleware(gzipMiddleware(h)))
+	return withFormCleanup(recoverMiddleware(gzipMiddleware(collectParsed(h))))
 }
 
 // recoverMiddleware answers a panicking handler with a 500 instead of letting
@@ -376,12 +376,13 @@ func (w *recoverWriter) Write(p []byte) (int, error) {
 	return w.ResponseWriter.Write(p)
 }
 
-func (w *recoverWriter) Flush() {
+func (w *recoverWriter) Flush() { w.FlushError() }
+
+// FlushError is what http.ResponseController asks for: whether it went out
+func (w *recoverWriter) FlushError() error {
 	w.commit()
 	w.wrote = true
-	if f, ok := w.ResponseWriter.(http.Flusher); ok {
-		f.Flush()
-	}
+	return http.NewResponseController(w.ResponseWriter).Flush()
 }
 
 func (w *recoverWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }

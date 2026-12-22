@@ -439,14 +439,7 @@ func (ri *runtimeImages) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	src, err := ri.openSource(r.Context(), req)
 	if err != nil {
-		if errors.Is(err, errImageSourceTooBig) {
-			imageRefusal(w, http.StatusRequestEntityTooLarge, "the picture is larger than 50 MiB")
-			return
-		}
-		if !errors.Is(err, storage.ErrNotFound) {
-			log.Printf("borgo: /_image: reading %s: %v", req.src, err)
-		}
-		imageRefusal(w, http.StatusNotFound, "no such picture")
+		refuseUnread(w, req, err)
 		return
 	}
 	key := ri.cacheKey(req, src.version)
@@ -465,6 +458,7 @@ func (ri *runtimeImages) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		body, ext, hit, err = ri.cached(r.Context(), key, tag, req, src)
 	}
 	if err != nil {
+		var unread *imageUnread
 		switch {
 		case errors.Is(err, errImageBusy):
 			w.Header().Set("Retry-After", "2")
@@ -473,6 +467,8 @@ func (ri *runtimeImages) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			imageRefusal(w, http.StatusRequestEntityTooLarge, "the picture has more pixels than this server decodes")
 		case errors.Is(err, errNotPicture):
 			imageRefusal(w, http.StatusUnsupportedMediaType, "not a picture this server reads")
+		case errors.As(err, &unread):
+			refuseUnread(w, req, unread.err)
 		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 			imageRefusal(w, 499, "the client went away")
 		default:
@@ -519,6 +515,30 @@ func (ri *runtimeImages) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.Set("Cache-Control", "private, max-age="+maxAge)
 	}
 	http.ServeContent(w, r, "", src.modTime, bytes.NewReader(body))
+}
+
+// imageUnread is a source that was found and could not be read
+type imageUnread struct{ err error }
+
+func (e *imageUnread) Error() string { return e.err.Error() }
+func (e *imageUnread) Unwrap() error { return e.err }
+
+// refuseUnread answers a picture whose source was not read: 404 is one that
+// is not there, and a store that did not answer is not that - 503, as
+// Uploads.Serve says it, for the browser and a cache to ask again
+func refuseUnread(w http.ResponseWriter, req imageRequest, err error) {
+	switch {
+	case errors.Is(err, storage.ErrNotFound), errors.Is(err, fs.ErrNotExist):
+		imageRefusal(w, http.StatusNotFound, "no such picture")
+	case errors.Is(err, errImageSourceTooBig):
+		imageRefusal(w, http.StatusRequestEntityTooLarge, "the picture is larger than 50 MiB")
+	case errors.Is(err, context.Canceled):
+		imageRefusal(w, 499, "the client went away")
+	default:
+		log.Printf("borgo: /_image: reading %s: %v", req.src, err)
+		w.Header().Set("Retry-After", "2")
+		imageRefusal(w, http.StatusServiceUnavailable, "the picture could not be read: try again")
+	}
 }
 
 var imageTypes = map[string]string{"avif": "image/avif", "webp": "image/webp", "jpeg": "image/jpeg", "png": "image/png"}
@@ -694,7 +714,7 @@ func (ri *runtimeImages) make(ctx context.Context, req imageRequest, src imageSo
 	defer func() { <-ri.slots }()
 	data, err := src.open(ctx)
 	if err != nil {
-		return nil, "", err
+		return nil, "", &imageUnread{err}
 	}
 	return ri.render(data, req.width, req.format)
 }

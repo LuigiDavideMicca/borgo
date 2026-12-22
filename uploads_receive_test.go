@@ -48,3 +48,18 @@ func (brokenStore) Put(_ context.Context, _ string, r io.Reader, _ int64, _ stor
 	}
 	return storage.Info{}, errBrokenStore
 }
+
+// Receive's text goes where BindMultipart's does, and is refused as it is
+func TestReceiveRefusesANulInText(t *testing.T) {
+	dir := t.TempDir()
+	u := &Uploads{Dir: dir}
+	_, err := u.Receive(httptest.NewRecorder(), receiveRequest(t, receivePart{"photo", "a.png", pngUpload}, receivePart{"title", "\x00", []byte("a\x00b")}))
+	rec := httptest.NewRecorder()
+	BindError(rec, err)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "title") {
+		t.Errorf("%v answered %d %s", err, rec.Code, rec.Body.String())
+	}
+	if n := spilled(t, dir); n != 0 {
+		t.Errorf("%d file(s) of a refused form kept", n)
+	}
+}

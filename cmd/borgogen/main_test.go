@@ -386,6 +386,7 @@ func TestGenerateErrors(t *testing.T) {
 		// //borgo:topic: a typing that silently did not happen is the drift
 		// the directive exists to end, so every mistake stops the run
 		{"topic directive on a literal push", "topicliteral", "the literal is the shape"},
+		{"topic directive on a PushEach of literals", "pusheachliteral", "on a borgo.PushEach whose topic is the literal"},
 		{"topic directive on no push", "topicorphan", "not on a borgo.Push call with a computed topic"},
 		{"topic pattern with a slash", "topicslash", "separates the topic from the event"},
 		{"topic pattern with a stray brace", "topicbrace", "not a {name} placeholder"},
@@ -1501,6 +1502,29 @@ func TestTopicDirectiveTypesAComputedTopic(t *testing.T) {
 	}
 }
 
+// PushEach is Push on many topics, and its events are typed as Push's are
+func TestPushEachIsTypedLikePush(t *testing.T) {
+	var types string
+	out := captureStderr(t, func() { types = generateFresh(t, "pusheach") })
+	wants(t, types,
+		`"lobby/said": Said;`,
+		`"hall/said": Said | string;`,
+		"[k: `user:${string}/said`]: Said;",
+		`"staff/seen": number;`,
+		"[k: `team:${string}/seen`]: number;",
+		`"kept/half": boolean;`,
+	)
+	for _, no := range []string{"dropped", "nowhere"} {
+		if strings.Contains(types, no) {
+			t.Errorf("a computed push is typed:\n%s", types)
+		}
+	}
+	if out != "" {
+		t.Errorf("nothing to warn about, got:\n%s", out)
+	}
+	typechecks(t, types)
+}
+
 // a form read with borgo.BindMultipart is the route's request type, its
 // files Blobs, and the route is marked so the client sends a FormData; a
 // JSON route beside it is untouched
@@ -1677,13 +1701,13 @@ func TestAuthRoutesAreTypedFromThePrincipalTheSourceShows(t *testing.T) {
 // piazza's F17: an error helper that takes its status put the refusal in the
 // type of every route that could refuse. borgo.Error is what the helper
 // calls: never read, at any depth, whatever the status is or is not. The
-// same helper through JSON is still typed - that is the rule Error exists
-// beside, and it has not moved
+// same helper through JSON is left out too when the status it is handed is a
+// constant error (TestAHelpersRefusalIsNotPartOfARoutesType has the cases)
 func TestBorgoErrorIsNeverPartOfARoutesType(t *testing.T) {
 	types := generate(t, "errhelper")
 	wants(t, types,
 		`"GET /api/things/{id}": { response: Thing };`,
-		`"GET /api/typed/{id}": { response: Refusal | Thing };`,
+		`"GET /api/typed/{id}": { response: Thing };`,
 		`"DELETE /api/things/{id}": { response: unknown };`,
 	)
 	typechecks(t, types)

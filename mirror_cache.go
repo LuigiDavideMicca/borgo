@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -915,7 +916,7 @@ func (c *mirrorCache) load() {
 		return
 	}
 	now := c.now()
-	kept := 0
+	var found []*mirrorEntry
 	for _, d := range names {
 		name := filepath.Join(c.dir, d.Name())
 		if d.IsDir() {
@@ -933,12 +934,16 @@ func (c *mirrorCache) load() {
 			os.Remove(name)
 			continue
 		}
-		if old := c.entries[e.id]; old != nil {
-			if !old.stored.Before(e.stored) {
-				os.Remove(name)
-				continue
-			}
-			c.removeLocked(old)
+		found = append(found, e)
+	}
+	// newest first, each behind the last: the names of the files are hashes,
+	// and in their order a restart evicted copies at random
+	slices.SortStableFunc(found, func(a, b *mirrorEntry) int { return b.stored.Compare(a.stored) })
+	kept := 0
+	for _, e := range found {
+		if c.entries[e.id] != nil {
+			os.Remove(e.file)
+			continue
 		}
 		c.entries[e.id] = e
 		e.elem = c.lru.PushBack(e)
