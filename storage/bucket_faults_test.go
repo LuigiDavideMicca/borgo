@@ -28,7 +28,19 @@ func fakeBucket(t *testing.T, address string) *S3 {
 // a bucket closes a connection it finds idle whenever it likes, and a request
 // may be on its way as it does: every request a store makes can be sent again
 func TestARequestOnAConnectionTheBucketClosedIsSentAgain(t *testing.T) {
+	// more than a socket holds: the connection goes while the bytes are being
+	// written, which net/http does not send again by itself
+	large := strings.Repeat("0123456789abcdef", 1<<18)
+	want := map[string]string{"put": "the bytes", "put of unknown size": "the bytes", "large put": large, "large put of unknown size": large}
 	for name, act := range map[string]func(*S3) error{
+		"large put": func(s *S3) error {
+			_, err := s.Put(context.Background(), "k", strings.NewReader(large), int64(len(large)), PutOptions{})
+			return err
+		},
+		"large put of unknown size": func(s *S3) error {
+			_, err := s.Put(context.Background(), "k", io.MultiReader(strings.NewReader(large)), -1, PutOptions{})
+			return err
+		},
 		"put": func(s *S3) error {
 			_, err := s.Put(context.Background(), "k", strings.NewReader("the bytes"), 9, PutOptions{})
 			return err
@@ -85,9 +97,9 @@ func TestARequestOnAConnectionTheBucketClosedIsSentAgain(t *testing.T) {
 			if err := act(s); err != nil {
 				t.Fatalf("not sent again: %v", err)
 			}
-			if name == "put" || name == "put of unknown size" {
-				if stored.Load() != "the bytes" {
-					t.Errorf("the bucket was given %q", stored.Load())
+			if w, ok := want[name]; ok {
+				if got, _ := stored.Load().(string); got != w {
+					t.Errorf("the bucket was given %d bytes of the %d", len(got), len(w))
 				}
 			}
 		})

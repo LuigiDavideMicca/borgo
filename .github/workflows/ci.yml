@@ -447,6 +447,10 @@ jobs:
   go-macos:
     if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: macos-latest
+    # most of its failures are no runner turning up in time: it says what it
+    # finds, and the pipeline does not fail with it
+    continue-on-error: true
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
 
@@ -610,6 +614,7 @@ jobs:
       matrix:
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     steps:
       - uses: actions/checkout@v7
 

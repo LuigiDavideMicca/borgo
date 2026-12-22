@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"regexp"
@@ -447,7 +448,7 @@ func (s *S3) do(req *http.Request, payloadHash string) (*http.Response, error) {
 	// the bytes as they are kept: a file with a Content-Encoding, unpacked on
 	// the way, is not the Size the bucket says
 	req.Header.Set("Accept-Encoding", "identity")
-	res, err := s.httpClient().Do(req)
+	res, err := s.send(req)
 	if err != nil {
 		// the url is the endpoint and a key: nothing secret, but the error is
 		// said with the host alone
@@ -458,6 +459,39 @@ func (s *S3) do(req *http.Request, payloadHash string) (*http.Response, error) {
 		return nil, err
 	}
 	return res, nil
+}
+
+// send is the client's Do, which sends a request again when the connection was
+// closed before its answer and not when it was closed under the bytes of the
+// body: then the write is what fails, and net/http gives that error back. Sent
+// again here, while the connection was one kept from an earlier request: a
+// bucket that closes a new one is refusing, not tidying up
+func (s *S3) send(req *http.Request) (*http.Response, error) {
+	for again := 0; ; again++ {
+		var reused bool
+		ctx := httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+			GotConn: func(c httptrace.GotConnInfo) { reused = c.Reused },
+		})
+		res, err := s.httpClient().Do(req.WithContext(ctx))
+		if err == nil || !reused || again == 3 || req.GetBody == nil || req.Context().Err() != nil || !cutOff(err) {
+			return res, err
+		}
+		body, bodyErr := req.GetBody()
+		if bodyErr != nil {
+			return res, err
+		}
+		req.Body = body
+	}
+}
+
+// cutOff: the connection failed as it was written to, and not for want of time
+func cutOff(err error) bool {
+	var op *net.OpError
+	var late net.Error
+	if errors.As(err, &late) && late.Timeout() {
+		return false
+	}
+	return errors.As(err, &op) && (op.Op == "write" || op.Op == "readfrom")
 }
 
 var codeRe = regexp.MustCompile(`<Code>([A-Za-z0-9.]{1,64})</Code>`)
