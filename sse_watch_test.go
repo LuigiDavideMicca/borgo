@@ -87,9 +87,8 @@ func TestAnEndedStreamLeavesNothingOnTheLatch(t *testing.T) {
 		cancel()
 	}
 	l, _ := streamLatches.Load(srv)
-	if n := l.(*streamLatch).waiting(); n != 0 {
-		t.Fatalf("%d ended streams still registered on the latch", n)
-	}
+	// a stream says it is over before it takes its name off
+	waitFor(t, func() bool { return l.(*streamLatch).waiting() == 0 }, "the ended streams to leave the latch")
 }
 
 // a request whose context is already over opens a stream that is already
