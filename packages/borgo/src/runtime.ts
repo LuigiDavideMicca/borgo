@@ -1104,7 +1104,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       ).toLowerCase();
       if (enctype === "text/plain") return;
       // getAttribute here too: an input named "target" shadows the property
-      const targetAttr = form.getAttribute("target");
+      const targetAttr = submitter?.getAttribute("formtarget") || form.getAttribute("target");
       if (targetAttr && targetAttr !== "_self") return;
       // getAttribute, not form.action: an input named "action" shadows it
       const raw = submitter?.getAttribute("formaction") || form.getAttribute("action") || "";
@@ -1121,11 +1121,15 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
   }
 
   function linkTarget(anchor: HTMLAnchorElement | null): URL | null {
-    if (!anchor || anchor.hasAttribute("download")) return null;
+    // an <a> without href is no link: a control, whose click asks for no page
+    if (!anchor || !anchor.hasAttribute("href") || anchor.hasAttribute("download")) return null;
     if (anchor.target && anchor.target !== "_self") return null;
-    const to = new URL(anchor.href, location.href);
-    if (to.origin !== location.origin) return null;
-    return to;
+    try {
+      const to = new URL(anchor.href, location.href);
+      return to.origin === location.origin ? to : null;
+    } catch {
+      return null;
+    }
   }
 
   // links scrolled into view get their route chunk prefetched
