@@ -51,7 +51,7 @@ import { installContent } from "./content-runtime";
 import { detectedAddress, detectLanguage, i18nRuntime, pageLanguage, pagePayload, serverTranslator } from "./i18n-server";
 import { analyticsTag, compileSites, SITE_HEADER, SITE_TAG_PREFIX, sitePayload, type Site, type SiteEntry, type Sites } from "./sites";
 import { NOT_FOUND_SHARED_PATH, RENDER_ERRORED_HEADER, isrPolicyTable, notFoundPolicy, themedPolicies } from "./isr";
-import { THEME_PATH, themeFromCookie, type ThemeSettings } from "./theme";
+import { THEME_PATH, holdSettings, lookFromCookie, themeFromCookie, themeRules, themeScript, type ThemeSettings } from "./theme";
 import { answerThemePost } from "./theme-server";
 import { overlayHtml } from "./overlay";
 import { answerForDoor, decidePage, resolvePageMiddleware } from "./page-middleware";
@@ -168,10 +168,12 @@ export function localPathNeedles(root: string, platform: string = process.platfo
   return [...new Set(needles)].filter((n) => n.length > 0);
 }
 
-// streaming: a needle can straddle two chunks, so the last bytes of one are
-// held back until the next arrives. the healthy path allocates nothing beyond
-// a window of twice the longest needle: a chunk with no match is yielded as a
-// subarray of what react produced, never a copy
+// streaming: a needle can straddle two chunks, so the end of a chunk that
+// could be the start of one is held back until the next arrives - and nothing
+// else is. React sends a suspense boundary with the inline script that reveals
+// it at the end of one chunk: forty bytes held back whatever they were left
+// that boundary hidden until the next one resolved. The healthy path copies
+// nothing: a chunk is yielded as react produced it
 export async function* redactLocalPaths(
   source: AsyncIterable<Uint8Array>,
   needles: readonly string[],
@@ -182,22 +184,21 @@ export async function* redactLocalPaths(
     return;
   }
   const patterns = needles.map((n) => Buffer.from(n, "utf8"));
-  // a needle plus the byte after it, which decides root or a name that begins like it
-  const overlap = Math.max(...patterns.map((p) => p.length));
-
-  // whether the held bytes could begin a needle whose end is in the chunk that
-  // just arrived; almost always false, and then nothing is copied. only the
-  // positions where the needle's first byte occurs are tried: walking every
-  // suffix length with `Buffer.compare` cost 137 us per 4 kB chunk, twenty
-  // times the scan it was protecting
-  const straddles = (tail: Buffer): boolean => {
+  // where the end of a chunk begins to read like a needle, or its length. A
+  // whole needle at the very end counts: the byte after it says whether it is
+  // the root or a name that begins like it. only the positions where the
+  // needle's first byte occurs are tried: walking every suffix length with
+  // `Buffer.compare` cost 137 us per 4 kB chunk, twenty times the scan it was
+  // protecting
+  const holdFrom = (buf: Buffer): number => {
+    let from = buf.length;
     for (const pattern of patterns) {
-      for (let at = tail.indexOf(pattern[0]); at !== -1; at = tail.indexOf(pattern[0], at + 1)) {
-        const k = Math.min(tail.length - at, pattern.length);
-        if (tail.subarray(at, at + k).equals(pattern.subarray(0, k))) return true;
+      const start = Math.max(0, buf.length - pattern.length);
+      for (let at = buf.indexOf(pattern[0], start); at !== -1 && at < from; at = buf.indexOf(pattern[0], at + 1)) {
+        if (buf.subarray(at).equals(pattern.subarray(0, buf.length - at))) from = at;
       }
     }
-    return false;
+    return from;
   };
 
   const scrub = (buf: Buffer, atEnd: boolean) => scrubRoots(buf, patterns, atEnd);
@@ -207,8 +208,7 @@ export async function* redactLocalPaths(
     const bytes = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
     let work = bytes;
     if (carry) {
-      if (straddles(carry)) work = Buffer.concat([carry, bytes]);
-      else yield carry;
+      work = Buffer.concat([carry, bytes]);
       carry = null;
     }
     const cleaned = scrub(work, false);
@@ -216,13 +216,10 @@ export async function* redactLocalPaths(
       onFound?.();
       work = cleaned;
     }
-    if (work.length > overlap) {
-      yield work.subarray(0, work.length - overlap);
-      // copied, not viewed: a view would hold the whole rendered chunk alive for forty bytes
-      carry = Buffer.from(work.subarray(work.length - overlap));
-    } else {
-      carry = Buffer.from(work);
-    }
+    const from = holdFrom(work);
+    // copied, not viewed: a view would hold the whole rendered chunk alive for forty bytes
+    if (from < work.length) carry = Buffer.from(work.subarray(from));
+    if (from > 0) yield from < work.length ? work.subarray(0, from) : work;
   }
   if (carry?.length) {
     // the end of the document is a name boundary like any separator
@@ -366,7 +363,7 @@ export async function serve({
   // the app's declared environment is checked before anything binds: a
   // missing or malformed variable refuses the boot naming every failure at
   // once, instead of surfacing at whichever request reads it first
-  const bootEnv = (await appEnvMetas()).metas;
+  const bootEnv = (await appEnvMetas(process.cwd(), { here: !dev })).metas;
   const refusal = envRefusal(bootEnv);
   if (refusal) throw new Error(`borgo: ${refusal}`);
   let chunkMap: Record<string, string> = {};
@@ -407,7 +404,7 @@ export async function serve({
   // content.ts's entries, read from what the build wrote when a loader first asks
   installContent();
   const manifest = pathToFileURL(join(process.cwd(), ".borgo/routes.gen.tsx")).href;
-  const { routes, notFound, serverError, pageMiddleware, i18n, redirects, hosts, trailingSlash, sitemap, robots, feeds, llms, theme: themeSettings, imagesRuntime, sites } = (await import(manifest)) as {
+  const { routes, notFound, serverError, pageMiddleware, i18n, redirects, hosts, trailingSlash, sitemap, robots, feeds, llms, theme: themeSettings, pwaHead, imagesRuntime, sites } = (await import(manifest)) as {
     routes: Route[];
     notFound: Route | null;
     serverError: Route | null;
@@ -427,6 +424,8 @@ export async function serve({
     llms?: Llms;
     // theme.ts, checked at build: its settings, as data
     theme?: ThemeSettings;
+    // pwa.ts's tags for every document, written by the build
+    pwaHead?: string;
     // images.ts's runtime widths and formats, for an <Image> of a picture known at run time
     imagesRuntime?: unknown;
     // sites.ts: the sites this process serves, each under its own origin
@@ -507,6 +506,8 @@ export async function serve({
   // the theme the visitor's cookie asks for, in an app with theme.ts. A shared
   // render arrives with no cookie but the one the go front wrote for the copy
   // it is making, so it reads the copy's theme the same way
+  holdSettings(themeSettings ?? null);
+  const headScript = themeScript(themeSettings);
   const themeFor = themeSettings ? (req: Request) => themeFromCookie(req.headers.get("cookie"), themeSettings.default) : undefined;
   // checked once, here: a middleware.ts that would guard nothing refuses the boot
   const pageMw = resolvePageMiddleware(pageMiddleware ?? null);
@@ -566,12 +567,12 @@ export async function serve({
   // one shell per site: its feeds and its analytics script in the head, which
   // the shell's own scripts' nonce reaches like every other
   const shellOf = (entry: SiteEntry | null) => {
-    const withFonts = withFontHead(source, fontHead + feedHeadBy.get(entry?.id ?? "")!.shell + analyticsTag(entry?.analytics, escapeHtml));
+    const withFonts = withFontHead(source, fontHead + (pwaHead ?? "") + feedHeadBy.get(entry?.id ?? "")!.shell + analyticsTag(entry?.analytics, escapeHtml));
     return { withFonts, shell: prepareShell(withFonts ?? source, dev, assetNames, switches.assetOrigin) };
   };
   const first = shellOf(siteEntries[0] ?? null);
   if (first.withFonts === null) {
-    console.error(`  ${c.yellow("!")} index.html has no </head>, so the fonts of fonts.ts, the feeds of feeds.ts and the analytics of sites.ts are linked from no page ${c.dim(`${g.dot} add <head>...</head> to it`)}`);
+    console.error(`  ${c.yellow("!")} index.html has no </head>, so the fonts of fonts.ts, the tags of pwa.ts, the feeds of feeds.ts and the analytics of sites.ts are linked from no page ${c.dim(`${g.dot} add <head>...</head> to it`)}`);
   }
   const shell = first.shell;
   const shellsBy = new Map(siteEntries.map((entry, n) => [entry?.id ?? "", n === 0 ? shell : shellOf(entry).shell]));
@@ -694,6 +695,8 @@ export async function serve({
     entryTags: (route, nonceAttr, preloaded) =>
       clientEntryTags(routeScripts(route), clientEntries, nonceAttr, `${switches.assetOrigin}/assets/`, preloaded),
     ...(themeFor ? { theme: themeFor } : {}),
+    ...(themeSettings?.axes ? { axes: (req: Request) => lookFromCookie(req.headers.get("cookie")).axes } : {}),
+    ...(headScript ? { themeScript: headScript } : {}),
     // BORGO_VITALS: one script text for the life of the process
     ...(switches.vitals ? { vitals: vitalsScript(switches.vitals.sample) } : {}),
     ...(cards.any
@@ -1104,6 +1107,8 @@ export async function serve({
           routes: policyTable,
           redirects: redirects ?? [],
           ...(languageRules ? { i18n: languageRules } : {}),
+          // the words a theme's cookie, or borgo.SetTheme, may say
+          ...(themeSettings ? { theme: themeRules(themeSettings) } : {}),
           ...(hosts ? { hosts } : {}),
           ...(trailingSlash ? { trailingSlash } : {}),
           // sites.ts's names and origins, for a front that read no site file

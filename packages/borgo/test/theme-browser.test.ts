@@ -5,14 +5,16 @@ import { renderToString } from "react-dom/server";
 import { registerCsrf } from "../src/internal";
 import { ThemeToggle, setTheme, useTheme } from "../src/index";
 
-const native = { Response: globalThis.Response, Request: globalThis.Request, Headers: globalThis.Headers };
+const native = { Response: globalThis.Response, Request: globalThis.Request, Headers: globalThis.Headers, queueMicrotask: globalThis.queueMicrotask };
 GlobalRegistrator.register({ url: "https://app.test/" });
 Object.assign(globalThis, native, { IS_REACT_ACT_ENVIRONMENT: true });
 const { hydrateRoot } = await import("react-dom/client");
 
-afterAll(() => {
+afterAll(async () => {
   registerCsrf(null);
-  GlobalRegistrator.unregister();
+  // what react put off runs in a task of its own, and reads window
+  await Bun.sleep(20);
+  await GlobalRegistrator.unregister();
 });
 
 registerCsrf({

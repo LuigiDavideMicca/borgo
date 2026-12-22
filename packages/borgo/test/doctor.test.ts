@@ -946,6 +946,19 @@ describe("checkApiTypes", () => {
     expect(r!.detail).toContain("api/users/handlers.go");
   });
 
+  // borgogen reads the package's own files: a test edited after the last run
+  // changes nothing of what it would write
+  test("a newer test file, or one the go tool skips, leaves the types fresh", () => {
+    const r = checkApiTypes(
+      fakeEnv({
+        exists: (p) => p === "api",
+        listTree: () => ["tasks.go", "tasks_test.go", "testdata/x.go", "_old/y.go", "users/testdata/z.go"],
+        mtime: (p) => (p === ".borgo/api-types.d.ts" ? 100_000 : p === "api/tasks.go" ? 1000 : 500_000),
+      }),
+    );
+    expect(r).toEqual({ name: "api types", ok: true, detail: "fresh" });
+  });
+
   // the real env, not a stub: the recursion has to survive readdirSync's
   // parentPath shape and windows separators, which a hand-written fake hides
   test("realEnv.listTree walks the whole tree with forward slashes", () => {
@@ -971,6 +984,23 @@ describe("project checks", () => {
     const r = checkNodeModules(fakeEnv({ exists: (p) => p === "package.json" }));
     expect(r!.ok).toBe(false);
     expect(r!.fix).toBe("bun install");
+  });
+
+  // a member of a workspace: bun hoists its packages to the root's folder
+  test("packages hoisted to a parent folder are installed", () => {
+    const at: Record<string, string> = Object.fromEntries(
+      [["borgo-framework", "1.5.0"], ["react", "19.3.1"], ["react-dom", "19.3.1"]].map(([n, version]) => [`${n}/package.json`, JSON.stringify({ version })]),
+    );
+    const d = fakeEnv({ exists: (p) => p === "package.json", resolve: (spec) => (at[spec] ? spec : null), readFile: (p) => at[p] ?? null });
+    expect(checkNodeModules(d)!.ok).toBe(true);
+    expect(checkDeps(d)!.ok).toBe(true);
+  });
+
+  test("a tool is asked once in a run", async () => {
+    const asked: string[] = [];
+    await runChecks(fakeEnv({ env: { HOME: "/home/x" }, exists: (p) => p === "/home/x/.bun/bin/bun", which: (c) => `/usr/bin/${c}`, exec: (cmd) => (asked.push(cmd.join(" ")), { code: 0, out: "1.4.5" }) }));
+    expect(asked).toContain("bun --version");
+    expect(asked.length).toBe(new Set(asked).size);
   });
 
   const appFs = (files: Record<string, string>) =>

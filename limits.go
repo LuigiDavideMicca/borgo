@@ -321,7 +321,7 @@ func watchRenderDown(probe func() string, after, every time.Duration, stop <-cha
 
 // forwardedWatch notices a proxy the app does not trust. A request that
 // carries X-Forwarded-For or Forwarded from a peer that is neither in
-// BORGO_TRUSTED_PROXIES nor on this machine or a private network is counted;
+// BORGO_TRUSTED_PROXIES nor on this machine is counted;
 // a peer that forwards for several different clients is a proxy - a CDN's
 // edge, a load balancer nobody named - and every visitor behind it is being
 // counted as that one address: one login limit, one borgo.Limit, one
@@ -377,6 +377,18 @@ func (f *forwardedWatch) see(r *http.Request, trusted []*net.IPNet) {
 			f.say("borgo: requests from " + logText(peer, 64) + " carry X-Forwarded-For or Forwarded, and BORGO_TRUSTED_PROXIES is unset: since 1.5.0 a private address is not believed unasked. " +
 				"If it is your reverse proxy, name it in BORGO_TRUSTED_PROXIES - its address, its network's cidr, or \"private\" for the rule of earlier releases - or every visitor is counted as the proxy, sign-in limit and BORGO_MAX_CONNECTIONS_PER_CLIENT included. " +
 				"If it is a port forwarder - Docker Desktop, Podman, rootless Docker - leave it unset: the header is a visitor's own (said once; borgo_untrusted_forwarded_requests_total on /metrics counts them)")
+		}
+		return
+	}
+	// the list is the operator's and does not name this one: the proxy came
+	// back on another network, as a container does. An empty list is "none",
+	// which is an answer and not a mistake
+	if ip != nil && ip.IsPrivate() && len(trusted) > 0 {
+		f.total.Add(1)
+		if f.privateSaid.CompareAndSwap(false, true) {
+			f.say("borgo: requests from " + logText(peer, 64) + " carry X-Forwarded-For or Forwarded, and BORGO_TRUSTED_PROXIES does not name that address. " +
+				"If it is your reverse proxy, its network has changed or was never listed: add it, or every visitor is counted as the proxy, sign-in limit and BORGO_MAX_CONNECTIONS_PER_CLIENT included. " +
+				"If it is not, the header is the sender's own and is not believed (said once; borgo_untrusted_forwarded_requests_total on /metrics counts them)")
 		}
 		return
 	}

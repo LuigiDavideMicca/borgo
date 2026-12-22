@@ -15,6 +15,9 @@ import (
 // render service has not answered for that long, and the restart policy
 // takes over.
 func TestTheFrontLeavesWhenTheRenderServiceStaysDown(t *testing.T) {
+	// a test before this one may have ended in a shutdown, and one that is
+	// draining is not watched
+	cleanReadiness(t)
 	var state atomic.Value
 	state.Store("reachable")
 	probe := func() string { return state.Load().(string) }

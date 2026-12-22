@@ -2,6 +2,8 @@ package jobs
 
 import (
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -38,8 +40,10 @@ const sqliteNow = `cast((julianday('now') - 2440587.5) * 86400000 as integer)`
 // queries is every statement the queue sends, in one backend's spelling.
 // The arguments are the same for both; a duration is what dur makes of it
 type queries struct {
-	enqueue, probe, due, claim, giveBack, finish, die, later, release, reap, sweep string
-	counts, dead, retry, discard                                                   string
+	enqueue, probe, claim, giveBack, finish, die, later, release, reap, sweep string
+	counts, dead, retry, discard                                              string
+	// which of n kinds, given as arguments, have a job due
+	due func(n int) string
 	// a duration as the statements take it: seconds on postgres, as
 	// make_interval reads them, milliseconds on sqlite
 	dur func(time.Duration) any
@@ -47,15 +51,37 @@ type queries struct {
 	at func(v any) time.Time
 }
 
+// dueQuery asks of each kind for its first job, by the index on kind and
+// run_at: a select distinct reads every job that is waiting, after every job
+// that ends, and a backlog of thousands made each of them slower. The order is
+// what holds the database to the index
+func dueQuery(n int, mark, cast, now string) string {
+	var b strings.Builder
+	b.WriteString("with asked (kind) as (values ")
+	for i := 1; i <= n; i++ {
+		if i > 1 {
+			b.WriteString(", ")
+		}
+		b.WriteString("(" + mark + strconv.Itoa(i) + cast + ")")
+	}
+	b.WriteString(`) select kind from asked where (select j.id from borgo_jobs j
+	    where j.kind = asked.kind and j.state = 'ready' and j.run_at <= ` + now + ` order by j.run_at limit 1) is not null`)
+	return b.String()
+}
+
 var postgresQueries = queries{
 	enqueue: `insert into borgo_jobs (kind, key, payload) values ($1, $2, $3) on conflict (kind, key) do nothing`,
 	probe: `select id, kind, key, payload, state, attempts, run_at, claim, locked_until,
 	        last_error, created_at, updated_at, finished_at from borgo_jobs limit 0`,
-	due: `select distinct kind from borgo_jobs where state = 'ready' and run_at <= now()`,
-	claim: `update borgo_jobs j set state = 'running', attempts = j.attempts + 1, claim = $3,
-	        locked_until = now() + make_interval(secs => $4), updated_at = now()
-	  where j.id in (select id from borgo_jobs where state = 'ready' and kind = $1 and run_at <= now()
+	due: func(n int) string { return dueQuery(n, "$", "::text", "now()") },
+	// a with that locks is read once, whatever the plan. As a select inside
+	// the in, a planner that took the table for empty ran it again for every row, and
+	// each time it skipped the jobs it had just locked and took the next ones
+	claim: `with due as (select id from borgo_jobs where state = 'ready' and kind = $1 and run_at <= now()
 	                  order by run_at, id limit $2 for update skip locked)
+	 update borgo_jobs j set state = 'running', attempts = j.attempts + 1, claim = $3,
+	        locked_until = now() + make_interval(secs => $4), updated_at = now()
+	  where j.id in (select id from due)
 	 returning j.id, j.key, j.payload, j.attempts`,
 	giveBack: `update borgo_jobs set state = 'ready', attempts = greatest(attempts - 1, 0), claim = null, locked_until = null,
 	                updated_at = now() where claim = $1 and state = 'running'`,
@@ -93,7 +119,7 @@ var postgresQueries = queries{
 var sqliteQueries = queries{
 	enqueue: `insert into borgo_jobs (kind, key, payload) values (?1, ?2, ?3) on conflict (kind, key) do nothing`,
 	probe:   postgresQueries.probe,
-	due:     `select distinct kind from borgo_jobs where state = 'ready' and run_at <= ` + sqliteNow,
+	due:     func(n int) string { return dueQuery(n, "?", "", sqliteNow) },
 	claim: `update borgo_jobs set state = 'running', attempts = attempts + 1, claim = ?3,
 	        locked_until = ` + sqliteNow + ` + ?4, updated_at = ` + sqliteNow + `
 	  where id in (select id from borgo_jobs where state = 'ready' and kind = ?1 and run_at <= ` + sqliteNow + `

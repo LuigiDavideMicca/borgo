@@ -1,13 +1,15 @@
 package borgo
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"os"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,10 +37,16 @@ type series struct {
 	buckets [len(histogramBuckets)]int64
 }
 
+// answered is what the requests are counted by
+type answered struct {
+	route  string
+	status int
+}
+
 type metrics struct {
 	mu        sync.Mutex
 	start     time.Time
-	requests  map[string]int64 // route + "\x00" + status
+	requests  map[answered]int64
 	durations map[string]*series
 	order     []string // routes in first-seen order, for a stable exposition
 	// BORGO_VITALS: the visitors' web vitals, written after the gauges; nil when off
@@ -46,7 +54,7 @@ type metrics struct {
 }
 
 func newMetrics(start time.Time) *metrics {
-	return &metrics{start: start, requests: map[string]int64{}, durations: map[string]*series{}}
+	return &metrics{start: start, requests: map[answered]int64{}, durations: map[string]*series{}}
 }
 
 // metricsEnabled reads BORGO_METRICS with the ParseBool grammar; the pre-0.21
@@ -69,7 +77,7 @@ func (m *metrics) observe(route string, status int, seconds float64) {
 	if _, known := m.durations[route]; !known && len(m.durations) >= maxMetricRoutes {
 		route = "other"
 	}
-	m.requests[route+"\x00"+strconv.Itoa(status)]++
+	m.requests[answered{route, status}]++
 	s := m.durations[route]
 	if s == nil {
 		s = &series{}
@@ -85,9 +93,9 @@ func (m *metrics) observe(route string, status int, seconds float64) {
 	}
 }
 
-func escapeLabel(s string) string {
-	return strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`).Replace(s)
-}
+var labelEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
+
+func escapeLabel(s string) string { return labelEscaper.Replace(s) }
 
 func (m *metrics) render(now time.Time) string {
 	m.mu.Lock()
@@ -95,14 +103,11 @@ func (m *metrics) render(now time.Time) string {
 	var b strings.Builder
 	b.WriteString("# HELP borgo_http_requests_total requests handled by the front server\n")
 	b.WriteString("# TYPE borgo_http_requests_total counter\n")
-	keys := make([]string, 0, len(m.requests))
-	for k := range m.requests {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
+	keys := slices.SortedFunc(maps.Keys(m.requests), func(a, b answered) int {
+		return cmp.Or(strings.Compare(a.route, b.route), cmp.Compare(a.status, b.status))
+	})
 	for _, k := range keys {
-		route, status, _ := strings.Cut(k, "\x00")
-		fmt.Fprintf(&b, "borgo_http_requests_total{route=\"%s\",status=\"%s\"} %d\n", escapeLabel(route), status, m.requests[k])
+		fmt.Fprintf(&b, "borgo_http_requests_total{route=\"%s\",status=\"%d\"} %d\n", escapeLabel(k.route), k.status, m.requests[k])
 	}
 	b.WriteString("# HELP borgo_http_request_duration_seconds request duration by route pattern\n")
 	b.WriteString("# TYPE borgo_http_request_duration_seconds histogram\n")
@@ -182,7 +187,9 @@ type statusWriter struct {
 }
 
 func (s *statusWriter) commit(code int) {
-	if s.status == 0 {
+	// not an interim answer, which the real one follows - 103 and then 200 -
+	// but for 101, after which there is none
+	if s.status == 0 && (code >= 200 || code == http.StatusSwitchingProtocols) {
 		s.status = code
 	}
 	// on the headers the response goes out with: after every layer inside
@@ -233,11 +240,12 @@ func (s *statusWriter) Write(b []byte) (int, error) {
 	return n, err
 }
 
-func (s *statusWriter) Flush() {
+func (s *statusWriter) Flush() { s.FlushError() }
+
+// FlushError is what http.ResponseController asks for: whether it went out
+func (s *statusWriter) FlushError() error {
 	s.commit(http.StatusOK)
-	if f, ok := s.ResponseWriter.(http.Flusher); ok {
-		f.Flush()
-	}
+	return http.NewResponseController(s.ResponseWriter).Flush()
 }
 
 func (s *statusWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
@@ -268,26 +276,37 @@ func observeRequests(m *metrics, dev bool, watch observation, next http.Handler)
 		sw := &statusWriter{ResponseWriter: w, timing: timing}
 		inFlight.Add(1)
 		defer inFlight.Add(-1)
+		// deferred: a response cut short - a client gone half way through one
+		// the front was passing on - ends in a panic of http.ErrAbortHandler,
+		// and is a request that was served all the same
+		defer func() {
+			finishRequest(m, dev, watch, r, sw, label, trace, started)
+		}()
 		next.ServeHTTP(sw, r)
-		status := sw.status
-		if status == 0 {
-			// a handler that returned without writing: net/http sends 200
-			status = http.StatusOK
-		}
-		elapsed := time.Since(started)
-		if dev && !strings.HasPrefix(r.URL.Path, "/assets/") && r.URL.Path != "/favicon.ico" {
-			log.Printf("%-4s %-24s %d %s", r.Method, r.URL.Path, status, elapsed.Round(100*time.Microsecond))
-		}
-		if m != nil && label.pattern != "" {
-			m.observe(label.pattern, status, elapsed.Seconds())
-		}
-		if watch.accessLog {
-			accessRecord(r, label, watch.names, status, sw.bytes, elapsed, watch.country.enabled())
-		}
-		if trace.sampled && activeExporter() != nil {
-			recordSpan(trace, serverSpan(r, trace, label.pattern, label.loggedKind(), loggedPath(r.URL.Path, label, watch.names), status, started, started.Add(elapsed), sw.Header().Get(cacheStateHeader)))
-		}
 	})
+}
+
+// finishRequest writes down a request that ended: the dev line, the counters,
+// the access log and the span
+func finishRequest(m *metrics, dev bool, watch observation, r *http.Request, sw *statusWriter, label *routeLabel, trace *traceContext, started time.Time) {
+	status := sw.status
+	if status == 0 {
+		// a handler that returned without writing: net/http sends 200
+		status = http.StatusOK
+	}
+	elapsed := time.Since(started)
+	if dev && !strings.HasPrefix(r.URL.Path, "/assets/") && r.URL.Path != "/favicon.ico" {
+		log.Printf("%-4s %-24s %d %s", r.Method, r.URL.Path, status, elapsed.Round(100*time.Microsecond))
+	}
+	if m != nil && label.pattern != "" {
+		m.observe(label.pattern, status, elapsed.Seconds())
+	}
+	if watch.accessLog {
+		accessRecord(r, label, watch.names, status, sw.bytes, elapsed, watch.country.enabled())
+	}
+	if trace.sampled && activeExporter() != nil {
+		recordSpan(trace, serverSpan(r, trace, label.pattern, label.loggedKind(), loggedPath(r.URL.Path, label, watch.names), status, started, started.Add(elapsed), sw.Header().Get(cacheStateHeader)))
+	}
 }
 
 // serverSpan is the span of a request this process answered: named by its

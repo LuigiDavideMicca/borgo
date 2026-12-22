@@ -180,6 +180,17 @@ describe("parity of the files", () => {
     ]);
   });
 
+  test("a select reads its own branches: a value named like an object's method is other", () => {
+    const t = createTranslator("en", { who: "{g, select, f {she} other {they}}", n: "{n, plural, one {x} other {xs}}" });
+    expect(t("who", { g: "constructor" })).toBe("they");
+    expect(t("who", { g: "toString" })).toBe("they");
+  });
+
+  test("an apostrophe doubled inside quotes is one apostrophe, as in ICU", () => {
+    const t = createTranslator("en", { a: "'{it''s}' {name}" });
+    expect(t("a", { name: "Ada" })).toBe("{it's} Ada");
+  });
+
   test("borgo i18n check: a language without its file is one problem, not a crash", () => {
     const dir = mkdtempSync(join(tmpdir(), "borgo-parity-"));
     try {

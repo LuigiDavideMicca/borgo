@@ -68,3 +68,143 @@ func TestRouteFactsAreWrittenForEveryRoute(t *testing.T) {
 		t.Errorf("a closure named: %q", c.Handler)
 	}
 }
+
+// routes of a fixture, by pattern
+func routesOf(t *testing.T, dir string) map[string]routeRecord {
+	t.Helper()
+	generate(t, dir)
+	var file routeFile
+	if err := json.Unmarshal([]byte(read(t, filepath.Join("testdata", dir, ".borgo", "api-routes.json"))), &file); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]routeRecord{}
+	for _, r := range file.Routes {
+		got[r.Pattern] = r
+	}
+	return got
+}
+
+// piazza's F45: a body written once a status was is that status's, on every
+// path it is; and borgo's own handlers called from an app's answer what they
+// answer mounted
+func TestStatusesAreTheOnesTheRouteAnswers(t *testing.T) {
+	got := routesOf(t, "statusflow")
+	for pattern, want := range map[string][]int{
+		"GET /api/refused":          {201},
+		"GET /api/headeronly":       {200, 204},
+		"GET /api/sometimes":        {200, 202},
+		"GET /api/buffered":         {200},
+		"GET /api/encoder":          {200},
+		"GET /api/early":            {103, 200},
+		"GET /api/send":             {201},
+		"GET /api/closure":          {201, 202, 204},
+		"GET /api/nested":           {202},
+		"GET /api/typed":            {200},
+		"GET /api/unknownstatus":    {200},
+		"GET /api/softened":         {200},
+		"GET /api/both":             {200},
+		"GET /api/onlyrefusal":      {},
+		"POST /api/logout":          {204},
+		"POST /api/login":           {200},
+		"POST /api/register":        {201},
+		"GET /api/sso/start":        {303},
+		"GET /api/sso/callback":     {303},
+		"POST /api/sso/logout":      {303},
+		"POST /api/sso/backchannel": {200},
+	} {
+		if r, ok := got[pattern]; !ok || !reflect.DeepEqual(r.Status, want) {
+			t.Errorf("%s: status %v, want %v", pattern, r.Status, want)
+		}
+	}
+	for pattern, want := range map[string][]string{
+		"GET /api/sso/start":    {"next"},
+		"GET /api/sso/callback": {"code", "error", "error_description", "state"},
+	} {
+		if !reflect.DeepEqual(got[pattern].Query, want) {
+			t.Errorf("%s: query %v, want %v", pattern, got[pattern].Query, want)
+		}
+	}
+}
+
+// piazza's F17: a refusal written through a helper is out of the route's
+// type when the status handed to it is an error's, and only then
+func TestAHelpersRefusalIsNotPartOfARoutesType(t *testing.T) {
+	got := routesOf(t, "statusflow")
+	for pattern, want := range map[string]string{
+		"GET /api/typed":         "Thing",
+		"GET /api/unknownstatus": "Refusal | Thing",
+		"GET /api/softened":      "Refusal | Thing",
+		"GET /api/both":          "Refusal",
+		"GET /api/onlyrefusal":   "Refusal",
+	} {
+		if got[pattern].Response != want {
+			t.Errorf("%s: response %s, want %s", pattern, got[pattern].Response, want)
+		}
+	}
+	types := generate(t, "statusflow")
+	// still declared: an app may import it from the generated file
+	wants(t, types, "export interface Refusal {")
+	typechecks(t, types)
+}
+
+// names and shapes at the edge of what the two languages share: each of
+// these came out wrong, or as TypeScript that does not parse
+func TestOddNamesAndShapes(t *testing.T) {
+	got := routesOf(t, "oddnames")
+	types := read(t, filepath.Join("testdata", "oddnames", ".borgo", "api-types.d.ts"))
+	wants(t, types, "export interface Holder {\n  x: number;\n  y: number;\n}")
+	first, second := got["GET /api/first"].Response, got["GET /api/second"].Response
+	if first == second {
+		t.Errorf("two pages of two local types are one type, %s:\n%s", first, types)
+	}
+	typechecks(t, types)
+
+	for _, pattern := range []string{"GET  /api/spaced", "GET\t/api/tabbed"} {
+		r := got[pattern]
+		if want := "/api/" + strings.TrimSpace(pattern)[len(pattern)-6:]; r.Method != "GET" || r.Path != want {
+			t.Errorf("%q: method %q, path %q", pattern, r.Method, r.Path)
+		}
+		if want := "Spaced is mounted with the blanks net/http takes between the two"; r.Doc != want {
+			t.Errorf("%q: doc %q", pattern, r.Doc)
+		}
+	}
+
+	goTS := read(t, filepath.Join("testdata", "oddnames", ".borgo", "go.ts"))
+	wants(t, goTS,
+		`import type { Città, Città$Request } from "./api-types";`,
+		`  été: (città: Città$Request) => callExport<Città>("Été", [città]),`,
+		`  swap: (new_: string, new__: string, arg3: number, arg4: number, callExport_: boolean) => callExport<null>("Swap", [new_, new__, arg3, arg4, callExport_]),`,
+	)
+}
+
+// a route open to other sites is mounted as one, and its record says so;
+// the records of every other route are written as they were, without the word
+func TestACrossSiteRouteIsMountedAndRecordedAsOne(t *testing.T) {
+	generateFresh(t, "crosssite")
+	mounting := read(t, filepath.Join("testdata", "crosssite", "api", "borgo.gen.go"))
+	for _, want := range []string{`borgo.HandleCrossSite("POST /api/paid", paid)`, `borgo.Handle("POST /api/orders", orders)`} {
+		if !strings.Contains(mounting, want) {
+			t.Errorf("no %s in\n%s", want, mounting)
+		}
+	}
+	raw := read(t, filepath.Join("testdata", "crosssite", ".borgo", "api-routes.json"))
+	if n := strings.Count(raw, "crossSite"); n != 2 {
+		t.Errorf("the word is written %d times, for two routes:\n%s", n, raw)
+	}
+	var file routeFile
+	if err := json.Unmarshal([]byte(raw), &file); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range file.Routes {
+		if r.CrossSite != (r.Pattern != "POST /api/orders") {
+			t.Errorf("%s: crossSite %v", r.Pattern, r.CrossSite)
+		}
+		if r.Session != "none" {
+			t.Errorf("%s: session %s", r.Pattern, r.Session)
+		}
+	}
+	types := read(t, filepath.Join("testdata", "crosssite", ".borgo", "api-types.d.ts"))
+	if !strings.Contains(types, `"POST /api/paid": { response: Paid`) {
+		t.Errorf("the types of the route:\n%s", types)
+	}
+}

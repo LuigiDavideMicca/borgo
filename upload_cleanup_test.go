@@ -155,6 +155,8 @@ func TestAnUnsettableEmbeddedFieldIsRefusedNotAPanic(t *testing.T) {
 // an entry no sniff ever reports refused every genuine file in silence
 // (found by hunt 3): the first upload says so, once per entry
 func TestAnUnsniffableUploadTypeIsNamed(t *testing.T) {
+	// once per process: an earlier test, or this one under -count, has said it
+	unsniffableWarned.Clear()
 	var logs bytes.Buffer
 	log.SetOutput(&logs)
 	defer log.SetOutput(os.Stderr)

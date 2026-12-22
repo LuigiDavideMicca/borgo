@@ -141,6 +141,24 @@ describe("defineForm", () => {
     }
   });
 
+  test("a pattern with the g or the y flag judges every form alike", async () => {
+    const f = defineForm({ code: field.text({ pattern: /^[a-z]+$/g }) });
+    for (let i = 0; i < 4; i++) {
+      const data = new FormData();
+      data.set("code", "abc");
+      expect((await f.parse(data)).ok).toBe(true);
+    }
+  });
+
+  test("a line break counts as one, as maxLength counts it in the browser", async () => {
+    const f = defineForm({ note: field.text({ max: 5, min: 5 }) });
+    const data = new FormData();
+    // "ab\ncd" of a textarea, as a browser posts it
+    data.set("note", "ab\r\ncd");
+    const read = await f.parse(data);
+    expect(read.ok && read.data.note).toBe("ab\r\ncd");
+  });
+
   test("the words can be the site's own", async () => {
     const r = await defineForm({ title: field.text() }).parse(formOf([]), { required: "Obbligatorio." });
     expect(r.failure?.errors.title).toBe("Obbligatorio.");

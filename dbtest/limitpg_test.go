@@ -3,6 +3,7 @@ package dbtest
 import (
 	"context"
 	"database/sql"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -90,8 +91,8 @@ func TestAWindowEndsAndIsSwept(t *testing.T) {
 	}
 	var count int
 	db.QueryRow(`select count from borgo_limits where key = 'k'`).Scan(&count)
-	if count != 3 {
-		t.Errorf("the count is %d past the limit, want most+1", count)
+	if count != 2 {
+		t.Errorf("the count is %d past the limit, want most: a refusal is not counted", count)
 	}
 	time.Sleep(350 * time.Millisecond)
 	if wait, err := store.Take(ctx, "k", 2, 300*time.Millisecond); err != nil || wait != 0 {
@@ -167,4 +168,45 @@ func TestTheSignInLimitOnPostgres(t *testing.T) {
 		store.Forgive(ctx, "borgo.login:nobody")
 	}
 	var _ borgo.LimitForgiver = store
+}
+
+// a refusal is not a count: a client that knocked once too often while its
+// right password was being checked is given that count back like any other,
+// as the process's own book does
+func TestARefusalDoesNotKeepACountGivenBack(t *testing.T) {
+	ctx := context.Background()
+	for name, store := range map[string]interface {
+		borgo.LimitStore
+		borgo.LimitForgiver
+	}{"memory": borgo.NewMemoryLimitStore(), "limitpg": limitpg.New(database(t))} {
+		for i := range 2 {
+			if wait, err := store.Take(ctx, "k", 2, time.Minute); wait != 0 || err != nil {
+				t.Fatalf("%s: take %d: %s, %v", name, i, wait, err)
+			}
+		}
+		for range 3 {
+			if wait, err := store.Take(ctx, "k", 2, time.Minute); wait <= 0 || wait > time.Minute || err != nil {
+				t.Fatalf("%s: past the limit: %s, %v", name, wait, err)
+			}
+		}
+		if err := store.Forgive(ctx, "k"); err != nil {
+			t.Fatal(err)
+		}
+		if wait, err := store.Take(ctx, "k", 2, time.Minute); wait != 0 || err != nil {
+			t.Errorf("%s: the count given back did not let the next one in: %s, %v", name, wait, err)
+		}
+	}
+}
+
+// a limit as large as an int is a limit nobody meets, not an error that
+// LimitWith answers 503 for
+func TestALimitAsLargeAsAnInt(t *testing.T) {
+	store := limitpg.New(database(t))
+	for _, most := range []int{math.MaxInt32 - 1, math.MaxInt32, math.MaxInt} {
+		for range 2 {
+			if wait, err := store.Take(context.Background(), "k", most, time.Minute); wait != 0 || err != nil {
+				t.Errorf("%d: %s, %v", most, wait, err)
+			}
+		}
+	}
 }

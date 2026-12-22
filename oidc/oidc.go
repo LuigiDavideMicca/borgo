@@ -31,6 +31,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -56,7 +57,7 @@ type Provider struct {
 	mu      sync.Mutex
 	found   *endpoints
 	foundAt time.Time
-	keys    map[string]crypto.PublicKey
+	keys    map[string][]crypto.PublicKey
 	keysAt  time.Time
 	// when the keys were last read for a key nobody had: not again within
 	// keyRetry, so a token naming keys that do not exist cannot have this
@@ -513,7 +514,9 @@ func (k jwk) publicKey() crypto.PublicKey {
 	return nil
 }
 
-func (p *Provider) key(ctx context.Context, kid string) (crypto.PublicKey, error) {
+// keysFor is the keys a token that names kid may be signed with: one, but for
+// a provider that gives several the same name, or none of them any
+func (p *Provider) keysFor(ctx context.Context, kid string) ([]crypto.PublicKey, error) {
 	p.mu.Lock()
 	k, fresh := p.pick(kid), time.Since(p.keysAt) < keysAge
 	retry := time.Since(p.missedAt) >= keyRetry
@@ -541,10 +544,10 @@ func (p *Provider) key(ctx context.Context, kid string) (crypto.PublicKey, error
 		}
 		return nil, err
 	}
-	keys := map[string]crypto.PublicKey{}
+	keys := map[string][]crypto.PublicKey{}
 	for _, j := range set.Keys {
 		if pub := j.publicKey(); pub != nil {
-			keys[j.Kid] = pub
+			keys[j.Kid] = append(keys[j.Kid], pub)
 		}
 	}
 	p.mu.Lock()
@@ -560,9 +563,10 @@ func (p *Provider) key(ctx context.Context, kid string) (crypto.PublicKey, error
 	return k, nil
 }
 
-// pick is the key a token names, with the lock held. A token that names
-// none is verified with the one key of a set of one, and no other
-func (p *Provider) pick(kid string) crypto.PublicKey {
+// pick is the keys a token names, with the lock held. A token that names
+// none is verified with the keys that have no name, or with the one key of a
+// set of one, and no other
+func (p *Provider) pick(kid string) []crypto.PublicKey {
 	if k := p.keys[kid]; k != nil {
 		return k
 	}
@@ -705,22 +709,12 @@ func (p *Provider) signed(ctx context.Context, token string) (tokenHeader, []byt
 	if err != nil {
 		return header, nil, tokenRefused("not a token")
 	}
-	key, err := p.key(ctx, header.Kid)
+	keys, err := p.keysFor(ctx, header.Kid)
 	if err != nil {
 		return header, nil, err
 	}
 	sum := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
-	switch k := key.(type) {
-	case *rsa.PublicKey:
-		if header.Alg != "RS256" || rsa.VerifyPKCS1v15(k, crypto.SHA256, sum[:], signature) != nil {
-			return header, nil, tokenRefused("the token's signature is not the provider's")
-		}
-	case *ecdsa.PublicKey:
-		if header.Alg != "ES256" || len(signature) != 64 ||
-			!ecdsa.Verify(k, sum[:], new(big.Int).SetBytes(signature[:32]), new(big.Int).SetBytes(signature[32:])) {
-			return header, nil, tokenRefused("the token's signature is not the provider's")
-		}
-	default:
+	if !slices.ContainsFunc(keys, func(key crypto.PublicKey) bool { return signedWith(key, header.Alg, sum[:], signature) }) {
 		return header, nil, tokenRefused("the token's signature is not the provider's")
 	}
 	rawBody, err := base64.RawURLEncoding.DecodeString(parts[1])
@@ -728,4 +722,17 @@ func (p *Provider) signed(ctx context.Context, token string) (tokenHeader, []byt
 		return header, nil, tokenRefused("not a token")
 	}
 	return header, rawBody, nil
+}
+
+// signedWith is whether sum was signed with key, by the algorithm the key is
+// for; a token that says another is not verified another way
+func signedWith(key crypto.PublicKey, alg string, sum, signature []byte) bool {
+	switch k := key.(type) {
+	case *rsa.PublicKey:
+		return alg == "RS256" && rsa.VerifyPKCS1v15(k, crypto.SHA256, sum, signature) == nil
+	case *ecdsa.PublicKey:
+		return alg == "ES256" && len(signature) == 64 &&
+			ecdsa.Verify(k, sum, new(big.Int).SetBytes(signature[:32]), new(big.Int).SetBytes(signature[32:]))
+	}
+	return false
 }

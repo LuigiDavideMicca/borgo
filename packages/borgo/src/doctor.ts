@@ -744,9 +744,10 @@ export function checkApiTypes(d: DoctorEnv): Check | null {
   const fix = "go tool borgogen (borgo dev and borgo build run it for you)";
   const generated = d.mtime(types);
   if (generated === null) return { name, ok: false, detail: `${types} is missing`, fix };
-  // the whole tree: borgogen reads every .go file under api/, at any depth
+  // the whole tree: borgogen reads every .go file under api/, at any depth,
+  // but the tests and what the go tool itself passes by
   for (const file of d.listTree("api")) {
-    if (!file.endsWith(".go")) continue;
+    if (!file.endsWith(".go") || file.endsWith("_test.go") || /(^|\/)([._]|testdata\/)/.test(file)) continue;
     const changed = d.mtime(`api/${file}`);
     if (changed !== null && changed > generated + 1000) {
       return { name, ok: false, detail: `api/${file} is newer than ${types}`, fix };
@@ -755,10 +756,13 @@ export function checkApiTypes(d: DoctorEnv): Check | null {
   return { name, ok: true, detail: "fresh" };
 }
 
+// a member of a workspace has its packages in the root's folder, or in both
+const installed = (d: DoctorEnv) => d.exists("node_modules") || d.resolve("borgo-framework/package.json") !== null;
+
 export function checkNodeModules(d: DoctorEnv): Check | null {
   if (!d.exists("package.json")) return null;
   const name = "node_modules";
-  if (!d.exists("node_modules")) return { name, ok: false, detail: "missing", fix: "bun install" };
+  if (!installed(d)) return { name, ok: false, detail: "missing", fix: "bun install" };
   return { name, ok: true, detail: "present" };
 }
 
@@ -774,7 +778,7 @@ const pkgVersion = (d: DoctorEnv, path: string | null): string | null => {
 };
 
 export function checkDeps(d: DoctorEnv): Check | null {
-  if (!d.exists("package.json") || !d.exists("node_modules")) return null;
+  if (!d.exists("package.json") || !installed(d)) return null;
   const name = "app deps";
   const framework = pkgVersion(d, d.resolve("borgo-framework/package.json"));
   if (!framework) {
@@ -855,7 +859,18 @@ export function checkCardRenderer(d: DoctorEnv): Check | null {
   return { name, ok: true, detail: "satori and @resvg/resvg-wasm installed" };
 }
 
-export async function runChecks(d: DoctorEnv): Promise<Check[]> {
+export async function runChecks(env: DoctorEnv): Promise<Check[]> {
+  // four checks ask bun its version, each a process: one answer serves them
+  const answers = new Map<string, { code: number; out: string }>();
+  const d: DoctorEnv = {
+    ...env,
+    exec: (cmd) => {
+      const key = JSON.stringify(cmd);
+      const answer = answers.get(key) ?? env.exec(cmd);
+      answers.set(key, answer);
+      return answer;
+    },
+  };
   const results: Array<Check | null> = [
     // toolchain
     checkBun(d),

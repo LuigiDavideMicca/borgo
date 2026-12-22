@@ -6,6 +6,7 @@ import { makeApiClient } from "./api";
 import { buildAssets, readBuildImages, readI18n, reportBuildFailure } from "./build";
 import { registerImageImports } from "./images-build";
 import { installContent } from "./content-runtime";
+import { BUILT_PUBLIC } from "./pwa";
 import { banner, c, fmtMs, g } from "./colors";
 import { inHiddenDirectory, isHiddenAsset } from "./compress";
 import { CSRF_FIELD } from "./index";
@@ -493,6 +494,30 @@ export function exportLanguageRefusal(i18n: I18n | null, language: string | unde
   return null;
 }
 
+// work's answers for items, one per call and in their order, up to `ahead` of
+// them being worked out at a time
+export function inOrder<T, R>(items: readonly T[], ahead: number, work: (item: T) => Promise<R>): () => Promise<R> {
+  const started: Promise<R>[] = [];
+  let next = 0;
+  const fill = () => {
+    while (started.length < ahead && next < items.length) {
+      const p = work(items[next++]!);
+      // one that fails before its turn is still answered in its turn
+      p.catch(() => {});
+      started.push(p);
+    }
+  };
+  return async () => {
+    fill();
+    try {
+      return await started[0]!;
+    } finally {
+      started.shift();
+      fill();
+    }
+  };
+}
+
 export async function exportSite(options: { language?: string } = {}): Promise<number> {
   const t0 = performance.now();
   console.log(`\n  ${banner("export")}\n`);
@@ -712,12 +737,17 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
       for (const r of residue) refusedWhy.set(r.what, r.why);
       return new Error(residueMessage(residue));
     };
+    // several at once, since a page is mostly its loader waiting on the api,
+    // and written and said in the order of the pages all the same
+    const htmlOf = inOrder(pages, 8, async ({ path }) => {
+      const res = await fetch(`${renderBase}${path}`, { headers: renderHeaders, redirect: "manual" });
+      if (!res.ok) throw new Error(`responded ${res.status}`);
+      return await res.text();
+    });
     for (const { path, route } of pages) {
       const target = join(stageDir, outputPath(path));
       try {
-        const res = await fetch(`${renderBase}${path}`, { headers: renderHeaders, redirect: "manual" });
-        if (!res.ok) throw new Error(`responded ${res.status}`);
-        const html = await res.text();
+        const html = await htmlOf();
         const residue = requestResidue(html);
         if (residue.length) throw noteRefusal(path, residue);
         mkdirSync(dirname(target), { recursive: true });
@@ -816,6 +846,8 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
       ({ assets, precompressed } = countAssets("public"));
       if (!failures) copyPublic("public", stageDir);
     }
+    // over public/, as the front looks: the stamped worker, and pwa.ts's manifest
+    if (!failures && existsSync(BUILT_PUBLIC)) copyPublic(BUILT_PUBLIC, stageDir);
 
     if (!failures && redirects?.length) {
       writeStaticRedirects(stageDir, redirects);

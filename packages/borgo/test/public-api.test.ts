@@ -103,6 +103,13 @@ const ROOT_VALUES = [
   // reads its site with
   "defineSites",
   "useSite",
+  // 1.6: pwa.ts, the app installed on a desk and on a phone; the hooks for what
+  // opens its window again and for the browser's offer to install it; and a
+  // link of the app's own read as a path of it (piazza's F47)
+  "definePwa",
+  "openLink",
+  "useInstall",
+  "useLaunch",
 ].sort();
 
 const INTERNAL_VALUES = [
@@ -138,6 +145,8 @@ const INTERNAL_VALUES = [
   "renderedThemeOf",
   // 1.4.1: theme.ts's migrateFrom and sync, which the generated entries hand the browser
   "configureTheme",
+  // 1.6: told by the runtime that a navigation is on screen, for the theme's cookie
+  "pageShown",
   // 1.4: images.ts's runtime widths and formats, registered by the server and
   // the generated client entries for <Image> of a picture named at run time
   "registerImageRuntime",

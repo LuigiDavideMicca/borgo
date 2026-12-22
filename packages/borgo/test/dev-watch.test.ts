@@ -1,13 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { writeRuntimeImages } from "../src/build";
 import type { StartToken } from "../src/parent-watch";
 import {
   applyEnvFiles,
   createChangeBatcher,
   createContentDedup,
+  createDirectoryIndex,
   createRebuildQueue,
   envFileOwnership,
   gitignoredMatcher,
@@ -487,6 +489,63 @@ test("a changed file asks for the rebuild of the side that embeds it", () => {
   expect(watchedSide("scripts/generated.js")).toBeNull();
 });
 
+// a folder renamed, moved away or sent to the recycle bin is one event naming
+// the folder, and none for the files in it
+describe("a folder moved whole rebuilds what its files would", () => {
+  const inTree = (body: (dir: string, index: ReturnType<typeof createDirectoryIndex>) => void) => {
+    const dir = mkdtempSync(join(tmpdir(), "borgo-dir-index-"));
+    try {
+      for (const [path, text] of [["pages/blog/deep/a.tsx", "a"], ["pages/blog/look.css", "b"], ["data/lock/pid", "1"], ["uploads/x/report.html", "c"]] as const) {
+        mkdirSync(join(dir, path, ".."), { recursive: true });
+        writeFileSync(join(dir, path), text);
+      }
+      const index = createDirectoryIndex(dir, (file) => (file.startsWith("uploads") ? [] : rebuildSides(file)));
+      index.scan();
+      body(dir, index);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  test("renamed: the old name and the new one both ask", () => {
+    inTree((dir, index) => {
+      renameSync(join(dir, "pages/blog"), join(dir, "pages/news"));
+      expect(index.sidesOf("pages/blog").sort()).toEqual(["app", "css"]);
+      expect(index.sidesOf("pages/news").sort()).toEqual(["app", "css"]);
+      // the old one is forgotten: a second event for it asks for nothing
+      expect(index.sidesOf("pages/blog")).toEqual([]);
+      // and the new one is known when it goes in its turn
+      renameSync(join(dir, "pages/news"), join(dir, "gone"));
+      expect(index.sidesOf("pages/news/deep")).toEqual(["app"]);
+      expect(index.sidesOf("pages/news").sort()).toEqual(["app", "css"]);
+    });
+  });
+
+  test("a folder with nothing the build reads, an ignored one and a file ask for nothing", () => {
+    inTree((dir, index) => {
+      mkdirSync(join(dir, "data/other"));
+      expect(index.sidesOf("data/other")).toEqual([]);
+      expect(index.sidesOf("uploads/x")).toEqual([]);
+      rmSync(join(dir, "data/lock"), { recursive: true });
+      expect(index.sidesOf("data/lock")).toEqual([]);
+      writeFileSync(join(dir, "Makefile"), "all:");
+      expect(index.sidesOf("Makefile")).toEqual([]);
+      expect(index.sidesOf("never-there")).toEqual([]);
+    });
+  });
+
+  test("a file saved in a new folder makes the folder known", () => {
+    inTree((dir, index) => {
+      mkdirSync(join(dir, "pages/shop"));
+      expect(index.sidesOf("pages/shop")).toEqual([]);
+      writeFileSync(join(dir, "pages/shop/x.tsx"), "x");
+      index.saw("pages/shop/x.tsx", ["app"]);
+      rmSync(join(dir, "pages/shop"), { recursive: true });
+      expect(index.sidesOf("pages/shop")).toEqual(["app"]);
+    });
+  });
+});
+
 // what the build writes itself never rebuilds anything: env/env.gen.go is
 // written from env.ts, whose own change already rebuilt the api
 test("generated go files are not watched", () => {
@@ -590,4 +649,47 @@ describe("the env files", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+// borgo dev starts the go side before the render service, whose build writes
+// .borgo/images.json: on a fresh clone the front found no settings, and an
+// app calling ServeImagesFrom was refused its boot
+describe("the runtime images of images.ts are there before the go side starts", () => {
+  test("written on their own, and taken away when images.ts turns them off", async () => {
+    // inside the package, so borgo-framework resolves as it does in an app
+    const dir = mkdtempSync(join(import.meta.dir, "..", "borgo-dev-images-"));
+    const cwd = process.cwd();
+    const write = (config: string) => writeFileSync(join(dir, "images.ts"), `import { defineImages } from ${JSON.stringify(join(import.meta.dir, "../src/index.ts"))};\nexport const images = defineImages(${config});\n`);
+    try {
+      process.chdir(dir);
+      write("{ runtime: { widths: [320, 640] } }");
+      await writeRuntimeImages();
+      expect(JSON.parse(readFileSync(".borgo/images.json", "utf8")).widths).toEqual([320, 640]);
+      write("{}");
+      await writeRuntimeImages();
+      expect(existsSync(".borgo/images.json")).toBe(false);
+    } finally {
+      process.chdir(cwd);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("borgo dev writes them first", () => {
+    const dev = readFileSync(join(import.meta.dir, "../src/dev.ts"), "utf8");
+    const wrote = dev.indexOf(".writeRuntimeImages()");
+    expect(wrote).toBeGreaterThan(0);
+    expect(wrote).toBeLessThan(dev.indexOf("if (await startGo()) await startFront();"));
+  });
+});
+
+// the watcher used to be started once the app was ready: a page saved in the
+// seconds the first build takes was served as it was before, until saved again
+test("borgo dev watches from the beginning of the first build, and rebuilds after it", () => {
+  const dev = readFileSync(join(import.meta.dir, "../src/dev.ts"), "utf8");
+  const begun = dev.indexOf("const started = start()");
+  const watching = dev.indexOf('watch(".", { recursive: true }');
+  expect(begun).toBeGreaterThan(0);
+  expect(watching).toBeGreaterThan(begun);
+  expect(dev.slice(begun, watching)).not.toMatch(/^ {2}await started;/m);
+  expect(dev.slice(watching)).toMatch(/^ {2}await started;/m);
 });

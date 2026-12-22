@@ -219,7 +219,17 @@ On `/api` this applies to what a form can send without a preflight, a `POST` of 
 
 A form on a page route still needs its `<CsrfField />`. Without one it works for a visitor who holds neither a token nor a session, and is refused from the moment they hold either, which is easy to miss in a test that never signs in.
 
-One consequence to know: a third party that answers by having the browser post a form to you, an identity provider's `form_post` or a payment page's return, is a form from another origin. Have the third party return with a `GET` instead, or receive its post on a route of your own in front of the app; `BORGO_CSRF=0` switches off this check together with the token's.
+One consequence to know: a third party that answers by having the browser post a form to you, an identity provider's `form_post` or a payment page's return, is a form from another origin. Have the third party return with a `GET` instead, or receive its post on [a route other sites may post to](#a-route-other-sites-may-post-to); `BORGO_CSRF=0` switches off this check together with the token's, for every route.
+
+### A route other sites may post to
+
+New in 1.6. `borgo.HandleCrossSite("POST /api/paid", paid)` registers one route that takes a form from any site - or, on the handler, `//borgo:route POST /api/paid cross-site`. The check above lets that route through, and every other route is guarded as before, one whose path a cross-site wildcard would also match included.
+
+What the check protects is the authority a browser lends a request without being asked, so a route that gives up the check gives up that authority. **The request reaches your code with no cookies**: they are taken off before `api/middleware.go` and the handler, `borgo.GetSession` answers that there is nobody, and so does everything built on it, a session a middleware set with `WithSession` included. Body limits, [`borgo.Limit`](#rate-limiting-a-route-borgolimit), the access log and the metrics are every route's.
+
+- **Believe what the body proves**, a signature or an id you look up at the third party. Who sent it proves nothing.
+- **Do not set a session there.** Any site can post to it, so somebody else's answer can be posted into a visitor's browser. Keep what was proved under a random token, send the browser on with a `303` to a `GET` of yours - where its cookies are - and finish there. [`borgo/saml`](auth-and-sessions.md#signing-in-through-a-saml-provider-borgosaml) is built that way.
+- **It is a POST's**: any other method panics at registration, or stops borgogen. So does a cross-site route borgogen sees refusing without a session, since it would refuse everybody.
 
 ### What arms the check, and what stays untouched
 
@@ -344,7 +354,7 @@ It used to be a page. The public port was bun's, and bun's `idleTimeout` bounds 
 
 - **A handshake has a rate.** Each websocket handshake is a question to the app's `CanSubscribe` for each of its topics - a query each in an app that keeps memberships in a database - and one account opening and closing 28 sockets a second made every other user's api calls thirty times slower. A client address opens `BORGO_WS_HANDSHAKES_PER_CLIENT` a minute, 1200, and a session `BORGO_WS_HANDSHAKES_PER_SESSION`, 120; the next is answered `429` with `Retry-After` before a place among the sockets is taken or a topic judged, and the browser's client redials later with its own backoff. The address count is generous because an office behind one NAT reconnects all its tabs at once after a deploy.
 - **A refusal is a short line, now and then.** A refused `/ws` handshake was logged with what it asked for in full: one client with no account wrote 17 MB of log in ten seconds. A line now carries 300 characters at most and a topic 64; one client address gets one line in ten seconds and the process ten a second; the rest are counted in `borgo_ws_refusals_unlogged_total` and said in the next line written. The client is still answered every time.
-- **No NUL in text.** `borgo.Bind` and `borgo.BindMultipart` refuse a body with a NUL character (U+0000) in any of its text, `400` naming the field, and so do the text fields of a [form parsed with `defineForm`](pages-and-routing.md#typed-form-input), with the words of `pattern`. Postgres refuses `0x00` in text, and every route that stored such a body answered `500`.
+- **No NUL in text.** `borgo.Bind` and `borgo.BindMultipart` - and since 1.6 `Uploads.Receive` - refuse a body with a NUL character (U+0000) in any of its text, `400` naming the field, and so do the text fields of a [form parsed with `defineForm`](pages-and-routing.md#typed-form-input), with the words of `pattern`. Postgres refuses `0x00` in text, and every route that stored such a body answered `500`.
 - **A private address is not a proxy unless named.** `BORGO_TRUSTED_PROXIES` unset believes `X-Forwarded-For` from loopback alone: Docker Desktop, rootless Docker and Podman hand every visitor over from a private address, and each visitor chose the address the sign-in limit counted them by. The [upgrading guide](upgrading.md#150) says what a deployment behind a proxy in a container sets.
 - **The csrf token in a page is masked** - see [BREACH](#breach-the-token-in-a-compressed-page).
 
@@ -426,7 +436,7 @@ func init() {
 ```
 
 - **A limit in a store has a `Name`**, of letters, digits and `._-`, at most 64. The store counts `name:key`, so two limits in one store are two counts, and one name on two routes - or on two instances - is one. `LimitWith` panics on a store without a name.
-- **The window is the one `Limit` has**: fixed, opened by a key's first request, `per` long. `limitpg` decides it on the database's clock, in one statement per request, so two instances cannot both take the last request of a window, and instances whose clocks disagree agree on when it ends.
+- **The window is the one `Limit` has**: fixed, opened by a key's first request, `per` long. `limitpg` decides it on the database's clock, and counts in one statement, so two instances cannot both take the last request of a window, and instances whose clocks disagree agree on when it ends.
 - **A store that fails, or does not answer within two seconds, refuses the request**: `503` with `Retry-After: 1` and `{"error":"unavailable, retry in a moment"}`, and a line in the log with the request's id. Neither the door left open nor the server down: a limit that cannot be counted is not passed.
 - **`limitpg.Schema`** is the `borgo_limits` table, to run with the app's migrations; it can be run again without harm. A row whose window is over is deleted in the background, at most once a minute, by the next request; `(*limitpg.Store).Sweep` does it when called.
 - **Another store is one method**: `Take(ctx, key string, most int, per time.Duration) (wait time.Duration, err error)`, which counts one for `key` and says how long the caller must wait, zero to go on. A SQLite table - `insert ... on conflict do update ... returning`, as `limitpg` writes it - or Redis's `INCR` with an expiry fits it. `borgo.NewMemoryLimitStore()` is the memory `Limit` uses, to share one book between limits of one process by name.

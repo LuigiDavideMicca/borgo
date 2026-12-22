@@ -25,6 +25,10 @@ RUN bun run build
 # the page that imports from it fails on its first request. What stays
 # behind is Go's, already compiled into dist/, the build's own files, the
 # originals of images/ (made into public/assets already) and deploy/
+# and of what is installed, sass-embedded goes: a compiler for the build that
+# has made its stylesheet, with a copy for each C library. So do the packages
+# it alone brought, which no package.json left here names: with it, five
+# sixths of node_modules
 RUN mkdir /out \
  && for f in * .borgo; do \
       case "$f" in \
@@ -33,7 +37,12 @@ RUN mkdir /out \
       esac; \
     done \
  && rm -rf /out/.borgo/cache \
- && cd /out && bun install --production --frozen-lockfile
+ && cd /out && bun install --production --frozen-lockfile \
+ && rm -rf node_modules/sass-embedded* \
+ && for p in colorjs.io rxjs immutable @bufbuild/protobuf; do \
+      grep -rlF --include=package.json "\"$p\"" package.json node_modules \
+        | grep -qvF "node_modules/$p/" || rm -rf "node_modules/$p"; \
+    done
 
 FROM oven/bun:1.4-slim
 WORKDIR /app

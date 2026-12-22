@@ -39,7 +39,7 @@ func testImageSettings() imageSettings {
 }
 
 // newTestImages is /_image over folders of its own, the way serveFront makes it
-func newTestImages(t *testing.T, settings imageSettings, store storage.Store, access ImageAccess) (*runtimeImages, string) {
+func newTestImages(t testing.TB, settings imageSettings, store storage.Store, access ImageAccess) (*runtimeImages, string) {
 	t.Helper()
 	root := t.TempDir()
 	for _, d := range []string{"public", "images"} {
@@ -75,7 +75,7 @@ func photo(w, h int, alpha uint8) *image.NRGBA {
 	return img
 }
 
-func jpegOf(t *testing.T, img image.Image) []byte {
+func jpegOf(t testing.TB, img image.Image) []byte {
 	var b bytes.Buffer
 	if err := jpeg.Encode(&b, img, &jpeg.Options{Quality: 90}); err != nil {
 		t.Fatal(err)

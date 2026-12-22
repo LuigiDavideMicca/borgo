@@ -79,7 +79,7 @@ test("the links of index.html with the same rel step aside, and no other", () =>
 // applyHead is inside mount()'s closure: the browser half is held to the
 // same two functions by its source
 test("the browser runtime takes the shell's links out by the same rule, and puts them back", () => {
-  const runtime = readFileSync(join(import.meta.dir, "../src/runtime.ts"), "utf8");
+  const runtime = readFileSync(join(import.meta.dir, "../src/mount.ts"), "utf8");
   const apply = runtime.slice(runtime.indexOf("function applyHead"), runtime.indexOf("// props prefetched on hover"));
   expect(apply).toContain("shownRels(head)");
   expect(apply).toContain('link[rel]:not([data-borgo-head])');

@@ -1,7 +1,8 @@
-import { readdirSync, readFileSync, statSync, type Dirent } from "node:fs";
+import { readdirSync, readFileSync, rmSync, statSync, type Dirent } from "node:fs";
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
-import { brotliCompressSync, constants, createGzip, gzipSync } from "node:zlib";
+import { promisify } from "node:util";
+import { brotliCompress, brotliDecompressSync, constants, createGzip, gunzipSync, gzip } from "node:zlib";
 
 // types worth compressing; images, fonts and media are already compressed
 const compressibleRe = /\.(js|mjs|css|html|htm|svg|json|map|txt|xml|webmanifest)$/i;
@@ -121,8 +122,27 @@ export function pickEncoding(
 }
 
 // build time: write .gz and .br siblings next to every compressible asset,
-// so serving them costs nothing at runtime. skipped when not smaller.
-export async function precompressAssets(dir: string) {
+// so serving them costs nothing at runtime. skipped when not smaller. Several
+// files at once, on zlib's own threads: brotli at its best quality is most of
+// what a warm build takes, and one file after another left every core but one idle
+const COMPRESS_AT_ONCE = 4;
+const gzipAsync = promisify<Buffer, object, Buffer>(gzip);
+const brotliAsync = promisify<Buffer, object, Buffer>(brotliCompress);
+
+// a sibling an earlier build left, when it opens to exactly these bytes:
+// opening it costs a hundredth of writing it, and proves more than a name would
+function sameInside(sibling: string, raw: Buffer, open: (bytes: Buffer, options: { maxOutputLength: number }) => Buffer): boolean {
+  try {
+    return open(readFileSync(sibling), { maxOutputLength: raw.length + 1 }).equals(raw);
+  } catch {
+    return false;
+  }
+}
+
+// `kept`: the names in dir whose siblings a build before this one may have
+// left. `leaving`: those about to be removed, which are passed over
+export async function precompressAssets(dir: string, kept: ReadonlySet<string> = new Set(), leaving: ReadonlySet<string> = new Set()) {
+  const paths: { path: string; size: number; kept: boolean }[] = [];
   const rootLen = dir.replaceAll("\\", "/").replace(/\/+$/, "").length;
   for (const entry of readdirSync(dir, { withFileTypes: true, recursive: true })) {
     // what serveAsset refuses is only build time here: the same rule, not a copy of it
@@ -131,24 +151,46 @@ export async function precompressAssets(dir: string) {
     // and hidden ancestors: writing .gz siblings into public/.git is a
     // build-time write into a directory the server refuses to serve
     if (inHiddenDirectory(path.replaceAll("\\", "/").slice(rootLen))) continue;
+    const name = path.replaceAll("\\", "/").slice(rootLen + 1);
+    if (leaving.has(name)) continue;
+    try {
+      paths.push({ path, size: statSync(path).size, kept: kept.has(name) });
+    } catch {}
+  }
+  // the longest first: left for last, one file is what everything waits for
+  paths.sort((a, b) => b.size - a.size);
+  const compressOne = async ({ path, kept }: (typeof paths)[number]) => {
     // the listing is a snapshot: `borgo dev` deletes stale hashed chunks, and a
     // file gone between scan and read is not a reason to fail the build
     let raw: Buffer;
     try {
       raw = Buffer.from(await Bun.file(path).arrayBuffer());
     } catch {
-      continue;
+      return;
     }
-    const gz = gzipSync(raw, { level: constants.Z_BEST_COMPRESSION });
-    if (gz.length < raw.length) await Bun.write(path + ".gz", gz);
-    const br = brotliCompressSync(raw, {
-      params: {
-        [constants.BROTLI_PARAM_QUALITY]: constants.BROTLI_MAX_QUALITY,
-        [constants.BROTLI_PARAM_SIZE_HINT]: raw.length,
-      },
-    });
-    if (br.length < raw.length) await Bun.write(path + ".br", br);
-  }
+    const [gz, br] = await Promise.all([
+      kept && sameInside(path + ".gz", raw, gunzipSync) ? null : gzipAsync(raw, { level: constants.Z_BEST_COMPRESSION }),
+      kept && sameInside(path + ".br", raw, brotliDecompressSync) ? null : brotliAsync(raw, {
+        params: {
+          [constants.BROTLI_PARAM_QUALITY]: constants.BROTLI_MAX_QUALITY,
+          [constants.BROTLI_PARAM_SIZE_HINT]: raw.length,
+        },
+      }),
+    ]);
+    for (const [suffix, packed] of [[".gz", gz], [".br", br]] as const) {
+      if (!packed) continue;
+      if (packed.length < raw.length) await Bun.write(path + suffix, packed);
+      else if (kept) rmSync(path + suffix, { force: true });
+    }
+  };
+  let next = 0;
+  const lane = async () => {
+    while (next < paths.length) await compressOne(paths[next++]!);
+  };
+  // every lane settled before a failure is thrown: none goes on writing after it
+  const lanes = await Promise.allSettled(Array.from({ length: COMPRESS_AT_ONCE }, lane));
+  const failed = lanes.find((l) => l.status === "rejected");
+  if (failed) throw failed.reason;
 }
 
 // size and mtime, base36; the suffix keeps one url's encodings from

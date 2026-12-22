@@ -6,6 +6,11 @@ import { pathToFileURL } from "node:url";
 // edit must not get the module the first build imported, and a list computed
 // from content files is computed again. `pick` is an expression over `m`, the
 // module; its JSON is what comes back. null when the file is not there.
+// the build asks for all of them at once, and each is a bun of its own
+const READ_AT_ONCE = 4;
+let reading = 0;
+const queued: Array<() => void> = [];
+
 export async function readAppModule(dir: string, name: string, pick: string, timeout = 30_000): Promise<{ value: unknown } | null> {
   const file = join(dir, name);
   if (!existsSync(file)) return null;
@@ -14,9 +19,20 @@ export async function readAppModule(dir: string, name: string, pick: string, tim
   const script =
     `const m = await import(${JSON.stringify(pathToFileURL(file).href)});` +
     `process.stdout.write(${JSON.stringify(marker)} + JSON.stringify(${pick}) + ${JSON.stringify(marker)});`;
-  // a timer left running in the file would hold the build forever
-  const proc = Bun.spawn([process.execPath, "-e", script], { cwd: dir, stdout: "pipe", stderr: "pipe", timeout });
-  const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+  if (reading >= READ_AT_ONCE) await new Promise<void>((resolve) => queued.push(resolve));
+  else reading++;
+  let proc: Bun.Subprocess<"ignore", "pipe", "pipe">;
+  let out: string, err: string, code: number;
+  try {
+    // a timer left running in the file would hold the build forever
+    proc = Bun.spawn([process.execPath, "-e", script], { cwd: dir, stdout: "pipe", stderr: "pipe", timeout });
+    [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+  } finally {
+    // the place goes to the next in line, or back
+    const next = queued.shift();
+    if (next) next();
+    else reading--;
+  }
   if (proc.signalCode) throw new Error(`${name} did not finish in ${timeout / 1000}s - a timer or a connection left open in it, or in what it imports, keeps it running`);
   if (code !== 0) throw new Error(`${name} did not load:\n${err.trim()}`);
   const parts = out.split(marker);

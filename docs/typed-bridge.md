@@ -77,7 +77,7 @@ A handler with more than one success shape produces a **union**, and error envel
 "GET /api/search": { response: Suggestions | Results };
 ```
 
-The two rules meet badly in one place. "Constant at the call" is true of `borgo.JSON(w, http.StatusNotFound, …)` and false of the helper every app ends up writing, `fail(w, status, message)`: the generator follows the helper, finds a status it cannot read, and types the refusal as something the route answers. Nothing fails — a union with one member too many is not an error until somebody reads a field — and every route that can refuse is quietly typed worse. Such a helper calls `borgo.Error`, which writes the same JSON and which the generator never reads:
+The same holds for the helper every app ends up writing, `fail(w, status, message)`: a constant status is read where the helper is called, so `fail(w, http.StatusNotFound, "no such task")` keeps the refusal out of the route's type. What cannot be read is a status decided at run time - a variable, a field of an error, a parameter the helper assigns to - and there the refusal is typed as something the route answers. A helper that calls `borgo.Error`, which writes the same JSON and which the generator never reads, is out of the type whatever its status is:
 
 ```go
 type Refusal struct {
@@ -504,7 +504,7 @@ The client forwards the browser's cookies on every call, so Go sees the session 
 
 Loader and action code is stripped from client bundles at build time, so server-only imports and secrets used there never reach the browser. CI greps the built assets for a sentinel string to keep that honest.
 
-The same analysis types [WebSocket events](realtime.md#typed-events) from `borgo.Push` calls.
+The same analysis types [WebSocket events](realtime.md#typed-events) from `borgo.Push` and `borgo.PushEach` calls.
 
 ### From the browser
 
@@ -557,9 +557,10 @@ Since 1.5.0 borgogen also writes `.borgo/api-routes.json`: one record per route,
 ```
 
 - **`query`**: the constant names the handler reads from the request's query - `r.URL.Query().Get("before")`, `.Has`, a `q := r.URL.Query()` read later as `q.Get("x")` or `q["x"]`, and `r.FormValue("x")` on a `GET`, `HEAD`, `DELETE` or `OPTIONS` route, where a form value is the query's. A helper that reads a name it is handed - `pageSize(r, "limit")` - is read with the name each call hands it, in the api package and in the module's other packages as far as the walk goes for types.
-- **`status`**: every constant status under 400 the route answers with when it does what was asked - `borgo.JSON`, `borgo.WriteJSON`, `w.WriteHeader`, `http.Redirect`, and borgo's own handlers (`LoginHandler` 200, `RegisterHandler` and `Signup` 201, `LogoutHandler` 204) - and `200` for an answer Go writes without naming one: `w.Write`, a `json.Encoder` on the writer, `io.Copy`, `fmt.Fprint`, a template executed into it, `http.ServeContent` or `ServeFile`, `Uploads.Serve`, `borgo.SSE`. A status a helper is handed as a constant - `answer(w, http.StatusCreated, v)` - is read at the call; one that is not constant is left out, so an empty list is a route whose status the code does not say.
+- **`status`**: every constant status under 400 the route answers with when it does what was asked - `borgo.JSON`, `borgo.WriteJSON`, `w.WriteHeader`, `http.Redirect`, borgo's own handlers, mounted or called from yours (`LoginHandler` 200, `RegisterHandler` and `Signup` 201, `LogoutHandler` 204, `oidc.Flow`'s doors) - and `200` for an answer Go writes without naming one: `w.Write`, a `json.Encoder` on the writer, a buffer's `WriteTo(w)`, `io.Copy`, `fmt.Fprint`, a template executed into it, `http.ServeContent` or `ServeFile`, `Uploads.Serve`, `borgo.SSE`. A write after a status was written is the body of that answer and adds none. A status a helper is handed as a constant - `answer(w, http.StatusCreated, v)` - is read at the call; one that is not constant is left out, so an empty list is a route whose status the code does not say.
 - **`session`**: `required` when the route is wrapped in `borgo.Authed`, or reads `borgo.GetSession` and returns when its `ok` is false - `if !ok { ...; return }`, `!ok || !me.Admin` too, in the handler or in a helper it calls; `optional` when it reads one and goes on without; `none` when it never reads one. A session your `api/middleware.go` refuses without is not seen: that file decides by paths borgogen does not evaluate.
 - **`auth`**: how a caller is known - `session` for borgo's session (the `borgo_session` cookie, or what the middleware set with `WithSession`), and `authorization` for a route that reads the `Authorization` header itself.
+- **`crossSite`**: new in 1.6, `true` on a route [other sites may post to](security.md#a-route-other-sites-may-post-to), and left out of every other.
 
 The file is a record of the code, not a promise the code is checked against: what it cannot see is left out rather than guessed, as with the types. `version` changes when a field changes meaning; new fields may be added. It is under `.borgo/` with the rest and gitignored by the templates; `bun run build` and `borgo dev` write it.
 

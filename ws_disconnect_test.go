@@ -441,3 +441,38 @@ func TestDisconnectTakesTheSocketOutBeforeItsPeerAnswers(t *testing.T) {
 		t.Fatalf("after the disconnected socket ended, bob was sent %s first", f.payload)
 	}
 }
+
+// a message whose CanPublish was still being asked when Disconnect took the
+// socket away is not relayed: the answer is about the membership that call
+// was made to end
+func TestDisconnectStopsAMessageStillBeingJudged(t *testing.T) {
+	resetTopicChecks(t)
+	t.Setenv("SESSION_SECRET", checkSecret)
+	asked, answer := make(chan struct{}), make(chan struct{})
+	CanSubscribe(admitAll)
+	CanPublish(func(r *http.Request, _ string) bool {
+		if s, _ := GetSession[testSession](r); s.User == "ada" {
+			close(asked)
+			<-answer
+		}
+		return true
+	})
+	relay, base := startRelay(t, nil)
+	withProcessRelay(t, relay)
+	ada := sessionHandshake(t, base, "topics=room", "ada")
+	bob := sessionHandshake(t, base, "topics=room", "bob")
+	bob.awaitCount("room", 2, 2*time.Second)
+
+	ada.publish(`{"topic":"room","event":"from-ada"}`)
+	<-asked
+	if n := Disconnect(func(s testSession, _ []string) bool { return s.User == "ada" }); n != 1 {
+		t.Fatalf("closed %d sockets", n)
+	}
+	close(answer)
+	// the message is judged on ada's reader: wait until that is over
+	ada.closedAfterCounts(wsCloseTryAgainLater)
+	bob.publish(`{"topic":"room","event":"from-bob"}`)
+	if got := bob.nextEvent(2 * time.Second); got != `{"topic":"room","event":"from-bob"}` {
+		t.Fatalf("a socket already disconnected still published: %s", got)
+	}
+}

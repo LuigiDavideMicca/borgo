@@ -126,6 +126,24 @@ jobs:
           go test -race ./...
           go build -tags nodynamic ./...
 
+      # saml and ldap are modules of their own for the same reason: the XML
+      # signatures and the LDAP client are required by who imports them
+      - name: saml module
+        working-directory: saml
+        run: |
+          go build ./...
+          go vet ./...
+          go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+          go test -race ./...
+
+      - name: ldap module
+        working-directory: ldap
+        run: |
+          go build ./...
+          go vet ./...
+          go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+          go test -race ./...
+
       - name: build example go module
         working-directory: examples/tasks
         run: |
@@ -429,6 +447,10 @@ jobs:
   go-macos:
     if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: macos-latest
+    # most of its failures are no runner turning up in time: it says what it
+    # finds, and the pipeline does not fail with it
+    continue-on-error: true
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
 
@@ -574,8 +596,11 @@ jobs:
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@latest
           govulncheck ./...
-          # the codecs' module: third-party code an app takes on by importing it
-          cd imagecodec && govulncheck ./...
+          # the modules of their own: third-party code an app takes on by
+          # importing them
+          (cd imagecodec && govulncheck ./...)
+          (cd saml && govulncheck ./...)
+          (cd ldap && govulncheck ./...)
 
   # the race detector on the platforms the push jobs do not give it: ubuntu
   # runs it on every push, macos on the watchdog tests alone, windows not at
@@ -589,6 +614,7 @@ jobs:
       matrix:
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     steps:
       - uses: actions/checkout@v7
 

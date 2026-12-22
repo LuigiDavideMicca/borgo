@@ -43,6 +43,39 @@ func Push[T any](topic, event string, data T) error {
 	return relay.publishEvent(topic, event, data)
 }
 
+// PushEach is Push of one event on many topics - a word to each member of a
+// room, on a topic of their own: the data is encoded once, and a topic no
+// socket of this process holds costs a look at a map.
+//
+// Every topic is judged first: one that nobody could hold is an error, and
+// none is told. With a FanOut set, each topic is handed to it, held here or
+// not, since another instance may hold it; the first that fails ends the call
+// with its error, and the topics after it are not told.
+func PushEach[T any](topics []string, event string, data T) error {
+	relay := processRelay.Load()
+	if relay == nil {
+		return fmt.Errorf("borgo.PushEach: no relay in this process: borgo.Serve mounts one at /ws, and a server of your own mounts borgo.Realtime() there")
+	}
+	if len(topics) == 0 {
+		return nil
+	}
+	raw, err := relay.encodeForEach(topics, event, data)
+	if err != nil {
+		return err
+	}
+	send := fanOut.Load()
+	if send == nil {
+		relay.publishEach(topics, event, raw)
+		return nil
+	}
+	for _, topic := range topics {
+		if err := (*send)(topic, event, raw); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Realtime is the websocket relay as an http.Handler, for an app that mounts
 // borgo's handlers on a server of its own: mount it at /ws, behind whatever
 // guards that server puts in front of the api, and borgo.Push reaches its

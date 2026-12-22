@@ -75,9 +75,14 @@ func TestTheRelayHoldsNoMoreSocketsThanItsLimit(t *testing.T) {
 	waitFor(t, heldIs(wsSockets, room+1), "the second socket's place to come back")
 	for range 5 {
 		refused := dialWSRaw(t, base, relayRequest("topics=no", "http://app.test", "Sec-WebSocket-Version: 13\r\n"))
+		if refused.res.StatusCode != http.StatusSwitchingProtocols {
+			t.Fatalf("a handshake with a place free: %d", refused.res.StatusCode)
+		}
 		refused.closed(wsCloseOriginRefused, "CanSubscribe", time.Second)
+		// its place comes back a moment after its close is read, and there is
+		// one: the next would be told 503
+		waitFor(t, heldIs(wsSockets, room+1), "the refused socket's place to come back")
 	}
-	waitFor(t, heldIs(wsSockets, room+1), "the refused sockets' places to come back")
 	for range 3 {
 		malformed := dialWSRaw(t, base, relayRequest("topics=", "http://app.test", "Sec-WebSocket-Version: 13\r\n"))
 		if malformed.res.StatusCode != http.StatusBadRequest {

@@ -15,7 +15,7 @@ import { LANGUAGE_HEADER, localizeHead, type I18nPayload } from "./i18n";
 import { createTranslator, type Translate } from "./messages";
 import { actionNameOf, withCsrf, withI18n, withIslandWatch, withSite, withTheme } from "./internal";
 import { SITE_HEADER, type Site } from "./sites";
-import { themeAttributes, type Theme } from "./theme";
+import { lookAttributes, themeAttributes, type Theme } from "./theme";
 import { vitalsTag, type VitalsSetting } from "./vitals";
 import {
   NOT_FOUND_HEADER,
@@ -1052,6 +1052,9 @@ export type ShellParts = {
   // the tail of a hydrate=false page: no props, no client script - or the
   // islands entry, which hydrates only those
   zeroJsEnd: { plain: string; islands: string };
+  // the client's script tag when it stands before the page, in <head>: a page
+  // that ships no javascript is written without it
+  clientInStart?: string;
   // closes the props script: the shell title for the client-side router,
   // and the dev flag
   stateTail: string;
@@ -1213,14 +1216,16 @@ export function withHtmlLang(start: string, lang: string): string {
 // the same shell with <html> painted in a theme: data-theme, and the
 // color-scheme the browser draws its own parts in. A style the shell's
 // <html> already carries is kept after it, so the app's own word wins
-export function withHtmlTheme(start: string, theme: Theme): string {
+export function withHtmlTheme(start: string, theme: Theme, axes: Record<string, string> = {}): string {
   const tag = htmlTag(start);
   if (!tag) return start;
   const attrs = themeAttributes(theme);
   const style = tag.attrs.find((a) => a.name === "style")?.value.trim() ?? "";
-  const others = tag.attrs.filter((a) => a.name !== "data-theme" && a.name !== "style").map((a) => " " + a.raw).join("");
+  const more = lookAttributes({ theme, axes });
+  const others = tag.attrs.filter((a) => a.name !== "data-theme" && a.name !== "style" && !Object.hasOwn(more, a.name)).map((a) => " " + a.raw).join("");
+  const painted = Object.entries(more).map(([name, value]) => ` ${name}="${value}"`).join("");
   const kept = style ? `;${style.replaceAll('"', "&quot;")}` : "";
-  return start.slice(0, tag.from) + `<html${others} data-theme="${attrs["data-theme"]}" style="${attrs.style}${kept}">` + start.slice(tag.to);
+  return start.slice(0, tag.from) + `<html${others} data-theme="${attrs["data-theme"]}"${painted} style="${attrs.style}${kept}">` + start.slice(tag.to);
 }
 
 const shellLang = (start: string): string => {
@@ -1272,13 +1277,16 @@ export function prepareShell(source: string, dev: boolean, names: AssetNames = {
     `[ \\t]*<script\\b[^>]*src="${escapeRe(assets)}${clientSrc}"[^>]*></script>\\r?\\n?`,
   );
   const islandsSrc = names["islands-client.js"] ?? "islands-client.js";
-  const zeroJsTail = (islands: boolean) =>
-    end
-      .replace(PROPS_SLOT, dev ? DEV_INLINE_CLIENT : "")
-      .replace(
-        clientScriptRe,
-        islands ? `<script${NONCE_SLOT} type="module" src="${assets}${islandsSrc}"></script>` : "",
-      );
+  const clientInStart = start.match(clientScriptRe)?.[0];
+  const zeroJsTail = (islands: boolean) => {
+    const entry = islands ? `<script${NONCE_SLOT} type="module" src="${assets}${islandsSrc}"></script>` : "";
+    const inline = dev ? DEV_INLINE_CLIENT : "";
+    if (!clientInStart) return end.replace(PROPS_SLOT, inline).replace(clientScriptRe, entry);
+    // nothing to take the place of here: the islands' entry goes where the
+    // props of a hydrated page would, or before the body closes
+    const slot = end.includes(PROPS_SLOT) ? PROPS_SLOT : "</body>";
+    return end.replace(slot, inline + entry + (slot === PROPS_SLOT ? "" : slot));
+  };
   return {
     start,
     scripts: shell.includes(NONCE_SLOT),
@@ -1287,6 +1295,7 @@ export function prepareShell(source: string, dev: boolean, names: AssetNames = {
     headNoTitle: splitAtHead(start.replace(/<title>.*?<\/title>/s, "")),
     endProps: splitAtProps(end),
     zeroJsEnd: { plain: zeroJsTail(false), islands: zeroJsTail(true) },
+    ...(clientInStart ? { clientInStart } : {}),
     // the shell's own language rides with its title: the document a page
     // with a lang of its own was rendered into no longer says what it was
     stateTail: `;window.__BORGO_TITLE__=${scriptJson(title)}${shellLang(start)}${dev ? ";window.__BORGO_DEV__=1" : ""}</script>`,
@@ -1368,6 +1377,11 @@ export type RenderPageOptions = {
   // the theme the visitor's cookie asks for, in an app with theme.ts: on
   // <html> from the first byte, and what useTheme reads on the server
   theme?: (req: Request) => Theme | null;
+  // the value of each axis of theme.ts, beside the theme on <html>; absent without any
+  axes?: (req: Request) => Record<string, string>;
+  // the text of the script that resolves the app's own themes (themeScript),
+  // in every document's head under the render's nonce; absent without any
+  themeScript?: string;
   // the page's card, named in its head
   cardHead?: (req: Request, route: Route, head: Head, props: Record<string, unknown>, language: I18nPayload | null, params: RouteParamValues) => Head;
   // in an app with sites.ts: the site the request is for, and the shell of
@@ -1482,8 +1496,9 @@ export async function renderPage(
   // is after every suspense boundary has resolved
   const islands = { rendered: false };
   const theme = options.theme?.(req) ?? null;
+  const axes = options.axes?.(req);
   const tree = withCsrf(
-    withTheme(withSite(withI18n(withIslandWatch(compose(route, props), () => (islands.rendered = true)), language), site), theme),
+    withTheme(withSite(withI18n(withIslandWatch(compose(route, props), () => (islands.rendered = true)), language), site), theme, axes),
     csrfToken,
     () => (csrf.used = true),
   );
@@ -1498,7 +1513,9 @@ export async function renderPage(
   // text must never become a nonce
   const nonceAttr = nonce ? ` nonce="${nonce}"` : "";
   const fill = shell.scripts ? (part: string) => part.replaceAll(NONCE_SLOT, nonceAttr) : (part: string) => part;
-  let start = fill(shell.start);
+  const noClient = route.module.hydrate === false ? shell.clientInStart : undefined;
+  const opening = noClient ? (part: string) => fill(part.replace(noClient, "")) : fill;
+  let start = opening(shell.start);
   // a page that ships no javascript is asked for none
   const preloads = route.module.hydrate === false ? [] : (options.modulePreloads?.(route) ?? []);
   let injected = redactText(headHtml(head));
@@ -1509,12 +1526,13 @@ export async function renderPage(
   // the vitals script, borgo's own as well, on every page - one that ships no
   // javascript of its own too: what a visitor waits for is measured where
   // nothing hydrates as much as where something does
+  if (options.themeScript) injected += `<script${nonceAttr}>${options.themeScript}</script>`;
   if (options.vitals) injected += vitalsTag(options.vitals, nonceAttr);
   if (injected) {
     const [before, after] = head.title ? shell.headNoTitle : shell.head;
     // an icon or a manifest the head names is the document's: index.html's own steps aside
     const shown = shownRels(head);
-    start = fill(withoutShellLinks(before, shown)) + injected + fill(after);
+    start = opening(withoutShellLinks(before, shown)) + injected + opening(after);
   }
   // a page in a language of its own says so on <html>, in place of the
   // shell's: one attribute, whatever the shell wrote there
@@ -1522,7 +1540,7 @@ export async function renderPage(
   if (lang) {
     start = withHtmlLang(start, lang);
   }
-  if (theme) start = withHtmlTheme(start, theme);
+  if (theme) start = withHtmlTheme(start, theme, axes);
 
   // what renders in the browser is told the language too: the islands of a
   // page without a bundle, and the page that hydrates. Written once the body
@@ -2097,6 +2115,22 @@ export function stopTree(proc: { pid: number; kill: () => void }): void {
   proc.kill();
 }
 
+// A signal's default action ends the process with none of its "exit" handlers
+// run, which is where a build takes back what it left halfway. Until the
+// returned function is called, one nobody else listens to is an exit instead
+export function exitOnSignals(): () => void {
+  const added = (["SIGINT", "SIGTERM", "SIGHUP"] as const)
+    .filter((signal) => process.listenerCount(signal) === 0)
+    .map((signal) => {
+      const end = () => process.exit({ SIGINT: 130, SIGTERM: 143, SIGHUP: 129 }[signal]);
+      process.on(signal, end);
+      return () => void process.off(signal, end);
+    });
+  return () => added.forEach((remove) => remove());
+}
+
+let borgogenSaid = "";
+
 // `signal`: borgo dev's, for a generation a newer save made pointless. Aborted,
 // it stops and answers false without a word - nothing failed
 export async function runBorgogen({ fresh = false, signal }: { fresh?: boolean; signal?: AbortSignal } = {}): Promise<boolean> {
@@ -2119,11 +2153,13 @@ export async function runBorgogen({ fresh = false, signal }: { fresh?: boolean; 
   const proc = Bun.spawn(["go", "tool", "borgogen"], { stdout: "ignore", stderr: "pipe" });
   const stop = () => stopTree(proc);
   signal?.addEventListener("abort", stop, { once: true });
+  // read as it is written: a pipe nobody empties holds the tool at its last line
+  const said = new Response(proc.stderr).text();
   const code = await proc.exited;
   signal?.removeEventListener("abort", stop);
   if (signal?.aborted) return false;
+  const stderr = await said;
   if (code !== 0) {
-    const stderr = await new Response(proc.stderr).text();
     console.error(stderr.trimEnd());
     // the go.mod hint only when the failure IS the missing tool: printed on
     // a plain syntax error it sent the reader to go.mod for a bug in their
@@ -2134,5 +2170,9 @@ export async function runBorgogen({ fresh = false, signal }: { fresh?: boolean; 
     );
     return false;
   }
+  // its warnings, and not again at every save of dev while they stay the same
+  const warnings = stderr.split("\n").filter((line) => line.startsWith("borgogen: ")).join("\n");
+  if (warnings && warnings !== borgogenSaid) console.error(warnings);
+  borgogenSaid = warnings;
   return true;
 }

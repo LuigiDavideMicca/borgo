@@ -279,6 +279,14 @@ func (q *Queue) Start(ctx context.Context) error {
 		return err
 	}
 	q.sq = sq
+	// set to nothing by the app: a ticker of nothing has no other way to say it
+	// than a panic in a goroutine of its own
+	if q.Poll <= 0 {
+		q.Poll = time.Second
+	}
+	if q.Logf == nil {
+		q.Logf = func(string, ...any) {}
+	}
 	schema := "jobs.Schema"
 	if q.Backend == SQLite {
 		schema = "jobs.SchemaSQLite"
@@ -383,9 +391,21 @@ func (q *Queue) serve(ctx context.Context) {
 }
 
 // claimDue takes, for each kind with a worker free, as many due jobs as it
-// has workers free; a quiet table costs one query per look
+// has workers free; a quiet table costs one query per look, and a queue with
+// every worker busy none
 func (q *Queue) claimDue(ctx context.Context) {
-	rows, err := q.db.QueryContext(ctx, q.sq.due)
+	q.mu.Lock()
+	idle := make([]any, 0, len(q.kinds))
+	for name, w := range q.kinds {
+		if w.busy < w.Concurrency {
+			idle = append(idle, name)
+		}
+	}
+	q.mu.Unlock()
+	if len(idle) == 0 {
+		return
+	}
+	rows, err := q.db.QueryContext(ctx, q.sq.due(len(idle)), idle...)
 	if err != nil {
 		if ctx.Err() == nil {
 			q.Logf("borgo jobs: what is due: %v", err)
@@ -480,7 +500,10 @@ func (q *Queue) do(ctx context.Context, cancel context.CancelFunc, w *worker, j 
 	stopped := q.runs.Err() != nil
 	q.mu.Lock()
 	w.busy--
-	delete(q.running, j.ID)
+	// unless the job was taken back from this run and is another's by now
+	if r := q.running[j.ID]; r != nil && r.claim == claim {
+		delete(q.running, j.ID)
+	}
 	q.mu.Unlock()
 	switch {
 	case stopped && err != nil:
@@ -514,13 +537,31 @@ func safely(ctx context.Context, run func(context.Context, Job) error, j Job) (e
 	return run(ctx, j)
 }
 
+// how long after a write that failed it is tried again: a database that
+// restarts is back in seconds
+var writeAgain = []time.Duration{250 * time.Millisecond, 3 * time.Second}
+
 // the end of a run is written even once the shutdown has begun: on a
-// context of its own, short
+// context of its own, short. A write that fails is tried again, or a job that
+// is done would be held until its time runs out, and run again: each of these
+// names the claim, so one that was written after all changes nothing twice
 func (q *Queue) write(query string, args ...any) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if _, err := q.db.ExecContext(ctx, query, args...); err != nil {
-		q.Logf("borgo jobs: %v", err)
+	for try := 0; ; try++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_, err := q.db.ExecContext(ctx, query, args...)
+		cancel()
+		if err == nil {
+			return
+		}
+		// not past the grace of a shutdown
+		if try >= len(writeAgain) || q.runs.Err() != nil {
+			q.Logf("borgo jobs: %v", err)
+			return
+		}
+		select {
+		case <-time.After(writeAgain[try]):
+		case <-q.runs.Done():
+		}
 	}
 }
 

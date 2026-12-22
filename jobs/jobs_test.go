@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -371,4 +372,67 @@ func TestScrubWritesTextPostgresTakes(t *testing.T) {
 	if got := Scrub("bad body: " + string([]byte{0xff}) + "x"); got != "bad body: "+string(utf8.RuneError)+"x" {
 		t.Errorf("an invalid byte: %q", got)
 	}
+}
+
+// a Poll of nothing panicked in the loop's own goroutine, after Start had
+// said all was well, and a nil Logf at the first thing to say
+func TestAQueueWithNoPollAndNoLogfStarts(t *testing.T) {
+	q := New(fakeDB(t, nil, 0))
+	q.Poll, q.Logf = 0, nil
+	q.Register(Kind{Name: "mail", Run: noop})
+	if err := q.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	q.Stop(context.Background())
+}
+
+// a database that restarts as a run ends: its end is written once it is back,
+// or the job, done, is held until its time runs out and run again
+func TestTheEndOfARunIsWrittenOnceTheDatabaseIsBack(t *testing.T) {
+	defer func(d []time.Duration) { writeAgain = d }(writeAgain)
+	writeAgain = []time.Duration{time.Millisecond, time.Millisecond}
+	d := &flakyDriver{fail: 2}
+	db := sql.OpenDB(d)
+	defer db.Close()
+	q := New(db)
+	var said atomic.Int32
+	q.Logf = func(string, ...any) { said.Add(1) }
+	q.runs, q.cancelRuns = context.WithCancel(context.Background())
+	q.sq, _ = q.queries()
+	q.finish(1, "c")
+	if d.execs != 3 || said.Load() != 0 {
+		t.Errorf("written at try %d, %d lines logged", d.execs, said.Load())
+	}
+	// a database that stays away is given up on, and said
+	d.execs, d.fail = 0, 99
+	q.finish(1, "c")
+	if d.execs != 3 || said.Load() != 1 {
+		t.Errorf("tried %d times, %d lines logged", d.execs, said.Load())
+	}
+	// and a shutdown past its grace does not wait
+	d.execs, writeAgain = 0, []time.Duration{time.Hour}
+	q.cancelRuns()
+	q.finish(1, "c")
+	if d.execs != 1 {
+		t.Errorf("tried %d times after the grace", d.execs)
+	}
+}
+
+type flakyDriver struct{ fail, execs int }
+
+func (d *flakyDriver) Connect(context.Context) (driver.Conn, error) { return flakyConn{d}, nil }
+func (d *flakyDriver) Driver() driver.Driver                        { return nil }
+
+type flakyConn struct{ d *flakyDriver }
+
+func (c flakyConn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("unused") }
+func (c flakyConn) Close() error                        { return nil }
+func (c flakyConn) Begin() (driver.Tx, error)           { return fakeTx{}, nil }
+func (c flakyConn) ExecContext(context.Context, string, []driver.NamedValue) (driver.Result, error) {
+	c.d.execs++
+	if c.d.execs <= c.d.fail {
+		return nil, errors.New("the database is restarting")
+	}
+	return driver.RowsAffected(1), nil
 }

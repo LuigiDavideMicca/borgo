@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -60,12 +61,23 @@ type wsRelay struct {
 	counting bool
 	// who each socket is, for Disconnect
 	members map[*wsConn]wsMember
+	// the topics whose window is running: ws_coalesce.go
+	windows map[string]*wsWindow
 }
 
 // wsJudged counts the Disconnect calls, so a handshake that was checked
 // before one and joins after it is not let in on an answer that call was
 // made to revoke. Written with the relay's mu held, read anywhere
 var wsJudged atomic.Uint64
+
+func signalled(done <-chan struct{}) bool {
+	select {
+	case <-done:
+		return true
+	default:
+		return false
+	}
+}
 
 // the reason on a close the client is meant to redial
 const wsDialAgain = "disconnected by the server: dial again"
@@ -86,39 +98,101 @@ func newWSRelay(opts wsRelayOptions) *wsRelay {
 	}
 }
 
-// wsEnvelope is an event as bun's JSON.stringify wrote it: these three names
-// in this order, and no "data" when a browser sent none. The event is JSON
-// text, not a string: a browser's event name travels as it was written, lone
-// surrogate escapes included, which a go string would turn into U+FFFD
-type wsEnvelope struct {
-	Topic string          `json:"topic"`
-	Event json.RawMessage `json:"event"`
-	Data  json.RawMessage `json:"data,omitempty"`
-}
-
 // jsonText is a string as JSON.stringify writes it
 func jsonText(s string) json.RawMessage {
 	return json.RawMessage(jsQuote(s))
 }
 
-// wsEventJSON encodes an event once for every subscriber it goes to, without
-// the html escaping encoding/json adds and JSON.stringify never did
-func wsEventJSON(topic string, event, data json.RawMessage) ([]byte, error) {
-	var b bytes.Buffer
-	enc := json.NewEncoder(&b)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(wsEnvelope{Topic: topic, Event: event, Data: data}); err != nil {
-		return nil, err
-	}
-	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
+// An event is what bun's JSON.stringify wrote: "topic", "event" and "data" in
+// this order, and no "data" when a browser sent none. The event is JSON text,
+// not a string: a browser's event name travels as it was written, lone
+// surrogate escapes included, which a go string would turn into U+FFFD.
+//
+// wsEventWriter writes an event once for every subscriber it goes to, in the
+// buffer the socket's frame is then cut from: the envelope was a second pass
+// over the data and the frame a copy of both. The first bytes are kept for
+// the longest header a frame can have
+type wsEventWriter struct{ bytes.Buffer }
+
+const wsHeadRoom = 10
+
+// begin writes the envelope up to its data. size is what the data is
+// expected to take
+func (b *wsEventWriter) begin(topic string, event json.RawMessage, size int) {
+	b.Grow(wsHeadRoom + len(`{"topic":"","event":,"data":}`) + len(topic) + len(event) + size + 1)
+	b.Write(make([]byte, wsHeadRoom))
+	b.WriteString(`{"topic":`)
+	b.topic(topic)
+	b.WriteString(`,"event":`)
+	b.Write(event)
 }
 
-func wsEventFrame(topic string, event, data json.RawMessage) ([]byte, error) {
-	body, err := wsEventJSON(topic, event, data)
+// topic is the topic as encoding/json writes it with no html escaping; most
+// are letters and digits, which it writes as they are
+func (b *wsEventWriter) topic(topic string) {
+	for i := 0; i < len(topic); i++ {
+		if c := topic[i]; c < 0x20 || c > 0x7e || c == '"' || c == '\\' {
+			b.value(topic)
+			return
+		}
+	}
+	b.WriteByte('"')
+	b.WriteString(topic)
+	b.WriteByte('"')
+}
+
+// value writes v without the html escaping encoding/json adds and
+// JSON.stringify never did
+func (b *wsEventWriter) value(v any) error {
+	enc := json.NewEncoder(&b.Buffer)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return err
+	}
+	// the newline Encode ends with
+	b.Truncate(b.Len() - 1)
+	return nil
+}
+
+// body is the message written so far, without the room for a header
+func (b *wsEventWriter) body() []byte { return b.Bytes()[wsHeadRoom:] }
+
+// frame is the whole message as one text frame, in place
+func (b *wsEventWriter) frame() []byte {
+	head := wsFrameHead(wsOpText, len(b.body()))
+	start := wsHeadRoom - len(head)
+	copy(b.Bytes()[start:], head)
+	return b.Bytes()[start:]
+}
+
+// wsEvent is an event from its parts, the data any json and none when nil
+func wsEvent(topic string, event, data json.RawMessage) (*wsEventWriter, error) {
+	b := &wsEventWriter{}
+	b.begin(topic, event, len(data))
+	if len(data) > 0 {
+		b.WriteString(`,"data":`)
+		if err := json.Compact(&b.Buffer, data); err != nil {
+			return nil, err
+		}
+	}
+	b.WriteByte('}')
+	return b, nil
+}
+
+func wsEventJSON(topic string, event, data json.RawMessage) ([]byte, error) {
+	b, err := wsEvent(topic, event, data)
 	if err != nil {
 		return nil, err
 	}
-	return wsFrame(wsOpText, body), nil
+	return b.body(), nil
+}
+
+func wsEventFrame(topic string, event, data json.RawMessage) ([]byte, error) {
+	b, err := wsEvent(topic, event, data)
+	if err != nil {
+		return nil, err
+	}
+	return b.frame(), nil
 }
 
 // ServeHTTP answers /ws in bun's order: the origin, then the topics, then the
@@ -206,10 +280,13 @@ func (h *wsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 	hctx, checksDone := context.WithCancel(r.Context())
 	defer checksDone()
-	if sig := shutdownSignal(r); sig != nil {
+	// read once: a server that has begun to stop forgets its latch, and asked
+	// again it would hand this socket a new one that nothing trips
+	stopping := shutdownSignal(r)
+	if stopping != nil {
 		go func() {
 			select {
-			case <-sig:
+			case <-stopping:
 				checksDone()
 			case <-hctx.Done():
 			}
@@ -218,12 +295,20 @@ func (h *wsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	policy := h.policy()
 	for _, topic := range topics {
 		if why := policy.subscribeRefusal(r.WithContext(hctx), topic); why != "" {
-			wsRefusals.say(r, why)
+			code := wsCloseOriginRefused
+			if signalled(stopping) {
+				// the check was let go, or its store closed under it, by this
+				// process ending: no verdict on the topic. 4403 is final to a
+				// browser, and the next process is a second away
+				code, why = wsCloseGoingAway, wsShuttingDown
+			} else {
+				wsRefusals.say(r, why)
+			}
 			c := h.upgrade(w, r)
 			if c == nil {
 				return
 			}
-			c.close(wsCloseOriginRefused, why)
+			c.close(code, why)
 			c.serve(nil, nil)
 			return
 		}
@@ -243,6 +328,7 @@ func (h *wsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
 	r = r.WithContext(ctx)
 	c.onEnd = cancel
+	c.batches = wsTakesBatches(r.URL.RawQuery)
 	// joined before the socket is served: one that ends at once must still
 	// find itself there to leave. Unless a Disconnect ran since the handshake
 	// began: its checks may have read the side of a change that call was
@@ -257,10 +343,10 @@ func (h *wsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// it may only read is a bug in the page, and must not flood the log
 	var refusedOnce atomic.Bool
 	kept = true
-	c.serveAsync(shutdownSignal(r),
-		func(payload []byte) { h.fromClient(r, topics, &refusedOnce, payload) },
+	c.serveAsync(stopping,
+		func(payload []byte) { topics = h.fromClient(c, r, topics, &refusedOnce, payload) },
 		func() {
-			h.leave(c, topics)
+			h.leave(c)
 			wsSockets.release()
 			freeClient()
 		})
@@ -341,30 +427,67 @@ func (h *wsRelay) disconnect(match func(session json.RawMessage, topics []string
 			// out of the relay now, not when the peer answers the close: a
 			// peer that never answers used to hold its topics, and its place
 			// in Subscribers, for the whole grace of a close
-			h.leave(c, m.topics)
+			h.leave(c)
 			n++
 		}
 	}
 	return n
 }
 
-func (h *wsRelay) leave(c *wsConn, topics []string) {
+func (h *wsRelay) leave(c *wsConn) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	// already gone: Disconnect took it out before its close finished
-	if _, joined := h.members[c]; !joined {
+	m, joined := h.members[c]
+	if !joined {
 		return
 	}
 	delete(h.members, c)
-	for _, topic := range topics {
-		subs := h.topics[topic]
-		delete(subs, c)
-		if len(subs) == 0 {
-			delete(h.topics, topic)
-		}
-		h.changed[topic] = struct{}{}
+	for _, topic := range m.topics {
+		h.letGo(c, topic)
 	}
 	h.countSoon()
+}
+
+// letGo takes the socket off one topic; called with mu held
+func (h *wsRelay) letGo(c *wsConn, topic string) {
+	subs := h.topics[topic]
+	delete(subs, c)
+	if len(subs) == 0 {
+		delete(h.topics, topic)
+	}
+	h.changed[topic] = struct{}{}
+}
+
+// leaveTopic takes the socket off one of its topics and keeps it on the
+// others, which it returns: a page that shares one socket among its
+// subscriptions closed one of them. With none left the socket is closed. A
+// topic is only ever given up here; to hold another is a handshake's to ask
+func (h *wsRelay) leaveTopic(c *wsConn, topics []string, topic string) []string {
+	if !slices.Contains(topics, topic) {
+		return topics
+	}
+	// a new slice: Disconnect may be reading the old one
+	left := slices.DeleteFunc(slices.Clone(topics), func(held string) bool { return held == topic })
+	h.mu.Lock()
+	if m, joined := h.members[c]; joined {
+		m.topics = left
+		h.members[c] = m
+		h.letGo(c, topic)
+		h.countSoon()
+	}
+	h.mu.Unlock()
+	if len(left) == 0 {
+		c.close(wsCloseNormal, "no topics left")
+	}
+	return left
+}
+
+// holds is how many sockets hold the topic
+func (h *wsRelay) holds(topic string) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.topics[topic])
 }
 
 // countSoon arms the window, once; called with mu held
@@ -397,18 +520,29 @@ func (h *wsRelay) sendCounts() {
 // included - bun's server.publish did, and a page renders its own message
 // from the echo. A subscriber that has fallen behind is closed by its send,
 // never waited for.
-func (h *wsRelay) publish(topic string, event, data json.RawMessage) error {
-	frame, err := wsEventFrame(topic, event, data)
-	if err != nil {
-		return err
-	}
-	h.publishFrame(topic, frame)
-	return nil
-}
-
-func (h *wsRelay) publishFrame(topic string, frame []byte) {
+func (h *wsRelay) publish(topic, event string, message *wsEventWriter) {
+	// the app's function, asked before the lock
+	window := windowOf(topic, event)
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.sendOrHold(topic, message, window)
+}
+
+// publishFrom is publish for what the socket c published. Not once a
+// Disconnect has taken c out: CanPublish and the stamp may have answered
+// before the change that call was made for, and a socket leaves by its own
+// end only after its last message was handled
+func (h *wsRelay) publishFrom(c *wsConn, topic, event string, message *wsEventWriter) {
+	window := windowOf(topic, event)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, joined := h.members[c]; joined {
+		h.sendOrHold(topic, message, window)
+	}
+}
+
+// fanFrame is one frame shared by every subscriber; called with mu held
+func (h *wsRelay) fanFrame(topic string, frame []byte) {
 	for c := range h.topics[topic] {
 		c.send(frame)
 	}
@@ -417,8 +551,9 @@ func (h *wsRelay) publishFrame(topic string, frame []byte) {
 // fromClient relays what a browser publishes, on the topics its own socket
 // holds, as bun's relay did: "topic" and "event" both strings, "data" passed
 // on as it came, and anything else dropped in silence - a client sending
-// garbage learns nothing from an answer.
-func (h *wsRelay) fromClient(r *http.Request, topics []string, refusedOnce *atomic.Bool, payload []byte) {
+// garbage learns nothing from an answer. {"leave": topic} and neither of the
+// two gives a topic up. What it returns are the topics the socket still holds.
+func (h *wsRelay) fromClient(c *wsConn, r *http.Request, topics []string, refusedOnce *atomic.Bool, payload []byte) []string {
 	// a text message is utf-8 already; a binary one was read by bun as a
 	// string, with each broken sequence replaced. Relayed as it came, it would
 	// reach every subscriber inside a text frame that is not utf-8, and each
@@ -430,21 +565,26 @@ func (h *wsRelay) fromClient(r *http.Request, topics []string, refusedOnce *atom
 	// which JSON.parse does not
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(payload, &fields) != nil {
-		return
+		return topics
 	}
 	topicJSON := fields["topic"]
+	if topicJSON == nil && fields["event"] == nil {
+		if topic, ok := jsonString(fields["leave"]); ok {
+			return h.leaveTopic(c, topics, topic)
+		}
+	}
 	topic, ok := jsonString(topicJSON)
 	// half of a surrogate pair decodes to U+FFFD here and stays itself in
 	// JSON.parse, so a topic spelled with one could match a held "�"
 	// that bun would never have matched: no held topic contains one
 	if !ok || loneSurrogate(topicJSON) || !slices.Contains(topics, topic) {
-		return
+		return topics
 	}
 	event, ok := jsonString(fields["event"])
 	// "__count" is the relay's own: a browser sending one would set every
 	// other subscriber's count. bun relayed it; this does not
 	if !ok || event == wsCountEvent {
-		return
+		return topics
 	}
 	// the topic passed CanSubscribe at the handshake; CanPublish, if any,
 	// decides again for this message. Dropped, socket kept
@@ -452,14 +592,21 @@ func (h *wsRelay) fromClient(r *http.Request, topics []string, refusedOnce *atom
 		if refusedOnce.CompareAndSwap(false, true) {
 			log.Printf("borgo: /ws publish to %s refused by borgo.CanPublish (said once for this socket)", jsQuote(topic))
 		}
-		return
+		return topics
 	}
 	// and what it says is the stamp's, when there is one
-	data, ok := stamped(r, topic, event, fields["event"], fields["data"], refusedOnce)
-	if !ok {
-		return
+	message, ok := stamped(r, topic, event, fields["event"], fields["data"], refusedOnce)
+	if ok {
+		h.publishFrom(c, topic, event, message)
 	}
-	h.publish(topic, fields["event"], data)
+	return topics
+}
+
+// wsTakesBatches is whether the client said on the handshake that it reads a
+// frame holding several events: batch=1, which a server of a release before
+// ignores
+func wsTakesBatches(rawQuery string) bool {
+	return slices.Contains(strings.Split(rawQuery, "&"), "batch=1")
 }
 
 // jsonString is a JSON string value, and not anything else that would decode
@@ -571,18 +718,51 @@ func wsDecodeUTF8(b []byte) []byte {
 // client may send, which could not fit a subscriber's queue with anything
 // else in it.
 func (h *wsRelay) publishEvent(topic, event string, data any) error {
-	_, body, err := h.encodeEvent(topic, event, data)
+	_, message, err := h.encodeEvent(topic, event, data)
 	if err != nil {
 		return err
 	}
-	h.publishFrame(topic, wsFrame(wsOpText, body))
+	h.publish(topic, event, message)
 	return nil
+}
+
+// encodeForEach is encodeEvent for one event on many topics: every topic is
+// judged before any is told, and the size with the longest of them
+func (h *wsRelay) encodeForEach(topics []string, event string, data any) (json.RawMessage, error) {
+	longest := topics[0]
+	for _, topic := range topics {
+		if why := wsPublishTopicRefusal(topic); why != "" {
+			return nil, fmt.Errorf("borgo.PushEach: %s", why)
+		}
+		if len(topic) > len(longest) {
+			longest = topic
+		}
+	}
+	raw, _, err := h.encodeEvent(longest, event, data)
+	return raw, err
+}
+
+// publishEach is the event as encodeForEach wrote it, on every topic somebody
+// holds: only the envelope is written for each
+func (h *wsRelay) publishEach(topics []string, event string, raw json.RawMessage) {
+	eventJSON := jsonText(event)
+	for _, topic := range topics {
+		if h.holds(topic) == 0 {
+			continue
+		}
+		b := &wsEventWriter{}
+		b.begin(topic, eventJSON, len(raw))
+		b.WriteString(`,"data":`)
+		b.Write(raw)
+		b.WriteByte('}')
+		h.publish(topic, event, b)
+	}
 }
 
 // encodeEvent is every refusal of publishEvent without the delivery: the
 // data as json, which is what a FanOut is handed, and the message a socket
-// would be sent
-func (h *wsRelay) encodeEvent(topic, event string, data any) (raw json.RawMessage, body []byte, err error) {
+// would be sent, which it lies in
+func (h *wsRelay) encodeEvent(topic, event string, data any) (raw json.RawMessage, message *wsEventWriter, err error) {
 	if why := wsPublishTopicRefusal(topic); why != "" {
 		return nil, nil, fmt.Errorf("borgo.Push: %s", why)
 	}
@@ -591,26 +771,47 @@ func (h *wsRelay) encodeEvent(topic, event string, data any) (raw json.RawMessag
 	if event == wsCountEvent {
 		return nil, nil, fmt.Errorf("borgo.Push: %s is the relay's own event, sent when a topic's subscribers change", wsCountEvent)
 	}
-	var b bytes.Buffer
-	enc := json.NewEncoder(&b)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(data); err != nil {
+	given, isJSON := data.(json.RawMessage)
+	isJSON = isJSON && given != nil
+	size := 256
+	if isJSON {
+		size = len(given)
+	}
+	b := &wsEventWriter{}
+	b.begin(topic, jsonText(event), size)
+	b.WriteString(`,"data":`)
+	start := b.Len()
+	if isJSON {
+		// what a bus brought: checked and copied in one pass
+		err = json.Compact(&b.Buffer, given)
+	} else {
+		err = b.value(data)
+	}
+	if err != nil {
 		return nil, nil, fmt.Errorf("borgo.Push: the data for %s/%s does not encode as json: %w", topic, event, err)
 	}
-	raw = bytes.TrimSuffix(b.Bytes(), []byte("\n"))
-	body, err = wsEventJSON(topic, jsonText(event), raw)
-	if err != nil {
-		return nil, nil, fmt.Errorf("borgo.Push: %w", err)
+	end := b.Len()
+	b.WriteByte('}')
+	// full, so that a bus appending to it writes in memory of its own
+	raw = b.Bytes()[start:end:end]
+	// what the encoder writes is utf-8, except what it was handed as json
+	// already - a RawMessage, a MarshalJSON of the app's: a text frame that is
+	// not closes every browser it reaches, and each redials into the next
+	if !utf8.Valid(raw) {
+		return nil, nil, fmt.Errorf("borgo.Push: the data for %s/%s is not utf-8: every browser it reached would close its socket", topic, event)
 	}
-	if len(body) > wsMaxMessage {
-		return nil, nil, fmt.Errorf("borgo.Push: the event %s/%s is %d bytes, over the %d a websocket message may be here - push an id and let the page fetch the rest", topic, event, len(body), wsMaxMessage)
+	if n := len(b.body()); n > wsMaxMessage {
+		return nil, nil, fmt.Errorf("borgo.Push: the event %s/%s is %d bytes, over the %d a websocket message may be here - push an id and let the page fetch the rest", topic, event, n, wsMaxMessage)
 	}
-	return raw, body, nil
+	return raw, b, nil
 }
 
 func wsPublishTopicRefusal(topic string) string {
 	if topic == revalidateTopic {
 		return revalidateTopic + " is not a topic: the page cache lives in the go front, where borgo.Revalidate is a local call"
+	}
+	if !utf8.ValidString(topic) {
+		return fmt.Sprintf("topic %s is not utf-8, and a handshake naming it is refused", jsQuote(topic))
 	}
 	if why := wsTopicSeparatorRefusal(topic); why != "" {
 		return why

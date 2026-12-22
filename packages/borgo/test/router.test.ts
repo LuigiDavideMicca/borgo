@@ -128,6 +128,8 @@ describe("safeHeadAttrs: the filter both halves render through", () => {
       ["content", "hello"],
     ]);
     // values are stringified, never handed on as-is
+    expect(safeHeadAttrs({ name: "author", content: undefined })).toEqual([["name", "author"]]);
+    expect(safeHeadAttrs({ content: null, name: "" })).toEqual([["name", ""]]);
     expect(safeHeadAttrs({ content: 42 })).toEqual([["content", "42"]]);
     // the og:/twitter: family, and data-/aria- names, are all legal tokens
     expect(safeHeadAttrs({ property: "og:title", "data-x": "1", "aria-label": "a" })).toEqual([
@@ -171,7 +173,7 @@ describe("safeHeadAttrs: the filter both halves render through", () => {
   // applyHead is inside mount()'s closure and cannot be imported; this is the
   // wiring assertion that it goes through the filter rather than Object.entries
   test("the browser runtime applies a head through it, not through Object.entries", () => {
-    const src = readFileSync(join(import.meta.dir, "../src/runtime.ts"), "utf8");
+    const src = readFileSync(join(import.meta.dir, "../src/mount.ts"), "utf8");
     const applyHead = src.slice(src.indexOf("function applyHead"), src.indexOf("const propsTtl"));
     expect(applyHead).toContain("safeHeadAttrs(meta)");
     expect(applyHead).not.toContain("Object.entries(meta)");

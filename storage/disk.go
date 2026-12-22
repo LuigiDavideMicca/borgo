@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"net/http"
 	"os"
 	"path"
@@ -276,8 +277,9 @@ func copyBounded(ctx context.Context, w io.Writer, r io.Reader, size, max int64)
 		limit = max
 	}
 	src := io.Reader(ctxReader{ctx, r})
-	if limit >= 0 {
-		// one past it, so "exactly the limit" and "more" are told apart
+	if limit >= 0 && limit < math.MaxInt64 {
+		// one past it, so "exactly the limit" and "more" are told apart. The
+		// largest limit there is has nothing past it, and bounds nothing
 		src = io.LimitReader(src, limit+1)
 	}
 	n, err := io.Copy(w, src)

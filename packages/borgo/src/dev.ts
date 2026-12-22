@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, watch, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, watch, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { Subprocess } from "bun";
 import { c, g } from "./colors";
@@ -325,6 +325,50 @@ export function rebuildSides(file: string, contentDirs: readonly string[] = []):
   return file === "env.ts" ? [side, "api"] : [side];
 }
 
+// A folder renamed, moved away or sent to the recycle bin is one event, and it
+// names the folder: nothing says which files went with it, and a folder's name
+// asks for no rebuild. So the folders holding files the build reads are kept,
+// each with the sides those files ask for: a folder that is gone answers from
+// here, one that is there is read
+export function createDirectoryIndex(root: string, sides: (file: string) => readonly string[]) {
+  const known = new Map<string, Set<string>>();
+  const saw = (file: string, asked: readonly string[]) => {
+    if (!asked.length) return;
+    for (let at = file.lastIndexOf("/"); at > 0; at = file.lastIndexOf("/", at - 1)) {
+      const dir = file.slice(0, at);
+      let held = known.get(dir);
+      if (!held) known.set(dir, (held = new Set()));
+      for (const side of asked) held.add(side);
+    }
+  };
+  // a link is not followed: it may lead back up, and the watcher follows none
+  const walk = (dir: string, enter: (dir: string) => boolean) => {
+    let entries;
+    try {
+      entries = readdirSync(`${root}/${dir}`, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const path = dir ? `${dir}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        if (enter(path)) walk(path, enter);
+      } else if (entry.isFile()) saw(path, sides(path));
+    }
+  };
+  return {
+    saw,
+    scan: (from = "", enter: (dir: string) => boolean = () => true) => walk(from, enter),
+    // what an event naming `dir` asks for, when it names a folder
+    sidesOf(dir: string, enter: (dir: string) => boolean = () => true): string[] {
+      const before = known.get(dir);
+      for (const name of [...known.keys()]) if (name === dir || name.startsWith(`${dir}/`)) known.delete(name);
+      walk(dir, enter);
+      return [...(known.get(dir) ?? before ?? [])];
+    },
+  };
+}
+
 // One dev session per directory. Two share public/assets and rename each
 // other's chunks mid-build; the loser reports ENOENT on a file that existed
 // a millisecond earlier, which reads as a bundler bug and is not one (found
@@ -591,7 +635,7 @@ export async function dev() {
       console.error(`  ${c.red(g.err)} code generation failed (api types or the go env package) - the api restarts, but generated code is stale until the next good save`);
     }
     const build = Bun.spawn(["go", "build", "-o", goNext, "."], {
-      env: goBuildEnv(),
+      env: goBuildEnv(process.env, { symbols: true }),
       stdout: "inherit",
       stderr: "inherit",
     });
@@ -776,7 +820,19 @@ export async function dev() {
 
   // the render service prints "ready": it is started only once the go front
   // it stands behind is running
-  if (await startGo()) await startFront();
+  const start = async () => {
+    // the go front reads the settings of images.ts at boot, and the build that
+    // writes them runs in the render service, started after it: on a fresh clone
+    // there were none, and an app calling ServeImagesFrom was refused its boot
+    if (existsSync("images.ts")) {
+      try {
+        await (await import("./build")).writeRuntimeImages();
+      } catch {
+        // the build of the pages says what is wrong with images.ts
+      }
+    }
+    if (await startGo()) await startFront();
+  };
 
   let busy = 0;
 
@@ -821,9 +877,18 @@ export async function dev() {
     },
   };
 
+  // the first build takes tens of seconds on a fresh clone, and the watcher
+  // is there from its beginning: a page saved meanwhile is rebuilt after it,
+  // where a watcher started once the app was ready never heard of it
+  busy++;
+  const started = start().finally(() => setTimeout(() => busy--, 1_000));
+  // awaited below, and by every rebuild: until then a failure is not unhandled
+  started.catch(() => {});
+
   const enqueue = createRebuildQueue(async (side, files, signal) => {
     busy++;
     try {
+      await started;
       await rebuild[side](files, signal);
     } finally {
       setTimeout(() => busy--, 1_000);
@@ -873,7 +938,10 @@ export async function dev() {
     }
   };
   await readContentDirs();
-  const watcher = watch(".", { recursive: true }, (_, file) => {
+  const entered = (dir: string) => !watchIgnores(dir, gitignored);
+  const directories = createDirectoryIndex(".", (file) => (watchIgnores(file, gitignored) ? [] : rebuildSides(file, contentDirs)));
+  directories.scan("", entered);
+  const watcher = watch(".", { recursive: true }, (event, file) => {
     if (file === ".gitignore") gitignored = readGitignore();
     if (file === "content.ts") void readContentDirs();
     if (file && watchIgnores(file, gitignored)) return;
@@ -884,7 +952,12 @@ export async function dev() {
     }
     const normalized = file.replaceAll("\\", "/");
     const sides = rebuildSides(normalized, contentDirs);
-    if (sides.length === 0) return;
+    // a folder's name asks for nothing by itself; "change" is only something in it
+    if (sides.length === 0) {
+      if (event === "rename") for (const side of directories.sidesOf(normalized, entered)) schedule(normalized, side);
+      return;
+    }
+    directories.saw(normalized, sides);
     if (sides[0] !== "css" && dedup.isUnchanged(file)) return;
     for (const side of sides) schedule(normalized, side);
   });
@@ -895,4 +968,5 @@ export async function dev() {
     console.error(`  ${c.yellow("!")} the file watcher reported ${error instanceof Error ? error.message : String(error)} - a change it missed needs a save to be seen`);
   });
 
+  await started;
 }

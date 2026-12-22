@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -659,6 +660,122 @@ func TestASecondStopWaitsForTheFirst(t *testing.T) {
 			if !<-done {
 				t.Fatal("a Stop returned before the run it waited on had finished")
 			}
+		}
+	})
+}
+
+// a run deaf to its timeout loses its job to a second run in the same process;
+// the first one ending must not make the queue forget it holds the second
+func TestAJobTakenBackAndRunAgainIsStillHeld(t *testing.T) {
+	each(t, func(t *testing.T, b backend) {
+		db := withJobs(t, b)
+		var runs atomic.Int32
+		first, second := make(chan struct{}), make(chan struct{})
+		q := quick(db, b)
+		q.Register(jobs.Kind{Name: "deaf", Concurrency: 2, Attempts: 9, Timeout: 50 * time.Millisecond, Visibility: 300 * time.Millisecond, Run: func(context.Context, jobs.Job) error {
+			if runs.Add(1) == 1 {
+				<-first
+			} else {
+				<-second
+			}
+			return nil
+		}})
+		q.Enqueue(context.Background(), db, "deaf", "x", "")
+		if err := q.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "it is run again", func() bool { return runs.Load() == 2 })
+		// no third run while this is looked at
+		if _, err := db.Exec(`update borgo_jobs set locked_until = ` + b.ago(-time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		close(first)
+		time.Sleep(100 * time.Millisecond)
+		stop, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		q.Stop(stop)
+		if r := read(t, b, db, "deaf", "x"); r.state != "ready" {
+			t.Errorf("the second run's job was not given back: %+v", r)
+		}
+		close(second)
+	})
+}
+
+// looking for what is due reads an index and not the backlog: one kind's
+// thousands waiting for a worker cost the others nothing
+func BenchmarkAJobBesideABacklog(bm *testing.B) {
+	path := filepath.Join(bm.TempDir(), "b.db")
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)&_pragma=synchronous(OFF)")
+	if err != nil {
+		bm.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(jobs.SchemaSQLite); err != nil {
+		bm.Fatal(err)
+	}
+	if _, err := db.Exec(`with recursive n(i) as (select 1 union all select i + 1 from n where i < 50000)
+		insert into borgo_jobs (kind, key) select 'slow', 'k' || i from n`); err != nil {
+		bm.Fatal(err)
+	}
+	hold := make(chan struct{})
+	done := make(chan struct{}, 1)
+	q := quick(db, sqliteBackend)
+	q.Poll, q.Reap = time.Second, time.Minute
+	q.Register(jobs.Kind{Name: "slow", Timeout: time.Hour, Run: func(ctx context.Context, _ jobs.Job) error { <-hold; return nil }})
+	q.Register(jobs.Kind{Name: "mail", Run: func(context.Context, jobs.Job) error { done <- struct{}{}; return nil }})
+	if err := q.Start(context.Background()); err != nil {
+		bm.Fatal(err)
+	}
+	i := 0
+	for bm.Loop() {
+		i++
+		if _, err := q.Enqueue(context.Background(), db, "mail", fmt.Sprint(i), ""); err != nil {
+			bm.Fatal(err)
+		}
+		<-done
+	}
+	stop, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+	close(hold)
+	q.Stop(stop)
+}
+
+// a claim takes what there are workers for. On postgres, a table last analyzed
+// when it held one row and then given a backlog had the select inside the claim
+// run again for every row, each time past the ones it had locked itself: all of
+// the backlog was claimed, whatever the limit, and run at once
+func TestAClaimTakesNoMoreThanItsWorkers(t *testing.T) {
+	each(t, func(t *testing.T, b backend) {
+		db := withJobs(t, b)
+		ctx := context.Background()
+		q := quick(db, b)
+		hold := make(chan struct{})
+		var running atomic.Int32
+		q.Register(jobs.Kind{Name: "slow", Concurrency: 2, Timeout: time.Minute, Run: func(context.Context, jobs.Job) error {
+			running.Add(1)
+			<-hold
+			return nil
+		}})
+		for i := range 21 {
+			if _, err := q.Enqueue(ctx, db, "slow", fmt.Sprint(i), ""); err != nil {
+				t.Fatal(err)
+			}
+			if i == 0 {
+				if _, err := db.Exec(`analyze borgo_jobs`); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		start(t, q)
+		defer close(hold)
+		eventually(t, "two run", func() bool { return running.Load() >= 2 })
+		time.Sleep(200 * time.Millisecond)
+		var held int
+		if err := db.QueryRow(`select count(*) from borgo_jobs where state = 'running'`).Scan(&held); err != nil {
+			t.Fatal(err)
+		}
+		if held != 2 || running.Load() != 2 {
+			t.Errorf("%d jobs claimed and %d running with two workers", held, running.Load())
 		}
 	})
 }

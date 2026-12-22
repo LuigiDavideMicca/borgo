@@ -255,3 +255,36 @@ describe("pageStream: the whole body and the stream agree", () => {
     }
   });
 });
+
+// a module script waits for the document wherever it stands, so an app may
+// keep the client's in <head>: hydrated pages work, and the others must be
+// spared it there as they are at the end of the body
+describe("the client script in the shell's head", () => {
+  const IN_HEAD =
+    '<!doctype html><html><head><title>Shell</title><script type="module" src="/assets/client.js"></script></head>' +
+    '<body><div id="root"><!--app--></div><!--props--></body></html>';
+  const render = async (hydrate: boolean, tree: () => ReactNode, streamed: boolean) =>
+    decoded(await renderPage(request(), route(hydrate ? {} : { hydrate: false }), {}, 200, { ...options(tree, streamed), shell: prepareShell(IN_HEAD, false) }));
+  const plain = () => createElement("h1", null, "hi");
+  const island = () => createElement(Island, { name: "Toggle" } as never);
+
+  for (const streamed of [false, true]) {
+    test(`a page that ships no javascript ships none, ${streamed ? "streamed" : "in one body"}`, async () => {
+      expect(await render(false, plain, streamed)).not.toContain("<script");
+    });
+
+    test(`one with an island gets the islands' entry alone, ${streamed ? "streamed" : "in one body"}`, async () => {
+      const html = await render(false, island, streamed);
+      expect(html).not.toContain('src="/assets/client.js"');
+      expect(html.match(/src="\/assets\/islands-client\.js"/g)).toHaveLength(1);
+      expect(html.indexOf("islands-client.js")).toBeGreaterThan(html.indexOf('id="root"'));
+      expect(html).toEndWith("</body></html>");
+    });
+
+    test(`a hydrated page keeps it where it is, ${streamed ? "streamed" : "in one body"}`, async () => {
+      const html = await render(true, plain, streamed);
+      expect(html.match(/src="\/assets\/client\.js"/g)).toHaveLength(1);
+      expect(html.indexOf("/assets/client.js")).toBeLessThan(html.indexOf("</head>"));
+    });
+  }
+});

@@ -200,6 +200,8 @@ export async function buildSharedModules(
     // for the modules of the app among them: client.config.ts's plugins, and env.ts's shim
     plugins?: readonly BunPlugin[];
     envSwap?: { path: string; contents: string } | null;
+    // the files the last build that worked wrote: a refusal leaves those alone
+    previous?: readonly string[] | null;
   },
   format: (log: unknown) => string = String,
 ): Promise<SharedBuild> {
@@ -276,8 +278,10 @@ export async function buildSharedModules(
     throw: false,
   } as Parameters<typeof Bun.build>[0] & { metafile: boolean });
   const outputs = result.outputs.map((o) => ({ path: o.path, kind: o.kind, hash: o.hash, size: o.size }));
+  // a file the last build that worked wrote too, unchanged, is still served
+  const served = new Set(options.previous ?? []);
   const discard = () => {
-    for (const output of result.outputs) rmSync(output.path, { force: true });
+    for (const output of result.outputs) if (!served.has(basename(output.path))) rmSync(output.path, { force: true });
   };
   if (refused.length || guard?.refused.length) {
     discard();
@@ -417,9 +421,10 @@ export type ClientBuildOptions = {
 // server module added tomorrow is refused without being named here; a test
 // holds it to what those entry points actually reach
 export const BROWSER_MODULES = new Set([
-  "api", "asset-origin", "card", "client-config", "content", "csp", "csrf-mask", "env", "feeds", "fonts", "forms", "go-call", "href", "i18n", "images",
-  "images-config", "index", "internal", "isr", "llms", "messages", "page-middleware", "redirects", "refresh-runtime",
-  "robots", "router", "runtime", "sitemap", "sites", "theme", "view-transition",
+  "api", "asset-origin", "card", "client-config", "client-overlay", "content", "csp", "csrf-mask", "dev-client", "env", "feeds",
+  "fonts", "forms", "fragment", "go-call", "href", "i18n", "images", "images-config", "index", "internal", "islands-runtime",
+  "isr", "llms", "localize-head", "messages", "mount", "page-middleware", "page-state", "pwa-app", "redirects", "refresh-runtime",
+  "robots", "router", "runtime", "shared-socket", "sitemap", "sites", "theme", "translator", "view-transition",
 ]);
 
 const realPath = (path: string) => {

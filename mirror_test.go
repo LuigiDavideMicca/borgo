@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -897,5 +898,20 @@ func TestAPurgeOfAPathReachesItsCopyWithATrailingSlash(t *testing.T) {
 	}
 	if n := c.purge(purgeKindPrefix, "/blog/"); n != 1 {
 		t.Errorf("Revalidate(/blog/*) dropped %d", n)
+	}
+}
+
+// the visitor whose request filled the store is not kept waiting for the
+// disk: the last bytes are theirs before the copy is written
+func TestATeeHandsOverTheLastBytesBeforeItKeepsThem(t *testing.T) {
+	kept := ""
+	tee := &mirrorTee{ReadCloser: io.NopCloser(iotest.DataErrReader(strings.NewReader("whole"))), limit: 100, done: func(b []byte) { kept = string(b) }}
+	p := make([]byte, 16)
+	n, err := tee.Read(p)
+	if string(p[:n]) != "whole" || err != nil || kept != "" {
+		t.Errorf("read %q, %v, with %q already kept", p[:n], err, kept)
+	}
+	if n, err := tee.Read(p); n != 0 || err != io.EOF || kept != "whole" {
+		t.Errorf("then %d, %v, kept %q", n, err, kept)
 	}
 }

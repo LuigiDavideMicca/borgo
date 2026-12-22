@@ -1,6 +1,9 @@
 package migrate
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // statement is one statement of a migration: its text as written, to be
 // sent on its own, and its words in upper case with comments dropped and
@@ -31,7 +34,10 @@ const (
 // semicolon, two statements on a line, END, which sqlite reads as COMMIT.
 // And sqlite reads a statement only up to a NUL: COMMIT\x00; ran as COMMIT
 // while the word read was not one, so the text ends at the first NUL.
-func split(sql string) []statement {
+//
+// nested is postgres's reading of a comment, which holds comments of its own;
+// sqlite's ends at the first */.
+func split(sql string, nested bool) []statement {
 	if end := strings.IndexByte(sql, 0); end >= 0 {
 		sql = sql[:end]
 	}
@@ -71,12 +77,7 @@ func split(sql string) []statement {
 			}
 			words.WriteByte(' ')
 		case c == '/' && i+1 < len(sql) && sql[i+1] == '*':
-			end := strings.Index(sql[i+2:], "*/")
-			if end < 0 {
-				i = len(sql)
-			} else {
-				i += end + 3
-			}
+			i = commentEnd(sql, i, nested)
 			words.WriteByte(' ')
 		case c == '$' && dollarTag(sql[i:]) != "":
 			tag := dollarTag(sql[i:])
@@ -123,6 +124,25 @@ func split(sql string) []statement {
 	return out
 }
 
+// commentEnd is the last byte of the comment that begins at i, or the end of
+// sql for one that is never closed
+func commentEnd(sql string, i int, nested bool) int {
+	depth := 1
+	for i += 2; i+1 < len(sql); i++ {
+		switch {
+		case sql[i] == '*' && sql[i+1] == '/':
+			i++
+			if depth--; depth == 0 {
+				return i
+			}
+		case nested && sql[i] == '/' && sql[i+1] == '*':
+			i++
+			depth++
+		}
+	}
+	return len(sql)
+}
+
 // dollarTag is the $tag$ that opens postgres's dollar quoting at the start
 // of s, or "": $$ or $ followed by a name and $. A $1 is a parameter.
 func dollarTag(s string) string {
@@ -150,8 +170,9 @@ func wordByte(c byte) bool {
 	return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
 }
 
-// by the grammar, CREATE [TEMP|TEMPORARY] TRIGGER: a column, table or index
-// named trigger once stepped over every COMMIT after it
+// by the grammar, CREATE [TEMP|TEMPORARY] TRIGGER ... BEGIN: a column, table
+// or index named trigger once stepped over every COMMIT after it, and so did
+// a trigger of postgres, which calls a function and has no body to end
 func isTrigger(words []string) bool {
 	if len(words) < 2 || words[0] != "CREATE" {
 		return false
@@ -159,7 +180,7 @@ func isTrigger(words []string) bool {
 	if words[1] == "TEMP" || words[1] == "TEMPORARY" {
 		words = words[1:]
 	}
-	return len(words) > 1 && words[1] == "TRIGGER"
+	return len(words) > 1 && words[1] == "TRIGGER" && slices.Contains(words, "BEGIN")
 }
 
 // hasBody is a statement whose text goes on past its first semicolon, to an
