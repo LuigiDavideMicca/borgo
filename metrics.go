@@ -240,11 +240,12 @@ func (s *statusWriter) Write(b []byte) (int, error) {
 	return n, err
 }
 
-func (s *statusWriter) Flush() {
+func (s *statusWriter) Flush() { s.FlushError() }
+
+// FlushError is what http.ResponseController asks for: whether it went out
+func (s *statusWriter) FlushError() error {
 	s.commit(http.StatusOK)
-	if f, ok := s.ResponseWriter.(http.Flusher); ok {
-		f.Flush()
-	}
+	return http.NewResponseController(s.ResponseWriter).Flush()
 }
 
 func (s *statusWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }

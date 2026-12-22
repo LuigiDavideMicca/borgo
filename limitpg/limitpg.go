@@ -28,6 +28,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"sync"
 	"time"
 )
@@ -65,14 +66,19 @@ func New(db *sql.DB) *Store {
 const maxKey = 512
 
 // take is the one statement: a new window for a key that has none or whose
-// window is over, one more in the one it is in otherwise - never more than
-// one past most, so a client that keeps knocking cannot overflow the count
+// window is over, one more in the one it is in otherwise. Past most nothing
+// is written and no row comes back: a refusal that was counted kept the
+// place Forgive gives back
 const take = `insert into borgo_limits as l (key, until, count)
 values ($1::text, now() + $2::double precision * interval '1 microsecond', 1)
 on conflict (key) do update set
-	count = case when l.until <= now() then 1 else least(l.count + 1, $3::integer + 1) end,
+	count = case when l.until <= now() then 1 else l.count + 1 end,
 	until = case when l.until <= now() then excluded.until else l.until end
-returning count, greatest(extract(epoch from (until - now())), 0)`
+where l.until <= now() or l.count < $3::integer
+returning count`
+
+// left is how long a refused key has to wait
+const left = `select greatest(extract(epoch from (until - now())), 0) from borgo_limits where key = $1`
 
 // Take is borgo.LimitStore's.
 func (s *Store) Take(ctx context.Context, key string, most int, per time.Duration) (time.Duration, error) {
@@ -85,18 +91,25 @@ func (s *Store) Take(ctx context.Context, key string, most int, per time.Duratio
 	if per < time.Microsecond {
 		per = time.Microsecond
 	}
+	// the column's largest: a limit past it is one nobody meets
+	most = min(most, math.MaxInt32)
 	var count int
-	var left float64
-	if err := s.db.QueryRowContext(ctx, take, key, float64(per.Microseconds()), most).Scan(&count, &left); err != nil {
+	err := s.db.QueryRowContext(ctx, take, key, float64(per.Microseconds()), most).Scan(&count)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, fmt.Errorf("limitpg: %w", err)
 	}
 	s.maybeSweep()
-	if count <= most {
+	if err == nil {
 		return 0, nil
 	}
-	wait := time.Duration(left * float64(time.Second))
+	var seconds float64
+	// no row here either: the window ended and was swept since
+	if err := s.db.QueryRowContext(ctx, left, key).Scan(&seconds); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("limitpg: %w", err)
+	}
+	wait := time.Duration(seconds * float64(time.Second))
 	if wait <= 0 {
-		// the window ended between the write and the answer: the next try
+		// the window ended between the refusal and the answer: the next try
 		// opens a new one
 		wait = time.Millisecond
 	}

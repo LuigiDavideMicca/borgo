@@ -326,17 +326,22 @@ func (c *wsConn) drain() {
 	}
 }
 
+// heard puts off the end of a silent socket, unless it is ending already
+func (c *wsConn) heard() {
+	c.deadline.Lock()
+	defer c.deadline.Unlock()
+	if !c.ended() {
+		c.conn.SetReadDeadline(time.Now().Add(c.timers.read))
+	}
+}
+
 func (c *wsConn) readLoop(onMessage func([]byte)) wsEnding {
 	rd := newWSReader(c.src, wsMaxMessage)
+	// a large message on a slow line may take longer than the timeout, and a
+	// browser in the middle of one cannot answer a ping
+	rd.arriving = c.heard
 	for {
-		c.deadline.Lock()
-		select {
-		case <-c.quit:
-		default:
-			c.conn.SetReadDeadline(time.Now().Add(c.timers.read))
-		}
-		c.deadline.Unlock()
-
+		c.heard()
 		m, err := rd.next()
 		var refused *wsCloseError
 		if errors.As(err, &refused) {
