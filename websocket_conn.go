@@ -6,6 +6,7 @@ package borgo
 // there, keeping only what it had already read.
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
@@ -64,6 +65,9 @@ const (
 	wsBurstBytes  = 16 << 10
 	wsBurstFrames = 256
 )
+
+// what one read may take of the frames that follow, held per socket: small
+const wsReadAhead = 128
 
 var wsPingFrame = wsFrame(wsOpPing, nil)
 
@@ -324,7 +328,10 @@ func (c *wsConn) drain() {
 }
 
 func (c *wsConn) readLoop(onMessage func([]byte)) wsEnding {
-	rd := newWSReader(c.src, wsMaxMessage)
+	// a frame's head, its mask and its payload were a read call each. What a
+	// browser sends is a pong or a line of json: whole in one read of this,
+	// and a larger payload is read past it, straight into its own memory
+	rd := newWSReader(bufio.NewReaderSize(c.src, wsReadAhead), wsMaxMessage)
 	for {
 		c.deadline.Lock()
 		select {
