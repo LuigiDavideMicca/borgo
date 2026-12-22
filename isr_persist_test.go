@@ -1,9 +1,11 @@
 package borgo
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -119,4 +121,27 @@ func TestIsrASecondOutageIsSaidAgain(t *testing.T) {
 		serve(t, i, policy, "/posts/a")
 		settle()
 	}
+}
+
+// a visitor who leaves while a page is rendered for the cache is let go: the
+// request waited for the render all the same, thirty seconds of a render
+// service that hangs, with everything it held
+func TestIsrAVisitorWhoLeavesDoesNotWaitForTheRender(t *testing.T) {
+	render, _, release := heldRenderer("<html>slow</html>")
+	i := newIsr(render, nil, func(string) {})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan isrOutcome, 1)
+	go func() {
+		done <- i.handle(httptest.NewRecorder(), httptest.NewRequest("GET", "/slow", nil).WithContext(ctx), &isrPolicy{manual: true})
+	}()
+	waitFor(t, func() bool { i.mu.Lock(); defer i.mu.Unlock(); return len(i.inflight) == 1 }, "the render to begin")
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Error("the request of a visitor who left is still waiting")
+	}
+	// and the render goes on, for whoever asks next
+	close(release)
+	waitFor(t, func() bool { return cachedPages(i) == 1 }, "the copy to be kept")
 }

@@ -1381,7 +1381,14 @@ func (i *isr) handle(w http.ResponseWriter, r *http.Request, policy *isrPolicy) 
 	}
 	flight := i.regenerate(key, r, policy, false)
 	i.mu.Unlock()
-	<-flight.done
+	select {
+	case <-flight.done:
+	case <-r.Context().Done():
+		// the visitor left: the render goes on for the next one, and nobody
+		// is here to wait for it
+		w.WriteHeader(statusClientClosed)
+		return isrServed
+	}
 	if flight.err != nil || flight.result == nil {
 		return isrBypass
 	}
