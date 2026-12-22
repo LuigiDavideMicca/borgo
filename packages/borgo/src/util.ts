@@ -2115,6 +2115,8 @@ export function stopTree(proc: { pid: number; kill: () => void }): void {
   proc.kill();
 }
 
+let borgogenSaid = "";
+
 // `signal`: borgo dev's, for a generation a newer save made pointless. Aborted,
 // it stops and answers false without a word - nothing failed
 export async function runBorgogen({ fresh = false, signal }: { fresh?: boolean; signal?: AbortSignal } = {}): Promise<boolean> {
@@ -2137,11 +2139,13 @@ export async function runBorgogen({ fresh = false, signal }: { fresh?: boolean; 
   const proc = Bun.spawn(["go", "tool", "borgogen"], { stdout: "ignore", stderr: "pipe" });
   const stop = () => stopTree(proc);
   signal?.addEventListener("abort", stop, { once: true });
+  // read as it is written: a pipe nobody empties holds the tool at its last line
+  const said = new Response(proc.stderr).text();
   const code = await proc.exited;
   signal?.removeEventListener("abort", stop);
   if (signal?.aborted) return false;
+  const stderr = await said;
   if (code !== 0) {
-    const stderr = await new Response(proc.stderr).text();
     console.error(stderr.trimEnd());
     // the go.mod hint only when the failure IS the missing tool: printed on
     // a plain syntax error it sent the reader to go.mod for a bug in their
@@ -2152,5 +2156,9 @@ export async function runBorgogen({ fresh = false, signal }: { fresh?: boolean; 
     );
     return false;
   }
+  // its warnings, and not again at every save of dev while they stay the same
+  const warnings = stderr.split("\n").filter((line) => line.startsWith("borgogen: ")).join("\n");
+  if (warnings && warnings !== borgogenSaid) console.error(warnings);
+  borgogenSaid = warnings;
   return true;
 }
