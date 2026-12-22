@@ -521,3 +521,20 @@ describe("a props fetch overtaken", () => {
     expect(shown()).toBe("b");
   });
 });
+
+test("a chunk is asked for once by the links ahead of it, and again when it did not come", async () => {
+  const target = routes.find((r) => r.pattern === "/b")!;
+  const load = target.load;
+  let loads = 0;
+  target.load = () => (loads++ ? load() : Promise.reject(new Error("offline")));
+  const hover = async () => {
+    outside('<a href="/b">b</a>').dispatchEvent(new Event("focusin", { bubbles: true }));
+    await settle();
+  };
+  await hover();
+  await hover();
+  expect(loads).toBe(2);
+  await hover();
+  expect(loads).toBe(2);
+  target.load = load;
+});

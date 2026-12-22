@@ -432,12 +432,21 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     fetch(to.pathname + "?__borgo=view", { cache: "no-store", keepalive: true }).catch(() => {});
   }
 
+  // The chunks asked for ahead. An import() of a module already here is not
+  // free, and a list has one route behind hundreds of links. By the function
+  // and not by the route: borgo dev gives a route another after an edit
+  const loadedAhead = new WeakSet<ClientRoute["load"]>();
+
   function prefetch(to: URL, withProps: boolean) {
     const matched = matchRoute(to.pathname, routes);
     if (!matched) return;
     // an import failing here (offline, dev server mid-restart) must not surface
     // as an unhandled rejection, in dev the error overlay, over a healthy page
-    matched.route.load().catch(() => {});
+    const { load } = matched.route;
+    if (!loadedAhead.has(load)) {
+      loadedAhead.add(load);
+      load().catch(() => loadedAhead.delete(load));
+    }
     if (!withProps || !propsPathEnabled()) return;
     const cacheKey = to.pathname + to.search;
     const hit = propsCache.get(cacheKey);
