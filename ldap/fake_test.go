@@ -98,6 +98,20 @@ func newFake(t *testing.T, scheme string) *fake {
 	return f
 }
 
+// quiet makes the directory answer nothing at a step
+func (f *fake) quiet(step string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.silent = step
+}
+
+// connected is how many connections were opened so far
+func (f *fake) connected() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.conns
+}
+
 func (f *fake) serve(c net.Conn, secure bool) {
 	f.mu.Lock()
 	f.conns++
@@ -259,8 +273,8 @@ func TestASignIn(t *testing.T) {
 		signIn(t, d, "ada", "wrong", ErrInvalid)
 		signIn(t, d, "bob", "ada-secret", ErrInvalid)
 		// the service connection is kept: one, and one for each password
-		if f.conns != 4 {
-			t.Errorf("%s: %d connections", scheme, f.conns)
+		if f.connected() != 4 {
+			t.Errorf("%s: %d connections", scheme, f.connected())
 		}
 		before := len(f.bound())
 		signIn(t, d, "ada", "", ErrInvalid)
@@ -303,9 +317,9 @@ func TestANameNobodyHasCostsWhatAWrongPasswordCosts(t *testing.T) {
 	d := f.directory(nil)
 	signIn(t, d, "ada", "ada-secret", nil)
 	cost := func(name string) int {
-		before := f.conns + len(f.bound())
+		before := f.connected() + len(f.bound())
 		signIn(t, d, name, "wrong", ErrInvalid)
-		return f.conns + len(f.bound()) - before
+		return f.connected() + len(f.bound()) - before
 	}
 	if known, unknown := cost("ada"), cost("nobody"); known != unknown {
 		t.Errorf("a name that exists: %d, one that does not: %d", known, unknown)
@@ -361,17 +375,17 @@ func TestAReferralIsNotFollowed(t *testing.T) {
 func TestADirectoryThatGoesQuiet(t *testing.T) {
 	for _, step := range []string{"tls", "bind", "search"} {
 		f := newFake(t, "ldaps")
-		f.silent = step
+		f.quiet(step)
 		signIn(t, f.directory(nil), "ada", "ada-secret", ErrUnavailable)
 	}
 	for _, step := range []string{"tls", "starttls"} {
 		f := newFake(t, "ldap")
-		f.silent = step
+		f.quiet(step)
 		signIn(t, f.directory(nil), "ada", "ada-secret", ErrUnavailable)
 	}
 	// and no longer than the request it is for
 	f := newFake(t, "ldaps")
-	f.silent = "search"
+	f.quiet("search")
 	d := f.directory(func(c *Config) { c.Timeout = 30 * time.Second })
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
@@ -387,19 +401,19 @@ func TestAKeptConnectionServesTheNextSignIn(t *testing.T) {
 	signIn(t, d, "ada", "ada-secret", nil)
 	// longer than one sign-in may take: the time it had is not still running
 	time.Sleep(1700 * time.Millisecond)
-	conns := f.conns
+	conns := f.connected()
 	signIn(t, d, "ada", "ada-secret", nil)
-	if f.conns != conns+1 {
-		t.Errorf("%d new connections, for one password", f.conns-conns)
+	if f.connected() != conns+1 {
+		t.Errorf("%d new connections, for one password", f.connected()-conns)
 	}
 	// one idle for long is not trusted: a firewall may have forgotten it
 	c := <-d.idle
 	c.used = time.Now().Add(-2 * maxIdle)
 	d.idle <- c
-	conns = f.conns
+	conns = f.connected()
 	signIn(t, d, "ada", "ada-secret", nil)
-	if f.conns != conns+2 {
-		t.Errorf("%d new connections, for a service account's and a password", f.conns-conns)
+	if f.connected() != conns+2 {
+		t.Errorf("%d new connections, for a service account's and a password", f.connected()-conns)
 	}
 }
 

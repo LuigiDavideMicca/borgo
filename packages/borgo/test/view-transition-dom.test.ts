@@ -139,6 +139,8 @@ afterAll(async () => {
   // the files run in this order, timed out in its beforeAll
   delete (globalThis as { __BORGO_ROUTE__?: string }).__BORGO_ROUTE__;
   delete (globalThis as { ViewTransition?: unknown }).ViewTransition;
+  // what react put off runs in a task of its own, and reads window
+  await Bun.sleep(20);
   await GlobalRegistrator.unregister();
 });
 

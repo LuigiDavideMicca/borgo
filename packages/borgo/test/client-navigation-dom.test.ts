@@ -106,6 +106,8 @@ beforeAll(async () => {
 
 afterAll(async () => {
   delete (globalThis as { __BORGO_ROUTE__?: string }).__BORGO_ROUTE__;
+  // what react put off runs in a task of its own, and reads window
+  await Bun.sleep(20);
   await GlobalRegistrator.unregister();
 });
 

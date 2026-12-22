@@ -141,6 +141,8 @@ beforeAll(async () => {
 
 afterAll(async () => {
   front?.stop(true);
+  // what react put off runs in a task of its own, and reads window
+  await Bun.sleep(20);
   await GlobalRegistrator.unregister();
 });
 

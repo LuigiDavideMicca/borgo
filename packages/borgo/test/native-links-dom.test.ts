@@ -34,7 +34,10 @@ beforeAll(async () => {
   mount({ createElement: React.createElement, hydrateRoot, Component: React.Component, routes, notFound: null });
   await settle();
 });
-afterAll(() => GlobalRegistrator.unregister());
+afterAll(async () => {
+  await Bun.sleep(20);
+  await GlobalRegistrator.unregister();
+});
 beforeEach(() => {
   asked = [];
   went = [];

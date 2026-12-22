@@ -42,6 +42,8 @@ beforeAll(async () => {
 
 afterAll(async () => {
   registerCsrf(null);
+  // what react put off runs in a task of its own, and reads window
+  await Bun.sleep(20);
   await GlobalRegistrator.unregister();
 });
 

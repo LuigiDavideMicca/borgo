@@ -45,10 +45,12 @@ afterEach(() => {
   setSystemTime();
   delete (window as { __BORGO_PAINT__?: unknown }).__BORGO_PAINT__;
 });
-afterAll(() => {
+afterAll(async () => {
   holdSettings(null);
   registerCsrf(null);
-  GlobalRegistrator.unregister();
+  // what react put off runs in a task of its own, and reads window
+  await Bun.sleep(20);
+  await GlobalRegistrator.unregister();
 });
 
 describe("defineTheme with themes and axes", () => {
