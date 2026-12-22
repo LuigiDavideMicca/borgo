@@ -3,7 +3,7 @@ import type { Theme } from "./theme";
 import type { Site } from "./sites";
 import type { ComponentType, ReactNode } from "react";
 import type { ApiClient } from "./api";
-import { createTranslator, type Translate } from "./messages";
+import type { Translate } from "./messages";
 
 // api is the typed client for the go routes; apiUrl is the raw base url
 // (e.g. http://localhost:3501/api) for anything the client doesn't cover.
@@ -590,11 +590,15 @@ export function matchRoute<R extends { pattern: string; fixed?: Record<string, s
   return null;
 }
 
+// t() of a page without messages: every key is said as itself, as t() says a
+// key its messages do not have
+const noMessages: Translate = Object.assign((key: string) => key, { raw: () => undefined, rich: (key: string) => key, has: () => false });
+
 export function resolveHead(module: PageModule, props: Record<string, unknown>, context: Partial<Omit<HeadContext, "layouts">> = {}): Head {
   // the page's head is told the page's props, as its component is, and
   // beside them what the layouts loaded
   const { page, layouts } = splitLayoutData(props);
-  const head = typeof module.head === "function" ? module.head(page, { t: context.t ?? createTranslator(context.lang ?? "en", {}), ...context, layouts }) : module.head;
+  const head = typeof module.head === "function" ? module.head(page, { t: noMessages, ...context, layouts }) : module.head;
   return head ?? {};
 }
 

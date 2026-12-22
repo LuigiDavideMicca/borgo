@@ -84,7 +84,7 @@ describe("headHtml writes the blocks after the metas and links", () => {
 // the runtime writes the same text after a client navigation, and removes the
 // blocks of the page it leaves with the rest of the head it wrote
 test("the runtime applies jsonLd with the same function, under the head's own marker", () => {
-  const runtime = readFileSync(join(import.meta.dir, "../src/runtime.ts"), "utf8");
+  const runtime = readFileSync(join(import.meta.dir, "../src/mount.ts"), "utf8");
   const apply = runtime.slice(runtime.indexOf("function applyHead"), runtime.indexOf("// props prefetched on hover"));
   expect(apply).toContain("jsonLdTexts(head)");
   expect(apply).toContain('el.type = "application/ld+json"');

@@ -12,7 +12,7 @@ import type { ComponentType, Context, ReactNode } from "react";
 import type { I18nPayload } from "./i18n";
 import type { Site } from "./sites";
 import { colorScheme, followOtherTabs, hasThemeCookie, isTheme, keepRendered, renderedThemeOf, storedTheme, themeCookie, themeFromCookie, type Theme, type ThemeClientSettings } from "./theme";
-import { registerFragment } from "./messages";
+import { registerFragment } from "./fragment";
 import type {
   createContext as CreateContext,
   createElement as CreateElement,

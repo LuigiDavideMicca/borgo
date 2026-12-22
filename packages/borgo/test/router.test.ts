@@ -171,7 +171,7 @@ describe("safeHeadAttrs: the filter both halves render through", () => {
   // applyHead is inside mount()'s closure and cannot be imported; this is the
   // wiring assertion that it goes through the filter rather than Object.entries
   test("the browser runtime applies a head through it, not through Object.entries", () => {
-    const src = readFileSync(join(import.meta.dir, "../src/runtime.ts"), "utf8");
+    const src = readFileSync(join(import.meta.dir, "../src/mount.ts"), "utf8");
     const applyHead = src.slice(src.indexOf("function applyHead"), src.indexOf("const propsTtl"));
     expect(applyHead).toContain("safeHeadAttrs(meta)");
     expect(applyHead).not.toContain("Object.entries(meta)");

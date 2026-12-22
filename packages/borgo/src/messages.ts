@@ -2,6 +2,8 @@
 // next-intl-shaped JSON files, and the parity of the files across languages.
 // Shared by the server and the browser; nothing here touches the disk.
 import type { ReactNode } from "react";
+import { fragment } from "./fragment";
+export { registerFragment } from "./fragment";
 
 // a language's file, as messages/<lang>.json holds it: namespaces of nested
 // keys, strings at the leaves, arrays and objects where t.raw reads them
@@ -232,7 +234,7 @@ export function createTranslator(
         const fn = values[node.tag];
         if (rich && typeof fn === "function") {
           const made = fn(children as ReactNode[]);
-          out.push(createElement && Fragment ? createElement(Fragment, { key: `${node.tag}-${out.length}` }, made) : made);
+          out.push(createElement && fragment() ? createElement(fragment(), { key: `${node.tag}-${out.length}` }, made) : made);
         } else {
           out.push(...children);
         }
@@ -295,13 +297,6 @@ export function createTranslator(
     return parts.length === 1 ? (parts[0] as ReactNode) : (parts as ReactNode);
   };
   return t;
-}
-
-// what react renders a list of nodes in without a key warning: set by the
-// runtime that registers react, a plain array until then
-let Fragment: unknown = null;
-export function registerFragment(fragment: unknown) {
-  Fragment = fragment;
 }
 
 // --- parity -----------------------------------------------------------------------
