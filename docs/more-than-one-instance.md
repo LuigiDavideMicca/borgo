@@ -11,7 +11,7 @@ A borgo instance is the pair `borgo start` supervises, the Go front and its rend
 | Sessions | the signed cookie | work on any instance that has the same `SESSION_SECRET` — [sessions and the key](#sessions-and-the-key) |
 | The CSRF token | a cookie, echoed by the request | works on any instance: nothing is kept on the server |
 | WebSocket topics, `borgo.Push` | the relay, in memory | `Push` reaches the sockets of its own instance — [FanOut and Deliver](#websocket-topics-fanout-and-deliver) |
-| `borgo.Subscribers`, `borgo.Disconnect`, the `__count` event | the same relay | each answers for the sockets of the instance it runs in |
+| `borgo.Subscribers`, `borgo.SubscriberCount`, `borgo.Disconnect`, `borgo.Coalesce`, the `__count` event | the same relay | each answers for the sockets of the instance it runs in |
 | `borgo.SSEHub` | memory | `Publish` reaches the streams of its own instance — [event streams](#event-streams) |
 | The page cache, `borgo.Revalidate` | memory, and the instance's own disk | one copy per instance, dropped per instance — [cached pages](#cached-pages); a CDN in front is purged from whichever instance revalidated ([behind a CDN](cdn.md#invalidation-out-to-the-cdn)) |
 | The sign-in limit, `borgo.Limit` | memory | counted per instance — [limits](#limits-counted-in-memory) |
@@ -112,7 +112,7 @@ What this gives, and what it does not:
 - **A `Push` is now a round trip to the database**, on the request that made it. A database that is slow makes `Push` slow, and one that is down makes it fail.
 - **No delivery guarantee, as before.** The relay never had one, and the bus adds a second place to miss an event: an instance whose listening connection was down has subscribers who missed what was sent meanwhile and whose sockets never closed, so their `onOpen({ reconnected })` did not fire. A page that must not miss an event refetches on a timer or on its next action as well.
 - **A connection pooler in transaction mode does not carry `LISTEN`.** The listening connection goes to Postgres directly, or through a pooler in session mode.
-- **Only `Push` is fanned out.** An event a browser publishes with `channel.publish` is relayed to the sockets of the instance that received it and is not handed to `FanOut`. Where every subscriber must see what a browser sends, send it through a Go route that calls `Push`.
+- **Only `Push` and `PushEach` are fanned out.** An event a browser publishes with `channel.publish` is relayed to the sockets of the instance that received it and is not handed to `FanOut`. Where every subscriber must see what a browser sends, send it through a Go route that calls `Push`.
 - **Authorization does not change.** `CanSubscribe` is asked by the instance a socket connects to, with the session, as on one instance; what crosses the bus is events for topics, and each instance delivers them to the sockets it already admitted.
 - **`borgo.FanOut(nil)` removes it**, and `Push` delivers to this process's sockets again. A test that wants no bus calls nothing.
 
