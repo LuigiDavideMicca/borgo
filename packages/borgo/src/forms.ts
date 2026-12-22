@@ -131,10 +131,16 @@ function textField<O extends TextOptions>(kind: string, options: O, check?: (s: 
       // in text: refused here as Go's Bind refuses it (bind_nul.go), with the
       // words of a value not in the expected format
       if (value.includes("\u0000")) return bad(m.pattern);
-      const length = [...value].length;
+      // a line break of a textarea travels as two characters and is one of
+      // the maxLength the browser counted
+      const length = [...value].length - (value.split("\r\n").length - 1);
       if (min !== undefined && length < min) return bad(m.tooShort(min));
       if (length > cap) return bad(m.tooLong(cap));
-      if (pattern && !pattern.test(value)) return bad(m.pattern);
+      if (pattern) {
+        // with the g or the y flag a RegExp goes on from where it last matched
+        pattern.lastIndex = 0;
+        if (!pattern.test(value)) return bad(m.pattern);
+      }
       const refused = check?.(value, m);
       return refused ? bad(refused) : ok(value);
     },

@@ -106,10 +106,22 @@ export const subscribeToTheme = (listener: () => void) => {
   return () => themeListeners.delete(listener);
 };
 
+// The theme the document's markup was rendered in, kept when something first
+// repaints it: what hydration must read, since the markup says it - an island
+// or a page with hydrate = "visible" may hydrate long after a choice.
+// undefined while nothing has, when <html> says the same word
+let rendered: Theme | undefined;
+export const renderedThemeOf = (): Theme | undefined => rendered;
+export function keepRendered(theme: Theme): void {
+  rendered = theme;
+}
+
 // Writes a theme on <html> and tells every useTheme. Browser-only
 export function paintTheme(theme: Theme): void {
   if (typeof document === "undefined") return;
   const root = document.documentElement;
+  const said = root.getAttribute("data-theme");
+  if (rendered === undefined && isTheme(said)) rendered = said;
   root.setAttribute("data-theme", theme);
   root.style.colorScheme = colorScheme(theme);
   for (const listener of themeListeners) listener();

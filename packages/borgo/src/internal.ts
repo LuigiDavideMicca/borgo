@@ -11,8 +11,8 @@
 import type { ComponentType, Context, ReactNode } from "react";
 import type { I18nPayload } from "./i18n";
 import type { Site } from "./sites";
-import { colorScheme, followOtherTabs, hasThemeCookie, isTheme, storedTheme, themeCookie, themeFromCookie, type Theme, type ThemeClientSettings } from "./theme";
-import { registerFragment } from "./messages";
+import { colorScheme, followOtherTabs, hasThemeCookie, isTheme, keepRendered, renderedThemeOf, storedTheme, themeCookie, themeFromCookie, type Theme, type ThemeClientSettings } from "./theme";
+import { registerFragment } from "./fragment";
 import type {
   createContext as CreateContext,
   createElement as CreateElement,
@@ -103,11 +103,7 @@ export function withSite(element: ReactNode, site: Site | null) {
   return runtime.react.createElement(runtime.site.Provider, { value: site }, element);
 }
 
-// The theme a static export's document was rendered in, once the visitor's
-// choice has repainted it: what hydration must read, since the markup says it.
-// undefined on a served page, where the render read the cookie and the two agree
-let renderedTheme: Theme | undefined;
-export const renderedThemeOf = (): Theme | undefined => renderedTheme;
+export { renderedThemeOf } from "./theme";
 
 // An exported page is rendered without a cookie, in the app's default, and a
 // static host reads no cookie: the choice setTheme kept for the pages after
@@ -122,7 +118,7 @@ export function adoptChosenTheme(): void {
   if (!isTheme(said)) return;
   const chosen = themeFromCookie(document.cookie, said);
   if (chosen === said) return;
-  renderedTheme = said;
+  keepRendered(said);
   root.setAttribute("data-theme", chosen);
   root.style.colorScheme = colorScheme(chosen);
 }
@@ -163,7 +159,7 @@ function migrateStoredTheme(key: string): void {
   if (hasThemeCookie(document.cookie)) return;
   document.cookie = themeCookie(stored, location.protocol === "https:");
   if (stored === said) return;
-  renderedTheme ??= said;
+  if (renderedThemeOf() === undefined) keepRendered(said);
   root.setAttribute("data-theme", stored);
   root.style.colorScheme = colorScheme(stored);
 }
