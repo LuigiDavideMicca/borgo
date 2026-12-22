@@ -1993,11 +1993,30 @@ export function buildAssets(dev = false): Promise<BuildResult> {
   return withBuildLock(() => buildAssetsUnlocked(dev));
 }
 
+// A build that is refused halfway takes back what it had written and the last
+// one that worked had not: no record names those files, so no later build
+// would sweep them and every deployment would carry them
 async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
+  // read before the bundle, swept after it succeeds: swept first, one parse
+  // error took the last good build with it
+  const previous = readBuildInventory();
+  const wrote: string[] = [];
+  try {
+    return await buildAssetsInto(dev, previous, wrote);
+  } catch (error) {
+    // from the disk: past its last step a build has written its own record
+    const recorded = new Set([...FIXED_OUTPUT, ...(readBuildInventory() ?? [])]);
+    for (const name of wrote) if (!recorded.has(name)) rmSync(`${outDir}/${name}`, { force: true });
+    throw error;
+  }
+}
+
+async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: string[]): Promise<BuildResult> {
   const { hasIslands } = await generateManifest(dev);
   const lastNames = readAssetNames();
   const wroteCss = await compileCss(dev);
   const stylesheet = await emittedStylesheet(dev, lastNames["style.css"], outDir, wroteCss);
+  if (wroteCss && stylesheet) wrote.push(stylesheet);
   // read and measured before the bundle, written after it: a refused font fails the build early
   const fontDeclarations = await readFonts();
   const fontPlan = fontDeclarations ? await planFonts(fontDeclarations) : null;
@@ -2006,10 +2025,7 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
   const imagePlan = await planImages(process.cwd(), undefined, undefined, await readImagesConfig(), contentImages(contentConfig));
   // before the bundle too: a broken link or a refused frontmatter fails the build early
   const contentFiles = contentConfig ? await buildContent(imagePlan?.extra ?? {}, outDir) : [];
-
-  // read before the bundle, swept after it succeeds: swept first, one parse
-  // error took the last good build with it
-  const previous = readBuildInventory();
+  wrote.push(...contentFiles);
 
   // the app's client env rides into the bundle as one explicit define; a
   // broken client variable fails the build here, because its value is about
@@ -2052,10 +2068,11 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
     clientEntries.length && clientConfig?.shared?.length
       ? await buildSharedModules(
           clientConfig.shared,
-          { dev, outDir, define: { ...(clientConfig.define ?? {}), ...define }, sourceMaps, plugins: (clientConfig.plugins ?? []) as import("bun").BunPlugin[], envSwap },
+          { dev, outDir, define: { ...(clientConfig.define ?? {}), ...define }, sourceMaps, plugins: (clientConfig.plugins ?? []) as import("bun").BunPlugin[], envSwap, previous },
           formatBuildLog,
         )
       : null;
+  if (shared) wrote.push(...shared.outputs.map((o) => basename(o.path)));
   // client.config.ts's `islands: true`: its plugins compile what the islands
   // import too, narrowed so that none of them is ever shown a page
   const forIslands = clientConfig?.islands ? islandPlugins((clientConfig.plugins ?? []) as import("bun").BunPlugin[]) : [];
@@ -2153,6 +2170,7 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
   const imageFiles = imagePlan ? writeImages(imagePlan, outDir) : [];
   // the stylesheet, the fonts and the images are not the bundler's: swept, recorded and vouched for alongside its output
   const written = [...emitted, ...(stylesheet ? [stylesheet] : []), ...fontFiles, ...imageFiles, ...contentFiles];
+  wrote.push(...written);
   // the client entries' names were final when they were reported (renamed in buildClientEntries)
   const hashed = [...hashedOutputNames(result.outputs, outPath), ...hashedOutputNames(clientOutputs), ...fontFiles, ...imageFiles, ...contentFiles];
   if (stylesheet && stylesheet !== "style.css") hashed.push(stylesheet);

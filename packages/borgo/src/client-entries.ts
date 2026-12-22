@@ -200,6 +200,8 @@ export async function buildSharedModules(
     // for the modules of the app among them: client.config.ts's plugins, and env.ts's shim
     plugins?: readonly BunPlugin[];
     envSwap?: { path: string; contents: string } | null;
+    // the files the last build that worked wrote: a refusal leaves those alone
+    previous?: readonly string[] | null;
   },
   format: (log: unknown) => string = String,
 ): Promise<SharedBuild> {
@@ -276,8 +278,10 @@ export async function buildSharedModules(
     throw: false,
   } as Parameters<typeof Bun.build>[0] & { metafile: boolean });
   const outputs = result.outputs.map((o) => ({ path: o.path, kind: o.kind, hash: o.hash, size: o.size }));
+  // a file the last build that worked wrote too, unchanged, is still served
+  const served = new Set(options.previous ?? []);
   const discard = () => {
-    for (const output of result.outputs) rmSync(output.path, { force: true });
+    for (const output of result.outputs) if (!served.has(basename(output.path))) rmSync(output.path, { force: true });
   };
   if (refused.length || guard?.refused.length) {
     discard();
