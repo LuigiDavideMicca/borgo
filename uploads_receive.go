@@ -1,6 +1,7 @@
 package borgo
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -8,6 +9,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"strings"
 )
 
 // Received is what Receive read from a form: its text fields, and the files
@@ -167,6 +169,10 @@ func (u *Uploads) Receive(w http.ResponseWriter, r *http.Request) (*Received, er
 		text += len(value)
 		if text > receiveMaxText {
 			return fail(multipart.ErrMessageTooLarge)
+		}
+		// as BindMultipart refuses it: what goes in a text column holds none
+		if bytes.IndexByte(value, 0) >= 0 || strings.IndexByte(name, 0) >= 0 {
+			return fail(&nulFieldError{field: name})
 		}
 		got.Values.Add(name, string(value))
 	}
