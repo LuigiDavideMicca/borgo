@@ -592,11 +592,13 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     if (direction && flushSync) {
       commitInTransition(
         () => {
-          run();
+          // the render alone is flushed: inside flushSync react has not
+          // rendered yet, and the scroll would move the page being left
+          flushSync(run);
           if (seq === navSeq) scroll();
           afterRender(settle);
         },
-        flushSync,
+        (fn) => fn(),
         direction,
       );
       return;
