@@ -1905,6 +1905,38 @@ func TestSendReportsTheFrameThatFailed(t *testing.T) {
 	}
 }
 
+func TestSendReportsTheFrameThatFailedBehindServesWriters(t *testing.T) {
+	noted := streamDeadlineNoted.Swap(false)
+	t.Cleanup(func() { streamDeadlineNoted.Store(noted) })
+	first := make(chan error, 1)
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var behind http.ResponseWriter = &statusWriter{ResponseWriter: w}
+		behind = &gzipResponseWriter{rw: &securedWriter{ResponseWriter: behind, cfg: &securityConfig{}}}
+		stream, err := SSE(&recoverWriter{ResponseWriter: behind}, r)
+		if err != nil {
+			return
+		}
+		conn := r.Context().Value(connKey{}).(net.Conn)
+		conn.Close()
+		first <- stream.Send("tick", 1)
+	}), ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+		return context.WithValue(ctx, connKey{}, c)
+	}}
+	base := serveOn(t, srv)
+	defer srv.Close()
+	res, err := http.Get(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if err := <-first; err == nil {
+		t.Error("Send reported nothing for a frame the connection refused")
+	}
+	if streamDeadlineNoted.Load() {
+		t.Error("a closed connection was reported as a middleware without Unwrap")
+	}
+}
+
 type connKey struct{}
 
 // flushCounter counts the flushes, each a write call on a real connection,
@@ -1943,3 +1975,31 @@ func TestHubSendsWhatWaitedInOneFlush(t *testing.T) {
 		t.Errorf("%d flushes for one event and the %d that waited behind it, want 2", n, sseQueued)
 	}
 }
+
+// each of borgo's own writers between a handler and the connection passes on
+// what the flush met: one that swallowed it told a stream behind Serve that
+// every frame of a dead client had gone out
+func TestAFlushThatFailedIsToldThroughEveryWriter(t *testing.T) {
+	gone := errors.New("the connection is gone")
+	for name, wrap := range map[string]func(http.ResponseWriter) http.ResponseWriter{
+		"recoverWriter": func(w http.ResponseWriter) http.ResponseWriter { return &recoverWriter{ResponseWriter: w} },
+		"statusWriter":  func(w http.ResponseWriter) http.ResponseWriter { return &statusWriter{ResponseWriter: w} },
+		"securedWriter": func(w http.ResponseWriter) http.ResponseWriter {
+			return &securedWriter{ResponseWriter: w, cfg: &securityConfig{}}
+		},
+		"gzipResponseWriter": func(w http.ResponseWriter) http.ResponseWriter { return &gzipResponseWriter{rw: w} },
+	} {
+		w := wrap(&failingFlusher{ResponseRecorder: httptest.NewRecorder(), err: gone})
+		if err := http.NewResponseController(w).Flush(); !errors.Is(err, gone) {
+			t.Errorf("%s: %v", name, err)
+		}
+		w.(http.Flusher).Flush()
+	}
+}
+
+type failingFlusher struct {
+	*httptest.ResponseRecorder
+	err error
+}
+
+func (f *failingFlusher) FlushError() error { return f.err }
