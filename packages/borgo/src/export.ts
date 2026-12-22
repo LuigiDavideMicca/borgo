@@ -22,7 +22,7 @@ import { indexNowKeyPath, type Sitemap, type SitemapContext } from "./sitemap";
 import { canonicalPath, matchRoute, type PrerenderParams, type Route } from "./router";
 import { cardOf, cardPath, CARD_TYPE, isCard } from "./card";
 import { freePorts, frontTopology, goBinName, INTERNAL_KEY_HEADER, renderEnv, runBorgogen, withoutRenderEnv } from "./util";
-import { goBuildEnv } from "./go-build";
+import { goBuildCommand, goBuildEnv } from "./go-build";
 
 type ExportModule = Route["module"];
 
@@ -631,7 +631,7 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
     if (needApi) {
       // dist/ may be running under borgo start, and windows locks executing binaries
       apiBin = `.borgo/export-${goBinName()}`;
-      const goBuild = Bun.spawn(["go", "build", "-o", apiBin, "."], { env: goBuildEnv(), stdout: "inherit", stderr: "inherit" });
+      const goBuild = Bun.spawn(goBuildCommand(apiBin), { env: goBuildEnv(), stdout: "inherit", stderr: "inherit" });
       if ((await goBuild.exited) !== 0) {
         console.error(`  ${c.red(g.err)} go build failed`);
         return 1;

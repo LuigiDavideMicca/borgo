@@ -10,6 +10,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { banner, c, g } from "./colors";
+import { GO_MISSING, goBuildCommand, goBuildEnv, hasGo } from "./go-build";
 
 export const MIGRATE_USAGE = "borgo migrate status | borgo migrate up [--dry-run]";
 
@@ -37,9 +38,13 @@ export async function migrateCommand(argv: readonly string[], cwd = process.cwd(
     console.log(`  usage: ${MIGRATE_USAGE}\n`);
     return 1;
   }
+  if (!hasGo()) {
+    console.error(`  ${c.red(g.err)} ${GO_MISSING}`);
+    return 1;
+  }
   mkdirSync(join(cwd, ".borgo"), { recursive: true });
   const bin = join(cwd, ".borgo", process.platform === "win32" ? "migrate.exe" : "migrate");
-  const build = Bun.spawn(["go", "build", "-o", bin, "."], { cwd, stdout: "inherit", stderr: "inherit" });
+  const build = Bun.spawn(goBuildCommand(bin), { cwd, env: goBuildEnv(), stdout: "inherit", stderr: "inherit" });
   if ((await build.exited) !== 0) {
     console.error(`  ${c.red(g.err)} go build failed`);
     return 1;
