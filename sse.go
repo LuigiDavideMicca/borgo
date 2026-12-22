@@ -369,15 +369,19 @@ func (s *SSEStream) write(frame []byte) error {
 	if s.state != nil && s.state.closed.Load() {
 		return ErrStreamClosed
 	}
-	if err := s.rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout)); err != nil {
+	// a connection already gone refuses its deadline too, and is no news of
+	// a wrapper: the write below reports it
+	if err := s.rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout)); errors.Is(err, http.ErrNotSupported) {
 		noteStreamDeadline(err)
 	}
 	defer s.rc.SetWriteDeadline(time.Time{})
 	if _, err := s.w.Write(frame); err != nil {
 		return err
 	}
-	s.f.Flush()
-	return nil
+	// a small frame is only buffered by the write: whether it reached the
+	// connection is the flush's to say, and the frame that failed is the one
+	// to say it for
+	return s.rc.Flush()
 }
 
 // once per process: a writer that cannot take a deadline - a middleware's
