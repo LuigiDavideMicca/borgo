@@ -187,3 +187,92 @@ func TestAnInvalidationNamesTheKeysItAlwaysNamed(t *testing.T) {
 		}
 	}
 }
+
+// the render limit reached is not the page's failure. It was remembered as
+// one, so for five seconds every visitor of a cacheable page was given a
+// render of their own, and those waiting on the refused one asked for theirs
+// at once: a render each, of the one page everybody shares, at the moment
+// there is no room for any
+func TestIsrTheRenderLimitDoesNotSendEveryVisitorToARenderOfTheirOwn(t *testing.T) {
+	var busy atomic.Bool
+	busy.Store(true)
+	var asked atomic.Int32
+	began, release := make(chan struct{}), make(chan struct{})
+	i := newIsr(func(r *http.Request) (int, http.Header, string, error) {
+		asked.Add(1)
+		if busy.Load() {
+			close(began)
+			<-release
+			return 0, nil, "", errRendersBusy
+		}
+		s, h, b := plainPage("<html>shared</html>")(r)
+		return s, h, b, nil
+	}, nil, func(string) {})
+	policy := &isrPolicy{manual: true}
+	type answer struct {
+		code int
+		out  isrOutcome
+	}
+	const visitors = 20
+	answers := make(chan answer, visitors)
+	ask := func() {
+		w := httptest.NewRecorder()
+		out := i.handle(w, httptest.NewRequest("GET", "/news", nil), policy)
+		answers <- answer{w.Code, out}
+	}
+	go ask()
+	<-began
+	for range visitors - 1 {
+		go ask()
+	}
+	time.Sleep(50 * time.Millisecond)
+	busy.Store(false)
+	close(release)
+	for range visitors {
+		// 200 for one that arrived after the refusal, and asked again
+		if a := <-answers; a.out != isrServed || (a.code != http.StatusServiceUnavailable && a.code != http.StatusOK) {
+			t.Fatalf("a visitor at the limit: %d, outcome %v", a.code, a.out)
+		}
+	}
+	if w, out := serve(t, i, policy, "/news"); out != isrServed || w.Code != 200 {
+		t.Errorf("the next visitor: %d, outcome %v", w.Code, out)
+	}
+	if n := asked.Load(); n != 2 {
+		t.Errorf("%d shared renders", n)
+	}
+}
+
+// a page invalidated and rendered again before the old files were removed
+// keeps the new ones: the removal took whatever stood under the name
+func TestIsrACopyRenderedAgainAtOnceKeepsItsFile(t *testing.T) {
+	dir := t.TempDir()
+	i := newIsr(nil, &isrPersist{dir: dir, buildID: "b"}, func(string) {})
+	const key = "http://example.com\x00/news"
+	put := func(body string) {
+		entry := newCachedPage(200, http.Header{"Content-Type": {"text/html"}}, body, &isrPolicy{manual: true}, time.Now())
+		i.cache.store(key, entry)
+		i.saveEntry(key, entry)
+	}
+	onDisk := func() string { b, _ := os.ReadFile(i.fileFor(key) + ".html"); return string(b) }
+	i.mu.Lock()
+	put("old")
+	i.mu.Unlock()
+	waitFor(t, func() bool { return onDisk() == "old" }, "the first copy")
+	waitForPairs(t, dir, 2)
+	i.mu.Lock()
+	i.cache.remove(key, true)
+	put("new")
+	i.mu.Unlock()
+	waitFor(t, func() bool { return onDisk() == "new" }, "the second copy")
+	waitForPairs(t, dir, 2)
+	i.drain()
+	if got := onDisk(); got != "new" {
+		t.Errorf("the new copy's file holds %q", got)
+	}
+	// and a copy dropped for good leaves nothing
+	i.mu.Lock()
+	i.cache.remove(key, true)
+	i.mu.Unlock()
+	i.drain()
+	waitForPairs(t, dir, 0)
+}
