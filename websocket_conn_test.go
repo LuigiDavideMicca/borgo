@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -863,5 +864,43 @@ func TestWSHijackedSocketOutlivesTheServersTimeouts(t *testing.T) {
 	p.send(textFrame("after the timeouts"))
 	if f := p.nextData(2 * time.Second); string(f.payload) != "after the timeouts" {
 		t.Fatalf("got %q", f.payload)
+	}
+}
+
+// what is silent is a peer nothing arrives from: a large message on a slow
+// line takes longer than the read timeout, and a browser that is sending it
+// has no way to answer a ping before it ends
+func TestWSAMessageStillArrivingIsNotSilence(t *testing.T) {
+	setWSVar(t, &wsReadTimeout, 400*time.Millisecond)
+	s := startWSServer(t, nil)
+	slowly := func(p *wsPeer, wire []byte) {
+		for part := range slices.Chunk(wire, len(wire)/10+1) {
+			if _, err := p.conn.Write(part); err != nil {
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	text := strings.Repeat("a", 200<<10)
+	whole := dialWSPeer(t, s.base)
+	go slowly(whole, frameStream(textFrame(text)))
+	parted := dialWSPeer(t, s.base)
+	go slowly(parted, frameStream(
+		testFrame{opcode: wsOpText, payload: []byte(text[:100])},
+		testFrame{opcode: wsOpContinuation, payload: []byte(text[:100])},
+		testFrame{opcode: wsOpContinuation, payload: []byte(text[:100])},
+		testFrame{fin: true, opcode: wsOpContinuation, payload: []byte(text[:100])}))
+	for end := time.Now().Add(3 * time.Second); s.messages.Load() < 2; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Errorf("%d of 2 messages arrived: one was cut while it was on its way", s.messages.Load())
+			break
+		}
+	}
+	// and one that stops in the middle is silent
+	stopped := dialWSPeer(t, s.base)
+	stopped.conn.Write(frameStream(textFrame(text))[:100<<10])
+	stopped.conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := io.Copy(io.Discard, stopped.conn); errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Error("a peer that stopped in the middle of a message was never cut")
 	}
 }
