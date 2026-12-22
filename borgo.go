@@ -688,7 +688,7 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 	srv.Handler = observeRequests(nil, false, watch, apiOnlyHandler(security, maxBody, registeredMiddleware(), mux, relay))
 	// armed before anything can connect, dropped however this run ends
 	defer armStreamShutdown(srv)()
-	printStartup(patterns, port)
+	printStartup(patterns, srv.Addr)
 	// the jobs of borgo.Cron, once the port is bound: a run that refused
 	// to start ran none of them
 	defer servingEnded()
@@ -962,7 +962,7 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	internal.Handler = internalHandler(key, app, api, pokes)
 	defer armStreamShutdown(public)()
 	defer armStreamShutdown(internal)()
-	printFrontStartup(patterns, publicPort, internal.Addr, renderer)
+	printFrontStartup(patterns, public.Addr, internal.Addr, renderer)
 	defer servingEnded()
 	if err := startCrons(); err != nil {
 		return err
@@ -1224,7 +1224,9 @@ func colorEnabled() bool {
 	return err == nil && fi.Mode()&os.ModeCharDevice != 0
 }
 
-func printStartup(patterns []string, port string) {
+// printStartup prints the address as it is listened on: ":3501" is every
+// interface, "127.0.0.1:3501" is BORGO_HOST's
+func printStartup(patterns []string, addr string) {
 	var dim, sage, terra, reset string
 	if colorEnabled() {
 		dim, sage, terra, reset = "\x1b[2m", "\x1b[38;5;108m", "\x1b[38;5;173m", "\x1b[0m"
@@ -1234,10 +1236,10 @@ func printStartup(patterns []string, port string) {
 		home, ok, dot = "^", "+", "-"
 	}
 	if os.Getenv("BORGO_RELOAD") != "" {
-		fmt.Printf("  %s%s%s api restarted on :%s\n", sage, ok, reset, port)
+		fmt.Printf("  %s%s%s api restarted on %s\n", sage, ok, reset, addr)
 		return
 	}
-	fmt.Printf("\n  %s%s%s api %s%s :%s%s\n", terra, home, reset, dim, dot, port, reset)
+	fmt.Printf("\n  %s%s%s api %s%s %s%s\n", terra, home, reset, dim, dot, addr, reset)
 	for _, p := range patterns {
 		parts := strings.SplitN(p, " ", 2)
 		fmt.Printf("  %s%-7s%s %s\n", sage, parts[0], reset, parts[1])
@@ -1274,7 +1276,7 @@ func trustNotice(dev bool) string {
 // printFrontStartup is printStartup for front mode: the public port first,
 // then where the two halves meet, so an operator reading the banner sees
 // which address is theirs and which is the cable.
-func printFrontStartup(patterns []string, publicPort, internalAddr string, renderer *url.URL) {
+func printFrontStartup(patterns []string, publicAddr, internalAddr string, renderer *url.URL) {
 	var dim, sage, terra, reset string
 	if colorEnabled() {
 		dim, sage, terra, reset = "\x1b[2m", "\x1b[38;5;108m", "\x1b[38;5;173m", "\x1b[0m"
@@ -1284,10 +1286,10 @@ func printFrontStartup(patterns []string, publicPort, internalAddr string, rende
 		home, ok, dot = "^", "+", "-"
 	}
 	if os.Getenv("BORGO_RELOAD") != "" {
-		fmt.Printf("  %s%s%s front restarted on :%s\n", sage, ok, reset, publicPort)
+		fmt.Printf("  %s%s%s front restarted on %s\n", sage, ok, reset, publicAddr)
 		return
 	}
-	fmt.Printf("\n  %s%s%s borgo %s%s :%s%s\n", terra, home, reset, dim, dot, publicPort, reset)
+	fmt.Printf("\n  %s%s%s borgo %s%s %s%s\n", terra, home, reset, dim, dot, publicAddr, reset)
 	fmt.Printf("  %srender %s %s%s\n", dim, dot, renderer.String(), reset)
 	fmt.Printf("  %sapi    %s %s (internal)%s\n", dim, dot, internalAddr, reset)
 	for _, p := range patterns {

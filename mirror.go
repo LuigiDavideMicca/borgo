@@ -1049,7 +1049,7 @@ func serveMirror(ctx context.Context, onShutdown func(), cfg *mirrorConfig, grac
 	watch := observation{trusted: trusted, accessLog: accessLog}
 	public.Handler = observeRequests(nil, false, watch, progressDeadlines(m))
 	defer armStreamShutdown(public)()
-	log.Printf("borgo: mirror of %s for %s://%s on :%s", cfg.origin, cfg.siteScheme, cfg.siteHost, publicPort)
+	log.Printf("borgo: mirror of %s for %s://%s on %s", cfg.origin, cfg.siteScheme, cfg.siteHost, public.Addr)
 
 	parentExited, stopWatchingParent := watchParent(parentPID)
 	defer stopWatchingParent()
