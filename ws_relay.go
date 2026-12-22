@@ -598,6 +598,12 @@ func (h *wsRelay) encodeEvent(topic, event string, data any) (raw json.RawMessag
 		return nil, nil, fmt.Errorf("borgo.Push: the data for %s/%s does not encode as json: %w", topic, event, err)
 	}
 	raw = bytes.TrimSuffix(b.Bytes(), []byte("\n"))
+	// what the encoder writes is utf-8, except what it was handed as json
+	// already - a RawMessage, a MarshalJSON of the app's: a text frame that is
+	// not closes every browser it reaches, and each redials into the next
+	if !utf8.Valid(raw) {
+		return nil, nil, fmt.Errorf("borgo.Push: the data for %s/%s is not utf-8: every browser it reached would close its socket", topic, event)
+	}
 	body, err = wsEventJSON(topic, jsonText(event), raw)
 	if err != nil {
 		return nil, nil, fmt.Errorf("borgo.Push: %w", err)
@@ -611,6 +617,9 @@ func (h *wsRelay) encodeEvent(topic, event string, data any) (raw json.RawMessag
 func wsPublishTopicRefusal(topic string) string {
 	if topic == revalidateTopic {
 		return revalidateTopic + " is not a topic: the page cache lives in the go front, where borgo.Revalidate is a local call"
+	}
+	if !utf8.ValidString(topic) {
+		return fmt.Sprintf("topic %s is not utf-8, and a handshake naming it is refused", jsQuote(topic))
 	}
 	if why := wsTopicSeparatorRefusal(topic); why != "" {
 		return why

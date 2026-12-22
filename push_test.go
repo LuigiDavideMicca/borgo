@@ -1,6 +1,7 @@
 package borgo
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -164,5 +165,34 @@ func TestRealtimeWithABadEnvironmentAnswersWhy(t *testing.T) {
 	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ws", nil))
 	if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "BORGO_WS_ALLOW_NO_ORIGIN") {
 		t.Fatalf("answered %d %q", w.Code, w.Body.String())
+	}
+}
+
+// json.Valid passes a string holding bytes that are not utf-8, and so does
+// the encoder for a RawMessage: in a text frame they close every browser on
+// the topic (1007), which redials into the next one
+func TestAnEventThatIsNotUTF8IsRefusedNotSent(t *testing.T) {
+	resetTopicChecks(t)
+	relay, base := startRelay(t, nil)
+	withProcessRelay(t, relay)
+	p := joinRelay(t, base, "topics=live")
+	p.awaitCount("live", 1, 2*time.Second)
+
+	broken := json.RawMessage("{\"name\":\"caf\xe9\"}")
+	if err := Push("live", "e", broken); err == nil || !strings.Contains(err.Error(), "utf-8") {
+		t.Errorf("Push of data that is not utf-8: %v", err)
+	}
+	if err := Deliver("live", "e", broken); err == nil || !strings.Contains(err.Error(), "utf-8") {
+		t.Errorf("Deliver of data that is not utf-8: %v", err)
+	}
+	// a handshake refuses such a topic, so nobody can hold it
+	if err := Push("caf\xe9", "e", 1); err == nil {
+		t.Error("Push took a topic no handshake can name")
+	}
+	if err := Push("live", "after", "é"); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.nextEvent(2 * time.Second); got != `{"topic":"live","event":"after","data":"é"}` {
+		t.Fatalf("the subscriber was sent %q", got)
 	}
 }
