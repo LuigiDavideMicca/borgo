@@ -681,3 +681,15 @@ describe("the runtime images of images.ts are there before the go side starts", 
     expect(wrote).toBeLessThan(dev.indexOf("if (await startGo()) await startFront();"));
   });
 });
+
+// the watcher used to be started once the app was ready: a page saved in the
+// seconds the first build takes was served as it was before, until saved again
+test("borgo dev watches from the beginning of the first build, and rebuilds after it", () => {
+  const dev = readFileSync(join(import.meta.dir, "../src/dev.ts"), "utf8");
+  const begun = dev.indexOf("const started = start()");
+  const watching = dev.indexOf('watch(".", { recursive: true }');
+  expect(begun).toBeGreaterThan(0);
+  expect(watching).toBeGreaterThan(begun);
+  expect(dev.slice(begun, watching)).not.toMatch(/^ {2}await started;/m);
+  expect(dev.slice(watching)).toMatch(/^ {2}await started;/m);
+});

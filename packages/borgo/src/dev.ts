@@ -820,17 +820,19 @@ export async function dev() {
 
   // the render service prints "ready": it is started only once the go front
   // it stands behind is running
-  // the go front reads the settings of images.ts at boot, and the build that
-  // writes them runs in the render service, started after it: on a fresh clone
-  // there were none, and an app calling ServeImagesFrom was refused its boot
-  if (existsSync("images.ts")) {
-    try {
-      await (await import("./build")).writeRuntimeImages();
-    } catch {
-      // the build of the pages says what is wrong with images.ts
+  const start = async () => {
+    // the go front reads the settings of images.ts at boot, and the build that
+    // writes them runs in the render service, started after it: on a fresh clone
+    // there were none, and an app calling ServeImagesFrom was refused its boot
+    if (existsSync("images.ts")) {
+      try {
+        await (await import("./build")).writeRuntimeImages();
+      } catch {
+        // the build of the pages says what is wrong with images.ts
+      }
     }
-  }
-  if (await startGo()) await startFront();
+    if (await startGo()) await startFront();
+  };
 
   let busy = 0;
 
@@ -875,9 +877,18 @@ export async function dev() {
     },
   };
 
+  // the first build takes tens of seconds on a fresh clone, and the watcher
+  // is there from its beginning: a page saved meanwhile is rebuilt after it,
+  // where a watcher started once the app was ready never heard of it
+  busy++;
+  const started = start().finally(() => setTimeout(() => busy--, 1_000));
+  // awaited below, and by every rebuild: until then a failure is not unhandled
+  started.catch(() => {});
+
   const enqueue = createRebuildQueue(async (side, files, signal) => {
     busy++;
     try {
+      await started;
       await rebuild[side](files, signal);
     } finally {
       setTimeout(() => busy--, 1_000);
@@ -957,4 +968,5 @@ export async function dev() {
     console.error(`  ${c.yellow("!")} the file watcher reported ${error instanceof Error ? error.message : String(error)} - a change it missed needs a save to be seen`);
   });
 
+  await started;
 }
