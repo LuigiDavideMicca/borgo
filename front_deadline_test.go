@@ -376,3 +376,67 @@ func TestOneClientHoldsOnlySoManyBodies(t *testing.T) {
 		t.Errorf("after the two finished: %d %v", c, err)
 	}
 }
+
+// Past its last byte a body has no deadline left to arm. The transport reads
+// once more after the end, and that read armed the connection's deadline
+// again behind net/http's own watch for a client that leaves: when it passed,
+// the watch read it as a client gone and cancelled a response still going.
+func TestAResponseToAReadBodyOutlivesTheReadDeadline(t *testing.T) {
+	renderer := deadlineRenderer(t, func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		for i := 0; i < 4; i++ {
+			fmt.Fprintf(w, "<p>chunk %d</p>\n", i)
+			w.(http.Flusher).Flush()
+			time.Sleep(150 * time.Millisecond)
+		}
+	})
+	front := frontWithDeadlines(t, renderer, 200*time.Millisecond)
+	for name, body := range map[string]io.Reader{
+		"with a length": strings.NewReader("a=1"),
+		"chunked":       io.MultiReader(strings.NewReader("a=1")),
+	} {
+		res, err := http.Post(front.URL+"/form", "application/x-www-form-urlencoded", body)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		got, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		if n := strings.Count(string(got), "<p>chunk"); err != nil || n != 4 {
+			t.Errorf("%s: %d of 4 chunks (%v)", name, n, err)
+		}
+	}
+}
+
+// the time a handler spends between two reads is its own, not the client's
+// silence: a disk that stalls for a deadline does not cut an upload whose
+// next bytes have already arrived
+func TestAHandlerSlowBetweenReadsDoesNotCutItsClient(t *testing.T) {
+	type outcome struct {
+		n   int
+		err error
+	}
+	got := make(chan outcome, 1)
+	srv := httptest.NewUnstartedServer(progressDeadlines(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		first := make([]byte, 64<<10)
+		n, err := io.ReadFull(r.Body, first)
+		if err == nil {
+			time.Sleep(400 * time.Millisecond)
+			var rest int64
+			rest, err = io.Copy(io.Discard, r.Body)
+			n += int(rest)
+		}
+		got <- outcome{n, err}
+	})))
+	srv.Config.ReadTimeout = 200 * time.Millisecond
+	srv.Start()
+	defer srv.Close()
+	const size = 256 << 10
+	res, err := http.Post(srv.URL, "application/octet-stream", bytes.NewReader(make([]byte, size)))
+	if err == nil {
+		res.Body.Close()
+	}
+	if o := <-got; o.err != nil || o.n != size {
+		t.Fatalf("read %d of %d bytes: %v", o.n, size, o.err)
+	}
+}

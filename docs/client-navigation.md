@@ -6,6 +6,21 @@ What happens after the first paint: client-side transitions and what they tell a
 
 Plain `<a>` tags become client-side transitions — no `<Link>` component. The runtime intercepts same-origin left clicks (no modifier keys, no `target`, no `download`), fetches the destination's route chunk and its loader props as JSON (`?__borgo=props`) in parallel, swaps the composed tree in place and updates head, history and scroll. Anything it cannot handle — external links, unknown routes, a failed fetch — falls back to a normal full navigation.
 
+**A link that is the browser's own.** `data-borgo-native` on an `<a>`, new in 1.6, leaves it to the browser: it is not intercepted and nothing of it is prefetched, as the same attribute does for a [form](pages-and-routing.md). A link to `/api` needs nothing: no page can answer there, so the runtime never takes it - a plain link to a handler that sets a cookie and redirects works as written.
+
+```tsx
+export default function Links() {
+  return (
+    <nav>
+      <a href="/report" data-borgo-native>
+        The report, loaded whole
+      </a>
+      <a href="/api/language?to=it">Italiano</a>
+    </nav>
+  );
+}
+```
+
 The build emits one lazy chunk per route; React, the runtime and layouts live in the shared entry chunk, loaded once.
 
 The same applies to `<form method="post">`: submits run the page action over `fetch` and re-render in place, keeping the scroll position — see [form actions](pages-and-routing.md#form-actions).
@@ -182,7 +197,8 @@ Every failure mode falls back to something that works rather than to a broken pa
 | The server answers a submit with something unparseable | reload, so the page reflects whatever the mutation did |
 | A submit is refused with `413` before the action ran (`BORGO_MAX_BODY`, or a proxy's body limit) | **no reload** — the form keeps what was typed and an overlay says nothing was saved and why; see [form actions](pages-and-routing.md#form-actions) |
 | A submit gets `403` (stale CSRF token) or `405` (no action on that page) | native resubmit, so the browser shows the real error |
+| The connection breaks before a submit is answered | **not sent again** — the action may have run, and a second post could save it twice: the page stays, and an overlay says so. Only a post that certainly never left the browser (offline, or refused by a `connect-src` without the page's own origin) is submitted natively |
 
-The runtime never leaves a mutation in an unknown state silently: if it cannot interpret the answer, it goes and asks the server again. The one deliberate exception is the `413`: there the server has already said that nothing ran, and a reload would only destroy the draft.
+The runtime never leaves a mutation in an unknown state silently: if it cannot interpret the answer, it goes and asks the server again. The two deliberate exceptions say so in an overlay and leave the draft on screen: the `413`, where the server has already said that nothing ran, and a connection that broke, where only the visitor can tell whether to send it again.
 
 The build is named by its client entry, whose file name carries a hash of the client code: a deploy that changed only Go, or only loaders, is the same build to a tab, and its navigations stay client-side. `borgo dev` sends no build name. And when a page's own rendering throws, the page is replaced by its [`ErrorBoundary`](pages-and-routing.md#a-page-that-throws-in-the-browser) and the layouts stay.

@@ -45,6 +45,11 @@ func canonicalPath(p string) string {
 	if p == "" {
 		return "/"
 	}
+	// nothing escaped, which is nearly every path: Clean alone, and it hands
+	// back a path already clean
+	if !strings.Contains(p, "%") {
+		return path.Clean(p)
+	}
 	var b strings.Builder
 	b.Grow(len(p))
 	for i := 0; i < len(p); i++ {

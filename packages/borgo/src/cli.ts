@@ -15,7 +15,7 @@ import { banner, c, fmtMs, g } from "./colors";
 import { exportArgv, parseInitArgv, unknownArg } from "./deploy";
 import { registerImageImports } from "./images-build";
 import { goBinName, runBorgogen, startEnv, startNeedsReexec } from "./util";
-import { GO_MISSING, goBuildCommand, goBuildEnv, hasGo } from "./go-build";
+import { GO_MISSING, goBuildEnv, hasGo } from "./go-build";
 
 const command = process.argv[2];
 
@@ -100,7 +100,7 @@ switch (command) {
     }
 
     const bin = `dist/${goBinName()}`;
-    const goBuild = Bun.spawn(goBuildCommand(bin), {
+    const goBuild = Bun.spawn(["go", "build", "-o", bin, "."], {
       env: goBuildEnv(),
       stdout: "inherit",
       stderr: "inherit",
@@ -231,6 +231,9 @@ switch (command) {
       const rebuildStarted = performance.now();
       await build();
       console.log(`  ${c.sage(g.ok)} built in ${c.bold(fmtMs(performance.now() - rebuildStarted))}`);
+    } else {
+      const { restampBuiltWorker } = await import("./pwa");
+      restampBuiltWorker();
     }
 
     {

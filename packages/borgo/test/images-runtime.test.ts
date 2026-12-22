@@ -4,7 +4,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { createContext, createElement, Fragment, useContext, useSyncExternalStore } from "react";
 import { preload } from "react-dom";
 import { renderToString } from "react-dom/server";
-import { goBuildCommand, goBuildEnv } from "../src/go-build";
+import { goBuildEnv } from "../src/go-build";
 import { Image, runtimeImageUrl, runtimeSourceRefusal } from "../src/images";
 import { checkImagesConfig, defineImages, resolveRuntimeImages, RUNTIME_IMAGE_DEFAULTS } from "../src/images-config";
 import { imageRuntime, registerCsrf, registerImageRuntime } from "../src/internal";
@@ -100,22 +100,21 @@ describe("<Image> of a picture named at run time", () => {
   });
 });
 
-describe("goBuildCommand", () => {
-  test("leaves the debugger's half out, unless the app names its own -ldflags", () => {
-    expect(goBuildCommand("dist/api", {})).toEqual(["go", "build", "-ldflags=-w", "-o", "dist/api", "."]);
-    expect(goBuildCommand("dist/api", { GOFLAGS: "-trimpath" })).toContain("-ldflags=-w");
-    for (const GOFLAGS of ["-ldflags=-X=main.version=3", "-trimpath '-ldflags=-s -w'", "--ldflags=-s"]) {
-      expect(goBuildCommand("dist/api", { GOFLAGS })).toEqual(["go", "build", "-o", "dist/api", "."]);
-    }
-  });
-});
-
 describe("goBuildEnv", () => {
   test("adds nodynamic to the tags GOFLAGS names, or names it", () => {
-    expect(goBuildEnv({}).GOFLAGS).toBe("-tags=nodynamic");
-    expect(goBuildEnv({ GOFLAGS: "-mod=mod" }).GOFLAGS).toBe("-mod=mod -tags=nodynamic");
-    expect(goBuildEnv({ GOFLAGS: "-tags=netgo,osusergo -trimpath" }).GOFLAGS).toBe("-tags=netgo,osusergo,nodynamic -trimpath");
-    expect(goBuildEnv({ GOFLAGS: "--tags=nodynamic" }).GOFLAGS).toBe("--tags=nodynamic");
+    const dev = { symbols: true };
+    expect(goBuildEnv({}, dev).GOFLAGS).toBe("-tags=nodynamic");
+    expect(goBuildEnv({ GOFLAGS: "-mod=mod" }, dev).GOFLAGS).toBe("-mod=mod -tags=nodynamic");
+    expect(goBuildEnv({ GOFLAGS: "-tags=netgo,osusergo -trimpath" }, dev).GOFLAGS).toBe("-tags=netgo,osusergo,nodynamic -trimpath");
+    expect(goBuildEnv({ GOFLAGS: "--tags=nodynamic" }, dev).GOFLAGS).toBe("--tags=nodynamic");
     expect(goBuildEnv({ PATH: "/bin" }).PATH).toBe("/bin");
+  });
+
+  test("a build to ship leaves the debugger's half out, unless GOFLAGS has -ldflags of its own", () => {
+    expect(goBuildEnv({}).GOFLAGS).toBe("-tags=nodynamic -ldflags=-s");
+    expect(goBuildEnv({ GOFLAGS: "-trimpath" }).GOFLAGS).toBe("-trimpath -tags=nodynamic -ldflags=-s");
+    for (const own of ["-ldflags=", "-ldflags=-X=main.version=1", "'-ldflags=-X main.version=1'", "--ldflags=-w"]) {
+      expect(goBuildEnv({ GOFLAGS: own }).GOFLAGS).toBe(`${own} -tags=nodynamic`);
+    }
   });
 });

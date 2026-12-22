@@ -306,23 +306,25 @@ func wsCloseCode(payload []byte) (int, error) {
 
 // wsFrame is one unmasked, unfragmented server frame.
 func wsFrame(opcode byte, payload []byte) []byte {
-	n := len(payload)
-	var frame []byte
+	head := wsFrameHead(opcode, len(payload))
+	return append(append(make([]byte, 0, len(head)+len(payload)), head...), payload...)
+}
+
+// wsFrameHead is the header of that frame, for a payload of n bytes
+func wsFrameHead(opcode byte, n int) []byte {
+	head := make([]byte, 2, 10)
+	head[0] = 0x80 | opcode
 	switch {
 	case n < 126:
-		frame = make([]byte, 2, 2+n)
-		frame[1] = byte(n)
+		head[1] = byte(n)
 	case n <= 0xffff:
-		frame = make([]byte, 4, 4+n)
-		frame[1] = 126
-		binary.BigEndian.PutUint16(frame[2:], uint16(n))
+		head[1] = 126
+		head = binary.BigEndian.AppendUint16(head, uint16(n))
 	default:
-		frame = make([]byte, 10, 10+n)
-		frame[1] = 127
-		binary.BigEndian.PutUint64(frame[2:], uint64(n))
+		head[1] = 127
+		head = binary.BigEndian.AppendUint64(head, uint64(n))
 	}
-	frame[0] = 0x80 | opcode
-	return append(frame, payload...)
+	return head
 }
 
 // wsCloseFrame carries a code and a reason cut to fit a control frame's 125
@@ -379,7 +381,14 @@ func jsQuote(s string) string {
 // utf16Len is a javascript string's length, which is what the client's cap
 // and today's relay measure a topic by
 func utf16Len(s string) int {
-	return len(utf16.Encode([]rune(s)))
+	units := 0
+	for _, r := range s {
+		units++
+		if r > 0xFFFF {
+			units++
+		}
+	}
+	return units
 }
 
 // utf16Prefix is s.slice(0, n) in javascript terms, cut on a character

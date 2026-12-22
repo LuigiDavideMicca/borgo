@@ -1833,3 +1833,113 @@ func TestHubBroadcast(t *testing.T) {
 		t.Fatalf("the published event never reached the one subscriber the hub reported, in %v: a broadcast is either delivered or lost, and this says which", streamDeadline)
 	}
 }
+
+// a GET route answers HEAD too, and a HEAD has no body to stream: the stream
+// held its place, and the client's connection, which the client believes free
+// for its next request, until that client went away
+func TestAHeadOfAStreamEndsWithItsHeaders(t *testing.T) {
+	hub := NewSSEHub()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /events", hub.ServeHTTP)
+	mux.HandleFunc("GET /own", func(w http.ResponseWriter, r *http.Request) {
+		stream, err := SSE(w, r)
+		if err != nil {
+			return
+		}
+		<-stream.Done()
+	})
+	mux.HandleFunc("GET /next", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "next") })
+	srv := &http.Server{Handler: mux}
+	base := serveOn(t, srv)
+	defer srv.Close()
+	held := sseStreams.held.Load()
+	client := &http.Client{Transport: &http.Transport{MaxConnsPerHost: 1}, Timeout: 3 * time.Second}
+	for _, path := range []string{"/events", "/own"} {
+		res, err := client.Head(base + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != 200 || res.Header.Get("Content-Type") != "text/event-stream" {
+			t.Errorf("HEAD %s answered %d %q", path, res.StatusCode, res.Header.Get("Content-Type"))
+		}
+		next, err := client.Get(base + "/next")
+		if err != nil {
+			t.Fatalf("the request after HEAD %s on the same connection: %v", path, err)
+		}
+		next.Body.Close()
+	}
+	waitFor(t, heldIs(sseStreams, held), "a HEAD to hold no stream's place")
+}
+
+// the frame that could not be written is the one that says so, and a
+// connection that is gone is not taken for a writer that hides its deadline:
+// that line is said once per process, and names a middleware to fix
+func TestSendReportsTheFrameThatFailed(t *testing.T) {
+	noted := streamDeadlineNoted.Swap(false)
+	t.Cleanup(func() { streamDeadlineNoted.Store(noted) })
+	first := make(chan error, 1)
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		stream, err := SSE(w, r)
+		if err != nil {
+			return
+		}
+		conn := r.Context().Value(connKey{}).(net.Conn)
+		conn.Close()
+		first <- stream.Send("tick", 1)
+	}), ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+		return context.WithValue(ctx, connKey{}, c)
+	}}
+	base := serveOn(t, srv)
+	defer srv.Close()
+	res, err := http.Get(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if err := <-first; err == nil {
+		t.Error("Send reported nothing for a frame the connection refused")
+	}
+	if streamDeadlineNoted.Load() {
+		t.Error("a closed connection was reported as a middleware without Unwrap")
+	}
+}
+
+type connKey struct{}
+
+// flushCounter counts the flushes, each a write call on a real connection,
+// and holds the first until it is let go
+type flushCounter struct {
+	*slowClient
+	flushes atomic.Int64
+}
+
+func (c *flushCounter) Flush() { c.flushes.Add(1) }
+
+// what waited while a client was being written to goes out together, in order
+func TestHubSendsWhatWaitedInOneFlush(t *testing.T) {
+	hub := NewSSEHub()
+	client := &flushCounter{slowClient: newSlowClient()}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go hub.ServeHTTP(client, httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx))
+	waitSubscribers(t, hub, 1)
+	client.wedged.Store(true)
+	hub.Publish("e0", 0)
+	<-client.entered
+	before := client.flushes.Load()
+	for i := 1; i <= sseQueued; i++ {
+		hub.Publish(fmt.Sprintf("e%d", i), i)
+	}
+	close(client.gate)
+	waitFor(t, func() bool { return len(eventNames(client.received())) == sseQueued+1 }, "every queued event to arrive")
+	for i, name := range eventNames(client.received()) {
+		if name != fmt.Sprintf("e%d", i) {
+			t.Fatalf("out of order: %q", eventNames(client.received()))
+		}
+	}
+	waitFor(t, func() bool { return client.flushes.Load() > before+1 }, "the second flush")
+	if n := client.flushes.Load() - before; n != 2 {
+		t.Errorf("%d flushes for one event and the %d that waited behind it, want 2", n, sseQueued)
+	}
+}

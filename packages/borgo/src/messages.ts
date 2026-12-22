@@ -2,6 +2,8 @@
 // next-intl-shaped JSON files, and the parity of the files across languages.
 // Shared by the server and the browser; nothing here touches the disk.
 import type { ReactNode } from "react";
+import { fragment } from "./fragment";
+export { registerFragment } from "./fragment";
 
 // a language's file, as messages/<lang>.json holds it: namespaces of nested
 // keys, strings at the leaves, arrays and objects where t.raw reads them
@@ -66,9 +68,11 @@ export function parseMessage(source: string): Node[] | null {
         }
         const next = source[at + 1];
         if (next === "{" || next === "}" || next === "<" || (inPlural && next === "#")) {
-          const end = source.indexOf("'", at + 1);
+          let end = source.indexOf("'", at + 1);
+          // doubled, it is an apostrophe of the quoted text and not its end
+          while (end >= 0 && source[end + 1] === "'") end = source.indexOf("'", end + 2);
           if (end < 0) fail();
-          buf += source.slice(at + 1, end);
+          buf += source.slice(at + 1, end).replaceAll("''", "'");
           at = end + 1;
           continue;
         }
@@ -178,6 +182,24 @@ function lookup(messages: Messages, key: string): unknown {
   return value;
 }
 
+// The Intl of a language, made when a message first asks and kept: useT()
+// makes a translator at every render of every component that calls it, and
+// each made a PluralRules whether or not a message had a plural
+type Formats = { plural?: Intl.PluralRules; number?: Intl.NumberFormat; date?: Intl.DateTimeFormat };
+const formats = new Map<string, Formats>();
+const formatsOf = (lang: string): Formats => {
+  let kept = formats.get(lang);
+  if (!kept) formats.set(lang, (kept = {}));
+  return kept;
+};
+const pluralRules = (lang: string) => {
+  try {
+    return new Intl.PluralRules(lang);
+  } catch {
+    return new Intl.PluralRules("en");
+  }
+};
+
 // t() for one language. missing is told of a key the messages do not have,
 // or of one that is not a string where a string is asked for: the key itself
 // is shown in its place, so a missing translation is visible, never blank.
@@ -192,16 +214,10 @@ export function createTranslator(
   } = {},
 ): Translate {
   const full = (key: string) => (namespace ? `${namespace}.${key}` : key);
-  const plural = (() => {
-    try {
-      return new Intl.PluralRules(lang);
-    } catch {
-      return new Intl.PluralRules("en");
-    }
-  })();
+  const intl = formatsOf(lang);
   const number = (n: number) => {
     try {
-      return new Intl.NumberFormat(lang).format(n);
+      return (intl.number ??= new Intl.NumberFormat(lang)).format(n);
     } catch {
       return String(n);
     }
@@ -218,7 +234,7 @@ export function createTranslator(
         const fn = values[node.tag];
         if (rich && typeof fn === "function") {
           const made = fn(children as ReactNode[]);
-          out.push(createElement && Fragment ? createElement(Fragment, { key: `${node.tag}-${out.length}` }, made) : made);
+          out.push(createElement && fragment() ? createElement(fragment(), { key: `${node.tag}-${out.length}` }, made) : made);
         } else {
           out.push(...children);
         }
@@ -235,16 +251,18 @@ export function createTranslator(
           let n: number | null = count;
           if (node.kind === "plural") {
             n = typeof value === "number" ? value : Number(value);
-            branch = options[`=${n}`] ?? options[plural.select(n)] ?? options.other;
+            branch = options[`=${n}`] ?? options[(intl.plural ??= pluralRules(lang)).select(n)] ?? options.other;
           } else {
-            branch = options[String(value)] ?? options.other;
+            // own: "constructor" is a value somebody may have, and no branch
+            const said = String(value);
+            branch = Object.hasOwn(options, said) ? options[said] : options.other;
           }
           out.push(...render(branch!, values, n, rich, path));
         } else if (node.kind === "number" && typeof value === "number") {
           out.push(number(value));
         } else if (node.kind === "date" && value instanceof Date) {
           try {
-            out.push(new Intl.DateTimeFormat(lang).format(value));
+            out.push((intl.date ??= new Intl.DateTimeFormat(lang)).format(value));
           } catch {
             out.push(value.toISOString());
           }
@@ -279,13 +297,6 @@ export function createTranslator(
     return parts.length === 1 ? (parts[0] as ReactNode) : (parts as ReactNode);
   };
   return t;
-}
-
-// what react renders a list of nodes in without a key warning: set by the
-// runtime that registers react, a plain array until then
-let Fragment: unknown = null;
-export function registerFragment(fragment: unknown) {
-  Fragment = fragment;
 }
 
 // --- parity -----------------------------------------------------------------------

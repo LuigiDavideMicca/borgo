@@ -135,3 +135,39 @@ func TestLimitIsStillABookPerCall(t *testing.T) {
 		}
 	}
 }
+
+// forgetfulStore is a LimitStore whose Forgive honours its context, as a
+// database's does
+type forgetfulStore struct {
+	*MemoryLimitStore
+	hang     bool
+	deadline bool
+	forgiven int
+}
+
+func (s *forgetfulStore) Forgive(ctx context.Context, key string) error {
+	_, s.deadline = ctx.Deadline()
+	if s.hang && s.deadline {
+		<-ctx.Done()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.forgiven++
+	return s.MemoryLimitStore.Forgive(ctx, key)
+}
+
+// a browser that submits twice aborts the first request: the password was
+// right, and its count is given back although nobody waits for the answer
+func TestASignInWhoseClientLeftIsStillForgiven(t *testing.T) {
+	store := &forgetfulStore{MemoryLimitStore: NewMemoryLimitStore()}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	forgiveSignIn(httptest.NewRequest("POST", "/login", nil).WithContext(ctx), store, "192.0.2.1")
+	if store.forgiven != 1 {
+		t.Error("the count of a right password was kept because the client had left")
+	}
+	if !store.deadline {
+		t.Error("Forgive has no deadline: a store that does not answer holds the sign-in for good")
+	}
+}

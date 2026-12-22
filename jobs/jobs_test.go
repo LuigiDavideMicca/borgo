@@ -372,3 +372,16 @@ func TestScrubWritesTextPostgresTakes(t *testing.T) {
 		t.Errorf("an invalid byte: %q", got)
 	}
 }
+
+// a Poll of nothing panicked in the loop's own goroutine, after Start had
+// said all was well, and a nil Logf at the first thing to say
+func TestAQueueWithNoPollAndNoLogfStarts(t *testing.T) {
+	q := New(fakeDB(t, nil, 0))
+	q.Poll, q.Logf = 0, nil
+	q.Register(Kind{Name: "mail", Run: noop})
+	if err := q.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	q.Stop(context.Background())
+}

@@ -409,7 +409,46 @@ func placeOrder(w http.ResponseWriter, r *http.Request) {
 }
 ```
 
-A name is lower-case letters, digits and underscores. One that starts with `borgo_`, or is made twice, panics when the package initialises, where a typo is cheap. Counters only: `Add` ignores a negative number, and there is no gauge or histogram for an app to register.
+A name is lower-case letters, digits and underscores. One that starts with `borgo_`, or is made twice, panics when the package initialises, where a typo is cheap. `Add` ignores a negative number: a counter does not go down.
+
+New in 1.6, a number that does go down is a gauge, read when `/metrics` is, and a time is a histogram, which is what a p95 is asked of:
+
+```go
+// called once, from main
+func registerGauges(pool *sql.DB, queue *jobs.Queue) {
+	// a number this process holds in memory
+	borgo.NewGauge("db_connections_in_use", "connections of the pool in use", func() int64 {
+		return int64(pool.Stats().InUse)
+	})
+
+	// one number per value of a label
+	borgo.NewGauges("jobs_waiting", "jobs ready to run, per kind", "kind", func(ctx context.Context) (map[string]int64, error) {
+		counts, err := queue.Counts(ctx)
+		if err != nil {
+			return nil, err
+		}
+		waiting := map[string]int64{}
+		for _, c := range counts {
+			if c.State == "ready" {
+				waiting[c.Kind] = int64(c.N)
+			}
+		}
+		return waiting, nil
+	})
+}
+
+// the upper bounds, in the unit the name says
+var importTook = borgo.NewHistogram("import_duration_seconds", "how long an import took", 1, 5, 30, 120, 600)
+
+func runImport(ctx context.Context, importFiles func(context.Context) error) error {
+	defer func(began time.Time) { importTook.Observe(time.Since(began).Seconds()) }(time.Now())
+	return importFiles(ctx)
+}
+```
+
+`histogram_quantile(0.95, rate(import_duration_seconds_bucket[1h]))` is what 95 imports in a hundred stayed under, as finely as the bounds are set. `Observe` allocates nothing and may be called from anywhere; a value that is not a number, or is infinite, is ignored.
+
+A gauge's function is called by each scrape and may be called from several goroutines. The gauges are read together and have two seconds between them: one that fails, panics or takes longer is left out of the page that time - a number that is not known is not `0` - with a line in the log at most once a minute, and the rest of `/metrics` is written. One that ran past its time is not called again until it returns. A labelled gauge is for a small set: past 100 values the largest 99 are named and the rest are summed under `other`. A number read from a database every instance shares, as `jobs_waiting` is, is the same on all of them: take `max` over the instances, not `sum`.
 
 **`/metrics` is not for the internet to read.** It lists every route of the app and what each is doing. Without a token, the rule is that a scraper which reaches the port itself is answered and a request that came through a proxy is answered `404`, as if metrics were off. What borgo takes for a proxy depends on whether you named yours:
 

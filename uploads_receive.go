@@ -33,6 +33,27 @@ const (
 	receiveMaxText  = 1 << 20
 )
 
+// storeError is a file that was sent whole and could not be kept: the
+// server's trouble, not the client's, so BindError answers it 500 and logs it
+type storeError struct{ err error }
+
+func (e *storeError) Error() string { return e.err.Error() }
+func (e *storeError) Unwrap() error { return e.err }
+
+// sentReader remembers whether reading what the client sent is what failed
+type sentReader struct {
+	r   io.Reader
+	err error
+}
+
+func (s *sentReader) Read(p []byte) (int, error) {
+	n, err := s.r.Read(p)
+	if err != nil && err != io.EOF {
+		s.err = err
+	}
+	return n, err
+}
+
 var errTooManyParts = errors.New("multipart form: too many parts")
 
 // Receive reads a multipart/form-data body as it arrives and stores each file
@@ -126,9 +147,13 @@ func (u *Uploads) Receive(w http.ResponseWriter, r *http.Request) (*Received, er
 				part.Close()
 				return fail(fmt.Errorf("%w: more than %d files", errTooManyParts, receiveMaxFiles))
 			}
-			stored, err := u.save(r.Context(), part, "", filename, -1, perFile)
+			sent := &sentReader{r: part}
+			stored, err := u.save(r.Context(), sent, "", filename, -1, perFile)
 			part.Close()
 			if err != nil {
+				if sent.err == nil && !errors.Is(err, ErrUploadType) && !errors.Is(err, ErrUploadTooLarge) && r.Context().Err() == nil {
+					err = &storeError{err}
+				}
 				return fail(err)
 			}
 			got.Files[name] = append(got.Files[name], stored)

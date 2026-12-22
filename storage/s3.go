@@ -209,6 +209,15 @@ func (s *S3) Put(ctx context.Context, key string, r io.Reader, size int64, opts 
 	req.ContentLength = n
 	if n == 0 {
 		req.Body = http.NoBody
+	} else if at, ok := body.(io.ReaderAt); ok {
+		// the bytes from their start again, for the request to be sent a
+		// second time (do). Read by offset, so that the first sending, which
+		// may not have let go of the file yet, moves nothing under it
+		if start, err := body.Seek(0, io.SeekCurrent); err == nil {
+			again := func() (io.ReadCloser, error) { return io.NopCloser(io.NewSectionReader(at, start, n)), nil }
+			req.Body, _ = again()
+			req.GetBody = again
+		}
 	}
 	kind := opts.ContentType
 	if kind == "" {
@@ -233,7 +242,7 @@ func (s *S3) Put(ctx context.Context, key string, r io.Reader, size int64, opts 
 // prepare is the body to send from its start, its length and its hash. A
 // seekable body of known size is read twice, once for the hash; anything
 // else is spooled to a file once
-func (s *S3) prepare(ctx context.Context, r io.Reader, size, max int64) (io.Reader, int64, string, func(), error) {
+func (s *S3) prepare(ctx context.Context, r io.Reader, size, max int64) (io.ReadSeeker, int64, string, func(), error) {
 	if rs, ok := r.(io.ReadSeeker); ok && size >= 0 {
 		start, err := rs.Seek(0, io.SeekCurrent)
 		if err == nil {
@@ -429,6 +438,15 @@ func (s *S3) clock() time.Time {
 // do signs and sends
 func (s *S3) do(req *http.Request, payloadHash string) (*http.Response, error) {
 	s.sign(req, payloadHash, s.clock())
+	// a bucket closes a connection it finds idle whenever it likes, and a
+	// request on its way at that moment fails with nothing answered. Every
+	// request here does the same thing done twice, so the client may send it
+	// again on a new connection: said with a header net/http reads and, with
+	// no value, does not send
+	req.Header["Idempotency-Key"] = nil
+	// the bytes as they are kept: a file with a Content-Encoding, unpacked on
+	// the way, is not the Size the bucket says
+	req.Header.Set("Accept-Encoding", "identity")
 	res, err := s.httpClient().Do(req)
 	if err != nil {
 		// the url is the endpoint and a key: nothing secret, but the error is

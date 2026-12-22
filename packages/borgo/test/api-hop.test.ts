@@ -73,7 +73,7 @@ test("the hop's headers are the key and the refusal, and nothing else", () => {
 test("only the render service's own client states it", () => {
   const src = (name: string) => readFileSync(join(import.meta.dir, "../src", name), "utf8");
   expect(src("server.ts")).toContain("const apiDefaults: Record<string, string> = render ? apiHopHeaders(switches.internalKey) : {};");
-  for (const name of ["api.ts", "index.ts", "runtime.ts", "compress.ts"]) {
+  for (const name of ["api.ts", "index.ts", "runtime.ts", "mount.ts", "islands-runtime.ts", "page-state.ts", "dev-client.ts", "compress.ts"]) {
     expect(src(name)).not.toContain("apiHopHeaders");
     expect(src(name).toLowerCase()).not.toContain('"accept-encoding": "identity"');
   }

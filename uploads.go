@@ -417,6 +417,23 @@ func (u *Uploads) SignedURL(ctx context.Context, s Stored, ttl time.Duration) (s
 	})
 }
 
+// Open reads back a file Save kept, for code that needs its bytes: an
+// export, the words in a document. The caller closes it. A key Serve answers
+// 404 for is storage.ErrNotFound, as a file that is not there is.
+func (u *Uploads) Open(ctx context.Context, key string) (storage.Object, error) {
+	if !validUploadKey(key) {
+		return nil, storage.ErrNotFound
+	}
+	prefix, err := u.prefix()
+	if err != nil {
+		return nil, err
+	}
+	if u.Store != nil {
+		return u.Store.Open(ctx, prefix+key)
+	}
+	return storage.Disk{Dir: u.dir("")}.Open(ctx, prefix+key)
+}
+
 // Remove deletes the file; one already gone is not an error. The copies
 // SaveAs kept under the file's key and a suffix are the app's to remove,
 // each by its own key.

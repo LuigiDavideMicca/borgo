@@ -52,6 +52,10 @@ const (
 // a time reached later than this is late: missed, not run on time
 const late = time.Minute
 
+// the longest a job sleeps before it looks at the clock again: under late, so
+// that a time never passes for missed because of the sleep
+const look = 30 * time.Second
+
 // Job is one thing done on a schedule. Its fields are read by Add.
 type Job struct {
 	// what it is called in the logs, on /metrics and in the Store: letters,
@@ -241,15 +245,19 @@ func (s *Scheduler) Stop(ctx context.Context) {
 	}
 	// a run let go keeps nothing: its lease is given back for the next time
 	s.mu.Lock()
-	held := map[*Store][2]string{}
+	type lease struct {
+		store        *Store
+		name, holder string
+	}
+	var held []lease
 	for _, e := range s.entries {
 		if e.holder != "" && e.job.Store != nil {
-			held[e.job.Store] = [2]string{e.job.Name, e.holder}
+			held = append(held, lease{e.job.Store, e.job.Name, e.holder})
 		}
 	}
 	s.mu.Unlock()
-	for store, h := range held {
-		store.release(h[0], h[1])
+	for _, h := range held {
+		h.store.release(h.name, h.holder)
 	}
 }
 
@@ -283,11 +291,18 @@ func (s *Scheduler) loop(e *entry) {
 			return
 		}
 		e.stats.setNext(next)
-		if wait := next.Sub(s.clock.Now()); wait > 0 {
+		// a timer counts the time the machine was awake, and the schedule is the
+		// clock's on the wall: after a suspend, or a clock set right, the two are
+		// apart, so the wall is looked at again every so often
+		for {
+			wait := next.Sub(s.clock.Now())
+			if wait <= 0 {
+				break
+			}
 			select {
 			case <-s.stop:
 				return
-			case <-s.clock.After(wait):
+			case <-s.clock.After(min(wait, look)):
 			}
 		}
 		if s.quitting() {

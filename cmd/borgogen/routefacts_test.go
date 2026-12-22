@@ -176,3 +176,35 @@ func TestOddNamesAndShapes(t *testing.T) {
 		`  swap: (new_: string, new__: string, arg3: number, arg4: number, callExport_: boolean) => callExport<null>("Swap", [new_, new__, arg3, arg4, callExport_]),`,
 	)
 }
+
+// a route open to other sites is mounted as one, and its record says so;
+// the records of every other route are written as they were, without the word
+func TestACrossSiteRouteIsMountedAndRecordedAsOne(t *testing.T) {
+	generateFresh(t, "crosssite")
+	mounting := read(t, filepath.Join("testdata", "crosssite", "api", "borgo.gen.go"))
+	for _, want := range []string{`borgo.HandleCrossSite("POST /api/paid", paid)`, `borgo.Handle("POST /api/orders", orders)`} {
+		if !strings.Contains(mounting, want) {
+			t.Errorf("no %s in\n%s", want, mounting)
+		}
+	}
+	raw := read(t, filepath.Join("testdata", "crosssite", ".borgo", "api-routes.json"))
+	if n := strings.Count(raw, "crossSite"); n != 2 {
+		t.Errorf("the word is written %d times, for two routes:\n%s", n, raw)
+	}
+	var file routeFile
+	if err := json.Unmarshal([]byte(raw), &file); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range file.Routes {
+		if r.CrossSite != (r.Pattern != "POST /api/orders") {
+			t.Errorf("%s: crossSite %v", r.Pattern, r.CrossSite)
+		}
+		if r.Session != "none" {
+			t.Errorf("%s: session %s", r.Pattern, r.Session)
+		}
+	}
+	types := read(t, filepath.Join("testdata", "crosssite", ".borgo", "api-types.d.ts"))
+	if !strings.Contains(types, `"POST /api/paid": { response: Paid`) {
+		t.Errorf("the types of the route:\n%s", types)
+	}
+}

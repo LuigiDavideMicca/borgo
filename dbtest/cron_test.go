@@ -180,3 +180,31 @@ func TestTheLeaseIsGivenBack(t *testing.T) {
 		}
 	})
 }
+
+// every job of a scheduler is on one Store, as a rule: two runs that would not
+// stop both give their lease back, or the next process waits for one of them
+func TestEveryRunLetGoGivesItsLeaseBack(t *testing.T) {
+	each(t, func(t *testing.T, b backend) {
+		db := withCron(t, b)
+		store := cron.NewStore(db, b.cron)
+		release := make(chan struct{})
+		defer close(release)
+		var going atomic.Int32
+		deaf := func(context.Context) error { going.Add(1); <-release; return nil }
+		s := scheduler(t,
+			cron.Job{Name: "deaf-one", Spec: "@every 1s", Store: store, Run: deaf},
+			cron.Job{Name: "deaf-two", Spec: "@every 1s", Store: store, Run: deaf},
+		)
+		eventually(t, "both run", func() bool { return going.Load() == 2 })
+		stop, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		s.Stop(stop)
+		var held int
+		if err := db.QueryRow(`select count(*) from borgo_cron where holder is not null`).Scan(&held); err != nil {
+			t.Fatal(err)
+		}
+		if held != 0 {
+			t.Errorf("%d lease(s) kept by a scheduler that stopped", held)
+		}
+	})
+}

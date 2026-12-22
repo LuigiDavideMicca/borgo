@@ -55,29 +55,39 @@ var (
 // Handle registers a handler under a net/http method pattern,
 // e.g. "GET /api/tasks" or "GET /api/tasks/{id}".
 func Handle(pattern string, h http.HandlerFunc) {
+	_, file, line, _ := runtime.Caller(1)
+	register("borgo.Handle", pattern, h, false, file, line)
+}
+
+// register is Handle and HandleCrossSite, named by who called
+func register(by, pattern string, h http.HandlerFunc, fromAnySite bool, file string, line int) {
 	if !patternRe.MatchString(pattern) {
-		panic(`borgo.Handle: pattern must be "METHOD /path", e.g. "GET /api/tasks" or "GET /api/tasks/{id}"; got "` + pattern + `"`)
+		panic(by + `: pattern must be "METHOD /path", e.g. "GET /api/tasks" or "GET /api/tasks/{id}"; got "` + pattern + `"`)
 	}
 	if h == nil {
-		panic(`borgo.Handle: nil handler for pattern "` + pattern + `"`)
+		panic(by + `: nil handler for pattern "` + pattern + `"`)
 	}
 	routesMu.Lock()
 	defer routesMu.Unlock()
 	if served {
-		panic(`borgo.Handle: pattern "` + pattern + `" registered after borgo.Serve: the route table is already mounted, so this route would never be served; register in init() or before calling Serve`)
+		panic(by + `: pattern "` + pattern + `" registered after borgo.Serve: the route table is already mounted, so this route would never be served; register in init() or before calling Serve`)
 	}
 	if _, dup := routes[pattern]; dup {
-		panic(`borgo.Handle: pattern "` + pattern + `" registered twice; each route file must use a unique method + path`)
+		panic(by + `: pattern "` + pattern + `" registered twice; each route file must use a unique method + path`)
 	}
-	_, file, line, _ := runtime.Caller(1)
-	validatePattern(pattern, file, line)
+	validatePattern(by, pattern, file, line)
+	if fromAnySite {
+		crossSite[pattern] = true
+		inner := h
+		h = func(w http.ResponseWriter, r *http.Request) { inner(w, withholdSession(r)) }
+	}
 	routes[pattern] = h
 }
 
-func validatePattern(pattern, file string, line int) {
+func validatePattern(by, pattern, file string, line int) {
 	defer func() {
 		if r := recover(); r != nil {
-			msg := fmt.Sprintf("borgo.Handle: invalid pattern %q: %v", pattern, r)
+			msg := fmt.Sprintf("%s: invalid pattern %q: %v", by, pattern, r)
 			if file != "" {
 				msg += fmt.Sprintf(" (registered at %s:%d)", file, line)
 			}
@@ -602,7 +612,13 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 		return err
 	}
 
-	mux, patterns := mountRoutes()
+	mux, patterns, latched := mountRoutes()
+	serving := false
+	defer func() {
+		if !serving {
+			undoRefusedRun(latched, ln)
+		}
+	}()
 	// the same public port protections the front applies, minus the one that
 	// would break this shape. An api alone is still on a public port, and
 	// what guarded it through 0.22 was the bun front server that is no
@@ -682,14 +698,14 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 	srv.Handler = observeRequests(nil, false, watch, apiOnlyHandler(security, maxBody, registeredMiddleware(), mux, relay))
 	// armed before anything can connect, dropped however this run ends
 	defer armStreamShutdown(srv)()
-	printStartup(patterns, port)
+	printStartup(patterns, srv.Addr)
 	// the jobs of borgo.Cron, once the port is bound: a run that refused
 	// to start ran none of them
+	defer servingEnded()
 	if err := startCrons(); err != nil {
-		ln.Close()
 		return err
 	}
-	defer servingEnded()
+	serving = true
 
 	parentExited, stopWatchingParent := watchParent(parentPID)
 	defer stopWatchingParent()
@@ -798,7 +814,13 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 		return err
 	}
 
-	mux, patterns := mountRoutes()
+	mux, patterns, latched := mountRoutes()
+	serving := false
+	defer func() {
+		if !serving {
+			undoRefusedRun(latched, publicLn, internalLn)
+		}
+	}()
 	api := Middleware(mux)
 	// read after mountRoutes latched the registry: nothing can register now
 	app := registeredMiddleware()
@@ -950,13 +972,12 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	internal.Handler = internalHandler(key, app, api, pokes)
 	defer armStreamShutdown(public)()
 	defer armStreamShutdown(internal)()
-	printFrontStartup(patterns, publicPort, internal.Addr, renderer)
+	printFrontStartup(patterns, public.Addr, internal.Addr, renderer)
+	defer servingEnded()
 	if err := startCrons(); err != nil {
-		publicLn.Close()
-		internalLn.Close()
 		return err
 	}
-	defer servingEnded()
+	serving = true
 
 	parentExited, stopWatchingParent := watchParent(parentPID)
 	defer stopWatchingParent()
@@ -993,16 +1014,19 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 // mountRoutes snapshots the registry into a mux, adds /healthz unless a route
 // claims it, and returns the patterns sorted for the banner. The latch is set
 // in the same hold of the lock as the snapshot: a Handle landing between the
-// two would be accepted and never mounted.
-func mountRoutes() (*http.ServeMux, []string) {
-	mux := http.NewServeMux()
+// two would be accepted and never mounted. latched says it was this call that
+// set it, which is whose it is to undo.
+func mountRoutes() (mux *http.ServeMux, patterns []string, latched bool) {
+	mux = http.NewServeMux()
 	routesMu.Lock()
-	patterns := make([]string, 0, len(routes))
+	patterns = make([]string, 0, len(routes))
 	for pattern, handler := range routes {
 		mux.HandleFunc(pattern, handler)
 		patterns = append(patterns, pattern)
 	}
 	_, healthzTaken := routes["GET /healthz"]
+	latched = !served
+	mountCrossSite(mux)
 	served = true
 	routesMu.Unlock()
 	if !healthzTaken {
@@ -1019,7 +1043,21 @@ func mountRoutes() (*http.ServeMux, []string) {
 		}
 		return a[0] < b[0]
 	})
-	return mux, patterns
+	return mux, patterns, latched
+}
+
+// undoRefusedRun gives back what a run took before a setting refused it: the
+// ports, which the corrected run binds again, and the registry, unless
+// another run had mounted it first.
+func undoRefusedRun(latched bool, listeners ...net.Listener) {
+	for _, ln := range listeners {
+		ln.Close()
+	}
+	if latched {
+		routesMu.Lock()
+		served = false
+		routesMu.Unlock()
+	}
 }
 
 // watchParent returns a channel that closes when the process named by pid
@@ -1197,7 +1235,9 @@ func colorEnabled() bool {
 	return err == nil && fi.Mode()&os.ModeCharDevice != 0
 }
 
-func printStartup(patterns []string, port string) {
+// printStartup prints the address as it is listened on: ":3501" is every
+// interface, "127.0.0.1:3501" is BORGO_HOST's
+func printStartup(patterns []string, addr string) {
 	var dim, sage, terra, reset string
 	if colorEnabled() {
 		dim, sage, terra, reset = "\x1b[2m", "\x1b[38;5;108m", "\x1b[38;5;173m", "\x1b[0m"
@@ -1207,10 +1247,10 @@ func printStartup(patterns []string, port string) {
 		home, ok, dot = "^", "+", "-"
 	}
 	if os.Getenv("BORGO_RELOAD") != "" {
-		fmt.Printf("  %s%s%s api restarted on :%s\n", sage, ok, reset, port)
+		fmt.Printf("  %s%s%s api restarted on %s\n", sage, ok, reset, addr)
 		return
 	}
-	fmt.Printf("\n  %s%s%s api %s%s :%s%s\n", terra, home, reset, dim, dot, port, reset)
+	fmt.Printf("\n  %s%s%s api %s%s %s%s\n", terra, home, reset, dim, dot, addr, reset)
 	for _, p := range patterns {
 		parts := strings.SplitN(p, " ", 2)
 		fmt.Printf("  %s%-7s%s %s\n", sage, parts[0], reset, parts[1])
@@ -1247,7 +1287,7 @@ func trustNotice(dev bool) string {
 // printFrontStartup is printStartup for front mode: the public port first,
 // then where the two halves meet, so an operator reading the banner sees
 // which address is theirs and which is the cable.
-func printFrontStartup(patterns []string, publicPort, internalAddr string, renderer *url.URL) {
+func printFrontStartup(patterns []string, publicAddr, internalAddr string, renderer *url.URL) {
 	var dim, sage, terra, reset string
 	if colorEnabled() {
 		dim, sage, terra, reset = "\x1b[2m", "\x1b[38;5;108m", "\x1b[38;5;173m", "\x1b[0m"
@@ -1257,10 +1297,10 @@ func printFrontStartup(patterns []string, publicPort, internalAddr string, rende
 		home, ok, dot = "^", "+", "-"
 	}
 	if os.Getenv("BORGO_RELOAD") != "" {
-		fmt.Printf("  %s%s%s front restarted on :%s\n", sage, ok, reset, publicPort)
+		fmt.Printf("  %s%s%s front restarted on %s\n", sage, ok, reset, publicAddr)
 		return
 	}
-	fmt.Printf("\n  %s%s%s borgo %s%s :%s%s\n", terra, home, reset, dim, dot, publicPort, reset)
+	fmt.Printf("\n  %s%s%s borgo %s%s %s%s\n", terra, home, reset, dim, dot, publicAddr, reset)
 	fmt.Printf("  %srender %s %s%s\n", dim, dot, renderer.String(), reset)
 	fmt.Printf("  %sapi    %s %s (internal)%s\n", dim, dot, internalAddr, reset)
 	for _, p := range patterns {
@@ -1306,7 +1346,7 @@ func apiOnlyHandler(security *securityConfig, maxBody int64, app *appMiddleware,
 			api.ServeHTTP(w, r)
 		})
 	}
-	guarded := progressDeadlines(guardRequests(limitBody(maxBody, withSessionOnce(withAppMiddleware(app, routed)))))
+	guarded := progressDeadlines(guardRequests(limitBody(maxBody, withSessionOnce(withholdFromCrossSite(withAppMiddleware(app, routed))))))
 	// honoured only behind the internal key, which this shape has none of:
 	// dropped all the same, so the app reads the header the same way in
 	// both shapes - absent (found by the verifier of phase 7)
@@ -1339,7 +1379,7 @@ func apiOnlyHandler(security *securityConfig, maxBody int64, app *appMiddleware,
 func internalHandler(key string, app *appMiddleware, api http.Handler, pokes http.Handler) http.Handler {
 	// the dev channel's pokes are borgo's own, like the exports: behind the
 	// key, ahead of the app's middleware, and nothing in production
-	inner := withDevPokes(pokes, withSessionOnce(withExports(withAppMiddleware(app, api))))
+	inner := withDevPokes(pokes, withSessionOnce(withExports(withholdFromCrossSite(withAppMiddleware(app, api)))))
 	// behind the key the caller is the render service, on this machine: the
 	// id it passes on is the one the front gave the page's request
 	// and the trace it passes on is the page request's, with the hop to it as

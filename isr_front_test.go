@@ -726,3 +726,50 @@ func TestACardIsOneCopyWhateverTheHost(t *testing.T) {
 		t.Errorf("an entry not marked anyHost was shared across hosts: %q", state)
 	}
 }
+
+// a page answered from the cache through the whole public chain, as a browser
+// asks for it: what a visit of a cached page costs the front
+func benchCachedPage(b *testing.B, target string, nonced bool) {
+	var csp string
+	body := "<!doctype html><html>" + strings.Repeat("<p>paragraph</p>", 500) + "</html>"
+	if nonced {
+		csp = "script-src 'self' 'nonce-0123456789abcdef0123456789abcdef'"
+		body = strings.Replace(body, "<html>", `<html><script nonce="0123456789abcdef0123456789abcdef">1</script>`, 1)
+	}
+	renderer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(bootHeader, "1")
+		if r.URL.Path == routesPath {
+			io.WriteString(w, `{"boot":1,"routes":[{"pattern":"/news","seconds":"manual","tags":["posts"]}]}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Set("Vary", "Accept-Encoding")
+		w.Header().Set("Link", "</assets/app.css>; rel=preload; as=style")
+		if csp != "" {
+			w.Header().Set("Content-Security-Policy", csp)
+		}
+		io.WriteString(w, body)
+	}))
+	defer renderer.Close()
+	u, _ := url.Parse(renderer.URL)
+	front := newFrontHandler(apiUnderTest(), frontOptions{
+		security: &securityConfig{enabled: true, csp: cspDefault, hstsValue: hstsValue},
+		trusted:  trustAll, csrf: true, isr: newIsr(nil, nil, func(string) {}), maxBody: defaultMaxBody,
+	}, u, testInternalKey, time.Second)
+	r := httptest.NewRequest("GET", target, nil)
+	r.RemoteAddr = "127.0.0.1:50000"
+	b.ReportAllocs()
+	for first := true; b.Loop(); first = false {
+		r.Header = http.Header{"Accept": {"*/*"}, "User-Agent": {"oha/1.15.0"}, "Accept-Encoding": {"gzip, deflate, br, zstd"}}
+		d := &discardResponse{header: http.Header{}}
+		front.ServeHTTP(d, r)
+		if got := d.header.Get(cacheStateHeader); !first && got != "hit" {
+			b.Fatalf("answered %q", got)
+		}
+	}
+}
+
+func BenchmarkFrontCachedPage(b *testing.B)       { benchCachedPage(b, "/news", false) }
+func BenchmarkFrontCachedPageNonced(b *testing.B) { benchCachedPage(b, "/news", true) }
+func BenchmarkFrontCachedPageQuery(b *testing.B)  { benchCachedPage(b, "/news?page=2&sort=new", false) }

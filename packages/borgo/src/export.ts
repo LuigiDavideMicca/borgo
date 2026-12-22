@@ -6,6 +6,7 @@ import { makeApiClient } from "./api";
 import { buildAssets, readBuildImages, readI18n, reportBuildFailure } from "./build";
 import { registerImageImports } from "./images-build";
 import { installContent } from "./content-runtime";
+import { BUILT_PUBLIC } from "./pwa";
 import { banner, c, fmtMs, g } from "./colors";
 import { inHiddenDirectory, isHiddenAsset } from "./compress";
 import { CSRF_FIELD } from "./index";
@@ -22,7 +23,7 @@ import { indexNowKeyPath, type Sitemap, type SitemapContext } from "./sitemap";
 import { canonicalPath, matchRoute, type PrerenderParams, type Route } from "./router";
 import { cardOf, cardPath, CARD_TYPE, isCard } from "./card";
 import { freePorts, frontTopology, goBinName, INTERNAL_KEY_HEADER, renderEnv, runBorgogen, withoutRenderEnv } from "./util";
-import { goBuildCommand, goBuildEnv } from "./go-build";
+import { goBuildEnv } from "./go-build";
 
 type ExportModule = Route["module"];
 
@@ -631,7 +632,7 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
     if (needApi) {
       // dist/ may be running under borgo start, and windows locks executing binaries
       apiBin = `.borgo/export-${goBinName()}`;
-      const goBuild = Bun.spawn(goBuildCommand(apiBin), { env: goBuildEnv(), stdout: "inherit", stderr: "inherit" });
+      const goBuild = Bun.spawn(["go", "build", "-o", apiBin, "."], { env: goBuildEnv(), stdout: "inherit", stderr: "inherit" });
       if ((await goBuild.exited) !== 0) {
         console.error(`  ${c.red(g.err)} go build failed`);
         return 1;
@@ -816,6 +817,8 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
       ({ assets, precompressed } = countAssets("public"));
       if (!failures) copyPublic("public", stageDir);
     }
+    // over public/, as the front looks: the stamped worker, and pwa.ts's manifest
+    if (!failures && existsSync(BUILT_PUBLIC)) copyPublic(BUILT_PUBLIC, stageDir);
 
     if (!failures && redirects?.length) {
       writeStaticRedirects(stageDir, redirects);

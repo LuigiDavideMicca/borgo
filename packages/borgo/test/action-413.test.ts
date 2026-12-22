@@ -145,7 +145,7 @@ describe("a 413 an enhanced submit receives", () => {
   // dom. this pins the shape only: drop the `return;` ending the branch and
   // every line below still holds while the page reloads
   test("the too-large answer is wired to the overlay, ahead of the reload", () => {
-    const src = readFileSync(join(import.meta.dir, "../src/runtime.ts"), "utf8");
+    const src = readFileSync(join(import.meta.dir, "../src/mount.ts"), "utf8");
     const submit = src.slice(src.indexOf("const outcome = actionOutcome(res)"));
     const tooLarge = submit.indexOf('if (outcome === "too-large")');
     const raw = submit.indexOf('if (outcome === "raw")');

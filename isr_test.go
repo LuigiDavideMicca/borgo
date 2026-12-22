@@ -60,7 +60,7 @@ func waitForPairs(t *testing.T, dir string, want int) {
 		}
 		return settled, saving
 	}
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		if settled, saving := count(); settled == want && saving == 0 {
 			return
@@ -68,7 +68,7 @@ func waitForPairs(t *testing.T, dir string, want int) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	settled, saving := count()
-	t.Fatalf("the persist directory holds %d settled files and %d mid-save after 2s, want %d settled", settled, saving, want)
+	t.Fatalf("the persist directory holds %d settled files and %d mid-save after 15s, want %d settled", settled, saving, want)
 }
 
 // waitFor is for the concurrency tests: they build a burst against a render

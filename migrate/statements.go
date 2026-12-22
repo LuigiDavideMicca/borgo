@@ -1,6 +1,9 @@
 package migrate
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // statement is one statement of a migration: its text as written, to be
 // sent on its own, and its words in upper case with comments dropped and
@@ -150,8 +153,9 @@ func wordByte(c byte) bool {
 	return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
 }
 
-// by the grammar, CREATE [TEMP|TEMPORARY] TRIGGER: a column, table or index
-// named trigger once stepped over every COMMIT after it
+// by the grammar, CREATE [TEMP|TEMPORARY] TRIGGER ... BEGIN: a column, table
+// or index named trigger once stepped over every COMMIT after it, and so did
+// a trigger of postgres, which calls a function and has no body to end
 func isTrigger(words []string) bool {
 	if len(words) < 2 || words[0] != "CREATE" {
 		return false
@@ -159,7 +163,7 @@ func isTrigger(words []string) bool {
 	if words[1] == "TEMP" || words[1] == "TEMPORARY" {
 		words = words[1:]
 	}
-	return len(words) > 1 && words[1] == "TRIGGER"
+	return len(words) > 1 && words[1] == "TRIGGER" && slices.Contains(words, "BEGIN")
 }
 
 // hasBody is a statement whose text goes on past its first semicolon, to an

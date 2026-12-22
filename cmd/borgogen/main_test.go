@@ -415,6 +415,8 @@ func TestGenerateErrors(t *testing.T) {
 		{"two type directives for one go type", "duptype", "maps to one TypeScript type"},
 		{"directive on non-handler", "badsig", "not a func(http.ResponseWriter"},
 		{"pattern without method", "nospace", `want "METHOD /path"`},
+		{"cross-site on a route that is no POST", "crosssiteget", "a POST's"},
+		{"cross-site on a route that refuses without a session", "crosssiteauthed", "is lent no session"},
 		{"directive on method", "method", "package-level"},
 		{"directive on generic function", "genericfn", "type parameters"},
 		{"missing api dir", "none", "no api/ directory"},

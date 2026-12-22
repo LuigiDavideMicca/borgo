@@ -95,6 +95,27 @@ func keepThumb(ctx context.Context, picture borgo.Stored, small []byte) (borgo.S
 
 `SaveAs(ctx, key, name, r, max)` is `SaveReader` under a key the app chose: a file's key and a suffix of its own, a dot and 1 to 16 lower-case letters, digits, dashes and underscores - `<key>.640`, `<key>.p1`. The copy is sniffed and checked against `Types` and `max` as an upload is, written again whole when it is made again, and `Serve`, `ServePreview`, `SignedURL` and `Remove` take its key as they take the file's. Removing a file does not remove its copies: each is removed by its own key.
 
+New in 1.6, `Open(ctx, key)` reads a file back for the app itself - an export, the words in a document - as a [`storage.Object`](#what-a-store-does) the caller closes, from `Dir` or from the store, with the folder already in its place:
+
+```go
+// textOf is what a note's file says, to search it by
+func textOf(ctx context.Context, key string) (string, error) {
+	f, err := attachments.Open(ctx, key)
+	if errors.Is(err, storage.ErrNotFound) {
+		return "", nil // removed in the meantime
+	}
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	var text bytes.Buffer
+	_, err = text.ReadFrom(f)
+	return text.String(), err
+}
+```
+
+It takes the keys `Serve` takes: whatever `Serve` answers `404` is `storage.ErrNotFound`, a string that is no key included. Who may read the file is the handler's to decide, as it is for `Serve`.
+
 `SaveContext(ctx, f)` and `SaveReaderContext(ctx, name, r, max)` are `Save` and `SaveReader` with the request's context, so a client that leaves in the middle of an upload ends the write to the bucket and nothing is kept. `Receive` always wrote with the request's.
 
 ### A form received as it streams

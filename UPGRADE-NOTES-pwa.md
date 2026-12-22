@@ -1,0 +1,5 @@
+# pwa
+
+- A production build no longer writes `public/sw.js`. The copy with its `BUILD` line stamped is `.borgo/public/sw.js`, and that is what `/sw.js` answers under `borgo start`, in an export, behind a mirror and in an image: nothing to do. The stamp an earlier build left in a committed `public/sw.js` is harmless. A server of your own that serves `public/` from the disk in front of borgo must take `sw.js` from `.borgo/public/`, or its worker is never replaced; the configurations of `borgo deploy init` proxy it.
+- A `pwa.ts` at the root of the app with `definePwa` in it is read by `borgo build` and `borgo dev`, and must export `pwa`. One without it is the app's own and is left alone. An app that keeps its `public/manifest.webmanifest` changes nothing; one that moves to `pwa.ts` deletes that file and the `<link rel="manifest">` in `index.html`, and keeps its `id`, so that the apps already installed stay the same app.
+- `borgo pwa init` writes `pwa.ts` in place of `public/manifest.webmanifest`, except in an app that has one.

@@ -3,7 +3,7 @@ import type { Theme } from "./theme";
 import type { Site } from "./sites";
 import type { ComponentType, ReactNode } from "react";
 import type { ApiClient } from "./api";
-import { createTranslator, type Translate } from "./messages";
+import type { Translate } from "./messages";
 
 // api is the typed client for the go routes; apiUrl is the raw base url
 // (e.g. http://localhost:3501/api) for anything the client doesn't cover.
@@ -582,18 +582,23 @@ export const trimTrailingSlashes = (s: string): string => {
 
 export function matchRoute<R extends { pattern: string; fixed?: Record<string, string> }>(pathname: string, routes: R[]) {
   const path = trimTrailingSlashes(pathname) || "/";
+  const segments = path.split("/");
   for (const route of routes) {
-    const params = matchPattern(route.pattern, path);
+    const params = matchPattern(shapeOf(route.pattern), segments);
     if (params) return { route, params: route.fixed ? { ...route.fixed, ...params } : params };
   }
   return null;
 }
 
+// t() of a page without messages: every key is said as itself, as t() says a
+// key its messages do not have
+const noMessages: Translate = Object.assign((key: string) => key, { raw: () => undefined, rich: (key: string) => key, has: () => false });
+
 export function resolveHead(module: PageModule, props: Record<string, unknown>, context: Partial<Omit<HeadContext, "layouts">> = {}): Head {
   // the page's head is told the page's props, as its component is, and
   // beside them what the layouts loaded
   const { page, layouts } = splitLayoutData(props);
-  const head = typeof module.head === "function" ? module.head(page, { t: context.t ?? createTranslator(context.lang ?? "en", {}), ...context, layouts }) : module.head;
+  const head = typeof module.head === "function" ? module.head(page, { t: noMessages, ...context, layouts }) : module.head;
   return head ?? {};
 }
 
@@ -613,7 +618,8 @@ const safeAttrName = (name: string) => /^[a-z][a-z0-9:._-]*$/i.test(name) && !/^
 export function safeHeadAttrs(meta: Record<string, unknown>): Array<[string, string]> {
   const attrs: Array<[string, string]> = [];
   for (const [name, value] of Object.entries(meta)) {
-    if (safeAttrName(name)) attrs.push([name, String(value)]);
+    // a value the page did not have is an attribute it does not write
+    if (value != null && safeAttrName(name)) attrs.push([name, String(value)]);
   }
   return attrs;
 }
@@ -694,34 +700,42 @@ export const unsafeRestSegment = (value: string) =>
 // are distinct urls, not aliases of "/foo" - collapsing them would give every
 // page a second address (and a "//host" path is a protocol-relative url the
 // moment it lands in an href). trailing slashes are stripped by the caller.
-function matchPattern(pattern: string, path: string, last = true): RouteParamValues | null {
-  const patternParts = pattern.split("/");
-  const pathParts = path.split("/");
-  // only the last segment of the whole pattern is a catch-all: the prefix is
-  // matched again below, and its own last segment is a [param] there, as in isr.go
-  const rest = last ? catchAll(patternParts[patternParts.length - 1]) : null;
-  if (rest) {
-    const fixed = patternParts.length - 1;
-    const tail = path === "/" ? [] : pathParts.slice(fixed);
-    if (pathParts.length < fixed || (tail.length === 0 && !rest.optional)) return null;
-    const head = matchPattern(patternParts.slice(0, fixed).join("/") || "/", fixed === 1 ? "/" : pathParts.slice(0, fixed).join("/"), false);
-    if (!head) return null;
-    const values = tail.map(safeDecode);
-    if (values.some(unsafeRestSegment)) return null;
-    return { ...head, [rest.name]: values } as RouteParamValues;
-  }
-  if (patternParts.length !== pathParts.length) return null;
+function matchPattern({ fixed, rest }: Shape, path: string[]): RouteParamValues | null {
+  // "/" splits into two empty segments, and a catch-all at the root has none of them
+  const tail = rest ? (path.length === 2 && path[1] === "" ? [] : path.slice(fixed.length)) : null;
+  if (tail ? path.length < fixed.length || (tail.length === 0 && !rest!.optional) : path.length !== fixed.length) return null;
 
-  const params: RouteParamValues = {};
-  for (let i = 0; i < patternParts.length; i++) {
-    if (patternParts[i].startsWith(":")) {
-      // an empty segment ("/a//2") is not a value for a param
-      if (!pathParts[i]) return null;
-      params[patternParts[i].slice(1)] = safeDecode(pathParts[i]);
-    } else if (patternParts[i] !== pathParts[i] && patternParts[i] !== safeDecode(pathParts[i])) {
+  // the static segments first: most of a table is refused here, with nothing allocated
+  for (let i = 0; i < fixed.length; i++) {
+    const want = fixed[i]!;
+    const given = path[i]!;
+    // an empty segment ("/a//2") is not a value for a param
+    if (want.startsWith(":") ? !given : want !== given && !(given.includes("%") && want === safeDecode(given))) {
       // static segments also match percent-encoded, e.g. /città vs /citt%C3%A0
       return null;
     }
   }
+  const params: RouteParamValues = {};
+  for (let i = 0; i < fixed.length; i++) if (fixed[i]!.startsWith(":")) params[fixed[i]!.slice(1)] = safeDecode(path[i]!);
+  if (tail) {
+    const values = tail.map(safeDecode);
+    if (values.some(unsafeRestSegment)) return null;
+    params[rest!.name] = values;
+  }
   return params;
+}
+
+// a pattern read once: every request asks the whole table, and each asked
+// every pattern to be split again. As many as the app has routes.
+// Only the last segment of the whole pattern is a catch-all, as in isr.go
+type Shape = { fixed: string[]; rest: ReturnType<typeof catchAll> };
+const shapes = new Map<string, Shape>();
+function shapeOf(pattern: string): Shape {
+  let shape = shapes.get(pattern);
+  if (!shape) {
+    const segments = pattern.split("/");
+    const rest = catchAll(segments[segments.length - 1]);
+    shapes.set(pattern, (shape = { fixed: rest ? segments.slice(0, -1) : segments, rest }));
+  }
+  return shape;
 }

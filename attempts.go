@@ -262,7 +262,13 @@ func forgiveSignIn(r *http.Request, store LimitStore, from string) {
 		return
 	}
 	if f, ok := store.(LimitForgiver); ok && loginAttempts.most > 0 {
-		if err := f.Forgive(r.Context(), loginLimitKey+from); err != nil {
+		// not the request's own end: a browser that submits twice drops the
+		// first request, whose password was as right as the second's. And
+		// within the time Take has, or a store that stopped answering holds
+		// the sign-in for as long as its client waits
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), limitStoreTimeout)
+		defer cancel()
+		if err := f.Forgive(ctx, loginLimitKey+from); err != nil {
 			Log(r).Warn("borgo: the sign-in limit's store could not give a count back", "err", err)
 		}
 	}

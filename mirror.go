@@ -211,6 +211,8 @@ type mirrorFill struct {
 	stale *mirrorEntry
 	// the answer may be kept: a GET with no cookie, holding a fill's place
 	store bool
+	// the kind of client the answer is for: mirrorEntry.askers
+	asker uint8
 	// the store's purge count when the fetch began: a purge since then that
 	// names the answer keeps it out
 	since uint64
@@ -390,9 +392,21 @@ func (m *mirror) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	key := http.MethodGet + " " + target
 	fill := &mirrorFill{key: key, target: target, since: m.cache.generation()}
+	// Only a request that carries no cookie fills the store: whatever it is
+	// answered is what anybody would be. A visitor with cookies is answered
+	// from copies alone, and forwarded with them otherwise - an /api route
+	// marked borgo.Cache that read the session would make their answer
+	// everybody's. Authorization never reaches here (mayUseStore)
+	canFill := r.Method == http.MethodGet && r.Header.Get("Cookie") == ""
+	fill.asker = askerBit(r.Header.Get("Accept-Encoding"))
 	if e := m.cache.lookup(key, r.Header.Get("Accept-Encoding")); e != nil {
 		age := m.now().Sub(e.stored)
 		switch {
+		case canFill && !m.cache.isFor(e, r.Header.Get("Accept-Encoding")):
+			// readable by this client, and brought in by another kind: the
+			// origin may have a smaller one to give. Asked once; until it
+			// answers, this one stands in
+			fill.stale = e
 		case age < e.life.fresh:
 			if m.serveCopy(w, r, e, mirrorHit) {
 				return
@@ -416,13 +430,6 @@ func (m *mirror) serve(w http.ResponseWriter, r *http.Request) {
 	// left. Nothing else of the first one's answer is handed to them: an
 	// answer the store refused, an error, a fetch that took too long, and
 	// each goes to the origin itself, as if it had been alone
-	//
-	// Only a request that carries no cookie fills the store: whatever it is
-	// answered is what anybody would be. A visitor with cookies is answered
-	// from copies alone, and forwarded with them otherwise - an /api route
-	// marked borgo.Cache that read the session would make their answer
-	// everybody's. Authorization never reaches here (mayUseStore)
-	canFill := r.Method == http.MethodGet && r.Header.Get("Cookie") == ""
 	flight := key + " " + mirrorCodings(r.Header.Get("Accept-Encoding"))
 	if done, lead := m.joinFlight(flight, canFill); !lead && done != nil {
 		select {
@@ -461,6 +468,18 @@ func mirrorCodings(acceptEncoding string) string {
 		}
 	}
 	return b.String()
+}
+
+// askerBit is mirrorCodings as one bit of mirrorEntry.askers
+func askerBit(acceptEncoding string) uint8 {
+	word := 0
+	if mirrorAccepts(acceptEncoding, "br") {
+		word |= 1
+	}
+	if mirrorAccepts(acceptEncoding, "gzip") {
+		word |= 2
+	}
+	return 1 << word
 }
 
 // joinFlight is a miss asking whether another is already fetching the same
@@ -605,7 +624,7 @@ func (m *mirror) modifyResponse(res *http.Response) error {
 		e := &mirrorEntry{
 			key: fill.key, target: fill.target, encoding: encoding,
 			header: mirrorStoredHeader(res.Header), tags: mirrorTags(res.Header),
-			stored: m.now(), life: life,
+			stored: m.now(), life: life, askers: fill.asker,
 		}
 		since := fill.since
 		res.Body = &mirrorTee{ReadCloser: res.Body, limit: m.entryLimit, budget: &m.buffered, budgetMax: m.bufferMax,
@@ -640,15 +659,19 @@ func (m *mirror) originFailed(w http.ResponseWriter, r *http.Request, err error)
 			return
 		}
 	}
+	// the visitor went away first: nothing failed behind the mirror
+	if errors.Is(err, context.Canceled) && r.Context().Err() != nil {
+		m.count(r, mirrorMiss)
+		w.WriteHeader(statusClientClosed)
+		return
+	}
 	m.count(r, mirrorError)
 	status := http.StatusBadGateway
 	var ne net.Error
 	if errors.As(err, &ne) && ne.Timeout() {
 		status = http.StatusGatewayTimeout
 	}
-	if !errors.Is(err, context.Canceled) {
-		log.Printf("borgo: mirror: the origin did not answer %s %q: %v", r.Method, r.URL.Path, err)
-	}
+	log.Printf("borgo: mirror: the origin did not answer %s %q: %v", r.Method, r.URL.Path, err)
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("Cache-Control", "no-store")
@@ -673,15 +696,30 @@ const mirrorDownPage = `<!doctype html>
 // serveCopy answers from a copy; false when its body cannot be read any
 // more (evicted under it), and the request goes on to the origin.
 func (m *mirror) serveCopy(w http.ResponseWriter, r *http.Request, e *mirrorEntry, result string) bool {
-	body, err := m.cache.open(e)
-	if err != nil {
-		m.cache.remove(e)
-		return false
+	etag := e.header.Get("ETag")
+	unchanged := etag != "" && etagMatches(r.Header.Get("If-None-Match"), etag)
+	var body io.ReadCloser
+	// opened before a header is written, and only for an answer that has one
+	if !unchanged && r.Method != http.MethodHead {
+		var err error
+		if body, err = m.cache.open(e); err != nil {
+			m.cache.remove(e)
+			return false
+		}
+		defer body.Close()
 	}
-	defer body.Close()
 	h := w.Header()
+	// the copy's own values are not the response's to change: copied, into
+	// one slice cut in pieces
+	total := 0
+	for _, v := range e.header {
+		total += len(v)
+	}
+	values := make([]string, 0, total)
 	for k, v := range e.header {
-		h[k] = append([]string(nil), v...)
+		from := len(values)
+		values = append(values, v...)
+		h[k] = values[from:len(values):len(values)]
 	}
 	age := max(m.now().Sub(e.stored), 0)
 	h.Set("Age", strconv.FormatInt(int64(age/time.Second), 10))
@@ -690,7 +728,7 @@ func (m *mirror) serveCopy(w http.ResponseWriter, r *http.Request, e *mirrorEntr
 	if result == mirrorHit || result == mirrorStale {
 		setKind(r, kindMirror)
 	}
-	if etag := e.header.Get("ETag"); etag != "" && etagMatches(r.Header.Get("If-None-Match"), etag) {
+	if unchanged {
 		h.Del("Content-Type")
 		h.Del("Content-Encoding")
 		w.WriteHeader(http.StatusNotModified)
@@ -698,8 +736,10 @@ func (m *mirror) serveCopy(w http.ResponseWriter, r *http.Request, e *mirrorEntr
 	}
 	h.Set("Content-Length", strconv.FormatInt(e.size, 10))
 	w.WriteHeader(http.StatusOK)
-	if r.Method != http.MethodHead {
-		io.Copy(w, body)
+	if body != nil {
+		buf := proxyCopyBuffers.Get()
+		io.CopyBuffer(writerOnly{w}, body, buf)
+		proxyCopyBuffers.Put(buf)
 	}
 	return true
 }
@@ -781,7 +821,7 @@ func (m *mirror) refresh(e *mirrorEntry, r *http.Request) {
 		m.cache.put(&mirrorEntry{
 			key: e.key, target: e.target, encoding: encoding,
 			header: mirrorStoredHeader(res.Header), tags: mirrorTags(res.Header),
-			stored: m.now(), life: life,
+			stored: m.now(), life: life, askers: askerBit(e.encoding),
 		}, body, since)
 	}()
 }
@@ -790,6 +830,9 @@ func (m *mirror) refresh(e *mirrorEntry, r *http.Request) {
 // body has been read to its end; a body cut short, longer than the limit,
 // or past what all fills together may hold in memory, is not kept. What it
 // holds is charged to budget until it is handed over or given up.
+//
+// done writes the copy to the disk and syncs it, so the last bytes go to the
+// visitor first and done runs on the read after them, which finds the end.
 type mirrorTee struct {
 	io.ReadCloser
 	buf       bytes.Buffer
@@ -800,10 +843,15 @@ type mirrorTee struct {
 	over      bool
 	done      func([]byte)
 	ended     bool
+	// the end came with the last bytes, and is told on the next read
+	atEnd bool
 }
 
 func (t *mirrorTee) Read(p []byte) (int, error) {
-	n, err := t.ReadCloser.Read(p)
+	n, err := 0, io.EOF
+	if !t.atEnd {
+		n, err = t.ReadCloser.Read(p)
+	}
 	if n > 0 && !t.over {
 		switch {
 		case int64(t.buf.Len()+n) > t.limit:
@@ -815,6 +863,10 @@ func (t *mirrorTee) Read(p []byte) (int, error) {
 			t.held += int64(n)
 			t.buf.Write(p[:n])
 		}
+	}
+	if err == io.EOF && n > 0 {
+		t.atEnd = true
+		return n, nil
 	}
 	if err == io.EOF && !t.over && !t.ended {
 		t.ended = true
@@ -1049,7 +1101,7 @@ func serveMirror(ctx context.Context, onShutdown func(), cfg *mirrorConfig, grac
 	watch := observation{trusted: trusted, accessLog: accessLog}
 	public.Handler = observeRequests(nil, false, watch, progressDeadlines(m))
 	defer armStreamShutdown(public)()
-	log.Printf("borgo: mirror of %s for %s://%s on :%s", cfg.origin, cfg.siteScheme, cfg.siteHost, publicPort)
+	log.Printf("borgo: mirror of %s for %s://%s on %s", cfg.origin, cfg.siteScheme, cfg.siteHost, public.Addr)
 
 	parentExited, stopWatchingParent := watchParent(parentPID)
 	defer stopWatchingParent()
