@@ -435,3 +435,16 @@ describe("an action whose answer never came", () => {
     });
   }
 });
+
+test("a line break is posted as a browser posts it, in a name and in a value", async () => {
+  hold = true;
+  const form = outside('<form method="post" action="/a?/save"><textarea name="text"></textarea><button>go</button></form>') as HTMLFormElement;
+  form.querySelector("textarea")!.value = "one\ntwo";
+  form.dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true }));
+  await tick();
+  const post = asked.shift()!;
+  expect(String(post.body)).toBe("text=one%0D%0Atwo");
+  hold = false;
+  post.answer({ redirect: "/a" });
+  await settle();
+});

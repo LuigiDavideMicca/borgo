@@ -840,7 +840,8 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       enctype === "multipart/form-data"
         ? data
         : new URLSearchParams(
-            [...data].map(([k, v]) => [k, typeof v === "string" ? v : v.name]),
+            // and a line break is two characters on the wire, as in a post of the browser's own
+            [...data].map((pair) => pair.map((v) => (typeof v === "string" ? v : v.name).replace(/\r\n?|\n/g, "\r\n"))),
           );
 
     // the mutation changes what any prefetched loader returns: dropped now, not
