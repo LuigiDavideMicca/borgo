@@ -267,6 +267,17 @@ func SSE(w http.ResponseWriter, r *http.Request) (*SSEStream, error) {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 		return nil, errors.New("borgo.SSE: response writer does not support flushing")
 	}
+	// a GET route answers HEAD too, and a HEAD has no body: its client has the
+	// whole answer with the headers, and takes the connection for its next
+	// request, which a handler still streaming would never let through. The
+	// stream it gets is one already closed, and takes no place
+	if r.Method == http.MethodHead {
+		sseHeaders(w)
+		over := &SSEStream{w: w, f: f, r: r, rc: http.NewResponseController(w), state: &streamEnd{streamLatch: streamLatch{done: make(chan struct{})}}}
+		over.state.freed.Do(func() {})
+		over.Close()
+		return over, nil
+	}
 	if !sseStreams.take() {
 		sseStreams.refuse(w)
 		return nil, ErrTooManyStreams
@@ -285,10 +296,7 @@ func SSE(w http.ResponseWriter, r *http.Request) (*SSEStream, error) {
 	rc := http.NewResponseController(w)
 	rc.SetReadDeadline(time.Time{})
 	rc.SetWriteDeadline(time.Time{})
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
+	sseHeaders(w)
 	// armed BEFORE the first byte goes out: the flush is the client's signal
 	// that the stream exists, and a caller acting on that signal (a test
 	// asking for the latch, a shutdown walking the hooks) must find the
@@ -302,6 +310,13 @@ func SSE(w http.ResponseWriter, r *http.Request) (*SSEStream, error) {
 	io.WriteString(w, ":ok\n\n")
 	f.Flush()
 	return stream, nil
+}
+
+func sseHeaders(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
 }
 
 // the request's end and the server's shutdown each call the stream's end
