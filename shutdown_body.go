@@ -2,7 +2,6 @@ package borgo
 
 import (
 	"io"
-	"mime"
 	"strings"
 	"sync"
 )
@@ -10,11 +9,9 @@ import (
 // isEventStream answers whether a response is a server-sent-events stream:
 // the one proxied response that is meant to never end on its own.
 func isEventStream(contentType string) bool {
-	media, _, err := mime.ParseMediaType(contentType)
-	if err != nil {
-		media = strings.TrimSpace(strings.SplitN(contentType, ";", 2)[0])
-	}
-	return strings.EqualFold(media, "text/event-stream")
+	// asked of every response: the parameters are not parsed, only left out
+	media, _, _ := strings.Cut(contentType, ";")
+	return strings.EqualFold(strings.TrimSpace(media), "text/event-stream")
 }
 
 // endOnShutdown closes body when the server shuts down, so the copy loop

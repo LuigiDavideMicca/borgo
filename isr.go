@@ -1541,7 +1541,7 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 				continue
 			}
 			for _, v := range values {
-				entry.headers = append(entry.headers, [2]string{name, v})
+				entry.headers = append(entry.headers, [2]string{http.CanonicalHeaderKey(name), v})
 			}
 		}
 		sort.SliceStable(entry.headers, func(a, b int) bool { return entry.headers[a][0] < entry.headers[b][0] })
@@ -1671,16 +1671,31 @@ func gzipBytes(b []byte) []byte {
 	return bytes.Clone(buf.Bytes())
 }
 
+var gzipAlone = []string{"gzip"}
+
 // respond replays the stored copy: the identity is stored, the coding is
 // negotiated per replay, and a nonced page gets a fresh nonce everywhere the
 // render put the old one - body and csp header agree.
 func (i *isr) respond(w http.ResponseWriter, r *http.Request, entry *cachedPage, state string) {
 	h := w.Header()
+	// the values in one slice cut in pieces, which an append copies: a header
+	// at a time was an allocation each, on every hit. The names are stored in
+	// the form the map is indexed by
+	values := make([]string, 0, len(entry.headers)+3)
 	for _, kv := range entry.headers {
-		h.Add(kv[0], kv[1])
+		if set := h[kv[0]]; len(set) > 0 {
+			h[kv[0]] = append(set, kv[1])
+			continue
+		}
+		values = append(values, kv[1])
+		h[kv[0]] = values[len(values)-1 : len(values) : len(values)]
 	}
-	h.Set(cacheStateHeader, state)
-	wantsGzip := pickEncoding(r.Header.Get("Accept-Encoding"), []string{"gzip"}) == "gzip"
+	set := func(name, value string) {
+		values = append(values, value)
+		h[name] = values[len(values)-1 : len(values) : len(values)]
+	}
+	set(cacheStateHeader, state)
+	wantsGzip := pickEncoding(r.Header.Get("Accept-Encoding"), gzipAlone) == "gzip"
 	var body []byte
 	fresh := ""
 	if entry.nonce != "" {
@@ -1706,7 +1721,7 @@ func (i *isr) respond(w http.ResponseWriter, r *http.Request, entry *cachedPage,
 		body = entry.body
 	}
 	if wantsGzip && (entry.nonce != "" || entry.gz != nil) {
-		h.Set("Content-Encoding", "gzip")
+		set("Content-Encoding", "gzip")
 	}
 	// this writer negotiates, so it says so itself. A replay with a gzip
 	// representation carried only whatever Vary the render had stored, and
@@ -1726,7 +1741,7 @@ func (i *isr) respond(w http.ResponseWriter, r *http.Request, entry *cachedPage,
 	if e := edgeFrom(r); e != nil && state != "stale" {
 		shareAtEdge(h, entry, e.aged(i.now().Sub(entry.storedAt)), fresh)
 	}
-	h.Set("Content-Length", strconv.Itoa(len(body)))
+	set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(entry.status)
 	if r.Method != http.MethodHead {
 		w.Write(body)

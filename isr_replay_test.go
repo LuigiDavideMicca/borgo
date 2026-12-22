@@ -198,3 +198,44 @@ func BenchmarkIsrReplayNoncedGzip(b *testing.B) {
 func BenchmarkIsrReplayNoncedIdentity(b *testing.B) {
 	benchIsrReplay(b, noncedEntry("0123456789abcdef0123456789abcdef", 150), "")
 }
+
+// hits of one page while another, a large one, is rendered over and over:
+// what of a render's work is done under the lock every hit takes
+func BenchmarkIsrHitBesideRenders(b *testing.B) {
+	large := strings.Repeat("<li>a row of a long table, number "+strings.Repeat("0123456789", 6)+"</li>\n", 5000)
+	render := func(r *http.Request) (int, http.Header, string, error) {
+		h := http.Header{"Content-Type": {"text/html; charset=utf-8"}}
+		if r.URL.Path == "/large" {
+			return 200, h, large, nil
+		}
+		return 200, h, "<html>small</html>", nil
+	}
+	i := newIsr(render, nil, func(string) {})
+	policy := &isrPolicy{manual: true}
+	ask := func(path string) {
+		i.handle(&discardResponse{header: http.Header{}}, httptest.NewRequest("GET", path, nil), policy)
+	}
+	ask("/small")
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				i.invalidatePath("/large")
+				ask("/large")
+			}
+		}
+	}()
+	var slowest time.Duration
+	for b.Loop() {
+		began := time.Now()
+		ask("/small")
+		slowest = max(slowest, time.Since(began))
+	}
+	close(stop)
+	<-stopped
+	b.ReportMetric(float64(slowest.Microseconds()), "slowest-us")
+}
