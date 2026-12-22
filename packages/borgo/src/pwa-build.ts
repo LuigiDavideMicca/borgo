@@ -184,7 +184,7 @@ export function pwaCss(pwa: PwaConfig): string {
 // index.html: the app's own document. The manifest's link is borgo's alone;
 // any other tag the app wrote is kept, and borgo writes no second one
 const hasTag = (shell: string, attribute: "name" | "rel", value: string) =>
-  new RegExp(`<(?:meta|link)\\b[^>]*\\s${attribute}\\s*=\\s*["']?${value}["'\\s/>]`, "i").test(shell.replace(/<!--[\s\S]*?-->/g, ""));
+  new RegExp(`<(?:meta|link)\\b[^>]*\\s${attribute}\\s*=\\s*["']?${value}["'\\s/>]`, "i").test(shell.replace(/<!--[\s\S]*?(?:-->|$)/g, ""));
 
 export function pwaHead(pwa: PwaConfig, shell: string, made: { touchIcon: string | null; splash: { href: string; screen: readonly [number, number, number] }[] }, themed: boolean): string {
   const tags: string[] = [];

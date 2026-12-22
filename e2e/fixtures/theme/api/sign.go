@@ -18,7 +18,7 @@ type Count struct {
 //borgo:route GET /api/sign
 func Sign(w http.ResponseWriter, r *http.Request) {
 	asked.Add(1)
-	http.SetCookie(w, &http.Cookie{Name: "account", Value: "dark", Path: "/", SameSite: http.SameSiteLaxMode})
+	http.SetCookie(w, &http.Cookie{Name: "account", Value: "dark", Path: "/", SameSite: http.SameSiteLaxMode, HttpOnly: true, Secure: r.TLS != nil})
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
