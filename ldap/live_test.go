@@ -8,12 +8,16 @@ import (
 	"testing"
 )
 
-// Against a real OpenLDAP: probes/ldap/up.sh starts one and prints its CA,
-// which BORGO_TEST_LDAP_CA names. Skipped without it.
+// Against a real OpenLDAP on 127.0.0.1, 6389 and 6636, its certificate signed
+// by the CA BORGO_TEST_LDAP_CA names; skipped without it. It holds
+// dc=example,dc=test with cn=admin (admin-secret-1); under ou=people, as
+// inetOrgPerson, ada (ada-secret-1, "Ada Lovelace", ada@example.test) and bo
+// (bo-secret-1); under ou=groups, as groupOfUniqueNames, admins and staff
+// with ada in both.
 func TestAgainstOpenLDAP(t *testing.T) {
 	ca := os.Getenv("BORGO_TEST_LDAP_CA")
 	if ca == "" {
-		t.Skip("BORGO_TEST_LDAP_CA is unset: start probes/ldap/up.sh")
+		t.Skip("BORGO_TEST_LDAP_CA is unset")
 	}
 	for _, way := range []struct {
 		url      string
