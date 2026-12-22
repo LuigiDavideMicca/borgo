@@ -22,6 +22,7 @@ import {
   matchRoute,
   resolveHead,
   makeRouteBoundary,
+  safeDecode,
   safeHeadAttrs,
   safeHeadLink,
   shownRelOf,
@@ -387,8 +388,8 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     // navigate() and revalidate() from the app's own code take the road a
     // clicked link takes: registered once there is a root to render into
     registerNavigator({
-      navigate: (to, replace) => navigate(to, replace ? "replace" : true),
-      revalidate: () => navigate(new URL(location.href), false, true),
+      navigate: (to, replace) => go(to, replace ? "replace" : true),
+      revalidate: refresh,
     });
   }
 
@@ -646,6 +647,40 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
   // the newest navigation wins: a slower one must not render over it
   let navSeq = 0;
 
+  // What the visitor is waiting for: the navigation they started last, and the
+  // forms whose answer has not come. revalidate() is nobody's click - an
+  // event of a socket, a timer - and, taking its turn as the newest, it threw
+  // away the page a link was opening and the answer of a form. It waits for
+  // them, then reads again whatever page they left on screen
+  let going: Promise<unknown> | null = null;
+  const sent = new Set<Promise<unknown>>();
+  let waiting: Promise<void> | null = null;
+
+  function go(...args: Parameters<typeof navigate>): Promise<void> {
+    const work = navigate(...args);
+    const mine: Promise<unknown> = work
+      .catch(() => {})
+      .then(() => {
+        if (going === mine) going = null;
+      });
+    going = mine;
+    return work;
+  }
+
+  function refresh(): Promise<void> {
+    const first = going ?? sent.values().next().value;
+    if (!first) return navigate(new URL(location.href), false, true);
+    return (waiting ??= first.then(() => {
+      waiting = null;
+      return refresh();
+    }));
+  }
+
+  // the element a fragment names, looked for as the browser does: as written,
+  // then decoded - an address holds "#citt%C3%A0" for the id "città"
+  const fragmentTarget = (hash: string) =>
+    hash.length > 1 ? (document.getElementById(hash.slice(1)) ?? document.getElementById(safeDecode(hash.slice(1)))) : null;
+
   // keepScroll: an action redirecting back to its own page refreshes in place.
   // hops caps loader-redirect chains, which have no native browser limit.
   // push: true adds a history entry, "replace" rewrites it, false is a back/forward render.
@@ -887,7 +922,9 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
             [...data].map(([k, v]) => [k, typeof v === "string" ? v : v.name]),
           );
 
-    // the mutation changes what any prefetched loader returns: dropped now, not on success only
+    // the mutation changes what any prefetched loader returns: dropped now, not
+    // on success only, and again once it is answered - what was fetched ahead
+    // meanwhile was read before the action had finished
     clearProps();
     let res: Response;
     try {
@@ -901,9 +938,15 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       if (seq === navSeq) nativeResubmit(form, submitter);
       return;
     }
-    if (seq !== navSeq) return;
-
+    clearProps();
     const outcome = actionOutcome(res);
+    if (seq !== navSeq) {
+      void res.body?.cancel().catch(() => {});
+      // Overtaken, and what overtook it is already on screen: that page was
+      // read before this action had finished, so it is read again
+      if (outcome === "action" && !going && sent.size === 1) void refresh();
+      return;
+    }
     if (outcome === "too-large") {
       // no reload: the page on screen still holds what was typed
       showOverlay("submission too large", await tooLargeDetail(res));
@@ -1042,7 +1085,10 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       const matched = matchRoute(to.pathname, routes);
       if (!matched) return;
       event.preventDefault();
-      submitForm(form, submitter, to, matched);
+      const work: Promise<unknown> = submitForm(form, submitter, to, matched)
+        .catch(aloud)
+        .then(() => sent.delete(work));
+      sent.add(work);
     });
   }
 
@@ -1128,7 +1174,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       event.preventDefault();
       // a link to the current page refreshes it like the browser does: a pushed
       // identical entry only means back has to be pressed twice
-      navigate(to, samePage ? "replace" : true);
+      void go(to, samePage ? "replace" : true);
     });
 
     // the browser pushes a fragment entry with no state of ours: claim it, or
@@ -1162,7 +1208,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       // the page on screen stays the current entry until the destination
       // renders: navigate takes the key then, and a navigation superseded
       // before it renders never takes it at all
-      navigate(new URL(location.href), false, false, 0, arriving, back);
+      void go(new URL(location.href), false, false, 0, arriving, back);
     });
   }
 
