@@ -23,6 +23,7 @@ export { ApiError } from "./api";
 import { NOT_FOUND_HEADER } from "./router";
 import { makeApiClient, type ApiClient, type ApiOptions } from "./api";
 import { maskCsrfToken } from "./csrf-mask";
+import { joinShared } from "./shared-socket";
 // what a //borgo:export call throws when the Go function returned an error
 export { GoError } from "./go-call";
 // middleware.ts: what the page middleware returns, beside redirect below
@@ -123,9 +124,15 @@ const MAX_QUEUED = 100;
 // onOpen fires every time the socket joins the topic: the first time, and again
 // after each redial, with reconnected true - whatever was published in between
 // was not received, and this is where a page asks for what it missed
+//
+// shared puts the subscription on one socket with the page's other shared ones,
+// instead of a socket of its own. Asked for and not the default, because it
+// shows: the page counts once in a topic's "__count" however many components
+// hold it, and the socket is dialled after the code that is running
 export type SubscribeOptions = {
   onRefused?: (reason: string) => void;
   onOpen?: (info: { reconnected: boolean }) => void;
+  shared?: boolean;
 };
 
 // wsCloseOriginRefused in websocket.go, pinned by subscribe.test.ts. The one
@@ -200,6 +207,7 @@ export function subscribe(
           ? `is ${topic.length} characters, over the ${MAX_TOPIC_LENGTH} the relay accepts, so the handshake would be refused and redialled forever - shorten the name`
           : "";
   if (unusable) throw new Error(`subscribe: topic ${JSON.stringify(topic)} ${unusable}`);
+  if (options.shared) return joinShared(topic, onEvent, options);
 
   let ws: WebSocket | null = null;
   let closed = false;
