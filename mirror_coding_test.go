@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -186,5 +187,31 @@ func TestACopyOfAnEarlierRunIsHeldOnceAskedFor(t *testing.T) {
 			t.Errorf("emptied: %d copies, %d and %d bytes", n, mem, disk)
 		}
 		askMirror(mirrorOf(t, dir, origin), "/assets/app.js", "")
+	}
+}
+
+// the copies read back at boot leave in the order they were kept in, the
+// oldest first, and not in the order of their files' names, which are hashes
+func TestAfterARestartTheOldestCopyLeavesFirst(t *testing.T) {
+	dir := t.TempDir()
+	c, clock := testMirrorCache(t, dir, 1<<20, 1<<20)
+	const copies = 12
+	for n := range copies {
+		*clock = clock.Add(time.Second)
+		putCopy(c, "/p"+strconv.Itoa(n), "", "x")
+	}
+	again, later := testMirrorCache(t, "", 1<<20, 1<<20)
+	*later = *clock
+	again.dir = dir
+	again.mu.Lock()
+	again.load()
+	again.entriesMax = copies / 2
+	again.trimLocked()
+	again.unlock()
+	for n := range copies {
+		_, kept := again.entries[mirrorID("GET /p"+strconv.Itoa(n), "")]
+		if kept != (n >= copies/2) {
+			t.Errorf("copy %d of %d: kept %v", n, copies, kept)
+		}
 	}
 }

@@ -1213,6 +1213,12 @@ type isr struct {
 	// the generation gone before the rename, so an invalidated copy cannot
 	// come back on the next restart and two saves cannot interleave
 	saveGen map[string]uint64
+	// the keys whose generation above has its files on disk, and the lock
+	// under which files take or leave their final names: taken before mu,
+	// never while holding it. A removal queued by a drop is of the files of
+	// that moment, and leaves alone those of a copy that landed since
+	landed map[string]bool
+	diskMu sync.Mutex
 	// one counter for every key, never repeating: a dropped key may leave the
 	// map and a save in flight can still never see its own generation again
 	lastGen  uint64
@@ -1235,6 +1241,7 @@ type isr struct {
 func newIsr(render sharedRenderer, persist *isrPersist, logf func(string)) *isr {
 	i := &isr{
 		saveGen:  map[string]uint64{},
+		landed:   map[string]bool{},
 		inflight: map[string]*flightMeta{},
 		noted:    map[string]bool{},
 		refused:  map[string]isrRefusal{},
@@ -1394,6 +1401,12 @@ func (i *isr) handle(w http.ResponseWriter, r *http.Request, policy *isrPolicy) 
 		w.WriteHeader(statusClientClosed)
 		return isrServed
 	}
+	if errors.Is(flight.err, errRendersBusy) {
+		// no room for the one render everybody waited for, so none for a
+		// render each
+		rendersBusy(w)
+		return isrServed
+	}
 	if flight.err != nil || flight.result == nil {
 		return isrBypass
 	}
@@ -1526,7 +1539,9 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 			// past the deadline). Short, and not the policy's window: this
 			// says the render service is unwell, not that the page is
 			// unshareable, so it must clear itself
-			if !meta.doomed {
+			// The render limit is not a failure and leaves no memory: the
+			// next visitor asks for the shared render again, one between all
+			if !meta.doomed && !errors.Is(err, errRendersBusy) {
 				i.refused[key] = isrRefusal{at: i.now(), tags: policy.tags, cool: renderFailureCool}
 				i.trimRefused()
 			}
@@ -1885,6 +1900,7 @@ func (i *isr) saveEntry(key string, entry *cachedPage) {
 	i.lastGen++
 	gen := i.lastGen
 	i.saveGen[key] = gen
+	delete(i.landed, key)
 	base := i.fileFor(key)
 	meta := savedMeta{Key: key, Status: entry.status, Headers: append([][2]string{}, entry.headers...), StoredAt: entry.storedAt.UnixMilli(), Tags: append([]string{}, entry.tags...), Nonce: entry.nonce, BuildID: i.persist.buildID, Bytes: len(entry.body), DeclaredQuery: entry.declaredQuery}
 	body := entry.body
@@ -1918,15 +1934,28 @@ func (i *isr) saveEntry(key string, entry *cachedPage) {
 			// the pair lands only if the key is still on this generation: an
 			// invalidation or a newer store in between wins, and the temp
 			// files go instead of the pair
+			// A drop that comes during the renames queues a removal, which
+			// waits for diskMu: the renames need not hold up a page
+			i.diskMu.Lock()
 			i.mu.Lock()
 			current := i.saveGen[key] == gen
+			if current {
+				i.landed[key] = true
+			}
+			i.mu.Unlock()
 			if current {
 				err = os.Rename(tmp+".html", base+".html")
 				if err == nil {
 					err = os.Rename(tmp+".json", base+".json")
 				}
+				if err != nil {
+					// an older copy's files may stand there, and a removal
+					// of them may have been skipped for these
+					os.Remove(base + ".html")
+					os.Remove(base + ".json")
+				}
 			}
-			i.mu.Unlock()
+			i.diskMu.Unlock()
 			if !current {
 				os.Remove(tmp + ".html")
 				os.Remove(tmp + ".json")
@@ -1957,6 +1986,7 @@ func (i *isr) forgetSaved(key string) {
 		return
 	}
 	delete(i.saveGen, key)
+	delete(i.landed, key)
 	i.sweep = append(i.sweep, key)
 }
 
@@ -1969,9 +1999,16 @@ func (i *isr) drain() {
 	i.sweep, i.pending = nil, nil
 	i.mu.Unlock()
 	for _, key := range sweep {
-		base := i.fileFor(key)
-		os.Remove(base + ".html")
-		os.Remove(base + ".json")
+		i.diskMu.Lock()
+		i.mu.Lock()
+		newer := i.landed[key]
+		i.mu.Unlock()
+		if !newer {
+			base := i.fileFor(key)
+			os.Remove(base + ".html")
+			os.Remove(base + ".json")
+		}
+		i.diskMu.Unlock()
 	}
 	for _, line := range lines {
 		i.log(line)
@@ -2007,6 +2044,7 @@ func (i *isr) loadSaved() {
 	var found []loaded
 	unreadable := 0
 	jsonBases := map[string]bool{}
+	var bases []string
 	for _, d := range names {
 		name := d.Name()
 		if strings.HasSuffix(name, ".tmp.json") || strings.HasSuffix(name, ".tmp.html") {
@@ -2017,10 +2055,23 @@ func (i *isr) loadSaved() {
 		if !strings.HasSuffix(name, ".json") {
 			continue
 		}
-		base := filepath.Join(i.persist.dir, strings.TrimSuffix(name, ".json"))
 		jsonBases[strings.TrimSuffix(name, ".json")] = true
-		entry, key, verdict := i.readSaved(base)
-		switch verdict {
+		bases = append(bases, filepath.Join(i.persist.dir, strings.TrimSuffix(name, ".json")))
+	}
+	// read, checked and compressed several at a time: one after the other,
+	// the opens alone kept a server from answering
+	type read struct {
+		entry   *cachedPage
+		key     string
+		verdict savedVerdict
+	}
+	reads := make([]read, len(bases))
+	atOnce(len(bases), func(n int) {
+		reads[n].entry, reads[n].key, reads[n].verdict = i.readSaved(bases[n])
+	})
+	for n, base := range bases {
+		entry, key := reads[n].entry, reads[n].key
+		switch reads[n].verdict {
 		case savedSweep:
 			os.Remove(base + ".json")
 			os.Remove(base + ".html")
