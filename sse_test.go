@@ -1906,3 +1906,40 @@ func TestSendReportsTheFrameThatFailed(t *testing.T) {
 }
 
 type connKey struct{}
+
+// flushCounter counts the flushes, each a write call on a real connection,
+// and holds the first until it is let go
+type flushCounter struct {
+	*slowClient
+	flushes atomic.Int64
+}
+
+func (c *flushCounter) Flush() { c.flushes.Add(1) }
+
+// what waited while a client was being written to goes out together, in order
+func TestHubSendsWhatWaitedInOneFlush(t *testing.T) {
+	hub := NewSSEHub()
+	client := &flushCounter{slowClient: newSlowClient()}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go hub.ServeHTTP(client, httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx))
+	waitSubscribers(t, hub, 1)
+	client.wedged.Store(true)
+	hub.Publish("e0", 0)
+	<-client.entered
+	before := client.flushes.Load()
+	for i := 1; i <= sseQueued; i++ {
+		hub.Publish(fmt.Sprintf("e%d", i), i)
+	}
+	close(client.gate)
+	waitFor(t, func() bool { return len(eventNames(client.received())) == sseQueued+1 }, "every queued event to arrive")
+	for i, name := range eventNames(client.received()) {
+		if name != fmt.Sprintf("e%d", i) {
+			t.Fatalf("out of order: %q", eventNames(client.received()))
+		}
+	}
+	waitFor(t, func() bool { return client.flushes.Load() > before+1 }, "the second flush")
+	if n := client.flushes.Load() - before; n != 2 {
+		t.Errorf("%d flushes for one event and the %d that waited behind it, want 2", n, sseQueued)
+	}
+}

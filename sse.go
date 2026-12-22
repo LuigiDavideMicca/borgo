@@ -360,7 +360,8 @@ var pingFrame = []byte(": ping\n\n")
 // Ping writes a comment line so proxies don't close an idle stream.
 func (s *SSEStream) Ping() error { return s.write(pingFrame) }
 
-func (s *SSEStream) write(frame []byte) error {
+// write sends frames that follow each other in one flush
+func (s *SSEStream) write(frames ...[]byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.w == nil || s.f == nil || s.rc == nil {
@@ -375,8 +376,10 @@ func (s *SSEStream) write(frame []byte) error {
 		noteStreamDeadline(err)
 	}
 	defer s.rc.SetWriteDeadline(time.Time{})
-	if _, err := s.w.Write(frame); err != nil {
-		return err
+	for _, frame := range frames {
+		if _, err := s.w.Write(frame); err != nil {
+			return err
+		}
 	}
 	// a small frame is only buffered by the write: whether it reached the
 	// connection is the flush's to say, and the frame that failed is the one
@@ -423,6 +426,9 @@ func (s *SSEStream) Done() <-chan struct{} {
 	}
 	return s.state.done
 }
+
+// how many frames wait for a hub's client before it misses one
+const sseQueued = 8
 
 // SSEHub broadcasts events to every connected client. Register its ServeHTTP
 // as a route handler and call Publish from anywhere:
@@ -525,7 +531,7 @@ func (h *SSEHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// releases the watcher even when the request context never cancels
 	defer stream.Close()
-	ch := make(chan []byte, 8)
+	ch := make(chan []byte, sseQueued)
 	// the latch is read under the lock that registers the subscription, and a
 	// shut hub takes none: otherwise Subscribers could sample a request that
 	// arrived after Close, for the microsecond before its select unwinds
@@ -545,6 +551,7 @@ func (h *SSEHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	ping := time.NewTicker(25 * time.Second)
 	defer ping.Stop()
+	var burst [sseQueued][]byte
 	for {
 		select {
 		case <-stream.Done():
@@ -556,9 +563,24 @@ func (h *SSEHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case frame := <-ch:
-			if stream.write(frame) != nil {
+			// what else is waiting goes out with it: a flush is a system call.
+			// Up to a burst's bytes, since they share the write's deadline
+			n, size := 0, 0
+			for more := true; more; {
+				burst[n] = frame
+				n, size = n+1, size+len(frame)
+				if more = n < len(burst) && size < wsBurstBytes; more {
+					select {
+					case frame = <-ch:
+					default:
+						more = false
+					}
+				}
+			}
+			if stream.write(burst[:n]...) != nil {
 				return
 			}
+			clear(burst[:n])
 		}
 	}
 }
