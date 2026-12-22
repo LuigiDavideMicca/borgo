@@ -1052,6 +1052,9 @@ export type ShellParts = {
   // the tail of a hydrate=false page: no props, no client script - or the
   // islands entry, which hydrates only those
   zeroJsEnd: { plain: string; islands: string };
+  // the client's script tag when it stands before the page, in <head>: a page
+  // that ships no javascript is written without it
+  clientInStart?: string;
   // closes the props script: the shell title for the client-side router,
   // and the dev flag
   stateTail: string;
@@ -1272,13 +1275,16 @@ export function prepareShell(source: string, dev: boolean, names: AssetNames = {
     `[ \\t]*<script\\b[^>]*src="${escapeRe(assets)}${clientSrc}"[^>]*></script>\\r?\\n?`,
   );
   const islandsSrc = names["islands-client.js"] ?? "islands-client.js";
-  const zeroJsTail = (islands: boolean) =>
-    end
-      .replace(PROPS_SLOT, dev ? DEV_INLINE_CLIENT : "")
-      .replace(
-        clientScriptRe,
-        islands ? `<script${NONCE_SLOT} type="module" src="${assets}${islandsSrc}"></script>` : "",
-      );
+  const clientInStart = start.match(clientScriptRe)?.[0];
+  const zeroJsTail = (islands: boolean) => {
+    const entry = islands ? `<script${NONCE_SLOT} type="module" src="${assets}${islandsSrc}"></script>` : "";
+    const inline = dev ? DEV_INLINE_CLIENT : "";
+    if (!clientInStart) return end.replace(PROPS_SLOT, inline).replace(clientScriptRe, entry);
+    // nothing to take the place of here: the islands' entry goes where the
+    // props of a hydrated page would, or before the body closes
+    const slot = end.includes(PROPS_SLOT) ? PROPS_SLOT : "</body>";
+    return end.replace(slot, inline + entry + (slot === PROPS_SLOT ? "" : slot));
+  };
   return {
     start,
     scripts: shell.includes(NONCE_SLOT),
@@ -1287,6 +1293,7 @@ export function prepareShell(source: string, dev: boolean, names: AssetNames = {
     headNoTitle: splitAtHead(start.replace(/<title>.*?<\/title>/s, "")),
     endProps: splitAtProps(end),
     zeroJsEnd: { plain: zeroJsTail(false), islands: zeroJsTail(true) },
+    ...(clientInStart ? { clientInStart } : {}),
     // the shell's own language rides with its title: the document a page
     // with a lang of its own was rendered into no longer says what it was
     stateTail: `;window.__BORGO_TITLE__=${scriptJson(title)}${shellLang(start)}${dev ? ";window.__BORGO_DEV__=1" : ""}</script>`,
@@ -1498,7 +1505,9 @@ export async function renderPage(
   // text must never become a nonce
   const nonceAttr = nonce ? ` nonce="${nonce}"` : "";
   const fill = shell.scripts ? (part: string) => part.replaceAll(NONCE_SLOT, nonceAttr) : (part: string) => part;
-  let start = fill(shell.start);
+  const noClient = route.module.hydrate === false ? shell.clientInStart : undefined;
+  const opening = noClient ? (part: string) => fill(part.replace(noClient, "")) : fill;
+  let start = opening(shell.start);
   // a page that ships no javascript is asked for none
   const preloads = route.module.hydrate === false ? [] : (options.modulePreloads?.(route) ?? []);
   let injected = redactText(headHtml(head));
@@ -1514,7 +1523,7 @@ export async function renderPage(
     const [before, after] = head.title ? shell.headNoTitle : shell.head;
     // an icon or a manifest the head names is the document's: index.html's own steps aside
     const shown = shownRels(head);
-    start = fill(withoutShellLinks(before, shown)) + injected + fill(after);
+    start = opening(withoutShellLinks(before, shown)) + injected + opening(after);
   }
   // a page in a language of its own says so on <html>, in place of the
   // shell's: one attribute, whatever the shell wrote there
