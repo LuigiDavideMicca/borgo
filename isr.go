@@ -750,6 +750,12 @@ func (c *pageCache) get(key string) *cachedPage {
 	return el.Value.(*cacheItem).entry
 }
 
+// holds says whether entry is the copy under key, without counting as a read
+func (c *pageCache) holds(key string, entry *cachedPage) bool {
+	el := c.pages[key]
+	return el != nil && el.Value.(*cacheItem).entry == entry
+}
+
 func fresh(entry *cachedPage, policy *isrPolicy, now time.Time) bool {
 	if policy.manual {
 		return true
@@ -1543,9 +1549,16 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 		// doomed: served once to this flight's waiters, never stored
 		if !meta.doomed {
 			i.cache.store(key, entry)
-			i.saveEntry(key, entry)
+			// the disk holds what the cache holds: a copy the budget refused, or
+			// one evicted by its own store, was written all the same and
+			// nothing ever removed it - a file per address a client could spell
+			if i.cache.holds(key, entry) {
+				i.saveEntry(key, entry)
+			} else {
+				i.forgetSaved(key)
+			}
 		}
-		i.forget("regen:" + key)
+		i.forget("regen:" + noteScope(key, policy))
 	}()
 	return meta
 }
@@ -1800,6 +1813,10 @@ type savedMeta struct {
 	// (found by the verifier of this phase). A digit that changed, or a
 	// timestamp of equal width, is enough to reach it
 	Sum string `json:"sum"`
+	// a page that names the parameters it reads keeps a copy of each, and
+	// without this they came back from a restart as copies of any query,
+	// a few per page: the rest were evicted at boot and their files removed
+	DeclaredQuery bool `json:"declaredQuery,omitempty"`
 }
 
 // bodySum is what the meta vouches with: a short content hash, not a
@@ -1825,7 +1842,7 @@ func (i *isr) saveEntry(key string, entry *cachedPage) {
 	gen := i.lastGen
 	i.saveGen[key] = gen
 	base := i.fileFor(key)
-	meta := savedMeta{Key: key, Status: entry.status, Headers: append([][2]string{}, entry.headers...), StoredAt: entry.storedAt.UnixMilli(), Tags: append([]string{}, entry.tags...), Nonce: entry.nonce, BuildID: i.persist.buildID, Bytes: len(entry.body), Sum: bodySum(entry.body)}
+	meta := savedMeta{Key: key, Status: entry.status, Headers: append([][2]string{}, entry.headers...), StoredAt: entry.storedAt.UnixMilli(), Tags: append([]string{}, entry.tags...), Nonce: entry.nonce, BuildID: i.persist.buildID, Bytes: len(entry.body), Sum: bodySum(entry.body), DeclaredQuery: entry.declaredQuery}
 	body := entry.body
 	go func() {
 		// unique temp names per save: two saves of one key ms apart must not
@@ -2010,7 +2027,7 @@ func (i *isr) readSaved(base string) (*cachedPage, string, savedVerdict) {
 	if len(body) != meta.Bytes || meta.Sum == "" || bodySum(body) != meta.Sum {
 		return nil, "", savedSweep
 	}
-	entry := &cachedPage{body: body, nonce: meta.Nonce, status: meta.Status, headers: meta.Headers, storedAt: time.UnixMilli(meta.StoredAt), tags: meta.Tags}
+	entry := &cachedPage{body: body, nonce: meta.Nonce, status: meta.Status, headers: meta.Headers, storedAt: time.UnixMilli(meta.StoredAt), tags: meta.Tags, declaredQuery: meta.DeclaredQuery}
 	if entry.nonce == "" {
 		entry.gz = gzipBytes(body)
 	}
