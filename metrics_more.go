@@ -8,7 +8,7 @@ import (
 	"os"
 	"regexp"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -45,10 +45,52 @@ func (c *Counter) Add(n int64) {
 // Inc counts one more.
 func (c *Counter) Inc() { c.n.Add(1) }
 
-var appCounters struct {
-	mu   sync.Mutex
-	list []*Counter
+// appMetrics is what the app made with NewCounter, NewGauge, NewGauges and
+// NewHistogram
+var appMetrics struct {
+	mu sync.Mutex
+	// every series' name, a histogram's three included: one written twice is
+	// a page Prometheus refuses whole
+	names      map[string]bool
+	counters   []*Counter
+	gauges     []*appGauge
+	histograms []*Histogram
 }
+
+// registerMetric keeps a metric under the names it writes, the first its own;
+// by is the function the app called
+func registerMetric(by, kind string, metric any, names ...string) {
+	name := names[0]
+	if !metricName.MatchString(name) || strings.HasPrefix(name, "borgo_") {
+		panic("borgo." + by + ": " + name + " is not a name for an app's " + kind + " (lower case, digits and underscores, not starting with borgo_)")
+	}
+	appMetrics.mu.Lock()
+	defer appMetrics.mu.Unlock()
+	for _, n := range names {
+		if appMetrics.names[n] {
+			panic("borgo." + by + ": " + n + " is made twice")
+		}
+	}
+	if appMetrics.names == nil {
+		appMetrics.names = map[string]bool{}
+	}
+	for _, n := range names {
+		appMetrics.names[n] = true
+	}
+	switch m := metric.(type) {
+	case *Counter:
+		appMetrics.counters = append(appMetrics.counters, m)
+	case *appGauge:
+		appMetrics.gauges = append(appMetrics.gauges, m)
+	case *Histogram:
+		appMetrics.histograms = append(appMetrics.histograms, m)
+	}
+}
+
+// helpEscaper writes a help text on its one line
+var helpEscaper = strings.NewReplacer(`\`, `\\`, "\n", " ")
+
+func escapeHelp(s string) string { return helpEscaper.Replace(s) }
 
 var metricName = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
 
@@ -61,18 +103,8 @@ var metricName = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
 // The name is lower case, digits and underscores; one that borgo uses, or
 // that is made twice, panics at start, where a typo is cheap.
 func NewCounter(name, help string) *Counter {
-	if !metricName.MatchString(name) || strings.HasPrefix(name, "borgo_") {
-		panic("borgo.NewCounter: " + name + " is not a name for an app's counter (lower case, digits and underscores, not starting with borgo_)")
-	}
-	appCounters.mu.Lock()
-	defer appCounters.mu.Unlock()
-	for _, c := range appCounters.list {
-		if c.name == name {
-			panic("borgo.NewCounter: " + name + " is made twice")
-		}
-	}
 	c := &Counter{name: name, help: help}
-	appCounters.list = append(appCounters.list, c)
+	registerMetric("NewCounter", "counter", c, name)
 	return c
 }
 
@@ -104,12 +136,18 @@ func renderGauges() string {
 	runtime.ReadMemStats(&mem)
 	gauge("borgo_go_heap_bytes", "bytes of heap in use", int64(mem.HeapAlloc))
 
-	appCounters.mu.Lock()
-	list := append([]*Counter(nil), appCounters.list...)
-	appCounters.mu.Unlock()
-	sort.Slice(list, func(i, j int) bool { return list[i].name < list[j].name })
-	for _, c := range list {
-		counter(c.name, strings.ReplaceAll(c.help, "\n", " "), c.n.Load())
+	appMetrics.mu.Lock()
+	counters, gauges, histograms := slices.Clone(appMetrics.counters), slices.Clone(appMetrics.gauges), slices.Clone(appMetrics.histograms)
+	appMetrics.mu.Unlock()
+	slices.SortFunc(counters, func(a, b *Counter) int { return strings.Compare(a.name, b.name) })
+	slices.SortFunc(gauges, func(a, b *appGauge) int { return strings.Compare(a.name, b.name) })
+	slices.SortFunc(histograms, func(a, b *Histogram) int { return strings.Compare(a.name, b.name) })
+	for _, c := range counters {
+		counter(c.name, escapeHelp(c.help), c.n.Load())
+	}
+	renderAppGauges(&b, gauges)
+	for _, h := range histograms {
+		h.write(&b)
 	}
 	// the cron jobs' series, when the app has any
 	exposition.Write(&b)

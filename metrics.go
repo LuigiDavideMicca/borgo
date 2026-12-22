@@ -85,9 +85,9 @@ func (m *metrics) observe(route string, status int, seconds float64) {
 	}
 }
 
-func escapeLabel(s string) string {
-	return strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`).Replace(s)
-}
+var labelEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
+
+func escapeLabel(s string) string { return labelEscaper.Replace(s) }
 
 func (m *metrics) render(now time.Time) string {
 	m.mu.Lock()
