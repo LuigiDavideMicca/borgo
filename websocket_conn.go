@@ -92,6 +92,9 @@ type wsConn struct {
 	// not allocate a vector per burst; the writer's alone
 	burst net.Buffers
 
+	// the client reads a frame holding several events; set before it is served
+	batches bool
+
 	// frames waiting for the writer, which takes them all at once when wake
 	// says there are some. queued and pending count bytes and frames not yet
 	// written - the batch the writer holds included, or a reader draining

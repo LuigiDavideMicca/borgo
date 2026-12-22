@@ -85,6 +85,15 @@ func (p *wsPeer) awaitCount(topic string, n int, within time.Duration) {
 	p.t.Fatalf("never told %s", want)
 }
 
+// publishRaw is a push of parts already written as json
+func publishRaw(relay *wsRelay, topic string, event, data json.RawMessage) {
+	message, err := wsEvent(topic, event, data)
+	if err != nil {
+		panic(err)
+	}
+	relay.publish(topic, "", message)
+}
+
 func TestWSEventFrameIsWhatBunWrote(t *testing.T) {
 	cases := []struct {
 		topic, event string
@@ -327,7 +336,7 @@ func TestWSRelayGivesEverySubscriberTheSameOrder(t *testing.T) {
 		go func() {
 			defer publishing.Done()
 			for i := range each {
-				relay.publish("d", jsonText(fmt.Sprintf("g%d-%d", g, i)), nil)
+				publishRaw(relay, "d", jsonText(fmt.Sprintf("g%d-%d", g, i)), nil)
 			}
 		}()
 	}
@@ -370,7 +379,7 @@ func TestWSRelayClosesTheSlowSubscriberAndKeepsTheOthers(t *testing.T) {
 		got <- n
 	}()
 	for i := range total {
-		relay.publish("e", jsonText(fmt.Sprintf("n%d", i)), body)
+		publishRaw(relay, "e", jsonText(fmt.Sprintf("n%d", i)), body)
 		if i%32 == 0 {
 			time.Sleep(time.Millisecond)
 		}

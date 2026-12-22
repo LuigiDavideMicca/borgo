@@ -132,6 +132,19 @@ func Subscribers[T any](topic string) []T {
 	return out
 }
 
+// SubscriberCount is how many sockets of this process hold a topic right now:
+// the number "__count" tells its subscribers, for the server to ask. With
+// more than one instance it says nothing of the others, so zero means that
+// nobody is listening here, not that nobody is. Without a relay in the
+// process it is zero.
+func SubscriberCount(topic string) int {
+	relay := processRelay.Load()
+	if relay == nil {
+		return 0
+	}
+	return relay.holds(topic)
+}
+
 // PublishStamp rewrites what a browser publishes before anybody receives it.
 // It is handed the request the socket came in on - GetSession reads who is
 // publishing - and the topic, the event and the data as the browser sent
