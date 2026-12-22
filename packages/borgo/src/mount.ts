@@ -156,6 +156,24 @@ export async function tooLargeDetail(res: Response): Promise<string> {
   return prose ? `${REFUSED_TOO_LARGE}\n\n${prose}` : REFUSED_TOO_LARGE;
 }
 
+const UNANSWERED =
+  "the connection was lost before the server answered: what you submitted may have been saved, or may not.\n" +
+  "it was not sent again, because that could save it twice - check whether it is there before you submit it again.";
+
+// Whether a request of this page to its own origin can leave the browser at
+// all. localhost answers a machine that is offline
+const cannotLeave = () => !navigator.onLine && !/^(localhost|.*\.localhost|127\..*|\[::1\])$/.test(location.hostname);
+
+// A policy whose connect-src has no place for the page's own origin refuses
+// the request before it is sent. Read from the policy, because the event says
+// the same of a request that was sent, and redirected to where it may not go
+function refusesOwnOrigin(policy: string): boolean {
+  const sources = (name: string) => policy.split(";").map((d) => d.trim().split(/\s+/)).find((d) => d[0]!.toLowerCase() === name);
+  const allowed = sources("connect-src") ?? sources("default-src");
+  // a source with a wildcard is taken for one that may let it through
+  return allowed !== undefined && !allowed.slice(1).some((source) => /^'self'$|^https?:$|\*/i.test(source) || source.includes(location.host));
+}
+
 export type MountOptions = {
   createElement: typeof CreateElement;
   hydrateRoot: typeof HydrateRoot;
@@ -830,6 +848,12 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     // meanwhile was read before the action had finished
     clearProps();
     let res: Response;
+    let unsent = cannotLeave();
+    let refused = false;
+    const onRefused = (event: SecurityPolicyViolationEvent) => {
+      refused ||= event.disposition === "enforce" && event.effectiveDirective === "connect-src" && refusesOwnOrigin(event.originalPolicy);
+    };
+    document.addEventListener("securitypolicyviolation", onRefused);
     try {
       res = await fetch(to.pathname + to.search, {
         method: "POST",
@@ -837,9 +861,18 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
         headers: { "X-Borgo-Action": "1", Accept: "application/json" },
       });
     } catch {
-      // never reached the server: the native path can retry it
-      if (seq === navSeq) nativeResubmit(form, submitter);
+      // the violation is told in a task of its own, which may come after this
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      unsent = refused || (unsent && cannotLeave());
+      // Certain that it never left, the browser's own submit takes it. A
+      // connection that broke says nothing of whether the action ran - the
+      // server may have saved it and died answering - and sent again it would
+      // run twice: said to whoever sent it, on whatever page they are by now
+      if (!unsent) showOverlay("no answer from the server", UNANSWERED);
+      else if (seq === navSeq) nativeResubmit(form, submitter);
       return;
+    } finally {
+      document.removeEventListener("securitypolicyviolation", onRefused);
     }
     clearProps();
     const outcome = actionOutcome(res);
