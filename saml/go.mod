@@ -7,7 +7,7 @@ go 1.27.5
 // apps that import it and by nobody else. Versions pinned exactly; a bump is
 // a reviewed change of its own
 require (
-	github.com/LuigiDavideMicca/borgo v1.5.0 // x-release-please-version
+	github.com/LuigiDavideMicca/borgo v1.6.0 // x-release-please-version
 	github.com/beevik/etree v1.8.1
 	github.com/russellhaering/gosaml2 v0.12.0
 	github.com/russellhaering/goxmldsig v1.6.1
