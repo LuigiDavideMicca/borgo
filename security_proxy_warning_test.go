@@ -38,11 +38,10 @@ func TestAProxyTheAppDoesNotTrustIsSaidOnce(t *testing.T) {
 	for range 50 {
 		from("203.0.113.50:4000", "6.6.6.6", "X-Forwarded-For")
 	}
-	// a proxy the app trusts, and one on this machine or this network, are not what this is about
+	// a proxy the app trusts, and one on this machine, are not what this is about
 	for i := range 50 {
 		from("10.0.0.2:4000", fmt.Sprintf("198.51.100.%d", i), "X-Forwarded-For")
 		from("127.0.0.1:4000", fmt.Sprintf("198.51.100.%d", i), "X-Forwarded-For")
-		from("192.168.1.9:4000", fmt.Sprintf("198.51.100.%d", i), "X-Forwarded-For")
 		from("[::1]:4000", fmt.Sprintf("198.51.100.%d", i), "X-Forwarded-For")
 	}
 	if len(lines) != 0 {
@@ -195,4 +194,69 @@ func TestAForgedForwardedForFromAPrivatePeerIsNotTheClient(t *testing.T) {
 	if got := clientAddress(r, old); got != "8.8.8.8" {
 		t.Errorf(`with "private" the proxy's header is believed as before: %q`, got)
 	}
+}
+
+// the variable is set and names the wrong network - the proxy's container
+// came back on another one: every visitor is the proxy, and nothing said so
+func TestAPrivatePeerTheListDoesNotNameIsSaidOnce(t *testing.T) {
+	t.Setenv("BORGO_TRUSTED_PROXIES", "10.0.0.0/8")
+	trusted, err := trustedProxies()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	watch := newForwardedWatch(func(line string) { lines = append(lines, line) })
+	from := func(remote, forwarded string) {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.RemoteAddr = remote
+		if forwarded != "" {
+			r.Header.Set("X-Forwarded-For", forwarded)
+		}
+		watch.see(r, trusted)
+	}
+	// the proxy that is named, a neighbour that forwards nothing, and a
+	// stranger on a public address writing the header: nothing is said
+	from("10.0.0.2:4000", "198.51.100.1")
+	from("172.18.0.3:4000", "")
+	for range 100 {
+		from("203.0.113.50:4000", "6.6.6.6")
+	}
+	if len(lines) != 0 {
+		t.Fatalf("said of what is no proxy: %q", lines)
+	}
+	for i := range 20 {
+		from(fmt.Sprintf("172.18.0.%d:4000", 3+i%4), fmt.Sprintf("198.51.100.%d", i))
+	}
+	if len(lines) != 1 {
+		t.Fatalf("%d lines, want one: %q", len(lines), lines)
+	}
+	for _, must := range []string{"172.18.0.3", "BORGO_TRUSTED_PROXIES", "does not name"} {
+		if !strings.Contains(lines[0], must) {
+			t.Errorf("the line does not say %s: %q", must, lines[0])
+		}
+	}
+	if strings.Contains(lines[0], "is unset") || strings.Contains(lines[0], "198.51.100.") {
+		t.Errorf("the line says the variable is unset, or names a visitor: %q", lines[0])
+	}
+	if got := watch.total.Load(); got != 120 {
+		t.Errorf("counted %d, want the stranger's 100 and the proxy's 20", got)
+	}
+	// strangers who do their worst, each claiming many clients, have one line between them for the life of the process
+	for i := range 5000 {
+		from(fmt.Sprintf("203.%d.%d.1:1", i/2500, i/10%250), fmt.Sprintf("1.1.%d.%d", i/250, i%250))
+	}
+	if len(lines) != 2 {
+		t.Errorf("%d lines, want the proxy's and one more", len(lines))
+	}
+}
+
+// "none" is an answer, not a mistake: the operator behind a port forwarder
+// believes nobody, and is not told to name one
+func TestNoneIsNotToldToNameAProxy(t *testing.T) {
+	t.Setenv("BORGO_TRUSTED_PROXIES", "none")
+	watch := newForwardedWatch(func(line string) { t.Errorf("said %q", line) })
+	r := httptest.NewRequest("GET", "/", nil)
+	r.RemoteAddr = "172.17.0.1:4000"
+	r.Header.Set("X-Forwarded-For", "198.51.100.1")
+	watch.see(r, nil)
 }
