@@ -851,6 +851,8 @@ func (ix *assetIndex) serveLive(w http.ResponseWriter, r *http.Request, file str
 		if sibling, ok := statLive(file + ext); ok {
 			sent, live, suffix = file+ext, sibling, "-"+encoding
 			h.Set("Content-Encoding", encoding)
+		} else {
+			encoding = ""
 		}
 	}
 	sentRecorded, sentOK := ix.outputs.recordedSize(sent)
@@ -859,7 +861,7 @@ func (ix *assetIndex) serveLive(w http.ResponseWriter, r *http.Request, file str
 	h.Set("Content-Type", assetType(file))
 	ix.allowCrossOrigin(h, r)
 	h.Set("ETag", assetEtag(live.Size(), live.ModTime(), suffix))
-	ix.send(w, r, assetVariant{path: filepath.ToSlash(sent)}, live)
+	ix.send(w, r, assetVariant{path: filepath.ToSlash(sent), encoding: encoding}, live)
 }
 
 // send hands the body to http.ServeContent, which owns the conditionals
@@ -881,8 +883,12 @@ func (ix *assetIndex) serveLive(w http.ResponseWriter, r *http.Request, file str
 // deadline moves as it did.
 func (ix *assetIndex) send(w http.ResponseWriter, r *http.Request, variant assetVariant, live os.FileInfo) {
 	name := path.Base(variant.path)
-	if _, ok := w.(io.ReaderFrom); !ok {
-		w = pooledCopy{w}
+	size := int64(-1)
+	if variant.encoding != "" {
+		size = live.Size()
+	}
+	if _, ok := w.(io.ReaderFrom); !ok || size >= 0 {
+		w = &pooledCopy{w, size}
 	}
 	if r.Header.Get("If-Range") != "" {
 		r = r.Clone(r.Context())
@@ -897,16 +903,28 @@ func (ix *assetIndex) send(w http.ResponseWriter, r *http.Request, variant asset
 	// indexed at boot may since point outside public/, or at a hidden file,
 	// and the walk's verdict on it was about its old target
 	if !ix.linkStaysInside(filepath.FromSlash(variant.path)) {
-		http.NotFound(w, r)
+		notFoundAfterAll(w, r)
 		return
 	}
 	f, err := os.Open(filepath.FromSlash(variant.path))
 	if err != nil {
-		http.NotFound(w, r)
+		notFoundAfterAll(w, r)
 		return
 	}
 	defer f.Close()
 	http.ServeContent(w, r, name, live.ModTime(), f)
+}
+
+// notFoundAfterAll is a 404 for a file whose headers were already set: what
+// they say is about bytes that are not sent, and http.Error takes off the
+// length alone - a cache kept the 404, labelled with the file's coding, for
+// as long as the file was pinned
+func notFoundAfterAll(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	for _, name := range []string{"Cache-Control", "Content-Encoding", "ETag", "Access-Control-Allow-Origin"} {
+		h.Del(name)
+	}
+	http.NotFound(w, r)
 }
 
 // newAssetIndexLogged is what serveFront calls: the walk, and one line
@@ -942,10 +960,25 @@ func newAssetIndexLogged(outputs buildOutputs, dev bool) *assetIndex {
 }
 
 // pooledCopy gives a writer that has no ReadFrom one that copies through
-// the proxy's pooled buffers and the writer's own Write
-type pooledCopy struct{ http.ResponseWriter }
+// the proxy's pooled buffers and the writer's own Write.
+//
+// size is the length of a compressed sibling, -1 for anything else:
+// http.ServeContent leaves the length out of a whole answer that has a
+// coding, for the sake of handlers that compress on the way out. A file on
+// disk has one, and without it a HEAD does not say it and a GET goes chunked.
+type pooledCopy struct {
+	http.ResponseWriter
+	size int64
+}
 
-func (p pooledCopy) ReadFrom(src io.Reader) (int64, error) {
+func (p *pooledCopy) WriteHeader(code int) {
+	if h := p.Header(); code == http.StatusOK && p.size >= 0 && h.Get("Content-Length") == "" {
+		h.Set("Content-Length", strconv.FormatInt(p.size, 10))
+	}
+	p.ResponseWriter.WriteHeader(code)
+}
+
+func (p *pooledCopy) ReadFrom(src io.Reader) (int64, error) {
 	buf := proxyCopyBuffers.Get()
 	defer proxyCopyBuffers.Put(buf)
 	// writerOnly: CopyBuffer would otherwise find this ReadFrom again
