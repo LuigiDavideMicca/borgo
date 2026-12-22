@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/constant"
+	"go/token"
 	"go/types"
 	"sort"
 	"strings"
@@ -32,11 +33,13 @@ import (
 //     reads a name it is handed is read with the name each call hands it.
 //   - status: every constant status under 400 the route answers with -
 //     borgo.JSON, borgo.WriteJSON, w.WriteHeader, http.Redirect, borgo's
-//     own handlers - and 200 for an answer Go writes without a status:
-//     w.Write, a json.Encoder on the writer, io.Copy, fmt.Fprint, a
-//     template executed into it, http.ServeContent and ServeFile,
-//     Uploads.Serve, borgo.SSE. A status handed to a helper as a constant
-//     is read at the call. A status that is not constant is left out.
+//     own handlers, mounted or called - and 200 for an answer Go writes
+//     without a status: w.Write, a json.Encoder on the writer, io.Copy,
+//     fmt.Fprint, a template executed into it, http.ServeContent and
+//     ServeFile, Uploads.Serve, borgo.SSE. A write after a status was
+//     written is that answer's body, and adds none (statusflow.go). A
+//     status handed to a helper as a constant is read at the call. A
+//     status that is not constant is left out.
 //   - session: "required" when the route is wrapped in borgo.Authed, or
 //     reads borgo.GetSession and returns when its ok is false; "optional"
 //     when it reads one and goes on without; "none" when it never reads
@@ -87,7 +90,6 @@ func (f routeFile) encode() string {
 type facts struct {
 	query        map[string]bool
 	formValues   map[string]bool
-	status       map[int]bool
 	readsSession bool
 	refuses      bool
 	readsAuthz   bool
@@ -119,7 +121,7 @@ func (b bindings) key() string {
 // routeFactsOf walks a route's handler for its facts
 func routeFactsOf(pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl, decl *ast.FuncDecl, loader *helperLoader) *facts {
 	fw := &factWalker{loader: loader, f: &facts{
-		query: map[string]bool{}, formValues: map[string]bool{}, status: map[int]bool{},
+		query: map[string]bool{}, formValues: map[string]bool{},
 	}, visited: map[string]bool{}}
 	fw.walk(pkg, decls, decl, nil, 0)
 	return fw.f
@@ -180,12 +182,6 @@ func isRequestQuery(info *types.Info, e ast.Expr) bool {
 // isWriter: an expression of type http.ResponseWriter
 func isWriter(info *types.Info, e ast.Expr) bool {
 	return typeIs(info, e, "net/http.ResponseWriter")
-}
-
-func (fw *factWalker) addStatus(code int) {
-	if code >= 100 && code < 400 {
-		fw.f.status[code] = true
-	}
 }
 
 func (fw *factWalker) walk(pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl, d *ast.FuncDecl, b bindings, depth int) {
@@ -307,21 +303,7 @@ func (fw *factWalker) refusesWithout(info *types.Info, s *ast.IfStmt, oks map[ty
 func (fw *factWalker) call(pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl, call *ast.CallExpr, b bindings, isQuery func(ast.Expr) bool, depth int) {
 	info := pkg.TypesInfo
 	if name, _ := borgoFunc(info, call); name != "" {
-		switch name {
-		case "JSON", "WriteJSON":
-			if len(call.Args) == 3 {
-				if code, ok := constInt(info, call.Args[1], b); ok {
-					fw.addStatus(code)
-				}
-			}
-		case "SSE":
-			fw.addStatus(200)
-		case "Serve", "ServePreview":
-			// (*borgo.Uploads).Serve, and not borgo.Serve, the server
-			if sig, ok := callee(info, call).Type().(*types.Signature); ok && sig.Recv() != nil {
-				fw.addStatus(200)
-			}
-		case "GetSession":
+		if name == "GetSession" {
 			fw.f.readsSession = true
 		}
 		return
@@ -350,112 +332,151 @@ func (fw *factWalker) call(pkg *packages.Package, decls map[*types.Func]*ast.Fun
 				}
 				return
 			}
-		case "WriteHeader":
-			if isWriter(info, sel.X) && len(call.Args) == 1 {
-				if code, ok := constInt(info, call.Args[0], b); ok {
-					fw.addStatus(code)
-				}
-				return
-			}
-		case "Write":
-			if isWriter(info, sel.X) {
-				fw.addStatus(200)
-				return
-			}
-		case "Encode":
-			if encodedType(info, call) != nil {
-				fw.addStatus(200)
-				return
-			}
 		}
 	}
-	fn := callee(info, call)
+	fn := calledFunc(info, call)
 	if fn == nil {
 		return
 	}
-	if fn.Pkg() != nil {
-		switch path, name := fn.Pkg().Path(), fn.Name(); {
-		case path == "net/http" && name == "Redirect" && len(call.Args) == 4:
-			if code, ok := constInt(info, call.Args[3], b); ok {
-				fw.addStatus(code)
-			}
-			return
-		case path == "net/http" && (name == "ServeContent" || name == "ServeFile" || name == "ServeFileFS"):
-			fw.addStatus(200)
-			return
-		case path == "io" && (name == "Copy" || name == "CopyN" || name == "WriteString") && len(call.Args) > 0 && isWriter(info, call.Args[0]):
-			fw.addStatus(200)
-			return
-		case path == "fmt" && strings.HasPrefix(name, "Fprint") && len(call.Args) > 0 && isWriter(info, call.Args[0]):
-			fw.addStatus(200)
-			return
-		case (path == "html/template" || path == "text/template") && (name == "Execute" || name == "ExecuteTemplate") && len(call.Args) > 0 && isWriter(info, call.Args[0]):
-			fw.addStatus(200)
-			return
+	if own := borgoAnswer(fn); own != nil {
+		for _, q := range own.query {
+			fw.f.query[q] = true
 		}
-	}
-	// a function of the app's: followed as bridgeTypes follows it, with
-	// the constants this call hands its parameters
-	var hpkg *packages.Package
-	var hdecls map[*types.Func]*ast.FuncDecl
-	var hdecl *ast.FuncDecl
-	nextDepth := depth
-	switch {
-	case fn.Pkg() == pkg.Types:
-		hpkg, hdecls, hdecl = pkg, decls, decls[fn]
-	case fn.Pkg() == nil || !fw.loader.sameModule(fn.Pkg().Path()) || !takesHTTP(fn) || depth >= maxCrossPkgDepth:
-		return
-	default:
-		if sig, ok := fn.Type().(*types.Signature); !ok || sig.Recv() != nil {
-			return
-		}
-		hp := fw.loader.load(fn.Pkg().Path(), "")
-		if hp == nil {
-			return
-		}
-		hpkg, hdecls, hdecl = hp.pkg, hp.decls, hp.byName[fn.Name()]
-		nextDepth = depth + 1
-	}
-	if hdecl == nil {
 		return
 	}
-	fw.walk(hpkg, hdecls, hdecl, bindArgs(info, hpkg.TypesInfo, call, hdecl, b), nextDepth)
+	next, ok := followed(fw.loader, pkg, decls, fn, depth)
+	if !ok {
+		return
+	}
+	// a name is only read off a request the callee holds
+	var handed bindings
+	if takesHTTP(fn) {
+		handed = bindArgs(info, next.pkg.TypesInfo, call, next.decl.Type, next.decl.Body, b, constant.String)
+	}
+	fw.walk(next.pkg, next.decls, next.decl, handed, next.depth)
 }
 
-// bindArgs is the constants a call hands the callee's parameters, by the
-// callee's own parameter objects
-func bindArgs(caller, calleeInfo *types.Info, call *ast.CallExpr, d *ast.FuncDecl, b bindings) bindings {
-	if d.Type.Params == nil || call.Ellipsis.IsValid() {
+// calledFunc is callee with explicit type arguments looked through, and a
+// method of an instantiated type as its generic one: answer[Created](w, ...)
+// calls answer
+func calledFunc(info *types.Info, call *ast.CallExpr) *types.Func {
+	fun := ast.Unparen(call.Fun)
+	switch idx := fun.(type) {
+	case *ast.IndexExpr:
+		fun = idx.X
+	case *ast.IndexListExpr:
+		fun = idx.X
+	}
+	fn := callee(info, &ast.CallExpr{Fun: fun})
+	if fn == nil {
 		return nil
 	}
-	var params []*types.Var
-	for _, field := range d.Type.Params.List {
-		if len(field.Names) == 0 {
-			params = append(params, nil)
-			continue
+	return fn.Origin()
+}
+
+// followedFunc is a function of the app's the walks go into
+type followedFunc struct {
+	pkg   *packages.Package
+	decls map[*types.Func]*ast.FuncDecl
+	decl  *ast.FuncDecl
+	depth int
+}
+
+// followed finds the body of a function of the app's, as far as bridgeTypes
+// follows it: the same package freely, another of the module when it is a
+// package-level function taking the writer or the request
+func followed(loader *helperLoader, pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl, fn *types.Func, depth int) (followedFunc, bool) {
+	out := followedFunc{pkg: pkg, decls: decls, depth: depth}
+	switch {
+	case fn.Pkg() == pkg.Types:
+		out.decl = decls[fn]
+	case fn.Pkg() == nil || !loader.sameModule(fn.Pkg().Path()) || !takesHTTP(fn) || depth >= maxCrossPkgDepth:
+		return out, false
+	default:
+		if sig, ok := fn.Type().(*types.Signature); !ok || sig.Recv() != nil {
+			return out, false
 		}
-		for _, name := range field.Names {
-			v, _ := calleeInfo.Defs[name].(*types.Var)
-			params = append(params, v)
+		hp := loader.load(fn.Pkg().Path(), "")
+		if hp == nil {
+			return out, false
 		}
+		out = followedFunc{pkg: hp.pkg, decls: hp.decls, decl: hp.byName[fn.Name()], depth: depth + 1}
 	}
-	if len(params) != len(call.Args) {
+	return out, out.decl != nil && out.decl.Body != nil
+}
+
+// bindArgs is the constants of one kind a call hands the callee's
+// parameters, by the callee's own parameter objects. A parameter the callee
+// writes to is not the constant it was handed, and is left out
+func bindArgs(caller, calleeInfo *types.Info, call *ast.CallExpr, typ *ast.FuncType, body *ast.BlockStmt, b bindings, kind constant.Kind) bindings {
+	if typ.Params == nil {
 		return nil
 	}
-	out := bindings{}
-	for i, arg := range call.Args {
-		if params[i] == nil {
-			continue
+	var out bindings
+	i := 0
+	for _, field := range typ.Params.List {
+		if _, variadic := field.Type.(*ast.Ellipsis); variadic {
+			break
 		}
-		if c := constOf(caller, arg, b); c != nil {
-			out[params[i]] = c
+		for n := range max(len(field.Names), 1) {
+			// f(g()), with g's results for arguments, has fewer
+			if i >= len(call.Args) {
+				return nil
+			}
+			arg := call.Args[i]
+			i++
+			if n >= len(field.Names) {
+				continue
+			}
+			v, _ := calleeInfo.Defs[field.Names[n]].(*types.Var)
+			c := constOf(caller, arg, b)
+			if v == nil || c == nil || c.Kind() != kind || writtenTo(calleeInfo, body, v) {
+				continue
+			}
+			if out == nil {
+				out = bindings{}
+			}
+			out[v] = c
 		}
 	}
 	return out
 }
 
+// writtenTo: the body assigns to v, or takes its address
+func writtenTo(info *types.Info, body *ast.BlockStmt, v *types.Var) bool {
+	found := false
+	is := func(e ast.Expr) {
+		if id, ok := ast.Unparen(e).(*ast.Ident); ok && info.Uses[id] == v {
+			found = true
+		}
+	}
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			for _, l := range n.Lhs {
+				is(l)
+			}
+		case *ast.IncDecStmt:
+			is(n.X)
+		case *ast.RangeStmt:
+			if n.Key != nil {
+				is(n.Key)
+			}
+			if n.Value != nil {
+				is(n.Value)
+			}
+		case *ast.UnaryExpr:
+			if n.Op == token.AND {
+				is(n.X)
+			}
+		}
+		return !found
+	})
+	return found
+}
+
 // record is the route's facts as api-routes.json writes them
-func (f *facts) record(method string, authed bool) (query []string, status []int, session string, auth []string) {
+func (f *facts) record(method string, authed bool, statuses map[int]bool) (query []string, status []int, session string, auth []string) {
 	query = []string{}
 	for q := range f.query {
 		query = append(query, q)
@@ -470,7 +491,7 @@ func (f *facts) record(method string, authed bool) (query []string, status []int
 	}
 	sort.Strings(query)
 	status = []int{}
-	for s := range f.status {
+	for s := range statuses {
 		status = append(status, s)
 	}
 	sort.Ints(status)
@@ -511,27 +532,6 @@ func docOf(d *ast.FuncDecl) string {
 		lines = append(lines, text)
 	}
 	return strings.TrimSpace(strings.Join(lines, "\n"))
-}
-
-// borgoHandlerStatus is what borgo's own handlers answer when they do what
-// was asked, read from auth.go: a sign-in 200 with its principal, a
-// registration 201, a sign-out 204
-func borgoHandlerStatus(r route) []int {
-	if r.signup != nil {
-		return []int{201}
-	}
-	if r.handler == nil || r.handler.Pkg() == nil || r.handler.Pkg().Path() != borgoPath {
-		return nil
-	}
-	switch r.handler.Name() {
-	case "LoginHandler":
-		return []int{200}
-	case "RegisterHandler":
-		return []int{201}
-	case "LogoutHandler":
-		return []int{204}
-	}
-	return nil
 }
 
 // isAuthed: the handler expression is wrapped in borgo.Authed, through

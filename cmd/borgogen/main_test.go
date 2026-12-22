@@ -1675,13 +1675,13 @@ func TestAuthRoutesAreTypedFromThePrincipalTheSourceShows(t *testing.T) {
 // piazza's F17: an error helper that takes its status put the refusal in the
 // type of every route that could refuse. borgo.Error is what the helper
 // calls: never read, at any depth, whatever the status is or is not. The
-// same helper through JSON is still typed - that is the rule Error exists
-// beside, and it has not moved
+// same helper through JSON is left out too when the status it is handed is a
+// constant error (TestAHelpersRefusalIsNotPartOfARoutesType has the cases)
 func TestBorgoErrorIsNeverPartOfARoutesType(t *testing.T) {
 	types := generate(t, "errhelper")
 	wants(t, types,
 		`"GET /api/things/{id}": { response: Thing };`,
-		`"GET /api/typed/{id}": { response: Refusal | Thing };`,
+		`"GET /api/typed/{id}": { response: Thing };`,
 		`"DELETE /api/things/{id}": { response: unknown };`,
 	)
 	typechecks(t, types)

@@ -68,3 +68,81 @@ func TestRouteFactsAreWrittenForEveryRoute(t *testing.T) {
 		t.Errorf("a closure named: %q", c.Handler)
 	}
 }
+
+// routes of a fixture, by pattern
+func routesOf(t *testing.T, dir string) map[string]routeRecord {
+	t.Helper()
+	generate(t, dir)
+	var file routeFile
+	if err := json.Unmarshal([]byte(read(t, filepath.Join("testdata", dir, ".borgo", "api-routes.json"))), &file); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]routeRecord{}
+	for _, r := range file.Routes {
+		got[r.Pattern] = r
+	}
+	return got
+}
+
+// piazza's F45: a body written once a status was is that status's, on every
+// path it is; and borgo's own handlers called from an app's answer what they
+// answer mounted
+func TestStatusesAreTheOnesTheRouteAnswers(t *testing.T) {
+	got := routesOf(t, "statusflow")
+	for pattern, want := range map[string][]int{
+		"GET /api/refused":          {201},
+		"GET /api/headeronly":       {200, 204},
+		"GET /api/sometimes":        {200, 202},
+		"GET /api/buffered":         {200},
+		"GET /api/encoder":          {200},
+		"GET /api/early":            {103, 200},
+		"GET /api/send":             {201},
+		"GET /api/closure":          {201, 202, 204},
+		"GET /api/nested":           {202},
+		"GET /api/typed":            {200},
+		"GET /api/unknownstatus":    {200},
+		"GET /api/softened":         {200},
+		"GET /api/both":             {200},
+		"GET /api/onlyrefusal":      {},
+		"POST /api/logout":          {204},
+		"POST /api/login":           {200},
+		"POST /api/register":        {201},
+		"GET /api/sso/start":        {303},
+		"GET /api/sso/callback":     {303},
+		"POST /api/sso/logout":      {303},
+		"POST /api/sso/backchannel": {200},
+	} {
+		if r, ok := got[pattern]; !ok || !reflect.DeepEqual(r.Status, want) {
+			t.Errorf("%s: status %v, want %v", pattern, r.Status, want)
+		}
+	}
+	for pattern, want := range map[string][]string{
+		"GET /api/sso/start":    {"next"},
+		"GET /api/sso/callback": {"code", "error", "error_description", "state"},
+	} {
+		if !reflect.DeepEqual(got[pattern].Query, want) {
+			t.Errorf("%s: query %v, want %v", pattern, got[pattern].Query, want)
+		}
+	}
+}
+
+// piazza's F17: a refusal written through a helper is out of the route's
+// type when the status handed to it is an error's, and only then
+func TestAHelpersRefusalIsNotPartOfARoutesType(t *testing.T) {
+	got := routesOf(t, "statusflow")
+	for pattern, want := range map[string]string{
+		"GET /api/typed":         "Thing",
+		"GET /api/unknownstatus": "Refusal | Thing",
+		"GET /api/softened":      "Refusal | Thing",
+		"GET /api/both":          "Refusal",
+		"GET /api/onlyrefusal":   "Refusal",
+	} {
+		if got[pattern].Response != want {
+			t.Errorf("%s: response %s, want %s", pattern, got[pattern].Response, want)
+		}
+	}
+	types := generate(t, "statusflow")
+	// still declared: an app may import it from the generated file
+	wants(t, types, "export interface Refusal {")
+	typechecks(t, types)
+}

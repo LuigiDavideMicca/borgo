@@ -192,7 +192,8 @@ func run(root string) (err error) {
 		first[r.pattern] = r.pos
 		hpkg, hdecls, body := handlerBody(pkg, decls, r, loader)
 		gen.multipart = false
-		resp, req := gen.bridgeTypes(hpkg, hdecls, body, loader)
+		flow := statusesOf(hpkg, hdecls, body, loader)
+		resp, req := gen.bridgeTypes(hpkg, hdecls, body, loader, flow)
 		if r.signup != nil {
 			// decoded by Bind inside Signup: addressable, inbound
 			refuseJSONFile(r.signup, r.pos, "borgo.Signup")
@@ -229,10 +230,16 @@ func run(root string) (err error) {
 
 		method, path := splitPattern(r.pattern)
 		rf := routeFactsOf(hpkg, hdecls, body, loader)
-		query, status, session, auth := rf.record(method, r.authed)
-		if own := borgoHandlerStatus(r); own != nil {
-			status = own
+		if own := borgoAnswer(r.handler); own != nil {
+			flow.status[own.status] = true
+			for _, q := range own.query {
+				rf.query[q] = true
+			}
 		}
+		if r.signup != nil {
+			flow.status[201] = true
+		}
+		query, status, session, auth := rf.record(method, r.authed, flow.status)
 		handler := ""
 		if r.handler != nil {
 			handler = r.handler.Name()
@@ -1483,7 +1490,7 @@ func handlerBody(pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl, r r
 		return pkg, decls, decls[r.handler]
 	}
 	hpkg := r.handler.Pkg()
-	if hpkg != nil && hpkg.Path() == borgoPath {
+	if hpkg != nil && (hpkg.Path() == borgoPath || borgoAnswer(r.handler) != nil) {
 		// borgo's own handlers (the built-in auth ones) have no body to read
 		// here, and are typed in authroutes.go: a warning would fire on every run of every
 		// app that uses them, and nobody could act on it
@@ -2006,8 +2013,17 @@ func takesHTTP(fn *types.Func) bool {
 // handler. Helper calls are followed: freely within the same package, and
 // into other packages of the same module when the helper is a package-level
 // function taking a writer or request, capped at maxCrossPkgDepth hops.
-func (g *tsGen) bridgeTypes(pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl, decl *ast.FuncDecl, loader *helperLoader) (response, request string) {
-	var resp, req union
+func (g *tsGen) bridgeTypes(pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl, decl *ast.FuncDecl, loader *helperLoader, flow *statusWalker) (response, request string) {
+	var resp, refused, req union
+	// a body whose status is known to be an error only by the constant a
+	// helper was handed, or by a WriteHeader before it, is a refusal, which
+	// the client throws. Its type is still declared: an app may import it
+	answer := func(call *ast.CallExpr) *union {
+		if flow.refusalOnly(call) {
+			return &refused
+		}
+		return &resp
+	}
 	visited := map[*ast.FuncDecl]bool{}
 	capped := map[*types.Func]bool{} // warned about once per route, not per call site
 
@@ -2037,18 +2053,18 @@ func (g *tsGen) bridgeTypes(pkg *packages.Package, decls map[*types.Func]*ast.Fu
 					} else if len(call.Args) != 3 || !isErrorStatus(pkg.TypesInfo, call.Args[1]) {
 						// JSON hands the value to encoding/json through an any,
 						// so what reaches the wire is the unaddressable shape
-						resp.add(g.tsType(inst.TypeArgs.At(0), site{}))
+						answer(call).add(g.tsType(inst.TypeArgs.At(0), site{}))
 					}
 				}
 			case "WriteJSON":
 				if len(call.Args) == 3 && !isErrorStatus(pkg.TypesInfo, call.Args[1]) {
 					if tv := pkg.TypesInfo.Types[call.Args[2]]; tv.Type != nil {
-						resp.add(g.tsType(types.Default(tv.Type), site{}))
+						answer(call).add(g.tsType(types.Default(tv.Type), site{}))
 					}
 				}
 			case "":
 				if t := encodedType(pkg.TypesInfo, call); t != nil {
-					resp.add(g.tsType(t, site{}))
+					answer(call).add(g.tsType(t, site{}))
 					return true
 				}
 				fn := callee(pkg.TypesInfo, call)
@@ -2088,6 +2104,10 @@ func (g *tsGen) bridgeTypes(pkg *packages.Package, decls map[*types.Func]*ast.Fu
 	// a route nothing answered from has no response type to promise; an empty
 	// request union renders "" and drops the request key altogether
 	if resp.empty() {
+		if !refused.empty() {
+			// refusals are all this could read of it: unknown would say less
+			return refused.String(), req.String()
+		}
 		return "unknown", req.String()
 	}
 	return resp.String(), req.String()
