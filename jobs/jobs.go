@@ -279,6 +279,14 @@ func (q *Queue) Start(ctx context.Context) error {
 		return err
 	}
 	q.sq = sq
+	// set to nothing by the app: a ticker of nothing has no other way to say it
+	// than a panic in a goroutine of its own
+	if q.Poll <= 0 {
+		q.Poll = time.Second
+	}
+	if q.Logf == nil {
+		q.Logf = func(string, ...any) {}
+	}
 	schema := "jobs.Schema"
 	if q.Backend == SQLite {
 		schema = "jobs.SchemaSQLite"
@@ -383,9 +391,21 @@ func (q *Queue) serve(ctx context.Context) {
 }
 
 // claimDue takes, for each kind with a worker free, as many due jobs as it
-// has workers free; a quiet table costs one query per look
+// has workers free; a quiet table costs one query per look, and a queue with
+// every worker busy none
 func (q *Queue) claimDue(ctx context.Context) {
-	rows, err := q.db.QueryContext(ctx, q.sq.due)
+	q.mu.Lock()
+	idle := make([]any, 0, len(q.kinds))
+	for name, w := range q.kinds {
+		if w.busy < w.Concurrency {
+			idle = append(idle, name)
+		}
+	}
+	q.mu.Unlock()
+	if len(idle) == 0 {
+		return
+	}
+	rows, err := q.db.QueryContext(ctx, q.sq.due(len(idle)), idle...)
 	if err != nil {
 		if ctx.Err() == nil {
 			q.Logf("borgo jobs: what is due: %v", err)
@@ -480,7 +500,10 @@ func (q *Queue) do(ctx context.Context, cancel context.CancelFunc, w *worker, j 
 	stopped := q.runs.Err() != nil
 	q.mu.Lock()
 	w.busy--
-	delete(q.running, j.ID)
+	// unless the job was taken back from this run and is another's by now
+	if r := q.running[j.ID]; r != nil && r.claim == claim {
+		delete(q.running, j.ID)
+	}
 	q.mu.Unlock()
 	switch {
 	case stopped && err != nil:

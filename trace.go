@@ -127,11 +127,15 @@ func Traceparent(r *http.Request) string {
 }
 
 func (t *traceContext) header(span [8]byte) string {
-	flags := "00"
+	b := make([]byte, 0, 55)
+	b = append(b, "00-"...)
+	b = hex.AppendEncode(b, t.trace[:])
+	b = append(b, '-')
+	b = hex.AppendEncode(b, span[:])
 	if t.sampled {
-		flags = "01"
+		return string(append(b, "-01"...))
 	}
-	return "00-" + hex.EncodeToString(t.trace[:]) + "-" + hex.EncodeToString(span[:]) + "-" + flags
+	return string(append(b, "-00"...))
 }
 
 func lowerHex(s string) bool {

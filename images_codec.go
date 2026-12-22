@@ -192,7 +192,7 @@ func resizePicture(src image.Image, info pictureInfo, width int) *image.RGBA {
 	if b.Dx() == sw && b.Dy() == sh {
 		draw.Draw(dst, dst.Bounds(), src, b.Min, draw.Src)
 	} else {
-		draw.CatmullRom.Scale(dst, dst.Bounds(), src, b, draw.Src, nil)
+		shrink(dst, src)
 	}
 	return orient(dst, info.orientation)
 }
