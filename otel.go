@@ -203,10 +203,16 @@ func (e *otelExporter) run(quit chan struct{}) {
 	defer tick.Stop()
 	batch := make([]spanRecord, 0, otelBatch)
 	var warned time.Time
-	send := func() {
-		if n := e.dropped.Swap(0); n > 0 && time.Since(warned) > time.Minute {
+	sayDropped := func() {
+		if n := e.dropped.Swap(0); n > 0 {
 			warned = time.Now()
 			e.logf("borgo: otel: the span queue was full; %d spans dropped", n)
+		}
+	}
+	send := func() {
+		// between two lines the count goes on, for the next one to say
+		if time.Since(warned) > time.Minute {
+			sayDropped()
 		}
 		if len(batch) == 0 {
 			return
@@ -245,6 +251,7 @@ func (e *otelExporter) run(quit chan struct{}) {
 			close(ack)
 		case <-quit:
 			drain()
+			sayDropped()
 			return
 		}
 	}
