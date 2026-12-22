@@ -63,24 +63,36 @@ type progressBody struct {
 	io.ReadCloser
 	rc      *http.ResponseController
 	timeout time.Duration
-	// since is when the body last made minBodyProgress of progress, got
-	// what arrived after it
-	since time.Time
-	got   int
+	// waited is the time spent inside Read since the body last made
+	// minBodyProgress of progress, got what arrived after it
+	waited time.Duration
+	got    int
+	ended  bool
 }
 
 // a Read returns when bytes arrived or the deadline passed. The deadline is
-// a timeout after the last KiB of progress, so it bounds the silence and the
-// trickle, never the length: an upload that keeps arriving is never cut
+// a timeout of waiting after the last KiB of progress, so it bounds the
+// silence and the trickle, never the length: an upload that keeps arriving
+// is never cut, and neither is one whose handler is slow between two reads -
+// the client is not silent while nobody listens.
+//
+// Once the body ended nothing is armed: net/http watches the connection for a
+// client that leaves from the last byte on, and a deadline set under that
+// watch cancels the request when it passes, with its response still going.
+// The transport does read once more past the end.
 func (b *progressBody) Read(p []byte) (int, error) {
-	if b.since.IsZero() {
-		b.since = time.Now()
+	if b.ended {
+		return b.ReadCloser.Read(p)
 	}
-	b.rc.SetReadDeadline(b.since.Add(b.timeout))
+	began := time.Now()
+	b.rc.SetReadDeadline(began.Add(b.timeout - b.waited))
 	n, err := b.ReadCloser.Read(p)
 	if b.got += n; b.got >= minBodyProgress {
-		b.since, b.got = time.Now(), 0
+		b.waited, b.got = 0, 0
+	} else {
+		b.waited += time.Since(began)
 	}
+	b.ended = err != nil
 	return n, err
 }
 

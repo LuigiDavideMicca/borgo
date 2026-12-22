@@ -750,6 +750,12 @@ func (c *pageCache) get(key string) *cachedPage {
 	return el.Value.(*cacheItem).entry
 }
 
+// holds says whether entry is the copy under key, without counting as a read
+func (c *pageCache) holds(key string, entry *cachedPage) bool {
+	el := c.pages[key]
+	return el != nil && el.Value.(*cacheItem).entry == entry
+}
+
 func fresh(entry *cachedPage, policy *isrPolicy, now time.Time) bool {
 	if policy.manual {
 		return true
@@ -846,8 +852,9 @@ func (c *pageCache) remove(key string, notify bool) {
 
 func (c *pageCache) invalidatePath(path string) int {
 	dropped := 0
+	matches := pathMatcher(path)
 	for key := range c.pages {
-		if pathMatchesKey(path, key) {
+		if matches(key) {
 			c.remove(key, true)
 			dropped++
 		}
@@ -1098,28 +1105,44 @@ func revalidatePath(p string) string {
 // pathMatchesKey answers whether a Revalidate path names this key. The host
 // is not part of the question: the operator is saying the data changed, and
 // the data is not one vhost's.
-func pathMatchesKey(path, key string) bool {
-	key = keyPath(key)
-	matches := func(p, k string) bool {
-		if strings.HasSuffix(p, "/*") {
-			base := strings.TrimSuffix(p, "/*")
+func pathMatchesKey(path, key string) bool { return pathMatcher(path)(key) }
+
+// pathMatcher is pathMatchesKey for many keys: an invalidation asks it of
+// every copy, under the lock, and the path is read once
+func pathMatcher(path string) func(key string) bool {
+	matches := func(p string) func(k string) bool {
+		if base, ok := strings.CutSuffix(p, "/*"); ok {
+			under := base + "/"
 			if base == "" {
 				base = "/"
 			}
-			return k == base || strings.HasPrefix(k, base+"?") || strings.HasPrefix(k, strings.TrimSuffix(p, "*"))
+			return func(k string) bool { return strings.HasPrefix(k, under) || isPathOf(base, k) }
 		}
-		if strings.HasSuffix(p, "*") {
-			return strings.HasPrefix(k, strings.TrimSuffix(p, "*"))
+		if prefix, ok := strings.CutSuffix(p, "*"); ok {
+			return func(k string) bool { return strings.HasPrefix(k, prefix) }
 		}
-		return k == p || strings.HasPrefix(k, p+"?")
+		return func(k string) bool { return isPathOf(p, k) }
 	}
 	decoded := func(s string) string {
+		if !strings.Contains(s, "%") {
+			return s
+		}
 		if d, err := url.PathUnescape(s); err == nil {
 			return d
 		}
 		return s
 	}
-	return matches(path, key) || matches(decoded(path), decoded(key))
+	asWritten, asDecoded := matches(path), matches(decoded(path))
+	return func(key string) bool {
+		key = keyPath(key)
+		return asWritten(key) || asDecoded(decoded(key))
+	}
+}
+
+// isPathOf: k is the path p, or a query of it
+func isPathOf(p, k string) bool {
+	rest, ok := strings.CutPrefix(k, p)
+	return ok && (rest == "" || rest[0] == '?')
 }
 
 // --- the orchestrator -------------------------------------------------------
@@ -1375,7 +1398,14 @@ func (i *isr) handle(w http.ResponseWriter, r *http.Request, policy *isrPolicy) 
 	}
 	flight := i.regenerate(key, r, policy, false)
 	i.mu.Unlock()
-	<-flight.done
+	select {
+	case <-flight.done:
+	case <-r.Context().Done():
+		// the visitor left: the render goes on for the next one, and nobody
+		// is here to wait for it
+		w.WriteHeader(statusClientClosed)
+		return isrServed
+	}
 	if flight.err != nil || flight.result == nil {
 		return isrBypass
 	}
@@ -1477,6 +1507,21 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 			}
 		}()
 		status, header, html, err := i.render(anon)
+		// the copy is judged, compressed and put together before the lock,
+		// which every hit of every page takes: a page of 200 kB held them all
+		// for as long as its gzip took
+		var entry *cachedPage
+		reason := ""
+		if err == nil {
+			// the 404 page that asked to be kept answers 404, and is kept as one
+			storedAs := status
+			if policy.notFound && status == http.StatusNotFound {
+				storedAs = http.StatusOK
+			}
+			if reason = unstorable(storedAs, header, html); reason == "" {
+				entry = newCachedPage(status, header, html, policy, i.now())
+			}
+		}
 		i.mu.Lock()
 		defer i.mu.Unlock()
 		if err != nil {
@@ -1499,12 +1544,7 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 			}
 			return
 		}
-		// the 404 page that asked to be kept answers 404, and is kept as one
-		storedAs := status
-		if policy.notFound && status == http.StatusNotFound {
-			storedAs = http.StatusOK
-		}
-		if reason := unstorable(storedAs, header, html); reason != "" {
+		if reason != "" {
 			i.note("store:"+noteScope(key, policy), noteLabel(key, policy)+": declares revalidate but "+reason+" - served fresh, never cached")
 			meta.err = errUnstorable
 			// a doomed refusal marks nothing: the data changed under it
@@ -1516,38 +1556,50 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 			i.cache.remove(key, true)
 			return
 		}
-		body := []byte(html)
-		entry := &cachedPage{
-			body:          body,
-			nonce:         remintableNonce(header, html),
-			status:        status,
-			storedAt:      i.now(),
-			tags:          policy.tags,
-			declaredQuery: policy.queryDeclared,
-		}
-		if entry.nonce == "" {
-			entry.gz = gzipBytes(body)
-		}
-		for name, values := range header {
-			// the stamp is the proxy's business and never reaches the public;
-			// the date and the length belong to each replay, not to the copy
-			if transientHeader[name] {
-				continue
-			}
-			for _, v := range values {
-				entry.headers = append(entry.headers, [2]string{name, v})
-			}
-		}
-		sort.SliceStable(entry.headers, func(a, b int) bool { return entry.headers[a][0] < entry.headers[b][0] })
 		meta.result = entry
 		// doomed: served once to this flight's waiters, never stored
 		if !meta.doomed {
 			i.cache.store(key, entry)
-			i.saveEntry(key, entry)
+			// the disk holds what the cache holds: a copy the budget refused, or
+			// one evicted by its own store, was written all the same and
+			// nothing ever removed it - a file per address a client could spell
+			if i.cache.holds(key, entry) {
+				i.saveEntry(key, entry)
+			} else {
+				i.forgetSaved(key)
+			}
 		}
-		i.forget("regen:" + key)
+		i.forget("regen:" + noteScope(key, policy))
 	}()
 	return meta
+}
+
+// newCachedPage is the copy an answer is kept as
+func newCachedPage(status int, header http.Header, html string, policy *isrPolicy, now time.Time) *cachedPage {
+	body := []byte(html)
+	entry := &cachedPage{
+		body:          body,
+		nonce:         remintableNonce(header, html),
+		status:        status,
+		storedAt:      now,
+		tags:          policy.tags,
+		declaredQuery: policy.queryDeclared,
+	}
+	if entry.nonce == "" {
+		entry.gz = gzipBytes(body)
+	}
+	for name, values := range header {
+		// the stamp is the proxy's business and never reaches the public;
+		// the date and the length belong to each replay, not to the copy
+		if transientHeader[name] {
+			continue
+		}
+		for _, v := range values {
+			entry.headers = append(entry.headers, [2]string{http.CanonicalHeaderKey(name), v})
+		}
+	}
+	sort.SliceStable(entry.headers, func(a, b int) bool { return entry.headers[a][0] < entry.headers[b][0] })
+	return entry
 }
 
 // anonymised: the copy is rendered as nobody - no cookies, no
@@ -1658,16 +1710,31 @@ func gzipBytes(b []byte) []byte {
 	return bytes.Clone(buf.Bytes())
 }
 
+var gzipAlone = []string{"gzip"}
+
 // respond replays the stored copy: the identity is stored, the coding is
 // negotiated per replay, and a nonced page gets a fresh nonce everywhere the
 // render put the old one - body and csp header agree.
 func (i *isr) respond(w http.ResponseWriter, r *http.Request, entry *cachedPage, state string) {
 	h := w.Header()
+	// the values in one slice cut in pieces, which an append copies: a header
+	// at a time was an allocation each, on every hit. The names are stored in
+	// the form the map is indexed by
+	values := make([]string, 0, len(entry.headers)+3)
 	for _, kv := range entry.headers {
-		h.Add(kv[0], kv[1])
+		if set := h[kv[0]]; len(set) > 0 {
+			h[kv[0]] = append(set, kv[1])
+			continue
+		}
+		values = append(values, kv[1])
+		h[kv[0]] = values[len(values)-1 : len(values) : len(values)]
 	}
-	h.Set(cacheStateHeader, state)
-	wantsGzip := pickEncoding(r.Header.Get("Accept-Encoding"), []string{"gzip"}) == "gzip"
+	set := func(name, value string) {
+		values = append(values, value)
+		h[name] = values[len(values)-1 : len(values) : len(values)]
+	}
+	set(cacheStateHeader, state)
+	wantsGzip := pickEncoding(r.Header.Get("Accept-Encoding"), gzipAlone) == "gzip"
 	var body []byte
 	fresh := ""
 	if entry.nonce != "" {
@@ -1693,7 +1760,7 @@ func (i *isr) respond(w http.ResponseWriter, r *http.Request, entry *cachedPage,
 		body = entry.body
 	}
 	if wantsGzip && (entry.nonce != "" || entry.gz != nil) {
-		h.Set("Content-Encoding", "gzip")
+		set("Content-Encoding", "gzip")
 	}
 	// this writer negotiates, so it says so itself. A replay with a gzip
 	// representation carried only whatever Vary the render had stored, and
@@ -1713,7 +1780,7 @@ func (i *isr) respond(w http.ResponseWriter, r *http.Request, entry *cachedPage,
 	if e := edgeFrom(r); e != nil && state != "stale" {
 		shareAtEdge(h, entry, e.aged(i.now().Sub(entry.storedAt)), fresh)
 	}
-	h.Set("Content-Length", strconv.Itoa(len(body)))
+	set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(entry.status)
 	if r.Method != http.MethodHead {
 		w.Write(body)
@@ -1728,13 +1795,14 @@ func (i *isr) invalidatePath(path string) int {
 	dropped := i.cache.invalidatePath(path)
 	// a refusal is state about the data too: the operator saying "this
 	// changed" is what lets a page turned personal be tried again
+	matches := pathMatcher(path)
 	for key := range i.refused {
-		if pathMatchesKey(path, key) {
+		if matches(key) {
 			delete(i.refused, key)
 		}
 	}
 	for key, meta := range i.inflight {
-		if pathMatchesKey(path, key) {
+		if matches(key) {
 			meta.doomed = true
 		}
 	}
@@ -1800,6 +1868,10 @@ type savedMeta struct {
 	// (found by the verifier of this phase). A digit that changed, or a
 	// timestamp of equal width, is enough to reach it
 	Sum string `json:"sum"`
+	// a page that names the parameters it reads keeps a copy of each, and
+	// without this they came back from a restart as copies of any query,
+	// a few per page: the rest were evicted at boot and their files removed
+	DeclaredQuery bool `json:"declaredQuery,omitempty"`
 }
 
 // bodySum is what the meta vouches with: a short content hash, not a
@@ -1825,9 +1897,10 @@ func (i *isr) saveEntry(key string, entry *cachedPage) {
 	gen := i.lastGen
 	i.saveGen[key] = gen
 	base := i.fileFor(key)
-	meta := savedMeta{Key: key, Status: entry.status, Headers: append([][2]string{}, entry.headers...), StoredAt: entry.storedAt.UnixMilli(), Tags: append([]string{}, entry.tags...), Nonce: entry.nonce, BuildID: i.persist.buildID, Bytes: len(entry.body), Sum: bodySum(entry.body)}
+	meta := savedMeta{Key: key, Status: entry.status, Headers: append([][2]string{}, entry.headers...), StoredAt: entry.storedAt.UnixMilli(), Tags: append([]string{}, entry.tags...), Nonce: entry.nonce, BuildID: i.persist.buildID, Bytes: len(entry.body), DeclaredQuery: entry.declaredQuery}
 	body := entry.body
 	go func() {
+		meta.Sum = bodySum(body)
 		// unique temp names per save: two saves of one key ms apart must not
 		// share a scratch file either
 		// the generation makes it unique inside this process; the random suffix
@@ -2010,7 +2083,7 @@ func (i *isr) readSaved(base string) (*cachedPage, string, savedVerdict) {
 	if len(body) != meta.Bytes || meta.Sum == "" || bodySum(body) != meta.Sum {
 		return nil, "", savedSweep
 	}
-	entry := &cachedPage{body: body, nonce: meta.Nonce, status: meta.Status, headers: meta.Headers, storedAt: time.UnixMilli(meta.StoredAt), tags: meta.Tags}
+	entry := &cachedPage{body: body, nonce: meta.Nonce, status: meta.Status, headers: meta.Headers, storedAt: time.UnixMilli(meta.StoredAt), tags: meta.Tags, declaredQuery: meta.DeclaredQuery}
 	if entry.nonce == "" {
 		entry.gz = gzipBytes(body)
 	}

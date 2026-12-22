@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -349,6 +350,97 @@ func TestStaticAnIndexedSymlinkRetargetedOutsideIsRefused(t *testing.T) {
 			w, _ := get(t, ix, "/"+link)
 			if w.Code != 404 || strings.Contains(w.Body.String(), "secret") || strings.Contains(w.Body.String(), "SECRET") {
 				t.Errorf("/%s retargeted at %s answered %d %q", link, filepath.Base(target), w.Code, w.Body.String())
+			}
+		}
+	}
+}
+
+// a chunk of the build as a browser asks for it: the brotli sibling, held in
+// memory, and the 304 of a visitor who has it already
+func benchStaticBrowser(b *testing.B, revalidate bool) {
+	root := b.TempDir()
+	assets := filepath.Join(root, "assets")
+	os.MkdirAll(assets, 0o755)
+	os.WriteFile(filepath.Join(assets, "app-abc12345.js"), bytes.Repeat([]byte("x"), 31600), 0o644)
+	os.WriteFile(filepath.Join(assets, "app-abc12345.js.br"), bytes.Repeat([]byte("y"), 8200), 0o644)
+	os.WriteFile(filepath.Join(assets, "app-abc12345.js.gz"), bytes.Repeat([]byte("z"), 9200), 0o644)
+	ix := newAssetIndex(root, buildOutputs{dir: filepath.ToSlash(assets), sizes: map[string]int64{
+		"app-abc12345.js": 31600, "app-abc12345.js.br": 8200, "app-abc12345.js.gz": 9200}}, false)
+	r := httptest.NewRequest("GET", "/assets/app-abc12345.js", nil)
+	r.Header.Set("Accept-Encoding", "gzip, deflate, br, zstd")
+	want := 200
+	if revalidate {
+		w := httptest.NewRecorder()
+		ix.tryServe(w, r)
+		r.Header.Set("If-None-Match", w.Header().Get("ETag"))
+		want = 304
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		d := &sinkWriter{h: http.Header{}}
+		if !ix.tryServe(chainWriter{d}, r) || d.status != want {
+			b.Fatalf("served %d", d.status)
+		}
+	}
+}
+
+func BenchmarkStaticBrotli(b *testing.B)      { benchStaticBrowser(b, false) }
+func BenchmarkStaticNotModified(b *testing.B) { benchStaticBrowser(b, true) }
+
+// pickEncodingByMap is pickEncoding as it was written before it walked the
+// header in place
+func pickEncodingByMap(acceptEncoding string, preferred []string) string {
+	q := map[string]float64{}
+	for _, part := range strings.Split(acceptEncoding, ",") {
+		fields := strings.Split(strings.TrimSpace(part), ";")
+		token := strings.ToLower(strings.TrimSpace(fields[0]))
+		if token == "" {
+			continue
+		}
+		quality := 1.0
+		for _, param := range fields[1:] {
+			key, value, _ := strings.Cut(strings.TrimSpace(param), "=")
+			if strings.ToLower(strings.TrimSpace(key)) == "q" {
+				if f, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil {
+					quality = f
+				} else {
+					quality = 0
+				}
+			}
+		}
+		q[token] = quality
+	}
+	for _, enc := range preferred {
+		quality, ok := q[enc]
+		if !ok {
+			quality, ok = q["*"]
+		}
+		if ok && quality > 0 {
+			return enc
+		}
+	}
+	return ""
+}
+
+func TestPickEncodingWalkedInPlaceDecidesAsBefore(t *testing.T) {
+	names := []string{"", "gzip", "GZIP", " br ", "*", "Br", "identity", "zstd"}
+	params := []string{"", ";", ";q", ";q=0", ";q=1", ";Q=0.5", "; q = 0", ";q=0.000", ";x=1;q=0", ";q=1;q=0", ";q=0;q=1", ";q=abc", ";q=NaN", ";q=-1"}
+	preferences := [][]string{{"br", "gzip"}, {"gzip"}, {"br"}}
+	check := func(header string) {
+		for _, p := range preferences {
+			if got, want := pickEncoding(header, p), pickEncodingByMap(header, p); got != want {
+				t.Fatalf("%q of %v: %q, and by map %q", header, p, got, want)
+			}
+		}
+	}
+	for _, n := range names {
+		for _, p := range params {
+			check(n + p)
+			for _, m := range names {
+				for _, q := range params {
+					check(n + p + ", " + m + q)
+					check("gzip;q=0.1," + n + p + "," + m + q)
+				}
 			}
 		}
 	}

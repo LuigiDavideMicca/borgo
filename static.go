@@ -104,6 +104,10 @@ func isHiddenAsset(p string) bool {
 // the path, except .well-known as the FIRST segment, exact and not folded -
 // the rfc's paths are case-sensitive and every acme client writes it lower-case.
 func inHiddenDirectory(urlPath string) bool {
+	// nearly every path has no segment that starts with a dot
+	if !strings.Contains(urlPath, "/.") {
+		return false
+	}
 	segments := strings.Split(urlPath, "/")
 	for i := 1; i < len(segments)-1; i++ {
 		s := segments[i]
@@ -239,41 +243,47 @@ func assetEtag(size int64, mtime time.Time, suffix string) string {
 }
 
 // pickEncoding is the first server-preferred encoding the client accepts
-// with q > 0; the parameter name folds case (rfc 9110 §5.6.6).
+// with q > 0; the parameter name folds case (rfc 9110 §5.6.6). The header is
+// walked where it stands, once per encoding offered, which is one or two: read
+// into a map it was most of what a file from memory allocated.
 func pickEncoding(acceptEncoding string, preferred []string) string {
 	if acceptEncoding == "" {
 		return ""
 	}
-	q := map[string]float64{}
-	for _, part := range strings.Split(acceptEncoding, ",") {
-		fields := strings.Split(strings.TrimSpace(part), ";")
-		token := strings.ToLower(strings.TrimSpace(fields[0]))
-		if token == "" {
-			continue
-		}
-		quality := 1.0
-		for _, param := range fields[1:] {
-			key, value, _ := strings.Cut(strings.TrimSpace(param), "=")
-			if strings.ToLower(strings.TrimSpace(key)) == "q" {
-				if f, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil {
-					quality = f
-				} else {
-					quality = 0
-				}
-			}
-		}
-		q[token] = quality
-	}
 	for _, enc := range preferred {
-		quality, ok := q[enc]
-		if !ok {
-			quality, ok = q["*"]
+		quality, named := codingQuality(acceptEncoding, enc)
+		if !named {
+			quality, _ = codingQuality(acceptEncoding, "*")
 		}
-		if ok && quality > 0 {
+		if quality > 0 {
 			return enc
 		}
 	}
 	return ""
+}
+
+// codingQuality is the q of the last entry that names the coding, and whether
+// one does; a q that is no number is a refusal
+func codingQuality(acceptEncoding, coding string) (quality float64, named bool) {
+	for part := range strings.SplitSeq(acceptEncoding, ",") {
+		token, params, _ := strings.Cut(part, ";")
+		if !strings.EqualFold(strings.TrimSpace(token), coding) {
+			continue
+		}
+		quality, named = 1, true
+		for param := range strings.SplitSeq(params, ";") {
+			key, value, _ := strings.Cut(param, "=")
+			if !strings.EqualFold(strings.TrimSpace(key), "q") {
+				continue
+			}
+			f, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+			if err != nil {
+				f = 0
+			}
+			quality = f
+		}
+	}
+	return quality, named
 }
 
 type assetVariant struct {
@@ -296,11 +306,28 @@ type assetVariant struct {
 	// keeps its mtime (chmod moves only the ctime), and the copy held would
 	// go on answering for a file the server may no longer read
 	mode fs.FileMode
+	// the tag of the bytes held, which their length and mtime make
+	etag string
+}
+
+// keep holds bytes read from the disk, with what the stat beside them said
+func (v *assetVariant) keep(data []byte, st os.FileInfo) {
+	v.data, v.mtime, v.mode, v.held = data, st.ModTime(), st.Mode(), &heldCheck{}
+	v.etag = v.tag(st)
+}
+
+func (v *assetVariant) tag(st os.FileInfo) string {
+	suffix := ""
+	if v.encoding != "" {
+		suffix = "-" + v.encoding
+	}
+	return assetEtag(st.Size(), st.ModTime(), suffix)
 }
 
 type assetInfo struct {
 	identity     assetVariant
 	variants     []assetVariant // server preference order: br, gzip
+	encodings    []string       // theirs, in the same order
 	compressible bool
 	contentType  string
 }
@@ -410,10 +437,7 @@ func newAssetIndex(root string, outputs buildOutputs, dev bool) *assetIndex {
 		if err != nil || st.Size() != v.recorded {
 			return
 		}
-		v.data = data
-		v.mtime = st.ModTime()
-		v.mode = st.Mode()
-		v.held = &heldCheck{}
+		v.keep(data, st)
 		budget -= v.recorded
 	}
 	// a file the build did not write: its length is the walk's, and the
@@ -439,10 +463,7 @@ func newAssetIndex(root string, outputs buildOutputs, dev bool) *assetIndex {
 		if err != nil || after.Size() != walked.size || !after.ModTime().Equal(before.ModTime()) {
 			return
 		}
-		v.data = data
-		v.mtime = after.ModTime()
-		v.mode = after.Mode()
-		v.held = &heldCheck{}
+		v.keep(data, after)
 		budget -= walked.size
 	}
 	base := filepath.ToSlash(root)
@@ -472,6 +493,7 @@ func newAssetIndex(root string, outputs buildOutputs, dev bool) *assetIndex {
 				v := assetVariant{path: u + enc[1], encoding: enc[0]}
 				v.recorded, v.pinnedOK = outputs.recordedSize(u + enc[1])
 				info.variants = append(info.variants, v)
+				info.encodings = append(info.encodings, v.encoding)
 			}
 		}
 		queue := &first
@@ -740,7 +762,7 @@ func spelledAsOnDisk(root, rel string) bool {
 // statWindow of a stat that found the file unchanged, the bytes held are
 // taken to be the file's without asking the disk. A stat that finds the file
 // changed or gone is never remembered, so from then on every request looks.
-func statHeld(v assetVariant) (os.FileInfo, bool) {
+func statHeld(v *assetVariant) (os.FileInfo, bool) {
 	if v.data == nil || v.held == nil {
 		return statLive(v.path)
 	}
@@ -763,13 +785,13 @@ func statHeld(v assetVariant) (os.FileInfo, bool) {
 
 // holds is whether the bytes held are still the file a stat just found: the
 // same length, modification time and mode as when they were read
-func (v assetVariant) holds(st os.FileInfo) bool {
+func (v *assetVariant) holds(st os.FileInfo) bool {
 	return v.data != nil && int64(len(v.data)) == st.Size() && v.mtime.Equal(st.ModTime()) && v.mode == st.Mode()
 }
 
 // what a stat inside the window answers: the copy held, as it was when it
 // was last found on disk
-type heldInfo struct{ v assetVariant }
+type heldInfo struct{ v *assetVariant }
 
 func (h heldInfo) Name() string       { return path.Base(h.v.path) }
 func (h heldInfo) Size() int64        { return int64(len(h.v.data)) }
@@ -791,24 +813,16 @@ func statLive(p string) (os.FileInfo, bool) {
 // swapping files in place): one stat settles a gone sibling (degrade to
 // identity), a gone identity (404), and the length the pin is judged on.
 func (ix *assetIndex) serveIndexed(w http.ResponseWriter, r *http.Request, info *assetInfo) {
-	variant := info.identity
+	variant := &info.identity
 	if len(info.variants) > 0 {
 		// negotiate against the encodings this asset has: offering br for
 		// a file with only a .gz makes "br, gzip" resolve to br, miss, and
 		// ship identity past the sibling
-		var available []string
-		for _, v := range info.variants {
-			available = append(available, v.encoding)
-		}
-		if enc := pickEncoding(r.Header.Get("Accept-Encoding"), available); enc != "" {
-			for _, v := range info.variants {
-				if v.encoding == enc {
-					variant = v
-				}
-			}
+		if enc := pickEncoding(r.Header.Get("Accept-Encoding"), info.encodings); enc != "" {
+			variant = &info.variants[slices.Index(info.encodings, enc)]
 		}
 	}
-	identityLive, ok := statHeld(info.identity)
+	identityLive, ok := statHeld(&info.identity)
 	if !ok {
 		// a sibling whose identity file is gone is refused too: serving it
 		// made one url answer 200 or 404 by Accept-Encoding alone
@@ -820,27 +834,40 @@ func (ix *assetIndex) serveIndexed(w http.ResponseWriter, r *http.Request, info 
 		if sibling, ok := statHeld(variant); ok {
 			live = sibling
 		} else {
-			variant = info.identity
+			variant = &info.identity
 		}
 	}
 	h := w.Header()
-	h.Set("Cache-Control", pinPolicy(
+	// one allocation for the values of all five: canonical names, each value
+	// a slice of its own that an append copies
+	values := make([]string, 0, 5)
+	set := func(name, value string) {
+		values = append(values, value)
+		n := len(values)
+		h[name] = values[n-1 : n : n]
+	}
+	set("Cache-Control", pinPolicy(
 		pinned{variant.recorded, variant.pinnedOK, live.Size()},
 		pinned{info.identity.recorded, info.identity.pinnedOK, identityLive.Size()},
 	))
 	if info.compressible {
-		h.Set("Vary", "Accept-Encoding")
+		set("Vary", "Accept-Encoding")
 	}
 	ix.allowCrossOrigin(h, r)
-	h.Set("Content-Type", info.contentType)
-	suffix := ""
+	set("Content-Type", info.contentType)
 	if variant.encoding != "" {
-		h.Set("Content-Encoding", variant.encoding)
-		suffix = "-" + variant.encoding
+		set("Content-Encoding", variant.encoding)
 	}
-	h.Set("ETag", assetEtag(live.Size(), live.ModTime(), suffix))
+	if variant.holds(live) {
+		set("Etag", variant.etag)
+	} else {
+		set("Etag", variant.tag(live))
+	}
 	ix.send(w, r, variant, live)
 }
+
+// the codings a file written beside another may have, in the order preferred
+var siblingEncodings = []string{"br", "gzip"}
 
 // serveLive is the path for what the index never saw - dev, and anything
 // written into public/ after boot: the same negotiation off the disk.
@@ -854,7 +881,7 @@ func (ix *assetIndex) serveLive(w http.ResponseWriter, r *http.Request, file str
 	if compressible {
 		h.Set("Vary", "Accept-Encoding")
 		if !ix.dev {
-			encoding = pickEncoding(r.Header.Get("Accept-Encoding"), []string{"br", "gzip"})
+			encoding = pickEncoding(r.Header.Get("Accept-Encoding"), siblingEncodings)
 		}
 	}
 	if encoding != "" {
@@ -865,6 +892,8 @@ func (ix *assetIndex) serveLive(w http.ResponseWriter, r *http.Request, file str
 		if sibling, ok := statLive(file + ext); ok {
 			sent, live, suffix = file+ext, sibling, "-"+encoding
 			h.Set("Content-Encoding", encoding)
+		} else {
+			encoding = ""
 		}
 	}
 	sentRecorded, sentOK := ix.outputs.recordedSize(sent)
@@ -873,7 +902,7 @@ func (ix *assetIndex) serveLive(w http.ResponseWriter, r *http.Request, file str
 	h.Set("Content-Type", assetType(file))
 	ix.allowCrossOrigin(h, r)
 	h.Set("ETag", assetEtag(live.Size(), live.ModTime(), suffix))
-	ix.send(w, r, assetVariant{path: filepath.ToSlash(sent)}, live)
+	ix.send(w, r, &assetVariant{path: filepath.ToSlash(sent), encoding: encoding}, live)
 }
 
 // send hands the body to http.ServeContent, which owns the conditionals
@@ -893,10 +922,14 @@ func (ix *assetIndex) serveLive(w http.ResponseWriter, r *http.Request, file str
 // its own io.Copy allocated a buffer the size of the file, up to 32 KiB, per
 // response. Each piece still passes every wrapper's Write, so the write
 // deadline moves as it did.
-func (ix *assetIndex) send(w http.ResponseWriter, r *http.Request, variant assetVariant, live os.FileInfo) {
+func (ix *assetIndex) send(w http.ResponseWriter, r *http.Request, variant *assetVariant, live os.FileInfo) {
 	name := path.Base(variant.path)
-	if _, ok := w.(io.ReaderFrom); !ok {
-		w = pooledCopy{w}
+	size := int64(-1)
+	if variant.encoding != "" {
+		size = live.Size()
+	}
+	if _, ok := w.(io.ReaderFrom); !ok || size >= 0 {
+		w = &pooledCopy{w, size}
 	}
 	if r.Header.Get("If-Range") != "" {
 		r = r.Clone(r.Context())
@@ -911,12 +944,12 @@ func (ix *assetIndex) send(w http.ResponseWriter, r *http.Request, variant asset
 	// indexed at boot may since point outside public/, or at a hidden file,
 	// and the walk's verdict on it was about its old target
 	if !ix.linkStaysInside(filepath.FromSlash(variant.path)) {
-		http.NotFound(w, r)
+		notFoundAfterAll(w, r)
 		return
 	}
 	f, err := os.Open(filepath.FromSlash(variant.path))
 	if err != nil {
-		http.NotFound(w, r)
+		notFoundAfterAll(w, r)
 		return
 	}
 	defer f.Close()
@@ -928,6 +961,18 @@ func (ix *assetIndex) useBuilt(built *assetIndex) {
 	if built.dev || len(built.byURL) > 0 {
 		ix.built = built
 	}
+}
+
+// notFoundAfterAll is a 404 for a file whose headers were already set: what
+// they say is about bytes that are not sent, and http.Error takes off the
+// length alone - a cache kept the 404, labelled with the file's coding, for
+// as long as the file was pinned
+func notFoundAfterAll(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	for _, name := range []string{"Cache-Control", "Content-Encoding", "ETag", "Access-Control-Allow-Origin"} {
+		h.Del(name)
+	}
+	http.NotFound(w, r)
 }
 
 // newAssetIndexLogged is what serveFront calls: the walk, and one line
@@ -964,10 +1009,25 @@ func newAssetIndexLogged(outputs buildOutputs, dev bool) *assetIndex {
 }
 
 // pooledCopy gives a writer that has no ReadFrom one that copies through
-// the proxy's pooled buffers and the writer's own Write
-type pooledCopy struct{ http.ResponseWriter }
+// the proxy's pooled buffers and the writer's own Write.
+//
+// size is the length of a compressed sibling, -1 for anything else:
+// http.ServeContent leaves the length out of a whole answer that has a
+// coding, for the sake of handlers that compress on the way out. A file on
+// disk has one, and without it a HEAD does not say it and a GET goes chunked.
+type pooledCopy struct {
+	http.ResponseWriter
+	size int64
+}
 
-func (p pooledCopy) ReadFrom(src io.Reader) (int64, error) {
+func (p *pooledCopy) WriteHeader(code int) {
+	if h := p.Header(); code == http.StatusOK && p.size >= 0 && h.Get("Content-Length") == "" {
+		h.Set("Content-Length", strconv.FormatInt(p.size, 10))
+	}
+	p.ResponseWriter.WriteHeader(code)
+}
+
+func (p *pooledCopy) ReadFrom(src io.Reader) (int64, error) {
 	buf := proxyCopyBuffers.Get()
 	defer proxyCopyBuffers.Put(buf)
 	// writerOnly: CopyBuffer would otherwise find this ReadFrom again
