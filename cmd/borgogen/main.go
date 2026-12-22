@@ -1389,7 +1389,9 @@ func pushSources(pkg *packages.Package, loader *helperLoader) []*packages.Packag
 	frontier := []*packages.Package{pkg}
 	for hop := 0; hop < maxCrossPkgDepth && len(frontier) > 0; hop++ {
 		var next []*packages.Package
-		for _, path := range nextPushHop(frontier, seen, loader) {
+		paths := nextPushHop(frontier, seen, loader)
+		loader.fetch(paths)
+		for _, path := range paths {
 			if hp := loader.load(path, ""); hp != nil {
 				out = append(out, hp.pkg)
 				next = append(next, hp.pkg)
@@ -1911,18 +1913,61 @@ type helperLoader struct {
 	root   string
 	module string // module path of the app; "" disables cross-package following
 	cache  map[string]*helperPkg
+	// loaded and not asked for yet; nil for one that did not load, which is
+	// said where it is first needed and not before
+	ready map[string]*packages.Package
+	// what api/ imports of the module: read together, the first time any is
+	first []string
 }
 
 func newHelperLoader(root string, apiPkg *packages.Package) *helperLoader {
-	l := &helperLoader{root: root, cache: map[string]*helperPkg{}}
+	l := &helperLoader{root: root, cache: map[string]*helperPkg{}, ready: map[string]*packages.Package{}}
 	if apiPkg.Module != nil {
 		l.module = apiPkg.Module.Path
+	}
+	for path := range apiPkg.Imports {
+		if path != borgoPath && l.sameModule(path) {
+			l.first = append(l.first, path)
+		}
 	}
 	return l
 }
 
 func (l *helperLoader) sameModule(path string) bool {
 	return l.module != "" && (path == l.module || strings.HasPrefix(path, l.module+"/"))
+}
+
+// fetch reads packages in one go: a packages.Load is a go list of its own,
+// and an app with ten packages under api/ paid for ten of them
+func (l *helperLoader) fetch(paths []string) {
+	var ask []string
+	for _, path := range paths {
+		if _, known := l.ready[path]; known {
+			continue
+		}
+		if _, asked := l.cache[path]; asked {
+			continue
+		}
+		l.ready[path] = nil
+		ask = append(ask, path)
+	}
+	if len(ask) == 0 {
+		return
+	}
+	cfg := &packages.Config{
+		Dir: l.root,
+		Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax |
+			packages.NeedTypes | packages.NeedTypesInfo | packages.NeedImports,
+	}
+	pkgs, err := packages.Load(cfg, ask...)
+	if err != nil {
+		return
+	}
+	for _, p := range pkgs {
+		if len(p.Errors) == 0 {
+			l.ready[p.PkgPath] = p
+		}
+	}
 }
 
 // load returns the analyzed helper package, or nil when it cannot be loaded.
@@ -1932,18 +1977,18 @@ func (l *helperLoader) load(path, from string) *helperPkg {
 	if hp, ok := l.cache[path]; ok {
 		return hp
 	}
-	l.cache[path] = nil
-	cfg := &packages.Config{
-		Dir: l.root,
-		Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax |
-			packages.NeedTypes | packages.NeedTypesInfo | packages.NeedImports,
+	if _, ok := l.ready[path]; !ok {
+		l.fetch(append(l.first, path))
+		l.first = nil
 	}
-	pkgs, err := packages.Load(cfg, path)
-	if err != nil || len(pkgs) != 1 || len(pkgs[0].Errors) > 0 {
+	pkg := l.ready[path]
+	delete(l.ready, path)
+	l.cache[path] = nil
+	if pkg == nil {
 		warn("%shelper package %s could not be analyzed; the response types and pushes behind it are not followed", from, path)
 		return nil
 	}
-	hp := &helperPkg{pkg: pkgs[0], decls: funcDecls(pkgs[0]), byName: map[string]*ast.FuncDecl{}}
+	hp := &helperPkg{pkg: pkg, decls: funcDecls(pkg), byName: map[string]*ast.FuncDecl{}}
 	for _, file := range hp.pkg.Syntax {
 		for _, d := range file.Decls {
 			if fd, ok := d.(*ast.FuncDecl); ok && fd.Recv == nil {
