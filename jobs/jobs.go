@@ -391,9 +391,21 @@ func (q *Queue) serve(ctx context.Context) {
 }
 
 // claimDue takes, for each kind with a worker free, as many due jobs as it
-// has workers free; a quiet table costs one query per look
+// has workers free; a quiet table costs one query per look, and a queue with
+// every worker busy none
 func (q *Queue) claimDue(ctx context.Context) {
-	rows, err := q.db.QueryContext(ctx, q.sq.due)
+	q.mu.Lock()
+	idle := make([]any, 0, len(q.kinds))
+	for name, w := range q.kinds {
+		if w.busy < w.Concurrency {
+			idle = append(idle, name)
+		}
+	}
+	q.mu.Unlock()
+	if len(idle) == 0 {
+		return
+	}
+	rows, err := q.db.QueryContext(ctx, q.sq.due(len(idle)), idle...)
 	if err != nil {
 		if ctx.Err() == nil {
 			q.Logf("borgo jobs: what is due: %v", err)
