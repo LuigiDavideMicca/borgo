@@ -78,7 +78,7 @@ export type { ActionPendingState as ActionPending } from "./internal";
 export { defineSites } from "./sites";
 export type { Site, SiteAnalytics, SiteDeclaration, SiteEntry, Sites, SitesConfig } from "./sites";
 export type { Theme, ThemeConfig, ThemeSettings } from "./theme";
-import { THEME_PATH, announceTheme, isTheme, paintTheme, subscribeToTheme, themeCookie, type Theme } from "./theme";
+import { THEMES, THEME_PATH, announceTheme, documentLook, fixedScheme, lookOfChoice, paintLook, readChoice, renderedLook, resolvedScheme, settingsOf, subscribeToLook, themeCookie, type Theme, type ThemeAxes, type ThemeChoice } from "./theme";
 export type { Card, CardContext, CardDeclaration, CardSize } from "./card";
 export type { Messages, RichValues, Translate, TranslationValues } from "./messages";
 import { createTranslator, type Translate } from "./messages";
@@ -91,6 +91,10 @@ export interface ApiRoutes {}
 // every page's address pattern, "/blog/[slug]" -> true: filled in by the
 // generated .borgo/page-routes.d.ts through declaration merging, for href()
 export interface PageRoutes {}
+
+// the themes and the axes theme.ts adds, filled in by the same file, for
+// useTheme() and setTheme()
+export interface AppTheme {}
 export { href } from "./href";
 export type { HrefArgs, HrefOptions, HrefParams, PageRoute } from "./href";
 
@@ -278,7 +282,6 @@ import {
   clientNavigator,
   csrfRuntime,
   islandRegistry,
-  renderedThemeOf,
   setClientErrorHandler,
   setServerErrorHandler,
   subscribeActionPending,
@@ -545,46 +548,52 @@ export function useSite<D = unknown>(): Site<D> {
 // the browser, what <html> says, which is the same word. setTheme repaints
 // at once, with no request: it writes the cookie the next page is rendered
 // with and the attributes of <html>, and every useTheme on the page hears it.
+// resolved is what that theme is drawn in, light or dark: undefined on the
+// server and while hydrating when only the browser can say, for the system's
+// and for a theme of the app's own. axes holds the value of each axis.
 //
 //   const { theme, setTheme } = useTheme();
 //   <button onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
-export function useTheme(): { theme: Theme; setTheme: (theme: Theme) => void } {
+export function useTheme(): { theme: Theme; resolved: "light" | "dark" | undefined; axes: ThemeAxes; setTheme: (choice: ThemeChoice) => void } {
   const runtime = csrfRuntime();
   if (!runtime?.react.useSyncExternalStore) throw new Error("useTheme() needs the react the app registers - run borgo build or borgo dev again");
-  const rendered = runtime.react.useContext(runtime.theme);
-  const theme = runtime.react.useSyncExternalStore(
-    subscribeToTheme,
-    documentTheme,
+  const served = runtime.react.useContext(runtime.theme);
+  // one string for react to compare: every part of the look and its resolved word
+  const said = runtime.react.useSyncExternalStore(
+    subscribeToLook,
+    () => snapshot(documentLook(), true),
     // in the browser the server's snapshot is the document's, which the
     // server wrote: hydration reads the same word on both sides
-    // - or, on an exported page the visitor's choice repainted, the word the
-    // markup was rendered with, from which react then moves to the choice
-    typeof document === "undefined" ? () => rendered : () => renderedThemeOf() ?? documentTheme(),
+    // - or, on a page the visitor's choice repainted, the look the markup was
+    // rendered with, from which react then moves to the choice
+    () => snapshot(typeof document === "undefined" ? served : (renderedLook() ?? documentLook()), false),
   );
-  if (!theme) throw new Error('useTheme() is for an app with theme.ts: export const theme = defineTheme({ default: "system" })');
-  return { theme, setTheme };
+  if (!said) throw new Error('useTheme() is for an app with theme.ts: export const theme = defineTheme({ default: "system" })');
+  const { theme, resolved, axes } = JSON.parse(said);
+  return { theme, resolved, axes, setTheme };
 }
 
-const documentTheme = (): Theme | null => {
-  if (typeof document === "undefined") return null;
-  const said = document.documentElement.getAttribute("data-theme");
-  return isTheme(said) ? said : null;
-};
+const snapshot = (look: ReturnType<typeof documentLook>, now: boolean): string =>
+  look ? JSON.stringify({ ...look, resolved: now ? resolvedScheme() : fixedScheme(look.theme) }) : "";
 
 // Paints the page in a theme and keeps the choice for the pages after it -
 // and, in an app whose theme.ts says sync, repaints the visitor's other tabs.
-// Browser-only; on the server there is no page to paint
-export function setTheme(theme: Theme): void {
-  if (typeof document === "undefined" || !isTheme(theme)) return;
-  document.cookie = themeCookie(theme, location.protocol === "https:");
-  paintTheme(theme);
-  announceTheme(theme);
+// null takes the choice back: no cookie, and theme.ts's default. An axis of
+// theme.ts is chosen by its name, { density: "compact" }, or taken back with
+// null. Browser-only; on the server there is no page to paint
+export function setTheme(choice: ThemeChoice): void {
+  const parts = typeof document === "undefined" ? null : readChoice(choice);
+  if (!parts) return;
+  for (const { axis, value } of parts) document.cookie = themeCookie(value, location.protocol === "https:", axis);
+  paintLook(lookOfChoice(parts));
+  announceTheme(choice);
 }
 
-const THEME_LABELS: Record<Theme, string> = { light: "Light", dark: "Dark", system: "System" };
+const THEME_LABELS: Record<string, string> = { light: "Light", dark: "Dark", system: "System" };
 
 export type ThemeToggleProps = {
-  // the words on the three buttons; English when absent
+  // the words on the buttons; English when absent, and for a theme of the
+  // app's own its name
   labels?: Partial<Record<Theme, string>>;
   // where the form sends a visitor without javascript back to; the page
   // they posted from (its Referer) when absent, and / when that is unknown
@@ -594,7 +603,7 @@ export type ThemeToggleProps = {
   label?: string;
 };
 
-// The three choices as a form: a page that ships no javascript posts it to
+// The choices as a form, the three and the themes theme.ts adds: a page that ships no javascript posts it to
 // /_theme, which sets the cookie and sends the visitor back, painted. Drawn
 // in an island (or a page that hydrates), the same buttons repaint at once
 // and post nothing. The button of the theme in use says aria-pressed.
@@ -621,13 +630,13 @@ export function ThemeToggle({ labels = {}, back, className, label = "Theme" }: T
           setTheme(choice);
         },
       },
-      labels[choice] ?? THEME_LABELS[choice],
+      labels[choice] ?? THEME_LABELS[choice] ?? choice,
     );
   return h(
     "form",
     { method: "post", action: THEME_PATH, className, role: "group", "aria-label": label, "data-borgo-theme": "" },
     ...(back ? [h("input", { key: "back", type: "hidden", name: "back", value: back })] : []),
-    ...(["light", "dark", "system"] as const).map(button),
+    ...[...THEMES, ...(Object.keys(settingsOf().themes ?? {}) as Theme[])].map(button),
   );
 }
 

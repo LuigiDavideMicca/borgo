@@ -2,6 +2,7 @@ package borgo
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"container/list"
 	"context"
@@ -18,6 +19,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -78,6 +80,8 @@ type isrPolicy struct {
 	// in: one copy is kept for each theme visitors chose, the default's under
 	// the plain key. Empty: the page does not depend on the theme
 	theme string
+	// the themes and the axes theme.ts has; nil for the three words alone
+	themes *themeRules
 	// the route the policy is of, as the table names it: what a note of the
 	// cache is said once per, and names
 	pattern string
@@ -127,6 +131,7 @@ func parsePolicyTable(raw []byte) (boot string, entries []policyEntry, err error
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return "", nil, err
 	}
+	themes := parseThemeRules(raw)
 	for _, r := range parsed.Routes {
 		if r.Pattern == "" {
 			continue
@@ -155,8 +160,8 @@ func parsePolicyTable(raw []byte) (boot string, entries []policyEntry, err error
 				e.policy.queryDeclared = true
 				e.policy.query = append([]string(nil), (*r.Query)...)
 			}
-			if isTheme(r.Theme) {
-				e.policy.theme = r.Theme
+			if rules := cmp.Or(themes, builtinThemes); slices.Contains(rules.themes, r.Theme) {
+				e.policy.theme, e.policy.themes = r.Theme, rules
 			}
 			// said of the one name it is kept under, and of no page's
 			e.policy.notFound = r.NotFound && r.Pattern == notFoundSharedPath
@@ -308,26 +313,9 @@ func addVary(h http.Header, name string) {
 	h.Add("Vary", name)
 }
 
-// themeCookie is theme.ts's cookie, THEME_COOKIE in theme.ts: what the
-// visitor chose, light, dark or system.
+// themeCookie is theme.ts's cookie, THEME_COOKIE in theme.ts: the theme the
+// visitor chose. Which words it may hold, and the axes beside it: theme.go
 const themeCookie = "borgo_theme"
-
-func isTheme(s string) bool { return s == "light" || s == "dark" || s == "system" }
-
-// pageTheme is which copy of a themed page this visitor is served: the
-// theme their cookie names, "" for the default's copy - no cookie, a value
-// that is none of the three (themeFromCookie in theme.ts reads it the same),
-// or the default itself. One of three words, never the visitor's string.
-func pageTheme(r *http.Request, policy *isrPolicy) string {
-	if policy.theme == "" {
-		return ""
-	}
-	c, err := r.Cookie(themeCookie)
-	if err != nil || !isTheme(c.Value) || c.Value == policy.theme {
-		return ""
-	}
-	return c.Value
-}
 
 // matchLanguage: the tag itself, or else the page's first tag of the same
 // language - "pt-br" is served "pt", and "pt" is served "pt-br" when that
@@ -1033,7 +1021,7 @@ func keyLabel(key string) string {
 		// logText would write them over
 		host, theme, _ := strings.Cut(host, keyThemeSep)
 		host, language, _ := strings.Cut(host, keyLangSep)
-		host, theme, language = logText(host, 300), logText(theme, 32), logText(language, 64)
+		host, theme, language = logText(host, 300), logText(theme, 200), logText(language, 64)
 		var said []string
 		for _, s := range []string{language, theme} {
 			if s != "" {
@@ -1315,9 +1303,9 @@ func (i *isr) handle(w http.ResponseWriter, r *http.Request, policy *isrPolicy) 
 	// a page kept in more than one language: the copy is chosen by what the
 	// browser asks for, among the languages the page declared and no others
 	language := copyLanguage(r, policy.languages)
-	// and in the theme the visitor chose, of the three theme.ts knows: the
-	// copy is painted from its first byte, so each theme is a copy of its own.
-	// The two compose: at most three copies per language of the page
+	// and in the look the visitor chose, of those theme.ts has: the copy is
+	// painted from its first byte, so each is a copy of its own. The two
+	// compose: at most maxLooks copies per language of the page
 	theme := pageTheme(r, policy)
 	keyed, query := r, keyQuery(r.URL.RawQuery, policy)
 	if policy.notFound {
@@ -1436,9 +1424,9 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 		}
 	}
 	if theme := keyTheme(key); theme != "" {
-		// and which theme: the one cookie the render is handed, written
-		// here from one of three words, never the visitor's own header
-		anon.Header.Set("Cookie", themeCookie+"="+theme)
+		// and which look: the only cookies the render is handed, written
+		// here from theme.ts's words, never the visitor's own header
+		anon.Header.Set("Cookie", lookCookies(theme))
 	}
 	go func() {
 		// registered first so it runs LAST: after the unlock, and after the
@@ -1667,6 +1655,7 @@ func (i *isr) respond(w http.ResponseWriter, r *http.Request, entry *cachedPage,
 		h.Add(kv[0], kv[1])
 	}
 	h.Set(cacheStateHeader, state)
+	keepTheme(h, r)
 	wantsGzip := pickEncoding(r.Header.Get("Accept-Encoding"), []string{"gzip"}) == "gzip"
 	var body []byte
 	fresh := ""

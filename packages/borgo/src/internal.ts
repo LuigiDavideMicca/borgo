@@ -11,7 +11,7 @@
 import type { ComponentType, Context, ReactNode } from "react";
 import type { I18nPayload } from "./i18n";
 import type { Site } from "./sites";
-import { colorScheme, followOtherTabs, hasThemeCookie, isTheme, keepRendered, renderedThemeOf, storedTheme, themeCookie, themeFromCookie, type Theme, type ThemeClientSettings } from "./theme";
+import { documentLook, followOtherTabs, hasThemeCookie, isTheme, lookFromCookie, paintLook, storedTheme, themeCookie, type Look, type Theme, type ThemeClientSettings } from "./theme";
 import { registerFragment } from "./fragment";
 import type {
   createContext as CreateContext,
@@ -48,8 +48,8 @@ export type CsrfReact = {
 // i18n: the page's language, its messages and its alternates, for useT and useLanguage
 // island: told when an <Island> renders, so the server knows a page that
 // ships no bundle needs the islands entry; null in the browser
-// theme: the theme the document is painted in, in an app with theme.ts, for
-// useTheme on the server; the browser reads it off <html>
+// theme: the theme and the axes the document is painted in, in an app with
+// theme.ts, for useTheme on the server; the browser reads them off <html>
 // site: the site of sites.ts the page is served for, for useSite
 let runtime: {
   react: CsrfReact;
@@ -57,7 +57,7 @@ let runtime: {
   read: Context<(() => void) | null>;
   i18n: Context<I18nPayload | null>;
   island: Context<(() => void) | null>;
-  theme: Context<Theme | null>;
+  theme: Context<Look | null>;
   site: Context<Site | null>;
 } | null = null;
 
@@ -72,7 +72,7 @@ export function registerCsrf(react: CsrfReact | null) {
         read: react.createContext<(() => void) | null>(null),
         i18n: react.createContext<I18nPayload | null>(null),
         island: react.createContext<(() => void) | null>(null),
-        theme: react.createContext<Theme | null>(null),
+        theme: react.createContext<Look | null>(null),
         site: react.createContext<Site | null>(null),
       }
     : null;
@@ -107,24 +107,29 @@ export { renderedThemeOf } from "./theme";
 
 // An exported page is rendered without a cookie, in the app's default, and a
 // static host reads no cookie: the choice setTheme kept for the pages after
-// it was never read again. Called before hydration, on an exported page only -
-// a served one was rendered from the cookie. It paints <html> at once, and
-// keeps the rendered word for hydration, which then moves to the choice
-// without a mismatch. A page without theme.ts has no data-theme, and is left
-export function adoptChosenTheme(): void {
-  if (typeof document === "undefined") return;
-  const root = document.documentElement;
-  const said = root.getAttribute("data-theme");
-  if (!isTheme(said)) return;
-  const chosen = themeFromCookie(document.cookie, said);
-  if (chosen === said) return;
-  keepRendered(said);
-  root.setAttribute("data-theme", chosen);
-  root.style.colorScheme = colorScheme(chosen);
+// it was never read again. Read before hydration: it paints <html> at once,
+// and keeps the rendered look for hydration, which then moves to the choice
+// without a mismatch. A page without theme.ts has no data-theme, and is left.
+// again: the page was painted from the cookie once, so without one now the
+// choice was taken back, and the page goes to theme.ts's defaults
+export function adoptChosenTheme(again = false): void {
+  const said = documentLook();
+  if (!said) return;
+  const chosen = lookFromCookie(document.cookie, again ? undefined : said);
+  if (JSON.stringify(chosen) !== JSON.stringify(said)) paintLook(chosen);
 }
 
+// What the page does once a client navigation or a form's answer is on
+// screen, set by configureTheme: the cookie may have changed under the
+// document - borgo.SetTheme for somebody who just signed in, another tab -
+// and the loaders have already read the new one. Null without theme.ts
+let afterNavigation: (() => void) | null = null;
+export const pageShown = (): void => afterNavigation?.();
+
 // What theme.ts asks of the browser, called by the generated entries before
-// anything hydrates, in an app whose theme.ts sets migrateFrom or sync.
+// anything hydrates, in an app with theme.ts. The cookie is read again when
+// the page may have been left behind by it: after a navigation, and when the
+// browser takes the page back from its back-forward cache as it was.
 //
 // migrateFrom: a site that kept the theme in localStorage before it had
 // theme.ts has visitors whose choice is there and nowhere the server reads.
@@ -139,13 +144,15 @@ export function adoptChosenTheme(): void {
 export function configureTheme(settings: ThemeClientSettings): void {
   if (typeof document === "undefined" || !settings) return;
   if (typeof settings.migrateFrom === "string" && settings.migrateFrom !== "") migrateStoredTheme(settings.migrateFrom);
+  adoptChosenTheme();
   if (settings.sync) followOtherTabs();
+  if (afterNavigation) return;
+  afterNavigation = () => adoptChosenTheme(true);
+  addEventListener("pageshow", (event) => (event as PageTransitionEvent).persisted && adoptChosenTheme(true));
 }
 
 function migrateStoredTheme(key: string): void {
-  const root = document.documentElement;
-  const said = root.getAttribute("data-theme");
-  if (!isTheme(said)) return;
+  if (!isTheme(document.documentElement.getAttribute("data-theme"))) return;
   let stored: Theme | null;
   try {
     stored = storedTheme(localStorage.getItem(key));
@@ -158,16 +165,13 @@ function migrateStoredTheme(key: string): void {
   // a visitor who chose again since is not taken back to the older choice
   if (hasThemeCookie(document.cookie)) return;
   document.cookie = themeCookie(stored, location.protocol === "https:");
-  if (stored === said) return;
-  if (renderedThemeOf() === undefined) keepRendered(said);
-  root.setAttribute("data-theme", stored);
-  root.style.colorScheme = colorScheme(stored);
+  paintLook({ theme: stored });
 }
 
 // the theme of the document for what renders under it; null outside an app with theme.ts
-export function withTheme(element: ReactNode, theme: Theme | null) {
+export function withTheme(element: ReactNode, theme: Theme | null, axes: Record<string, string> = {}) {
   if (!runtime || !theme) return element;
-  return runtime.react.createElement(runtime.theme.Provider, { value: theme }, element);
+  return runtime.react.createElement(runtime.theme.Provider, { value: { theme, axes } }, element);
 }
 
 // told of every <Island> that renders under element. What the render

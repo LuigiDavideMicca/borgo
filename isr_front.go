@@ -233,6 +233,8 @@ type renderClient struct {
 	// i18n.ts's rules, when it chooses the language per request: read with
 	// the policy table, from the same answer (language.go)
 	languages liveLanguageRules
+	// theme.ts's words, read with them (theme.go)
+	themes atomic.Pointer[themeRules]
 }
 
 const policyFetchWait = 2 * time.Second
@@ -295,6 +297,7 @@ func (c *renderClient) policies() (string, []policyEntry, []redirectRule, error)
 		}
 		c.mu.Unlock()
 		c.languages.store(raw)
+		c.themes.Store(parseThemeRules(raw))
 	}
 	return boot, entries, redirects, err
 }

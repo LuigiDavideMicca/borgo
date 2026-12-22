@@ -9,7 +9,7 @@ import {
   IDLE_ACTION,
   actionNameOf,
   actionPendingSnapshot,
-  adoptChosenTheme,
+  pageShown,
   registerNavigator,
   reportClientError,
   setActionPending,
@@ -194,8 +194,6 @@ function compose(
 
 export function mount({ createElement, hydrateRoot, Component, routes, notFound, trailingSlash = false, flushSync }: MountOptions) {
   Boundary = Component ? makeRouteBoundary(Component as never, createElement as never) : null;
-  // an exported page was painted in the default: the visitor's choice, before it hydrates
-  if (!propsPathEnabled()) adoptChosenTheme();
   if (process.env.NODE_ENV !== "production" && window.__BORGO_DEV__) attachDevOverlay();
 
   // the page that a document or a props answer says it is, named by its
@@ -472,6 +470,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       if (ticket < lastCommitted) return;
       lastCommitted = ticket;
       commit();
+      pageShown();
     };
     const settle = () => {
       if (seq !== navSeq) return;
