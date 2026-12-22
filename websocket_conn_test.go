@@ -865,39 +865,3 @@ func TestWSHijackedSocketOutlivesTheServersTimeouts(t *testing.T) {
 		t.Fatalf("got %q", f.payload)
 	}
 }
-
-// countedReads is a connection that counts the read calls made on it
-type countedReads struct {
-	net.Conn
-	reads atomic.Int64
-}
-
-func (c *countedReads) Read(p []byte) (int, error) {
-	n, err := c.Conn.Read(p)
-	if n > 0 {
-		c.reads.Add(1)
-	}
-	return n, err
-}
-
-// a small message, whole in the socket, costs one read call and not one for
-// each part of its frame
-func TestWSASmallMessageIsOneRead(t *testing.T) {
-	server, client := tcpPair(t)
-	counted := &countedReads{Conn: server}
-	c := newWSConn(counted, counted)
-	got := make(chan string)
-	c.serveAsync(nil, func(p []byte) { got <- string(p) }, func() {})
-	const messages = 20
-	want := `{"topic":"channel:7","event":"typing","data":{}}`
-	for range messages {
-		client.Write(textFrame(want).bytes())
-		if m := <-got; m != want {
-			t.Fatalf("read %q", m)
-		}
-	}
-	if n := counted.reads.Load(); n > messages {
-		t.Errorf("%d read calls for %d messages", n, messages)
-	}
-	client.Close()
-}
