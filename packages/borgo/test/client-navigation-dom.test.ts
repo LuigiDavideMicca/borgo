@@ -449,6 +449,47 @@ test("a line break is posted as a browser posts it, in a name and in a value", a
   await settle();
 });
 
+describe("what an action said, and the page read again", () => {
+  const said = async () => {
+    asked = [];
+    hold = true;
+    submit("/a?/save");
+    await tick();
+    asked.shift()!.answer({ props: { n: "x" }, route: "a.tsx", actionData: { said: "too short" } });
+    hold = false;
+    await settle();
+    expect(text()).toContain("too short");
+  };
+
+  test("revalidate() brings new props and keeps the form's errors", async () => {
+    await said();
+    const before = text();
+    await revalidate();
+    await settle();
+    expect(text()).not.toBe(before);
+    expect(text()).toContain("too short");
+  });
+
+  test("the page asked for again by the visitor, or by an action's redirect, does not have them", async () => {
+    await said();
+    click(outside('<a href="/a">again</a>'));
+    await settle();
+    expect(text()).not.toContain("too short");
+    await said();
+    hold = true;
+    submit("/a?/save");
+    await tick();
+    hold = false;
+    asked.shift()!.answer({ redirect: "/a" });
+    await settle();
+    expect(text()).not.toContain("too short");
+    // gone, and not back with the next refresh
+    await revalidate();
+    await settle();
+    expect(text()).not.toContain("too short");
+  });
+});
+
 describe("a props fetch overtaken", () => {
   test("by another navigation is aborted", async () => {
     hold = true;

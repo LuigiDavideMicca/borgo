@@ -558,6 +558,11 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     return ++navSeq;
   };
 
+  // What the action said to the page on screen. The props read again by
+  // revalidate() do not carry it, and a form's errors went with the first
+  // event of a socket
+  let answered: unknown = window.__PROPS__?.actionData;
+
   // What the visitor is waiting for: the navigation they started last, and the
   // forms whose answer has not come. revalidate() is nobody's click - an
   // event of a socket, a timer - and, taking its turn as the newest, it threw
@@ -580,7 +585,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
 
   function refresh(): Promise<void> {
     const first = going ?? sent.values().next().value;
-    if (!first) return navigate(new URL(location.href), false, true);
+    if (!first) return navigate(new URL(location.href), false, true, 0, undefined, false, answered);
     return (waiting ??= first.then(() => {
       waiting = null;
       return refresh();
@@ -598,7 +603,8 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
   // arriving: a back/forward destination's key, which becomes the current entry
   // only when its page renders
   // back: a step back through history, for the view transition's direction
-  async function navigate(to: URL, push: boolean | "replace", keepScroll = false, hops = 0, arriving?: string, back = false) {
+  // said: the action's answer that stays with the page, when it is the same page read again
+  async function navigate(to: URL, push: boolean | "replace", keepScroll = false, hops = 0, arriving?: string, back = false, said?: unknown) {
     const seq = newest();
     // where the client cannot take the navigation, the browser does, and a
     // replace stays a replace: assign would leave the page being replaced one
@@ -705,6 +711,9 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
         return;
       }
       props = asProps(data.props);
+      // a rewrite may have put another page at this address meanwhile
+      if (matched.route !== currentRoute) said = undefined;
+      if (said !== undefined) props = { ...props, actionData: said };
       if (data.i18n && typeof data.i18n === "object") {
         const adopted = adoptLanguage(data.i18n as I18nPayload);
         if (!adopted) throw new Error("the page's messages are not held here");
@@ -743,6 +752,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     const arrivedAt = renderedUrl;
     currentRoute = matched.route;
     currentModule = module;
+    answered = said;
     renderedUrl = to.pathname + to.search;
     shown++;
     const key = entryKey;
@@ -940,6 +950,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     }
     if (seq !== navSeq) return;
     if (payload.redirect) {
+      answered = undefined;
       const dest = redirectUrl(payload.redirect);
       if (!dest) return location.reload();
       if (dest.origin !== location.origin) {
@@ -985,6 +996,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     }
     currentRoute = matched.route;
     currentModule = module;
+    answered = payload.actionData;
     const arrivedAt = renderedUrl;
     renderedUrl = page.pathname + page.search;
     // a page that had failed is tried again, or left for the one answered with
