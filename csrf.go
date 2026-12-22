@@ -216,7 +216,7 @@ func formSendable(r *http.Request) bool {
 // csrfMiddleware guards the public /api path in front mode.
 func csrfMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if apiCsrfRejects(r) {
+		if apiCsrfRejects(r) && !isCrossSite(r) {
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			w.Header().Set("X-Content-Type-Options", "nosniff")
 			w.WriteHeader(http.StatusForbidden)

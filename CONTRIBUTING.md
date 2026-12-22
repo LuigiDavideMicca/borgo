@@ -132,6 +132,8 @@ Merging the release PR tags `vX.Y.Z` — the tag the Go module resolves, because
 
 `imagecodec/` is a Go module of its own (`github.com/LuigiDavideMicca/borgo/imagecodec`, the AVIF and WebP codecs), so that its third-party dependencies are no requirement of borgo's. Go resolves a module in a subdirectory by a tag of its own, `imagecodec/vX.Y.Z`, which release-please does not make: the release PR writes the version into its `require` of borgo (the `x-release-please-version` line of `imagecodec/go.mod`), and after merging it the maintainer tags the same commit by hand - `git tag imagecodec/vX.Y.Z vX.Y.Z && git push origin imagecodec/vX.Y.Z` - before announcing the release. Without that tag, `go get github.com/LuigiDavideMicca/borgo/imagecodec@vX.Y.Z` does not resolve. Its dependency versions are pinned exactly in its `go.mod` and move only in a commit of their own, after `go mod verify` and `govulncheck` in that directory.
 
+`saml/` and `ldap/` are modules of their own for the same reason, released the same way: `git tag saml/vX.Y.Z vX.Y.Z`, `git tag ldap/vX.Y.Z vX.Y.Z`, and both pushed. `saml/go.mod` requires borgo and carries the marked line; `ldap/` does not import borgo, so its `go.mod` has none.
+
 ## What a mergeable change looks like
 
 **A bug fix arrives with the test that would have caught it.** Not a test that exercises the area — the specific test that fails on the parent commit and passes on yours. If you cannot write one, say so in the pull request and explain why; sometimes the honest answer is that the bug is only reachable end to end, and an `e2e/` spec is the right home.

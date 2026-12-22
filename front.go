@@ -982,7 +982,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 	self = f
 	// api/middleware.go in front of everything the front does not answer
 	// itself; middleware.go says why each position is where it is
-	f.guarded = withAppMiddleware(opts.app, http.HandlerFunc(f.serveGuarded))
+	f.guarded = withholdFromCrossSite(withAppMiddleware(opts.app, http.HandlerFunc(f.serveGuarded)))
 	if opts.app != nil && opts.images != nil {
 		if ri, ok := opts.images.(*runtimeImages); ok {
 			f.imageSource = ri.publicSource

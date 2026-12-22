@@ -134,3 +134,28 @@ piazza, a chat built on borgo, was attacked in December 2026 on a replica of its
 | The wait for a database connection can be bounded, and a dry pool is an error at the bound | **Fixed.** `pool_wait_test.go::TestPoolConnWaitsOnlySoLongForAConnection` |
 
 Unproven: the numbers. 1200 handshakes a minute an address, 120 a session and 1000 sockets an address are a judgement - an office's reconnect after a deploy against one account's churn of 28 a second - and not a measurement on a replica; whether BREACH was practically exploitable on piazza was not tried, only its preconditions. That the default of `BORGO_TRUSTED_PROXIES` keeps a deployment working is held for a proxy on loopback; one in a container must be named, which the upgrade guide says.
+
+## 10. Sign-in through SAML and LDAP, and the route other sites post to
+
+New in 1.6. The two packages began in piazza and were attacked while they moved; what is marked fixed let something through there, and its test failed first. The paths are under `saml/` and `ldap/`, modules of their own.
+
+| Property | Test |
+| --- | --- |
+| A route open to other sites is lent no session, by any way to one - the cookie, `GetSession`, `WithSession`, `api/middleware.go` - on any port | `cross_site_test.go::TestACrossSiteRouteTakesAPostFromAnySiteAndLendsItNoSession`, `::TestTheAppsMiddlewareIsLentNoSessionForACrossSiteRoute`, `::TestACrossSiteRouteIsLentNoSessionOnAnyPort` |
+| Every other route refuses what it refused, one a cross-site wildcard also matches included | `cross_site_test.go::TestEveryOtherRouteStaysProtectedBesideACrossSiteOne` |
+| Only a `POST` can be open, and borgogen refuses one that would answer nobody | `cross_site_test.go::TestHandleCrossSiteRefusesWhatItIsNotFor`, `cmd/borgogen/main_test.go::TestGenerateErrors` |
+| An algorithm nobody should rely on is refused in the document as parsed: deflated, written in character references, inside an encrypted assertion, and as a digest under a stronger signature | **Fixed.** `hostile_test.go::TestAWeakAlgorithmIsFoundHoweverItIsWritten` |
+| What the signature covered is what is read: a wrapped, an unsigned, a second assertion, a comment in the NameID | `saml_test.go` (wrapping, comments), `hostile_test.go::TestAnAssertionThatDoesNotSayEnoughIsRefused` |
+| A document type, an entity, a document out of proportion are refused within a second | **Fixed** for namespaces (3.6 seconds a post). `hostile_test.go::TestADocumentOutOfProportionIsRefusedAtOnce` |
+| An answer is used once, however many come at one moment, and not at all when the store does not answer | `flow_test.go::TestAnAnswerIsUsedOnceHoweverManyComeAtOnce`, `::TestTheFlowSaysWhatWentWrong` |
+| An answer signs in the browser that asked, and no other; one that answers no request signs in nobody unless asked for | `flow_test.go::TestAnAnswerSignsInTheBrowserThatAskedAndNoOther`, `::TestASignInTheProviderBeganIsTakenWhereItIsAskedFor` |
+| Neither `next` nor `RelayState` sends anybody to another site | `flow_test.go::TestTheFlowSendsNobodyToAnotherSite` |
+| The metadata is read over https all the way, a turned key is followed without a flood of fetches, and a visitor who leaves does not cost the next one the sign-in | **Fixed.** `hostile_test.go::TestTheMetadataIsReadOverHTTPSAllTheWay`, `::TestAProviderThatTurnedItsKeyIsFollowed`, `::TestAVisitorWhoLeavesDoesNotCancelTheMetadata` |
+| A name typed finds only itself, and an empty password is not asked about | `ldap_test.go::TestANameTypedFindsOnlyItself`, `::TestAnEmptyPasswordIsNeverAsked` |
+| A name that finds two signs in neither, also where the directory caps its answers at one; an entry without a DN signs in nobody | **Fixed.** `fake_test.go::TestANameThatFindsTwoSignsInNeither`, `::TestAnEntryWithoutANameSignsInNobody` |
+| StartTLS is not talked out of, and a certificate is checked: no password is sent | `fake_test.go::TestStartTLSIsNotTalkedOutOf` |
+| A directory that goes quiet at any step, the StartTLS handshake included, holds a sign-in for its time and no longer | **Fixed.** `fake_test.go::TestADirectoryThatGoesQuiet` |
+| A name nobody has costs what a wrong password costs | **Fixed.** `fake_test.go::TestANameNobodyHasCostsWhatAWrongPasswordCosts` |
+| A referral is not followed | `fake_test.go::TestAReferralIsNotFollowed` |
+
+Unproven: the two packages against a real provider and a real directory. `ldap/live_test.go` runs against an OpenLDAP that its first lines describe, and is skipped without one; it was not run for 1.6. The timing property is held by counting exchanges, not by a clock.

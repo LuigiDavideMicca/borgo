@@ -26,6 +26,7 @@ The module is the repository root. It has zero runtime dependencies; `golang.org
 | Symbol | What it is for | Stability |
 | --- | --- | --- |
 | `Handle(pattern string, h http.HandlerFunc)` | Registers a handler under a `"METHOD /path"` pattern. Panics on a malformed pattern, a nil handler, a duplicate, or a call after `Serve`. | stable |
+| `HandleCrossSite(pattern string, h http.HandlerFunc)` | New in 1.6. `Handle` for a `POST` any site may send: the CSRF check lets it through, and the request comes with no cookies and no session. Panics on another method. See [a route other sites may post to](security.md#a-route-other-sites-may-post-to). | stable |
 | `Serve()` | Mounts every registered route, adds `GET /healthz` unless an app route claims it, listens: under `borgo start` or `borgo dev` on `PORT`, the public port, with `API_PORT` on loopback for the render service; with no render service, an api-only app, on `API_PORT` on every interface, handles signals and graceful shutdown. Blocks, and calls `log.Fatal` if the listener fails. | stable |
 | `ServeContext(ctx) error` | The same server, ended by cancelling `ctx` and returning the error instead of exiting. For embedding in a larger program, and for tests. | stable |
 | `Middleware(h http.Handler) http.Handler` | The chain `Serve` installs around its own routes — panic recovery, gzip, and the guard that makes a response carrying `Set-Cookie` say `Cache-Control: private` as its headers commit. For an app mounting borgo handlers on a mux of its own; `Serve` is defined in terms of it. | stable |
@@ -312,6 +313,38 @@ Module `github.com/LuigiDavideMicca/borgo/imagecodec` - a module of its own, so 
 | `Claims.SessionID`, `Claims.Tokens`, `Tokens{AccessToken, RefreshToken, TokenType, Expiry, Scope}` | New in 1.5.0. The id token's `sid`; and what the token endpoint answered beside the id token, set by `Exchange`. Credentials, kept server-side. | stable |
 | `(*Provider).Refresh(ctx, refreshToken string) (Tokens, error)` | New in 1.5.0. New tokens for a refresh token: a `*ProviderError` (`invalid_grant`) when the provider no longer stands behind the sign-in; the old refresh token kept when no new one is sent. | stable |
 | `ErrUnavailable`, `ErrState`, `ErrToken`, `*ProviderError{Code, Description}` | What a failure is: the provider could not be reached at the start; a callback this browser did not begin; a refused id token; the provider's own `error=` on the callback. | stable |
+
+### Sign-in through a SAML provider: package `saml`
+
+Module `github.com/LuigiDavideMicca/borgo/saml`, new in 1.6 - a module of its own, so that its dependencies are no requirement of borgo's: SAML 2.0, the service provider's half, onto borgo's session. See [signing in through a SAML provider](auth-and-sessions.md#signing-in-through-a-saml-provider-borgosaml).
+
+| Symbol | What it is for | Stability |
+| --- | --- | --- |
+| `New(Config) (*Provider, error)` | Checks the settings and reads the files they name; a metadata URL is read when somebody first signs in. | stable |
+| `Config{EntityID, ACSURL, MetadataURL, MetadataFile, InsecureMetadata, KeyFile, CertFile, IdPInitiated, Store}` | This app's name and address at the provider, and where the provider's metadata is: a URL (https, unless `InsecureMetadata`) or a file. `KeyFile` and `CertFile`, PEM, RSA of 2048 bits or more, sign requests and open encrypted assertions. `IdPInitiated` takes a sign-in begun at the provider, which no browser is bound to. | stable |
+| `Store` | `Seen(ctx, key, until) (bool, error)`, `Put(ctx, key, answer, until) error`, `Take(ctx, key) ([]byte, error)`: what a sign-in remembers between two requests. Unset, this process's memory, for one instance. | stable |
+| `Flow[U]{Provider, SignIn, Then, MaxAge, Next, Fail, FailURL}` | The flow on borgo's session, as [`oidc.Flow`](#sign-in-through-a-provider-package-oidc)'s fields of the same names. `SignIn(ctx, r, Assertion) (U, error)`. The codes of `FailURL` are `unavailable`, `state`, `answer`, `refused`. | stable |
+| `(*Flow[U]).Start(w, r)` | Sends the browser to the provider; `?next=` a path of this site. | stable |
+| `(*Flow[U]).ACS(w, r)` | Where the provider has the browser post its answer: mount it with `borgo.HandleCrossSite` at `ACSURL`'s path. Checks the answer, keeps it two minutes, and sends the browser to `Callback`. | stable |
+| `(*Flow[U]).Callback(w, r)` | On `GET` at `callback` beside `ACS`, in the same directory: matches the answer with the request this browser made, calls `SignIn` and `Then`, sets the session. | stable |
+| `(*Flow[U]).Metadata(w, r)` | This app's metadata, for the provider. | stable |
+| `(*Flow[U]).Finish(w, r, who U, next string) error` | The end of a sign-in that `Then` held: the session, and a `303` to `next`. | stable |
+| `Assertion{Issuer, NameID, NameIDFormat, Attributes}`, `(Assertion).First(names ...string) string` | Who the provider vouched for; the first value of the first attribute named that has one. | stable |
+| `ErrInvalid`, `ErrState`, `ErrUnavailable` | An answer that vouches for nobody; one that is not this browser's sign-in; the metadata or the store not answering. | stable |
+| Package `saml/samltest` | An identity provider for tests: `New(entityID, ssoURL)`, `Metadata()`, `Post(Answer)`, `RequestID(location)`, and `AssertionXML`, `Response`, `Encoded` for a document made by hand. | experimental |
+
+### Sign-in against a directory: package `ldap`
+
+Module `github.com/LuigiDavideMicca/borgo/ldap`, new in 1.6 - a module of its own as well. See [signing in against a directory](auth-and-sessions.md#signing-in-against-a-directory-borgoldap).
+
+| Symbol | What it is for | Stability |
+| --- | --- | --- |
+| `New(Config) (*Directory, error)` | Checks the settings; opens no connection. | stable |
+| `Config{URL, StartTLS, Insecure, CAFile, BindDN, BindPassword, UserBase, UserFilter, UsernameAttr, EmailAttr, NameAttr, IDAttr, GroupAttr, GroupBase, GroupFilter, Nested, GroupName, Timeout, MaxConns}` | Where the directory is, the account that searches it, how people and their groups are found, and the limits. `{username}` and `{dn}` in a filter are escaped. | stable |
+| `(*Directory).Authenticate(ctx, username, password string) (Person, error)` | Finds one person and checks the password by binding as them. | stable |
+| `(*Directory).Close()` | Closes the connections kept for the next search. | stable |
+| `Person{DN, ID, Username, Email, Name, Groups, GroupsKnown}` | Who the directory vouched for. `ID` is what outlives a rename: `entryUUID`, `objectGUID`, or the `IDAttr` named. | stable |
+| `ErrInvalid`, `ErrUnavailable` | A name or password that signs nobody in; the directory not answering, or answering an error. | stable |
 
 ### Shared limits: package `limitpg`
 
@@ -805,6 +838,7 @@ These are as much a public API as any function: an app depends on them, and chan
 | Directive | Meaning | Stability |
 | --- | --- | --- |
 | `//borgo:route METHOD /path` | Mounts the following package-level handler. Must be the function's doc comment, no space after `//`, and the handler must be `func(http.ResponseWriter, *http.Request)` with no type parameters. | stable |
+| `//borgo:route POST /path cross-site` | New in 1.6. The same, mounted with `borgo.HandleCrossSite`. | stable |
 | `//borgo:type <GoType> <TSType>` | Overrides the TypeScript type generated for a named Go type. May sit anywhere in the `api` package. | stable |
 | `//borgo:type <GoType>@<file.go>:<line> <TSType>` | The same, aimed at one specific declaration — for when a bare name is ambiguous. | stable |
 | `//borgo:export` | Makes the following package-level function callable from the render service as `go.<name>` in `.borgo/go.ts`. It must be exported, not generic, not variadic, take a `context.Context` first, return `(T, error)` or `error`, and use types that cross as JSON; borgogen refuses anything else with the file and line. | stable |
@@ -854,6 +888,7 @@ Failing is the point: a directive that is well formed and still does nothing rea
 | `X-Request-Id` | HTTP | On every response from the public port, and on the request as handlers and the render service see it. An inbound one is kept only from a peer in `BORGO_TRUSTED_PROXIES`, and only if it is at most 128 characters of letters, digits, `-`, `_`, `.` and `:`. | stable |
 | `borgo_session`, `borgo_csrf` | Cookies | The two cookies borgo owns. | stable |
 | `borgo_oidc` | Cookie | New in 1.4, set by `oidc.Flow`: a sign-in in progress, on the callback's path, for ten minutes; `Flow.Cookie` renames it. | stable |
+| `borgo_saml` | Cookie | New in 1.6, set by `saml.Flow`: a sign-in in progress, on the callback's path, for ten minutes. | stable |
 | `Traceparent`, `Tracestate` | HTTP | New in 1.4. Believed from a peer in `BORGO_TRUSTED_PROXIES`, replaced from anybody else; on the request a handler sees, this hop's; from the front to the render service, the hop's span; from a loader's api call to the internal listener, the same. | stable |
 | `Server-Timing` | HTTP | New in 1.4, under `BORGO_SERVER_TIMING`: `front`, `render`, `api` and `cache` on a response of the public port. Diagnostic: the names may grow. | stable |
 | `borgo_theme` | Cookie | New in 1.4, in an app with `theme.ts`: `light`, `dark` or `system`, read by the render service and by the go front, which picks the cached copy by it. | stable |

@@ -266,6 +266,9 @@ func GetSession[T any](r *http.Request) (T, bool) {
 // the same bytes GetSession would - without the render service ever holding
 // the key that made them trustworthy.
 func sessionData(r *http.Request) (json.RawMessage, bool) {
+	if sessionWithheld(r) {
+		return nil, false
+	}
 	// what the app's middleware said of this request comes before any cookie
 	if data, as := sessionAs(r); as {
 		return data, data != nil
@@ -308,6 +311,10 @@ func verifiedEnvelope(r *http.Request) (sessionEnvelope, bool) {
 // duplicates are skipped; a second cookie that also verifies is ambiguous, no
 // session.
 func sessionPayload(r *http.Request) (string, bool) {
+	// a route open to other sites is lent no session: cross_site.go
+	if sessionWithheld(r) {
+		return "", false
+	}
 	// no cookie, no session to verify: asked before the secret, so the first
 	// cookie-less page view of an app with no sessions is not told about a
 	// secret it does not need - the front asks this of every request (found

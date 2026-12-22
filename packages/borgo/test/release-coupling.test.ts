@@ -104,6 +104,7 @@ describe("the tailwind path and the version that ships it", () => {
       "generic:borgo.go:",
       "generic:examples/tasks/go.mod:",
       "generic:imagecodec/go.mod:",
+      "generic:saml/go.mod:",
       "json:packages/borgo/package.json:$.version",
       "json:packages/create-borgo/package.json:$.version",
     ]);
@@ -115,12 +116,15 @@ describe("the tailwind path and the version that ships it", () => {
     const version = readPkg("packages/borgo/package.json").version;
     expect(marked).toEqual(['const Version = "' + version + '" // x-release-please-version']);
     // borgo/imagecodec is a module of its own, tagged imagecodec/vX.Y.Z by
-    // hand beside vX.Y.Z: it requires the borgo of its own release
-    const codec = readFileSync(join(repo, "imagecodec/go.mod"), "utf8")
-      .split(String.fromCharCode(10))
-      .map((line) => line.trim())
-      .filter((line) => line.includes("x-release-please-version"));
-    expect(codec).toEqual(["github.com/LuigiDavideMicca/borgo v" + version + " // x-release-please-version"]);
+    // hand beside vX.Y.Z: it requires the borgo of its own release. So is
+    // borgo/saml; borgo/ldap requires no borgo, and is only tagged
+    for (const module of ["imagecodec", "saml"]) {
+      const required = readFileSync(join(repo, module, "go.mod"), "utf8")
+        .split(String.fromCharCode(10))
+        .map((line) => line.trim())
+        .filter((line) => line.includes("x-release-please-version"));
+      expect(required).toEqual(["github.com/LuigiDavideMicca/borgo v" + version + " // x-release-please-version"]);
+    }
     // the example requires borgo and imagecodec at the version imagecodec
     // requires: left behind, go build asks for a tidy and ci fails
     const example = readFileSync(join(repo, "examples/tasks/go.mod"), "utf8")

@@ -219,7 +219,17 @@ On `/api` this applies to what a form can send without a preflight, a `POST` of 
 
 A form on a page route still needs its `<CsrfField />`. Without one it works for a visitor who holds neither a token nor a session, and is refused from the moment they hold either, which is easy to miss in a test that never signs in.
 
-One consequence to know: a third party that answers by having the browser post a form to you, an identity provider's `form_post` or a payment page's return, is a form from another origin. Have the third party return with a `GET` instead, or receive its post on a route of your own in front of the app; `BORGO_CSRF=0` switches off this check together with the token's.
+One consequence to know: a third party that answers by having the browser post a form to you, an identity provider's `form_post` or a payment page's return, is a form from another origin. Have the third party return with a `GET` instead, or receive its post on [a route other sites may post to](#a-route-other-sites-may-post-to); `BORGO_CSRF=0` switches off this check together with the token's, for every route.
+
+### A route other sites may post to
+
+New in 1.6. `borgo.HandleCrossSite("POST /api/paid", paid)` registers one route that takes a form from any site - or, on the handler, `//borgo:route POST /api/paid cross-site`. The check above lets that route through, and every other route is guarded as before, one whose path a cross-site wildcard would also match included.
+
+What the check protects is the authority a browser lends a request without being asked, so a route that gives up the check gives up that authority. **The request reaches your code with no cookies**: they are taken off before `api/middleware.go` and the handler, `borgo.GetSession` answers that there is nobody, and so does everything built on it, a session a middleware set with `WithSession` included. Body limits, [`borgo.Limit`](#rate-limiting-a-route-borgolimit), the access log and the metrics are every route's.
+
+- **Believe what the body proves**, a signature or an id you look up at the third party. Who sent it proves nothing.
+- **Do not set a session there.** Any site can post to it, so somebody else's answer can be posted into a visitor's browser. Keep what was proved under a random token, send the browser on with a `303` to a `GET` of yours - where its cookies are - and finish there. [`borgo/saml`](auth-and-sessions.md#signing-in-through-a-saml-provider-borgosaml) is built that way.
+- **It is a POST's**: any other method panics at registration, or stops borgogen. So does a cross-site route borgogen sees refusing without a session, since it would refuse everybody.
 
 ### What arms the check, and what stays untouched
 

@@ -55,29 +55,39 @@ var (
 // Handle registers a handler under a net/http method pattern,
 // e.g. "GET /api/tasks" or "GET /api/tasks/{id}".
 func Handle(pattern string, h http.HandlerFunc) {
+	_, file, line, _ := runtime.Caller(1)
+	register("borgo.Handle", pattern, h, false, file, line)
+}
+
+// register is Handle and HandleCrossSite, named by who called
+func register(by, pattern string, h http.HandlerFunc, fromAnySite bool, file string, line int) {
 	if !patternRe.MatchString(pattern) {
-		panic(`borgo.Handle: pattern must be "METHOD /path", e.g. "GET /api/tasks" or "GET /api/tasks/{id}"; got "` + pattern + `"`)
+		panic(by + `: pattern must be "METHOD /path", e.g. "GET /api/tasks" or "GET /api/tasks/{id}"; got "` + pattern + `"`)
 	}
 	if h == nil {
-		panic(`borgo.Handle: nil handler for pattern "` + pattern + `"`)
+		panic(by + `: nil handler for pattern "` + pattern + `"`)
 	}
 	routesMu.Lock()
 	defer routesMu.Unlock()
 	if served {
-		panic(`borgo.Handle: pattern "` + pattern + `" registered after borgo.Serve: the route table is already mounted, so this route would never be served; register in init() or before calling Serve`)
+		panic(by + `: pattern "` + pattern + `" registered after borgo.Serve: the route table is already mounted, so this route would never be served; register in init() or before calling Serve`)
 	}
 	if _, dup := routes[pattern]; dup {
-		panic(`borgo.Handle: pattern "` + pattern + `" registered twice; each route file must use a unique method + path`)
+		panic(by + `: pattern "` + pattern + `" registered twice; each route file must use a unique method + path`)
 	}
-	_, file, line, _ := runtime.Caller(1)
-	validatePattern(pattern, file, line)
+	validatePattern(by, pattern, file, line)
+	if fromAnySite {
+		crossSite[pattern] = true
+		inner := h
+		h = func(w http.ResponseWriter, r *http.Request) { inner(w, withholdSession(r)) }
+	}
 	routes[pattern] = h
 }
 
-func validatePattern(pattern, file string, line int) {
+func validatePattern(by, pattern, file string, line int) {
 	defer func() {
 		if r := recover(); r != nil {
-			msg := fmt.Sprintf("borgo.Handle: invalid pattern %q: %v", pattern, r)
+			msg := fmt.Sprintf("%s: invalid pattern %q: %v", by, pattern, r)
 			if file != "" {
 				msg += fmt.Sprintf(" (registered at %s:%d)", file, line)
 			}
@@ -1016,6 +1026,7 @@ func mountRoutes() (mux *http.ServeMux, patterns []string, latched bool) {
 	}
 	_, healthzTaken := routes["GET /healthz"]
 	latched = !served
+	mountCrossSite(mux)
 	served = true
 	routesMu.Unlock()
 	if !healthzTaken {
@@ -1335,7 +1346,7 @@ func apiOnlyHandler(security *securityConfig, maxBody int64, app *appMiddleware,
 			api.ServeHTTP(w, r)
 		})
 	}
-	guarded := progressDeadlines(guardRequests(limitBody(maxBody, withSessionOnce(withAppMiddleware(app, routed)))))
+	guarded := progressDeadlines(guardRequests(limitBody(maxBody, withSessionOnce(withholdFromCrossSite(withAppMiddleware(app, routed))))))
 	// honoured only behind the internal key, which this shape has none of:
 	// dropped all the same, so the app reads the header the same way in
 	// both shapes - absent (found by the verifier of phase 7)
@@ -1368,7 +1379,7 @@ func apiOnlyHandler(security *securityConfig, maxBody int64, app *appMiddleware,
 func internalHandler(key string, app *appMiddleware, api http.Handler, pokes http.Handler) http.Handler {
 	// the dev channel's pokes are borgo's own, like the exports: behind the
 	// key, ahead of the app's middleware, and nothing in production
-	inner := withDevPokes(pokes, withSessionOnce(withExports(withAppMiddleware(app, api))))
+	inner := withDevPokes(pokes, withSessionOnce(withExports(withholdFromCrossSite(withAppMiddleware(app, api)))))
 	// behind the key the caller is the render service, on this machine: the
 	// id it passes on is the one the front gave the page's request
 	// and the trace it passes on is the page request's, with the hop to it as

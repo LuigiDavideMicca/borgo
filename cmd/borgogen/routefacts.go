@@ -64,6 +64,8 @@ type routeRecord struct {
 	Status    []int    `json:"status"`
 	Session   string   `json:"session"`
 	Auth      []string `json:"auth"`
+	// registered with borgo.HandleCrossSite; left out of every other route
+	CrossSite bool `json:"crossSite,omitempty"`
 }
 
 // routeFile is api-routes.json: a version, so a reader can tell a shape it

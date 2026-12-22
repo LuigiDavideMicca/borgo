@@ -516,6 +516,167 @@ An app that keeps its own `Start` and `Callback` uses `VerifyLogout` alone, and 
 
 New in 1.5.0, `Claims.Tokens` holds what the token endpoint answered beside the id token: `AccessToken`, `RefreshToken` - most providers give one only when `offline_access` is among the `Scopes`, or the client is set up for it - `TokenType`, `Expiry` and `Scope`. They are credentials: keep them server-side, or not at all. `Provider.Refresh(ctx, refreshToken)` asks the provider for new ones, hours or days after a sign-in - the way to ask whether it still stands behind it. A provider that disabled the person, or ended their session there, refuses with a `*ProviderError`, `invalid_grant` as a rule, and the app signs them out; any other error is the provider not answering, which says nothing about the person. The refresh token given back is the old one when the provider sends no new one.
 
+## Signing in through a SAML provider: borgo/saml
+
+New in 1.6. Many organisations sign their people in with SAML 2.0 and not with OpenID Connect: Entra ID, Okta, ADFS, Keycloak and Google Workspace all speak it. `github.com/LuigiDavideMicca/borgo/saml` is the app's half, onto borgo's session, in the shape of [`oidc.Flow`](#signing-in-through-a-provider-borgooidc). Where the provider speaks both, take OpenID Connect: it is the simpler of the two, and needs nothing outside the standard library.
+
+It is a Go module of its own, so that what it brings - `gosaml2` and `goxmldsig` for the XML signatures, `etree` - is required by the apps that import it and by nobody else:
+
+```sh
+go get github.com/LuigiDavideMicca/borgo/saml@latest
+```
+
+```go no-check
+var provider, providerErr = saml.New(saml.Config{
+	EntityID:    "https://app.example.com/api/saml/metadata",
+	ACSURL:      "https://app.example.com/api/saml/acs",
+	MetadataURL: "https://idp.example.com/metadata",
+})
+
+var sso = &saml.Flow[Member]{
+	Provider: provider,
+	SignIn: func(ctx context.Context, r *http.Request, a saml.Assertion) (Member, error) {
+		return findOrCreate(ctx, a.Issuer, a.NameID, a.First("email", "mail"))
+	},
+	FailURL: "/login",
+}
+
+func init() {
+	if providerErr != nil {
+		log.Fatal(providerErr)
+	}
+	borgo.Handle("GET /api/saml/metadata", sso.Metadata)
+	borgo.Handle("GET /api/saml/start", sso.Start)
+	borgo.HandleCrossSite("POST /api/saml/acs", sso.ACS)
+	borgo.Handle("GET /api/saml/callback", sso.Callback)
+}
+```
+
+Give the provider the address of `/api/saml/metadata`, or its two values by hand: the entity ID and the ACS address. A link to `/api/saml/start?next=/projects` then begins a sign-in.
+
+**Why there is one route more than with OpenID Connect.** The provider has the browser *post* its answer, from the provider's own page. borgo's [CSRF check](security.md#a-route-other-sites-may-post-to) refuses a form another site posted, so `ACS` is mounted with `borgo.HandleCrossSite`; and a browser sends no `SameSite=Lax` cookie with such a post, so `ACS` can check what the answer says and not whose browser brought it. It keeps the answer for two minutes under a random token and sends the browser to `callback`, beside it in the same directory. There the cookie `Start` left is read, and the answer must be to the request this browser made. Without that second half anybody could post *their own* answer into a visitor's browser, and have the visitor work in their account.
+
+- **Find an account by `Issuer` and `NameID`**, and have the provider send a persistent `NameID`. One whose `NameIDFormat` is `transient` is another at every sign-in; one that is an email address changes hands when the address does. `Attributes` holds what else was sent, by name and by friendly name; `First("email", "mail")` is the first value of the first that has one.
+- **What an answer must be**: signed, whole or its one assertion, by a certificate of the provider's metadata; from that issuer, for this `EntityID`, sent to this `ACSURL`; within its time, with 90 seconds for clocks that differ; never used before. What is read is what the signature covered. SHA-1, RSA v1.5 key transport and triple DES are refused, in the document and in what came encrypted, and so is a document type.
+- **How big it may be**: 512 KiB, and a thousand elements, which a person in some 450 groups reaches. Entra ID sends 150 groups at most; elsewhere, have the provider send the groups the app uses.
+- **The metadata** is read when somebody first signs in and again every day; the last copy serves while the provider does not answer. An answer signed by a key the copy does not have has it read again, not more than once in five minutes, so a provider that turned its certificate is followed. The address must be https and stays https through redirects: it names the certificate that signs everybody in. `MetadataFile` reads a file instead, once.
+- **`KeyFile` and `CertFile`** are this app's RSA key and certificate: requests are then signed, and assertions encrypted to it are opened. Optional: TLS already keeps the answer from the network.
+- **`next`** is a path of this site or `Next`, as with `oidc.Flow`. The `RelayState` the provider posts is not read.
+- **A sign-in begun at the provider's portal** answers no request, so nothing ties it to a browser: it is refused unless `IdPInitiated` is on. With it on, anybody with an account at the provider can sign a visitor in as themselves. A tile that links to `/api/saml/start` does the same job without that.
+- **A failure** calls `Fail` when set; otherwise it is a `303` to `FailURL?error=<code>`: `unavailable` (the metadata or the store), `state` (not this browser's sign-in, or one that waited too long), `answer` (it vouches for nobody), `refused` (`SignIn`'s error, `Then`'s, the session's); or a `400`. The reason is in the server's log. The error is `saml.ErrUnavailable`, `ErrState`, `ErrInvalid`, or the one that happened.
+- **`Then` and `Finish`** hold a sign-in for a second step of the app's, as [with `oidc.Flow`](#a-second-step-of-the-apps-own).
+- **Limit the doors**: `borgo.Limit(30, time.Minute, nil)` around `Start`, `ACS` and `Callback`. An office signs in from one address: count accordingly.
+
+There is no single logout: a sign-out ends the app's session and not the provider's.
+
+### Several instances: Config.Store
+
+What a sign-in must remember between two requests - the assertions already used, the answer waiting for its browser - is kept in the process when `Store` is unset. That holds for **one** instance. An app of several gives a `Store` on the database they share, three methods over one table:
+
+```go no-check
+// create table saml_store (key text primary key, answer bytea, until timestamptz not null)
+type store struct{ db *sql.DB }
+
+func (s store) Seen(ctx context.Context, key string, until time.Time) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `insert into saml_store (key, until) values ($1, $2) on conflict do nothing`, key, until)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 0, err
+}
+
+func (s store) Put(ctx context.Context, key string, answer []byte, until time.Time) error {
+	_, err := s.db.ExecContext(ctx, `insert into saml_store (key, answer, until) values ($1, $2, $3)`, key, answer, until)
+	return err
+}
+
+func (s store) Take(ctx context.Context, key string) (answer []byte, err error) {
+	err = s.db.QueryRowContext(ctx, `delete from saml_store where key = $1 and until > now() returning answer`, key).Scan(&answer)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return answer, err
+}
+```
+
+`Seen` and `Take` are one statement each on purpose: a read and then a write lets two requests at the same moment both through. Rows past `until` can go, in a [cron job](jobs.md) of yours. An error from the store refuses the sign-in.
+
+### Testing it: saml/samltest
+
+`github.com/LuigiDavideMicca/borgo/saml/samltest` is an identity provider for tests. It signs, and encrypts, what a test asks for, the answers an attacker would make included:
+
+```go no-check
+idp, _ := samltest.New("https://idp.test/metadata", "https://idp.test/sso")
+os.WriteFile(file, idp.Metadata(), 0o600) // Config.MetadataFile
+
+// after GET /api/saml/start
+request, _ := samltest.RequestID(res.Header.Get("Location"))
+answer, _ := idp.Post(samltest.Answer{
+	Audience: "https://app.example.com/api/saml/metadata", Recipient: "https://app.example.com/api/saml/acs",
+	InResponseTo: request, NameID: "ada", SignAssertion: true,
+})
+// POST it to /api/saml/acs as SAMLResponse, and follow the redirect with the cookie Start set
+```
+
+## Signing in against a directory: borgo/ldap
+
+New in 1.6. `github.com/LuigiDavideMicca/borgo/ldap` checks a name and a password against an LDAP directory - OpenLDAP, Active Directory, FreeIPA. It is a module of its own too, for `go-ldap`:
+
+```sh
+go get github.com/LuigiDavideMicca/borgo/ldap@latest
+```
+
+There is no flow, since there is no other site: a form of the app's own asks for the name and the password, and its handler asks the directory.
+
+```go no-check
+var directory, directoryErr = ldap.New(ldap.Config{
+	URL:          "ldaps://dc.example.com",
+	BindDN:       "cn=app,ou=services,dc=example,dc=com", // the account that searches
+	BindPassword: os.Getenv("DIRECTORY_PASSWORD"),
+	UserBase:     "ou=people,dc=example,dc=com",
+	UserFilter:   "(uid={username})", // Active Directory: (sAMAccountName={username})
+	GroupAttr:    "memberOf",
+})
+
+func login(w http.ResponseWriter, r *http.Request) {
+	in, err := borgo.Bind[borgo.Credentials](r)
+	if err != nil {
+		borgo.BindError(w, err)
+		return
+	}
+	person, err := directory.Authenticate(r.Context(), in.Username, in.Password)
+	switch {
+	case errors.Is(err, ldap.ErrInvalid):
+		borgo.JSON(w, http.StatusUnauthorized, map[string]string{"error": "wrong name or password"})
+		return
+	case err != nil:
+		borgo.Log(r).Error("the directory", "err", err)
+		borgo.JSON(w, http.StatusServiceUnavailable, map[string]string{"error": "try again later"})
+		return
+	}
+	// person.ID is the key of the account: it outlives a new name or address
+	borgo.SetSession(w, Member{ID: person.ID, Email: person.Email}, 7*24*time.Hour)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func init() {
+	if directoryErr != nil {
+		log.Fatal(directoryErr)
+	}
+	borgo.Handle("POST /api/login", borgo.Limit(10, time.Minute, nil)(login))
+}
+```
+
+- **The password is checked by the directory**, by a bind as the person on a connection of its own. An empty one is refused before that: a directory takes such a bind as anonymous and says yes.
+- **The connection is encrypted**: `ldaps://`, or `ldap://` with `StartTLS`. Plain `ldap://` is refused unless `Insecure` says it is a lab. The certificate is checked, against `CAFile` when the directory's authority is not one the system trusts; a StartTLS the server declines ends there, before any password is sent.
+- **What is typed is data**: escaped before it goes into a filter. A name that finds two people signs in neither, and an account Active Directory has disabled signs in nobody.
+- **A name nobody has costs what a wrong password costs**, so the time an answer takes does not say which names exist. Your handler should give the two one answer as well, as above.
+- **Referrals are not followed**: point `URL` at a server that holds the people - in a forest of several domains, its global catalog.
+- **A sign-in has a limit**: `Timeout` (10 seconds) for one exchange, three times that for all of it, and `MaxConns` (4) at work at once with the others waiting.
+- **Nothing here counts wrong passwords.** Put `borgo.Limit` on the route, as above; the directory's own lockout is per account, and somebody guessing at one locks its owner out.
+- **Groups** come from the person's `GroupAttr`, from a search (`GroupBase` with `GroupFilter`, `(member={dn})`), or both; `Nested` counts Active Directory's groups within groups. `Person.Groups` names them by common name, or by DN with `GroupName: "dn"` - the one to use where people may make groups of their own, since two groups can share a common name.
+
 ## What the framework protects, and what you still owe
 
 borgo gives you the mechanics. These remain your decisions, and none of them are hard — but nothing here will do them for you:
@@ -523,7 +684,7 @@ borgo gives you the mechanics. These remain your decisions, and none of them are
 - **Password policy.** Nothing enforces a minimum length or checks a breach list. `DefaultHasher()` makes a weak password expensive to crack, not safe.
 - **Lockout, and limits on anything but sign-in.** `LoginHandler` counts failures by address — ten a minute, `BORGO_LOGIN_ATTEMPTS` — and answers `429` past them, which slows one address guessing at any account. It does not count per account, on purpose: that is a way for anybody to lock somebody else out. With more than one instance, `Auth.LimitStore` keeps that count where every instance reads it ([a count every instance shares](security.md#a-count-every-instance-shares-borgolimitwith)). A guesser with many addresses is a matter for your proxy or your own store — `OnEvent` is where such a store hears of each failure — and every other route is limited only if you say so: [`borgo.Limit`](security.md#rate-limiting-a-route-borgolimit) on the route, or the recipe in [rate limiting](middleware-and-authorization.md#rate-limiting).
 - **Registration abuse.** No email verification, no captcha, no duplicate-signup throttling. `RegisterHandler` answers `409` on a taken username, which is an existence oracle you accept in exchange for a usable signup form — mask it if your threat model cannot.
-- **Password reset, email change, 2FA.** Absent by design. They are product decisions with wildly different answers per app, and each needs a channel (email, TOTP) that borgo has no business owning. [Recipes](recipes.md#password-reset-by-mail) has a reset built from the pieces that are here. Signing in through an identity provider is [`borgo/oidc`](#signing-in-through-a-provider-borgooidc); who the person is in your app, and whether they may have an account, stays yours.
+- **Password reset, email change, 2FA.** Absent by design. They are product decisions with wildly different answers per app, and each needs a channel (email, TOTP) that borgo has no business owning. [Recipes](recipes.md#password-reset-by-mail) has a reset built from the pieces that are here. Signing in through an identity provider is [`borgo/oidc`](#signing-in-through-a-provider-borgooidc) or [`borgo/saml`](#signing-in-through-a-saml-provider-borgosaml), against a directory [`borgo/ldap`](#signing-in-against-a-directory-borgoldap); who the person is in your app, and whether they may have an account, stays yours.
 - **Session revocation is a check you write.** Sessions are self-contained signed cookies, so borgo keeps no list to delete from: without [`CheckSession`](#revoking-sessions) a stolen cookie is valid until it expires, and a sign-out ends it only in the browser that signed out unless [`OnLogout`](#ending-a-session-on-the-server-onlogout) writes it down. The check is where you choose what revocation costs — a map, a cache, a query. Replacing `SESSION_SECRET` still logs everyone out at once, unless the old key is listed in `SESSION_SECRET_PREVIOUS`, which is how a key is [rotated](deploy.md#rotating-the-session-key) without signing anyone out.
 
 The trade that buys: no session store, no lookup per request, and a server that can be restarted or replicated without anybody being logged out.

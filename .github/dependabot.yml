@@ -4,7 +4,7 @@
 version: 2
 updates:
   # every Go module of the repository in one pull request: the modules
-  # beside the framework's (imagecodec, the example, the site, the fixtures,
+  # beside the framework's (imagecodec, saml, the example, the site, the fixtures,
   # the benchmarks) require it through a replace, so a bump of the root alone
   # leaves their go.mod behind and CI's `go mod tidy` check fails. Indirect
   # requirements are bumped too, since that is what those modules hold.
@@ -12,6 +12,8 @@ updates:
     directories:
       - /
       - /imagecodec
+      - /saml
+      - /ldap
       - /examples/*
       - /site
       - /dbtest
