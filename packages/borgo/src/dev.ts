@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, watch, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, watch, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { Subprocess } from "bun";
 import { c, g } from "./colors";
@@ -820,6 +820,16 @@ export async function dev() {
 
   // the render service prints "ready": it is started only once the go front
   // it stands behind is running
+  // the go front reads the settings of images.ts at boot, and the build that
+  // writes them runs in the render service, started after it: on a fresh clone
+  // there were none, and an app calling ServeImagesFrom was refused its boot
+  if (existsSync("images.ts")) {
+    try {
+      await (await import("./build")).writeRuntimeImages();
+    } catch {
+      // the build of the pages says what is wrong with images.ts
+    }
+  }
   if (await startGo()) await startFront();
 
   let busy = 0;

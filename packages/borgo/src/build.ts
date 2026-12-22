@@ -942,6 +942,17 @@ export function pageRoutesTypes(patterns: readonly string[]): string {
   ].join("\n");
 }
 
+// images.ts's runtime settings, for the go front to read at boot: it serves
+// /_image by them, and <Image> writes its addresses by the same widths and
+// formats. borgo dev asks for them before its first build of the pages, since
+// it starts the go side first
+export async function writeRuntimeImages() {
+  const runtime = resolveRuntimeImages(await readImagesConfig());
+  if (runtime) await writeIfChanged(`${genDir}/images.json`, `${JSON.stringify(runtime)}\n`);
+  else rmSync(`${genDir}/images.json`, { force: true });
+  return runtime;
+}
+
 export async function generateManifest(dev = false) {
   if (!existsSync("pages")) {
     throw new Error("no pages/ directory here - run borgo from the app root (the folder holding pages/)");
@@ -1002,14 +1013,7 @@ export async function generateManifest(dev = false) {
   const sites = await readSites();
   if (sites) refuseSitesConflicts(sites, { i18n, ...site }, hosts);
   const theme = await readTheme();
-  // images.ts's runtime settings: the go front serves /_image by them, and
-  // <Image> writes its addresses by the same widths and formats
-  const imagesRuntime = resolveRuntimeImages(await readImagesConfig());
-  if (imagesRuntime) {
-    await writeIfChanged(`${genDir}/images.json`, `${JSON.stringify(imagesRuntime)}\n`);
-  } else {
-    rmSync(`${genDir}/images.json`, { force: true });
-  }
+  const imagesRuntime = await writeRuntimeImages();
   const imagesForPages = imagesRuntime ? { widths: imagesRuntime.widths, formats: imagesRuntime.formats } : null;
   await writeIfChanged(
     `${genDir}/images-runtime.gen.ts`,

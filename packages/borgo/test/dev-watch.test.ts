@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { writeRuntimeImages } from "../src/build";
 import type { StartToken } from "../src/parent-watch";
 import {
   applyEnvFiles,
@@ -647,5 +648,36 @@ describe("the env files", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+// borgo dev starts the go side before the render service, whose build writes
+// .borgo/images.json: on a fresh clone the front found no settings, and an
+// app calling ServeImagesFrom was refused its boot
+describe("the runtime images of images.ts are there before the go side starts", () => {
+  test("written on their own, and taken away when images.ts turns them off", async () => {
+    // inside the package, so borgo-framework resolves as it does in an app
+    const dir = mkdtempSync(join(import.meta.dir, "..", "borgo-dev-images-"));
+    const cwd = process.cwd();
+    const write = (config: string) => writeFileSync(join(dir, "images.ts"), `import { defineImages } from ${JSON.stringify(join(import.meta.dir, "../src/index.ts"))};\nexport const images = defineImages(${config});\n`);
+    try {
+      process.chdir(dir);
+      write("{ runtime: { widths: [320, 640] } }");
+      await writeRuntimeImages();
+      expect(JSON.parse(readFileSync(".borgo/images.json", "utf8")).widths).toEqual([320, 640]);
+      write("{}");
+      await writeRuntimeImages();
+      expect(existsSync(".borgo/images.json")).toBe(false);
+    } finally {
+      process.chdir(cwd);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("borgo dev writes them first", () => {
+    const dev = readFileSync(join(import.meta.dir, "../src/dev.ts"), "utf8");
+    const wrote = dev.indexOf(".writeRuntimeImages()");
+    expect(wrote).toBeGreaterThan(0);
+    expect(wrote).toBeLessThan(dev.indexOf("if (await startGo()) await startFront();"));
   });
 });
