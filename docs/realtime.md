@@ -236,7 +236,7 @@ The first event of a quiet topic goes out at once, so a room where somebody spea
 
 What waits goes to the sockets that hold the topic when it is sent: one that `Disconnect` took away hears nothing of it, and one that joined within the window may hear an event said just before, which the state it fetched may already hold. A restart loses what waits, as it loses what is queued.
 
-**`borgo.PushEach(topics, event, data)`** tells many topics one thing, encoding it once - "something was said" to each member of a room, on a topic of their own. A topic nobody holds costs a map lookup.
+**`borgo.PushEach(topics, event, data)`** tells many topics one thing, encoding it once - "something was said" to each member of a room, on a topic of their own. A topic nobody holds costs a map lookup. Its events are typed as those of `Push`: a topic written as a constant in the list is a key of its own, and a list built elsewhere takes the `//borgo:topic` of the shape its topics share.
 
 **`borgo.SubscriberCount(topic)`** is `__count` for the server to read, when the work behind an event is worth skipping if nobody is there. It is the count of this process: behind several instances, zero does not mean that nobody is listening.
 

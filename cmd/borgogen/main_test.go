@@ -386,6 +386,7 @@ func TestGenerateErrors(t *testing.T) {
 		// //borgo:topic: a typing that silently did not happen is the drift
 		// the directive exists to end, so every mistake stops the run
 		{"topic directive on a literal push", "topicliteral", "the literal is the shape"},
+		{"topic directive on a PushEach of literals", "pusheachliteral", "on a borgo.PushEach whose topic is the literal"},
 		{"topic directive on no push", "topicorphan", "not on a borgo.Push call with a computed topic"},
 		{"topic pattern with a slash", "topicslash", "separates the topic from the event"},
 		{"topic pattern with a stray brace", "topicbrace", "not a {name} placeholder"},
@@ -1499,6 +1500,29 @@ func TestTopicDirectiveTypesAComputedTopic(t *testing.T) {
 	if out != "" {
 		t.Errorf("a well-formed directive has nothing to warn about, got:\n%s", out)
 	}
+}
+
+// PushEach is Push on many topics, and its events are typed as Push's are
+func TestPushEachIsTypedLikePush(t *testing.T) {
+	var types string
+	out := captureStderr(t, func() { types = generateFresh(t, "pusheach") })
+	wants(t, types,
+		`"lobby/said": Said;`,
+		`"hall/said": Said | string;`,
+		"[k: `user:${string}/said`]: Said;",
+		`"staff/seen": number;`,
+		"[k: `team:${string}/seen`]: number;",
+		`"kept/half": boolean;`,
+	)
+	for _, no := range []string{"dropped", "nowhere"} {
+		if strings.Contains(types, no) {
+			t.Errorf("a computed push is typed:\n%s", types)
+		}
+	}
+	if out != "" {
+		t.Errorf("nothing to warn about, got:\n%s", out)
+	}
+	typechecks(t, types)
 }
 
 // a form read with borgo.BindMultipart is the route's request type, its

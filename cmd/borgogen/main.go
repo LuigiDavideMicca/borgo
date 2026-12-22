@@ -1162,7 +1162,7 @@ func constString(pkg *packages.Package, expr ast.Expr) (string, bool) {
 	return constant.StringVal(tv.Value), true
 }
 
-// collectPushes gathers every borgo.Push call into a "topic/event" -> payload
+// collectPushes gathers every borgo.Push and borgo.PushEach call into a "topic/event" -> payload
 // type map; payloads pushed under the same key union like response types do.
 // Only calls with constant topic and event strings can be recorded: a computed
 // name is not a mistake, it is how you publish something decided at runtime, so
@@ -1187,11 +1187,11 @@ func collectPushes(pkgs []*packages.Package, gen *tsGen) ([]string, map[string]s
 					return true
 				}
 				name, sel := borgoFunc(pkg.TypesInfo, call)
-				if name != "Push" || len(call.Args) != 3 {
+				if (name != "Push" && name != "PushEach") || len(call.Args) != 3 {
 					return true
 				}
 				pos := pkg.Fset.Position(call.Pos())
-				topic, topicOK := constString(pkg, call.Args[0])
+				topics, computed := pushTopics(pkg, name, call.Args[0])
 				event, eventOK := constString(pkg, call.Args[1])
 				// a //borgo:topic directive names the shape of a computed
 				// topic, so the generator can key the map by it and keep
@@ -1207,50 +1207,54 @@ func collectPushes(pkgs []*packages.Package, gen *tsGen) ([]string, map[string]s
 						d = directives[pos.Line-1]
 					}
 					if d.claimed.IsValid() {
-						fail("%s: //borgo:topic %q already names the borgo.Push at %s; a directive names one call, so give this one its own", d.pos, d.pattern, d.claimed)
+						fail("%s: //borgo:topic %q already names the borgo.%s at %s; a directive names one call, so give this one its own", d.pos, d.pattern, d.call, d.claimed)
 					}
-					d.claimed = pos
-					if topicOK {
-						fail("%s: //borgo:topic %q on a borgo.Push whose topic is the literal %q: the literal is the shape, drop the directive", d.pos, d.pattern, topic)
+					d.claimed, d.call = pos, name
+					if !computed {
+						fail("%s: //borgo:topic %q on a borgo.%s whose topic is the literal %q: the literal is the shape, drop the directive", d.pos, d.pattern, name, strings.Join(topics, ", "))
 					}
 					if !eventOK {
-						fail("%s: //borgo:topic %q on a borgo.Push whose event name is computed: the event must be a literal for the payload to be typed", d.pos, d.pattern)
+						fail("%s: //borgo:topic %q on a borgo.%s whose event name is computed: the event must be a literal for the payload to be typed", d.pos, d.pattern, name)
 					}
-					topic, topicOK = d.pattern, true
+					topic := d.pattern
 					if d.template {
 						topic = d.key
 						patterns[topic+"/"+event] = true
 						rawPatterns[topic+"/"+event] = d.pattern
 					}
+					topics = append(topics, topic)
 				}
 				// a computed topic or event is the documented way to publish
 				// something that cannot be typed: the push still happens, the
 				// event stays out of the map, and the browser keeps the untyped
 				// callback. Nothing to report - it is a choice, not a mistake
-				if !topicOK || !eventOK {
-					return true
-				}
-				if strings.Contains(topic, "/") {
-					// it compiles and it delivers, but "topic/event" keys make the
-					// split ambiguous, so the browser would subscribe to the part
-					// before the slash. Say so rather than drop it silently
-					warn(`%s: borgo.Push topic %q contains "/", so its events stay untyped - WsEvents keys are "topic/event"`, pos, topic)
+				if !eventOK {
 					return true
 				}
 				inst, ok := pkg.TypesInfo.Instances[sel]
-				if !ok || inst.TypeArgs.Len() != 1 {
-					return true
+				typed := ok && inst.TypeArgs.Len() == 1
+				for _, topic := range topics {
+					if strings.Contains(topic, "/") {
+						// it compiles and it delivers, but "topic/event" keys make the
+						// split ambiguous, so the browser would subscribe to the part
+						// before the slash. Say so rather than drop it silently
+						warn(`%s: borgo.%s topic %q contains "/", so its events stay untyped - WsEvents keys are "topic/event"`, pos, name, topic)
+						continue
+					}
+					if !typed {
+						continue
+					}
+					key := topic + "/" + event
+					if unions[key] == nil {
+						unions[key] = &union{}
+						keys = append(keys, key)
+						firstPos[key] = pos
+					}
+					// borgo.Push marshals the payload as a map value of type any:
+					// unaddressable twice over, so a pointer-receiver marshaler
+					// on the payload itself never runs
+					unions[key].add(gen.tsType(inst.TypeArgs.At(0), site{}))
 				}
-				key := topic + "/" + event
-				if unions[key] == nil {
-					unions[key] = &union{}
-					keys = append(keys, key)
-					firstPos[key] = pos
-				}
-				// borgo.Push marshals the payload as a map value of type any:
-				// unaddressable twice over, so a pointer-receiver marshaler
-				// on the payload itself never runs
-				unions[key].add(gen.tsType(inst.TypeArgs.At(0), site{}))
 				return true
 			})
 			for _, d := range directives {
@@ -1269,6 +1273,30 @@ func collectPushes(pkgs []*packages.Package, gen *tsGen) ([]string, map[string]s
 	}
 	refuseTopicCollisions(keys, unions, patterns, rawPatterns, firstPos)
 	return keys, entries, patterns
+}
+
+// pushTopics is the constant topics of a Push, or of a PushEach whose list is
+// written in the call, and whether any topic of it is computed
+func pushTopics(pkg *packages.Package, name string, arg ast.Expr) (topics []string, computed bool) {
+	elems := []ast.Expr{arg}
+	if name == "PushEach" {
+		list, ok := ast.Unparen(arg).(*ast.CompositeLit)
+		if !ok {
+			return nil, true
+		}
+		elems = list.Elts
+	}
+	for _, e := range elems {
+		if kv, ok := e.(*ast.KeyValueExpr); ok {
+			e = kv.Value
+		}
+		if topic, ok := constString(pkg, e); ok {
+			topics = append(topics, topic)
+		} else {
+			computed = true
+		}
+	}
+	return topics, computed
 }
 
 // refuseTopicCollisions fails the run when a pattern key admits a literal key
@@ -1336,6 +1364,7 @@ type topicDirective struct {
 	template bool
 	pos      token.Position
 	claimed  token.Position
+	call     string // Push or PushEach
 }
 
 // topicDirectives finds every //borgo:topic comment of a file, keyed by the
