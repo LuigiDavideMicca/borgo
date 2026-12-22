@@ -341,8 +341,18 @@ async function follow(url: string, fetcher: NonNullable<CheckOptions["fetcher"]>
       await res.body?.cancel().catch(() => {});
       chain.push(at);
       const next = site.local(location, at);
-      // a redirect off the site: where it leads is another site's to answer
-      if (!next) return { status: res.status, chain, finalUrl: new URL(location, at).href, contentType: "" };
+      if (!next) {
+        let off: string;
+        try {
+          off = new URL(location, at).href;
+        } catch {
+          return { status: 0, chain, finalUrl: at, contentType: "", error: `it redirects to ${JSON.stringify(location.slice(0, 200))}, which is no address` };
+        }
+        // a redirect off the site: where it leads is another site's to answer
+        return { status: res.status, chain, finalUrl: off, contentType: "" };
+      }
+      // or to what is in front of the app
+      if (site.ignored(next)) return { status: res.status, chain, finalUrl: next, contentType: "" };
       at = next;
       continue;
     }
@@ -361,18 +371,28 @@ async function follow(url: string, fetcher: NonNullable<CheckOptions["fetcher"]>
 }
 
 // the sitemap's addresses, an index's parts followed. None is no finding by
-// itself: a site may have no sitemap
+// itself: a site may have no sitemap. One that fails, or breaks off, is
 async function sitemapUrls(site: Site, fetcher: NonNullable<CheckOptions["fetcher"]>, findings: Finding[]): Promise<string[]> {
-  const read = async (url: string): Promise<string | null> => {
+  const failed = (url: string, detail: string) => {
+    findings.push({ severity: "error", kind: "sitemap", url: shown(url, site), detail });
+    return null;
+  };
+  // the text, null for one that answers no 200, and false for one already reported
+  const read = async (url: string): Promise<string | null | false> => {
     const res = await fetcher(url, { redirect: "manual", signal: AbortSignal.timeout(TIMEOUT_MS) }).catch(() => null);
     if (!res || res.status !== 200) {
       await res?.body?.cancel().catch(() => {});
-      return null;
+      return res && res.status >= 500 ? (failed(url, `the sitemap answers ${res.status}`), false) : null;
     }
-    return new TextDecoder().decode(await readLimited(res, SITEMAP_BYTES, url));
+    try {
+      return new TextDecoder().decode(await readLimited(res, SITEMAP_BYTES, url));
+    } catch (error) {
+      failed(url, `the sitemap could not be read: ${(error as Error).message}`);
+      return false;
+    }
   };
   const root = await read(`${site.target}/sitemap.xml`);
-  if (root === null) return [];
+  if (!root) return [];
   const locs = (xml: string, tag: string) => blocks(xml, tag).flatMap((b) => blocks(b, "loc").slice(0, 1).map(unescapeXml));
   // the origin the sitemap writes is the site's own: the first address's,
   // and no other's - taking every one made "an address of another site" a
@@ -386,6 +406,7 @@ async function sitemapUrls(site: Site, fetcher: NonNullable<CheckOptions["fetche
   for (const part of locs(root, "sitemap").slice(0, 1000)) {
     const local = site.local(part, site.target);
     const text = local ? await read(local) : null;
+    if (text === false) continue;
     if (text === null) findings.push({ severity: "error", kind: "sitemap", url: part, detail: "a part of the sitemap index does not answer 200" });
     else texts.push(text);
   }
