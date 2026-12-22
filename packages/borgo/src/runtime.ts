@@ -78,11 +78,14 @@ function showOverlay(title: string, detail: string) {
     "background:#1a140f;border:1px solid #3d2f24;border-radius:8px;padding:1rem;" +
     "white-space:pre-wrap;line-height:1.5;max-width:56rem;margin:0 auto";
   const header = document.createElement("div");
+  header.style.cssText = "max-width:56rem;margin:0 auto 1rem";
   header.innerHTML =
-    '<div style="max-width:56rem;margin:0 auto 1rem">' +
     '<div style="color:#d9825f;font-weight:bold">⌂ borgo</div>' +
     `<h1 style="font-size:1.2rem;color:#e8a07e;margin:.5rem 0">${title}</h1>` +
-    '<button style="position:absolute;top:1rem;right:1.5rem;background:none;border:1px solid #3d2f24;color:#b5a08f;border-radius:6px;padding:.3rem .8rem;cursor:pointer" onclick="this.closest(\'#borgo-overlay\').remove()">dismiss</button></div>';
+    '<button style="position:absolute;top:1rem;right:1.5rem;background:none;border:1px solid #3d2f24;color:#b5a08f;border-radius:6px;padding:.3rem .8rem;cursor:pointer">dismiss</button>';
+  // a listener, not an onclick in the markup: the default policy runs no
+  // inline script, and a notice nobody can close covers what they had typed
+  header.querySelector("button")!.addEventListener("click", () => el.remove());
   el.append(header, pre);
   document.body.appendChild(el);
 }
