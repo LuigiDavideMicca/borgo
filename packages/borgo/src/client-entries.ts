@@ -417,9 +417,10 @@ export type ClientBuildOptions = {
 // server module added tomorrow is refused without being named here; a test
 // holds it to what those entry points actually reach
 export const BROWSER_MODULES = new Set([
-  "api", "asset-origin", "card", "client-config", "content", "csp", "csrf-mask", "env", "feeds", "fonts", "forms", "go-call", "href", "i18n", "images",
-  "images-config", "index", "internal", "isr", "llms", "messages", "page-middleware", "redirects", "refresh-runtime",
-  "robots", "router", "runtime", "sitemap", "sites", "theme", "view-transition",
+  "api", "asset-origin", "card", "client-config", "client-overlay", "content", "csp", "csrf-mask", "dev-client", "env", "feeds",
+  "fonts", "forms", "fragment", "go-call", "href", "i18n", "images", "images-config", "index", "internal", "islands-runtime",
+  "isr", "llms", "localize-head", "messages", "mount", "page-middleware", "page-state", "redirects", "refresh-runtime", "robots",
+  "router", "runtime", "sitemap", "sites", "theme", "translator", "view-transition",
 ]);
 
 const realPath = (path: string) => {
