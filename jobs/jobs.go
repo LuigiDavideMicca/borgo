@@ -537,13 +537,31 @@ func safely(ctx context.Context, run func(context.Context, Job) error, j Job) (e
 	return run(ctx, j)
 }
 
+// how long after a write that failed it is tried again: a database that
+// restarts is back in seconds
+var writeAgain = []time.Duration{250 * time.Millisecond, 3 * time.Second}
+
 // the end of a run is written even once the shutdown has begun: on a
-// context of its own, short
+// context of its own, short. A write that fails is tried again, or a job that
+// is done would be held until its time runs out, and run again: each of these
+// names the claim, so one that was written after all changes nothing twice
 func (q *Queue) write(query string, args ...any) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if _, err := q.db.ExecContext(ctx, query, args...); err != nil {
-		q.Logf("borgo jobs: %v", err)
+	for try := 0; ; try++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_, err := q.db.ExecContext(ctx, query, args...)
+		cancel()
+		if err == nil {
+			return
+		}
+		// not past the grace of a shutdown
+		if try >= len(writeAgain) || q.runs.Err() != nil {
+			q.Logf("borgo jobs: %v", err)
+			return
+		}
+		select {
+		case <-time.After(writeAgain[try]):
+		case <-q.runs.Done():
+		}
 	}
 }
 
