@@ -33,6 +33,10 @@
         },
         {
           "type": "generic",
+          "path": "saml/go.mod"
+        },
+        {
+          "type": "generic",
           "path": "examples/tasks/go.mod"
         }
       ]
