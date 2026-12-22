@@ -174,6 +174,10 @@ type runtimeImages struct {
 
 type imageMaking struct {
 	done chan struct{}
+	// what was made, for those who waited: the cache may not have kept it - a
+	// disk that is full, a picture larger than the whole of it
+	body []byte
+	ext  string
 	err  error
 }
 
@@ -629,12 +633,10 @@ func (ri *runtimeImages) cached(ctx context.Context, key, tag string, req imageR
 		if m.err != nil {
 			return nil, "", false, m.err
 		}
-		if body, ext, ok := ri.cache.get(tag, key); ok {
-			return body, ext, true, nil
-		}
-		return nil, "", false, errors.New("made, and not kept")
+		return m.body, m.ext, true, nil
 	}
-	m := &imageMaking{done: make(chan struct{})}
+	// a making that panics says so to whoever waits for it
+	m := &imageMaking{done: make(chan struct{}), err: errors.New("the making did not finish")}
 	ri.making[key] = m
 	ri.makingMu.Unlock()
 	defer func() {
@@ -649,7 +651,7 @@ func (ri *runtimeImages) cached(ctx context.Context, key, tag string, req imageR
 	making, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 	defer cancel()
 	body, ext, err := ri.make(making, req, src)
-	m.err = err
+	m.body, m.ext, m.err = body, ext, err
 	if err != nil {
 		return nil, "", false, err
 	}
