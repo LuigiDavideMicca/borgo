@@ -407,7 +407,7 @@ export async function serve({
   // content.ts's entries, read from what the build wrote when a loader first asks
   installContent();
   const manifest = pathToFileURL(join(process.cwd(), ".borgo/routes.gen.tsx")).href;
-  const { routes, notFound, serverError, pageMiddleware, i18n, redirects, hosts, trailingSlash, sitemap, robots, feeds, llms, theme: themeSettings, imagesRuntime, sites } = (await import(manifest)) as {
+  const { routes, notFound, serverError, pageMiddleware, i18n, redirects, hosts, trailingSlash, sitemap, robots, feeds, llms, theme: themeSettings, pwaHead, imagesRuntime, sites } = (await import(manifest)) as {
     routes: Route[];
     notFound: Route | null;
     serverError: Route | null;
@@ -427,6 +427,8 @@ export async function serve({
     llms?: Llms;
     // theme.ts, checked at build: its settings, as data
     theme?: ThemeSettings;
+    // pwa.ts's tags for every document, written by the build
+    pwaHead?: string;
     // images.ts's runtime widths and formats, for an <Image> of a picture known at run time
     imagesRuntime?: unknown;
     // sites.ts: the sites this process serves, each under its own origin
@@ -566,12 +568,12 @@ export async function serve({
   // one shell per site: its feeds and its analytics script in the head, which
   // the shell's own scripts' nonce reaches like every other
   const shellOf = (entry: SiteEntry | null) => {
-    const withFonts = withFontHead(source, fontHead + feedHeadBy.get(entry?.id ?? "")!.shell + analyticsTag(entry?.analytics, escapeHtml));
+    const withFonts = withFontHead(source, fontHead + (pwaHead ?? "") + feedHeadBy.get(entry?.id ?? "")!.shell + analyticsTag(entry?.analytics, escapeHtml));
     return { withFonts, shell: prepareShell(withFonts ?? source, dev, assetNames, switches.assetOrigin) };
   };
   const first = shellOf(siteEntries[0] ?? null);
   if (first.withFonts === null) {
-    console.error(`  ${c.yellow("!")} index.html has no </head>, so the fonts of fonts.ts, the feeds of feeds.ts and the analytics of sites.ts are linked from no page ${c.dim(`${g.dot} add <head>...</head> to it`)}`);
+    console.error(`  ${c.yellow("!")} index.html has no </head>, so the fonts of fonts.ts, the tags of pwa.ts, the feeds of feeds.ts and the analytics of sites.ts are linked from no page ${c.dim(`${g.dot} add <head>...</head> to it`)}`);
   }
   const shell = first.shell;
   const shellsBy = new Map(siteEntries.map((entry, n) => [entry?.id ?? "", n === 0 ? shell : shellOf(entry).shell]));

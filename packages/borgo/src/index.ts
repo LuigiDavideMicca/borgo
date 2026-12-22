@@ -72,6 +72,9 @@ export { defineCard } from "./card";
 export { defineClient } from "./client-config";
 export type { ClientConfig, ClientPlugin } from "./client-config";
 export { defineTheme } from "./theme";
+export { definePwa, openLink } from "./pwa-app";
+export type { InstallWay, PwaConfig } from "./pwa-app";
+import { INSTALL_EVENT, installApp, installWay, pwaState, type InstallWay } from "./pwa-app";
 export { DEFAULT_FORM_MESSAGES, defineForm, field } from "./forms";
 export type { Field, FileOptions, Form, FormFailure, FormMessages, FormResult, FormSchema, FormValues, ListOptions, NumberOptions, TextOptions, ChoiceOptions } from "./forms";
 export type { ActionPendingState as ActionPending } from "./internal";
@@ -670,6 +673,51 @@ export function registerServiceWorker(path = "/sw.js") {
   const register = () => void navigator.serviceWorker.register(path).catch(() => {});
   if (document.readyState === "complete") register();
   else addEventListener("load", register);
+}
+
+// In an app with pwa.ts: a link, a shortcut or a share that comes to the
+// window already open goes to its page through navigate(), so that nothing the
+// page holds is lost to a reload. Without it the browser loads the page whole.
+// Called once, in the root layout. `to` may send a launch elsewhere: the
+// address to go to instead, null to stay, undefined for the launch's own.
+//
+//   useLaunch();
+export function useLaunch(to?: (url: URL) => string | URL | null | undefined): void {
+  const react = csrfRuntime()?.react;
+  if (!react?.useSyncExternalStore) throw new Error("useLaunch() needs the react the app registers - run borgo build or borgo dev again");
+  react.useSyncExternalStore(
+    () => {
+      const state = pwaState();
+      if (!state) return () => {};
+      const go = (url: URL) => {
+        const dest = to?.(url);
+        if (dest !== null) void navigate(dest ?? url);
+      };
+      state.go = go;
+      return () => {
+        if (state.go === go) state.go = null;
+      };
+    },
+    () => 0,
+    () => 0,
+  );
+}
+
+const subscribeToInstall = (listener: () => void) => {
+  window.addEventListener(INSTALL_EVENT, listener);
+  return () => window.removeEventListener(INSTALL_EVENT, listener);
+};
+
+// How this browser installs the app, and the install itself where it offered
+// one: install() asks, and says whether it was accepted; call it from a click.
+// "none" on the server and until the page hydrates.
+//
+//   const { way, install } = useInstall();
+//   {way === "prompt" && <button onClick={install}>Install</button>}
+export function useInstall(): { way: InstallWay; install: () => Promise<boolean> } {
+  const react = csrfRuntime()?.react;
+  if (!react?.useSyncExternalStore) throw new Error("useInstall() needs the react the app registers - run borgo build or borgo dev again");
+  return { way: react.useSyncExternalStore(subscribeToInstall, installWay, () => "none" as const), install: installApp };
 }
 
 // Told of what fails in the browser: a page that threw while rendering -

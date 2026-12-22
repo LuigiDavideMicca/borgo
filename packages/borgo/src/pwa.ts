@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { banner, c, g } from "./colors";
 import { projectContext } from "./deploy";
@@ -102,23 +102,48 @@ export function restampServiceWorker(source: string, stamp: string): string | nu
   return source.replace(SW_STAMP_LINE, `const BUILD = ${JSON.stringify(stamp)};`);
 }
 
-// a missing or hand-written worker is not a build failure
-export function stampWorkerFile(stamp: string, dir = "."): boolean {
-  const path = join(dir, "public", "sw.js");
-  let source: string;
-  try {
-    source = readFileSync(path, "utf8");
-  } catch {
+// What the build writes that is served from the root of the site and is not
+// the app's to keep: the stamped worker, and the manifest of an app with
+// pwa.ts. The front looks here before public/ (static.go), an export lays it
+// over public/, and .borgo is in every image already: the render reads it.
+export const BUILT_PUBLIC = join(".borgo", "public");
+
+// one file of it, written when its bytes change and removed for null
+export function writeBuiltPublic(name: string, contents: string | null, dir = "."): boolean {
+  const path = join(dir, BUILT_PUBLIC, name);
+  if (contents === null) {
+    rmSync(path, { force: true });
     return false;
   }
-  const next = restampServiceWorker(source, stamp);
-  if (next === null || next === source) return false;
   try {
-    writeFileSync(path, next);
-  } catch {
-    return false;
-  }
+    if (readFileSync(path, "utf8") === contents) return false;
+  } catch {}
+  mkdirSync(join(dir, BUILT_PUBLIC), { recursive: true });
+  writeFileSync(path, contents);
   return true;
+}
+
+// The stamped copy of public/sw.js, in the build output: the file in public/
+// is the app's, tracked, and never written. A worker that is missing, or has
+// no line to stamp, is not a build failure: it is served as it is. null is
+// dev, which serves the file being edited
+export function stampWorkerFile(stamp: string | null, dir = "."): boolean {
+  let source: string | null = null;
+  try {
+    if (stamp !== null) source = readFileSync(join(dir, "public", "sw.js"), "utf8");
+  } catch {}
+  return writeBuiltPublic("sw.js", source === null ? null : restampServiceWorker(source, stamp!), dir);
+}
+
+// `borgo start` on a build already made: a worker edited since is served as
+// edited, as every file of public/ is. A disk that cannot be written keeps
+// the copy the build made
+export function restampBuiltWorker(dir = "."): void {
+  const stamp = builtStamp(dir);
+  if (stamp === SW_UNSTAMPED) return;
+  try {
+    stampWorkerFile(stamp, dir);
+  } catch {}
 }
 
 // a worker written after a build starts from that build's stamp, installable now
@@ -131,6 +156,39 @@ function builtStamp(dir: string): string {
   }
 }
 
+// The pwa.ts of a new app: the icons are the ones public/ has, since the build
+// refuses one it does not find
+export function pwaConfigFile(name: string, has: (file: string) => boolean): string {
+  const icons = ["/icon-192.png", "/icon-512.png", "/logo.svg"].filter(has);
+  const maskable = has("/icon-maskable-512.png");
+  return `import { definePwa } from "borgo-framework";
+
+// The app installed, on a desk and on a phone. Every option:
+// https://github.com/LuigiDavideMicca/borgo/blob/main/docs/pwa.md
+export const pwa = definePwa({
+  name: ${JSON.stringify(name)},
+  shortName: ${JSON.stringify(name.length > 12 ? name.slice(0, 12) : name)},
+  // files of public/: a PNG of 192 px and one of 512 are what Chrome asks for
+  icons: ${JSON.stringify(icons.length ? icons : ["/icon-192.png", "/icon-512.png"])},
+  // a picture of 512 px that fills its square, with what matters inside the
+  // middle 80%: an Android phone cuts it to its own shape, and an iPhone's icon
+  // is made from it
+  ${maskable ? "" : "// "}maskable: "/icon-maskable-512.png",
+  themeColor: { light: "#c06b45", dark: "#2b211c" },
+  background: "#f7f0e3",
+  // the menu of the icon: shortcuts: [{ name: "New note", url: "/notes/new" }],
+  desk: {
+    // the page up to the top of the window: it needs a bar of the app's own to drag
+    // titleBar: true,
+  },
+  phone: {
+    // an iPhone's first screen, made for each size with sharp (bun add -d sharp)
+    // splash: "/logo.svg",
+  },
+});
+`;
+}
+
 export function pwaInit(force = false, dir = "."): number {
   console.log(`\n  ${banner("pwa")}\n`);
   const ctx = projectContext(dir);
@@ -139,29 +197,46 @@ export function pwaInit(force = false, dir = "."): number {
     mkdirSync(publicDir, { recursive: true });
   } catch {}
 
+  // an app with a manifest of its own keeps it: pwa.ts beside it would be refused by the build
+  const byHand = existsSync(join(publicDir, "manifest.webmanifest")) && !existsSync(join(dir, "pwa.ts"));
   const files: Array<[string, string]> = [
-    ["manifest.webmanifest", manifest(ctx.name)],
-    ["sw.js", serviceWorker(builtStamp(dir))],
+    byHand
+      ? ["public/manifest.webmanifest", manifest(ctx.name)]
+      : ["pwa.ts", pwaConfigFile(ctx.name, (file) => existsSync(join(publicDir, file)))],
+    ["public/sw.js", serviceWorker(builtStamp(dir))],
   ];
 
-  const existing = files.filter(([f]) => existsSync(join(publicDir, f))).map(([f]) => f);
+  const existing = files.filter(([f]) => existsSync(join(dir, f))).map(([f]) => f);
   if (existing.length && !force) {
     console.log(
-      `  ${c.red(g.err)} public/${existing.join(", public/")} already exists ${c.dim(`${g.dot} rerun with --force to overwrite`)}\n`,
+      `  ${c.red(g.err)} ${existing.join(", ")} already exists ${c.dim(`${g.dot} rerun with --force to overwrite`)}\n`,
     );
     return 1;
   }
 
   for (const [file, contents] of files) {
     try {
-      writeFileSync(join(publicDir, file), contents);
+      writeFileSync(join(dir, file), contents);
     } catch (error) {
       console.log(
-        `  ${c.red(g.err)} cannot write public/${file}: ${error instanceof Error ? error.message : error}\n`,
+        `  ${c.red(g.err)} cannot write ${file}: ${error instanceof Error ? error.message : error}\n`,
       );
       return 1;
     }
-    console.log(`  ${c.sage(g.ok)} public/${file}`);
+    console.log(`  ${c.sage(g.ok)} ${file}`);
+  }
+
+  if (!byHand) {
+    console.log(`
+  ${c.bold("one edit left")}, in a page or layout that hydrates:
+     ${c.terracotta('import { registerServiceWorker, useLaunch } from "borgo-framework";')}
+     ${c.terracotta("useLaunch();")}
+     ${c.terracotta("useEffect(() => registerServiceWorker(), []);")}
+
+  ${c.dim(`the manifest and its link are written by the build ${g.dot} icons: add public/icon-192.png, icon-512.png and icon-maskable-512.png, and name them in pwa.ts`)}
+  ${c.terracotta(g.arrow)} docs: https://github.com/LuigiDavideMicca/borgo/blob/main/docs/pwa.md
+`);
+    return 0;
   }
 
   console.log(`

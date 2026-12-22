@@ -227,6 +227,9 @@ switch (command) {
       const rebuildStarted = performance.now();
       await build();
       console.log(`  ${c.sage(g.ok)} built in ${c.bold(fmtMs(performance.now() - rebuildStarted))}`);
+    } else {
+      const { restampBuiltWorker } = await import("./pwa");
+      restampBuiltWorker();
     }
 
     {

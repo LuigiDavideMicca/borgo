@@ -6,6 +6,7 @@ import { makeApiClient } from "./api";
 import { buildAssets, readBuildImages, readI18n, reportBuildFailure } from "./build";
 import { registerImageImports } from "./images-build";
 import { installContent } from "./content-runtime";
+import { BUILT_PUBLIC } from "./pwa";
 import { banner, c, fmtMs, g } from "./colors";
 import { inHiddenDirectory, isHiddenAsset } from "./compress";
 import { CSRF_FIELD } from "./index";
@@ -816,6 +817,8 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
       ({ assets, precompressed } = countAssets("public"));
       if (!failures) copyPublic("public", stageDir);
     }
+    // over public/, as the front looks: the stamped worker, and pwa.ts's manifest
+    if (!failures && existsSync(BUILT_PUBLIC)) copyPublic(BUILT_PUBLIC, stageDir);
 
     if (!failures && redirects?.length) {
       writeStaticRedirects(stageDir, redirects);

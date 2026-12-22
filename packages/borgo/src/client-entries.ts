@@ -419,8 +419,8 @@ export type ClientBuildOptions = {
 export const BROWSER_MODULES = new Set([
   "api", "asset-origin", "card", "client-config", "client-overlay", "content", "csp", "csrf-mask", "dev-client", "env", "feeds",
   "fonts", "forms", "fragment", "go-call", "href", "i18n", "images", "images-config", "index", "internal", "islands-runtime",
-  "isr", "llms", "localize-head", "messages", "mount", "page-middleware", "page-state", "redirects", "refresh-runtime", "robots",
-  "router", "runtime", "sitemap", "sites", "theme", "translator", "view-transition",
+  "isr", "llms", "localize-head", "messages", "mount", "page-middleware", "page-state", "pwa-app", "redirects", "refresh-runtime",
+  "robots", "router", "runtime", "sitemap", "sites", "theme", "translator", "view-transition",
 ]);
 
 const realPath = (path: string) => {
