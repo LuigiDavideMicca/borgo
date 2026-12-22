@@ -153,7 +153,7 @@ export function manifestOf(pwa: PwaConfig, sizeOf: (path: string) => Icon): stri
               })),
             }
           : {}),
-        ...(pwa.share ? { share_target: { action: pwa.share, method: "GET", params: { title: "title", text: "text", url: "url" } } } : {}),
+        ...(pwa.share ? { share_target: { action: pwa.share, method: "GET", enctype: "application/x-www-form-urlencoded", params: { title: "title", text: "text", url: "url" } } } : {}),
         ...(protocols.length ? { protocol_handlers: protocols.map(([protocol, url]) => ({ protocol, url: `${url}${url.includes("?") ? "&" : "?"}link=%s` })) } : {}),
         ...pwa.manifest,
       },

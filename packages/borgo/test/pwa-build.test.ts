@@ -59,7 +59,7 @@ describe("the manifest of pwa.ts", () => {
         { src: "/icon-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
       ],
       shortcuts: [{ name: "New note", url: "/notes/new?from=icon", icons: [{ src: "/icon-96.png", sizes: "96x96", type: "image/png" }] }],
-      share_target: { action: "/share", method: "GET", params: { title: "title", text: "text", url: "url" } },
+      share_target: { action: "/share", method: "GET", enctype: "application/x-www-form-urlencoded", params: { title: "title", text: "text", url: "url" } },
       protocol_handlers: [{ protocol: "web+notes", url: "/open?link=%s" }],
       screenshots: [],
     });

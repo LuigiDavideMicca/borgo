@@ -1,0 +1,16 @@
+body {
+  margin: 0;
+}
+
+.titlebar {
+  position: fixed;
+  top: 0;
+  left: var(--titlebar-left);
+  width: var(--titlebar-width);
+  height: var(--titlebar);
+  app-region: drag;
+}
+
+header {
+  padding: calc(var(--titlebar) + var(--safe-top)) var(--safe-right) 0 var(--safe-left);
+}
