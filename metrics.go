@@ -182,7 +182,9 @@ type statusWriter struct {
 }
 
 func (s *statusWriter) commit(code int) {
-	if s.status == 0 {
+	// not an interim answer, which the real one follows - 103 and then 200 -
+	// but for 101, after which there is none
+	if s.status == 0 && (code >= 200 || code == http.StatusSwitchingProtocols) {
 		s.status = code
 	}
 	// on the headers the response goes out with: after every layer inside
@@ -268,26 +270,37 @@ func observeRequests(m *metrics, dev bool, watch observation, next http.Handler)
 		sw := &statusWriter{ResponseWriter: w, timing: timing}
 		inFlight.Add(1)
 		defer inFlight.Add(-1)
+		// deferred: a response cut short - a client gone half way through one
+		// the front was passing on - ends in a panic of http.ErrAbortHandler,
+		// and is a request that was served all the same
+		defer func() {
+			finishRequest(m, dev, watch, r, sw, label, trace, started)
+		}()
 		next.ServeHTTP(sw, r)
-		status := sw.status
-		if status == 0 {
-			// a handler that returned without writing: net/http sends 200
-			status = http.StatusOK
-		}
-		elapsed := time.Since(started)
-		if dev && !strings.HasPrefix(r.URL.Path, "/assets/") && r.URL.Path != "/favicon.ico" {
-			log.Printf("%-4s %-24s %d %s", r.Method, r.URL.Path, status, elapsed.Round(100*time.Microsecond))
-		}
-		if m != nil && label.pattern != "" {
-			m.observe(label.pattern, status, elapsed.Seconds())
-		}
-		if watch.accessLog {
-			accessRecord(r, label, watch.names, status, sw.bytes, elapsed, watch.country.enabled())
-		}
-		if trace.sampled && activeExporter() != nil {
-			recordSpan(trace, serverSpan(r, trace, label.pattern, label.loggedKind(), loggedPath(r.URL.Path, label, watch.names), status, started, started.Add(elapsed), sw.Header().Get(cacheStateHeader)))
-		}
 	})
+}
+
+// finishRequest writes down a request that ended: the dev line, the counters,
+// the access log and the span
+func finishRequest(m *metrics, dev bool, watch observation, r *http.Request, sw *statusWriter, label *routeLabel, trace *traceContext, started time.Time) {
+	status := sw.status
+	if status == 0 {
+		// a handler that returned without writing: net/http sends 200
+		status = http.StatusOK
+	}
+	elapsed := time.Since(started)
+	if dev && !strings.HasPrefix(r.URL.Path, "/assets/") && r.URL.Path != "/favicon.ico" {
+		log.Printf("%-4s %-24s %d %s", r.Method, r.URL.Path, status, elapsed.Round(100*time.Microsecond))
+	}
+	if m != nil && label.pattern != "" {
+		m.observe(label.pattern, status, elapsed.Seconds())
+	}
+	if watch.accessLog {
+		accessRecord(r, label, watch.names, status, sw.bytes, elapsed, watch.country.enabled())
+	}
+	if trace.sampled && activeExporter() != nil {
+		recordSpan(trace, serverSpan(r, trace, label.pattern, label.loggedKind(), loggedPath(r.URL.Path, label, watch.names), status, started, started.Add(elapsed), sw.Header().Get(cacheStateHeader)))
+	}
 }
 
 // serverSpan is the span of a request this process answered: named by its
