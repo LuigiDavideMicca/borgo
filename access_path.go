@@ -3,6 +3,7 @@ package borgo
 import (
 	"path"
 	"strings"
+	"sync"
 )
 
 // What the access log writes for an address. /invite/<token> carries the
@@ -138,6 +139,28 @@ func pageNamed(pattern string) string {
 	return strings.Join(segments, "/")
 }
 
+// what each pattern a request was served by is written as: the app's routes,
+// which are few and do not change
+var patternNames sync.Map // string -> string
+
+// patternNamed writes the pattern a request was labelled with, an api's or a
+// page's; "" when it names no address of its own
+func patternNamed(pattern string) string {
+	if known, ok := patternNames.Load(pattern); ok {
+		return known.(string)
+	}
+	named := ""
+	if strings.Contains(pattern, " ") {
+		if a, ok := compileAPIPattern(pattern); ok {
+			named = a.named()
+		}
+	} else if strings.HasPrefix(pattern, "/") && pattern != "/api/*" {
+		named = pageNamed(pattern)
+	}
+	patternNames.Store(pattern, named)
+	return named
+}
+
 // loggedPath is the path the access log writes: never one of the request's
 // own segments where a route has a parameter.
 func loggedPath(requested string, label *routeLabel, names *pathNames) string {
@@ -154,12 +177,8 @@ func loggedPath(requested string, label *routeLabel, names *pathNames) string {
 		}
 	}
 	if label != nil {
-		if p := label.pattern; strings.Contains(p, " ") {
-			if a, ok := compileAPIPattern(p); ok {
-				return a.named()
-			}
-		} else if strings.HasPrefix(p, "/") && p != "/api/*" {
-			return pageNamed(p)
+		if named := patternNamed(label.pattern); named != "" {
+			return named
 		}
 	}
 	cleaned := path.Clean("/" + requested)
