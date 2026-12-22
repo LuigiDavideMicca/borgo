@@ -443,6 +443,9 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     target.focus({ preventScroll: true });
   }
 
+  const headOf = (module: ClientPageModule, props: Record<string, unknown>): Head =>
+    localizeHead(resolveHead(module, props, headContext(pageLanguage())), pageLanguage());
+
   // index.html's icon and manifest links, taken out of the document while a
   // page's head names its own and put back when one does not
   const shellShown: HTMLLinkElement[] = [];
@@ -716,6 +719,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
 
     let module: ClientPageModule;
     let props: Record<string, unknown>;
+    let head: Head;
     try {
       const cacheKey = to.pathname + to.search;
       const cached = propsCache.get(cacheKey);
@@ -782,6 +786,9 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
         if (!adopted) throw new Error("the page's messages are not held here");
         language = adopted;
       }
+      // here and not as it is shown: a head that throws is a 500 of the
+      // server's, not a page put on screen by halves
+      head = headOf(module, props);
     } catch {
       if (seq !== navSeq) return;
       browserGoes(to.href);
@@ -816,13 +823,13 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     show(
       () => {
         root.render(compose(createElement, matched.route, module, props));
-        applyHead(localizeHead(resolveHead(module, props, headContext(pageLanguage())), pageLanguage()));
+        applyHead(head);
       },
       () => {
         if (keepScroll) {
           // nothing: the browser keeps the current position
         } else if (push) {
-          const target = to.hash && document.getElementById(to.hash.slice(1));
+          const target = fragmentTarget(to.hash);
           target ? target.scrollIntoView() : scrollTo(0, 0);
         } else {
           restoreScroll(key);
@@ -998,22 +1005,27 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
         return;
       }
       const back = dest.pathname === location.pathname && dest.search === location.search;
-      navigate(dest, !back, back);
+      // awaited: the form is on its way until the page it led to is shown.
+      // Back to a fragment of this page, the address and the scroll go to it
+      if (back && dest.hash) await navigate(dest, "replace");
+      else await navigate(dest, !back, back);
       return;
     }
 
     let module: ClientPageModule;
+    let head: Head;
+    const props = { ...asProps(payload.props), actionData: payload.actionData };
     try {
       // the page the action's answer is for, when a rewrite made it another one
       const rendered = named(payload.route);
       if (rendered === null) return location.reload();
       if (rendered) matched.route = rendered;
       module = await matched.route.load();
+      head = headOf(module, props);
     } catch {
       return location.reload();
     }
     if (seq !== navSeq) return;
-    const props = { ...asProps(payload.props), actionData: payload.actionData };
     const samePage = page.pathname === location.pathname && page.search === location.search;
     // the action ran: the page it answers with is loaded whole when client entries are involved
     if (!samePage && loadsEntries(matched.route, module)) {
@@ -1032,10 +1044,12 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     currentModule = module;
     const arrivedAt = renderedUrl;
     renderedUrl = page.pathname + page.search;
+    // a page that had failed is tried again, or left for the one answered with
+    shown++;
     show(
       () => {
         root.render(compose(createElement, matched.route, module, props));
-        applyHead(localizeHead(resolveHead(module, props, headContext(pageLanguage())), pageLanguage()));
+        applyHead(head);
       },
       () => {
         if (!samePage) scrollTo(0, 0);
@@ -1277,8 +1291,10 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
         // before the new module renders against existing fibers
         (globalThis as { $RefreshRuntime$?: { performReactRefresh: () => void } }).$RefreshRuntime$?.performReactRefresh();
         currentModule = module;
+        // the edit may be the repair of a page that threw
+        shown++;
         root.render(compose(createElement, route, module, props));
-        applyHead(localizeHead(resolveHead(module, props, headContext(pageLanguage())), pageLanguage()));
+        applyHead(headOf(module, props));
       } catch {
         // a rapid next edit restarts the server mid-apply and kills these
         // fetches: its welcome message gets a chance to take over first
