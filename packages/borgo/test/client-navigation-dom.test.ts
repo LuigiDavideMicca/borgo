@@ -40,7 +40,7 @@ const routes: ClientRoute[] = [
   route("/crash", { default: () => { if (crash) throw new Error("crashed"); return h("main", { "data-page": "crash" }, "up"); } } as ClientPageModule),
 ];
 
-type Asked = { url: URL; method: string; ahead: boolean; answer: (value?: unknown, init?: ResponseInit) => void };
+type Asked = { url: URL; method: string; ahead: boolean; body?: unknown; signal?: AbortSignal | null; fail: () => void; answer: (value?: unknown, init?: ResponseInit) => void };
 let asked: Asked[] = [];
 // answered at once unless a test holds them
 let hold = false;
@@ -66,9 +66,13 @@ beforeAll(async () => {
     const one: Asked = {
       url,
       method,
+      body: init?.body,
+      signal: init?.signal,
+      fail: () => held.reject(new TypeError("Failed to fetch")),
       ahead: Boolean((init?.headers as Record<string, string> | undefined)?.["X-Borgo-Prefetch"]),
       answer: (value = props(url), more) => held.resolve(Response.json(value, more ?? (method === "POST" ? { headers: { "X-Borgo": "action" } } : undefined))),
     };
+    init?.signal?.addEventListener("abort", () => held.reject(init.signal!.reason));
     asked.push(one);
     if (!hold) one.answer();
     return held.promise;
@@ -352,4 +356,185 @@ describe("an action's answer", () => {
     notice.querySelector("button")!.click();
     expect(document.getElementById("borgo-overlay")).toBeNull();
   });
+});
+
+describe("an action whose answer never came", () => {
+  const online = Object.getOwnPropertyDescriptor(Navigator.prototype, "onLine");
+  const setOnline = (value: boolean) => Object.defineProperty(navigator, "onLine", { value, configurable: true });
+  let again = 0;
+  const send = async () => {
+    hold = true;
+    submit("/a?/save");
+    (document.querySelector("#outside form") as HTMLFormElement).requestSubmit = () => void again++;
+    await tick();
+    return asked.shift()!;
+  };
+  const notice = () => document.getElementById("borgo-overlay");
+  beforeEach(() => {
+    again = 0;
+    notice()?.remove();
+    setOnline(true);
+  });
+  afterAll(() => {
+    delete (navigator as { onLine?: boolean }).onLine;
+    if (online) Object.defineProperty(Navigator.prototype, "onLine", online);
+  });
+
+  test("is not sent again: it may have run, and the visitor is told so", async () => {
+    (await send()).fail();
+    await settle();
+    expect(again).toBe(0);
+    expect(notice()?.textContent).toContain("not sent again");
+    expect(went).toEqual([]);
+    // theirs to send again, on a form that is no longer busy
+    const form = document.querySelector("#outside form")!;
+    expect(form.hasAttribute("aria-busy")).toBe(false);
+    form.dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true }));
+    await tick();
+    expect(asked.map((a) => a.method)).toEqual(["POST"]);
+    hold = false;
+    asked.shift()!.answer({ redirect: "/a" });
+    await settle();
+  });
+
+  test("the visitor who has gone to another page meanwhile is told too", async () => {
+    const post = await send();
+    hold = false;
+    await navigate("/b");
+    post.fail();
+    await settle();
+    expect(shown()).toBe("b");
+    expect(again).toBe(0);
+    expect(notice()).not.toBeNull();
+  });
+
+  test("went offline with the request on its way: not sent again either", async () => {
+    const post = await send();
+    setOnline(false);
+    post.fail();
+    await settle();
+    expect(again).toBe(0);
+    expect(notice()).not.toBeNull();
+  });
+
+  test("offline before it was sent, it never left: the browser's own submit, as ever", async () => {
+    setOnline(false);
+    (await send()).fail();
+    await settle();
+    expect(again).toBe(1);
+    expect(notice()).toBeNull();
+  });
+
+  for (const [policy, resent] of [["default-src 'self'; connect-src 'none'", 1], ["default-src 'none'; form-action 'self'", 1], ["default-src 'self'; connect-src https://api.test", 1], ["connect-src https://app.test", 0], ["connect-src 'self'", 0]] as const) {
+    test(`refused under "${policy}": ${resent ? "it never left" : "it left, and a redirect was refused"}`, async () => {
+      const post = await send();
+      document.dispatchEvent(Object.assign(new Event("securitypolicyviolation"), { effectiveDirective: "connect-src", disposition: "enforce", originalPolicy: policy, blockedURI: post.url.href }));
+      post.fail();
+      await settle();
+      expect(again).toBe(resent);
+    });
+  }
+});
+
+test("a line break is posted as a browser posts it, in a name and in a value", async () => {
+  hold = true;
+  const form = outside('<form method="post" action="/a?/save"><textarea name="text"></textarea><button>go</button></form>') as HTMLFormElement;
+  form.querySelector("textarea")!.value = "one\ntwo";
+  form.dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true }));
+  await tick();
+  const post = asked.shift()!;
+  expect(String(post.body)).toBe("text=one%0D%0Atwo");
+  hold = false;
+  post.answer({ redirect: "/a" });
+  await settle();
+});
+
+describe("what an action said, and the page read again", () => {
+  const said = async () => {
+    asked = [];
+    hold = true;
+    submit("/a?/save");
+    await tick();
+    asked.shift()!.answer({ props: { n: "x" }, route: "a.tsx", actionData: { said: "too short" } });
+    hold = false;
+    await settle();
+    expect(text()).toContain("too short");
+  };
+
+  test("revalidate() brings new props and keeps the form's errors", async () => {
+    await said();
+    const before = text();
+    await revalidate();
+    await settle();
+    expect(text()).not.toBe(before);
+    expect(text()).toContain("too short");
+  });
+
+  test("the page asked for again by the visitor, or by an action's redirect, does not have them", async () => {
+    await said();
+    click(outside('<a href="/a">again</a>'));
+    await settle();
+    expect(text()).not.toContain("too short");
+    await said();
+    hold = true;
+    submit("/a?/save");
+    await tick();
+    hold = false;
+    asked.shift()!.answer({ redirect: "/a" });
+    await settle();
+    expect(text()).not.toContain("too short");
+    // gone, and not back with the next refresh
+    await revalidate();
+    await settle();
+    expect(text()).not.toContain("too short");
+  });
+});
+
+describe("a props fetch overtaken", () => {
+  test("by another navigation is aborted", async () => {
+    hold = true;
+    void navigate("/b");
+    await tick();
+    const going = navigate("/c");
+    await tick();
+    expect(asked.map((a) => [a.url.pathname, a.signal?.aborted ?? false])).toEqual([["/b", true], ["/c", false]]);
+    hold = false;
+    asked[1]!.answer();
+    await going;
+    await settle();
+    expect(shown()).toBe("c");
+    expect(went).toEqual([]);
+  });
+
+  test("what was fetched ahead and is not asked for yet is left alone, and used", async () => {
+    hold = true;
+    outside('<a href="/b">b</a>').dispatchEvent(new Event("focusin", { bubbles: true }));
+    await tick();
+    void navigate("/c");
+    await tick();
+    const going = navigate("/b");
+    await tick();
+    expect(asked.map((a) => [a.url.pathname, a.ahead, a.signal?.aborted ?? false])).toEqual([["/b", true, false], ["/c", false, true]]);
+    asked[0]!.answer();
+    await going;
+    await settle();
+    expect(shown()).toBe("b");
+  });
+});
+
+test("a chunk is asked for once by the links ahead of it, and again when it did not come", async () => {
+  const target = routes.find((r) => r.pattern === "/b")!;
+  const load = target.load;
+  let loads = 0;
+  target.load = () => (loads++ ? load() : Promise.reject(new Error("offline")));
+  const hover = async () => {
+    outside('<a href="/b">b</a>').dispatchEvent(new Event("focusin", { bubbles: true }));
+    await settle();
+  };
+  await hover();
+  await hover();
+  expect(loads).toBe(2);
+  await hover();
+  expect(loads).toBe(2);
+  target.load = load;
 });

@@ -128,6 +128,8 @@ describe("safeHeadAttrs: the filter both halves render through", () => {
       ["content", "hello"],
     ]);
     // values are stringified, never handed on as-is
+    expect(safeHeadAttrs({ name: "author", content: undefined })).toEqual([["name", "author"]]);
+    expect(safeHeadAttrs({ content: null, name: "" })).toEqual([["name", ""]]);
     expect(safeHeadAttrs({ content: 42 })).toEqual([["content", "42"]]);
     // the og:/twitter: family, and data-/aria- names, are all legal tokens
     expect(safeHeadAttrs({ property: "og:title", "data-x": "1", "aria-label": "a" })).toEqual([

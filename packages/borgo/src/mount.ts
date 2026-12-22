@@ -156,6 +156,24 @@ export async function tooLargeDetail(res: Response): Promise<string> {
   return prose ? `${REFUSED_TOO_LARGE}\n\n${prose}` : REFUSED_TOO_LARGE;
 }
 
+const UNANSWERED =
+  "the connection was lost before the server answered: what you submitted may have been saved, or may not.\n" +
+  "it was not sent again, because that could save it twice - check whether it is there before you submit it again.";
+
+// Whether a request of this page to its own origin can leave the browser at
+// all. localhost answers a machine that is offline
+const cannotLeave = () => !navigator.onLine && !/^(localhost|.*\.localhost|127\..*|\[::1\])$/.test(location.hostname);
+
+// A policy whose connect-src has no place for the page's own origin refuses
+// the request before it is sent. Read from the policy, because the event says
+// the same of a request that was sent, and redirected to where it may not go
+function refusesOwnOrigin(policy: string): boolean {
+  const sources = (name: string) => policy.split(";").map((d) => d.trim().split(/\s+/)).find((d) => d[0]!.toLowerCase() === name);
+  const allowed = sources("connect-src") ?? sources("default-src");
+  // a source with a wildcard is taken for one that may let it through
+  return allowed !== undefined && !allowed.slice(1).some((source) => /^'self'$|^https?:$|\*/i.test(source) || source.includes(location.host));
+}
+
 export type MountOptions = {
   createElement: typeof CreateElement;
   hydrateRoot: typeof HydrateRoot;
@@ -264,7 +282,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       entries: ownEntries,
       current: () => (root ? currentRoute : null),
       seq: () => navSeq,
-      fetchProps,
+      fetchProps: (to) => fetchProps(to).promise,
       show: (route, module, props) => {
         currentModule = module;
         // the edit may be the repair of a page that threw
@@ -376,12 +394,11 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
   // props prefetched on hover; the route chunk import is idempotent and needs no cache
   const propsTtl = 10_000;
   const propsMax = 16;
-  type PropsEntry = { promise: Promise<Response>; time: number };
+  type PropsEntry = { promise: Promise<Response>; abort: () => void; time: number };
   const propsCache = new Map<string, PropsEntry>();
 
   // a prefetch nobody navigates to keeps its body, and the socket reading it, alive until the tab closes
-  const drainProps = (entry: PropsEntry) =>
-    void entry.promise.then((res) => res.body?.cancel().catch(() => {})).catch(() => {});
+  const drainProps = (entry: PropsEntry) => entry.abort();
 
   // insertion order is age order
   function trimProps() {
@@ -399,11 +416,14 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
   }
 
   function fetchProps(to: URL, ahead = false) {
+    const stop = new AbortController();
     const sep = to.search ? "&" : "?";
     const held = pageLanguage()?.version;
-    return fetch(to.pathname + to.search + sep + "__borgo=props" + (held ? `&__borgo_i18n=${encodeURIComponent(held)}` : ""), {
+    const promise = fetch(to.pathname + to.search + sep + "__borgo=props" + (held ? `&__borgo_i18n=${encodeURIComponent(held)}` : ""), {
       headers: ahead ? { Accept: "application/json", "X-Borgo-Prefetch": "1" } : { Accept: "application/json" },
+      signal: stop.signal,
     });
+    return { promise, abort: () => stop.abort() };
   }
 
   // the page view the access log counts: the props this page was rendered
@@ -412,12 +432,21 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     fetch(to.pathname + "?__borgo=view", { cache: "no-store", keepalive: true }).catch(() => {});
   }
 
+  // The chunks asked for ahead. An import() of a module already here is not
+  // free, and a list has one route behind hundreds of links. By the function
+  // and not by the route: borgo dev gives a route another after an edit
+  const loadedAhead = new WeakSet<ClientRoute["load"]>();
+
   function prefetch(to: URL, withProps: boolean) {
     const matched = matchRoute(to.pathname, routes);
     if (!matched) return;
     // an import failing here (offline, dev server mid-restart) must not surface
     // as an unhandled rejection, in dev the error overlay, over a healthy page
-    matched.route.load().catch(() => {});
+    const { load } = matched.route;
+    if (!loadedAhead.has(load)) {
+      loadedAhead.add(load);
+      load().catch(() => loadedAhead.delete(load));
+    }
     if (!withProps || !propsPathEnabled()) return;
     const cacheKey = to.pathname + to.search;
     const hit = propsCache.get(cacheKey);
@@ -426,9 +455,9 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       propsCache.delete(cacheKey);
       drainProps(hit);
     }
-    const promise = fetchProps(to, true);
-    promise.catch(() => {});
-    propsCache.set(cacheKey, { promise, time: performance.now() });
+    const asked = fetchProps(to, true);
+    asked.promise.catch(() => {});
+    propsCache.set(cacheKey, { ...asked, time: performance.now() });
     trimProps();
   }
 
@@ -529,6 +558,19 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
 
   // the newest navigation wins: a slower one must not render over it
   let navSeq = 0;
+  // and its props are not waited for: the loader behind them runs for nobody,
+  // and holds one of the few connections the next page needs
+  let loading: (() => void) | null = null;
+  const newest = () => {
+    loading?.();
+    loading = null;
+    return ++navSeq;
+  };
+
+  // What the action said to the page on screen. The props read again by
+  // revalidate() do not carry it, and a form's errors went with the first
+  // event of a socket
+  let answered: unknown = window.__PROPS__?.actionData;
 
   // What the visitor is waiting for: the navigation they started last, and the
   // forms whose answer has not come. revalidate() is nobody's click - an
@@ -552,7 +594,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
 
   function refresh(): Promise<void> {
     const first = going ?? sent.values().next().value;
-    if (!first) return navigate(new URL(location.href), false, true);
+    if (!first) return navigate(new URL(location.href), false, true, 0, undefined, false, answered);
     return (waiting ??= first.then(() => {
       waiting = null;
       return refresh();
@@ -570,8 +612,9 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
   // arriving: a back/forward destination's key, which becomes the current entry
   // only when its page renders
   // back: a step back through history, for the view transition's direction
-  async function navigate(to: URL, push: boolean | "replace", keepScroll = false, hops = 0, arriving?: string, back = false) {
-    const seq = ++navSeq;
+  // said: the action's answer that stays with the page, when it is the same page read again
+  async function navigate(to: URL, push: boolean | "replace", keepScroll = false, hops = 0, arriving?: string, back = false, said?: unknown) {
+    const seq = newest();
     // where the client cannot take the navigation, the browser does, and a
     // replace stays a replace: assign would leave the page being replaced one
     // step back, for a destination that only happens not to hydrate
@@ -616,7 +659,9 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       propsCache.delete(cacheKey);
       const fresh = cached && performance.now() - cached.time < propsTtl;
       if (cached && !fresh) drainProps(cached);
-      const propsPromise = fresh ? cached!.promise : fetchProps(to);
+      const asked = fresh ? cached! : fetchProps(to);
+      loading = asked.abort;
+      const propsPromise = asked.promise;
       const [loaded, res] = await Promise.all([matched.route.load(), propsPromise]);
       if (seq !== navSeq) {
         // a later navigation owns the page: this answer is nobody's, and an
@@ -675,6 +720,9 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
         return;
       }
       props = asProps(data.props);
+      // a rewrite may have put another page at this address meanwhile
+      if (matched.route !== currentRoute) said = undefined;
+      if (said !== undefined) props = { ...props, actionData: said };
       if (data.i18n && typeof data.i18n === "object") {
         const adopted = adoptLanguage(data.i18n as I18nPayload);
         if (!adopted) throw new Error("the page's messages are not held here");
@@ -713,6 +761,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     const arrivedAt = renderedUrl;
     currentRoute = matched.route;
     currentModule = module;
+    answered = said;
     renderedUrl = to.pathname + to.search;
     shown++;
     const key = entryKey;
@@ -799,7 +848,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     to: URL,
     matched: { route: ClientRoute; params: RouteParamValues },
   ) {
-    const seq = ++navSeq;
+    const seq = newest();
     const data = new FormData(form, submitter ?? undefined);
     setActionPending({ pending: true, action: actionNameOf(to.search) ?? "default", formData: data, form });
     const page = pageAddress(to);
@@ -822,7 +871,8 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       enctype === "multipart/form-data"
         ? data
         : new URLSearchParams(
-            [...data].map(([k, v]) => [k, typeof v === "string" ? v : v.name]),
+            // and a line break is two characters on the wire, as in a post of the browser's own
+            [...data].map((pair) => pair.map((v) => (typeof v === "string" ? v : v.name).replace(/\r\n?|\n/g, "\r\n"))),
           );
 
     // the mutation changes what any prefetched loader returns: dropped now, not
@@ -830,6 +880,12 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     // meanwhile was read before the action had finished
     clearProps();
     let res: Response;
+    let unsent = cannotLeave();
+    let refused = false;
+    const onRefused = (event: SecurityPolicyViolationEvent) => {
+      refused ||= event.disposition === "enforce" && event.effectiveDirective === "connect-src" && refusesOwnOrigin(event.originalPolicy);
+    };
+    document.addEventListener("securitypolicyviolation", onRefused);
     try {
       res = await fetch(to.pathname + to.search, {
         method: "POST",
@@ -837,9 +893,18 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
         headers: { "X-Borgo-Action": "1", Accept: "application/json" },
       });
     } catch {
-      // never reached the server: the native path can retry it
-      if (seq === navSeq) nativeResubmit(form, submitter);
+      // the violation is told in a task of its own, which may come after this
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      unsent = refused || (unsent && cannotLeave());
+      // Certain that it never left, the browser's own submit takes it. A
+      // connection that broke says nothing of whether the action ran - the
+      // server may have saved it and died answering - and sent again it would
+      // run twice: said to whoever sent it, on whatever page they are by now
+      if (!unsent) showOverlay("no answer from the server", UNANSWERED);
+      else if (seq === navSeq) nativeResubmit(form, submitter);
       return;
+    } finally {
+      document.removeEventListener("securitypolicyviolation", onRefused);
     }
     clearProps();
     const outcome = actionOutcome(res);
@@ -894,6 +959,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     }
     if (seq !== navSeq) return;
     if (payload.redirect) {
+      answered = undefined;
       const dest = redirectUrl(payload.redirect);
       if (!dest) return location.reload();
       if (dest.origin !== location.origin) {
@@ -939,6 +1005,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     }
     currentRoute = matched.route;
     currentModule = module;
+    answered = payload.actionData;
     const arrivedAt = renderedUrl;
     renderedUrl = page.pathname + page.search;
     // a page that had failed is tried again, or left for the one answered with
