@@ -739,3 +739,43 @@ func BenchmarkAJobBesideABacklog(bm *testing.B) {
 	close(hold)
 	q.Stop(stop)
 }
+
+// a claim takes what there are workers for. On postgres, a table last analyzed
+// when it held one row and then given a backlog had the select inside the claim
+// run again for every row, each time past the ones it had locked itself: all of
+// the backlog was claimed, whatever the limit, and run at once
+func TestAClaimTakesNoMoreThanItsWorkers(t *testing.T) {
+	each(t, func(t *testing.T, b backend) {
+		db := withJobs(t, b)
+		ctx := context.Background()
+		q := quick(db, b)
+		hold := make(chan struct{})
+		var running atomic.Int32
+		q.Register(jobs.Kind{Name: "slow", Concurrency: 2, Timeout: time.Minute, Run: func(context.Context, jobs.Job) error {
+			running.Add(1)
+			<-hold
+			return nil
+		}})
+		for i := range 21 {
+			if _, err := q.Enqueue(ctx, db, "slow", fmt.Sprint(i), ""); err != nil {
+				t.Fatal(err)
+			}
+			if i == 0 {
+				if _, err := db.Exec(`analyze borgo_jobs`); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		start(t, q)
+		defer close(hold)
+		eventually(t, "two run", func() bool { return running.Load() >= 2 })
+		time.Sleep(200 * time.Millisecond)
+		var held int
+		if err := db.QueryRow(`select count(*) from borgo_jobs where state = 'running'`).Scan(&held); err != nil {
+			t.Fatal(err)
+		}
+		if held != 2 || running.Load() != 2 {
+			t.Errorf("%d jobs claimed and %d running with two workers", held, running.Load())
+		}
+	})
+}

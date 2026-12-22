@@ -74,10 +74,14 @@ var postgresQueries = queries{
 	probe: `select id, kind, key, payload, state, attempts, run_at, claim, locked_until,
 	        last_error, created_at, updated_at, finished_at from borgo_jobs limit 0`,
 	due: func(n int) string { return dueQuery(n, "$", "::text", "now()") },
-	claim: `update borgo_jobs j set state = 'running', attempts = j.attempts + 1, claim = $3,
-	        locked_until = now() + make_interval(secs => $4), updated_at = now()
-	  where j.id in (select id from borgo_jobs where state = 'ready' and kind = $1 and run_at <= now()
+	// a with that locks is read once, whatever the plan. As a select inside
+	// the in, a planner that took the table for empty ran it again for every row, and
+	// each time it skipped the jobs it had just locked and took the next ones
+	claim: `with due as (select id from borgo_jobs where state = 'ready' and kind = $1 and run_at <= now()
 	                  order by run_at, id limit $2 for update skip locked)
+	 update borgo_jobs j set state = 'running', attempts = j.attempts + 1, claim = $3,
+	        locked_until = now() + make_interval(secs => $4), updated_at = now()
+	  where j.id in (select id from due)
 	 returning j.id, j.key, j.payload, j.attempts`,
 	giveBack: `update borgo_jobs set state = 'ready', attempts = greatest(attempts - 1, 0), claim = null, locked_until = null,
 	                updated_at = now() where claim = $1 and state = 'running'`,
