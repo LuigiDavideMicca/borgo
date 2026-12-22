@@ -16,6 +16,36 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 `bun run build` regenerates `.borgo/api-types.d.ts`; commit it. A type error after an upgrade is usually the upgrade telling you something, and the sections below say what.
 
+## 1.6
+
+No signature changed and nothing is deprecated: an app on 1.5 upgrades without touching its code. What an app or a deployment can notice is below.
+
+What an action or a handler reads:
+
+- **A line break in a form reaches the action as `\r\n`, with JavaScript as without.** A `method="post"` form that borgo sends itself, in the default urlencoded encoding, posted a textarea's line breaks as `\n`; the same form without JavaScript, or with `enctype="multipart/form-data"`, posted `\r\n`, as browsers do. It is now `\r\n` in every case. An action that splits text on `"\n"`, counts its characters or compares it with a stored copy reads both: `text.split(/\r\n|\n/)`, or `text.replaceAll("\r\n", "\n")` before storing it. `field.text({ max })` counts a line break as one character either way.
+- **`Uploads.Receive` refuses a NUL character in a text field**, `400` naming the field through `BindError`, and keeps none of the form's files. `Bind` and `BindMultipart` have since 1.5.0.
+
+What a client is answered, and what is counted:
+
+- **A store that fails during `Uploads.Receive` is a `500`.** `BindError` answered it `400` with the store's own words, a bucket's address among them; the words are in the log now.
+- **`/_image` answers `503` with `Retry-After` when the store does not answer**, where it was a `404` or a `500`. A picture that is not there is a `404` as before.
+- **Requests cut short are counted.** A response that ended in `http.ErrAbortHandler` - a client gone half way, an upstream that broke - was missing from the access log, `/metrics` and the traces, and is in them with the status it had begun with: a rate drawn from them may rise a little. A `103` no longer stands for the status of the answer after it.
+- **A private proxy that `BORGO_TRUSTED_PROXIES` does not name is counted and said once in the log with the variable set too**, where only an unset one was. `BORGO_TRUSTED_PROXIES=none` stays silent.
+
+What the build writes:
+
+- **The Go binary has no debugger information.** `borgo build` and `borgo export` link with `-ldflags=-s`: it is about a third smaller (examples/tasks: 42.9 MB to 29.3 MB) and links faster. Panics name functions, files and lines as before, and profiles still work; the symbol table and the DWARF a debugger such as delve reads are gone. `borgo dev` still builds with both; `GOFLAGS=-ldflags=` keeps them in a production build, and an app whose `GOFLAGS` already names `-ldflags` builds as it did.
+- **A production build no longer writes `public/sw.js`.** The copy with its `BUILD` line stamped is `.borgo/public/sw.js`, and that is what `/sw.js` answers under `borgo start`, in an export, behind a mirror and in an image: nothing to do. The stamp an earlier build left in a committed `public/sw.js` is harmless. A server of your own that serves `public/` from the disk in front of borgo takes `sw.js` from `.borgo/public/`, or its worker is never replaced; the configurations of `borgo deploy init` proxy it.
+- **`pwa.ts` at the root of the app is a file borgo reads**, when `definePwa` is in it, and it must then export `pwa`; one without it is the app's own and is left alone. An app that keeps its `public/manifest.webmanifest` changes nothing. One that moves to [`pwa.ts`](pwa.md) deletes that file and the `<link rel="manifest">` of `index.html`, and keeps its `id`, so that the apps already installed stay the same app. `borgo pwa init` writes `pwa.ts` in place of the manifest, except in an app that has one.
+
+What borgogen writes:
+
+- **A refusal written through a helper leaves the route's type.** `fail(w, http.StatusNotFound, "no such task")`, where `fail` calls `borgo.JSON(w, status, ...)`, no longer adds its body to the route's response, as a constant status in `borgo.JSON` itself never did. The type only gets narrower, and the interface is still declared. Code that asserted the refusal on the answer (`data as Refusal`) may stop compiling: it read a body the client never returned. Catch the `ApiError` instead.
+- **The statuses in `.borgo/api-routes.json` are the ones the route answers.** A body written after `w.WriteHeader(403)` is no longer a `200`, and borgo's own handlers called from yours are recorded.
+- **Its warnings are shown.** `borgo build` and `borgo dev` threw them away when the types were written all the same: a pattern registered twice, a directive attached to nothing.
+
+An app scaffolded earlier can take one thing by hand: the generated Dockerfiles leave `sass-embedded` out of the image, 54 MB less. It is the last lines of the `RUN mkdir /out` step of [a new one](../packages/create-borgo/templates/base/Dockerfile).
+
 ## 1.5.0
 
 Security fixes from an attack round on piazza, a chat built on borgo: [the security matrix](design/security-tests.md#9-found-in-the-attack-round-of-150) has each property and the test that holds it. **Check one thing before upgrading: where your reverse proxy runs.** If it is in another container, or on the host in front of the app's container, or on another machine, it is no longer believed unless `BORGO_TRUSTED_PROXIES` names it. The rest needs no change; what an app can notice is below, each with the variable that moves it.
@@ -229,9 +259,9 @@ What to check: an app that already has a `client/` folder at its root - a second
 
 ### theme.ts is a file borgo reads
 
-A `theme.ts` at the root of the app is read by `borgo build` and `borgo dev` from 1.4 on, like `fonts.ts` and `i18n.ts`: an export named `theme` must be what [`defineTheme`](theme.md) returns, or the build stops naming the file. One without an export of that name is left alone. With it, every document carries `data-theme` and a `color-scheme` style on `<html>`, `POST /_theme` is answered ahead of the pages, and a cached page is kept in one copy per theme, its answers saying `Vary: Cookie`. `/_theme` is then borgo's: the build refuses a page that answers there exactly, a redirect from it and a file `public/_theme`, and a `[slug]` page steps aside for it.
+A `theme.ts` at the root of the app is read by `borgo build` and `borgo dev` from 1.4 on, like `fonts.ts` and `i18n.ts`: an export named `theme` must be what [`defineTheme`](theme.md) returns, or the build stops naming the file. One without an export of that name stops it too: `defineTheme` is what the file is for. With it, every document carries `data-theme` and a `color-scheme` style on `<html>`, `POST /_theme` is answered ahead of the pages, and a cached page is kept in one copy per theme, its answers saying `Vary: Cookie`. `/_theme` is then borgo's: the build refuses a page that answers there exactly, a redirect from it and a file `public/_theme`, and a `[slug]` page steps aside for it.
 
-What to check: an app that already has a `theme.ts` of its own exporting `theme` - a palette, say - renames the export or the file. An app that adopts it and painted the theme from a head script drops the script: the attribute is on `<html>` before it would run.
+What to check: an app that already has a `theme.ts` of its own - a palette, say - renames the file. An app that adopts it and painted the theme from a head script drops the script: the attribute is on `<html>` before it would run.
 
 ### A page's `csp` export is read
 

@@ -1,3 +1,0 @@
-## A line break in a form reaches the action as `\r\n`, with JavaScript as without
-
-A `method="post"` form that borgo sends itself, in the default urlencoded encoding, posted a textarea's line breaks as `\n`; the same form without JavaScript, or with `enctype="multipart/form-data"`, posted `\r\n`, as browsers do. It is now `\r\n` in every case. An action that splits text on `"\n"`, counts its characters or compares it with a stored copy should read both: `text.split(/\r\n|\n/)`, or `text.replaceAll("\r\n", "\n")` before storing it. `field.text({ max })` counts a line break as one character either way.
