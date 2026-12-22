@@ -42,7 +42,7 @@ import { checkImagesConfig, resolveRuntimeImages, type ImagesConfig } from "./im
 import { buildContent, contentImages, readContentFolders } from "./content-run";
 import { localizeRoutes, patternToKey, type LocalizedRoute } from "./localized";
 import { compareRoutes, filePathToPattern, patternRefusal } from "./router";
-import { type AssetNames } from "./util";
+import { exitOnSignals, type AssetNames } from "./util";
 import {
   ClientBundleFailed,
   buildClientEntries,
@@ -2036,6 +2036,15 @@ export function buildAssets(dev = false): Promise<BuildResult> {
   return withBuildLock(() => buildAssetsUnlocked(dev));
 }
 
+const HASHED_NAME = /-[0-9a-z]{8}\.[0-9a-z.]+$/;
+const assetFiles = (): string[] => {
+  try {
+    return readdirSync(outDir);
+  } catch {
+    return [];
+  }
+};
+
 // A build that is refused halfway takes back what it had written and the last
 // one that worked had not: no record names those files, so no later build
 // would sweep them and every deployment would carry them
@@ -2045,6 +2054,30 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
   const previous = readBuildInventory();
   const wrote: string[] = [];
   const running: Promise<unknown>[] = [];
+  // stopped halfway - ctrl-c, a container taken down - no catch runs, and what
+  // the bundler has written is in no list yet: a file under a name with a hash
+  // that was not there before is this build's
+  const there = new Set(assetFiles());
+  const stopped = () => {
+    const recorded = new Set(readBuildInventory() ?? []);
+    const ours = (name: string) => !there.has(name) && HASHED_NAME.test(name) && !recorded.has(name.replace(/\.(br|gz)$/, ""));
+    // the bundler writes from threads of its own, which end with the process
+    // and not before: looked at again until a look finds nothing new
+    for (let look = 0; look < 10; look++) {
+      const left = assetFiles().filter(ours);
+      if (!left.length && look) return;
+      for (const name of left) {
+        try {
+          rmSync(`${outDir}/${name}`, { force: true });
+        } catch {
+          // windows, while it is being written: the next look takes it
+        }
+      }
+      Bun.sleepSync(50);
+    }
+  };
+  process.on("exit", stopped);
+  const signals = exitOnSignals();
   try {
     return await buildAssetsInto(dev, previous, wrote, running);
   } catch (error) {
@@ -2054,6 +2087,9 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
     const recorded = new Set([...FIXED_OUTPUT, ...(readBuildInventory() ?? [])]);
     for (const name of wrote) if (!recorded.has(name)) rmSync(`${outDir}/${name}`, { force: true });
     throw error;
+  } finally {
+    process.off("exit", stopped);
+    signals();
   }
 }
 
@@ -2248,7 +2284,10 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   // named after their content and written by the last build too: compressed already
   const before = new Set(previous ?? []);
   const packed = new Set(dev ? [] : hashed.filter((name) => before.has(name)));
-  sweepBuildOutput(outDir, previous, written, packed);
+  // the stale siblings of what was just written, no more: the chunks of the
+  // last build go once this one is on record (below), or a build stopped or
+  // refused while it compresses would leave neither of the two
+  sweepBuildOutput(outDir, null, written, packed);
 
   if (!dev) {
     const files = [...result.outputs.map((o) => outPath(o.path)), ...clientOutputs.map((o) => o.path)]
@@ -2268,7 +2307,8 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     stampWorkerFile(null);
   }
 
-  if (!dev) await precompressAssets(outDir, packed);
+  const staying = new Set([...FIXED_OUTPUT, ...written]);
+  if (!dev) await precompressAssets(outDir, packed, new Set(previous?.filter((name) => !staying.has(name))));
 
   // after precompression: .br and .gz go out under the same url and the same
   // directive, so they are vouched for the same way; unwritten siblings are not
@@ -2287,6 +2327,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     clientBuild?.index ?? null,
     clientEnvFingerprint(appEnv.metas),
   );
+  sweepBuildOutput(outDir, previous, staying, staying);
   await Bun.write(buildModePath, buildModeFor(dev));
 
   // before the mark comes off, so a refused build is rebuilt by the next boot, not served

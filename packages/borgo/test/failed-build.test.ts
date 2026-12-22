@@ -89,3 +89,46 @@ describe.skipIf(!hasReact)("after a refused build", () => {
     120_000,
   );
 });
+
+// ctrl-c, a stopped container: no catch runs there, and what the bundler had
+// written was under names no record holds, so no later build removed it
+describe.skipIf(!hasReact)("after a build stopped halfway", () => {
+  test.each([
+    ["when the bundler has written", "now.length > had.length"],
+    ["when the files are being compressed", "now.some((f) => f.endsWith('.js.gz') && !had.includes(f))"],
+  ])(
+    "%s, public/assets holds the files of the last one that worked, and what the app put there",
+    async (_, reached) => {
+      const dir = mkdtempSync(join(APP_HOST, "borgo-stopped-build-"));
+      try {
+        mkdirSync(join(dir, "pages"), { recursive: true });
+        const page = (text: string) => writeFileSync(join(dir, "pages/index.tsx"), `export default () => <h1>${text}</h1>;\n`);
+        const run = (script: string) => {
+          const build = JSON.stringify(new URL("../src/build.ts", import.meta.url).href);
+          const proc = Bun.spawnSync([process.execPath, "-e", `const { buildAssets } = await import(${build}); ${script}`], { cwd: dir, stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+          return proc.exitCode;
+        };
+        page("one");
+        expect(run("await buildAssets(false);")).toBe(0);
+        // precache.json is written over by every build, under the one name
+        const files = () => readdirSync(join(dir, "public/assets")).filter((f) => !f.startsWith("precache.json")).sort();
+        const good = files();
+        page("two");
+        // the app adds a file of its own meanwhile
+        const stopped = run(
+          `const fs = await import("node:fs"); const had = fs.readdirSync("public/assets");` +
+            `setInterval(() => { const now = fs.readdirSync("public/assets"); if (!(${reached})) return; fs.writeFileSync("public/assets/mine.js", ""); process.exit(130); }, 1);` +
+            `await buildAssets(false); process.exit(0);`,
+        );
+        expect(stopped).toBe(130);
+        expect(files()).toEqual([...good, "mine.js"].sort());
+        page("three");
+        expect(run("await buildAssets(false);")).toBe(0);
+        expect(files()).toHaveLength(good.length + 1);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    120_000,
+  );
+});

@@ -63,6 +63,8 @@ if (import.meta.main) {
   } catch (error) {
     answer = error instanceof ContentRefused ? { ok: false, problems: error.problems } : { ok: false, message: error instanceof Error ? error.message : String(error) };
   }
-  process.stdout.write(input.marker + JSON.stringify(answer) + input.marker);
+  // written to the end before the exit: a pipe holds 64 kB on linux, and the
+  // rest of a longer answer went with the process
+  await new Promise<void>((done) => process.stdout.write(input.marker + JSON.stringify(answer) + input.marker, () => done()));
   process.exit(0);
 }

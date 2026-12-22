@@ -2115,6 +2115,20 @@ export function stopTree(proc: { pid: number; kill: () => void }): void {
   proc.kill();
 }
 
+// A signal's default action ends the process with none of its "exit" handlers
+// run, which is where a build takes back what it left halfway. Until the
+// returned function is called, one nobody else listens to is an exit instead
+export function exitOnSignals(): () => void {
+  const added = (["SIGINT", "SIGTERM", "SIGHUP"] as const)
+    .filter((signal) => process.listenerCount(signal) === 0)
+    .map((signal) => {
+      const end = () => process.exit({ SIGINT: 130, SIGTERM: 143, SIGHUP: 129 }[signal]);
+      process.on(signal, end);
+      return () => void process.off(signal, end);
+    });
+  return () => added.forEach((remove) => remove());
+}
+
 let borgogenSaid = "";
 
 // `signal`: borgo dev's, for a generation a newer save made pointless. Aborted,
