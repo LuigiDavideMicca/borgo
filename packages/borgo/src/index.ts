@@ -126,9 +126,15 @@ const MAX_QUEUED = 100;
 // onOpen fires every time the socket joins the topic: the first time, and again
 // after each redial, with reconnected true - whatever was published in between
 // was not received, and this is where a page asks for what it missed
+//
+// shared puts the subscription on one socket with the page's other shared ones,
+// instead of a socket of its own. Asked for and not the default, because it
+// shows: the page counts once in a topic's "__count" however many components
+// hold it, and the socket is dialled after the code that is running
 export type SubscribeOptions = {
   onRefused?: (reason: string) => void;
   onOpen?: (info: { reconnected: boolean }) => void;
+  shared?: boolean;
 };
 
 // wsCloseOriginRefused in websocket.go, pinned by subscribe.test.ts. The one
@@ -203,6 +209,7 @@ export function subscribe(
           ? `is ${topic.length} characters, over the ${MAX_TOPIC_LENGTH} the relay accepts, so the handshake would be refused and redialled forever - shorten the name`
           : "";
   if (unusable) throw new Error(`subscribe: topic ${JSON.stringify(topic)} ${unusable}`);
+  if (options.shared) return shared ? shared.joinShared(topic, onEvent, options) : joinWhenLoaded(topic, onEvent, options);
 
   let ws: WebSocket | null = null;
   let closed = false;
@@ -270,6 +277,41 @@ export function subscribe(
       closed = true;
       clearTimeout(retry);
       ws?.close();
+    },
+  };
+}
+
+// loaded by the first subscription that asks to share: a page that never does
+// is not sent the code
+let shared: typeof import("./shared-socket") | undefined;
+let loading: Promise<unknown> | undefined;
+
+function joinWhenLoaded(topic: string, onEvent: (event: any, data: any) => void, options: SubscribeOptions): Channel {
+  // on the server this throws here, at the call, as a socket of its own would
+  void location.host;
+  let channel: Channel | undefined;
+  let closed = false;
+  const early: [event: string, data?: unknown][] = [];
+  loading ??= import("./shared-socket").then(
+    (loaded) => void (shared = loaded),
+    // gone with a deploy, or the network was: the next call asks again
+    () => void (loading = undefined),
+  );
+  loading.then(() => {
+    if (closed) return;
+    // without it the subscription is still owed: on a socket of its own
+    channel = shared ? shared.joinShared(topic, onEvent, options) : subscribe(topic, onEvent, { ...options, shared: false });
+    for (const [event, data] of early) channel.publish(event, data);
+  });
+  return {
+    publish(event: string, data?: unknown) {
+      if (closed) return;
+      if (channel) channel.publish(event, data);
+      else if (early.push([event, data]) > MAX_QUEUED) early.shift();
+    },
+    close() {
+      closed = true;
+      channel?.close();
     },
   };
 }

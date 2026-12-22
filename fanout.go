@@ -48,8 +48,15 @@ func Deliver(topic, event string, data json.RawMessage) error {
 	if relay == nil {
 		return fmt.Errorf("borgo.Deliver: no relay in this process: borgo.Serve mounts one at /ws, and a server of your own mounts borgo.Realtime()")
 	}
-	if !json.Valid(data) {
+	// nil is not handed on: it would go out as null, and a bus that brought
+	// nothing has failed
+	var err error
+	if len(data) > 0 {
+		err = relay.publishEvent(topic, event, data)
+	}
+	// checked as it is written, in one pass: the second only names the error
+	if len(data) == 0 || (err != nil && !json.Valid(data)) {
 		return fmt.Errorf("borgo.Deliver: the data for %s/%s is not json", topic, event)
 	}
-	return relay.publishEvent(topic, event, data)
+	return err
 }

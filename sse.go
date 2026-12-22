@@ -267,6 +267,17 @@ func SSE(w http.ResponseWriter, r *http.Request) (*SSEStream, error) {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 		return nil, errors.New("borgo.SSE: response writer does not support flushing")
 	}
+	// a GET route answers HEAD too, and a HEAD has no body: its client has the
+	// whole answer with the headers, and takes the connection for its next
+	// request, which a handler still streaming would never let through. The
+	// stream it gets is one already closed, and takes no place
+	if r.Method == http.MethodHead {
+		sseHeaders(w)
+		over := &SSEStream{w: w, f: f, r: r, rc: http.NewResponseController(w), state: &streamEnd{streamLatch: streamLatch{done: make(chan struct{})}}}
+		over.state.freed.Do(func() {})
+		over.Close()
+		return over, nil
+	}
 	if !sseStreams.take() {
 		sseStreams.refuse(w)
 		return nil, ErrTooManyStreams
@@ -285,10 +296,7 @@ func SSE(w http.ResponseWriter, r *http.Request) (*SSEStream, error) {
 	rc := http.NewResponseController(w)
 	rc.SetReadDeadline(time.Time{})
 	rc.SetWriteDeadline(time.Time{})
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
+	sseHeaders(w)
 	// armed BEFORE the first byte goes out: the flush is the client's signal
 	// that the stream exists, and a caller acting on that signal (a test
 	// asking for the latch, a shutdown walking the hooks) must find the
@@ -302,6 +310,13 @@ func SSE(w http.ResponseWriter, r *http.Request) (*SSEStream, error) {
 	io.WriteString(w, ":ok\n\n")
 	f.Flush()
 	return stream, nil
+}
+
+func sseHeaders(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
 }
 
 // the request's end and the server's shutdown each call the stream's end
@@ -345,7 +360,8 @@ var pingFrame = []byte(": ping\n\n")
 // Ping writes a comment line so proxies don't close an idle stream.
 func (s *SSEStream) Ping() error { return s.write(pingFrame) }
 
-func (s *SSEStream) write(frame []byte) error {
+// write sends frames that follow each other in one flush
+func (s *SSEStream) write(frames ...[]byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.w == nil || s.f == nil || s.rc == nil {
@@ -354,15 +370,21 @@ func (s *SSEStream) write(frame []byte) error {
 	if s.state != nil && s.state.closed.Load() {
 		return ErrStreamClosed
 	}
-	if err := s.rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout)); err != nil {
+	// a connection already gone refuses its deadline too, and is no news of
+	// a wrapper: the write below reports it
+	if err := s.rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout)); errors.Is(err, http.ErrNotSupported) {
 		noteStreamDeadline(err)
 	}
 	defer s.rc.SetWriteDeadline(time.Time{})
-	if _, err := s.w.Write(frame); err != nil {
-		return err
+	for _, frame := range frames {
+		if _, err := s.w.Write(frame); err != nil {
+			return err
+		}
 	}
-	s.f.Flush()
-	return nil
+	// a small frame is only buffered by the write: whether it reached the
+	// connection is the flush's to say, and the frame that failed is the one
+	// to say it for
+	return s.rc.Flush()
 }
 
 // once per process: a writer that cannot take a deadline - a middleware's
@@ -404,6 +426,9 @@ func (s *SSEStream) Done() <-chan struct{} {
 	}
 	return s.state.done
 }
+
+// how many frames wait for a hub's client before it misses one
+const sseQueued = 8
 
 // SSEHub broadcasts events to every connected client. Register its ServeHTTP
 // as a route handler and call Publish from anywhere:
@@ -506,7 +531,7 @@ func (h *SSEHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// releases the watcher even when the request context never cancels
 	defer stream.Close()
-	ch := make(chan []byte, 8)
+	ch := make(chan []byte, sseQueued)
 	// the latch is read under the lock that registers the subscription, and a
 	// shut hub takes none: otherwise Subscribers could sample a request that
 	// arrived after Close, for the microsecond before its select unwinds
@@ -526,6 +551,7 @@ func (h *SSEHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	ping := time.NewTicker(25 * time.Second)
 	defer ping.Stop()
+	var burst [sseQueued][]byte
 	for {
 		select {
 		case <-stream.Done():
@@ -537,9 +563,24 @@ func (h *SSEHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case frame := <-ch:
-			if stream.write(frame) != nil {
+			// what else is waiting goes out with it: a flush is a system call.
+			// Up to a burst's bytes, since they share the write's deadline
+			n, size := 0, 0
+			for more := true; more; {
+				burst[n] = frame
+				n, size = n+1, size+len(frame)
+				if more = n < len(burst) && size < wsBurstBytes; more {
+					select {
+					case frame = <-ch:
+					default:
+						more = false
+					}
+				}
+			}
+			if stream.write(burst[:n]...) != nil {
 				return
 			}
+			clear(burst[:n])
 		}
 	}
 }
