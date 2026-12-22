@@ -15,7 +15,7 @@ import { banner, c, fmtMs, g } from "./colors";
 import { exportArgv, parseInitArgv, unknownArg } from "./deploy";
 import { registerImageImports } from "./images-build";
 import { goBinName, runBorgogen, startEnv, startNeedsReexec } from "./util";
-import { goBuildEnv } from "./go-build";
+import { goBuildBeside } from "./go-build";
 
 const command = process.argv[2];
 
@@ -80,6 +80,8 @@ switch (command) {
     console.log(`\n  ${banner("build")}\n`);
 
     if (!(await runBorgogen())) process.exit(1);
+    const bin = `dist/${goBinName()}`;
+    const goBuild = goBuildBeside(bin);
     const { assets, names, fonts, preloaded, clientAssets } = await build();
     const rel = (p: string) => p.replaceAll("\\", "/").replace(/^.*?(public\/assets\/)/, "$1");
     const bySize = (a: { kind: string; size: number }, b: { kind: string; size: number }) =>
@@ -95,13 +97,7 @@ switch (command) {
       await assetLine(`public/assets/${name}`, name.endsWith(".css") ? "" : preloaded.includes(name) ? "font, preloaded" : "font");
     }
 
-    const bin = `dist/${goBinName()}`;
-    const goBuild = Bun.spawn(["go", "build", "-o", bin, "."], {
-      env: goBuildEnv(),
-      stdout: "inherit",
-      stderr: "inherit",
-    });
-    if ((await goBuild.exited) !== 0) {
+    if (!(await goBuild.finish())) {
       console.error(`  ${c.red(g.err)} go build failed`);
       process.exit(1);
     }

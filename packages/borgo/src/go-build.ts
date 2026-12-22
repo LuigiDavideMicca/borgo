@@ -1,3 +1,7 @@
+import { copyFileSync, existsSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { exitOnSignals, stopTree } from "./util";
+
 // the environment every `go build` of borgo's runs in. -tags nodynamic is
 // added to the tags GOFLAGS already names: package borgo/imagecodec runs its
 // AVIF and WebP codecs inside the binary, and without the tag the libraries it
@@ -28,4 +32,83 @@ export function goBuildEnv(
   }
   if (!symbols && !/(^|[\s'"])--?ldflags(=|\s|$)/.test(flags)) parts.push("-ldflags=-s");
   return { ...env, GOFLAGS: parts.join(" ") };
+}
+
+// How much of the go side can be built while the assets are: "all" of it, its
+// "imports", or "none". A package that embeds what the build is writing would
+// compile a file half written, and go would keep that in its cache for the
+// file as it was. go:embed reaches the package's own directory and below, and
+// never into another module, so with a go.mod here that package is the app's
+// root one - what it imports is safe - or lies in what the build writes
+export function buildableBeside(root: string): "all" | "imports" | "none" {
+  if (!existsSync(join(root, "go.mod"))) return "none";
+  for (const dir of ["public", "dist"]) {
+    if (existsSync(join(root, dir)) && readdirSync(join(root, dir), { recursive: true }).some((f) => String(f).endsWith(".go"))) return "none";
+  }
+  const embeds = (file: string) => /^[ \t]*\/\/go:embed\s/m.test(readFileSync(join(root, file), "utf8"));
+  return readdirSync(root).some((f) => f.endsWith(".go") && embeds(f)) ? "imports" : "all";
+}
+
+const goRun = (args: string[], root: string) => Bun.spawn(["go", ...args], { cwd: root, env: goBuildEnv(), stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+
+// `go build` begun beside the assets, on the cores they leave idle. `finish`
+// is asked for once they are written: it puts the binary in its place, which
+// until then holds the last one, and says whether there is one
+export function goBuildBeside(bin: string, root = process.cwd()): { finish: () => Promise<boolean> } {
+  const made = join(root, `${bin}.${process.pid}.new`);
+  const target = join(root, bin);
+  let running: ReturnType<typeof goRun> | null = null;
+  const stopped = () => {
+    if (running && running.exitCode === null) stopTree(running);
+    rmSync(made, { force: true });
+  };
+  process.on("exit", stopped);
+  const signals = exitOnSignals();
+
+  const run = async (args: string[]) => {
+    const proc = (running = goRun(args, root));
+    const [out, said, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+    return { out, said, code };
+  };
+  const link = () => {
+    // go leaves a binary that is what it would make as it is, and links again where there is none
+    if (existsSync(target)) copyFileSync(target, made);
+    return run(["build", "-o", made, "."]);
+  };
+  const beside = buildableBeside(root);
+  const early = (async () => {
+    if (beside === "all") return await link();
+    if (beside === "imports") {
+      const { out } = await run(["list", "-f", '{{join .Imports "\\n"}}', "."]);
+      const imports = out.split(/\s+/).filter((p) => p && p !== "C");
+      // only the cache is wanted: what is wrong is said by the build that follows
+      if (imports.length) await run(["build", ...imports]);
+    }
+    return null;
+  })();
+  // a failure is told by finish, not as a rejection nobody waits for yet
+  early.catch(() => {});
+
+  return {
+    async finish() {
+      try {
+        const { said, code } = (await early) ?? (await link());
+        if (said.trim()) console.error(said.trimEnd());
+        if (code !== 0) return false;
+        try {
+          renameSync(made, target);
+        } catch {
+          // windows does not replace a program that is running, but renames it
+          rmSync(`${target}~`, { force: true });
+          renameSync(target, `${target}~`);
+          renameSync(made, target);
+        }
+        return true;
+      } finally {
+        process.off("exit", stopped);
+        signals();
+        rmSync(made, { force: true });
+      }
+    },
+  };
 }
