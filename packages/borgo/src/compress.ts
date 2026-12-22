@@ -139,8 +139,9 @@ function sameInside(sibling: string, raw: Buffer, open: (bytes: Buffer, options:
   }
 }
 
-// `kept`: the names in dir whose siblings a build before this one may have left
-export async function precompressAssets(dir: string, kept: ReadonlySet<string> = new Set()) {
+// `kept`: the names in dir whose siblings a build before this one may have
+// left. `leaving`: those about to be removed, which are passed over
+export async function precompressAssets(dir: string, kept: ReadonlySet<string> = new Set(), leaving: ReadonlySet<string> = new Set()) {
   const paths: { path: string; size: number; kept: boolean }[] = [];
   const rootLen = dir.replaceAll("\\", "/").replace(/\/+$/, "").length;
   for (const entry of readdirSync(dir, { withFileTypes: true, recursive: true })) {
@@ -150,8 +151,10 @@ export async function precompressAssets(dir: string, kept: ReadonlySet<string> =
     // and hidden ancestors: writing .gz siblings into public/.git is a
     // build-time write into a directory the server refuses to serve
     if (inHiddenDirectory(path.replaceAll("\\", "/").slice(rootLen))) continue;
+    const name = path.replaceAll("\\", "/").slice(rootLen + 1);
+    if (leaving.has(name)) continue;
     try {
-      paths.push({ path, size: statSync(path).size, kept: kept.has(path.replaceAll("\\", "/").slice(rootLen + 1)) });
+      paths.push({ path, size: statSync(path).size, kept: kept.has(name) });
     } catch {}
   }
   // the longest first: left for last, one file is what everything waits for
