@@ -19,7 +19,7 @@ func mirrorOf(t testing.TB, dir string, origin http.HandlerFunc) *mirror {
 	u, _ := url.Parse(srv.URL)
 	cfg := &mirrorConfig{origin: u, siteHost: "www.example.com", siteScheme: "http", key: testMirrorKey,
 		memMax: 8 << 20, diskMax: 8 << 20, staleIfError: time.Hour, timeout: 2 * time.Second}
-	cache, err := newMirrorCache(dir, cfg.memMax, cfg.diskMax, cfg.key, t.Logf)
+	cache, err := newMirrorCache(dir, cfg.memMax, cfg.diskMax, cfg.key, func(string, ...any) {})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,5 +154,37 @@ func TestAVisitorWhoLeavesIsNotAnErrorOfTheOrigin(t *testing.T) {
 	}
 	if strings.Contains(w.Body.String(), "not answering") {
 		t.Error("the page about the origin was written to nobody")
+	}
+}
+
+// a copy read back at boot is read from its file once, where the memory
+// budget has room for it, and every time where it has not
+func TestACopyOfAnEarlierRunIsHeldOnceAskedFor(t *testing.T) {
+	dir := t.TempDir()
+	origin := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", immutable)
+		w.Write([]byte(strings.Repeat("x", 4096)))
+	}
+	askMirror(mirrorOf(t, dir, origin), "/assets/app.js", "")
+	for _, room := range []bool{false, true} {
+		m := mirrorOf(t, dir, origin)
+		_, before, _ := m.cache.stats()
+		if !room {
+			m.cache.memMax = before + 100
+		}
+		for range 2 {
+			if w := askMirror(m, "/assets/app.js", ""); w.Header().Get(mirrorStateHeader) != mirrorHit || w.Body.Len() != 4096 {
+				t.Fatalf("%s, %d bytes", w.Header().Get(mirrorStateHeader), w.Body.Len())
+			}
+		}
+		_, after, _ := m.cache.stats()
+		if want := map[bool]int64{true: before + 4096, false: before}[room]; after != want {
+			t.Errorf("room %v: %d bytes in memory, want %d", room, after, want)
+		}
+		m.cache.purge("all", "")
+		if n, mem, disk := m.cache.stats(); n != 0 || mem != 0 || disk != 0 {
+			t.Errorf("emptied: %d copies, %d and %d bytes", n, mem, disk)
+		}
+		askMirror(mirrorOf(t, dir, origin), "/assets/app.js", "")
 	}
 }

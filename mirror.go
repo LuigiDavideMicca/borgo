@@ -696,15 +696,30 @@ const mirrorDownPage = `<!doctype html>
 // serveCopy answers from a copy; false when its body cannot be read any
 // more (evicted under it), and the request goes on to the origin.
 func (m *mirror) serveCopy(w http.ResponseWriter, r *http.Request, e *mirrorEntry, result string) bool {
-	body, err := m.cache.open(e)
-	if err != nil {
-		m.cache.remove(e)
-		return false
+	etag := e.header.Get("ETag")
+	unchanged := etag != "" && etagMatches(r.Header.Get("If-None-Match"), etag)
+	var body io.ReadCloser
+	// opened before a header is written, and only for an answer that has one
+	if !unchanged && r.Method != http.MethodHead {
+		var err error
+		if body, err = m.cache.open(e); err != nil {
+			m.cache.remove(e)
+			return false
+		}
+		defer body.Close()
 	}
-	defer body.Close()
 	h := w.Header()
+	// the copy's own values are not the response's to change: copied, into
+	// one slice cut in pieces
+	total := 0
+	for _, v := range e.header {
+		total += len(v)
+	}
+	values := make([]string, 0, total)
 	for k, v := range e.header {
-		h[k] = append([]string(nil), v...)
+		from := len(values)
+		values = append(values, v...)
+		h[k] = values[from:len(values):len(values)]
 	}
 	age := max(m.now().Sub(e.stored), 0)
 	h.Set("Age", strconv.FormatInt(int64(age/time.Second), 10))
@@ -713,7 +728,7 @@ func (m *mirror) serveCopy(w http.ResponseWriter, r *http.Request, e *mirrorEntr
 	if result == mirrorHit || result == mirrorStale {
 		setKind(r, kindMirror)
 	}
-	if etag := e.header.Get("ETag"); etag != "" && etagMatches(r.Header.Get("If-None-Match"), etag) {
+	if unchanged {
 		h.Del("Content-Type")
 		h.Del("Content-Encoding")
 		w.WriteHeader(http.StatusNotModified)
@@ -721,8 +736,10 @@ func (m *mirror) serveCopy(w http.ResponseWriter, r *http.Request, e *mirrorEntr
 	}
 	h.Set("Content-Length", strconv.FormatInt(e.size, 10))
 	w.WriteHeader(http.StatusOK)
-	if r.Method != http.MethodHead {
-		io.Copy(w, body)
+	if body != nil {
+		buf := proxyCopyBuffers.Get()
+		io.CopyBuffer(writerOnly{w}, body, buf)
+		proxyCopyBuffers.Put(buf)
 	}
 	return true
 }
@@ -813,6 +830,9 @@ func (m *mirror) refresh(e *mirrorEntry, r *http.Request) {
 // body has been read to its end; a body cut short, longer than the limit,
 // or past what all fills together may hold in memory, is not kept. What it
 // holds is charged to budget until it is handed over or given up.
+//
+// done writes the copy to the disk and syncs it, so the last bytes go to the
+// visitor first and done runs on the read after them, which finds the end.
 type mirrorTee struct {
 	io.ReadCloser
 	buf       bytes.Buffer
@@ -823,10 +843,15 @@ type mirrorTee struct {
 	over      bool
 	done      func([]byte)
 	ended     bool
+	// the end came with the last bytes, and is told on the next read
+	atEnd bool
 }
 
 func (t *mirrorTee) Read(p []byte) (int, error) {
-	n, err := t.ReadCloser.Read(p)
+	n, err := 0, io.EOF
+	if !t.atEnd {
+		n, err = t.ReadCloser.Read(p)
+	}
 	if n > 0 && !t.over {
 		switch {
 		case int64(t.buf.Len()+n) > t.limit:
@@ -838,6 +863,10 @@ func (t *mirrorTee) Read(p []byte) (int, error) {
 			t.held += int64(n)
 			t.buf.Write(p[:n])
 		}
+	}
+	if err == io.EOF && n > 0 {
+		t.atEnd = true
+		return n, nil
 	}
 	if err == io.EOF && !t.over && !t.ended {
 		t.ended = true

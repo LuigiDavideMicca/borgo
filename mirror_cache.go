@@ -291,10 +291,40 @@ func (c *mirrorCache) open(e *mirrorEntry) (io.ReadCloser, error) {
 		f.Close()
 		return nil, err
 	}
+	// a copy read back at boot has no body in memory, nor one that made room
+	// for others: asked for, it is held again where there is room
+	if size <= c.memEntryMax && c.hasRoom(size) {
+		body := make([]byte, size)
+		_, err := io.ReadFull(f, body)
+		f.Close()
+		if err != nil {
+			return nil, err
+		}
+		c.hold(e, body)
+		return io.NopCloser(bytes.NewReader(body)), nil
+	}
 	return struct {
 		io.Reader
 		io.Closer
 	}{io.LimitReader(f, size), f}, nil
+}
+
+// hasRoom is whether size more bytes fit in the memory budget as it stands
+func (c *mirrorCache) hasRoom(size int64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.memBytes+size <= c.memMax
+}
+
+// hold keeps in memory the body of a copy that was on disk alone, unless the
+// copy went meanwhile, another request did it first or the room is gone
+func (c *mirrorCache) hold(e *mirrorEntry, body []byte) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries[e.id] == e && e.body == nil && c.memBytes+e.size <= c.memMax {
+		e.body = body
+		c.memBytes += e.size
+	}
 }
 
 // a purge, remembered for a while: a fetch that began before it must not
@@ -443,9 +473,12 @@ func (c *mirrorCache) generation() uint64 {
 func (c *mirrorCache) lookup(key, acceptEncoding string) *mirrorEntry {
 	c.mu.Lock()
 	defer c.unlock()
-	for _, enc := range []string{"br", "gzip", ""} {
+	for _, enc := range [...]string{"br", "gzip", ""} {
+		if !mirrorAccepts(acceptEncoding, enc) {
+			continue
+		}
 		e := c.entries[mirrorID(key, enc)]
-		if e == nil || !mirrorAccepts(acceptEncoding, enc) {
+		if e == nil {
 			continue
 		}
 		if !c.now().Before(e.end()) {
