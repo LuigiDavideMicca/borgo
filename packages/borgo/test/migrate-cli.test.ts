@@ -25,6 +25,23 @@ describe("borgo migrate", () => {
     expect(parseMigrateArgv(["up", "--dry-run", "--debug"])).toEqual({ ok: true, args: ["up", "--dry-run"] });
   });
 
+  test("a machine without go is told so, for migrate and for build, with no stack", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "borgo-migrate-"));
+    dirs.push(dir);
+    for (const args of [["migrate", "status"], ["build"]]) {
+      const child = Bun.spawn([process.execPath, join(import.meta.dir, "..", "src", "cli.ts"), ...args], {
+        cwd: dir,
+        env: { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toUpperCase() !== "PATH")), PATH: dir },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const said = await new Response(child.stderr).text();
+      expect(await child.exited).toBe(1);
+      expect(said).toContain("go is not on PATH");
+      expect(said).not.toContain("migrate-cli.ts");
+    }
+  }, 30_000);
+
   test("the app's binary is run with migrate and the arguments, and its exit code is borgo's", async () => {
     const dir = mkdtempSync(join(tmpdir(), "borgo-migrate-"));
     dirs.push(dir);

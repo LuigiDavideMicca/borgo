@@ -15,7 +15,7 @@ import { banner, c, fmtMs, g } from "./colors";
 import { exportArgv, parseInitArgv, unknownArg } from "./deploy";
 import { registerImageImports } from "./images-build";
 import { goBinName, runBorgogen, startEnv, startNeedsReexec } from "./util";
-import { goBuildEnv } from "./go-build";
+import { GO_MISSING, goBuildEnv, hasGo } from "./go-build";
 
 const command = process.argv[2];
 
@@ -79,6 +79,10 @@ switch (command) {
     const t0 = performance.now();
     console.log(`\n  ${banner("build")}\n`);
 
+    if (!hasGo()) {
+      console.error(`  ${c.red(g.err)} ${GO_MISSING}`);
+      process.exit(1);
+    }
     if (!(await runBorgogen())) process.exit(1);
     const { assets, names, fonts, preloaded, clientAssets } = await build();
     const rel = (p: string) => p.replaceAll("\\", "/").replace(/^.*?(public\/assets\/)/, "$1");

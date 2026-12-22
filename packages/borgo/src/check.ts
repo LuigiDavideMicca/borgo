@@ -17,6 +17,7 @@ import { createServer } from "node:net";
 import { join } from "node:path";
 import { banner, c, g } from "./colors";
 import { blocks, readLimited, unescapeXml } from "./indexnow";
+import { startEnv } from "./util";
 
 export type Severity = "error" | "warning";
 export type Finding = { severity: Severity; kind: string; url: string; detail: string };
@@ -341,8 +342,18 @@ async function follow(url: string, fetcher: NonNullable<CheckOptions["fetcher"]>
       await res.body?.cancel().catch(() => {});
       chain.push(at);
       const next = site.local(location, at);
-      // a redirect off the site: where it leads is another site's to answer
-      if (!next) return { status: res.status, chain, finalUrl: new URL(location, at).href, contentType: "" };
+      if (!next) {
+        let off: string;
+        try {
+          off = new URL(location, at).href;
+        } catch {
+          return { status: 0, chain, finalUrl: at, contentType: "", error: `it redirects to ${JSON.stringify(location.slice(0, 200))}, which is no address` };
+        }
+        // a redirect off the site: where it leads is another site's to answer
+        return { status: res.status, chain, finalUrl: off, contentType: "" };
+      }
+      // or to what is in front of the app
+      if (site.ignored(next)) return { status: res.status, chain, finalUrl: next, contentType: "" };
       at = next;
       continue;
     }
@@ -361,18 +372,28 @@ async function follow(url: string, fetcher: NonNullable<CheckOptions["fetcher"]>
 }
 
 // the sitemap's addresses, an index's parts followed. None is no finding by
-// itself: a site may have no sitemap
+// itself: a site may have no sitemap. One that fails, or breaks off, is
 async function sitemapUrls(site: Site, fetcher: NonNullable<CheckOptions["fetcher"]>, findings: Finding[]): Promise<string[]> {
-  const read = async (url: string): Promise<string | null> => {
+  const failed = (url: string, detail: string) => {
+    findings.push({ severity: "error", kind: "sitemap", url: shown(url, site), detail });
+    return null;
+  };
+  // the text, null for one that answers no 200, and false for one already reported
+  const read = async (url: string): Promise<string | null | false> => {
     const res = await fetcher(url, { redirect: "manual", signal: AbortSignal.timeout(TIMEOUT_MS) }).catch(() => null);
     if (!res || res.status !== 200) {
       await res?.body?.cancel().catch(() => {});
-      return null;
+      return res && res.status >= 500 ? (failed(url, `the sitemap answers ${res.status}`), false) : null;
     }
-    return new TextDecoder().decode(await readLimited(res, SITEMAP_BYTES, url));
+    try {
+      return new TextDecoder().decode(await readLimited(res, SITEMAP_BYTES, url));
+    } catch (error) {
+      failed(url, `the sitemap could not be read: ${(error as Error).message}`);
+      return false;
+    }
   };
   const root = await read(`${site.target}/sitemap.xml`);
-  if (root === null) return [];
+  if (!root) return [];
   const locs = (xml: string, tag: string) => blocks(xml, tag).flatMap((b) => blocks(b, "loc").slice(0, 1).map(unescapeXml));
   // the origin the sitemap writes is the site's own: the first address's,
   // and no other's - taking every one made "an address of another site" a
@@ -386,6 +407,7 @@ async function sitemapUrls(site: Site, fetcher: NonNullable<CheckOptions["fetche
   for (const part of locs(root, "sitemap").slice(0, 1000)) {
     const local = site.local(part, site.target);
     const text = local ? await read(local) : null;
+    if (text === false) continue;
     if (text === null) findings.push({ severity: "error", kind: "sitemap", url: part, detail: "a part of the sitemap index does not answer 200" });
     else texts.push(text);
   }
@@ -416,6 +438,28 @@ export function fragmentId(hash: string): string | null {
   } catch {
     return id;
   }
+}
+
+// runs what take hands out, at most n at a time, until it hands out nothing
+// and nothing is running: a job may add to what take has left. A slow job
+// holds its own place, and not the others'
+function pool(n: number, take: () => (() => Promise<void>) | undefined): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let running = 0;
+    const fill = () => {
+      while (running < n) {
+        const job = take();
+        if (!job) break;
+        running++;
+        job().then(() => {
+          running--;
+          fill();
+        }, reject);
+      }
+      if (!running) resolve();
+    };
+    fill();
+  });
 }
 
 export async function runCheck(options: CheckOptions): Promise<CheckReport> {
@@ -454,6 +498,7 @@ export async function runCheck(options: CheckOptions): Promise<CheckReport> {
   let dropped = 0;
   const checked = new Map<string, Promise<Fetched>>();
   const pages: string[] = [];
+  const read = new Set<string>();
   const facts = new Map<string, PageFacts>();
   // who links to an address, for the report
   const linkedFrom = new Map<string, string>();
@@ -484,9 +529,14 @@ export async function runCheck(options: CheckOptions): Promise<CheckReport> {
     }
     if (!got.html) return;
     const final = got.finalUrl;
-    if (pages.includes(final)) return;
+    // what is asked of the page is in its facts: the crawl of a large site
+    // held the html of every page to its end
+    const text = got.html;
+    got.html = undefined;
+    if (read.has(final)) return;
+    read.add(final);
     pages.push(final);
-    const f = await pageFacts(got.html);
+    const f = await pageFacts(text);
     facts.set(final, f);
     for (const link of f.links) {
       if (/^(mailto|tel|javascript|data|blob):/i.test(link.href)) continue;
@@ -532,30 +582,32 @@ export async function runCheck(options: CheckOptions): Promise<CheckReport> {
 
   const concurrency = Math.max(1, options.concurrency ?? 8);
   let visited = 0;
-  while (queue.length && visited < options.maxPages) {
-    const batch = queue.splice(0, Math.min(concurrency, options.maxPages - visited));
-    visited += batch.length;
-    await Promise.all(batch.map(visit));
-  }
-  if (queue.length || dropped) {
-    add("warning", "limit", options.target + "/", `stopped after ${options.maxPages} pages, ${queue.length + dropped} more not visited: --max-pages raises it`);
+  await pool(concurrency, () => {
+    if (visited >= queue.length || visited >= options.maxPages) return undefined;
+    const url = queue[visited++]!;
+    return () => visit(url);
+  });
+  const unvisited = queue.length - visited + dropped;
+  if (unvisited) {
+    add("warning", "limit", options.target + "/", `stopped after ${options.maxPages} pages, ${unvisited} more not visited: --max-pages raises it`);
   }
   log(`${pages.length} pages read`);
   if (left.size) log(`${left.size} address${left.size === 1 ? "" : "es"} not asked for (--ignore)`);
 
   // the files the pages use: asked for, never parsed
-  for (let i = 0; i < resources.length; i += concurrency) {
-    await Promise.all(
-      resources.slice(i, i + concurrency).map(async (url) => {
-        const got = await ask(url, "HEAD");
-        const where = linkedFrom.get(url);
-        const from = where ? ` (used by ${shown(where, site)})` : "";
-        if (got.error || got.status === 0) add("error", "broken", url, `does not answer: ${got.error ?? "no response"}${from}`);
-        else if (got.status >= 400) add("error", "broken", url, `answers ${got.status}${from}`);
-        else if (got.chain.length > 1) add("warning", "redirect-chain", url, `${got.chain.length} redirects before an answer${from}`);
-      }),
-    );
-  }
+  let asked = 0;
+  await pool(concurrency, () => {
+    const url = resources[asked++];
+    if (url === undefined) return undefined;
+    return async () => {
+      const got = await ask(url, "HEAD");
+      const where = linkedFrom.get(url);
+      const from = where ? ` (used by ${shown(where, site)})` : "";
+      if (got.error || got.status === 0) add("error", "broken", url, `does not answer: ${got.error ?? "no response"}${from}`);
+      else if (got.status >= 400) add("error", "broken", url, `answers ${got.status}${from}`);
+      else if (got.chain.length > 1) add("warning", "redirect-chain", url, `${got.chain.length} redirects before an answer${from}`);
+    };
+  });
 
   // a link that names a place on a page: the page was read, and has an
   // element with that id. Asked only of pages the crawl read - one past
@@ -563,7 +615,7 @@ export async function runCheck(options: CheckOptions): Promise<CheckReport> {
   const namedTwice = new Set<string>();
   for (const { from, to, id, href } of options.fragments === "off" ? [] : fragments) {
     const got = await checked.get(to);
-    if (!got?.html) continue;
+    if (!got) continue;
     const target = facts.get(got.finalUrl);
     if (!target || target.ids.has(id)) continue;
     const key = `${from} ${got.finalUrl} ${id}`;
@@ -572,6 +624,16 @@ export async function runCheck(options: CheckOptions): Promise<CheckReport> {
     const where = got.finalUrl === from ? "this page" : shown(got.finalUrl, site);
     add(options.fragments === "error" ? "error" : "warning", "fragment", from, `the link ${href} names #${id}, and ${where} has no element with that id`);
   }
+
+  // the canonicals the crawl did not meet, asked for together
+  const canonicals = [...facts].flatMap(([url, f]) => {
+    const local = f.canonical && !f.noindex ? site.local(f.canonical, url) : null;
+    return local && !site.ignored(local) && !checked.has(local) ? [local] : [];
+  });
+  await pool(concurrency, () => {
+    const url = canonicals.pop();
+    return url === undefined ? undefined : async () => void ((await ask(url, "GET")).html = undefined);
+  });
 
   // what each page says of itself
   const multilingual = [...facts.values()].some((f) => f.hreflang.length > 0);
@@ -658,6 +720,9 @@ const MEASURE = `(() => {
   return { width, scroll, past: past.map((p) => name(p.el) + " (to " + p.right + "px)") };
 })()`;
 
+// pages open at once: most of a page's time is spent waiting for it to settle
+const TABS = 4;
+
 async function browserChecks(
   pages: string[],
   widths: number[],
@@ -694,7 +759,8 @@ async function browserChecks(
               : route.fulfill({ status: 204, body: "" }),
         );
       }
-      for (const target of pages) {
+      let next = 0;
+      const one = (target: string) => async () => {
         const url = site.inBrowser(target);
         const page = await context.newPage();
         const consoleCsp: string[] = [];
@@ -727,7 +793,11 @@ async function browserChecks(
         } finally {
           await page.close();
         }
-      }
+      };
+      await pool(TABS, () => {
+        const target = pages[next++];
+        return target === undefined ? undefined : one(target);
+      });
       await context.close();
       log(`${pages.length} pages at ${width}px`);
     }
@@ -761,12 +831,24 @@ function stopTree(child: ChildProcess) {
 // the production build, served the way it will be
 async function startHere(log: (line: string) => void): Promise<{ target: string; stop: () => void } | { error: string }> {
   const port = await freePort();
-  const apiPort = await freePort();
+  // a port just given back may be handed out again
+  let apiPort = await freePort();
+  while (apiPort === port) apiPort = await freePort();
   const out: string[] = [];
   const child = spawn(process.execPath, [import.meta.dir + "/cli.ts", "start"], {
     cwd: process.cwd(),
     stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, NODE_ENV: "production", BORGO_HOST: "127.0.0.1", PORT: String(port), API_PORT: String(apiPort) },
+    env: {
+      ...process.env,
+      // with these set start is one process and not two, and it goes with
+      // this one if this one is killed
+      ...startEnv(process.env),
+      BORGO_SUPERVISOR_PID: String(process.pid),
+      NODE_ENV: "production",
+      BORGO_HOST: "127.0.0.1",
+      PORT: String(port),
+      API_PORT: String(apiPort),
+    },
   });
   const keep = (b: Buffer) => {
     out.push(...b.toString().split("\n"));

@@ -66,7 +66,7 @@ const list = (value: string) => value.split(",").map((v) => v.trim()).filter(Boo
 export function parseFontArgv(argv: readonly string[]): FontArgv {
   const [sub, ...rest] = argv;
   if (sub === undefined || sub === "help" || sub === "--help" || sub === "-h") return { ok: true, command: "help" };
-  if (!(sub in SWITCHES)) return { ok: false, reason: `unknown subcommand "${sub}"` };
+  if (!Object.hasOwn(SWITCHES, sub)) return { ok: false, reason: `unknown subcommand "${sub}"` };
   const positionals: string[] = [];
   const values = new Map<string, string>();
   const switches = new Set<string>();

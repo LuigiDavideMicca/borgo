@@ -29,3 +29,8 @@ export function goBuildEnv(
   if (!symbols && !/(^|[\s'"])--?ldflags(=|\s|$)/.test(flags)) parts.push("-ldflags=-s");
   return { ...env, GOFLAGS: parts.join(" ") };
 }
+
+// said before anything is run: a spawn of a missing tool throws, and the
+// stack it left named borgo's own source
+export const GO_MISSING = "go is not on PATH: borgo builds the app's Go side with it - https://go.dev/dl, and borgo doctor checks the rest";
+export const hasGo = (): boolean => Bun.which("go", { PATH: process.env.PATH ?? "" }) !== null;

@@ -857,6 +857,22 @@ describe("the ports come from the app, not from the shell", () => {
     expect(Object.keys(env)).toHaveLength(3);
     expect(envFile(join(dir, "nowhere"))).toEqual({});
   });
+
+  // the file as an editor on windows saves it, and with a note after a value:
+  // bun reads both, and deploy init wrote the default port over them
+  test("envFile reads a .env as bun does: CRLF, and a comment after a value", () => {
+    const dir = mkdtempSync(join(tmpdir(), "borgo-deploy-"));
+    const key = "k".repeat(40);
+    writeFileSync(join(dir, ".env"), ["PORT=4000", "API_PORT=4001 # the api", `SESSION_SECRET="${key}" # generated`, 'NOTE="a # b"', "EMPTY="].join("\r\n") + "\r\n");
+    expect(envFile(dir)).toEqual({ PORT: "4000", API_PORT: "4001", SESSION_SECRET: key, NOTE: "a # b", EMPTY: "" });
+    expect(projectContext(dir)).toMatchObject({ port: "4000", apiPort: "4001", secret: key });
+  });
+
+  test("a target or a command named like a property of every object is unknown", () => {
+    const dir = mkdtempSync(join(tmpdir(), "borgo-deploy-"));
+    expect(deployInit("constructor", false, dir)).toBe(1);
+    expect(unknownArg("constructor", ["x"])).toBeNull();
+  });
 });
 
 // The whole matrix, once, on the invariants that hold for every combination:

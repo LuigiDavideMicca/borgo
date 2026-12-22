@@ -160,6 +160,13 @@ if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i.test(name) || name.endsWith(
   process.exit(1);
 }
 
+// a package inside a folder of that name is looked for beside its siblings:
+// the app installed, and its build found none of borgo's dependencies
+if (name === "node_modules") {
+  console.error(`invalid project name "${name}": packages are looked for in a folder of that name - pick another`);
+  process.exit(1);
+}
+
 // the name is the go module's path too, and a module named after a package
 // of the standard library is one go cannot build: "go" is no module path at
 // all, and fmt or net made every import of the package ambiguous (found by

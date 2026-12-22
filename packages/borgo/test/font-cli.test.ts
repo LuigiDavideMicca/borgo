@@ -15,6 +15,10 @@ const APP_HOST = join(import.meta.dir, "../../../examples/tasks");
 const LATIN = "U+0000-00FF,U+0131,U+0152-0153";
 
 describe("parseFontArgv", () => {
+  test("a word every object has is no subcommand", () => {
+    expect(parseFontArgv(["constructor", "--x"])).toEqual({ ok: false, reason: 'unknown subcommand "constructor"' });
+  });
+
   test("add takes every option, as --flag value and as --flag=value", () => {
     const parsed = parseFontArgv([
       "add", "IBM", "Plex", "Sans", "--weights", "700,400,400", "--styles=normal,italic", "--subsets", "latin,latin-ext",

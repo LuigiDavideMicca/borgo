@@ -1821,6 +1821,13 @@ describe("refusals", () => {
 
   // the name is the go module's path: go, fmt or net scaffolded an app go
   // cannot build (found by hunt 3)
+  test("a project cannot be a node_modules folder", () => {
+    const { code, out } = run(["node_modules"]);
+    expect(code).toBe(1);
+    expect(out).toContain("invalid project name");
+    expect(existsSync(join(cwd, "node_modules"))).toBe(false);
+  });
+
   test("a name of go's standard library is refused, not scaffolded", () => {
     for (const name of ["go", "fmt", "net", "strings"]) {
       const { code, out } = run([name]);

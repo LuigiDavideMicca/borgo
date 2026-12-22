@@ -26,7 +26,8 @@ export function randomSecret(): string {
   return randomBytes(36).toString("base64url");
 }
 
-// KEY=value, optional `export`, optional quotes: not a dotenv implementation
+// KEY=value, optional `export`, optional quotes, a # comment after either:
+// what bun reads of the same line, and not a dotenv implementation
 export function envFile(dir = "."): Record<string, string> {
   let raw: string;
   try {
@@ -35,9 +36,11 @@ export function envFile(dir = "."): Record<string, string> {
     return {};
   }
   const out: Record<string, string> = {};
-  for (const line of raw.split("\n")) {
+  for (const line of raw.split(/\r?\n/)) {
     const found = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
-    if (found) out[found[1]] = found[2].trim().replace(/^(["'])(.*)\1$/, "$2");
+    if (!found) continue;
+    const quoted = found[2].match(/^(["'])(.*?)\1\s*(?:#.*)?$/);
+    out[found[1]] = quoted ? quoted[2] : found[2].replace(/#.*$/, "").trim();
   }
   return out;
 }
@@ -92,8 +95,8 @@ export function exportArgv(argv: readonly string[]): { ok: true; language?: stri
 // null when every argument is one this command knows. an unrecognised
 // command is not this function's to judge: the cli's default branch prints usage
 export function unknownArg(command: string, argv: readonly string[]): string | null {
-  const known = COMMAND_FLAGS[command];
-  if (!known) return null;
+  if (!Object.hasOwn(COMMAND_FLAGS, command ?? "")) return null;
+  const known = COMMAND_FLAGS[command]!;
   for (const arg of argv) {
     if (!arg.startsWith("-")) return `unexpected argument "${arg}"`;
     if (!known.includes(arg) && !GLOBAL_FLAGS.includes(arg as (typeof GLOBAL_FLAGS)[number])) {
@@ -450,7 +453,7 @@ export function ensureIgnored(dir: string, ignoreFile: string, entry: string): "
 export function deployInit(target: string | undefined, force = false, dir = "."): number {
   console.log(`\n  ${banner("deploy")}\n`);
   const known = Object.keys(targets).join("|");
-  if (!target || !targets[target]) {
+  if (!target || !Object.hasOwn(targets, target)) {
     if (target) console.log(`  ${c.red(g.err)} unknown target "${target}"`);
     console.log(`  usage: borgo deploy init <${known}> [--force]\n`);
     return 1;
