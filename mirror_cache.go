@@ -255,6 +255,9 @@ type mirrorEntry struct {
 	elem   *list.Element
 	// when a visitor was last answered with it, for the variants of a path
 	used time.Time
+	// the kinds of client the origin answers with this coding, a bit for
+	// each set of codings a client takes (askerBit)
+	askers uint8
 }
 
 // the moment the copy stops serving even while the origin is down
@@ -456,6 +459,19 @@ func (c *mirrorCache) lookup(key, acceptEncoding string) *mirrorEntry {
 	return nil
 }
 
+// isFor is whether a copy is the one the origin gives a client that takes
+// acceptEncoding, and not only one the client can read: a copy with no coding
+// is readable by all, and was kept because one client asked for it so.
+func (c *mirrorCache) isFor(e *mirrorEntry, acceptEncoding string) bool {
+	// nothing better to ask for, or nothing else to be given
+	if e.encoding == "br" || !hasField(e.header, "Vary") {
+		return true
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return e.askers&askerBit(acceptEncoding) != 0
+}
+
 // put keeps a copy, replacing the one of the same key and coding. since is
 // the generation its fetch began at: a purge since then that names the copy
 // means the copy may be what the purge meant to drop, and it is not kept.
@@ -467,6 +483,12 @@ func (c *mirrorCache) put(e *mirrorEntry, body []byte, since uint64) {
 	e.path, _, _ = strings.Cut(e.target, "?")
 	e.size = int64(len(body))
 	e.used = c.now()
+	// whom the origin gave the last copy of this coding it gives this one
+	c.mu.Lock()
+	if old := c.entries[e.id]; old != nil {
+		e.askers |= old.askers
+	}
+	c.mu.Unlock()
 	meta, err := json.Marshal(e.meta())
 	if err != nil || len(meta) > mirrorMetaMax {
 		return
@@ -786,13 +808,14 @@ type mirrorMeta struct {
 	SWR      int64       `json:"swr"`
 	SIE      int64       `json:"sie"`
 	Size     int64       `json:"size"`
+	Askers   uint8       `json:"askers,omitempty"`
 }
 
 func (e *mirrorEntry) meta() mirrorMeta {
 	return mirrorMeta{
 		Key: e.key, Target: e.target, Encoding: e.encoding, Header: e.header, Tags: e.tags,
 		Stored: e.stored.UnixNano(), Fresh: int64(e.life.fresh), SWR: int64(e.life.swr), SIE: int64(e.life.sie),
-		Size: e.size,
+		Size: e.size, Askers: e.askers,
 	}
 }
 
@@ -963,7 +986,7 @@ func (c *mirrorCache) readFile(name string) (*mirrorEntry, bool) {
 		header: header, tags: m.Tags, stored: time.Unix(0, m.Stored),
 		life: mirrorLife{fresh: time.Duration(m.Fresh), swr: time.Duration(m.SWR), sie: time.Duration(m.SIE)},
 		size: m.Size, file: name, offset: offset, overhead: int64(len(line)) + mirrorEntryOverhead,
-		fileSize: info.Size(), used: time.Unix(0, m.Stored),
+		fileSize: info.Size(), used: time.Unix(0, m.Stored), askers: m.Askers,
 	}
 	return e, true
 }

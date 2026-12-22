@@ -211,6 +211,8 @@ type mirrorFill struct {
 	stale *mirrorEntry
 	// the answer may be kept: a GET with no cookie, holding a fill's place
 	store bool
+	// the kind of client the answer is for: mirrorEntry.askers
+	asker uint8
 	// the store's purge count when the fetch began: a purge since then that
 	// names the answer keeps it out
 	since uint64
@@ -390,9 +392,21 @@ func (m *mirror) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	key := http.MethodGet + " " + target
 	fill := &mirrorFill{key: key, target: target, since: m.cache.generation()}
+	// Only a request that carries no cookie fills the store: whatever it is
+	// answered is what anybody would be. A visitor with cookies is answered
+	// from copies alone, and forwarded with them otherwise - an /api route
+	// marked borgo.Cache that read the session would make their answer
+	// everybody's. Authorization never reaches here (mayUseStore)
+	canFill := r.Method == http.MethodGet && r.Header.Get("Cookie") == ""
+	fill.asker = askerBit(r.Header.Get("Accept-Encoding"))
 	if e := m.cache.lookup(key, r.Header.Get("Accept-Encoding")); e != nil {
 		age := m.now().Sub(e.stored)
 		switch {
+		case canFill && !m.cache.isFor(e, r.Header.Get("Accept-Encoding")):
+			// readable by this client, and brought in by another kind: the
+			// origin may have a smaller one to give. Asked once; until it
+			// answers, this one stands in
+			fill.stale = e
 		case age < e.life.fresh:
 			if m.serveCopy(w, r, e, mirrorHit) {
 				return
@@ -416,13 +430,6 @@ func (m *mirror) serve(w http.ResponseWriter, r *http.Request) {
 	// left. Nothing else of the first one's answer is handed to them: an
 	// answer the store refused, an error, a fetch that took too long, and
 	// each goes to the origin itself, as if it had been alone
-	//
-	// Only a request that carries no cookie fills the store: whatever it is
-	// answered is what anybody would be. A visitor with cookies is answered
-	// from copies alone, and forwarded with them otherwise - an /api route
-	// marked borgo.Cache that read the session would make their answer
-	// everybody's. Authorization never reaches here (mayUseStore)
-	canFill := r.Method == http.MethodGet && r.Header.Get("Cookie") == ""
 	flight := key + " " + mirrorCodings(r.Header.Get("Accept-Encoding"))
 	if done, lead := m.joinFlight(flight, canFill); !lead && done != nil {
 		select {
@@ -461,6 +468,18 @@ func mirrorCodings(acceptEncoding string) string {
 		}
 	}
 	return b.String()
+}
+
+// askerBit is mirrorCodings as one bit of mirrorEntry.askers
+func askerBit(acceptEncoding string) uint8 {
+	word := 0
+	if mirrorAccepts(acceptEncoding, "br") {
+		word |= 1
+	}
+	if mirrorAccepts(acceptEncoding, "gzip") {
+		word |= 2
+	}
+	return 1 << word
 }
 
 // joinFlight is a miss asking whether another is already fetching the same
@@ -605,7 +624,7 @@ func (m *mirror) modifyResponse(res *http.Response) error {
 		e := &mirrorEntry{
 			key: fill.key, target: fill.target, encoding: encoding,
 			header: mirrorStoredHeader(res.Header), tags: mirrorTags(res.Header),
-			stored: m.now(), life: life,
+			stored: m.now(), life: life, askers: fill.asker,
 		}
 		since := fill.since
 		res.Body = &mirrorTee{ReadCloser: res.Body, limit: m.entryLimit, budget: &m.buffered, budgetMax: m.bufferMax,
@@ -640,15 +659,19 @@ func (m *mirror) originFailed(w http.ResponseWriter, r *http.Request, err error)
 			return
 		}
 	}
+	// the visitor went away first: nothing failed behind the mirror
+	if errors.Is(err, context.Canceled) && r.Context().Err() != nil {
+		m.count(r, mirrorMiss)
+		w.WriteHeader(statusClientClosed)
+		return
+	}
 	m.count(r, mirrorError)
 	status := http.StatusBadGateway
 	var ne net.Error
 	if errors.As(err, &ne) && ne.Timeout() {
 		status = http.StatusGatewayTimeout
 	}
-	if !errors.Is(err, context.Canceled) {
-		log.Printf("borgo: mirror: the origin did not answer %s %q: %v", r.Method, r.URL.Path, err)
-	}
+	log.Printf("borgo: mirror: the origin did not answer %s %q: %v", r.Method, r.URL.Path, err)
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("Cache-Control", "no-store")
@@ -781,7 +804,7 @@ func (m *mirror) refresh(e *mirrorEntry, r *http.Request) {
 		m.cache.put(&mirrorEntry{
 			key: e.key, target: e.target, encoding: encoding,
 			header: mirrorStoredHeader(res.Header), tags: mirrorTags(res.Header),
-			stored: m.now(), life: life,
+			stored: m.now(), life: life, askers: askerBit(e.encoding),
 		}, body, since)
 	}()
 }
