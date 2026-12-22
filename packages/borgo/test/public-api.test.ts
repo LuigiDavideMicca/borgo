@@ -103,6 +103,13 @@ const ROOT_VALUES = [
   // reads its site with
   "defineSites",
   "useSite",
+  // 1.6: pwa.ts, the app installed on a desk and on a phone; the hooks for what
+  // opens its window again and for the browser's offer to install it; and a
+  // link of the app's own read as a path of it (piazza's F47)
+  "definePwa",
+  "openLink",
+  "useInstall",
+  "useLaunch",
 ].sort();
 
 const INTERNAL_VALUES = [

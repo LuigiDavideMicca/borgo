@@ -22,7 +22,8 @@ import {
   clientEnvRefusal,
   envClientShim,
 } from "./env-app";
-import { stampWorkerFile } from "./pwa";
+import { stampWorkerFile, writeBuiltPublic } from "./pwa";
+import { MANIFEST_PATH, planPwa, readPwa } from "./pwa-build";
 import { isReused, parentGone, processStart, readParent, selfStart, type StartToken } from "./parent-watch";
 import { matcherRefusal } from "./page-middleware";
 import { defineI18n, type I18n } from "./i18n";
@@ -409,7 +410,7 @@ export const CONVENTIONAL_PATHS = [
   "index.html", "style.scss", "style.css", "pages", "islands", "public", "images", "messages", "client",
   "env.ts", "middleware.ts", "i18n.ts", "redirects.ts", "fonts.ts", "images.ts", "sitemap.ts", "robots.ts", "feeds.ts",
   "client.config.ts", "llms.ts", "content.ts",
-  "theme.ts",
+  "theme.ts", "pwa.ts",
 ];
 
 export function miscasedConventions(
@@ -1023,6 +1024,10 @@ export async function generateManifest(dev = false) {
     );
     if (conflict) throw new Error(`theme.ts: ${conflict} - move it, or leave theme.ts out`);
   }
+  // pwa.ts: the manifest, the head's tags and an iphone's pictures, planned
+  // here where the routes it names are known and written after the bundle
+  const pwaConfig = await readPwa();
+  const pwa = pwaConfig ? await planPwa(pwaConfig, { routes: pages, i18n, trailingSlash, themed: Boolean(theme) }) : null;
   refuseSiteFileConflicts(
     { ...site, i18n, routes: pages, redirects },
     (path) => existsSync(`public${path}`) && statSync(`public${path}`).isFile(),
@@ -1085,6 +1090,7 @@ export async function generateManifest(dev = false) {
     ...(site.llms ? ["export const llms: unknown = llmsConfig;"] : []),
     ...(sites ? ["export const sites: unknown = sitesConfig;"] : []),
     ...(theme ? [`export const theme: unknown = ${JSON.stringify(theme)};`] : []),
+    ...(pwa ? [`export const pwaHead: unknown = ${JSON.stringify(pwa.head)};`] : []),
     ...(imagesForPages ? [`export const imagesRuntime: unknown = ${JSON.stringify(imagesForPages)};`] : []),
     "",
   ].join("\n");
@@ -1215,7 +1221,7 @@ export async function generateManifest(dev = false) {
   ].join("\n");
   await writeIfChanged(`${genDir}/islands-client.tsx`, islandsEntry);
 
-  return { hasIslands: islandFiles.length > 0 };
+  return { hasIslands: islandFiles.length > 0, pwa };
 }
 
 export type Asset = { path: string; kind: "entry-point" | "chunk" | string; size: number };
@@ -1994,7 +2000,7 @@ export function buildAssets(dev = false): Promise<BuildResult> {
 }
 
 async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
-  const { hasIslands } = await generateManifest(dev);
+  const { hasIslands, pwa } = await generateManifest(dev);
   const lastNames = readAssetNames();
   const wroteCss = await compileCss(dev);
   const stylesheet = await emittedStylesheet(dev, lastNames["style.css"], outDir, wroteCss);
@@ -2151,6 +2157,8 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
   const renamedNames = new Map(result.outputs.map((o) => [named(o.path), named(outPath(o.path))]));
   const fontFiles = fontPlan ? await writeFonts(fontPlan, outDir) : [];
   const imageFiles = imagePlan ? writeImages(imagePlan, outDir) : [];
+  for (const { name, bytes } of pwa?.files ?? []) imageFiles.push(name), await Bun.write(`${outDir}/${name}`, bytes);
+  writeBuiltPublic(MANIFEST_PATH, pwa?.manifest ?? null);
   // the stylesheet, the fonts and the images are not the bundler's: swept, recorded and vouched for alongside its output
   const written = [...emitted, ...(stylesheet ? [stylesheet] : []), ...fontFiles, ...imageFiles, ...contentFiles];
   // the client entries' names were final when they were reported (renamed in buildClientEntries)
