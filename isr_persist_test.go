@@ -257,13 +257,15 @@ func TestIsrACopyRenderedAgainAtOnceKeepsItsFile(t *testing.T) {
 	i.mu.Lock()
 	put("old")
 	i.mu.Unlock()
-	waitFor(t, func() bool { return onDisk() == "old" }, "the first copy")
+	// not by reading the file: on windows an open file cannot be replaced
+	landed := func() bool { i.mu.Lock(); defer i.mu.Unlock(); return i.landed[key] }
+	waitFor(t, landed, "the first copy")
 	waitForPairs(t, dir, 2)
 	i.mu.Lock()
 	i.cache.remove(key, true)
 	put("new")
 	i.mu.Unlock()
-	waitFor(t, func() bool { return onDisk() == "new" }, "the second copy")
+	waitFor(t, landed, "the second copy")
 	waitForPairs(t, dir, 2)
 	i.drain()
 	if got := onDisk(); got != "new" {
