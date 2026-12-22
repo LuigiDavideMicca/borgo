@@ -369,6 +369,7 @@ describe("an action whose answer never came", () => {
     await tick();
     return asked.shift()!;
   };
+  const told = () => new Promise((r) => setTimeout(r, 1_200));
   const notice = () => document.getElementById("borgo-overlay");
   beforeEach(() => {
     again = 0;
@@ -382,7 +383,7 @@ describe("an action whose answer never came", () => {
 
   test("is not sent again: it may have run, and the visitor is told so", async () => {
     (await send()).fail();
-    await settle();
+    await told();
     expect(again).toBe(0);
     expect(notice()?.textContent).toContain("not sent again");
     expect(went).toEqual([]);
@@ -397,12 +398,25 @@ describe("an action whose answer never came", () => {
     await settle();
   });
 
+  test("cut off because the page is being left: nothing is said until it turns out that it stays", async () => {
+    const post = await send();
+    window.dispatchEvent(new Event("beforeunload"));
+    post.fail();
+    await new Promise((r) => setTimeout(r, 1_500));
+    expect(notice()).toBeNull();
+    expect(document.querySelector("#outside form")!.getAttribute("aria-busy")).toBe("true");
+    // a download, a page that came back: here after all
+    await new Promise((r) => setTimeout(r, 4_000));
+    expect(notice()).not.toBeNull();
+    expect(again).toBe(0);
+  }, 10_000);
+
   test("the visitor who has gone to another page meanwhile is told too", async () => {
     const post = await send();
     hold = false;
     await navigate("/b");
     post.fail();
-    await settle();
+    await told();
     expect(shown()).toBe("b");
     expect(again).toBe(0);
     expect(notice()).not.toBeNull();
@@ -412,7 +426,7 @@ describe("an action whose answer never came", () => {
     const post = await send();
     setOnline(false);
     post.fail();
-    await settle();
+    await told();
     expect(again).toBe(0);
     expect(notice()).not.toBeNull();
   });

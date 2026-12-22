@@ -886,6 +886,11 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       refused ||= event.disposition === "enforce" && event.effectiveDirective === "connect-src" && refusesOwnOrigin(event.originalPolicy);
     };
     document.addEventListener("securitypolicyviolation", onRefused);
+    // listened to while a post is out and no longer: a page that always
+    // listens for it is one some browsers do not keep for the way back
+    let leaving = false;
+    const onLeave = () => void (leaving = true);
+    window.addEventListener("beforeunload", onLeave);
     try {
       res = await fetch(to.pathname + to.search, {
         method: "POST",
@@ -900,11 +905,21 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       // connection that broke says nothing of whether the action ran - the
       // server may have saved it and died answering - and sent again it would
       // run twice: said to whoever sent it, on whatever page they are by now
-      if (!unsent) showOverlay("no answer from the server", UNANSWERED);
-      else if (seq === navSeq) nativeResubmit(form, submitter);
+      if (unsent) {
+        if (seq === navSeq) nativeResubmit(form, submitter);
+        return;
+      }
+      // Firefox and Safari cut it off as the visitor leaves, a moment before
+      // the page goes - as long as the next one takes to answer - and that is
+      // no news to tell. The wait dies with the page, and goes on in one that
+      // is kept and comes back. A short one where nothing said it is being
+      // left: Safari on a phone does not
+      await new Promise((resolve) => setTimeout(resolve, leaving ? 5_000 : 1_000));
+      showOverlay("no answer from the server", UNANSWERED);
       return;
     } finally {
       document.removeEventListener("securitypolicyviolation", onRefused);
+      window.removeEventListener("beforeunload", onLeave);
     }
     clearProps();
     const outcome = actionOutcome(res);
