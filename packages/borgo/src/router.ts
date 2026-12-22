@@ -618,7 +618,8 @@ const safeAttrName = (name: string) => /^[a-z][a-z0-9:._-]*$/i.test(name) && !/^
 export function safeHeadAttrs(meta: Record<string, unknown>): Array<[string, string]> {
   const attrs: Array<[string, string]> = [];
   for (const [name, value] of Object.entries(meta)) {
-    if (safeAttrName(name)) attrs.push([name, String(value)]);
+    // a value the page did not have is an attribute it does not write
+    if (value != null && safeAttrName(name)) attrs.push([name, String(value)]);
   }
   return attrs;
 }
