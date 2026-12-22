@@ -448,3 +448,35 @@ test("a line break is posted as a browser posts it, in a name and in a value", a
   post.answer({ redirect: "/a" });
   await settle();
 });
+
+describe("a props fetch overtaken", () => {
+  test("by another navigation is aborted", async () => {
+    hold = true;
+    void navigate("/b");
+    await tick();
+    const going = navigate("/c");
+    await tick();
+    expect(asked.map((a) => [a.url.pathname, a.signal?.aborted ?? false])).toEqual([["/b", true], ["/c", false]]);
+    hold = false;
+    asked[1]!.answer();
+    await going;
+    await settle();
+    expect(shown()).toBe("c");
+    expect(went).toEqual([]);
+  });
+
+  test("what was fetched ahead and is not asked for yet is left alone, and used", async () => {
+    hold = true;
+    outside('<a href="/b">b</a>').dispatchEvent(new Event("focusin", { bubbles: true }));
+    await tick();
+    void navigate("/c");
+    await tick();
+    const going = navigate("/b");
+    await tick();
+    expect(asked.map((a) => [a.url.pathname, a.ahead, a.signal?.aborted ?? false])).toEqual([["/b", true, false], ["/c", false, true]]);
+    asked[0]!.answer();
+    await going;
+    await settle();
+    expect(shown()).toBe("b");
+  });
+});

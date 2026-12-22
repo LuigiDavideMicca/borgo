@@ -282,7 +282,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       entries: ownEntries,
       current: () => (root ? currentRoute : null),
       seq: () => navSeq,
-      fetchProps,
+      fetchProps: (to) => fetchProps(to).promise,
       show: (route, module, props) => {
         currentModule = module;
         // the edit may be the repair of a page that threw
@@ -394,12 +394,11 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
   // props prefetched on hover; the route chunk import is idempotent and needs no cache
   const propsTtl = 10_000;
   const propsMax = 16;
-  type PropsEntry = { promise: Promise<Response>; time: number };
+  type PropsEntry = { promise: Promise<Response>; abort: () => void; time: number };
   const propsCache = new Map<string, PropsEntry>();
 
   // a prefetch nobody navigates to keeps its body, and the socket reading it, alive until the tab closes
-  const drainProps = (entry: PropsEntry) =>
-    void entry.promise.then((res) => res.body?.cancel().catch(() => {})).catch(() => {});
+  const drainProps = (entry: PropsEntry) => entry.abort();
 
   // insertion order is age order
   function trimProps() {
@@ -417,11 +416,14 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
   }
 
   function fetchProps(to: URL, ahead = false) {
+    const stop = new AbortController();
     const sep = to.search ? "&" : "?";
     const held = pageLanguage()?.version;
-    return fetch(to.pathname + to.search + sep + "__borgo=props" + (held ? `&__borgo_i18n=${encodeURIComponent(held)}` : ""), {
+    const promise = fetch(to.pathname + to.search + sep + "__borgo=props" + (held ? `&__borgo_i18n=${encodeURIComponent(held)}` : ""), {
       headers: ahead ? { Accept: "application/json", "X-Borgo-Prefetch": "1" } : { Accept: "application/json" },
+      signal: stop.signal,
     });
+    return { promise, abort: () => stop.abort() };
   }
 
   // the page view the access log counts: the props this page was rendered
@@ -444,9 +446,9 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       propsCache.delete(cacheKey);
       drainProps(hit);
     }
-    const promise = fetchProps(to, true);
-    promise.catch(() => {});
-    propsCache.set(cacheKey, { promise, time: performance.now() });
+    const asked = fetchProps(to, true);
+    asked.promise.catch(() => {});
+    propsCache.set(cacheKey, { ...asked, time: performance.now() });
     trimProps();
   }
 
@@ -547,6 +549,14 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
 
   // the newest navigation wins: a slower one must not render over it
   let navSeq = 0;
+  // and its props are not waited for: the loader behind them runs for nobody,
+  // and holds one of the few connections the next page needs
+  let loading: (() => void) | null = null;
+  const newest = () => {
+    loading?.();
+    loading = null;
+    return ++navSeq;
+  };
 
   // What the visitor is waiting for: the navigation they started last, and the
   // forms whose answer has not come. revalidate() is nobody's click - an
@@ -589,7 +599,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
   // only when its page renders
   // back: a step back through history, for the view transition's direction
   async function navigate(to: URL, push: boolean | "replace", keepScroll = false, hops = 0, arriving?: string, back = false) {
-    const seq = ++navSeq;
+    const seq = newest();
     // where the client cannot take the navigation, the browser does, and a
     // replace stays a replace: assign would leave the page being replaced one
     // step back, for a destination that only happens not to hydrate
@@ -634,7 +644,9 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       propsCache.delete(cacheKey);
       const fresh = cached && performance.now() - cached.time < propsTtl;
       if (cached && !fresh) drainProps(cached);
-      const propsPromise = fresh ? cached!.promise : fetchProps(to);
+      const asked = fresh ? cached! : fetchProps(to);
+      loading = asked.abort;
+      const propsPromise = asked.promise;
       const [loaded, res] = await Promise.all([matched.route.load(), propsPromise]);
       if (seq !== navSeq) {
         // a later navigation owns the page: this answer is nobody's, and an
@@ -817,7 +829,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     to: URL,
     matched: { route: ClientRoute; params: RouteParamValues },
   ) {
-    const seq = ++navSeq;
+    const seq = newest();
     const data = new FormData(form, submitter ?? undefined);
     setActionPending({ pending: true, action: actionNameOf(to.search) ?? "default", formData: data, form });
     const page = pageAddress(to);
