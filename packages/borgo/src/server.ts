@@ -363,7 +363,7 @@ export async function serve({
   // the app's declared environment is checked before anything binds: a
   // missing or malformed variable refuses the boot naming every failure at
   // once, instead of surfacing at whichever request reads it first
-  const bootEnv = (await appEnvMetas()).metas;
+  const bootEnv = (await appEnvMetas(process.cwd(), { here: !dev })).metas;
   const refusal = envRefusal(bootEnv);
   if (refusal) throw new Error(`borgo: ${refusal}`);
   let chunkMap: Record<string, string> = {};
