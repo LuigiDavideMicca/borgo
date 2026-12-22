@@ -144,6 +144,15 @@ describe("what the first version got wrong", () => {
     expect(told).toEqual({ t: 1 });
   });
 
+  // piazza's F30: a title that names the frame, without the page's loader
+  // fetching the name again
+  test("the page's head reads what the layouts loaded from its second argument", async () => {
+    const framed = route(async () => ({ title: "People" }), async () => ({ workspace: "Acme" }), undefined);
+    const loaded = (await loadRoute(framed, ctx)) as Record<string, unknown>;
+    const head = resolveHead({ default: Page, head: (props, { layouts }) => ({ title: `${props.title} · ${layouts[0]?.workspace} ${layouts[1]}` }) }, loaded);
+    expect(head.title).toBe("People · Acme null");
+  });
+
   test("each loader has its own params: what one changes the next does not read", async () => {
     const loaded = await loadRoute(
       route(

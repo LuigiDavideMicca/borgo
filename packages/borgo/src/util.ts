@@ -15,7 +15,7 @@ import { LANGUAGE_HEADER, localizeHead, type I18nPayload } from "./i18n";
 import { createTranslator, type Translate } from "./messages";
 import { actionNameOf, withCsrf, withI18n, withIslandWatch, withSite, withTheme } from "./internal";
 import { SITE_HEADER, type Site } from "./sites";
-import { themeAttributes, type Theme } from "./theme";
+import { lookAttributes, themeAttributes, type Theme } from "./theme";
 import { vitalsTag, type VitalsSetting } from "./vitals";
 import {
   NOT_FOUND_HEADER,
@@ -1216,14 +1216,16 @@ export function withHtmlLang(start: string, lang: string): string {
 // the same shell with <html> painted in a theme: data-theme, and the
 // color-scheme the browser draws its own parts in. A style the shell's
 // <html> already carries is kept after it, so the app's own word wins
-export function withHtmlTheme(start: string, theme: Theme): string {
+export function withHtmlTheme(start: string, theme: Theme, axes: Record<string, string> = {}): string {
   const tag = htmlTag(start);
   if (!tag) return start;
   const attrs = themeAttributes(theme);
   const style = tag.attrs.find((a) => a.name === "style")?.value.trim() ?? "";
-  const others = tag.attrs.filter((a) => a.name !== "data-theme" && a.name !== "style").map((a) => " " + a.raw).join("");
+  const more = lookAttributes({ theme, axes });
+  const others = tag.attrs.filter((a) => a.name !== "data-theme" && a.name !== "style" && !Object.hasOwn(more, a.name)).map((a) => " " + a.raw).join("");
+  const painted = Object.entries(more).map(([name, value]) => ` ${name}="${value}"`).join("");
   const kept = style ? `;${style.replaceAll('"', "&quot;")}` : "";
-  return start.slice(0, tag.from) + `<html${others} data-theme="${attrs["data-theme"]}" style="${attrs.style}${kept}">` + start.slice(tag.to);
+  return start.slice(0, tag.from) + `<html${others} data-theme="${attrs["data-theme"]}"${painted} style="${attrs.style}${kept}">` + start.slice(tag.to);
 }
 
 const shellLang = (start: string): string => {
@@ -1375,6 +1377,11 @@ export type RenderPageOptions = {
   // the theme the visitor's cookie asks for, in an app with theme.ts: on
   // <html> from the first byte, and what useTheme reads on the server
   theme?: (req: Request) => Theme | null;
+  // the value of each axis of theme.ts, beside the theme on <html>; absent without any
+  axes?: (req: Request) => Record<string, string>;
+  // the text of the script that resolves the app's own themes (themeScript),
+  // in every document's head under the render's nonce; absent without any
+  themeScript?: string;
   // the page's card, named in its head
   cardHead?: (req: Request, route: Route, head: Head, props: Record<string, unknown>, language: I18nPayload | null, params: RouteParamValues) => Head;
   // in an app with sites.ts: the site the request is for, and the shell of
@@ -1489,8 +1496,9 @@ export async function renderPage(
   // is after every suspense boundary has resolved
   const islands = { rendered: false };
   const theme = options.theme?.(req) ?? null;
+  const axes = options.axes?.(req);
   const tree = withCsrf(
-    withTheme(withSite(withI18n(withIslandWatch(compose(route, props), () => (islands.rendered = true)), language), site), theme),
+    withTheme(withSite(withI18n(withIslandWatch(compose(route, props), () => (islands.rendered = true)), language), site), theme, axes),
     csrfToken,
     () => (csrf.used = true),
   );
@@ -1518,6 +1526,7 @@ export async function renderPage(
   // the vitals script, borgo's own as well, on every page - one that ships no
   // javascript of its own too: what a visitor waits for is measured where
   // nothing hydrates as much as where something does
+  if (options.themeScript) injected += `<script${nonceAttr}>${options.themeScript}</script>`;
   if (options.vitals) injected += vitalsTag(options.vitals, nonceAttr);
   if (injected) {
     const [before, after] = head.title ? shell.headNoTitle : shell.head;
@@ -1531,7 +1540,7 @@ export async function renderPage(
   if (lang) {
     start = withHtmlLang(start, lang);
   }
-  if (theme) start = withHtmlTheme(start, theme);
+  if (theme) start = withHtmlTheme(start, theme, axes);
 
   // what renders in the browser is told the language too: the islands of a
   // page without a bundle, and the page that hydrates. Written once the body

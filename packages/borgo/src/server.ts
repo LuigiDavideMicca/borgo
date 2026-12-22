@@ -51,7 +51,7 @@ import { installContent } from "./content-runtime";
 import { detectedAddress, detectLanguage, i18nRuntime, pageLanguage, pagePayload, serverTranslator } from "./i18n-server";
 import { analyticsTag, compileSites, SITE_HEADER, SITE_TAG_PREFIX, sitePayload, type Site, type SiteEntry, type Sites } from "./sites";
 import { NOT_FOUND_SHARED_PATH, RENDER_ERRORED_HEADER, isrPolicyTable, notFoundPolicy, themedPolicies } from "./isr";
-import { THEME_PATH, themeFromCookie, type ThemeSettings } from "./theme";
+import { THEME_PATH, holdSettings, lookFromCookie, themeFromCookie, themeRules, themeScript, type ThemeSettings } from "./theme";
 import { answerThemePost } from "./theme-server";
 import { overlayHtml } from "./overlay";
 import { answerForDoor, decidePage, resolvePageMiddleware } from "./page-middleware";
@@ -506,6 +506,8 @@ export async function serve({
   // the theme the visitor's cookie asks for, in an app with theme.ts. A shared
   // render arrives with no cookie but the one the go front wrote for the copy
   // it is making, so it reads the copy's theme the same way
+  holdSettings(themeSettings ?? null);
+  const headScript = themeScript(themeSettings);
   const themeFor = themeSettings ? (req: Request) => themeFromCookie(req.headers.get("cookie"), themeSettings.default) : undefined;
   // checked once, here: a middleware.ts that would guard nothing refuses the boot
   const pageMw = resolvePageMiddleware(pageMiddleware ?? null);
@@ -693,6 +695,8 @@ export async function serve({
     entryTags: (route, nonceAttr, preloaded) =>
       clientEntryTags(routeScripts(route), clientEntries, nonceAttr, `${switches.assetOrigin}/assets/`, preloaded),
     ...(themeFor ? { theme: themeFor } : {}),
+    ...(themeSettings?.axes ? { axes: (req: Request) => lookFromCookie(req.headers.get("cookie")).axes } : {}),
+    ...(headScript ? { themeScript: headScript } : {}),
     // BORGO_VITALS: one script text for the life of the process
     ...(switches.vitals ? { vitals: vitalsScript(switches.vitals.sample) } : {}),
     ...(cards.any
@@ -1103,6 +1107,8 @@ export async function serve({
           routes: policyTable,
           redirects: redirects ?? [],
           ...(languageRules ? { i18n: languageRules } : {}),
+          // the words a theme's cookie, or borgo.SetTheme, may say
+          ...(themeSettings ? { theme: themeRules(themeSettings) } : {}),
           ...(hosts ? { hosts } : {}),
           ...(trailingSlash ? { trailingSlash } : {}),
           // sites.ts's names and origins, for a front that read no site file

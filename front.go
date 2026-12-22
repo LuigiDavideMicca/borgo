@@ -374,6 +374,8 @@ type front struct {
 	ownCSP      bool
 	// i18n.ts's rules when it chooses the language per request, else nil
 	languages func() *languageRules
+	// theme.ts's words, for SetTheme; nil in an app without the file
+	themes func() *themeRules
 	// /_image; nil when runtime images are off
 	images http.Handler
 	// the middleware in front of a picture of public/ it guards under the
@@ -687,6 +689,12 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 	if f.policies != nil && f.serveRedirect(w, r) {
 		return
 	}
+	// the app's word on the theme, in place of the visitor's cookie: for a
+	// page alone, whose answer is painted by it - not a file the render
+	// service answers, nor the post that chooses one
+	if f.themes != nil && pageLike(cleaned) && cleaned != themePath {
+		r = inChosenTheme(r, f.themes())
+	}
 	// a page that declared itself shareable: answered from the cache when
 	// it can be; bypass means this visitor gets their own render, marked
 	if f.isr != nil {
@@ -943,6 +951,9 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 					res.ContentLength = -1
 				}
 			}
+			if res.Request != nil {
+				keepTheme(res.Header, res.Request)
+			}
 			if res.Request != nil && isBypass(res.Request) {
 				res.Header.Set(cacheStateHeader, "bypass")
 			}
@@ -1000,6 +1011,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			})))
 		}
 	}
+	f.themes = rc.themes.Load
 	// read with the route table, which the first page request loads
 	f.languages = func() *languageRules {
 		if rules := rc.languages.load(); rules != nil {
