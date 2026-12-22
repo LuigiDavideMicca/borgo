@@ -2055,6 +2055,7 @@ func (i *isr) loadSaved() {
 	var found []loaded
 	unreadable := 0
 	jsonBases := map[string]bool{}
+	var bases []string
 	for _, d := range names {
 		name := d.Name()
 		if strings.HasSuffix(name, ".tmp.json") || strings.HasSuffix(name, ".tmp.html") {
@@ -2065,10 +2066,23 @@ func (i *isr) loadSaved() {
 		if !strings.HasSuffix(name, ".json") {
 			continue
 		}
-		base := filepath.Join(i.persist.dir, strings.TrimSuffix(name, ".json"))
 		jsonBases[strings.TrimSuffix(name, ".json")] = true
-		entry, key, verdict := i.readSaved(base)
-		switch verdict {
+		bases = append(bases, filepath.Join(i.persist.dir, strings.TrimSuffix(name, ".json")))
+	}
+	// read, checked and compressed several at a time: one after the other,
+	// the opens alone kept a server from answering
+	type read struct {
+		entry   *cachedPage
+		key     string
+		verdict savedVerdict
+	}
+	reads := make([]read, len(bases))
+	atOnce(len(bases), func(n int) {
+		reads[n].entry, reads[n].key, reads[n].verdict = i.readSaved(bases[n])
+	})
+	for n, base := range bases {
+		entry, key := reads[n].entry, reads[n].key
+		switch reads[n].verdict {
 		case savedSweep:
 			os.Remove(base + ".json")
 			os.Remove(base + ".html")
