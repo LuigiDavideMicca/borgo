@@ -1483,6 +1483,21 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 			}
 		}()
 		status, header, html, err := i.render(anon)
+		// the copy is judged, compressed and put together before the lock,
+		// which every hit of every page takes: a page of 200 kB held them all
+		// for as long as its gzip took
+		var entry *cachedPage
+		reason := ""
+		if err == nil {
+			// the 404 page that asked to be kept answers 404, and is kept as one
+			storedAs := status
+			if policy.notFound && status == http.StatusNotFound {
+				storedAs = http.StatusOK
+			}
+			if reason = unstorable(storedAs, header, html); reason == "" {
+				entry = newCachedPage(status, header, html, policy, i.now())
+			}
+		}
 		i.mu.Lock()
 		defer i.mu.Unlock()
 		if err != nil {
@@ -1505,12 +1520,7 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 			}
 			return
 		}
-		// the 404 page that asked to be kept answers 404, and is kept as one
-		storedAs := status
-		if policy.notFound && status == http.StatusNotFound {
-			storedAs = http.StatusOK
-		}
-		if reason := unstorable(storedAs, header, html); reason != "" {
+		if reason != "" {
 			i.note("store:"+noteScope(key, policy), noteLabel(key, policy)+": declares revalidate but "+reason+" - served fresh, never cached")
 			meta.err = errUnstorable
 			// a doomed refusal marks nothing: the data changed under it
@@ -1522,29 +1532,6 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 			i.cache.remove(key, true)
 			return
 		}
-		body := []byte(html)
-		entry := &cachedPage{
-			body:          body,
-			nonce:         remintableNonce(header, html),
-			status:        status,
-			storedAt:      i.now(),
-			tags:          policy.tags,
-			declaredQuery: policy.queryDeclared,
-		}
-		if entry.nonce == "" {
-			entry.gz = gzipBytes(body)
-		}
-		for name, values := range header {
-			// the stamp is the proxy's business and never reaches the public;
-			// the date and the length belong to each replay, not to the copy
-			if transientHeader[name] {
-				continue
-			}
-			for _, v := range values {
-				entry.headers = append(entry.headers, [2]string{http.CanonicalHeaderKey(name), v})
-			}
-		}
-		sort.SliceStable(entry.headers, func(a, b int) bool { return entry.headers[a][0] < entry.headers[b][0] })
 		meta.result = entry
 		// doomed: served once to this flight's waiters, never stored
 		if !meta.doomed {
@@ -1561,6 +1548,34 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 		i.forget("regen:" + noteScope(key, policy))
 	}()
 	return meta
+}
+
+// newCachedPage is the copy an answer is kept as
+func newCachedPage(status int, header http.Header, html string, policy *isrPolicy, now time.Time) *cachedPage {
+	body := []byte(html)
+	entry := &cachedPage{
+		body:          body,
+		nonce:         remintableNonce(header, html),
+		status:        status,
+		storedAt:      now,
+		tags:          policy.tags,
+		declaredQuery: policy.queryDeclared,
+	}
+	if entry.nonce == "" {
+		entry.gz = gzipBytes(body)
+	}
+	for name, values := range header {
+		// the stamp is the proxy's business and never reaches the public;
+		// the date and the length belong to each replay, not to the copy
+		if transientHeader[name] {
+			continue
+		}
+		for _, v := range values {
+			entry.headers = append(entry.headers, [2]string{http.CanonicalHeaderKey(name), v})
+		}
+	}
+	sort.SliceStable(entry.headers, func(a, b int) bool { return entry.headers[a][0] < entry.headers[b][0] })
+	return entry
 }
 
 // anonymised: the copy is rendered as nobody - no cookies, no
@@ -1857,9 +1872,10 @@ func (i *isr) saveEntry(key string, entry *cachedPage) {
 	gen := i.lastGen
 	i.saveGen[key] = gen
 	base := i.fileFor(key)
-	meta := savedMeta{Key: key, Status: entry.status, Headers: append([][2]string{}, entry.headers...), StoredAt: entry.storedAt.UnixMilli(), Tags: append([]string{}, entry.tags...), Nonce: entry.nonce, BuildID: i.persist.buildID, Bytes: len(entry.body), Sum: bodySum(entry.body), DeclaredQuery: entry.declaredQuery}
+	meta := savedMeta{Key: key, Status: entry.status, Headers: append([][2]string{}, entry.headers...), StoredAt: entry.storedAt.UnixMilli(), Tags: append([]string{}, entry.tags...), Nonce: entry.nonce, BuildID: i.persist.buildID, Bytes: len(entry.body), DeclaredQuery: entry.declaredQuery}
 	body := entry.body
 	go func() {
+		meta.Sum = bodySum(body)
 		// unique temp names per save: two saves of one key ms apart must not
 		// share a scratch file either
 		// the generation makes it unique inside this process; the random suffix
