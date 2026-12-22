@@ -882,12 +882,11 @@ export async function readSiteFiles(dir = process.cwd()): Promise<{ sitemap: Sit
     check(value as Record<string, unknown>);
     return value as T;
   };
-  return {
-    sitemap: await read<Sitemap>("sitemap.ts", "sitemap", "defineSitemap", checkSitemapShape),
-    robots: await read<Robots>("robots.ts", "robots", "defineRobots", checkRobotsShape),
-    feeds: await read<Feeds>("feeds.ts", "feeds", "defineFeeds", checkFeedsShape),
-    llms: await read<Llms>("llms.ts", "llms", "defineLlms", checkLlmsShape),
-  };
+  const sitemap = ahead(read<Sitemap>("sitemap.ts", "sitemap", "defineSitemap", checkSitemapShape));
+  const robots = ahead(read<Robots>("robots.ts", "robots", "defineRobots", checkRobotsShape));
+  const feeds = ahead(read<Feeds>("feeds.ts", "feeds", "defineFeeds", checkFeedsShape));
+  const llms = ahead(read<Llms>("llms.ts", "llms", "defineLlms", checkLlmsShape));
+  return { sitemap: await sitemap, robots: await robots, feeds: await feeds, llms: await llms };
 }
 
 // anchored like hydrateRe: a top-level `export const csp`
@@ -943,12 +942,40 @@ export function pageRoutesTypes(patterns: readonly string[]): string {
   ].join("\n");
 }
 
-export async function generateManifest(dev = false) {
+// images.ts's runtime settings, for the go front to read at boot: it serves
+// /_image by them, and <Image> writes its addresses by the same widths and
+// formats. borgo dev asks for them before its first build of the pages, since
+// it starts the go side first
+export async function writeRuntimeImages(config = readImagesConfig()) {
+  const runtime = resolveRuntimeImages(await config);
+  if (runtime) await writeIfChanged(`${genDir}/images.json`, `${JSON.stringify(runtime)}\n`);
+  else rmSync(`${genDir}/images.json`, { force: true });
+  return runtime;
+}
+
+// a read started before its turn: what is wrong with the file is still said
+// where the file is asked for, so the first error of a build stays the same one
+function ahead<T>(read: Promise<T>): Promise<T> {
+  read.catch(() => {});
+  return read;
+}
+
+export async function generateManifest(dev = false, imagesConfig?: Promise<ImagesConfig | null>) {
   if (!existsSync("pages")) {
     throw new Error("no pages/ directory here - run borgo from the app root (the folder holding pages/)");
   }
   // before the first generated file: that is what a later boot mistakes for a finished build
   markBuildStarted();
+  // each of these files is read by a process of its own, a tenth of a second
+  // and more: together, not one after the other
+  const reads = {
+    i18n: ahead(readI18n()),
+    redirects: ahead(readRedirectsFile()),
+    site: ahead(readSiteFiles()),
+    sites: ahead(readSites()),
+    theme: ahead(readTheme()),
+    images: imagesConfig ?? ahead(readImagesConfig()),
+  };
   const files = [...new Glob("**/*.tsx").scanSync("pages")]
     .map((f) => f.replaceAll("\\", "/"))
     .sort();
@@ -982,7 +1009,7 @@ export async function generateManifest(dev = false) {
 
   // i18n.ts names the languages: every page under pages/[lang]/ becomes one
   // route per language, at its translated address
-  const i18n = await readI18n();
+  const i18n = await reads.i18n;
   const pages: LocalizedRoute[] = i18n ? localizeRoutes(pageFiles, i18n) : pageFiles;
   const moduleOf = new Map<string, string>();
   for (const p of pages) if (!moduleOf.has(p.file)) moduleOf.set(p.file, `page${moduleOf.size}`);
@@ -991,7 +1018,7 @@ export async function generateManifest(dev = false) {
 
   warnDeadRoutes(pages);
   await checkPageCsp(files, sources, process.cwd(), dev);
-  const redirectsFile = await readRedirectsFile();
+  const redirectsFile = await reads.redirects;
   const redirectEntries = redirectsFile?.redirects ?? null;
   const hosts = redirectsFile?.hosts ?? null;
   const trailingSlash = redirectsFile?.trailingSlash ?? null;
@@ -999,18 +1026,11 @@ export async function generateManifest(dev = false) {
     ? compileRedirects(redirectEntries, pages.map((p) => p.pattern), (path) => existsSync(`public${path}`) && statSync(`public${path}`).isFile())
     : null;
 
-  const site = await readSiteFiles();
-  const sites = await readSites();
+  const site = await reads.site;
+  const sites = await reads.sites;
   if (sites) refuseSitesConflicts(sites, { i18n, ...site }, hosts);
-  const theme = await readTheme();
-  // images.ts's runtime settings: the go front serves /_image by them, and
-  // <Image> writes its addresses by the same widths and formats
-  const imagesRuntime = resolveRuntimeImages(await readImagesConfig());
-  if (imagesRuntime) {
-    await writeIfChanged(`${genDir}/images.json`, `${JSON.stringify(imagesRuntime)}\n`);
-  } else {
-    rmSync(`${genDir}/images.json`, { force: true });
-  }
+  const theme = await reads.theme;
+  const imagesRuntime = await writeRuntimeImages(reads.images);
   const imagesForPages = imagesRuntime ? { widths: imagesRuntime.widths, formats: imagesRuntime.formats } : null;
   await writeIfChanged(
     `${genDir}/images-runtime.gen.ts`,
@@ -1697,7 +1717,8 @@ export const hashedOutputNames = (
 
 // `owned` a build wrote, `keep` this build just wrote. Precompressed siblings
 // are always stale by the next run (dev writes none, production only rewrites
-// one that came out smaller), so they go with either
+// one that came out smaller), so they go with either - but for those of
+// `packed`, which precompressAssets opens and keeps only if they still match
 export function isSweepable(file: string, owned: Set<string>, keep: Set<string> = new Set()): boolean {
   const sibling = file.match(/^(.*)\.(gz|br)$/);
   if (sibling) {
@@ -1714,13 +1735,14 @@ export function sweepBuildOutput(
   dir: string,
   inventory: string[] | null = readBuildInventory(),
   keep: Iterable<string> = [],
+  packed: ReadonlySet<string> = new Set(),
 ): string[] {
   if (!existsSync(dir)) return [];
   const owned = new Set([...FIXED_OUTPUT, ...(inventory ?? [])]);
   const kept = new Set(keep);
   const removed: string[] = [];
   for (const file of readdirSync(dir)) {
-    if (!isSweepable(file, owned, kept)) continue;
+    if (!isSweepable(file, owned, kept) || packed.has(file.replace(/\.(gz|br)$/, ""))) continue;
     rmSync(`${dir}/${file}`, { force: true });
     removed.push(file);
   }
@@ -1999,23 +2021,54 @@ export function buildAssets(dev = false): Promise<BuildResult> {
   return withBuildLock(() => buildAssetsUnlocked(dev));
 }
 
+// A build that is refused halfway takes back what it had written and the last
+// one that worked had not: no record names those files, so no later build
+// would sweep them and every deployment would carry them
 async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
-  const { hasIslands, pwa } = await generateManifest(dev);
-  const lastNames = readAssetNames();
-  const wroteCss = await compileCss(dev);
-  const stylesheet = await emittedStylesheet(dev, lastNames["style.css"], outDir, wroteCss);
-  // read and measured before the bundle, written after it: a refused font fails the build early
-  const fontDeclarations = await readFonts();
-  const fontPlan = fontDeclarations ? await planFonts(fontDeclarations) : null;
-  // content.ts's folders first: the images beside its Markdown are made with those of images/
-  const contentConfig = await readContentFolders();
-  const imagePlan = await planImages(process.cwd(), undefined, undefined, await readImagesConfig(), contentImages(contentConfig));
-  // before the bundle too: a broken link or a refused frontmatter fails the build early
-  const contentFiles = contentConfig ? await buildContent(imagePlan?.extra ?? {}, outDir) : [];
-
   // read before the bundle, swept after it succeeds: swept first, one parse
   // error took the last good build with it
   const previous = readBuildInventory();
+  const wrote: string[] = [];
+  const running: Promise<unknown>[] = [];
+  try {
+    return await buildAssetsInto(dev, previous, wrote, running);
+  } catch (error) {
+    // what was still writing beside the step that failed writes no more
+    await Promise.allSettled(running);
+    // from the disk: past its last step a build has written its own record
+    const recorded = new Set([...FIXED_OUTPUT, ...(readBuildInventory() ?? [])]);
+    for (const name of wrote) if (!recorded.has(name)) rmSync(`${outDir}/${name}`, { force: true });
+    throw error;
+  }
+}
+
+async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: string[], running: Promise<unknown>[]): Promise<BuildResult> {
+  const imagesRead = ahead(readImagesConfig());
+  const fontsRead = ahead(readFonts());
+  const contentRead = ahead(readContentFolders());
+  const { hasIslands, pwa } = await generateManifest(dev, imagesRead);
+  const lastNames = readAssetNames();
+  // sass starts a process and loads itself: beside the fonts, the images and
+  // the content, which ask nothing of it
+  const css = ahead(
+    (async () => {
+      const wroteCss = await compileCss(dev);
+      const name = await emittedStylesheet(dev, lastNames["style.css"], outDir, wroteCss);
+      if (wroteCss && name) wrote.push(name);
+      return name;
+    })(),
+  );
+  running.push(css);
+  // read and measured before the bundle, written after it: a refused font fails the build early
+  const fontDeclarations = await fontsRead;
+  const fontPlan = fontDeclarations ? await planFonts(fontDeclarations) : null;
+  // content.ts's folders first: the images beside its Markdown are made with those of images/
+  const contentConfig = await contentRead;
+  const imagePlan = await planImages(process.cwd(), undefined, undefined, await imagesRead, contentImages(contentConfig));
+  // before the bundle too: a broken link or a refused frontmatter fails the build early
+  const contentFiles = contentConfig ? await buildContent(imagePlan?.extra ?? {}, outDir) : [];
+  wrote.push(...contentFiles);
+  const stylesheet = await css;
 
   // the app's client env rides into the bundle as one explicit define; a
   // broken client variable fails the build here, because its value is about
@@ -2058,10 +2111,11 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
     clientEntries.length && clientConfig?.shared?.length
       ? await buildSharedModules(
           clientConfig.shared,
-          { dev, outDir, define: { ...(clientConfig.define ?? {}), ...define }, sourceMaps, plugins: (clientConfig.plugins ?? []) as import("bun").BunPlugin[], envSwap },
+          { dev, outDir, define: { ...(clientConfig.define ?? {}), ...define }, sourceMaps, plugins: (clientConfig.plugins ?? []) as import("bun").BunPlugin[], envSwap, previous },
           formatBuildLog,
         )
       : null;
+  if (shared) wrote.push(...shared.outputs.map((o) => basename(o.path)));
   // client.config.ts's `islands: true`: its plugins compile what the islands
   // import too, narrowed so that none of them is ever shown a page
   const forIslands = clientConfig?.islands ? islandPlugins((clientConfig.plugins ?? []) as import("bun").BunPlugin[]) : [];
@@ -2161,6 +2215,7 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
   writeBuiltPublic(MANIFEST_PATH, pwa?.manifest ?? null);
   // the stylesheet, the fonts and the images are not the bundler's: swept, recorded and vouched for alongside its output
   const written = [...emitted, ...(stylesheet ? [stylesheet] : []), ...fontFiles, ...imageFiles, ...contentFiles];
+  wrote.push(...written);
   // the client entries' names were final when they were reported (renamed in buildClientEntries)
   const hashed = [...hashedOutputNames(result.outputs, outPath), ...hashedOutputNames(clientOutputs), ...fontFiles, ...imageFiles, ...contentFiles];
   if (stylesheet && stylesheet !== "style.css") hashed.push(stylesheet);
@@ -2170,7 +2225,10 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
     assets.filter((a) => a.kind === "entry-point").map((a) => named(a.path)),
   );
   if (stylesheet) names["style.css"] = stylesheet;
-  sweepBuildOutput(outDir, previous, written);
+  // named after their content and written by the last build too: compressed already
+  const before = new Set(previous ?? []);
+  const packed = new Set(dev ? [] : hashed.filter((name) => before.has(name)));
+  sweepBuildOutput(outDir, previous, written, packed);
 
   if (!dev) {
     const files = [...result.outputs.map((o) => outPath(o.path)), ...clientOutputs.map((o) => o.path)]
@@ -2190,7 +2248,7 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
     stampWorkerFile(null);
   }
 
-  if (!dev) await precompressAssets(outDir);
+  if (!dev) await precompressAssets(outDir, packed);
 
   // after precompression: .br and .gz go out under the same url and the same
   // directive, so they are vouched for the same way; unwritten siblings are not

@@ -130,6 +130,37 @@ export const env = defineEnv({ client: { NOT_PREFIXED: {} } }, {});
 `);
     await expect(appEnvMetas(dir)).rejects.toThrow("BORGO_PUBLIC_");
   });
+
+  // borgo start reads env.ts in the process that serves: what comes back, and
+  // what is said of a file that does not load, is what a process of its own says
+  describe("read in this process", () => {
+    test("the same answer as a process of its own", async () => {
+      const source = `${defineImport}
+export const env = defineEnv({ server: { A: { default: "x" }, B: {} }, client: { BORGO_PUBLIC_C: { type: "number", default: 3 } } }, {});
+export default env;
+export const notEnv = 42;
+`;
+      const here = await appEnvMetas(appWith(source), { here: true });
+      expect(here).toEqual(await appEnvMetas(appWith(source)));
+      expect(here.metas).toHaveLength(1);
+      expect(here.otherExports).toEqual(["notEnv"]);
+    });
+
+    test("a schema mistake throws as itself, under the same name", async () => {
+      const dir = appWith(`${defineImport}\nexport const env = defineEnv({ client: { NOT_PREFIXED: {} } }, {});\n`);
+      const error = (await appEnvMetas(dir, { here: true }).catch((e) => e)) as Error;
+      expect(error.message).toStartWith("borgo: env.ts refused to load:");
+      expect(error.message).toContain("BORGO_PUBLIC_");
+    });
+
+    test("a process.exit() in it is named, and is not a clean exit", async () => {
+      const dir = appWith("process.exit(0);\n");
+      const script = `const { appEnvMetas } = await import(${JSON.stringify(new URL("../src/env-app.ts", import.meta.url).href)}); await appEnvMetas(${JSON.stringify(dir)}, { here: true });`;
+      const proc = Bun.spawnSync([process.execPath, "-e", script], { stdout: "pipe", stderr: "pipe", timeout: 20_000 });
+      expect(proc.stderr.toString()).toContain("schema never came back");
+      expect(proc.exitCode).toBe(1);
+    });
+  });
 });
 
 describe("the two refusals", () => {

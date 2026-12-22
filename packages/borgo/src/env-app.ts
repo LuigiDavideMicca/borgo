@@ -30,25 +30,69 @@ const READ_METAS = `
 const url = JSON.parse(process.argv.at(-2));
 const out = JSON.parse(process.argv.at(-1));
 const module = await import(url);
-const metas = [];
-const seen = new Set();
-const envExports = [];
-const otherExports = [];
-for (const [name, exported] of Object.entries(module)) {
-  const meta = exported === null || typeof exported !== "object" ? undefined : exported[Symbol.for("borgo.env")];
-  if (meta) {
-    envExports.push(name);
-    // the same proxy exported under two names (export const env + export
-    // default env, the idiomatic pair) is ONE schema: counted twice it
-    // double-reported every boot failure and false-refused the build as
-    // "declared by more than one exported schema"
-    if (!seen.has(exported)) { seen.add(exported); metas.push(meta); }
-  } else {
-    otherExports.push(name);
+const metasOf = ${metasOf};
+await Bun.write(out, JSON.stringify(metasOf(module)));
+`;
+
+// what a loaded env.ts exports. Its source is also the script's above, so it
+// reads nothing from around it
+function metasOf(module: Record<string, unknown>) {
+  const metas: unknown[] = [];
+  const seen = new Set<unknown>();
+  const envExports: string[] = [];
+  const otherExports: string[] = [];
+  for (const [name, exported] of Object.entries(module)) {
+    const meta = exported === null || typeof exported !== "object" ? undefined : (exported as Record<symbol, unknown>)[Symbol.for("borgo.env")];
+    if (meta) {
+      envExports.push(name);
+      // the same proxy exported under two names (export const env + export
+      // default env, the idiomatic pair) is ONE schema: counted twice it
+      // double-reported every boot failure and false-refused the build as
+      // "declared by more than one exported schema"
+      if (!seen.has(exported)) {
+        seen.add(exported);
+        metas.push(meta);
+      }
+    } else {
+      otherExports.push(name);
+    }
+  }
+  return { metas, envExports, otherExports };
+}
+
+const LOAD_TIMEOUT_MS = 10_000;
+const TOO_SLOW =
+  "borgo: env.ts did not finish importing within 10s - a top-level await on something that never answers would do this. the environment module must load fast; do slow work after boot, not at import";
+const NEVER_BACK = "borgo: env.ts loaded but its schema never came back - a process.exit() at import time would do this";
+
+// in this process: for a server about to import the pages, which load env.ts
+// for themselves. A process of its own is 0.15 s and more of every start, to
+// be told what the module this one loads anyway says. Never in dev, for the
+// module cache above
+async function readHere(file: string): Promise<string> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(TOO_SLOW)), LOAD_TIMEOUT_MS);
+  });
+  // a server that ends without a word, and with a 0 no supervisor restarts
+  const left = () => {
+    console.error(NEVER_BACK);
+    process.exitCode = 1;
+  };
+  process.once("exit", left);
+  try {
+    const module = (await Promise.race([
+      import(pathToFileURL(file).href).catch((error) => {
+        throw new Error(`borgo: env.ts refused to load:\n${error instanceof Error ? error.message : String(error)}`, { cause: error });
+      }),
+      late,
+    ])) as Record<string, unknown>;
+    return JSON.stringify(metasOf(module));
+  } finally {
+    clearTimeout(timer);
+    process.off("exit", left);
   }
 }
-await Bun.write(out, JSON.stringify({ metas, envExports, otherExports }));
-`;
 
 // the shape of the app's env.ts as the build and the boot see it: the
 // schemas' metas, plus which export names carried an env (the client shim
@@ -63,7 +107,7 @@ const memo = new Map<string, AppEnv>();
 
 export async function appEnvMetas(
   root = process.cwd(),
-  { fresh = false }: { fresh?: boolean } = {},
+  { fresh = false, here = false }: { fresh?: boolean; here?: boolean } = {},
 ): Promise<AppEnv> {
   const file = join(root, APP_ENV_FILE);
   if (!existsSync(file)) return { metas: [], envExports: [], otherExports: [] };
@@ -72,43 +116,7 @@ export async function appEnvMetas(
     const known = memo.get(key);
     if (known) return known;
   }
-  const out = join(tmpdir(), `borgo-env-${process.pid}-${Date.now().toString(36)}.json`);
-  let answer: string;
-  try {
-    const proc = Bun.spawnSync(
-      [process.execPath, "-e", READ_METAS, JSON.stringify(pathToFileURL(file).href), JSON.stringify(out)],
-      // bounded: an env.ts whose import never completes - a top-level await
-      // on a connection that never answers is the natural gesture - froze
-      // the build, every dev rebuild and the boot, silently and forever,
-      // because spawnSync stops the parent's event loop while it waits
-      { cwd: root, stdout: "pipe", stderr: "pipe", timeout: 10_000 },
-    );
-    // the app's own output, wherever it went, reaches the person debugging
-    const said = proc.stdout.toString().trim();
-    if (said) console.log(said);
-    if (proc.exitCode !== 0) {
-      if (proc.exitCode === null || proc.signalCode != null) {
-        throw new Error(
-          "borgo: env.ts did not finish importing within 10s - a top-level await on something that never answers would do this. the environment module must load fast; do slow work after boot, not at import",
-        );
-      }
-      // a schema mistake in env.ts is an author error and rides up as the
-      // boot failure it is, with bun's own message kept
-      throw new Error(`borgo: env.ts refused to load:\n${proc.stderr.toString().trim()}`);
-    }
-    const complained = proc.stderr.toString().trim();
-    if (complained) console.error(complained);
-    if (!existsSync(out)) {
-      throw new Error(
-        "borgo: env.ts loaded but its schema never came back - a process.exit() at import time would do this",
-      );
-    }
-    answer = readFileSync(out, "utf8");
-  } finally {
-    try {
-      unlinkSync(out);
-    } catch {}
-  }
+  const answer = here ? await readHere(file) : readApart(root, file);
   let app: AppEnv;
   try {
     app = JSON.parse(answer) as AppEnv;
@@ -134,6 +142,41 @@ export async function appEnvMetas(
   }
   memo.set(key, app);
   return app;
+}
+
+function readApart(root: string, file: string): string {
+  const out = join(tmpdir(), `borgo-env-${process.pid}-${Date.now().toString(36)}.json`);
+  try {
+    const proc = Bun.spawnSync(
+      [process.execPath, "-e", READ_METAS, JSON.stringify(pathToFileURL(file).href), JSON.stringify(out)],
+      // bounded: an env.ts whose import never completes - a top-level await
+      // on a connection that never answers is the natural gesture - froze
+      // the build, every dev rebuild and the boot, silently and forever,
+      // because spawnSync stops the parent's event loop while it waits
+      { cwd: root, stdout: "pipe", stderr: "pipe", timeout: LOAD_TIMEOUT_MS },
+    );
+    // the app's own output, wherever it went, reaches the person debugging
+    const said = proc.stdout.toString().trim();
+    if (said) console.log(said);
+    if (proc.exitCode !== 0) {
+      if (proc.exitCode === null || proc.signalCode != null) {
+        throw new Error(TOO_SLOW);
+      }
+      // a schema mistake in env.ts is an author error and rides up as the
+      // boot failure it is, with bun's own message kept
+      throw new Error(`borgo: env.ts refused to load:\n${proc.stderr.toString().trim()}`);
+    }
+    const complained = proc.stderr.toString().trim();
+    if (complained) console.error(complained);
+    if (!existsSync(out)) {
+      throw new Error(NEVER_BACK);
+    }
+    return readFileSync(out, "utf8");
+  } finally {
+    try {
+      unlinkSync(out);
+    } catch {}
+  }
 }
 
 // what the client bundle gets in env.ts's place: the same export names,

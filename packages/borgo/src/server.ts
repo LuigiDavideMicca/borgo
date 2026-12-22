@@ -168,10 +168,12 @@ export function localPathNeedles(root: string, platform: string = process.platfo
   return [...new Set(needles)].filter((n) => n.length > 0);
 }
 
-// streaming: a needle can straddle two chunks, so the last bytes of one are
-// held back until the next arrives. the healthy path allocates nothing beyond
-// a window of twice the longest needle: a chunk with no match is yielded as a
-// subarray of what react produced, never a copy
+// streaming: a needle can straddle two chunks, so the end of a chunk that
+// could be the start of one is held back until the next arrives - and nothing
+// else is. React sends a suspense boundary with the inline script that reveals
+// it at the end of one chunk: forty bytes held back whatever they were left
+// that boundary hidden until the next one resolved. The healthy path copies
+// nothing: a chunk is yielded as react produced it
 export async function* redactLocalPaths(
   source: AsyncIterable<Uint8Array>,
   needles: readonly string[],
@@ -182,22 +184,21 @@ export async function* redactLocalPaths(
     return;
   }
   const patterns = needles.map((n) => Buffer.from(n, "utf8"));
-  // a needle plus the byte after it, which decides root or a name that begins like it
-  const overlap = Math.max(...patterns.map((p) => p.length));
-
-  // whether the held bytes could begin a needle whose end is in the chunk that
-  // just arrived; almost always false, and then nothing is copied. only the
-  // positions where the needle's first byte occurs are tried: walking every
-  // suffix length with `Buffer.compare` cost 137 us per 4 kB chunk, twenty
-  // times the scan it was protecting
-  const straddles = (tail: Buffer): boolean => {
+  // where the end of a chunk begins to read like a needle, or its length. A
+  // whole needle at the very end counts: the byte after it says whether it is
+  // the root or a name that begins like it. only the positions where the
+  // needle's first byte occurs are tried: walking every suffix length with
+  // `Buffer.compare` cost 137 us per 4 kB chunk, twenty times the scan it was
+  // protecting
+  const holdFrom = (buf: Buffer): number => {
+    let from = buf.length;
     for (const pattern of patterns) {
-      for (let at = tail.indexOf(pattern[0]); at !== -1; at = tail.indexOf(pattern[0], at + 1)) {
-        const k = Math.min(tail.length - at, pattern.length);
-        if (tail.subarray(at, at + k).equals(pattern.subarray(0, k))) return true;
+      const start = Math.max(0, buf.length - pattern.length);
+      for (let at = buf.indexOf(pattern[0], start); at !== -1 && at < from; at = buf.indexOf(pattern[0], at + 1)) {
+        if (buf.subarray(at).equals(pattern.subarray(0, buf.length - at))) from = at;
       }
     }
-    return false;
+    return from;
   };
 
   const scrub = (buf: Buffer, atEnd: boolean) => scrubRoots(buf, patterns, atEnd);
@@ -207,8 +208,7 @@ export async function* redactLocalPaths(
     const bytes = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
     let work = bytes;
     if (carry) {
-      if (straddles(carry)) work = Buffer.concat([carry, bytes]);
-      else yield carry;
+      work = Buffer.concat([carry, bytes]);
       carry = null;
     }
     const cleaned = scrub(work, false);
@@ -216,13 +216,10 @@ export async function* redactLocalPaths(
       onFound?.();
       work = cleaned;
     }
-    if (work.length > overlap) {
-      yield work.subarray(0, work.length - overlap);
-      // copied, not viewed: a view would hold the whole rendered chunk alive for forty bytes
-      carry = Buffer.from(work.subarray(work.length - overlap));
-    } else {
-      carry = Buffer.from(work);
-    }
+    const from = holdFrom(work);
+    // copied, not viewed: a view would hold the whole rendered chunk alive for forty bytes
+    if (from < work.length) carry = Buffer.from(work.subarray(from));
+    if (from > 0) yield from < work.length ? work.subarray(0, from) : work;
   }
   if (carry?.length) {
     // the end of the document is a name boundary like any separator
@@ -366,7 +363,7 @@ export async function serve({
   // the app's declared environment is checked before anything binds: a
   // missing or malformed variable refuses the boot naming every failure at
   // once, instead of surfacing at whichever request reads it first
-  const bootEnv = (await appEnvMetas()).metas;
+  const bootEnv = (await appEnvMetas(process.cwd(), { here: !dev })).metas;
   const refusal = envRefusal(bootEnv);
   if (refusal) throw new Error(`borgo: ${refusal}`);
   let chunkMap: Record<string, string> = {};

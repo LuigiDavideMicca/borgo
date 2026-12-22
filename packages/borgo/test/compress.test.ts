@@ -14,7 +14,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { brotliDecompressSync, gunzipSync } from "node:zlib";
+import { brotliCompressSync, brotliDecompressSync, gunzipSync, gzipSync } from "node:zlib";
 import { spawnSync } from "node:child_process";
 import {
   isRangeStale,
@@ -238,6 +238,45 @@ describe("precompressAssets", async () => {
 
       expect(existsSync(join(dir, "photo.png.gz"))).toBe(false);
       expect(existsSync(join(dir, "tiny.svg.gz"))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, CONTENDED);
+
+  // a rebuild finds the siblings of every chunk that did not change: opened,
+  // they say themselves whether they still hold its bytes
+  test("a sibling of the build before is kept when it opens to the same bytes, and only then", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "borgo-precompress-kept-"));
+    try {
+      const body = "export const data = 'chunk';\n".repeat(300);
+      const put = (name: string, text: string, inside: string | null) => {
+        writeFileSync(join(dir, name), text);
+        if (inside === null) return;
+        // marked by the level: what this build writes is smaller than a level 1
+        writeFileSync(join(dir, `${name}.gz`), gzipSync(inside, { level: 1 }));
+        writeFileSync(join(dir, `${name}.br`), brotliCompressSync(inside));
+      };
+      put("same.js", body, body);
+      put("changed.js", body, body.replace("chunk", "other"));
+      put("longer.js", body, body + body);
+      put("torn.js", body, null);
+      writeFileSync(join(dir, "torn.js.gz"), gzipSync(body).subarray(0, 40));
+      put("tiny.svg", "svg", "old");
+      const marked = readFileSync(join(dir, "same.js.gz"));
+
+      await precompressAssets(dir, new Set(["same.js", "changed.js", "longer.js", "torn.js", "tiny.svg"]));
+
+      expect(readFileSync(join(dir, "same.js.gz")).equals(marked)).toBe(true);
+      for (const name of ["same.js", "changed.js", "longer.js", "torn.js"]) {
+        expect(gunzipSync(readFileSync(join(dir, `${name}.gz`))).toString()).toBe(body);
+        expect(brotliDecompressSync(readFileSync(join(dir, `${name}.br`))).toString()).toBe(body);
+      }
+      // what would not shrink has no sibling, not the one of other bytes
+      expect(readdirSync(dir).filter((f) => f.startsWith("tiny.svg"))).toEqual(["tiny.svg"]);
+      // and one nobody vouches for is never opened
+      writeFileSync(join(dir, "same.js.gz"), marked);
+      await precompressAssets(dir);
+      expect(readFileSync(join(dir, "same.js.gz")).equals(marked)).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

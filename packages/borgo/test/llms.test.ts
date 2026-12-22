@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { writeSiteFiles } from "../src/export";
 import { defineFeeds } from "../src/feeds";
 import { defineI18n } from "../src/i18n";
-import { defineLlms, type LlmsConfig } from "../src/llms";
+import { defineLlms, llmsFullText, nestedContent, type LlmsConfig } from "../src/llms";
 import { LLMS_TYPE, originsNeeded, refuseSiteFileConflicts, siteFileRoutes, siteFilePaths, type SiteFiles } from "../src/metadata-routes";
 import { defineSitemap } from "../src/sitemap";
 
@@ -188,5 +188,25 @@ describe("what the data says stays text", () => {
     expect(lines.filter((l) => /^## /.test(l))).toEqual([`## Docs ${String.fromCharCode(92)}<b${String.fromCharCode(92)}>`, "## inside code"]);
     expect(lines.filter((l) => /^### /.test(l))).toHaveLength(1);
     expect(body).toContain("#### Start\n##### Injected section\n###### Injected link\n```\n## inside code\n```\n#hashtag stays");
+  });
+});
+
+describe("the fences of a page's markdown, as markdown reads them", () => {
+  const F = "```";
+
+  test("a line that opens with code in backticks opens no fence", () => {
+    expect(nestedContent(`${F}npm i${F} installs it\n# Title`)).toBe(`${F}npm i${F} installs it\n#### Title`);
+  });
+
+  test("a line with a language closes none: the code after it is still code", () => {
+    const text = `${F}md\n${F}js\n# comment\n${F}`;
+    expect(nestedContent(`${text}\n# Title`)).toBe(`${text}\n#### Title`);
+  });
+
+  test("a fence left open ends with its page, not with the file", () => {
+    const text = llmsFullText({ title: "T" }, [
+      { title: "S", links: [{ title: "A", href: "/a", content: `text\n${F}${F}js\ncode` }, { title: "B", href: "/b" }] },
+    ]);
+    expect(text).toContain(`\ncode\n${F}${F}\n\n### B\n`);
   });
 });

@@ -137,24 +137,26 @@ const linkTarget = (href: string) => href.replace(/[()\s<>]/g, (ch) => `%${ch.ch
 
 // a page's markdown under its ### heading: its own headings moved three levels
 // down, so none of them can be a ## section or a ### link of this file. Fenced
-// code is left as it is: a # there is code, not a heading
+// code is left as it is: a # there is code, not a heading. A fence the page
+// leaves open is closed here, or every page after it would be its code
 export function nestedContent(content: string): string {
   let fence: string | null = null;
-  return content
+  const text = content
     .replace(/\r\n?/g, "\n")
     .split("\n")
     .map((line) => {
-      const opens = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+      const opens = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})(.*)$/.exec(line);
       if (opens) {
         const mark = opens[1]!;
         if (fence === null) fence = mark[0]!.repeat(mark.length);
-        else if (mark[0] === fence[0] && mark.length >= fence.length) fence = null;
+        else if (mark[0] === fence[0] && mark.length >= fence.length && opens[2]!.trim() === "") fence = null;
         return line;
       }
       if (fence !== null) return line;
       return line.replace(/^ {0,3}(#{1,6})(?=\s|$)/, (_, hashes: string) => "#".repeat(Math.min(6, hashes.length + 3)));
     })
     .join("\n");
+  return fence === null ? text : `${text}\n${fence}`;
 }
 
 export type ResolvedSection = { title: string; links: Array<{ title: string; href: string; description?: string; content?: string }> };
