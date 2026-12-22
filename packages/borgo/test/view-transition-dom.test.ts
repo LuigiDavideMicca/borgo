@@ -5,7 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:tes
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import type { ClientPageModule, ClientRoute, MountOptions } from "../src/runtime";
 
-const native = { Response: globalThis.Response, Request: globalThis.Request, Headers: globalThis.Headers, URLSearchParams: globalThis.URLSearchParams };
+const native = { Response: globalThis.Response, Request: globalThis.Request, Headers: globalThis.Headers, queueMicrotask: globalThis.queueMicrotask, URLSearchParams: globalThis.URLSearchParams };
 GlobalRegistrator.register({ url: "https://app.test/a" });
 Object.assign(globalThis, native);
 const { mount } = await import("../src/runtime");
@@ -138,6 +138,7 @@ afterAll(async () => {
   // file to mount under, which then hydrated nothing - action-413-dom, where
   // the files run in this order, timed out in its beforeAll
   delete (globalThis as { __BORGO_ROUTE__?: string }).__BORGO_ROUTE__;
+  delete (globalThis as { ViewTransition?: unknown }).ViewTransition;
   await GlobalRegistrator.unregister();
 });
 

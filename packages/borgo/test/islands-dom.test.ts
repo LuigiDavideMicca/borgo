@@ -7,7 +7,7 @@ import { renderToString } from "react-dom/server";
 import { Island, ThemeToggle, setTheme } from "../src/index";
 import { registerCsrf, registerIslands, withTheme } from "../src/internal";
 
-const native = { Response: globalThis.Response, Request: globalThis.Request, Headers: globalThis.Headers };
+const native = { Response: globalThis.Response, Request: globalThis.Request, Headers: globalThis.Headers, queueMicrotask: globalThis.queueMicrotask };
 const h = React.createElement;
 
 let clicks = 0;

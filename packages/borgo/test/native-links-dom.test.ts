@@ -6,7 +6,7 @@ import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import type { ClientPageModule, ClientRoute } from "../src/runtime";
 
-const native = { Response: globalThis.Response, Request: globalThis.Request, Headers: globalThis.Headers, URLSearchParams: globalThis.URLSearchParams };
+const native = { Response: globalThis.Response, Request: globalThis.Request, Headers: globalThis.Headers, queueMicrotask: globalThis.queueMicrotask, URLSearchParams: globalThis.URLSearchParams };
 GlobalRegistrator.register({ url: "https://app.test/a" });
 Object.assign(globalThis, native);
 const React = await import("react");

@@ -12,7 +12,7 @@ import { THEME_CHANNEL, defineTheme, hasThemeCookie, storedTheme, themeClientSet
 // localStorage entry the old toggle kept, carry it into the cookie, remove
 // it. And neither repainted a second tab. theme.ts does both when asked.
 
-const native = { Response: globalThis.Response, Request: globalThis.Request, Headers: globalThis.Headers, BroadcastChannel: globalThis.BroadcastChannel };
+const native = { Response: globalThis.Response, Request: globalThis.Request, Headers: globalThis.Headers, queueMicrotask: globalThis.queueMicrotask, BroadcastChannel: globalThis.BroadcastChannel };
 GlobalRegistrator.register({ url: "https://app.test/" });
 Object.assign(globalThis, native, { IS_REACT_ACT_ENVIRONMENT: true });
 const { hydrateRoot } = await import("react-dom/client");

@@ -20,12 +20,14 @@ const native = {
   Response: globalThis.Response,
   Request: globalThis.Request,
   Headers: globalThis.Headers,
+  queueMicrotask: globalThis.queueMicrotask,
   URLSearchParams: globalThis.URLSearchParams,
 };
 
 GlobalRegistrator.register({ url: "https://app.test/form" });
 Object.assign(globalThis, {
   Response: native.Response,
+  queueMicrotask: native.queueMicrotask,
   Request: native.Request,
   Headers: native.Headers,
   URLSearchParams: native.URLSearchParams,

@@ -10,7 +10,7 @@ import { pageRoutesTypes } from "../src/build";
 import { MAX_LOOKS, THEME_CHANNEL, defineTheme, holdSettings, lookFromCookie, themeRules, themeScript } from "../src/theme";
 import { withHtmlTheme } from "../src/util";
 
-const native = { Response: globalThis.Response, Request: globalThis.Request, Headers: globalThis.Headers, BroadcastChannel: globalThis.BroadcastChannel };
+const native = { Response: globalThis.Response, Request: globalThis.Request, Headers: globalThis.Headers, queueMicrotask: globalThis.queueMicrotask, BroadcastChannel: globalThis.BroadcastChannel };
 GlobalRegistrator.register({ url: "https://app.test/" });
 Object.assign(globalThis, native, { IS_REACT_ACT_ENVIRONMENT: true });
 const { hydrateRoot } = await import("react-dom/client");

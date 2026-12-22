@@ -141,12 +141,14 @@ export const pageShown = (): void => afterNavigation?.();
 // this one's to touch.
 //
 // sync: see followOtherTabs
+let followed: Document | undefined;
 export function configureTheme(settings: ThemeClientSettings): void {
   if (typeof document === "undefined" || !settings) return;
   if (typeof settings.migrateFrom === "string" && settings.migrateFrom !== "") migrateStoredTheme(settings.migrateFrom);
   adoptChosenTheme();
   if (settings.sync) followOtherTabs();
-  if (afterNavigation) return;
+  if (followed === document) return;
+  followed = document;
   afterNavigation = () => adoptChosenTheme(true);
   addEventListener("pageshow", (event) => (event as PageTransitionEvent).persisted && adoptChosenTheme(true));
 }
