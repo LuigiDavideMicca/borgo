@@ -111,13 +111,16 @@ func BindMultipartMax[T any](r *http.Request, limit int64) (T, error) {
 	if limit > 0 {
 		r.Body = http.MaxBytesReader(nil, r.Body, limit)
 	}
-	if err := r.ParseMultipartForm(multipartMemory); err != nil {
+	err = r.ParseMultipartForm(multipartMemory)
+	// before the error is looked at: a query that does not parse is said only
+	// once the whole form was read, with what it spilled on the request
+	if c, ok := r.Context().Value(formCleanupKey{}).(*formCleanup); ok {
+		c.add(r.MultipartForm)
+	}
+	if err != nil {
 		// wrapped, not replaced: BindError finds the *http.MaxBytesError of
 		// an overflow, or the parser's ErrMessageTooLarge, inside it
 		return v, fmt.Errorf("multipart form: %w", err)
-	}
-	if c, ok := r.Context().Value(formCleanupKey{}).(*formCleanup); ok {
-		c.add(r.MultipartForm)
 	}
 	fields := multipartFields(rv.Type(), nil)
 	for _, f := range fields {
@@ -423,6 +426,7 @@ func bindErrorStatus(err error) int {
 	var tooLarge *http.MaxBytesError
 	var shape *multipartTypeError
 	var disk *fs.PathError
+	var store *storeError
 	switch {
 	case errors.As(err, &shape):
 		log.Printf("borgo: %v", err)
@@ -431,6 +435,11 @@ func bindErrorStatus(err error) int {
 		// a file spilled past the memory threshold could not be written: the
 		// server's disk, not the client's form, and its path is not theirs
 		// to read (found by the verifier of phase 5)
+		log.Printf("borgo: storing an upload: %v", err)
+		return http.StatusInternalServerError
+	case errors.As(err, &store):
+		// the same of a bucket that refused or did not answer: its address and
+		// the key are not the client's to read either
 		log.Printf("borgo: storing an upload: %v", err)
 		return http.StatusInternalServerError
 	case errors.As(err, &tooLarge), errors.Is(err, multipart.ErrMessageTooLarge),
