@@ -261,7 +261,7 @@ What subscribes in one go, as the effects of one render do, dials together. A to
 
 A new topic later, a room the reader moves to, dials a socket of its own, because a topic is judged at a handshake, with the session of that moment, and never added to a socket already open. When sockets drop, they come back as one.
 
-It is asked for, not the default, because it can be seen: the page counts once in `__count` and in `Subscribers` however many of its parts hold the topic; the socket is dialled after the running code rather than during the call; `onOpen` comes with the relay's first word, up to a twentieth of a second after the connection; and what one of its topics is slow to read holds up the others. The code behind it is a file of its own, fetched by the first subscription that asks; if it cannot be fetched, that subscription opens a socket of its own.
+It is asked for, not the default, because it can be seen: the page counts once in `__count` and in `Subscribers` however many of its parts hold the topic; the socket is dialled after the running code rather than during the call; `onOpen` comes with the relay's first word, up to a twentieth of a second after the connection; and the topics share one send queue, so a page too slow for a busy one loses the connection of them all. The code behind it is a file of its own, fetched by the first subscription that asks; if it cannot be fetched, that subscription opens a socket of its own.
 
 ## Honest limits
 
