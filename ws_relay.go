@@ -67,6 +67,15 @@ type wsRelay struct {
 // made to revoke. Written with the relay's mu held, read anywhere
 var wsJudged atomic.Uint64
 
+func signalled(done <-chan struct{}) bool {
+	select {
+	case <-done:
+		return true
+	default:
+		return false
+	}
+}
+
 // the reason on a close the client is meant to redial
 const wsDialAgain = "disconnected by the server: dial again"
 
@@ -206,10 +215,13 @@ func (h *wsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 	hctx, checksDone := context.WithCancel(r.Context())
 	defer checksDone()
-	if sig := shutdownSignal(r); sig != nil {
+	// read once: a server that has begun to stop forgets its latch, and asked
+	// again it would hand this socket a new one that nothing trips
+	stopping := shutdownSignal(r)
+	if stopping != nil {
 		go func() {
 			select {
-			case <-sig:
+			case <-stopping:
 				checksDone()
 			case <-hctx.Done():
 			}
@@ -218,12 +230,20 @@ func (h *wsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	policy := h.policy()
 	for _, topic := range topics {
 		if why := policy.subscribeRefusal(r.WithContext(hctx), topic); why != "" {
-			wsRefusals.say(r, why)
+			code := wsCloseOriginRefused
+			if signalled(stopping) {
+				// the check was let go, or its store closed under it, by this
+				// process ending: no verdict on the topic. 4403 is final to a
+				// browser, and the next process is a second away
+				code, why = wsCloseGoingAway, wsShuttingDown
+			} else {
+				wsRefusals.say(r, why)
+			}
 			c := h.upgrade(w, r)
 			if c == nil {
 				return
 			}
-			c.close(wsCloseOriginRefused, why)
+			c.close(code, why)
 			c.serve(nil, nil)
 			return
 		}
@@ -257,8 +277,8 @@ func (h *wsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// it may only read is a bug in the page, and must not flood the log
 	var refusedOnce atomic.Bool
 	kept = true
-	c.serveAsync(shutdownSignal(r),
-		func(payload []byte) { h.fromClient(r, topics, &refusedOnce, payload) },
+	c.serveAsync(stopping,
+		func(payload []byte) { h.fromClient(c, r, topics, &refusedOnce, payload) },
 		func() {
 			h.leave(c, topics)
 			wsSockets.release()
@@ -409,6 +429,23 @@ func (h *wsRelay) publish(topic string, event, data json.RawMessage) error {
 func (h *wsRelay) publishFrame(topic string, frame []byte) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.fanFrame(topic, frame)
+}
+
+// publishFrom is publishFrame for what the socket c published. Not once a
+// Disconnect has taken c out: CanPublish and the stamp may have answered
+// before the change that call was made for, and a socket leaves by its own
+// end only after its last message was handled
+func (h *wsRelay) publishFrom(c *wsConn, topic string, frame []byte) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, joined := h.members[c]; joined {
+		h.fanFrame(topic, frame)
+	}
+}
+
+// fanFrame is one frame shared by every subscriber; called with mu held
+func (h *wsRelay) fanFrame(topic string, frame []byte) {
 	for c := range h.topics[topic] {
 		c.send(frame)
 	}
@@ -418,7 +455,7 @@ func (h *wsRelay) publishFrame(topic string, frame []byte) {
 // holds, as bun's relay did: "topic" and "event" both strings, "data" passed
 // on as it came, and anything else dropped in silence - a client sending
 // garbage learns nothing from an answer.
-func (h *wsRelay) fromClient(r *http.Request, topics []string, refusedOnce *atomic.Bool, payload []byte) {
+func (h *wsRelay) fromClient(c *wsConn, r *http.Request, topics []string, refusedOnce *atomic.Bool, payload []byte) {
 	// a text message is utf-8 already; a binary one was read by bun as a
 	// string, with each broken sequence replaced. Relayed as it came, it would
 	// reach every subscriber inside a text frame that is not utf-8, and each
@@ -459,7 +496,11 @@ func (h *wsRelay) fromClient(r *http.Request, topics []string, refusedOnce *atom
 	if !ok {
 		return
 	}
-	h.publish(topic, fields["event"], data)
+	frame, err := wsEventFrame(topic, fields["event"], data)
+	if err != nil {
+		return
+	}
+	h.publishFrom(c, topic, frame)
 }
 
 // jsonString is a JSON string value, and not anything else that would decode

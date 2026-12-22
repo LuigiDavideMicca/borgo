@@ -255,6 +255,8 @@ func (c *wsConn) burstOf(batch [][]byte) (frames, bytes int) {
 	return frames, bytes
 }
 
+const wsShuttingDown = "the server is shutting down"
+
 type wsEnding int
 
 const (
@@ -391,7 +393,7 @@ func (c *wsConn) writeLoop(shutdown <-chan struct{}, written chan<- struct{}) {
 		select {
 		case <-c.quit:
 		case <-shutdown:
-			c.close(wsCloseGoingAway, "the server is shutting down")
+			c.close(wsCloseGoingAway, wsShuttingDown)
 			shutdown = nil
 		case frame := <-c.pong:
 			c.writeOrEnd(frame)
