@@ -387,7 +387,10 @@ func (a *Auth[U]) LoginHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, hash, err := a.Lookup(r.Context(), creds.Username)
-	if err != nil {
+	// an account with no password of its own, made through a provider, has an
+	// empty hash: nobody signs in to it here
+	known := err == nil && hash != ""
+	if !known {
 		// verify a hash that cannot match rather than returning early, so a
 		// missing user costs the same as a wrong password
 		hash = a.dummyHash()
@@ -398,7 +401,7 @@ func (a *Auth[U]) LoginHandler(w http.ResponseWriter, r *http.Request) {
 		verified = a.hasher().Verify(creds.Password, hash)
 		// in the same slot: the one moment the password is known, and a
 		// second hash is the same work as the first
-		if verified && err == nil && a.Rehash != nil {
+		if verified && known && a.Rehash != nil {
 			if judge, ok := a.hasher().(Rehasher); ok && judge.NeedsRehash(hash) {
 				renewed, _ = a.hasher().Hash(creds.Password)
 			}
@@ -408,7 +411,7 @@ func (a *Auth[U]) LoginHandler(w http.ResponseWriter, r *http.Request) {
 		forgiveSignIn(r, a.LimitStore, from)
 		return
 	}
-	if err != nil || !verified {
+	if !known || !verified {
 		// counted by address, not by account: a count per account is a way
 		// for anybody to lock somebody else out. Counted already, when the
 		// attempt was let in
