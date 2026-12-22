@@ -114,6 +114,10 @@ export function mountIslands({ createElement, hydrateRoot, islands }: MountIslan
     const name = el.getAttribute("data-borgo-island")!;
     const component = islands[name];
     if (!component) continue;
+    // drawn by another island: a part of that one's tree, which hydrates it.
+    // A root of its own would answer every event a second time
+    const outer = el.parentElement?.closest("[data-borgo-island]")?.getAttribute("data-borgo-island");
+    if (outer && islands[outer]) continue;
     let props: Record<string, unknown>;
     try {
       props = JSON.parse(el.getAttribute("data-borgo-props") || "{}");
