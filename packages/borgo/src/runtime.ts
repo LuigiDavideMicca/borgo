@@ -695,7 +695,17 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     // where the client cannot take the navigation, the browser does, and a
     // replace stays a replace: assign would leave the page being replaced one
     // step back, for a destination that only happens not to hydrate
-    const browserGoes = (href: string) => (push === "replace" ? location.replace(href) : location.assign(href));
+    // Handed an address that differs from this one by its fragment alone, or
+    // not at all, the browser moves to the fragment and loads nothing: the
+    // old page stayed under the new address
+    const browserGoes = (href: string) => {
+      const sameDocument = href.includes("#") && href.split("#")[0] === location.href.split("#")[0];
+      if (!sameDocument || href !== location.href) {
+        if (push === "replace") location.replace(href);
+        else location.assign(href);
+      }
+      if (sameDocument) location.reload();
+    };
     // An address with no page of its own that the server answers with another
     // page's document (a rewrite) matches nothing here. Asked about again -
     // revalidate(), a form posted to itself - it is the page on screen that
@@ -757,16 +767,20 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
         const dest = redirectUrl(data.redirect);
         // the catch reloads `to`, and the browser follows the server's redirect natively
         if (!dest) throw new Error("unusable redirect");
+        // a redirect that names no fragment keeps the one asked for
+        if (!dest.hash) dest.hash = to.hash;
         if (dest.origin !== location.origin || hops >= 10) {
           browserGoes(dest.href);
           return;
         }
-        // a redirect followed without a push (back/forward) must still fix the address bar
         if (!push) {
+          // the page on screen read again, and sent elsewhere: another page,
+          // which takes its entry and is read from its top
+          if (!arriving && dest.pathname + dest.search !== renderedUrl) return navigate(dest, "replace", false, hops + 1);
+          // a redirect followed without a push (back/forward) must still fix the address bar
           history.replaceState({ __borgo: arriving ?? entryKey, __borgo_at: entryAt }, "", dest.pathname + dest.search + dest.hash);
         }
-        navigate(dest, push, keepScroll, hops + 1, arriving, back);
-        return;
+        return navigate(dest, push, keepScroll, hops + 1, arriving, back);
       }
       // a policy is the document's, and a document cannot widen the one it
       // was served under: a page that adds to it - an embed, a widget - is
@@ -1215,8 +1229,11 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
         // a fragment entry the browser pushed on its own: page and loader data unchanged
         entryKey = arriving;
         if (!stamped) history.replaceState({ ...history.state, __borgo: entryKey, __borgo_at: entryAt }, "");
-        const target = location.hash && document.getElementById(location.hash.slice(1));
-        target ? target.scrollIntoView() : restoreScroll(entryKey);
+        const target = fragmentTarget(location.hash);
+        // an entry the browser has just pushed is its own to scroll: a
+        // fragment that names nothing here leaves the page where it was
+        if (target) target.scrollIntoView();
+        else if (stamped) restoreScroll(entryKey);
         return;
       }
       // the page on screen stays the current entry until the destination
