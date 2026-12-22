@@ -6,7 +6,15 @@
 // An app that does not import the package builds exactly as before.
 export const GO_BUILD_TAGS = ["nodynamic"];
 
-export function goBuildEnv(env: Record<string, string | undefined> = process.env): Record<string, string | undefined> {
+// And without the symbol table and the debugger's information: a third of the
+// file, read by delve and by nothing that runs. A panic names its functions,
+// files and lines as before - those are the runtime's own tables, and stay.
+// borgo dev keeps them, for a debugger to attach to; -ldflags of the app's own
+// in GOFLAGS is the app's word on it, and an empty one, -ldflags=, keeps them too
+export function goBuildEnv(
+  env: Record<string, string | undefined> = process.env,
+  { symbols = false }: { symbols?: boolean } = {},
+): Record<string, string | undefined> {
   const flags = (env.GOFLAGS ?? "").trim();
   const parts = flags ? flags.split(/\s+/) : [];
   const at = parts.findIndex((p) => /^--?tags=/.test(p));
@@ -18,5 +26,6 @@ export function goBuildEnv(env: Record<string, string | undefined> = process.env
   } else {
     parts.push(`-tags=${GO_BUILD_TAGS.join(",")}`);
   }
+  if (!symbols && !/(^|[\s'"])--?ldflags(=|\s|$)/.test(flags)) parts.push("-ldflags=-s");
   return { ...env, GOFLAGS: parts.join(" ") };
 }

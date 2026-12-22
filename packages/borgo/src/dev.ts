@@ -635,7 +635,7 @@ export async function dev() {
       console.error(`  ${c.red(g.err)} code generation failed (api types or the go env package) - the api restarts, but generated code is stale until the next good save`);
     }
     const build = Bun.spawn(["go", "build", "-o", goNext, "."], {
-      env: goBuildEnv(),
+      env: goBuildEnv(process.env, { symbols: true }),
       stdout: "inherit",
       stderr: "inherit",
     });
