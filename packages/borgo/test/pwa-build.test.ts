@@ -5,7 +5,7 @@ import { join } from "node:path";
 import sharp from "sharp";
 import { NoEncoder } from "../src/images-build";
 import type { PwaConfig } from "../src/pwa-app";
-import { iconSize, planPwa, pwaCss, SCREENS } from "../src/pwa-build";
+import { iconSize, planPwa, readPwa, pwaCss, SCREENS } from "../src/pwa-build";
 
 const REPO = join(import.meta.dir, "../../..");
 const made: string[] = [];
@@ -103,6 +103,15 @@ describe("the manifest of pwa.ts", () => {
     // one in a comment is no link
     expect((await plan(await app(SHELL.replace("<title>", '<!-- <link rel="manifest"> --><title>')), base)).json.name).toBe("Notes");
   });
+});
+
+test("a pwa.ts the app had for something else is left alone, and never run", async () => {
+  const dir = await app();
+  expect(await readPwa(dir)).toBeNull();
+  writeFileSync(join(dir, "pwa.ts"), 'throw new Error("run");');
+  expect(await readPwa(dir)).toBeNull();
+  writeFileSync(join(dir, "pwa.ts"), "export const app = 1; // definePwa, under another name");
+  await expect(readPwa(dir)).rejects.toThrow("pwa.ts must export const pwa = definePwa");
 });
 
 describe("the head of pwa.ts", () => {

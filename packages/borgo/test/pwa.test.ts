@@ -157,14 +157,14 @@ describe("restamping a worker at build time", () => {
 });
 
 describe("pwa init", () => {
-  test("writes both files into public/ and reports success", () => {
+  test("writes pwa.ts and the worker, and reports success", () => {
     const dir = app();
     expect(pwaInit(false, dir)).toBe(0);
-    expect(existsSync(join(dir, "public", "manifest.webmanifest"))).toBe(true);
+    expect(existsSync(join(dir, "public", "manifest.webmanifest"))).toBe(false);
     expect(existsSync(join(dir, "public", "sw.js"))).toBe(true);
-    expect(JSON.parse(readFileSync(join(dir, "public", "manifest.webmanifest"), "utf8")).name).toBe(
-      "notes",
-    );
+    const written = readFileSync(join(dir, "pwa.ts"), "utf8");
+    expect(written).toContain('name: "notes"');
+    expect(written).toContain('icons: ["/icon-192.png","/icon-512.png"]');
     rmSync(dir, { recursive: true, force: true });
   });
 
@@ -184,6 +184,31 @@ describe("pwa init", () => {
     expect(readFileSync(join(dir, "public", "sw.js"), "utf8")).toBe("// mine");
     // and nothing else was written alongside it
     expect(existsSync(join(dir, "public", "manifest.webmanifest"))).toBe(false);
+    expect(existsSync(join(dir, "pwa.ts"))).toBe(false);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("an app with a manifest written by hand gets no pwa.ts beside it", () => {
+    const dir = app();
+    mkdirSync(join(dir, "public"));
+    writeFileSync(join(dir, "public", "manifest.webmanifest"), "{}");
+    expect(pwaInit(false, dir)).toBe(1);
+    expect(readFileSync(join(dir, "public", "manifest.webmanifest"), "utf8")).toBe("{}");
+    expect(pwaInit(true, dir)).toBe(0);
+    expect(JSON.parse(readFileSync(join(dir, "public", "manifest.webmanifest"), "utf8")).name).toBe("notes");
+    expect(existsSync(join(dir, "pwa.ts"))).toBe(false);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("the pwa.ts it writes names the icons public/ has, and is one definePwa takes", async () => {
+    const dir = app();
+    mkdirSync(join(dir, "public"));
+    writeFileSync(join(dir, "public", "logo.svg"), "<svg/>");
+    expect(pwaInit(false, dir)).toBe(0);
+    const source = readFileSync(join(dir, "pwa.ts"), "utf8");
+    const { definePwa } = await import("../src/pwa-app");
+    const value = new Function("definePwa", source.replace(/^import .*$/m, "").replace("export const pwa =", "return"))(definePwa);
+    expect(value).toMatchObject({ name: "notes", icons: ["/logo.svg"] });
     rmSync(dir, { recursive: true, force: true });
   });
 

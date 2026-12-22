@@ -21,6 +21,12 @@ export const MANIFEST_PATH = "/manifest.webmanifest";
 export type PwaPlan = { manifest: string; head: string; files: { name: string; bytes: Uint8Array }[] };
 
 export async function readPwa(dir = process.cwd()): Promise<PwaConfig | null> {
+  // a module an app already had under this name is its own, and is not run
+  try {
+    if (!readFileSync(join(dir, "pwa.ts"), "utf8").includes("definePwa")) return null;
+  } catch {
+    return null;
+  }
   const read = await readAppModule(dir, "pwa.ts", "m.pwa ?? null");
   if (!read) return null;
   if (!read.value || typeof read.value !== "object" || Array.isArray(read.value)) {
