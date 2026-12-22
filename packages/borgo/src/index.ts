@@ -23,7 +23,6 @@ export { ApiError } from "./api";
 import { NOT_FOUND_HEADER } from "./router";
 import { makeApiClient, type ApiClient, type ApiOptions } from "./api";
 import { maskCsrfToken } from "./csrf-mask";
-import { joinShared } from "./shared-socket";
 // what a //borgo:export call throws when the Go function returned an error
 export { GoError } from "./go-call";
 // middleware.ts: what the page middleware returns, beside redirect below
@@ -207,7 +206,7 @@ export function subscribe(
           ? `is ${topic.length} characters, over the ${MAX_TOPIC_LENGTH} the relay accepts, so the handshake would be refused and redialled forever - shorten the name`
           : "";
   if (unusable) throw new Error(`subscribe: topic ${JSON.stringify(topic)} ${unusable}`);
-  if (options.shared) return joinShared(topic, onEvent, options);
+  if (options.shared) return shared ? shared.joinShared(topic, onEvent, options) : joinWhenLoaded(topic, onEvent, options);
 
   let ws: WebSocket | null = null;
   let closed = false;
@@ -275,6 +274,41 @@ export function subscribe(
       closed = true;
       clearTimeout(retry);
       ws?.close();
+    },
+  };
+}
+
+// loaded by the first subscription that asks to share: a page that never does
+// is not sent the code
+let shared: typeof import("./shared-socket") | undefined;
+let loading: Promise<unknown> | undefined;
+
+function joinWhenLoaded(topic: string, onEvent: (event: any, data: any) => void, options: SubscribeOptions): Channel {
+  // on the server this throws here, at the call, as a socket of its own would
+  void location.host;
+  let channel: Channel | undefined;
+  let closed = false;
+  const early: [event: string, data?: unknown][] = [];
+  loading ??= import("./shared-socket").then(
+    (loaded) => void (shared = loaded),
+    // gone with a deploy, or the network was: the next call asks again
+    () => void (loading = undefined),
+  );
+  loading.then(() => {
+    if (closed) return;
+    // without it the subscription is still owed: on a socket of its own
+    channel = shared ? shared.joinShared(topic, onEvent, options) : subscribe(topic, onEvent, { ...options, shared: false });
+    for (const [event, data] of early) channel.publish(event, data);
+  });
+  return {
+    publish(event: string, data?: unknown) {
+      if (closed) return;
+      if (channel) channel.publish(event, data);
+      else if (early.push([event, data]) > MAX_QUEUED) early.shift();
+    },
+    close() {
+      closed = true;
+      channel?.close();
     },
   };
 }

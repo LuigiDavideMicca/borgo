@@ -54,6 +54,12 @@ class FakeWS {
 (globalThis as { WebSocket: unknown }).WebSocket = FakeWS;
 const { subscribe } = await import("../src/index");
 
+// the first shared subscription of a page loads the code; the tests below are
+// of a page that has it, the ones of the loading run a page of their own
+await import("../src/shared-socket");
+subscribe("warm", () => {}, { shared: true }).close();
+await new Promise((done) => setTimeout(done, 20));
+
 const sockets = FakeWS.instances;
 const settled = () => new Promise<void>((done) => queueMicrotask(() => queueMicrotask(done)));
 let made: Array<{ close(): void }> = [];
@@ -388,5 +394,58 @@ describe("subscribe with shared: true", () => {
     const relay = await Bun.file(`${import.meta.dir}/../../../websocket.go`).text();
     expect(/MAX_TOPICS = (\d+)/.exec(shared)![1]).toBe(/wsMaxTopics\s*=\s*(\d+)/.exec(relay)![1]);
     expect(/REFUSED = (\d+)/.exec(shared)![1]).toBe(/wsCloseOriginRefused\s*=\s*(\d+)/.exec(relay)![1]);
+  });
+});
+
+describe("the code behind shared: true", () => {
+  const src = `${import.meta.dir}/../src`.replaceAll("\\", "/");
+  // a page of its own: what is loaded is kept for the life of one
+  const page = async (body: string) => {
+    const run = Bun.spawn([process.execPath, "-e", `
+      globalThis.location = { protocol: "http:", host: "app.test" };
+      const dialled = [];
+      globalThis.WebSocket = class { static OPEN = 1; readyState = 0; sent = []; constructor(url) { this.url = url; dialled.push(this); }
+        send(m) { this.sent.push(JSON.parse(m)); } close() { this.readyState = 2; } };
+      const settle = () => new Promise((done) => setTimeout(done, 100));
+      const urls = () => dialled.map((ws) => ws.url.split("?")[1]);
+      ${body}`], { stdout: "pipe", stderr: "pipe" });
+    const [out, err] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text()]);
+    if (await run.exited) throw new Error(err);
+    return JSON.parse(out);
+  };
+
+  test("the first subscriptions wait for it and dial as one, with what was published and without what was closed", async () => {
+    const got = await page(`
+      const { subscribe } = await import("${src}/index.ts");
+      const a = subscribe("a", () => {}, { shared: true });
+      subscribe("b", () => {}, { shared: true });
+      subscribe("c", () => {}, { shared: true }).close();
+      for (let i = 0; i < 150; i++) a.publish("tick", i);
+      await settle();
+      dialled[0].readyState = 1;
+      dialled[0].onmessage({ data: JSON.stringify({ topic: "a", event: "__count", data: 1 }) });
+      console.log(JSON.stringify({ urls: urls(), sent: dialled[0].sent.length, first: dialled[0].sent[0] }));
+    `);
+    expect(got).toEqual({ urls: ["topics=a,b&batch=1"], sent: 100, first: { topic: "a", event: "tick", data: 50 } });
+  });
+
+  test("when it cannot be loaded the subscription has a socket of its own", async () => {
+    const got = await page(`
+      Bun.plugin({ name: "gone", setup(b) { b.onLoad({ filter: /shared-socket\\.ts$/ }, () => { throw new Error("404"); }); } });
+      const { subscribe } = await import("${src}/index.ts");
+      subscribe("a", () => {}, { shared: true }).publish("x", 1);
+      await settle();
+      dialled[0].readyState = 1;
+      dialled[0].onopen();
+      console.log(JSON.stringify({ urls: urls(), sent: dialled[0].sent }));
+    `);
+    expect(got).toEqual({ urls: ["topics=a"], sent: [{ topic: "a", event: "x", data: 1 }] });
+  });
+
+  test("a page that never asks for it is not sent it", async () => {
+    const built = await Bun.build({ entrypoints: [`${src}/index.ts`], splitting: true, minify: true, target: "browser", external: ["react", "react-dom", "react/*", "react-dom/*"] });
+    const holding = await Promise.all(built.outputs.map(async (out) => ({ kind: out.kind, has: (await out.text()).includes("&batch=1") })));
+    expect(holding.filter((out) => out.has).map((out) => out.kind)).not.toContain("entry-point");
+    expect(holding.filter((out) => out.has).length).toBe(1);
   });
 });
