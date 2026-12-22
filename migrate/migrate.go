@@ -263,10 +263,12 @@ func Checksum(body []byte) string {
 }
 
 func read(dialect Dialect, name string, number uint64, raw []byte) (file, error) {
-	body := string(raw)
+	// the sql, without the mark: sqlite reads past it and postgres does not.
+	// The checksum is of the file as it is, which is what earlier runs kept
+	body := strings.TrimPrefix(string(raw), bom)
 	f := file{name: name, number: number, body: body, sum: Checksum(raw)}
 	statements := split(body)
-	f.outside = strings.EqualFold(strings.TrimSpace(firstLine(strings.TrimPrefix(body, bom))), Outside)
+	f.outside = strings.EqualFold(strings.TrimSpace(firstLine(body)), Outside)
 	if line := ownsTransaction(statements); line != "" {
 		return f, fmt.Errorf("%w: %s holds %q", ErrTransaction, name, line)
 	}
