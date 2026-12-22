@@ -59,6 +59,17 @@ func (c *fakeClock) advance(d time.Duration) {
 	c.mu.Unlock()
 }
 
+// sleep is the machine suspended for d: the clock on the wall moved, and the
+// one a timer counts on did not
+func (c *fakeClock) sleep(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+	for i := range c.waiters {
+		c.waiters[i].at = c.waiters[i].at.Add(d)
+	}
+}
+
 func (c *fakeClock) waiting() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -373,5 +384,26 @@ func TestTheLatestTimeIsFoundAcrossAYear(t *testing.T) {
 	slot, between = latest(daily, time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC), now)
 	if !slot.Equal(time.Date(2026, 12, 8, 3, 0, 0, 0, time.UTC)) || between != 7 {
 		t.Errorf("%v %d", slot, between)
+	}
+}
+
+// a machine suspended in the night, awake again before the job's time: the
+// timer slept with it, and the job ran - or was missed - hours late
+func TestATimeAfterASleepIsRunAtItsTime(t *testing.T) {
+	c := newClock(time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC))
+	var at atomic.Value
+	started(t, c, Job{Name: fresh("morning"), Spec: "0 10 * * *", Run: func(ctx context.Context) error {
+		at.Store(c.Now())
+		return nil
+	}})
+	eventually(t, "the loop waits", func() bool { return c.waiting() == 1 })
+	c.sleep(9 * time.Hour)
+	for range 60 {
+		eventually(t, "the loop waits", func() bool { return c.waiting() >= 1 })
+		c.advance(time.Minute)
+	}
+	eventually(t, "it runs", func() bool { return at.Load() != nil })
+	if ran := at.Load().(time.Time); ran.Hour() != 10 || ran.Minute() != 0 {
+		t.Errorf("the run of 10:00 began at %s", ran.Format("15:04"))
 	}
 }
