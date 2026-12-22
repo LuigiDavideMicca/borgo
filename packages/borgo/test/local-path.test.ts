@@ -198,6 +198,49 @@ describe("redactLocalPaths", () => {
     expect(await through(NEEDLES, "")).toBe("");
   });
 
+  // react sends a suspense boundary and the inline script that reveals it in
+  // one chunk, and the next chunk is the next boundary, seconds later: the end
+  // of that script held back is a boundary the reader waits for though it is
+  // in the page already
+  test("a chunk that ends in nothing like a needle leaves whole, before the next is asked for", async () => {
+    let asked = 0;
+    const source: AsyncIterable<Uint8Array> = {
+      async *[Symbol.asyncIterator]() {
+        asked++;
+        yield enc.encode('<div hidden id="S:0">ready</div><script>$RC("B:0","S:0")</script>');
+        asked++;
+        yield enc.encode("<p>much later</p>");
+      },
+    };
+    const it = redactLocalPaths(source, NEEDLES)[Symbol.asyncIterator]();
+    const first = await it.next();
+    expect(dec.decode(first.value)).toBe('<div hidden id="S:0">ready</div><script>$RC("B:0","S:0")</script>');
+    expect(asked).toBe(1);
+    await it.return?.();
+  });
+
+  // what is held is the part that could begin the root, and no more
+  test("a chunk that ends in the start of a needle keeps back that start alone", async () => {
+    const half = ROOT_WIN.slice(0, 7);
+    const it = redactLocalPaths(stream(`<p>see ${half}`, `${ROOT_WIN.slice(7)}</p>`), NEEDLES)[Symbol.asyncIterator]();
+    expect(dec.decode((await it.next()).value)).toBe("<p>see ");
+    expect(dec.decode((await it.next()).value)).toBe("[redacted]</p>");
+    expect((await it.next()).done).toBe(true);
+  });
+
+  // every cut of one document, a needle or a near miss at each: the bytes that
+  // leave do not depend on where react's chunks fall
+  test("a document cut in three anywhere is the document cut nowhere", async () => {
+    const doc = `<a href="file:///C:/srv/borgo/app/x">${ROOT_WIN}</a> C: ${ROOT_WIN}lication C:${BS}srv ${ROOT_WIN}`;
+    const whole = await through(NEEDLES, doc);
+    expect(whole).not.toContain(ROOT_WIN + "<");
+    for (let i = 0; i <= doc.length; i++) {
+      for (let j = i; j <= doc.length; j += 3) {
+        expect(await through(NEEDLES, doc.slice(0, i), doc.slice(i, j), doc.slice(j))).toBe(whole);
+      }
+    }
+  });
+
   test("multi-byte characters are not cut in half by the held-back tail", async () => {
     const doc = "<p>caffè è più però — perché</p>".repeat(4);
     expect(await through(NEEDLES, doc)).toBe(doc);
