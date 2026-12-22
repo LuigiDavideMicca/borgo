@@ -267,7 +267,7 @@ func read(dialect Dialect, name string, number uint64, raw []byte) (file, error)
 	// The checksum is of the file as it is, which is what earlier runs kept
 	body := strings.TrimPrefix(string(raw), bom)
 	f := file{name: name, number: number, body: body, sum: Checksum(raw)}
-	statements := split(body)
+	statements := split(body, dialect == Postgres)
 	f.outside = strings.EqualFold(strings.TrimSpace(firstLine(body)), Outside)
 	if line := ownsTransaction(statements); line != "" {
 		return f, fmt.Errorf("%w: %s holds %q", ErrTransaction, name, line)

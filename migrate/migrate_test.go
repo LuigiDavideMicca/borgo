@@ -122,7 +122,7 @@ func TestStatementsAreCutWhereTheyEnd(t *testing.T) {
 	body := "-- outside a transaction\r\n--\r\n-- why; and how\r\ndrop index concurrently if exists one;  \r\n" +
 		"create index concurrently one\n    on messages using gin (f(body))\n    where deleted_at is null;\n\n  -- a note; between two\nanalyze messages;\n"
 	var got []string
-	for _, s := range split(body) {
+	for _, s := range split(body, false) {
 		got = append(got, strings.Join(s.words, " "))
 	}
 	want := []string{
@@ -134,15 +134,15 @@ func TestStatementsAreCutWhereTheyEnd(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 	// the text sent keeps its comments and its case, and loses the semicolon
-	last := split(body)[2].text
+	last := split(body, false)[2].text
 	if !strings.HasSuffix(last, "analyze messages") || !strings.Contains(last, "-- a note; between two") {
 		t.Errorf("%q", last)
 	}
-	if got := split("-- only words\n\n"); len(got) != 0 {
+	if got := split("-- only words\n\n", false); len(got) != 0 {
 		t.Errorf("%v", got)
 	}
 	// a trigger is one statement, its END included
-	trigger := split("CREATE TABLE a (n INT);\nCREATE TRIGGER t AFTER INSERT ON a BEGIN UPDATE a SET n = 1; UPDATE a SET n = 2; END;\nCREATE TABLE b (n INT);")
+	trigger := split("CREATE TABLE a (n INT);\nCREATE TRIGGER t AFTER INSERT ON a BEGIN UPDATE a SET n = 1; UPDATE a SET n = 2; END;\nCREATE TABLE b (n INT);", false)
 	if len(trigger) != 3 || !strings.HasSuffix(trigger[1].text, "END") || !strings.HasPrefix(trigger[1].text, "CREATE TRIGGER") {
 		t.Errorf("%#v", trigger)
 	}

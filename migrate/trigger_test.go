@@ -50,3 +50,22 @@ func TestAByteOrderMarkIsNotSent(t *testing.T) {
 		t.Errorf("a commit after the mark: %v", err)
 	}
 }
+
+// postgres's comments hold comments; sqlite's end at the first */
+func TestACommentInsideACommentIsReadAsTheDatabaseReadsIt(t *testing.T) {
+	const nested = "/* off for now: /* the old way */ commit; create index concurrently a_n on a (n); */\ncreate table a (n int);"
+	f, err := readOne(Postgres, nested)
+	if err != nil || f.outside {
+		t.Errorf("postgres: %v, outside %v", err, f.outside)
+	}
+	if _, err := readOne(SQLite, nested); !errors.Is(err, ErrTransaction) {
+		t.Errorf("sqlite runs the commit: %v", err)
+	}
+	const open = "/* a /* b */\ncommit;"
+	if _, err := readOne(SQLite, open); !errors.Is(err, ErrTransaction) {
+		t.Errorf("sqlite, a comment that opens another: %v", err)
+	}
+	if _, err := readOne(Postgres, "/* a /* b */ c */ commit;"); !errors.Is(err, ErrTransaction) {
+		t.Errorf("postgres, after both have ended: %v", err)
+	}
+}

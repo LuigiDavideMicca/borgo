@@ -34,7 +34,10 @@ const (
 // semicolon, two statements on a line, END, which sqlite reads as COMMIT.
 // And sqlite reads a statement only up to a NUL: COMMIT\x00; ran as COMMIT
 // while the word read was not one, so the text ends at the first NUL.
-func split(sql string) []statement {
+//
+// nested is postgres's reading of a comment, which holds comments of its own;
+// sqlite's ends at the first */.
+func split(sql string, nested bool) []statement {
 	if end := strings.IndexByte(sql, 0); end >= 0 {
 		sql = sql[:end]
 	}
@@ -74,12 +77,7 @@ func split(sql string) []statement {
 			}
 			words.WriteByte(' ')
 		case c == '/' && i+1 < len(sql) && sql[i+1] == '*':
-			end := strings.Index(sql[i+2:], "*/")
-			if end < 0 {
-				i = len(sql)
-			} else {
-				i += end + 3
-			}
+			i = commentEnd(sql, i, nested)
 			words.WriteByte(' ')
 		case c == '$' && dollarTag(sql[i:]) != "":
 			tag := dollarTag(sql[i:])
@@ -124,6 +122,25 @@ func split(sql string) []statement {
 	}
 	flush(len(sql))
 	return out
+}
+
+// commentEnd is the last byte of the comment that begins at i, or the end of
+// sql for one that is never closed
+func commentEnd(sql string, i int, nested bool) int {
+	depth := 1
+	for i += 2; i+1 < len(sql); i++ {
+		switch {
+		case sql[i] == '*' && sql[i+1] == '/':
+			i++
+			if depth--; depth == 0 {
+				return i
+			}
+		case nested && sql[i] == '/' && sql[i+1] == '*':
+			i++
+			depth++
+		}
+	}
+	return len(sql)
 }
 
 // dollarTag is the $tag$ that opens postgres's dollar quoting at the start
