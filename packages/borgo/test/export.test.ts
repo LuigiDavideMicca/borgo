@@ -22,6 +22,7 @@ import {
   notFoundProbe,
   fillPattern,
   freePorts,
+  inOrder,
   isExportedFile,
   markStaticExport,
   outputPath,
@@ -956,4 +957,22 @@ test("every fetch carrying the boot key refuses to follow a redirect", () => {
     expect(keyed).toBeGreaterThan(0);
     expect(manual).toBe(keyed);
   }
+});
+
+describe("inOrder", () => {
+  test("works several items at a time, answers in their order, and a failure in its turn", async () => {
+    let running = 0;
+    let most = 0;
+    const next = inOrder([30, 1, 5, 1, 1, 1], 3, async (ms) => {
+      most = Math.max(most, ++running);
+      await Bun.sleep(ms);
+      running--;
+      if (ms === 5) throw new Error("five");
+      return ms;
+    });
+    const got: unknown[] = [];
+    for (let i = 0; i < 6; i++) got.push(await next().catch((e: Error) => e.message));
+    expect(got).toEqual([30, 1, "five", 1, 1, 1]);
+    expect(most).toBe(3);
+  });
 });
