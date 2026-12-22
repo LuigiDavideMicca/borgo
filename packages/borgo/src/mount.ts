@@ -208,6 +208,10 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     if (typeof file !== "string") return undefined;
     return routes.find((r) => r.file === file) ?? (notFound?.file === file ? notFound : null);
   };
+  // /api is go's and never a page, whatever a [...all] page would match: read
+  // as one, a link there had its handler run on hover, and again on the click
+  const isApi = (path: string) => path === "/api" || path.startsWith("/api/");
+  const pageAt = (path: string) => (isApi(path) ? null : matchRoute(path, routes));
   const initial = matchRoute(location.pathname, routes);
   const told = named(window.__BORGO_ROUTE__);
   const initialRoute = told === undefined ? (initial?.route ?? notFound) : told;
@@ -413,7 +417,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
   }
 
   function prefetch(to: URL, withProps: boolean) {
-    const matched = matchRoute(to.pathname, routes);
+    const matched = pageAt(to.pathname);
     if (!matched) return;
     // an import failing here (offline, dev server mid-restart) must not surface
     // as an unhandled rejection, in dev the error overlay, over a healthy page
@@ -592,7 +596,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     // is being asked about: its props say which page they are for. Sent to
     // the browser instead, the page was loaded whole and lost what it held.
     const matched =
-      matchRoute(to.pathname, routes) ?? (currentRoute && to.pathname === location.pathname ? { route: currentRoute, params: {} } : null);
+      pageAt(to.pathname) ?? (currentRoute && to.pathname === location.pathname ? { route: currentRoute, params: {} } : null);
     // the address as the site spells it: a link written /about in a site
     // whose pages end in a slash is pushed, and asked for, as /about/ - the
     // front would answer the other spelling with a 308
@@ -993,7 +997,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       const raw = submitter?.getAttribute("formaction") || form.getAttribute("action") || "";
       const to = new URL(raw, location.href);
       if (to.origin !== location.origin) return;
-      const matched = matchRoute(to.pathname, routes);
+      const matched = pageAt(to.pathname);
       if (!matched) return;
       event.preventDefault();
       const work: Promise<unknown> = submitForm(form, submitter, to, matched)
@@ -1005,11 +1009,11 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
 
   function linkTarget(anchor: HTMLAnchorElement | null): URL | null {
     // an <a> without href is no link: a control, whose click asks for no page
-    if (!anchor || !anchor.hasAttribute("href") || anchor.hasAttribute("download")) return null;
+    if (!anchor || !anchor.hasAttribute("href") || anchor.hasAttribute("download") || anchor.hasAttribute("data-borgo-native")) return null;
     if (anchor.target && anchor.target !== "_self") return null;
     try {
       const to = new URL(anchor.href, location.href);
-      return to.origin === location.origin ? to : null;
+      return to.origin === location.origin && !isApi(to.pathname) ? to : null;
     } catch {
       return null;
     }
