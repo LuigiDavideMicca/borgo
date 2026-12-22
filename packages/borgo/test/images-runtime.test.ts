@@ -4,7 +4,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { createContext, createElement, Fragment, useContext, useSyncExternalStore } from "react";
 import { preload } from "react-dom";
 import { renderToString } from "react-dom/server";
-import { goBuildEnv } from "../src/go-build";
+import { goBuildCommand, goBuildEnv } from "../src/go-build";
 import { Image, runtimeImageUrl, runtimeSourceRefusal } from "../src/images";
 import { checkImagesConfig, defineImages, resolveRuntimeImages, RUNTIME_IMAGE_DEFAULTS } from "../src/images-config";
 import { imageRuntime, registerCsrf, registerImageRuntime } from "../src/internal";
@@ -96,6 +96,16 @@ describe("<Image> of a picture named at run time", () => {
     for (const bad of [null, {}, { widths: [], formats: [] }, { widths: [8], formats: [] }, { widths: [100], formats: ["gif"] }, "x"]) {
       registerImageRuntime(bad);
       expect(imageRuntime()).toBeNull();
+    }
+  });
+});
+
+describe("goBuildCommand", () => {
+  test("leaves the debugger's half out, unless the app names its own -ldflags", () => {
+    expect(goBuildCommand("dist/api", {})).toEqual(["go", "build", "-ldflags=-w", "-o", "dist/api", "."]);
+    expect(goBuildCommand("dist/api", { GOFLAGS: "-trimpath" })).toContain("-ldflags=-w");
+    for (const GOFLAGS of ["-ldflags=-X=main.version=3", "-trimpath '-ldflags=-s -w'", "--ldflags=-s"]) {
+      expect(goBuildCommand("dist/api", { GOFLAGS })).toEqual(["go", "build", "-o", "dist/api", "."]);
     }
   });
 });

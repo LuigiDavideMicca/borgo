@@ -21,9 +21,13 @@ export function goBuildEnv(env: Record<string, string | undefined> = process.env
   return { ...env, GOFLAGS: parts.join(" ") };
 }
 
-// the build of the app's binary
-export function goBuildCommand(out: string): string[] {
-  return ["go", "build", "-o", out, "."];
+// the build of the app's binary. Without DWARF, which only a debugger reads:
+// a quarter of the file, and of the image it is copied to. The symbol table
+// stays, and a panic's trace never needed either. An app that names its own
+// -ldflags in GOFLAGS keeps them: a flag given here would replace them
+export function goBuildCommand(out: string, env: Record<string, string | undefined> = process.env): string[] {
+  const own = /(^|[\s'"])--?ldflags=/.test(env.GOFLAGS ?? "");
+  return ["go", "build", ...(own ? [] : ["-ldflags=-w"]), "-o", out, "."];
 }
 
 // said before anything is run: a spawn of a missing tool throws, and the
