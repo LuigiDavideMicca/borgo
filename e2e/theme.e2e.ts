@@ -183,7 +183,7 @@ test("a page taken back from the back-forward cache is in the theme chosen since
       const page = await context.newPage();
       await page.goto(origin + from);
       await expect(page.locator("output")).toContainText("hour");
-      await page.evaluate(() => addEventListener("pageshow", (e) => ((window as unknown as { restored: boolean }).restored = e.persisted)));
+      await page.evaluate(() => addEventListener("pageshow", (e: PageTransitionEvent) => ((window as unknown as { restored: boolean }).restored = e.persisted)));
       await page.goto(origin + "/still");
       // chosen in another tab
       const other = await context.newPage();

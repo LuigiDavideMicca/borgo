@@ -198,10 +198,11 @@ export type Look = { theme: Theme; axes: Record<string, string> };
 // The look the document's markup was rendered in, kept when something first
 // repaints it: what hydration must read, since the markup says it - an island
 // or a page with hydrate = "visible" may hydrate long after a choice.
-// undefined while nothing has, when <html> says the same
-let rendered: Look | undefined;
-export const renderedLook = (): Look | undefined => rendered;
-export const renderedThemeOf = (): Theme | undefined => rendered?.theme;
+// undefined while nothing has, when <html> says the same. Kept with the
+// <html> it was read from: it says nothing of another document
+let rendered: { look: Look; root: Element } | undefined;
+export const renderedLook = (): Look | undefined => (typeof document !== "undefined" && rendered?.root === document.documentElement ? rendered.look : undefined);
+export const renderedThemeOf = (): Theme | undefined => renderedLook()?.theme;
 
 // what <html> says; null on a page of an app without theme.ts
 export function documentLook(): Look | null {
@@ -218,8 +219,8 @@ export function documentLook(): Look | null {
 export function paintLook(look: Partial<Look>): void {
   const said = documentLook();
   if (typeof document === "undefined") return;
-  rendered ??= said ?? undefined;
   const root = document.documentElement;
+  if (said && !renderedLook()) rendered = { look: said, root };
   for (const [axis, value] of Object.entries(look.axes ?? {})) root.setAttribute(`data-${axis}`, value);
   if (look.theme) {
     root.setAttribute("data-theme", look.theme);
