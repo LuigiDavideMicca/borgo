@@ -16,6 +16,7 @@ RUN bun run build
 # everything the render service reads at run time, chosen by what is left
 # out, as the create-borgo templates choose it: a list of what to take went
 # stale twice. What stays behind is Go's, compiled into dist/
+# sass-embedded and what it alone brought go: a compiler, for the build above
 RUN mkdir /out \
  && for f in * .borgo; do \
       case "$f" in \
@@ -27,7 +28,12 @@ RUN mkdir /out \
  && cp -rL node_modules /out/node_modules \
  && rm -rf /out/node_modules/typescript /out/node_modules/@types /out/node_modules/.bin /out/node_modules/sharp \
            /out/node_modules/borgo-framework/node_modules/typescript /out/node_modules/borgo-framework/node_modules/@types \
- && bun /repo/scripts/runtime-deps.ts . /out/node_modules
+ && bun /repo/scripts/runtime-deps.ts . /out/node_modules \
+ && rm -rf /out/node_modules/sass-embedded* /out/node_modules/borgo-framework/node_modules/sass-embedded* \
+ && for p in colorjs.io rxjs immutable @bufbuild/protobuf; do \
+      grep -rlF --include=package.json "\"$p\"" /out/package.json /out/node_modules \
+        | grep -qvF "node_modules/$p/" || rm -rf "/out/node_modules/$p"; \
+    done
 
 FROM oven/bun:1.4-slim
 WORKDIR /app

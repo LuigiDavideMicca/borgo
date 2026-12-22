@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const root = join(import.meta.dir, "..", "..", "..");
@@ -104,3 +105,36 @@ test("templates/site publishes on loopback only and installs from the lockfile",
     expect(caddy, header).toContain(`request>headers>${header} delete`);
   }
 });
+
+// the build has compiled the stylesheet: sass-embedded, one binary for each C
+// library, and what only it depends on were 54 MB of the 65 of node_modules.
+// Run on a tree and not read: what another package names must stay
+const sh = Bun.which("sh") ?? Bun.which("bash");
+for (const name of ["base", "full", "minimal", "site"]) {
+  test.skipIf(!sh)(`templates/${name}/Dockerfile leaves the sass compiler out of the image, and nothing the app names`, () => {
+    const text = read("packages", "create-borgo", "templates", name, "Dockerfile");
+    const at = text.indexOf("rm -rf node_modules/sass-embedded*");
+    expect(at).toBeGreaterThan(text.indexOf("bun install --production"));
+    const script = text.slice(at, text.indexOf("done\n", at) + 4);
+    const dir = mkdtempSync(join(tmpdir(), "borgo-image-"));
+    try {
+      const put = (path: string, pkg: object) => {
+        mkdirSync(join(dir, path), { recursive: true });
+        writeFileSync(join(dir, path, "package.json"), JSON.stringify(pkg, null, 2));
+      };
+      put(".", { dependencies: { "borgo-framework": "1.6.0", react: "19.3.0" } });
+      put("node_modules/borgo-framework", { name: "borgo-framework", dependencies: { "sass-embedded": "^2.2.0" } });
+      put("node_modules/react", { name: "react" });
+      for (const p of ["sass-embedded", "sass-embedded-linux-x64", "sass-embedded-linux-musl-x64", "colorjs.io", "rxjs", "immutable", "@bufbuild/protobuf"]) put(`node_modules/${p}`, { name: p });
+      // the app's own, that uses one of them
+      put("node_modules/store", { name: "store", dependencies: { immutable: "^5.0.0" } });
+      const ran = Bun.spawnSync([sh!, "-c", `set -e\n${script}`], { cwd: dir, stderr: "pipe" });
+      expect(ran.stderr.toString()).toBe("");
+      expect(ran.exitCode).toBe(0);
+      expect(readdirSync(join(dir, "node_modules")).sort()).toEqual(["@bufbuild", "borgo-framework", "immutable", "react", "store"]);
+      expect(readdirSync(join(dir, "node_modules", "@bufbuild"))).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
