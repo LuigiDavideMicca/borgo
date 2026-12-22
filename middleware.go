@@ -141,7 +141,7 @@ func withAppMiddleware(app *appMiddleware, next http.Handler) http.Handler {
 	if app == nil {
 		return next
 	}
-	guarded := recoverMiddleware(app.wrap(next))
+	guarded := recoverMiddleware(collectParsed(app.wrap(next)))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if app.covers(path.Clean(r.URL.Path)) {
 			guarded.ServeHTTP(w, r)

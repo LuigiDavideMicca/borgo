@@ -265,7 +265,7 @@ func BindError(w http.ResponseWriter, err error) {
 func Middleware(h http.Handler) http.Handler {
 	// an app serving this on a server of its own gets the upload cleanup
 	// borgo's ports carry (found by the verifier of hunt 3's fixes)
-	return withFormCleanup(recoverMiddleware(gzipMiddleware(h)))
+	return withFormCleanup(recoverMiddleware(gzipMiddleware(collectParsed(h))))
 }
 
 // recoverMiddleware answers a panicking handler with a 500 instead of letting
