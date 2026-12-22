@@ -2178,6 +2178,8 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
     // into the worker's body too: a byte-identical sw.js is never reinstalled,
     // so install and activate would never run again after the first deploy
     stampWorkerFile(stamp);
+  } else {
+    stampWorkerFile(null);
   }
 
   if (!dev) await precompressAssets(outDir);

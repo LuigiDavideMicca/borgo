@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { banner, c, g } from "./colors";
 import { projectContext } from "./deploy";
@@ -102,23 +102,48 @@ export function restampServiceWorker(source: string, stamp: string): string | nu
   return source.replace(SW_STAMP_LINE, `const BUILD = ${JSON.stringify(stamp)};`);
 }
 
-// a missing or hand-written worker is not a build failure
-export function stampWorkerFile(stamp: string, dir = "."): boolean {
-  const path = join(dir, "public", "sw.js");
-  let source: string;
-  try {
-    source = readFileSync(path, "utf8");
-  } catch {
+// What the build writes that is served from the root of the site and is not
+// the app's to keep: the stamped worker, and the manifest of an app with
+// pwa.ts. The front looks here before public/ (static.go), an export lays it
+// over public/, and .borgo is in every image already: the render reads it.
+export const BUILT_PUBLIC = join(".borgo", "public");
+
+// one file of it, written when its bytes change and removed for null
+export function writeBuiltPublic(name: string, contents: string | null, dir = "."): boolean {
+  const path = join(dir, BUILT_PUBLIC, name);
+  if (contents === null) {
+    rmSync(path, { force: true });
     return false;
   }
-  const next = restampServiceWorker(source, stamp);
-  if (next === null || next === source) return false;
   try {
-    writeFileSync(path, next);
-  } catch {
-    return false;
-  }
+    if (readFileSync(path, "utf8") === contents) return false;
+  } catch {}
+  mkdirSync(join(dir, BUILT_PUBLIC), { recursive: true });
+  writeFileSync(path, contents);
   return true;
+}
+
+// The stamped copy of public/sw.js, in the build output: the file in public/
+// is the app's, tracked, and never written. A worker that is missing, or has
+// no line to stamp, is not a build failure: it is served as it is. null is
+// dev, which serves the file being edited
+export function stampWorkerFile(stamp: string | null, dir = "."): boolean {
+  let source: string | null = null;
+  try {
+    if (stamp !== null) source = readFileSync(join(dir, "public", "sw.js"), "utf8");
+  } catch {}
+  return writeBuiltPublic("sw.js", source === null ? null : restampServiceWorker(source, stamp!), dir);
+}
+
+// `borgo start` on a build already made: a worker edited since is served as
+// edited, as every file of public/ is. A disk that cannot be written keeps
+// the copy the build made
+export function restampBuiltWorker(dir = "."): void {
+  const stamp = builtStamp(dir);
+  if (stamp === SW_UNSTAMPED) return;
+  try {
+    stampWorkerFile(stamp, dir);
+  } catch {}
 }
 
 // a worker written after a build starts from that build's stamp, installable now

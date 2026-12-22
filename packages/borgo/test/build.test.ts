@@ -1404,7 +1404,9 @@ describe("a served production build", () => {
         for (const url of precache.assets) {
           expect(`${url} exists: ${existsSync("public" + url)}`).toBe(`${url} exists: true`);
         }
-        expect(readFileSync("public/sw.js", "utf8")).toContain(
+        // in the build output, and the file of public/, which is tracked, as it was
+        expect(readFileSync("public/sw.js", "utf8")).toBe(serviceWorker());
+        expect(readFileSync(".borgo/public/sw.js", "utf8")).toContain(
           `const BUILD = ${JSON.stringify(precache.stamp)};`,
         );
 
@@ -1435,6 +1437,7 @@ describe("a served production build", () => {
 
         const restamped = JSON.parse(readFileSync("public/assets/precache.json", "utf8"));
         expect(restamped.stamp).not.toBe(precache.stamp);
+        expect(readFileSync(".borgo/public/sw.js", "utf8")).toContain(`const BUILD = ${JSON.stringify(restamped.stamp)};`);
         for (const url of restamped.assets) {
           expect(`${url} exists: ${existsSync("public" + url)}`).toBe(`${url} exists: true`);
         }

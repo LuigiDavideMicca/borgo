@@ -832,6 +832,9 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 	// a guarded app serves a file under its one name: see assetIndex.exact
 	if opts.app != nil && opts.assets != nil {
 		opts.assets.exact = true
+		if opts.assets.built != nil {
+			opts.assets.built.exact = true
+		}
 	}
 	renderDown := &renderOutage{log: sparseLog{every: time.Second}}
 	proxy := &httputil.ReverseProxy{

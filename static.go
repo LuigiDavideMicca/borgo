@@ -40,9 +40,12 @@ import (
 // it.
 
 const (
-	publicDir     = "public"
-	inventoryFile = ".borgo/build-output.json"
-	immutable     = "public, max-age=31536000, immutable"
+	publicDir = "public"
+	// what the build writes for the root of the site, looked at before
+	// public/: the stamped copy of public/sw.js, the manifest of pwa.ts
+	builtPublicDir = ".borgo/public"
+	inventoryFile  = ".borgo/build-output.json"
+	immutable      = "public, max-age=31536000, immutable"
 )
 
 // what the boot reads into memory, in total: the hashed outputs of a build
@@ -312,6 +315,9 @@ type assetIndex struct {
 	// Matcher of "/private/*" guards, served past it
 	exact   bool
 	outputs buildOutputs
+	// builtPublicDir's files, served in place of public/'s of the same name;
+	// nil in production when the build wrote none
+	built *assetIndex
 	// dev rebuilds under stable names: nothing is indexed and no sibling is
 	// offered, every request is a live look at the disk
 	dev bool
@@ -571,6 +577,9 @@ func (ix *assetIndex) linkStaysInside(p string) bool {
 // has is whether tryServe would find a file for the path. Production reads
 // the index only: a file added to public/ after boot does not beat a catch-all.
 func (ix *assetIndex) has(p string) bool {
+	if ix.built != nil && ix.built.has(p) {
+		return true
+	}
 	if ix.dev {
 		_, _, ok := ix.liveFile(p)
 		return ok
@@ -640,6 +649,11 @@ func (ix *assetIndex) tryServe(w http.ResponseWriter, r *http.Request) bool {
 	}
 	if runtime.GOOS == "windows" && strings.ContainsAny(p, windowsReserved) {
 		return false
+	}
+	// has, not the look at the disk a miss ends in: in production the index
+	// of the few files the build wrote is a map lookup
+	if ix.built != nil && ix.built.has(p) && ix.built.tryServe(w, r) {
+		return true
 	}
 	if info := ix.lookup(p); info != nil {
 		ix.serveIndexed(w, r, info)
@@ -909,10 +923,18 @@ func (ix *assetIndex) send(w http.ResponseWriter, r *http.Request, variant asset
 	http.ServeContent(w, r, name, live.ModTime(), f)
 }
 
+// useBuilt puts the build's own files for the root in front of public/'s
+func (ix *assetIndex) useBuilt(built *assetIndex) {
+	if built.dev || len(built.byURL) > 0 {
+		ix.built = built
+	}
+}
+
 // newAssetIndexLogged is what serveFront calls: the walk, and one line
 // saying what was taken into memory.
 func newAssetIndexLogged(outputs buildOutputs, dev bool) *assetIndex {
 	ix := newAssetIndex(publicDir, outputs, dev)
+	ix.useBuilt(newAssetIndex(builtPublicDir, buildOutputs{}, dev))
 	if dev {
 		return ix
 	}
