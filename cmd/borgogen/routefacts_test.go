@@ -146,3 +146,33 @@ func TestAHelpersRefusalIsNotPartOfARoutesType(t *testing.T) {
 	wants(t, types, "export interface Refusal {")
 	typechecks(t, types)
 }
+
+// names and shapes at the edge of what the two languages share: each of
+// these came out wrong, or as TypeScript that does not parse
+func TestOddNamesAndShapes(t *testing.T) {
+	got := routesOf(t, "oddnames")
+	types := read(t, filepath.Join("testdata", "oddnames", ".borgo", "api-types.d.ts"))
+	wants(t, types, "export interface Holder {\n  x: number;\n  y: number;\n}")
+	first, second := got["GET /api/first"].Response, got["GET /api/second"].Response
+	if first == second {
+		t.Errorf("two pages of two local types are one type, %s:\n%s", first, types)
+	}
+	typechecks(t, types)
+
+	for _, pattern := range []string{"GET  /api/spaced", "GET\t/api/tabbed"} {
+		r := got[pattern]
+		if want := "/api/" + strings.TrimSpace(pattern)[len(pattern)-6:]; r.Method != "GET" || r.Path != want {
+			t.Errorf("%q: method %q, path %q", pattern, r.Method, r.Path)
+		}
+		if want := "Spaced is mounted with the blanks net/http takes between the two"; r.Doc != want {
+			t.Errorf("%q: doc %q", pattern, r.Doc)
+		}
+	}
+
+	goTS := read(t, filepath.Join("testdata", "oddnames", ".borgo", "go.ts"))
+	wants(t, goTS,
+		`import type { Città, Città$Request } from "./api-types";`,
+		`  été: (città: Città$Request) => callExport<Città>("Été", [città]),`,
+		`  swap: (new_: string, new__: string, arg3: number, arg4: number, callExport_: boolean) => callExport<null>("Swap", [new_, new__, arg3, arg4, callExport_]),`,
+	)
+}

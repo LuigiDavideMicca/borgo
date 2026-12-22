@@ -7,6 +7,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -512,7 +513,11 @@ func (f *facts) record(method string, authed bool, statuses map[int]bool) (query
 	return query, status, session, auth
 }
 
-// docOf is a function's doc comment without its //borgo: and //go: lines
+// toolLineRe is a comment for a tool and not for a reader, as go/ast tells
+// them apart: //borgo:route, //go:noinline, //nolint:revive
+var toolLineRe = regexp.MustCompile(`^//[a-z0-9]+:[a-z0-9]`)
+
+// docOf is a function's doc comment without its directives
 func docOf(d *ast.FuncDecl) string {
 	if d == nil || d.Doc == nil {
 		return ""
@@ -520,7 +525,7 @@ func docOf(d *ast.FuncDecl) string {
 	var lines []string
 	for _, c := range d.Doc.List {
 		text := c.Text
-		if strings.HasPrefix(text, "//borgo:") || strings.HasPrefix(text, "//go:") {
+		if toolLineRe.MatchString(text) {
 			continue
 		}
 		if strings.HasPrefix(text, "/*") {

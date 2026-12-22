@@ -111,6 +111,7 @@ func qualifyForModule(expr string, shadowed map[string]bool) string {
 	return b.String()
 }
 
+// a byte past ASCII is part of a letter: Città is one name, and not a Citt
 func isIdentStart(c byte) bool {
-	return c == '_' || c == '$' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+	return c >= 0x80 || c == '_' || c == '$' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }

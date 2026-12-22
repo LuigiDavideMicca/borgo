@@ -34,6 +34,7 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf16"
+	"unicode/utf8"
 
 	"golang.org/x/tools/go/packages"
 )
@@ -391,8 +392,9 @@ func isHandlerSig(fn *types.Func) bool {
 // splitPattern splits "METHOD /path" tolerantly: manual borgo.Handle patterns
 // may be method-less serve-mux patterns like "/path".
 func splitPattern(p string) (method, path string) {
-	if i := strings.IndexByte(p, ' '); i >= 0 {
-		return p[:i], p[i+1:]
+	// any run of blanks between the two, as net/http takes it
+	if i := strings.IndexAny(p, " \t"); i >= 0 {
+		return p[:i], strings.TrimLeft(p[i+1:], " \t")
 	}
 	return "", p
 }
@@ -828,7 +830,7 @@ var tsKeywords = map[string]bool{
 	"package": true, "private": true, "protected": true, "public": true, "await": true, "arguments": true, "eval": true,
 }
 
-var tsIdentRe = regexp.MustCompile(`[A-Za-z_$][A-Za-z0-9_$]*`)
+var tsIdentRe = regexp.MustCompile(`[\p{L}_$][\p{L}\p{Nd}_$]*`)
 
 // exportsTS writes .borgo/go.ts: one typed stub per export, calling
 // callExport with the Go function's name and the arguments in its order.
@@ -844,6 +846,9 @@ func (g *tsGen) exportsTS(fns []exportFn) string {
 		sig := e.fn.Type().(*types.Signature)
 		names := paramNames(e.decl)
 		var params, args []string
+		// two of one name are no parameter list, and one called callExport
+		// would hide the function the stub calls
+		taken := map[string]bool{"callExport": true}
 		for i := 1; i < sig.Params().Len(); i++ {
 			name := ""
 			if i < len(names) {
@@ -855,6 +860,10 @@ func (g *tsGen) exportsTS(fns []exportFn) string {
 			if tsKeywords[name] {
 				name += "_"
 			}
+			for taken[name] {
+				name += "_"
+			}
+			taken[name] = true
 			params = append(params, name+": "+g.tsType(sig.Params().At(i).Type(), inbound()).String())
 			args = append(args, name)
 		}
@@ -914,7 +923,8 @@ func lowerFirst(s string) string {
 	if s == "" {
 		return s
 	}
-	return strings.ToLower(s[:1]) + s[1:]
+	r, size := utf8.DecodeRuneInString(s)
+	return string(unicode.ToLower(r)) + s[size:]
 }
 
 // freeName is base, or base with underscores until nothing in the package
@@ -2714,7 +2724,39 @@ func typeKey(t *types.Named) string {
 	if scope := obj.Parent(); scope != nil && obj.Pkg() != nil && scope != obj.Pkg().Scope() {
 		key = fmt.Sprintf("%s#%d", key, obj.Pos())
 	}
+	// and Page[row] of two handlers, each with a row of its own
+	for arg := range t.TypeArgs().Types() {
+		for _, pos := range localTypes(arg, nil) {
+			key = fmt.Sprintf("%s#%d", key, pos)
+		}
+	}
 	return key
+}
+
+// localTypes is where the function-local types a type is made of are declared
+func localTypes(t types.Type, out []token.Pos) []token.Pos {
+	switch t := types.Unalias(t).(type) {
+	case *types.Named:
+		if obj := t.Obj(); obj.Pkg() != nil && obj.Parent() != obj.Pkg().Scope() {
+			out = append(out, obj.Pos())
+		}
+		for arg := range t.TypeArgs().Types() {
+			out = localTypes(arg, out)
+		}
+	case *types.Pointer:
+		out = localTypes(t.Elem(), out)
+	case *types.Slice:
+		out = localTypes(t.Elem(), out)
+	case *types.Array:
+		out = localTypes(t.Elem(), out)
+	case *types.Map:
+		out = localTypes(t.Elem(), localTypes(t.Key(), out))
+	case *types.Struct:
+		for f := range t.Fields() {
+			out = localTypes(f.Type(), out)
+		}
+	}
+	return out
 }
 
 // pointerCycle reports whether expanding t re-enters t through pointers alone -
@@ -2873,10 +2915,8 @@ func planField(s *types.Struct, i int) fieldPlan {
 	if ptr {
 		et = p.Elem()
 	}
-	var embedded *types.Struct
-	if named, ok := types.Unalias(et).(*types.Named); ok {
-		embedded, _ = named.Underlying().(*types.Struct)
-	}
+	// the struct behind a name, or behind an alias of a struct that has none
+	embedded, _ := et.Underlying().(*types.Struct)
 	if skip || (!f.Exported() && !(f.Embedded() && embedded != nil)) {
 		return fieldPlan{skip: true}
 	}
