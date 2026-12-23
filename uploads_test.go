@@ -518,3 +518,42 @@ func TestUploadsServePreviewFramesAPdfAndNothingElse(t *testing.T) {
 		t.Errorf("behind the middleware: %v", w.Header())
 	}
 }
+
+// readWhile calls during once, as the first bytes of the answer go out
+type readWhile struct {
+	*httptest.ResponseRecorder
+	during func()
+}
+
+func (w *readWhile) Write(p []byte) (int, error) {
+	if w.during != nil {
+		w.during()
+		w.during = nil
+	}
+	return w.ResponseRecorder.Write(p)
+}
+
+// a copy written again while somebody downloads it: windows refused the
+// rename over a file opened without sharing its deletion
+func TestUploadsSaveAsReplacesAFileBeingServed(t *testing.T) {
+	u := &Uploads{Dir: t.TempDir()}
+	key := strings.Repeat("a", 32) + ".640"
+	old := strings.Repeat("the old copy ", 20000)
+	s, err := u.SaveAs(context.Background(), key, "a.txt", strings.NewReader(old), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &readWhile{ResponseRecorder: httptest.NewRecorder()}
+	w.during = func() {
+		if _, err := u.SaveAs(context.Background(), key, "a.txt", strings.NewReader("the new copy"), 1<<20); err != nil {
+			t.Errorf("replacing it: %v", err)
+		}
+	}
+	u.Serve(w, httptest.NewRequest(http.MethodGet, "/", nil), s)
+	if w.Body.String() != old {
+		t.Errorf("the download under way got %d bytes that are not the file it began with", w.Body.Len())
+	}
+	if got := serveUpload(u, s, http.MethodGet, nil).Body.String(); got != "the new copy" {
+		t.Errorf("the next download got %.40q", got)
+	}
+}

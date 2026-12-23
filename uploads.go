@@ -337,13 +337,20 @@ func (u *Uploads) serve(w http.ResponseWriter, r *http.Request, s Stored, previe
 	} else {
 		// only a file Save could have written: a link in Dir pointing out of it
 		// is not one
-		path := filepath.Join(u.dir(prefix), s.Key)
-		link, err := os.Lstat(path)
+		root, err := os.OpenRoot(u.dir(prefix))
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		defer root.Close()
+		link, err := root.Lstat(s.Key)
 		if err != nil || !link.Mode().IsRegular() {
 			http.NotFound(w, r)
 			return
 		}
-		file, err := os.Open(path)
+		// by the root, and not os.Open: on windows that one keeps SaveAs from
+		// putting a new copy in the file's place while this one is read
+		file, err := root.Open(s.Key)
 		if err != nil {
 			http.NotFound(w, r)
 			return
