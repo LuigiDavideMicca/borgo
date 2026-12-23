@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   BODY_LIMIT,
   caddyfile,
+  cloudRunYaml,
   composeYml,
   COMMAND_FLAGS,
   deployInit,
@@ -17,6 +18,7 @@ import {
   systemdUnit,
   targets,
   unknownArg,
+  flyToml,
 } from "../src/deploy";
 
 const ctx = { name: "my-app", port: "3000", apiPort: "3501" };
@@ -287,6 +289,86 @@ test("compose puts a database on a volume at /data", () => {
   expect(parsed.volumes).toHaveProperty("data");
 });
 
+describe("the platforms that switch an idle app off", () => {
+  const base = { name: "@Scope/My App!", port: "8080", apiPort: "3501", secret: null };
+  type Fly = {
+    app: string;
+    kill_timeout: number;
+    env: Record<string, string>;
+    http_service: { internal_port: number; min_machines_running: number; auto_stop_machines: string; checks: Array<{ path: string }> };
+    mounts?: { destination: string };
+  };
+  type Run = {
+    metadata: { name: string };
+    spec: {
+      template: {
+        metadata: { annotations: Record<string, string> };
+        spec: {
+          containers: Array<{
+            ports: Array<{ containerPort: number }>;
+            env: Array<{ name: string; value?: string; valueFrom?: unknown }>;
+            startupProbe: { httpGet: { path: string; port: number } };
+          }>;
+        };
+      };
+    };
+  };
+  const fly = (over = {}) => Bun.TOML.parse(flyToml({ ...base, ...over })) as Fly;
+  const run = (over = {}) => Bun.YAML.parse(cloudRunYaml({ ...base, ...over })) as Run;
+
+  test("fly: the port on both sides, the drain inside the kill, off when idle", () => {
+    const t = fly();
+    expect(t.app).toBe("scope-my-app");
+    expect([t.env.PORT, t.http_service.internal_port]).toEqual(["8080", 8080]);
+    expect(t.kill_timeout).toBeGreaterThan(10);
+    expect(t.http_service).toMatchObject({ min_machines_running: 0, auto_stop_machines: "stop" });
+    expect(t.http_service.checks[0]!.path).toBe("/readyz");
+    expect(t.mounts).toBeUndefined();
+    expect(fly({ database: true })).toMatchObject({ env: { DB_PATH: "/data/app.db" }, mounts: { destination: "/data" } });
+  });
+
+  test("cloud run: a cpu that stays, one instance, and no PORT of its own", () => {
+    const { metadata, spec } = run();
+    expect(metadata.name).toBe("scope-my-app");
+    expect(spec.template.metadata.annotations).toMatchObject({
+      "run.googleapis.com/cpu-throttling": "false",
+      "autoscaling.knative.dev/minScale": "0",
+      "autoscaling.knative.dev/maxScale": "1",
+    });
+    const [app] = spec.template.spec.containers;
+    expect([app!.ports[0]!.containerPort, app!.startupProbe.httpGet.port]).toEqual([8080, 8080]);
+    // cloud run refuses a service that sets it
+    expect(app!.env.map((e) => e.name)).not.toContain("PORT");
+    // a file on the instance's disk is gone with the instance
+    expect(JSON.stringify(run({ database: true }))).not.toContain("DB_PATH");
+    expect(cloudRunYaml({ ...base, database: true })).toContain("Postgres");
+  });
+
+  test("an app with work of its own keeps one instance on", () => {
+    expect(fly({ background: true }).http_service.min_machines_running).toBe(1);
+    expect(run({ background: true }).spec.template.metadata.annotations["autoscaling.knative.dev/minScale"]).toBe("1");
+  });
+
+  test("a clock or a queue in api/ or main.go is work of its own; a test's is not", () => {
+    const dir = mkdtempSync(join(tmpdir(), "borgo-deploy-"));
+    mkdirSync(join(dir, "api", "mail"), { recursive: true });
+    writeFileSync(join(dir, "api", "tasks_test.go"), 'package api\nimport "github.com/LuigiDavideMicca/borgo/jobs"\n');
+    writeFileSync(join(dir, "main.go"), "package main\n");
+    expect(projectContext(dir).background).toBe(false);
+    writeFileSync(join(dir, "api", "mail", "queue.go"), 'package mail\nimport "github.com/LuigiDavideMicca/borgo/jobs"\n');
+    expect(projectContext(dir).background).toBe(true);
+    writeFileSync(join(dir, "api", "mail", "queue.go"), "package mail\n");
+    writeFileSync(join(dir, "main.go"), 'package main\nfunc main() { borgo.Cron("@daily", nil) }\n');
+    expect(projectContext(dir).background).toBe(true);
+  });
+
+  test("neither carries the app's key", () => {
+    const secret = "k".repeat(48);
+    for (const text of [flyToml({ ...base, secret }), cloudRunYaml({ ...base, secret })]) expect(text).not.toContain(secret);
+    expect(run({ secret }).spec.template.spec.containers[0]!.env.find((e) => e.name === "SESSION_SECRET")?.valueFrom).toBeTruthy();
+  });
+});
+
 describe("deployInit", () => {
   test("writes the target file and reports it", () => {
     const dir = mkdtempSync(join(tmpdir(), "borgo-deploy-"));
@@ -319,6 +401,8 @@ describe("deployInit", () => {
       ["nginx", "site.conf"],
       ["systemd", "borgo.service"],
       ["compose", "docker-compose.yml"],
+      ["fly", "fly.toml"],
+      ["cloudrun", "cloudrun.yaml"],
     ] as const) {
       expect(deployInit(target, false, dir)).toBe(0);
       expect(existsSync(join(dir, file))).toBe(true);

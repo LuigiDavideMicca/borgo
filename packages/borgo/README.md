@@ -27,7 +27,7 @@ This package is the Bun/TypeScript core: SSR render service, file-based router, 
 - `borgo build` — production client assets in `public/assets/` and the Go binary in `dist/`
 - `borgo start` — runs both from the build output, on one host
 - `borgo export` — prerenders the statically exportable pages into `dist/site/`
-- `borgo deploy init <caddy|nginx|systemd|compose>` — writes the deploy guide's config for the project
+- `borgo deploy init <caddy|nginx|systemd|compose|fly|cloudrun>` — writes the deploy guide's config for the project
 - `borgo pwa init` — writes `pwa.ts`, the installed app, and a working service worker
 - `borgo doctor` — diagnoses the environment, one actionable fix per failing check
 - `borgo i18n check` — compares every language's `messages/<lang>.json` with the default language's, and exits 1 on a difference

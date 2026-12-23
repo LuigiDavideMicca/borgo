@@ -18,6 +18,8 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 ## 1.7
 
+New, and off unless asked for: [several render processes](deploy.md#more-than-one-core-for-the-pages) behind one front, and the configs of [Fly and Cloud Run](deploy.md#switched-off-when-idle-fly-cloud-run) from `borgo deploy init`.
+
 ### The floor moves to Bun 1.5.0
 
 `borgo-framework` and `create-borgo` declare `engines.bun` `>=1.5.0`, and the CI runs exactly that version. Go and React stay where they were.

@@ -141,7 +141,7 @@ Honest limits of this metric:
   *comparative* cold start is a metric for a deployment model we do not target,
   and quoting one would be picking a fight we set up to win. borgo's own
   absolute number — container start to first 200, nobody else in the table — is
-  measured in [the deploy guide](../docs/deploy.md#cold-start-measured--and-the-serverless-question).
+  measured in [the deploy guide](../docs/deploy.md#cold-start-measured).
 - **Build times and bundle sizes.** They matter, but they are a different claim
   and belong in a different table.
 - **A page that fetches through the framework's data layer.** `ssr-page` renders
