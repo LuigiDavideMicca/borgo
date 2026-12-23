@@ -371,3 +371,50 @@ func TestTheImageEndpointCarriesTheTraceAndServerTiming(t *testing.T) {
 		t.Fatalf("%d, trace %q, Server-Timing %q", rec.Code, trace, rec.Header().Get("Server-Timing"))
 	}
 }
+
+// A request in flight when the process is told to stop has its grace, and its
+// span is sent like any other. The exporter used to end as the grace began,
+// and what finished after it was recorded into a queue nobody read.
+func TestTheSpanOfARequestThatEndsInTheGraceIsSent(t *testing.T) {
+	var mu sync.Mutex
+	var got strings.Builder
+	collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		got.Write(body)
+		mu.Unlock()
+	}))
+	defer collector.Close()
+	restoreRegistry(t)
+	port := freePort(t)
+	t.Setenv("API_PORT", port)
+	t.Setenv("BORGO_RENDER_URL", "")
+	t.Setenv("BORGO_OTEL_ENDPOINT", collector.URL+"/v1/traces")
+	t.Setenv("BORGO_SHUTDOWN_TIMEOUT", "5s")
+	entered := make(chan struct{})
+	Handle("GET /api/span-in-the-grace", func(w http.ResponseWriter, r *http.Request) {
+		close(entered)
+		time.Sleep(400 * time.Millisecond)
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- ServeContext(ctx) }()
+	waitHealthy(t)
+	go func() {
+		if res, err := http.Get("http://127.0.0.1:" + port + "/api/span-in-the-grace"); err == nil {
+			res.Body.Close()
+		}
+	}()
+	<-entered
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	// its path is written without the last segment; /healthz is a monitor's
+	if !strings.Contains(got.String(), `"key":"borgo.kind","value":{"stringValue":"api"}`) {
+		t.Errorf("the collector was sent %s", got.String())
+	}
+}
