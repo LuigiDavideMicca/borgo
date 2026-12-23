@@ -1401,6 +1401,15 @@ func (i *isr) handle(w http.ResponseWriter, r *http.Request, policy *isrPolicy) 
 			held = now.Sub(ref.at) < ref.cool
 		}
 		if held {
+			// a regeneration that failed a moment ago: the copy it was to
+			// replace serves until the next try
+			if ref.cool > 0 {
+				if entry := i.cache.get(key); entry != nil {
+					i.mu.Unlock()
+					i.respond(w, r, entry, "stale")
+					return isrServed
+				}
+			}
 			i.mu.Unlock()
 			return isrBypass
 		}
@@ -1554,6 +1563,19 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 		// for as long as its gzip took
 		var entry *cachedPage
 		reason := ""
+		// a page that answered 5xx did not say it is unshareable: something
+		// under it broke, and that is a render that failed. The last good copy
+		// goes on serving, and the page is asked again after the short clock -
+		// under "manual" too, where one bad moment of a cold page used to turn
+		// its cache off until somebody invalidated it
+		if err == nil && status >= 500 {
+			err = fmt.Errorf("the page answered %d", status)
+			if !background {
+				i.mu.Lock()
+				i.note("cold:"+noteScope(key, policy), noteLabel(key, policy)+": the shared render answered "+strconv.Itoa(status)+" - served fresh, tried again in "+renderFailureCool.String())
+				i.mu.Unlock()
+			}
+		}
 		if err == nil {
 			// the 404 page that asked to be kept answers 404, and is kept as one
 			storedAs := status
@@ -1575,7 +1597,6 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 			meta.err = err
 			if background {
 				i.note("regen:"+noteScope(key, policy), noteLabel(key, policy)+": regeneration failed, serving the last good copy ("+logText(err.Error(), 300)+")")
-				return
 			}
 			// a cold page whose shared render failed: without a memory of it
 			// every single request paid for a shared render that failed the
@@ -1619,6 +1640,7 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 			}
 		}
 		i.forget("regen:" + noteScope(key, policy))
+		i.forget("cold:" + noteScope(key, policy))
 	}()
 	return meta
 }
