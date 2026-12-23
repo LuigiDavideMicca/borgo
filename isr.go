@@ -27,6 +27,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -2265,7 +2266,7 @@ func (i *isr) loadSaved() {
 func (i *isr) readSaved(base string) (*cachedPage, string, savedVerdict) {
 	read := i.persist.readFile
 	if read == nil {
-		read = os.ReadFile
+		read = readOnceFree
 	}
 	raw, err := read(base + ".json")
 	if err != nil {
@@ -2285,6 +2286,21 @@ func (i *isr) readSaved(base string) (*cachedPage, string, savedVerdict) {
 	entry := &cachedPage{body: body, nonce: meta.Nonce, status: meta.Status, headers: meta.Headers, storedAt: time.UnixMilli(meta.StoredAt), tags: meta.Tags, declaredQuery: meta.DeclaredQuery}
 	entry.compress(entry.header("Content-Type"))
 	return entry, meta.Key, savedLoad
+}
+
+// readOnceFree waits a moment for a file another process holds, as a virus
+// scanner on Windows does with one just written: left for the next boot, a
+// page it was reading stayed out of the cache for this whole process
+func readOnceFree(name string) ([]byte, error) {
+	// ERROR_SHARING_VIOLATION; on the others 32 is EPIPE, which no file gives
+	const held = syscall.Errno(32)
+	for tries := 0; ; tries++ {
+		b, err := os.ReadFile(name)
+		if err == nil || tries == 10 || !errors.Is(err, held) {
+			return b, err
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // a half that is gone makes a pair that will never be whole again; any other
