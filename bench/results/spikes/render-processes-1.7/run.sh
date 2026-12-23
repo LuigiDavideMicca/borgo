@@ -1,7 +1,7 @@
 #!/bin/bash
 # inside a container: the example app at 1, 2 and 4 render processes
 cd /w && git clone -q -b release/1.7 /in/repo.bundle borgo && cd borgo && bun install --frozen-lockfile >/dev/null 2>&1
-mkdir /tmp/load && cp /meas/load/main.go /tmp/load/ && (cd /tmp/load && go mod init load >/dev/null 2>&1 && go build -o /usr/local/bin/load .)
+mkdir /tmp/load && cp /meas/_load/main.go /tmp/load/ && (cd /tmp/load && go mod init load >/dev/null 2>&1 && go build -o /usr/local/bin/load .)
 cd examples/tasks && export NODE_ENV=production BUN_CONFIG_MAX_HTTP_REQUESTS=16384 PORT=3000 API_PORT=3501; bun ../../packages/borgo/src/cli.ts build >/tmp/b.log 2>&1 || { tail /tmp/b.log; exit 1; }
 for round in 1 2; do for n in 1 2 4; do
   DB_PATH=/tmp/m$round$n.db BORGO_RENDER_PROCESSES=$n bun ../../packages/borgo/src/cli.ts start >/tmp/s.log 2>&1 & pid=$!

@@ -2,10 +2,10 @@
 
 The measurement behind docs/deploy.md, "More than one core for the pages".
 `run.sh` builds examples/tasks, starts it with `BORGO_RENDER_PROCESSES` at 1,
-2 and 4, and loads two pages with `load/main.go`: `/`, whose loader asks the
+2 and 4, and loads two pages with `_load/main.go`: `/`, whose loader asks the
 api for the tasks, and `/hydration`, which asks nothing. Both leave
 gzipped and `no-store`. It takes the branch as a git bundle, `/in/repo.bundle`,
-in an image with bun, go and git.
+in an image with bun, go and git, with this directory at `/meas`.
 
 Run on 2026-12-23, a Linux container on Docker Desktop (WSL2), Windows 11,
 8 threads shared with the load generator, bun 1.5.0. Two rounds:

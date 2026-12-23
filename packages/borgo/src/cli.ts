@@ -15,7 +15,7 @@ import { banner, c, fmtMs, g } from "./colors";
 import { exportArgv, parseInitArgv, unknownArg } from "./deploy";
 import { registerImageImports } from "./images-build";
 import { goBinName, runBorgogen, startEnv, startNeedsReexec } from "./util";
-import { GO_MISSING, goBuildBeside, hasGo } from "./go-build";
+import { GO_MISSING, goBuildBeside, goBuildWasRefused, hasGo } from "./go-build";
 
 const command = process.argv[2];
 
@@ -267,6 +267,12 @@ switch (command) {
       if (!existsSync(bin)) {
         console.error(`  ${c.red(g.err)} ${bin} not found - run \`borgo build\` first`);
         process.exit(1);
+      }
+      if (goBuildWasRefused(bin)) {
+        console.error(
+          `  ${c.red(g.err)} the last \`borgo build\` failed at its Go side: ${bin} is from the build before, and the pages may not be\n` +
+            `  run \`borgo build\` again, and start it once it succeeds`,
+        );
       }
 
       // the other render services, when BORGO_RENDER_PROCESSES asks for them.

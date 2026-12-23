@@ -23,7 +23,7 @@ import { indexNowKeyPath, type Sitemap, type SitemapContext } from "./sitemap";
 import { canonicalPath, matchRoute, type PrerenderParams, type Route } from "./router";
 import { cardOf, cardPath, CARD_TYPE, isCard } from "./card";
 import { freePorts, frontTopology, goBinName, INTERNAL_KEY_HEADER, renderEnv, runBorgogen, withoutRenderEnv } from "./util";
-import { goBuildEnv } from "./go-build";
+import { goBuildEnv, sweepAbandoned } from "./go-build";
 
 type ExportModule = Route["module"];
 
@@ -664,6 +664,7 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
   // index.html, a site with a hole nobody can see from outside
   const outDir = "dist/site";
   const stageDir = `dist/.site-staged-${process.pid}`;
+  sweepAbandoned("dist", (name) => /^\.site-staged-(\d+)$/.exec(name)?.[1]);
   try {
     if (needApi) {
       // dist/ may be running under borgo start, and windows locks executing binaries

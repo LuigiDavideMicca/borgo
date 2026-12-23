@@ -2,7 +2,7 @@ import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { buildableBeside, goBuildBeside } from "../src/go-build";
+import { buildableBeside, goBuildBeside, goBuildWasRefused, sweepAbandoned } from "../src/go-build";
 
 const made: string[] = [];
 afterAll(() => made.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
@@ -99,8 +99,21 @@ describe.skipIf(!hasGo)("the binary", () => {
     }
     expect(said.join("\n")).toContain("api.go");
     expect(says()).toBe("second");
+    // and a start is told, until a build succeeds
+    expect(goBuildWasRefused(join(dir, BIN))).toBe(true);
+    write({ "api/api.go": 'package api\n\nconst Name = "third"\n' });
+    expect(await goBuildBeside(BIN, dir).finish()).toBe(true);
+    expect(goBuildWasRefused(join(dir, BIN))).toBe(false);
     expect(readdirSync(join(dir, "dist"))).toEqual(["app.exe"]);
   }, 120_000);
+
+  test("the pages of an export killed outright are taken away, and another's kept", async () => {
+    const dead = Bun.spawn([process.execPath, "-e", ""]);
+    await dead.exited;
+    write({ [`dist/.site-staged-${dead.pid}/a/index.html`]: "half", [`dist/.site-staged-${process.ppid}/index.html`]: "being made", "dist/site/index.html": "the site" });
+    sweepAbandoned(join(dir, "dist"), (name) => /^\.site-staged-(\d+)$/.exec(name)?.[1]);
+    expect(readdirSync(join(dir, "dist")).sort()).toEqual([`.site-staged-${process.ppid}`, "site"]);
+  });
 
   test("what a build killed outright left is taken away, and what a running one makes is not", async () => {
     const dead = Bun.spawn([process.execPath, "-e", ""]);
