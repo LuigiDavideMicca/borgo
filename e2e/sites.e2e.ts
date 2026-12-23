@@ -14,7 +14,7 @@ import { join } from "node:path";
 // host-resolver rule (playwright.config.ts); node names them in Host
 const repo = process.cwd();
 const cli = join(repo, "packages", "borgo", "src", "cli.ts");
-const port = 3470;
+const port = 3475;
 let dir = "";
 let server: ChildProcess | null = null;
 
@@ -58,7 +58,7 @@ test.beforeAll(async () => {
       NODE_ENV: "production",
       BORGO_HOST: "127.0.0.1",
       PORT: String(port),
-      API_PORT: "3971",
+      API_PORT: "3976",
       SESSION_SECRET: "sites-e2e-secret-0123456789abcdef",
       BORGO_CDN: "1",
     },

@@ -16,8 +16,8 @@ import { join } from "node:path";
 // through by hand in a real one
 const repo = process.cwd();
 const cli = join(repo, "packages", "borgo", "src", "cli.ts");
-const port = process.env.BORGO_E2E_PWA_PORT ?? "3480";
-const apiPort = process.env.BORGO_E2E_PWA_API_PORT ?? "3981";
+const port = process.env.BORGO_E2E_PWA_PORT ?? "3485";
+const apiPort = process.env.BORGO_E2E_PWA_API_PORT ?? "3986";
 const base = `http://127.0.0.1:${port}`;
 let dir = "";
 let server: ChildProcess | null = null;

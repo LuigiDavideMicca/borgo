@@ -40,8 +40,8 @@ test("a malformed variable refuses the boot by name, before anything binds", () 
     env: {
       ...process.env,
       // ports nothing else of the suite uses: cdn.e2e.ts serves on 3440
-      PORT: "3480",
-      API_PORT: "3981",
+      PORT: "3483",
+      API_PORT: "3984",
       HTTP_TIMEOUT_MS: "banana",
     },
   });
