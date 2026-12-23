@@ -492,10 +492,14 @@ func (q *Queue) claim(ctx context.Context, w *worker, n int) {
 func (q *Queue) do(ctx context.Context, cancel context.CancelFunc, w *worker, j Job, claim string) {
 	defer q.wg.Done()
 	defer cancel()
-	err := q.open(&j)
-	if err == nil {
-		err = safely(ctx, w.Run, j)
-	}
+	// Open is the app's code too, and gets whatever the table holds: its
+	// panic is this job's failure, as one in Run is
+	err := safely(ctx, func(ctx context.Context, j Job) error {
+		if err := q.open(&j); err != nil {
+			return err
+		}
+		return w.Run(ctx, j)
+	}, j)
 	// stopped by the shutdown is not failed: it was not let finish
 	stopped := q.runs.Err() != nil
 	q.mu.Lock()
