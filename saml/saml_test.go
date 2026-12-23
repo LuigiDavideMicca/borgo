@@ -199,6 +199,25 @@ func TestWhatNobodySignedIsRefused(t *testing.T) {
 	}
 }
 
+// 90 seconds for clocks that differ, at both ends and no more
+func TestClocksMayDifferByNinetySeconds(t *testing.T) {
+	r := newRig(t, false)
+	at := func(from, to time.Duration) string {
+		return r.post(r.answer(func(a *samltest.Answer) {
+			a.NotBefore, a.NotOnOrAfter = time.Now().Add(from), time.Now().Add(to)
+		}))
+	}
+	r.accepts("60 seconds before its time", at(time.Minute, 5*time.Minute))
+	r.refuses("two minutes before its time", at(2*time.Minute, 5*time.Minute))
+	late := at(-5*time.Minute, -60*time.Second)
+	r.accepts("60 seconds past its time", late)
+	r.refuses("60 seconds past its time, a second time", late)
+	r.refuses("two minutes past its time", at(-5*time.Minute, -2*time.Minute))
+	r.refuses("past its time, for somebody else", r.post(r.answer(func(a *samltest.Answer) {
+		a.NotOnOrAfter, a.Recipient = time.Now().Add(-60*time.Second), "https://elsewhere.test/acs"
+	})))
+}
+
 func TestAnAssertionIsUsedOnce(t *testing.T) {
 	r := newRig(t, false)
 	once := r.post(r.answer(nil))
