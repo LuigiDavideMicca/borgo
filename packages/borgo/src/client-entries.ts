@@ -8,7 +8,7 @@
 // What the build writes is recorded in the build's inventory, so `borgo start`
 // on a built tree, the render service and the exporter read one answer.
 import { existsSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
-import { basename, dirname, extname, isAbsolute, join, relative } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { BunPlugin } from "bun";
 import { checkClientConfig, isSharedFile, packageOf, type ClientConfig } from "./client-config";
@@ -87,7 +87,7 @@ export type BuiltClientEntry = { js: string; preload: string[]; css: string[] };
 export type ClientEntryIndex = Record<string, BuiltClientEntry>;
 
 type MetaOutput = { imports?: Array<{ path: string; kind: string }>; entryPoint?: string; cssBundle?: string; inputs?: Record<string, unknown> };
-type MetaInput = { imports?: Array<{ path: string; kind: string; external?: boolean }> };
+type MetaInput = { imports?: Array<{ path: string; kind: string; original?: string; external?: boolean }> };
 
 const fileName = (path: string) => path.replaceAll("\\", "/").split("/").pop()!;
 
@@ -284,6 +284,7 @@ export async function buildSharedModules(
   const discard = () => {
     for (const output of result.outputs) if (!served.has(basename(output.path))) rmSync(output.path, { force: true });
   };
+  guard?.inspect((result as unknown as BuiltMeta).metafile?.inputs);
   if (refused.length || guard?.refused.length) {
     discard();
     throw new ClientBundleFailed([...refused, ...(guard?.refused ?? []).map((line) => line.replace("an entry of client/ may not reach it", "a module of shared may not reach it"))]);
@@ -472,12 +473,15 @@ function importedFrom(args: { importer: string; resolveDir?: string }): string {
   return isAbsolute(dir) ? dir : process.cwd();
 }
 
+type BuiltMeta = { metafile?: { inputs?: Record<string, MetaInput> } };
+
 // watches every import of the entries' bundle, and names each one refused
-// with the chain of imports that reached it. Collected rather than thrown:
-// a throw inside onResolve is swallowed by bun 1.4.5 and the build succeeds
-// (measured)
+// with the chain of imports that reached it. Collected rather than thrown, so
+// that a build names every one of them
 export function serverCodeGuard(roots: string[] = [process.cwd(), realPath(process.cwd())], borgoSrc = realPath(import.meta.dir)) {
   const refused: string[] = [];
+  // the files refused, by their real path
+  const seen = new Set<string>();
   const parent = new Map<string, string>();
   const shown = (path: string) => {
     const real = realPath(path);
@@ -514,12 +518,29 @@ export function serverCodeGuard(roots: string[] = [process.cwd(), realPath(proce
         if (why) {
           const line = `${chain(args.importer)} imports ${args.path}: ${why} - an entry of client/ may not reach it`;
           if (!refused.includes(line)) refused.push(line);
+          seen.add(key);
         }
         return undefined;
       });
     },
   };
-  return { plugin, refused };
+  // the bundle's own record, once it is built. The hook above resolves an
+  // import by itself, and an alias that a plugin answers leads it nowhere:
+  // what the bundler did take in is read here, however it was reached
+  const inspect = (inputs: Record<string, MetaInput> | undefined) => {
+    for (const [importer, input] of Object.entries(inputs ?? {})) {
+      for (const { path, original, external } of input.imports ?? []) {
+        if (external) continue;
+        const file = realPath(resolve(path));
+        if (seen.has(file)) continue;
+        const why = serverCodeRefusal(file, roots, borgoSrc);
+        if (!why) continue;
+        seen.add(file);
+        refused.push(`${chain(resolve(importer))} imports ${original ?? path}: ${why} - an entry of client/ may not reach it`);
+      }
+    }
+  };
+  return { plugin, refused, inspect };
 }
 
 export class ClientBundleFailed extends Error {
@@ -578,6 +599,7 @@ export async function buildClientEntries(options: ClientBuildOptions, format: (l
   } as Parameters<typeof Bun.build>[0] & { metafile: boolean });
   // before the bundler's own verdict: a build that compiled is refused all the
   // same, and its files are never recorded or served
+  guard.inspect((result as unknown as BuiltMeta).metafile?.inputs);
   if (guard.refused.length) {
     // a file of the last build that worked, written again with the same bytes, stays
     const kept = new Set(options.previous ?? []);

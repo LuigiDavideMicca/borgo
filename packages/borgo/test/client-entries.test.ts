@@ -350,6 +350,36 @@ describe("serverCodeGuard and a plugin's virtual module", () => {
     expect((await build(importing(secret), "virtual:widget")).refused).toHaveLength(1);
   });
 
+  test.each(["before", "after"])("so is one an alias of a plugin leads to, standing %s the guard", async (where) => {
+    writeFileSync(join(app, "client", "aliased.ts"), 'import { value } from "@srv"; console.log(value);\n');
+    const guard = serverCodeGuard([app]);
+    const alias = { name: "alias", setup: (b: Bun.PluginBuilder) => void b.onResolve({ filter: /^@srv$/ }, () => ({ path: secret })) };
+    const result = await Bun.build({
+      entrypoints: [join(app, "client", "aliased.ts")],
+      plugins: where === "before" ? [alias, guard.plugin] : [guard.plugin, alias],
+      metafile: true,
+      throw: false,
+    });
+    expect(result.success).toBe(true);
+    expect(guard.refused).toEqual([]);
+    guard.inspect(result.metafile!.inputs);
+    expect(guard.refused).toHaveLength(1);
+    expect(guard.refused[0]).toContain("client/aliased.ts imports @srv: api/secret.ts is a file of the api");
+    // said once, however often it is asked
+    guard.inspect(result.metafile!.inputs);
+    expect(guard.refused).toHaveLength(1);
+  });
+
+  test("the record adds nothing to what the hook refused, nor to a bundle a browser may have", async () => {
+    for (const [from, count] of [["../api/secret", 1], ["../lib/plain", 0]] as const) {
+      writeFileSync(join(app, "client", "direct.ts"), `import { value } from "${from}"; console.log(value);\n`);
+      const guard = serverCodeGuard([app]);
+      const result = await Bun.build({ entrypoints: [join(app, "client", "direct.ts")], plugins: [guard.plugin], metafile: true, throw: false });
+      guard.inspect(result.metafile!.inputs);
+      expect(guard.refused).toHaveLength(count);
+    }
+  });
+
   test("an import a browser may have is let through", async () => {
     expect(await build(importing(join(app, "lib", "plain.ts")), file)).toEqual({ success: true, refused: [] });
   });

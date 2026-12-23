@@ -34,6 +34,10 @@ What Bun 1.5 changes for an app's own code, beside borgo's:
 
 What to do: `bun upgrade`, or in an image `oven/bun:1.5` and `oven/bun:1.5-slim` in place of the `1.4` tags of your `Dockerfile`: a file scaffolded earlier names them, and `borgo` does not rewrite it. `bunx borgo doctor` says which bun runs the app.
 
+### An alias of a plugin that leads to server code
+
+In `client.config.ts`, a plugin whose `onResolve` answers a name of its own - `@server/x`, say - with a file of `api/`, of `pages/` or with `middleware.ts` got it into the bundle of `client/`, on any Bun. The build now reads the bundler's record of what it took in and refuses it, with the import that led there. An app this stops was sending that file to every browser: if it held a secret, change the secret.
+
 ### Images without sharp
 
 An app with an `images/` folder and no `sharp` had a warning and no sizes. The build now makes them [with Bun](images.md#the-encoder), in WebP and the image's own kind, and an import of one works. An app that has sharp builds what it built before.
