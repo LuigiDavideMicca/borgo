@@ -152,7 +152,7 @@ func envMaxBody() (int64, error) {
 // trustedProxies reads BORGO_TRUSTED_PROXIES: the peers whose X-Forwarded-*
 // headers are believed. A comma-separated list of addresses or cidrs;
 // "none" trusts nobody; "private" is loopback and the private ranges, the
-// default of every release before 1.5.0; unset is loopback alone - a
+// default of every release before 1.5.0, alone or beside addresses; unset is loopback alone - a
 // reverse proxy on the same machine, the one topology in which nobody else
 // can be the peer.
 //
@@ -177,11 +177,17 @@ func trustedProxies() ([]*net.IPNet, error) {
 	if strings.EqualFold(v, "none") {
 		return nil, nil
 	}
-	if strings.EqualFold(v, "private") {
-		v = privateProxies
+	var parts []string
+	for _, part := range strings.Split(v, ",") {
+		// beside addresses too: a platform's proxy sits on a private network
+		// and may write a public address of the app's own in the header
+		if strings.EqualFold(strings.TrimSpace(part), "private") {
+			part = privateProxies
+		}
+		parts = append(parts, strings.Split(part, ",")...)
 	}
 	var nets []*net.IPNet
-	for _, part := range strings.Split(v, ",") {
+	for _, part := range parts {
 		s := strings.TrimSpace(part)
 		if s == "" {
 			continue
