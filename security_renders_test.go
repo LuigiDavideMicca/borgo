@@ -414,3 +414,147 @@ func TestAnOpenWebsocketHoldsNoPlace(t *testing.T) {
 		t.Errorf("a page beside three open sockets, at a limit of 1: %d", res.StatusCode)
 	}
 }
+
+// A place is for rendering, not for waiting on a client that is still
+// sending: posts that never finished, from one address, took them all.
+func TestUnfinishedBodiesOfOneClientLeaveTheRendersToOthers(t *testing.T) {
+	var got atomic.Int64
+	renderer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n, _ := io.Copy(io.Discard, r.Body)
+		got.Store(n)
+		io.WriteString(w, "<html>page</html>")
+	}))
+	// closed after the connections below: a server waits for those it has open
+	t.Cleanup(renderer.Close)
+	u, _ := url.Parse(renderer.URL)
+	front := httptest.NewServer(newFrontHandler(http.NotFoundHandler(), frontOptions{maxRenders: 8, renderWait: 100 * time.Millisecond}, u, testInternalKey, 10*time.Second))
+	t.Cleanup(front.Close)
+	post := func(head string) net.Conn {
+		t.Helper()
+		conn, err := net.Dial("tcp", front.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		conn.SetDeadline(time.Now().Add(10 * time.Second))
+		io.WriteString(conn, "POST /form HTTP/1.1\r\nHost: app.example\r\nContent-Type: text/plain\r\n"+head)
+		return conn
+	}
+	answer := func(conn net.Conn) int {
+		t.Helper()
+		res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.StatusCode
+	}
+	page := func(when string) {
+		t.Helper()
+		res, err := http.Get(front.URL + "/page")
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != 200 {
+			t.Errorf("a page %s: %d", when, res.StatusCode)
+		}
+	}
+	// small ones, of a length stated and not
+	for i := range 20 {
+		if i%2 == 0 {
+			post("Content-Length: 1000\r\n\r\na")
+		} else {
+			post("Transfer-Encoding: chunked\r\n\r\n1\r\na\r\n")
+		}
+	}
+	time.Sleep(100 * time.Millisecond)
+	page("beside twenty small bodies that never end")
+
+	// large ones hold a quarter of the places, two of eight, and the third
+	// waits its moment and is told so
+	size := receivedBody * 4
+	large := fmt.Sprintf("Content-Length: %d\r\n\r\na", size)
+	first := post(large)
+	second := post(large)
+	time.Sleep(100 * time.Millisecond)
+	if code := answer(post(large)); code != http.StatusTooManyRequests {
+		t.Errorf("a third large body of one client: %d, want 429", code)
+	}
+	page("beside two large bodies that never end")
+	// they were only slow: each arrives whole, and gives its place to the next
+	for _, conn := range []net.Conn{first, second, nil} {
+		if conn == nil {
+			conn = post(large)
+		}
+		io.WriteString(conn, strings.Repeat("a", size-1))
+		if code := answer(conn); code != 200 || got.Load() != int64(size) {
+			t.Errorf("a slow upload: %d, %d bytes of %d", code, got.Load(), size)
+		}
+	}
+	// chunked and past the size read ahead: nothing of it is lost
+	conn := post("Transfer-Encoding: chunked\r\n\r\n")
+	for range 5 {
+		fmt.Fprintf(conn, "%x\r\n%s\r\n", receivedBody/2, strings.Repeat("b", receivedBody/2))
+	}
+	io.WriteString(conn, "0\r\n\r\n")
+	if code := answer(conn); code != 200 || got.Load() != int64(receivedBody/2*5) {
+		t.Errorf("a chunked upload: %d, %d bytes", code, got.Load())
+	}
+}
+
+// what the body's last byte frees is the client's share, not the place: a
+// page that takes its time after a large post does not count as an upload
+func TestAnUploadThatArrivedIsNoLongerCountedAsOne(t *testing.T) {
+	arrived, release := make(chan struct{}, 4), make(chan struct{})
+	renderer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		if r.Method == http.MethodPost {
+			arrived <- struct{}{}
+			<-release
+		}
+		io.WriteString(w, "ok")
+	}))
+	defer renderer.Close()
+	defer close(release)
+	u, _ := url.Parse(renderer.URL)
+	front := httptest.NewServer(newFrontHandler(http.NotFoundHandler(), frontOptions{maxRenders: 4, renderWait: 50 * time.Millisecond}, u, testInternalKey, 10*time.Second))
+	defer front.Close()
+	for i := range 3 {
+		go func() {
+			if res, err := http.Post(front.URL+"/form", "text/plain", strings.NewReader(strings.Repeat("a", receivedBody*2))); err == nil {
+				res.Body.Close()
+			}
+		}()
+		select {
+		case <-arrived:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("upload %d waited for one whose body had arrived", i)
+		}
+	}
+}
+
+// a body that goes silent before a render was asked for is said to its sender
+func TestASmallBodyThatStallsAnswers408(t *testing.T) {
+	renders := newHeldRenders(t)
+	srv := httptest.NewUnstartedServer(newFrontHandler(http.NotFoundHandler(), frontOptions{maxRenders: 4}, renders.url, testInternalKey, 5*time.Second))
+	srv.Config.ReadTimeout = 200 * time.Millisecond
+	srv.Start()
+	defer srv.Close()
+	conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(5 * time.Second))
+	io.WriteString(conn, "POST /form HTTP/1.1\r\nHost: app.example\r\nContent-Length: 10\r\n\r\na")
+	res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusRequestTimeout {
+		t.Errorf("%d, want 408", res.StatusCode)
+	}
+	if n := atomic.LoadInt32(&renders.total); n != 0 {
+		t.Errorf("the render service was asked %d times for a body that never came", n)
+	}
+}

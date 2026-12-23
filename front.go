@@ -344,6 +344,8 @@ type front struct {
 	maxURL int
 	// the bound on what the render service is asked at once; nil for none
 	gate *renderGate
+	// the places one client's unfinished bodies may hold: limits.go
+	sending *clientCap
 	// redirects.ts's hosts and trailing slash, as the build wrote them
 	site bootSite
 	api  http.Handler
@@ -758,6 +760,13 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 	if language := Language(r); language != "" {
 		sayLanguage(w.Header(), language, languageVariesOnCookie(r))
 	}
+	// the body before the place: a place is for rendering, not for waiting on
+	// a client that is still sending
+	bodyDone, ok := f.receiveBody(w, r)
+	if !ok {
+		return
+	}
+	defer bodyDone()
 	// a place among the renders in flight, or the word to come back. A
 	// request to upgrade takes one like any other: what it asks for is known
 	// by its answer and not by its headers, which anybody can write - a plain
@@ -992,7 +1001,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 		ErrorHandler:  renderDown.unavailable,
 	}
 	rc.gate = gate
-	f := &front{maxURL: opts.maxURL, gate: gate, api: api, ws: opts.ws, devCh: opts.devCh, assets: opts.assets, isr: opts.isr, policies: policies, proxy: proxy, health: health, ready: readyz(probe.reachability), metrics: metricsEndpoint, dev: opts.dev, csrf: opts.csrf, trusted: opts.trusted, app: opts.app, cdn: opts.cdn, assetOrigin: opts.assetOrigin, ownCSP: opts.ownCSP, site: opts.site, images: opts.images}
+	f := &front{maxURL: opts.maxURL, gate: gate, sending: sendingCap(gate), api: api, ws: opts.ws, devCh: opts.devCh, assets: opts.assets, isr: opts.isr, policies: policies, proxy: proxy, health: health, ready: readyz(probe.reachability), metrics: metricsEndpoint, dev: opts.dev, csrf: opts.csrf, trusted: opts.trusted, app: opts.app, cdn: opts.cdn, assetOrigin: opts.assetOrigin, ownCSP: opts.ownCSP, site: opts.site, images: opts.images}
 	if opts.vitals != nil {
 		// a report is filed under the pattern of the page its path is, the
 		// label the counters of requests use, so the two series join on it:
