@@ -347,14 +347,25 @@ const isDirectory = (path: string): boolean => {
   }
 };
 
-export function copyPublic(src: string, dest: string): void {
+// `pages`: the files the pages were written to. The front answers /admin with
+// the page whatever public/admin/index.html holds, and here the two are one
+// file: the page's stays, and what was left out is returned to be said
+export function copyPublic(src: string, dest: string, pages: ReadonlySet<string> = new Set()): string[] {
+  const hidden: string[] = [];
   cpSync(src, dest, {
     recursive: true,
     filter: (path) => {
       const rel = relative(src, path);
-      return isDirectory(path) ? isExportedDirectory(rel) : isExportedFile(rel);
+      if (isDirectory(path)) return isExportedDirectory(rel);
+      if (!isExportedFile(rel)) return false;
+      const file = rel.replaceAll("\\", "/");
+      // a sibling left behind would be served in the page's place too
+      if (!pages.has(file.replace(/\.(gz|br)$/, ""))) return true;
+      hidden.push(file);
+      return false;
     },
   });
+  return hidden;
 }
 
 // a file plus its .gz/.br siblings is one asset; an orphan .gz/.br is its own
@@ -850,7 +861,14 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
     let precompressed = 0;
     if (existsSync("public")) {
       ({ assets, precompressed } = countAssets("public"));
-      if (!failures) copyPublic("public", stageDir);
+      if (!failures) {
+        for (const file of copyPublic("public", stageDir, new Set(pages.map((p) => outputPath(p.path))))) {
+          if (/\.(gz|br)$/.test(file)) precompressed--;
+          else assets--;
+          const page = file.replace(/(^|\/)index\.html(\.(gz|br))?$/, "");
+          console.log(`  ${c.terracotta(g.change)} public/${file} is left out ${c.dim(`${g.dot} it is the file of the page /${page}, which borgo start answers there`)}`);
+        }
+      }
     }
     // over public/, as the front looks: the stamped worker, and pwa.ts's manifest
     if (!failures && existsSync(BUILT_PUBLIC)) copyPublic(BUILT_PUBLIC, stageDir);

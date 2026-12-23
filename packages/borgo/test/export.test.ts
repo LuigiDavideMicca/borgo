@@ -1001,6 +1001,39 @@ test.each(["never", "always"] as const)("the exported sitemap lists the exported
   }
 });
 
+// under borgo start /admin is the page, whatever public/admin/index.html holds
+test.skipIf(!existsSync(join(import.meta.dir, "../../../examples/tasks/node_modules/react")))(
+  "a page is not replaced by an index.html of public/ at its address",
+  () => {
+    const dir = mkdtempSync(join(import.meta.dir, "../../../examples/tasks/borgo-export-index-"));
+    try {
+      const files: Record<string, string> = {
+        "index.html": '<!doctype html><html><head></head><body><div id="root"><!--app--></div></body></html>',
+        "pages/index.tsx": "export const hydrate = false;\nexport default () => <h1>the home page</h1>;\n",
+        "pages/admin.tsx": "export const hydrate = false;\nexport default () => <h1>the admin page</h1>;\n",
+        "public/index.html": "a file",
+        "public/admin/index.html": "a file",
+        "public/admin/index.html.gz": "a file",
+        "public/tool/index.html": "a tool of its own",
+      };
+      for (const [path, text] of Object.entries(files)) {
+        mkdirSync(join(dir, path, ".."), { recursive: true });
+        writeFileSync(join(dir, path), text);
+      }
+      const run = Bun.spawnSync([process.execPath, join(import.meta.dir, "../src/cli.ts"), "export"], { cwd: dir, env: { ...process.env, NO_COLOR: "1" }, stdout: "pipe", stderr: "pipe", timeout: 90_000 });
+      const said = run.stdout.toString() + run.stderr.toString();
+      expect([run.exitCode, said]).toEqual([0, expect.stringContaining("public/admin/index.html is left out")]);
+      expect(readFileSync(join(dir, "dist/site/index.html"), "utf8")).toContain("the home page");
+      expect(readFileSync(join(dir, "dist/site/admin/index.html"), "utf8")).toContain("the admin page");
+      expect(existsSync(join(dir, "dist/site/admin/index.html.gz"))).toBe(false);
+      expect(readFileSync(join(dir, "dist/site/tool/index.html"), "utf8")).toBe("a tool of its own");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+  120_000,
+);
+
 test("two paths one disk would hold as one file are found, and a path listed twice is not", () => {
   expect(sameButCase(["/tags/About", "/tags/other", "/tags/about"])).toEqual(["/tags/About", "/tags/about"]);
   expect(sameButCase(["/a", "/b", "/a"])).toBeNull();
