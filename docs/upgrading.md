@@ -65,6 +65,33 @@ With `trailingSlash = "always"` the exported sitemap listed the home page alone,
 - **`revalidate()` with no server to answer leaves the page on screen.** It handed the address to the browser, which showed its own error page, or loaded the page again on a `502`: either way what was typed in a form was lost. The same goes for `503` and `504`. A `500` still loads the page whole.
 - **A form sent from a tab opened before a deploy** no longer hands the new build's data to the old build's page. The page is loaded again; when the action answered with something, such as a form's errors, the answer is shown on the page as it was.
 
+### Cached pages, and the limit of renders
+
+- **A page that answers `5xx` keeps its last good copy**, and is asked again after 5 seconds. The copy was dropped, and the page left uncached for its whole window; one with `revalidate = "manual"` until somebody invalidated it.
+- **A page rendering while it is invalidated is not shared with a CDN or a mirror.** Its purge had left already, so they could keep the page from before it for the whole window.
+- **Links to a page with `cacheQuery`** are client navigations like the others: its props came back as a document, and every link to it loaded the page whole.
+- **A form up to 64 KiB is received before its render starts**, and one that stalls is answered `408`. The larger bodies one client is still sending hold at most a quarter of `BORGO_MAX_RENDERS`; the next waits a second, then gets `429`. Behind a proxy that `BORGO_TRUSTED_PROXIES` does not name all visitors share that quarter: name the proxy.
+- **A request to upgrade counts towards `BORGO_MAX_RENDERS`** until it is answered. `/ws` is not one of these.
+- **Purges and spans of the last requests are sent** while the process stops. A CDN that does not answer can hold the exit until `BORGO_SHUTDOWN_TIMEOUT`, and the last batch of spans has 5 seconds after the last request: leave room for both in the supervisor's own timeout.
+
+### Sessions, sign-in and websockets
+
+- **`RenewSession` writes nothing on a request `WithSession` answered for.** A request with a token, from a browser with an old cookie, had the token's identity written into that browser's cookie.
+- **`BORGO_WS_HANDSHAKES_PER_SESSION` counts each session**, as documented, and not all of a principal's together: one person's devices no longer use up each other's allowance.
+- **oidc**: a redirect of the provider from https to http is refused, unless `Provider.HTTP` has a `CheckRedirect` of its own.
+- **saml**: the 90 seconds allowed for clocks that differ hold at the end of an answer too, and not only at its start.
+
+### cron and jobs
+
+- **A database away as a time comes no longer loses that time**: the claim is asked again for up to a minute, or until the next time. One given up is counted in `borgo_cron_skipped_total{reason="missed"}`, by each instance that gave it up.
+- **A clock set back no longer stops a job for as long as it was wrong.** Up to a minute nothing changes. Past it the schedule goes on from the new time, and times that ran on the wrong clock run again as they come: a job that must not repeat a run keys it on `cron.Scheduled`. In the `Store`, a time more than ten minutes ahead of the database's clock is taken for a wrong clock's, so keep the instances' clocks closer than that.
+- **Under `Queue`, a time that waits for another instance's run** is left to the others when its instance stops.
+- **A panic in a `Queue`'s `Open`** is that job's failed attempt, and no longer the end of the process.
+
+### Pictures
+
+A GIF whose first frame covers a part of the canvas was stretched over all of it. The sizes `/_image` already made stay as they are until its cache is emptied or the file changes.
+
 ### llms.ts
 
 `details` with a heading written as a line of text over `===` or `---` is refused, as one with `#` was. A blank line before the `---` makes it a rule.
