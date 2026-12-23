@@ -55,7 +55,7 @@ describe("the tailwind path and the version that ships it", () => {
     try {
       writeFileSync(join(dir, "style.css"), '@import "tailwindcss";');
       // nothing installed here: no @tailwindcss/postcss, no postcss, no cli
-      expect(compileCss(false)).rejects.toThrow("@tailwindcss/postcss");
+      await expect(compileCss(false)).rejects.toThrow("@tailwindcss/postcss");
     } finally {
       process.chdir(cwd);
       if (saved === undefined) delete process.env.BORGO_TAILWIND;

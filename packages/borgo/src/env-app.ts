@@ -6,6 +6,7 @@ import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { neverSettled } from "./app-module";
 import type { EnvMeta } from "./env";
 
 // one file by convention, like pages/ and api/: declared elsewhere it still
@@ -63,6 +64,8 @@ function metasOf(module: Record<string, unknown>) {
 const LOAD_TIMEOUT_MS = 10_000;
 const TOO_SLOW =
   "borgo: env.ts did not finish importing within 10s - a top-level await on something that never answers would do this. the environment module must load fast; do slow work after boot, not at import";
+const NEVER_SETTLED =
+  "borgo: env.ts did not finish importing - it waits, at its top level, on something that can never answer. the environment module must load fast; do slow work after boot, not at import";
 const NEVER_BACK = "borgo: env.ts loaded but its schema never came back - a process.exit() at import time would do this";
 
 // in this process: for a server about to import the pages, which load env.ts
@@ -162,6 +165,7 @@ function readApart(root: string, file: string): string {
       if (proc.exitCode === null || proc.signalCode != null) {
         throw new Error(TOO_SLOW);
       }
+      if (neverSettled(proc.exitCode, proc.stderr.toString())) throw new Error(NEVER_SETTLED);
       // a schema mistake in env.ts is an author error and rides up as the
       // boot failure it is, with bun's own message kept
       throw new Error(`borgo: env.ts refused to load:\n${proc.stderr.toString().trim()}`);

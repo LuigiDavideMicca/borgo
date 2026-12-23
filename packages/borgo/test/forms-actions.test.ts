@@ -266,9 +266,9 @@ describe("named actions", () => {
 
   test("a page with action and actions.default, or actions that is no object, is the app's mistake", async () => {
     const both = page({ action: async () => ({}), actions: { default: async () => ({}) } });
-    expect(runAction(post("http://app/notes"), { route: both, params: {} }, options())).rejects.toThrow(/one default action/);
+    await expect(runAction(post("http://app/notes"), { route: both, params: {} }, options())).rejects.toThrow(/one default action/);
     const wrong = page({ actions: [] as never });
-    expect(runAction(post("http://app/notes"), { route: wrong, params: {} }, options())).rejects.toThrow(/object of functions/);
+    await expect(runAction(post("http://app/notes"), { route: wrong, params: {} }, options())).rejects.toThrow(/object of functions/);
   });
 
   test("a page without any action is left to the 405 it always got", async () => {

@@ -268,6 +268,7 @@ export async function buildSharedModules(
     target: "browser",
     format: "esm",
     splitting: true,
+    development: options.dev,
     minify: !options.dev,
     naming: { entry: "shared-[hash].[ext]", chunk: "shared-[hash].[ext]", asset: "[name]-[hash].[ext]" },
     publicPath: "/assets/",
@@ -348,10 +349,10 @@ export async function buildSharedModules(
         // a module of the app is whatever file an import leads to: ./store,
         // ../widgets/store.ts and @/widgets/store are one module
         build.onResolve({ filter: /^(?:\.{1,2}\/|[@~#]\/|[A-Za-z]:|\/)/ }, (args) => {
-          if (!args.importer || args.namespace !== "file") return undefined;
+          if (!args.importer) return undefined;
           let to: string;
           try {
-            to = realPath(Bun.resolveSync(args.path, dirname(args.importer)));
+            to = realPath(Bun.resolveSync(args.path, importedFrom(args)));
           } catch {
             return undefined;
           }
@@ -459,6 +460,18 @@ export function serverCodeRefusal(file: string, roots: readonly string[], borgoS
   return null;
 }
 
+// the directory an import is resolved from, whoever wrote the module that
+// holds it. Since bun 1.5 `namespace` is the importer's, so what a plugin's
+// virtual module imports is no longer "file": the two hooks that watch the
+// imports read every one of them, and never look at the namespace - a
+// compiled .vue or .svelte reached api/ unseen while one did (measured).
+// `resolveDir` is the plugin's word on where its module stands, and a virtual
+// module that says nothing and has no path of its own stands in the app
+function importedFrom(args: { importer: string; resolveDir?: string }): string {
+  const dir = args.resolveDir || dirname(args.importer);
+  return isAbsolute(dir) ? dir : process.cwd();
+}
+
 // watches every import of the entries' bundle, and names each one refused
 // with the chain of imports that reached it. Collected rather than thrown:
 // a throw inside onResolve is swallowed by bun 1.4.5 and the build succeeds
@@ -487,10 +500,10 @@ export function serverCodeGuard(roots: string[] = [process.cwd(), realPath(proce
     name: "borgo-server-code-guard",
     setup(build) {
       build.onResolve({ filter: /.*/ }, (args) => {
-        if (!args.importer || args.namespace !== "file") return undefined;
+        if (!args.importer) return undefined;
         let to: string;
         try {
-          to = Bun.resolveSync(args.path, dirname(args.importer));
+          to = Bun.resolveSync(args.path, importedFrom(args));
         } catch {
           // a specifier only a plugin answers: the plugin's business
           return undefined;
@@ -544,6 +557,7 @@ export async function buildClientEntries(options: ClientBuildOptions, format: (l
     target: "browser",
     format: "esm",
     splitting: true,
+    development: options.dev,
     minify: !options.dev,
     // the names are looked up per render, never written into index.html:
     // hashed in dev too, so an entry can never take a name the pages' build uses

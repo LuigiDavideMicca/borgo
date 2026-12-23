@@ -109,7 +109,7 @@ describe("the files of a site, under its origin", () => {
 
   test("an llms.txt head a function returns is refused as the string would be", async () => {
     const bad = { ...files("react"), llms: defineLlms({ title: () => "two\nlines", sections: [] }) };
-    expect(answer(bad, "/llms.txt")).rejects.toThrow("llms.ts: title has a line break");
+    await expect(answer(bad, "/llms.txt")).rejects.toThrow("llms.ts: title has a line break");
   });
 });
 

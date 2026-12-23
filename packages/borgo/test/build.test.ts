@@ -222,6 +222,7 @@ describe("the bun refresh pipeline", () => {
     const result = await Bun.build({
       entrypoints: [path],
       external: ["*"],
+      development: true,
       ...({ reactFastRefresh: true } as {}),
       plugins: [
         {
@@ -637,7 +638,7 @@ describe("generateManifest", () => {
     const cwd = process.cwd();
     process.chdir(empty);
     try {
-      expect(generateManifest()).rejects.toThrow("pages/");
+      await expect(generateManifest()).rejects.toThrow("pages/");
     } finally {
       process.chdir(cwd);
       rmSync(empty, { recursive: true, force: true });
@@ -1983,7 +1984,7 @@ describe("compileCss", () => {
       writeFileSync(join(dir, "style.css"), '@import "tailwindcss";\n');
       mkdirSync(join(dir, "public/assets"), { recursive: true });
 
-      expect(compileCss(false)).rejects.toThrow("re-run with --tailwind");
+      await expect(compileCss(false)).rejects.toThrow("re-run with --tailwind");
       // and it says so before anything is written, not after
       expect(existsSync(join(dir, "public/assets/style.css"))).toBe(false);
     } finally {

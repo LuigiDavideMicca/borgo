@@ -314,7 +314,7 @@ describe("borgo build reads i18n.ts", () => {
     const other = mkdtempSync(join(tmpdir(), "borgo-localized-bad-"));
     try {
       await Bun.write(join(other, "i18n.ts"), "export const languages = ['en'];\n");
-      expect(readI18n(other)).rejects.toThrow("i18n.ts must export const i18n = defineI18n(");
+      await expect(readI18n(other)).rejects.toThrow("i18n.ts must export const i18n = defineI18n(");
     } finally {
       rmSync(other, { recursive: true, force: true });
     }

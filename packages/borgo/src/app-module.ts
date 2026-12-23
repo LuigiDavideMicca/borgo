@@ -8,6 +8,12 @@ import { pathToFileURL } from "node:url";
 // module; its JSON is what comes back. null when the file is not there.
 // the build asks for all of them at once, and each is a bun of its own
 const READ_AT_ONCE = 4;
+
+// bun 1.5 ends a program whose top-level await nothing is left to settle,
+// with this code and a warning: before it, the same file was waited on until
+// the timeout. The warning is asked for too - 13 may be the file's own exit
+export const neverSettled = (code: number | null, stderr: string): boolean => code === 13 && stderr.includes("unsettled top-level await");
+
 let reading = 0;
 const queued: Array<() => void> = [];
 
@@ -34,6 +40,7 @@ export async function readAppModule(dir: string, name: string, pick: string, tim
     else reading--;
   }
   if (proc.signalCode) throw new Error(`${name} did not finish in ${timeout / 1000}s - a timer or a connection left open in it, or in what it imports, keeps it running`);
+  if (neverSettled(code, err)) throw new Error(`${name} did not finish - it waits, at its top level, on something that can never answer`);
   if (code !== 0) throw new Error(`${name} did not load:\n${err.trim()}`);
   const parts = out.split(marker);
   if (parts.length !== 3) throw new Error(`${name} did not load: it ended without a word${out.trim() ? `, after printing ${out.trim().slice(0, 200)}` : ""}`);

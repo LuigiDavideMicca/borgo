@@ -2189,6 +2189,9 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     ],
     outdir: outDir,
     splitting: true,
+    // said, not left to NODE_ENV: bun 1.5 builds for production unless told,
+    // and refuses reactFastRefresh in a build that is not development's
+    development: dev,
     minify: !dev,
     // the chunk graph, for the modulepreload links of a document
     metafile: !dev,
