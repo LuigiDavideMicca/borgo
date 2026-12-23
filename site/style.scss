@@ -1979,6 +1979,8 @@ a.verdict:hover {
   padding-left: 1.4rem;
 }
 .prose li {
+  // a name such as BORGO_RENDER_PROCESSES is wider than a small phone's line
+  overflow-wrap: anywhere;
   margin: 0.35rem 0;
 }
 .prose li::marker {
