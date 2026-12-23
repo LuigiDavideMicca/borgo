@@ -102,6 +102,15 @@ describe.skipIf(!hasGo)("the binary", () => {
     expect(readdirSync(join(dir, "dist"))).toEqual(["app.exe"]);
   }, 120_000);
 
+  test("what a build killed outright left is taken away, and what a running one makes is not", async () => {
+    const dead = Bun.spawn([process.execPath, "-e", ""]);
+    await dead.exited;
+    const alive = `dist/app.exe.${process.ppid}.new`;
+    write({ "main.go": PLAIN, "api/api.go": API, [`dist/app.exe.${dead.pid}.new`]: "half", [alive]: "being made", "dist/app.exe.new": "the app's own" });
+    expect(await goBuildBeside(BIN, dir).finish()).toBe(true);
+    expect(readdirSync(join(dir, "dist")).sort()).toEqual(["app.exe", alive.slice(5), "app.exe.new"].sort());
+  }, 60_000);
+
   test("a process that ends before the assets leaves none of it behind", async () => {
     write({ "main.go": PLAIN, "api/api.go": API });
     const script = `const { goBuildBeside } = await import(${JSON.stringify(new URL("../src/go-build.ts", import.meta.url).href)}); goBuildBeside(${JSON.stringify(BIN)}); setInterval(() => { try { if (require("node:fs").readdirSync("dist").length) process.exit(1); } catch {} }, 5);`;

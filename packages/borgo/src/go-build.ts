@@ -1,5 +1,6 @@
 import { copyFileSync, existsSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { parentGone, readParent } from "./parent-watch";
 import { exitOnSignals, stopTree } from "./util";
 
 // the environment every `go build` of borgo's runs in. -tags nodynamic is
@@ -51,12 +52,32 @@ export function buildableBeside(root: string): "all" | "imports" | "none" {
 
 const goRun = (args: string[], root: string) => Bun.spawn(["go", ...args], { cwd: root, env: goBuildEnv(), stdin: "ignore", stdout: "pipe", stderr: "pipe" });
 
+// a build killed outright - its terminal closed on windows, no memory left -
+// ran nothing on its way out, and its ten megabytes stayed in dist/ for good
+function sweepAbandoned(target: string): void {
+  let names: string[] = [];
+  try {
+    names = readdirSync(dirname(target));
+  } catch {}
+  for (const name of names) {
+    if (!name.startsWith(`${basename(target)}.`)) continue;
+    const pid = Number(/^\.(\d+)\.new$/.exec(name.slice(basename(target).length))?.[1]);
+    if (!pid || !parentGone(pid, readParent(pid, false))) continue;
+    try {
+      rmSync(join(dirname(target), name), { force: true });
+    } catch {
+      // held a moment longer: the next build's
+    }
+  }
+}
+
 // `go build` begun beside the assets, on the cores they leave idle. `finish`
 // is asked for once they are written: it puts the binary in its place, which
 // until then holds the last one, and says whether there is one
 export function goBuildBeside(bin: string, root = process.cwd()): { finish: () => Promise<boolean> } {
   const made = join(root, `${bin}.${process.pid}.new`);
   const target = join(root, bin);
+  sweepAbandoned(target);
   let running: ReturnType<typeof goRun> | null = null;
   const stopped = () => {
     if (running && running.exitCode === null) stopTree(running);
