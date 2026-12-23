@@ -2,6 +2,8 @@ package cron
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"strings"
 	"sync"
@@ -405,5 +407,85 @@ func TestATimeAfterASleepIsRunAtItsTime(t *testing.T) {
 	eventually(t, "it runs", func() bool { return at.Load() != nil })
 	if ran := at.Load().(time.Time); ran.Hour() != 10 || ran.Minute() != 0 {
 		t.Errorf("the run of 10:00 began at %s", ran.Format("15:04"))
+	}
+}
+
+// onOff is a database that takes every statement, or is away
+type onOff struct{ away atomic.Bool }
+
+func (d *onOff) Connect(context.Context) (driver.Conn, error) { return onOffConn{d}, nil }
+func (d *onOff) Driver() driver.Driver                        { return nil }
+
+type onOffConn struct{ d *onOff }
+
+func (c onOffConn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("unused") }
+func (c onOffConn) Close() error                        { return nil }
+func (c onOffConn) Begin() (driver.Tx, error)           { return nil, errors.New("unused") }
+func (c onOffConn) ExecContext(context.Context, string, []driver.NamedValue) (driver.Result, error) {
+	if c.d.away.Load() {
+		return nil, errors.New("the database is restarting")
+	}
+	return driver.RowsAffected(1), nil
+}
+func (c onOffConn) QueryContext(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
+	return nil, errors.New("no row")
+}
+
+// how long a time is asked for while the database is away: as long as it is
+// of use - a minute late, or until the next one for a job that would rather
+// run late than not - and then it is missed, and counted
+func TestATimeNoDatabaseGivesIsMissedInTheEnd(t *testing.T) {
+	for _, tt := range []struct {
+		missed Missed
+		away   time.Duration
+		runs   int32
+	}{
+		{Forget, 40 * time.Second, 1},
+		{Forget, 5 * time.Minute, 0},
+		{RunOnce, 30 * time.Minute, 1},
+		{RunOnce, 90 * time.Minute, 1},
+	} {
+		c := newClock(time.Date(2026, 12, 8, 9, 59, 30, 0, time.UTC))
+		d := &onOff{}
+		db := sql.OpenDB(d)
+		defer db.Close()
+		var runs atomic.Int32
+		var last atomic.Value
+		name := fresh("away")
+		s := started(t, c, Job{Name: name, Spec: "0 * * * *", Missed: tt.missed, Store: NewStore(db, SQLite), Run: func(ctx context.Context) error {
+			last.Store(Scheduled(ctx))
+			runs.Add(1)
+			return nil
+		}})
+		eventually(t, "the loop waits", func() bool { return c.waiting() == 1 })
+		d.away.Store(true)
+		step := func(n time.Duration) {
+			for range n / (10 * time.Second) {
+				time.Sleep(time.Millisecond)
+				c.advance(10 * time.Second)
+			}
+		}
+		step(30*time.Second + tt.away)
+		d.away.Store(false)
+		step(time.Minute)
+		eventually(t, "nothing goes on", func() bool { return idle(s) })
+		st := statsOf(name)
+		st.mu.Lock()
+		skipped := st.v.skipped["missed"]
+		st.mu.Unlock()
+		if runs.Load() != tt.runs {
+			t.Errorf("%v, away for %s: %d runs, want %d", tt.missed, tt.away, runs.Load(), tt.runs)
+		}
+		want := uint64(1 - tt.runs)
+		at := 10
+		if tt.away > time.Hour {
+			want, at = 1, 11 // 10:00 is given up for the time after it
+		}
+		if uint64(skipped) != want {
+			t.Errorf("%v, away for %s: %d missed, want %d", tt.missed, tt.away, skipped, want)
+		}
+		if tt.runs == 1 && last.Load().(time.Time).Hour() != at {
+			t.Errorf("%v, away for %s: ran the time %s", tt.missed, tt.away, last.Load())
+		}
 	}
 }

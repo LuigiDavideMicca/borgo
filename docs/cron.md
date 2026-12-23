@@ -151,6 +151,7 @@ create table borgo_cron (
 `Serve` refuses to start, naming the two schemas, when the table is not there.
 
 - **Each time is run once.** The instances race for it, and one statement decides: the time is taken by the instance whose update moves the job's row forward to it, and by no other.
+- **A database away for a moment loses no time.** A time that comes while the database does not answer is asked for again, for up to a minute, or until the next time of the schedule if that is sooner; with `cron.RunOnce`, until the next time however far it is. Then it is missed, logged and counted as `reason="missed"` by each instance that gave up on it. A claim that was written and whose answer was lost is recognised, and not run twice.
 - **A run holds a lease** of thirty seconds, renewed every ten while it runs. Another instance whose time comes meanwhile sees the job running - skipped or queued, by `Overlap`. A process that dies mid-run lets its lease lapse within thirty seconds, and the job is free again. A run that finds its lease lost - the database was out of reach for longer than that, and another instance took the job meanwhile - has its context cancelled: honour `ctx`.
 - **The times are the database's.** Every statement stands alone and compares with the database's clock, so the instances need not agree on theirs; a pooler in transaction mode is no obstacle.
 - **A store on SQLite** is shared by the processes on the one machine that opens the file, which is what SQLite is: open it with a busy timeout, as [the jobs queue](jobs.md#on-sqlite) does.
@@ -159,7 +160,7 @@ A store is per job: jobs that must run everywhere - a sweep of each process's ow
 
 ## Shutdown
 
-The scheduler stops with the server, as [the job queue](jobs.md#shutdown) does: through `BORGO_SHUTDOWN_DELAY` it goes on, and then it starts nothing more, and a run going is given `BORGO_SHUTDOWN_TIMEOUT` to finish, the same grace as the requests in flight. A run still going then has its context cancelled, is waited for two seconds more, and its lease is given back. A `Queue`d time that has not started is dropped.
+The scheduler stops with the server, as [the job queue](jobs.md#shutdown) does: through `BORGO_SHUTDOWN_DELAY` it goes on, and then it starts nothing more, and a run going is given `BORGO_SHUTDOWN_TIMEOUT` to finish, the same grace as the requests in flight. A run still going then has its context cancelled, is waited for two seconds more, and its lease is given back. A `Queue`d time that has not started is dropped; one that waited for a run in another instance is left for the instances that go on.
 
 ## Metrics
 
@@ -199,7 +200,7 @@ func runSchedules(ctx context.Context) error {
 
 ## What it is not
 
-- **Not a queue.** A scheduled job keeps nothing and retries nothing; the next time is the next try. For work that must happen, enqueue a [job](jobs.md) from it.
+- **Not a queue.** A scheduled job keeps nothing and retries no run that failed; the next time is the next try. For work that must happen, enqueue a [job](jobs.md) from it.
 - **Not exactly once.** With a store each time is taken by one instance, but a process that dies mid-run does not finish it, and nothing runs it again unless `Missed` or a job queue does.
 - **Not a seconds-precise clock.** The five fields are minutes; `@every` takes seconds, and a run starts when its goroutine is scheduled - milliseconds late on a quiet machine, more on a busy one.
 - **Not a way to run something on another machine.** A job runs in the processes that register it.

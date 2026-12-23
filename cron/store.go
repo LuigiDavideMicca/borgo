@@ -50,7 +50,7 @@ type Store struct {
 }
 
 type storeQueries struct {
-	probe, add, last, claim, hold, renew, release string
+	probe, add, last, take, skip, renew, release string
 }
 
 const pgNow = `(extract(epoch from clock_timestamp()) * 1000)::bigint`
@@ -77,8 +77,8 @@ func NewStore(db *sql.DB, dialect Dialect) *Store {
 			probe:   `select name, slot, holder, held_until from borgo_cron limit 0`,
 			add:     `insert into borgo_cron (name) values ($1) on conflict (name) do nothing`,
 			last:    `select slot from borgo_cron where name = $1`,
-			claim:   `update borgo_cron set slot = $2 where name = $1 and slot < $2`,
-			hold:    `update borgo_cron set holder = $2, held_until = ` + pgNow + ` + $3 where name = $1 and (holder is null or held_until < ` + pgNow + `)`,
+			take:    `update borgo_cron set slot = $2, holder = $3, held_until = ` + pgNow + ` + $4 where name = $1 and slot < $2 and (holder is null or held_until < ` + pgNow + `)`,
+			skip:    `update borgo_cron set slot = $2 where name = $1 and slot < $2`,
 			renew:   `update borgo_cron set held_until = ` + pgNow + ` + $3 where name = $1 and holder = $2`,
 			release: `update borgo_cron set holder = null, held_until = null where name = $1 and holder = $2`,
 		}}
@@ -87,8 +87,8 @@ func NewStore(db *sql.DB, dialect Dialect) *Store {
 			probe:   `select name, slot, holder, held_until from borgo_cron limit 0`,
 			add:     `insert into borgo_cron (name) values (?1) on conflict (name) do nothing`,
 			last:    `select slot from borgo_cron where name = ?1`,
-			claim:   `update borgo_cron set slot = ?2 where name = ?1 and slot < ?2`,
-			hold:    `update borgo_cron set holder = ?2, held_until = ` + sqliteNow + ` + ?3 where name = ?1 and (holder is null or held_until < ` + sqliteNow + `)`,
+			take:    `update borgo_cron set slot = ?2, holder = ?3, held_until = ` + sqliteNow + ` + ?4 where name = ?1 and slot < ?2 and (holder is null or held_until < ` + sqliteNow + `)`,
+			skip:    `update borgo_cron set slot = ?2 where name = ?1 and slot < ?2`,
 			renew:   `update borgo_cron set held_until = ` + sqliteNow + ` + ?3 where name = ?1 and holder = ?2`,
 			release: `update borgo_cron set holder = null, held_until = null where name = ?1 and holder = ?2`,
 		}}
@@ -125,15 +125,51 @@ func (st *Store) last(ctx context.Context, name string) (time.Time, error) {
 	return time.UnixMilli(ms), nil
 }
 
-// claim takes the time slot for this instance: true when no instance took
-// it, or a later one, before
-func (st *Store) claim(ctx context.Context, name string, slot time.Time) (bool, error) {
-	return st.affected(ctx, st.q.claim, name, slot.UnixMilli())
-}
+// whose a time of the schedule is
+type turn int
 
-// hold takes the lease of the job's run, unless another run holds it
-func (st *Store) hold(ctx context.Context, name, holder string) (bool, error) {
-	return st.affected(ctx, st.q.hold, name, holder, leaseFor.Milliseconds())
+const (
+	taken turn = iota // another instance took it, or a later one
+	ours
+	busy // nobody's yet, and a run holds the job in another instance
+)
+
+// how long the database has for one answer: past it the statement is asked
+// again, as one that failed is
+const answerIn = 10 * time.Second
+
+// take makes the time slot and the lease of its run holder's, in one
+// statement: whoever has the time has the lease, and nobody's time is spent
+// without a run. again is a take whose answer was lost before this one: it
+// may have been carried out, and then the lease is in holder's name, which no
+// other run has, and the time is not run twice for being asked for twice.
+// Where another run holds the job, skip spends the time.
+func (st *Store) take(ctx context.Context, name string, slot time.Time, holder string, skip, again bool) (turn, error) {
+	ctx, cancel := context.WithTimeout(ctx, answerIn)
+	defer cancel()
+	if again {
+		if held, err := st.affected(ctx, st.q.renew, name, holder, leaseFor.Milliseconds()); err != nil || held {
+			return ours, err
+		}
+	}
+	if got, err := st.affected(ctx, st.q.take, name, slot.UnixMilli(), holder, leaseFor.Milliseconds()); err != nil || got {
+		return ours, err
+	}
+	if skip {
+		// not taken by anyone, so it was the lease that was in the way
+		if spent, err := st.affected(ctx, st.q.skip, name, slot.UnixMilli()); err != nil || spent {
+			return busy, err
+		}
+		return taken, nil
+	}
+	last, err := st.last(ctx, name)
+	if err != nil {
+		return taken, err
+	}
+	if last.Before(slot) {
+		return busy, nil
+	}
+	return taken, nil
 }
 
 func (st *Store) renew(name, holder string) (bool, error) {

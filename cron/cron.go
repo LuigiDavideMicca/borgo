@@ -400,40 +400,75 @@ func (s *Scheduler) run(e *entry, slot time.Time) {
 	}
 }
 
+// how long a time is asked for again when the database does not answer,
+// doubling from the first of these to the second
+const (
+	askAgain     = 250 * time.Millisecond
+	askAgainMost = 10 * time.Second
+)
+
+// take makes the time slot this instance's to run, with the lease under
+// holder, or says that it is not: another instance's, or skipped. A database
+// that does not answer is asked again while the time is of use: a minute, as
+// for any time reached late, or for RunOnce until the next one, which is
+// never kept waiting for this. After that the time is missed.
+func (s *Scheduler) take(e *entry, slot time.Time, holder string) bool {
+	store, at := e.job.Store, slot.Format(time.RFC3339)
+	asked := s.clock.Now()
+	pause, unsure := askAgain, false
+	defer func() {
+		// a claim whose answer was lost may have left the lease behind
+		if unsure {
+			store.release(e.job.Name, holder)
+		}
+	}()
+	for {
+		got, err := store.take(s.runCtx, e.job.Name, slot, holder, e.job.Overlap == Skip, unsure)
+		wait := pause
+		switch {
+		case err != nil:
+			if !unsure {
+				s.Logf("borgo cron: %s: claim %s: %v", e.job.Name, at, err)
+			}
+			unsure = true
+			useful := late
+			if next := e.spec.Next(asked); !next.IsZero() && (e.job.Missed == RunOnce || next.Sub(asked) < late) {
+				useful = next.Sub(asked)
+			}
+			if s.clock.Now().Add(pause).Sub(asked) >= useful {
+				e.stats.skip("missed", 1)
+				s.Logf("borgo cron: %s: the run of %s is missed, the database did not answer", e.job.Name, at)
+				return false
+			}
+			pause = min(2*pause, askAgainMost)
+		case got == ours:
+			unsure = false
+			return true
+		case got == taken:
+			return false
+		case e.job.Overlap == Skip:
+			e.stats.skip("overlap", 1)
+			s.Logf("borgo cron: %s: the run of %s is skipped, another instance's still going", e.job.Name, at)
+			return false
+		default:
+			// Queue: the time is left as it is until the run going in
+			// another instance ends, for whichever asks first then
+			asked, pause, wait = s.clock.Now(), askAgain, time.Second
+		}
+		select {
+		case <-s.stop:
+			return false
+		case <-s.clock.After(wait):
+		}
+	}
+}
+
 func (s *Scheduler) once(e *entry, slot time.Time) {
 	ctx := s.runCtx
 	if store := e.job.Store; store != nil {
 		holder := token()
-		// the time is this instance's to run, or another's that took it
-		// first
-		mine, err := store.claim(ctx, e.job.Name, slot)
-		if err != nil {
-			s.Logf("borgo cron: %s: claim %s: %v", e.job.Name, slot.Format(time.RFC3339), err)
+		if !s.take(e, slot, holder) {
 			return
-		}
-		if !mine {
-			return
-		}
-		// and a run going in another instance is a run going
-		for {
-			got, err := store.hold(ctx, e.job.Name, holder)
-			if err != nil {
-				s.Logf("borgo cron: %s: take the lease: %v", e.job.Name, err)
-				return
-			}
-			if got {
-				break
-			}
-			if e.job.Overlap == Skip {
-				e.stats.skip("overlap", 1)
-				s.Logf("borgo cron: %s: the run of %s is skipped, another instance's still going", e.job.Name, slot.Format(time.RFC3339))
-				return
-			}
-			select {
-			case <-s.stop:
-				return
-			case <-s.clock.After(time.Second):
-			}
 		}
 		s.mu.Lock()
 		e.holder = holder
