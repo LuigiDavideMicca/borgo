@@ -60,11 +60,67 @@ const hasControl = (s: string) => [...s].some((ch) => ch.charCodeAt(0) < 0x20 ||
 export const lineRefusal = (value: unknown): string | null =>
   typeof value !== "string" || value.trim() === "" ? "is empty" : hasControl(value) || /[\u2028\u2029]/.test(value) ? "has a line break or a control character" : null;
 
+// ``` or ~~~ and what follows it, the info string of an opening one
+const FENCE = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})(.*)$/;
+const closes = (fence: string, line: RegExpExecArray) => line[1]![0] === fence[0] && line[1]!.length >= fence.length && line[2]!.trim() === "";
+// what is no line of a paragraph: a list, a quote, code, a table, html
+const OTHER_BLOCK = /^(?: {4}|\t| {0,3}(?:[-*+](?:\s|$)|\d{1,9}[.)]\s|[>|<]|#{1,6}(?:\s|$)|(?=[^|]*\|)[ :|-]+$))/;
+const RULE = /^ {0,3}(?:(?:\* *){3,}|(?:- *){3,}|(?:_ *){3,})$/;
+
+// the headings markdown writes with a line of = or - under a paragraph: the
+// paragraph's first line and the line of signs. Only a paragraph at the top of
+// the page, where a line of - under a list or a table is a rule
+function underlined(lines: readonly string[]): { from: number; to: number; level: 1 | 2 }[] {
+  const found: { from: number; to: number; level: 1 | 2 }[] = [];
+  let fence: string | null = null;
+  let start = -1;
+  // a list, a quote or a table goes on to the next blank line, a list past it while the lines are indented
+  let other = false;
+  let list = false;
+  for (const [i, line] of lines.entries()) {
+    const mark = FENCE.exec(line);
+    if (fence !== null) {
+      if (mark && closes(fence, mark)) fence = null;
+      continue;
+    }
+    if (mark || line.trim() === "") {
+      if (mark) fence = mark[1]!;
+      start = -1;
+      other = false;
+      continue;
+    }
+    const signs = /^ {0,3}(=+|-+)[ \t]*$/.exec(line);
+    if (signs && start >= 0) {
+      found.push({ from: start, to: i, level: signs[1]![0] === "=" ? 1 : 2 });
+      start = -1;
+      continue;
+    }
+    if (RULE.test(line)) {
+      start = -1;
+      other = false;
+      continue;
+    }
+    if (OTHER_BLOCK.test(line) && !(start >= 0 && /^(?: {4}|\t)/.test(line))) {
+      other = !/^ {0,3}#/.test(line);
+      list = /^ {0,3}(?:[-*+]|\d{1,9}[.)])\s/.test(line);
+      start = -1;
+    } else if (start < 0 && !other && !(list && /^\s/.test(line))) {
+      list = false;
+      start = i;
+    }
+  }
+  return found;
+}
+
 // prose with no line that markdown reads as a heading: one would start a section of its own
 function proseRefusal(value: unknown): string | null {
   if (typeof value !== "string") return "is a string";
   if ([...value].some((ch) => ch.charCodeAt(0) < 0x20 && ch !== "\n" && ch !== "\r" && ch !== "\t")) return "has a control character";
-  if (value.split(/\r?\n/).some((line) => /^ {0,3}#/.test(line))) return "has a line that starts with #, a heading that would end the prose";
+  // a \r alone ends a line too
+  const lines = value.split(/\r\n?|\n/);
+  if (lines.some((line) => /^ {0,3}#/.test(line))) return "has a line that starts with #, a heading that would end the prose";
+  const heading = underlined(lines)[0];
+  if (heading) return `has a line of ${heading.level === 1 ? "=" : "-"} under ${JSON.stringify(lines[heading.from]!.trim().slice(0, 60))}, a heading that would end the prose - a blank line between them makes it a rule`;
   return null;
 }
 
@@ -140,16 +196,18 @@ const linkTarget = (href: string) => href.replace(/[()\s<>]/g, (ch) => `%${ch.ch
 // code is left as it is: a # there is code, not a heading. A fence the page
 // leaves open is closed here, or every page after it would be its code
 export function nestedContent(content: string): string {
+  const lines = content.replace(/\r\n?/g, "\n").split("\n");
+  // written with a # first, from the last so the numbers of the others hold
+  for (const { from, to, level } of underlined(lines).reverse()) {
+    lines.splice(from, to - from + 1, `${"#".repeat(level)} ${lines.slice(from, to).map((line) => line.trim()).join(" ")}`);
+  }
   let fence: string | null = null;
-  const text = content
-    .replace(/\r\n?/g, "\n")
-    .split("\n")
+  const text = lines
     .map((line) => {
-      const opens = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})(.*)$/.exec(line);
+      const opens = FENCE.exec(line);
       if (opens) {
-        const mark = opens[1]!;
-        if (fence === null) fence = mark[0]!.repeat(mark.length);
-        else if (mark[0] === fence[0] && mark.length >= fence.length && opens[2]!.trim() === "") fence = null;
+        if (fence === null) fence = opens[1]!;
+        else if (closes(fence, opens)) fence = null;
         return line;
       }
       if (fence !== null) return line;
@@ -189,7 +247,7 @@ function head(config: ResolvedLlms): string {
   let out = `# ${inline(config.title.trim())}\n`;
   if (config.summary !== undefined) out += `\n> ${inline(config.summary.trim())}\n`;
   // the app's own prose, from llms.ts: markdown as written, refused a heading
-  if (config.details !== undefined && config.details.trim() !== "") out += `\n${config.details.trim().replace(/\r\n/g, "\n")}\n`;
+  if (config.details !== undefined && config.details.trim() !== "") out += `\n${config.details.trim().replace(/\r\n?/g, "\n")}\n`;
   return out;
 }
 
