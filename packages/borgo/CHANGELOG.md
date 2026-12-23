@@ -1,5 +1,58 @@
 # Changelog
 
+## [1.7.0](https://github.com/LuigiDavideMicca/borgo/compare/v1.6.0...v1.7.0) (2026-12-23)
+
+
+### Features
+
+* **deploy:** borgo deploy init fly and cloudrun, an app switched off when idle ([f0701a8](https://github.com/LuigiDavideMicca/borgo/commit/f0701a85874aaf53787d77215fd00973b4e3e33a))
+* **images:** an app without sharp has its sizes from bun ([094f6ff](https://github.com/LuigiDavideMicca/borgo/commit/094f6ffc44a3b8dc474cb73114ce63716e46a7e3))
+* **start:** BORGO_RENDER_PROCESSES, several render services behind the one front ([6a3c329](https://github.com/LuigiDavideMicca/borgo/commit/6a3c329882e15b67a088cea551e235f3aeafbcb5))
+* the floor moves to bun 1.5.0 ([588a04f](https://github.com/LuigiDavideMicca/borgo/commit/588a04ff720898cb0309e26a8038ccc48965fd6a))
+
+
+### Bug Fixes
+
+* **borgogen:** a route's session, statuses and types say what a request meets ([2bf2faf](https://github.com/LuigiDavideMicca/borgo/commit/2bf2faf66e796dea3f670e26bcb40b2f7710bc77))
+* **build:** server code that could reach the browser, and what else a hunt found ([a4068eb](https://github.com/LuigiDavideMicca/borgo/commit/a4068eba19ccde415d4765d80ac12ccd3ecd66c2))
+* **build:** the binary a killed build left in dist/ is taken away by the next ([42d2fe9](https://github.com/LuigiDavideMicca/borgo/commit/42d2fe9b27f47b7c39b29bc53c169638a20f8959))
+* **cache:** a page that answers 5xx keeps its last good copy ([af44673](https://github.com/LuigiDavideMicca/borgo/commit/af44673ee100f334504524ec1754708f70fdd223))
+* **cache:** a saved page another process holds for a moment is still read at boot ([e0c638d](https://github.com/LuigiDavideMicca/borgo/commit/e0c638d90885a7e6f74057c8f673a49906d5c2fe))
+* **cache:** the props of a page with cacheQuery are not its document ([b35adad](https://github.com/LuigiDavideMicca/borgo/commit/b35adad4612476ba037228dd90e31ed130d708fe))
+* **cdn:** a page that was rendering when it was dropped is not kept outside ([6274b2e](https://github.com/LuigiDavideMicca/borgo/commit/6274b2e16e58b8eec3214d0cce0e000cbb3f866a))
+* **cdn:** a process that is stopping sends the purges it still makes ([1c198aa](https://github.com/LuigiDavideMicca/borgo/commit/1c198aa7337805e986942a7f84d9f80688c78c01))
+* **cli:** a start says that the last build failed at its go side, and a killed export's pages are taken away ([e55de95](https://github.com/LuigiDavideMicca/borgo/commit/e55de9502562e18de9a1a8424d8002ef818f670c))
+* **client:** the build refuses server code an alias of a plugin leads to ([fa900fc](https://github.com/LuigiDavideMicca/borgo/commit/fa900fca524dc8cad5589170a280eea8436c76d8))
+* **client:** the server code guard sees what a plugin's virtual module imports on bun 1.5 ([ae886f9](https://github.com/LuigiDavideMicca/borgo/commit/ae886f9a97dd45f922d31a6bd49827b2f8aacb92))
+* **cli:** production's commands read .env.production, not .env.development ([5b1b9d6](https://github.com/LuigiDavideMicca/borgo/commit/5b1b9d6ee1c9157c14283492d0995bd1ccff4162))
+* **content:** a link keeps its query, and one to the page that lists the entries is no missing entry ([2944f18](https://github.com/LuigiDavideMicca/borgo/commit/2944f189ccc490abc12613cee300f611a1f9f65c))
+* **cron:** a clock set back does not stop a job for as long as it was wrong ([a58e386](https://github.com/LuigiDavideMicca/borgo/commit/a58e386541c4490a1e27331acd131c475db693ff))
+* **cron:** a database away as a time comes does not lose the time ([1caa995](https://github.com/LuigiDavideMicca/borgo/commit/1caa9954df7672fbd5eb55a90b4caea2a6146016))
+* **export:** a page is not replaced by an index.html of public/ at its address ([9e7543e](https://github.com/LuigiDavideMicca/borgo/commit/9e7543eaa0442ab1c3cdce784c08d19af0bb39fc))
+* **front:** "private" can stand beside addresses in BORGO_TRUSTED_PROXIES ([cc4c5fa](https://github.com/LuigiDavideMicca/borgo/commit/cc4c5fa425aa0f49112429a4e9ac9b723f30cb36))
+* **front:** a client still sending its body takes no render place ([f45249c](https://github.com/LuigiDavideMicca/borgo/commit/f45249c0c0f8875f166594af7d73eca185ce7d51))
+* **front:** an Upgrade header is not a way past the limit of renders ([6584109](https://github.com/LuigiDavideMicca/borgo/commit/65841098ba3fba8525fadf288d3f6a7468583f60))
+* **images:** a gif's first frame keeps its place on the canvas ([29fb98f](https://github.com/LuigiDavideMicca/borgo/commit/29fb98f7bd8a59c102a53355b504c134936f350b))
+* **jobs:** a panic in Open is the job's failure, not the process's end ([cb3f611](https://github.com/LuigiDavideMicca/borgo/commit/cb3f611fb4402723db7fbf494595effb3ec823f3))
+* **llms:** a heading underlined with = or -, or after a lone return, is one too ([0bb9c25](https://github.com/LuigiDavideMicca/borgo/commit/0bb9c251f54b7cbf166c8759d19e2846719c9036))
+* **logs:** the line of a panic is one line, whatever the path ([eefa255](https://github.com/LuigiDavideMicca/borgo/commit/eefa2558664b456a07618f67eff4ee52585619f7))
+* **migrate:** a postgres array is not a quoted name ([6cd53de](https://github.com/LuigiDavideMicca/borgo/commit/6cd53def8c5bdcc26bf75c6552c712ad56c4f02e))
+* **oidc:** a redirect from https to http is not followed ([da86105](https://github.com/LuigiDavideMicca/borgo/commit/da861051cbbf20d966b71595c01e5ec5f8684fba))
+* **otel:** the spans of the last requests are sent too ([e42cabe](https://github.com/LuigiDavideMicca/borgo/commit/e42cabe155944c6c6b5a0ed3a684de47b8b2870f))
+* **saml:** the 90 seconds for clocks hold at the end of an answer too ([cdf100b](https://github.com/LuigiDavideMicca/borgo/commit/cdf100b943afdde33f1153ec56200cfb4a93a7df))
+* **session:** RenewSession leaves alone who WithSession says the request is ([024843c](https://github.com/LuigiDavideMicca/borgo/commit/024843c863e62177ab64db308a09f3036aec4314))
+* **storage:** an endpoint that spells its scheme's own port signs for the host without it ([52400ef](https://github.com/LuigiDavideMicca/borgo/commit/52400ef7abfd4ac7f7303d808f42ee2dc59f0694))
+* **uploads:** on windows a file being served can be replaced ([0020a4b](https://github.com/LuigiDavideMicca/borgo/commit/0020a4b32b4fa5eb74b2f783cb65bcc1f09c8aa4))
+* what a bug hunt found in the browser's half, and in borgogen ([51560db](https://github.com/LuigiDavideMicca/borgo/commit/51560dbf0730246d6ab68d4a161cff2d2f0c405b))
+* **ws:** the handshakes of a session are its own ([4d3e901](https://github.com/LuigiDavideMicca/borgo/commit/4d3e901788dc39c40ac3c52e04b6e9efccf39d9e))
+
+
+### Performance Improvements
+
+* **build:** a form's schema only the action reads no longer goes to the browser ([8e972f6](https://github.com/LuigiDavideMicca/borgo/commit/8e972f655f58724d07fcf21ad44a5072ce262b6f))
+* **cache:** a cached page with a nonce is compressed once, not at every visit ([8a1564c](https://github.com/LuigiDavideMicca/borgo/commit/8a1564c9b5116d55e0bd1658b5e5a4e4b8bb5958))
+* **render:** a head's values are looked at once before they are escaped ([e5cf024](https://github.com/LuigiDavideMicca/borgo/commit/e5cf0245df4a20eb5916128f0dcd2373807c5fde))
+
 ## [1.6.0](https://github.com/LuigiDavideMicca/borgo/compare/v1.5.0...v1.6.0) (2026-12-22)
 
 
