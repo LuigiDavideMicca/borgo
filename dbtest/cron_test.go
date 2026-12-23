@@ -358,3 +358,37 @@ func TestATimeIsNotLostToADatabaseAwayForAMoment(t *testing.T) {
 		})
 	}
 }
+
+// a time far ahead of the database's clock was taken by a clock that was
+// wrong: it does not hold the job until the day comes. One a little ahead is
+// another instance's clock, and its times are not run again
+func TestATimeTakenByAWrongClockDoesNotHoldTheJob(t *testing.T) {
+	each(t, func(t *testing.T, b backend) {
+		for ahead, runs := range map[time.Duration]bool{5 * 365 * 24 * time.Hour: true, time.Hour: true, 5 * time.Minute: false} {
+			db := withCron(t, b)
+			if _, err := db.Exec(b.q(`insert into borgo_cron (name, slot) values ('tick', $1)`), time.Now().Add(ahead).UnixMilli()); err != nil {
+				t.Fatal(err)
+			}
+			var mu sync.Mutex
+			seen := map[int64]int{}
+			job := cron.Job{Name: "tick", Spec: "@every 1s", Store: cron.NewStore(db, b.cron), Run: func(ctx context.Context) error {
+				mu.Lock()
+				defer mu.Unlock()
+				seen[cron.Scheduled(ctx).Unix()]++
+				return nil
+			}}
+			one, two := scheduler(t, job), scheduler(t, job)
+			time.Sleep(3500 * time.Millisecond)
+			one.Stop(context.Background())
+			two.Stop(context.Background())
+			if (len(seen) >= 2) != runs {
+				t.Errorf("%s ahead: %d times ran, want some: %v", ahead, len(seen), runs)
+			}
+			for at, n := range seen {
+				if n != 1 {
+					t.Errorf("%s ahead: the time %d ran %d times", ahead, at, n)
+				}
+			}
+		}
+	})
+}

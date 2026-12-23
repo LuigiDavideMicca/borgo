@@ -43,18 +43,29 @@ const leaseFor = 30 * time.Second
 // Store is the borgo_cron table, shared by the instances of an app: one row
 // per job, with the last time of the schedule an instance took and the
 // lease of the run going on, if any. Every statement stands alone and the
-// times are the database's, so the instances need not agree on the time.
+// lease is timed by the database, so the instances' clocks may differ a little.
 type Store struct {
 	db *sql.DB
 	q  storeQueries
 }
 
 type storeQueries struct {
-	probe, add, last, take, skip, renew, release string
+	probe, add, last, take, skip, back, renew, release string
 }
 
 const pgNow = `(extract(epoch from clock_timestamp()) * 1000)::bigint`
 const sqliteNow = `cast((julianday('now') - 2440587.5) * 86400000 as integer)`
+
+// A time taken this far ahead of the database's clock, in milliseconds, was
+// taken by a clock that was wrong and has been put right since, or it would
+// refuse every time until its day came. The clocks of the instances may
+// differ by less than this and each time is still run once.
+const farAhead = `600000`
+
+// a time, the second argument, that the row says nobody took: a time after it
+// far ahead does not count
+const pgFree = `(slot < $2 or (slot > $2 and slot > ` + pgNow + ` + ` + farAhead + `))`
+const sqliteFree = `(slot < ?2 or (slot > ?2 and slot > ` + sqliteNow + ` + ` + farAhead + `))`
 
 // NewStore is a Store on db, whose borgo_cron table is SchemaPostgres or
 // SchemaSQLite. It panics on a dialect that is neither, and on a nil db.
@@ -76,9 +87,10 @@ func NewStore(db *sql.DB, dialect Dialect) *Store {
 		return &Store{db: db, q: storeQueries{
 			probe:   `select name, slot, holder, held_until from borgo_cron limit 0`,
 			add:     `insert into borgo_cron (name) values ($1) on conflict (name) do nothing`,
-			last:    `select slot from borgo_cron where name = $1`,
-			take:    `update borgo_cron set slot = $2, holder = $3, held_until = ` + pgNow + ` + $4 where name = $1 and slot < $2 and (holder is null or held_until < ` + pgNow + `)`,
-			skip:    `update borgo_cron set slot = $2 where name = $1 and slot < $2`,
+			last:    `select case when slot > ` + pgNow + ` + ` + farAhead + ` then 0 else slot end from borgo_cron where name = $1`,
+			take:    `update borgo_cron set slot = $2, holder = $3, held_until = ` + pgNow + ` + $4 where name = $1 and ` + pgFree + ` and (holder is null or held_until < ` + pgNow + `)`,
+			skip:    `update borgo_cron set slot = $2 where name = $1 and ` + pgFree,
+			back:    `update borgo_cron set slot = $3 where name = $1 and slot = $2`,
 			renew:   `update borgo_cron set held_until = ` + pgNow + ` + $3 where name = $1 and holder = $2`,
 			release: `update borgo_cron set holder = null, held_until = null where name = $1 and holder = $2`,
 		}}
@@ -86,9 +98,10 @@ func NewStore(db *sql.DB, dialect Dialect) *Store {
 		return &Store{db: db, q: storeQueries{
 			probe:   `select name, slot, holder, held_until from borgo_cron limit 0`,
 			add:     `insert into borgo_cron (name) values (?1) on conflict (name) do nothing`,
-			last:    `select slot from borgo_cron where name = ?1`,
-			take:    `update borgo_cron set slot = ?2, holder = ?3, held_until = ` + sqliteNow + ` + ?4 where name = ?1 and slot < ?2 and (holder is null or held_until < ` + sqliteNow + `)`,
-			skip:    `update borgo_cron set slot = ?2 where name = ?1 and slot < ?2`,
+			last:    `select case when slot > ` + sqliteNow + ` + ` + farAhead + ` then 0 else slot end from borgo_cron where name = ?1`,
+			take:    `update borgo_cron set slot = ?2, holder = ?3, held_until = ` + sqliteNow + ` + ?4 where name = ?1 and ` + sqliteFree + ` and (holder is null or held_until < ` + sqliteNow + `)`,
+			skip:    `update borgo_cron set slot = ?2 where name = ?1 and ` + sqliteFree,
+			back:    `update borgo_cron set slot = ?3 where name = ?1 and slot = ?2`,
 			renew:   `update borgo_cron set held_until = ` + sqliteNow + ` + ?3 where name = ?1 and holder = ?2`,
 			release: `update borgo_cron set holder = null, held_until = null where name = ?1 and holder = ?2`,
 		}}
@@ -113,7 +126,8 @@ func (st *Store) add(ctx context.Context, name string) error {
 	return nil
 }
 
-// last is the latest time any instance took for the job; zero for none
+// last is the latest time any instance took for the job; zero for none, and
+// for one far ahead
 func (st *Store) last(ctx context.Context, name string) (time.Time, error) {
 	var ms int64
 	if err := st.db.QueryRowContext(ctx, st.q.last, name).Scan(&ms); err != nil {
@@ -170,6 +184,16 @@ func (st *Store) take(ctx context.Context, name string, slot time.Time, holder s
 		return busy, nil
 	}
 	return taken, nil
+}
+
+// back moves the row from the time took, which this process took by a clock
+// since set back, to where its schedule goes on from; a row another instance
+// has moved on is left alone
+func (st *Store) back(name string, took, from time.Time) error {
+	ctx, cancel := context.WithTimeout(context.Background(), answerIn)
+	defer cancel()
+	_, err := st.affected(ctx, st.q.back, name, took.UnixMilli(), from.UnixMilli())
+	return err
 }
 
 func (st *Store) renew(name, holder string) (bool, error) {

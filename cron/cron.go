@@ -133,6 +133,8 @@ type entry struct {
 	// a time that waits for the run going, under Queue
 	pending time.Time
 	holder  string
+	// the last time this process took in the Store
+	took time.Time
 	// woken when a run ends
 	done chan struct{}
 }
@@ -273,8 +275,11 @@ func (s *Scheduler) quitting() bool {
 // loop is one job's: it waits for each time, and fires it
 func (s *Scheduler) loop(e *entry) {
 	defer s.loops.Done()
-	now := s.clock.Now()
-	cursor := now
+	// Round takes the monotonic reading off: what is compared here is the wall
+	seen := s.clock.Now().Round(0)
+	cursor := seen
+	// whether cursor is a time this loop ran, and not where it began
+	ran := false
 	if e.job.Store != nil {
 		// what the instances last ran: the times after it that passed while
 		// none was up are missed
@@ -285,6 +290,7 @@ func (s *Scheduler) loop(e *entry) {
 			cursor = last
 		}
 	}
+schedule:
 	for {
 		next := e.spec.Next(cursor)
 		if next.IsZero() {
@@ -295,7 +301,16 @@ func (s *Scheduler) loop(e *entry) {
 		// clock's on the wall: after a suspend, or a clock set right, the two are
 		// apart, so the wall is looked at again every so often
 		for {
-			wait := next.Sub(s.clock.Now())
+			now := s.clock.Now().Round(0)
+			back := now.Before(seen)
+			seen = now
+			if back {
+				if at := s.setBack(e, cursor, ran, now); !at.Equal(cursor) {
+					cursor, ran = at, false
+					continue schedule
+				}
+			}
+			wait := next.Sub(now)
 			if wait <= 0 {
 				break
 			}
@@ -308,9 +323,10 @@ func (s *Scheduler) loop(e *entry) {
 		if s.quitting() {
 			return
 		}
-		now := s.clock.Now()
+		now := seen
 		// the latest time that has come: the ones before it are missed
 		slot, missed := latest(e.spec, next, now)
+		ran = now.Sub(slot) <= late || e.job.Missed == RunOnce
 		if now.Sub(slot) > late {
 			missed++
 			if e.job.Missed == RunOnce {
@@ -326,6 +342,38 @@ func (s *Scheduler) loop(e *entry) {
 		}
 		cursor = slot
 	}
+}
+
+// setBack is where the schedule goes on from when the clock on the wall was
+// put back to now: from cursor, or from an earlier time.
+//
+// The wall will pass again over times it has passed. If it went back over them
+// by no more than a minute, or the only one that will come again is the one
+// that ran last, the schedule goes on after cursor: nothing runs twice for the
+// few seconds a clock is put right by, nor a daily job for a few hours, and
+// what is waited for is a minute, or one turn of the schedule, more than
+// usual. Beyond that the clock was wrong and not a little fast, and a job that
+// waited for it to catch up would be silent for as long as it was wrong by - a
+// machine that boots in 2031 until the network tells it the year. Its schedule
+// goes on from now, and the times that ran on the wrong clock run again as
+// they come.
+func (s *Scheduler) setBack(e *entry, cursor time.Time, ran bool, now time.Time) time.Time {
+	if cursor.Sub(now) <= late || (ran && e.spec.Next(now).Equal(cursor)) {
+		return cursor
+	}
+	// it may have been put back a look ago, and a time come since
+	from := now.Add(-look)
+	s.mu.Lock()
+	took := e.took
+	s.mu.Unlock()
+	if e.job.Store != nil && took.After(now) {
+		// what this process took by the wrong clock would refuse every time
+		// before it, to every instance
+		if err := e.job.Store.back(e.job.Name, took, from); err != nil {
+			s.Logf("borgo cron: %s: the clock was set back, and %s stays taken: %v", e.job.Name, took.Format(time.RFC3339), err)
+		}
+	}
+	return from
 }
 
 // counted one by one up to this many; past it, a store that last ran a
@@ -471,7 +519,7 @@ func (s *Scheduler) once(e *entry, slot time.Time) {
 			return
 		}
 		s.mu.Lock()
-		e.holder = holder
+		e.holder, e.took = holder, slot
 		s.mu.Unlock()
 		defer func() {
 			s.mu.Lock()
