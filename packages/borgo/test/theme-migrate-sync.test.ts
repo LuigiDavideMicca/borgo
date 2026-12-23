@@ -100,6 +100,8 @@ describe("migrateFrom", () => {
         expect([kept, root().getAttribute("data-theme"), localStorage.getItem(KEY)]).toEqual([kept, name, null]);
       }
     } finally {
+      // a component another file left mounted reads the page's theme: one it knows
+      setTheme("light");
       built.__BORGO_THEME__ = before;
     }
   });

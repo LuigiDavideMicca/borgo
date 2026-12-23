@@ -8,10 +8,12 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"net/http"
 	"net/url"
@@ -629,13 +631,16 @@ var transientHeader = map[string]bool{
 // --- the cache --------------------------------------------------------------
 
 type cachedPage struct {
-	body     []byte
-	gz       []byte // absent for nonced pages: those differ per replay
-	nonce    string
-	status   int
-	headers  [][2]string
-	storedAt time.Time
-	tags     []string
+	body  []byte
+	gz    []byte // absent for a picture, which is compressed already
+	nonce string
+	// where the nonce is, in body and in gz: a replay writes its own there.
+	// A nonced page without them is compressed again for each replay
+	bodyAt, gzAt []int
+	status       int
+	headers      [][2]string
+	storedAt     time.Time
+	tags         []string
 	// the copy's query is one its page declared (cacheQuery): not one of the
 	// few copies a page keeps of queries it never named
 	declaredQuery bool
@@ -1588,9 +1593,7 @@ func newCachedPage(status int, header http.Header, html string, policy *isrPolic
 		tags:          policy.tags,
 		declaredQuery: policy.queryDeclared,
 	}
-	if entry.nonce == "" {
-		entry.gz = gzipBytes(body)
-	}
+	entry.compress(header.Get("Content-Type"))
 	for name, values := range header {
 		// the stamp is the proxy's business and never reaches the public;
 		// the date and the length belong to each replay, not to the copy
@@ -1645,8 +1648,9 @@ func anonymised(r *http.Request) *http.Request {
 	return anon
 }
 
-// the cache compresses at BestSpeed, so its writers are not gzip.go's, which
-// are at the default level: a pool holds one kind. The discipline is the
+// what is compressed for one replay is at BestSpeed, so its writers are not
+// gzip.go's, which are at the default level and make the copies that are
+// kept: a pool holds one kind. The discipline is the
 // same - a writer belongs to one goroutine between Get and Put, and is reset
 // to io.Discard before it is parked, so the pool does not keep a buffer alive
 // and a late write cannot land in someone else's copy.
@@ -1704,13 +1708,104 @@ func parkIsrGzipBuffer(buf *bytes.Buffer) {
 	}
 }
 
-// gzipBytes is the copy a page without a nonce is stored with: compressed
-// once, kept, so the bytes are its own and not the pool's
-func gzipBytes(b []byte) []byte {
+// the first of a stored copy's values of a header
+func (e *cachedPage) header(name string) string {
+	for _, kv := range e.headers {
+		if kv[0] == name {
+			return kv[1]
+		}
+	}
+	return ""
+}
+
+// compress makes the gzip a copy is stored with, once for all its replays
+func (e *cachedPage) compress(contentType string) {
+	if strings.HasPrefix(contentType, "image/") && !strings.HasPrefix(contentType, "image/svg") {
+		return
+	}
+	e.gz, e.bodyAt, e.gzAt = gzipWithSlots(e.body, e.nonce)
+}
+
+// what a deflate block that holds its bytes as they are begins with: not the
+// last one, stored, then the length and its complement
+func storedBlock(n int) []byte {
+	return []byte{0, byte(n), byte(n >> 8), ^byte(n), ^byte(n >> 8)}
+}
+
+// gzipWithSlots compresses body so that every occurrence of nonce is in a
+// block of its own, uncompressed, and says where each is, in body and in the
+// result: another nonce as long is written there, with the checksum at the
+// end, and nothing is compressed again.
+//
+// Deflate refers back to bytes already written, so text after a nonce could
+// repeat a piece of it, and would then repeat the new one. The compressor is
+// therefore given a byte the page does not have in the nonce's place: nothing
+// after can match it. nil when the page has a nonce and no such byte is left.
+func gzipWithSlots(body []byte, nonce string) (gz []byte, bodyAt, gzAt []int) {
+	var filler []byte
+	if nonce != "" {
+		at := 0
+		for ; at < 256 && bytes.IndexByte(body, byte(at)) >= 0; at++ {
+		}
+		if at == 256 || len(nonce) > 0xffff {
+			return nil, nil, nil
+		}
+		filler = bytes.Repeat([]byte{byte(at)}, len(nonce))
+	}
 	buf := isrGzipBuffer()
 	defer parkIsrGzipBuffer(buf)
-	gzipReplaced(buf, b, "", "")
-	return bytes.Clone(buf.Bytes())
+	zw, ok := gzipWriters.Get().(*gzip.Writer)
+	if ok {
+		zw.Reset(buf)
+	} else {
+		zw = gzip.NewWriter(buf)
+	}
+	rest, seen := body, 0
+	for nonce != "" {
+		at := bytes.Index(rest, []byte(nonce))
+		if at < 0 {
+			break
+		}
+		zw.Write(rest[:at])
+		// a flush ends on a whole byte, where a stored block can begin
+		zw.Flush()
+		mark := buf.Len()
+		zw.Write(filler)
+		zw.Flush()
+		buf.Truncate(mark)
+		buf.Write(storedBlock(len(nonce)))
+		gzAt = append(gzAt, buf.Len())
+		buf.WriteString(nonce)
+		bodyAt = append(bodyAt, seen+at)
+		seen += at + len(nonce)
+		rest = rest[at+len(nonce):]
+	}
+	zw.Write(rest)
+	zw.Close()
+	zw.Reset(io.Discard)
+	gzipWriters.Put(zw)
+	gz = bytes.Clone(buf.Bytes())
+	if len(gzAt) > 0 {
+		// the writer's checksum counted the filler
+		binary.LittleEndian.PutUint32(gz[len(gz)-8:], crc32.ChecksumIEEE(body))
+	}
+	return gz, bodyAt, gzAt
+}
+
+// gzipWithNonce appends to buf the stored gzip with fresh in every slot
+func (e *cachedPage) gzipWithNonce(buf *bytes.Buffer, fresh string) {
+	buf.Write(e.gz)
+	out := buf.Bytes()
+	name := []byte(fresh)
+	sum, from := uint32(0), 0
+	for n, at := range e.bodyAt {
+		copy(out[e.gzAt[n]:], name)
+		sum = crc32.Update(sum, crc32.IEEETable, e.body[from:at])
+		sum = crc32.Update(sum, crc32.IEEETable, name)
+		from = at + len(name)
+	}
+	sum = crc32.Update(sum, crc32.IEEETable, e.body[from:])
+	binary.LittleEndian.PutUint32(out[len(out)-8:], sum)
 }
 
 var gzipAlone = []string{"gzip"}
@@ -1747,13 +1842,14 @@ func (i *isr) respond(w http.ResponseWriter, r *http.Request, entry *cachedPage,
 			h.Set("Content-Security-Policy", strings.ReplaceAll(csp, entry.nonce, fresh))
 		}
 		if wantsGzip {
-			// a writer and a buffer from the pool: a writer made per replay was
-			// 843 KB allocated per cache hit and eight times the cpu of this
-			// (129 us against 15 on an 8.8 kB page). The buffer is this
-			// replay's until the body is written, below
+			// the buffer is this replay's until the body is written, below
 			buf := isrGzipBuffer()
 			defer parkIsrGzipBuffer(buf)
-			gzipReplaced(buf, entry.body, entry.nonce, fresh)
+			if entry.gz != nil && len(fresh) == len(entry.nonce) {
+				entry.gzipWithNonce(buf, fresh)
+			} else {
+				gzipReplaced(buf, entry.body, entry.nonce, fresh)
+			}
 			body = buf.Bytes()
 		} else {
 			body = bytes.ReplaceAll(entry.body, []byte(entry.nonce), []byte(fresh))
@@ -2124,9 +2220,7 @@ func (i *isr) readSaved(base string) (*cachedPage, string, savedVerdict) {
 		return nil, "", savedSweep
 	}
 	entry := &cachedPage{body: body, nonce: meta.Nonce, status: meta.Status, headers: meta.Headers, storedAt: time.UnixMilli(meta.StoredAt), tags: meta.Tags, declaredQuery: meta.DeclaredQuery}
-	if entry.nonce == "" {
-		entry.gz = gzipBytes(body)
-	}
+	entry.compress(entry.header("Content-Type"))
 	return entry, meta.Key, savedLoad
 }
 

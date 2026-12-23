@@ -141,11 +141,21 @@ A page that exports `revalidate` opts its rendered HTML into a shared cache — 
 
 **Invalidation is the data's, not the clock's, when you want it.** `borgo.Revalidate(path)` and `borgo.RevalidateTag(tag)` reach the cache directly: it lives in the process your handler runs in, so dropping the pages that depend on the data you just wrote is a function call, not a round trip. (It used to ride an internal topic to the Bun front, which is why the publish endpoint still refuses that topic by name rather than acknowledging an invalidation nothing can act on.) `revalidate = "manual"` makes that the *only* way a copy leaves.
 
-**The replay is cheap, and the csp survives it.** The stored copy is one identity representation; gzip is negotiated per replay like any render, compressed once at store time for pages that allow it, through writers and buffers the cache keeps in pools of its own. Pages whose scripts carry a CSP nonce are the exception twice over: a frozen nonce would be [no CSP at all](security.md#csp-on-cached-pages), so the stored copy keeps its render's nonce as a substitution key and every replay swaps in a fresh one — body and header together, re-compressing that response with a pooled writer, the stored page written around each occurrence of the old nonce rather than copied. Still far cheaper than a render.
+**The replay is cheap, and the csp survives it.** The stored copy is one identity representation; gzip is negotiated per replay like any render, compressed once at store time for pages that allow it, through writers and buffers the cache keeps in pools of its own. Pages whose scripts carry a CSP nonce are the exception twice over: a frozen nonce would be [no CSP at all](security.md#csp-on-cached-pages), so the stored copy keeps its render's nonce as a substitution key and every replay swaps in a fresh one — body and header together. The gzip is made once for these pages too: each nonce sits in it uncompressed, in a block of its own, so a replay copies the stored bytes, writes its 32 characters in their places and the checksum at the end, and compresses nothing.
 
 **Warm restarts.** Copies persist under `.borgo/cache/html` (`BORGO_CACHE_DIR` moves it), each with the id of the build that rendered it. A restart on the same build boots with its cache warm and serves without rendering; a new build sweeps every old copy at boot, the same story hashed asset names tell. The write is fire-and-forget behind the response — a disk that stops taking writes costs the persistence, never the request.
 
 **The honest limits.** The cache is per instance: two borgo processes behind a load balancer each hold their own copies, and `borgo.Revalidate` drops the pages in *this* one — for multiple instances you need to reach each, or accept the clock as the bound. The cache is bounded at 512 entries (the key includes the query string, so an attacker varying queries meets LRU eviction, not unbounded growth). And it is still your server doing the serving — a CDN edge in front of a cacheable page is faster than any of this; what ISR buys is dynamic data with render-once economics, no edge required. With `BORGO_CDN=1` the same copies tell a CDN it may keep them, under `s-maxage` and the page's tags, and `borgo.Revalidate` reaches the CDN as a purge: [behind a CDN](cdn.md) has the setup and the table of what every kind of response says to a cache.
+
+## Unit costs measured on the 1.7 branch
+
+The same laptop as below, at other work: read the ratios.
+
+| what | before | after |
+| --- | --- | --- |
+| gzip of one replay of a cached page with a nonce, 64 kB and 150 kB (pages of borgo's own site) | 534 µs and 995 µs, 19.2 kB and 51.6 kB sent | 6 µs and 10 µs, 17.6 kB and 45.6 kB sent |
+| a cached 8.8 kB page with a nonce through the whole public chain (`BenchmarkFrontCachedPageNonced`) | 31 µs | 7 µs |
+| the browser's bundle of a page with a `defineForm` only its action reads | the schema and the parser, 2 kB gzipped | neither |
 
 ## Unit costs measured on the 1.3 branch
 
