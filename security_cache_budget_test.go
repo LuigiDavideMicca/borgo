@@ -266,3 +266,57 @@ func TestTheQueriesAPageDeclaredAreNotAmongTheFew(t *testing.T) {
 		}
 	}
 }
+
+// A client navigation asks for a page's props at the page's address, with a
+// parameter no page declares. Left out of the key with the rest, the answer
+// was the document, and every link to such a page was a full page load.
+func TestThePropsOfAPageThatDeclaresItsQueryAreNotItsDocument(t *testing.T) {
+	var renders int32
+	renderer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(bootHeader, "1")
+		if r.URL.Path == routesPath {
+			io.WriteString(w, `{"boot":1,"routes":[{"pattern":"/list","seconds":600,"tags":[],"query":["page"]},{"pattern":"/none","seconds":600,"tags":[],"query":[]}]}`)
+			return
+		}
+		atomic.AddInt32(&renders, 1)
+		if r.URL.Query().Get("__borgo") == "props" {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, "props %s page=%s held=%s", r.URL.Path, r.URL.Query().Get("page"), r.URL.Query().Get("__borgo_i18n"))
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		io.WriteString(w, "document "+r.URL.Path+"?"+r.URL.RawQuery)
+	}))
+	t.Cleanup(renderer.Close)
+	front := frontWith(t, renderer, frontOptions{isr: newIsr(nil, nil, func(string) {})})
+	for _, step := range []struct{ target, body, state string }{
+		{"/list?page=2", "document /list?page=2", "miss"},
+		{"/list?page=2&__borgo=props", "props /list page=2 held=", "miss"},
+		{"/list?page=2&__borgo=props&utm=1", "props /list page=2 held=", "hit"},
+		{"/list?__borgo=props&page=2", "props /list page=2 held=", "hit"},
+		{"/list?page=2&%5F_borgo=props", "props /list page=2 held=", "hit"},
+		{"/list?page=2&__borgo=props&__borgo_i18n=en-1", "props /list page=2 held=en-1", "miss"},
+		{"/list?page=3&__borgo=props", "props /list page=3 held=", "miss"},
+		{"/list?page=2", "document /list?page=2", "hit"},
+		// no request for props: a parameter like any the page did not declare
+		{"/list?page=2&__borgo=x&__borgo_i18n=y", "document /list?page=2", "hit"},
+		{"/list?page=2&__borgo=x&__borgo=props", "document /list?page=2", "hit"},
+		{"/none?__borgo=props", "props /none page= held=", "miss"},
+		{"/none", "document /none?", "miss"},
+	} {
+		w := cacheGet(front, step.target)
+		if w.Body.String() != step.body || w.Header().Get(cacheStateHeader) != step.state {
+			t.Errorf("%s: %q %q, want %q %q", step.target, w.Header().Get(cacheStateHeader), w.Body.String(), step.state, step.body)
+		}
+	}
+	// the version a tab says it holds is a client's word: however many are
+	// made up, the page's own copies stay
+	for i := range 3 * maxCachedPages / 2 {
+		cacheGet(front, fmt.Sprintf("/list?page=2&__borgo=props&__borgo_i18n=made-up-%d", i))
+	}
+	for _, target := range []string{"/list?page=2", "/list?page=2&__borgo=props"} {
+		if w := cacheGet(front, target); w.Header().Get(cacheStateHeader) != "hit" {
+			t.Errorf("%s was pushed out by made-up versions: %q", target, w.Header().Get(cacheStateHeader))
+		}
+	}
+}

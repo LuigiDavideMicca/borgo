@@ -950,15 +950,16 @@ func cacheKey(r *http.Request, anyHost bool) string {
 // the pairs of those names alone - in the order the page named them, each
 // pair as the client wrote it - and nothing of any other parameter. A name is
 // matched as written: "Page" and "%70age" are not "page", and are dropped.
+//
+// Beside them, whether the request is for the page's props (propsQuery): the
+// data of a client navigation is another answer than the document, and the
+// two never share a key.
 func keyQuery(raw string, policy *isrPolicy) string {
 	if policy == nil || !policy.queryDeclared || raw == "" {
 		return raw
 	}
-	if len(policy.query) == 0 {
-		return ""
-	}
-	var kept []string
 	pairs := strings.Split(raw, "&")
+	var kept []string
 	for _, name := range policy.query {
 		for _, pair := range pairs {
 			if key, _, _ := strings.Cut(pair, "="); key == name {
@@ -966,8 +967,33 @@ func keyQuery(raw string, policy *isrPolicy) string {
 			}
 		}
 	}
-	return strings.Join(kept, "&")
+	return strings.Join(append(kept, propsQuery(pairs)...), "&")
 }
+
+// propsQuery is what a request for a page's props says beside the page's own
+// query, in one spelling: __borgo=props, and the version of the messages the
+// tab holds, which the answer then leaves out. Nothing for a document. The
+// first pair of a name is the one read, as the render service reads it.
+func propsQuery(pairs []string) []string {
+	first := map[string]string{}
+	for _, pair := range pairs {
+		name, value, _ := strings.Cut(pair, "=")
+		if name, err := url.QueryUnescape(name); err == nil && (name == "__borgo" || name == heldMessagesParam) {
+			if _, seen := first[name]; !seen {
+				first[name], _ = url.QueryUnescape(value)
+			}
+		}
+	}
+	if first["__borgo"] != "props" {
+		return nil
+	}
+	if held := first[heldMessagesParam]; held != "" {
+		return []string{"__borgo=props", heldMessagesParam + "=" + url.QueryEscape(held)}
+	}
+	return []string{"__borgo=props"}
+}
+
+const heldMessagesParam = "__borgo_i18n"
 
 // cacheKeyWith is cacheKey with the query given, which is keyQuery's
 func cacheKeyWith(r *http.Request, anyHost bool, query string) string {
@@ -1536,6 +1562,11 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 			}
 			if reason = unstorable(storedAs, header, html); reason == "" {
 				entry = newCachedPage(status, header, html, policy, i.now())
+				// the version of the messages is a client's word, not one of the
+				// queries the page declared: among the few a page keeps
+				if strings.Contains(anon.URL.RawQuery, heldMessagesParam+"=") {
+					entry.declaredQuery = false
+				}
 			}
 		}
 		i.mu.Lock()
