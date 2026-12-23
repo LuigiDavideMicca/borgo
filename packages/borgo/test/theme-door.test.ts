@@ -8,9 +8,9 @@ const post = (body: string, headers: Record<string, string> = {}) =>
 describe("/_theme, the door", () => {
   test("back never leaves the site", () => {
     const evil = [
-      "//evil.example", "/\evil.example", "/\/evil.example", "/.//evil.example", "/a/..//evil.example", "/%2e%2e//evil.example",
+      "//evil.example", "/\\evil.example", "/\\/evil.example", "/.//evil.example", "/a/..//evil.example", "/%2e%2e//evil.example",
       "https://evil.example", "/\t/evil.example", "/\n/evil.example", "\\evil.example", "/%5cevil.example", "/%5Cevil.example",
-      "/./\evil.example", "/..%2f/evil.example/..//evil.example", "/;/../..//evil.example", "/%09/..//evil.example", " //evil.example", "/x/%2e%2e/%2e%2e//evil.example",
+      "/./\\evil.example", "/..%2f/evil.example/..//evil.example", "/;/../..//evil.example", "/%09/..//evil.example", " //evil.example", "/x/%2e%2e/%2e%2e//evil.example",
       "/%2E%2E//evil.example", "/.%2e//evil.example", "/a/%2e%2e%2f/evil.example",
     ];
     for (const back of evil) {
