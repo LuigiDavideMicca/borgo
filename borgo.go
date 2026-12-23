@@ -289,7 +289,7 @@ func recoverMiddleware(next http.Handler) http.Handler {
 			}
 			stack := debug.Stack()
 			panicsTotal.Add(1)
-			log.Printf("borgo: panic serving %s %s: %v\n%s", r.Method, r.URL.Path, v, stack)
+			log.Printf("borgo: panic serving %s %s: %v\n%s", r.Method, logText(r.URL.Path, logPathMax), v, stack)
 			reportPanic(r, v, stack)
 			if !rw.wrote {
 				// the staged headers belong to the abandoned response: a

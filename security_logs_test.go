@@ -1,9 +1,11 @@
 package borgo
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -241,5 +243,20 @@ func TestARenderServiceThatIsDownIsSaidOnceAMomentNotOncePerRequest(t *testing.T
 		if strings.Contains(line, "forged") && strings.HasPrefix(strings.TrimSpace(line), "borgo: forged") {
 			t.Errorf("a client wrote a line of the log: %q", line)
 		}
+	}
+}
+
+// the path of a request that made a handler panic is a client's text: a %0A
+// in it was a second line of the log
+func TestThePanicLineIsOneLineWhateverThePath(t *testing.T) {
+	var logs bytes.Buffer
+	was := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(was)
+	h := recoverMiddleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("boom") }))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/a%0Aforged%20line"+strings.Repeat("x", 500), nil))
+	first, _, _ := strings.Cut(logs.String(), "\n")
+	if !strings.Contains(first, "panic serving GET /api/a?forged line") || !strings.HasSuffix(first, "...: boom") {
+		t.Errorf("the panic line: %q", first)
 	}
 }
