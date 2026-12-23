@@ -88,6 +88,7 @@ func Middleware(next http.Handler) http.Handler {
 - **`T` is the whole session.** The session is decoded into `T` and written back from it, so a field `T` does not declare is gone after the first renewal. Use the type your `Principal` returns.
 - **A renewal is a new session.** Its `IssuedAt` is the moment of the renewal, so a [revocation cutoff](#revoking-sessions) still works, and a limit on the time since sign-in needs that time stored in the session data: nothing else remembers it.
 - **A session `CheckSession` refuses is not renewed.** It is not read at all.
+- **Only the browser's own session is renewed.** On a request `WithSession` answered for, nothing is written, whatever cookie came beside the token.
 - **It signs with the current key.** After a [key rotation](deploy.md#rotating-the-session-key) the sessions in use move to the new key on their own, one renewal each.
 - **It has to run before the response starts**, since it sets a cookie. A session that cannot be written — no `SESSION_SECRET`, a cookie over 4 KB — is logged and reported as `false`.
 

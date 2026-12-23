@@ -406,8 +406,15 @@ func eventName(username string) string {
 //
 // With maxAge as the idle timeout and olderThan well under it, a cookie is
 // written about once per olderThan and not on every request. A session
-// CheckSession refuses is not renewed: it is not read at all.
+// CheckSession refuses is not renewed: it is not read at all. Nor is one
+// WithSession gave the request: that is who this request is, a token's as a
+// rule, and not who the browser that sent it signed in as.
 func RenewSession[T any](w http.ResponseWriter, r *http.Request, olderThan, maxAge time.Duration) bool {
+	// GetSession would answer the one WithSession gave, and the age below is
+	// the cookie's beside it: one person's browser was handed another's session
+	if _, as := sessionAs(r); as {
+		return false
+	}
 	session, ok := GetSession[T](r)
 	if !ok {
 		return false
