@@ -66,6 +66,23 @@ async function assetLine(path: string, note = "") {
   console.log(`  ${c.sage(g.ok)} ${path.padEnd(40)} ${kb(bytes.length).padStart(9)} ${label}`);
 }
 
+// `start` runs itself again below for the same reason and two more. These run
+// again only where an env file depends on the mode: with no NODE_ENV bun read
+// .env.development, and its values went into the bundle of production
+if ((command === "build" || command === "export" || command === "mirror") && !process.env.NODE_ENV?.trim()) {
+  if (existsSync(".env.development") || existsSync(".env.production")) {
+    const { envOutsideFiles } = await import("./dev");
+    const child = Bun.spawn([process.execPath, import.meta.path, ...process.argv.slice(2)], {
+      stdout: "inherit",
+      stderr: "inherit",
+      stdin: "inherit",
+      env: { ...(await envOutsideFiles(process.cwd(), process.env)), NODE_ENV: "production" },
+    });
+    for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => child.kill(signal));
+    process.exit(await child.exited);
+  }
+}
+
 switch (command) {
   case "dev": {
     // ./server (in `start`) must stay lazy: it resolves the app's react at
@@ -123,13 +140,15 @@ switch (command) {
     // too late for the transform - the mismatch renders as a crash, not as a
     // warning. The deployments borgo writes already set both.
     if (startNeedsReexec(process.env)) {
+      const { envOutsideFiles } = await import("./dev");
+      const outside = await envOutsideFiles(process.cwd(), process.env);
       // not the bin shim: killing a shim leaves the real server on the port
       const child = Bun.spawn([process.execPath, import.meta.path, ...process.argv.slice(2)], {
         stdout: "inherit",
         stderr: "inherit",
         stdin: "inherit",
         env: {
-          ...process.env,
+          ...outside,
           ...startEnv(process.env),
           // a hard kill delivers no signal on windows, and the api's own
           // watchdog only watches the child
