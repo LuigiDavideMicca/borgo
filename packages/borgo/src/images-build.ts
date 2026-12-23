@@ -1,7 +1,8 @@
 // images/ at build: every image read once, refused before decoding when it is
 // too large, and written in AVIF, WebP and its own kind at a ladder of widths,
 // under content-hashed names. The encoder is sharp, the app's own dev
-// dependency: it is loaded here and nowhere a production server runs.
+// dependency, or bun's own (images-bun.ts) in an app without it: it is loaded
+// here and nowhere a production server runs.
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, extname, join, relative, sep } from "node:path";
@@ -10,6 +11,7 @@ import { c, fmtMs, g } from "./colors";
 import { slugOf } from "./fonts";
 import { contentHash } from "./fonts-build";
 import { blurBox, isStaticImage, type ImageCandidate, type ImageSource, type StaticImage } from "./images";
+import { bunEncoder } from "./images-bun";
 import { DEFAULT_IMAGE_SETTINGS, settingsFor, type ImagesConfig, type ResolvedImageSettings } from "./images-config";
 
 export const IMAGE_DIR = "images";
@@ -48,7 +50,7 @@ type PlannedFile = { name: string; from: string };
 // handed besides - the images beside content.ts's Markdown - by their path from the root
 export type ImagePlan = { files: PlannedFile[]; images: BuiltImages; extra: BuiltImages };
 
-type SharpMeta = { width?: number; height?: number; format?: string; orientation?: number; pages?: number; hasAlpha?: boolean };
+export type SharpMeta = { width?: number; height?: number; format?: string; orientation?: number; pages?: number; hasAlpha?: boolean };
 type SharpPipeline = {
   rotate(): SharpPipeline;
   resize(options: { width?: number; height?: number; fit?: string; withoutEnlargement?: boolean }): SharpPipeline;
@@ -60,7 +62,8 @@ type SharpPipeline = {
   toBuffer(): Promise<Uint8Array>;
 };
 export type Sharp = (input: Uint8Array, options?: { limitInputPixels?: number | false }) => SharpPipeline;
-type Encoder = { sharp: Sharp; version: string };
+// avif: false for an encoder that writes none
+export type Encoder = { sharp: Sharp; version: string; avif?: boolean };
 
 // the widths a file is made at: the ladder below its own width, and its own
 export function variantWidths(width: number, ladder: readonly number[] = DEFAULT_IMAGE_SETTINGS.widths): number[] {
@@ -107,7 +110,7 @@ export function listImages(root = process.cwd()): string[] {
 
 export class NoEncoder extends Error {
   constructor() {
-    super("images/ holds images, and the build makes their sizes with sharp, which this app does not have - bun add -d sharp");
+    super("sharp is not installed in this app - bun add -d sharp");
     this.name = "NoEncoder";
   }
 }
@@ -192,7 +195,7 @@ async function encodeImage(encoder: Encoder, path: string, bytes: Uint8Array, at
   const kind = KINDS[ext]!.kind;
   const size = orientedSize(meta);
   const fallback = fallbackKind(kind, meta.hasAlpha ?? false);
-  const kinds: Kind[] = ["avif", "webp", fallback];
+  const kinds: Kind[] = encoder.avif === false ? ["webp", fallback] : ["avif", "webp", fallback];
   const widths = variantWidths(size.width, settings.widths);
   const options = encoderOptions(settings);
   const slug = slugOf(basename(path, extname(path))) || "image";
@@ -242,13 +245,15 @@ export async function planImages(
   const paths = [...own, ...extra];
   if (paths.length === 0) return null;
   let encoder: Encoder;
+  let lenient = false;
   try {
     encoder = load(root);
   } catch (error) {
     if (!(error instanceof NoEncoder)) throw error;
-    // an images/ kept for something else must not stop a build: importing one of its files does
-    if (own.length > 0) console.warn(`  ${c.yellow("!")} images/ holds ${own.length} image${own.length === 1 ? "" : "s"} and this app has no sharp to make their sizes ${c.dim(`${g.dot} importing one fails: bun add -d sharp`)}`);
-    return null;
+    // an app that never asked for sizes may keep an images/ for something
+    // else: a file bun cannot read does not stop its build, importing it does
+    encoder = bunEncoder();
+    lenient = true;
   }
   const images: BuiltImages = {};
   const extraImages: BuiltImages = {};
@@ -260,7 +265,12 @@ export async function planImages(
     const at = `images: ${JSON.stringify(path)}`;
     const full = join(root, path);
     const { size } = statSync(full);
-    if (size === 0 || size > MAX_IMAGE_BYTES) throw new Error(`${at} is ${size} bytes - an image is between 1 byte and ${MAX_IMAGE_BYTES / 1024 / 1024} MiB`);
+    if (size === 0 || size > MAX_IMAGE_BYTES) {
+      const refusal = `${at} is ${size} bytes - an image is between 1 byte and ${MAX_IMAGE_BYTES / 1024 / 1024} MiB`;
+      if (!lenient) throw new Error(refusal);
+      console.warn(`  ${c.yellow("!")} ${refusal} ${c.dim(`${g.dot} no sizes were made of it: importing it fails`)}`);
+      continue;
+    }
     const bytes = new Uint8Array(await Bun.file(full).arrayBuffer());
     if (bytes.length !== size) throw new Error(`${at} changed while it was read`);
     // the folders of images.ts are folders of images/: an image elsewhere takes the settings of the top
@@ -271,7 +281,14 @@ export async function planImages(
     const dir = join(cacheDir, key);
     let cached = readCached(dir, key);
     if (!cached) {
-      const made1 = await encodeImage(encoder, path, bytes, at, settings);
+      let made1: Awaited<ReturnType<typeof encodeImage>>;
+      try {
+        made1 = await encodeImage(encoder, path, bytes, at, settings);
+      } catch (error) {
+        if (!lenient) throw error;
+        console.warn(`  ${c.yellow("!")} ${(error as Error).message} ${c.dim(`${g.dot} no sizes were made of it: importing it fails. sharp reads more kinds: bun add -d sharp`)}`);
+        continue;
+      }
       rmSync(dir, { recursive: true, force: true });
       mkdirSync(dir, { recursive: true });
       for (const f of made1.files) writeFileSync(join(dir, f.name), f.bytes);
@@ -287,6 +304,7 @@ export async function planImages(
   } catch {}
   if (made > 0) {
     console.log(`  ${c.sage(g.ok)} made the sizes of ${made} image${made === 1 ? "" : "s"} in ${c.bold(fmtMs(performance.now() - started))} ${c.dim(`${g.dot} kept in .borgo/cache/images for the next build`)}`);
+    if (lenient) console.log(`    ${c.dim("by bun, in webp and the image's own kind: with sharp the build adds avif, and smaller jpeg and png - bun add -d sharp")}`);
   }
   return { files: [...files.values()], images, extra: extraImages };
 }
@@ -333,8 +351,8 @@ export function importedImage(images: BuiltImages | null, path: string, root = p
   if (found) return found;
   const other = Object.keys(images ?? {}).find((k) => k.toLowerCase() === rel.toLowerCase());
   if (other) throw new Error(`${rel} is imported, and images/ holds ${other} - linux tells the two apart`);
-  if (!images) throw new Error(`${rel} is imported, and the build left no readable record of images/ - with sharp installed (bun add -d sharp), run borgo build`);
-  throw new Error(`${rel} is imported, and the last build made no sizes of it - run borgo build again`);
+  if (!images) throw new Error(`${rel} is imported, and the build left no readable record of images/ - run borgo build`);
+  throw new Error(`${rel} is imported, and the last build made no sizes of it - run borgo build again, and read what it says of this file`);
 }
 
 export const imageModule = (image: StaticImage): string => `export default ${JSON.stringify(image)};\n`;

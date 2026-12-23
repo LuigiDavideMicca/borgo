@@ -473,11 +473,76 @@ describe("planImages", () => {
     }
   }, 60_000);
 
-  test("an images/ without sharp builds, warned, and makes no plan: it is importing an image that fails", async () => {
+  test("an app without sharp has its sizes from bun: webp and the image's own kind, turned and with no exif", async () => {
+    const none = () => { throw new NoEncoder(); };
+    const see = await sharp({ create: { width: 90, height: 61, channels: 4, background: { r: 200, g: 0, b: 0, alpha: 0.5 } } });
+    const palette = await sharp({ create: { width: 90, height: 61, channels: 4, background: { r: 200, g: 0, b: 0, alpha: 0 } } }).png({ palette: true }).toBuffer();
+    const dir = app({
+      "images/a.jpg": await phonePhoto(),
+      "images/see.webp": await see.clone().webp({ lossless: true }).toBuffer(),
+      "images/lossy.webp": await see.clone().webp().toBuffer(),
+      "images/palette.png": palette,
+      "images/solid.webp": await sharp({ create: { width: 90, height: 61, channels: 3, background: "red" } }).webp().toBuffer(),
+    });
+    try {
+      const plan = (await planImages(dir, join(dir, ".cache"), none))!;
+      const photo = plan.images["images/a.jpg"]!;
+      expect([photo.width, photo.height]).toEqual([200, 300]);
+      expect(photo.sources.map((s) => s.type)).toEqual(["image/webp", "image/jpeg"]);
+      expect(photo.blurDataURL).toMatch(/^data:image\/webp;base64,/);
+      for (const name of ["see.webp", "lossy.webp", "palette.png"]) {
+        const seen = plan.images[`images/${name}`]!;
+        expect(seen.sources.map((s) => s.type), name).toEqual(["image/webp", "image/png"]);
+        expect(seen.blurDataURL, name).toBeUndefined();
+      }
+      expect(plan.images["images/solid.webp"]!.sources.map((s) => s.type)).toEqual(["image/webp", "image/jpeg"]);
+      for (const file of plan.files) {
+        const bytes = new Uint8Array(readFileSync(file.from));
+        const out = await sharp(bytes).metadata();
+        const width = Number(file.name.split("-").at(-2));
+        const [w, h] = file.name.startsWith("a-") ? [200, 300] : [90, 61];
+        expect([out.width, out.height], file.name).toEqual([width, Math.round((width * h!) / w!)]);
+        expect(out.exif, file.name).toBeUndefined();
+        expect(has(bytes, "BORGO-TEST-CAMERA"), file.name).toBe(false);
+        if (/^(see|lossy|palette)-/.test(file.name)) expect(out.hasAlpha, file.name).toBe(true);
+      }
+      const top = await sharp(readFileSync(plan.files.find((f) => f.name.startsWith("a-200-") && f.name.endsWith(".jpg"))!.from)).extract({ left: 100, top: 2, width: 1, height: 1 }).raw().toBuffer();
+      expect(top[0]).toBeGreaterThan(150);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test("without sharp a file bun cannot use is said and left out, and the build goes on", async () => {
+    const red = sharp({ create: { width: 8, height: 8, channels: 3, background: "red" } });
+    const frame = await red.clone().png().toBuffer();
+    const dir = app({
+      "images/ok.png": frame,
+      "images/bomb.png": bombPng(20000, 20000),
+      "images/fake.jpg": frame,
+      "images/empty.webp": "",
+      "images/broken.jpg": "not an image at all",
+      "images/new.avif": await red.clone().avif().toBuffer(),
+      "images/moving.webp": await sharp([frame, frame.length ? await sharp({ create: { width: 8, height: 8, channels: 3, background: "blue" } }).png().toBuffer() : frame], { join: { animated: true } }).webp().toBuffer(),
+    });
+    const said: string[] = [];
+    const warn = console.warn;
+    console.warn = (line: string) => void said.push(line);
+    try {
+      const plan = (await planImages(dir, join(dir, ".cache"), () => { throw new NoEncoder(); }))!;
+      expect(Object.keys(plan.images)).toEqual(["images/ok.png"]);
+    } finally {
+      console.warn = warn;
+      rmSync(dir, { recursive: true, force: true });
+    }
+    const all = said.join("\n");
+    expect(said).toHaveLength(6);
+    for (const words of ["20000 x 20000, 400000000 pixels", '"images/fake.jpg" is not a jpg image - its bytes are png', '"images/empty.webp" is 0 bytes', '"images/broken.jpg" cannot be read', '"images/new.avif" cannot be read', '"images/moving.webp" is animated']) expect(all).toContain(words);
+  }, 60_000);
+
+  test("a sharp that is there and broken is not swallowed", async () => {
     const dir = app({ "images/a.jpg": await phonePhoto() });
     try {
-      expect(await planImages(dir, join(dir, ".cache"), () => { throw new NoEncoder(); })).toBeNull();
-      // any other failure to load sharp is not swallowed
       await expect(planImages(dir, join(dir, ".cache"), () => { throw new Error("libvips is broken"); })).rejects.toThrow("libvips is broken");
     } finally {
       rmSync(dir, { recursive: true, force: true });

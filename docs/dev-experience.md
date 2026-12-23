@@ -114,7 +114,7 @@ Nineteen checks, in three groups. A check that has nothing to say about your app
 | api types | project | `.borgo/api-types.d.ts` missing, or stale against your `api/*.go`; in an app with no `api/`, a file that still declares routes |
 | node_modules | project | missing or not installed |
 | app deps | project | `borgo-framework`, `react` and `react-dom` present and consistent, `react` no older than the peer range borgo-framework declares, and `go.mod` carrying the `borgogen` tool directive |
-| images | project | `images/` holds an image the build makes sizes of and `sharp` is not installed: the build makes none, and a page that imports one fails it |
+| images | project | a note: `images/` holds an image the build makes sizes of and `sharp` is not installed, so Bun makes them, without AVIF |
 | social cards | project | a page or a `_layout.tsx` exports `card` and `satori` or `@resvg/resvg-wasm` is not installed: the boot refuses |
 | write access | project | `.borgo`, `public/assets` or `dist` not writable — a read-only checkout, a synced folder, an antivirus |
 | playwright | project | playwright is a dependency but no browsers are installed |

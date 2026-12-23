@@ -697,7 +697,7 @@ function imageHtml(token: Tokens.Image): string {
   }
   const image = ctx.images[path];
   if (!image) {
-    ctx.problems.push(`${lineOf(token)}: image ${href} has no sizes - the build makes them with sharp, which this app does not have: bun add -d sharp`);
+    ctx.problems.push(`${lineOf(token)}: image ${href} has no sizes - the build could not make them, and says why above`);
     return "";
   }
   return pictureHtml(image, text, ctx.entry.config.imageSizes ?? DEFAULT_IMAGE_SIZES, title ?? undefined);

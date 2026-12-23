@@ -829,7 +829,8 @@ export function checkImageEncoder(d: DoctorEnv): Check | null {
     return {
       name,
       ok: false,
-      detail: `images/ holds ${images} image${images === 1 ? "" : "s"} and sharp is not installed: the build makes no sizes, and a page that imports one fails it`,
+      info: true,
+      detail: `images/ holds ${images} image${images === 1 ? "" : "s"} and sharp is not installed: bun makes their sizes, with no avif and a larger jpeg and png`,
       fix: "bun add -d sharp",
     };
   }

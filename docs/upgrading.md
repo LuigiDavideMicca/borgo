@@ -34,6 +34,12 @@ What Bun 1.5 changes for an app's own code, beside borgo's:
 
 What to do: `bun upgrade`, or in an image `oven/bun:1.5` and `oven/bun:1.5-slim` in place of the `1.4` tags of your `Dockerfile`: a file scaffolded earlier names them, and `borgo` does not rewrite it. `bunx borgo doctor` says which bun runs the app.
 
+### Images without sharp
+
+An app with an `images/` folder and no `sharp` had a warning and no sizes. The build now makes them [with Bun](images.md#the-encoder), in WebP and the image's own kind, and an import of one works. An app that has sharp builds what it built before.
+
+What to check, only in an app without sharp: `ls images/`. If the folder is not for the site, move it: its images are now written under `/assets/`, at names that carry a hash of their content.
+
 ## 1.6
 
 No signature changed and nothing is deprecated: an app on 1.5 upgrades without touching its code. What an app or a deployment can notice is below.

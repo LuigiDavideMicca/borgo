@@ -344,7 +344,7 @@ describe("images", () => {
     expect(await refusal(root, { collections: { c: { dir: "c" } } })).toEqual([
       "c/a.md:3: image ./gone.jpg is c/gone.jpg, and there is no such file",
       "c/a.md:5: image ../out.jpg is out.jpg, outside c - an image of the content lives in its collection's folder",
-      "c/a.md:7: image ./nosizes.png has no sizes - the build makes them with sharp, which this app does not have: bun add -d sharp",
+      "c/a.md:7: image ./nosizes.png has no sizes - the build could not make them, and says why above",
       "c/a.md:9: image ./logo.svg is not a .jpg, .jpeg, .png, .webp or .avif - an svg or a gif goes in public/ and is named by its address, /logo.svg",
     ]);
   });

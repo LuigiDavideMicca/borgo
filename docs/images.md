@@ -126,13 +126,13 @@ images.ts: images.widths goes from 1280 to 960 - list the widths narrowest first
 images.ts: folders["Diagrams"] names no folder of images/ holding an image
 ```
 
-The settings are part of the key each image is cached under, with the image's bytes and sharp's version: changing a quality makes again the images it applies to on the next build, and only those. Each width is three files per image, and a smaller ladder is fewer files and a faster first build; a width between two steps is served the next one up, so a ladder with wide gaps sends a screen more pixels than it shows.
+The settings are part of the key each image is cached under, with the image's bytes and the encoder's version: changing a quality makes again the images it applies to on the next build, and only those. Each width is three files per image, and a smaller ladder is fewer files and a faster first build; a width between two steps is served the next one up, so a ladder with wide gaps sends a screen more pixels than it shows.
 
 The settings are the build's, for every image they reach. There is no setting per import and none per request: a page that needs one image at another quality puts it in a folder of its own.
 
 ## The encoder
 
-The sizes are made by [sharp](https://sharp.pixelplumbing.com), which wraps libvips, as a dev dependency of the app:
+The sizes are made by [sharp](https://sharp.pixelplumbing.com), which wraps libvips, as a dev dependency of the app. Every scaffold has it:
 
 ```sh
 bun add -d sharp
@@ -140,7 +140,9 @@ bun add -d sharp
 
 It is loaded by the build alone. The render service never needs it - it reads the record the build wrote - and the scaffolded Dockerfile installs the runtime image with `--production`, so a production container has no image codec in it at all. sharp ships prebuilt binaries for Linux (glibc and musl), macOS and Windows, x64 and arm64; nothing is compiled when it installs. Its licence is Apache-2.0, and the libvips binaries it downloads are LGPL-3.0, used as a separate library.
 
-An `images/` folder without sharp installed does not stop a build - an app may keep a folder by that name for something else - but the build warns, and importing one of its images fails, with the command above.
+**Without sharp** the sizes are made by Bun itself, new in 1.7, with nothing to install: the same widths, in WebP and the image's own kind. There is no AVIF, because Bun has an encoder for it on macOS and Windows alone and a build makes the same files everywhere. On the photograph of `examples/tasks`, 1200 pixels wide, Bun's WebP weighs what sharp's does (53 kB), its JPEG 91 kB against 54, and sharp's AVIF 20: a site that shows photographs is lighter with sharp. `effort` is a setting of sharp's; Bun has none. An `.avif` in `images/` needs sharp to be read.
+
+Without sharp, a file of `images/` that cannot be made into sizes does not stop the build - an app may keep a folder by that name for something else. The build says which and why, and importing that file fails.
 
 Why sharp: measured on the 3936 × 2216 JPEG, three widths in AVIF, WebP and JPEG took sharp 3.3 seconds and 87 MB of memory; the WebAssembly codecs (`@jsquash`) took 8.9 seconds and 546 MB for AVIF and WebP alone, without the JPEG, and read no EXIF orientation. Pure Go has a resizer but no AVIF encoder.
 

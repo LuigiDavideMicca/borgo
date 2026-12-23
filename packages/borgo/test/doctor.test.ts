@@ -1295,10 +1295,10 @@ describe("the app's optional encoders", () => {
       resolve: (spec) => (installed.some((name) => spec === `${name}/package.json`) ? `/app/node_modules/${spec}` : null),
     });
 
-  test("images/ with an image and no sharp is named, with the cure", () => {
+  test("images/ with an image and no sharp is a note, with what sharp adds", () => {
     const r = checkImageEncoder(app({ "images/hero.JPG": "" }, []));
     expect(r!.ok).toBe(false);
-    expect(r!.info).toBeFalsy();
+    expect(r!.info).toBe(true);
     expect(r!.detail).toContain("sharp");
     expect(r!.fix).toBe("bun add -d sharp");
     expect(checkImageEncoder(app({ "images/a/b.webp": "" }, []))!.ok).toBe(false);
