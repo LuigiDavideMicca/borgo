@@ -51,7 +51,8 @@ type Provider struct {
 	// added when it is missing
 	Scopes []string
 	// the client the provider is called with: one with a ten-second timeout
-	// when nil
+	// when nil. Without a CheckRedirect of its own it follows no redirect
+	// from https to http
 	HTTP *http.Client
 
 	mu      sync.Mutex
@@ -146,10 +147,28 @@ func tokenRefused(format string, args ...any) error {
 }
 
 func (p *Provider) client() *http.Client {
-	if p.HTTP != nil {
+	if p.HTTP == nil {
+		return &http.Client{Timeout: 10 * time.Second, CheckRedirect: stayOnHTTPS}
+	}
+	if p.HTTP.CheckRedirect != nil {
 		return p.HTTP
 	}
-	return &http.Client{Timeout: 10 * time.Second}
+	// the app's client, which may be used elsewhere, is left as it is
+	own := *p.HTTP
+	own.CheckRedirect = stayOnHTTPS
+	return &own
+}
+
+// https all the way: a redirect to http would hand the choice of the keys,
+// or the client's secret, to the network
+func stayOnHTTPS(r *http.Request, via []*http.Request) error {
+	if !secureOrLocal(r.URL) || (via[0].URL.Scheme == "https" && r.URL.Scheme != "https") {
+		return errors.New("oidc: the provider redirects to an address that is not https")
+	}
+	if len(via) >= 5 {
+		return errors.New("oidc: too many redirects")
+	}
+	return nil
 }
 
 // Usable says why a provider's settings cannot be used, or nil. The issuer

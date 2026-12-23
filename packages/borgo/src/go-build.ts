@@ -1,5 +1,6 @@
-import { copyFileSync, existsSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { copyFileSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { parentGone, readParent } from "./parent-watch";
 import { exitOnSignals, stopTree } from "./util";
 
 // the environment every `go build` of borgo's runs in. -tags nodynamic is
@@ -51,12 +52,40 @@ export function buildableBeside(root: string): "all" | "imports" | "none" {
 
 const goRun = (args: string[], root: string) => Bun.spawn(["go", ...args], { cwd: root, env: goBuildEnv(), stdin: "ignore", stdout: "pipe", stderr: "pipe" });
 
+// a build killed outright - its terminal closed on windows, no memory left -
+// ran nothing on its way out, and what it was writing under its own pid stayed
+// for good: the binary's ten megabytes, or every page of an export. `named`
+// finds the pid in the name
+export function sweepAbandoned(dir: string, named: (name: string) => string | undefined): void {
+  let names: string[] = [];
+  try {
+    names = readdirSync(dir);
+  } catch {}
+  for (const name of names) {
+    const pid = Number(named(name));
+    if (!pid || !parentGone(pid, readParent(pid, false))) continue;
+    try {
+      rmSync(join(dir, name), { recursive: true, force: true });
+    } catch {
+      // held a moment longer: the next build's
+    }
+  }
+}
+
+// a build that go refused leaves the last binary beside the new pages, and a
+// start after it served the two together without a word
+const refusedMark = (bin: string) => `${bin}.refused`;
+export const goBuildWasRefused = (bin: string): boolean => existsSync(refusedMark(bin));
+
 // `go build` begun beside the assets, on the cores they leave idle. `finish`
 // is asked for once they are written: it puts the binary in its place, which
 // until then holds the last one, and says whether there is one
 export function goBuildBeside(bin: string, root = process.cwd()): { finish: () => Promise<boolean> } {
   const made = join(root, `${bin}.${process.pid}.new`);
   const target = join(root, bin);
+  sweepAbandoned(dirname(target), (name) =>
+    name.startsWith(`${basename(target)}.`) ? /^\.(\d+)\.new$/.exec(name.slice(basename(target).length))?.[1] : undefined,
+  );
   let running: ReturnType<typeof goRun> | null = null;
   const stopped = () => {
     if (running && running.exitCode === null) stopTree(running);
@@ -94,7 +123,10 @@ export function goBuildBeside(bin: string, root = process.cwd()): { finish: () =
       try {
         const { said, code } = (await early) ?? (await link());
         if (said.trim()) console.error(said.trimEnd());
-        if (code !== 0) return false;
+        if (code !== 0) {
+          if (existsSync(target)) writeFileSync(refusedMark(target), "");
+          return false;
+        }
         try {
           renameSync(made, target);
         } catch {
@@ -103,6 +135,7 @@ export function goBuildBeside(bin: string, root = process.cwd()): { finish: () =
           renameSync(target, `${target}~`);
           renameSync(made, target);
         }
+        rmSync(refusedMark(target), { force: true });
         return true;
       } finally {
         process.off("exit", stopped);

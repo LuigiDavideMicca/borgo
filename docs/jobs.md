@@ -148,7 +148,7 @@ What `Run` returns decides what happens next:
 - **`nil`**: the job is done. The row stays, with its payload emptied, for `KeepDone` (a week), so that the same key enqueued again in that time is still the same job.
 - **An error**: the job is tried again, `Backoff` after the first failure, twice that after the second, never more than `MaxBackoff`, and each wait somewhere between half of that and all of it, so that a thousand jobs that failed together do not all come back together. After `Attempts` runs it is **dead**.
 - **`jobs.Permanent(err)`**: dead at once. For what trying again would repeat: a payload that does not decode, an address the mail server says does not exist.
-- **A panic**: an error, `it panicked: …`. The process goes on.
+- **A panic**: an error, `it panicked: …`, in `Run` or in the queue's `Open`. The process goes on.
 
 `j.Attempt` is the run's number, from 1, and `j.Final` says that no run comes after this one: a webhook that gives up can tell its owner so before it does.
 

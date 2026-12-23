@@ -35,8 +35,8 @@ const (
 // And sqlite reads a statement only up to a NUL: COMMIT\x00; ran as COMMIT
 // while the word read was not one, so the text ends at the first NUL.
 //
-// nested is postgres's reading of a comment, which holds comments of its own;
-// sqlite's ends at the first */.
+// nested is postgres's reading: a comment holds comments of its own, and [ is
+// an array's. sqlite's comment ends at the first */, and its [ quotes a name.
 func split(sql string, nested bool) []statement {
 	if end := strings.IndexByte(sql, 0); end >= 0 {
 		sql = sql[:end]
@@ -88,7 +88,9 @@ func split(sql string, nested bool) []statement {
 				i += len(tag) + end + len(tag) - 1
 			}
 			words.WriteString(" q ")
-		case c == singleQuote || c == doubleQuote || c == backQuote || c == '[':
+		// sqlite quotes a name as [name] and `name` too. To postgres [ opens
+		// an array, and what it holds is read as anything else is
+		case c == singleQuote || c == doubleQuote || (!nested && (c == backQuote || c == '[')):
 			closing := c
 			if c == '[' {
 				closing = ']'

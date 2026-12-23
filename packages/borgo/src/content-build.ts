@@ -604,7 +604,8 @@ function resolveHref(token: object, href: string): string {
       for (const target of targets) checkFragment(token, target, fragment, href);
       return href;
     }
-    const owner = ctx.prefixes.find((p) => decoded.startsWith(p.prefix) && sameSite(p.sites, entry.sites));
+    // /docs/ itself is the page that lists them, spelled as a site with trailing slashes does
+    const owner = ctx.prefixes.find((p) => decoded.startsWith(p.prefix) && decoded !== p.prefix && sameSite(p.sites, entry.sites));
     if (owner) ctx.problems.push(`${lineOf(token)}: link ${href} is under the addresses of the collection ${owner.name}, and none of its entries is at ${decoded}`);
     return href;
   }
@@ -626,7 +627,7 @@ function resolveHref(token: object, href: string): string {
         return href;
       }
       checkFragment(token, target, fragment, href);
-      return target.url + suffix;
+      return target.url + (query < 0 ? "" : beforeHash.slice(query)) + suffix;
     }
   }
   const rewritten = entry.config.link?.({ href, path, file: entry.file });
@@ -697,7 +698,7 @@ function imageHtml(token: Tokens.Image): string {
   }
   const image = ctx.images[path];
   if (!image) {
-    ctx.problems.push(`${lineOf(token)}: image ${href} has no sizes - the build makes them with sharp, which this app does not have: bun add -d sharp`);
+    ctx.problems.push(`${lineOf(token)}: image ${href} has no sizes - the build could not make them, and says why above`);
     return "";
   }
   return pictureHtml(image, text, ctx.entry.config.imageSizes ?? DEFAULT_IMAGE_SIZES, title ?? undefined);

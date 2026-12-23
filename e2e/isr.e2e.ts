@@ -255,6 +255,6 @@ test("a restarted server serves the persisted copy of the page", async ({}, test
   } finally {
     await down(server);
     rmSync(cacheDir, { recursive: true, force: true });
-    rmSync(join(appDir, "e2e-isr.db"), { force: true });
+    rmSync(join(appDir, "e2e-isr.db"), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });

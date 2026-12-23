@@ -1130,8 +1130,9 @@ func collectRoutes(pkg *packages.Package) []route {
 				return true
 			}
 			pos := pkg.Fset.Position(call.Pos())
-			fn, decl := handlerTarget(pkg.TypesInfo, call.Args[1])
-			signup := signupForm(pkg.TypesInfo, call.Args[1])
+			target := initialised(pkg, call.Args[1])
+			fn, decl := handlerTarget(pkg.TypesInfo, target)
+			signup := signupForm(pkg.TypesInfo, target)
 			if fn == nil && decl == nil && signup == nil {
 				// the route is mounted and serves; only the body behind it is
 				// out of reach. Left silent it just came out "response: unknown"
@@ -1142,8 +1143,8 @@ func collectRoutes(pkg *packages.Package) []route {
 				handler: fn,
 				decl:    decl,
 				signup:  signup,
-				auth:    authRoute(pkg, call.Args[1]),
-				authed:  isAuthed(pkg.TypesInfo, call.Args[1]),
+				auth:    authRoute(pkg, target),
+				authed:  isAuthed(pkg.TypesInfo, target),
 
 				crossSite: name == "HandleCrossSite",
 				pos:       pos,
@@ -1480,6 +1481,40 @@ func nextPushHop(frontier []*packages.Package, seen map[string]bool, loader *hel
 	return paths
 }
 
+// initialised is what a package variable holds for good - var guarded =
+// borgo.Authed(list), never assigned to again - and any other expression
+// as it is
+func initialised(pkg *packages.Package, expr ast.Expr) ast.Expr {
+	info := pkg.TypesInfo
+	for range 4 { // one variable may hold another
+		id, ok := ast.Unparen(expr).(*ast.Ident)
+		if !ok {
+			return expr
+		}
+		v, ok := info.Uses[id].(*types.Var)
+		if !ok || v.Parent() != pkg.Types.Scope() {
+			return expr
+		}
+		for _, file := range pkg.Syntax {
+			for _, d := range file.Decls {
+				if fd, ok := d.(*ast.FuncDecl); ok && fd.Body != nil && writtenTo(info, fd.Body, v) {
+					return expr
+				}
+			}
+		}
+		found := false
+		for _, init := range info.InitOrder {
+			if len(init.Lhs) == 1 && init.Lhs[0] == v {
+				expr, found = init.Rhs, true
+			}
+		}
+		if !found {
+			return expr
+		}
+	}
+	return expr
+}
+
 // handlerTarget resolves the handler argument of a borgo.Handle call to the
 // body its bridge types come from: a declared function, or the closure itself
 // when the handler is written inline. Both are nil when neither applies, which
@@ -1548,8 +1583,8 @@ func handlerBody(pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl, r r
 		return pkg, decls, r.decl
 	case r.handler == nil:
 		return pkg, decls, nil // collectRoutes already warned
-	case decls[r.handler] != nil:
-		return pkg, decls, decls[r.handler]
+	case decls[r.handler.Origin()] != nil:
+		return pkg, decls, decls[r.handler.Origin()]
 	}
 	hpkg := r.handler.Pkg()
 	if hpkg != nil && (hpkg.Path() == borgoPath || borgoAnswer(r.handler) != nil) {
@@ -2143,6 +2178,9 @@ func (g *tsGen) bridgeTypes(pkg *packages.Package, decls map[*types.Func]*ast.Fu
 			if !ok {
 				return true
 			}
+			if flow.neverRun(call) {
+				return false
+			}
 			switch name, sel := borgoFunc(pkg.TypesInfo, call); name {
 			case "JSON", "Bind", "BindValid", "BindMax", "BindMultipart", "BindMultipartMax":
 				if inst, ok := pkg.TypesInfo.Instances[sel]; ok && inst.TypeArgs.Len() == 1 {
@@ -2172,7 +2210,7 @@ func (g *tsGen) bridgeTypes(pkg *packages.Package, decls map[*types.Func]*ast.Fu
 					answer(call).add(g.tsType(t, site{}))
 					return true
 				}
-				fn := callee(pkg.TypesInfo, call)
+				fn := calledFunc(pkg.TypesInfo, call)
 				if fn == nil {
 					return true
 				}
@@ -2209,8 +2247,10 @@ func (g *tsGen) bridgeTypes(pkg *packages.Package, decls map[*types.Func]*ast.Fu
 	// a route nothing answered from has no response type to promise; an empty
 	// request union renders "" and drops the request key altogether
 	if resp.empty() {
-		if !refused.empty() {
-			// refusals are all this could read of it: unknown would say less
+		if !refused.empty() && !flow.succeeds() {
+			// refusals are all this could read of it: unknown would say less.
+			// Not where it answers a success too, in a shape not read: the
+			// type would be of a body the client never resolves with
 			return refused.String(), req.String()
 		}
 		return "unknown", req.String()
@@ -2288,7 +2328,7 @@ func (s site) at(addr bool) site {
 func wireTS(t types.Type, s site) (string, bool) {
 	if s.w == in {
 		switch {
-		case hasUnmarshalMethod(t, "UnmarshalJSON"):
+		case hasUnmarshalMethod(t, "UnmarshalJSON"), hasStreamMethod(t, "UnmarshalJSONFrom", "Decoder", true):
 			return "unknown", true
 		case hasUnmarshalMethod(t, "UnmarshalText"):
 			return "string", true
@@ -2309,10 +2349,41 @@ func keyTS(t types.Type, s site) (string, bool) {
 		}
 		return "", false
 	}
-	if hasMarshalMethod(t, "MarshalText", false) {
+	if hasMarshalMethod(t, "MarshalText", false) || hasAppendText(t, false) {
 		return "string", true
 	}
 	return "", false
+}
+
+// hasStreamMethod looks for the two methods encoding/json calls since Go 1.27
+// beside MarshalJSON and UnmarshalJSON: MarshalJSONTo(*jsontext.Encoder) error
+// and UnmarshalJSONFrom(*jsontext.Decoder) error.
+func hasStreamMethod(t types.Type, name, coder string, addressable bool) bool {
+	obj, _, _ := types.LookupFieldOrMethod(t, addressable, nil, name)
+	fn, ok := obj.(*types.Func)
+	if !ok {
+		return false
+	}
+	sig, ok := fn.Type().(*types.Signature)
+	return ok && sig.Params().Len() == 1 && sig.Results().Len() == 1 &&
+		sig.Params().At(0).Type().String() == "*encoding/json/jsontext."+coder &&
+		sig.Results().At(0).Type().String() == "error"
+}
+
+// hasAppendText looks for encoding.TextAppender's AppendText([]byte) ([]byte,
+// error), which encoding/json calls since Go 1.27 where it calls MarshalText.
+func hasAppendText(t types.Type, addressable bool) bool {
+	obj, _, _ := types.LookupFieldOrMethod(t, addressable, nil, "AppendText")
+	fn, ok := obj.(*types.Func)
+	if !ok {
+		return false
+	}
+	sig, ok := fn.Type().(*types.Signature)
+	bytes := types.NewSlice(types.Typ[types.Byte])
+	return ok && sig.Params().Len() == 1 && sig.Results().Len() == 2 &&
+		types.Identical(sig.Params().At(0).Type(), bytes) &&
+		types.Identical(sig.Results().At(0).Type(), bytes) &&
+		sig.Results().At(1).Type().String() == "error"
 }
 
 // hasUnmarshalMethod looks for a method with the exact func([]byte) error shape
@@ -2334,7 +2405,8 @@ func hasUnmarshalMethod(t types.Type, name string) bool {
 
 // marshalTS reports the shape t reaches the wire as when it marshals itself,
 // for a value in an addressable position or not. It follows the order
-// encoding/json's newTypeEncoder does - MarshalJSON before MarshalText, and a
+// encoding/json does - MarshalJSON and MarshalJSONTo before MarshalText and
+// AppendText, and a
 // method declared on the pointer receiver only where the value can be
 // addressed - so a type carrying a pointer-receiver MarshalJSON and a
 // value-receiver MarshalText really does reach the wire both ways in one
@@ -2345,11 +2417,11 @@ func hasUnmarshalMethod(t types.Type, name string) bool {
 // enums stay strings whatever their Go shape is.
 func marshalTS(t types.Type, addressable bool) (string, bool) {
 	switch {
-	case hasMarshalMethod(t, "MarshalJSON", false),
-		addressable && hasMarshalMethod(t, "MarshalJSON", true):
+	case hasMarshalMethod(t, "MarshalJSON", addressable),
+		hasStreamMethod(t, "MarshalJSONTo", "Encoder", addressable):
 		return "unknown", true
-	case hasMarshalMethod(t, "MarshalText", false),
-		addressable && hasMarshalMethod(t, "MarshalText", true):
+	case hasMarshalMethod(t, "MarshalText", addressable),
+		hasAppendText(t, addressable):
 		return "string", true
 	}
 	return "", false

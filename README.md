@@ -32,7 +32,7 @@ Every position above is argued, with its bill attached, in [why borgo works this
 
 ## Quickstart
 
-Prerequisites: [Bun](https://bun.sh) >= 1.4.5, [Go](https://go.dev) >= 1.27.4. Apps use React 19.3 or newer.
+Prerequisites: [Bun](https://bun.sh) >= 1.5.0, [Go](https://go.dev) >= 1.27.4. Apps use React 19.3 or newer.
 
 ```bash
 bunx create-borgo@latest my-app
@@ -203,7 +203,7 @@ Commands (in an app): `borgo dev` (both servers, watch, fast refresh), `borgo bu
 
 ### Deploying
 
-Let's be honest about this up front, because it is the trade the whole framework is built on: **there is no Deploy button.** You cannot push borgo to Vercel, Netlify or Cloudflare — [by design](docs/why.md#why-self-hosted-only-no-serverless-targets) — and no platform stands behind your uptime. What you get instead is a deployment you own end to end, on hardware that costs a fixed few euros a month, with no platform bill that scales with your success and no runtime you have to emulate locally.
+Let's be honest about this up front, because it is the trade the whole framework is built on: **there is no Deploy button.** You cannot push borgo to Vercel, Netlify or Cloudflare — [by design](docs/why.md#why-containers-and-no-functions) — and no platform stands behind your uptime. What you get instead is a deployment you own end to end, on hardware that costs a fixed few euros a month, with no platform bill that scales with your success and no runtime you have to emulate locally.
 
 Here is what that actually looks like, start to finish — a VPS with Docker and [Caddy](https://caddyserver.com) installed, and a domain pointed at it:
 
@@ -225,7 +225,7 @@ ssh box "cd /srv/my-app && docker compose up -d"
 ssh box "cp /srv/my-app/Caddyfile /etc/caddy/Caddyfile && systemctl reload caddy"
 ```
 
-That is the whole first deploy; every one after it is the same `rsync` followed by `docker compose up -d --build`. Caddy handles the certificate from there, the container answers `/healthz` about [400 ms after `docker run`](docs/deploy.md#cold-start-measured--and-the-serverless-question) — measured on 0.30, not estimated — and the `full` template's compose file *requires* `SESSION_SECRET` from that `.env`, so a forgotten key stops the deploy with a message instead of shipping an app whose every login fails.
+That is the whole first deploy; every one after it is the same `rsync` followed by `docker compose up -d --build`. Caddy handles the certificate from there, the container answers `/healthz` about [400 ms after `docker run`](docs/deploy.md#cold-start-measured) — measured on 0.30, not estimated — and the `full` template's compose file *requires* `SESSION_SECRET` from that `.env`, so a forgotten key stops the deploy with a message instead of shipping an app whose every login fails.
 
 The honest bill: backups, monitoring, OS updates and the box itself are yours now — that part no guide takes off your hands. What the [deploy guide](docs/deploy.md) does cover is everything borgo-shaped: the single-container layout (and why two containers are not supported yet), nginx as the Caddy alternative (WebSockets and SSE included), a systemd unit for bare metal, static export hosting, and the full environment reference. `borgo deploy init <caddy|nginx|systemd|compose>` writes every one of those configs into your project, templated with your app's name and ports.
 
@@ -265,7 +265,8 @@ Honest comparison with the frameworks a borgo adopter would otherwise pick. ✓ 
 | Fast refresh | ✓ state-preserving, bun-native transform | ✓ | ✓ | ✓ |
 | React Server Components | — | ✓ | n/a | n/a |
 | ISR (cached pages + on-demand invalidation) | ✓ `revalidate`/`tags` + `borgo.RevalidateTag` from Go | ✓ | ✓ | ✓ |
-| Edge / serverless targets | — | ✓ | ✓ | ✓ |
+| Containers that stop when idle (Fly, Cloud Run) | ✓ generated configs | ✓ | ✓ | ✓ |
+| Edge / function targets | — | ✓ | ✓ | ✓ |
 | Self-hosted fonts, fallback fitted to the font | ✓ `fonts.ts` | ✓ `next/font` | ✓ `@nuxt/fonts` (module) | library |
 | Image optimization | ✓ at build, `images/` + `<Image>` | ✓ | ✓ | — |
 | Plugin ecosystem | — | ✓ | ✓ | ✓ |
@@ -296,7 +297,7 @@ The results render as a page — **live at [luigidavidemicca.github.io/borgo](ht
 Everything here is a deliberate choice, with the reason attached:
 
 - **No React Server Components.** Loaders returning serialized props are the model: they cover data-on-the-server with a runtime small enough to read. RSC needs deep bundler/runtime integration that would be most of the framework's weight for one feature — [the argument, its costs, and what would reopen it](docs/why.md#why-no-react-server-components).
-- **No edge or serverless targets.** borgo is self-hosted by conviction — one box, two processes, a reverse proxy. Pages that declare `revalidate` are rendered once and shared with on-demand invalidation from Go — ISR economics without the edge — and `borgo export` covers the fully static case; what borgo will not do is deploy you to someone else's runtime.
+- **No edge or function targets.** borgo is a process that stays up while it is used: a box of yours, or a container a platform [stops when idle](docs/deploy.md#switched-off-when-idle-fly-cloud-run), and never one invocation per request. Pages that declare `revalidate` are rendered once and shared with on-demand invalidation from Go — ISR economics without the edge — and `borgo export` covers the fully static case.
 - **Images of the app only, made at build.** The images of [`images/`](docs/images.md) are made into AVIF, WebP and their own kind at a ladder of widths and shown by `<Image>` as a `<picture>`; a picture of `public/`, of `images/` or of the app's store named at run time is resized by [`/_image`](docs/images.md#a-picture-named-at-run-time) when `images.ts` turns it on, at a width of the list and nothing else; one from another host is never fetched. Fonts get the same treatment as files of the app: [`fonts.ts`](docs/fonts.md) serves the files you give it under hashed names, preloads them and fits a fallback to them, and converts or subsets nothing.
 - **No plugin system.** The framework is small enough that the extension mechanism is reading the source and changing it.
 - **Loader data is not streamed on client navigations** — one JSON payload, fetched in parallel with the route chunk (and usually prefetched on hover). Streaming applies to initial SSR, where it matters most.

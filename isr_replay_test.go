@@ -71,8 +71,8 @@ func TestIsrGzipReplayIsTheSubstitutedPageByteForByte(t *testing.T) {
 	}
 	// and the stored copy of a page without a nonce is its own bytes, not a
 	// view of a buffer the next call writes over
-	first := gzipBytes([]byte("<html>one</html>"))
-	second := gzipBytes([]byte("<html>two, and longer than the first</html>"))
+	first, _, _ := gzipWithSlots([]byte("<html>one</html>"), "")
+	second, _, _ := gzipWithSlots([]byte("<html>two, and longer than the first</html>"), "")
 	if gunzip(t, first) != "<html>one</html>" || gunzip(t, second) != "<html>two, and longer than the first</html>" {
 		t.Error("a stored gzip copy changed when the next one was made")
 	}
@@ -82,11 +82,63 @@ func noncedEntry(nonce string, rows int) *cachedPage {
 	body := []byte("<!DOCTYPE html><html><head><title>x</title></head><body>" +
 		strings.Repeat("<tr><td>1</td><td>Item 1</td><td>beta</td><td>no</td></tr>", rows) +
 		`<script nonce="` + nonce + `">window.__PROPS__={}</script><script nonce="` + nonce + `" src="/assets/client.js"></script></body></html>`)
-	return &cachedPage{body: body, nonce: nonce, status: 200, storedAt: time.Now(), headers: [][2]string{
+	entry := &cachedPage{body: body, nonce: nonce, status: 200, storedAt: time.Now(), headers: [][2]string{
 		{"Content-Type", "text/html; charset=utf-8"},
 		{"Content-Security-Policy", "script-src 'self' 'nonce-" + nonce + "'"},
 		{"Vary", "Accept-Encoding"},
 	}}
+	entry.compress("text/html; charset=utf-8")
+	return entry
+}
+
+// the stored gzip with another nonce written in its slots unzips to the page
+// with that nonce, whatever stands around the slots: gunzip checks the
+// checksum too. The text after a nonce that repeats it, or a piece of it, is
+// what a back reference would have got wrong
+func TestIsrGzipSlots(t *testing.T) {
+	const old, fresh = "0123456789abcdef0123456789abcdef", "fedcba9876543210ffffffffffffffff"
+	long := strings.Repeat("<tr><td>1</td><td>Item 1</td></tr>", 4000)
+	every := make([]byte, 256)
+	for i := range every {
+		every[i] = byte(i)
+	}
+	cases := map[string]string{
+		"twice":                     `<script nonce="` + old + `">a</script><script nonce="` + old + `">b</script>`,
+		"first and last":            old + "<html></html>" + old,
+		"side by side":              old + old + old,
+		"a piece of it after":       `<a b="` + old + `">` + old[:31] + `" ` + old[1:] + `">` + old[4:20],
+		"nowhere":                   "<html></html>",
+		"past the window":           long + old + long + old + long,
+		"with the first byte tried": "\x00\x01" + old + "\x00\x00" + old,
+	}
+	for name, body := range cases {
+		e := &cachedPage{body: []byte(body), nonce: old}
+		e.compress("text/html")
+		if e.gz == nil || gunzip(t, e.gz) != body {
+			t.Fatalf("%s: the stored gzip is not the page", name)
+		}
+		if len(e.gzAt) != strings.Count(body, old) {
+			t.Errorf("%s: %d slots for %d nonces", name, len(e.gzAt), strings.Count(body, old))
+		}
+		stored := bytes.Clone(e.gz)
+		var buf bytes.Buffer
+		e.gzipWithNonce(&buf, fresh)
+		if got := gunzip(t, buf.Bytes()); got != strings.ReplaceAll(body, old, fresh) {
+			t.Errorf("%s: not the page with the new nonce", name)
+		}
+		if !bytes.Equal(stored, e.gz) {
+			t.Errorf("%s: the stored copy was written to", name)
+		}
+	}
+	// a page with every byte there is has none to stand for the nonce
+	if gz, _, _ := gzipWithSlots(append(every, old...), old); gz != nil {
+		t.Error("compressed with a stand-in the page contains")
+	}
+	// a picture is compressed already
+	card := &cachedPage{body: []byte("\x89PNG")}
+	if card.compress("image/png"); card.gz != nil {
+		t.Error("a png was gzipped")
+	}
 }
 
 // many replays of one stored page at once, each with a nonce of its own: a

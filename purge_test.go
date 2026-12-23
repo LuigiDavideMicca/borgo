@@ -251,9 +251,7 @@ func TestRevalidateNeverWaitsOnTheCdn(t *testing.T) {
 	var mu sync.Mutex
 	log.SetOutput(&syncWriter{w: &logs, mu: &mu})
 	defer log.SetOutput(io.Discard)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	stop := startPurges(ctx, cfg)
+	stop := startPurges(cfg).stop
 	defer stop()
 	if !purgeReaches(true) {
 		t.Fatal("no purge sink while a configuration is set")
@@ -331,7 +329,7 @@ func TestOnPurgeTakesThePurges(t *testing.T) {
 	got := make(chan Purge, 1)
 	OnPurge(func(p Purge) { got <- p })
 	t.Cleanup(func() { purgeHookMu.Lock(); purgeHook = nil; purgeHookMu.Unlock() })
-	stop := startPurges(context.Background(), nil)
+	stop := startPurges(nil).stop
 	defer stop()
 	RevalidateTag("posts")
 	select {
@@ -381,5 +379,102 @@ func TestAFailingCdnIsNotALinePerAttempt(t *testing.T) {
 	defer mu.Unlock()
 	if !strings.Contains(logs.String(), fmt.Sprintf("(%d more like it not logged)", 40*(purgeAttempts-1)-1)) {
 		t.Fatalf("the next line does not count the failures left out:\n%s", logs.String())
+	}
+}
+
+// A process told to stop goes on serving for BORGO_SHUTDOWN_DELAY and the
+// grace, and an edit saved then has a purge to send. The queue used to end
+// with the signal: the cdn kept the old page, and nothing was said.
+func TestThePurgesOfAProcessThatIsStoppingAreSent(t *testing.T) {
+	renderer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "<html></html>") }))
+	defer renderer.Close()
+	for _, c := range []struct {
+		name  string
+		hang  chan struct{}
+		grace string
+	}{
+		{"a cdn that answers", nil, "5s"},
+		{"a cdn that does not", make(chan struct{}), "300ms"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			restoreRegistry(t)
+			cdn := &fakeCdn{hang: c.hang}
+			api := cdn.server(t).URL
+			if c.hang != nil {
+				t.Cleanup(func() { close(c.hang) })
+			}
+			for name, value := range map[string]string{
+				"API_PORT": freePort(t), "PORT": freePort(t), "BORGO_RENDER_URL": renderer.URL, "BORGO_INTERNAL_KEY": testInternalKey,
+				purgePathEnv: "POST " + api + "/purge?url={path}", "BORGO_SHUTDOWN_DELAY": "300ms", "BORGO_SHUTDOWN_TIMEOUT": c.grace,
+			} {
+				t.Setenv(name, value)
+			}
+			var logs bytes.Buffer
+			var mu sync.Mutex
+			was := log.Writer()
+			log.SetOutput(&syncWriter{w: &logs, mu: &mu})
+			defer log.SetOutput(was)
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- ServeContext(ctx) }()
+			waitHealthy(t)
+			cancel()
+			waitUntil(t, "the drain", draining.Load)
+			for _, p := range []string{"/a", "/b", "/c"} {
+				if err := Revalidate(p); err != nil {
+					t.Fatal(err)
+				}
+			}
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("the process waited for the cdn past its grace")
+			}
+			mu.Lock()
+			said := logs.String()
+			mu.Unlock()
+			if c.hang == nil {
+				if seen := cdn.requests(); len(seen) != 3 {
+					t.Errorf("the cdn was told %q", seen)
+				}
+				if strings.Contains(said, "not sent") {
+					t.Errorf("said: %s", said)
+				}
+				return
+			}
+			if !strings.Contains(said, "stopping with 3 purges not sent") {
+				t.Errorf("said: %s", said)
+			}
+		})
+	}
+}
+
+// what is waiting for its next attempt is waited for like what is queued, and
+// a purge given up is not
+func TestAFlushEndsWhenEveryPurgeHas(t *testing.T) {
+	cdn := &fakeCdn{statuses: []int{503, 503, 404}}
+	api := cdn.server(t).URL
+	cfg := purgeEnv(t, map[string]string{purgePathEnv: "POST " + api + "/purge?url={path}"})
+	q, _, _ := fastQueue(cfg.send)
+	q.backoff = func(int) time.Duration { return 50 * time.Millisecond }
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	go q.run(ctx)
+	for _, p := range []string{"/a", "/b", "/a", "/c"} {
+		q.add(Purge{Kind: purgeKindPath, Value: p})
+	}
+	if left := q.flush(ctx); left != 0 || ctx.Err() != nil {
+		t.Fatalf("%d left, %v", left, ctx.Err())
+	}
+	q.mu.Lock()
+	open := q.open
+	q.mu.Unlock()
+	if n := len(cdn.requests()); open != 0 || n < 5 || n > 6 {
+		t.Errorf("%d open after %d requests", open, n)
 	}
 }

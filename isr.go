@@ -8,10 +8,12 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"net/http"
 	"net/url"
@@ -25,6 +27,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -629,13 +632,16 @@ var transientHeader = map[string]bool{
 // --- the cache --------------------------------------------------------------
 
 type cachedPage struct {
-	body     []byte
-	gz       []byte // absent for nonced pages: those differ per replay
-	nonce    string
-	status   int
-	headers  [][2]string
-	storedAt time.Time
-	tags     []string
+	body  []byte
+	gz    []byte // absent for a picture, which is compressed already
+	nonce string
+	// where the nonce is, in body and in gz: a replay writes its own there.
+	// A nonced page without them is compressed again for each replay
+	bodyAt, gzAt []int
+	status       int
+	headers      [][2]string
+	storedAt     time.Time
+	tags         []string
 	// the copy's query is one its page declared (cacheQuery): not one of the
 	// few copies a page keeps of queries it never named
 	declaredQuery bool
@@ -945,15 +951,16 @@ func cacheKey(r *http.Request, anyHost bool) string {
 // the pairs of those names alone - in the order the page named them, each
 // pair as the client wrote it - and nothing of any other parameter. A name is
 // matched as written: "Page" and "%70age" are not "page", and are dropped.
+//
+// Beside them, whether the request is for the page's props (propsQuery): the
+// data of a client navigation is another answer than the document, and the
+// two never share a key.
 func keyQuery(raw string, policy *isrPolicy) string {
 	if policy == nil || !policy.queryDeclared || raw == "" {
 		return raw
 	}
-	if len(policy.query) == 0 {
-		return ""
-	}
-	var kept []string
 	pairs := strings.Split(raw, "&")
+	var kept []string
 	for _, name := range policy.query {
 		for _, pair := range pairs {
 			if key, _, _ := strings.Cut(pair, "="); key == name {
@@ -961,8 +968,33 @@ func keyQuery(raw string, policy *isrPolicy) string {
 			}
 		}
 	}
-	return strings.Join(kept, "&")
+	return strings.Join(append(kept, propsQuery(pairs)...), "&")
 }
+
+// propsQuery is what a request for a page's props says beside the page's own
+// query, in one spelling: __borgo=props, and the version of the messages the
+// tab holds, which the answer then leaves out. Nothing for a document. The
+// first pair of a name is the one read, as the render service reads it.
+func propsQuery(pairs []string) []string {
+	first := map[string]string{}
+	for _, pair := range pairs {
+		name, value, _ := strings.Cut(pair, "=")
+		if name, err := url.QueryUnescape(name); err == nil && (name == "__borgo" || name == heldMessagesParam) {
+			if _, seen := first[name]; !seen {
+				first[name], _ = url.QueryUnescape(value)
+			}
+		}
+	}
+	if first["__borgo"] != "props" {
+		return nil
+	}
+	if held := first[heldMessagesParam]; held != "" {
+		return []string{"__borgo=props", heldMessagesParam + "=" + url.QueryEscape(held)}
+	}
+	return []string{"__borgo=props"}
+}
+
+const heldMessagesParam = "__borgo_i18n"
 
 // cacheKeyWith is cacheKey with the query given, which is keyQuery's
 func cacheKeyWith(r *http.Request, anyHost bool, query string) string {
@@ -1370,6 +1402,15 @@ func (i *isr) handle(w http.ResponseWriter, r *http.Request, policy *isrPolicy) 
 			held = now.Sub(ref.at) < ref.cool
 		}
 		if held {
+			// a regeneration that failed a moment ago: the copy it was to
+			// replace serves until the next try
+			if ref.cool > 0 {
+				if entry := i.cache.get(key); entry != nil {
+					i.mu.Unlock()
+					i.respond(w, r, entry, "stale")
+					return isrServed
+				}
+			}
 			i.mu.Unlock()
 			return isrBypass
 		}
@@ -1409,6 +1450,16 @@ func (i *isr) handle(w http.ResponseWriter, r *http.Request, policy *isrPolicy) 
 	}
 	if flight.err != nil || flight.result == nil {
 		return isrBypass
+	}
+	// an invalidation arrived while this render ran: its purge has left
+	// already, so a cdn or a mirror that kept this answer would keep the page
+	// from before it for the whole window. It is this visitor's alone. Read
+	// under the lock the invalidation marks it under
+	i.mu.Lock()
+	doomed := flight.doomed
+	i.mu.Unlock()
+	if doomed {
+		r = r.WithContext(context.WithValue(r.Context(), edgeKey{}, (*edgeShare)(nil)))
 	}
 	i.respond(w, r, flight.result, "miss")
 	return isrServed
@@ -1513,6 +1564,19 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 		// for as long as its gzip took
 		var entry *cachedPage
 		reason := ""
+		// a page that answered 5xx did not say it is unshareable: something
+		// under it broke, and that is a render that failed. The last good copy
+		// goes on serving, and the page is asked again after the short clock -
+		// under "manual" too, where one bad moment of a cold page used to turn
+		// its cache off until somebody invalidated it
+		if err == nil && status >= 500 {
+			err = fmt.Errorf("the page answered %d", status)
+			if !background {
+				i.mu.Lock()
+				i.note("cold:"+noteScope(key, policy), noteLabel(key, policy)+": the shared render answered "+strconv.Itoa(status)+" - served fresh, tried again in "+renderFailureCool.String())
+				i.mu.Unlock()
+			}
+		}
 		if err == nil {
 			// the 404 page that asked to be kept answers 404, and is kept as one
 			storedAs := status
@@ -1521,6 +1585,11 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 			}
 			if reason = unstorable(storedAs, header, html); reason == "" {
 				entry = newCachedPage(status, header, html, policy, i.now())
+				// the version of the messages is a client's word, not one of the
+				// queries the page declared: among the few a page keeps
+				if strings.Contains(anon.URL.RawQuery, heldMessagesParam+"=") {
+					entry.declaredQuery = false
+				}
 			}
 		}
 		i.mu.Lock()
@@ -1529,7 +1598,6 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 			meta.err = err
 			if background {
 				i.note("regen:"+noteScope(key, policy), noteLabel(key, policy)+": regeneration failed, serving the last good copy ("+logText(err.Error(), 300)+")")
-				return
 			}
 			// a cold page whose shared render failed: without a memory of it
 			// every single request paid for a shared render that failed the
@@ -1573,6 +1641,7 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 			}
 		}
 		i.forget("regen:" + noteScope(key, policy))
+		i.forget("cold:" + noteScope(key, policy))
 	}()
 	return meta
 }
@@ -1588,9 +1657,7 @@ func newCachedPage(status int, header http.Header, html string, policy *isrPolic
 		tags:          policy.tags,
 		declaredQuery: policy.queryDeclared,
 	}
-	if entry.nonce == "" {
-		entry.gz = gzipBytes(body)
-	}
+	entry.compress(header.Get("Content-Type"))
 	for name, values := range header {
 		// the stamp is the proxy's business and never reaches the public;
 		// the date and the length belong to each replay, not to the copy
@@ -1645,8 +1712,9 @@ func anonymised(r *http.Request) *http.Request {
 	return anon
 }
 
-// the cache compresses at BestSpeed, so its writers are not gzip.go's, which
-// are at the default level: a pool holds one kind. The discipline is the
+// what is compressed for one replay is at BestSpeed, so its writers are not
+// gzip.go's, which are at the default level and make the copies that are
+// kept: a pool holds one kind. The discipline is the
 // same - a writer belongs to one goroutine between Get and Put, and is reset
 // to io.Discard before it is parked, so the pool does not keep a buffer alive
 // and a late write cannot land in someone else's copy.
@@ -1704,13 +1772,104 @@ func parkIsrGzipBuffer(buf *bytes.Buffer) {
 	}
 }
 
-// gzipBytes is the copy a page without a nonce is stored with: compressed
-// once, kept, so the bytes are its own and not the pool's
-func gzipBytes(b []byte) []byte {
+// the first of a stored copy's values of a header
+func (e *cachedPage) header(name string) string {
+	for _, kv := range e.headers {
+		if kv[0] == name {
+			return kv[1]
+		}
+	}
+	return ""
+}
+
+// compress makes the gzip a copy is stored with, once for all its replays
+func (e *cachedPage) compress(contentType string) {
+	if strings.HasPrefix(contentType, "image/") && !strings.HasPrefix(contentType, "image/svg") {
+		return
+	}
+	e.gz, e.bodyAt, e.gzAt = gzipWithSlots(e.body, e.nonce)
+}
+
+// what a deflate block that holds its bytes as they are begins with: not the
+// last one, stored, then the length and its complement
+func storedBlock(n int) []byte {
+	return []byte{0, byte(n), byte(n >> 8), ^byte(n), ^byte(n >> 8)}
+}
+
+// gzipWithSlots compresses body so that every occurrence of nonce is in a
+// block of its own, uncompressed, and says where each is, in body and in the
+// result: another nonce as long is written there, with the checksum at the
+// end, and nothing is compressed again.
+//
+// Deflate refers back to bytes already written, so text after a nonce could
+// repeat a piece of it, and would then repeat the new one. The compressor is
+// therefore given a byte the page does not have in the nonce's place: nothing
+// after can match it. nil when the page has a nonce and no such byte is left.
+func gzipWithSlots(body []byte, nonce string) (gz []byte, bodyAt, gzAt []int) {
+	var filler []byte
+	if nonce != "" {
+		at := 0
+		for ; at < 256 && bytes.IndexByte(body, byte(at)) >= 0; at++ {
+		}
+		if at == 256 || len(nonce) > 0xffff {
+			return nil, nil, nil
+		}
+		filler = bytes.Repeat([]byte{byte(at)}, len(nonce))
+	}
 	buf := isrGzipBuffer()
 	defer parkIsrGzipBuffer(buf)
-	gzipReplaced(buf, b, "", "")
-	return bytes.Clone(buf.Bytes())
+	zw, ok := gzipWriters.Get().(*gzip.Writer)
+	if ok {
+		zw.Reset(buf)
+	} else {
+		zw = gzip.NewWriter(buf)
+	}
+	rest, seen := body, 0
+	for nonce != "" {
+		at := bytes.Index(rest, []byte(nonce))
+		if at < 0 {
+			break
+		}
+		zw.Write(rest[:at])
+		// a flush ends on a whole byte, where a stored block can begin
+		zw.Flush()
+		mark := buf.Len()
+		zw.Write(filler)
+		zw.Flush()
+		buf.Truncate(mark)
+		buf.Write(storedBlock(len(nonce)))
+		gzAt = append(gzAt, buf.Len())
+		buf.WriteString(nonce)
+		bodyAt = append(bodyAt, seen+at)
+		seen += at + len(nonce)
+		rest = rest[at+len(nonce):]
+	}
+	zw.Write(rest)
+	zw.Close()
+	zw.Reset(io.Discard)
+	gzipWriters.Put(zw)
+	gz = bytes.Clone(buf.Bytes())
+	if len(gzAt) > 0 {
+		// the writer's checksum counted the filler
+		binary.LittleEndian.PutUint32(gz[len(gz)-8:], crc32.ChecksumIEEE(body))
+	}
+	return gz, bodyAt, gzAt
+}
+
+// gzipWithNonce appends to buf the stored gzip with fresh in every slot
+func (e *cachedPage) gzipWithNonce(buf *bytes.Buffer, fresh string) {
+	buf.Write(e.gz)
+	out := buf.Bytes()
+	name := []byte(fresh)
+	sum, from := uint32(0), 0
+	for n, at := range e.bodyAt {
+		copy(out[e.gzAt[n]:], name)
+		sum = crc32.Update(sum, crc32.IEEETable, e.body[from:at])
+		sum = crc32.Update(sum, crc32.IEEETable, name)
+		from = at + len(name)
+	}
+	sum = crc32.Update(sum, crc32.IEEETable, e.body[from:])
+	binary.LittleEndian.PutUint32(out[len(out)-8:], sum)
 }
 
 var gzipAlone = []string{"gzip"}
@@ -1747,13 +1906,14 @@ func (i *isr) respond(w http.ResponseWriter, r *http.Request, entry *cachedPage,
 			h.Set("Content-Security-Policy", strings.ReplaceAll(csp, entry.nonce, fresh))
 		}
 		if wantsGzip {
-			// a writer and a buffer from the pool: a writer made per replay was
-			// 843 KB allocated per cache hit and eight times the cpu of this
-			// (129 us against 15 on an 8.8 kB page). The buffer is this
-			// replay's until the body is written, below
+			// the buffer is this replay's until the body is written, below
 			buf := isrGzipBuffer()
 			defer parkIsrGzipBuffer(buf)
-			gzipReplaced(buf, entry.body, entry.nonce, fresh)
+			if entry.gz != nil && len(fresh) == len(entry.nonce) {
+				entry.gzipWithNonce(buf, fresh)
+			} else {
+				gzipReplaced(buf, entry.body, entry.nonce, fresh)
+			}
 			body = buf.Bytes()
 		} else {
 			body = bytes.ReplaceAll(entry.body, []byte(entry.nonce), []byte(fresh))
@@ -2106,7 +2266,7 @@ func (i *isr) loadSaved() {
 func (i *isr) readSaved(base string) (*cachedPage, string, savedVerdict) {
 	read := i.persist.readFile
 	if read == nil {
-		read = os.ReadFile
+		read = readOnceFree
 	}
 	raw, err := read(base + ".json")
 	if err != nil {
@@ -2124,10 +2284,23 @@ func (i *isr) readSaved(base string) (*cachedPage, string, savedVerdict) {
 		return nil, "", savedSweep
 	}
 	entry := &cachedPage{body: body, nonce: meta.Nonce, status: meta.Status, headers: meta.Headers, storedAt: time.UnixMilli(meta.StoredAt), tags: meta.Tags, declaredQuery: meta.DeclaredQuery}
-	if entry.nonce == "" {
-		entry.gz = gzipBytes(body)
-	}
+	entry.compress(entry.header("Content-Type"))
 	return entry, meta.Key, savedLoad
+}
+
+// readOnceFree waits a moment for a file another process holds, as a virus
+// scanner on Windows does with one just written: left for the next boot, a
+// page it was reading stayed out of the cache for this whole process
+func readOnceFree(name string) ([]byte, error) {
+	// ERROR_SHARING_VIOLATION; on the others 32 is EPIPE, which no file gives
+	const held = syscall.Errno(32)
+	for tries := 0; ; tries++ {
+		b, err := os.ReadFile(name)
+		if err == nil || tries == 10 || !errors.Is(err, held) {
+			return b, err
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // a half that is gone makes a pair that will never be whole again; any other

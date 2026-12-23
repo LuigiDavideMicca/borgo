@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // How many connections that stay open the process will hold. A request is
@@ -115,6 +116,30 @@ func (c *clientCap) take(r *http.Request) (func(), bool) {
 			c.mu.Unlock()
 		})
 	}, true
+}
+
+// takeWithin is take for a client worth waiting for: another of its requests
+// may end within the time given. False past it, or once the request ended.
+func (c *clientCap) takeWithin(r *http.Request, wait time.Duration) (func(), bool) {
+	if release, ok := c.take(r); ok {
+		return release, true
+	}
+	over := time.NewTimer(wait)
+	defer over.Stop()
+	again := time.NewTicker(20 * time.Millisecond)
+	defer again.Stop()
+	for {
+		select {
+		case <-again.C:
+			if release, ok := c.take(r); ok {
+				return release, true
+			}
+		case <-over.C:
+			return nil, false
+		case <-r.Context().Done():
+			return nil, false
+		}
+	}
 }
 
 // refuse answers 429: it is this client's own count, and its own to lower

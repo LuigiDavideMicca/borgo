@@ -145,7 +145,7 @@ const REDACTED = "[redacted]";
 // asked bare, on linux a windows root comes back resolved against the cwd,
 // `file:///home/you/app/C:%5Csrv%5Capp`, which matches nothing. The `windows`
 // option answers for the platform the caller is reasoning about - honoured
-// since bun 1.4, which is the floor; 1.3 ignored it, and this function used
+// since bun 1.4; 1.3 ignored it, and this function used
 // to build the other platform's shape by hand
 function platformFileUrl(root: string, platform: string): string {
   return pathToFileURL(root, { windows: platform === "win32" }).href;
@@ -351,7 +351,17 @@ function replaceRoots(
 export async function serve({
   dev = false,
   switches = resolveSwitches(process.env, dev),
-}: { dev?: boolean; switches?: Switches } = {}) {
+  boot,
+  quiet = false,
+}: {
+  dev?: boolean;
+  switches?: Switches;
+  // the stamp of the boot this process is part of, when it is one of several
+  // render services: the front reads a new one as a restart
+  boot?: number;
+  // no route table and no addresses
+  quiet?: boolean;
+} = {}) {
   // this process renders behind the go front, which answers the public port
   // and /api: started alone it bound every interface, announced an api
   // "proxied at /api" that nothing proxies any more, and answered /api with
@@ -825,8 +835,9 @@ export async function serve({
     renderPage,
     sendJson,
     renderOverlay: overlayHtml,
+    build: dev ? undefined : assetNames["client.js"],
   };
-  const propsOptions: PropsOptions = { runLoader, sendJson, build: dev ? undefined : assetNames["client.js"], i18n: i18nFor };
+  const propsOptions: PropsOptions = { runLoader, sendJson, build: actionOptions.build, i18n: i18nFor };
 
   // the api is the go front's, in its own process: what reaches this one is
   // a page, a page's props, an action, an asset it still owns, or the dev
@@ -1014,7 +1025,7 @@ export async function serve({
     console.log(`  ${method} ${path.padEnd(24)} ${statusColor(status)(String(status))} ${c.dim(fmtMs(ms))}`);
   }
 
-  const bootStamp = Date.now();
+  const bootStamp = boot ?? Date.now();
   // the dev channel is the go front's (dev_channel.go): a fresh boot after a
   // code change tells it the changed files and the new page -> chunk map,
   // and it greets every browser with them, the ones reconnecting included
@@ -1195,6 +1206,7 @@ export async function serve({
     }).catch((error) => console.error(`  the go front was not told about this build: ${error instanceof Error ? error.message : error}`));
   }
 
+  if (quiet) return;
   const ready = performance.now() - started;
   if (reloading) {
     console.log(`  ${c.sage(g.ok)} rebuilt in ${fmtMs(ready)}`);

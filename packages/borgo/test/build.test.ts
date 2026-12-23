@@ -207,8 +207,8 @@ describe("a commented-out hydrate export reaches the client manifest", () => {
 // the dev refresh pipeline as it ships: flatten with the transpiler, hand the
 // js back under the jsx loader, let bun's fast-refresh pass emit the
 // registrations, and append borgo's memo/forwardRef complement. these tests
-// double as the sentinel for the undocumented reactFastRefresh option: if a
-// bun upgrade renames or drops it, they go red by name instead of hmr dying mute
+// double as the sentinel for reactFastRefresh: if a bun upgrade changes what it
+// emits, they go red by name instead of hmr dying mute
 describe("the bun refresh pipeline", () => {
   async function refreshBundle(source: string, file: string): Promise<string> {
     const dir = mkdtempSync(join(tmpdir(), "borgo-refresh-"));
@@ -222,7 +222,8 @@ describe("the bun refresh pipeline", () => {
     const result = await Bun.build({
       entrypoints: [path],
       external: ["*"],
-      ...({ reactFastRefresh: true } as {}),
+      development: true,
+      reactFastRefresh: true,
       plugins: [
         {
           name: "like-dev",
@@ -637,7 +638,7 @@ describe("generateManifest", () => {
     const cwd = process.cwd();
     process.chdir(empty);
     try {
-      expect(generateManifest()).rejects.toThrow("pages/");
+      await expect(generateManifest()).rejects.toThrow("pages/");
     } finally {
       process.chdir(cwd);
       rmSync(empty, { recursive: true, force: true });
@@ -1983,7 +1984,7 @@ describe("compileCss", () => {
       writeFileSync(join(dir, "style.css"), '@import "tailwindcss";\n');
       mkdirSync(join(dir, "public/assets"), { recursive: true });
 
-      expect(compileCss(false)).rejects.toThrow("re-run with --tailwind");
+      await expect(compileCss(false)).rejects.toThrow("re-run with --tailwind");
       // and it says so before anything is written, not after
       expect(existsSync(join(dir, "public/assets/style.css"))).toBe(false);
     } finally {

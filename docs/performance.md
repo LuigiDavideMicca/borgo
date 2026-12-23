@@ -135,17 +135,27 @@ It downgrades itself to `private` when the response carries a `Set-Cookie`, whic
 
 A page that exports `revalidate` opts its rendered HTML into a shared cache — [pages and routing](pages-and-routing.md#cached-pages) covers the authoring side; this is what the mechanism does and refuses to do.
 
-**Shared by construction.** The copy is rendered from an anonymised request — cookies, `Authorization` and `Accept-Encoding` removed, method forced to GET — so whatever a loader would personalise from is simply not there. The finished response is then still refused, loudly and per page, if it was not a 200, set a cookie under any spelling, or carries per-request bytes (the same `requestResidue` check `borgo export` runs). The failure direction is always *no caching*, never *shared what was personal*: a refused page serves fresh on every request with `X-Borgo-Cache: bypass` and one log line naming the reason.
+**Shared by construction.** The copy is rendered from an anonymised request — cookies, `Authorization` and `Accept-Encoding` removed, method forced to GET — so whatever a loader would personalise from is simply not there. The finished response is then still refused, loudly and per page, if it was not a 200 (a 5xx is a failure and not a refusal, below), set a cookie under any spelling, or carries per-request bytes (the same `requestResidue` check `borgo export` runs). The failure direction is always *no caching*, never *shared what was personal*: a refused page serves fresh on every request with `X-Borgo-Cache: bypass` and one log line naming the reason.
 
-**One render per key, whatever the burst.** Concurrent misses on one key await a single in-flight render. A stale copy — past its `revalidate` seconds — is served immediately with `X-Borgo-Cache: stale` while one background render replaces it, so the window expiring never turns into a thundering herd, and a regeneration that *fails* leaves the last good copy serving, said once in the log.
+**One render per key, whatever the burst.** Concurrent misses on one key await a single in-flight render. A stale copy — past its `revalidate` seconds — is served immediately with `X-Borgo-Cache: stale` while one background render replaces it, so the window expiring never turns into a thundering herd, and a regeneration that *fails* leaves the last good copy serving, said once in the log: a render service that does not answer, or a page that answers 5xx because its loader threw. The page is asked for again five seconds later at the earliest, and so is one that failed before it had any copy - under `"manual"` too, with each visitor given a render of their own meanwhile.
 
 **Invalidation is the data's, not the clock's, when you want it.** `borgo.Revalidate(path)` and `borgo.RevalidateTag(tag)` reach the cache directly: it lives in the process your handler runs in, so dropping the pages that depend on the data you just wrote is a function call, not a round trip. (It used to ride an internal topic to the Bun front, which is why the publish endpoint still refuses that topic by name rather than acknowledging an invalidation nothing can act on.) `revalidate = "manual"` makes that the *only* way a copy leaves.
 
-**The replay is cheap, and the csp survives it.** The stored copy is one identity representation; gzip is negotiated per replay like any render, compressed once at store time for pages that allow it, through writers and buffers the cache keeps in pools of its own. Pages whose scripts carry a CSP nonce are the exception twice over: a frozen nonce would be [no CSP at all](security.md#csp-on-cached-pages), so the stored copy keeps its render's nonce as a substitution key and every replay swaps in a fresh one — body and header together, re-compressing that response with a pooled writer, the stored page written around each occurrence of the old nonce rather than copied. Still far cheaper than a render.
+**The replay is cheap, and the csp survives it.** The stored copy is one identity representation; gzip is negotiated per replay like any render, compressed once at store time for pages that allow it, through writers and buffers the cache keeps in pools of its own. Pages whose scripts carry a CSP nonce are the exception twice over: a frozen nonce would be [no CSP at all](security.md#csp-on-cached-pages), so the stored copy keeps its render's nonce as a substitution key and every replay swaps in a fresh one — body and header together. The gzip is made once for these pages too: each nonce sits in it uncompressed, in a block of its own, so a replay copies the stored bytes, writes its 32 characters in their places and the checksum at the end, and compresses nothing.
 
 **Warm restarts.** Copies persist under `.borgo/cache/html` (`BORGO_CACHE_DIR` moves it), each with the id of the build that rendered it. A restart on the same build boots with its cache warm and serves without rendering; a new build sweeps every old copy at boot, the same story hashed asset names tell. The write is fire-and-forget behind the response — a disk that stops taking writes costs the persistence, never the request.
 
 **The honest limits.** The cache is per instance: two borgo processes behind a load balancer each hold their own copies, and `borgo.Revalidate` drops the pages in *this* one — for multiple instances you need to reach each, or accept the clock as the bound. The cache is bounded at 512 entries (the key includes the query string, so an attacker varying queries meets LRU eviction, not unbounded growth). And it is still your server doing the serving — a CDN edge in front of a cacheable page is faster than any of this; what ISR buys is dynamic data with render-once economics, no edge required. With `BORGO_CDN=1` the same copies tell a CDN it may keep them, under `s-maxage` and the page's tags, and `borgo.Revalidate` reaches the CDN as a purge: [behind a CDN](cdn.md) has the setup and the table of what every kind of response says to a cache.
+
+## Unit costs measured on the 1.7 branch
+
+The same laptop as below, at other work: read the ratios.
+
+| what | before | after |
+| --- | --- | --- |
+| gzip of one replay of a cached page with a nonce, 64 kB and 150 kB (pages of borgo's own site) | 534 µs and 995 µs, 19.2 kB and 51.6 kB sent | 6 µs and 10 µs, 17.6 kB and 45.6 kB sent |
+| a cached 8.8 kB page with a nonce through the whole public chain (`BenchmarkFrontCachedPageNonced`) | 31 µs | 7 µs |
+| the browser's bundle of a page with a `defineForm` only its action reads | the schema and the parser, 2 kB gzipped | neither |
 
 ## Unit costs measured on the 1.3 branch
 
@@ -202,16 +212,12 @@ The rest of that list, on the same laptop, which was busier still: a `stat` of a
 
 ### More than one render process
 
-Not built in 1.4: what it would take is below, and the measurement that would justify it could not be made on a machine as loaded as this one. The study expected complete documents leaving as one body to raise the ceiling of one render process by more than a second process would for gzip traffic, and advised doing them first; the row above is consistent with that, and a campaign on a quiet machine is what would settle it.
+New in 1.7, and one unless `BORGO_RENDER_PROCESSES` says otherwise. On the example app a second process renders 1.5 times the pages where each asks the api for rows, and 1.8 times where it does not; [the table](deploy.md#more-than-one-core-for-the-pages) has the numbers up to four, and `bench/results/spikes/render-processes-1.7` the scripts.
 
-What a second process needs, in the order it would be built:
-
-1. **One boot stamp per build, not per process.** The front re-reads the page policy table when the `X-Borgo-Boot` stamp of a response differs from the last one it saw. Two processes with two stamps would re-read it on nearly every response. The stamp becomes the build id the inventory already carries, plus the process's own boot only as a tiebreak the table does not depend on; or the front keeps one table per render process.
-2. **Ports and supervision.** `borgo start` spawns one render service on `BORGO_RENDER_PORT`. With a setting for N, 1 unless set so nothing changes for an app that does not ask, it would spawn N, on N loopback ports chosen the way the one port is now, each with the same internal key, each watched and restarted alone. `/readyz` would be ready when one is and say how many; a process that dies takes its in-flight requests with it, as the one does now, and the others keep answering.
-3. **Balancing in the front.** One `httputil.ReverseProxy` per process, the request sent to the process with the fewest requests in flight (a counter per process, taken and given back around the proxy call; a streaming document holds its count until it ends). No affinity is needed: nothing a render keeps between requests belongs to a visitor. The shared render the page cache asks for goes to any process, under the same single flight.
-4. **What a render process keeps to itself.** The leaked-path log line (once per page per process), the card renderer's caches, the font and image records it reads at boot: all rebuilt per process, nothing to share. Dev stays one process: the rebuild channel and fast refresh talk to one.
-5. **The cost.** About 48 MiB of memory per Bun process at rest, a boot that waits for the slowest of N, and N times the module graph in memory.
-6. **The measurement that decides it.** The ssr-page and a new gzip ssr-page scenario of `bench/run.ts`, on a quiet machine, with the CPU of each process recorded, at N = 1, 2 and 4. Built only if N = 2 is clearly faster than N = 1 with the Go front not yet saturated.
+- **Balancing.** The front sends each request to the process with the fewest in flight, and in turn among equals. A streaming page counts until it ends. Nothing a render keeps between requests belongs to a visitor, so none is tied to a process.
+- **One page cache.** It is the front's, so a page is rendered once for all of them, under the same single flight.
+- **One supervisor.** A process that dies takes the app down with it, as the only one always did, and what restarts the app starts them all: an instance never goes on with fewer than it was given.
+- **The cost.** Each holds the module graph of the app and its own caches of cards and fonts, about 95 MB under load for the example. `borgo dev` stays at one.
 
 ## What borgo does not optimize
 
@@ -235,7 +241,7 @@ The list below is where borgo will lose, and to whom.
 
 **Broadcast fan-out is a loop under a mutex.** The SSE hub holds one mutex while it offers the frame to every subscriber's channel. Correct and cheap for hundreds of connected clients; it is not a message bus, and at tens of thousands of subscribers you want one.
 
-**One process per port, and one render process per instance.** No clustering, no port reuse, no worker pool. Scale by running more instances behind your reverse proxy, each pair on its own public port. Every page render of an instance runs on the one JavaScript thread of its render service, so a page-heavy instance is bounded by one core while the Go front has the others; [below](#more-than-one-render-process) is what a second render process would take.
+**One render process per instance, unless asked for more.** [`BORGO_RENDER_PROCESSES`](deploy.md#more-than-one-core-for-the-pages) runs several behind the one front. With the default, every page of an instance is rendered on one JavaScript thread, so a page-heavy instance is bounded by one core while the Go front has the others. Past one machine, run more instances behind your reverse proxy, each on its own public port.
 
 **No HTTP/2, no TLS.** Both are the reverse proxy's job. That is a deliberate simplification and it means borgo alone, on port 3000, is not a complete edge.
 

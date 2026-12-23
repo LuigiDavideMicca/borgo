@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,6 +14,7 @@ import {
   readClientEntryIndex,
   BROWSER_MODULES,
   routeScripts,
+  serverCodeGuard,
   serverCodeRefusal,
 } from "../src/client-entries";
 import { buildAssets, codeMask, readBuildClientEntries, readBuildInventory, readBuildMode, readBuildOutputs, rebuildBeforeServing } from "../src/build";
@@ -293,6 +294,94 @@ describe("serverCodeRefusal", () => {
     join(tmpdir(), "elsewhere", "pages", "x.ts"),
   ])("%s is not", (file) => {
     expect(serverCodeRefusal(file, [root], borgo)).toBeNull();
+  });
+});
+
+// the module a plugin compiles - a .vue, a .svelte - may be a virtual one, in a
+// namespace of the plugin's: what it imports is watched like any other import
+describe("serverCodeGuard and a plugin's virtual module", () => {
+  const app = mkdtempSync(join(tmpdir(), "borgo-guard-"));
+  afterAll(() => rmSync(app, { recursive: true, force: true }));
+  mkdirSync(join(app, "client"));
+  mkdirSync(join(app, "api"));
+  mkdirSync(join(app, "lib"));
+  writeFileSync(join(app, "api", "secret.ts"), "export const value = 'from the api';\n");
+  writeFileSync(join(app, "lib", "plain.ts"), "export const value = 'plain';\n");
+  writeFileSync(join(app, "client", "entry.ts"), 'import "./widget.foo";\n');
+  writeFileSync(join(app, "client", "widget.foo"), "what the plugin compiles\n");
+
+  // `named` is the path the plugin gives its module, `resolveDir` where it says the module stands
+  const build = async (contents: string, named: string, resolveDir?: string) => {
+    const guard = serverCodeGuard([app]);
+    const result = await Bun.build({
+      entrypoints: [join(app, "client", "entry.ts")],
+      plugins: [
+        guard.plugin,
+        {
+          name: "foo",
+          setup(b) {
+            b.onResolve({ filter: /\.foo$/ }, () => ({ path: named, namespace: "foo" }));
+            b.onLoad({ filter: /.*/, namespace: "foo" }, () => ({ loader: "ts", contents, ...(resolveDir ? { resolveDir } : {}) }) as never);
+          },
+        },
+      ],
+      throw: false,
+    });
+    return { success: result.success, refused: guard.refused };
+  };
+  const secret = join(app, "api", "secret.ts");
+  const file = join(app, "client", "widget.foo");
+  const importing = (from: string) => `import { value } from ${JSON.stringify(from)}; console.log(value);`;
+
+  test("an absolute import of api/ is refused, with the chain that reached it", async () => {
+    const { refused } = await build(importing(secret), file);
+    expect(refused).toHaveLength(1);
+    expect(refused[0]).toContain("client/entry.ts -> client/widget.foo imports");
+    expect(refused[0]).toContain("api/secret.ts is a file of the api");
+  });
+
+  test("so is a relative one, from the directory the plugin says", async () => {
+    const { success, refused } = await build(importing("../api/secret"), "virtual:widget", join(app, "client"));
+    expect(success).toBe(true);
+    expect(refused).toHaveLength(1);
+  });
+
+  test("so is one from a module that has no path and says nothing", async () => {
+    expect((await build(importing(secret), "virtual:widget")).refused).toHaveLength(1);
+  });
+
+  test.each(["before", "after"])("so is one an alias of a plugin leads to, standing %s the guard", async (where) => {
+    writeFileSync(join(app, "client", "aliased.ts"), 'import { value } from "@srv"; console.log(value);\n');
+    const guard = serverCodeGuard([app]);
+    const alias = { name: "alias", setup: (b: Bun.PluginBuilder) => void b.onResolve({ filter: /^@srv$/ }, () => ({ path: secret })) };
+    const result = await Bun.build({
+      entrypoints: [join(app, "client", "aliased.ts")],
+      plugins: where === "before" ? [alias, guard.plugin] : [guard.plugin, alias],
+      metafile: true,
+      throw: false,
+    });
+    expect(result.success).toBe(true);
+    expect(guard.refused).toEqual([]);
+    guard.inspect(result.metafile!.inputs);
+    expect(guard.refused).toHaveLength(1);
+    expect(guard.refused[0]).toContain("client/aliased.ts imports @srv: api/secret.ts is a file of the api");
+    // said once, however often it is asked
+    guard.inspect(result.metafile!.inputs);
+    expect(guard.refused).toHaveLength(1);
+  });
+
+  test("the record adds nothing to what the hook refused, nor to a bundle a browser may have", async () => {
+    for (const [from, count] of [["../api/secret", 1], ["../lib/plain", 0]] as const) {
+      writeFileSync(join(app, "client", "direct.ts"), `import { value } from "${from}"; console.log(value);\n`);
+      const guard = serverCodeGuard([app]);
+      const result = await Bun.build({ entrypoints: [join(app, "client", "direct.ts")], plugins: [guard.plugin], metafile: true, throw: false });
+      guard.inspect(result.metafile!.inputs);
+      expect(guard.refused).toHaveLength(count);
+    }
+  });
+
+  test("an import a browser may have is let through", async () => {
+    expect(await build(importing(join(app, "lib", "plain.ts")), file)).toEqual({ success: true, refused: [] });
   });
 });
 

@@ -50,6 +50,9 @@ func TestAFileOfPublicBeatsACatchAll(t *testing.T) {
 		os.MkdirAll(filepath.Join(root, "docs"), 0o755)
 		os.WriteFile(filepath.Join(root, ".well-known", "apple-app-site-association"), []byte(`{"applinks":{}}`), 0o644)
 		os.WriteFile(filepath.Join(root, "docs", "LICENSE"), []byte("the license"), 0o644)
+		// the index of a folder is not the folder's address: borgo export says so too
+		os.MkdirAll(filepath.Join(root, "docs", "guide"), 0o755)
+		os.WriteFile(filepath.Join(root, "docs", "guide", "index.html"), []byte("an index"), 0o644)
 		os.WriteFile(filepath.Join(root, "news"), []byte("SHADOW FILE"), 0o644)
 		renderer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == routesPath {

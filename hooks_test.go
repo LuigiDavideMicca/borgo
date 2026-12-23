@@ -308,3 +308,25 @@ func TestTheLoginLimitCountsAnIPv6LineAsOne(t *testing.T) {
 		t.Fatalf("the next /64 was held for its neighbour: %d", got)
 	}
 }
+
+// an identity WithSession gave one request - a token's - is never written
+// into the cookie of the browser that sent it, whose own session it is not
+func TestRenewSessionNeverWritesWhatWithSessionGave(t *testing.T) {
+	t.Setenv("SESSION_SECRET", "test-secret-long-enough-to-be-a-key")
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.AddCookie(setAndExtract(t, testSession{User: "ada"}, time.Hour))
+	w := httptest.NewRecorder()
+	if RenewSession[testSession](w, WithSession(r, testSession{User: "bot"}), 0, 8*time.Hour) {
+		t.Error("renewed a session the request did not come with")
+	}
+	for _, c := range w.Result().Cookies() {
+		next := httptest.NewRequest(http.MethodGet, "/", nil)
+		next.AddCookie(c)
+		s, _ := GetSession[testSession](next)
+		t.Errorf("ada's browser was given a cookie of %q", s.User)
+	}
+	// the same browser without the token is renewed as ever
+	if !RenewSession[testSession](httptest.NewRecorder(), r, 0, 8*time.Hour) {
+		t.Error("the browser's own session was not renewed")
+	}
+}

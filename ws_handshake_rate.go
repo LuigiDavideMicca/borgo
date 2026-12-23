@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"time"
@@ -88,8 +89,15 @@ func (h *wsHandshakeRate) take(r *http.Request) time.Duration {
 	}
 	if h.session.most > 0 {
 		if data, ok := sessionData(r); ok {
-			// by the session's bytes, hashed: the principal and when it was
-			// written, which no other session shares, and nothing of it kept
+			// by the session's bytes, hashed: the principal and, for a
+			// cookie, the millisecond it was written, which tells one
+			// person's devices apart, and the visitors of an app whose
+			// session names nobody. Nothing of it is kept
+			if _, as := sessionAs(r); !as {
+				if envelope, ok := verifiedEnvelope(r); ok {
+					data = strconv.AppendInt(slices.Clone(data), envelope.Iat, 10)
+				}
+			}
 			sum := sha256.Sum256(data)
 			if wait := h.session.take(hex.EncodeToString(sum[:16])); wait > 0 {
 				h.client.forgive(ByClient(r))

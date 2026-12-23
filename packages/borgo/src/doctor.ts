@@ -228,7 +228,7 @@ export function versionAtLeast(version: string, min: string): boolean {
 
 // the floors are the versions the ci floor column runs, not a hope: engines.bun
 // and the go directive of every module say the same numbers
-const MIN_BUN = "1.4.5";
+const MIN_BUN = "1.5.0";
 const MIN_GO = "1.27.5";
 // the peer range of react and react-dom in borgo-framework's package.json
 const MIN_REACT = "19.3.0";
@@ -253,7 +253,7 @@ const packageJson = (d: DoctorEnv): Record<string, unknown> | null => {
 
 // the comparators that put a floor under a range; a ceiling or a form with no
 // single floor is refused by name rather than read for the first number in it
-export const SUPPORTED_RANGES = ">=1.4.5, >1.4.5, ^1.4.5, ~1.4.5 or 1.4.5, optionally followed by an upper bound";
+export const SUPPORTED_RANGES = ">=1.5.0, >1.5.0, ^1.5.0, ~1.5.0 or 1.5.0, optionally followed by an upper bound";
 
 // the lowest version a range admits, or null when it declares no floor we read:
 // a ceiling like "<1.5.0" must not become a requirement nobody wrote. hyphen
@@ -829,7 +829,8 @@ export function checkImageEncoder(d: DoctorEnv): Check | null {
     return {
       name,
       ok: false,
-      detail: `images/ holds ${images} image${images === 1 ? "" : "s"} and sharp is not installed: the build makes no sizes, and a page that imports one fails it`,
+      info: true,
+      detail: `images/ holds ${images} image${images === 1 ? "" : "s"} and sharp is not installed: bun makes their sizes, with no avif and a larger jpeg and png`,
       fix: "bun add -d sharp",
     };
   }

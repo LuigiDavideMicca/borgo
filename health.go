@@ -24,23 +24,27 @@ type renderProbe struct {
 	now      func() time.Time
 }
 
-func newRenderProbe(renderer *url.URL, key string, transport http.RoundTripper) *renderProbe {
+// others are the render service's other processes: it is reachable when every
+// one of them is, or a page would depend on which was asked
+func newRenderProbe(renderer *url.URL, key string, transport http.RoundTripper, others ...*url.URL) *renderProbe {
 	client := &http.Client{Transport: transport, Timeout: 1500 * time.Millisecond}
 	return &renderProbe{
 		now: time.Now,
 		probe: func() string {
-			req, err := http.NewRequest(http.MethodGet, renderer.String()+"/healthz", nil)
-			if err != nil {
-				return "down"
-			}
-			req.Header.Set(internalKeyHeader, key)
-			res, err := client.Do(req)
-			if err != nil {
-				return "down"
-			}
-			res.Body.Close()
-			if res.StatusCode != http.StatusOK {
-				return "down"
+			for _, u := range append([]*url.URL{renderer}, others...) {
+				req, err := http.NewRequest(http.MethodGet, u.String()+"/healthz", nil)
+				if err != nil {
+					return "down"
+				}
+				req.Header.Set(internalKeyHeader, key)
+				res, err := client.Do(req)
+				if err != nil {
+					return "down"
+				}
+				res.Body.Close()
+				if res.StatusCode != http.StatusOK {
+					return "down"
+				}
 			}
 			return "reachable"
 		},

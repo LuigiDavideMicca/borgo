@@ -55,7 +55,7 @@ test.afterAll(async () => {
     else server.kill("SIGINT");
   }
   rmSync(cacheDir, { recursive: true, force: true });
-  rmSync(join(appDir, "e2e-cdn.db"), { force: true });
+  rmSync(join(appDir, "e2e-cdn.db"), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
 // what the browser refused: a csp violation, a request that failed, an error

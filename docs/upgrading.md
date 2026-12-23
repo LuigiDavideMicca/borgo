@@ -16,6 +16,105 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 `bun run build` regenerates `.borgo/api-types.d.ts`; commit it. A type error after an upgrade is usually the upgrade telling you something, and the sections below say what.
 
+## 1.7
+
+New, and off unless asked for: [several render processes](deploy.md#more-than-one-core-for-the-pages) behind one front, and the configs of [Fly and Cloud Run](deploy.md#switched-off-when-idle-fly-cloud-run) from `borgo deploy init`.
+
+### The floor moves to Bun 1.5.0
+
+`borgo-framework` and `create-borgo` declare `engines.bun` `>=1.5.0`, and the CI runs exactly that version. Go and React stay where they were.
+
+An app that runs 1.6 on Bun 1.5 has one reason to upgrade soon. The build refuses an entry of `client/` that reaches `api/`, a page or `middleware.ts`; on Bun 1.5 it no longer saw what a plugin's *virtual* module imports, so a compiled `.vue` or `.svelte` file that imported server code could put it in the browser's bundle without a word. Plugins that load the file under its own path were not affected, nor was any app on Bun 1.4.
+
+What Bun 1.5 changes for an app's own code, beside borgo's:
+
+- **A top-level `await` that nothing can settle ends the program** with exit code 13, where it used to wait. An `env.ts` or an `i18n.ts` that does this is named in the error at once.
+- **In a `Bun.build` of your own**, the default is a production build, and `onResolve` with `namespace: "file"` no longer sees the imports of virtual modules.
+- **In `bun test`**, `.resolves` and `.rejects` need an `await`.
+
+[Bun's own list](https://bun.com/blog/bun-v1.5#upgrading-to-1-5) has the rest.
+
+What to do: `bun upgrade`, or in an image `oven/bun:1.5` and `oven/bun:1.5-slim` in place of the `1.4` tags of your `Dockerfile`: a file scaffolded earlier names them, and `borgo` does not rewrite it. `bunx borgo doctor` says which bun runs the app.
+
+### An alias of a plugin that leads to server code
+
+In `client.config.ts`, a plugin whose `onResolve` answers a name of its own - `@server/x`, say - with a file of `api/`, of `pages/` or with `middleware.ts` got it into the bundle of `client/`, on any Bun. The build now reads the bundler's record of what it took in and refuses it, with the import that led there. An app this stops was sending that file to every browser: if it held a secret, change the secret.
+
+### What a page keeps for the server
+
+Three ways a page's server code could reach the browser are closed, all of them older than this release:
+
+- **`env.ts` shipped whole** - names and defaults of the server's variables, never the values set in the environment - when the build ran in a directory spelled differently from its real path: `c:\app` for `C:\app`, or a link. If a default in your `env.ts` is a secret, change it.
+- **A page with `node_modules` in its path**, or in the path of the app itself, kept its loader and what it imports.
+- **`export const { loader, action } = make()`** was left in the bundle, and the build now refuses it: write each export on its own. A call at the top of a page that only its loader reads still goes to the browser, as it must, and the build now says so.
+
+### Names that are part text and part param
+
+A page called `[id].json.tsx` or `u-[id].tsx` was routed as something else, and the build now says it. In `redirects.ts`, `from: "/img/[name].png"` redirected every address under `/img/` and is refused.
+
+### .env.production
+
+`borgo build`, `start`, `export` and `mirror`, run with no `NODE_ENV`, took their values from `.env.development`, or from `.env` over `.env.production`: Bun reads the files before borgo starts, and takes no `NODE_ENV` for development. They now read what production reads. Check that `.env.production` has all it needs, if the app has one of the two files; a value the shell sets still wins. With `NODE_ENV=production` in the shell, as in the Dockerfile borgo writes, nothing changes.
+
+### borgo export
+
+A `public/admin/index.html` no longer takes the place of the page `/admin`, nor `public/index.html` that of the home page: the server answers both with the page, and the export now does too, and names the file it leaves out.
+
+With `trailingSlash = "always"` the exported sitemap listed the home page alone, and now lists every page exported. On Windows and macOS an export of two addresses that differ only by case, `/tags/About` and `/tags/about`, is refused: one file held both.
+
+### revalidate() and forms
+
+- **`revalidate()` with no server to answer leaves the page on screen.** It handed the address to the browser, which showed its own error page, or loaded the page again on a `502`: either way what was typed in a form was lost. The same goes for `503` and `504`. A `500` still loads the page whole.
+- **A form sent from a tab opened before a deploy** no longer hands the new build's data to the old build's page. The page is loaded again; when the action answered with something, such as a form's errors, the answer is shown on the page as it was.
+
+### Cached pages, and the limit of renders
+
+- **A page that answers `5xx` keeps its last good copy**, and is asked again after 5 seconds. The copy was dropped, and the page left uncached for its whole window; one with `revalidate = "manual"` until somebody invalidated it.
+- **A page rendering while it is invalidated is not shared with a CDN or a mirror.** Its purge had left already, so they could keep the page from before it for the whole window.
+- **Links to a page with `cacheQuery`** are client navigations like the others: its props came back as a document, and every link to it loaded the page whole.
+- **A form up to 64 KiB is received before its render starts**, and one that stalls is answered `408`. The larger bodies one client is still sending hold at most a quarter of `BORGO_MAX_RENDERS`; the next waits a second, then gets `429`. Behind a proxy that `BORGO_TRUSTED_PROXIES` does not name all visitors share that quarter: name the proxy.
+- **A request to upgrade counts towards `BORGO_MAX_RENDERS`** until it is answered. `/ws` is not one of these.
+- **Purges and spans of the last requests are sent** while the process stops. A CDN that does not answer can hold the exit until `BORGO_SHUTDOWN_TIMEOUT`, and the last batch of spans has 5 seconds after the last request: leave room for both in the supervisor's own timeout.
+
+### Sessions, sign-in and websockets
+
+- **`RenewSession` writes nothing on a request `WithSession` answered for.** A request with a token, from a browser with an old cookie, had the token's identity written into that browser's cookie.
+- **`BORGO_WS_HANDSHAKES_PER_SESSION` counts each session**, as documented, and not all of a principal's together: one person's devices no longer use up each other's allowance.
+- **oidc**: a redirect of the provider from https to http is refused, unless `Provider.HTTP` has a `CheckRedirect` of its own.
+- **saml**: the 90 seconds allowed for clocks that differ hold at the end of an answer too, and not only at its start.
+
+### cron and jobs
+
+- **A database away as a time comes no longer loses that time**: the claim is asked again for up to a minute, or until the next time. One given up is counted in `borgo_cron_skipped_total{reason="missed"}`, by each instance that gave it up.
+- **A clock set back no longer stops a job for as long as it was wrong.** Up to a minute nothing changes. Past it the schedule goes on from the new time, and times that ran on the wrong clock run again as they come: a job that must not repeat a run keys it on `cron.Scheduled`. In the `Store`, a time more than ten minutes ahead of the database's clock is taken for a wrong clock's, so keep the instances' clocks closer than that.
+- **Under `Queue`, a time that waits for another instance's run** is left to the others when its instance stops.
+- **A panic in a `Queue`'s `Open`** is that job's failed attempt, and no longer the end of the process.
+
+### Pictures
+
+A GIF whose first frame covers a part of the canvas was stretched over all of it. The sizes `/_image` already made stay as they are until its cache is emptied or the file changes.
+
+### llms.ts
+
+`details` with a heading written as a line of text over `===` or `---` is refused, as one with `#` was. A blank line before the `---` makes it a rule.
+
+### Types of values that write themselves
+
+borgogen knows `MarshalJSONTo`, `UnmarshalJSONFrom` and `AppendText`, which `encoding/json` calls since Go 1.27. A type with one of the first two is now `unknown` in TypeScript, and one with the last is `string`: a type error after `borgo build` shows where the old type was not what is sent.
+
+### What .borgo/api-routes.json says of a route
+
+- **`session` is what a request without one meets.** A route that calls a function of yours which only looks the user up, `currentUser(r) (User, bool)`, and answers a guest too was written `required`, and is now `optional`; registered with `borgo.HandleCrossSite` it stopped the build, and no longer does. One that refuses in the `else` of `if ok`, behind another condition - `id == "" || !ok` - or by calling `borgo.Authed(h)(w, r)` was written `optional` or `none`, and is now `required`.
+- **`status` and `response`** no longer count a branch the constants handed to a helper rule out, nor a deferred write as if it came first. A route whose success is in a shape borgogen does not read is `unknown`, where it was typed as the body of its own refusal: a type error after `borgo build` shows where the old type was used.
+
+What to check: an app that builds its OpenAPI document or its own access rules from the file, by comparing it before and after.
+
+### Images without sharp
+
+An app with an `images/` folder and no `sharp` had a warning and no sizes. The build now makes them [with Bun](images.md#the-encoder), in WebP and the image's own kind, and an import of one works. An app that has sharp builds what it built before.
+
+What to check, only in an app without sharp: `ls images/`. If the folder is not for the site, move it: its images are now written under `/assets/`, at names that carry a hash of their content.
+
 ## 1.6
 
 No signature changed and nothing is deprecated: an app on 1.5 upgrades without touching its code. What an app or a deployment can notice is below.

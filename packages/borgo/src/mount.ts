@@ -243,6 +243,8 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
   let currentRoute: ClientRoute | null = null;
   // the module of the page on screen, for what it says of view transitions
   let currentModule: ClientPageModule | null = null;
+  // and the props it was last shown with
+  let currentProps: Record<string, unknown> | null = window.__PROPS__ ?? null;
   // what root shows, without the hash: popstate tells a route change from a fragment move by it
   let renderedUrl = location.pathname + location.search;
 
@@ -581,6 +583,12 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
   // away the page a link was opening and the answer of a form. It waits for
   // them, then reads again whatever page they left on screen
   let going: Promise<unknown> | null = null;
+  // the address `going` asks for, which a hover has no need to fetch again
+  let opening: string | null = null;
+  // Back and forward change the address at once, and the page only when it
+  // comes: the address of the page still on screen meanwhile, null when the
+  // two agree
+  let under: string | null = null;
   const sent = new Set<Promise<unknown>>();
   let waiting: Promise<void> | null = null;
 
@@ -589,15 +597,34 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     const mine: Promise<unknown> = work
       .catch(() => {})
       .then(() => {
-        if (going === mine) going = null;
+        if (going === mine) going = opening = null;
       });
     going = mine;
     return work;
   }
 
+  // Something was sent or followed from the page on screen while a step back
+  // or forward was loading: the visitor is staying. The step is given up and
+  // the page has its address back, or a form's "?/delete" and a link's
+  // "?page=2" would be read against the address of the other page
+  function stay() {
+    if (under === null) return;
+    const address = under;
+    under = null;
+    newest();
+    entryKey = newKey();
+    entryAt++;
+    history.pushState({ __borgo: entryKey, __borgo_at: entryAt }, "", address);
+  }
+
   function refresh(): Promise<void> {
     const first = going ?? sent.values().next().value;
-    if (!first) return navigate(new URL(location.href), false, true, 0, undefined, false, answered);
+    if (!first) {
+      // read again means read now: what was fetched ahead, of this page or of
+      // another, was read before whatever revalidate() was called for
+      clearProps();
+      return navigate(new URL(location.href), false, true, 0, undefined, false, answered, true);
+    }
     return (waiting ??= first.then(() => {
       waiting = null;
       return refresh();
@@ -616,8 +643,10 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
   // only when its page renders
   // back: a step back through history, for the view transition's direction
   // said: the action's answer that stays with the page, when it is the same page read again
-  async function navigate(to: URL, push: boolean | "replace", keepScroll = false, hops = 0, arriving?: string, back = false, said?: unknown) {
+  // quiet: revalidate(), which nobody clicked: a server that cannot be reached leaves the page as it is
+  async function navigate(to: URL, push: boolean | "replace", keepScroll = false, hops = 0, arriving?: string, back = false, said?: unknown, quiet = false) {
     const seq = newest();
+    let unreached = false;
     // where the client cannot take the navigation, the browser does, and a
     // replace stays a replace: assign would leave the page being replaced one
     // step back, for a destination that only happens not to hydrate
@@ -660,11 +689,22 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       const cacheKey = to.pathname + to.search;
       const cached = propsCache.get(cacheKey);
       propsCache.delete(cacheKey);
+      opening = cacheKey;
       const fresh = cached && performance.now() - cached.time < propsTtl;
       if (cached && !fresh) drainProps(cached);
       const asked = fresh ? cached! : fetchProps(to);
       loading = asked.abort;
-      const propsPromise = asked.promise;
+      const propsPromise = asked.promise.then(
+        (res) => {
+          // a proxy whose server is restarting
+          unreached = res.status === 502 || res.status === 503 || res.status === 504;
+          return res;
+        },
+        (error) => {
+          unreached = true;
+          throw error;
+        },
+      );
       const [loaded, res] = await Promise.all([matched.route.load(), propsPromise]);
       if (seq !== navSeq) {
         // a later navigation owns the page: this answer is nobody's, and an
@@ -738,6 +778,12 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       head = headOf(module, props);
     } catch {
       if (seq !== navSeq) return;
+      if (quiet && unreached) {
+        // the browser would put its own error page here, and with this one
+        // goes what is being typed in it
+        console.warn("borgo: revalidate() did not reach the server, and the page stays as it was");
+        return;
+      }
       browserGoes(to.href);
       return;
     }
@@ -764,8 +810,10 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     const arrivedAt = renderedUrl;
     currentRoute = matched.route;
     currentModule = module;
+    currentProps = props;
     answered = said;
     renderedUrl = to.pathname + to.search;
+    under = null;
     shown++;
     const key = entryKey;
     show(
@@ -969,6 +1017,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       props?: Record<string, unknown>;
       actionData?: unknown;
       route?: string;
+      build?: string;
     };
     try {
       payload = await res.json();
@@ -994,7 +1043,17 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
 
     let module: ClientPageModule;
     let head: Head;
-    const props = { ...asProps(payload.props), actionData: payload.actionData };
+    let props: Record<string, unknown> = { ...asProps(payload.props), actionData: payload.actionData };
+    const samePage = page.pathname === location.pathname && page.search === location.search;
+    // A deploy happened under this tab, and the props are the new build's: not
+    // for the component here. The page is loaded whole - unless the action
+    // said something, which that would lose with what is typed in the form:
+    // it is shown over the props this page already has
+    if (typeof payload.build === "string" && ownBuild && payload.build !== ownBuild) {
+      if (!samePage) return location.assign(page.href);
+      if (payload.actionData == null || !currentProps || matched.route !== currentRoute || payload.route !== matched.route.file) return location.reload();
+      props = { ...currentProps, actionData: payload.actionData };
+    }
     try {
       // the page the action's answer is for, when a rewrite made it another one
       const rendered = named(payload.route);
@@ -1007,7 +1066,6 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       return location.reload();
     }
     if (seq !== navSeq) return;
-    const samePage = page.pathname === location.pathname && page.search === location.search;
     // the action ran: the page it answers with is loaded whole when client entries are involved
     if (!samePage && loadsEntries(matched.route, module)) {
       location.assign(page.href);
@@ -1023,9 +1081,11 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     }
     currentRoute = matched.route;
     currentModule = module;
+    currentProps = props;
     answered = payload.actionData;
     const arrivedAt = renderedUrl;
     renderedUrl = page.pathname + page.search;
+    under = null;
     // a page that had failed is tried again, or left for the one answered with
     shown++;
     show(
@@ -1051,6 +1111,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
         return;
       }
       if (event.defaultPrevented) return;
+      stay();
       if (inFlight.has(form)) {
         // double-click, enter mashed twice: the first submit wins
         event.preventDefault();
@@ -1147,7 +1208,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       const anchor = (event.target as Element).closest?.("a");
       const to = anchor && linkTarget(anchor);
       // the search too, or paginated links to the current page never get their props
-      if (!to || to.pathname + to.search === location.pathname + location.search) return;
+      if (!to || to.pathname + to.search === location.pathname + location.search || to.pathname + to.search === opening) return;
       if (delay) intentTimer = setTimeout(() => prefetch(to, true), delay);
       else prefetch(to, true);
     };
@@ -1162,8 +1223,9 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
 
       const anchor = (event.target as Element).closest("a");
-      const to = linkTarget(anchor);
-      if (!to) return;
+      if (!linkTarget(anchor)) return;
+      stay();
+      const to = linkTarget(anchor)!;
       const samePage = to.pathname === location.pathname && to.search === location.search;
       // a fragment of this page is the browser's to move to, the bare "#"
       // included: its resolved address has no hash to tell it by, so it read
@@ -1198,7 +1260,11 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       const back = typeof at === "number" && at < entryAt;
       if (typeof at === "number") entryAt = at;
       if (location.pathname + location.search === renderedUrl) {
-        // a fragment entry the browser pushed on its own: page and loader data unchanged
+        // a fragment entry the browser pushed on its own: page and loader data unchanged.
+        // Or a step back to the page on screen while another was on its way,
+        // which must not arrive under this address
+        if (stamped && going) newest();
+        under = null;
         entryKey = arriving;
         if (!stamped) history.replaceState({ ...history.state, __borgo: entryKey, __borgo_at: entryAt }, "");
         const target = fragmentTarget(location.hash);
@@ -1211,6 +1277,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       // the page on screen stays the current entry until the destination
       // renders: navigate takes the key then, and a navigation superseded
       // before it renders never takes it at all
+      under = renderedUrl;
       void go(new URL(location.href), false, false, 0, arriving, back);
     });
   }

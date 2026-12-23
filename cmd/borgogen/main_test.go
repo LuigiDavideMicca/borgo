@@ -29,6 +29,7 @@ import (
 	recursiveapi "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/recursive/api"
 	requestapi "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/request/api"
 	signupapi "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/signup/api"
+	streamedapi "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/streamed/api"
 	stringoptapi "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/stringopt/api"
 	textapi "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/textmarshal/api"
 	topicapi "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/topic/api"
@@ -1255,6 +1256,26 @@ func TestAddressableVariantsMatchEncodingJSON(t *testing.T) {
 		`"GET /api/outers": { response: Array<Outer$Addressable> | null };`,
 		`"GET /api/outermap": { response: Record<string, Outer> | null };`,
 	)
+}
+
+// MarshalJSONTo, AppendText and UnmarshalJSONFrom, called since Go 1.27, under
+// the same rules of addressability as the methods they stand beside.
+func TestStreamedConvertersMatchEncodingJSON(t *testing.T) {
+	marshals(t, streamedapi.Streamed{
+		Ptrs:    []streamedapi.PtrTo{{}},
+		PtrApps: []streamedapi.PtrAppend{{}},
+		Mixeds:  []streamedapi.Mixed{{}},
+		Keyed:   map[streamedapi.Append]int{{}: 5},
+	}, `{"to":"to","ptr":{"A":0},"ptrs":["to"],"app":"app","ptrapp":{"A":0},"ptrapps":["app"],"mixed":"txt","mixeds":[1],"keyed":{"app":5}}`)
+	var asked streamedapi.Asked
+	if err := json.Unmarshal([]byte(`{"f":"anything"}`), &asked); err != nil || asked.F.A != 7 {
+		t.Fatalf("UnmarshalJSONFrom was not called: %+v, %v", asked, err)
+	}
+	wants(t, generate(t, "streamed"),
+		"export interface Streamed {\n  to: unknown;\n  ptr: PtrTo;\n  ptrs: Array<unknown> | null;\n"+
+			"  app: string;\n  ptrapp: PtrAppend;\n  ptrapps: Array<string> | null;\n"+
+			"  mixed: string;\n  mixeds: Array<unknown> | null;\n  keyed: Record<string, number> | null;\n}",
+		"f?: unknown")
 }
 
 // encoding/json's resolveKeyName never consults MarshalJSON for a map key, only

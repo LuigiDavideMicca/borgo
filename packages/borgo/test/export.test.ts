@@ -29,7 +29,9 @@ import {
   planExport,
   removeScratchBin,
   requestResidue,
+  sameButCase,
   unsafeParamReason,
+  writeSiteFiles,
 } from "../src/export";
 import { inHiddenDirectory } from "../src/compress";
 import { defineI18n } from "../src/i18n";
@@ -975,4 +977,64 @@ describe("inOrder", () => {
     expect(got).toEqual([30, 1, "five", 1, 1, 1]);
     expect(most).toBe(3);
   });
+});
+
+// under trailingSlash "always" the sitemap spells /about/ and the export's own
+// list says /about: every page but the home was left out as having no page
+test.each(["never", "always"] as const)("the exported sitemap lists the exported pages, trailingSlash %s", async (trailingSlash) => {
+  const dir = mkdtempSync(join(tmpdir(), "borgo-export-sitemap-"));
+  try {
+    const routes = [route("/", {}), route("/about", {}), route("/away", {})];
+    const site = await writeSiteFiles(
+      dir,
+      { routes, sitemap: { origin: "https://a.example" }, trailingSlash } as never,
+      {} as never,
+      new Set(["/", "/about"]),
+      () => null,
+    );
+    const xml = readFileSync(join(dir, "sitemap.xml"), "utf8");
+    const slash = trailingSlash === "always" ? "/" : "";
+    expect([...xml.matchAll(/<loc>(.*?)<\/loc>/g)].map((m) => m[1]).sort()).toEqual(["https://a.example/", `https://a.example/about${slash}`]);
+    expect(site.skipped.map((s) => s.reason)).toEqual([`leaves out /away${slash}: this export has no page there`]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// under borgo start /admin is the page, whatever public/admin/index.html holds
+test.skipIf(!existsSync(join(import.meta.dir, "../../../examples/tasks/node_modules/react")))(
+  "a page is not replaced by an index.html of public/ at its address",
+  () => {
+    const dir = mkdtempSync(join(import.meta.dir, "../../../examples/tasks/borgo-export-index-"));
+    try {
+      const files: Record<string, string> = {
+        "index.html": '<!doctype html><html><head></head><body><div id="root"><!--app--></div></body></html>',
+        "pages/index.tsx": "export const hydrate = false;\nexport default () => <h1>the home page</h1>;\n",
+        "pages/admin.tsx": "export const hydrate = false;\nexport default () => <h1>the admin page</h1>;\n",
+        "public/index.html": "a file",
+        "public/admin/index.html": "a file",
+        "public/admin/index.html.gz": "a file",
+        "public/tool/index.html": "a tool of its own",
+      };
+      for (const [path, text] of Object.entries(files)) {
+        mkdirSync(join(dir, path, ".."), { recursive: true });
+        writeFileSync(join(dir, path), text);
+      }
+      const run = Bun.spawnSync([process.execPath, join(import.meta.dir, "../src/cli.ts"), "export"], { cwd: dir, env: { ...process.env, NO_COLOR: "1" }, stdout: "pipe", stderr: "pipe", timeout: 90_000 });
+      const said = run.stdout.toString() + run.stderr.toString();
+      expect([run.exitCode, said]).toEqual([0, expect.stringContaining("public/admin/index.html is left out")]);
+      expect(readFileSync(join(dir, "dist/site/index.html"), "utf8")).toContain("the home page");
+      expect(readFileSync(join(dir, "dist/site/admin/index.html"), "utf8")).toContain("the admin page");
+      expect(existsSync(join(dir, "dist/site/admin/index.html.gz"))).toBe(false);
+      expect(readFileSync(join(dir, "dist/site/tool/index.html"), "utf8")).toBe("a tool of its own");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+  120_000,
+);
+
+test("two paths one disk would hold as one file are found, and a path listed twice is not", () => {
+  expect(sameButCase(["/tags/About", "/tags/other", "/tags/about"])).toEqual(["/tags/About", "/tags/about"]);
+  expect(sameButCase(["/a", "/b", "/a"])).toBeNull();
 });

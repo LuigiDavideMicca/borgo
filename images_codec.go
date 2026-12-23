@@ -38,7 +38,7 @@ var (
 		"png":  {Config: png.DecodeConfig, Decode: png.Decode, Magic: func(h []byte) bool { return bytes.HasPrefix(h, []byte("\x89PNG\r\n\x1a\n")) }},
 		// the first frame: gif.Decode stops there, so a gif of a thousand
 		// frames costs one
-		"gif": {Config: gif.DecodeConfig, Decode: gif.Decode, Magic: func(h []byte) bool {
+		"gif": {Config: gif.DecodeConfig, Decode: decodeGIF, Magic: func(h []byte) bool {
 			return bytes.HasPrefix(h, []byte("GIF87a")) || bytes.HasPrefix(h, []byte("GIF89a"))
 		}},
 		"webp": {Config: webp.DecodeConfig, Decode: webp.Decode, Magic: func(h []byte) bool {
@@ -46,6 +46,25 @@ var (
 		}},
 	}
 )
+
+// decodeGIF is a gif's first frame in its place on the canvas. gif.Decode
+// answers the frame alone, which may cover a part of it, and a picture is
+// taken to be as large as its header says: the frame was stretched over it
+func decodeGIF(r io.Reader) (image.Image, error) {
+	b := bufio.NewReader(r)
+	head, err := b.Peek(10)
+	if err != nil {
+		return nil, err
+	}
+	canvas := image.Rect(0, 0, int(binary.LittleEndian.Uint16(head[6:])), int(binary.LittleEndian.Uint16(head[8:])))
+	frame, err := gif.Decode(b)
+	if err != nil || frame.Bounds() == canvas {
+		return frame, err
+	}
+	whole := image.NewRGBA(canvas)
+	draw.Draw(whole, frame.Bounds(), frame, frame.Bounds().Min, draw.Src)
+	return whole, nil
+}
 
 // RegisterImageEncoder makes format one /_image can write, beside the JPEG
 // and PNG it writes itself: "avif" or "webp". Package

@@ -80,7 +80,7 @@ export const Thumbnail = () => <Image src={harbour} alt="" width={320} />;
 
 - **Check it.** A `.jpg`, `.jpeg`, `.png`, `.webp` or `.avif` whose bytes are that kind, still - one frame - at most 100 million pixels and 50 MiB. The size is read from the file's header and refused there, before a pixel is decoded: a few hundred bytes of PNG can claim 20000 × 20000 pixels and ask for gigabytes when decoded. Each refusal stops the build and names the file.
 - **Turn it.** A photo from a phone or a camera is often stored sideways with an EXIF tag saying how to hold it. The build turns the pixels and drops the tag, so `width` and `height` are the picture as it is seen.
-- **Strip it.** No output keeps the original's metadata: no EXIF, so no GPS position, camera or date; no XMP; no colour profile - the pixels are converted to sRGB.
+- **Strip it.** No output keeps the original's metadata: no EXIF, so no GPS position, camera or date; no XMP; no colour profile - the pixels are converted to sRGB. (Made [without sharp](#the-encoder), a file keeps its colour profile, and its colours with it.)
 - **Make the sizes.** The ladder of widths is 64, 128, 256, 384, 640, 828, 1080, 1280, 1920 and 2560, the steps below the image's own width and then that width itself; an image wider than 2560 stops there. Each width is written in AVIF (quality 50), WebP (quality 75) and the fallback: a JPEG (quality 75, mozjpeg) for a JPEG, a PNG for a PNG, and for an AVIF or a WebP source a JPEG, or a PNG if it has transparency. Those are the defaults; [`images.ts`](#the-widths-and-the-qualities) changes them.
 - **Name them by their bytes.** `harbour-1080-5lpgbcvv.jpg`, in `public/assets`. A changed image is new addresses, so every file is served `public, max-age=31536000, immutable` with its type, like every other output of the build, as long as the bytes on disk are the ones it recorded.
 
@@ -126,13 +126,13 @@ images.ts: images.widths goes from 1280 to 960 - list the widths narrowest first
 images.ts: folders["Diagrams"] names no folder of images/ holding an image
 ```
 
-The settings are part of the key each image is cached under, with the image's bytes and sharp's version: changing a quality makes again the images it applies to on the next build, and only those. Each width is three files per image, and a smaller ladder is fewer files and a faster first build; a width between two steps is served the next one up, so a ladder with wide gaps sends a screen more pixels than it shows.
+The settings are part of the key each image is cached under, with the image's bytes and the encoder's version: changing a quality makes again the images it applies to on the next build, and only those. Each width is three files per image, and a smaller ladder is fewer files and a faster first build; a width between two steps is served the next one up, so a ladder with wide gaps sends a screen more pixels than it shows.
 
 The settings are the build's, for every image they reach. There is no setting per import and none per request: a page that needs one image at another quality puts it in a folder of its own.
 
 ## The encoder
 
-The sizes are made by [sharp](https://sharp.pixelplumbing.com), which wraps libvips, as a dev dependency of the app:
+The sizes are made by [sharp](https://sharp.pixelplumbing.com), which wraps libvips, as a dev dependency of the app. Every scaffold has it:
 
 ```sh
 bun add -d sharp
@@ -140,7 +140,9 @@ bun add -d sharp
 
 It is loaded by the build alone. The render service never needs it - it reads the record the build wrote - and the scaffolded Dockerfile installs the runtime image with `--production`, so a production container has no image codec in it at all. sharp ships prebuilt binaries for Linux (glibc and musl), macOS and Windows, x64 and arm64; nothing is compiled when it installs. Its licence is Apache-2.0, and the libvips binaries it downloads are LGPL-3.0, used as a separate library.
 
-An `images/` folder without sharp installed does not stop a build - an app may keep a folder by that name for something else - but the build warns, and importing one of its images fails, with the command above.
+**Without sharp** the sizes are made by Bun itself, new in 1.7, with nothing to install: the same widths, in WebP and the image's own kind. There is no AVIF, because Bun has an encoder for it on macOS and Windows alone and a build makes the same files everywhere. On the photograph of `examples/tasks`, 1200 pixels wide, Bun's WebP weighs what sharp's does (53 kB), its JPEG 91 kB against 54, and sharp's AVIF 20: a site that shows photographs is lighter with sharp. `effort` is a setting of sharp's; Bun has none. An `.avif` in `images/` needs sharp to be read.
+
+Without sharp, a file of `images/` that cannot be made into sizes does not stop the build - an app may keep a folder by that name for something else. The build says which and why, and importing that file fails.
 
 Why sharp: measured on the 3936 × 2216 JPEG, three widths in AVIF, WebP and JPEG took sharp 3.3 seconds and 87 MB of memory; the WebAssembly codecs (`@jsquash`) took 8.9 seconds and 546 MB for AVIF and WebP alone, without the JPEG, and read no EXIF orientation. Pure Go has a resizer but no AVIF encoder.
 
@@ -210,7 +212,7 @@ The build writes them to `.borgo/images.json`, which the front reads at boot, an
 
 `/_image?src=<src>&w=<width>&f=<format>` - `f` left out for the fallback, which is a JPEG, or a PNG for a picture with anything see-through in it. A file is shown under the name it has on disk and no other - `harbour.jpg` is a `404` for `Harbour.JPG`, on Windows and macOS too, where the disk would answer for both. Only that shape, spelled as `<Image>` spells it - the parameters in that order, `src` percent-encoded as `encodeURIComponent` does, the path `/_image` and no other that cleans to it: a width not in the list, a format not in the list, another parameter, one given twice, another order or another escaping, a `src` of no allowed shape, a path with an empty, hidden or climbing segment or a name Windows reads as another file, or an extension that is not `.jpg`, `.jpeg`, `.png`, `.gif`, `.webp` or `.avif`, is a `400` before any file is looked for; so a cache in front never keeps one picture under two addresses. A file that is not there, a link, a file of `public/` the front would not serve as itself, a key the store does not hold or `Allow` refuses, is a `404`; a store that does not answer is a `503` with `Retry-After: 2`, since 1.6. Only `GET` and `HEAD`.
 
-A picture is read whole, up to 50 MiB, and its size is read from its header before a pixel is decoded: more than `maxPixels`, or a side longer than 16384 pixels, is a `413` there - a few hundred bytes of PNG can say they are 60000 pixels square. Bytes that are none of the formats read - an SVG among them, never decoded - or that do not decode are a `415`; a decoder that panics on a hostile file is a refusal, not a dead process. A picture is never drawn wider than it is. A JPEG is turned as its EXIF orientation says, and the answer carries none of the original's metadata: it is drawn again from the pixels alone, so no place, camera or time leaves with it. A GIF is its first frame.
+A picture is read whole, up to 50 MiB, and its size is read from its header before a pixel is decoded: more than `maxPixels`, or a side longer than 16384 pixels, is a `413` there - a few hundred bytes of PNG can say they are 60000 pixels square. Bytes that are none of the formats read - an SVG among them, never decoded - or that do not decode are a `415`; a decoder that panics on a hostile file is a refusal, not a dead process. A picture is never drawn wider than it is. A JPEG is turned as its EXIF orientation says, and the answer carries none of the original's metadata: it is drawn again from the pixels alone, so no place, camera or time leaves with it. A GIF is its first frame, in its place on the canvas.
 
 Each size is made once: a second request for one being made waits for it, and the made files are kept in `.borgo/cache/served-images` (`BORGO_IMAGE_CACHE` names another directory), one folder per picture, the least recently used removed past `cacheSize`. A changed file of `public/` or `images/` is a new picture on the next request: its size and time are part of the key. At most half the machine's threads, up to four, make pictures at once; past 64 waiting, a request is answered `503` with `Retry-After: 2` rather than held.
 

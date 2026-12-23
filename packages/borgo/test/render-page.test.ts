@@ -155,7 +155,7 @@ describe("renderPage: document assembly", () => {
         return chunks("never");
       },
     });
-    expect(render(o)).rejects.toThrow();
+    await expect(render(o)).rejects.toThrow();
     await Bun.sleep(1);
     expect(renderCalled).toBe(false);
   });
@@ -166,7 +166,7 @@ describe("renderPage: document assembly", () => {
         throw new Error("react gave up");
       },
     });
-    expect(render(o)).rejects.toThrow("react gave up");
+    await expect(render(o)).rejects.toThrow("react gave up");
   });
 });
 

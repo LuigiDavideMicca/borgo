@@ -98,6 +98,14 @@ func renderURL() (*url.URL, error) {
 	if v == "" {
 		return nil, nil
 	}
+	all, err := renderURLs(v)
+	if err != nil {
+		return nil, err
+	}
+	return all[0], nil
+}
+
+func oneRenderURL(v string) (*url.URL, error) {
 	u, err := url.Parse(v)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, fmt.Errorf("borgo: BORGO_RENDER_URL: invalid url %q (want http://host:port)", v)
@@ -144,7 +152,7 @@ func envMaxBody() (int64, error) {
 // trustedProxies reads BORGO_TRUSTED_PROXIES: the peers whose X-Forwarded-*
 // headers are believed. A comma-separated list of addresses or cidrs;
 // "none" trusts nobody; "private" is loopback and the private ranges, the
-// default of every release before 1.5.0; unset is loopback alone - a
+// default of every release before 1.5.0, alone or beside addresses; unset is loopback alone - a
 // reverse proxy on the same machine, the one topology in which nobody else
 // can be the peer.
 //
@@ -169,11 +177,17 @@ func trustedProxies() ([]*net.IPNet, error) {
 	if strings.EqualFold(v, "none") {
 		return nil, nil
 	}
-	if strings.EqualFold(v, "private") {
-		v = privateProxies
+	var parts []string
+	for _, part := range strings.Split(v, ",") {
+		// beside addresses too: a platform's proxy sits on a private network
+		// and may write a public address of the app's own in the header
+		if strings.EqualFold(strings.TrimSpace(part), "private") {
+			part = privateProxies
+		}
+		parts = append(parts, strings.Split(part, ",")...)
 	}
 	var nets []*net.IPNet
-	for _, part := range strings.Split(v, ",") {
+	for _, part := range parts {
 		s := strings.TrimSpace(part)
 		if s == "" {
 			continue
@@ -293,6 +307,8 @@ type frontOptions struct {
 	maxRenders int
 	// how long a request waits for a place among them; 0 is renderQueueWait
 	renderWait time.Duration
+	// the other processes of the render service, past the first: render_pool.go
+	renderOthers []*url.URL
 	// BORGO_RENDER_DOWN_EXIT: the process exits when the render service has
 	// not answered its probe for this long; 0 never
 	renderDownExit time.Duration
@@ -344,6 +360,8 @@ type front struct {
 	maxURL int
 	// the bound on what the render service is asked at once; nil for none
 	gate *renderGate
+	// the places one client's unfinished bodies may hold: limits.go
+	sending *clientCap
 	// redirects.ts's hosts and trailing slash, as the build wrote them
 	site bootSite
 	api  http.Handler
@@ -758,22 +776,38 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 	if language := Language(r); language != "" {
 		sayLanguage(w.Header(), language, languageVariesOnCookie(r))
 	}
-	// a place among the renders in flight, or the word to come back: an
-	// upgrade is not a render, and holds no place for as long as it is open
-	if r.Header.Get("Upgrade") == "" {
-		if !f.gate.enter(r.Context().Done()) {
-			if r.Context().Err() != nil {
-				w.WriteHeader(statusClientClosed)
-				return
-			}
-			rendersBusy(w)
+	// the body before the place: a place is for rendering, not for waiting on
+	// a client that is still sending
+	bodyDone, ok := f.receiveBody(w, r)
+	if !ok {
+		return
+	}
+	defer bodyDone()
+	// a place among the renders in flight, or the word to come back. A
+	// request to upgrade takes one like any other: what it asks for is known
+	// by its answer and not by its headers, which anybody can write - a plain
+	// GET with an Upgrade was a render outside the limit. An open websocket
+	// is not a render, so the place goes back with the 101 (ModifyResponse)
+	if !f.gate.enter(r.Context().Done()) {
+		if r.Context().Err() != nil {
+			w.WriteHeader(statusClientClosed)
 			return
 		}
-		defer f.gate.leave()
+		rendersBusy(w)
+		return
+	}
+	leave := sync.OnceFunc(f.gate.leave)
+	defer leave()
+	if r.Header.Get("Upgrade") != "" {
+		r = r.WithContext(context.WithValue(r.Context(), renderPlaceKey{}, leave))
 	}
 	f.proxy.ServeHTTP(w, r)
 	traceOf(r).hopDone()
 }
+
+// renderPlaceKey carries the way to give back the place of a request that
+// asked to upgrade
+type renderPlaceKey struct{}
 
 // newFrontHandler builds the public handler. api is the mounted route mux,
 // already wrapped by Middleware; renderer is where everything else goes.
@@ -802,10 +836,12 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 	// the render service compresses nothing the browser did not ask for, and
 	// nothing here must decompress what it did
 	transport.DisableCompression = true
+	// one address for whoever asks, every process of the render service behind it
+	renders := newRenderPool(transport, renderer, opts.renderOthers)
 
 	// the cache has its own conversations with the render service, on the
 	// same transport: the policy table once per boot, shared renders on demand
-	rc := newRenderClient(renderer, key, transport, func(in *http.Request, out http.Header) {
+	rc := newRenderClient(renderer, key, renders, func(in *http.Request, out http.Header) {
 		forwardFacts(in, out, opts.trusted)
 	}, timeout)
 	// the policy table also names pages for the counters, cache or no cache
@@ -817,7 +853,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 	if opts.isr != nil {
 		opts.isr.render = rc.shared
 	}
-	probe := newRenderProbe(renderer, key, transport)
+	probe := newRenderProbe(renderer, key, transport, opts.renderOthers...)
 	if opts.renderDownExit > 0 && !opts.dev {
 		every := opts.renderDownExit / 6
 		if every > 5*time.Second {
@@ -931,6 +967,11 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			// - by authorship, on the whole port, with no exceptions left
 			if res.StatusCode == http.StatusSwitchingProtocols {
 				opts.security.apply(res.Header)
+				if res.Request != nil {
+					if leave, ok := res.Request.Context().Value(renderPlaceKey{}).(func()); ok {
+						leave()
+					}
+				}
 			}
 			if self != nil && res.StatusCode >= 300 && res.StatusCode < 400 {
 				self.slashLocation(res.Header)
@@ -965,7 +1006,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			return nil
 		},
 		// a head the render service would not read is refused here: render_head.go
-		Transport: headLimited{transport},
+		Transport: headLimited{renders},
 		// the buffer a response body is copied through: without a pool
 		// ReverseProxy makes one of 32 KiB for every proxied response
 		BufferPool: proxyCopyBuffers,
@@ -978,7 +1019,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 		ErrorHandler:  renderDown.unavailable,
 	}
 	rc.gate = gate
-	f := &front{maxURL: opts.maxURL, gate: gate, api: api, ws: opts.ws, devCh: opts.devCh, assets: opts.assets, isr: opts.isr, policies: policies, proxy: proxy, health: health, ready: readyz(probe.reachability), metrics: metricsEndpoint, dev: opts.dev, csrf: opts.csrf, trusted: opts.trusted, app: opts.app, cdn: opts.cdn, assetOrigin: opts.assetOrigin, ownCSP: opts.ownCSP, site: opts.site, images: opts.images}
+	f := &front{maxURL: opts.maxURL, gate: gate, sending: sendingCap(gate), api: api, ws: opts.ws, devCh: opts.devCh, assets: opts.assets, isr: opts.isr, policies: policies, proxy: proxy, health: health, ready: readyz(probe.reachability), metrics: metricsEndpoint, dev: opts.dev, csrf: opts.csrf, trusted: opts.trusted, app: opts.app, cdn: opts.cdn, assetOrigin: opts.assetOrigin, ownCSP: opts.ownCSP, site: opts.site, images: opts.images}
 	if opts.vitals != nil {
 		// a report is filed under the pattern of the page its path is, the
 		// label the counters of requests use, so the two series join on it:

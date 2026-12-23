@@ -890,3 +890,30 @@ func TestTheAPISeesThePageRequestsClientThroughTheRenderService(t *testing.T) {
 		}
 	}
 }
+
+// what the comment of `borgo deploy init fly` says to write: the platform's
+// proxy is on a private network, and names an address of the app's own last
+func TestPrivateBesideAnAddress(t *testing.T) {
+	t.Setenv("BORGO_TRUSTED_PROXIES", "Private, 66.241.0.1,2a09:8280:1::1")
+	nets, err := trustedProxies()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for ip, want := range map[string]bool{
+		"172.19.0.2": true, "fdaa::3": true, "127.0.0.1": true,
+		"66.241.0.1": true, "2a09:8280:1::1": true,
+		"66.241.0.2": false, "203.0.113.7": false,
+	} {
+		got := false
+		for _, n := range nets {
+			got = got || n.Contains(net.ParseIP(ip))
+		}
+		if got != want {
+			t.Errorf("%s trusted = %v, want %v", ip, got, want)
+		}
+	}
+	t.Setenv("BORGO_TRUSTED_PROXIES", "none,66.241.0.1")
+	if _, err := trustedProxies(); err == nil {
+		t.Error("none beside an address was taken")
+	}
+}

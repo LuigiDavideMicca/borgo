@@ -155,7 +155,7 @@ test.afterAll(async () => {
   if (middlewareWas !== null) writeFileSync(middlewareFile, middlewareWas);
   for (const f of [staticPage, dataPage]) rmSync(f, { force: true });
   rmSync(dynDir, { recursive: true, force: true });
-  rmSync(join(appDir, "e2e-export.db"), { force: true });
+  rmSync(join(appDir, "e2e-export.db"), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   // the generated route manifest still imports the pages just deleted, and it
   // is real input to the next build, not a scratch file. Left stale, the
   // example stops typechecking and `borgo start` dies on a module resolution

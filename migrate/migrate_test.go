@@ -118,6 +118,27 @@ func TestAFileThatOwnsATransactionIsRefused(t *testing.T) {
 	}
 }
 
+// [name] and `name` are sqlite's quotes. In postgres [ opens an array, whose
+// elements are quoted text of their own
+func TestAPostgresArrayIsNoQuotedName(t *testing.T) {
+	array := "insert into rules (chars) values (ARRAY['x]', 'a; commit; b']);\nselect '{1,2}'::int[], ARRAY['`', ';commit;'];"
+	if _, err := Names(files(map[string]string{"0001_a.sql": array}), Postgres); err != nil {
+		t.Errorf("a valid migration: %v", err)
+	}
+	if got := split(array, true); len(got) != 2 {
+		t.Errorf("two statements read as %d: %+v", len(got), got)
+	}
+	hidden := "select ARRAY[1, 2]; commit; select ARRAY[3];"
+	if _, err := Names(files(map[string]string{"0001_a.sql": hidden}), Postgres); !errors.Is(err, ErrTransaction) {
+		t.Errorf("a commit between two arrays: %v", err)
+	}
+	for _, name := range []string{"create table [a; commit; b] (id int);", "create table `a; commit; b` (id int);"} {
+		if _, err := Names(files(map[string]string{"0001_a.sql": name}), SQLite); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 func TestStatementsAreCutWhereTheyEnd(t *testing.T) {
 	body := "-- outside a transaction\r\n--\r\n-- why; and how\r\ndrop index concurrently if exists one;  \r\n" +
 		"create index concurrently one\n    on messages using gin (f(body))\n    where deleted_at is null;\n\n  -- a note; between two\nanalyze messages;\n"

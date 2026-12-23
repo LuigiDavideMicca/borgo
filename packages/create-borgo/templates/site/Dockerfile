@@ -4,7 +4,7 @@
 # binary in dist/. The font, the images and the stylesheet are made here,
 # by `bun run build`, into public/assets.
 FROM golang:1.27 AS build
-COPY --from=oven/bun:1.4 /usr/local/bin/bun /usr/local/bin/bun
+COPY --from=oven/bun:1.5 /usr/local/bin/bun /usr/local/bin/bun
 WORKDIR /app
 
 # the versions the lockfile names, and no others: commit bun.lock, which
@@ -44,7 +44,7 @@ RUN mkdir /out \
         | grep -qvF "node_modules/$p/" || rm -rf "node_modules/$p"; \
     done
 
-FROM oven/bun:1.4-slim
+FROM oven/bun:1.5-slim
 WORKDIR /app
 ENV NODE_ENV=production
 # bun's outbound fetch pool defaults to 256 requests, and the render

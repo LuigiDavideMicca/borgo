@@ -41,6 +41,7 @@ import { imageImportPlugin, planImages, readBuiltImages, writeImages, type Built
 import { checkImagesConfig, resolveRuntimeImages, type ImagesConfig } from "./images-config";
 import { buildContent, contentImages, readContentFolders } from "./content-run";
 import { localizeRoutes, patternToKey, type LocalizedRoute } from "./localized";
+import { field } from "./forms";
 import { compareRoutes, filePathToPattern, patternRefusal } from "./router";
 import { exitOnSignals, type AssetNames } from "./util";
 import {
@@ -53,6 +54,7 @@ import {
   readClientConfig,
   type SharedBuild,
   evaluatesCode,
+  sameFile,
   moveClientMaps,
   readClientEntryIndex,
   type ClientBuild,
@@ -2189,6 +2191,9 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     ],
     outdir: outDir,
     splitting: true,
+    // said, not left to NODE_ENV: bun 1.5 builds for production unless told,
+    // and refuses reactFastRefresh in a build that is not development's
+    development: dev,
     minify: !dev,
     // the chunk graph, for the modulepreload links of a document
     metafile: !dev,
@@ -2197,10 +2202,8 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     define,
     plugins: [...(shared ? [shared.plugin] : []), ...forIslands, appTranspile(define, dev, envSwap), imageImportPlugin(imagePlan?.images ?? null)],
     // bun's own fast-refresh transform, in place of the babel plugin this
-    // codebase carried for it. the option is real but absent from bun's
-    // types, so it rides through a cast and a test pins its existence -
-    // renamed upstream, that test goes red by name instead of hmr dying mute
-    ...(dev ? ({ reactFastRefresh: true } as {}) : {}),
+    // codebase carried for it. A test pins what it emits
+    reactFastRefresh: dev,
     // production source maps, on request: written, and then taken out of
     // what is served (below). "external" writes the map and no comment
     // pointing at it, so nothing in a served file names one
@@ -2733,6 +2736,65 @@ function appRoots(): string[] {
   }
 }
 
+const SERVER_EXPORTS = ["loader", "action", "actions", "prerender", "prerenderPaths", "card", "csp"];
+const PURE = "/* @__PURE__ */ ";
+const FIELD_KINDS = Object.keys(field).join("|");
+const exportScanner = new Bun.Transpiler({ loader: "js" });
+
+// What the transpiler could not take out of a page. refused: a server export
+// still there, which `export const { loader } = make()` leaves whole. left: a
+// top-level `const x = call()` that nothing reads once the loader is gone. The
+// call may do something, so it is rightly kept, and with it what it imports
+export function serverLeftovers(source: string, js: string): { refused: string[]; left: string[] } {
+  const refused = exportScanner.scan(js).exports.filter((name) => SERVER_EXPORTS.includes(name));
+  const left: string[] = [];
+  const mask = codeMask(js);
+  let before: string | null = null;
+  const uses = (text: string, name: string) => text.match(new RegExp(`(?<![\\w$.])${name.replaceAll("$", "\\$")}(?![\\w$])`, "g"))?.length ?? 0;
+  for (const m of mask.matchAll(/^(?:const|let|var) ([A-Za-z_$][\w$]*) = [^\n]*\(/gm)) {
+    // the mask blanks comments: asked of the code, a call pureForms marked is not left
+    if (js.startsWith(PURE, m.index + m[0].indexOf(" = ") + 3)) continue;
+    if (uses(mask, m[1]!) !== 1) continue;
+    before ??= codeMask(source);
+    // read somewhere in the source: by what was taken out
+    if (uses(before, m[1]!) > 1) left.push(m[1]!);
+  }
+  return { refused, left };
+}
+
+// A form's schema at the top of a page is usually read by its action alone, and
+// making one does nothing else: marked so, the bundler drops it with the parser
+// it imports. Only inside `const x = defineForm(...)` at the top level, where
+// `field` cannot be a variable of the page's own
+export function pureForms(js: string): string {
+  const names = new Map<string, string>();
+  for (const [, list] of js.matchAll(/^import \{([^}]*)\} from "borgo-framework";/gm)) {
+    for (const item of list!.split(",")) {
+      const [name, local = name] = item.trim().split(/\s+as\s+/);
+      if (name) names.set(name, local!);
+    }
+  }
+  const form = names.get("defineForm");
+  if (!form) return js;
+  const quoted = (name: string) => name.replaceAll("$", "\\$");
+  const mask = codeMask(js);
+  const at: number[] = [];
+  for (const m of mask.matchAll(new RegExp(`^(?:const|let|var) [\\w$]+ = (?=${quoted(form)}\\()`, "gm"))) {
+    const start = m.index + m[0].length;
+    let end = start + form.length;
+    for (let depth = 0; end < mask.length; end++) {
+      if (mask[end] === "(") depth++;
+      else if (mask[end] === ")" && --depth === 0) break;
+    }
+    at.push(start);
+    const field = names.get("field");
+    if (!field) continue;
+    for (const f of mask.slice(start, end).matchAll(new RegExp(`(?<![\\w$.])${quoted(field)}\\.(?:${FIELD_KINDS})\\(`, "g"))) at.push(start + f.index);
+  }
+  for (const i of at.reverse()) js = js.slice(0, i) + PURE + js.slice(i);
+  return js;
+}
+
 function appTranspile(
   define: Record<string, string>,
   dev: boolean,
@@ -2741,7 +2803,7 @@ function appTranspile(
   const roots = appRoots();
   const pageTranspiler = new Bun.Transpiler({
     loader: "tsx",
-    exports: { eliminate: ["loader", "action", "actions", "prerender", "prerenderPaths", "card", "csp"] },
+    exports: { eliminate: SERVER_EXPORTS },
     trimUnusedImports: true,
     treeShaking: true,
     autoImportJSX: true,
@@ -2766,17 +2828,34 @@ function appTranspile(
       build.onLoad({ filter: /\.tsx?$/ }, async (args) => {
         // the app's env.ts never reaches a client bundle as written: the
         // schema-less shim goes in its place, before any transpile touches it
-        if (envSwap && args.path === envSwap.path) {
+        if (envSwap && /[\\/]env\.ts$/.test(args.path) && sameFile(args.path, envSwap.path)) {
           return { contents: envSwap.contents, loader: "ts" };
         }
-        if (args.path.includes("node_modules")) return undefined;
         const rel = appRelative(args.path, roots);
         if (rel === null || rel.startsWith(".borgo/")) return undefined;
         const isPage = rel.startsWith("pages/");
+        // a directory of that name inside the app, and not the words anywhere
+        // in the path: pages/docs/node_modules.tsx is a page like the others
+        if (!isPage && rel.split("/").includes("node_modules")) return undefined;
         if (!isPage && !dev) return undefined;
         const source = await Bun.file(args.path).text();
         const transpiler = isPage ? pageTranspiler : rel.endsWith(".tsx") ? plainTranspiler : tsTranspiler;
         let js = transpiler.transformSync(source);
+        if (isPage) {
+          js = pureForms(js);
+          const { refused, left } = serverLeftovers(source, js);
+          if (refused.length) {
+            throw new Error(
+              `${rel} exports ${refused.join(", ")} in a form the build cannot take out of the browser's bundle - write each as its own export: export const ${refused[0]} = ..., or export async function ${refused[0]}()`,
+            );
+          }
+          if (left.length && !dev) {
+            console.warn(
+              `  ${c.terracotta(g.change)} ${rel}: ${left.join(", ")} ${left.length === 1 ? "is" : "are"} used by the server's half alone, and ${left.length === 1 ? "its value is" : "their values are"} made by a call at the top of the file ${g.dot} ` +
+                `the call and what it imports go to the browser: make it inside the loader, or in a function it calls`,
+            );
+          }
+        }
         if (dev) {
           js = nameDefaultHoc(js, rel);
           js += hocRegistrations(js, rel);

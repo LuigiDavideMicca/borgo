@@ -2,6 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Marked } from "marked";
 import { writeSiteFiles } from "../src/export";
 import { defineFeeds } from "../src/feeds";
 import { defineI18n } from "../src/i18n";
@@ -42,6 +43,9 @@ describe("llms.ts", () => {
     [{ ...base, title: `Borgo${ch(10)}## Injected` }, "title has a line break"],
     [{ ...base, summary: `one${ch(10)}two` }, "summary has a line break"],
     [{ ...base, details: "Prose.\n## A section of its own" }, "a heading that would end the prose"],
+    [{ ...base, details: `Prose.${ch(13)}## After a lone return` }, "a heading that would end the prose"],
+    [{ ...base, details: "Every task\nhas an address\n---\nmore" }, 'has a line of - under "Every task"'],
+    [{ ...base, details: "Prose.\n\nMore\n===" }, "a heading that would end the prose"],
     [{ ...base, origin: "https://example.com/docs" }, "origin"],
     [{ ...base, sections: "docs" }, "sections is a list"],
     [{ ...base, sections: [{ title: "Docs", links: [{ title: "x" }] }] }, "url is a path of the site"],
@@ -208,5 +212,45 @@ describe("the fences of a page's markdown, as markdown reads them", () => {
       { title: "S", links: [{ title: "A", href: "/a", content: `text\n${F}${F}js\ncode` }, { title: "B", href: "/b" }] },
     ]);
     expect(text).toContain(`\ncode\n${F}${F}\n\n### B\n`);
+  });
+});
+
+// marked, which reads the same grammar, is the judge of both halves: what is
+// taken for a heading is one, and what is let through holds none
+describe("a heading written with a line of signs under it", () => {
+  const headings = (text: string) => new Marked().lexer(text).filter((t) => t.type === "heading").map((t) => (t as { depth: number }).depth);
+
+  test("moves down in /llms-full.txt with the page's other headings", () => {
+    const text = nestedContent("Guide\n=====\n\ntext\n\nInstall it\non linux\n---\n\nx\n\n## Last\n");
+    expect(text).toBe("#### Guide\n\ntext\n\n##### Install it on linux\n\nx\n\n##### Last\n");
+    expect(headings(text)).toEqual([4, 5, 5]);
+  });
+
+  const prose = [
+    "a\n\n---\n\nb",
+    "- a\n---\nb",
+    "- a\n  b\n---",
+    "- a\n\n  b\n---",
+    "1. a\n---",
+    "text\n- a\n---",
+    "> a\n---",
+    "| a | b |\n| - | - |\n| 1 | 2 |\n---",
+    "a | b\n--- | ---\n1 | 2",
+    "```yaml\na: 1\n---\nb: 2\n```\n---",
+    "    code\n---",
+    "***\n---",
+    "a\n--- b",
+    "a\n= =",
+  ];
+  test.each(prose)("%j holds none, and is left as it is", (text) => {
+    expect(headings(text)).toEqual([]);
+    expect(nestedContent(text)).toBe(text);
+    expect(() => defineLlms({ ...base, details: text })).not.toThrow();
+  });
+
+  test.each(["a\n---", "a\nb\n  ===  ", "- a\n\nb\n---", "> a\n\nb\n-", "```\nx\n```\nb\n---", "a\n    b\n---", "x\n\n***\na\n==="])("%j holds one", (text) => {
+    expect(headings(text)).toHaveLength(1);
+    expect(headings(nestedContent(text))[0]!).toBeGreaterThan(3);
+    expect(() => defineLlms({ ...base, details: text })).toThrow("a heading that would end the prose");
   });
 });

@@ -442,7 +442,7 @@ func TestCdnSettingsAreRefusedAtBoot(t *testing.T) {
 func TestAManualPageIsSharedWhereAPurgeReaches(t *testing.T) {
 	front := cdnFront(t, frontOptions{cdn: true, ownCSP: true})
 	both := &purgeConfig{path: &purgeTemplate{}, tag: &purgeTemplate{}}
-	stop := startPurges(context.Background(), both)
+	stop := startPurges(both).stop
 	w := cdnGet(front, "/manual")
 	stop()
 	if got := w.Header().Get("Cache-Control"); got != "public, max-age=0, s-maxage=86400" {
@@ -454,7 +454,7 @@ func TestAManualPageIsSharedWhereAPurgeReaches(t *testing.T) {
 // that drop never reached the cdn, which kept the page for a day, silently
 func TestAManualPageIsNotSharedWhereOneOfItsPurgesGoesNowhere(t *testing.T) {
 	pathOnly := &purgeConfig{path: &purgeTemplate{}}
-	stop := startPurges(context.Background(), pathOnly)
+	stop := startPurges(pathOnly).stop
 	defer stop()
 	front := cdnFront(t, frontOptions{cdn: true, ownCSP: true})
 	if w := cdnGet(front, "/manual"); edgeShared(w) {
@@ -655,5 +655,55 @@ func TestAThemedPageIsNotShared(t *testing.T) {
 	}
 	if e := edgeFor(&isrPolicy{manual: true, theme: "dark", tags: []string{"posts"}}, false, false, "", true, purgeReaches); e != nil {
 		t.Error("edgeFor kept a manual themed page")
+	}
+}
+
+// An invalidation while a page renders: its purge leaves at once, and the
+// answer of that render, written after it, is the page from before. Kept
+// outside it would be served for a whole window with nothing left to drop it.
+func TestARenderAnInvalidationOvertookIsKeptByNobody(t *testing.T) {
+	entered, release := make(chan struct{}, 4), make(chan struct{})
+	renderer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(bootHeader, "1")
+		if r.URL.Path == routesPath {
+			io.WriteString(w, `{"boot":1,"routes":[{"pattern":"/news","seconds":60,"tags":["posts"]}]}`)
+			return
+		}
+		entered <- struct{}{}
+		<-release
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		io.WriteString(w, "<html>news</html>")
+	}))
+	t.Cleanup(renderer.Close)
+	for name, drop := range map[string]func(*isr){
+		"by tag":  func(i *isr) { i.invalidateTag("posts") },
+		"by path": func(i *isr) { i.invalidatePath("/news") },
+		"":        func(*isr) {},
+	} {
+		pages := newIsr(nil, nil, func(string) {})
+		front := frontWith(t, renderer, frontOptions{isr: pages, cdn: true, ownCSP: true})
+		done := make(chan *httptest.ResponseRecorder, 1)
+		go func() { done <- cdnGet(front, "/news") }()
+		<-entered
+		drop(pages)
+		release <- struct{}{}
+		w := <-done
+		if w.Code != 200 || w.Header().Get(cacheStateHeader) != "miss" {
+			t.Fatalf("%q: %d %q", name, w.Code, w.Header().Get(cacheStateHeader))
+		}
+		if name == "" {
+			if !edgeShared(w) || w.Header().Get(cacheTagHeader) != "posts" {
+				t.Errorf("a render nothing overtook: %q, tags %q", w.Header().Get("Cache-Control"), w.Header().Get(cacheTagHeader))
+			}
+			continue
+		}
+		if edgeShared(w) || strings.Contains(w.Header().Get("Cache-Control"), "public") {
+			t.Errorf("dropped %s while it rendered: %q", name, w.Header().Get("Cache-Control"))
+		}
+		for _, h := range []string{surrogateKeyHeader, cacheTagHeader, cdnTagHeader} {
+			if got := w.Header().Get(h); got != "" {
+				t.Errorf("dropped %s while it rendered: %s %q", name, h, got)
+			}
+		}
 	}
 }

@@ -23,7 +23,7 @@ import { indexNowKeyPath, type Sitemap, type SitemapContext } from "./sitemap";
 import { canonicalPath, matchRoute, type PrerenderParams, type Route } from "./router";
 import { cardOf, cardPath, CARD_TYPE, isCard } from "./card";
 import { freePorts, frontTopology, goBinName, INTERNAL_KEY_HEADER, renderEnv, runBorgogen, withoutRenderEnv } from "./util";
-import { goBuildEnv } from "./go-build";
+import { goBuildEnv, sweepAbandoned } from "./go-build";
 
 type ExportModule = Route["module"];
 
@@ -347,14 +347,25 @@ const isDirectory = (path: string): boolean => {
   }
 };
 
-export function copyPublic(src: string, dest: string): void {
+// `pages`: the files the pages were written to. The front answers /admin with
+// the page whatever public/admin/index.html holds, and here the two are one
+// file: the page's stays, and what was left out is returned to be said
+export function copyPublic(src: string, dest: string, pages: ReadonlySet<string> = new Set()): string[] {
+  const hidden: string[] = [];
   cpSync(src, dest, {
     recursive: true,
     filter: (path) => {
       const rel = relative(src, path);
-      return isDirectory(path) ? isExportedDirectory(rel) : isExportedFile(rel);
+      if (isDirectory(path)) return isExportedDirectory(rel);
+      if (!isExportedFile(rel)) return false;
+      const file = rel.replaceAll("\\", "/");
+      // a sibling left behind would be served in the page's place too
+      if (!pages.has(file.replace(/\.(gz|br)$/, ""))) return true;
+      hidden.push(file);
+      return false;
     },
   });
+  return hidden;
 }
 
 // a file plus its .gz/.br siblings is one asset; an orphan .gz/.br is its own
@@ -440,7 +451,8 @@ export async function writeSiteFiles(
       const sitemap = files.sitemap!;
       const origin = siteOrigin(sitemap.origin, files.i18n, files.origin)!;
       const ours = (href: string) => href === origin || href.startsWith(origin + "/");
-      const here = (href: string) => exported.has(href.slice(origin.length) || "/");
+      // the addresses carry the slash of trailingSlash "always", and the pages exported do not
+      const here = (href: string) => exported.has(href.slice(origin.length).replace(/\/$/, "") || "/");
       const listed = sitemapUrls(files, sitemap.entries ? await sitemap.entries(context) : []);
       const missing = listed.filter((u) => !here(u.loc)).map((u) => u.loc.slice(origin.length));
       const urls = listed.filter((u) => here(u.loc)).map((u) => {
@@ -652,6 +664,7 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
   // index.html, a site with a hole nobody can see from outside
   const outDir = "dist/site";
   const stageDir = `dist/.site-staged-${process.pid}`;
+  sweepAbandoned("dist", (name) => /^\.site-staged-(\d+)$/.exec(name)?.[1]);
   try {
     if (needApi) {
       // dist/ may be running under borgo start, and windows locks executing binaries
@@ -717,6 +730,11 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
         seenPaths.add(path);
         pages.push({ path, route });
       }
+    }
+    // a disk that takes About and about for one name keeps the page written last
+    if (process.platform === "win32" || process.platform === "darwin") {
+      const twice = sameButCase(pages.map((p) => p.path));
+      if (twice) throw new Error(`${twice.join(" and ")} differ only by case, and this disk holds one file for both - export on Linux, or give one of them another address`);
     }
 
     // the real front server renders: an export is byte-identical to ssr
@@ -844,7 +862,14 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
     let precompressed = 0;
     if (existsSync("public")) {
       ({ assets, precompressed } = countAssets("public"));
-      if (!failures) copyPublic("public", stageDir);
+      if (!failures) {
+        for (const file of copyPublic("public", stageDir, new Set(pages.map((p) => outputPath(p.path))))) {
+          if (/\.(gz|br)$/.test(file)) precompressed--;
+          else assets--;
+          const page = file.replace(/(^|\/)index\.html(\.(gz|br))?$/, "");
+          console.log(`  ${c.terracotta(g.change)} public/${file} is left out ${c.dim(`${g.dot} it is the file of the page /${page}, which borgo start answers there`)}`);
+        }
+      }
     }
     // over public/, as the front looks: the stamped worker, and pwa.ts's manifest
     if (!failures && existsSync(BUILT_PUBLIC)) copyPublic(BUILT_PUBLIC, stageDir);
@@ -906,4 +931,16 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
     if (apiBin) await removeScratchBin(apiBin);
   }
   return failures ? 1 : 0;
+}
+
+// two paths a disk that ignores case would write to one file, or null
+export function sameButCase(paths: readonly string[]): [string, string] | null {
+  const seen = new Map<string, string>();
+  for (const path of paths) {
+    const key = path.toLowerCase();
+    const other = seen.get(key);
+    if (other !== undefined && other !== path) return [other, path];
+    seen.set(key, path);
+  }
+  return null;
 }

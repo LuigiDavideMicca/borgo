@@ -227,6 +227,13 @@ describe("links", () => {
     expect(a.html).toContain('<a href="mailto:a@example.com">mail</a>');
   });
 
+  test("the query of a link to an entry's file stays on its address", async () => {
+    const root = app({ "docs/a.md": "# A\n\n[one](b.md?tab=go&x=1#two) and [two](./b.md?tab=go)\n", "docs/b.md": "# B\n\n## Two\n" });
+    const html = (await compile(root, { collections: { docs: { dir: "docs", url: "/docs/[slug]" } } })).content.collections.docs!.entries[0]!.html;
+    expect(html).toContain('<a href="/docs/b?tab=go&amp;x=1#two">one</a>');
+    expect(html).toContain('<a href="/docs/b?tab=go">two</a>');
+  });
+
   test("a link to a missing entry, file or heading fails the build at its file and line", async () => {
     const root = app({
       "docs/a.md": "# A\n\n## Here\n\nText.\n\n[gone](./gone.md)\n\n[no part](b.md#nope) and [no here](#there)\n\n- a list with [a path](/docs/missing)\n- and [a file](../notes.txt)\n",
@@ -344,7 +351,7 @@ describe("images", () => {
     expect(await refusal(root, { collections: { c: { dir: "c" } } })).toEqual([
       "c/a.md:3: image ./gone.jpg is c/gone.jpg, and there is no such file",
       "c/a.md:5: image ../out.jpg is out.jpg, outside c - an image of the content lives in its collection's folder",
-      "c/a.md:7: image ./nosizes.png has no sizes - the build makes them with sharp, which this app does not have: bun add -d sharp",
+      "c/a.md:7: image ./nosizes.png has no sizes - the build could not make them, and says why above",
       "c/a.md:9: image ./logo.svg is not a .jpg, .jpeg, .png, .webp or .avif - an svg or a gif goes in public/ and is named by its address, /logo.svg",
     ]);
   });

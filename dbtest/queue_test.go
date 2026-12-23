@@ -491,6 +491,33 @@ func TestAPanicIsAFailure(t *testing.T) {
 	})
 }
 
+// Open is the app's own code, on a payload that may be anything: its panic
+// is that job's failure, like one in Run, and not the process's end
+func TestAPanicInOpenIsAFailure(t *testing.T) {
+	each(t, func(t *testing.T, b backend) {
+		db := withJobs(t, b)
+		q := quick(db, b)
+		q.Seal = func(_, _, plain string) (string, error) { return plain, nil }
+		q.Open = func(_, _, stored string) (string, error) { return stored[12:], nil } // a nonce cut off
+		var ran atomic.Int32
+		q.Register(jobs.Kind{Name: "k", Attempts: 2, Backoff: time.Millisecond, Run: func(context.Context, jobs.Job) error { ran.Add(1); return nil }})
+		start(t, q)
+		for key, payload := range map[string]string{"short": "short", "whole": "123456789012 and the rest"} {
+			if _, err := q.Enqueue(context.Background(), db, "k", key, payload); err != nil {
+				t.Fatal(err)
+			}
+		}
+		eventually(t, "the job dies", func() bool { return read(t, b, db, "k", "short").state == "dead" })
+		if r := read(t, b, db, "k", "short"); r.attempts != 2 || !strings.Contains(r.lastError, "it panicked") {
+			t.Errorf("%+v", r)
+		}
+		eventually(t, "the one beside it is done", func() bool { return read(t, b, db, "k", "whole").state == "done" })
+		if ran.Load() != 1 {
+			t.Errorf("Run was called %d times", ran.Load())
+		}
+	})
+}
+
 func TestARunPastItsTimeoutIsCancelled(t *testing.T) {
 	each(t, func(t *testing.T, b backend) {
 		db := withJobs(t, b)

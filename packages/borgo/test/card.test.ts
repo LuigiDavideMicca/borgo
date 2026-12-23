@@ -471,7 +471,7 @@ describe("drawCard", () => {
 
   test("text with no font is a refusal that names the cure", async () => {
     const card = defineCard({ render: () => frame("Hello") as never, alt: "x" });
-    expect(drawCard(card, {}, ctx2, where)).rejects.toThrow(/names no font - fonts: \[sans\]/);
+    await expect(drawCard(card, {}, ctx2, where)).rejects.toThrow(/names no font - fonts: \[sans\]/);
   });
 
   test("a card is drawn off this thread: a timer set meanwhile fires before the card is done", async () => {
@@ -490,7 +490,7 @@ describe("drawCard", () => {
     const card = defineCard({ render: () => frame("Hello") as never, alt: "x", fonts: [inter] });
     setCardTimeout(1);
     try {
-      expect(drawCard(card, {}, ctx2, where)).rejects.toThrow(/took over 0.001s to draw and was stopped/);
+      await expect(drawCard(card, {}, ctx2, where)).rejects.toThrow(/took over 0.001s to draw and was stopped/);
       await Bun.sleep(50);
     } finally {
       setCardTimeout(8_000);
@@ -503,7 +503,7 @@ describe("drawCard", () => {
     // a draw this short stops the warm worker; the next one starts cold, its load made slower than the draw is allowed
     setCardTimeout(1);
     try {
-      expect(drawCard(card, {}, ctx2, where)).rejects.toThrow(/was stopped/);
+      await expect(drawCard(card, {}, ctx2, where)).rejects.toThrow(/was stopped/);
       await Bun.sleep(50);
       // the load longer than the draw is allowed, and the draw given room for a
       // cold worker's first card on a slow machine: 200 ms stopped it in a

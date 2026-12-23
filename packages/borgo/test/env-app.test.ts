@@ -1,7 +1,9 @@
-import { describe, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { envOutsideFiles } from "../src/dev";
+import { hasGo } from "../src/go-build";
 import {
   appEnvMetas,
   clientEnvDefine,
@@ -287,3 +289,71 @@ describe("the client shim", () => {
     expect(() => new Bun.Transpiler({ loader: "ts" }).transformSync(shim)).not.toThrow();
   });
 });
+
+// the commands of production, run from a shell that names no NODE_ENV: bun
+// has read .env.development by the time borgo runs, and the values of
+// .env.production must be the ones that count all the same
+
+const cli = join(import.meta.dir, "..", "src", "cli.ts");
+const APP_HOST = join(import.meta.dir, "../../../examples/tasks");
+const hasReact = existsSync(join(APP_HOST, "node_modules/react"));
+let dir = "";
+
+beforeAll(() => {
+  if (!hasReact) return;
+  dir = mkdtempSync(join(APP_HOST, "borgo-env-mode-"));
+  mkdirSync(join(dir, "pages"));
+  const files: Record<string, string> = {
+    "env.ts":
+      'import { defineEnv } from "borgo-framework";\nconst text = { type: "string", default: "said-nowhere" } as const;\n' +
+      "export const env = defineEnv({ client: { BORGO_PUBLIC_A: text, BORGO_PUBLIC_B: text, BORGO_PUBLIC_C: text, BORGO_PUBLIC_D: text } });\n",
+    "pages/index.tsx": 'import { env } from "../env";\nexport default () => <p>{env.BORGO_PUBLIC_A}{env.BORGO_PUBLIC_B}{env.BORGO_PUBLIC_C}{env.BORGO_PUBLIC_D}</p>;\n',
+    "index.html": "<!doctype html><html><head></head><body><div id=\"root\"><!--app--></div></body></html>",
+    ".env": "BORGO_PUBLIC_A=a-of-env\nBORGO_PUBLIC_C=c-of-env\nBORGO_PUBLIC_D=d-of-env\n",
+    ".env.development": "BORGO_PUBLIC_A=a-of-development\nBORGO_PUBLIC_B=b-of-development\n",
+    ".env.production": "BORGO_PUBLIC_A=a-of-production\nBORGO_PUBLIC_D=d-of-production\n",
+  };
+  for (const [path, text] of Object.entries(files)) writeFileSync(join(dir, path), text);
+});
+afterAll(() => {
+  if (dir) rmSync(dir, { recursive: true, force: true });
+});
+
+// there is no go side here: start stops at the binary it does not find, build
+// at the go build, each with the assets written by then
+async function built(command: string): Promise<string[]> {
+  for (const out of ["public", ".borgo"]) rmSync(join(dir, out), { recursive: true, force: true });
+  const env: Record<string, string> = { BORGO_PUBLIC_C: "c-of-shell" };
+  for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !/^(BORGO_|NODE_ENV$|BUN_CONFIG_)/.test(k)) env[k] = v;
+  const proc = Bun.spawn([process.execPath, cli, command], { cwd: dir, env, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 90_000 });
+  const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+  expect([code, `${out}${err}`]).toEqual([1, expect.stringMatching(/run `borgo build` first|go build failed/)]);
+  const assets = join(dir, "public", "assets");
+  const js = readdirSync(assets).filter((f) => f.endsWith(".js")).map((f) => readFileSync(join(assets, f), "utf8")).join("\n");
+  return [...new Set(js.match(/[a-d]-of-[a-z]+|said-nowhere/g))].sort();
+}
+
+const PRODUCTION = ["a-of-production", "c-of-shell", "d-of-production", "said-nowhere"];
+
+test.skipIf(!hasReact)("borgo start reads .env.production, not .env.development, and the shell wins over both", async () => {
+  expect(await built("start")).toEqual(PRODUCTION);
+}, 120_000);
+
+test.skipIf(!hasReact || !hasGo())("and so does borgo build", async () => {
+  expect(await built("build")).toEqual(PRODUCTION);
+}, 120_000);
+
+test("a NODE_ENV of the shell's own is left with everything beside it", async () => {
+  const at = mkdtempSync(join(tmpdir(), "borgo-env-mode-"));
+  try {
+    writeFileSync(join(at, ".env.development"), "A=same\n");
+    const base = { PATH: process.env.PATH, SYSTEMROOT: process.env.SYSTEMROOT, A: "same" };
+    expect(await envOutsideFiles(at, { ...base, NODE_ENV: "production" })).toEqual({ ...base, NODE_ENV: "production" });
+    expect(await envOutsideFiles(at, base)).toEqual({ PATH: base.PATH, SYSTEMROOT: base.SYSTEMROOT });
+    // .env said the mode: bun had read .env.development before it knew
+    writeFileSync(join(at, ".env"), "NODE_ENV=production\n");
+    expect(await envOutsideFiles(at, { ...base, NODE_ENV: "production" })).not.toHaveProperty("A");
+  } finally {
+    rmSync(at, { recursive: true, force: true });
+  }
+}, 30_000);

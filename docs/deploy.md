@@ -13,7 +13,7 @@ The command writes this page's blessed config for a target into your project, te
 The ports come from the app's `.env`, deliberately, and not from the shell you ran the command in: a `PORT` exported for something else that afternoon would otherwise be baked into the unit file, the compose file and the proxy in front of them, giving you a deployment that works from one terminal with nothing in any of the three files to say why. A `.env` that names no port, or names something that is not one, gets 3000/3501.
 
 ```bash
-bunx borgo deploy init <caddy|nginx|systemd|compose> [--force]
+bunx borgo deploy init <caddy|nginx|systemd|compose|fly|cloudrun> [--force]
 ```
 
 | Target | Writes | It is | Then |
@@ -33,7 +33,7 @@ Every scaffolded app ships a multi-stage `Dockerfile` and a `docker-compose.yml`
 docker compose up -d
 ```
 
-The builder image compiles the Go binary (static, `CGO_ENABLED=0`) and the client assets; the runtime image is `oven/bun:1.4-slim` with the app sources the SSR server needs, production `node_modules`, and `dist/`. `NODE_ENV` and `BUN_CONFIG_MAX_HTTP_REQUESTS` are set in the Dockerfile, so the compose file carries only what the *app* needs.
+The builder image compiles the Go binary (static, `CGO_ENABLED=0`) and the client assets; the runtime image is `oven/bun:1.5-slim` with the app sources the SSR server needs, production `node_modules`, and `dist/`. `NODE_ENV` and `BUN_CONFIG_MAX_HTTP_REQUESTS` are set in the Dockerfile, so the compose file carries only what the *app* needs.
 
 Two of those are worth setting deliberately, because the failure modes are quiet:
 
@@ -60,20 +60,61 @@ The two halves cannot be split across containers or hosts. The render service bi
 
 So one container runs both, as the generated `Dockerfile` and compose file do. A [mirror](mirror.md) is not a split: it is a second front, on another server, that keeps what the origin shares and forwards the rest to the origin over https; the origin still runs both halves together. Scale by running more of them behind your reverse proxy, each with its own public port; nothing in a borgo process is shared between instances anyway — the SSE hub, the topic relay and the page cache are per-process, which the [realtime](realtime.md#honest-limits) page states as a limit in its own right. Sessions are signed cookies, so they work on any instance. [More than one instance](more-than-one-instance.md) goes through each of those, and what an app does about it.
 
-## Cold start, measured — and the serverless question
+## More than one core for the pages
 
-borgo targets no serverless platform, and [why](why.md#why-self-hosted-only-no-serverless-targets) is argued where the other design positions are. What belongs here is the number that decision is usually litigated with. The `examples/tasks` app, built into its shipped `Dockerfile` and started cold — measured from the moment `docker run` is issued, polling every 15 ms ([the script and every run](../bench/results/spikes/cold-start-0.30/README.md)):
+The Go front uses every core of the machine. The render service is one event loop, and so one core: enough for most apps, since a [cached page](pages-and-routing.md#cached-pages), a file and the api never reach it. An app that renders many pages for each visitor alone, on a machine with cores to spare, can run more of them:
 
-| First 200 on | Median of 5 runs |
-| --- | --- |
-| `/healthz` (both halves supervised and answering) | 402 ms |
-| `/` (a real server-rendered page) | 416 ms |
+```bash
+BORGO_RENDER_PROCESSES=4 bun run start
+```
 
-Measured on 0.30, on Docker Desktop (WSL2) on a development laptop that was not idle; on 0.22 the same method gave 330 and 343 ms with a scaffolded `full` app. Most of it is Docker, not borgo: on 0.22 the container's own timestamped log showed the binary answering ~40 ms after the entrypoint ran and the render service ready about 100 ms in — the rest is container creation, which a Linux host does faster than Docker Desktop. The runtime image is about 310 MB on disk, 88 MB compressed (`examples/tasks` on 0.30): `oven/bun:slim` plus production `node_modules`, the app sources the SSR server needs, and the static Go binary.
+The example app, gzip pages that nothing caches, on a laptop with 8 threads that the load generator shares:
 
-Under half a second matters for one deployment shape this page otherwise doesn't cover: scale-to-zero *container* platforms (Fly machines, Cloud Run and their kind), where the first visitor after an idle period pays the boot. borgo makes that visitor wait roughly a blink, and inside the container nothing platform-specific is needed — it is the same image this page builds. Two honest caveats before you do it: everything in-memory (the SSE hub, the WebSocket relay, the page cache) evaporates with the instance and is never shared across instances, and an event stream held open is exactly the connection such platforms bill or cut. If that shape fits your app anyway, the number above says the platform's cold-start economics are not the obstacle.
+| Render processes | `/`, its tasks read from the api | `/hydration`, no api call |
+| --- | --- | --- |
+| 1 | 2,774 pages a second, p99 24 ms | 3,451, p99 21 ms |
+| 2 | 4,176, p99 19 ms | 6,311, p99 13 ms |
+| 4 | 4,323, p99 20 ms | 8,112, p99 12 ms |
 
-What stays refused is function-per-request — bundling the server into a FaaS runtime, one invocation per render. It is not a matter of boot time: the SSE hub, the topic relay, the page cache, the asset index and the supervised shutdown all assume a process that outlives the request, and on a per-invocation platform each becomes either a lie or a managed service borgo would have to document and test six ways. That adapter matrix is the weight this framework exists to not carry — the [full argument, with its bill](why.md#why-self-hosted-only-no-serverless-targets), stands in one place rather than being re-fought per platform.
+The second process gives 1.5 and 1.8 times the pages. From there `/` stops: what is left of it is the api, the database and a machine with nothing to spare. So start from two, measure your own pages, and keep the cores the front and the database need. Each process more took about 95 MB under this load.
+
+The front gives each request to the process with the fewest in flight. Three things to know:
+
+- **Module state is each process's own.** A `Map` a page or a loader fills is filled once per process, and two requests of one visitor may meet two of them. State belongs in Go, or in the database, as it did.
+- **They live and die together.** One that ends takes `borgo start` with it, and a restart policy brings all of them back.
+- **It is not [more than one instance](more-than-one-instance.md).** There is one front, so one page cache, one relay, one set of limits and nothing to share.
+
+`borgo dev` runs one, whatever the variable says.
+
+## Switched off when idle: Fly, Cloud Run
+
+An app few people visit can run on a platform that stops its container when nobody asks for it and starts it at the next request. It is the image this page builds, with nothing of the platform's in it. borgo writes the platform's file:
+
+```bash
+bunx borgo deploy init fly        # fly.toml
+bunx borgo deploy init cloudrun   # cloudrun.yaml
+```
+
+Each says beside every line why it is there. These are the ones to know about:
+
+| | Fly | Cloud Run |
+| --- | --- | --- |
+| Who the visitor is | the proxy writes the app's **own** address last in `X-Forwarded-For`. Name it in `BORGO_TRUSTED_PROXIES` (`fly ips list`), or every visitor counts as one | the front end's address is named; the log says so if another one appears |
+| Work after the answer: a cached page rendered again, purges, traces | goes on until the machine stops | needs instance-based billing, which the file sets; with the other kind the cpu is taken away between requests |
+| An open event stream or websocket | keeps the machine on, and billed | the same, and it is cut after an hour at most; the client opens it again |
+| The disk | a volume, held by one machine | memory: use Postgres and a [bucket](storage.md) |
+
+Whichever it is:
+
+- **The first visitor after a pause waits for the start.** What borgo takes of that is [below](#cold-start-measured); the platform's own share comes on top.
+- **`borgo.Cron` and `jobs` need an instance that is on.** `deploy init` looks for them in the app, and keeps one on when it finds them.
+- **The page cache starts empty**, and so does everything else held in memory. With more than one instance, [each has its own](more-than-one-instance.md).
+
+What stays refused is one invocation per request, the function platforms: the event streams, the relay, the page cache and the supervised shutdown all assume a process that outlives a request. [Why](why.md#why-containers-and-no-functions) has the argument.
+
+## Cold start, measured
+
+From `docker run` to the first `200` of the example's home page, rendered with rows from its SQLite database: **about 0.5 s**, the median of two rounds of five on Docker Desktop, on the same laptop. Making the container is part of it: the render service says it is ready 0.24 s after the container starts. A platform adds its own share, which is not borgo's: finding a machine, and fetching the image where it is not there yet.
 
 ## Reverse proxy
 
@@ -620,7 +661,7 @@ func fetchRates(w http.ResponseWriter, r *http.Request) {
 
 **`BORGO_SERVER_TIMING`** puts a [`Server-Timing`](https://developer.mozilla.org/docs/Web/HTTP/Headers/Server-Timing) header on every response of the public port, which the browser's developer tools show beside the request: `front;dur=` the time in the go front until the headers went out, `render;dur=` the hop to the render service until its headers came back, `api;dur=` the api's part - the handler of an `/api` route, or the sum of the calls a page's loaders made - and `cache;desc=` the page cache's state (`hit`, `stale`, `miss`, `bypass`). On under `borgo dev`; off in production unless `BORGO_SERVER_TIMING=1`, since how long each part of a page took is something a visitor needs no more than a competitor does; `0` turns it off in dev too. The header is added as the response leaves and is never kept in the page cache, and never written on an answer a cache in front may store - one that leaves `public` or with `s-maxage`: a build's file, a shared page under `BORGO_CDN` - which would replay one visitor's timing to the next.
 
-**OpenTelemetry.** `BORGO_OTEL_ENDPOINT` names an [OTLP/HTTP](https://opentelemetry.io/docs/specs/otlp/#otlphttp) collector's traces address - `http://otel-collector:4318/v1/traces` - and borgo sends it the spans above, in OTLP's JSON encoding, with the standard library alone: no SDK is added to the app. `BORGO_OTEL_HEADERS` (`Authorization=Bearer%20<token>`, comma separated, percent-decoded) goes with every export, and is never logged; `BORGO_OTEL_SERVICE` is the `service.name` (`borgo`); `BORGO_OTEL_SAMPLE`, a ratio from 0 to 1 (`1`), is how many new traces are recorded - a trace a believed proxy began keeps the decision its `traceparent` carries. Spans are sent in batches, every two seconds or 512 spans, from a queue of 4096; a full queue drops spans and a collector that is down loses them, each said in the log at most once a minute, and neither ever holds a request. The last batch is sent within the shutdown's grace. A span carries the method, the route, the path as the access log writes it, the status, the kind, the request id and the cache's state: never the query, a header or a body.
+**OpenTelemetry.** `BORGO_OTEL_ENDPOINT` names an [OTLP/HTTP](https://opentelemetry.io/docs/specs/otlp/#otlphttp) collector's traces address - `http://otel-collector:4318/v1/traces` - and borgo sends it the spans above, in OTLP's JSON encoding, with the standard library alone: no SDK is added to the app. `BORGO_OTEL_HEADERS` (`Authorization=Bearer%20<token>`, comma separated, percent-decoded) goes with every export, and is never logged; `BORGO_OTEL_SERVICE` is the `service.name` (`borgo`); `BORGO_OTEL_SAMPLE`, a ratio from 0 to 1 (`1`), is how many new traces are recorded - a trace a believed proxy began keeps the decision its `traceparent` carries. Spans are sent in batches, every two seconds or 512 spans, from a queue of 4096; a full queue drops spans and a collector that is down loses them, each said in the log at most once a minute, and neither ever holds a request. The last batch is sent when the last request has ended, and has five seconds. A span carries the method, the route, the path as the access log writes it, the status, the kind, the request id and the cache's state: never the query, a header or a body.
 
 ## A cap on requests in flight, and a time for a handler
 
@@ -663,7 +704,7 @@ These are borgo's own variables. Your application's variables get the same disci
 | `BORGO_COUNTRY_HEADER` | unset | the header the CDN or proxy in front writes the visitor's country in (`CF-IPCountry`, `CloudFront-Viewer-Country`, `X-Vercel-IP-Country`), believed only from a peer in `BORGO_TRUSTED_PROXIES` — see [the visitor's country](middleware-and-authorization.md#the-visitors-country). A name that is not a header name, a blank one, one of borgo's own `X-Borgo-` names or one no handler can read (`Host`, the hop-by-hop names) is refused at startup |
 | `BORGO_GEOIP_DB` | unset | a MaxMind DB country file (DB-IP Lite or GeoLite2 Country), looked up with the client's address; read at startup, where a missing or unreadable file, or one with no country in it, is refused, and read again within thirty seconds of a change. Never downloaded by borgo |
 | `BORGO_COUNTRY_ORDER` | `header,geoip` | which of the two is asked first; `geoip,header` is the other order, anything else is refused at startup |
-| `BORGO_TRUSTED_PROXIES` | loopback | CIDRs or addresses whose `X-Forwarded-For` and `X-Forwarded-Proto` are believed. Behind nginx or Caddy on the same machine nothing is needed; behind one in another container, on the docker bridge's gateway or on another host, name it - a TLS terminator whose `X-Forwarded-Proto` is not believed has every websocket origin compared against `http`, and every visitor is counted as the proxy. `private` trusts loopback and the private ranges, the default before 1.5.0; `none` trusts nobody. A private peer forwarding while it is unset is said once in the log |
+| `BORGO_TRUSTED_PROXIES` | loopback | CIDRs or addresses whose `X-Forwarded-For` and `X-Forwarded-Proto` are believed. Behind nginx or Caddy on the same machine nothing is needed; behind one in another container, on the docker bridge's gateway or on another host, name it - a TLS terminator whose `X-Forwarded-Proto` is not believed has every websocket origin compared against `http`, and every visitor is counted as the proxy. `private` trusts loopback and the private ranges, the default before 1.5.0; since 1.7 it can also stand in a list, `private,203.0.113.7`; `none` trusts nobody. A private peer forwarding while it is unset is said once in the log |
 | `SESSION_SECRET` | unset | HMAC key for signed-cookie sessions, **32 bytes minimum**. Unset boots anyway, and warns once at the first session use — session routes then fail per request, closed in both directions. Set but shorter than 32 is fatal at startup: `borgo.Serve` refuses to bind |
 | `SESSION_SECRET_PREVIOUS` | unset | the keys that signed before `SESSION_SECRET`, comma separated: a session one of them signed is still read, and none of them signs. A key shorter than 32 bytes is refused at startup, by its position in the list — see [rotating the session key](#rotating-the-session-key) |
 | `SESSION_SECURE` | unset | `1`/`true` adds `Secure` to the session and csrf cookies, and `0`/`false` does not; unset follows `BORGO_ORIGIN` - on when it is https, outside `borgo dev` (1.4.2). A value that is neither is refused at startup by both halves, rather than read as "not secure" |
@@ -719,6 +760,7 @@ These are borgo's own variables. Your application's variables get the same disci
 | `BORGO_MAX_CONNECTIONS_PER_CLIENT` | `1000` | event streams and websockets one client address holds; the next is answered `429`. `0` is no limit. 200 before 1.5.0 |
 | `BORGO_WS_HANDSHAKES_PER_CLIENT` | `1200` | websocket handshakes one client address opens in a minute; the next is answered `429` with `Retry-After`. `0` is no limit |
 | `BORGO_WS_HANDSHAKES_PER_SESSION` | `120` | websocket handshakes one session opens in a minute, from any address; past it `429`. `0` is no limit |
+| `BORGO_RENDER_PROCESSES` | `1` | how many [render services](#more-than-one-core-for-the-pages) `borgo start` runs, 1 to 64 |
 | `BORGO_RENDER_DOWN_EXIT` | never | a duration, `90s`: the front exits when the render service has not answered for that long, for the restart policy to start both again |
 | `BORGO_MAX_INFLIGHT` | 1024 | api requests served at once; the next is answered `503` with `Retry-After`. `0` is no limit. A value that is not a whole number is refused at startup: `invalid value "many" (want a whole number of requests; 0 means no limit, unset is 1024)` |
 | `BORGO_HANDLER_TIMEOUT` | no limit | how long an api handler has before its context is cancelled (duration string; `0` is no limit) |
@@ -733,7 +775,7 @@ Four more exist for the build, not the runtime: `BORGO_SOURCEMAP=1` asks a produ
 
 ## Shutdown and zero-downtime redeploys
 
-`borgo.Serve` traps `SIGINT` and `SIGTERM`. On either, `/readyz` turns to `503` at once; after `BORGO_SHUTDOWN_DELAY`, which is `0` unless set, the server stops accepting new connections, lets in-flight requests finish, and ends every open event stream immediately through a shutdown hook — `borgo.SSE`'s own and any the front proxies from the render service alike — so a long-lived stream does not hold the process hostage for the whole grace period. Anything still open when `BORGO_SHUTDOWN_TIMEOUT` expires is cut. `0` is the one value that does not cut: it waits for the last ordinary request however long it takes, which is why the streams are ended regardless of it. A [job queue](jobs.md#shutdown) started in the process, and the [scheduled jobs](cron.md#shutdown), stop at the same moment as the listeners, and their runs get the same grace as the requests.
+`borgo.Serve` traps `SIGINT` and `SIGTERM`. On either, `/readyz` turns to `503` at once; after `BORGO_SHUTDOWN_DELAY`, which is `0` unless set, the server stops accepting new connections, lets in-flight requests finish, and ends every open event stream immediately through a shutdown hook — `borgo.SSE`'s own and any the front proxies from the render service alike — so a long-lived stream does not hold the process hostage for the whole grace period. Anything still open when `BORGO_SHUTDOWN_TIMEOUT` expires is cut. `0` is the one value that does not cut: it waits for the last ordinary request however long it takes, which is why the streams are ended regardless of it. A [job queue](jobs.md#shutdown) started in the process, and the [scheduled jobs](cron.md#shutdown), stop at the same moment as the listeners, and their runs get the same grace as the requests. The [purges](cdn.md) still waiting for a CDN or a mirror are sent within it too: a CDN that does not answer can hold the exit until the grace ends.
 
 **`BORGO_SHUTDOWN_DELAY` is the time a balancer takes to notice.** A balancer that probes every five seconds goes on sending requests to an instance for up to that long after it was told to stop, and with no delay those requests meet a closed port. With `BORGO_SHUTDOWN_DELAY=10s`, a process that receives the stop signal turns `/readyz` to `503 {"status":"draining"}`, logs that it is draining, and serves everything as before for ten seconds — the balancer's probe fails and it stops sending — and only then closes the listeners and waits for what is in flight. Set it a little above the probe interval times the number of failures the balancer needs. The supervisor's own patience has to cover the sum of the delay and `BORGO_SHUTDOWN_TIMEOUT`: `docker stop` kills after 10 seconds unless `stop_grace_period` (compose) or `-t` says otherwise, so a delay of 10 seconds beside the default grace of 10 needs more than 20 there, and systemd's `TimeoutStopSec` is the same limit under another name. A listener that fails during the delay ends it, and a process whose launcher died does not drain at all: whoever would have waited is gone.
 

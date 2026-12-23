@@ -48,6 +48,9 @@ function checkEntry(r: Redirect, i: number): CompiledRedirect {
   if (segments.some((s) => s.includes("[") || s.includes("]") || s.includes("..."))) {
     throw new Error(`${at}: from has a bracket the router does not read - [name], [...name] and [[...name]] are the three forms`);
   }
+  if (segments.some((s, i) => s !== from.split("/")[i] && !/^:\w+[+*]?$/.test(s))) {
+    throw new Error(`${at}: from has a segment that is part text and part param - a param is a whole segment, and one written this way would redirect every address in its place`);
+  }
   const restAt = segments.findIndex((s) => catchAll(s) !== null);
   if (restAt >= 0 && restAt !== segments.length - 1) throw new Error(`${at}: a [...param] or [[...param]] segment must be the last one`);
   const params = new Map<string, "one" | "rest">();

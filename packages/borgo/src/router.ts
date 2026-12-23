@@ -543,6 +543,11 @@ export function patternRefusal(pattern: string): string | null {
   if (segments.some((s) => s.includes("[") || s.includes("]") || s.includes("..."))) {
     return "has a bracket the router does not read: [name], [...name] and [[...name]] are the three forms, and the name is letters, digits and _";
   }
+  // read as a param of an odd name that takes any segment (:id.json), or as
+  // plain text that no address has (u-:id)
+  if (segments.some((s) => /:\w/.test(s) && !/^:\w+[+*]?$/.test(s))) {
+    return "has a segment that is part text and part param: a param is a whole segment, so read the rest off its value in the loader";
+  }
   return null;
 }
 

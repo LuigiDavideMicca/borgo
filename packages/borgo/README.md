@@ -19,7 +19,7 @@ export async function loader({ params, api }: LoaderContext) {
 
 And every page picks how it ships, with one export: nothing for per-request SSR (streamed through Suspense), `revalidate`/`tags` for cached pages Go invalidates on demand, `prerender` for static export, `hydrate = false` for zero JavaScript, `"visible"` to defer it, islands in between. The [repository README](https://github.com/LuigiDavideMicca/borgo#every-page-picks-how-it-ships) shows the whole menu; the [docs](https://github.com/LuigiDavideMicca/borgo/blob/main/docs/README.md) go deep on each.
 
-This package is the Bun/TypeScript core: SSR render service, file-based router, build pipeline, dev orchestrator and the `borgo` CLI. It ships its TypeScript source directly — Bun runs it natively, and what you read on npm is what runs. Requires Bun >= 1.4.5, Go >= 1.27.5 and React >= 19.3 (`bunx borgo doctor` checks all three, and most of your machine besides).
+This package is the Bun/TypeScript core: SSR render service, file-based router, build pipeline, dev orchestrator and the `borgo` CLI. It ships its TypeScript source directly — Bun runs it natively, and what you read on npm is what runs. Requires Bun >= 1.5.0, Go >= 1.27.5 and React >= 19.3 (`bunx borgo doctor` checks all three, and most of your machine besides).
 
 ## CLI
 
@@ -27,7 +27,7 @@ This package is the Bun/TypeScript core: SSR render service, file-based router, 
 - `borgo build` — production client assets in `public/assets/` and the Go binary in `dist/`
 - `borgo start` — runs both from the build output, on one host
 - `borgo export` — prerenders the statically exportable pages into `dist/site/`
-- `borgo deploy init <caddy|nginx|systemd|compose>` — writes the deploy guide's config for the project
+- `borgo deploy init <caddy|nginx|systemd|compose|fly|cloudrun>` — writes the deploy guide's config for the project
 - `borgo pwa init` — writes `pwa.ts`, the installed app, and a working service worker
 - `borgo doctor` — diagnoses the environment, one actionable fix per failing check
 - `borgo i18n check` — compares every language's `messages/<lang>.json` with the default language's, and exits 1 on a difference

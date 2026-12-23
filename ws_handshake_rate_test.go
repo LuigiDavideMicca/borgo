@@ -92,6 +92,24 @@ func TestHandshakesAreCountedPerSession(t *testing.T) {
 	if wait := h.take(bob("198.51.100.9")); wait != 0 {
 		t.Errorf("another session waited %s", wait)
 	}
+	// and so is another of the same person's - a second device, or a visitor
+	// of an app whose session names nobody - with the same bytes in it, and
+	// the token a middleware answered for is counted by who it is
+	time.Sleep(2 * time.Millisecond)
+	if wait := h.take(signed(map[string]string{"user": "alice"})("198.51.100.10")); wait != 0 {
+		t.Errorf("a second session with the same principal waited %s", wait)
+	}
+	bot := func() time.Duration {
+		return h.take(WithSession(alice("198.51.100.11"), map[string]string{"user": "bot"}))
+	}
+	for range 3 {
+		if wait := bot(); wait != 0 {
+			t.Errorf("a token's handshake was counted as the cookie's beside it: %s", wait)
+		}
+	}
+	if bot() == 0 {
+		t.Error("a token's handshakes are not counted")
+	}
 	// a request without a session is counted by its address alone
 	for range 10 {
 		if wait := h.take(handshakeFrom("198.51.100.20")); wait != 0 {

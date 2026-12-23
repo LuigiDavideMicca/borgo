@@ -495,14 +495,19 @@ type purgeItem struct {
 
 // purgeQueue is the purges of a process with no OnPurge: bounded, so a cdn
 // that is down cannot grow the process, retried with backoff, and a purge
-// already waiting is not queued twice. Lost with the process: what was not
-// sent is kept by the cdn until its s-maxage runs out.
+// already waiting is not queued twice. Lost with the process, past what flush
+// has the time for: what was not sent is kept by the cdn until its s-maxage
+// runs out.
 type purgeQueue struct {
 	send    func(context.Context, Purge) error
 	items   chan purgeItem
 	mu      sync.Mutex
 	waiting map[string]bool
 	dropped int
+	// purges taken and neither sent nor given up: in the queue, on their way,
+	// or waiting for their next attempt. idle is closed when there are none
+	open    int
+	idle    chan struct{}
 	logf    func(format string, args ...any)
 	after   func(time.Duration, func())
 	backoff func(attempt int) time.Duration
@@ -532,15 +537,25 @@ func (q *purgeQueue) put(item purgeItem) {
 	key := purgeWaitKey(item.p)
 	q.mu.Lock()
 	if q.waiting[key] {
+		// a retry that finds its purge queued again is that purge
+		if item.attempt > 1 {
+			q.closedLocked()
+		}
 		q.mu.Unlock()
 		return
 	}
 	select {
 	case q.items <- item:
 		q.waiting[key] = true
+		if item.attempt == 1 {
+			q.open++
+		}
 		q.mu.Unlock()
 	default:
 		q.dropped++
+		if item.attempt > 1 {
+			q.closedLocked()
+		}
 		dropped := q.dropped
 		q.mu.Unlock()
 		// once, then at every power of two: a cdn down for an hour is not a
@@ -549,6 +564,42 @@ func (q *purgeQueue) put(item purgeItem) {
 			q.logf("borgo: cdn purge queue is full (%d waiting): %d purges dropped so far, the cdn keeps those copies until their s-maxage", purgeQueueCap, dropped)
 		}
 	}
+}
+
+func (q *purgeQueue) closed() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.closedLocked()
+}
+
+func (q *purgeQueue) closedLocked() {
+	q.open--
+	if q.open == 0 && q.idle != nil {
+		close(q.idle)
+		q.idle = nil
+	}
+}
+
+// flush waits for every purge taken so far to be sent or given up, until ctx
+// ends, and returns how many were neither
+func (q *purgeQueue) flush(ctx context.Context) int {
+	q.mu.Lock()
+	if q.open == 0 {
+		q.mu.Unlock()
+		return 0
+	}
+	if q.idle == nil {
+		q.idle = make(chan struct{})
+	}
+	idle := q.idle
+	q.mu.Unlock()
+	select {
+	case <-idle:
+	case <-ctx.Done():
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.open
 }
 
 // run takes purges until ctx is done
@@ -569,11 +620,17 @@ func (q *purgeQueue) run(ctx context.Context) {
 func (q *purgeQueue) one(ctx context.Context, item purgeItem) {
 	err := q.send(ctx, item.p)
 	if err == nil {
+		q.closed()
+		return
+	}
+	// cut by the process stopping, which has counted it: not a failure of the cdn
+	if ctx.Err() != nil {
 		return
 	}
 	what := fmt.Sprintf("%s %q", item.p.Kind, item.p.Value)
 	if jobs.IsPermanent(err) || item.attempt >= purgeAttempts {
 		q.note(purgeLogGivenUp, "borgo: cdn purge of %s given up after %d %s: %v", what, item.attempt, plural(item.attempt, "attempt", "attempts"), err)
+		q.closed()
 		return
 	}
 	wait := q.backoff(item.attempt)
@@ -607,14 +664,34 @@ func (q *purgeQueue) note(kind int, format string, args ...any) {
 	q.logf(format, args...)
 }
 
-// startPurges is serveFront's: where purges go while it serves, and the stop
-// that takes the way out away again. Nothing configured and no OnPurge: none.
-func startPurges(ctx context.Context, cfg *purgeConfig) func() {
+// purging is where purges go while a front serves
+type purging struct {
+	queue *purgeQueue
+	// stop takes the way out away again, and ends the queue as it is
+	stop func()
+}
+
+// flush sends what is queued while ctx lasts, and says how many it left
+func (p *purging) flush(ctx context.Context) {
+	if p == nil || p.queue == nil {
+		return
+	}
+	if left := p.queue.flush(ctx); left > 0 {
+		log.Printf("borgo: stopping with %d %s not sent: the caches in front keep those copies until their s-maxage", left, plural(left, "purge", "purges"))
+	}
+}
+
+// startPurges is serveFront's. Nothing configured and no OnPurge: no way out.
+// The queue ends with stop and not with the signal to shut down: the front
+// goes on serving after that, for BORGO_SHUTDOWN_DELAY and the grace, and an
+// edit saved meanwhile has a purge to send like any other.
+func startPurges(cfg *purgeConfig) *purging {
 	hook := registeredPurgeHook()
 	activePurgeConfig.Store(cfg)
 	var sink func(Purge)
 	var kinds purgeKinds
 	stop := func() {}
+	var queue *purgeQueue
 	switch {
 	case hook != nil:
 		kinds = purgeKinds{path: true, prefix: true, tag: true}
@@ -629,8 +706,9 @@ func startPurges(ctx context.Context, cfg *purgeConfig) func() {
 			}()
 		}
 	case cfg != nil:
-		qctx, cancel := context.WithCancel(ctx)
+		qctx, cancel := context.WithCancel(context.Background())
 		q := newPurgeQueue(cfg.send)
+		queue = q
 		for range purgeWorkers {
 			go q.run(qctx)
 		}
@@ -646,16 +724,16 @@ func startPurges(ctx context.Context, cfg *purgeConfig) func() {
 		}
 		stop = cancel
 	default:
-		return func() { activePurgeConfig.Store(nil) }
+		return &purging{stop: func() { activePurgeConfig.Store(nil) }}
 	}
 	purgeSink.Store(&sink)
 	purgeCovered.Store(&kinds)
 	mirrorsCovered.Store(hook != nil || (cfg != nil && len(cfg.mirrors) > 0))
-	return func() {
+	return &purging{queue: queue, stop: func() {
 		purgeSink.Store(nil)
 		purgeCovered.Store(nil)
 		mirrorsCovered.Store(false)
 		activePurgeConfig.Store(nil)
 		stop()
-	}
+	}}
 }

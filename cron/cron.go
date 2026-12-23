@@ -133,6 +133,8 @@ type entry struct {
 	// a time that waits for the run going, under Queue
 	pending time.Time
 	holder  string
+	// the last time this process took in the Store
+	took time.Time
 	// woken when a run ends
 	done chan struct{}
 }
@@ -273,8 +275,11 @@ func (s *Scheduler) quitting() bool {
 // loop is one job's: it waits for each time, and fires it
 func (s *Scheduler) loop(e *entry) {
 	defer s.loops.Done()
-	now := s.clock.Now()
-	cursor := now
+	// Round takes the monotonic reading off: what is compared here is the wall
+	seen := s.clock.Now().Round(0)
+	cursor := seen
+	// whether cursor is a time this loop ran, and not where it began
+	ran := false
 	if e.job.Store != nil {
 		// what the instances last ran: the times after it that passed while
 		// none was up are missed
@@ -285,6 +290,7 @@ func (s *Scheduler) loop(e *entry) {
 			cursor = last
 		}
 	}
+schedule:
 	for {
 		next := e.spec.Next(cursor)
 		if next.IsZero() {
@@ -295,7 +301,16 @@ func (s *Scheduler) loop(e *entry) {
 		// clock's on the wall: after a suspend, or a clock set right, the two are
 		// apart, so the wall is looked at again every so often
 		for {
-			wait := next.Sub(s.clock.Now())
+			now := s.clock.Now().Round(0)
+			back := now.Before(seen)
+			seen = now
+			if back {
+				if at := s.setBack(e, cursor, ran, now); !at.Equal(cursor) {
+					cursor, ran = at, false
+					continue schedule
+				}
+			}
+			wait := next.Sub(now)
 			if wait <= 0 {
 				break
 			}
@@ -308,9 +323,10 @@ func (s *Scheduler) loop(e *entry) {
 		if s.quitting() {
 			return
 		}
-		now := s.clock.Now()
+		now := seen
 		// the latest time that has come: the ones before it are missed
 		slot, missed := latest(e.spec, next, now)
+		ran = now.Sub(slot) <= late || e.job.Missed == RunOnce
 		if now.Sub(slot) > late {
 			missed++
 			if e.job.Missed == RunOnce {
@@ -326,6 +342,38 @@ func (s *Scheduler) loop(e *entry) {
 		}
 		cursor = slot
 	}
+}
+
+// setBack is where the schedule goes on from when the clock on the wall was
+// put back to now: from cursor, or from an earlier time.
+//
+// The wall will pass again over times it has passed. If it went back over them
+// by no more than a minute, or the only one that will come again is the one
+// that ran last, the schedule goes on after cursor: nothing runs twice for the
+// few seconds a clock is put right by, nor a daily job for a few hours, and
+// what is waited for is a minute, or one turn of the schedule, more than
+// usual. Beyond that the clock was wrong and not a little fast, and a job that
+// waited for it to catch up would be silent for as long as it was wrong by - a
+// machine that boots in 2031 until the network tells it the year. Its schedule
+// goes on from now, and the times that ran on the wrong clock run again as
+// they come.
+func (s *Scheduler) setBack(e *entry, cursor time.Time, ran bool, now time.Time) time.Time {
+	if cursor.Sub(now) <= late || (ran && e.spec.Next(now).Equal(cursor)) {
+		return cursor
+	}
+	// it may have been put back a look ago, and a time come since
+	from := now.Add(-look)
+	s.mu.Lock()
+	took := e.took
+	s.mu.Unlock()
+	if e.job.Store != nil && took.After(now) {
+		// what this process took by the wrong clock would refuse every time
+		// before it, to every instance
+		if err := e.job.Store.back(e.job.Name, took, from); err != nil {
+			s.Logf("borgo cron: %s: the clock was set back, and %s stays taken: %v", e.job.Name, took.Format(time.RFC3339), err)
+		}
+	}
+	return from
 }
 
 // counted one by one up to this many; past it, a store that last ran a
@@ -400,43 +448,78 @@ func (s *Scheduler) run(e *entry, slot time.Time) {
 	}
 }
 
+// how long a time is asked for again when the database does not answer,
+// doubling from the first of these to the second
+const (
+	askAgain     = 250 * time.Millisecond
+	askAgainMost = 10 * time.Second
+)
+
+// take makes the time slot this instance's to run, with the lease under
+// holder, or says that it is not: another instance's, or skipped. A database
+// that does not answer is asked again while the time is of use: a minute, as
+// for any time reached late, or for RunOnce until the next one, which is
+// never kept waiting for this. After that the time is missed.
+func (s *Scheduler) take(e *entry, slot time.Time, holder string) bool {
+	store, at := e.job.Store, slot.Format(time.RFC3339)
+	asked := s.clock.Now()
+	pause, unsure := askAgain, false
+	defer func() {
+		// a claim whose answer was lost may have left the lease behind
+		if unsure {
+			store.release(e.job.Name, holder)
+		}
+	}()
+	for {
+		got, err := store.take(s.runCtx, e.job.Name, slot, holder, e.job.Overlap == Skip, unsure)
+		wait := pause
+		switch {
+		case err != nil:
+			if !unsure {
+				s.Logf("borgo cron: %s: claim %s: %v", e.job.Name, at, err)
+			}
+			unsure = true
+			useful := late
+			if next := e.spec.Next(asked); !next.IsZero() && (e.job.Missed == RunOnce || next.Sub(asked) < late) {
+				useful = next.Sub(asked)
+			}
+			if s.clock.Now().Add(pause).Sub(asked) >= useful {
+				e.stats.skip("missed", 1)
+				s.Logf("borgo cron: %s: the run of %s is missed, the database did not answer", e.job.Name, at)
+				return false
+			}
+			pause = min(2*pause, askAgainMost)
+		case got == ours:
+			unsure = false
+			return true
+		case got == taken:
+			return false
+		case e.job.Overlap == Skip:
+			e.stats.skip("overlap", 1)
+			s.Logf("borgo cron: %s: the run of %s is skipped, another instance's still going", e.job.Name, at)
+			return false
+		default:
+			// Queue: the time is left as it is until the run going in
+			// another instance ends, for whichever asks first then
+			asked, pause, wait = s.clock.Now(), askAgain, time.Second
+		}
+		select {
+		case <-s.stop:
+			return false
+		case <-s.clock.After(wait):
+		}
+	}
+}
+
 func (s *Scheduler) once(e *entry, slot time.Time) {
 	ctx := s.runCtx
 	if store := e.job.Store; store != nil {
 		holder := token()
-		// the time is this instance's to run, or another's that took it
-		// first
-		mine, err := store.claim(ctx, e.job.Name, slot)
-		if err != nil {
-			s.Logf("borgo cron: %s: claim %s: %v", e.job.Name, slot.Format(time.RFC3339), err)
+		if !s.take(e, slot, holder) {
 			return
-		}
-		if !mine {
-			return
-		}
-		// and a run going in another instance is a run going
-		for {
-			got, err := store.hold(ctx, e.job.Name, holder)
-			if err != nil {
-				s.Logf("borgo cron: %s: take the lease: %v", e.job.Name, err)
-				return
-			}
-			if got {
-				break
-			}
-			if e.job.Overlap == Skip {
-				e.stats.skip("overlap", 1)
-				s.Logf("borgo cron: %s: the run of %s is skipped, another instance's still going", e.job.Name, slot.Format(time.RFC3339))
-				return
-			}
-			select {
-			case <-s.stop:
-				return
-			case <-s.clock.After(time.Second):
-			}
 		}
 		s.mu.Lock()
-		e.holder = holder
+		e.holder, e.took = holder, slot
 		s.mu.Unlock()
 		defer func() {
 			s.mu.Lock()

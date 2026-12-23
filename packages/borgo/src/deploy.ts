@@ -1,7 +1,7 @@
-// borgo deploy init <target>: caddy, nginx, systemd or compose config templated
+// borgo deploy init <target>: caddy, nginx, systemd, compose, fly or cloudrun config templated
 // with the app's name and ports. never overwrites without --force
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { banner, c, g } from "./colors";
 
@@ -15,6 +15,9 @@ export type DeployContext = {
   // the app keeps a database the way the full template does (db/migrations,
   // DB_PATH): the compose file then puts it on a volume
   database?: boolean;
+  // the app runs work on a clock or from a queue (borgo.Cron, package jobs),
+  // which an instance that is switched off does not
+  background?: boolean;
 };
 
 // session.go refuses a SESSION_SECRET shorter than this at startup (an unset
@@ -384,6 +387,168 @@ export function composeYml({ port, secret, database }: DeployContext): string {
   ].join("\n");
 }
 
+// a name both platforms take: lower case, digits and dashes, a letter first
+const serviceName = (name: string): string =>
+  name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^[^a-z]+|-+$/g, "")
+    .slice(0, 49)
+    .replace(/-+$/, "") || "borgo-app";
+
+export function flyToml({ name, port, secret, database, background }: DeployContext): string {
+  const app = serviceName(name);
+  return [
+    "# the image the Dockerfile builds, switched off when nobody asks for it.",
+    `app = "${app}"`,
+    "# the region nearest to the visitors: fly platform regions",
+    'primary_region = "fra"',
+    "# fly waits 5 seconds unless told: the front has 10 to finish what is in",
+    "# flight (BORGO_SHUTDOWN_TIMEOUT)",
+    "kill_timeout = 15",
+    "",
+    "[env]",
+    `  PORT = "${port}"`,
+    "  # the public address: https is fly's to end, and cookies are Secure by this",
+    `  BORGO_ORIGIN = "https://${app}.fly.dev"`,
+    "  # fly's proxy writes the app's OWN public address last in X-Forwarded-For,",
+    "  # so that address has to be named too, or every visitor counts as one and",
+    "  # shares one allowance of every limit. after the first deploy:",
+    "  #   fly ips list",
+    '  # and add each of them here: "private,66.241.0.1,2a09:8280:1::1"',
+    '  BORGO_TRUSTED_PROXIES = "private"',
+    ...(database ? ['  DB_PATH = "/data/app.db"'] : []),
+    ...(secret
+      ? ["  # SESSION_SECRET is a secret, not a line here:", "  #   fly secrets set SESSION_SECRET=<the one in .env>"]
+      : []),
+    "",
+    "[http_service]",
+    `  internal_port = ${port}`,
+    "  force_https = true",
+    '  # "suspend" wakes faster and keeps the page cache, with memory up to 2 GB;',
+    "  # the connections the app held, a database's among them, are dead by then",
+    '  auto_stop_machines = "stop"',
+    "  auto_start_machines = true",
+    ...(background
+      ? [
+          "  # one stays on: this app has work of its own (borgo.Cron or jobs), and a",
+          "  # machine that is off runs none of it",
+          "  min_machines_running = 1",
+        ]
+      : ["  min_machines_running = 0"]),
+    "",
+    "  # an open event stream or websocket counts as a request, and keeps its",
+    "  # machine on",
+    "  [http_service.concurrency]",
+    '    type = "requests"',
+    "    soft_limit = 200",
+    "    hard_limit = 1000",
+    "",
+    "  [[http_service.checks]]",
+    '    method = "GET"',
+    '    path = "/readyz"',
+    '    interval = "30s"',
+    '    timeout = "5s"',
+    '    grace_period = "10s"',
+    "",
+    "[[vm]]",
+    '  size = "shared-cpu-1x"',
+    '  memory = "512mb"',
+    ...(database
+      ? [
+          "",
+          "# the database on a volume, which one machine holds: keep a single one",
+          "# (fly scale count 1), or move the app to Postgres",
+          "[mounts]",
+          '  source = "data"',
+          '  destination = "/data"',
+        ]
+      : []),
+    "",
+  ].join("\n");
+}
+
+export function cloudRunYaml({ name, port, secret, database, background }: DeployContext): string {
+  return [
+    "# the image the Dockerfile builds, switched off when nobody asks for it.",
+    "# IMAGE is what `gcloud builds submit --tag` pushed",
+    "apiVersion: serving.knative.dev/v1",
+    "kind: Service",
+    "metadata:",
+    `  name: ${serviceName(name)}`,
+    "spec:",
+    "  template:",
+    "    metadata:",
+    "      annotations:",
+    ...(background
+      ? [
+          "        # one stays on: this app has work of its own (borgo.Cron or jobs),",
+          "        # and an instance that is off runs none of it",
+          '        autoscaling.knative.dev/minScale: "1"',
+        ]
+      : ['        autoscaling.knative.dev/minScale: "0"']),
+    "        # the page cache, the event streams and the limits are each instance's",
+    "        # own: read docs/more-than-one-instance.md before raising this",
+    '        autoscaling.knative.dev/maxScale: "1"',
+    "        # instance-based billing. with the other kind the cpu is taken away",
+    "        # between requests, and with it the copy of a cached page being",
+    "        # rendered again, the purges, the traces and the jobs",
+    '        run.googleapis.com/cpu-throttling: "false"',
+    '        run.googleapis.com/startup-cpu-boost: "true"',
+    "    spec:",
+    "      containerConcurrency: 250",
+    "      # an event stream or a websocket is cut at this many seconds, 3600 at",
+    "      # most, and the browser opens it again",
+    "      timeoutSeconds: 3600",
+    "      containers:",
+    "        - image: IMAGE",
+    "          ports:",
+    "            # cloud run hands this to the app as PORT",
+    `            - containerPort: ${port}`,
+    "          env:",
+    "            # the service's public address, printed by the first deploy:",
+    "            # cookies are Secure by this",
+    "            # - name: BORGO_ORIGIN",
+    "            #   value: https://...",
+    "            # the address google's front end reaches the container from. if",
+    "            # the log says another one carries X-Forwarded-For, name that",
+    "            - name: BORGO_TRUSTED_PROXIES",
+    "              value: 169.254.0.0/16",
+    "            # cloud run kills 10 seconds after it asks to stop",
+    "            - name: BORGO_SHUTDOWN_TIMEOUT",
+    "              value: 8s",
+    ...(secret
+      ? [
+          "            # the key in .env, from secret manager:",
+          "            #   gcloud secrets create session-secret --data-file=-",
+          "            - name: SESSION_SECRET",
+          "              valueFrom:",
+          "                secretKeyRef:",
+          "                  name: session-secret",
+          "                  key: latest",
+        ]
+      : []),
+    ...(database
+      ? [
+          "            # the disk here is memory, and goes with the instance: a SQLite",
+          "            # file would too. this app needs a Postgres before it is deployed",
+          "            # (docs/database.md), and a bucket for its uploads",
+        ]
+      : []),
+    "          resources:",
+    "            limits:",
+    '              cpu: "1"',
+    "              memory: 512Mi",
+    "          startupProbe:",
+    "            httpGet:",
+    "              path: /readyz",
+    `              port: ${port}`,
+    "            periodSeconds: 1",
+    "            failureThreshold: 60",
+    "",
+  ].join("\n");
+}
+
 export const targets: Record<string, { file: string; render: (ctx: DeployContext) => string; next: (ctx: DeployContext) => string }> = {
   caddy: {
     file: "Caddyfile",
@@ -406,6 +571,18 @@ export const targets: Record<string, { file: string; render: (ctx: DeployContext
     render: composeYml,
     next: () => "docker compose up -d",
   },
+  fly: {
+    file: "fly.toml",
+    render: flyToml,
+    next: ({ name, database }) =>
+      `fly apps create ${serviceName(name)}, ${database ? "fly volumes create data, " : ""}fly deploy - then fly ips list, and name those addresses in BORGO_TRUSTED_PROXIES`,
+  },
+  cloudrun: {
+    file: "cloudrun.yaml",
+    render: cloudRunYaml,
+    next: ({ database }) =>
+      `${database ? "move the database to Postgres, " : ""}set IMAGE, then: gcloud run services replace cloudrun.yaml`,
+  },
 };
 
 // from the app's `.env`, never from the shell that ran `deploy init`: an
@@ -413,6 +590,23 @@ export const targets: Record<string, { file: string; render: (ctx: DeployContext
 function portOf(value: string | undefined, fallback: string): string {
   const n = Number(value);
   return value && /^\d+$/.test(value) && n >= 1 && n <= 65535 ? value : fallback;
+}
+
+// whether api/ or main.go name borgo.Cron or import the jobs package: read as
+// text, which a comment can fool towards an instance that stays on
+function runsInBackground(dir: string): boolean {
+  let files: string[] = [];
+  try {
+    files = readdirSync(join(dir, "api"), { recursive: true, encoding: "utf8" }).map((file) => join("api", file));
+  } catch {}
+  return [...files, "main.go"].some((file) => {
+    if (!file.endsWith(".go") || file.endsWith("_test.go")) return false;
+    try {
+      return /\bborgo\.Cron\b|"github\.com\/LuigiDavideMicca\/borgo\/(?:jobs|cron)"/.test(readFileSync(join(dir, file), "utf8"));
+    } catch {
+      return false;
+    }
+  });
 }
 
 export function projectContext(dir = "."): DeployContext {
@@ -429,6 +623,7 @@ export function projectContext(dir = "."): DeployContext {
     apiPort: portOf(env.API_PORT, "3501"),
     secret: secret && secret.length >= SESSION_SECRET_MIN ? secret : null,
     database: existsSync(join(dir, "db", "migrations")),
+    background: runsInBackground(dir),
   };
 }
 

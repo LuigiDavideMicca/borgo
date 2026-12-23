@@ -10,6 +10,8 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -235,5 +237,41 @@ func TestAProviderThatIsNotWhoItSaysOrNotHttpsIsNotUsed(t *testing.T) {
 	}
 	if (&Provider{Issuer: "https://a.example", ClientID: "a", RedirectURL: "http://app.example/cb"}).Usable() == nil {
 		t.Error("a redirect over plain http to another machine was usable")
+	}
+}
+
+// a redirect to plain http would hand the choice of the keys to the network
+func TestARedirectOffHttpsIsNotFollowed(t *testing.T) {
+	keys := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(`{"keys":[]}`)) })
+	plain, secure := httptest.NewServer(keys), httptest.NewTLSServer(keys)
+	defer plain.Close()
+	defer secure.Close()
+	issuer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, map[string]string{"/plain": plain.URL, "/secure": secure.URL, "/round": "/round"}[r.URL.Path], http.StatusFound)
+	}))
+	defer issuer.Close()
+	own := issuer.Client()
+	p := &Provider{Issuer: issuer.URL, HTTP: own}
+	var v any
+	if err := p.get(context.Background(), issuer.URL+"/plain", &v); err == nil {
+		t.Errorf("an https provider's answer was read over http: %v", v)
+	}
+	if err := p.get(context.Background(), issuer.URL+"/secure", &v); err != nil {
+		t.Errorf("from https to https: %v", err)
+	}
+	if err := p.get(context.Background(), issuer.URL+"/round", &v); err == nil {
+		t.Error("a redirect to itself ended")
+	}
+	if own.CheckRedirect != nil {
+		t.Error("the app's own client was changed")
+	}
+	if (&Provider{}).client().CheckRedirect == nil {
+		t.Error("the client of a Provider that names none follows anything")
+	}
+	// one that decides for itself does
+	asked := false
+	own.CheckRedirect = func(*http.Request, []*http.Request) error { asked = true; return nil }
+	if err := p.get(context.Background(), issuer.URL+"/plain", &v); err != nil || !asked {
+		t.Errorf("the app's own CheckRedirect was not asked: %v", err)
 	}
 }

@@ -620,7 +620,18 @@ func (p *Provider) believe(from *idp, raw []byte) (*types.Assertion, time.Time, 
 	refuse := func(format string, args ...any) (*types.Assertion, time.Time, error) {
 		return nil, time.Time{}, invalid(format, args...)
 	}
-	res, err := p.sp(from).ValidateEncodedResponse(base64.StdEncoding.EncodeToString(raw))
+	encoded := base64.StdEncoding.EncodeToString(raw)
+	res, err := p.sp(from).ValidateEncodedResponse(encoded)
+	// the library gives the confirmation's NotOnOrAfter no allowance, and a
+	// provider writes the same time there as in the conditions below. Only an
+	// answer it refuses for that is asked about again, all of it, on a clock
+	// that far behind: the certificates have passed on the right one by then
+	var refused saml2.ErrInvalidValue
+	if errors.As(err, &refused) && refused.Reason == saml2.ReasonExpired && refused.Key == saml2.NotOnOrAfterAttr {
+		behind := p.sp(from)
+		behind.Clock = dsig.NewFakeClockAt(p.now().Add(-skew))
+		res, err = behind.ValidateEncodedResponse(encoded)
+	}
 	if err != nil {
 		return refuse("%s", clip(err.Error()))
 	}

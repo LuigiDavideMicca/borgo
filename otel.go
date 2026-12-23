@@ -16,8 +16,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/LuigiDavideMicca/borgo/internal/stopping"
 )
 
 // The spans of a trace, sent to an OpenTelemetry collector over OTLP/HTTP
@@ -148,8 +146,9 @@ func otelFromEnv() (*otelExporter, func() bool, error) {
 	return &otelExporter{endpoint: raw, headers: headers, service: service, client: &http.Client{Timeout: 10 * time.Second}}, newSampler(ratio), nil
 }
 
-// startTracing is Serve's: the exporter runs until the server stops, and
-// its last batch is sent within the grace of the shutdown
+// startTracing is Serve's: the exporter runs until the last request has
+// ended, and then has five seconds for its last batch. Not one of the things
+// that stop with the listeners: the requests of the grace have spans too
 func startTracing() (func(), error) {
 	exp, sample, err := otelFromEnv()
 	if err != nil {
@@ -162,9 +161,7 @@ func startTracing() (func(), error) {
 		return func() {}, nil
 	}
 	exp.start()
-	remove := stopping.Add(func(ctx context.Context) { exp.shutdown(ctx) })
 	return func() {
-		remove()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		exp.shutdown(ctx)

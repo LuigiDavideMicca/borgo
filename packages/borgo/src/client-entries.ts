@@ -8,7 +8,7 @@
 // What the build writes is recorded in the build's inventory, so `borgo start`
 // on a built tree, the render service and the exporter read one answer.
 import { existsSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
-import { basename, dirname, extname, isAbsolute, join, relative } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { BunPlugin } from "bun";
 import { checkClientConfig, isSharedFile, packageOf, type ClientConfig } from "./client-config";
@@ -87,7 +87,7 @@ export type BuiltClientEntry = { js: string; preload: string[]; css: string[] };
 export type ClientEntryIndex = Record<string, BuiltClientEntry>;
 
 type MetaOutput = { imports?: Array<{ path: string; kind: string }>; entryPoint?: string; cssBundle?: string; inputs?: Record<string, unknown> };
-type MetaInput = { imports?: Array<{ path: string; kind: string; external?: boolean }> };
+type MetaInput = { imports?: Array<{ path: string; kind: string; original?: string; external?: boolean }> };
 
 const fileName = (path: string) => path.replaceAll("\\", "/").split("/").pop()!;
 
@@ -257,7 +257,7 @@ export async function buildSharedModules(
           name: "borgo-env-shim",
           setup(build) {
             const swap = options.envSwap!;
-            build.onLoad({ filter: /[\\/]env\.ts$/ }, (args) => (args.path === swap.path ? { contents: swap.contents, loader: "ts" } : undefined));
+            build.onLoad({ filter: /[\\/]env\.ts$/ }, (args) => (sameFile(args.path, swap.path) ? { contents: swap.contents, loader: "ts" } : undefined));
           },
         }
       : null;
@@ -268,6 +268,7 @@ export async function buildSharedModules(
     target: "browser",
     format: "esm",
     splitting: true,
+    development: options.dev,
     minify: !options.dev,
     naming: { entry: "shared-[hash].[ext]", chunk: "shared-[hash].[ext]", asset: "[name]-[hash].[ext]" },
     publicPath: "/assets/",
@@ -283,6 +284,7 @@ export async function buildSharedModules(
   const discard = () => {
     for (const output of result.outputs) if (!served.has(basename(output.path))) rmSync(output.path, { force: true });
   };
+  guard?.inspect((result as unknown as BuiltMeta).metafile?.inputs);
   if (refused.length || guard?.refused.length) {
     discard();
     throw new ClientBundleFailed([...refused, ...(guard?.refused ?? []).map((line) => line.replace("an entry of client/ may not reach it", "a module of shared may not reach it"))]);
@@ -292,7 +294,7 @@ export async function buildSharedModules(
     throw new ClientBundleFailed(result.logs.map(format));
   }
   const meta = (result as unknown as { metafile?: { outputs?: Record<string, MetaOutput> } }).metafile?.outputs;
-  if (!meta) throw new Error("the bundler returned no metafile for the shared modules - borgo needs bun 1.4.5 or later");
+  if (!meta) throw new Error("the bundler returned no metafile for the shared modules - borgo needs bun 1.5.0 or later");
   const files = new Map<string, string>();
   // the app's shared modules, by the file each is: found by where an import leads, not by how it is spelled
   const localFiles = new Map<string, string>();
@@ -348,10 +350,10 @@ export async function buildSharedModules(
         // a module of the app is whatever file an import leads to: ./store,
         // ../widgets/store.ts and @/widgets/store are one module
         build.onResolve({ filter: /^(?:\.{1,2}\/|[@~#]\/|[A-Za-z]:|\/)/ }, (args) => {
-          if (!args.importer || args.namespace !== "file") return undefined;
+          if (!args.importer) return undefined;
           let to: string;
           try {
-            to = realPath(Bun.resolveSync(args.path, dirname(args.importer)));
+            to = realPath(Bun.resolveSync(args.path, importedFrom(args)));
           } catch {
             return undefined;
           }
@@ -427,6 +429,11 @@ export const BROWSER_MODULES = new Set([
   "robots", "router", "runtime", "shared-socket", "sitemap", "sites", "theme", "translator", "view-transition",
 ]);
 
+// one file, whichever way each path spells it: the bundler hands a loader the
+// real path, and the app's own directory may be named by a drive letter in the
+// other case or through a link
+export const sameFile = (a: string, b: string) => a === b || realPath(a) === realPath(b);
+
 const realPath = (path: string) => {
   try {
     return realpathSync.native(path);
@@ -459,12 +466,27 @@ export function serverCodeRefusal(file: string, roots: readonly string[], borgoS
   return null;
 }
 
+// the directory an import is resolved from, whoever wrote the module that
+// holds it. Since bun 1.5 `namespace` is the importer's, so what a plugin's
+// virtual module imports is no longer "file": the two hooks that watch the
+// imports read every one of them, and never look at the namespace - a
+// compiled .vue or .svelte reached api/ unseen while one did (measured).
+// `resolveDir` is the plugin's word on where its module stands, and a virtual
+// module that says nothing and has no path of its own stands in the app
+function importedFrom(args: { importer: string; resolveDir?: string }): string {
+  const dir = args.resolveDir || dirname(args.importer);
+  return isAbsolute(dir) ? dir : process.cwd();
+}
+
+type BuiltMeta = { metafile?: { inputs?: Record<string, MetaInput> } };
+
 // watches every import of the entries' bundle, and names each one refused
-// with the chain of imports that reached it. Collected rather than thrown:
-// a throw inside onResolve is swallowed by bun 1.4.5 and the build succeeds
-// (measured)
+// with the chain of imports that reached it. Collected rather than thrown, so
+// that a build names every one of them
 export function serverCodeGuard(roots: string[] = [process.cwd(), realPath(process.cwd())], borgoSrc = realPath(import.meta.dir)) {
   const refused: string[] = [];
+  // the files refused, by their real path
+  const seen = new Set<string>();
   const parent = new Map<string, string>();
   const shown = (path: string) => {
     const real = realPath(path);
@@ -487,10 +509,10 @@ export function serverCodeGuard(roots: string[] = [process.cwd(), realPath(proce
     name: "borgo-server-code-guard",
     setup(build) {
       build.onResolve({ filter: /.*/ }, (args) => {
-        if (!args.importer || args.namespace !== "file") return undefined;
+        if (!args.importer) return undefined;
         let to: string;
         try {
-          to = Bun.resolveSync(args.path, dirname(args.importer));
+          to = Bun.resolveSync(args.path, importedFrom(args));
         } catch {
           // a specifier only a plugin answers: the plugin's business
           return undefined;
@@ -501,12 +523,29 @@ export function serverCodeGuard(roots: string[] = [process.cwd(), realPath(proce
         if (why) {
           const line = `${chain(args.importer)} imports ${args.path}: ${why} - an entry of client/ may not reach it`;
           if (!refused.includes(line)) refused.push(line);
+          seen.add(key);
         }
         return undefined;
       });
     },
   };
-  return { plugin, refused };
+  // the bundle's own record, once it is built. The hook above resolves an
+  // import by itself, and an alias that a plugin answers leads it nowhere:
+  // what the bundler did take in is read here, however it was reached
+  const inspect = (inputs: Record<string, MetaInput> | undefined) => {
+    for (const [importer, input] of Object.entries(inputs ?? {})) {
+      for (const { path, original, external } of input.imports ?? []) {
+        if (external) continue;
+        const file = realPath(resolve(path));
+        if (seen.has(file)) continue;
+        const why = serverCodeRefusal(file, roots, borgoSrc);
+        if (!why) continue;
+        seen.add(file);
+        refused.push(`${chain(resolve(importer))} imports ${original ?? path}: ${why} - an entry of client/ may not reach it`);
+      }
+    }
+  };
+  return { plugin, refused, inspect };
 }
 
 export class ClientBundleFailed extends Error {
@@ -533,7 +572,7 @@ export async function buildClientEntries(options: ClientBuildOptions, format: (l
         name: "borgo-env-shim",
         setup(build) {
           const swap = options.envSwap!;
-          build.onLoad({ filter: /[\\/]env\.ts$/ }, (args) => (args.path === swap.path ? { contents: swap.contents, loader: "ts" } : undefined));
+          build.onLoad({ filter: /[\\/]env\.ts$/ }, (args) => (sameFile(args.path, swap.path) ? { contents: swap.contents, loader: "ts" } : undefined));
         },
       }
     : null;
@@ -544,6 +583,7 @@ export async function buildClientEntries(options: ClientBuildOptions, format: (l
     target: "browser",
     format: "esm",
     splitting: true,
+    development: options.dev,
     minify: !options.dev,
     // the names are looked up per render, never written into index.html:
     // hashed in dev too, so an entry can never take a name the pages' build uses
@@ -564,6 +604,7 @@ export async function buildClientEntries(options: ClientBuildOptions, format: (l
   } as Parameters<typeof Bun.build>[0] & { metafile: boolean });
   // before the bundler's own verdict: a build that compiled is refused all the
   // same, and its files are never recorded or served
+  guard.inspect((result as unknown as BuiltMeta).metafile?.inputs);
   if (guard.refused.length) {
     // a file of the last build that worked, written again with the same bytes, stays
     const kept = new Set(options.previous ?? []);
@@ -578,7 +619,7 @@ export async function buildClientEntries(options: ClientBuildOptions, format: (l
     throw new ClientBundleFailed(options.shared.unnamed);
   }
   const metafile = (result as unknown as { metafile?: { outputs?: Record<string, MetaOutput> } }).metafile;
-  if (!metafile?.outputs) throw new Error("the bundler returned no metafile for the client entries - borgo needs bun 1.4.5 or later");
+  if (!metafile?.outputs) throw new Error("the bundler returned no metafile for the client entries - borgo needs bun 1.5.0 or later");
   const renamed = await options.rename(result.outputs.filter((o) => !o.path.endsWith(".map")).map((o) => o.path));
   const after = (path: string) => renamed.get(path) ?? path;
   const renamedNames = new Map([...renamed].map(([from, to]) => [fileName(from), fileName(to)]));

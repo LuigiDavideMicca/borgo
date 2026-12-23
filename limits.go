@@ -1,7 +1,10 @@
 package borgo
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -256,6 +259,102 @@ func (g *renderGate) leave() {
 	if g != nil {
 		<-g.slots
 	}
+}
+
+// receivedBody is the largest body of a page's post the front receives whole
+// before it asks for a render: a form, not an upload
+const receivedBody = 64 << 10
+
+// sendingCap is how many places of the gate one client may hold with bodies
+// it has not finished sending: a quarter, and always one. Nil without a gate.
+//
+// The client is ByClient's, as every limit by client counts it. Behind a
+// proxy that BORGO_TRUSTED_PROXIES does not name every visitor is the proxy's
+// one address, and this quarter is shared by all their uploads: naming the
+// proxy is what gives each visitor their own.
+func sendingCap(gate *renderGate) *clientCap {
+	if gate == nil {
+		return nil
+	}
+	return newClientCap(int64(max(1, cap(gate.slots)/4)))
+}
+
+// receiveBody has a request's body in hand, or its client counted, before the
+// request takes a place among the renders. A place used to be held while the
+// body arrived, and the bodies one address may have in flight were as many
+// as the places: 64 posts that never finished, from one client, and every
+// page that needed a render answered 503.
+//
+// A body up to receivedBody is read whole, under the deadlines and the count
+// every body is under (progressDeadlines). A larger one streams to the render
+// service as it arrives, and holds one of its client's sendingCap until its
+// last byte. False when the request has been answered; the function gives the
+// client's place back, if the body's end has not.
+func (f *front) receiveBody(w http.ResponseWriter, r *http.Request) (func(), bool) {
+	if f.sending == nil || r.Body == nil || r.Body == http.NoBody {
+		return func() {}, true
+	}
+	body := struct {
+		io.Reader
+		io.Closer
+	}{r.Body, r.Body}
+	if r.ContentLength <= receivedBody { // -1, a length nobody stated, too
+		got, err := io.ReadAll(io.LimitReader(r.Body, receivedBody+1))
+		if err != nil {
+			bodyNotReceived(w, r, err)
+			return nil, false
+		}
+		if len(got) <= receivedBody {
+			body.Reader = bytes.NewReader(got)
+			r.Body = body
+			return func() {}, true
+		}
+		body.Reader = io.MultiReader(bytes.NewReader(got), r.Body)
+	}
+	release, ok := f.sending.takeWithin(r, f.gate.wait)
+	if !ok {
+		if r.Context().Err() != nil {
+			w.WriteHeader(statusClientClosed)
+			return nil, false
+		}
+		w.Header().Set("Retry-After", "1")
+		w.Header().Set("Connection", "close")
+		http.Error(w, "too many uploads are in flight from this address, retry in a moment", http.StatusTooManyRequests)
+		return nil, false
+	}
+	body.Reader = &endingReader{Reader: body.Reader, ended: release}
+	r.Body = body
+	return release, true
+}
+
+// endingReader says when its reader has no more to give
+type endingReader struct {
+	io.Reader
+	ended func()
+}
+
+func (e *endingReader) Read(p []byte) (int, error) {
+	n, err := e.Reader.Read(p)
+	if err != nil {
+		e.ended()
+	}
+	return n, err
+}
+
+// bodyNotReceived answers a body that did not arrive: its client left, or
+// went silent past the read timeout, or sent something that is no body
+func bodyNotReceived(w http.ResponseWriter, r *http.Request, err error) {
+	var ne net.Error
+	status := http.StatusBadRequest
+	switch {
+	case errors.As(err, &ne) && ne.Timeout():
+		status = http.StatusRequestTimeout
+	case r.Context().Err() != nil || errors.Is(err, io.ErrUnexpectedEOF):
+		w.WriteHeader(statusClientClosed)
+		return
+	}
+	w.Header().Set("Connection", "close")
+	http.Error(w, "the body of the request did not arrive", status)
 }
 
 // rendersBusy answers a page request the render service has no place for:

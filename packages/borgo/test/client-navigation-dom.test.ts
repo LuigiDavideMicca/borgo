@@ -57,6 +57,8 @@ const text = () => document.querySelector("[data-page]")?.firstChild?.textConten
 const props = (url: URL) => ({ props: { n: ++served }, route: routes.find((r) => r.pattern === url.pathname)?.file });
 
 beforeAll(async () => {
+  // the build this tab runs, by the name of its entry
+  document.head.innerHTML = '<script type="text/plain" src="/assets/client-one.js"></script>';
   document.body.innerHTML = '<div id="root"><main data-page="a">a  <h2 id="città">City</h2><h2 id="team">Team</h2></main></div><div id="outside"></div>';
   globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), location.href);
@@ -240,6 +242,120 @@ describe("a fragment the browser moved to", () => {
     await settle();
     expect(scrolled).toEqual([]);
     expect(asked).toEqual([]);
+  });
+});
+
+// Back and Forward as the browser does them: the address first, then the event
+const step = (path: string, state: unknown) => {
+  history.replaceState(state, "", path);
+  dispatchEvent(new PopStateEvent("popstate", { state }));
+};
+const at = () => location.pathname + location.search;
+
+describe("a step through history while a page is on its way", () => {
+  // on /b, a step back to /a that has not arrived
+  const backing = async () => {
+    const a = history.state;
+    await navigate("/b");
+    await settle();
+    const b = history.state;
+    asked = [];
+    hold = true;
+    step("/a", a);
+    await tick();
+    expect(asked.map((x) => x.url.pathname)).toEqual(["/a"]);
+    return b;
+  };
+
+  test("Back, then Forward before it came: the page of the address stays", async () => {
+    const b = await backing();
+    step("/b", b);
+    expect(asked[0]!.signal?.aborted).toBe(true);
+    asked[0]!.answer();
+    await settle();
+    expect([at(), shown()]).toEqual(["/b", "b"]);
+    expect(went).toEqual([]);
+    // and the next step back works as ever
+    hold = false;
+    await navigate("/c");
+    await settle();
+    expect([at(), shown()]).toEqual(["/c", "c"]);
+  });
+
+  test("a form sent meanwhile is the form of the page on screen", async () => {
+    await backing();
+    expect(submit("?/save")).toBe(true);
+    await tick();
+    const post = asked.find((x) => x.method === "POST")!;
+    expect(post.url.pathname + post.url.search).toBe("/b?/save");
+    expect(asked[0]!.signal?.aborted).toBe(true);
+    post.answer({ props: { n: 9 }, route: "b.tsx", actionData: { said: "done" } });
+    await settle();
+    expect([at(), shown()]).toEqual(["/b", "b"]);
+    expect(text()).toContain("done");
+  });
+
+  test("a link followed meanwhile is read from the page on screen", async () => {
+    await backing();
+    hold = false;
+    expect(click(outside('<a href="?page=2">more</a>'))).toBe(true);
+    await settle();
+    expect([at(), shown()]).toEqual(["/b?page=2", "b"]);
+  });
+});
+
+describe("revalidate()", () => {
+  test("asks the server, whatever was fetched ahead", async () => {
+    const link = outside('<a href="/b">b</a>');
+    link.dispatchEvent(new Event("focusin", { bubbles: true }));
+    await settle();
+    asked = [];
+    await revalidate();
+    expect(asked.map((x) => [x.url.pathname, x.ahead])).toEqual([["/a", false]]);
+    // what was fetched ahead of the change is not shown after it
+    click(link);
+    await settle();
+    expect(asked.map((x) => [x.url.pathname, x.ahead])).toEqual([["/a", false], ["/b", false]]);
+  });
+
+  test("a hover does not ask again for the page being opened", async () => {
+    hold = true;
+    const going = navigate("/b");
+    await tick();
+    outside('<a href="/b">b</a>').dispatchEvent(new Event("focusin", { bubbles: true }));
+    await tick();
+    expect(asked).toHaveLength(1);
+    asked[0]!.answer();
+    await going;
+  });
+
+  test("that cannot reach the server leaves the page as it is; a server that failed is the browser's", async () => {
+    const warn = console.warn;
+    console.warn = () => {};
+    try {
+      const before = text();
+      for (const status of [0, 502, 503, 504, 500]) {
+        hold = true;
+        asked = [];
+        const again = revalidate();
+        await tick();
+        if (status) asked[0]!.answer({}, { status });
+        else asked[0]!.fail();
+        await again;
+        expect([status, went.length, text()]).toEqual([status, status === 500 ? 1 : 0, before]);
+      }
+    } finally {
+      console.warn = warn;
+    }
+  });
+
+  test("a link followed with no server is still the browser's to say", async () => {
+    hold = true;
+    const going = navigate("/b");
+    await tick();
+    asked[0]!.fail();
+    await going;
+    expect(went).toEqual(["assign https://app.test/b"]);
   });
 });
 
@@ -503,6 +619,34 @@ describe("what an action said, and the page read again", () => {
     await revalidate();
     await settle();
     expect(text()).not.toContain("too short");
+  });
+});
+
+describe("a form sent from a tab older than the deploy", () => {
+  const send = async (more: object) => {
+    const before = text();
+    hold = true;
+    submit("/a?/save");
+    await tick();
+    asked.at(-1)!.answer({ props: { count: "new shape" }, route: "a.tsx", ...more });
+    hold = false;
+    await settle();
+    return before;
+  };
+
+  test("the same build: its props are shown", async () => {
+    await send({ build: "client-one.js", props: { n: "fresh" } });
+    expect([text()?.trim(), went]).toEqual(["a fresh", []]);
+  });
+
+  test("another build and nothing said: the page is loaded whole", async () => {
+    const before = await send({ build: "client-two.js" });
+    expect([text(), went]).toEqual([before, ["reload"]]);
+  });
+
+  test("another build and an answer: it is shown over the props the page has", async () => {
+    const before = await send({ build: "client-two.js", actionData: { said: "too short" } });
+    expect([text(), went]).toEqual([`${before!.trimEnd()} too short`, []]);
   });
 });
 

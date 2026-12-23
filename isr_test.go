@@ -1150,3 +1150,99 @@ func TestTheCopiesKeptOnDiskAreTheOwnersAlone(t *testing.T) {
 		}
 	}
 }
+
+// docs/performance.md: a regeneration that fails leaves the last good copy
+// serving. A loader that threw answers 500, which was read as a page that may
+// not be shared: the copy went, and the page was not cached for its window.
+func TestAPageThatAnswers500KeepsItsLastGoodCopy(t *testing.T) {
+	var failing atomic.Bool
+	var renders int32
+	render := func(r *http.Request) (int, http.Header, string, error) {
+		atomic.AddInt32(&renders, 1)
+		status, h, body := plainPage("<html>good</html>")(r)
+		if failing.Load() {
+			return 500, h, "<html>error page</html>", nil
+		}
+		return status, h, body, nil
+	}
+	var mu sync.Mutex
+	var said []string
+	i := newIsr(render, nil, func(line string) { mu.Lock(); said = append(said, line); mu.Unlock() })
+	var skew atomic.Int64
+	start := time.Now()
+	i.now = func() time.Time { return start.Add(time.Duration(skew.Load())) }
+	settled := func() {
+		t.Helper()
+		waitFor(t, func() bool { i.mu.Lock(); defer i.mu.Unlock(); return len(i.inflight) == 0 }, "the regeneration")
+	}
+	policy := &isrPolicy{seconds: 10}
+	serve(t, i, policy, "/n")
+
+	failing.Store(true)
+	skew.Store(int64(11 * time.Second))
+	for n := range 5 {
+		w, out := serve(t, i, policy, "/n")
+		settled()
+		if out != isrServed || w.Header().Get(cacheStateHeader) != "stale" || w.Body.String() != "<html>good</html>" {
+			t.Fatalf("visit %d while the page fails: %v %q %q", n, out, w.Header().Get(cacheStateHeader), w.Body.String())
+		}
+	}
+	if n := atomic.LoadInt32(&renders); n != 2 {
+		t.Errorf("%d renders, want the first and one try: the next waits for the cool-down", n)
+	}
+	// past the cool-down it is asked again, and a good answer replaces the copy
+	failing.Store(false)
+	skew.Store(int64(11*time.Second + renderFailureCool))
+	serve(t, i, policy, "/n")
+	settled()
+	if w, _ := serve(t, i, policy, "/n"); w.Header().Get(cacheStateHeader) != "hit" {
+		t.Errorf("after it recovered: %q", w.Header().Get(cacheStateHeader))
+	}
+
+	// a manual page that failed on its first render is not condemned until
+	// somebody invalidates it
+	manual := &isrPolicy{manual: true}
+	failing.Store(true)
+	if _, out := serve(t, i, manual, "/m"); out != isrBypass {
+		t.Errorf("a cold page that failed: %v, want the visitor's own render", out)
+	}
+	failing.Store(false)
+	if _, out := serve(t, i, manual, "/m"); out != isrBypass {
+		t.Errorf("within the cool-down: %v", out)
+	}
+	skew.Add(int64(renderFailureCool))
+	if w, out := serve(t, i, manual, "/m"); out != isrServed || w.Header().Get(cacheStateHeader) != "miss" {
+		t.Errorf("past the cool-down: %v %q", out, w.Header().Get(cacheStateHeader))
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if lines := strings.Join(said, "\n"); len(said) != 2 || !strings.Contains(lines, "/n: regeneration failed, serving the last good copy (the page answered 500)") || !strings.Contains(lines, "/m: the shared render answered 500") {
+		t.Errorf("said:\n%s", lines)
+	}
+}
+
+// an invalidation during the cool-down is newer than the failure: the next
+// visitor's page is rendered, not answered with what was dropped
+func TestAnInvalidationEndsTheCoolDownOfAFailedPage(t *testing.T) {
+	var failing atomic.Bool
+	i := newIsr(func(r *http.Request) (int, http.Header, string, error) {
+		status, h, body := plainPage("<html/>")(r)
+		if failing.Load() {
+			status = 503
+		}
+		return status, h, body, nil
+	}, nil, func(string) {})
+	var skew atomic.Int64
+	i.now = func() time.Time { return time.Now().Add(time.Duration(skew.Load())) }
+	policy := &isrPolicy{seconds: 10}
+	serve(t, i, policy, "/n")
+	failing.Store(true)
+	skew.Store(int64(11 * time.Second))
+	serve(t, i, policy, "/n")
+	waitFor(t, func() bool { i.mu.Lock(); defer i.mu.Unlock(); return len(i.inflight) == 0 }, "the regeneration")
+	failing.Store(false)
+	i.invalidatePath("/n")
+	if w, out := serve(t, i, policy, "/n"); out != isrServed || w.Header().Get(cacheStateHeader) != "miss" {
+		t.Errorf("after the invalidation: %v %q", out, w.Header().Get(cacheStateHeader))
+	}
+}

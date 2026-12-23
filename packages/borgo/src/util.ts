@@ -44,7 +44,8 @@ export const keysEqual = (given: string, expected: string) => {
 
 // attribute values are always double-quoted, so this is the complete set
 export const escapeHtml = (s: string) =>
-  s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+  // most values have none of the four: one look instead of four passes
+  !/[&<>"]/.test(s) ? s : s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 
 // safeHeadAttrs lives in router.ts: the browser runtime applies the same head
 export function headHtml(head: Head): string {
@@ -744,6 +745,16 @@ export async function resolveRenderPort(env: Record<string, string | undefined>)
   return named;
 }
 
+// BORGO_RENDER_PROCESSES: how many render services borgo start runs. One is
+// one event loop, so one core. 64 is a typo's ceiling, not advice
+export function renderProcesses(env: Record<string, string | undefined>): number {
+  const n = envInt("BORGO_RENDER_PROCESSES", env.BORGO_RENDER_PROCESSES, "1") ?? 1;
+  if (n < 1 || n > 64) {
+    throw new Error(`borgo: BORGO_RENDER_PROCESSES: ${n} is not a number of processes (want 1-64; unset is 1)`);
+  }
+  return n;
+}
+
 // whether a request reaching the render service is the front's: the key is
 // compared in constant time and a request without one is a stranger on the
 // box, not a browser - the public port never forwards a client's own value
@@ -783,6 +794,8 @@ export type FrontTopology = {
   publicPort: number;
   apiPort: number;
   renderPort: number;
+  // the ports of the other render services, with BORGO_RENDER_PROCESSES
+  otherRenderPorts?: readonly number[];
   key: string;
 };
 
@@ -825,7 +838,7 @@ export const goFrontEnv = (t: FrontTopology): Record<string, string> => ({
   PORT: String(t.publicPort),
   API_PORT: String(t.apiPort),
   BORGO_INTERNAL_KEY: t.key,
-  BORGO_RENDER_URL: `http://127.0.0.1:${t.renderPort}`,
+  BORGO_RENDER_URL: [t.renderPort, ...(t.otherRenderPorts ?? [])].map((port) => `http://127.0.0.1:${port}`).join(","),
 });
 
 // what this process, or the one it spawns, needs to be the render service
@@ -1780,6 +1793,8 @@ export type SendJsonFn = (req: Request, value: unknown, init?: ResponseInit) => 
 
 export type ActionOptions = {
   dev: boolean;
+  // the build the answer's props were made by, as in PropsOptions
+  build?: string;
   // raw base url handed to the action, for anything the typed client misses
   apiUrl: string;
   // the _500 page, rendered when an enhanced action throws in production
@@ -1955,7 +1970,7 @@ export async function runAction(
           }
           return withCookies(loaded, apiCookies);
         }
-        return withCookies(actionJson({ props: loaded, actionData: result, route: target.route.file }), apiCookies);
+        return withCookies(actionJson({ props: loaded, actionData: result, route: target.route.file, ...(options.build ? { build: options.build } : {}) }), apiCookies);
       }
       // awaited, not returned: the catch below must see this render fail
       return await renderPage(

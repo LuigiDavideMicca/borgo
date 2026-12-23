@@ -11,7 +11,7 @@ import { join } from "node:path";
 // under the nonce-only script-src. Copied into examples/tasks like i18n-never
 const repo = process.cwd();
 const cli = join(repo, "packages", "borgo", "src", "cli.ts");
-const base = "http://127.0.0.1:3480";
+const base = "http://127.0.0.1:3484";
 let dir = "";
 let server: ChildProcess | null = null;
 
@@ -35,8 +35,8 @@ test.beforeAll(async () => {
       ...process.env,
       NODE_ENV: "production",
       BORGO_HOST: "127.0.0.1",
-      PORT: "3480",
-      API_PORT: "3981",
+      PORT: "3484",
+      API_PORT: "3985",
       SESSION_SECRET: "i18n-detect-e2e-secret-0123456789abcdef",
       // the country a CDN in front states, believed from loopback alone
       BORGO_COUNTRY_HEADER: "CF-IPCountry",

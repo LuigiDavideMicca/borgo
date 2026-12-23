@@ -254,6 +254,28 @@ export function envFileOwnership(env: Record<string, string | undefined>, files:
   return new Set(Object.keys(files).filter((name) => env[name] === files[name]));
 }
 
+// `env` without what bun read into it from the env files, for a command of
+// production started with no NODE_ENV: bun had taken .env.development for it,
+// and handed on, those values and .env's read as the shell's, which wins over
+// .env.production. A bun started with the result and NODE_ENV=production reads
+// the files for itself. NODE_ENV is left out of the asking, since .env may be
+// what set it. Two buns' time, so only where a file depends on the mode
+export async function envOutsideFiles(cwd: string, env: Record<string, string | undefined>): Promise<Record<string, string | undefined>> {
+  if (![".env.development", ".env.production"].some((file) => existsSync(`${cwd}/${file}`))) return env;
+  const { NODE_ENV: mode, ...rest } = env;
+  let files: Record<string, string>;
+  try {
+    files = await readEnvFiles(cwd, rest, new Set());
+  } catch {
+    return env;
+  }
+  // a mode of the shell's own: bun read the right files the first time
+  if (mode?.trim() && files.NODE_ENV !== mode) return env;
+  const out = { ...env };
+  for (const name of envFileOwnership(env, files)) delete out[name];
+  return out;
+}
+
 // the env files read again, applied to `env` as bun applies them at start:
 // a variable the shell set is left as it is, one the files dropped is
 // removed. Names only in what it returns - a value may be a secret

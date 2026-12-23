@@ -66,7 +66,7 @@ test.afterAll(async () => {
     else server.kill("SIGINT");
   }
   rmSync(cacheDir, { recursive: true, force: true });
-  rmSync(join(appDir, "e2e-accesslog.db"), { force: true });
+  rmSync(join(appDir, "e2e-accesslog.db"), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
 function logged(): Logged[] {
