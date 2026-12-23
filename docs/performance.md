@@ -245,7 +245,7 @@ The list below is where borgo will lose, and to whom.
 
 **Broadcast fan-out is a loop under a mutex.** The SSE hub holds one mutex while it offers the frame to every subscriber's channel. Correct and cheap for hundreds of connected clients; it is not a message bus, and at tens of thousands of subscribers you want one.
 
-**One process per port, and one render process per instance.** No clustering, no port reuse, no worker pool. Scale by running more instances behind your reverse proxy, each pair on its own public port. Every page render of an instance runs on the one JavaScript thread of its render service, so a page-heavy instance is bounded by one core while the Go front has the others; [below](#more-than-one-render-process) is what a second render process would take.
+**One render process per instance, unless asked for more.** [`BORGO_RENDER_PROCESSES`](deploy.md#more-than-one-core-for-the-pages) runs several behind the one front. Scale by running more instances behind your reverse proxy, each pair on its own public port. Every page render of an instance runs on the one JavaScript thread of its render service, so a page-heavy instance is bounded by one core while the Go front has the others; [below](#more-than-one-render-process) is what a second render process would take.
 
 **No HTTP/2, no TLS.** Both are the reverse proxy's job. That is a deliberate simplification and it means borgo alone, on port 3000, is not a complete edge.
 

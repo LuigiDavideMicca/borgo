@@ -98,6 +98,14 @@ func renderURL() (*url.URL, error) {
 	if v == "" {
 		return nil, nil
 	}
+	all, err := renderURLs(v)
+	if err != nil {
+		return nil, err
+	}
+	return all[0], nil
+}
+
+func oneRenderURL(v string) (*url.URL, error) {
 	u, err := url.Parse(v)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, fmt.Errorf("borgo: BORGO_RENDER_URL: invalid url %q (want http://host:port)", v)
@@ -293,6 +301,8 @@ type frontOptions struct {
 	maxRenders int
 	// how long a request waits for a place among them; 0 is renderQueueWait
 	renderWait time.Duration
+	// the other processes of the render service, past the first: render_pool.go
+	renderOthers []*url.URL
 	// BORGO_RENDER_DOWN_EXIT: the process exits when the render service has
 	// not answered its probe for this long; 0 never
 	renderDownExit time.Duration
@@ -820,10 +830,12 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 	// the render service compresses nothing the browser did not ask for, and
 	// nothing here must decompress what it did
 	transport.DisableCompression = true
+	// one address for whoever asks, every process of the render service behind it
+	renders := newRenderPool(transport, renderer, opts.renderOthers)
 
 	// the cache has its own conversations with the render service, on the
 	// same transport: the policy table once per boot, shared renders on demand
-	rc := newRenderClient(renderer, key, transport, func(in *http.Request, out http.Header) {
+	rc := newRenderClient(renderer, key, renders, func(in *http.Request, out http.Header) {
 		forwardFacts(in, out, opts.trusted)
 	}, timeout)
 	// the policy table also names pages for the counters, cache or no cache
@@ -835,7 +847,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 	if opts.isr != nil {
 		opts.isr.render = rc.shared
 	}
-	probe := newRenderProbe(renderer, key, transport)
+	probe := newRenderProbe(renderer, key, transport, opts.renderOthers...)
 	if opts.renderDownExit > 0 && !opts.dev {
 		every := opts.renderDownExit / 6
 		if every > 5*time.Second {
@@ -988,7 +1000,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			return nil
 		},
 		// a head the render service would not read is refused here: render_head.go
-		Transport: headLimited{transport},
+		Transport: headLimited{renders},
 		// the buffer a response body is copied through: without a pool
 		// ReverseProxy makes one of 32 KiB for every proxied response
 		BufferPool: proxyCopyBuffers,

@@ -9,6 +9,7 @@ import {
   goFrontEnv,
   internalKeyRejects,
   renderEnv,
+  renderProcesses,
   resolveSwitches,
 } from "../src/util";
 
@@ -112,6 +113,21 @@ describe("render mode is wired where it must be", () => {
 // the orchestrator's half: one object both processes are configured from.
 // Not a switch any more - this is the topology every borgo command runs, and
 // the go binary reads it from BORGO_RENDER_URL rather than from a flag
+describe("BORGO_RENDER_PROCESSES", () => {
+  test("one unless asked, a whole number from 1 to 64, anything else refused", () => {
+    expect(renderProcesses({})).toBe(1);
+    expect(renderProcesses({ BORGO_RENDER_PROCESSES: "4" })).toBe(4);
+    for (const bad of ["0", "65", "-1", "2.5", "auto"]) {
+      expect(() => renderProcesses({ BORGO_RENDER_PROCESSES: bad })).toThrow(/BORGO_RENDER_PROCESSES/);
+    }
+  });
+
+  test("the front is told every process, the first one first", () => {
+    const t = { ...frontTopology({ BORGO_RENDER_PORT: "9100" }), otherRenderPorts: [9101, 9102] };
+    expect(goFrontEnv(t).BORGO_RENDER_URL).toBe("http://127.0.0.1:9100,http://127.0.0.1:9101,http://127.0.0.1:9102");
+  });
+});
+
 describe("frontTopology", () => {
   test("mints a key of the go side's floor and hands both halves the same addresses", () => {
     const t = frontTopology({ PORT: "8080", API_PORT: "9000", BORGO_RENDER_PORT: "9100" });

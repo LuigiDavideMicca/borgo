@@ -778,6 +778,15 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	if err != nil {
 		return err
 	}
+	// every process of the render service, the first of which is renderer
+	all, err := renderURLs(os.Getenv("BORGO_RENDER_URL"))
+	if err != nil {
+		return err
+	}
+	// the default is what one event loop is asked at once, so it is each one's
+	if os.Getenv("BORGO_MAX_RENDERS") == "" {
+		renders *= len(all)
+	}
 	setMaxRenders(renders)
 	cacheBytes, err := envCacheBytes()
 	if err != nil {
@@ -971,11 +980,12 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 		timing:         timing,
 		images:         imagesHandler,
 		vitals:         vitals,
+		renderOthers:   all[1:],
 	}, renderer, key, renderTimeout)
 	internal.Handler = internalHandler(key, app, api, pokes)
 	defer armStreamShutdown(public)()
 	defer armStreamShutdown(internal)()
-	printFrontStartup(patterns, public.Addr, internal.Addr, renderer)
+	printFrontStartup(patterns, public.Addr, internal.Addr, renderer, len(all))
 	defer servingEnded()
 	if err := startCrons(); err != nil {
 		return err
@@ -1299,7 +1309,11 @@ func trustNotice(dev bool) string {
 // printFrontStartup is printStartup for front mode: the public port first,
 // then where the two halves meet, so an operator reading the banner sees
 // which address is theirs and which is the cable.
-func printFrontStartup(patterns []string, publicAddr, internalAddr string, renderer *url.URL) {
+func printFrontStartup(patterns []string, publicAddr, internalAddr string, renderer *url.URL, processes int) {
+	more := ""
+	if processes > 1 {
+		more = fmt.Sprintf(" and %d more", processes-1)
+	}
 	var dim, sage, terra, reset string
 	if colorEnabled() {
 		dim, sage, terra, reset = "\x1b[2m", "\x1b[38;5;108m", "\x1b[38;5;173m", "\x1b[0m"
@@ -1313,7 +1327,7 @@ func printFrontStartup(patterns []string, publicAddr, internalAddr string, rende
 		return
 	}
 	fmt.Printf("\n  %s%s%s borgo %s%s %s%s\n", terra, home, reset, dim, dot, publicAddr, reset)
-	fmt.Printf("  %srender %s %s%s\n", dim, dot, renderer.String(), reset)
+	fmt.Printf("  %srender %s %s%s\n", dim, dot, renderer.String()+more, reset)
 	fmt.Printf("  %sapi    %s %s (internal)%s\n", dim, dot, internalAddr, reset)
 	for _, p := range patterns {
 		parts := strings.SplitN(p, " ", 2)

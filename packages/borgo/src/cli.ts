@@ -174,6 +174,9 @@ switch (command) {
     // verifiers of that fix)
     let apiProc: import("bun").Subprocess | null = null;
     let stopping = false;
+    // every render service answers under this one stamp: the front reads a new
+    // one as a restart, and asks for the route table again
+    const boot = Date.now();
     const stop = () => {
       if (stopping || !apiProc) {
         apiProc?.kill("SIGKILL");
@@ -201,17 +204,25 @@ switch (command) {
 
     // the go binary answers the public port, this process is its render
     // service, and the boot key travels from here to both halves
-    const { frontTopology, goFrontEnv, renderEnv, resolveRenderPort, withoutRenderEnv } = await import("./util");
+    const { freePorts, frontTopology, goFrontEnv, renderEnv, renderProcesses, resolveRenderPort, withoutRenderEnv } = await import("./util");
     // the render port, resolved once here for both halves: a free one, or the
     // one named - refused when something already answers there. A fixed
     // default was where two apps on one machine met, every page a 403
+    let others: number[] = [];
     try {
+      const processes = renderProcesses(process.env);
       process.env.BORGO_RENDER_PORT = String(await resolveRenderPort(process.env));
+      if (processes > 1) {
+        // one more than needed: the first one's may be among them, free again
+        const own = Number(process.env.BORGO_RENDER_PORT);
+        others = (await freePorts(processes)).filter((port) => port !== own).slice(0, processes - 1);
+      }
     } catch (error) {
       console.error(`  ${c.red(g.err)} ${(error as Error).message}`);
       process.exit(1);
     }
     const topology = frontTopology(process.env);
+    topology.otherRenderPorts = others;
     Object.assign(process.env, renderEnv(topology));
 
     // --front-only meant "the front server is here, the api is elsewhere".
@@ -258,6 +269,33 @@ switch (command) {
         process.exit(1);
       }
 
+      // the other render services, when BORGO_RENDER_PROCESSES asks for them.
+      // One that ends takes the app with it, as this one ending does: what
+      // restarts borgo start brings all of them back
+      const renders = others.map((port) => {
+        const child = Bun.spawn([process.execPath, join(import.meta.dir, "render-process.ts")], {
+          stdout: "inherit",
+          stderr: "inherit",
+          env: {
+            ...process.env,
+            ...renderEnv({ ...topology, renderPort: port }),
+            BORGO_RENDER_BOOT: String(boot),
+            BORGO_PARENT_PID: String(process.pid),
+          },
+        });
+        child.exited.then((code) => {
+          if (stopping) return;
+          console.error(`  ${c.red(g.err)} a render process exited (${child.signalCode ?? code})`);
+          // nothing drains without it: the front goes too
+          apiProc?.kill("SIGKILL");
+          process.exit(code || 1);
+        });
+        return child;
+      });
+      process.on("exit", () => {
+        for (const child of renders) child.kill("SIGKILL");
+      });
+
       // the api watches this pid: a force-killed start leaves no orphan
       apiProc = Bun.spawn([bin], {
         stdout: "inherit",
@@ -287,7 +325,7 @@ switch (command) {
     }
 
     const { serve } = await import("./server");
-    await framed(() => serve({ dev: false }));
+    await framed(() => serve({ dev: false, boot }));
     break;
   }
 
@@ -353,7 +391,7 @@ switch (command) {
     if (!parsed.ok) {
       console.log(`\n  ${banner("deploy")}\n`);
       console.log(`  ${c.red(g.err)} ${parsed.reason}`);
-      console.log(`  usage: borgo deploy init <caddy|nginx|systemd|compose> [--force]\n`);
+      console.log(`  usage: borgo deploy init <caddy|nginx|systemd|compose|fly|cloudrun> [--force]\n`);
       process.exit(1);
     }
     process.exit(deployInit(parsed.target, parsed.force));
