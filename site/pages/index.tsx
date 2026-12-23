@@ -32,20 +32,23 @@ const APP_BOX: Array<{ title: string; say: string; href: string }> = [
   { title: "Deploy files, written for you", say: "A Dockerfile in every scaffold, and borgo deploy init for Caddy, nginx, systemd or Compose.", href: doc("deploy") },
   { title: "Tests that say what they are about", say: "borgotest for handlers in Go, and loaderContext and actionContext for loaders and actions in TypeScript.", href: doc("testing") },
   { title: "A second instance", say: "FanOut and Deliver put the realtime relay on a bus of your choosing, so Push reaches every instance.", href: doc("more-than-one-instance") },
-  { title: "An app people install", say: "A manifest and a service worker from one command, served with the headers they need.", href: doc("pwa") },
 ];
 
-// what 1.6 added, each off until its file, its module or its call is there
+// what 1.7 added: off until asked for, except the pictures, which an app
+// without sharp gets by itself
 const NEW: Array<{ title: string; say: string; href: string }> = [
-  { title: "An app on the desktop", say: "Declared once, in pwa.ts: the page drawn into the title bar, shortcuts, the app's own kind of link, and launches that open in the window already there. Chrome and Edge support all of it.", href: doc("pwa", "on-a-desk") },
-  { title: "The same app on a phone", say: "The iPhone icon and start screens, and the colour of the system bars in light and in dark, from the same file. The safe areas around the notch are CSS properties your stylesheet reads.", href: doc("pwa", "on-a-phone") },
-  { title: "Asking to install", say: "useInstall tells you how the visitor's browser installs the app: with a prompt, from Safari's share menu on an iPhone, from its File menu on a Mac, or not at all.", href: doc("pwa", "asking-to-install") },
-  { title: "Sign-in through SAML", say: "borgo/saml signs people in through a company's identity provider, ending in borgo's own session. It is a separate Go module, so an app that does not import it downloads nothing extra.", href: doc("auth-and-sessions", "signing-in-through-a-saml-provider-borgosaml") },
-  { title: "Sign-in against a directory", say: "borgo/ldap checks the name and password from your own login form against the company's directory. Also a separate module.", href: doc("auth-and-sessions", "signing-in-against-a-directory-borgoldap") },
-  { title: "Themes of your own", say: "A theme that turns dark between two hours of the visitor's clock, choices such as density or contrast beside it, and pages painted in the theme saved with an account.", href: doc("theme") },
-  { title: "Fewer writes on a busy topic", say: "borgo.Coalesce sends the first event of a quiet topic at once, then gathers what follows within a short window into one write per socket.", href: doc("realtime", "a-busy-topic") },
-  { title: "One socket for a page", say: "Subscriptions marked shared use one WebSocket between them, instead of one each.", href: doc("realtime", "one-socket-for-a-page") },
-  { title: "Your own numbers on /metrics", say: "Gauges and histograms from your app, beside the ones borgo already writes.", href: doc("deploy", "health-and-metrics") },
+  { title: "Pages on more than one core", say: "BORGO_RENDER_PROCESSES=2 runs two render processes behind the one Go front, and each request goes to the less busy one. The page cache and the limits stay shared; variables in your page modules do not.", href: doc("deploy", "more-than-one-core-for-the-pages") },
+  { title: "Switched off when idle", say: "borgo deploy init fly and borgo deploy init cloudrun write the platform's configuration, for the image your Dockerfile already builds. An app with cron or jobs keeps one instance on.", href: doc("deploy", "switched-off-when-idle-fly-cloud-run") },
+  { title: "Every module of a folder", say: "import.meta.glob imports them all in one line, on the server and in the browser.", href: doc("recipes", "every-module-of-a-folder") },
+  { title: "Pictures without sharp", say: "In an app without sharp, Bun now makes each picture in several sizes, in WebP and its own format. With sharp nothing changes, and you still get AVIF.", href: doc("images", "the-encoder") },
+];
+
+// what 1.6 added: in the box since, beside the rest
+const SINCE_1_6: Array<{ title: string; say: string; href: string }> = [
+  { title: "An app on the desktop and the phone", say: "Declared once, in pwa.ts: the page drawn into the title bar, shortcuts, the iPhone's icon and start screens, and useInstall, which tells you how the visitor's browser installs the app.", href: doc("pwa", "on-a-desk") },
+  { title: "Sign-in with a company account", say: "borgo/saml for a company's identity provider and borgo/ldap for its directory, both ending in borgo's own session. Separate Go modules: an app that does not import them downloads nothing extra.", href: doc("auth-and-sessions", "signing-in-through-a-saml-provider-borgosaml") },
+  { title: "Themes of your own", say: "A theme that turns dark between two hours of the visitor's clock, extra choices such as density or contrast, and pages painted in the theme saved with an account.", href: doc("theme") },
+  { title: "Fewer writes, fewer sockets", say: "borgo.Coalesce gathers the events of a busy topic into one write per socket, and a page's subscriptions marked shared use one WebSocket between them.", href: doc("realtime", "a-busy-topic") },
 ];
 
 // what 1.4 added: in the box since, beside the rest
@@ -76,7 +79,7 @@ const SITE_BOX: Array<{ title: string; say: string; href: string }> = [
   { title: "Background jobs", say: "A queue in your own Postgres: enqueued in the same transaction as the change, retried with backoff, shut down cleanly with the server.", href: doc("jobs") },
 ];
 
-const BOX = [...APP_BOX, ...SITE_BOX, ...SINCE_1_4];
+const BOX = [...APP_BOX, ...SITE_BOX, ...SINCE_1_4, ...SINCE_1_6];
 
 const NOT: Array<{ title: string; say: string }> = [
   { title: "No React Server Components", say: "Loaders returning serialized props are the model, with a runtime small enough to read." },
@@ -319,15 +322,16 @@ export default function Home({ status, quickstart, greetGo, ssr, drift }: Props)
       <section className="band tinted" aria-labelledby="new-h">
         <div className="wrap">
           <p className="eyebrow" data-reveal>
-            New in 1.6
+            New in 1.7
           </p>
           <h2 id="new-h" data-reveal>
-            Smaller and faster, with apps people can install.
+            More cores for your pages, and an app that sleeps when idle.
           </h2>
           <p className="sub" data-reveal>
-            Most of 1.6 is a long bug hunt through every part of the framework, then a second pass for speed and size. On the repository's example app, a page with only
-            islands ships 74.6 kB of gzipped JavaScript instead of 89.3, and the Linux binary is 28.7 MB instead of 42.4. The rest is what piazza, a self-hosted chat
-            built on borgo, still had to write by hand. Your existing calls still work, and everything below stays off until you use it.
+            1.7 requires Bun 1.5 or later. On the repository's example app, measured on a laptop, a second render process takes an uncached page that reads from the API
+            from 2,774 to 4,176 requests a second, and a container starts and answers its first page in about half a second. Most of the release is another bug hunt,
+            and four of its fixes close leaks of server code or sign-in data: read the release notes before you upgrade. Your existing calls still work, and the two new
+            ways to run an app are off until you choose them.
           </p>
           <ul className="box">
             {NEW.map((b) => (
@@ -343,7 +347,7 @@ export default function Home({ status, quickstart, greetGo, ssr, drift }: Props)
             ))}
           </ul>
           <p className="more" data-reveal>
-            <a href={`${RELEASES}/tag/v1.6.0`} rel="noopener">
+            <a href={`${RELEASES}/tag/v1.7.0`} rel="noopener">
               The release notes, with everything else that changed →
             </a>
           </p>
@@ -364,11 +368,11 @@ export default function Home({ status, quickstart, greetGo, ssr, drift }: Props)
               <a href="https://bun.sh" rel="noopener">
                 Bun
               </a>{" "}
-              1.4.5 or later and{" "}
+              1.5 or later and{" "}
               <a href="https://go.dev" rel="noopener">
                 Go
               </a>{" "}
-              1.27.4 or later. Four templates: <code>base</code> is a tour of loaders, actions, islands and SSE; <code>minimal</code> is one page and one route;{" "}
+              1.27.5 or later. Four templates: <code>base</code> is a tour of loaders, actions, islands and SSE; <code>minimal</code> is one page and one route;{" "}
               <code>full</code> is notes on SQLite with auth, middleware, a cached page and typed WebSockets; <code>site</code> is a public website, every page
               zero-JS and cached.
             </p>
