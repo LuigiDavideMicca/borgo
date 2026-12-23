@@ -1,9 +1,12 @@
 package borgo
 
 import (
+	"bytes"
 	"image"
 	"image/color"
+	"image/color/palette"
 	"image/draw"
+	"image/gif"
 	"math/rand/v2"
 	"testing"
 
@@ -81,5 +84,39 @@ func BenchmarkResizeAPhotograph(b *testing.B) {
 				resizePicture(src, info, w.to)
 			}
 		})
+	}
+}
+
+// a gif's first frame may cover a part of its canvas: it is drawn in its
+// place, with nothing around it, as a browser draws it, and not stretched
+func TestAGifFrameSmallerThanItsCanvasKeepsItsPlace(t *testing.T) {
+	frame := image.NewPaletted(image.Rect(40, 20, 60, 30), palette.Plan9)
+	draw.Draw(frame, frame.Rect, image.NewUniform(color.RGBA{255, 0, 0, 255}), image.Point{}, draw.Src)
+	var b bytes.Buffer
+	if err := gif.EncodeAll(&b, &gif.GIF{Image: []*image.Paletted{frame}, Delay: []int{0}, Config: image.Config{Width: 100, Height: 100, ColorModel: color.Palette(palette.Plan9)}}); err != nil {
+		t.Fatal(err)
+	}
+	info, dec, err := inspectPicture(b.Bytes(), 1e6, maxImageSide)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, err := safeDecode(dec, b.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, width := range []int{100, 50} {
+		out := resizePicture(img, info, width)
+		if out.Rect != image.Rect(0, 0, width, width) {
+			t.Fatalf("%d wide: %v", width, out.Rect)
+		}
+		at := func(x, y int) color.RGBA { return out.RGBAAt(x*width/100, y*width/100) }
+		if got := at(50, 25); got != (color.RGBA{255, 0, 0, 255}) {
+			t.Errorf("%d wide: the middle of the frame is %v", width, got)
+		}
+		for _, p := range []image.Point{{4, 4}, {50, 60}, {90, 25}, {20, 25}} {
+			if got := at(p.X, p.Y); got.A != 0 {
+				t.Errorf("%d wide: %v, outside the frame, is %v", width, p, got)
+			}
+		}
 	}
 }
