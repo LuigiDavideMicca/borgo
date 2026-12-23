@@ -68,7 +68,7 @@ Not breaking:
 - Adding an export, an optional property, or a new overload that accepts strictly more — `subscribe` gaining an optional third argument (`{ onRefused }`) is the model: every existing call still compiles.
 - Changing anything reachable only through `borgo-framework/internal`, `/router`, `/runtime`, `/refresh-runtime` or `/package.json`, all of which are internal. `/internal` most of all: it exists because generated code has to import `registerCsrf`, `registerIslands` and `withCsrf` from somewhere, and its name is the whole disclaimer.
 - Making an inferred type *more* precise, where the extra precision only rejects code that was already wrong. (This one is a judgement call. If it turns real apps red, it is breaking regardless of who was right.)
-- Raising a floor inside the major: Bun within 1.x, React within 19, Go within its current minor. The new floor is a release the CI floor column runs, [upgrading](upgrading.md) names it with what to do, and `borgo doctor` names a machine that is short of it. 1.3 is the first minor to do this: Bun 1.4.5, React 19.3, Go 1.27.4.
+- Raising a floor inside the major: Bun within 1.x, React within 19, Go within its current minor. The new floor is a release the CI floor column runs, [upgrading](upgrading.md) names it with what to do, and `borgo doctor` names a machine that is short of it. 1.3 is the first minor to do this: Bun 1.5.0, React 19.3, Go 1.27.4.
 
 ### The CLI
 

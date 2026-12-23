@@ -3,7 +3,7 @@
 # a standalone app scaffolded by create-borgo uses its own generated
 # dockerfile instead, which installs borgo from npm.
 FROM golang:1.27 AS build
-COPY --from=oven/bun:1.4 /usr/local/bin/bun /usr/local/bin/bun
+COPY --from=oven/bun:1.5 /usr/local/bin/bun /usr/local/bin/bun
 WORKDIR /repo
 
 COPY . .
@@ -35,7 +35,7 @@ RUN mkdir /out \
         | grep -qvF "node_modules/$p/" || rm -rf "/out/node_modules/$p"; \
     done
 
-FROM oven/bun:1.4-slim
+FROM oven/bun:1.5-slim
 WORKDIR /app
 ENV NODE_ENV=production DB_PATH=/data/tasks.db UPLOADS_DIR=/data/uploads
 # bun's outbound fetch pool defaults to 256 requests, and the front server

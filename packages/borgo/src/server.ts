@@ -145,7 +145,7 @@ const REDACTED = "[redacted]";
 // asked bare, on linux a windows root comes back resolved against the cwd,
 // `file:///home/you/app/C:%5Csrv%5Capp`, which matches nothing. The `windows`
 // option answers for the platform the caller is reasoning about - honoured
-// since bun 1.4, which is the floor; 1.3 ignored it, and this function used
+// since bun 1.4; 1.3 ignored it, and this function used
 // to build the other platform's shape by hand
 function platformFileUrl(root: string, platform: string): string {
   return pathToFileURL(root, { windows: platform === "win32" }).href;

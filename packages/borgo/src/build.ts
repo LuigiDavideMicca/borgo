@@ -2200,10 +2200,8 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     define,
     plugins: [...(shared ? [shared.plugin] : []), ...forIslands, appTranspile(define, dev, envSwap), imageImportPlugin(imagePlan?.images ?? null)],
     // bun's own fast-refresh transform, in place of the babel plugin this
-    // codebase carried for it. the option is real but absent from bun's
-    // types, so it rides through a cast and a test pins its existence -
-    // renamed upstream, that test goes red by name instead of hmr dying mute
-    ...(dev ? ({ reactFastRefresh: true } as {}) : {}),
+    // codebase carried for it. A test pins what it emits
+    reactFastRefresh: dev,
     // production source maps, on request: written, and then taken out of
     // what is served (below). "external" writes the map and no comment
     // pointing at it, so nothing in a served file names one

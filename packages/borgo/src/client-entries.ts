@@ -293,7 +293,7 @@ export async function buildSharedModules(
     throw new ClientBundleFailed(result.logs.map(format));
   }
   const meta = (result as unknown as { metafile?: { outputs?: Record<string, MetaOutput> } }).metafile?.outputs;
-  if (!meta) throw new Error("the bundler returned no metafile for the shared modules - borgo needs bun 1.4.5 or later");
+  if (!meta) throw new Error("the bundler returned no metafile for the shared modules - borgo needs bun 1.5.0 or later");
   const files = new Map<string, string>();
   // the app's shared modules, by the file each is: found by where an import leads, not by how it is spelled
   const localFiles = new Map<string, string>();
@@ -592,7 +592,7 @@ export async function buildClientEntries(options: ClientBuildOptions, format: (l
     throw new ClientBundleFailed(options.shared.unnamed);
   }
   const metafile = (result as unknown as { metafile?: { outputs?: Record<string, MetaOutput> } }).metafile;
-  if (!metafile?.outputs) throw new Error("the bundler returned no metafile for the client entries - borgo needs bun 1.4.5 or later");
+  if (!metafile?.outputs) throw new Error("the bundler returned no metafile for the client entries - borgo needs bun 1.5.0 or later");
   const renamed = await options.rename(result.outputs.filter((o) => !o.path.endsWith(".map")).map((o) => o.path));
   const after = (path: string) => renamed.get(path) ?? path;
   const renamedNames = new Map([...renamed].map(([from, to]) => [fileName(from), fileName(to)]));

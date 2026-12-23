@@ -16,6 +16,24 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 `bun run build` regenerates `.borgo/api-types.d.ts`; commit it. A type error after an upgrade is usually the upgrade telling you something, and the sections below say what.
 
+## 1.7
+
+### The floor moves to Bun 1.5.0
+
+`borgo-framework` and `create-borgo` declare `engines.bun` `>=1.5.0`, and the CI runs exactly that version. Go and React stay where they were.
+
+An app that runs 1.6 on Bun 1.5 has one reason to upgrade soon. The build refuses an entry of `client/` that reaches `api/`, a page or `middleware.ts`; on Bun 1.5 it no longer saw what a plugin's *virtual* module imports, so a compiled `.vue` or `.svelte` file that imported server code could put it in the browser's bundle without a word. Plugins that load the file under its own path were not affected, nor was any app on Bun 1.4.
+
+What Bun 1.5 changes for an app's own code, beside borgo's:
+
+- **A top-level `await` that nothing can settle ends the program** with exit code 13, where it used to wait. An `env.ts` or an `i18n.ts` that does this is named in the error at once.
+- **In a `Bun.build` of your own**, the default is a production build, and `onResolve` with `namespace: "file"` no longer sees the imports of virtual modules.
+- **In `bun test`**, `.resolves` and `.rejects` need an `await`.
+
+[Bun's own list](https://bun.com/blog/bun-v1.5#upgrading-to-1-5) has the rest.
+
+What to do: `bun upgrade`, or in an image `oven/bun:1.5` and `oven/bun:1.5-slim` in place of the `1.4` tags of your `Dockerfile`: a file scaffolded earlier names them, and `borgo` does not rewrite it. `bunx borgo doctor` says which bun runs the app.
+
 ## 1.6
 
 No signature changed and nothing is deprecated: an app on 1.5 upgrades without touching its code. What an app or a deployment can notice is below.

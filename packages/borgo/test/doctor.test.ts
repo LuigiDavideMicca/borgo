@@ -66,7 +66,7 @@ function fakeEnv(overrides: Partial<DoctorEnv> = {}): DoctorEnv {
     probeWrite: () => "ok",
     diskFree: () => 40 * 1024 ** 3,
     isPortFree: async () => true,
-    self: { version: "1.4.5", path: "/usr/bin/bun" },
+    self: { version: "1.5.0", path: "/usr/bin/bun" },
     ...overrides,
   };
 }
@@ -112,11 +112,11 @@ describe("checkBun", () => {
       fakeEnv({
         platform: "win32",
         which: () => "C:\\Users\\x\\.bun\\bin\\bun.exe",
-        exec: () => ({ code: 0, out: "1.4.5\n" }),
+        exec: () => ({ code: 0, out: "1.5.0\n" }),
       }),
     );
     expect(r.ok).toBe(true);
-    expect(r.detail).toContain("1.4.5");
+    expect(r.detail).toContain("1.5.0");
   });
 
   test("too old", () => {
@@ -159,8 +159,8 @@ describe("checkBun", () => {
       });
 
     test("the app's engines.bun raises the floor", () => {
-      expect(bunMinimum(withEngines({ bun: ">=1.4.7" }))).toEqual({
-        min: "1.4.7",
+      expect(bunMinimum(withEngines({ bun: ">=1.5.2" }))).toEqual({
+        min: "1.5.2",
         source: "package.json engines.bun",
       });
     });
@@ -177,9 +177,9 @@ describe("checkBun", () => {
     // a ceiling is not a floor: `"<1.5.0"` read for its first version exits 1
     // on a machine whose bun is exactly what the app asked for
     test("a ceiling is not a floor", () => {
-      for (const range of ["<1.5.0", "<=1.4.9", "<2"]) {
+      for (const range of ["<1.5.0", "<=1.5.4", "<2"]) {
         const got = bunMinimum(withEngines({ bun: range }));
-        expect(`${range}: ${got.min} from ${got.source}`).toBe(`${range}: 1.4.5 from borgo`);
+        expect(`${range}: ${got.min} from ${got.source}`).toBe(`${range}: 1.5.0 from borgo`);
         expect(got.unreadable).toContain(range);
       }
     });
@@ -217,46 +217,46 @@ describe("checkBun", () => {
       expect(note.info).toBe(true);
       expect(isFailure(note)).toBe(false);
       expect(note.detail).toContain('"<1.5.0"');
-      expect(note.detail).toContain("1.4.5");
-      expect(note.fix).toContain(">=1.4.5");
+      expect(note.detail).toContain("1.5.0");
+      expect(note.fix).toContain(">=1.5.0");
       // nothing to say about a range it reads, or about an app that declares none
-      expect(checkEnginesBun(withEngines({ bun: ">=1.4.7" }))).toBeNull();
+      expect(checkEnginesBun(withEngines({ bun: ">=1.5.2" }))).toBeNull();
       expect(checkEnginesBun(fakeEnv())).toBeNull();
     });
 
     test("a machine on a bun the app excluded is not failed by the ceiling", () => {
       const d = withEngines({ bun: "<1.5.0" });
-      expect(checkBun({ ...d, exec: () => ({ code: 0, out: "1.4.5\n" }) }).ok).toBe(true);
+      expect(checkBun({ ...d, exec: () => ({ code: 0, out: "1.5.0\n" }) }).ok).toBe(true);
     });
 
     // an app may ask for a newer bun than borgo does; asking for an older one
     // is not a relaxation it gets to grant itself: `"bun": "^1.2"` would put a
     // green tick next to a bun that `borgo build` fails on
     test("a floor below borgo's own is raised, not honoured", () => {
-      expect(bunMinimum(withEngines({ bun: "^1.2" }))).toEqual({ min: "1.4.5", source: "borgo" });
-      expect(bunMinimum(withEngines({ bun: ">=1.0.0" })).min).toBe("1.4.5");
+      expect(bunMinimum(withEngines({ bun: "^1.2" }))).toEqual({ min: "1.5.0", source: "borgo" });
+      expect(bunMinimum(withEngines({ bun: ">=1.0.0" })).min).toBe("1.5.0");
       // borgo's own floor exactly: either source is honest, the number is what matters
-      expect(bunMinimum(withEngines({ bun: "1.4.5" })).min).toBe("1.4.5");
+      expect(bunMinimum(withEngines({ bun: "1.5.0" })).min).toBe("1.5.0");
     });
 
     test("a bun below borgo's floor fails even when the app declares less", () => {
       const d = withEngines({ bun: "^1.2" });
       const r = checkBun({ ...d, exec: () => ({ code: 0, out: "1.2.9\n" }) });
       expect(r.ok).toBe(false);
-      expect(r.detail).toContain("1.4.5");
+      expect(r.detail).toContain("1.5.0");
     });
 
     test("a bun that satisfies borgo but not the app is flagged as too old", () => {
-      const d = withEngines({ bun: ">=1.4.7" });
-      const r = checkBun({ ...d, exec: () => ({ code: 0, out: "1.4.6\n" }) });
+      const d = withEngines({ bun: ">=1.5.2" });
+      const r = checkBun({ ...d, exec: () => ({ code: 0, out: "1.5.1\n" }) });
       expect(r.ok).toBe(false);
-      expect(r.detail).toContain("older than the required 1.4.7");
+      expect(r.detail).toContain("older than the required 1.5.2");
       expect(r.detail).toContain("package.json engines.bun");
     });
 
     test("and the same bun passes once the app asks for less", () => {
       const d = withEngines({ bun: ">=1.3.0" });
-      expect(checkBun({ ...d, exec: () => ({ code: 0, out: "1.4.5\n" }) }).ok).toBe(true);
+      expect(checkBun({ ...d, exec: () => ({ code: 0, out: "1.5.0\n" }) }).ok).toBe(true);
     });
   });
 });
@@ -282,9 +282,9 @@ describe("checkBunShim", () => {
   });
 
   test("and the version check still runs through the shim", () => {
-    const r = checkBun(shimmed({ exec: () => ({ code: 0, out: "1.4.5\n" }) }));
+    const r = checkBun(shimmed({ exec: () => ({ code: 0, out: "1.5.0\n" }) }));
     expect(r.ok).toBe(true);
-    expect(r.detail).toContain("1.4.5");
+    expect(r.detail).toContain("1.5.0");
   });
 
   test("a real bun.exe on PATH says nothing", () => {
@@ -313,33 +313,33 @@ describe("checkRenderBun", () => {
   const self = { version: "1.4.2", path: "C:\\Users\\x\\.bun\\bin\\bun.exe" };
 
   test("the bun borgo runs on, below the floor, fails naming it, whatever PATH answers", () => {
-    const r = checkRenderBun(fakeEnv({ platform: "win32", self, exec: () => ({ code: 0, out: "1.4.5\n" }) }));
+    const r = checkRenderBun(fakeEnv({ platform: "win32", self, exec: () => ({ code: 0, out: "1.5.0\n" }) }));
     expect(isFailure(r)).toBe(true);
-    expect(r.detail).toContain("C:\\Users\\x\\.bun\\bin\\bun.exe is 1.4.2, older than the required 1.4.5");
+    expect(r.detail).toContain("C:\\Users\\x\\.bun\\bin\\bun.exe is 1.4.2, older than the required 1.5.0");
     expect(r.detail).toContain("render service");
     expect(r.fix).toContain('"C:\\Users\\x\\.bun\\bin\\bun.exe" upgrade');
   });
 
   test("a floor the app declares higher is the one held", () => {
     const d = fakeEnv({
-      self: { version: "1.4.5", path: "/usr/bin/bun" },
+      self: { version: "1.5.0", path: "/usr/bin/bun" },
       exists: (p) => p === "package.json",
-      readFile: (p) => (p === "package.json" ? JSON.stringify({ engines: { bun: ">=1.4.9" } }) : null),
-      exec: () => ({ code: 0, out: "1.4.9\n" }),
+      readFile: (p) => (p === "package.json" ? JSON.stringify({ engines: { bun: ">=1.5.4" } }) : null),
+      exec: () => ({ code: 0, out: "1.5.4\n" }),
     });
-    expect(checkRenderBun(d).detail).toContain("older than the required 1.4.9 (package.json engines.bun)");
+    expect(checkRenderBun(d).detail).toContain("older than the required 1.5.4 (package.json engines.bun)");
   });
 
   test("above the floor but not the bun on PATH: a note naming both", () => {
-    const r = checkRenderBun(fakeEnv({ self: { version: "1.4.6", path: "/opt/bun/bin/bun" }, exec: () => ({ code: 0, out: "1.4.5\n" }) }));
+    const r = checkRenderBun(fakeEnv({ self: { version: "1.5.1", path: "/opt/bun/bin/bun" }, exec: () => ({ code: 0, out: "1.5.0\n" }) }));
     expect(r.ok).toBe(false);
     expect(r.info).toBe(true);
     expect(isFailure(r)).toBe(false);
-    expect(r.detail).toBe("1.4.6 (/opt/bun/bin/bun) runs borgo and its render service, and 1.4.5 answers bun on PATH");
+    expect(r.detail).toBe("1.5.1 (/opt/bun/bin/bun) runs borgo and its render service, and 1.5.0 answers bun on PATH");
   });
 
   test("the same bun on PATH: ok, with its path", () => {
-    const r = checkRenderBun(fakeEnv({ exec: () => ({ code: 0, out: "1.4.5\n" }) }));
+    const r = checkRenderBun(fakeEnv({ exec: () => ({ code: 0, out: "1.5.0\n" }) }));
     expect(r.ok).toBe(true);
     expect(r.detail).toContain("/usr/bin/bun");
     // and no bun on PATH at all is nothing to compare: the one running is what counts
@@ -347,14 +347,14 @@ describe("checkRenderBun", () => {
   });
 
   test("runChecks reports it", async () => {
-    const names = (await runChecks(fakeEnv({ self, exec: () => ({ code: 0, out: "1.4.5\n" }) }))).map((r) => r.name);
+    const names = (await runChecks(fakeEnv({ self, exec: () => ({ code: 0, out: "1.5.0\n" }) }))).map((r) => r.name);
     expect(names).toContain("render bun");
   });
 
   test("the boot's line: only below the floor, naming the bun and its path", () => {
-    expect(renderBunWarning("1.4.5", "/usr/bin/bun")).toBeNull();
     expect(renderBunWarning("1.5.0", "/usr/bin/bun")).toBeNull();
-    expect(renderBunWarning("1.4.2", "C:\\b\\bun.exe")).toContain("bun 1.4.2 (C:\\b\\bun.exe) runs the render service, older than borgo's 1.4.5");
+    expect(renderBunWarning("1.5.0", "/usr/bin/bun")).toBeNull();
+    expect(renderBunWarning("1.4.2", "C:\\b\\bun.exe")).toContain("bun 1.4.2 (C:\\b\\bun.exe) runs the render service, older than borgo's 1.5.0");
     // the real one, in this test run, is at the floor CI pins
     expect(renderBunWarning()).toBeNull();
   });
@@ -372,7 +372,7 @@ describe("checkSecondBun", () => {
       exists: (p) => p === "C:\\Users\\x\\.bun\\bin\\bun.exe",
       exec: (cmd) => ({
         code: 0,
-        out: cmd[0].includes(".bun") ? `${shimVersion}\n` : "1.4.7\n",
+        out: cmd[0].includes(".bun") ? `${shimVersion}\n` : "1.5.2\n",
       }),
       ...over,
     });
@@ -386,16 +386,16 @@ describe("checkSecondBun", () => {
   });
 
   test("two healthy but different versions are a note", () => {
-    const r = checkSecondBun(twoBuns("1.4.5"));
+    const r = checkSecondBun(twoBuns("1.5.0"));
     expect(r!.ok).toBe(false);
     expect(r!.info).toBe(true);
     expect(isFailure(r!)).toBe(false);
-    expect(r!.detail).toContain("1.4.5");
-    expect(r!.detail).toContain("1.4.7");
+    expect(r!.detail).toContain("1.5.0");
+    expect(r!.detail).toContain("1.5.2");
   });
 
   test("equal versions, or one bun only, say nothing", () => {
-    expect(checkSecondBun(twoBuns("1.4.7"))).toBeNull();
+    expect(checkSecondBun(twoBuns("1.5.2"))).toBeNull();
     expect(checkSecondBun(fakeEnv({ env: { USERPROFILE: "C:\\Users\\x" } }))).toBeNull();
     // PATH resolving to the ~/.bun copy itself is one install, not two
     expect(
@@ -587,7 +587,7 @@ describe("the exit code contract", () => {
     const results = await runChecks(
       fakeEnv({
         which: (cmd) => (cmd === "node" || cmd === "docker" ? null : "/usr/bin/tool"),
-        exec: (cmd) => ({ code: 0, out: cmd[0] === "go" ? "go version go1.27.5 linux/amd64" : "1.4.5" }),
+        exec: (cmd) => ({ code: 0, out: cmd[0] === "go" ? "go version go1.27.5 linux/amd64" : "1.5.0" }),
       }),
     );
     const notes = results.filter((r) => !r.ok && r.info);
@@ -998,7 +998,7 @@ describe("project checks", () => {
 
   test("a tool is asked once in a run", async () => {
     const asked: string[] = [];
-    await runChecks(fakeEnv({ env: { HOME: "/home/x" }, exists: (p) => p === "/home/x/.bun/bin/bun", which: (c) => `/usr/bin/${c}`, exec: (cmd) => (asked.push(cmd.join(" ")), { code: 0, out: "1.4.5" }) }));
+    await runChecks(fakeEnv({ env: { HOME: "/home/x" }, exists: (p) => p === "/home/x/.bun/bin/bun", which: (c) => `/usr/bin/${c}`, exec: (cmd) => (asked.push(cmd.join(" ")), { code: 0, out: "1.5.0" }) }));
     expect(asked).toContain("bun --version");
     expect(asked.length).toBe(new Set(asked).size);
   });
