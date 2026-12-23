@@ -454,14 +454,14 @@ describe("every pid borgo hands a child is that child's direct parent", () => {
   const cli = readFileSync(CLI_SRC, "utf8");
   const strip = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
 
-  test("all five spawn sites pass process.pid, and there are exactly five", () => {
+  test("all six spawn sites pass process.pid, and there are exactly six", () => {
     const sites: Array<[string, string]> = [];
     for (const [name, src] of [["dev.ts", dev], ["cli.ts", cli]] as const) {
       for (const m of strip(src).matchAll(/BORGO_(?:PARENT|SUPERVISOR)_PID:\s*String\(([^)]*)\)/g)) {
         sites.push([name, m[1].trim()]);
       }
     }
-    // the count is asserted too: a fifth site added without a pid that is the
+    // the count is asserted too: a site added without a pid that is the
     // spawner's own would otherwise pass unread
     expect(sites).toEqual([
       ["dev.ts", "process.pid"],
@@ -470,9 +470,11 @@ describe("every pid borgo hands a child is that child's direct parent", () => {
       ["cli.ts", "process.pid"],
       // borgo mirror, spawning dist/api alone
       ["cli.ts", "process.pid"],
+      // the other render processes of BORGO_RENDER_PROCESSES
+      ["cli.ts", "process.pid"],
     ]);
     // and the stripper has to leave the assignments behind, or an empty list
-    // reads identical to five correct ones
+    // reads identical to six correct ones
     expect(strip(dev)).toContain("BORGO_PARENT_PID: String(process.pid)");
   });
 

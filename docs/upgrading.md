@@ -102,6 +102,13 @@ A GIF whose first frame covers a part of the canvas was stretched over all of it
 
 borgogen knows `MarshalJSONTo`, `UnmarshalJSONFrom` and `AppendText`, which `encoding/json` calls since Go 1.27. A type with one of the first two is now `unknown` in TypeScript, and one with the last is `string`: a type error after `borgo build` shows where the old type was not what is sent.
 
+### What .borgo/api-routes.json says of a route
+
+- **`session` is what a request without one meets.** A route that calls a function of yours which only looks the user up, `currentUser(r) (User, bool)`, and answers a guest too was written `required`, and is now `optional`; registered with `borgo.HandleCrossSite` it stopped the build, and no longer does. One that refuses in the `else` of `if ok`, behind another condition - `id == "" || !ok` - or by calling `borgo.Authed(h)(w, r)` was written `optional` or `none`, and is now `required`.
+- **`status` and `response`** no longer count a branch the constants handed to a helper rule out, nor a deferred write as if it came first. A route whose success is in a shape borgogen does not read is `unknown`, where it was typed as the body of its own refusal: a type error after `borgo build` shows where the old type was used.
+
+What to check: an app that builds its OpenAPI document or its own access rules from the file, by comparing it before and after.
+
 ### Images without sharp
 
 An app with an `images/` folder and no `sharp` had a warning and no sizes. The build now makes them [with Bun](images.md#the-encoder), in WebP and the image's own kind, and an import of one works. An app that has sharp builds what it built before.
