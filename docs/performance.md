@@ -212,16 +212,12 @@ The rest of that list, on the same laptop, which was busier still: a `stat` of a
 
 ### More than one render process
 
-Not built in 1.4: what it would take is below, and the measurement that would justify it could not be made on a machine as loaded as this one. The study expected complete documents leaving as one body to raise the ceiling of one render process by more than a second process would for gzip traffic, and advised doing them first; the row above is consistent with that, and a campaign on a quiet machine is what would settle it.
+New in 1.7, and one unless `BORGO_RENDER_PROCESSES` says otherwise. On the example app a second process renders 1.5 times the pages where each asks the api for rows, and 1.8 times where it does not; [the table](deploy.md#more-than-one-core-for-the-pages) has the numbers up to four, and `bench/results/spikes/render-processes-1.7` the scripts.
 
-What a second process needs, in the order it would be built:
-
-1. **One boot stamp per build, not per process.** The front re-reads the page policy table when the `X-Borgo-Boot` stamp of a response differs from the last one it saw. Two processes with two stamps would re-read it on nearly every response. The stamp becomes the build id the inventory already carries, plus the process's own boot only as a tiebreak the table does not depend on; or the front keeps one table per render process.
-2. **Ports and supervision.** `borgo start` spawns one render service on `BORGO_RENDER_PORT`. With a setting for N, 1 unless set so nothing changes for an app that does not ask, it would spawn N, on N loopback ports chosen the way the one port is now, each with the same internal key, each watched and restarted alone. `/readyz` would be ready when one is and say how many; a process that dies takes its in-flight requests with it, as the one does now, and the others keep answering.
-3. **Balancing in the front.** One `httputil.ReverseProxy` per process, the request sent to the process with the fewest requests in flight (a counter per process, taken and given back around the proxy call; a streaming document holds its count until it ends). No affinity is needed: nothing a render keeps between requests belongs to a visitor. The shared render the page cache asks for goes to any process, under the same single flight.
-4. **What a render process keeps to itself.** The leaked-path log line (once per page per process), the card renderer's caches, the font and image records it reads at boot: all rebuilt per process, nothing to share. Dev stays one process: the rebuild channel and fast refresh talk to one.
-5. **The cost.** About 48 MiB of memory per Bun process at rest, a boot that waits for the slowest of N, and N times the module graph in memory.
-6. **The measurement that decides it.** The ssr-page and a new gzip ssr-page scenario of `bench/run.ts`, on a quiet machine, with the CPU of each process recorded, at N = 1, 2 and 4. Built only if N = 2 is clearly faster than N = 1 with the Go front not yet saturated.
+- **Balancing.** The front sends each request to the process with the fewest in flight, and in turn among equals. A streaming page counts until it ends. Nothing a render keeps between requests belongs to a visitor, so none is tied to a process.
+- **One page cache.** It is the front's, so a page is rendered once for all of them, under the same single flight.
+- **One supervisor.** A process that dies takes the app down with it, as the only one always did, and what restarts the app starts them all: an instance never goes on with fewer than it was given.
+- **The cost.** Each holds the module graph of the app and its own caches of cards and fonts, about 95 MB under load for the example. `borgo dev` stays at one.
 
 ## What borgo does not optimize
 
@@ -245,7 +241,7 @@ The list below is where borgo will lose, and to whom.
 
 **Broadcast fan-out is a loop under a mutex.** The SSE hub holds one mutex while it offers the frame to every subscriber's channel. Correct and cheap for hundreds of connected clients; it is not a message bus, and at tens of thousands of subscribers you want one.
 
-**One render process per instance, unless asked for more.** [`BORGO_RENDER_PROCESSES`](deploy.md#more-than-one-core-for-the-pages) runs several behind the one front. Scale by running more instances behind your reverse proxy, each pair on its own public port. Every page render of an instance runs on the one JavaScript thread of its render service, so a page-heavy instance is bounded by one core while the Go front has the others; [below](#more-than-one-render-process) is what a second render process would take.
+**One render process per instance, unless asked for more.** [`BORGO_RENDER_PROCESSES`](deploy.md#more-than-one-core-for-the-pages) runs several behind the one front. With the default, every page of an instance is rendered on one JavaScript thread, so a page-heavy instance is bounded by one core while the Go front has the others. Past one machine, run more instances behind your reverse proxy, each on its own public port.
 
 **No HTTP/2, no TLS.** Both are the reverse proxy's job. That is a deliberate simplification and it means borgo alone, on port 3000, is not a complete edge.
 

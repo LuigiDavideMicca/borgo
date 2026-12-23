@@ -68,7 +68,15 @@ The Go front uses every core of the machine. The render service is one event loo
 BORGO_RENDER_PROCESSES=4 bun run start
 ```
 
-RENDER_NUMBERS
+The example app, gzip pages that nothing caches, on a laptop with 8 threads that the load generator shares:
+
+| Render processes | `/`, its tasks read from the api | `/hydration`, no api call |
+| --- | --- | --- |
+| 1 | 2,774 pages a second, p99 24 ms | 3,451, p99 21 ms |
+| 2 | 4,176, p99 19 ms | 6,311, p99 13 ms |
+| 4 | 4,323, p99 20 ms | 8,112, p99 12 ms |
+
+The second process gives 1.5 and 1.8 times the pages. From there `/` stops: what is left of it is the api, the database and a machine with nothing to spare. So start from two, measure your own pages, and keep the cores the front and the database need. Each process more took about 95 MB under this load.
 
 The front gives each request to the process with the fewest in flight. Three things to know:
 
@@ -106,7 +114,7 @@ What stays refused is one invocation per request, the function platforms: the ev
 
 ## Cold start, measured
 
-COLD_NUMBERS
+From `docker run` to the first `200` of the example's home page, rendered with rows from its SQLite database: **about 0.5 s**, the median of two rounds of five on Docker Desktop, on the same laptop. Making the container is part of it: the render service says it is ready 0.24 s after the container starts. A platform adds its own share, which is not borgo's: finding a machine, and fetching the image where it is not there yet.
 
 ## Reverse proxy
 
