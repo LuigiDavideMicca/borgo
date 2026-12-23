@@ -441,6 +441,37 @@ func TestFromEnv(t *testing.T) {
 	}
 }
 
+// a browser leaves a scheme's own port out of Host, which is signed: an
+// Endpoint that spells it signs for the host without it
+func TestSignedURLLeavesOutTheSchemesOwnPort(t *testing.T) {
+	signed := func(endpoint string) string {
+		s, err := NewS3(S3Config{Endpoint: endpoint, Bucket: "files", AccessKeyID: "id", SecretAccessKey: "s", PathStyle: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.now = func() time.Time { return time.Unix(1766000000, 0) }
+		addr, err := s.SignedURL(context.Background(), "a.txt", time.Minute, SignOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return addr
+	}
+	for spelled, plain := range map[string]string{
+		"https://s3.example.com:443": "https://s3.example.com",
+		"http://s3.example.com:80":   "http://s3.example.com",
+		"https://[2001:db8::1]:443":  "https://[2001:db8::1]",
+	} {
+		if a, b := signed(spelled), signed(plain); a != b {
+			t.Errorf("%s: %s, and %s without the port", spelled, a, b)
+		}
+	}
+	for _, own := range []string{"http://127.0.0.1:9000", "https://s3.example.com:8443", "https://s3.example.com:80", "http://s3.example.com:443"} {
+		if !strings.HasPrefix(signed(own), own+"/") {
+			t.Errorf("%s: %s", own, signed(own))
+		}
+	}
+}
+
 // a signed address is the documented AWS example, byte for byte: the
 // signature of "examplebucket/test.txt" at 20130524T000000Z for a day
 func TestSignedURLMatchesAWS(t *testing.T) {

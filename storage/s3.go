@@ -104,6 +104,9 @@ func NewS3(c S3Config) (*S3, error) {
 		endpoint.User != nil || endpoint.Path != "" || endpoint.RawQuery != "" || endpoint.Fragment != "" {
 		return nil, errors.New("storage: Endpoint is the service's address with its scheme and nothing after the host, https://s3.example.com, without the bucket")
 	}
+	// a scheme's own port is left out: a browser drops it from Host, and an
+	// address signed for the host with it is refused there
+	endpoint.Host = strings.TrimSuffix(endpoint.Host, map[string]string{"https": ":443", "http": ":80"}[endpoint.Scheme])
 	bucket := strings.TrimSpace(c.Bucket)
 	if !bucketRe.MatchString(bucket) || strings.Contains(bucket, "..") {
 		return nil, fmt.Errorf("storage: Bucket %q is not a bucket name: 3 to 63 lower-case letters, digits, dots and dashes", bucket)
