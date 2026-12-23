@@ -42,9 +42,10 @@ import (
 //     status handed to a helper as a constant is read at the call. A
 //     status that is not constant is left out.
 //   - session: "required" when the route is wrapped in borgo.Authed, or
-//     reads borgo.GetSession and returns when its ok is false; "optional"
-//     when it reads one and goes on without; "none" when it never reads
-//     one. A session refused by the app's api/middleware.go is not seen
+//     answers a request without a session with an error or with nothing,
+//     where the ok of borgo.GetSession tells it (sessionfacts.go);
+//     "optional" when it reads one and answers without; "none" when it
+//     never reads one. A session refused by the app's api/middleware.go is not seen
 //     here: that file decides by paths the generator does not evaluate.
 //   - auth: how a caller is known - "session", borgo's session (the
 //     borgo_session cookie, or what the app's middleware set with
@@ -102,6 +103,8 @@ type factWalker struct {
 	loader  *helperLoader
 	f       *facts
 	visited map[string]bool
+	// whether a function's last result says there is a session
+	lookups map[*ast.FuncDecl]bool
 }
 
 // bindings are the constants a helper's parameters were handed at the call
@@ -125,7 +128,7 @@ func (b bindings) key() string {
 func routeFactsOf(pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl, decl *ast.FuncDecl, loader *helperLoader) *facts {
 	fw := &factWalker{loader: loader, f: &facts{
 		query: map[string]bool{}, formValues: map[string]bool{},
-	}, visited: map[string]bool{}}
+	}, visited: map[string]bool{}, lookups: map[*ast.FuncDecl]bool{}}
 	fw.walk(pkg, decls, decl, nil, 0)
 	return fw.f
 }
@@ -198,22 +201,18 @@ func (fw *factWalker) walk(pkg *packages.Package, decls map[*types.Func]*ast.Fun
 	fw.visited[visit] = true
 	info := pkg.TypesInfo
 
-	// first the names given to the request's query and to the ok of a
-	// session read, wherever in the body they are declared
+	if !fw.f.refuses {
+		fw.f.refuses = fw.scope(pkg, decls, d.Body, depth).refuses()
+	}
+
+	// first the names given to the request's query, wherever in the body
+	// they are declared, and the keys written to it, which are not read
 	queries := map[types.Object]bool{}
-	oks := map[types.Object]bool{}
+	set := map[ast.Expr]bool{}
 	ast.Inspect(d.Body, func(n ast.Node) bool {
-		var lhs, rhs []ast.Expr
-		switch s := n.(type) {
-		case *ast.AssignStmt:
-			lhs, rhs = s.Lhs, s.Rhs
-		case *ast.ValueSpec:
-			for _, name := range s.Names {
-				lhs = append(lhs, name)
-			}
-			rhs = s.Values
-		default:
-			return true
+		lhs, rhs := assigned(n)
+		for _, l := range lhs {
+			set[l] = true
 		}
 		obj := func(e ast.Expr) types.Object {
 			id, ok := e.(*ast.Ident)
@@ -234,15 +233,6 @@ func (fw *factWalker) walk(pkg *packages.Package, decls map[*types.Func]*ast.Fun
 				}
 			}
 		}
-		if len(lhs) == 2 && len(rhs) == 1 {
-			if call, ok := ast.Unparen(rhs[0]).(*ast.CallExpr); ok {
-				if name, _ := borgoFunc(info, call); name == "GetSession" {
-					if o := obj(lhs[1]); o != nil {
-						oks[o] = true
-					}
-				}
-			}
-		}
 		return true
 	})
 	isQuery := func(e ast.Expr) bool {
@@ -258,16 +248,10 @@ func (fw *factWalker) walk(pkg *packages.Package, decls map[*types.Func]*ast.Fun
 	ast.Inspect(d.Body, func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.IndexExpr:
-			if isQuery(x.X) {
+			if isQuery(x.X) && !set[x] {
 				if name, ok := constStr(info, x.Index, b); ok {
 					fw.f.query[name] = true
 				}
-			}
-			return true
-		case *ast.IfStmt:
-			// if !ok { ...; return }: the route answers nobody without a session
-			if fw.refusesWithout(info, x, oks) {
-				fw.f.refuses = true
 			}
 			return true
 		case *ast.CallExpr:
@@ -277,32 +261,6 @@ func (fw *factWalker) walk(pkg *packages.Package, decls map[*types.Func]*ast.Fun
 	})
 }
 
-// refusesWithout: an if whose condition is !ok - alone, or first of an ||
-// - for the ok of a session read, and whose body returns
-func (fw *factWalker) refusesWithout(info *types.Info, s *ast.IfStmt, oks map[types.Object]bool) bool {
-	cond := ast.Unparen(s.Cond)
-	for {
-		bin, ok := cond.(*ast.BinaryExpr)
-		if !ok || bin.Op.String() != "||" {
-			break
-		}
-		cond = ast.Unparen(bin.X)
-	}
-	not, ok := cond.(*ast.UnaryExpr)
-	if !ok || not.Op.String() != "!" {
-		return false
-	}
-	id, ok := ast.Unparen(not.X).(*ast.Ident)
-	if !ok || !oks[info.Uses[id]] {
-		return false
-	}
-	if len(s.Body.List) == 0 {
-		return false
-	}
-	_, returns := s.Body.List[len(s.Body.List)-1].(*ast.ReturnStmt)
-	return returns
-}
-
 func (fw *factWalker) call(pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl, call *ast.CallExpr, b bindings, isQuery func(ast.Expr) bool, depth int) {
 	info := pkg.TypesInfo
 	if name, _ := borgoFunc(info, call); name != "" {
@@ -310,6 +268,10 @@ func (fw *factWalker) call(pkg *packages.Package, decls map[*types.Func]*ast.Fun
 			fw.f.readsSession = true
 		}
 		return
+	}
+	if authedCall(info, call) != nil {
+		// borgo.Authed(h)(w, r), in a handler of the app's own
+		fw.f.refuses = true
 	}
 	sel, isSel := call.Fun.(*ast.SelectorExpr)
 	if isSel {
@@ -359,11 +321,26 @@ func (fw *factWalker) call(pkg *packages.Package, decls map[*types.Func]*ast.Fun
 	fw.walk(next.pkg, next.decls, next.decl, handed, next.depth)
 }
 
+// authedCall is h of borgo.Authed(h)(w, r), nil for any other call
+func authedCall(info *types.Info, call *ast.CallExpr) ast.Expr {
+	inner, ok := ast.Unparen(call.Fun).(*ast.CallExpr)
+	if !ok || len(inner.Args) != 1 {
+		return nil
+	}
+	if name, _ := borgoFunc(info, inner); name != "Authed" {
+		return nil
+	}
+	return inner.Args[0]
+}
+
 // calledFunc is callee with explicit type arguments looked through, and a
 // method of an instantiated type as its generic one: answer[Created](w, ...)
 // calls answer
 func calledFunc(info *types.Info, call *ast.CallExpr) *types.Func {
 	fun := ast.Unparen(call.Fun)
+	if h := authedCall(info, call); h != nil {
+		fun = ast.Unparen(h)
+	}
 	switch idx := fun.(type) {
 	case *ast.IndexExpr:
 		fun = idx.X

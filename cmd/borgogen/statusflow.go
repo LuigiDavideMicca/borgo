@@ -45,17 +45,29 @@ type statusWalker struct {
 	status map[int]bool
 	// the calls that write a body, by what they were reached with
 	success, refusal map[*ast.CallExpr]bool
+	// the calls on a branch the constants rule out, and those run
+	skipped, run map[*ast.CallExpr]bool
 	// what a function leaves written, by the function, its constants and
 	// what was written before it
 	seen map[string]written
+	// the functions being walked, and whether they were called again inside
+	open map[string]bool
+	// the calls being read are deferred ones: what they write of an error is
+	// a refusal, whatever the function had written by its end
+	deferring bool
+}
+
+func newStatusWalker(loader *helperLoader) *statusWalker {
+	return &statusWalker{
+		loader: loader, status: map[int]bool{}, seen: map[string]written{}, open: map[string]bool{},
+		success: map[*ast.CallExpr]bool{}, refusal: map[*ast.CallExpr]bool{},
+		skipped: map[*ast.CallExpr]bool{}, run: map[*ast.CallExpr]bool{},
+	}
 }
 
 // statusesOf walks a route's handler for its statuses
 func statusesOf(pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl, decl *ast.FuncDecl, loader *helperLoader) *statusWalker {
-	sw := &statusWalker{
-		loader: loader, status: map[int]bool{}, seen: map[string]written{},
-		success: map[*ast.CallExpr]bool{}, refusal: map[*ast.CallExpr]bool{},
-	}
+	sw := newStatusWalker(loader)
 	if decl != nil && decl.Body != nil {
 		sw.function(pkg, decls, decl.Type, decl.Body, nil, 0, written{}, nil)
 	}
@@ -65,6 +77,21 @@ func statusesOf(pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl, decl
 // refusalOnly: every way the walk reached the call writes it under an error
 func (sw *statusWalker) refusalOnly(call *ast.CallExpr) bool {
 	return sw.refusal[call] && !sw.success[call]
+}
+
+// neverRun: the walk met the call only where nothing reaches it
+func (sw *statusWalker) neverRun(call *ast.CallExpr) bool {
+	return sw.skipped[call] && !sw.run[call]
+}
+
+// succeeds: some way through the route writes a success
+func (sw *statusWalker) succeeds() bool {
+	for code := range sw.status {
+		if code < 300 {
+			return true
+		}
+	}
+	return false
 }
 
 // fnWalk is the walk of one function body
@@ -84,6 +111,8 @@ type fnWalk struct {
 	local map[types.Object]*ast.FuncLit
 	// json encoders on the writer, by the variable that holds them
 	encoders map[types.Object]bool
+	// the deferred calls met so far, run from the function's end
+	deferred []ast.Expr
 }
 
 type breakTarget struct {
@@ -94,12 +123,44 @@ type breakTarget struct {
 func (sw *statusWalker) function(pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl, typ *ast.FuncType, body *ast.BlockStmt, b bindings, depth int, st written, outer *fnWalk) written {
 	key := fmt.Sprintf("%p|%s|%t%t", body, b.key(), st.sent, st.failed)
 	if out, ok := sw.seen[key]; ok {
+		if _, walking := sw.open[key]; walking {
+			sw.open[key] = true
+		}
 		return out
 	}
-	// a recursive call changes nothing its outer one will not
-	sw.seen[key] = st
+	// a call of the function inside itself comes back as its other paths
+	// leave it: none at first, then what a walk with that one found, until
+	// it says nothing new
+	before := maps.Clone(sw.seen)
+	out := written{dead: true}
+	for range 4 {
+		sw.seen[key], sw.open[key] = out, false
+		f := sw.enterBody(pkg, decls, body, outer, depth)
+		f.b = b
+		end := f.block(body.List, st).or(f.returned)
+		for i := len(f.deferred) - 1; i >= 0; i-- {
+			was := sw.deferring
+			sw.deferring = true
+			end = end.or(f.expr(f.deferred[i], end))
+			sw.deferring = was
+		}
+		again := sw.open[key] && end != out
+		delete(sw.open, key)
+		out = end
+		if !again {
+			break
+		}
+		// what was read of others on the way rested on the last answer
+		sw.seen = maps.Clone(before)
+	}
+	sw.seen[key] = out
+	return out
+}
+
+// enterBody is a walk about to begin on a function's body
+func (sw *statusWalker) enterBody(pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl, body *ast.BlockStmt, outer *fnWalk, depth int) *fnWalk {
 	f := &fnWalk{
-		statusWalker: sw, pkg: pkg, decls: decls, b: b, depth: depth,
+		statusWalker: sw, pkg: pkg, decls: decls, depth: depth,
 		returned: written{dead: true},
 		local:    map[types.Object]*ast.FuncLit{}, encoders: map[types.Object]bool{},
 	}
@@ -109,9 +170,7 @@ func (sw *statusWalker) function(pkg *packages.Package, decls map[*types.Func]*a
 		maps.Copy(f.encoders, outer.encoders)
 	}
 	f.names(body)
-	out := f.block(body.List, st).or(f.returned)
-	sw.seen[key] = out
-	return out
+	return f
 }
 
 // names finds the functions and the encoders the body keeps in variables
@@ -257,11 +316,11 @@ func (f *fnWalk) stmt(s ast.Stmt, st written) written {
 	case *ast.SwitchStmt:
 		st = f.stmt(s.Init, st)
 		st = f.expr(s.Tag, st)
-		return f.cases(label, s.Body, st)
+		return f.cases(label, s.Body, st, s.Tag, true)
 	case *ast.TypeSwitchStmt:
 		st = f.stmt(s.Init, st)
 		st = f.stmt(s.Assign, st)
-		return f.cases(label, s.Body, st)
+		return f.cases(label, s.Body, st, nil, false)
 	case *ast.SelectStmt:
 		target := f.enter(label)
 		out := written{dead: true}
@@ -272,7 +331,14 @@ func (f *fnWalk) stmt(s ast.Stmt, st written) written {
 		}
 		return out.or(f.leave(target))
 	case *ast.DeferStmt:
-		f.expr(s.Call, st) // runs at the end: nothing after it is after it
+		if recovers(s.Call) {
+			// run by a panic too, which may come before anything is written
+			f.expr(s.Call, st)
+			return st
+		}
+		if !st.dead {
+			f.deferred = append(f.deferred, s.Call)
+		}
 		return st
 	case *ast.GoStmt:
 		f.expr(s.Call, st)
@@ -321,11 +387,37 @@ func (f *fnWalk) leave(t *breakTarget) written {
 	return t.at
 }
 
-func (f *fnWalk) cases(label string, body *ast.BlockStmt, st written) written {
+// cases walks a switch. valued is one on values, whose cases constants may
+// decide: a helper's case for a 204 is not the one a call handing it a 201
+// takes
+func (f *fnWalk) cases(label string, body *ast.BlockStmt, st written, tag ast.Expr, valued bool) written {
 	target := f.enter(label)
 	out := written{dead: true}
 	through := written{dead: true}
 	whole := false
+	// 1 the case taken, -1 one that is not, 0 not known; past the one taken
+	// nothing is, and the default is not where one is
+	verdicts := map[*ast.CaseClause]int{}
+	taken := false
+	for _, c := range body.List {
+		c, ok := c.(*ast.CaseClause)
+		if !ok || !valued || c.List == nil {
+			continue
+		}
+		verdict := -1
+		for _, e := range c.List {
+			if tag == nil {
+				verdict = max(verdict, f.known(e))
+			} else {
+				verdict = max(verdict, f.compared(tag, token.EQL, e))
+			}
+		}
+		if taken {
+			verdict = -1
+		}
+		verdicts[c] = verdict
+		taken = taken || verdict == 1
+	}
 	for _, c := range body.List {
 		c, ok := c.(*ast.CaseClause)
 		if !ok {
@@ -335,6 +427,9 @@ func (f *fnWalk) cases(label string, body *ast.BlockStmt, st written) written {
 		at := st
 		for _, e := range c.List {
 			at = f.expr(e, at)
+		}
+		if verdicts[c] == -1 || c.List == nil && taken {
+			at.dead = true
 		}
 		end := f.block(c.Body, at.or(through))
 		through = written{dead: true}
@@ -346,22 +441,45 @@ func (f *fnWalk) cases(label string, body *ast.BlockStmt, st written) written {
 		}
 		out = out.or(end)
 	}
-	if !whole {
+	if !whole && !taken {
 		out = out.or(st)
 	}
 	return out.or(f.leave(target))
+}
+
+// recovers: the deferred call is a closure that calls recover
+func recovers(call *ast.CallExpr) bool {
+	lit, ok := ast.Unparen(call.Fun).(*ast.FuncLit)
+	found := false
+	if ok {
+		ast.Inspect(lit.Body, func(n ast.Node) bool {
+			if c, ok := n.(*ast.CallExpr); ok {
+				if id, ok := c.Fun.(*ast.Ident); ok && id.Name == "recover" {
+					found = true
+				}
+			}
+			return !found
+		})
+	}
+	return found
+}
+
+// compared is x op y where both are integer constants at this call
+func (f *fnWalk) compared(x ast.Expr, op token.Token, y ast.Expr) int {
+	a, b := constOf(f.pkg.TypesInfo, x, f.b), constOf(f.pkg.TypesInfo, y, f.b)
+	switch {
+	case a == nil || b == nil || a.Kind() != constant.Int || b.Kind() != constant.Int:
+		return 0
+	case constant.Compare(a, op, b):
+		return 1
+	}
+	return -1
 }
 
 // known is what a condition on constants comes to - 1 true, -1 false, 0 not
 // known: the branch a helper keeps for a 204 is not one a call handing it a
 // 201 takes
 func (f *fnWalk) known(e ast.Expr) int {
-	verdict := func(b bool) int {
-		if b {
-			return 1
-		}
-		return -1
-	}
 	switch e := ast.Unparen(e).(type) {
 	case *ast.UnaryExpr:
 		if e.Op == token.NOT {
@@ -376,10 +494,7 @@ func (f *fnWalk) known(e ast.Expr) int {
 			x, y := f.known(e.X), f.known(e.Y)
 			return max(x, y)
 		case token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ:
-			x, y := constOf(f.pkg.TypesInfo, e.X, f.b), constOf(f.pkg.TypesInfo, e.Y, f.b)
-			if x != nil && y != nil && x.Kind() == constant.Int && y.Kind() == constant.Int {
-				return verdict(constant.Compare(x, e.Op, y))
-			}
+			return f.compared(e.X, e.Op, e.Y)
 		}
 	}
 	return 0
@@ -438,8 +553,10 @@ func (f *fnWalk) expr(e ast.Expr, st written) written {
 			st = f.expr(arg, st)
 		}
 		if st.dead {
+			f.skipped[e] = true
 			return st
 		}
+		f.run[e] = true
 		if lit != nil {
 			return f.literal(lit, e, st)
 		}
@@ -478,7 +595,7 @@ func (f *fnWalk) answer(st written, code int) written {
 
 // body is answer for a call whose body the route's type is read from
 func (f *fnWalk) body(call *ast.CallExpr, st written, code int) written {
-	if st.sent && st.failed || !st.sent && code >= 300 {
+	if st.sent && st.failed || (!st.sent || f.deferring) && code >= 300 {
 		f.refusal[call] = true
 	} else {
 		f.success[call] = true
@@ -496,7 +613,7 @@ func (f *fnWalk) call(call *ast.CallExpr, st written) written {
 		}
 		return 0
 	}
-	if inner, ok := ast.Unparen(call.Fun).(*ast.CallExpr); ok {
+	if inner, ok := ast.Unparen(call.Fun).(*ast.CallExpr); ok && authedCall(info, call) == nil {
 		// borgo.Signup(&auth, create)(w, r)
 		if name, _ := borgoFunc(info, inner); name == "Signup" {
 			return f.answer(st, 201)
@@ -508,8 +625,11 @@ func (f *fnWalk) call(call *ast.CallExpr, st written) written {
 		case "JSON", "WriteJSON":
 			return f.body(call, st, code(1))
 		case "Error":
-			f.answer(st, 0)
-			return written{sent: true, failed: !st.sent || st.failed}
+			// borgo.Error, and not the Error of borgo.Invalid or *borgo.Refusal
+			if sig, ok := callee(info, call).Type().(*types.Signature); ok && sig.Recv() == nil {
+				return written{sent: true, failed: !st.sent || st.failed}
+			}
+			return st
 		case "SSE":
 			return f.answer(st, 200)
 		case "Serve", "ServePreview":
@@ -529,11 +649,11 @@ func (f *fnWalk) call(call *ast.CallExpr, st written) written {
 	if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
 		switch sel.Sel.Name {
 		case "WriteHeader":
-			if isWriter(info, sel.X) && len(call.Args) == 1 {
+			if (isWriter(info, sel.X) || ofWriter(info, sel)) && len(call.Args) == 1 {
 				return f.answer(st, code(0))
 			}
 		case "Write":
-			if isWriter(info, sel.X) {
+			if isWriter(info, sel.X) || ofWriter(info, sel) {
 				return f.answer(st, 200)
 			}
 		case "WriteTo":
@@ -582,6 +702,13 @@ func (f *fnWalk) call(call *ast.CallExpr, st written) written {
 	}
 	b := bindArgs(info, next.pkg.TypesInfo, call, next.decl.Type, next.decl.Body, f.b, constant.Int)
 	return f.function(next.pkg, next.decls, next.decl.Type, next.decl.Body, b, next.depth, st, nil)
+}
+
+// ofWriter: a method an app's own writer has from the http.ResponseWriter it
+// embeds, struct{ http.ResponseWriter; io.Writer }, and does not write itself
+func ofWriter(info *types.Info, sel *ast.SelectorExpr) bool {
+	fn, ok := info.Uses[sel.Sel].(*types.Func)
+	return ok && fn.FullName() == "(net/http.ResponseWriter)."+sel.Sel.Name
 }
 
 // isEncoderOnWriter: json.NewEncoder(w)
