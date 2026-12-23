@@ -40,3 +40,16 @@ test("under the default, a pattern written with a slash is spelled without it", 
   expect(built.collections.docs!.entries.find((e) => e.slug === "b")!.url).toBe("/docs/b");
   expect(built.collections.docs!.entries.find((e) => e.slug === "a")!.html).toContain('<a href="/docs/b">b</a>');
 });
+
+// /docs/ is no entry's address but the page that lists them, and the one
+// spelling that costs no redirect here: it was refused as a missing entry
+test("under trailingSlash always, a link to the page that lists the entries is no missing entry", async () => {
+  const root = mkdtempSync(join(tmpdir(), "borgo-content-slash-"));
+  made.push(root);
+  mkdirSync(join(root, "docs"));
+  writeFileSync(join(root, "docs/a.md"), "# A\n\n[All of them](/docs/) and [by tag](/docs/?tag=go).\n");
+  const built = (await compileContent({ collections: { docs: { dir: "docs", url: "/docs/[slug]" } } }, { root, trailingSlash: "always" })).content;
+  expect(built.collections.docs!.entries[0]!.html).toContain('<a href="/docs/">All of them</a> and <a href="/docs/?tag=go">by tag</a>');
+  writeFileSync(join(root, "docs/a.md"), "# A\n\n[gone](/docs/gone/)\n");
+  await expect(compileContent({ collections: { docs: { dir: "docs", url: "/docs/[slug]" } } }, { root, trailingSlash: "always" })).rejects.toThrow("none of its entries is at /docs/gone/");
+});

@@ -227,6 +227,13 @@ describe("links", () => {
     expect(a.html).toContain('<a href="mailto:a@example.com">mail</a>');
   });
 
+  test("the query of a link to an entry's file stays on its address", async () => {
+    const root = app({ "docs/a.md": "# A\n\n[one](b.md?tab=go&x=1#two) and [two](./b.md?tab=go)\n", "docs/b.md": "# B\n\n## Two\n" });
+    const html = (await compile(root, { collections: { docs: { dir: "docs", url: "/docs/[slug]" } } })).content.collections.docs!.entries[0]!.html;
+    expect(html).toContain('<a href="/docs/b?tab=go&amp;x=1#two">one</a>');
+    expect(html).toContain('<a href="/docs/b?tab=go">two</a>');
+  });
+
   test("a link to a missing entry, file or heading fails the build at its file and line", async () => {
     const root = app({
       "docs/a.md": "# A\n\n## Here\n\nText.\n\n[gone](./gone.md)\n\n[no part](b.md#nope) and [no here](#there)\n\n- a list with [a path](/docs/missing)\n- and [a file](../notes.txt)\n",
