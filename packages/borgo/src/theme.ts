@@ -175,7 +175,7 @@ export function hasThemeCookie(header: string | null | undefined): boolean {
 // word as JSON wrote it - "dark" in its quotes - which is how a state library
 // keeps a string. Anything else is not a choice of theme, and is left alone
 export function storedTheme(raw: string | null | undefined): Theme | null {
-  if (typeof raw !== "string" || raw.length > 16) return null;
+  if (typeof raw !== "string" || raw.length > 34) return null; // a name of 32, and the quotes of JSON
   const word = raw.trim().replace(/^"(.*)"$/, "$1");
   return isTheme(word) ? word : null;
 }

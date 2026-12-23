@@ -1780,6 +1780,8 @@ export type SendJsonFn = (req: Request, value: unknown, init?: ResponseInit) => 
 
 export type ActionOptions = {
   dev: boolean;
+  // the build the answer's props were made by, as in PropsOptions
+  build?: string;
   // raw base url handed to the action, for anything the typed client misses
   apiUrl: string;
   // the _500 page, rendered when an enhanced action throws in production
@@ -1955,7 +1957,7 @@ export async function runAction(
           }
           return withCookies(loaded, apiCookies);
         }
-        return withCookies(actionJson({ props: loaded, actionData: result, route: target.route.file }), apiCookies);
+        return withCookies(actionJson({ props: loaded, actionData: result, route: target.route.file, ...(options.build ? { build: options.build } : {}) }), apiCookies);
       }
       // awaited, not returned: the catch below must see this render fail
       return await renderPage(

@@ -2288,7 +2288,7 @@ func (s site) at(addr bool) site {
 func wireTS(t types.Type, s site) (string, bool) {
 	if s.w == in {
 		switch {
-		case hasUnmarshalMethod(t, "UnmarshalJSON"):
+		case hasUnmarshalMethod(t, "UnmarshalJSON"), hasStreamMethod(t, "UnmarshalJSONFrom", "Decoder", true):
 			return "unknown", true
 		case hasUnmarshalMethod(t, "UnmarshalText"):
 			return "string", true
@@ -2309,10 +2309,41 @@ func keyTS(t types.Type, s site) (string, bool) {
 		}
 		return "", false
 	}
-	if hasMarshalMethod(t, "MarshalText", false) {
+	if hasMarshalMethod(t, "MarshalText", false) || hasAppendText(t, false) {
 		return "string", true
 	}
 	return "", false
+}
+
+// hasStreamMethod looks for the two methods encoding/json calls since Go 1.27
+// beside MarshalJSON and UnmarshalJSON: MarshalJSONTo(*jsontext.Encoder) error
+// and UnmarshalJSONFrom(*jsontext.Decoder) error.
+func hasStreamMethod(t types.Type, name, coder string, addressable bool) bool {
+	obj, _, _ := types.LookupFieldOrMethod(t, addressable, nil, name)
+	fn, ok := obj.(*types.Func)
+	if !ok {
+		return false
+	}
+	sig, ok := fn.Type().(*types.Signature)
+	return ok && sig.Params().Len() == 1 && sig.Results().Len() == 1 &&
+		sig.Params().At(0).Type().String() == "*encoding/json/jsontext."+coder &&
+		sig.Results().At(0).Type().String() == "error"
+}
+
+// hasAppendText looks for encoding.TextAppender's AppendText([]byte) ([]byte,
+// error), which encoding/json calls since Go 1.27 where it calls MarshalText.
+func hasAppendText(t types.Type, addressable bool) bool {
+	obj, _, _ := types.LookupFieldOrMethod(t, addressable, nil, "AppendText")
+	fn, ok := obj.(*types.Func)
+	if !ok {
+		return false
+	}
+	sig, ok := fn.Type().(*types.Signature)
+	bytes := types.NewSlice(types.Typ[types.Byte])
+	return ok && sig.Params().Len() == 1 && sig.Results().Len() == 2 &&
+		types.Identical(sig.Params().At(0).Type(), bytes) &&
+		types.Identical(sig.Results().At(0).Type(), bytes) &&
+		sig.Results().At(1).Type().String() == "error"
 }
 
 // hasUnmarshalMethod looks for a method with the exact func([]byte) error shape
@@ -2334,7 +2365,8 @@ func hasUnmarshalMethod(t types.Type, name string) bool {
 
 // marshalTS reports the shape t reaches the wire as when it marshals itself,
 // for a value in an addressable position or not. It follows the order
-// encoding/json's newTypeEncoder does - MarshalJSON before MarshalText, and a
+// encoding/json does - MarshalJSON and MarshalJSONTo before MarshalText and
+// AppendText, and a
 // method declared on the pointer receiver only where the value can be
 // addressed - so a type carrying a pointer-receiver MarshalJSON and a
 // value-receiver MarshalText really does reach the wire both ways in one
@@ -2345,11 +2377,11 @@ func hasUnmarshalMethod(t types.Type, name string) bool {
 // enums stay strings whatever their Go shape is.
 func marshalTS(t types.Type, addressable bool) (string, bool) {
 	switch {
-	case hasMarshalMethod(t, "MarshalJSON", false),
-		addressable && hasMarshalMethod(t, "MarshalJSON", true):
+	case hasMarshalMethod(t, "MarshalJSON", addressable),
+		hasStreamMethod(t, "MarshalJSONTo", "Encoder", addressable):
 		return "unknown", true
-	case hasMarshalMethod(t, "MarshalText", false),
-		addressable && hasMarshalMethod(t, "MarshalText", true):
+	case hasMarshalMethod(t, "MarshalText", addressable),
+		hasAppendText(t, addressable):
 		return "string", true
 	}
 	return "", false

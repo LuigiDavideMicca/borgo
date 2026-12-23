@@ -151,7 +151,12 @@ export function attachDevChannel({ routes, entries, current, seq: navSeq, fetchP
     }
     else if (msg.type === "css") {
       for (const link of document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')) {
-        link.href = link.href.split("?")[0] + "?t=" + Date.now();
+        // the app's own alone: a stylesheet of another origin did not change,
+        // and its query may be what it is asked with
+        const url = new URL(link.href, location.href);
+        if (url.origin !== location.origin) continue;
+        url.searchParams.set("t", String(Date.now()));
+        link.href = url.href;
       }
     } else if (msg.type === "js") applyUpdate(msg);
   };

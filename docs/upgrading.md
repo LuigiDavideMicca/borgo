@@ -38,6 +38,15 @@ What to do: `bun upgrade`, or in an image `oven/bun:1.5` and `oven/bun:1.5-slim`
 
 In `client.config.ts`, a plugin whose `onResolve` answers a name of its own - `@server/x`, say - with a file of `api/`, of `pages/` or with `middleware.ts` got it into the bundle of `client/`, on any Bun. The build now reads the bundler's record of what it took in and refuses it, with the import that led there. An app this stops was sending that file to every browser: if it held a secret, change the secret.
 
+### revalidate() and forms
+
+- **`revalidate()` with no server to answer leaves the page on screen.** It handed the address to the browser, which showed its own error page, or loaded the page again on a `502`: either way what was typed in a form was lost. The same goes for `503` and `504`. A `500` still loads the page whole.
+- **A form sent from a tab opened before a deploy** no longer hands the new build's data to the old build's page. The page is loaded again; when the action answered with something, such as a form's errors, the answer is shown on the page as it was.
+
+### Types of values that write themselves
+
+borgogen knows `MarshalJSONTo`, `UnmarshalJSONFrom` and `AppendText`, which `encoding/json` calls since Go 1.27. A type with one of the first two is now `unknown` in TypeScript, and one with the last is `string`: a type error after `borgo build` shows where the old type was not what is sent.
+
 ### Images without sharp
 
 An app with an `images/` folder and no `sharp` had a warning and no sizes. The build now makes them [with Bun](images.md#the-encoder), in WebP and the image's own kind, and an import of one works. An app that has sharp builds what it built before.
