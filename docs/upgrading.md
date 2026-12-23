@@ -50,7 +50,13 @@ Three ways a page's server code could reach the browser are closed, all of them 
 
 A page called `[id].json.tsx` or `u-[id].tsx` was routed as something else, and the build now says it. In `redirects.ts`, `from: "/img/[name].png"` redirected every address under `/img/` and is refused.
 
+### .env.production
+
+`borgo build`, `start`, `export` and `mirror`, run with no `NODE_ENV`, took their values from `.env.development`, or from `.env` over `.env.production`: Bun reads the files before borgo starts, and takes no `NODE_ENV` for development. They now read what production reads. Check that `.env.production` has all it needs, if the app has one of the two files; a value the shell sets still wins. With `NODE_ENV=production` in the shell, as in the Dockerfile borgo writes, nothing changes.
+
 ### borgo export
+
+A `public/admin/index.html` no longer takes the place of the page `/admin`, nor `public/index.html` that of the home page: the server answers both with the page, and the export now does too, and names the file it leaves out.
 
 With `trailingSlash = "always"` the exported sitemap listed the home page alone, and now lists every page exported. On Windows and macOS an export of two addresses that differ only by case, `/tags/About` and `/tags/about`, is refused: one file held both.
 
@@ -58,6 +64,10 @@ With `trailingSlash = "always"` the exported sitemap listed the home page alone,
 
 - **`revalidate()` with no server to answer leaves the page on screen.** It handed the address to the browser, which showed its own error page, or loaded the page again on a `502`: either way what was typed in a form was lost. The same goes for `503` and `504`. A `500` still loads the page whole.
 - **A form sent from a tab opened before a deploy** no longer hands the new build's data to the old build's page. The page is loaded again; when the action answered with something, such as a form's errors, the answer is shown on the page as it was.
+
+### llms.ts
+
+`details` with a heading written as a line of text over `===` or `---` is refused, as one with `#` was. A blank line before the `---` makes it a rule.
 
 ### Types of values that write themselves
 
