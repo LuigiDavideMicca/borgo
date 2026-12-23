@@ -44,7 +44,8 @@ export const keysEqual = (given: string, expected: string) => {
 
 // attribute values are always double-quoted, so this is the complete set
 export const escapeHtml = (s: string) =>
-  s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+  // most values have none of the four: one look instead of four passes
+  !/[&<>"]/.test(s) ? s : s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 
 // safeHeadAttrs lives in router.ts: the browser runtime applies the same head
 export function headHtml(head: Head): string {
