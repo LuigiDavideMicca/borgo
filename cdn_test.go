@@ -442,7 +442,7 @@ func TestCdnSettingsAreRefusedAtBoot(t *testing.T) {
 func TestAManualPageIsSharedWhereAPurgeReaches(t *testing.T) {
 	front := cdnFront(t, frontOptions{cdn: true, ownCSP: true})
 	both := &purgeConfig{path: &purgeTemplate{}, tag: &purgeTemplate{}}
-	stop := startPurges(context.Background(), both)
+	stop := startPurges(both).stop
 	w := cdnGet(front, "/manual")
 	stop()
 	if got := w.Header().Get("Cache-Control"); got != "public, max-age=0, s-maxage=86400" {
@@ -454,7 +454,7 @@ func TestAManualPageIsSharedWhereAPurgeReaches(t *testing.T) {
 // that drop never reached the cdn, which kept the page for a day, silently
 func TestAManualPageIsNotSharedWhereOneOfItsPurgesGoesNowhere(t *testing.T) {
 	pathOnly := &purgeConfig{path: &purgeTemplate{}}
-	stop := startPurges(context.Background(), pathOnly)
+	stop := startPurges(pathOnly).stop
 	defer stop()
 	front := cdnFront(t, frontOptions{cdn: true, ownCSP: true})
 	if w := cdnGet(front, "/manual"); edgeShared(w) {

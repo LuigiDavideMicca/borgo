@@ -749,7 +749,7 @@ func TestAManualPageIsGivenToAMirrorWherePurgesReachIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer startPurges(t.Context(), cfg)()
+	defer startPurges(cfg).stop()
 	if e := edgeFor(manual, false, false, "", true, forMirror(false)); e == nil || e.seconds != manualEdgeSeconds {
 		t.Errorf("not given to a mirror its purges reach: %+v", e)
 	}

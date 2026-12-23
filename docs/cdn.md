@@ -100,7 +100,7 @@ A kind with no template sends nothing. `SendPurge` says so - an error, marked pe
 
 A purge answered with a 2xx is done. No answer within ten seconds, a 408, a 429 or a 5xx is tried again, after about a second and then twice as long each time up to a minute, six attempts in all; any other status is a refusal and is not tried again. Each failure is one log line naming the kind, the path or tag, the method, the host and the status - never the query, the body or the header - and so is each purge given up; a CDN that fails every purge is not a line per attempt, though: at most one of each of the two is written every ten seconds, and the next one written says how many were left out.
 
-The purges wait in memory, at most 256, and a purge already waiting is not queued twice. A full queue drops the purge and says so; a purge still waiting when the process stops is lost. Either way the CDN's copy goes when its `s-maxage` runs out. To keep purges across a restart, hand them to a [job queue](jobs.md) on Postgres:
+The purges wait in memory, at most 256, and a purge already waiting is not queued twice. A full queue drops the purge and says so; a process that is stopping goes on sending them, those of the requests it still serves included, until `BORGO_SHUTDOWN_TIMEOUT` runs out, and logs how many it had to leave. Either way the CDN's copy goes when its `s-maxage` runs out. To keep purges across a restart, hand them to a [job queue](jobs.md) on Postgres:
 
 ```go no-check
 queue.Register(jobs.Kind{

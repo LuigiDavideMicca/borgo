@@ -68,9 +68,7 @@ func TestAMirrorKeepsAPictureOfImageAndDropsItByItsTag(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	defer startPurges(ctx, purges)()
+	defer startPurges(purges).stop()
 
 	const target = "/_image?src=%2Fa.jpg&w=128"
 	miss, body := get(target)

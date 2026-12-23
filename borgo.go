@@ -874,8 +874,10 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 		liveImages.Store(images)
 		defer liveImages.Store(nil)
 	}
+	var purging *purging
 	if !dev {
-		defer startPurges(ctx, purges)()
+		purging = startPurges(purges)
+		defer purging.stop()
 		// once, at boot: an invalidation that does not reach the cdn would
 		// otherwise be a page that stays old there with nothing said
 		if gaps := purgeGaps(purges, registeredPurgeHook() != nil); cdn && gaps != "" {
@@ -986,7 +988,16 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	errCh := make(chan error, 2)
 	go func() { errCh <- public.Serve(publicLn) }()
 	go func() { errCh <- internal.Serve(internalLn) }()
-	both := func() { shutdownAll(grace, public, internal) }
+	both := func() {
+		// the purges of the last requests go out under the same grace
+		ctx, cancel := context.WithCancel(context.Background())
+		if grace > 0 {
+			ctx, cancel = context.WithTimeout(context.Background(), grace)
+		}
+		defer cancel()
+		shutdownAll(grace, public, internal)
+		purging.flush(ctx)
+	}
 	select {
 	case err := <-errCh:
 		// one listener down is the run down: half a front answers half

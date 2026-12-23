@@ -1,7 +1,6 @@
 package borgo
 
 import (
-	"context"
 	"io"
 	"net"
 	"net/http"
@@ -310,9 +309,7 @@ func TestMirrorInFrontOfAnOrigin(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		defer startPurges(ctx, purges)()
+		defer startPurges(purges).stop()
 
 		rig.get("/about")
 		if res, _ := rig.get("/about"); state(res) != mirrorHit {
