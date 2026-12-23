@@ -758,22 +758,31 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 	if language := Language(r); language != "" {
 		sayLanguage(w.Header(), language, languageVariesOnCookie(r))
 	}
-	// a place among the renders in flight, or the word to come back: an
-	// upgrade is not a render, and holds no place for as long as it is open
-	if r.Header.Get("Upgrade") == "" {
-		if !f.gate.enter(r.Context().Done()) {
-			if r.Context().Err() != nil {
-				w.WriteHeader(statusClientClosed)
-				return
-			}
-			rendersBusy(w)
+	// a place among the renders in flight, or the word to come back. A
+	// request to upgrade takes one like any other: what it asks for is known
+	// by its answer and not by its headers, which anybody can write - a plain
+	// GET with an Upgrade was a render outside the limit. An open websocket
+	// is not a render, so the place goes back with the 101 (ModifyResponse)
+	if !f.gate.enter(r.Context().Done()) {
+		if r.Context().Err() != nil {
+			w.WriteHeader(statusClientClosed)
 			return
 		}
-		defer f.gate.leave()
+		rendersBusy(w)
+		return
+	}
+	leave := sync.OnceFunc(f.gate.leave)
+	defer leave()
+	if r.Header.Get("Upgrade") != "" {
+		r = r.WithContext(context.WithValue(r.Context(), renderPlaceKey{}, leave))
 	}
 	f.proxy.ServeHTTP(w, r)
 	traceOf(r).hopDone()
 }
+
+// renderPlaceKey carries the way to give back the place of a request that
+// asked to upgrade
+type renderPlaceKey struct{}
 
 // newFrontHandler builds the public handler. api is the mounted route mux,
 // already wrapped by Middleware; renderer is where everything else goes.
@@ -931,6 +940,11 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			// - by authorship, on the whole port, with no exceptions left
 			if res.StatusCode == http.StatusSwitchingProtocols {
 				opts.security.apply(res.Header)
+				if res.Request != nil {
+					if leave, ok := res.Request.Context().Value(renderPlaceKey{}).(func()); ok {
+						leave()
+					}
+				}
 			}
 			if self != nil && res.StatusCode >= 300 && res.StatusCode < 400 {
 				self.slashLocation(res.Header)

@@ -1,9 +1,11 @@
 package borgo
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -330,5 +332,85 @@ func TestAMissingFileOfTheBuildIsTheRenderServicesInDev(t *testing.T) {
 	hostGet(t, front, "GET", "app.example", "/assets/client.js")
 	if renderer.count() != before+1 {
 		t.Error("in dev a file of /assets that the front does not have was not asked of the render service")
+	}
+}
+
+// An Upgrade header is anybody's to write: a page asked for with one is a
+// render like any other, and holds a place. It used to be let past the limit,
+// and past the connections the limit leaves, where every other visitor waited
+// with no answer.
+func TestAnUpgradeHeaderIsNotAWayPastTheLimit(t *testing.T) {
+	for name, headers := range map[string][]string{
+		"a word":      {"Upgrade", "x"},
+		"a handshake": {"Upgrade", "websocket", "Connection", "Upgrade", "Sec-WebSocket-Version", "13", "Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ=="},
+	} {
+		renders := newHeldRenders(t)
+		front := newFrontHandler(http.NotFoundHandler(), frontOptions{maxRenders: 4, renderWait: 50 * time.Millisecond}, renders.url, testInternalKey, 10*time.Second)
+		var wg sync.WaitGroup
+		var refused int32
+		for i := range 30 {
+			wg.Go(func() {
+				r := httptest.NewRequest("GET", fmt.Sprintf("/slow%d", i), nil)
+				for k := 0; k < len(headers); k += 2 {
+					r.Header.Set(headers[k], headers[k+1])
+				}
+				w := httptest.NewRecorder()
+				front.ServeHTTP(w, r)
+				if w.Code == http.StatusServiceUnavailable && w.Header().Get("Retry-After") == "1" {
+					atomic.AddInt32(&refused, 1)
+				}
+			})
+		}
+		waitUntil(t, "the refusals", func() bool { return atomic.LoadInt32(&refused)+atomic.LoadInt32(&renders.inflight) >= 30 })
+		if most := atomic.LoadInt32(&renders.most); most > 4 {
+			t.Errorf("%s: %d renders in flight past a limit of 4", name, most)
+		}
+		close(renders.release)
+		wg.Wait()
+	}
+}
+
+// and an open websocket is not a render: the places are free while it lasts
+func TestAnOpenWebsocketHoldsNoPlace(t *testing.T) {
+	hold := make(chan struct{})
+	renderer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Upgrade") == "" {
+			io.WriteString(w, "<html>page</html>")
+			return
+		}
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+		<-hold
+	}))
+	defer renderer.Close()
+	defer close(hold)
+	u, _ := url.Parse(renderer.URL)
+	front := httptest.NewServer(newFrontHandler(http.NotFoundHandler(), frontOptions{maxRenders: 1, renderWait: 50 * time.Millisecond}, u, testInternalKey, 5*time.Second))
+	defer front.Close()
+	for i := range 3 {
+		conn, err := net.Dial("tcp", front.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		conn.SetDeadline(time.Now().Add(5 * time.Second))
+		io.WriteString(conn, "GET /socket HTTP/1.1\r\nHost: app.example\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")
+		res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil || res.StatusCode != http.StatusSwitchingProtocols {
+			t.Fatalf("socket %d: %v %v", i, res, err)
+		}
+	}
+	res, err := http.Get(front.URL + "/page")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != 200 {
+		t.Errorf("a page beside three open sockets, at a limit of 1: %d", res.StatusCode)
 	}
 }
