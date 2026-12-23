@@ -1415,6 +1415,16 @@ func (i *isr) handle(w http.ResponseWriter, r *http.Request, policy *isrPolicy) 
 	if flight.err != nil || flight.result == nil {
 		return isrBypass
 	}
+	// an invalidation arrived while this render ran: its purge has left
+	// already, so a cdn or a mirror that kept this answer would keep the page
+	// from before it for the whole window. It is this visitor's alone. Read
+	// under the lock the invalidation marks it under
+	i.mu.Lock()
+	doomed := flight.doomed
+	i.mu.Unlock()
+	if doomed {
+		r = r.WithContext(context.WithValue(r.Context(), edgeKey{}, (*edgeShare)(nil)))
+	}
 	i.respond(w, r, flight.result, "miss")
 	return isrServed
 }
