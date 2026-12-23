@@ -41,6 +41,7 @@ import { imageImportPlugin, planImages, readBuiltImages, writeImages, type Built
 import { checkImagesConfig, resolveRuntimeImages, type ImagesConfig } from "./images-config";
 import { buildContent, contentImages, readContentFolders } from "./content-run";
 import { localizeRoutes, patternToKey, type LocalizedRoute } from "./localized";
+import { field } from "./forms";
 import { compareRoutes, filePathToPattern, patternRefusal } from "./router";
 import { exitOnSignals, type AssetNames } from "./util";
 import {
@@ -2736,6 +2737,8 @@ function appRoots(): string[] {
 }
 
 const SERVER_EXPORTS = ["loader", "action", "actions", "prerender", "prerenderPaths", "card", "csp"];
+const PURE = "/* @__PURE__ */ ";
+const FIELD_KINDS = Object.keys(field).join("|");
 const exportScanner = new Bun.Transpiler({ loader: "js" });
 
 // What the transpiler could not take out of a page. refused: a server export
@@ -2749,12 +2752,47 @@ export function serverLeftovers(source: string, js: string): { refused: string[]
   let before: string | null = null;
   const uses = (text: string, name: string) => text.match(new RegExp(`(?<![\\w$.])${name.replaceAll("$", "\\$")}(?![\\w$])`, "g"))?.length ?? 0;
   for (const m of mask.matchAll(/^(?:const|let|var) ([A-Za-z_$][\w$]*) = [^\n]*\(/gm)) {
+    // the mask blanks comments: asked of the code, a call pureForms marked is not left
+    if (js.startsWith(PURE, m.index + m[0].indexOf(" = ") + 3)) continue;
     if (uses(mask, m[1]!) !== 1) continue;
     before ??= codeMask(source);
     // read somewhere in the source: by what was taken out
     if (uses(before, m[1]!) > 1) left.push(m[1]!);
   }
   return { refused, left };
+}
+
+// A form's schema at the top of a page is usually read by its action alone, and
+// making one does nothing else: marked so, the bundler drops it with the parser
+// it imports. Only inside `const x = defineForm(...)` at the top level, where
+// `field` cannot be a variable of the page's own
+export function pureForms(js: string): string {
+  const names = new Map<string, string>();
+  for (const [, list] of js.matchAll(/^import \{([^}]*)\} from "borgo-framework";/gm)) {
+    for (const item of list!.split(",")) {
+      const [name, local = name] = item.trim().split(/\s+as\s+/);
+      if (name) names.set(name, local!);
+    }
+  }
+  const form = names.get("defineForm");
+  if (!form) return js;
+  const quoted = (name: string) => name.replaceAll("$", "\\$");
+  const mask = codeMask(js);
+  const at: number[] = [];
+  for (const m of mask.matchAll(new RegExp(`^(?:const|let|var) [\\w$]+ = (?=${quoted(form)}\\()`, "gm"))) {
+    const start = m.index + m[0].length;
+    let end = start + form.length;
+    for (let depth = 0; end < mask.length; end++) {
+      if (mask[end] === "(") depth++;
+      else if (mask[end] === ")" && --depth === 0) break;
+    }
+    at.push(start);
+    const field = names.get("field");
+    if (!field) continue;
+    for (const f of mask.slice(start, end).matchAll(new RegExp(`(?<![\\w$.])${quoted(field)}\\.(?:${FIELD_KINDS})\\(`, "g"))) at.push(start + f.index);
+  }
+  for (const i of at.reverse()) js = js.slice(0, i) + PURE + js.slice(i);
+  return js;
 }
 
 function appTranspile(
@@ -2804,6 +2842,7 @@ function appTranspile(
         const transpiler = isPage ? pageTranspiler : rel.endsWith(".tsx") ? plainTranspiler : tsTranspiler;
         let js = transpiler.transformSync(source);
         if (isPage) {
+          js = pureForms(js);
           const { refused, left } = serverLeftovers(source, js);
           if (refused.length) {
             throw new Error(

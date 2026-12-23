@@ -3,7 +3,7 @@
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { buildAssets, serverLeftovers } from "../src/build";
+import { buildAssets, pureForms, serverLeftovers } from "../src/build";
 
 const HOST = realpathSync(join(import.meta.dir, "../../../examples/tasks"));
 const cwd = process.cwd();
@@ -63,6 +63,25 @@ test("a call at the top of a page that only the loader reads is said; a loader t
   write("pages/top.tsx", 'import { make } from "../lib/db";\nexport const { x: loader } = make("DESTRUCTURED");\nexport default () => <p>top</p>;\n');
   await expect(build()).rejects.toThrow("exports loader in a form the build cannot take out");
 }, 60_000);
+
+test("a form's schema only the action reads is dropped with the parser, and one the page reads stays", async () => {
+  const form = 'import { defineForm, field as f } from "borgo-framework";\nconst note = defineForm({\n  text: f.text({ min: 1, max: 4321 }),\n});\nexport const action = async ({ request }: { request: Request }) => note.parse(request);\n';
+  write("pages/top.tsx", `${form}export default () => <p>top</p>;\n`);
+  said.length = 0;
+  await build();
+  expect([shipped().includes("4321"), said.filter((s) => s.includes("top.tsx"))]).toEqual([false, []]);
+  write("pages/top.tsx", `${form}export default () => <p>{Object.keys(note.schema).join()}</p>;\n`);
+  await build();
+  expect(shipped()).toContain("4321");
+}, 60_000);
+
+test("only the schema's own calls are marked: a page's own field, and its own defineForm, are not", () => {
+  const from = 'import { defineForm, field } from "borgo-framework";\n';
+  const marked = (js: string) => pureForms(js).split("/* @__PURE__ */ ").length - 1;
+  expect(marked(`${from}const a = defineForm({\n  t: field.text(),\n  n: field.number({ max: limit() })\n});\nfunction P() {\n  each((field) => {\n    field.text();\n  });\n  const b = defineForm({});\n}\n`)).toBe(3);
+  expect(marked('const a = defineForm({ t: field.text() });\n')).toBe(0);
+  expect(marked(`${from}defineForm({ t: field.text() });\n`)).toBe(0);
+});
 
 test("what the page itself uses, and what reads like a use, is not said", () => {
   const eliminate = new Bun.Transpiler({ loader: "tsx", exports: { eliminate: ["loader"] }, trimUnusedImports: true, treeShaking: true, autoImportJSX: true });
