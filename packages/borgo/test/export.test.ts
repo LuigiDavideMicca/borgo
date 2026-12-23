@@ -29,7 +29,9 @@ import {
   planExport,
   removeScratchBin,
   requestResidue,
+  sameButCase,
   unsafeParamReason,
+  writeSiteFiles,
 } from "../src/export";
 import { inHiddenDirectory } from "../src/compress";
 import { defineI18n } from "../src/i18n";
@@ -975,4 +977,31 @@ describe("inOrder", () => {
     expect(got).toEqual([30, 1, "five", 1, 1, 1]);
     expect(most).toBe(3);
   });
+});
+
+// under trailingSlash "always" the sitemap spells /about/ and the export's own
+// list says /about: every page but the home was left out as having no page
+test.each(["never", "always"] as const)("the exported sitemap lists the exported pages, trailingSlash %s", async (trailingSlash) => {
+  const dir = mkdtempSync(join(tmpdir(), "borgo-export-sitemap-"));
+  try {
+    const routes = [route("/", {}), route("/about", {}), route("/away", {})];
+    const site = await writeSiteFiles(
+      dir,
+      { routes, sitemap: { origin: "https://a.example" }, trailingSlash } as never,
+      {} as never,
+      new Set(["/", "/about"]),
+      () => null,
+    );
+    const xml = readFileSync(join(dir, "sitemap.xml"), "utf8");
+    const slash = trailingSlash === "always" ? "/" : "";
+    expect([...xml.matchAll(/<loc>(.*?)<\/loc>/g)].map((m) => m[1]).sort()).toEqual(["https://a.example/", `https://a.example/about${slash}`]);
+    expect(site.skipped.map((s) => s.reason)).toEqual([`leaves out /away${slash}: this export has no page there`]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("two paths one disk would hold as one file are found, and a path listed twice is not", () => {
+  expect(sameButCase(["/tags/About", "/tags/other", "/tags/about"])).toEqual(["/tags/About", "/tags/about"]);
+  expect(sameButCase(["/a", "/b", "/a"])).toBeNull();
 });

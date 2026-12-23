@@ -597,6 +597,29 @@ describe("gzipStream", async () => {
     expect(gunzipSync(two).toString()).not.toContain("first");
   });
 
+  // the error was given to a gzip whose listener had just been taken off:
+  // unheard, it ended the process, and the client was never told
+  test("a source that fails half way errors the answer, and nothing else", async () => {
+    let sent = false;
+    const failing = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (sent) throw new Error("half way");
+        sent = true;
+        controller.enqueue(encoder.encode("<html>"));
+      },
+    });
+    const unheard: unknown[] = [];
+    const note = (error: unknown) => void unheard.push(error);
+    process.on("uncaughtException", note);
+    try {
+      await expect(Array.fromAsync(gzipStream(failing) as unknown as AsyncIterable<Uint8Array>)).rejects.toThrow("half way");
+      await Bun.sleep(20);
+      expect(unheard).toEqual([]);
+    } finally {
+      process.off("uncaughtException", note);
+    }
+  });
+
   test("a cancelled document never reaches the pool, and the next one is clean", async () => {
     const before = pooledGzipCount();
     const source = new ReadableStream<Uint8Array>({

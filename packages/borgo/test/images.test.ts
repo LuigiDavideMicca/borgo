@@ -31,6 +31,7 @@ import {
   writeImages,
   type Sharp,
 } from "../src/images-build";
+import { bunEncoder } from "../src/images-bun";
 import { DEFAULT_IMAGE_SETTINGS } from "../src/images-config";
 
 const repo = join(import.meta.dir, "..", "..", "..");
@@ -510,6 +511,28 @@ describe("planImages", () => {
       expect(top[0]).toBeGreaterThan(150);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test("without sharp a png and a webp are turned as sharp turns them, whichever way they are held", async () => {
+    // four corners of four colours: a turn and a mirror each move them somewhere else
+    const w = 48, h = 32;
+    const pixels = new Uint8Array(w * h * 3);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) pixels.set(y < h / 2 ? (x < w / 2 ? [250, 0, 0] : [0, 250, 0]) : x < w / 2 ? [0, 0, 250] : [250, 250, 0], (y * w + x) * 3);
+    const corners = async (bytes: Uint8Array) => {
+      const { data, info } = await sharp(bytes).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+      const at = (x: number, y: number) => [0, 1, 2].map((c) => (data[(y * info.width + x) * info.channels + c] > 125 ? 1 : 0)).join("");
+      return [info.width, info.height, at(3, 3), at(info.width - 4, 3), at(3, info.height - 4), at(info.width - 4, info.height - 4)];
+    };
+    const { sharp: bun } = bunEncoder();
+    for (const kind of ["png", "webp", "jpeg"] as const) {
+      for (let orientation = 1; orientation <= 8; orientation++) {
+        const held = new Uint8Array(await sharp(pixels, { raw: { width: w, height: h, channels: 3 } })[kind]({ quality: 95 }).withMetadata({ orientation }).toBuffer());
+        const want = await corners(await sharp(held).rotate().png().toBuffer());
+        const meta = await bun(held).metadata();
+        expect([kind, orientation, meta.width, meta.height]).toEqual([kind, orientation, want[0], want[1]]);
+        expect([kind, orientation, ...(await corners(await bun(held).rotate().resize({ width: meta.width! }).png({ compressionLevel: 6 }).toBuffer()))]).toEqual([kind, orientation, ...want]);
+      }
     }
   }, 60_000);
 

@@ -38,6 +38,22 @@ What to do: `bun upgrade`, or in an image `oven/bun:1.5` and `oven/bun:1.5-slim`
 
 In `client.config.ts`, a plugin whose `onResolve` answers a name of its own - `@server/x`, say - with a file of `api/`, of `pages/` or with `middleware.ts` got it into the bundle of `client/`, on any Bun. The build now reads the bundler's record of what it took in and refuses it, with the import that led there. An app this stops was sending that file to every browser: if it held a secret, change the secret.
 
+### What a page keeps for the server
+
+Three ways a page's server code could reach the browser are closed, all of them older than this release:
+
+- **`env.ts` shipped whole** - names and defaults of the server's variables, never the values set in the environment - when the build ran in a directory spelled differently from its real path: `c:\app` for `C:\app`, or a link. If a default in your `env.ts` is a secret, change it.
+- **A page with `node_modules` in its path**, or in the path of the app itself, kept its loader and what it imports.
+- **`export const { loader, action } = make()`** was left in the bundle, and the build now refuses it: write each export on its own. A call at the top of a page that only its loader reads still goes to the browser, as it must, and the build now says so.
+
+### Names that are part text and part param
+
+A page called `[id].json.tsx` or `u-[id].tsx` was routed as something else, and the build now says it. In `redirects.ts`, `from: "/img/[name].png"` redirected every address under `/img/` and is refused.
+
+### borgo export
+
+With `trailingSlash = "always"` the exported sitemap listed the home page alone, and now lists every page exported. On Windows and macOS an export of two addresses that differ only by case, `/tags/About` and `/tags/about`, is refused: one file held both.
+
 ### revalidate() and forms
 
 - **`revalidate()` with no server to answer leaves the page on screen.** It handed the address to the browser, which showed its own error page, or loaded the page again on a `502`: either way what was typed in a form was lost. The same goes for `503` and `504`. A `500` still loads the page whole.

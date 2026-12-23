@@ -37,6 +37,8 @@ describe("catch-all file names", () => {
     );
     expect(patternRefusal("/a/:b+/:c*")).not.toBeNull();
     expect(patternRefusal("/a/:b/:c*")).toBeNull();
+    for (const file of ["r/[id].json.tsx", "r/[a]-[b].tsx", "u/u-[id].tsx"]) expect(patternRefusal(filePathToPattern(file))).toContain("part text and part param");
+    for (const file of ["r/[id].tsx", "r/a.json.tsx", "r/[[...a]].tsx"]) expect(patternRefusal(filePathToPattern(file))).toBeNull();
   });
 
   test("a bracket the router does not read, or two files of one address, are said and still built", () => {

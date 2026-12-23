@@ -53,6 +53,7 @@ import {
   readClientConfig,
   type SharedBuild,
   evaluatesCode,
+  sameFile,
   moveClientMaps,
   readClientEntryIndex,
   type ClientBuild,
@@ -2734,6 +2735,28 @@ function appRoots(): string[] {
   }
 }
 
+const SERVER_EXPORTS = ["loader", "action", "actions", "prerender", "prerenderPaths", "card", "csp"];
+const exportScanner = new Bun.Transpiler({ loader: "js" });
+
+// What the transpiler could not take out of a page. refused: a server export
+// still there, which `export const { loader } = make()` leaves whole. left: a
+// top-level `const x = call()` that nothing reads once the loader is gone. The
+// call may do something, so it is rightly kept, and with it what it imports
+export function serverLeftovers(source: string, js: string): { refused: string[]; left: string[] } {
+  const refused = exportScanner.scan(js).exports.filter((name) => SERVER_EXPORTS.includes(name));
+  const left: string[] = [];
+  const mask = codeMask(js);
+  let before: string | null = null;
+  const uses = (text: string, name: string) => text.match(new RegExp(`(?<![\\w$.])${name.replaceAll("$", "\\$")}(?![\\w$])`, "g"))?.length ?? 0;
+  for (const m of mask.matchAll(/^(?:const|let|var) ([A-Za-z_$][\w$]*) = [^\n]*\(/gm)) {
+    if (uses(mask, m[1]!) !== 1) continue;
+    before ??= codeMask(source);
+    // read somewhere in the source: by what was taken out
+    if (uses(before, m[1]!) > 1) left.push(m[1]!);
+  }
+  return { refused, left };
+}
+
 function appTranspile(
   define: Record<string, string>,
   dev: boolean,
@@ -2742,7 +2765,7 @@ function appTranspile(
   const roots = appRoots();
   const pageTranspiler = new Bun.Transpiler({
     loader: "tsx",
-    exports: { eliminate: ["loader", "action", "actions", "prerender", "prerenderPaths", "card", "csp"] },
+    exports: { eliminate: SERVER_EXPORTS },
     trimUnusedImports: true,
     treeShaking: true,
     autoImportJSX: true,
@@ -2767,17 +2790,33 @@ function appTranspile(
       build.onLoad({ filter: /\.tsx?$/ }, async (args) => {
         // the app's env.ts never reaches a client bundle as written: the
         // schema-less shim goes in its place, before any transpile touches it
-        if (envSwap && args.path === envSwap.path) {
+        if (envSwap && /[\\/]env\.ts$/.test(args.path) && sameFile(args.path, envSwap.path)) {
           return { contents: envSwap.contents, loader: "ts" };
         }
-        if (args.path.includes("node_modules")) return undefined;
         const rel = appRelative(args.path, roots);
         if (rel === null || rel.startsWith(".borgo/")) return undefined;
         const isPage = rel.startsWith("pages/");
+        // a directory of that name inside the app, and not the words anywhere
+        // in the path: pages/docs/node_modules.tsx is a page like the others
+        if (!isPage && rel.split("/").includes("node_modules")) return undefined;
         if (!isPage && !dev) return undefined;
         const source = await Bun.file(args.path).text();
         const transpiler = isPage ? pageTranspiler : rel.endsWith(".tsx") ? plainTranspiler : tsTranspiler;
         let js = transpiler.transformSync(source);
+        if (isPage) {
+          const { refused, left } = serverLeftovers(source, js);
+          if (refused.length) {
+            throw new Error(
+              `${rel} exports ${refused.join(", ")} in a form the build cannot take out of the browser's bundle - write each as its own export: export const ${refused[0]} = ..., or export async function ${refused[0]}()`,
+            );
+          }
+          if (left.length && !dev) {
+            console.warn(
+              `  ${c.terracotta(g.change)} ${rel}: ${left.join(", ")} ${left.length === 1 ? "is" : "are"} used by the server's half alone, and ${left.length === 1 ? "its value is" : "their values are"} made by a call at the top of the file ${g.dot} ` +
+                `the call and what it imports go to the browser: make it inside the loader, or in a function it calls`,
+            );
+          }
+        }
         if (dev) {
           js = nameDefaultHoc(js, rel);
           js += hocRegistrations(js, rel);

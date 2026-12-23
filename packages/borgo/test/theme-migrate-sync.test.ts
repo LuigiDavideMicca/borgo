@@ -85,6 +85,25 @@ describe("migrateFrom", () => {
     expect(root().getAttribute("data-theme")).toBe("light");
   });
 
+  test("a theme's name is carried whatever its length, bare or as JSON", () => {
+    const name = "high-contrast-dark-for-the-night"; // 32, the longest defineTheme takes
+    const settings = defineTheme({ default: "light", themes: { [name]: { dark: [20, 5] } }, migrateFrom: KEY } as never);
+    // the build writes it into the bundle
+    const built = globalThis as { __BORGO_THEME__?: unknown };
+    const before = built.__BORGO_THEME__;
+    built.__BORGO_THEME__ = settings;
+    try {
+      for (const kept of [name, JSON.stringify(name)]) {
+        forget();
+        localStorage.setItem(KEY, kept);
+        configureTheme(themeClientSettings(settings)!);
+        expect([kept, root().getAttribute("data-theme"), localStorage.getItem(KEY)]).toEqual([kept, name, null]);
+      }
+    } finally {
+      built.__BORGO_THEME__ = before;
+    }
+  });
+
   test("a visitor who already has the cookie keeps it, and the old entry is removed all the same", () => {
     document.cookie = "borgo_theme=light; Path=/";
     root().setAttribute("data-theme", "light");

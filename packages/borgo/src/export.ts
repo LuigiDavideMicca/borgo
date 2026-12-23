@@ -440,7 +440,8 @@ export async function writeSiteFiles(
       const sitemap = files.sitemap!;
       const origin = siteOrigin(sitemap.origin, files.i18n, files.origin)!;
       const ours = (href: string) => href === origin || href.startsWith(origin + "/");
-      const here = (href: string) => exported.has(href.slice(origin.length) || "/");
+      // the addresses carry the slash of trailingSlash "always", and the pages exported do not
+      const here = (href: string) => exported.has(href.slice(origin.length).replace(/\/$/, "") || "/");
       const listed = sitemapUrls(files, sitemap.entries ? await sitemap.entries(context) : []);
       const missing = listed.filter((u) => !here(u.loc)).map((u) => u.loc.slice(origin.length));
       const urls = listed.filter((u) => here(u.loc)).map((u) => {
@@ -718,6 +719,11 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
         pages.push({ path, route });
       }
     }
+    // a disk that takes About and about for one name keeps the page written last
+    if (process.platform === "win32" || process.platform === "darwin") {
+      const twice = sameButCase(pages.map((p) => p.path));
+      if (twice) throw new Error(`${twice.join(" and ")} differ only by case, and this disk holds one file for both - export on Linux, or give one of them another address`);
+    }
 
     // the real front server renders: an export is byte-identical to ssr
     const { serve } = await import("./server");
@@ -906,4 +912,16 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
     if (apiBin) await removeScratchBin(apiBin);
   }
   return failures ? 1 : 0;
+}
+
+// two paths a disk that ignores case would write to one file, or null
+export function sameButCase(paths: readonly string[]): [string, string] | null {
+  const seen = new Map<string, string>();
+  for (const path of paths) {
+    const key = path.toLowerCase();
+    const other = seen.get(key);
+    if (other !== undefined && other !== path) return [other, path];
+    seen.set(key, path);
+  }
+  return null;
 }

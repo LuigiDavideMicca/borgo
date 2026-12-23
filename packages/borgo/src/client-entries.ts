@@ -257,7 +257,7 @@ export async function buildSharedModules(
           name: "borgo-env-shim",
           setup(build) {
             const swap = options.envSwap!;
-            build.onLoad({ filter: /[\\/]env\.ts$/ }, (args) => (args.path === swap.path ? { contents: swap.contents, loader: "ts" } : undefined));
+            build.onLoad({ filter: /[\\/]env\.ts$/ }, (args) => (sameFile(args.path, swap.path) ? { contents: swap.contents, loader: "ts" } : undefined));
           },
         }
       : null;
@@ -429,6 +429,11 @@ export const BROWSER_MODULES = new Set([
   "robots", "router", "runtime", "shared-socket", "sitemap", "sites", "theme", "translator", "view-transition",
 ]);
 
+// one file, whichever way each path spells it: the bundler hands a loader the
+// real path, and the app's own directory may be named by a drive letter in the
+// other case or through a link
+export const sameFile = (a: string, b: string) => a === b || realPath(a) === realPath(b);
+
 const realPath = (path: string) => {
   try {
     return realpathSync.native(path);
@@ -567,7 +572,7 @@ export async function buildClientEntries(options: ClientBuildOptions, format: (l
         name: "borgo-env-shim",
         setup(build) {
           const swap = options.envSwap!;
-          build.onLoad({ filter: /[\\/]env\.ts$/ }, (args) => (args.path === swap.path ? { contents: swap.contents, loader: "ts" } : undefined));
+          build.onLoad({ filter: /[\\/]env\.ts$/ }, (args) => (sameFile(args.path, swap.path) ? { contents: swap.contents, loader: "ts" } : undefined));
         },
       }
     : null;

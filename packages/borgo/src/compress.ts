@@ -794,7 +794,10 @@ export function gzipStream(source: ReadableStream<Uint8Array>): ReadableStream<U
             cleanup(false);
           }
         } catch (error) {
-          gzip.destroy(error instanceof Error ? error : new Error(String(error)));
+          // the source failed: the client's stream is told, and gzip is
+          // dropped without the error, which its listener, taken off by
+          // cleanup, would not be there to hear - unheard it ends the process
+          if (!cancelled) controller!.error(error);
           cleanup(false);
         } finally {
           gzipPumps--;

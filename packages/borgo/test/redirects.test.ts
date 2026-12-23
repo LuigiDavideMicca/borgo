@@ -32,6 +32,8 @@ describe("each entry", () => {
     [r("/a/[...rest]/b", "/x"), "must be the last one"],
     [r("/a/[x]/[x]", "/x"), `names the param "x" twice`],
     [r("/a/[x", "/x"), "bracket the router does not read"],
+    [r("/img/[name].png", "/gallery"), "part text and part param"],
+    [r("/img/v[n]", "/gallery"), "part text and part param"],
     [r("/old", ""), "to must be a path"],
     [r("/old", "new"), "to must start with one /"],
     [r("/old", "//evil.example"), "to must start with one /"],
