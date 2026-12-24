@@ -445,3 +445,53 @@ func TestNoPackageIsMountedUntilTheAppSaysSo(t *testing.T) {
 		t.Errorf("a package is mounted before any test mounted one: %s %s", m.name, m.prefix)
 	}
 }
+
+// Export0..3: an adapter with no generated code, the arguments decoded into
+// the function's own types, a wrong call refused as a generated adapter does
+func TestAPackagesExportTakesItsArgumentsByType(t *testing.T) {
+	prefix, name := freshMount(t)
+	m := Under(prefix).Package(name)
+	type span struct {
+		From int `json:"from"`
+		To   int `json:"to"`
+	}
+	m.HandleExport("Zero", Export0(func(context.Context) (string, error) { return "none", nil }))
+	m.HandleExport("One", Export1(func(_ context.Context, s span) (int, error) { return s.To - s.From, nil }))
+	m.HandleExport("Two", Export2(func(_ context.Context, a string, n int) (string, error) { return strings.Repeat(a, n), nil }))
+	m.HandleExport("Three", Export3(func(_ context.Context, a, b, c int) (int, error) {
+		if c == 0 {
+			return 0, fmt.Errorf("no third")
+		}
+		return a + b + c, nil
+	}))
+	call := func(export, args string) (int, exportAnswer) {
+		routesMu.Lock()
+		h := exports[name+"."+export]
+		routesMu.Unlock()
+		var raw []json.RawMessage
+		if err := json.Unmarshal([]byte(args), &raw); err != nil {
+			t.Fatal(err)
+		}
+		return callExport(context.Background(), name+"."+export, h, raw)
+	}
+	for _, c := range []struct{ export, args, want string }{
+		{"Zero", `[]`, `"none"`},
+		{"One", `[{"from":2,"to":9}]`, `7`},
+		{"Two", `["ab",3]`, `"ababab"`},
+		{"Three", `[1,2,3]`, `6`},
+	} {
+		if status, answer := call(c.export, c.args); status != 200 || string(answer.Result) != c.want || answer.Error != "" {
+			t.Errorf("%s%s = %d %s %q, want %s", c.export, c.args, status, answer.Result, answer.Error, c.want)
+		}
+	}
+	// the function's own error is an answer
+	if status, answer := call("Three", `[1,2,0]`); status != 200 || answer.Error != "no third" {
+		t.Errorf("an error of the function: %d %+v", status, answer)
+	}
+	// a call that does not fit is a 400
+	for export, args := range map[string]string{"Zero": `[1]`, "One": `[]`, "Two": `[3,"ab"]`, "Three": `[1,2]`} {
+		if status, answer := call(export, args); status != 400 || answer.Error == "" {
+			t.Errorf("%s%s = %d %+v, want a 400", export, args, status, answer)
+		}
+	}
+}

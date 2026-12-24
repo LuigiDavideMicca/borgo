@@ -2,6 +2,7 @@ package borgo
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
@@ -479,4 +480,72 @@ func PackageCommand(ctx context.Context, args []string, out io.Writer) (code int
 		return 2, true
 	}
 	return run(ctx, args[3:], out), true
+}
+
+// Export0 to Export3 make the adapter HandleExport takes out of a function
+// of the package, with no generated code in the package: the arguments are
+// decoded into the function's own parameter types, in their order.
+//
+//	m.HandleExport("Total", borgo.Export1(s.total)) // func(ctx, since string) (int64, error)
+//
+// The app's borgogen reads the function's signature through the call and
+// types `go.<package>.<name>` for the package's pages; a handler written any
+// other way is mounted and stays untyped.
+func Export0[R any](fn func(ctx context.Context) (R, error)) ExportHandler {
+	return func(ctx context.Context, args []json.RawMessage) (any, error) {
+		if err := exportArgs(args); err != nil {
+			return nil, err
+		}
+		return fn(ctx)
+	}
+}
+
+// Export1 is Export0 for a function of one argument.
+func Export1[A, R any](fn func(ctx context.Context, a A) (R, error)) ExportHandler {
+	return func(ctx context.Context, args []json.RawMessage) (any, error) {
+		var a A
+		if err := exportArgs(args, &a); err != nil {
+			return nil, err
+		}
+		return fn(ctx, a)
+	}
+}
+
+// Export2 is Export0 for a function of two arguments.
+func Export2[A, B, R any](fn func(ctx context.Context, a A, b B) (R, error)) ExportHandler {
+	return func(ctx context.Context, args []json.RawMessage) (any, error) {
+		var a A
+		var b B
+		if err := exportArgs(args, &a, &b); err != nil {
+			return nil, err
+		}
+		return fn(ctx, a, b)
+	}
+}
+
+// Export3 is Export0 for a function of three arguments.
+func Export3[A, B, C, R any](fn func(ctx context.Context, a A, b B, c C) (R, error)) ExportHandler {
+	return func(ctx context.Context, args []json.RawMessage) (any, error) {
+		var a A
+		var b B
+		var c C
+		if err := exportArgs(args, &a, &b, &c); err != nil {
+			return nil, err
+		}
+		return fn(ctx, a, b, c)
+	}
+}
+
+// exportArgs decodes the positional arguments of a call into into, refusing
+// a call of another arity as a generated adapter does
+func exportArgs(args []json.RawMessage, into ...any) error {
+	if len(args) != len(into) {
+		return ExportArity("the export", len(into), len(args))
+	}
+	for i, target := range into {
+		if err := json.Unmarshal(args[i], target); err != nil {
+			return ExportArgument("the export", i, err)
+		}
+	}
+	return nil
 }

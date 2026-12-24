@@ -96,6 +96,15 @@ func Mount(m *borgo.Mounter, o Options) {
 	m.Cron("0 3 * * *", "nightly", s.rollup)
 	m.Command("prune", s.prune)
 	m.Ready(func(ctx context.Context) error { return o.DB.PingContext(ctx) })
+	// what the package's own page asks Go for: go.analytics.total()
+	m.HandleExport("Total", borgo.Export0(s.total))
+}
+
+// total is every view kept
+func (s store) total(ctx context.Context) (int64, error) {
+	var n int64
+	err := s.db.QueryRowContext(ctx, `select count(*) from analytics_views`).Scan(&n)
+	return n, err
 }
 
 // marked says a route is this package's: the header is on its routes and on

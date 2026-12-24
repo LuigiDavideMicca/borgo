@@ -32,6 +32,21 @@ func TestAMountedPackagesRoutesAreTypedUnderTheirFullPatterns(t *testing.T) {
 	}
 
 	root := filepath.Join("testdata", "mounted")
+	// the exports handed over as borgo.ExportN(function) are stubs of
+	// go.cms in .borgo/go.ts, with the function's own names and types; one
+	// written by hand is mounted and said to have none
+	goTS := read(t, filepath.Join(root, ".borgo", "go.ts"))
+	for _, want := range []string{
+		"import type { Counted, Entry } from \"./api-types\";",
+		"  cms: {\n    count: (status: string) => callExport<Counted>(\"cms.Count\", [status]),\n    latest: () => callExport<Entry | null>(\"cms.Latest\", []),\n  },",
+	} {
+		if !strings.Contains(goTS, want) {
+			t.Errorf("go.ts missing:\n%s\ngot:\n%s", want, goTS)
+		}
+	}
+	if strings.Contains(goTS, "raw:") || !strings.Contains(stderr, "the export Raw is not handed over as borgo.Export0..3(function)") {
+		t.Errorf("the hand-written export: go.ts\n%s\nstderr\n%s", goTS, stderr)
+	}
 	var packages []packageRecord
 	if err := json.Unmarshal([]byte(read(t, filepath.Join(root, ".borgo", "api-packages.json"))), &packages); err != nil {
 		t.Fatal(err)
@@ -39,7 +54,7 @@ func TestAMountedPackagesRoutesAreTypedUnderTheirFullPatterns(t *testing.T) {
 	want := []packageRecord{{
 		Name: "cms", Module: "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/mounted/cms", Prefix: "/api/cms",
 		Routes:     []string{"GET /api/cms", "GET /api/cms/entries/{id}", "POST /api/cms/entries"},
-		Exports:    []string{},
+		Exports:    []string{"cms.Count", "cms.Latest", "cms.Raw"},
 		Tables:     []string{"cms_entries", "cms_drafts"},
 		Migrations: 2,
 		Jobs:       []string{"cms.publish"},
@@ -96,6 +111,7 @@ func TestAMountingThatCannotBeReadStopsTheRun(t *testing.T) {
 		{"mountpattern", "BORGO_E8064", []string{"pkg.go:14:", "is computed", `m.Handle("GET /path", handler)`}},
 		{"mountrelative", "BORGO_E8064", []string{"pkg.go:12:", `"GET x" is not a pattern`}},
 		{"mounttwice", "BORGO_E8065", []string{"main.go:11:", "mounted twice", "main.go:10:"}},
+		{"mountexportclash", "BORGO_E8066", []string{"api.go:7:", "go.pkg", "rename the export"}},
 	}
 	for _, c := range cases {
 		t.Run(c.dir, func(t *testing.T) {
@@ -113,6 +129,9 @@ func TestAMountingThatCannotBeReadStopsTheRun(t *testing.T) {
 			// refused before anything was written
 			if _, statErr := os.Stat(filepath.Join(root, ".borgo")); statErr == nil {
 				t.Error("a refused run left a .borgo behind")
+			}
+			if _, statErr := os.Stat(filepath.Join(root, "api", "borgo.gen.go")); statErr == nil {
+				t.Error("a refused run left a borgo.gen.go behind")
 			}
 		})
 	}

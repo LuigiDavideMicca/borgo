@@ -74,6 +74,17 @@ type mountedPackage struct {
 	decls  map[*types.Func]*ast.FuncDecl
 	loader *helperLoader
 	routes []route
+	// the exports whose function is read through borgo.Export0..3
+	exports []mountedExport
+}
+
+// mountedExport is m.HandleExport("Name", borgo.ExportN(fn)): the function's
+// signature, and its declaration when it has one, for the parameters' names
+type mountedExport struct {
+	name string
+	sig  *types.Signature
+	decl *ast.FuncDecl
+	pos  token.Position
 }
 
 // routeUnit is a route with where its handler is read from: the api package
@@ -379,10 +390,16 @@ func (mp *mountedPackage) read(mountAt token.Position) {
 				mp.routes = append(mp.routes, route{pattern: full, handler: fn, decl: decl, authed: isAuthed(info, target), pos: pos})
 				rec.Routes = append(rec.Routes, full)
 			case "HandleExport":
-				if name, ok := constArg(info, call, 0); ok {
-					rec.Exports = append(rec.Exports, rec.Name+"."+name)
-				} else {
+				name, ok := constArg(info, call, 0)
+				if !ok {
 					note(call.Pos(), "the name of an export")
+					break
+				}
+				rec.Exports = append(rec.Exports, rec.Name+"."+name)
+				if sig, decl := exportedFunc(mp, call); sig != nil {
+					mp.exports = append(mp.exports, mountedExport{name: name, sig: sig, decl: decl, pos: pos})
+				} else {
+					fmt.Fprintf(os.Stderr, "borgogen: note: %s: package %s: the export %s is not handed over as borgo.Export0..3(function), so it is mounted and has no typed stub in .borgo/go.ts\n", pos, rec.Name, name)
 				}
 			case "Middleware":
 				rec.Middleware = true
@@ -513,4 +530,91 @@ func encodePackages(mounted []*mountedPackage) string {
 		fail("api-packages.json: %v", err)
 	}
 	return string(raw) + "\n"
+}
+
+var exportAdapterRe = regexp.MustCompile(`^Export[0-3]$`)
+
+// exportedFunc is the signature of fn in m.HandleExport(name,
+// borgo.ExportN(fn)), with fn's declaration when it is a function or a
+// method of the package; nil for a handler written any other way
+func exportedFunc(mp *mountedPackage, call *ast.CallExpr) (*types.Signature, *ast.FuncDecl) {
+	if len(call.Args) != 2 {
+		return nil, nil
+	}
+	adapter, ok := ast.Unparen(call.Args[1]).(*ast.CallExpr)
+	if !ok || len(adapter.Args) != 1 {
+		return nil, nil
+	}
+	info := mp.pkg.TypesInfo
+	if name, _ := borgoFunc(info, adapter); !exportAdapterRe.MatchString(name) {
+		return nil, nil
+	}
+	sig, ok := info.Types[adapter.Args[0]].Type.(*types.Signature)
+	if !ok || sig.Params().Len() < 1 || sig.Results().Len() != 2 {
+		return nil, nil
+	}
+	var decl *ast.FuncDecl
+	if fn, _ := handlerTarget(info, adapter.Args[0]); fn != nil {
+		decl = mp.decls[fn.Origin()]
+	}
+	return sig, decl
+}
+
+// packageStubs is the stubs of the mounted packages' exports for
+// .borgo/go.ts, one object per package under the package's name:
+//
+//	analytics: {
+//	  total: () => callExport<number>("analytics.Total", []),
+//	},
+//
+// taken is the names the app's own exports have there: a package of the same
+// name would hide one, and stops the run.
+func (g *tsGen) packageStubs(mounted []*mountedPackage, taken map[string]token.Position) []string {
+	var out []string
+	for _, mp := range mounted {
+		if len(mp.exports) == 0 {
+			continue
+		}
+		name := mp.record.Name
+		if at, hidden := taken[name]; hidden {
+			fail("%s: the app's export %s and the package %s would both be go.%s in .borgo/go.ts: rename the export [BORGO_E8066]", at, name, name, name)
+		}
+		key := name
+		if strings.Contains(key, "-") || tsKeywords[key] {
+			key = fmt.Sprintf("%q", key)
+		}
+		sort.Slice(mp.exports, func(i, j int) bool { return mp.exports[i].name < mp.exports[j].name })
+		lines := []string{"  " + key + ": {"}
+		for _, e := range mp.exports {
+			var names []string
+			if e.decl != nil {
+				names = paramNames(e.decl)
+			}
+			var params, args []string
+			used := map[string]bool{"callExport": true}
+			for i := 1; i < e.sig.Params().Len(); i++ {
+				param := e.sig.Params().At(i).Name()
+				if i < len(names) && names[i] != "" {
+					param = names[i]
+				}
+				if param == "" || param == "_" {
+					param = fmt.Sprintf("arg%d", i)
+				}
+				if tsKeywords[param] {
+					param += "_"
+				}
+				for used[param] {
+					param += "_"
+				}
+				used[param] = true
+				params = append(params, param+": "+g.tsType(e.sig.Params().At(i).Type(), inbound()).String())
+				args = append(args, param)
+			}
+			result := g.tsType(e.sig.Results().At(0).Type(), site{}).String()
+			lines = append(lines, fmt.Sprintf("    %s: (%s) => callExport<%s>(%q, [%s]),", lowerFirst(e.name), strings.Join(params, ", "), result, name+"."+e.name, strings.Join(args, ", ")))
+		}
+		lines = append(lines, "  },")
+		out = append(out, strings.Join(lines, "\n"))
+	}
+	return out
 }
