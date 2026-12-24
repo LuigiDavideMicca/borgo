@@ -625,6 +625,20 @@ New in 1.4. See [scheduled jobs](cron.md).
 
 `PageModule` and `LayoutModule` are public rather than internal because they *describe* the page contract users write against — but nothing forces a page to import them, and their field set will grow as the page model does: a minor may add an optional field, which is the rule for every type an app does not construct.
 
+### `borgo-framework/client`
+
+The calls behind the hooks, with no React: for a custom element, an entry of `client/`, a component of another framework. Browser-only. [Client entries](client-entries.md#borgo-without-react-borgo-frameworkclient) says what each reads and what an entry's own copy means.
+
+| Export | What it is | Status |
+|---|---|---|
+| `apiFetch`, `subscribe`, `navigate`, `setTheme`, `href` | The functions of the root entry, the same objects. | stable |
+| `csrfToken()` | The CSRF token of this browser, issued when the page had none. | stable |
+| `t(key, values?)` | A message of the page's language, as `useT()` returns one; no `t.rich`. | stable |
+| `language()` | `{ lang, alternates }`, as `useLanguage()`. | stable |
+| `getTheme()` | `{ theme, resolved, axes }` or `null`, as `useTheme()`. | stable |
+| `onTheme(listener)` | Told of every change of the look; returns what stops it. | stable |
+| types `Channel`, `SubscribeOptions`, `HrefArgs`, `HrefOptions`, `HrefParams`, `PageRoute`, `Theme`, `ThemeAxes`, `ThemeChoice`, `ThemeLook`, `Translate`, `TranslationValues` | The types of the above. | stable |
+
 ### `borgo-framework/router`
 
 Imported by the generated `.borgo/routes.gen.tsx` for `type Route`. Since 0.21 nothing here is reachable from the root entry: `filePathToPattern`, `matchRoute` and `resolveHead` were dropped from it ([finding 7](#duplicated-apis)) and `safeDecode` was never on it. The type re-exports below still name the same types the root entry exports.

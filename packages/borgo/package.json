@@ -9,6 +9,7 @@
   },
   "exports": {
     ".": "./src/index.ts",
+    "./client": "./src/client.ts",
     "./internal": "./src/internal.ts",
     "./refresh-runtime": "./src/refresh-runtime.ts",
     "./router": "./src/router.ts",

@@ -81,7 +81,7 @@ export type { ActionPendingState as ActionPending } from "./internal";
 export { defineSites } from "./sites";
 export type { Site, SiteAnalytics, SiteDeclaration, SiteEntry, Sites, SitesConfig } from "./sites";
 export type { Theme, ThemeConfig, ThemeSettings } from "./theme";
-import { THEMES, THEME_PATH, announceTheme, documentLook, fixedScheme, lookOfChoice, paintLook, readChoice, renderedLook, resolvedScheme, settingsOf, subscribeToLook, themeCookie, type Theme, type ThemeAxes, type ThemeChoice } from "./theme";
+import { THEMES, THEME_PATH, documentLook, fixedScheme, renderedLook, resolvedScheme, settingsOf, subscribeToLook, type Theme, type ThemeAxes, type ThemeChoice } from "./theme";
 export type { Card, CardContext, CardDeclaration, CardSize } from "./card";
 export type { Messages, RichValues, Translate, TranslationValues } from "./messages";
 import { createTranslator, type Translate } from "./messages";
@@ -116,36 +116,6 @@ export const redirect = (to: string, status = 303) =>
 // Returned from a layout's loader or from middleware.ts it says the same.
 export const notFound = () => new Response(null, { status: 404, headers: { [NOT_FOUND_HEADER]: "1" } });
 
-// the go process relays {topic, event, data} between subscribers of a topic;
-// go pushes into the same topics via borgo.Push. "__count" is built in.
-export type Channel<T extends string = string> = {
-  publish(...args: PublishArgs<T>): void;
-  close(): void;
-};
-
-// how many publishes wait for a socket that is not open; past it the oldest go
-const MAX_QUEUED = 100;
-
-// onRefused fires once, for the one verdict that will not change; the channel is over.
-// onOpen fires every time the socket joins the topic: the first time, and again
-// after each redial, with reconnected true - whatever was published in between
-// was not received, and this is where a page asks for what it missed
-//
-// shared puts the subscription on one socket with the page's other shared ones,
-// instead of a socket of its own. Asked for and not the default, because it
-// shows: the page counts once in a topic's "__count" however many components
-// hold it, and the socket is dialled after the code that is running
-export type SubscribeOptions = {
-  onRefused?: (reason: string) => void;
-  onOpen?: (info: { reconnected: boolean }) => void;
-  shared?: boolean;
-};
-
-// wsCloseOriginRefused in websocket.go, pinned by subscribe.test.ts. The one
-// close that may be treated as final: the only refusal whose code and reason
-// reach the client intact - a 400 arrives as 1002/1006, same as a server down
-const CLOSE_ORIGIN_REFUSED = 4403;
-
 // "topic/event" -> payload. borgogen fills this in from borgo.Push calls;
 // browser-published events are declared the same way in any app .d.ts. A
 // computed topic named by a //borgo:topic directive lands here as a template
@@ -177,151 +147,7 @@ export type PublishArgs<T extends string> = string extends T
     ? [event: string, data?: unknown]
     : EventPairs<EventsFor<T>>;
 
-// wsMaxTopicLength in websocket.go, copied not imported (the relay is go's);
-// subscribe.test.ts pins the pair
-const MAX_TOPIC_LENGTH = 128;
-
-// second overload: tsc rejects a single-parameter callback against a rest
-// signature made of a tuple union
-export function subscribe<T extends string>(
-  topic: T,
-  onEvent: (...args: TopicEvents<T>) => void,
-  options?: SubscribeOptions,
-): Channel<T>;
-export function subscribe<T extends string>(
-  topic: T,
-  onEvent: (event: TopicEventName<T>) => void,
-  options?: SubscribeOptions,
-): Channel<T>;
-export function subscribe(
-  topic: string,
-  onEvent: (...args: any[]) => void,
-  options: SubscribeOptions = {},
-): Channel {
-  // refused before the first dial: the relay's refusal reaches the browser as a
-  // bare "connection closed" (a 400 is indistinguishable from a server down),
-  // and onclose would redial it forever. Not imported from util.ts, which is
-  // server-only. The redial itself stays: it cannot tell a permanent refusal
-  // from a restart, and stopping on the wrong guess is worse than retrying.
-  const unusable = topic.includes(",")
-    ? `contains "," which separates topics on the wire (/ws?topics=a,b), so it would subscribe to the parts and receive none of them - rename the topic`
-    : !topic.trim()
-      ? "is empty, so there is nothing to subscribe to - name the topic"
-      : topic !== topic.trim()
-        ? `is padded with whitespace the relay strips, so it would subscribe as ${JSON.stringify(topic.trim())} and receive nothing under this name - trim it`
-        : topic.length > MAX_TOPIC_LENGTH
-          ? `is ${topic.length} characters, over the ${MAX_TOPIC_LENGTH} the relay accepts, so the handshake would be refused and redialled forever - shorten the name`
-          : "";
-  if (unusable) throw new Error(`subscribe: topic ${JSON.stringify(topic)} ${unusable}`);
-  if (options.shared) return shared ? shared.joinShared(topic, onEvent, options) : joinWhenLoaded(topic, onEvent, options);
-
-  let ws: WebSocket | null = null;
-  let closed = false;
-  let attempts = 0;
-  let opened = false;
-  let retry: ReturnType<typeof setTimeout> | undefined;
-  const queue: string[] = [];
-
-  const connect = () => {
-    // a close() racing the reconnect timer must win, or onEvent outlives the channel
-    if (closed) return;
-    const scheme = location.protocol === "https:" ? "wss" : "ws";
-    ws = new WebSocket(`${scheme}://${location.host}/ws?topics=${encodeURIComponent(topic)}`);
-    ws.onopen = () => {
-      attempts = 0;
-      for (const pending of queue.splice(0)) ws!.send(pending);
-      const reconnected = opened;
-      opened = true;
-      options.onOpen?.({ reconnected });
-    };
-    ws.onmessage = (event) => {
-      // only the frame is guarded: an exception in the page's own handler is
-      // the page's bug, and swallowing it here hid it from the console
-      let msg: { topic?: unknown; event?: unknown; data?: unknown };
-      try {
-        msg = JSON.parse(event.data);
-      } catch {
-        return;
-      }
-      if (msg && msg.topic === topic) onEvent(msg.event, msg.data);
-    };
-    ws.onclose = (event) => {
-      if (closed) return;
-      // reported once; a page with no handler still sees it
-      if (event.code === CLOSE_ORIGIN_REFUSED) {
-        closed = true;
-        const reason = event.reason || "the relay refused this page's origin";
-        if (options.onRefused) options.onRefused(reason);
-        else console.error(`subscribe(${JSON.stringify(topic)}): ${reason}`);
-        return;
-      }
-      // between half the step and the whole of it: a server that restarts
-      // drops every socket at one instant, and clients that all wait exactly
-      // one second come back as one wave, and again at two, and at four
-      const step = Math.min(30_000, 1_000 * 2 ** attempts++);
-      retry = setTimeout(connect, Math.round(step * (0.5 + Math.random() / 2)));
-    };
-  };
-  connect();
-
-  return {
-    publish(event, data) {
-      // a closed channel never flushes its queue
-      if (closed) return;
-      const msg = JSON.stringify({ topic, event, data });
-      if (ws && ws.readyState === WebSocket.OPEN) ws.send(msg);
-      else {
-        // what waits for the socket is the last of what was said: a tab left
-        // offline for an hour does not hold an hour of events to replay
-        queue.push(msg);
-        if (queue.length > MAX_QUEUED) queue.splice(0, queue.length - MAX_QUEUED);
-      }
-    },
-    close() {
-      closed = true;
-      clearTimeout(retry);
-      ws?.close();
-    },
-  };
-}
-
-// loaded by the first subscription that asks to share: a page that never does
-// is not sent the code
-let shared: typeof import("./shared-socket") | undefined;
-let loading: Promise<unknown> | undefined;
-
-function joinWhenLoaded(topic: string, onEvent: (event: any, data: any) => void, options: SubscribeOptions): Channel {
-  // on the server this throws here, at the call, as a socket of its own would
-  void location.host;
-  let channel: Channel | undefined;
-  let closed = false;
-  const early: [event: string, data?: unknown][] = [];
-  loading ??= import("./shared-socket").then(
-    (loaded) => void (shared = loaded),
-    // gone with a deploy, or the network was: the next call asks again
-    () => void (loading = undefined),
-  );
-  loading.then(() => {
-    if (closed) return;
-    // without it the subscription is still owed: on a socket of its own
-    channel = shared ? shared.joinShared(topic, onEvent, options) : subscribe(topic, onEvent, { ...options, shared: false });
-    for (const [event, data] of early) channel.publish(event, data);
-  });
-  return {
-    publish(event: string, data?: unknown) {
-      if (closed) return;
-      if (channel) channel.publish(event, data);
-      else if (early.push([event, data]) > MAX_QUEUED) early.shift();
-    },
-    close() {
-      closed = true;
-      channel?.close();
-    },
-  };
-}
-
 import {
-  CSRF_COOKIE,
   IDLE_ACTION,
   actionPendingSnapshot,
   clientNavigator,
@@ -330,35 +156,14 @@ import {
   setClientErrorHandler,
   setServerErrorHandler,
   subscribeActionPending,
-  unsafeMethod,
   type ActionPendingState,
 } from "./internal";
-
-// Goes to a page from code, as a clicked link would: the loader's props are
-// fetched, the route's chunk loaded, the history entry pushed - or replaced -
-// and nothing is reloaded. For what no link expresses: a keyboard shortcut, a
-// notification that was clicked, the end of something that was not a form.
-//
-// Where there is no client navigation to take - a page with hydrate = false,
-// a static export, another origin - the browser goes there itself, so the call
-// always arrives. Only http(s) destinations: a "javascript:" url is refused,
-// here as everywhere a url is handed to the browser.
-export function navigate(to: string | URL, options: { replace?: boolean } = {}): Promise<void> {
-  if (typeof location === "undefined") {
-    throw new Error("navigate() runs in the browser: on the server a loader or an action returns redirect(to)");
-  }
-  const dest = new URL(String(to), location.href);
-  if (dest.protocol !== "http:" && dest.protocol !== "https:") {
-    throw new Error(`navigate(): ${JSON.stringify(String(to))} is not an http(s) address`);
-  }
-  const navigator = clientNavigator();
-  if (!navigator || dest.origin !== location.origin) {
-    if (options.replace) location.replace(dest.href);
-    else location.assign(dest.href);
-    return Promise.resolve();
-  }
-  return navigator.navigate(dest, options.replace === true);
-}
+// what runs in the browser with no React at all is in client-api.ts, which
+// "borgo-framework/client" is made of: here it is the same code under the
+// same names
+export { CSRF_FIELD, CSRF_HEADER, apiFetch, csrfCookieValue, navigate, setTheme, subscribe } from "./client-api";
+export type { Channel, SubscribeOptions } from "./client-api";
+import { CSRF_FIELD, apiFetch, browserCsrfToken, navigate, setTheme } from "./client-api";
 
 // Runs the current page's loader again and renders what it returns, in place:
 // the scroll stays, the state of what stays mounted stays. For data that a
@@ -374,77 +179,6 @@ export function revalidate(): Promise<void> {
     return Promise.resolve();
   }
   return navigator.revalidate();
-}
-
-// double-submit in two halves: a form action echoes the cookie in a hidden
-// field, a proxied /api/* route in a header - the one thing a cross-site
-// simple form post (no preflight) cannot set
-export const CSRF_FIELD = "__borgo_csrf";
-export const CSRF_HEADER = "X-CSRF-Token";
-
-/**
- * Reads borgo's CSRF token out of a cookie header (or `document.cookie`), for
- * a hand-rolled `fetch` that posts a form body: send it as `CSRF_FIELD`.
- *
- * Conflicting duplicates read as `""`, like the Go side with two session
- * cookies: the browser cannot verify a token to break the tie, and guessing
- * may echo one an attacker planted. Identical duplicates read normally.
- */
-export function csrfCookieValue(header: string | null): string {
-  let value: string | null = null;
-  for (const part of (header ?? "").split(";")) {
-    const eq = part.indexOf("=");
-    if (eq === -1 || part.slice(0, eq).trim() !== CSRF_COOKIE) continue;
-    const found = part.slice(eq + 1).trim();
-    if (value !== null && value !== found) return "";
-    value = found;
-  }
-  return value ?? "";
-}
-
-// The token of this browser, issued here when no page has issued one yet:
-// the server sets the cookie with the first document that has a use for it,
-// and a page that had none - a form reached by a client navigation, a call
-// to /api from a page without forms - asks here. A cookie a script can set
-// is one a script could always read: the double submit compares what the
-// request carries with what the browser holds, and a page of another
-// origin can do neither. Duplicates that disagree stay unreadable: which
-// of them to replace cannot be told from here.
-function browserCsrfToken(): string {
-  const held = csrfCookieValue(document.cookie);
-  if (held || hasCsrfCookie(document.cookie)) return held;
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  const token = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-  document.cookie = `${CSRF_COOKIE}=${token}; Path=/; SameSite=Lax${location.protocol === "https:" ? "; Secure" : ""}`;
-  // read back: a browser that refuses cookies holds none, and the token is
-  // only worth echoing when it does
-  return csrfCookieValue(document.cookie);
-}
-
-const hasCsrfCookie = (header: string) =>
-  header.split(";").some((part) => part.indexOf("=") !== -1 && part.slice(0, part.indexOf("=")).trim() === CSRF_COOKIE);
-
-/**
- * `fetch` with borgo's CSRF header attached on unsafe methods: a plain
- * `fetch("/api/x", { method: "POST" })` from a hydrated page answers 403.
- * Loaders and actions need none of this, their `api` client never crosses the
- * proxy. Browser-only: it reads `document.cookie`.
- */
-export function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  // through Request, not a merge of init: for `apiFetch(new Request(...))` the
-  // method and headers live on the input, not in init
-  const request = new Request(input as RequestInfo, init);
-  // same-origin only: the token authenticates this app's proxy, and app
-  // code passing an absolute external url - a webhook, a third-party api -
-  // was shipping the csrf token to that origin (measured). Request resolved
-  // the url already, so the comparison is exact
-  const sameOrigin =
-    typeof location === "undefined" || new URL(request.url).origin === location.origin;
-  if (sameOrigin && unsafeMethod(request.method) && !request.headers.has(CSRF_HEADER)) {
-    const token = typeof document === "undefined" ? "" : browserCsrfToken();
-    if (token) request.headers.set(CSRF_HEADER, token);
-  }
-  return fetch(request);
 }
 
 let browserClient: ApiClient | null = null;
@@ -620,19 +354,6 @@ export function useTheme(): { theme: Theme; resolved: "light" | "dark" | undefin
 
 const snapshot = (look: ReturnType<typeof documentLook>, now: boolean): string =>
   look ? JSON.stringify({ ...look, resolved: now ? resolvedScheme() : fixedScheme(look.theme) }) : "";
-
-// Paints the page in a theme and keeps the choice for the pages after it -
-// and, in an app whose theme.ts says sync, repaints the visitor's other tabs.
-// null takes the choice back: no cookie, and theme.ts's default. An axis of
-// theme.ts is chosen by its name, { density: "compact" }, or taken back with
-// null. Browser-only; on the server there is no page to paint
-export function setTheme(choice: ThemeChoice): void {
-  const parts = typeof document === "undefined" ? null : readChoice(choice);
-  if (!parts) return;
-  for (const { axis, value } of parts) document.cookie = themeCookie(value, location.protocol === "https:", axis);
-  paintLook(lookOfChoice(parts));
-  announceTheme(choice);
-}
 
 const THEME_LABELS: Record<string, string> = { light: "Light", dark: "Dark", system: "System" };
 

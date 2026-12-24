@@ -253,7 +253,7 @@ describe("a name that Object.prototype holds", () => {
 test("BROWSER_MODULES is what the browser entry points of borgo reach", async () => {
   const src = join(import.meta.dir, "..", "src");
   const result = await Bun.build({
-    entrypoints: ["index", "internal", "runtime", "router", "refresh-runtime"].map((m) => join(src, `${m}.ts`)),
+    entrypoints: ["index", "client", "internal", "runtime", "router", "refresh-runtime"].map((m) => join(src, `${m}.ts`)),
     target: "browser",
     external: ["react", "react-dom", "react-dom/client", "react-refresh", "react-refresh/runtime"],
     metafile: true,

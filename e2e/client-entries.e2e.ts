@@ -145,6 +145,49 @@ test.describe("a production server", () => {
     expect(errors).toEqual([]);
   });
 
+  // docs/recipes.md, "A web component": defined by an entry, it renders on a
+  // page react hydrates, stays through react's renders and through the page
+  // rendered again in place, and is defined anew by the page load that a
+  // navigation to its page is
+  test("a custom element an entry defines renders, and stays where the docs say it does", async ({ page }) => {
+    const errors = watchErrors(page);
+    await page.goto(base + "/element");
+    const button = page.locator("x-counter").locator("button");
+    await expect(button).toHaveText("clicks 0");
+    // borgo-framework/client ran in the entry's bundle, with no react in it
+    await expect(page.locator("x-counter")).toHaveAttribute("data-token", "held");
+    await button.click();
+    await expect(button).toHaveText("clicks 1");
+
+    // a render of react's
+    await page.getByTestId("react-button").click();
+    await expect(page.getByTestId("react-button")).toHaveText("react 1");
+    await expect(button).toHaveText("clicks 1");
+
+    // the page rendered again in place: the loader ran, the document stayed
+    const before = await page.getByTestId("at").textContent();
+    await page.getByTestId("again").click();
+    await expect(page.getByTestId("at")).not.toHaveText(before!);
+    await expect(button).toHaveText("clicks 1");
+    await expect(page.getByTestId("react-button")).toHaveText("react 1");
+
+    // away and back: two page loads, and the entry defines the element again
+    await page.evaluate(() => ((window as unknown as { kept: number }).kept = 1));
+    await page.getByRole("link", { name: "plain" }).click();
+    await expect(page.locator("h1")).toHaveText("plain");
+    expect(await page.evaluate(() => (window as unknown as { kept?: number }).kept)).toBeUndefined();
+    expect(await page.evaluate(() => customElements.get("x-counter"))).toBeUndefined();
+    await page.goBack();
+    await expect(button).toHaveText("clicks 0");
+
+    // navigate() from the entry's copy of borgo goes as a link from this page would
+    await page.evaluate(() => ((window as unknown as { kept: number }).kept = 2));
+    await page.evaluate(() => void (document.querySelector("x-counter") as unknown as { go(to: string): void }).go("/plain"));
+    await expect(page.locator("h1")).toHaveText("plain");
+    expect(await page.evaluate(() => (window as unknown as { kept?: number }).kept)).toBeUndefined();
+    expect(errors).toEqual([]);
+  });
+
   test("a client navigation to or from a page with entries is a page load", async ({ page }) => {
     await page.goto(base + "/plain");
     await page.evaluate(() => ((window as unknown as { kept: number }).kept = 1));

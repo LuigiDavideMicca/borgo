@@ -313,7 +313,7 @@ describe("subscribe", () => {
   test("the client's final code and the relay's are the same number", async () => {
     // the relay is go since 0.30: the two sources are read and compared
     const dir = import.meta.dir;
-    const client = await Bun.file(`${dir}/../src/index.ts`).text();
+    const client = await Bun.file(`${dir}/../src/client-api.ts`).text();
     const relay = await Bun.file(`${dir}/../../../websocket.go`).text();
     const clientCode = /const CLOSE_ORIGIN_REFUSED = (\d+);/.exec(client)?.[1];
     const relayCode = /wsCloseOriginRefused\s*=\s*(\d+)/.exec(relay)?.[1];
@@ -404,11 +404,11 @@ describe("subscribe", () => {
     });
 
     test("the client's cap and the relay's are the same number", async () => {
-      // index.ts is browser code and the relay is go, so each carries a copy:
+      // client-api.ts is browser code and the relay is go, so each carries a copy:
       // the two sources are read and compared (websocket_test.go does the
       // same from the other side)
       const dir = import.meta.dir;
-      const client = await Bun.file(`${dir}/../src/index.ts`).text();
+      const client = await Bun.file(`${dir}/../src/client-api.ts`).text();
       const relay = await Bun.file(`${dir}/../../../websocket.go`).text();
       const clientCap = /const MAX_TOPIC_LENGTH = (\d+);/.exec(client)?.[1];
       const relayCap = /wsMaxTopicLength\s*=\s*(\d+)/.exec(relay)?.[1];

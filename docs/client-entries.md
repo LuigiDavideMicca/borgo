@@ -195,6 +195,45 @@ export default function Shop() {
 
 An entry runs once per document, against the document the server rendered. So [client navigation](client-navigation.md#client-side-navigation-and-code-splitting) steps aside wherever entries are involved: a link from a page that loaded one, or to a page that asks for one, is a full page load, and the entry runs against its own page; nothing is left running under a page it was not written for. Between pages that load none, navigation is client-side as before. The same page rendered again in place — `revalidate()`, a form action answering on its own address — keeps the document, and the entry's elements with it.
 
+## borgo without React: borgo-framework/client
+
+What borgo does in the browser is not React's: the CSRF token, the typed addresses, the websocket topics, the theme. `borgo-framework/client` is those calls with no React in them, for the code of an entry — a custom element, a Vue or a Svelte component, plain DOM code:
+
+```ts
+// client/widgets.ts
+import { apiFetch, csrfToken, getTheme, href, language, navigate, onTheme, setTheme, subscribe, t } from "borgo-framework/client";
+
+const res = await apiFetch("/api/votes", { method: "POST", body: JSON.stringify({ up: true }) });
+const channel = subscribe("votes", (event, data) => console.log(event, data));
+const stop = onTheme(({ theme, resolved }) => console.log(theme, resolved));
+```
+
+| Name | What it is | The hook or component it stands beside |
+|---|---|---|
+| `apiFetch(input, init?)` | `fetch` with the CSRF header on a request that changes something, to this origin only. | the same `apiFetch` of `borgo-framework` |
+| `csrfToken()` | The token itself, for a request written by hand: the `X-CSRF-Token` header, or the `__borgo_csrf` field of a form posted to a page. Issued when the page had none. | `<CsrfField />` |
+| `t(key, values?)` | A message of the page's language. | `useT()` |
+| `language()` | `{ lang, alternates }`. | `useLanguage()` |
+| `getTheme()` | `{ theme, resolved, axes }`, or `null` in an app without `theme.ts`. | `useTheme()` |
+| `setTheme(choice)` | Repaints the page and keeps the choice. | `useTheme().setTheme` |
+| `onTheme(listener)` | Calls back when what the page is painted in changes; returns what stops it. | `useTheme()` |
+| `subscribe(topic, onEvent, options?)` | A websocket topic, typed against the generated events. | the same `subscribe` |
+| `navigate(to, options?)` | Goes to a page as a link would. | the same `navigate` |
+| `href(route, params?, options?)` | The address of a page, checked against the pages there are. | the same `href` |
+
+Five of the ten are the very functions the root entry exports, under the same names; the other five are the hooks' answers read from the document, which is where a hook's own value came from. The entry imports no React: a test bundles it with `react` and `react-dom` unresolvable, and all ten names together are about 15 kB minified, 6 kB gzipped, most of it the message formatter behind `t` — an entry that imports `apiFetch` alone carries a fraction of that.
+
+What to know before using it:
+
+- **Browser-only.** Each function reads the document; on the server it throws, or (`getTheme`, `setTheme`) does nothing. A component React renders uses the hooks, which work on both sides.
+- **An entry holds its own copy.** `borgo-framework` is in the pages' bundle and, when an entry imports this, in `client/`'s too: [`shared`](#one-module-for-the-islands-and-the-entries-shared) refuses it. Nothing here depends on the two being one — each call reads the cookie, the attributes of `<html>` or the address — with what follows from it said below.
+- **`navigate` from an entry is a page load**, as a link on that page is: [client navigation steps aside](#beside-react-and-across-navigations) on a page that loaded an entry.
+- **`onTheme` hears every change**, a `setTheme` of the pages' bundle included: it watches `<html>`, which both copies write. Under `sync: true`, a `setTheme` called from an entry repaints this tab and writes the cookie, and does not tell the other open tabs; one called from a page does.
+- **`t` needs the page's messages**, which the server sends with a page React hydrates. On a `hydrate = false` page it throws, and `language()` answers with what `<html lang>` says and no alternates: render the text on the server there. `t.rich` returns React elements and stays with `useT()`.
+- **Imported from a page or an island** it is the pages' own copy, the same module the hooks use: an island written for another framework ([`islands: true`](#a-component-of-another-framework-in-an-island-islands)) calls it freely, and `navigate` there is a client navigation.
+
+A custom element built on it is [a recipe](recipes.md#a-web-component).
+
 ## Content Security Policy
 
 The default policy allows a script of the app's own origin that carries the render's nonce, and no `eval`: an entry is such a script, and what it imports is fetched from `/assets/`. Code that compiles a string into a function at run time is refused by the browser.
