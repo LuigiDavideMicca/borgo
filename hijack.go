@@ -668,7 +668,10 @@ const progressPiece = proxyBufferSize
 func (p *progressWriter) ReadFrom(src io.Reader) (int64, error) {
 	file, limit := sourceFile(src)
 	below, direct := p.ResponseWriter.(io.ReaderFrom)
-	if file == nil || !direct {
+	// a regular file alone: a pipe is an *os.File too - the output of a
+	// command - and a piece of one may take its producer longer than the
+	// deadline armed for it, where every Write moved the deadline in 1.x
+	if file == nil || !direct || !regularFile(file) {
 		return copyThrough(p, src)
 	}
 	var sent int64
@@ -711,6 +714,13 @@ func sourceFile(src io.Reader) (*os.File, *io.LimitedReader) {
 		}
 	}
 	return nil, nil
+}
+
+// regularFile reports a file the kernel sends at the speed of its reader: one
+// on disk, not a pipe, a socket or a device
+func regularFile(f *os.File) bool {
+	info, err := f.Stat()
+	return err == nil && info.Mode().IsRegular()
 }
 
 // kernelPath is the ReadFrom of the writer underneath, for a source the

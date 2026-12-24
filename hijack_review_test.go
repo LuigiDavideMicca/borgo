@@ -368,3 +368,40 @@ func TestAnEmptyFileThenAPanicIsStillA500(t *testing.T) {
 		t.Errorf("answered %d %q, want the 500", res.StatusCode, body)
 	}
 }
+
+// L4: a source that is a file to Go and not to the kernel - a pipe, the
+// output of a command - keeps a deadline that moves with every write: a
+// producer slower than the write timeout is not cut while its reader reads
+func TestASlowPipeIsNotCutByTheWriteTimeout(t *testing.T) {
+	srv := httptest.NewUnstartedServer(progressDeadlines(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pr, pw, err := os.Pipe()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer pr.Close()
+		go func() {
+			defer pw.Close()
+			for _, part := range []string{"one ", "two ", "three"} {
+				time.Sleep(350 * time.Millisecond)
+				pw.WriteString(part)
+			}
+		}()
+		w.Header().Set("Content-Type", "text/plain")
+		// the *os.File itself reaches the writers, under a limit as
+		// http.ServeContent passes one
+		io.Copy(w, &io.LimitedReader{R: pr, N: 1 << 20})
+	})))
+	srv.Config.WriteTimeout = 150 * time.Millisecond
+	srv.Start()
+	defer srv.Close()
+	res, err := http.Get(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(res.Body)
+	res.Body.Close()
+	if string(body) != "one two three" {
+		t.Errorf("the reader got %q (%v)", body, err)
+	}
+}
