@@ -669,7 +669,8 @@ function renderNode(node) {
     else if (mark === 2) runTemplate(node.props.t, node.props.h);
     else if (mark === 3) renderSlot(node.props.s);
     else if (mark === 4) renderRegion(node.props.c);
-    else renderClient(node.props);
+    else if (mark === 5) renderClient(node.props);
+    else renderUndrawn(node.props.s);
     return;
   }
   const pFmt = fmt, pCtx = ctxTop, pId = treeId, pOv = treeOverflow, pOut = out, pLen = seg.chunks.length, pLast = lastText;
@@ -711,6 +712,7 @@ function spawn(thenable, ts) {
   if (curBoundary !== null) curBoundary.pending++;
   else req.pendingRoot++;
   req.pendingAll++;
+  req.spawns++;
   const r = req;
   const ping = () => pingTask(r, task);
   thenable.then(ping, ping);
@@ -1065,13 +1067,14 @@ function cache(fn) {
 function RawHtml() { return null; }
 function ServerRegion() { return null; }
 function ClientBound() { return null; }
+function Undrawn() { return null; }
 // Which of the renderer's own element types a function is: 1 finished HTML (written RAW from props.html), 2 a
-// template, 3 a slot, 4 a server region, 5 a client root; 0 for every other function. By IDENTITY, with the two
+// template, 3 a slot, 4 a server region, 5 a client root, 6 the server children a boundary did not draw; 0 for every other function. By IDENTITY, with the two
 // functions of static-runtime.js that transformed modules create elements of, and never by a property of the
 // function: a property can be inherited, and a polluted Object.prototype must not turn an app's component into
 // something whose props.html is written unescaped.
 function markOf(type) {
-  return type === StaticHtml || type === RawHtml ? 1 : type === Template ? 2 : type === SlotOut ? 3 : type === ServerRegion ? 4 : type === ClientBound ? 5 : 0;
+  return type === StaticHtml || type === RawHtml ? 1 : type === Template ? 2 : type === SlotOut ? 3 : type === ServerRegion ? 4 : type === ClientBound ? 5 : type === Undrawn ? 6 : 0;
 }
 function renderRegion(c) {
   const pLayer = layer, pScope = idScope, pId = treeId, pOv = treeOverflow;
@@ -1261,7 +1264,7 @@ const boundSlot = (node) => {
 };
 function renderBound(type, r, slots) {
   out += "<!--~b" + r.n + req.tk + "-->";
-  const pLayer = layer, pScope = idScope, pId = treeId, pOv = treeOverflow;
+  const pLayer = layer, pScope = idScope, pId = treeId, pOv = treeOverflow, spawned = req.spawns;
   layer = 2; idScope = r.n + "R_"; treeId = 1; treeOverflow = ""; lastText = false;
   try {
     renderNode(React.createElement(type, r.props));
@@ -1270,9 +1273,24 @@ function renderBound(type, r, slots) {
   }
   out += "<!--~/-->";
   lastText = false;
-  if (slots !== null)
-    for (const sl of slots)
-      if (!sl.r) { sl.r = true; out += "<!--~l" + sl.k + sl.t + "--><template>"; lastText = false; renderNode(sl.node); out += "</template>"; lastText = false; }
+  if (slots === null) return;
+  // Something inside is waiting (the component itself, or a part of it) and may draw these children when it is
+  // taken up again: which of them are not drawn is known when nothing else of the page is pending. Their place
+  // in the document is kept here, and written then (performWork)
+  if (req.spawns !== spawned && slots.some((sl) => !sl.r)) {
+    const child = newSeg(false, true);
+    seg.chunks.push(out, child);
+    out = "";
+    req.late.push({ node: React.createElement(Undrawn, { s: slots }), seg: child, boundary: curBoundary, fmt, ctx: ctxTop, treeId, treeOverflow, ts: null, req, layer, idScope });
+    if (curBoundary !== null) curBoundary.pending++;
+    else req.pendingRoot++;
+    req.pendingAll++;
+  } else renderUndrawn(slots);
+}
+// the server children a client component was given and did not draw: after it, each in a template
+function renderUndrawn(slots) {
+  for (const sl of slots)
+    if (!sl.r) { sl.r = true; out += "<!--~l" + sl.k + sl.t + "--><template>"; lastText = false; renderNode(sl.node); out += "</template>"; lastText = false; }
 }
 const EMPTY_PROPS = {};
 function renderComponent(node, type, props) {
@@ -1315,6 +1333,10 @@ function renderComponent(node, type, props) {
     }
     if (mark === 5) {
       renderClient(props);
+      return;
+    }
+    if (mark === 6) {
+      renderUndrawn(props.s);
       return;
     }
     if (type.prototype && type.prototype.isReactComponent) renderClass(node, type, props);
@@ -2172,6 +2194,15 @@ function performWork(r) {
       runTask(r, tasks[i]);
       if (r.fatal !== null || r.dead) break;
     }
+    // nothing else is pending: the server children no boundary drew are written where their boundaries end
+    if (r.late.length !== 0 && r.pendingAll === r.late.length && r.fatal === null && !r.dead) {
+      const late = r.late;
+      r.late = [];
+      for (let i = 0; i < late.length; i++) {
+        runTask(r, late[i]);
+        if (r.fatal !== null || r.dead) break;
+      }
+    }
   });
   r.onProgress();
 }
@@ -2186,6 +2217,9 @@ function createRequest(options) {
     pendingRoot: 0,
     blockers: 0,
     pendingAll: 0,
+    // tasks ever started, and the ones that wait for every other (renderBound)
+    spawns: 0,
+    late: [],
     nextId: 0,
     flushedPending: 0,
     images: new Set(),

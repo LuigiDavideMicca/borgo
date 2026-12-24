@@ -55,10 +55,33 @@ function Later({ children }: { children?: React.ReactNode }) {
   return h("div", { className: "later" }, h("button", { className: "open", onClick: () => setOpen(!open) }, "open"), open ? children : null);
 }
 const Tabs = Object.assign(function Tabs({ children }: { children?: React.ReactNode }) { return h("nav", null, children); }, { Tab: function Tab({ name }: { name: string }) { const [on, set] = React.useState(false); return h("a", { className: on ? "on" : "off", onClick: () => set(true) }, name); } });
-const table = [Disclosure, Like, Card, Provider, Themed, Later, Tabs];
+// suspends once, at its root, before it draws its children
+let waited: Promise<string> | null = null;
+function Slow({ children }: { children?: React.ReactNode }) {
+  const said = waited ? React.use(waited) : "now";
+  return h("div", { className: "slow" }, h("u", null, said), children);
+}
+const table = [Disclosure, Like, Card, Provider, Themed, Later, Tabs, Slow];
 const refs = referenceTable(table);
 
 // ---- the server: a page of server components with those boundaries in it
+async function serveLate(page: () => unknown, go: () => void): Promise<{ html: string; records: (string | BoundaryRecord)[] }> {
+  const token = boundaryToken();
+  const records: (string | BoundaryRecord)[] = [token];
+  const bound = (type: unknown, props: unknown, slot: (node: unknown) => [number, unknown]) => {
+    const ref = typeof type === "function" ? refs.get(type) : undefined;
+    if (ref === undefined) return null;
+    const crossed = crossProps(props, slot, (type as { name?: string }).name);
+    return { n: records.push(boundaryRecord(ref, crossed)) - 1, props: crossed.local };
+  };
+  const r = engine.renderToHtml(page(), { onError(e: unknown) { throw e; }, layers: { plain: true, bound, token } });
+  if (typeof r === "string") throw new Error("nothing was pending");
+  go();
+  const { shell, rest } = await r;
+  let html = shell;
+  for await (const chunk of rest) html += chunk;
+  return { html, records };
+}
 function serve(page: () => unknown): { html: string; records: (string | BoundaryRecord)[] } {
   const token = boundaryToken();
   const records: (string | BoundaryRecord)[] = [token];
@@ -362,4 +385,31 @@ test("the props of a boundary inside a Suspense that failed are not in the docum
   await click(b!);
   expect([a!.textContent, b!.textContent]).toEqual(["likes 1", "likes 4"]);
   expect(b!.getAttribute("data-like")).toMatch(/^_5R_/);
+});
+
+test("server children of a client component that suspends at its root are rendered once: where it draws them when it resumes, and not in a template before", async () => {
+  let ran = 0;
+  const Member = () => (ran++, h("b", { className: "m" }, "member"));
+  let release!: (v: string) => void;
+  waited = new Promise((res) => (release = res));
+  const Page = () => h("main", null, h(Slow, null, h(Member), h(Like, { start: 4 })), h(Later, null, h("p", { className: "late" }, "late")));
+  const { html, records } = await serveLate(() => h(Page), () => release("then"));
+  expect(ran).toBe(1);
+  expect(html.match(/class="m"/g)!.length).toBe(1);
+  // the one that was not drawn is still sent, once, in its template
+  expect(html.match(/<template>/g)!.length).toBe(1);
+  expect(html).toMatch(/<div class="slow"><u>then<\/u><!--~s\d+\.\w+--><b class="m">member<\/b><!--~\/-->/);
+  errors.length = 0;
+  document.body.innerHTML = html;
+  (globalThis as { __b?: unknown }).__b = (0, eval)(`(${scriptJson(records)})`);
+  const before = [...document.body.querySelectorAll("*")];
+  forget();
+  await React.act(async () => boot(table));
+  for (let i = 0; i < 4; i++) await React.act(async () => void (await Bun.sleep(1)));
+  expect(errors).toEqual([]);
+  expect(sameNodes(before)).toBe(true);
+  const like = document.querySelector(".slow [data-like]")!;
+  await click(like);
+  expect(like.textContent).toBe("likes 5");
+  waited = null;
 });
