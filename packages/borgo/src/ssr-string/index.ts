@@ -45,8 +45,11 @@ type Init = { nonce?: string; onError: (error: unknown) => void; layers?: { ref:
 // A route the renderer handed back. Not for ever: what it refused may have come from the data of one request, so
 // the route is react-dom/server's for a while and is then tried again - 30 seconds after a first refusal, twice
 // as long after each one that follows, an hour at most. A refusal met after the shell cost a visitor a part
-// rendered by the browser, and waits ten minutes before its first new try.
-export type Refusal = { reason: string; code: string; times: number; late: number; retryAt: number };
+// rendered by the browser, and waits ten minutes before its first new try. The wait grows with the refusals that
+// follow one another (streak; slow: one of them was after the shell): once the route is tried again and the
+// renderer renders it, they start over - or one request an hour with the data that is refused would keep a
+// healthy route with react-dom/server for good. times and late count for the life of the process.
+export type Refusal = { reason: string; code: string; times: number; late: number; streak: number; slow: boolean; retryAt: number };
 const RETRY_FIRST = 30_000;
 const RETRY_LATE = 600_000;
 const RETRY_MOST = 3_600_000;
@@ -96,12 +99,13 @@ export function createStringSsr(
     if (key === undefined) return;
     const code = late ? "BORGO_E9003" : "BORGO_E9002";
     let r = refusals.get(key);
-    if (!r) refusals.set(key, (r = { reason, code, times: 0, late: 0, retryAt: 0 }));
+    if (!r) refusals.set(key, (r = { reason, code, times: 0, late: 0, streak: 0, slow: false, retryAt: 0 }));
     r.reason = reason;
     r.code = code;
     r.times++;
-    if (late) r.late++;
-    const wait = Math.min((late || r.late > 0 ? RETRY_LATE : RETRY_FIRST) * 2 ** Math.min(r.times - 1, 12), RETRY_MOST);
+    r.streak++;
+    if (late) r.late++, (r.slow = true);
+    const wait = Math.min((r.slow ? RETRY_LATE : RETRY_FIRST) * 2 ** Math.min(r.streak - 1, 12), RETRY_MOST);
     r.retryAt = now() + wait;
     // once per route and cause, however often it comes back
     const line = key + "\n" + reason;
@@ -115,6 +119,17 @@ export function createStringSsr(
         );
       }
     }
+    if (statsFile) writeStats();
+  };
+  // the renderer rendered a page of the route, whole. If the route had been handed back and this was its new try,
+  // the refusals in a row start over. (A page that was already on its way when the route was handed back says
+  // nothing about what was refused: while the route is denied, nothing changes.)
+  const rendered = (key: string | undefined) => {
+    if (key === undefined || refusals.size === 0) return;
+    const r = refusals.get(key);
+    if (r === undefined || r.streak === 0 || now() < r.retryAt) return;
+    r.streak = 0;
+    r.slow = false;
     if (statsFile) writeStats();
   };
   const routes = new Map<string, { string: number; react: number }>();
@@ -232,6 +247,7 @@ export function createStringSsr(
         const r = engine.renderToHtml(element, init);
         if (typeof r === "string") {
           count(routeKey, "string");
+          rendered(routeKey);
           const bytes = encoder.encode(r);
           const body = new ReadableStream<Uint8Array>({
             start(c) {
@@ -258,6 +274,7 @@ export function createStringSsr(
               // something the renderer does not take, met after the shell: this response left that part to the
               // browser; the route's next ones are react-dom/server's
               if (rest.refused !== undefined) refuse(routeKey, rest.refused, true);
+              else rendered(routeKey);
               done();
               c.close();
             } else c.enqueue(encoder.encode(step.value));

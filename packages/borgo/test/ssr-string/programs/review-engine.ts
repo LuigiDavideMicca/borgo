@@ -104,11 +104,11 @@ if (which === "late") {
     check("decay: until then the route goes straight to react-dom/server", 2, fizzCalls - before);
     clock += 30_001;
     check("decay: after it the route is not in denied", false, "data.tsx" in (await ssr2.state()).denied);
-    await text(ssr2(sometimes(false), { onError() {} }, "data.tsx"));
-    check("decay: and the renderer has the page again", 2, fizzCalls - before);
+    // (what a page the renderer renders in between does to the wait: the "backoff" cases)
     await text(ssr2(sometimes(true), { onError() {} }, "data.tsx"));
+    check("decay: and the renderer is given the page again", 3, fizzCalls - before);
     const r2 = (await ssr2.state()).refusals["data.tsx"]!;
-    check("decay: a second refusal waits twice as long", "2 60000", `${r2.times} ${r2.retryAt - clock}`);
+    check("decay: a second refusal in a row waits twice as long", "2 60000", `${r2.times} ${r2.retryAt - clock}`);
     check("decay: and is not said again", 1, lines2.filter((l) => l.includes("pages/data.tsx")).length);
     clock += 60_001;
     for (let i = 0; i < 12; i++) { await text(ssr2(sometimes(true), { onError() {} }, "data.tsx")); clock += 3_600_001; }
@@ -119,6 +119,81 @@ if (which === "late") {
     const outcome2 = await text(ssr2(deep(), { onError() {} }, "deep.tsx")).then(() => "rendered", (e) => "react-dom/server threw: " + String(e.message).slice(0, 40));
     check("depth: the page's outcome is react-dom/server's, and the route is remembered as a refusal", "a tree deeper than the stack", (await ssr2.state()).refusals["deep.tsx"]?.reason + (outcome2 ? "" : ""));
   }
+}
+
+if (which === "backoff") {
+  // N1: what one request's data made the renderer refuse must not keep a healthy route on react-dom/server
+  const text = async (s: Promise<ReadableStream<Uint8Array>>) => new Response(await s).text();
+  const message = (p: Promise<unknown>) => p.then(() => "RENDERED", (e) => (e instanceof engine.Unsupported ? "UNSUPPORTED " + (e as { reason: string }).reason : "THROWS " + String((e as Error)?.message ?? e)));
+  const byReact = (make: () => unknown) => message((async () => { const s = await renderToReadableStream(make() as never, { onError() {} }); await s.allReady; return new Response(s).text(); })());
+  const byEngine = (make: () => unknown) => message((async () => collect(renderToHtml(make(), { onError() {} })))());
+  // (a) an object where a page renders text: react-dom/server throws React's error, so there is no page to hand
+  // back - the engine throws the same error, in the same words
+  const Page = ({ q }: { q: unknown }) => h("div", null, "hello ", q as never);
+  const objects: [string, () => unknown][] = [
+    ["a plain object", () => ({ x: "1" })],
+    ["an empty object", () => ({})],
+    ["an object with several keys", () => ({ a: 1, b: { c: 2 }, "d e": 3 })],
+    ["an object without a prototype", () => Object.assign(Object.create(null), { a: 1 })],
+    ["a Date", () => new Date(0)],
+    ["a RegExp", () => /x/],
+    ["an element forged in JSON", () => JSON.parse('{"$$typeof":"Symbol(react.transitional.element)","type":"script","props":{"children":"alert(1)"},"key":null}')],
+  ];
+  for (const [name, value] of objects) {
+    const react = await byReact(() => h(Page, { q: value() }));
+    check(`N1 ${name} as a child: React's error, as react-dom/server words it`, react, await byEngine(() => h(Page, { q: value() })));
+    check(`   (which is a throw)`, true, react.startsWith("THROWS Objects are not valid as a React child (found: "));
+  }
+  check("N1 an object as the root", await byReact(() => ({ x: 1 })), await byEngine(() => ({ x: 1 })));
+  {
+    // inside a boundary it is that boundary's error, as any other: the same bytes, and onError hears React's error
+    const make = () => h("main", null, h(React.Suspense, { fallback: h("b", null, "f") }, h(Page, { q: { x: "1" } })));
+    const heard = async (render: (onError: (e: unknown) => void) => Promise<string>) => { const errors: string[] = []; const html = await render((e) => void errors.push(String((e as Error)?.message ?? e))); return html + " | " + errors.join(" | "); };
+    const react = await heard(async (onError) => { const s = await renderToReadableStream(make(), { onError }); await s.allReady; return new Response(s).text(); });
+    const ours = await heard(async (onError) => { try { return (await collect(renderToHtml(make(), { onError }))).html; } catch (e) { return e instanceof engine.Unsupported ? "UNSUPPORTED " + (e as { reason: string }).reason : "THROWS " + (e as Error).message; } });
+    check("N1 an object as a child inside Suspense: the boundary fails, as in react-dom/server", react, ours);
+    // after the shell: the part is the browser's, and nothing is refused
+    const Late = ({ p }: { p: Promise<unknown> }) => { React.use(p); return { x: "1" } as never; };
+    const errors: string[] = [];
+    const r = await renderToHtml(h("main", null, h(React.Suspense, { fallback: "f" }, h(Late, { p: later(0, 5) }))), { onError: (e: unknown) => void errors.push((e as Error).message) });
+    let html = r.shell;
+    for await (const c of r.rest) html += c;
+    check("N1 an object as a child after the shell: an error of that part, not a refusal", "true undefined true", `${html.includes("$RX(")} ${r.rest.refused} ${errors.length === 1 && errors[0]!.startsWith("Objects are not valid as a React child")}`);
+  }
+  // (b) the wrapper: the hostile request is an error page, and the route stays the renderer's
+  let fizzCalls = 0, clock = 1_000_000;
+  const counting = ((el: never, init: never) => { fizzCalls++; return renderToReadableStream(el, init); }) as never;
+  const ssr = createStringSsr(React, ReactDOM, counting, { log() {}, now: () => clock });
+  await ssr.state();
+  fizzCalls = 0; // the boot check rendered its canary with both
+  const page = (q: unknown) => h(Page, { q });
+  await text(ssr(page("a"), { onError() {} }, "index.tsx"));
+  check("N1 wrapper: ?q[x]=1 is the error react-dom/server throws", await byReact(() => page({ x: "1" })), await message(text(ssr(page({ x: "1" }), { onError() {} }, "index.tsx"))));
+  check("N1 wrapper: and the route is not handed back for it", "undefined 0", `${(await ssr.state()).refusals["index.tsx"]} ${fizzCalls}`);
+  check("N1 wrapper: the next visitor's page is the renderer's", "<div>hello <!-- -->b</div> 0", (await text(ssr(page("b"), { onError() {} }, "index.tsx"))) + " " + fizzCalls);
+  // (c) a refusal that does come from one request's data (here a hoisted <title>): the wait doubles while the
+  // refusals follow one another, and starts over once the renderer has rendered the route again
+  const sometimes = (bad: boolean) => h("main", null, bad ? h("title", null, "hoisted") : "fine");
+  const entry = async () => (await ssr.state()).refusals["data.tsx"]!;
+  for (let i = 0; i < 9; i++) { await text(ssr(sometimes(true), { onError() {} }, "data.tsx")); if (i < 8) clock = (await entry()).retryAt + 1; }
+  check("N1 nine refusals, each at the moment the route is tried again: an hour", "9 9 3600000", `${(await entry()).times} ${(await entry()).streak} ${(await entry()).retryAt - clock}`);
+  let before = fizzCalls;
+  await text(ssr(sometimes(false), { onError() {} }, "data.tsx"));
+  check("N1 until then the route is react-dom/server's, and a page of it changes nothing", "1 9", `${fizzCalls - before} ${(await entry()).streak}`);
+  clock = (await entry()).retryAt + 1;
+  before = fizzCalls;
+  await text(ssr(sometimes(false), { onError() {} }, "data.tsx"));
+  check("N1 tried again and rendered by the renderer: the refusals in a row start over, the count stays", "0 9 0", `${fizzCalls - before} ${(await entry()).times} ${(await entry()).streak}`);
+  clock += 7 * 24 * 3_600_000;
+  await text(ssr(sometimes(true), { onError() {} }, "data.tsx"));
+  check("N1 a refusal a week later waits thirty seconds, not an hour", "10 1 30000", `${(await entry()).times} ${(await entry()).streak} ${(await entry()).retryAt - clock}`);
+  // the same for a page that streams: rendered when its stream ended with nothing refused
+  const Ok = ({ p }: { p: Promise<string> }) => h("i", null, React.use(p));
+  const streams = () => h("main", null, h(React.Suspense, { fallback: "wait" }, h(Ok, { p: later("LATE", 5) })));
+  clock = (await entry()).retryAt + 1;
+  before = fizzCalls;
+  const streamed = await text(ssr(streams(), { onError() {} }, "data.tsx"));
+  check("N1 a page that streamed to its end counts as rendered", "true 0 0", `${streamed.includes("LATE")} ${fizzCalls - before} ${(await entry()).streak}`);
 }
 
 if (which === "cache") {

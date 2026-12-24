@@ -388,7 +388,7 @@ The page renderer is off for this process, and every page renders with `react-do
 
 ## BORGO_E9002
 
-A page was handed back to `react-dom/server`: it uses something the page renderer does not take, named in the line (a portal, a hoisted `<title>`, a function as a form's `action`, a tree deeper than the stack, …). The page is correct. Its components ran twice in that request; the route then goes straight to `react-dom/server` and is tried again later — after 30 seconds the first time, twice as long after each refusal that follows, an hour at most — because what was refused may have come from one request's data. Printed once per page and cause; `BORGO_SSR_STATS` counts every time under `refusals`. [The page renderer](performance.md#the-page-renderer).
+A page was handed back to `react-dom/server`: it uses something the page renderer does not take, named in the line (a portal, a hoisted `<title>`, a function as a form's `action`, a tree deeper than the stack, …). The page is correct. Its components ran twice in that request; the route then goes straight to `react-dom/server` and is tried again later — after 30 seconds the first time, twice as long after each refusal that follows it, an hour at most, and from 30 seconds again once the renderer has rendered the route — because what was refused may have come from one request's data. Printed once per page and cause; `BORGO_SSR_STATS` counts every time under `refusals`. [The page renderer](performance.md#the-page-renderer).
 
 ## BORGO_E9003
 

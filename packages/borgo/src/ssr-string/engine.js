@@ -760,7 +760,15 @@ function renderDestructive(node) {
     renderDestructive(readCtx(node));
     return;
   }
-  unsupported("object as a child");
+  // React's own error, in react-dom/server's words: it throws here too, so there is no page to hand back. As a
+  // refusal, a visitor who sends an object where a page renders text (?q[x]=1) would take the route from the
+  // renderer.
+  const found = Object.prototype.toString.call(node);
+  throw Error(
+    "Objects are not valid as a React child (found: " +
+      (found === "[object Object]" ? "object with keys {" + Object.keys(node).join(", ") + "}" : found) +
+      "). If you meant to render a collection of children, use an array instead.",
+  );
 }
 
 function renderArray(children) {

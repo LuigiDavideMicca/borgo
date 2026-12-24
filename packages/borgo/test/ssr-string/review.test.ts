@@ -74,6 +74,12 @@ test("S3: a refusal after the shell - the browser renders the part on a page tha
   expect(r.cases).toBe(23);
 }, 60_000);
 
+test("N1: an object as a child is React's error, not a refusal; the wait of a route handed back starts over once the renderer renders it again", async () => {
+  const r = await program("review-engine", ["backoff"]);
+  expect(r.different).toEqual([]);
+  expect(r.cases).toBe(25);
+}, 60_000);
+
 test("every code the renderer prints is in the registry, as a render or a boot code", async () => {
   const { ERRORS } = await import("../../src/errors");
   const { readFileSync } = await import("node:fs");
