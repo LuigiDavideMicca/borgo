@@ -2,15 +2,64 @@
 // nothing caught, and the go front's channel that says a file has changed.
 // mount.ts reaches it behind NODE_ENV, so no production bundle holds it.
 import { asProps, type ClientPageModule, type ClientRoute } from "./mount";
-import { showOverlay } from "./client-overlay";
+import { showOverlay, wireOverlay } from "./client-overlay";
+
+// an error nothing caught, sent to borgo dev, which knows the source the
+// built file came from: it answers with the panel - the frame in the app's
+// own file, the lines around it, what React said did not match - and keeps
+// the record for /__borgo/dev/errors.json. The plain notice is what is shown
+// until it answers, and all that is shown if it does not
+type Reported = { name?: string; message: string; stack?: string; causes: { name: string; message: string }[] };
+
+function reported(value: unknown, fallback: string): Reported {
+  const causes: Reported["causes"] = [];
+  let cause: unknown = (value as { cause?: unknown } | null)?.cause;
+  for (let depth = 0; cause != null && depth < 8; depth++) {
+    const c = cause as { name?: unknown; message?: unknown; cause?: unknown };
+    causes.push({ name: typeof c.name === "string" ? c.name : "cause", message: typeof c.message === "string" ? c.message : String(cause) });
+    cause = c.cause;
+  }
+  const e = value as { name?: unknown; message?: unknown; stack?: unknown } | null;
+  if (e && typeof e.message === "string") {
+    return { name: typeof e.name === "string" ? e.name : "Error", message: e.message, stack: typeof e.stack === "string" ? e.stack : undefined, causes };
+  }
+  return { message: value === undefined || value === null ? fallback : String(value), causes };
+}
+
+let showing = 0;
+
+export function reportDevError(kind: "client" | "rejection", value: unknown, fallback: string): void {
+  const error = reported(value, fallback);
+  const mine = ++showing;
+  showOverlay(kind === "client" ? "client error" : "unhandled rejection", error.stack ?? error.message);
+  fetch("/__borgo/dev/error", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Borgo-Dev": "1" },
+    body: JSON.stringify({ kind, ...error, route: `GET ${location.pathname}${location.search}` }),
+  })
+    .then((res) => (res.ok ? res.json() : null))
+    .then((answer: { html?: string; text?: string; token?: string } | null) => {
+      // a later error has the screen, or the notice was dismissed
+      const notice = document.getElementById("borgo-overlay");
+      if (!answer?.html || mine !== showing || !notice) return;
+      const panel = document.createElement("div");
+      panel.id = "borgo-overlay";
+      panel.style.cssText = "position:fixed;inset:0;z-index:99999;overflow:auto;background:#221b16";
+      // markup made by borgo dev from the error, every word of it escaped there;
+      // it carries no script and no handler
+      panel.innerHTML = answer.html;
+      notice.replaceWith(panel);
+      wireOverlay(panel, answer.token ?? "", answer.text ?? "", () => panel.remove());
+    })
+    .catch(() => {});
+}
 
 export function attachDevOverlay() {
   window.addEventListener("error", (event) => {
-    showOverlay("client error", event.error?.stack ?? event.message);
+    reportDevError("client", event.error, event.message);
   });
   window.addEventListener("unhandledrejection", (event) => {
-    const reason = event.reason;
-    showOverlay("unhandled rejection", reason?.stack ?? String(reason));
+    reportDevError("rejection", event.reason, "a promise was rejected with no reason");
   });
 }
 

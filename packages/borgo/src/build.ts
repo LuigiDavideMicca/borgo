@@ -1820,6 +1820,9 @@ export function sweepBuildOutput(
 //
 // A build without maps empties the directory: what the build before left
 // would be maps of other chunks, under names that look current.
+// where `borgo dev` keeps the maps of its build, for the error overlay
+export const DEV_SOURCEMAPS = ".borgo/sourcemaps";
+
 export function keepSourceMaps<T extends { path: string; kind: string }>(outputs: T[], kept: string, wanted: boolean): string[] {
   rmSync(kept, { recursive: true, force: true });
   if (!wanted) return [];
@@ -2251,7 +2254,12 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     // production source maps, on request: written, and then taken out of
     // what is served (below). "external" writes the map and no comment
     // pointing at it, so nothing in a served file names one
-    ...(sourceMaps ? { sourcemap: "external" as const } : {}),
+    // dev: a map for each file too, and for the same reason no comment
+    // naming it - the served JavaScript is byte for byte what it was. The
+    // error overlay reads it to say which line of the app's own source a
+    // failure in the browser came from (dev-errors.ts); it is moved out of
+    // what is served below, as production's are
+    ...(sourceMaps || dev ? { sourcemap: "external" as const } : {}),
     // bun's own throw is an AggregateError whose message is a bare trace
     throw: false,
   });
@@ -2292,6 +2300,10 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   // the build before, which would be maps of other chunks under names that
   // look current
   if (!dev) keepSourceMaps(result.outputs, join(process.cwd(), "dist", "sourcemaps"), sourceMaps);
+  // dev's go to .borgo/, never left in public/assets: a production build
+  // made later sweeps only what it wrote, and `borgo start` would serve the
+  // app's source to whoever asked for chunk.js.map
+  else keepSourceMaps(result.outputs, join(process.cwd(), DEV_SOURCEMAPS), true);
   if (clientBuild && sourceMaps) moveClientMaps(clientBuild.outputs, join(process.cwd(), "dist", "sourcemaps"));
   if (clientBuild) await warnEvaluatingEntries(clientBuild);
   // dev only, where the fast-refresh transform ran: see fixRefreshRedeclare

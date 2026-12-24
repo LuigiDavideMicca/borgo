@@ -469,6 +469,17 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			f.devCh.ServeHTTP(w, r)
 			return
 		}
+		// and, in dev only, the three addresses of the error overlay, which
+		// the render service answers: to this machine, asked by a loopback
+		// name, from one of the app's own pages or from no page
+		if f.dev && devToolPath(cleaned) && r.URL.Path == cleaned {
+			if !devToolCaller(r) {
+				http.Error(w, "the dev tools answer this machine only", http.StatusForbidden)
+				return
+			}
+			f.proxy.ServeHTTP(w, r)
+			return
+		}
 		http.NotFound(w, r)
 		return
 	}

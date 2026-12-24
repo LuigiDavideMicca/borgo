@@ -1856,7 +1856,8 @@ export type ActionOptions = {
   renderPage: RenderPageFn;
   sendJson: SendJsonFn;
   // overlayHtml in dev; never called in production
-  renderOverlay: (error: unknown) => string;
+  // `request`: what was asked for, which the overlay names as the route
+  renderOverlay: (error: unknown, request?: Request) => string;
   // injectable for tests
   onError?: (value: unknown) => void;
 };
@@ -2038,7 +2039,7 @@ export async function runAction(
       if (!wantsJson) {
         if (dev) {
           return withCookies(
-            new Response(renderOverlay(error), {
+            new Response(renderOverlay(error, req), {
               status: 500,
               headers: { "Content-Type": "text/html; charset=utf-8" },
             }),
@@ -2057,7 +2058,7 @@ export async function runAction(
       const errorDocument = (doc: Response) => withCookies(rawDocument(doc), apiCookies);
       if (dev) {
         return errorDocument(
-          new Response(renderOverlay(error), {
+          new Response(renderOverlay(error, req), {
             status: 500,
             headers: { "Content-Type": "text/html; charset=utf-8" },
           }),

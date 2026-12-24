@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, watch, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Subprocess } from "bun";
 import { c, g } from "./colors";
@@ -398,6 +399,30 @@ export function createDirectoryIndex(root: string, sides: (file: string) => read
 // by an app that accumulated five of them). The port guard below catches the
 // same-port case; this catches the rest.
 export const DEV_LOCK = ".borgo/dev.lock";
+export const DEV_FILE = ".borgo/dev.json";
+export const DEV_FILE_VERSION = 1;
+
+// the running session, said in a file: its process, its ports, the address a
+// browser opens and the one its errors are read at. Returns what removes it -
+// only if the file is still this session's
+export function writeDevFile(
+  root: string,
+  session: { pid: number; port: number; apiPort: number; renderPort: number },
+  now = new Date(),
+): () => void {
+  const file = join(root, DEV_FILE);
+  const url = `http://localhost:${session.port}`;
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(
+    file,
+    `${JSON.stringify({ version: DEV_FILE_VERSION, ...session, url, errors: `${url}/__borgo/dev/errors.json`, startedAt: now.toISOString() }, null, 2)}\n`,
+  );
+  return () => {
+    try {
+      if ((JSON.parse(readFileSync(file, "utf8")) as { pid?: number }).pid === session.pid) unlinkSync(file);
+    } catch {}
+  };
+}
 
 // a session writes its own start into the lock: a live pid that started
 // otherwise is the pid reused, not the session (isReused)
@@ -543,6 +568,11 @@ export async function dev() {
     } catch {}
   };
   process.on("exit", dropLock);
+  // .borgo/dev.json: where this session is, for a tool or an agent that
+  // wants to ask it something - /__borgo/dev/errors.json on `url`. Written
+  // when the session has the directory, removed when it ends
+  const dropDevFile = writeDevFile(process.cwd(), { pid: process.pid, port: Number(frontPort), apiPort: Number(apiPort), renderPort: Number(topology.renderPort) });
+  process.on("exit", dropDevFile);
   // registered here, before anything is started: a ctrl-c during the first
   // go build exits through the handlers below, and the children it had
   // already started were left to notice by themselves that nobody was there.

@@ -89,9 +89,55 @@ One honest edge of staying in-process: within a single long-lived `borgo dev` se
 
 ## The error overlay
 
-In dev, a server-side render error becomes a readable overlay page instead of the production 500. The client runtime also surfaces uncaught errors and unhandled rejections in the browser, in a dismissable overlay showing the stack.
+In dev, a server-side render error becomes a readable overlay page instead of the production 500, and an uncaught error or an unhandled rejection in the browser is laid over the page, dismissable. Since 2.0 both show the same things:
+
+- **The message and its causes**: every `cause` of the error, in order.
+- **The place in your source**: the file, line and column of the first frame that is the app's own, with five lines either side and the line marked. For an error in the browser the frame is read back from the built file through the dev build's source map, so it names `pages/tasks/[id].tsx`, not a chunk. The maps of a dev build are kept in `.borgo/sourcemaps/`, out of what is served.
+- **Open in editor**: opens that file at that line. The command is `BORGO_EDITOR`, or else `EDITOR`, or else `code -g`; VS Code and its relatives, Zed, Sublime, Vim, Emacs and the JetBrains editors are each given the line the way they take it. `BORGO_EDITOR="cursor"` in `.env.development` is enough.
+- **Copy for an agent**: the error as plain text - the message, the causes, the route, the source lines, the frames, the version of borgo and the page of [the docs on disk](#the-docs-on-disk) that is about it - for a coding agent, an issue or a colleague.
+- **A hydration mismatch as a diff**, when React says what did not match: `+` what the browser built, `-` what the server sent.
+- **The code**, `BORGO_E####`, when the failure is one [borgo names](errors.md).
 
 If the *build* is what broke, the fallback server serves the overlay and the front keeps `/__borgo/dev` open, so the page heals itself: fix the file, and the browser reloads on its own.
+
+### The errors as JSON
+
+`GET /__borgo/dev/errors.json` answers the last twenty errors of the session, newest first - renders, the browser's, a failed build - so that a tool or an agent can read what the overlay shows:
+
+```text
+{
+  version: 1,
+  errors: {
+    id: number, at: string,                       // ISO time
+    kind: "render" | "client" | "rejection" | "hydration" | "build",
+    code?: string,                                // BORGO_E####
+    name: string, message: string,
+    causes: { name: string, message: string }[],
+    source?: { file, line, column, lines: { line: number, text: string }[] },
+    frames: { file, line, column, fn?, app: boolean }[],
+    route?: string,                               // "GET /tasks/3"
+    hydration?: string[],                         // the lines of the diff
+    borgo: string,                                // the version
+    docs: string                                  // node_modules/borgo-framework/docs/<page>
+  }[]
+}
+```
+
+Where the session is, is in `.borgo/dev.json`, written when `borgo dev` starts and removed when it ends:
+
+```json
+{ "version": 1, "pid": 4242, "port": 3000, "apiPort": 3501, "renderPort": 51000,
+  "url": "http://localhost:3000", "errors": "http://localhost:3000/__borgo/dev/errors.json",
+  "startedAt": "2026-01-10T09:00:00.000Z" }
+```
+
+A session that was killed leaves the file behind: `pid` says whether it is alive.
+
+### Who may ask
+
+The overlay has three addresses - `errors.json`, `error` (the browser's report) and `open` (the editor) - and they exist under `borgo dev` only: in production every `/__borgo/` address is a `404`, and no production bundle carries any of the overlay. Under `borgo dev` they answer a request that comes from this machine, asks for a loopback name (`localhost`, `127.0.0.1`, `[::1]`, a name under `.localhost`) and, when a browser says where it was written, was written by a page of the same origin. A phone on the network, a page of another site open in the same browser and a public name pointed at `127.0.0.1` are all answered `403` - whatever `BORGO_HOST` the session listens on.
+
+"Open in editor" starts a program, so it asks for more: the token of the running session, which only a page of the session is given; a path from the app root to a file that exists inside it once links are followed - an absolute path, a drive, a share, `..` out of the app are refused; and the editor is started with the file as one argument, never through a shell. The overlay writes no inline handler, and its scripts take the nonce of a policy of yours that asks for one in dev.
 
 ## borgo doctor
 

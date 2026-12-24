@@ -1117,6 +1117,12 @@ export async function serve({
           }
           return secure(new Response(null, { status: 204 }));
         }
+        // the errors of this session, a browser's report of one, and "open
+        // in editor": dev-errors.ts, which only this branch ever imports
+        const { devTools } = await import("./dev-errors");
+        const { overlayPanel } = await import("./overlay");
+        const tool = await devTools(req, url, { panel: overlayPanel });
+        if (tool) return secure(tool);
         return secure(new Response("not found", { status: 404 }));
       }
       // what the go front's page cache needs to know once per boot of this
@@ -1167,7 +1173,7 @@ export async function serve({
           console.error(error);
           reportServerError(error, { request: req });
           if (dev) {
-            response = new Response(overlayHtml(error), {
+            response = new Response(overlayHtml(error, req), {
               status: 500,
               headers: { "Content-Type": "text/html; charset=utf-8" },
             });

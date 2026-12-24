@@ -24,3 +24,56 @@ export function showOverlay(title: string, detail: string) {
   el.append(header, pre);
   document.body.appendChild(el);
 }
+
+// What makes the buttons of borgo dev's error panel work. One function with
+// nothing outside it: the server writes it into the overlay's page as text
+// (overlay.ts), and the dev client calls it on the panel it shows
+// (dev-client.ts). No handler is ever written into the markup. Nothing in a
+// production build calls it, so no production bundle holds it.
+export function wireOverlay(root: ParentNode, token: string, text: string, dismiss?: () => void): void {
+  const say = (button: Element, words: string) => {
+    const was = button.textContent;
+    button.textContent = words;
+    setTimeout(() => (button.textContent = was), 1500);
+  };
+  for (const button of root.querySelectorAll("[data-borgo-open]")) {
+    button.addEventListener("click", () => {
+      const [file, line, column] = (button.getAttribute("data-borgo-open") ?? "").split("|");
+      fetch("/__borgo/dev/open", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Borgo-Dev": token },
+        body: JSON.stringify({ file, line: Number(line), column: Number(column) }),
+      })
+        .then(async (res) => {
+          if (res.ok) return say(button, "opened");
+          const answer = await res.json().catch(() => null);
+          say(button, answer?.error ? `not opened: ${answer.error}` : "not opened");
+        })
+        .catch(() => say(button, "not opened"));
+    });
+  }
+  for (const button of root.querySelectorAll("[data-borgo-copy]")) {
+    button.addEventListener("click", () => {
+      const done = () => say(button, "copied");
+      const byHand = () => {
+        const area = document.createElement("textarea");
+        area.value = text;
+        document.body.appendChild(area);
+        area.select();
+        try {
+          document.execCommand("copy");
+          done();
+        } catch {
+          say(button, "select the text below");
+        }
+        area.remove();
+      };
+      if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).then(done, byHand);
+      else byHand();
+    });
+  }
+  for (const button of root.querySelectorAll("[data-borgo-dismiss]")) {
+    if (!dismiss) (button as HTMLElement).hidden = true;
+    else button.addEventListener("click", dismiss);
+  }
+}
