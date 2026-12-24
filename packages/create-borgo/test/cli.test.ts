@@ -1471,6 +1471,8 @@ describe("the scaffolded tree", () => {
     expect(tsconfig).toContain(".borgo/api-types.d.ts");
     // 1.4: the routes href() is typed by, which the build writes
     expect(tsconfig).toContain(".borgo/page-routes.d.ts");
+    // 2.0: the types a package of packages.ts writes, in a folder "**/*" does not reach
+    expect(tsconfig).toContain(".borgo/packages/**/*.d.ts");
     // and kept, like the api's types, so a clone that was never built checks its links
     expect(readFileSync(join(cwd, "app", ".gitignore"), "utf8").split(/\r?\n/)).toContain("!.borgo/page-routes.d.ts");
   });

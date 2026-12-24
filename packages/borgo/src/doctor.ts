@@ -15,6 +15,7 @@ import { dirname, join } from "node:path";
 import { banner, c, g, version as BORGO_VERSION } from "./colors";
 import { patternToKey } from "./localized";
 import { inRange } from "./packages";
+import { PACKAGE_TYPES_INCLUDE, coversPackageTypes, tsconfigInclude } from "./packages-types";
 import { filePathToPattern, isSlotFolder, routeGroups, SLOT_FOLDER } from "./router";
 
 // info: bad news worth printing that is not a broken environment; never counts
@@ -988,6 +989,30 @@ export async function checkPackages(d: DoctorEnv): Promise<Check | null> {
   return { name: "packages", ok: true, detail: `${said} ${g.dot} \`borgo build\` prints what each one adds` };
 }
 
+// (packages) the types packages write are in .borgo/packages/, which no
+// "**/*" of a tsconfig reaches: an app that has some and does not name the
+// folder checks its pages without them, and says nothing
+export function checkPackageTypes(d: DoctorEnv): Check | null {
+  if (!d.exists(".borgo/packages")) return null;
+  const written = d
+    .listTree(".borgo/packages")
+    .map((p) => p.replaceAll("\\", "/"))
+    .filter((p) => p.endsWith(".d.ts"))
+    .sort();
+  if (!written.length) return null;
+  const text = d.readFile("tsconfig.json");
+  if (text === null) return null;
+  const include = tsconfigInclude(text);
+  if (include && coversPackageTypes(include)) return { name: "package types", ok: true, detail: `tsconfig.json includes the ${written.length} file${written.length === 1 ? "" : "s"} of types the packages write` };
+  return {
+    name: "package types",
+    ok: false,
+    detail: `the packages write ${written.map((p) => `.borgo/packages/${p}`).slice(0, 3).join(", ")}${written.length > 3 ? ` and ${written.length - 3} more` : ""}, and tsconfig.json does not include them: the types are not read`,
+    fix: `run \`bunx borgo upgrade --write\`, or add "${PACKAGE_TYPES_INCLUDE}" to the include of tsconfig.json`,
+    code: "BORGO_E6025",
+  };
+}
+
 export async function runChecks(env: DoctorEnv): Promise<Check[]> {
   // four checks ask bun its version, each a process: one answer serves them
   const answers = new Map<string, { code: number; out: string }>();
@@ -1028,6 +1053,7 @@ export async function runChecks(env: DoctorEnv): Promise<Check[]> {
     coded("BORGO_E6022", checkSlots(d)),
     coded("BORGO_E6023", checkGuardExports(d)),
     coded("BORGO_E6024", await checkPackages(d)),
+    coded("BORGO_E6025", checkPackageTypes(d)),
     coded("BORGO_E6019", checkWritable(d)),
     coded("BORGO_E6020", checkPlaywright(d)),
   ];

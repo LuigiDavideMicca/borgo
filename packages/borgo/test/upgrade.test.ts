@@ -297,6 +297,41 @@ describe("2.0/tailwind-package", () => {
   });
 });
 
+describe("2.0/package-types", () => {
+  const TSCONFIG = `{\n  "include": ["**/*", ".borgo/api-types.d.ts"]\n}\n`;
+  const app = (files: Record<string, string>) => {
+    const root = mkdtempSync(join(tmpdir(), "borgo-upgrade-types-"));
+    for (const [file, text] of Object.entries({ "package.json": JSON.stringify({ name: "a", dependencies: { "borgo-framework": "^1.7.0" } }), ...files })) writeFileSync(join(root, file), text);
+    return root;
+  };
+  const lines = async (root: string, write = false) =>
+    ((await upgrade(root, { to: "2.0.0", write })).steps.find((one) => one.id === "2.0/package-types")?.findings ?? []).map((f) => `${f.kind} ${f.file}:${f.line}`);
+
+  test("an app with packages.ts gets the include, once", async () => {
+    const root = app({ "tsconfig.json": TSCONFIG, "packages.ts": PACKAGES_TS });
+    try {
+      expect(await lines(root)).toEqual(["rewrite tsconfig.json:2"]);
+      await upgrade(root, { to: "2.0.0", write: true });
+      expect(readFileSync(join(root, "tsconfig.json"), "utf8")).toBe(`{\n  "include": ["**/*", ".borgo/api-types.d.ts", ".borgo/packages/**/*.d.ts"]\n}\n`);
+      expect(await lines(root)).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("an app without packages.ts is left alone, and an include it cannot add to is a person's", async () => {
+    const none = app({ "tsconfig.json": TSCONFIG });
+    const extended = app({ "tsconfig.json": `{ "extends": "./base.json" }\n`, "packages.ts": PACKAGES_TS });
+    try {
+      expect(await lines(none)).toEqual([]);
+      expect(await lines(extended)).toEqual(["manual tsconfig.json:1"]);
+    } finally {
+      rmSync(none, { recursive: true, force: true });
+      rmSync(extended, { recursive: true, force: true });
+    }
+  });
+});
+
 describe.skipIf(!hasGo)("an app in the shape of 1.7", () => {
   test("the plan names every edit by file and line and writes nothing", async () => {
     const root = mechanical("plan");

@@ -137,6 +137,8 @@ New in 2.0, and provisional: [packages](packages.md) - a `packages.ts` at the ap
 - **Tailwind compiles through `@tailwindcss/postcss` alone.** 1.x fell back to running `@tailwindcss/cli` when the PostCSS plugin was not installed; 2.0 does not. An app with only the CLI installs the plugin - `bun add -d @tailwindcss/postcss postcss` - which the same step names, and the build's refusal names too.
 - **A `packages.ts` at the app root is read.** An app that had a file of that name for a purpose of its own renames it: the build stops on a default export that `definePackages` did not make ([BORGO_E8001](errors.md#borgo_e8001)), and the step `2.0/tailwind-package` lists the file.
 
+- **The types a package writes need a line of `tsconfig.json`.** They are under `.borgo/packages/`, which `"**/*"` does not reach: `".borgo/packages/**/*.d.ts"` in `include`. New apps have it; `bunx borgo upgrade --write` adds it to an app with a `packages.ts` (step `2.0/package-types`), and `borgo doctor` fails while packages write types the config does not include ([BORGO_E6025](errors.md#borgo_e6025)).
+
 What to check after adding a package: the block `borgo build` prints for it, and `borgo doctor`, which fails on a package built for another borgo.
 
 Also new, for an app that mounts a package in Go: `migrate.Migrator.Sources`, and the `package` field of a route in `.borgo/api-routes.json`. `borgo mcp` has a seventh tool, `packages`.

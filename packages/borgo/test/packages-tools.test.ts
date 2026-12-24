@@ -3,7 +3,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { checkPackages, type DoctorEnv } from "../src/doctor";
+import { checkPackageTypes, checkPackages, type DoctorEnv } from "../src/doctor";
+import { appName, createdConventionLines, terminalSafe } from "../src/packages-conventions";
+import { PACKAGE_TYPES_INCLUDE, coversPackageTypes, tsconfigInclude, withPackageTypes } from "../src/packages-types";
 import { definePackage } from "../src/packages";
 import { buildContent } from "../src/content-run";
 import { packageCollections, readPackageContentFolders, withPackageCollections } from "../src/packages-content";
@@ -170,5 +172,102 @@ describe("borgo <package> <command>", () => {
       { name: "stats", ts: ["where"], go: ["prune"] },
       { name: "mail", ts: [], go: [] },
     ]);
+  });
+});
+
+describe("the types packages write, and tsconfig.json", () => {
+  const TEMPLATE = `{\n  "compilerOptions": { "strict": true },\n  // the generated types, named: "**/*" skips a folder that starts with a dot\n  "include": ["**/*", ".borgo/api-types.d.ts"],\n  "exclude": ["node_modules"]\n}\n`;
+  const LINES = `{\r\n  "include": [\r\n    "**/*", // every file\r\n    ".borgo/api-types.d.ts"\r\n  ]\r\n}\r\n`;
+
+  test("the include is read past comments and trailing commas", () => {
+    expect(tsconfigInclude(TEMPLATE)).toEqual(["**/*", ".borgo/api-types.d.ts"]);
+    expect(tsconfigInclude(`{ "include": ["a", /* b */ "https://x//y",], }`)).toEqual(["a", "https://x//y"]);
+    expect(tsconfigInclude(`{ "compilerOptions": {} }`)).toBeNull();
+  });
+
+  test("a pattern that reaches the folder covers it, and the app's own files do not", () => {
+    expect(coversPackageTypes(["**/*", ".borgo/api-types.d.ts"])).toBe(false);
+    for (const one of [PACKAGE_TYPES_INCLUDE, ".borgo", "./.borgo/packages/", ".borgo/**/*", ".borgo/packages/**/*"]) expect(coversPackageTypes(["**/*", one])).toBe(true);
+  });
+
+  test("the pattern is added at the end of the list, in the file's own hand", () => {
+    expect(withPackageTypes(TEMPLATE)).toBe(TEMPLATE.replace('".borgo/api-types.d.ts"]', '".borgo/api-types.d.ts", ".borgo/packages/**/*.d.ts"]'));
+    expect(withPackageTypes(LINES)).toBe(LINES.replace('".borgo/api-types.d.ts"\r\n', '".borgo/api-types.d.ts",\r\n    ".borgo/packages/**/*.d.ts"\r\n'));
+    expect(tsconfigInclude(withPackageTypes(LINES)!)).toEqual(["**/*", ".borgo/api-types.d.ts", PACKAGE_TYPES_INCLUDE]);
+    expect(withPackageTypes(`{ "include": [] }`)).toBe(`{ "include": [".borgo/packages/**/*.d.ts"] }`);
+    expect(withPackageTypes(`{ // "include": ["x"]\n "extends": "./base.json" }`)).toBeNull();
+  });
+
+  test("doctor fails when packages write types the tsconfig does not include, with the fix", () => {
+    const env = (tsconfig: string | null, files: string[]) =>
+      ({ exists: (path: string) => path === ".borgo/packages", listTree: () => files, readFile: (path: string) => (path === "tsconfig.json" ? tsconfig : null) }) as unknown as DoctorEnv;
+    expect(checkPackageTypes(env(TEMPLATE, []))).toBeNull();
+    expect(checkPackageTypes(env(null, ["cms/cms.d.ts"]))).toBeNull();
+    const failing = checkPackageTypes(env(TEMPLATE, ["cms\\cms.d.ts"]))!;
+    expect(failing).toMatchObject({ ok: false, code: "BORGO_E6025" });
+    expect(failing.detail).toContain(".borgo/packages/cms/cms.d.ts");
+    expect(failing.fix).toContain("borgo upgrade --write");
+    expect(checkPackageTypes(env(withPackageTypes(TEMPLATE), ["cms/cms.d.ts"]))).toMatchObject({ ok: true });
+  });
+});
+
+describe("an app with no sitemap.ts, feeds.ts or llms.ts", () => {
+  const pkg = definePackage({
+    name: "cms",
+    borgo: "*",
+    sitemap: () => [{ path: "/cms/hello" }],
+    feeds: () => [{ feed: "/feed.xml", title: "Hello", path: "/cms/hello", date: "2026-01-02" }],
+    llms: () => [{ title: "Hello", path: "/cms/hello" }],
+  });
+  const list = definePackages([pkg]);
+
+  test("the packages' entries make the file, of their entries alone, where an origin is known", async () => {
+    const made = packagesRuntime(list, { dev: false, origin: "https://a.example" });
+    const sitemap = made.sitemap(undefined)!;
+    expect(sitemap.routes).toBe(false);
+    expect(await sitemap.entries!({} as never)).toEqual([{ path: "/cms/hello" }]);
+    const feeds = made.feeds(undefined)!;
+    expect(feeds.feeds.map((feed) => feed.path)).toEqual(["/feeds/cms.xml"]);
+    expect(await feeds.feeds[0]!.items({} as never)).toEqual([{ title: "Hello", url: "/cms/hello", date: "2026-01-02" }]);
+    const llms = made.llms(undefined)!;
+    expect(typeof llms.title).toBe("string");
+    expect(await (llms.sections as (ctx: never) => Promise<unknown>)({} as never)).toEqual([{ title: "cms", links: [{ title: "Hello", url: "/cms/hello" }] }]);
+    expect(made.notes).toEqual([]);
+  });
+
+  test("without an origin nothing is made, and the boot is told what to set", () => {
+    const made = packagesRuntime(list, { dev: false, origin: null });
+    expect(made.sitemap(undefined)).toBeUndefined();
+    expect(made.feeds(undefined)).toBeUndefined();
+    expect(made.llms(undefined)).toBeUndefined();
+    expect(made.notes).toHaveLength(3);
+    expect(made.notes[0]).toContain("cms adds to sitemap.ts, which the app does not have");
+    expect(made.notes[0]).toContain("BORGO_ORIGIN");
+  });
+
+  test("the app's own file is added to, as before", async () => {
+    const made = packagesRuntime(list, { dev: false, origin: null });
+    const own = made.sitemap({ entries: () => [{ path: "/mine" }] })!;
+    expect(await own.entries!({} as never)).toEqual([{ path: "/mine" }, { path: "/cms/hello" }]);
+    expect(made.notes).toEqual([]);
+  });
+
+  test("the build says which files the packages make", () => {
+    const dir = tmp();
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "@acme/shop" }));
+    writeFileSync(join(dir, "llms.ts"), "");
+    const lines = createdConventionLines([{ name: "cms", sitemap: true, feeds: true, llms: true }, { name: "stats", sitemap: true }], dir).join("\n");
+    expect(lines).toContain("/sitemap.xml is made by packages cms, stats");
+    expect(lines).toContain("/feeds/cms.xml is made by package cms");
+    expect(lines).not.toContain("llms.txt");
+    expect(createdConventionLines([{ name: "cms" }], dir)).toEqual([]);
+    expect(appName(dir)).toBe("shop");
+  });
+});
+
+describe("a string of a package on a terminal", () => {
+  test("carries no escape sequence, control character, line break or hidden character", () => {
+    expect(terminalSafe("cms\u001b[2J\u001b[31mred\u001b]0;title\u0007 ok\r\nnext\u202egnp.exe\u200b")).toBe("cmsred ok  nextgnp.exe");
+    expect(terminalSafe("x".repeat(300)).length).toBe(200);
   });
 });
