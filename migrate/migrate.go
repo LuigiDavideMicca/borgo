@@ -89,6 +89,9 @@ type Migrator struct {
 	Lock int64
 	// told what is applied and what is waited for; nothing when nil
 	Logf func(format string, args ...any)
+	// the migrations of the packages the app mounts, applied after the
+	// app's own and recorded as <name>/<file>: borgo.PackageMigrations()
+	Sources []Source
 }
 
 // New is a Migrator of the files at the root of fsys, for db.
@@ -176,8 +179,6 @@ func checkDialect(d Dialect) error {
 	}
 	return nil
 }
-
-func (m *Migrator) files() ([]file, error) { return readFiles(m.FS, m.Dialect) }
 
 // readFiles reads fsys: every migration, in order, read and checked, before
 // anything is sent to the database
@@ -327,10 +328,10 @@ func (m *Migrator) Status(ctx context.Context) ([]Migration, error) {
 			return nil, err
 		}
 	}
-	return status(files, applied), nil
+	return status(files, applied, m.mounted), nil
 }
 
-func status(files []file, applied map[string]record) []Migration {
+func status(files []file, applied map[string]record, mounted func(string) bool) []Migration {
 	var out []Migration
 	have := map[string]bool{}
 	for _, f := range files {
@@ -357,7 +358,11 @@ func status(files []file, applied map[string]record) []Migration {
 	}
 	sort.Strings(missing)
 	for _, name := range missing {
-		out = append(out, Migration{Name: name, State: Missing, AppliedAt: applied[name].at})
+		state := Missing
+		if !mounted(name) {
+			state = Removed
+		}
+		out = append(out, Migration{Name: name, State: state, AppliedAt: applied[name].at})
 	}
 	return out
 }
@@ -398,7 +403,7 @@ func (m *Migrator) up(ctx context.Context, dry bool) ([]string, error) {
 				return nil, err
 			}
 		}
-		if err := refuse(files, applied); err != nil {
+		if err := refuse(files, applied, m.mounted); err != nil {
 			return nil, err
 		}
 		var pending []string
@@ -424,7 +429,7 @@ func (m *Migrator) up(ctx context.Context, dry bool) ([]string, error) {
 
 // refuse is every refusal that needs the table: what changed and what is
 // missing
-func refuse(files []file, applied map[string]record) error {
+func refuse(files []file, applied map[string]record, mounted func(string) bool) error {
 	have := map[string]bool{}
 	for _, f := range files {
 		have[f.name] = true
@@ -444,7 +449,9 @@ func refuse(files []file, applied map[string]record) error {
 	}
 	var ahead []string
 	for name := range applied {
-		if !have[name] {
+		// what a package no longer mounted left is no newer build's: its
+		// records and its tables stay
+		if !have[name] && mounted(name) {
 			ahead = append(ahead, name)
 		}
 	}
@@ -512,7 +519,7 @@ func (m *Migrator) upPostgres(ctx context.Context, conn *sql.Conn, files []file)
 	if err != nil {
 		return nil, err
 	}
-	if err := refuse(files, applied); err != nil {
+	if err := refuse(files, applied, m.mounted); err != nil {
 		return nil, err
 	}
 	var done []string
@@ -655,7 +662,7 @@ func (m *Migrator) upSQLite(ctx context.Context, conn *sql.Conn, files []file) (
 		if err != nil {
 			return err
 		}
-		return refuse(files, applied)
+		return refuse(files, applied, m.mounted)
 	})
 	if err != nil {
 		return nil, err

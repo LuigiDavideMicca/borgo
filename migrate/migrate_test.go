@@ -212,9 +212,12 @@ func readOne(d Dialect, body string) (file, error) {
 	return read(d, "0001_a.sql", 1, []byte(body))
 }
 
+// every recorded name is of this build's sources
+func all(string) bool { return true }
+
 func TestStatusTellsWhereEachMigrationStands(t *testing.T) {
 	fs := []file{{name: "0001_a.sql", sum: "x"}, {name: "0002_b.sql", sum: "y"}, {name: "0003_c.sql", sum: "z"}, {name: "0004_d.sql", sum: "w"}}
-	got := status(fs, map[string]record{"0001_a.sql": {sum: "x"}, "0002_b.sql": {sum: "changed"}, "0003_c.sql": {}, "0000_gone.sql": {sum: "v"}})
+	got := status(fs, map[string]record{"0001_a.sql": {sum: "x"}, "0002_b.sql": {sum: "changed"}, "0003_c.sql": {}, "0000_gone.sql": {sum: "v"}}, all)
 	var states []string
 	for _, l := range got {
 		states = append(states, l.Name+" "+string(l.State))
@@ -223,13 +226,13 @@ func TestStatusTellsWhereEachMigrationStands(t *testing.T) {
 	if !reflect.DeepEqual(states, want) {
 		t.Errorf("%q", states)
 	}
-	if err := refuse(fs, map[string]record{"0002_b.sql": {sum: "changed"}}); !errors.Is(err, ErrChanged) {
+	if err := refuse(fs, map[string]record{"0002_b.sql": {sum: "changed"}}, all); !errors.Is(err, ErrChanged) {
 		t.Error(err)
 	}
-	if err := refuse(fs, map[string]record{"0005_e.sql": {sum: "v"}}); !errors.Is(err, ErrAhead) || !strings.Contains(err.Error(), "0005_e.sql") {
+	if err := refuse(fs, map[string]record{"0005_e.sql": {sum: "v"}}, all); !errors.Is(err, ErrAhead) || !strings.Contains(err.Error(), "0005_e.sql") {
 		t.Error(err)
 	}
-	if err := refuse(fs, map[string]record{"0003_c.sql": {}}); err != nil {
+	if err := refuse(fs, map[string]record{"0003_c.sql": {}}, all); err != nil {
 		t.Errorf("a record with no checksum is taken, not refused: %v", err)
 	}
 }
