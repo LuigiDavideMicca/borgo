@@ -299,6 +299,9 @@ func (h *SSEHub) serveKept(stream *SSEStream, r *http.Request) {
 
 	ping := time.NewTicker(25 * time.Second)
 	defer ping.Stop()
+	// a stream that stays open is given another word before its own ends
+	renew := time.NewTicker(resumeRenewAfter)
+	defer renew.Stop()
 	var burst [2 * sseQueued][]byte
 	for {
 		for {
@@ -351,6 +354,15 @@ func (h *SSEHub) serveKept(stream *SSEStream, r *http.Request) {
 			return
 		case <-ping.C:
 			if stream.Ping() != nil {
+				return
+			}
+		case <-renew.C:
+			// an id and no event: nothing fires in the page, and the browser
+			// holds it as the last id it read. Everything up to cursor has
+			// been written, so that is where the stream stands (L6 of the
+			// security review)
+			word = hubWord(key, epoch, gen, cursor, time.Now(), who)
+			if stream.write(append(hubID(epoch, cursor, word), '\n')) != nil {
 				return
 			}
 		case <-wake:

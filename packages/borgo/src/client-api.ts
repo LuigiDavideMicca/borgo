@@ -189,9 +189,12 @@ export function subscribe(
         if (msg.relay !== 1) return;
         const word = readJoined(msg.data);
         if (!awaiting) {
-          // a word after the first: the topic had no history when this
-          // socket joined, and its first event has just made one
-          if (!position && !word.recovered) position = word.position;
+          // a word after the first. The topic had no history when this
+          // socket joined, and its first event has just made one; or the
+          // token held is half spent, and this is another for the same place
+          if (word.recovered || !word.position) return;
+          if (!position) position = word.position;
+          else if (word.position.epoch === position.epoch && word.position.seq === position.seq) position.token = word.position.token;
           return;
         }
         awaiting = false;

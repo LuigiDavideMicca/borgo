@@ -223,9 +223,12 @@ function dial(seats: Map<string, Seat>) {
           if (one.relay !== 1) continue;
           const word = readJoined(one.data);
           if (seat.awaiting) said(seat, word);
-          // a word after the first: the topic had no history when this
-          // socket joined, and its first event has just made one
-          else if (!seat.at && !word.recovered) seat.at = word.position;
+          // a word after the first. The topic had no history when this
+          // socket joined, and its first event has just made one; or the
+          // token held is half spent, and this is another for the same place
+          else if (word.recovered || !word.position) continue;
+          else if (!seat.at) seat.at = word.position;
+          else if (word.position.epoch === seat.at.epoch && word.position.seq === seat.at.seq) seat.at.token = word.position.token;
           continue;
         }
         // a server that says no word: a release before this one

@@ -318,6 +318,9 @@ type keeper struct {
 	revocations []revocation
 	mostRevoked int
 	// the moment of the latest token and of the latest mark, in milliseconds:
+	// the sockets that asked to resume, the first to be given a fresh token
+	// first
+	renewals list.List
 	// a token is always of after every mark there is, and a mark of after
 	// every token, whatever the clock does between two of them
 	issued, marked int64
@@ -687,6 +690,55 @@ func Forget(topics ...string) error {
 	return nil
 }
 
+// how long a socket or a stream holds a token before it is given another:
+// half of what one lives, so that one that stays open never holds a word
+// that has ended (L6 of the security review)
+var resumeRenewAfter = resumeTokenLife / 2
+
+// how many sockets are given a fresh token in one look at the histories: the
+// sockets of a deploy all come due together, and each topic of each is an
+// HMAC under the relay's lock
+const renewAtOnce = 256
+
+type renewal struct {
+	c *wsConn
+	// in milliseconds
+	due int64
+}
+
+// renewLater puts a socket that asked to resume in line for a fresh token;
+// called with mu held, when it joins
+func (h *wsRelay) renewLater(c *wsConn) *list.Element {
+	return h.keeper.renewals.PushBack(renewal{c, time.Now().Add(resumeRenewAfter).UnixMilli()})
+}
+
+// renew says the relay's word again to the sockets whose token is half
+// spent, for each topic they asked to resume that has a history: where the
+// topic stands now, which is where such a socket has read to when the word
+// reaches it, and a token given now. Called with mu held
+func (h *wsRelay) renew(now time.Time) {
+	k := &h.keeper
+	for n := 0; n < renewAtOnce; n++ {
+		front := k.renewals.Front()
+		if front == nil || front.Value.(renewal).due > now.UnixMilli() {
+			return
+		}
+		c := k.renewals.Remove(front).(renewal).c
+		m, joined := h.members[c]
+		if !joined {
+			continue
+		}
+		issued := h.issueNow()
+		for _, topic := range m.asks {
+			if t := k.kept[topic]; t != nil && slices.Contains(m.topics, topic) {
+				c.send(joinedFrame(topic, t, resumeToken(resumeKey(), "ws", topic, t.epoch, t.gen, t.seq, issued, m.who), false))
+			}
+		}
+		m.renew = h.renewLater(c)
+		h.members[c] = m
+	}
+}
+
 // how often the histories are looked over for what has aged out
 var keepSweepEvery = 5 * time.Second
 
@@ -711,6 +763,7 @@ func (h *wsRelay) sweep() {
 			h.dropHistory(t)
 		}
 	}
+	h.renew(time.Now())
 	h.sweepSoon()
 }
 

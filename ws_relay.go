@@ -8,6 +8,7 @@ package borgo
 
 import (
 	"bytes"
+	"container/list"
 	"context"
 	"encoding/json"
 	"errors"
@@ -95,6 +96,8 @@ type wsMember struct {
 	who string
 	// the topics it asked to resume
 	asks []string
+	// its place in line for a fresh token, when it asked for any
+	renew *list.Element
 }
 
 func newWSRelay(opts wsRelayOptions) *wsRelay {
@@ -447,7 +450,11 @@ func (h *wsRelay) joinIfJudged(c *wsConn, r *http.Request, topics []string, judg
 			asks = append(asks, topics[i])
 		}
 	}
-	h.members[c] = wsMember{session: session, topics: topics, who: who, asks: asks}
+	m := wsMember{session: session, topics: topics, who: who, asks: asks}
+	if len(asks) > 0 {
+		m.renew = h.renewLater(c)
+	}
+	h.members[c] = m
 	for _, topic := range topics {
 		subs := h.topics[topic]
 		if subs == nil {
@@ -529,6 +536,9 @@ func (h *wsRelay) leave(c *wsConn) {
 		return
 	}
 	delete(h.members, c)
+	if m.renew != nil {
+		h.keeper.renewals.Remove(m.renew)
+	}
 	for _, topic := range m.topics {
 		h.letGo(c, topic)
 	}

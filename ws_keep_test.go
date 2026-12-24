@@ -2015,3 +2015,51 @@ func TestThePlacesOfARingAreCountedAndLetGo(t *testing.T) {
 		t.Fatalf("after the cut: seq %d, %d events", seq, n)
 	}
 }
+
+// L6 of the security review: a token is given at a handshake and ends a day
+// later, so a socket that stayed open longer held a word that had ended, and
+// its first drop did not recover. A socket that asked to resume is given a
+// fresh token before its own is spent - the same word, said again, at the
+// position the socket has just read to
+func TestAnOpenSocketIsGivenAFreshTokenBeforeItsOwnEnds(t *testing.T) {
+	keepOnly(t, "room:*")
+	prevRenew, prevSweep := resumeRenewAfter, keepSweepEvery
+	resumeRenewAfter, keepSweepEvery = 150*time.Millisecond, 20*time.Millisecond
+	t.Cleanup(func() { resumeRenewAfter, keepSweepEvery = prevRenew, prevSweep })
+	relay, base := startRelay(t, nil)
+	pushN(t, relay, "room:1", 2)
+	p := joinRelay(t, base, "topics=room:1,room:quiet,plain&resume=0,0,0")
+	first := p.joined("room:1")
+	p.joined("room:quiet")
+	p.joined("plain")
+	plain := joinRelay(t, base, "topics=room:1")
+	pushN(t, relay, "room:1", 1)
+	if got := seqs(t, "room:1", []string{p.nextEvent(time.Second)}); fmt.Sprint(got) != "[3]" {
+		t.Fatalf("got %v", got)
+	}
+	again := p.joined("room:1")
+	if again.Recovered || again.Epoch != first.Epoch || again.Seq != 3 || again.Resume == first.Resume || again.Resume == "" {
+		t.Fatalf("the word said again: %+v, after %+v", again, first)
+	}
+	// only of a topic that has a history, and only to a socket that asked
+	if got := plain.frames(quiet); len(got) != 1 {
+		t.Fatalf("a socket that did not ask to resume was sent %v", got)
+	}
+	p.conn.Close()
+	plain.conn.Close()
+	pushN(t, relay, "room:1", 2)
+	back := joinRelay(t, base, "topics=room:1&resume="+at(3, again))
+	if word := back.joined("room:1"); !word.Recovered {
+		t.Fatalf("the fresh token was refused: %+v", word)
+	}
+	if got := seqs(t, "room:1", back.frames(quiet/3)); fmt.Sprint(got) != "[4 5]" {
+		t.Fatalf("got %v", got)
+	}
+	back.conn.Close()
+	// nothing is kept of a socket that left
+	waitFor(t, func() bool {
+		relay.mu.Lock()
+		defer relay.mu.Unlock()
+		return relay.keeper.renewals.Len() == 0
+	}, "the sockets that left to be forgotten")
+}

@@ -266,6 +266,26 @@ describe("subscribe with resume: true, on a socket of its own", () => {
     expect(sockets[2].resume).toBe("0");
   });
 
+  test("the word said again on an open socket is a fresh token for the position held, and nothing else", () => {
+    // L6 of the security review: a token ends a day after it was given, and
+    // the relay says its word again before that to a socket that stays open
+    const room = join("room");
+    sockets[0].open();
+    sockets[0].joined("room", word(5));
+    sockets[0].event("room", 6, "a");
+    const fresh = word(6, false, "EPOCHepochEPOCH1", "1.EPOCHepochEPOCH1.0.6.1798277674000.ZnJlc2hmcmVzaGZyZXNoZg");
+    sockets[0].joined("room", fresh);
+    // not a join: nothing is said to the page
+    expect(room.heard).toEqual(["open:not", 'message:"a"']);
+    // a word of another position, or of another history, is not this socket's
+    sockets[0].joined("room", word(9, false, "EPOCHepochEPOCH1", "1.x.9"));
+    sockets[0].joined("room", word(6, false, "OTHERotherOTHER1", "1.y.6"));
+    sockets[0].joined("room", { ...word(6, true), resume: "1.z.6" });
+    sockets[0].drop();
+    runTimers();
+    expect(sockets[1].resume).toBe(`6.${fresh.resume}`);
+  });
+
   test("a server that says no word opens the subscription at its first event, not recovered", () => {
     const room = join("room");
     sockets[0].open();
@@ -468,6 +488,22 @@ describe("subscribe with resume: true, on the shared socket", () => {
     sockets[0].drop();
     runTimers();
     expect(sockets[1].resume).toBe(`1.${word(0).resume},5.${word(5).resume}`);
+  });
+
+  test("the word said again on an open socket is a fresh token for the position held", async () => {
+    const room = join("room", { shared: true, resume: true });
+    await settled();
+    sockets[0].open();
+    sockets[0].joined("room", word(5));
+    sockets[0].event("room", 6, "a");
+    const fresh = word(6, false, "EPOCHepochEPOCH1", "1.EPOCHepochEPOCH1.0.6.1798277674000.ZnJlc2hmcmVzaGZyZXNoZg");
+    sockets[0].joined("room", fresh);
+    sockets[0].joined("room", word(9, false, "EPOCHepochEPOCH1", "1.x.9"));
+    sockets[0].joined("room", { ...word(6, true), resume: "1.z.6" });
+    expect(room.heard).toEqual(["open:not", 'message:"a"']);
+    sockets[0].drop();
+    runTimers();
+    expect(sockets[1].resume).toBe(`6.${fresh.resume}`);
   });
 
   test("the positions count in the room an address has", async () => {

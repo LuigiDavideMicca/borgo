@@ -586,3 +586,26 @@ func TestForgetEndsTheStreamsThatAreOpen(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 }
+
+// L6, for a hub: the word in a stream's ids is made once and ends a day
+// later. A stream that stays open is given another before that - an id with
+// no event, which a browser keeps as its last
+func TestAnOpenStreamIsGivenAFreshWordBeforeItsOwnEnds(t *testing.T) {
+	prev := resumeRenewAfter
+	resumeRenewAfter = 120 * time.Millisecond
+	t.Cleanup(func() { resumeRenewAfter = prev })
+	hub := keptHub(KeepOptions{Events: 16, For: time.Minute})
+	r := openHub(t, hub, "", nil)
+	hub.Publish("tick", 1)
+	got := r.blocks(3)
+	first, fresh := got[1], got[2]
+	if fresh.event != "" || fresh.data != "" || idSeq(t, fresh.id) != 1 || fresh.id == first.id {
+		t.Fatalf("after the event %+v the stream said %+v", first, fresh)
+	}
+	r.close()
+	hub.Publish("tick", 2)
+	back := openHub(t, hub, fresh.id, nil)
+	if got := back.settled(); resets(got) != 0 || fmt.Sprint(eventSeqs(t, got)) != "[2]" {
+		t.Fatalf("back with the fresh word: %+v", got)
+	}
+}
