@@ -8,8 +8,11 @@ import type { Feeds } from "./feeds";
 import type { Llms, LlmsSection } from "./llms";
 import { headTagHtml, isPackages, packagesCsp, resolveHead, unacceptedCsp, cspLiteral, type PackageHeadTag, type PackageListContext, type PackageRecord } from "./packages";
 import type { Sitemap, SitemapEntry } from "./sitemap";
+import { appName, createdFeeds, createdLlms, createdSitemap, packageFeedPath } from "./packages-conventions";
 
 export type PackagesRuntime = {
+  // what the boot says: a convention the packages would make and cannot, for want of an origin
+  notes: string[];
   names: string[];
   // every package's tags, in list order, as the shell's head carries them
   headHtml: string;
@@ -22,6 +25,7 @@ export type PackagesRuntime = {
 };
 
 const NONE: PackagesRuntime = {
+  notes: [],
   names: [],
   headHtml: "",
   head: [],
@@ -54,7 +58,7 @@ const ownPath = (pkg: PackageRecord, field: string, path: unknown): string => {
   return path;
 };
 
-export function packagesRuntime(value: unknown, { dev, origin = null }: { dev: boolean; origin?: string | null }): PackagesRuntime {
+export function packagesRuntime(value: unknown, { dev, origin = null, canCreate = Boolean(origin) }: { dev: boolean; origin?: string | null; canCreate?: boolean }): PackagesRuntime {
   if (value === undefined || value === null) return NONE;
   if (!isPackages(value)) {
     throw new Error(`packages.ts must export default definePackages([...]) from "borgo-framework" [BORGO_E8001]`);
@@ -73,7 +77,17 @@ export function packagesRuntime(value: unknown, { dev, origin = null }: { dev: b
   const withSitemap = list.filter((pkg) => pkg.sitemap);
   const withFeeds = list.filter((pkg) => pkg.feeds);
   const withLlms = list.filter((pkg) => pkg.llms);
+  // a file of a convention the app has not written is made of the packages'
+  // entries when the app has an origin to write its addresses under; without
+  // one nothing is served, and the boot says what to set
+  const notes: string[] = [];
+  const made = <T>(file: "sitemap" | "feeds" | "llms", from: readonly PackageRecord[], make: () => T): T | null => {
+    if (canCreate) return make();
+    notes.push(`${from.map((pkg) => pkg.name).join(", ")} ${from.length === 1 ? "adds" : "add"} to ${file}.ts, which the app does not have, and no origin is known to write addresses under: nothing is served for it until BORGO_ORIGIN is set where the app runs, or the app writes ${file}.ts`);
+    return null;
+  };
   return {
+    notes,
     names: list.map((pkg) => pkg.name),
     head,
     headHtml:
@@ -82,8 +96,11 @@ export function packagesRuntime(value: unknown, { dev, origin = null }: { dev: b
       (dev && list.some((pkg) => pkg.dev?.panels?.length) ? '<script type="module" src="/assets/borgo-panels.js" data-borgo-dev></script>' : ""),
     csp: packagesCsp(list),
     envMetas: list.map((pkg) => settingsMeta(pkg)).filter((meta): meta is EnvMeta => meta !== null),
-    sitemap(own) {
-      if (!own || !withSitemap.length) return own;
+    sitemap(given) {
+      if (!withSitemap.length) return given;
+      // an app with no sitemap.ts: the packages' entries make one (packages-conventions.ts)
+      const own = given ?? made("sitemap", withSitemap, createdSitemap);
+      if (!own) return given;
       return {
         ...own,
         entries: async (context) => {
@@ -98,8 +115,26 @@ export function packagesRuntime(value: unknown, { dev, origin = null }: { dev: b
         },
       };
     },
-    feeds(own) {
-      if (!own || !withFeeds.length) return own;
+    feeds(given) {
+      if (!withFeeds.length) return given;
+      if (!given) {
+        // an app with no feeds.ts: each package's items are a feed of its own
+        if (!made("feeds", withFeeds, createdFeeds)) return given;
+        return {
+          feeds: withFeeds.map((pkg) => ({
+            path: packageFeedPath(pkg.name),
+            title: `${appName()}: ${pkg.name}`,
+            items: async () =>
+              (await listed<{ title: string; path: string; date: string | Date; summary?: string }>(pkg, "feeds", ctx)).map((item) => ({
+                title: String(item?.title),
+                url: ownPath(pkg, "feeds", item?.path),
+                date: item.date,
+                ...(typeof item.summary === "string" ? { summary: item.summary } : {}),
+              })),
+          })),
+        };
+      }
+      const own = given;
       return {
         ...own,
         feeds: own.feeds.map((feed) => ({
@@ -118,8 +153,10 @@ export function packagesRuntime(value: unknown, { dev, origin = null }: { dev: b
         })),
       };
     },
-    llms(own) {
-      if (!own || !withLlms.length) return own;
+    llms(given) {
+      if (!withLlms.length) return given;
+      const own = given ?? made("llms", withLlms, createdLlms);
+      if (!own) return given;
       return {
         ...own,
         sections: async (context) => {

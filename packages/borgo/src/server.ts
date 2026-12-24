@@ -467,7 +467,9 @@ export async function serve({
   // packages.ts, read once: the tags its packages add to the head, their
   // additions to the policy, their settings - a missing one refuses the boot
   // as a variable of env.ts does - and what they add to the site's files
-  const packaged = packagesRuntime(packagesList, { dev, origin: sites ? null : runtimeOrigin() });
+  // (a file of sitemap.ts, feeds.ts or llms.ts the app has not written is made
+  // of the packages' entries where an origin is known to write them under)
+  const packaged = packagesRuntime(packagesList, { dev, origin: sites ? null : runtimeOrigin(), canCreate: Boolean(sites || runtimeOrigin() || i18n?.origin) });
   const settingsRefusal = envRefusal(packaged.envMetas);
   if (settingsRefusal) throw new Error(`borgo: ${settingsRefusal}`);
   if (Object.keys(packaged.csp).length) {
@@ -476,6 +478,7 @@ export async function serve({
   const sitemap = packaged.sitemap(appSitemap);
   const feeds = packaged.feeds(appFeeds);
   const llms = packaged.llms(appLlms);
+  for (const note of packaged.notes) console.error(`  ${c.yellow("!")} ${note}`);
   registerImageRuntime(imagesRuntime ?? null);
   // BORGO_ORIGIN: the origin of last resort for the sitemap, the feeds, the
   // cards, the alternates and llms.txt, for an app whose address is known only
