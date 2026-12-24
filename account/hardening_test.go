@@ -1,8 +1,11 @@
 package account
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -13,6 +16,7 @@ import (
 	"time"
 
 	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/mail"
 )
 
 // a customer line is a whole /64: a client that sends each request from
@@ -374,5 +378,51 @@ func TestAResetDoesNotSignInPastASecondFactor(t *testing.T) {
 		if who, ok := borgo.GetSession[me](r); ok != tc.signedIn {
 			t.Fatalf("%s: signed in %v as %+v", name, ok, who)
 		}
+	}
+}
+
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// what fails after the answer is logged, and a mail server's refusal names
+// the mailbox: the log is not a list of who asked for a reset
+func TestTheLogDoesNotNameWhoAsked(t *testing.T) {
+	var log lockedBuffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	defer slog.SetDefault(old)
+	w := newWorld(t)
+	w.out.Fail = func(mail.Message) error {
+		return errors.New("mail: rejected: RCPT TO: 550 5.1.1 <ada@example.org>: Recipient address rejected")
+	}
+	if got := post(w.reset.RequestHandler, `{"email":"ada@example.org"}`); got.Code != http.StatusAccepted {
+		t.Fatal(got.Code)
+	}
+	w.reset.Wait()
+	w.verify.Who = func(*http.Request) (string, string, bool) { return "user-1", "ada@example.org", true }
+	if got := post(w.verify.ResendHandler, ``); got.Code != http.StatusAccepted {
+		t.Fatal(got.Code)
+	}
+	w.verify.Wait()
+	said := log.String()
+	if strings.Count(said, "550") != 2 {
+		t.Fatalf("the two failures are not both in the log: %s", said)
+	}
+	if strings.Contains(said, "ada@") {
+		t.Fatalf("the log names the mailbox: %s", said)
 	}
 }

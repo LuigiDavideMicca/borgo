@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/jobs"
 	"github.com/LuigiDavideMicca/borgo/mail"
 )
 
@@ -347,10 +348,15 @@ func (a *after) run(r *http.Request, what string, work func(ctx context.Context)
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), time.Minute)
 		defer cancel()
 		if err := work(ctx); err != nil {
-			logger.Error("borgo account: "+what, "err", err)
+			logger.Error("borgo account: "+what, "err", scrubbed(err))
 		}
 	}()
 }
+
+// scrubbed is an error as it is logged: what failed is a mail server, a
+// provider or the app's own code, and any of them may name the mailbox. The
+// log of an app is not where the people who asked for a reset are listed
+func scrubbed(err error) string { return jobs.Scrub(err.Error()) }
 
 func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 	if r.Method != http.MethodPost {
@@ -748,7 +754,7 @@ func (x *Reset) CompleteHandler(w http.ResponseWriter, r *http.Request) {
 		refusePassword(w, err)
 		return
 	case err != nil:
-		borgo.Log(r).Error("borgo account: reset", "err", err)
+		borgo.Log(r).Error("borgo account: reset", "err", scrubbed(err))
 		borgo.Error(w, http.StatusInternalServerError, map[string]string{"error": "unavailable"})
 		return
 	}
@@ -759,7 +765,7 @@ func (x *Reset) CompleteHandler(w http.ResponseWriter, r *http.Request) {
 	if signIn && x.SecondFactor != nil {
 		second, err := x.SecondFactor(r.Context(), id)
 		if err != nil {
-			borgo.Log(r).Error("borgo account: whether the account has a second factor; no session is made", "err", err)
+			borgo.Log(r).Error("borgo account: whether the account has a second factor; no session is made", "err", scrubbed(err))
 		}
 		signIn = err == nil && !second
 	}
@@ -774,7 +780,7 @@ func (x *Reset) CompleteHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		if err != nil {
 			// the password is set: the person signs in with it
-			borgo.Log(r).Error("borgo account: the session after a reset", "err", err)
+			borgo.Log(r).Error("borgo account: the session after a reset", "err", scrubbed(err))
 		}
 		signedIn = err == nil
 	}
@@ -935,7 +941,7 @@ func (v *Verify) ConfirmHandler(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, ErrToken):
 		borgo.Error(w, http.StatusBadRequest, map[string]string{"error": "invalid_token"})
 	case err != nil:
-		borgo.Log(r).Error("borgo account: confirm", "err", err)
+		borgo.Log(r).Error("borgo account: confirm", "err", scrubbed(err))
 		borgo.Error(w, http.StatusInternalServerError, map[string]string{"error": "unavailable"})
 	default:
 		w.WriteHeader(http.StatusNoContent)
