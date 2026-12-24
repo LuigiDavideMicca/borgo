@@ -45,7 +45,7 @@ Every site has every page, and one document shell. Separate tables per site is a
 
 ### CDN: no Subresource Integrity on the build's files
 
-The files are same-origin, or on an origin the app names itself, and are addressed by a hash of their content. SRI would add an `integrity` to every script, style and preload tag and to the import map, and a CDN that rewrites a byte - minification, a compression it decodes differently - then breaks the page for every visitor instead of serving it. **Cost**: about three days, plus a new class of support question. **Recommendation**: opt-in at most (`BORGO_SRI=1`), never default. Needs the owner's word because of what it does when a CDN is misconfigured.
+The files are same-origin, or on an origin the app names itself, and are addressed by a hash of their content. SRI would add an `integrity` to every script, style and preload tag and to the import map, and a CDN that rewrites a byte - minification, a compression it decodes differently - then breaks the page for every visitor instead of serving it. **Cost**: about three days, plus a new class of support question. **Recommendation**: opt-in at most, never default. Needs the owner's word because of what it does when a CDN is misconfigured.
 
 ### Mirror: one mirror keeps one site; adding or revoking a mirror is a restart of the origin
 
