@@ -330,13 +330,36 @@ if (which === "cache") {
     check("the same after a streamed request", true, typeof lateStore === "number" && (lateStore as number) > 2);
   }
   {
-    // the map of prop names of the layered mode does not grow with what visitors send
-    const sizes = (engine as { sizes?: () => { propNames: number } }).sizes;
+    // N5: the tables of names (attributes, style properties, prop names of the layered mode) stop at 4,096 names,
+    // and kept the first 4,096 of ANY length: a spread of keys from requests could leave megabytes there for the
+    // life of the process. Names come from code and are short; a long one is worked out each time, and not kept
+    const sizes = (engine as { sizes: () => { propNames: number; attrNames?: number; styleNames?: number } }).sizes;
+    const { renderToString } = await import("react-dom/server");
     const Island = (p: Record<string, unknown>) => h("i", null, Object.keys(p).length);
-    for (let i = 0; i < 6000; i++) {
-      try { renderToHtml(h(engine.ClientBound, { t: Island, p: { ["k" + i]: 1 }, u: 0 }), { onError() {}, layers: { ref: () => "island", plain: true } }); } catch { /* not what is measured */ }
+    // (a component the page's layers name as a client root, in the mode that writes its props beside it)
+    const layered = (name: string) => renderToHtml(h(Island, { [name]: 1 }), { onError() {}, layers: { ref: (t: unknown) => (t === Island ? "island" : undefined) } });
+    const grew = (from: ReturnType<typeof sizes>) => { const to = sizes(); return `${to.attrNames! - from.attrNames!} ${to.styleNames! - from.styleNames!} ${to.propNames - from.propNames}`; };
+    let before = sizes(), same = 0;
+    for (let i = 0; i < 300; i++) {
+      const pad = "x".repeat(64 + (i % 40)) + i; // 65 characters and more
+      const make = () => h("div", { ["data-" + pad]: "v", ["aria" + pad]: "w", style: { ["margin" + pad.toUpperCase()]: 1, ["Webkit" + pad]: "a" } });
+      if (renderToHtml(make(), { onError() {} }) === renderToString(make())) same++;
+      layered("k" + pad);
     }
-    check("the table of prop names is bounded", true, sizes ? sizes().propNames <= 4096 : "no sizes()");
+    check("N5 names longer than 64 characters are written as react-dom/server writes them", 300, same);
+    check("N5 and none of them is kept: attributes, style properties, prop names", "0 0 0", grew(before));
+    before = sizes();
+    const short = () => h("div", { "data-n5": "v", ["data-" + "y".repeat(59)]: "w", style: { n5Margin: 1 } });
+    check("N5 a short name is written the same", renderToString(short()), renderToHtml(short(), { onError() {} }));
+    layered("n5");
+    check("N5 and kept, up to 64 characters", "2 1 1", grew(before));
+  }
+  {
+    // the map of prop names of the layered mode does not grow with what visitors send
+    const sizes = (engine as { sizes: () => { propNames: number } }).sizes;
+    const Island = (p: Record<string, unknown>) => h("i", null, Object.keys(p).length);
+    for (let i = 0; i < 6000; i++) renderToHtml(h(Island, { ["k" + i]: 1 }), { onError() {}, layers: { ref: (t: unknown) => (t === Island ? "island" : undefined) } });
+    check("the table of prop names is bounded", 4096, sizes().propNames);
   }
 }
 

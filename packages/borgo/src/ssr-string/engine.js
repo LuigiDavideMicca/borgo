@@ -116,6 +116,11 @@ const aliases = new Map(
 // attribute kinds
 const A_SKIP = 0, A_STRING = 1, A_STYLE = 2, A_SRCHREF = 3, A_ACTION = 4, A_BOOL = 5, A_XLINKHREF = 6,
   A_STRINGISH = 7, A_OVERLOADED = 9, A_POSITIVE = 10, A_NUMERIC = 11, A_GENERIC = 13, A_GENERIC_BOOL = 14;
+// The tables of names below (attributes, style properties, prop names of the layered mode) are filled as names are
+// met, and each stops at 4,096. Names come from code and are short; a spread can carry names from a request, of any
+// length, and the first 4,096 of those would stay for the life of the process. A name longer than this is worked
+// out each time it is met, and not kept.
+const NAME_KEPT = 64;
 // name -> { k: kind, p: ' name="' prefix, b: ' name=""' }
 const ATTR = new Map();
 function defAttr(prop, kind, name = prop) {
@@ -158,7 +163,7 @@ function resolveAttr(prop) {
   }
   // the cache is bounded: prop names come from code, but a spread of
   // user-controlled keys must not grow it without limit
-  if (ATTR.size < 4096) ATTR.set(prop, e);
+  if (ATTR.size < 4096 && prop.length <= NAME_KEPT) ATTR.set(prop, e);
   return e;
 }
 
@@ -183,7 +188,7 @@ function styleAttr(style) {
       n = styleNames.get(name);
       if (n === undefined) {
         n = esc(name.replace(UPPER, "-$1").toLowerCase().replace(MS, "-ms-"));
-        if (styleNames.size < 4096) styleNames.set(name, n);
+        if (styleNames.size < 4096 && name.length <= NAME_KEPT) styleNames.set(name, n);
       }
       val = typeof v === "number" ? (v === 0 || unitless.has(name) ? "" + v : v + "px") : esc(("" + v).trim());
     }
@@ -943,7 +948,7 @@ function quickProps(p) {
     let pre = (s === "" ? pKey1 : pKey2).get(k);
     if (pre === undefined) {
       if (!P_KEY.test(k) || k.includes("--")) return null;
-      if (pKey1.size < P_KEYS) { pKey1.set(k, "`" + k + "`:"); pKey2.set(k, ",`" + k + "`:"); }
+      if (pKey1.size < P_KEYS && k.length <= NAME_KEPT) { pKey1.set(k, "`" + k + "`:"); pKey2.set(k, ",`" + k + "`:"); }
       pre = (s === "" ? "`" : ",`") + k + "`:";
     }
     s += pre + w;
@@ -2306,6 +2311,6 @@ function internalsShapeOk() {
 }
 
 // what the renderer keeps between requests, for the tests that hold it bounded
-const sizes = () => ({ propNames: pKey1.size });
+const sizes = () => ({ propNames: pKey1.size, attrNames: ATTR.size, styleNames: styleNames.size });
 return { PINNED_REACT, Unsupported, escapeHtml, useNativeEscape, compileHelpers, cache, RawHtml, ServerRegion, ClientBound, scoping, renderToHtml, internalsShapeOk, sizes };
 }

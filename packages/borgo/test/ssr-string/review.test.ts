@@ -39,10 +39,10 @@ test("S2: a walk that was abandoned runs nothing more - no component, no onError
   expect(r.cases).toBe(6);
 }, 60_000);
 
-test("S4: cache() keys objects by identity and primitives by value, as React's; a request that ended holds no store", async () => {
+test("S4: cache() keys objects by identity and primitives by value, as React's; a request that ended holds no store; N5: the tables of names keep short names only", async () => {
   const r = await program("review-engine", ["cache"]);
   expect(r.different).toEqual([]);
-  expect(r.cases).toBe(23);
+  expect(r.cases).toBe(27);
 }, 60_000);
 
 test("depth: wherever react-dom/server renders 1,000 to 20,000 levels the engine renders the same or hands back; an overflow is never the engine's error", async () => {
