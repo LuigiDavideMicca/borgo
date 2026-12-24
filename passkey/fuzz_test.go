@@ -127,7 +127,7 @@ func FuzzFinishRegistration(f *testing.F) {
 // the authenticator signed signs in
 func FuzzFinishLogin(f *testing.F) {
 	c := config()
-	a := &pt.Authenticator{Origin: origin}
+	a := &pt.Authenticator{Origin: origin, UserVerified: true}
 	options, cer, _ := c.BeginRegistration(ada, nil)
 	created, _ := a.Create(options)
 	stored, err := c.FinishRegistration(cer, created)

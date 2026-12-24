@@ -392,7 +392,7 @@ func TestExtensionsAreSteppedOver(t *testing.T) {
 
 func TestASignInWithNoUsername(t *testing.T) {
 	c := config()
-	a := &pt.Authenticator{Origin: "https://example.com"}
+	a := &pt.Authenticator{Origin: "https://example.com", UserVerified: true}
 	cred := registered(t, c, a)
 	options, cer, err := c.BeginLogin(nil)
 	if err != nil {
@@ -407,7 +407,7 @@ func TestASignInWithNoUsername(t *testing.T) {
 		t.Fatalf("parsed %x %q %v", id, handle, err)
 	}
 	got, err := c.FinishLogin(cer, cred, answer)
-	if err != nil || !bytes.Equal(got.UserHandle, ada.ID) || got.SignCount != 0 || got.UserVerified {
+	if err != nil || !bytes.Equal(got.UserHandle, ada.ID) || got.SignCount != 0 || !got.UserVerified {
 		t.Fatalf("%+v %v", got, err)
 	}
 }
@@ -461,7 +461,8 @@ func TestASignInIsRefused(t *testing.T) {
 		"another relying party":               {auth: before(func(p *pt.Parts) { p.RPID = "app.example.com" })},
 		"the type of a registration":          {auth: before(func(p *pt.Parts) { p.Type = "webauthn.create" })},
 		"nobody present":                      {auth: before(func(p *pt.Parts) { p.Flags &^= pt.FlagUP })},
-		"not verified, when required":         {config: func(c *Config) { c.UserVerification = VerificationRequired }},
+		"not verified, when required":         {config: func(c *Config) { c.UserVerification = VerificationRequired }, auth: func(a *pt.Authenticator) { a.UserVerified = false }},
+		"not verified, and no username":       {auth: func(a *pt.Authenticator) { a.UserVerified = false }},
 		"from a frame of another site":        {auth: before(func(p *pt.Parts) { p.CrossOrigin = true })},
 		"eligible for backup, and it was not": {auth: before(func(p *pt.Parts) { p.Flags |= pt.FlagBE })},
 		"not eligible for backup, and it was": {stored: func(s *Credential) { s.BackupEligible = true }},
@@ -472,21 +473,27 @@ func TestASignInIsRefused(t *testing.T) {
 		"no signature":                        {auth: after(func(r *pt.Response) { r.Signature = []byte{} })},
 		"a signature that is no ASN.1":        {auth: after(func(r *pt.Response) { r.Signature = bytes.Repeat([]byte{1}, 64) })},
 		"authenticator data changed":          {auth: after(func(r *pt.Response) { r.AuthenticatorData[36] ^= 1 })},
-		"the flags changed after signing":     {auth: after(func(r *pt.Response) { r.AuthenticatorData[32] |= pt.FlagUV })},
-		"authenticator data cut short":        {auth: after(func(r *pt.Response) { r.AuthenticatorData = r.AuthenticatorData[:36] })},
-		"bytes after the authenticator data":  {auth: after(func(r *pt.Response) { r.AuthenticatorData = append(r.AuthenticatorData, 0) })},
-		"client data changed":                 {auth: after(func(r *pt.Response) { r.ClientDataJSON = append(r.ClientDataJSON, ' ') })},
-		"signed by another key":               {auth: after(func(r *pt.Response) { r.Signature, _ = pt.Sign(other, r.AuthenticatorData, r.ClientDataJSON) })},
-		"signed by an RSA key":                {auth: after(func(r *pt.Response) { r.Signature, _ = pt.Sign(otherRSA, r.AuthenticatorData, r.ClientDataJSON) })},
-		"another credential's id":             {auth: after(func(r *pt.Response) { r.ID = []byte("another") })},
-		"a stored key of another algorithm":   {stored: func(s *Credential) { s.Alg = AlgRS256 }, is: errNotInvalid},
-		"a stored key that is not one":        {stored: func(s *Credential) { s.PublicKey = []byte("junk") }, is: errNotInvalid},
-		"an answer too large":                 {raw: func(a []byte) []byte { return append(a, bytes.Repeat([]byte(" "), maxResponse)...) }},
-		"a padded signature":                  {raw: func(a []byte) []byte { return bytes.Replace(a, []byte(`"signature":"`), []byte(`"signature":"=`), 1) }},
+		// nobody was verified, and the answer is made to say somebody was
+		"the flags changed after signing": {auth: func(a *pt.Authenticator) {
+			a.UserVerified = false
+			a.After = func(r *pt.Response) { r.AuthenticatorData[32] |= pt.FlagUV }
+		}},
+		"authenticator data cut short":       {auth: after(func(r *pt.Response) { r.AuthenticatorData = r.AuthenticatorData[:36] })},
+		"bytes after the authenticator data": {auth: after(func(r *pt.Response) { r.AuthenticatorData = append(r.AuthenticatorData, 0) })},
+		"client data changed":                {auth: after(func(r *pt.Response) { r.ClientDataJSON = append(r.ClientDataJSON, ' ') })},
+		"signed by another key":              {auth: after(func(r *pt.Response) { r.Signature, _ = pt.Sign(other, r.AuthenticatorData, r.ClientDataJSON) })},
+		"signed by an RSA key":               {auth: after(func(r *pt.Response) { r.Signature, _ = pt.Sign(otherRSA, r.AuthenticatorData, r.ClientDataJSON) })},
+		"another credential's id":            {auth: after(func(r *pt.Response) { r.ID = []byte("another") })},
+		"a stored key of another algorithm":  {stored: func(s *Credential) { s.Alg = AlgRS256 }, is: errNotInvalid},
+		"a stored key that is not one":       {stored: func(s *Credential) { s.PublicKey = []byte("junk") }, is: errNotInvalid},
+		"an answer too large":                {raw: func(a []byte) []byte { return append(a, bytes.Repeat([]byte(" "), maxResponse)...) }},
+		"a padded signature":                 {raw: func(a []byte) []byte { return bytes.Replace(a, []byte(`"signature":"`), []byte(`"signature":"=`), 1) }},
 	} {
 		t.Run(what, func(t *testing.T) {
 			c := config()
-			a := &pt.Authenticator{Origin: origin}
+			// verified, as a sign-in with no username must be: each case
+			// then fails for its own reason and not for that one
+			a := &pt.Authenticator{Origin: origin, UserVerified: true}
 			stored := registered(t, c, a)
 			if k.config != nil {
 				k.config(c)

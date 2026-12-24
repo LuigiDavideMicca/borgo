@@ -105,6 +105,14 @@ type Config struct {
 	Timeout time.Duration
 	// takes an answer given in a frame of another site's: refused unless set
 	CrossOrigin bool
+	// UsernamelessWithoutVerification takes a sign-in with no username -
+	// BeginLogin with no credentials - from an authenticator that did not
+	// verify the person. Such a sign-in is the passkey and nothing else, so
+	// without this it is asked for with userVerification "required" and
+	// refused without it, whatever UserVerification says: an authenticator
+	// that only knows somebody touched it would otherwise be the whole of
+	// an account for whoever holds it
+	UsernamelessWithoutVerification bool
 }
 
 // Usable says what is wrong with the settings, or nil.
@@ -159,6 +167,24 @@ func (c *Config) verification() string {
 	return c.UserVerification
 }
 
+// allowedKey is a credential's id as a Ceremony remembers it: its hash, so
+// that the ceremony - often kept in a session's cookie - is 43 bytes larger
+// for each credential, whatever the size of the ids
+func allowedKey(id []byte) string {
+	sum := sha256.Sum256(id)
+	return b64.EncodeToString(sum[:])
+}
+
+// loginVerification is what a sign-in asks of the authenticator: for one
+// with no username, that the person is verified, unless the app said that
+// holding the authenticator is enough
+func (c *Config) loginVerification(usernameless bool) string {
+	if usernameless && !c.UsernamelessWithoutVerification {
+		return VerificationRequired
+	}
+	return c.verification()
+}
+
 // User is who a credential is made for.
 type User struct {
 	// 1 to 64 bytes that name the account and say nothing about it: random,
@@ -182,6 +208,9 @@ type Ceremony struct {
 	Challenge string    `json:"challenge"`
 	UserID    []byte    `json:"userId,omitempty"`
 	Expires   time.Time `json:"expires"`
+	// of a sign-in begun for some credentials: the SHA-256 of each id, in
+	// base64url. Empty for a sign-in with no username
+	Allowed []string `json:"allowed,omitempty"`
 }
 
 const (
@@ -282,18 +311,23 @@ func (c *Config) BeginRegistration(u User, exclude []Credential) (json.RawMessag
 // PublicKeyCredential.parseRequestOptionsFromJSON reads them, and the
 // Ceremony to keep. allow is the credentials of the account that is signing
 // in, when the app knows which; none, and the authenticator offers the
-// accounts it holds for this site - a sign-in with no username.
+// accounts it holds for this site - a sign-in with no username, which asks
+// that the person be verified and is refused by FinishLogin when they were
+// not, unless UsernamelessWithoutVerification is set.
 func (c *Config) BeginLogin(allow []Credential) (json.RawMessage, Ceremony, error) {
 	if err := c.Usable(); err != nil {
 		return nil, Ceremony{}, err
 	}
 	cer := newCeremony(kindGet, nil, c.timeout())
+	for _, cred := range allow {
+		cer.Allowed = append(cer.Allowed, allowedKey(cred.ID))
+	}
 	options, err := json.Marshal(map[string]any{
 		"challenge":        cer.Challenge,
 		"rpId":             c.RPID,
 		"timeout":          c.timeout().Milliseconds(),
 		"allowCredentials": descriptors(allow),
-		"userVerification": c.verification(),
+		"userVerification": c.loginVerification(len(allow) == 0),
 	})
 	return options, cer, err
 }
@@ -474,8 +508,9 @@ func parseAttestation(b []byte) (authData, error) {
 	return d, nil
 }
 
-// checkAuth is what the authenticator vouches for, in both ceremonies
-func (c *Config) checkAuth(d authData) error {
+// checkAuth is what the authenticator vouches for, in both ceremonies:
+// verification is what this ceremony asked for
+func (c *Config) checkAuth(d authData, verification string) error {
 	want := sha256.Sum256([]byte(c.RPID))
 	if subtle.ConstantTimeCompare(d.rpIDHash, want[:]) != 1 {
 		return refuse("answered for another relying party")
@@ -483,7 +518,7 @@ func (c *Config) checkAuth(d authData) error {
 	if d.flags&flagUP == 0 {
 		return refuse("nobody was present")
 	}
-	if c.verification() == VerificationRequired && d.flags&flagUV == 0 {
+	if verification == VerificationRequired && d.flags&flagUV == 0 {
 		return refuse("the person was not verified")
 	}
 	if d.flags&flagBS != 0 && d.flags&flagBE == 0 {
@@ -516,7 +551,7 @@ func (c *Config) FinishRegistration(cer Ceremony, response []byte) (Credential, 
 	if err != nil {
 		return Credential{}, err
 	}
-	if err := c.checkAuth(d); err != nil {
+	if err := c.checkAuth(d, c.verification()); err != nil {
 		return Credential{}, err
 	}
 	if subtle.ConstantTimeCompare(d.credID, id) != 1 {
@@ -587,9 +622,10 @@ type Login struct {
 
 // FinishLogin checks the JSON of the assertion the browser got against the
 // Ceremony BeginLogin returned and the stored Credential the answer names,
-// found with ParseLogin. Whose credential it is - and, when the app began
-// the sign-in for one account, that it is that account's - is the app's to
-// check: this function knows no accounts.
+// found with ParseLogin. A sign-in begun for some credentials takes one of
+// those and no other; whose credential it is, in a sign-in with no username,
+// is the app's to read from the row it found: this function knows no
+// accounts.
 //
 // With ErrCloned the Login is filled as for a nil error, and every other
 // check passed; with any other error it is empty.
@@ -611,6 +647,17 @@ func (c *Config) FinishLogin(cer Ceremony, stored Credential, response []byte) (
 	if err := c.checkClient(cer, kindGet, clientData); err != nil {
 		return Login{}, err
 	}
+	// a sign-in begun for some credentials takes one of them: the list in
+	// the options is the browser's to honour, and this is the server's
+	if len(cer.Allowed) > 0 {
+		named, listed := allowedKey(id), 0
+		for _, allowed := range cer.Allowed {
+			listed |= subtle.ConstantTimeCompare([]byte(allowed), []byte(named))
+		}
+		if listed != 1 {
+			return Login{}, refuse("the answer names a credential the sign-in was not begun for")
+		}
+	}
 	raw, err := b64.DecodeString(a.Response.AuthenticatorData)
 	if err != nil {
 		return Login{}, refuse("authenticatorData is not base64url, unpadded")
@@ -626,7 +673,8 @@ func (c *Config) FinishLogin(cer Ceremony, stored Credential, response []byte) (
 	if d.flags&flagAT != 0 {
 		return Login{}, refuse("an assertion that carries a credential")
 	}
-	if err := c.checkAuth(d); err != nil {
+	// a ceremony with no list of credentials is a sign-in with no username
+	if err := c.checkAuth(d, c.loginVerification(len(cer.Allowed) == 0)); err != nil {
 		return Login{}, err
 	}
 	if (d.flags&flagBE != 0) != stored.BackupEligible {
