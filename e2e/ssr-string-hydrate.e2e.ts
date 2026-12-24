@@ -72,7 +72,7 @@ async function visit(page: Page, name: string, r: "react" | "string" | "static",
 }
 
 test("the corpus was read", () => {
-  expect(NAMES.length).toBe(51);
+  expect(NAMES.length).toBe(56);
 });
 
 for (const c of NAMES) {

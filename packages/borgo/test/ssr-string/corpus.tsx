@@ -49,6 +49,10 @@ function SlowText({ k, ms }: { k: string; ms: number }) { return <>{use(res(k, m
 const LazyComp = lazy(() => delay(15, { default: function L({ t }: { t: string }) { return <mark>{t}</mark>; } }));
 function Compiled({ a }: { a: number }) { const c = (React as any).__COMPILER_RUNTIME?.c?.(2); return <kbd>{a}{c ? c.length : "-"}</kbd>; }
 
+// what a component can do with an element it is given: the static-segment transform must leave such an element alone
+function Slot({ children, ...rest }: { children: React.ReactElement; [k: string]: unknown }) { return React.cloneElement(children, rest); }
+function OnlyItems({ children }: { children: React.ReactNode }) { return <ul>{React.Children.toArray(children).filter((c: any) => c.type === "li").map((c: any) => React.cloneElement(c, { "data-seen": "y" }))}</ul>; }
+function Each({ of, render }: { of: number[]; render: (n: number) => React.ReactElement }) { return <ol>{of.map((n) => React.cloneElement(render(n), { key: n, className: "row" }))}</ol>; }
 export const cases: Case[] = [
   C("text-adjacent", () => <div>a{"b"}{1}{2n}{null}{false}{""}c{[["d", "e"], "f"]}</div>),
   C("text-escape", () => <p title={`"<>&'`}>{`<script>&"'</script>`}{"\u2028\u0000"}</p>),
@@ -92,6 +96,12 @@ export const cases: Case[] = [
   C("lazy-async", () => <Suspense fallback="l"><LazyComp t="lazy!" /></Suspense>, { async: true }),
   C("thenable-child", () => <Suspense fallback="t"><div>{res("child", 15) as any}</div></Suspense>, { async: true }),
   C("react-compiler-memo-cache", () => { const cr = (React as any).__COMPILER_RUNTIME; const X = () => { const $ = cr.c(1); if ($[0] === Symbol.for("react.memo_cache_sentinel")) $[0] = <b>cached</b>; return $[0]; }; return cr ? <X /> : <b>cached</b>; }),
+  // elements a component reads or clones (Radix Slot / asChild, a list that filters its children, a render prop, an element kept in a variable)
+  C("given-clone-static", () => <div><Slot className="btn" data-x="1"><a href="/x"><span>icon</span> go</a></Slot></div>),
+  C("given-clone-template", () => { const n = 3; return <div><Slot className="btn" aria-label={"n" + n}><a href={"/p/" + n}>page {n} <b>bold</b></a></Slot></div>; }),
+  C("given-children-by-type", () => <OnlyItems><li>one</li><p>not an item</p>{[2, 3].map((n) => <li key={n}>item {n}</li>)}{true && <li>last</li>}</OnlyItems>),
+  C("given-render-prop", () => <Each of={[1, 2]} render={(n) => <li><i>static</i> {n}</li>} />),
+  C("held-then-given", () => { const trigger = <button type="button">open <kbd>k</kbd></button>; return <div><Slot className="t">{trigger}</Slot></div>; }),
   // must fall back to Fizz (and Fizz output is what the page gets)
   C("fb-title-meta-link", () => <div><title>hoisted</title><meta name="description" content="d" /><link rel="canonical" href="/c" />body</div>, { expect: "fallback" }),
   C("fb-stylesheet-precedence", () => <div><link rel="stylesheet" href="/s.css" precedence="default" /><style href="k" precedence="default">{".a{}"}</style>x</div>, { expect: "fallback" }),

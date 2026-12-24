@@ -322,20 +322,35 @@ function transform(source, filename, runtimePath = "ssr-string/static-runtime", 
     inside(el, edits);
     return apply(el.start, el.end, edits);
   }
-  function inside(node, edits) {
+  // Who can look at an element decides whether it may be compiled. A host element that is only rendered can be a
+  // string: nothing reads it. One that a COMPONENT is given - as a child or in a prop, directly or through a
+  // conditional, an array, a fragment or the result of a callback written there (a render prop) - can be read by
+  // that component: Radix's Slot (`asChild`) clones its child with more props, a list reads `child.type`. Such an
+  // element stays the element the page wrote (GIVEN). So does one a variable holds (HELD), which may be handed
+  // to a component later. Below an element that stays, its own host children are only rendered again: nothing
+  // merges props into a grandchild, so they are compiled.
+  const HELD = 1, GIVEN = 2;
+  function inside(node, edits, ctx = 0) {
+    const t = node.type;
+    let down = ctx;
+    if (t === "JSXElement") down = hostName(node) ? 0 : GIVEN;
+    // a function written in a variable is a component or a helper of its own: what it returns is not what the
+    // variable holds. One written where a component reads it is a render prop, and what it returns is given
+    else if (t === "ArrowFunctionExpression" || t === "FunctionExpression" || t === "FunctionDeclaration") down = ctx === GIVEN ? GIVEN : 0;
     for (const k in node) {
       if (k === "type" || k === "start" || k === "end") continue;
       const v = node[k];
-      const jsxChild = (node.type === "JSXElement" || node.type === "JSXFragment") && k === "children";
-      if (Array.isArray(v)) for (const n of v) visit(n, edits, jsxChild);
-      else visit(v, edits, node.type === "JSXAttribute" && k === "value");
+      const jsxChild = (t === "JSXElement" || t === "JSXFragment") && k === "children";
+      const c = down === 0 && ((t === "VariableDeclarator" && k === "init") || (t === "AssignmentExpression" && k === "right") || (t === "PropertyDefinition" && k === "value")) ? HELD : down;
+      if (Array.isArray(v)) for (const n of v) visit(n, edits, jsxChild, c);
+      else visit(v, edits, t === "JSXAttribute" && k === "value", c);
     }
   }
-  function visit(node, edits, jsxChild) {
+  function visit(node, edits, jsxChild, ctx = 0) {
     if (!node || typeof node !== "object" || typeof node.type !== "string") return;
     if (node.type === "JSXElement") {
       const a0 = stats.staticElements + stats.templatedElements;
-      const r = tryElement(node);
+      const r = ctx !== 0 && hostName(node) ? null : tryElement(node);
       if (r !== null) {
         const absorbed = stats.staticElements + stats.templatedElements - a0; // the host elements folded into it
         stats.jsxElements += absorbed;
@@ -346,7 +361,7 @@ function transform(source, filename, runtimePath = "ssr-string/static-runtime", 
       stats.jsxElements++;
       if (hostName(node)) stats.hostElements++;
     }
-    inside(node, edits);
+    inside(node, edits, ctx);
   }
   function apply(start, end, edits) {
     edits.sort((a, b) => a.start - b.start);

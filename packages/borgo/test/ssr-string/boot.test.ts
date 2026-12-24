@@ -9,13 +9,21 @@ import { extractInstructions } from "../../scripts/extract-ssr-instructions";
 import { program } from "./run";
 
 describe("the boot check", () => {
-  test("on the react it was compared on, the renderer is on and a page it cannot take goes to react-dom/server", async () => {
+  test("on a react it was compared on the renderer is on, on any other it is off; a page is react-dom/server's bytes either way", async () => {
     const r = await program("boot", ["pinned"]);
-    expect(r.state.off).toBeNull();
     expect(r.same).toBe(true);
     expect(r.fellBackSame).toBe(true);
-    expect(Object.keys(r.state.denied)).toEqual(["b.tsx"]);
-    expect(r.lines).toEqual([]);
+    if (r.pinned) {
+      expect(r.state.off).toBeNull();
+      // a page it cannot take goes to react-dom/server, and its route is remembered
+      expect(Object.keys(r.state.denied)).toEqual(["b.tsx"]);
+      expect(r.lines).toEqual([]);
+    } else {
+      // the scheduled job on a react newer than the pin: this branch is what it is there to assert
+      expect(r.state.off).toContain(`react ${r.react} is not one of the versions it was checked against`);
+      expect(r.state.denied).toEqual({});
+      expect(r.lines.length).toBe(1);
+    }
   });
 
   test("a react outside the pinned versions leaves it off, and the log says so once", async () => {

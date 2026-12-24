@@ -9,10 +9,10 @@ import { program } from "./run";
 test("every case of the corpus is react-dom/server's bytes, or is handed back to it; the transformed corpus too", async () => {
   const r = await program("diff");
   expect(r.wrong).toEqual([]);
-  expect(r.cases).toBe(52);
+  expect(r.cases).toBe(57);
   expect(r.expectedFallbacks).toBe(8);
-  // 52 cases x {no nonce, nonce}
-  expect(r.tally).toEqual({ identical: 78, fallback: 16, stream: 10 });
+  // 57 cases x {no nonce, nonce}
+  expect(r.tally).toEqual({ identical: 88, fallback: 16, stream: 10 });
   expect(r.denied).toBe(16);
   // fallbacks in a sibling module: the renderer never loads them, react-dom/server still writes its own HTML
   expect(r.lazy.wrong).toEqual([]);

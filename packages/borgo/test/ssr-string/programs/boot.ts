@@ -22,7 +22,10 @@ if (mode === "pinned") {
   const theirs = await text(renderToReadableStream(page(), silent));
   const fellBack = await text(ssr(hoists(), silent, "b.tsx"));
   const fellBackTheirs = await text(renderToReadableStream(hoists(), silent));
-  report({ state: await ssr.state(), same: ours === theirs, fellBackSame: fellBack === fellBackTheirs, lines });
+  // @ts-ignore javascript
+  const { createEngine } = await import("../../../src/ssr-string/engine.js");
+  const pinned: string[] = createEngine(React, ReactDOM, "", "").PINNED_REACT;
+  report({ react: React.version, pinned: pinned.includes(React.version), state: await ssr.state(), same: ours === theirs, fellBackSame: fellBack === fellBackTheirs, lines });
 }
 if (mode === "unpinned") {
   // the react of an app that moved ahead of the versions the renderer was compared on
@@ -54,10 +57,10 @@ if (mode === "no-parser") {
   const first = installStaticSegments(React, ReactDOM, { log: (l) => lines.push(l), load });
   const second = installStaticSegments(React, ReactDOM, { log: (l) => lines.push(l), load });
   mkdirSync(GEN, { recursive: true });
-  writeFileSync(GEN + "no-parser.tsx", "export const el = <p>as written</p>;\n");
+  writeFileSync(GEN + "no-parser.tsx", "export const El = () => <p>as written</p>;\n");
   const mod = await import(GEN + "no-parser.tsx");
   const ssr = createStringSsr(React, ReactDOM, fizz, { log: (l) => lines.push(l) });
-  report({ first, second, lines, html: await text(ssr(mod.el, silent)), state: await ssr.state() });
+  report({ first, second, lines, html: await text(ssr(h(mod.El), silent)), state: await ssr.state() });
 }
 if (mode === "bad-file") {
   // the transform throws on one file: that file loads as written, the others are transformed
@@ -75,17 +78,17 @@ if (mode === "bad-file") {
   });
   const off = installStaticSegments(React, ReactDOM, { log: (l) => lines.push(l), load, root: GEN });
   mkdirSync(GEN, { recursive: true });
-  writeFileSync(GEN + "bad-file-a.tsx", "export const el = <p>TRIPWIRE</p>;\n");
-  writeFileSync(GEN + "bad-file-b.tsx", "export const el = <p>fine</p>;\n");
+  writeFileSync(GEN + "bad-file-a.tsx", "export const El = () => <p>TRIPWIRE</p>;\n");
+  writeFileSync(GEN + "bad-file-b.tsx", "export const El = () => <p>fine</p>;\n");
   const a = await import(GEN + "bad-file-a.tsx");
   const b = await import(GEN + "bad-file-b.tsx");
   const ssr = createStringSsr(React, ReactDOM, fizz, { log: (l) => lines.push(l) });
   report({
     off,
     lines,
-    a: await text(ssr(a.el, silent)),
-    b: await text(ssr(b.el, silent)),
-    aIsElement: typeof a.el.type === "string",
-    bIsSegment: typeof b.el.type === "function",
+    a: await text(ssr(h(a.El), silent)),
+    b: await text(ssr(h(b.El), silent)),
+    aIsElement: typeof a.El().type === "string",
+    bIsSegment: typeof b.El().type === "function",
   });
 }
