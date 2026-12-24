@@ -115,6 +115,7 @@ const ROOT_VALUES = [
   "pages",
   // 2.0: packages.ts, the list of the app's packages; a package's record; and
   // the app's acceptance of what one adds to the policy
+  "PackagesAdmin",
   "accept",
   "definePackage",
   "definePackages",
