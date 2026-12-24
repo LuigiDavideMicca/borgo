@@ -435,3 +435,17 @@ describe("what the build records and the document says", () => {
     expect(boundaryTail({ records: [[0, { at: "/home/me/app" }]], entry: "e.js", preload: [] }, "", (text) => text.replaceAll("/home/me", "[path]"))).toContain('"at":"[path]/app"');
   });
 });
+
+describe("a build without the switch", () => {
+  // Measured: one more `export ... from` in index.ts, of a module no browser is sent, gave two top-level names of
+  // every app's shared chunk each other's letter - the same sizes, every file another name and another hash.
+  // So what the boundaries add for an app to import has an address of its own
+  test("the root entry names no module of the boundaries, and <OnlyIfDrawn> is borgo-framework/only-if-drawn", async () => {
+    const root = dirname(import.meta.dir);
+    const index = await Bun.file(join(root, "src/index.ts")).text();
+    expect(/from "\.\/(only-if-drawn|boundar[^"]*)"/.test(index)).toBe(false);
+    const exports = (await Bun.file(join(root, "package.json")).json()).exports as Record<string, string>;
+    expect(exports["./only-if-drawn"]).toBe("./src/only-if-drawn.ts");
+    expect(Object.keys(await import("../src/only-if-drawn"))).toEqual(["OnlyIfDrawn"]);
+  });
+});

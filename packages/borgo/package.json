@@ -13,6 +13,7 @@
     "./cache": "./src/cache.ts",
     "./client": "./src/client.ts",
     "./internal": "./src/internal.ts",
+    "./only-if-drawn": "./src/only-if-drawn.ts",
     "./refresh-runtime": "./src/refresh-runtime.ts",
     "./router": "./src/router.ts",
     "./runtime": "./src/runtime.ts",

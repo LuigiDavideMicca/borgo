@@ -273,7 +273,7 @@ Decide on the server, where the answer is known and nothing is sent by deciding:
 When the decision has to stay in the client component as it is written — a component from a kit, a gate used in fifty places — wrap what it is given in `<OnlyIfDrawn>`:
 
 ```tsx
-import { OnlyIfDrawn } from "borgo-framework";
+import { OnlyIfDrawn } from "borgo-framework/only-if-drawn";
 
 <Gate allowed={user.admin}>
   <OnlyIfDrawn>
@@ -282,7 +282,7 @@ import { OnlyIfDrawn } from "borgo-framework";
 </Gate>
 ```
 
-What stands in `<OnlyIfDrawn>` is rendered and sent only if the client component draws it while the server renders the page. If it does not, `AdminSecrets` does not run at all, and nothing of it is in the document — which also means the component has nothing to show if it changes its mind in the browser: it is for gates, not for dialogs. It goes directly in a prop of a client component (`children`, or any other); drawn anywhere else it guards nothing, and the page fails with [BORGO_E4152](errors.md#borgo_e4152) rather than leak. It adds no code to the browser.
+What stands in `<OnlyIfDrawn>` is rendered and sent only if the client component draws it while the server renders the page. If it does not, `AdminSecrets` does not run at all, and nothing of it is in the document — which also means the component has nothing to show if it changes its mind in the browser: it is for gates, not for dialogs. It goes directly in a prop of a client component (`children`, or any other); drawn anywhere else it guards nothing, and the page fails with [BORGO_E4152](errors.md#borgo_e4152) rather than leak. It adds no code to the browser, and it has an address of its own so that an app which does not use it is built to the same files as before.
 
 `borgo dev` says it the first time it happens: when a client component leaves server children undrawn, one line per component and page ([BORGO_E4153](errors.md#borgo_e4153)) names both and says the children were sent hidden. In production nothing is logged, and `BORGO_SSR_STATS` counts it per route.
 
