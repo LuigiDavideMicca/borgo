@@ -2,7 +2,7 @@
 // the additions to the policy, the settings to refuse a boot for, and the
 // entries added to sitemap.ts, feeds.ts and llms.ts. Computed once: nothing
 // here is called per request, and nothing is handed a request.
-import type { Csp } from "./csp";
+import { cspOf, type Csp } from "./csp";
 import { defineEnv, envMetaOf, type EnvMeta } from "./env";
 import type { Feeds } from "./feeds";
 import type { Llms, LlmsSection } from "./llms";
@@ -51,7 +51,19 @@ const listed = async <T>(pkg: PackageRecord, field: "sitemap" | "feeds" | "llms"
   if (!run) return [];
   const got = await run(ctx);
   if (!Array.isArray(got)) throw new Error(`package ${pkg.name}: ${field} returns a list [BORGO_E9008]`);
-  return got as T[];
+  // each entry read once, as data: a path that is checked and a summary
+  // whose type is asked are then written, and an entry that answers by turns
+  // would be checked as one thing and written as another. A field computed
+  // when read is left out, and a missing path is refused where it is read
+  return Array.from({ length: got.length }, (_, i) => {
+    const entry: unknown = got[i];
+    if (!entry || typeof entry !== "object") return entry as T;
+    const copy: Record<string, unknown> = {};
+    for (const [key, d] of Object.entries(Object.getOwnPropertyDescriptors(entry))) {
+      if ("value" in d) Object.defineProperty(copy, key, { value: d.value, enumerable: true });
+    }
+    return Object.freeze(copy) as T;
+  });
 };
 
 // an address a package adds: one of the app's own, never another site's
@@ -90,22 +102,28 @@ export function checkPackagePageCsp(
 ): void {
   const owned = manifest.packageFiles ?? {};
   if (!Object.keys(owned).length) return;
-  const refuse = (key: string, value: unknown) => {
+  // read through cspOf: once per module, and the copy held to the record
+  // here is the copy routeCsp checks, merges and serves
+  const refuse = (key: string, carrier: unknown) => {
     const of = owned[key];
     if (!of) return;
+    let value: unknown;
+    try {
+      value = cspOf(carrier, `package ${of.package}: ${of.file} exports a csp`);
+    } catch (err) {
+      throw Object.assign(new Error(`${(err as Error).message} [BORGO_E9020]`), { code: "BORGO_E9020" });
+    }
     const why = pageCspRefusal({ name: of.package, csp: declared[of.package] }, of.file, value);
     if (why) throw Object.assign(new Error(why), { code: "BORGO_E9020" });
   };
   for (const route of routes) {
     if (!route || !owned[route.file]) continue;
-    refuse(route.file, (route.module as { csp?: unknown } | null)?.csp);
+    refuse(route.file, route.module);
     const files = manifest.layoutFiles?.[route.file];
     route.layouts.forEach((layout, at) => {
-      const value = (layout as { csp?: unknown } | null | undefined)?.csp;
-      if (value === undefined) return;
       // a layout of the app above the mount is the app's own word; one whose
       // file is unknown is taken as the package's, which fails closed
-      refuse(files?.[at] ?? route.file, value);
+      refuse(files?.[at] ?? route.file, layout);
     });
   }
 }

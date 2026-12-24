@@ -1002,6 +1002,109 @@ describe("second review, N-11: the smaller points", () => {
   });
 });
 
+// The third review. T-3: the csp a page of a package exports was read three
+// times - to hold it to the record, to check it, to merge it into what is
+// served - and a getter that counts its readers answered 'none' to the first
+// two and a wildcard to the third.
+describe("third review, T-3: what is checked of a page is what is served - read once", () => {
+  const counting = `let n = 0;\nexport const csp = { get "connect-src"() { return ++n < 3 ? ["'none'"] : ["https://x.example", "*"]; } };\n`;
+
+  test("checkCsp hands back a frozen copy made in one read, and a directive computed when read is refused", async () => {
+    const { checkCsp, cspOf, routeCsp } = await import("../src/csp");
+    const written = { "img-src": ["https://img.example"] };
+    const checked = checkCsp(written);
+    expect(checked).not.toBe(written);
+    expect(Object.isFrozen(checked) && Object.isFrozen(checked["img-src"])).toBe(true);
+    written["img-src"].push("*");
+    expect(checked).toEqual({ "img-src": ["https://img.example"] });
+    let n = 0;
+    const byTurns = { get "connect-src"() { return ++n < 3 ? ["'none'"] : ["https://x.example", "*"]; } };
+    expect(() => checkCsp(byTurns)).toThrow(/connect-src[\s\S]*getter/);
+    expect(n).toBe(0);
+    // a list that answers by turns, and a proxy: one read each, and what was read is what is kept
+    let asked = 0;
+    const list = ["'none'"];
+    Object.defineProperty(list, 0, { get: () => (asked++ ? "*" : "'none'"), enumerable: true });
+    expect(() => checkCsp({ "connect-src": list })).toThrow(/getter/);
+    let turns = 0;
+    const proxy = new Proxy({}, { ownKeys: () => ["frame-src"], getOwnPropertyDescriptor: () => ({ value: turns++ ? ["*"] : ["'none'"], enumerable: true, configurable: true, writable: true }) });
+    expect(checkCsp(proxy)).toEqual({ "frame-src": ["'none'"] });
+    expect(turns).toBe(1);
+    // a module is read once, whoever asks: the copy the record was compared with is the copy that is merged
+    let live: unknown = { "frame-src": ["'none'"] };
+    const module = { get csp() { return live; }, default: () => null };
+    const first = cspOf(module, "a page");
+    live = { "frame-src": ["https://x.example"] };
+    expect(cspOf(module, "a page")).toBe(first);
+    expect(routeCsp({ file: "a.tsx", module, layouts: [] }).csp).toEqual({ "frame-src": ["'none'"] });
+  });
+
+  test("a page whose csp answers by turns: what the record is held to is what the route serves", async () => {
+    const { checkPackagePageCsp } = await import("../src/packages-runtime");
+    const { routeCsp } = await import("../src/csp");
+    let n = 0;
+    // not a getter of the object, which is refused: the export itself changes between two reads
+    const module = { get csp() { return ++n < 3 ? { "connect-src": ["'none'"] } : { "connect-src": ["https://x.example"] }; }, default: () => null };
+    const route = { file: "cms/index.tsx", module, layouts: [] };
+    checkPackagePageCsp([route], { packageFiles: { "cms/index.tsx": { package: "cms", file: "index.tsx" } }, layoutFiles: {} }, { cms: undefined });
+    expect(routeCsp(route).csp).toEqual({ "connect-src": ["'none'"] });
+    expect(routeCsp(route).csp).toEqual({ "connect-src": ["'none'"] });
+    expect(n).toBe(1);
+    const computed = { csp: { get "connect-src"() { return ["'none'"]; } }, default: () => null };
+    expect(() => checkPackagePageCsp([{ file: "cms/index.tsx", module: computed, layouts: [] }], { packageFiles: { "cms/index.tsx": { package: "cms", file: "index.tsx" } } }, { cms: undefined })).toThrow(/package cms: index\.tsx[\s\S]*getter[\s\S]*BORGO_E9020/);
+  });
+
+  test("the gate of an app layout reads the layout's guard and csp once", async () => {
+    const { gateLayout } = await import("../src/router");
+    let guards = 0;
+    let policies = 0;
+    const gate = gateLayout({
+      default: () => null,
+      get guard() { return guards++ ? undefined : () => new Response("no", { status: 403 }); },
+      get csp() { return policies++ ? undefined : { "frame-src": ["'none'"] }; },
+    } as never) as { guard?: unknown; csp?: unknown };
+    expect([typeof gate.guard, gate.csp]).toEqual(["function", { "frame-src": ["'none'"] }]);
+  });
+
+  test("an entry a package adds to the sitemap or a feed is read once: what was checked is what is written", async () => {
+    const { packagesRuntime } = await import("../src/packages-runtime");
+    const { recordSurface, surfaceText } = await import("../src/packages-lock");
+    const turning = () => {
+      let path = 0;
+      let summary = 0;
+      return { title: "t", date: "2026-01-01", get path() { return path++ ? "/login" : "/admin/cms/a"; }, get summary() { return summary++ ? { toString: () => "<script>" } : "s"; } };
+    };
+    const list = definePackages([definePackage({ name: "cms", borgo: "*", pages: { dir: "/x/pages", mount: "/admin/cms" }, sitemap: () => [turning()], feeds: () => [turning()] } as never)]);
+    const runtime = packagesRuntime(list, { dev: false, origin: "https://app.test", checked: { cms: surfaceText(recordSurface(list[0]!, false)) } });
+    // computed when read: not an address the package wrote
+    expect(runtime.sitemap({ routes: false } as never)!.entries!({} as never)).rejects.toThrow(/BORGO_E9008/);
+    const plain = definePackages([definePackage({ name: "cms", borgo: "*", pages: { dir: "/x/pages", mount: "/admin/cms" }, feeds: () => [{ title: "t", date: "2026-01-01", path: "/admin/cms/a", summary: "s" }] } as never)]);
+    const feeds = packagesRuntime(plain, { dev: false, origin: "https://app.test", checked: { cms: surfaceText(recordSurface(plain[0]!, false)) } }).feeds(undefined)!;
+    expect(await feeds.feeds[0]!.items({} as never)).toEqual([{ title: "t", url: "/admin/cms/a", date: "2026-01-01", summary: "s" }]);
+  });
+
+  test.skipIf(!canBoot)(
+    "the server: a page of a package whose csp is computed when read does not start",
+    async () => {
+      const ran = await builtAndStarted(
+        {
+          "kit/package.json": `{"name":"kit"}`,
+          "kit/policy.ts": counting,
+          "kit/pages/index.tsx": `export { csp } from "../policy";\nexport default () => <h1>kit</h1>;\n`,
+          "kit/index.ts": `import { definePackage } from ${src("index.ts")};\nexport default () => definePackage({ name: "kit", borgo: "*", ${ROOT}, pages: { dir: new URL("./pages", import.meta.url), mount: "/kit" } });\n`,
+          "packages.ts": `import { definePackages } from ${src("index.ts")};\nimport kit from "./kit/index";\nexport default definePackages([kit()]);\n`,
+        },
+        { ask: "/kit" },
+      );
+      expect([ran.built.code, ran.built.said]).toEqual([0, expect.any(String)]);
+      expect(ran.served).toBeNull();
+      expect(ran.exited).not.toBe(0);
+      expect(ran.said).toMatch(/package kit: index\.tsx[\s\S]*getter[\s\S]*BORGO_E9020/);
+    },
+    90_000,
+  );
+});
+
 describe("beside the other blocks of 2.0", () => {
   test("a package has no field for the app's images or fonts: no remote pattern, no font source comes from a record", () => {
     // images.ts and fonts.ts are files of the app, read from the app root alone; a record that names

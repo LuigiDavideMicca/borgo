@@ -161,7 +161,7 @@ Only origins. A wildcard, a scheme (`https:`, `data:`), a keyword (`'unsafe-inli
 
 **The app accepts every origin, in writing.** The origins are in [`packages.lock.json`](#what-the-app-accepts), written by `borgo packages accept`. When an update of the package asks for one more origin, the build stops: a policy never widens because a dependency was bumped.
 
-**A package's pages add nothing more.** A page or a layout of a package may export `csp` as an app's does, and it is held to the record: every source it names must be one the record's `csp` declares, so it is in `packages.lock.json` too. Anything else - another origin, a hash, a keyword - stops the build, or the server before it listens when the build could not read the file alone ([BORGO_E9020](errors.md#borgo_e9020)). A page may close a directive for itself (`"frame-src": ["'none'"]`).
+**A package's pages add nothing more.** A page or a layout of a package may export `csp` as an app's does, and it is held to the record: every source it names must be one the record's `csp` declares, so it is in `packages.lock.json` too. Anything else - another origin, a hash, a keyword - stops the build, or the server before it listens when the build could not read the file alone ([BORGO_E9020](errors.md#borgo_e9020)). A page may close a directive for itself (`"frame-src": ["'none'"]`). The export is read once, as plain data, and that reading is what is held to the record, checked and served: a directive or a source computed when it is read (a getter) is refused, at the server's start as well.
 
 ## Head tags
 
