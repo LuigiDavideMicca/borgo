@@ -183,6 +183,16 @@ describe("the switches", () => {
     expect(rendererSwitches({ BORGO_SSR: "react", BORGO_SSR_STATIC: "1" }).prewarm).toBe(false);
   });
 
+  test("BORGO_ENGINE=2 asks for server pages: with the renderer at start, and at any build", () => {
+    expect(rendererSwitches({ NODE_ENV: "production" }).islandScope).toBe(false);
+    expect(rendererSwitches({ NODE_ENV: "production", BORGO_ENGINE: "2" }).islandScope).toBe(true);
+    expect(rendererSwitches({ NODE_ENV: "production", BORGO_ENGINE: "1" }).islandScope).toBe(false);
+    expect(rendererSwitches({ NODE_ENV: "production", BORGO_ENGINE: "2", BORGO_SSR: "react" }).islandScope).toBe(false);
+    expect(rendererSwitches({ NODE_ENV: "development", BORGO_ENGINE: "2" }).islandScope).toBe(false);
+    expect(rendererSwitches({}).islandScopeBuild).toBe(false);
+    expect(rendererSwitches({ BORGO_ENGINE: "2" }).islandScopeBuild).toBe(true);
+  });
+
   test("the stats file is named by BORGO_SSR_STATS", () => {
     expect(rendererSwitches({ BORGO_SSR_STATS: "/tmp/x" }).statsPrefix).toBe("/tmp/x");
     expect(rendererSwitches({}).statsPrefix).toBeUndefined();

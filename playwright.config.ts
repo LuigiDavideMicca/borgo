@@ -39,7 +39,7 @@ export default defineConfig({
     {
       name: "app",
       dependencies: ["served-app"],
-      testIgnore: /fastrefresh|ssr-string|export|clear-all|isr|borgo-check|i18n-never|i18n-detect|sites|site-template|client-polish|(?:pwa|theme|routes|i18n-as-needed|authz-doors)\.e2e\.ts$/,
+      testIgnore: /fastrefresh|ssr-string|export|clear-all|isr|borgo-check|i18n-never|i18n-detect|sites|site-template|client-polish|(?:pwa|theme|routes|i18n-as-needed|authz-doors|server-pages)\.e2e\.ts$/,
       use: { baseURL: appURL },
     },
     // an app of its own, built from e2e/fixtures/i18n-never and served on
@@ -61,6 +61,13 @@ export default defineConfig({
     {
       name: "renderer",
       testMatch: /ssr-string-hydrate\.e2e\.ts$/,
+    },
+    // e2e/fixtures/server-pages, built and served with BORGO_ENGINE=2: pages
+    // that are never hydrated rendered as server components, their islands
+    // with an id scope each. Two servers of its own, from the one build
+    {
+      name: "server-pages",
+      testMatch: /server-pages\.e2e\.ts$/,
     },
     // sites.ts: three sites from one process, e2e/fixtures/sites, on ports
     // of its own. The browser reaches their names through this rule, which

@@ -46,6 +46,8 @@ async function start(env: Record<string, string>): Promise<App> {
       BUN_CONFIG_MAX_HTTP_REQUESTS: "16384",
       BORGO_HOST: "127.0.0.1",
       PORT: String(port),
+      // server pages change a document on purpose (e2e/server-pages.e2e.ts): never here, whatever this suite runs under
+      BORGO_ENGINE: "",
       API_PORT: String(await freePort()),
       DB_PATH: join(dir, "app.db"),
       BORGO_CACHE_DIR: join(dir, "html"),

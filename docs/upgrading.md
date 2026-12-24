@@ -88,6 +88,8 @@ A new app from `create-borgo` starts with these ranges. An app scaffolded earlie
 
 **`BORGO_SSR_STATIC=1` is an option, not the default**, and concerns only an app that sets it (at `borgo build` and at `borgo start`): host JSX that is only rendered is a string on the server, not an element. The transform compiles an element only where the file shows that it goes into what a component returns and nowhere else, and leaves as written whatever a component could read — a child or a prop of a component, an element in a variable, an object or a closure, one returned by a helper — so `cloneElement`, `React.Children` and Radix's `asChild` see what they saw. The one thing it cannot see is another module calling an exported component as a plain function (`Card(props)` instead of `<Card />`) and then reading or cloning the elements it returns: render it as a tag. `.borgo/ssr-segments.json` is its cache; an image must carry it with the rest of `.borgo/`, as the templates' Dockerfile does.
 
+**Server pages are new and opt-in.** `BORGO_ENGINE=2` at build and at start renders `hydrate = false` pages as [server pages](client-navigation.md#server-pages-borgo_engine2): islands with an id scope each (which fixes `useId` in more than one island of such a page), and `cache()` from the new entry `borgo-framework/cache`. What to do: nothing; without the variable no document and no bundle changes.
+
 ### CLI and tooling
 
 **`borgo start --front-only` is removed.** The flag ran the Bun front alone against an API on another host. Since 0.30 the Go binary is the front and the render service runs behind it on loopback, so the flag has been refused with an explanation ever since; 2.0 takes it out. Passing it stops `borgo start` before anything runs, exit `1`:

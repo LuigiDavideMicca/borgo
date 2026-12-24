@@ -10,6 +10,9 @@
 //                           cache a `borgo build` with the same variable left.
 //                           Not the default: its loader costs a boot some
 //                           milliseconds per module (docs/performance.md)
+//   BORGO_ENGINE=2          at `borgo build` and at `borgo start`: a page that exports
+//                           `hydrate = false` is rendered as server components, and
+//                           its islands have an id scope each
 //   BORGO_SSR_STATS=<path>  one JSON file per render process, <path>.<pid>.json:
 //                           how many renders each route got from which renderer,
 //                           and the routes handed back to react-dom/server, with why
@@ -20,6 +23,11 @@ export type RendererSwitches = {
   // `borgo build` runs the transform over the app and leaves what it made in .borgo/ssr-segments.json. A build
   // does not have to run with NODE_ENV=production to be the build of a production server, so this one does not ask
   prewarm: boolean;
+  // BORGO_ENGINE=2: a page that exports `hydrate = false` is rendered as server components (never hydrated: no
+  // text separators, async components, cache()), and each <Island> on it is a root with an id scope of its own.
+  // Needs the renderer, and a build made with the same variable (islandScopeBuild), whose islands read the scope
+  islandScope: boolean;
+  islandScopeBuild: boolean;
 };
 
 //
@@ -35,5 +43,7 @@ export function rendererSwitches(env: Record<string, string | undefined> = proce
     staticSegments: renderer === "string" && env.BORGO_SSR_STATIC === "1",
     statsPrefix: env.BORGO_SSR_STATS || undefined,
     prewarm: env.BORGO_SSR !== "react" && env.BORGO_SSR_STATIC === "1",
+    islandScope: renderer === "string" && env.BORGO_ENGINE === "2",
+    islandScopeBuild: env.BORGO_ENGINE === "2",
   };
 }

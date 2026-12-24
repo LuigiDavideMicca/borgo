@@ -180,6 +180,57 @@ An `<Island>` can sit anywhere the page renders: in the page, in a layout, or in
 
 The tradeoff, stated: island modules are registered eagerly, so their code rides with the client entry (and the islands entry loads React). `client="visible"` defers the hydration *work*, not the download. Props must be JSON-serializable — they are inlined into the island's HTML marker, and one island with an unreadable marker is skipped without stopping the others on the page.
 
+### Server pages: `BORGO_ENGINE=2`
+
+New in 2.0, and a switch: set `BORGO_ENGINE=2` at `borgo build` and at `borgo start`, and a `hydrate = false` page is rendered for what it is — markup no React will ever read in the browser, with islands in it that are roots of their own. Without the variable nothing of this section applies, and nothing in a build or a document changes.
+
+```tsx
+// pages/team.tsx
+import { Island } from "borgo-framework";
+import { cache } from "borgo-framework/cache";
+
+export const hydrate = false;
+
+// asked once per request, however many components ask
+const loadTeam = cache(async (): Promise<string[]> => ["Ada", "Grace"]);
+
+async function Members() {
+  const team = await loadTeam();
+  return (
+    <ul>
+      {team.map((name) => (
+        <li key={name}>{name}</li>
+      ))}
+    </ul>
+  );
+}
+
+async function Count() {
+  return <p>{(await loadTeam()).length} people</p>;
+}
+
+export default function Team() {
+  return (
+    <main>
+      <Members />
+      <Count />
+      <Island name="Counter" props={{ start: 0 }} />
+    </main>
+  );
+}
+```
+
+What the switch changes, on those pages and no others:
+
+- **Each island has an id scope of its own.** Without the switch every island of a `hydrate = false` page is hydrated as a separate root with React's default ids, so `useId` in two islands returns the same value in the browser (`_r_0_` twice) and a value other than the server's: a `<label htmlFor>` points at the wrong field, and React reports a mismatch in development. With it, the server gives each `<Island>` marker a `data-borgo-iid`, renders the island's ids under it, and the islands entry hands it to `hydrateRoot` as `identifierPrefix`: the id in the HTML is the id the hook returns, and no two islands share one. An island drawn by another island is part of that one's tree, as in the browser.
+- **The markup outside the islands is written for a reader that is not React**: no `<!-- -->` between adjacent texts, which React needs only to hydrate.
+- **A component may be `async`**, as above, and is awaited where it stands. (`react-dom/server` also awaits it; the difference is the next line.)
+- **`cache(fn)`, from `borgo-framework/cache`, answers once per request**: every component that calls the returned function with the same arguments gets the same result, the same promise when `fn` is async. It is a saving and not a guarantee — under `borgo dev`, with `BORGO_SSR=react`, on a page the renderer handed back, in a loader and in the browser it calls `fn` each time — so `fn` must be right when called twice. (It is also in effect on hydrated pages whenever borgo's renderer renders them, with or without the switch.)
+
+What it costs: the islands entry is one line longer. On the example app, 954 bytes without the switch and 1,030 with it (550 and 583 gzipped, 473 and 501 as brotli); every other file of the build is the same bytes, by hash. That byte count is why it is a switch and not the default: borgo's rule for 2.0 is that no page ships more than it did.
+
+Both sides must agree, and borgo checks: a server started with `BORGO_ENGINE=2` on a build made without it would write scopes the browser does not read, so it logs `borgo: BORGO_ENGINE=2 needs a build made with it` once and renders as without the variable. A build made with it and served without it hydrates under React's default ids, as in 1.x. It needs borgo's renderer: with `BORGO_SSR=react`, under `borgo dev`, or on a React the renderer is not pinned to, pages render as without it.
+
 ## Scripts that are not React
 
 A widget written in Vue, Solid or Svelte, or plain DOM code, is a [client entry](client-entries.md): a file of `client/` that borgo bundles with the plugins of `client.config.ts`, loaded by the pages that name it in `export const scripts = ["widgets"]`. An entry runs once per document, so a link from a page that loaded one, or to a page that asks for one, is a full page load rather than a client navigation.

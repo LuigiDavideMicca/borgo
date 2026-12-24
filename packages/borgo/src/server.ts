@@ -16,6 +16,7 @@ import {
   readAssetNames,
   readBuildClientEntries,
   readBuildClientEnv,
+  readBuildIslandScope,
   readBuildFonts,
   readBuildImages,
   readBuildOutputs,
@@ -54,6 +55,7 @@ import { analyticsTag, compileSites, SITE_HEADER, SITE_TAG_PREFIX, sitePayload, 
 import { NOT_FOUND_SHARED_PATH, RENDER_ERRORED_HEADER, isrPolicyTable, notFoundPolicy, themedPolicies } from "./isr";
 import { THEME_PATH, holdSettings, lookFromCookie, themeFromCookie, themeRules, themeScript, type ThemeSettings } from "./theme";
 import { pageRenderer } from "./ssr-string/index";
+import { rendererSwitches } from "./ssr-string/switches";
 import { answerThemePost } from "./theme-server";
 import { overlayHtml } from "./overlay";
 import { answerForDoor, decidePage, leftOpen, resolvePageMiddleware } from "./page-middleware";
@@ -116,6 +118,30 @@ const renderPageStream = pageRenderer(React, appRequire("react-dom"), renderToRe
   init: Parameters<typeof renderToReadableStream>[1],
   routeFile?: string,
 ) => ReturnType<typeof renderToReadableStream>;
+
+// set by serve() when BORGO_ENGINE=2 and the build agree: what the renderer is handed with a page that exports
+// `hydrate = false` (ssr-string/engine.js, layers)
+let islandLayers: { ref: (type: unknown) => string | undefined; plain: true } | undefined;
+
+// Around an island's component, inside its marker element. It draws nothing: it is where the renderer starts the
+// island's own id scope. `prefix` is the marker's data-borgo-iid, which the browser hands to hydrateRoot as
+// identifierPrefix, so useId in an island is the same on both sides and no two islands share an id
+function IslandScope({ children }: { prefix: string; children?: unknown }) {
+  return children as never;
+}
+
+// The createElement <Island> is given on the server, with BORGO_ENGINE=2. <Island> itself is in every bundle and
+// is not touched: it calls this once for its marker (a div with data-borgo-island) while it renders, which is
+// where a hook may be called, and useId there is unique in the document. Only while the renderer is in the
+// server layer of a page whose islands are roots of their own (`scoping`); anywhere else it is createElement
+function scopedIslandElement(React: typeof import("react"), scoping: () => boolean): typeof import("react").createElement {
+  const h = React.createElement as (...args: unknown[]) => unknown;
+  return ((type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => {
+    if (type !== "div" || props == null || typeof props["data-borgo-island"] !== "string" || !scoping()) return h(type, props, ...children);
+    const iid = React.useId().replace(/[^A-Za-z0-9]/g, "");
+    return h("div", { ...props, "data-borgo-iid": iid }, h(IslandScope, { prefix: iid }, ...children));
+  }) as never;
+}
 
 const RouteBoundary = makeRouteBoundary(React.Component as never, React.createElement);
 
@@ -589,7 +615,16 @@ export async function serve({
   const { islands } = (await import(islandsManifest)) as {
     islands: Record<string, import("react").ComponentType<any>>;
   };
-  registerIslands(islands, React.createElement);
+  // BORGO_ENGINE=2, and a build made with it (its islands read the scope the server writes): a page that is never
+  // hydrated as a whole is rendered as server components, each <Island> a root with an id scope of its own
+  if (rendererSwitches().islandScope && typeof (renderPageStream as { scoping?: unknown }).scoping === "function") {
+    if (readBuildIslandScope()) {
+      islandLayers = { ref: (type) => (type === IslandScope ? "island" : undefined), plain: true };
+    } else {
+      console.error("borgo: BORGO_ENGINE=2 needs a build made with it (its islands would hydrate under other ids); pages render as without it");
+    }
+  }
+  registerIslands(islands, islandLayers ? scopedIslandElement(React, () => (renderPageStream as unknown as { scoping: () => boolean }).scoping()) : React.createElement);
   registerCsrf({
     createElement: React.createElement,
     createContext: React.createContext,
@@ -777,7 +812,11 @@ export async function serve({
             }
           : {}),
         renderToStream: async (element, init) =>
-          pageStream(await renderPageStream(element, init, route.file), pathNeedles, rendered(route.file)),
+          pageStream(
+            await renderPageStream(element, islandLayers && route.module.hydrate === false ? ({ ...init, layers: islandLayers } as typeof init) : init, route.file),
+            pathNeedles,
+            rendered(route.file),
+          ),
         redactText: (text) => redactLocalPathText(text, pathNeedles, rendered(route.file)),
       },
       extraProps,

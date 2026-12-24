@@ -39,16 +39,20 @@ const loadEngine = async (React: unknown, ReactDOM: unknown): Promise<Engine> =>
 // lets what is waiting (a request, a response being written) go first
 const breathe = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
-type Init = { nonce?: string; onError: (error: unknown) => void };
+// layers: how the renderer is told that a page is server components with client roots in it (engine.js)
+type Init = { nonce?: string; onError: (error: unknown) => void; layers?: { ref: (type: unknown) => string | undefined; plain: true } };
 export type Rendered = ReadableStream<Uint8Array> & { allReady?: Promise<unknown> };
 type Render = (element: unknown, init: Init) => Promise<Rendered>;
 export type StringSsr = ((element: unknown, init: Init, routeKey?: string) => Promise<Rendered>) & {
   // why the renderer is off for this process, null when it is on. Loads the renderer and runs its boot check
   // when the first render has not started them yet, and waits for both
   state(): Promise<{ off: string | null; denied: Record<string, string> }>;
+  // true while the renderer is in the server layer of a page whose islands are roots of their own: <Island> asks
+  scoping(): boolean;
 };
 
 const encoder = new TextEncoder();
+const SERVER_CACHE = Symbol.for("borgo.ssr.cache");
 
 // the render processes beside the first (BORGO_RENDER_PROCESSES above 1) say
 // nothing of their own: what a boot prints is the first's to print
@@ -151,6 +155,14 @@ export function createStringSsr(
     }
     off = why;
     decided = true;
+    if (!why) {
+      // borgo's cache() (index.ts) answers once per request from here on. If a module already made a cached
+      // function, the renderer is told now, so that it follows a request across an await from its first page
+      const g = globalThis as { [SERVER_CACHE]?: { used: boolean; wrap: unknown } };
+      const slot = (g[SERVER_CACHE] ??= { used: false, wrap: null });
+      slot.wrap = engine.cache;
+      if (slot.used) engine.cache(() => {});
+    }
     ready = { at: Date.now(), ms: Math.round((performance.now() - t0) * 10) / 10 };
     if (why && !quiet) log(`borgo: the string renderer is off for this process (${why}); pages render with react-dom/server`);
     writeStats();
@@ -219,6 +231,7 @@ export function createStringSsr(
       await (booted ??= boot());
       return { off, denied: Object.fromEntries(denied) };
     },
+    scoping: () => decided && off === null && engine.scoping() === true,
   });
 }
 

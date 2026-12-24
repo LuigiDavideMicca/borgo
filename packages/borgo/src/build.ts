@@ -44,6 +44,7 @@ import { localizeRoutes, patternToKey, type LocalizedRoute } from "./localized";
 import { field } from "./forms";
 import { compareRoutes, filePathToPattern, isRouteGroup, isSlotFolder, patternRefusal, SLOT_FOLDER, routeGroups, slotFolder, slotFolderName, withoutGroups } from "./router";
 import { exitOnSignals, type AssetNames } from "./util";
+import { rendererSwitches } from "./ssr-string/switches";
 import {
   ClientBundleFailed,
   buildClientEntries,
@@ -1605,7 +1606,14 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     "registerIslands(islands, createElement);",
     "registerCsrf({ createElement, createContext, useContext, useSyncExternalStore, Fragment, preload });",
     ...themeLines,
-    "mountIslands({ createElement, hydrateRoot, islands });",
+    ...(islandScopeBuild(dev)
+      ? [
+          "// BORGO_ENGINE=2: each island a root under the id scope the server rendered it in (its data-borgo-iid;",
+          "// none on a page react-dom/server rendered, and then React's own default)",
+          'const scoped = ((el: Element, tree: Parameters<typeof hydrateRoot>[1]) => hydrateRoot(el, tree, { identifierPrefix: el.getAttribute("data-borgo-iid") ?? "" })) as typeof hydrateRoot;',
+          "mountIslands({ createElement, hydrateRoot: scoped, islands });",
+        ]
+      : ["mountIslands({ createElement, hydrateRoot, islands });"]),
     "",
   ].join("\n");
   await writeIfChanged(`${genDir}/islands-client.tsx`, islandsEntry);
@@ -2217,6 +2225,22 @@ export function buildDefine(dev: boolean, env: NodeJS.ProcessEnv = process.env):
   };
 }
 
+// BORGO_ENGINE=2 at the build: the islands of a page that is never hydrated as a whole are given the id scope
+// the server rendered them in, by the one line of the generated islands entry that differs (generateManifest).
+// No source the browser is sent changes, so a build without the variable is the bytes it always was. Never
+// under dev, whose pages are react-dom/server's
+export const islandScopeBuild = (dev: boolean, env: NodeJS.ProcessEnv = process.env): boolean => !dev && rendererSwitches(env).islandScopeBuild;
+
+// what the last build was, for the server: it writes an island's scope only into a document whose bundle reads it
+const islandScopePath = `${genDir}/island-scope`;
+export function readBuildIslandScope(path = islandScopePath): boolean {
+  try {
+    return readFileSync(path, "utf8").trim() === "1";
+  } catch {
+    return false;
+  }
+}
+
 // bun reports file and position separately, and sometimes not at all
 export function formatBuildLog(log: unknown): string {
   const message = log instanceof Error ? log.message : String(log);
@@ -2718,6 +2742,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   );
   sweepBuildOutput(outDir, previous, staying, staying);
   await Bun.write(buildModePath, buildModeFor(dev));
+  await Bun.write(islandScopePath, islandScopeBuild(dev) ? "1\n" : "0\n");
 
   // before the mark comes off, so a refused build is rebuilt by the next boot, not served
   const faults = assetChannelFaults(bundleSources(outDir), publicAssetUrls("public"), bundledAssetNames(assets));

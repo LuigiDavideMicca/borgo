@@ -1838,9 +1838,11 @@ function flushLate(r) {
   return flushPreloads(r) + body;
 }
 
-// true while this walk is rendering a request whose client roots are hydrated one by one (layers.plain): the
-// framework's island marker asks, to know whether the island gets an id scope of its own
-function scoping() { return req !== null && req.plain; }
+// true while this walk is in the server layer of a request whose client roots are hydrated one by one
+// (layers.plain): the framework's island marker asks, to know whether the island gets an id scope of its own.
+// Not inside such a root: an island drawn by an island is a part of that one's tree in the browser, and must be
+// one here - no scope of its own, and no useId of the marker's, which would move the ids React counts after it
+function scoping() { return req !== null && req.plain && layer === 1; }
 function withState(r, fn) {
   if (als && als.getStore() !== r) return als.run(r, withState, r, fn);
   // enter the renderer: save what the outer world had, install ours

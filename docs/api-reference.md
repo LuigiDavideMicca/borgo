@@ -498,7 +498,7 @@ New in 1.4. See [scheduled jobs](cron.md).
 
 ## TypeScript: `borgo-framework`
 
-`packages/borgo/package.json` declares six importable entry points — the root, `/internal`, `/router`, `/runtime`, `/refresh-runtime` and `/testing` — plus `./package.json`. Only the root is intended for application code, and `/testing` for an app's tests ([testing your app](testing.md)); the others exist because generated code has to import from somewhere, and their names say so.
+`packages/borgo/package.json` declares seven importable entry points — the root, `/cache`, `/internal`, `/router`, `/runtime`, `/refresh-runtime` and `/testing` — plus `./package.json`. Only the root is intended for application code, with `/cache` for [`cache()`](client-navigation.md#server-pages-borgo_engine2) (new in 2.0, experimental: one answer per request where borgo's renderer renders the page, a plain call elsewhere) and `/testing` for an app's tests ([testing your app](testing.md)); the others exist because generated code has to import from somewhere, and their names say so.
 
 ### `borgo-framework` — values
 
