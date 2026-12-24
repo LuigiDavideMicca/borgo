@@ -66,6 +66,10 @@ export type PackageRecord = {
   version?: string;
   // the borgo versions it is built for: "^2.0.0". The build refuses another
   borgo: string;
+  // the package's own folder: new URL(".", import.meta.url). What it names
+  // of its files - pages, notes, collections, panels - is inside it, and a
+  // bundler plugin of it may compile the files there (packages-root.ts)
+  root?: string | URL;
   pages?: PackagePages;
   // server variables, named <NAME>_*, declared as env.ts declares them
   settings?: Record<string, EnvSpec>;
@@ -115,7 +119,7 @@ export type PackageChoices = Readonly<Record<string, PackageChoice>>;
 
 export type Packages = readonly PackageRecord[] & { readonly choices: PackageChoices };
 
-const FIELDS = ["name", "version", "borgo", "pages", "settings", "csp", "head", "style", "bundler", "content", "sitemap", "feeds", "llms", "types", "admin", "dev", "commands", "agents"];
+const FIELDS = ["name", "version", "borgo", "root", "pages", "settings", "csp", "head", "style", "bundler", "content", "sitemap", "feeds", "llms", "types", "admin", "dev", "commands", "agents"];
 // what a package asks for most often and is never given: said by name
 const NEVER: Record<string, string> = {
   middleware: "a package adds no middleware to the app's pages: the app's middleware.ts and guards are the app's alone",
@@ -151,36 +155,6 @@ export const isReservedPackageName = (name: string): boolean => RESERVED_PACKAGE
 // borgo's own packages, which carry a reserved name: the records
 // borgo-framework/tailwind makes, and what definePackage returns of one. A
 // copy of such a record, or another record under the name, is not one
-// Where a record was made: the file of the module that called definePackage,
-// read from the stack - the folder of a package that names no pages and no
-// notes is the one that module's package.json is in. Kept beside the record,
-// not in it, and carried to every copy definePackage makes of it. A function
-// that ends in `return definePackage(...)` leaves no frame (a tail call):
-// for those the build reads the imports of packages.ts (packages-build.ts)
-const origins = new WeakMap<object, string>();
-export const recordOrigin = (record: object): string | undefined => origins.get(record);
-function callerFile(): string | undefined {
-  // read here and not at the top: this module is in the browser's bundle too, where there is no path
-  const here = (import.meta as { path?: string }).path;
-  if (typeof here !== "string") return undefined;
-  const THIS_FILE = here.replaceAll("\\", "/").toLowerCase();
-  const lines = (new Error().stack ?? "").split("\n").slice(1);
-  for (const line of lines) {
-    const m = /\(?((?:file:\/\/\/?|[A-Za-z]:[\\/]|\/)[^()\n]*?):\d+:\d+\)?\s*$/.exec(line);
-    if (!m) continue;
-    let file = m[1]!;
-    if (file.startsWith("file:")) {
-      try {
-        file = decodeURIComponent(new URL(file).pathname).replace(/^\/([A-Za-z]:)/, "$1");
-      } catch {
-        continue;
-      }
-    }
-    if (file.replaceAll("\\", "/").toLowerCase() === THIS_FILE) continue;
-    return file;
-  }
-  return undefined;
-}
 const BORGO_OWN_NAMES = ["tailwind"];
 const ownRecords = new WeakSet<object>();
 export function defineOwnPackage(record: PackageRecord): PackageRecord {
@@ -516,7 +490,6 @@ export function definePackage(record: PackageRecord): PackageRecord {
   if (typeof name !== "string" || !PACKAGE_NAME.test(name)) {
     throw refused("BORGO_E9002", `definePackage: name is ${JSON.stringify(name)}, and a package's name is lower-case letters, digits and -, starting with a letter: it is the namespace of its tables, jobs, settings and commands`);
   }
-  const origin = origins.get(record) ?? callerFile();
   const borgoOwn = ownRecords.has(record) && BORGO_OWN_NAMES.includes(name);
   if (isReservedPackageName(name) && !borgoOwn) throw refused("BORGO_E9002", `definePackage: "${name}" is a name borgo keeps for itself - a command, a folder or a namespace of its own`);
   const at = `package ${name}`;
@@ -612,10 +585,12 @@ export function definePackage(record: PackageRecord): PackageRecord {
       if (!/^[a-z][a-z0-9-]*$/.test(command) || !fn(run)) throw refused("BORGO_E9010", `${at}: commands.${command} is a function, under a name of lower-case letters, digits and -: it is run as \`borgo ${name} ${command}\``);
     }
   }
+  if (r.root !== undefined && (typeof r.root !== "string" || r.root === "") && !(r.root instanceof URL)) {
+    throw refused("BORGO_E9022", `${at}: root is the package's own folder, as a path or a file: URL - root: new URL(".", import.meta.url)`);
+  }
   if (r.agents !== undefined && typeof r.agents !== "string" && !(r.agents instanceof URL)) throw refused("BORGO_E9008", `${at}: agents is a Markdown file of the package: new URL("./AGENTS.md", import.meta.url)`);
   const made = deepFreeze(r) as unknown as PackageRecord;
   if (borgoOwn) ownRecords.add(made);
-  if (origin) origins.set(made, origin);
   return made;
 }
 

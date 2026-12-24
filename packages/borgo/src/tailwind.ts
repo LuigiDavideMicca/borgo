@@ -53,6 +53,10 @@ export default function tailwind(options: TailwindOptions = {}): PackageRecord {
     name: "tailwind",
     // borgo's own, shipped with it: whatever borgo this file is part of
     borgo: "*",
+    // no root: it names no file of its own, and a root is pinned in the lock as
+    // a path from the app - which for borgo is wherever borgo is installed,
+    // while create-borgo and `borgo upgrade` write this package's lock as a
+    // fixed text before anything is installed
     async style(css, { file, dev, sources }) {
       const root = process.cwd();
       const pluginPath = resolveFromApp("@tailwindcss/postcss", root);

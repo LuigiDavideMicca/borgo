@@ -3,5 +3,5 @@
 import { definePackage } from "borgo-framework";
 
 export default function kept() {
-  return definePackage({ name: "kept", version: "0.1.0", borgo: "*", pages: { dir: new URL("./pages", import.meta.url), mount: "/kept" } });
+  return definePackage({ name: "kept", version: "0.1.0", borgo: "*", root: new URL(".", import.meta.url), pages: { dir: new URL("./pages", import.meta.url), mount: "/kept" } });
 }

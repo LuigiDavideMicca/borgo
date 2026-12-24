@@ -343,6 +343,7 @@ export default () =>
   definePackage({
     name: "door-${door.id}",
     borgo: "*",
+    root: new URL(".", import.meta.url),
     pages: { dir: new URL("./pages", import.meta.url), mount: "${door.mount}", layout: "${door.mode === "a" ? "app" : "own"}" },
   });
 `,

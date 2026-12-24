@@ -5,21 +5,17 @@
 // is rendered, checked, addressed, searched and referenced like any other.
 // A collection is named for its package and is never merged into another.
 import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readAppModule } from "./app-module";
+import { inRoot, packageRoot } from "./packages-root";
 import type { CollectionConfig, ContentConfig } from "./content";
 
 const refused = (code: string, message: string): Error => Object.assign(new Error(`${message} [${code}]`), { code });
 const posix = (path: string) => path.replaceAll("\\", "/");
-const within = (parent: string, child: string) => {
-  const rel = relative(parent, child);
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
-};
-
 // what the build needs of a record to compile its collections: its name and
 // each collection as declared, the folder still as the package wrote it
-export type DeclaredCollections = ReadonlyArray<{ name: string; content?: Readonly<Record<string, unknown>> }>;
+export type DeclaredCollections = ReadonlyArray<{ name: string; root?: string | URL; content?: Readonly<Record<string, unknown>> }>;
 
 const pathOf = (value: unknown): string | null => {
   if (value instanceof URL) return value.protocol === "file:" ? fileURLToPath(value) : null;
@@ -27,14 +23,6 @@ const pathOf = (value: unknown): string | null => {
   if (/^file:/.test(value)) return fileURLToPath(value);
   return isAbsolute(value) ? value : null;
 };
-
-// the folder a package is: the nearest one above `path` that has a package.json
-export function packageRootOf(path: string): string | null {
-  for (let at = path; ; at = dirname(at)) {
-    if (existsSync(join(at, "package.json"))) return at;
-    if (dirname(at) === at) return null;
-  }
-}
 
 // Every collection of every package as content.ts would write it: the folder
 // from the app root, with /. Refused: a name that is not the package's, a
@@ -61,15 +49,15 @@ export function packageCollections(list: DeclaredCollections, appDir = process.c
       if (lstatSync(said).isSymbolicLink()) throw refused("BORGO_E9008", `${at}.${key} is ${said}, a link: what it points at would be published under the package's name - name the folder itself`);
       if (key === "dir" ? !statSync(said).isDirectory() : !statSync(said).isFile()) throw refused("BORGO_E9008", `${at}.${key} is ${said}, which is not a ${key === "dir" ? "folder" : "file"}`);
       const real = realpathSync.native(said);
-      const root = packageRootOf(key === "dir" ? real : dirname(real));
-      // the folder the package's own package.json is in holds it, links
-      // resolved: a path that climbs out of the package, or reaches out of it
-      // through a link, names files that are not the package's
-      const declaredRoot = packageRootOf(key === "dir" ? said : dirname(said));
-      if (!root || !declaredRoot || !within(realpathSync.native(declaredRoot), real)) {
-        throw refused("BORGO_E9008", `${at}.${key} is ${said}, which is outside the package's own folder${declaredRoot ? ` ${declaredRoot}` : ""}: a package publishes its own files alone`);
+      // the root the package declared holds it, links resolved: a path that
+      // climbs out of the package, or reaches out of it through a link,
+      // names files that are not the package's. A root that is the app's is
+      // refused where it is read (packages-root.ts)
+      const root = packageRoot(pkg, appDir);
+      if (!root) throw refused("BORGO_E9022", `${at}.${key} is ${said}, and the package does not say which folder is its own: root: new URL(".", import.meta.url)`);
+      if (!inRoot(pkg, real, appDir)) {
+        throw refused("BORGO_E9008", `${at}.${key} is ${said}, which is outside the package's own folder ${root}: a package publishes its own files alone`);
       }
-      if (root === app || within(root, app)) throw refused("BORGO_E9008", `${at}.${key} is ${said}, a folder of the app itself: a package's collection is made of the package's files`);
       const fromApp = posix(relative(app, real));
       if (isAbsolute(fromApp) || /^[A-Za-z]:/.test(fromApp)) throw refused("BORGO_E9008", `${at}.${key} is ${said}, on another drive than the app`);
       out[collection] = { ...(col as CollectionConfig), dir: undefined, file: undefined, [key]: fromApp } as CollectionConfig;
@@ -96,7 +84,7 @@ export function withPackageCollections(app: ContentConfig | null, packages: Reco
 // what the build reads of packages.ts before the images are made: the folders
 // alone, in a process of its own - the schemas are code and stay there
 const PICK =
-  "(Array.isArray(m.default) ? m.default : []).map((p) => ({ name: p.name, content: Object.fromEntries(Object.entries(p.content ?? {}).map(([k, v]) => " +
+  "(Array.isArray(m.default) ? m.default : []).map((p) => ({ name: p.name, ...(p.root !== undefined ? { root: String(p.root) } : {}), content: Object.fromEntries(Object.entries(p.content ?? {}).map(([k, v]) => " +
   "[k, v && typeof v === 'object' ? { ...(v.dir !== undefined ? { dir: String(v.dir) } : {}), ...(v.file !== undefined ? { file: String(v.file) } : {}), exclude: v.exclude, kind: v.kind } : v])) }))";
 
 export async function readPackageContentFolders(dir = process.cwd()): Promise<Record<string, CollectionConfig>> {

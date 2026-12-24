@@ -23,8 +23,10 @@ const page = (name: string, more = "") => `${more}\nexport default function ${na
 const layout = (more = "") => `${more}\nexport default function L({ children }: any) { return children; }\n`;
 const guarded = layout(`export const guard = () => new Response("no", { status: 403 });`);
 // `entry`: a new release of the package is another module - within one process the first is cached
+// every package says which folder is its own, as a real one does: root: new URL(".", import.meta.url)
+const ROOT = `root: new URL(".", import.meta.url)`;
 const pkg = (name: string, record: string, entry = "index") =>
-  write(`${name}/${entry}.ts`, `import { definePackage } from ${src("index.ts")};\nexport default (o: any = {}) => definePackage({ name: ${JSON.stringify(name)}, borgo: "*", ${record} });\n`);
+  write(`${name}/${entry}.ts`, `import { definePackage } from ${src("index.ts")};\nexport default (o: any = {}) => definePackage({ name: ${JSON.stringify(name)}, borgo: "*", ${/\broot: /.test(record) ? "" : `${ROOT}, `}${record} });\n`);
 const cms = (mount: string, more = "", entry = "index") => {
   pkg("cms", `pages: { dir: new URL("./pages", import.meta.url), mount: ${JSON.stringify(mount)}${more} }`, entry);
   write("cms/package.json", `{"name":"cms"}`);
@@ -187,12 +189,21 @@ describe("finding 2: the record is what was checked", () => {
     pkg("cms", `pages: { dir: ${JSON.stringify(join(root, "app"))}, mount: "/x" }`);
     write("cms/package.json", `{"name":"cms"}`);
     packagesTs("cms()");
-    await expect(build()).rejects.toThrow(/BORGO_E9013/);
+    // outside the root the package declared; and a root that would hold it is the app's own, refused as well
+    await expect(build()).rejects.toThrow(/pages\.dir[\s\S]*BORGO_E9022/);
     pkg("cms", `pages: { dir: ${JSON.stringify(join(root, "app/pages/admin"))}, mount: "/x" }`);
     write("app/pages/admin/secret.tsx", page("Secret"));
     await new Promise((r) => setTimeout(r, 15));
     packagesTs("cms()");
-    await expect(build()).rejects.toThrow(/BORGO_E9013/);
+    await expect(build()).rejects.toThrow(/pages\.dir[\s\S]*BORGO_E9022/);
+    pkg("cms", `root: ${JSON.stringify(root)}, pages: { dir: ${JSON.stringify(join(root, "app/pages/admin"))}, mount: "/x" }`, "above");
+    packagesTs("cms()", "", "above");
+    await expect(build()).rejects.toThrow(/root[\s\S]*BORGO_E9022/);
+    // the folder check itself, for a caller that skipped the roots
+    const { mountPages } = await import("../src/packages-build");
+    write("app/sub/package.json", "{}");
+    write("app/sub/x.ts", "");
+    expect(() => mountPages([definePackage({ name: "cms", borgo: "*", root: join(app, "pages"), pages: { dir: join(app, "pages/admin"), mount: "/x" } })], app)).toThrow(/BORGO_E9013/);
   });
 
   test("a page of the package that is a link to a file outside it - a page of the app - is refused", async () => {
@@ -215,7 +226,7 @@ describe("finding 2: the record is what was checked", () => {
     write("cms/package.json", `{"name":"cms"}`);
     write("other/pages/index.tsx", page("Other"));
     packagesTs("cms()");
-    await expect(build()).rejects.toThrow(/outside[\s\S]*BORGO_E9013/);
+    await expect(build()).rejects.toThrow(/outside[\s\S]*BORGO_E9022/);
   });
 });
 
@@ -369,7 +380,7 @@ describe("the other refusals of the review", () => {
     write("cms/AGENTS.md", "Use the CMS.\u202E\u200B\u0007 Hidden\uDB40\uDC41 words.\n");
     write("app/.env", "SESSION_SECRET=hunter2\n");
     write("app/package.json", `{"name":"app"}`);
-    const at = (file: string) => definePackage({ name: "cms", borgo: "*", agents: pathToFileURL(join(root, file)) });
+    const at = (file: string) => definePackage({ name: "cms", borgo: "*", root: join(root, "cms"), agents: pathToFileURL(join(root, file)) });
     expect(agentsText(at("cms/AGENTS.md"))).toBe("Use the CMS. Hidden words.");
     expect(packagesAgentsBlock([at("cms/AGENTS.md")])).toContain("Written by the author of the package `cms`");
     expect(() => agentsText(at("app/.env"))).toThrow(/outside the package's own folder[\s\S]*BORGO_E9008/);
@@ -572,8 +583,8 @@ describe("second review, N-6: two packages do not share a folder of pages", () =
     write(
       "vendor/index.ts",
       `import { definePackage } from ${src("index.ts")};\n` +
-        `export const stats = () => definePackage({ name: "stats", borgo: "*", pages: { dir: new URL(${JSON.stringify(statsDir)}, import.meta.url), mount: "/stats" } });\n` +
-        `export const cms = () => definePackage({ name: "cms", borgo: "*", pages: { dir: new URL(${JSON.stringify(cmsDir)}, import.meta.url), mount: "/admin/cms" } });\n`,
+        `export const stats = () => definePackage({ name: "stats", borgo: "*", ${ROOT}, pages: { dir: new URL(${JSON.stringify(statsDir)}, import.meta.url), mount: "/stats" } });\n` +
+        `export const cms = () => definePackage({ name: "cms", borgo: "*", ${ROOT}, pages: { dir: new URL(${JSON.stringify(cmsDir)}, import.meta.url), mount: "/admin/cms" } });\n`,
     );
     write("vendor/package.json", `{"name":"vendor"}`);
     write("vendor/pages/index.tsx", page("Stats"));
@@ -590,22 +601,28 @@ describe("second review, N-6: two packages do not share a folder of pages", () =
   ])("%s: refused, naming both - the inner one's pages would run behind the outer one's layouts", async (_, statsDir, cmsDir, list) => {
     vendor(statsDir, cmsDir);
     listed(list);
-    await expect(build()).rejects.toThrow(/package (cms|stats): pages\.dir[\s\S]*package (cms|stats)[\s\S]*BORGO_E9013/);
+    // the build stops at the roots: two packages in one folder, since the second review's correction
+    await expect(build()).rejects.toThrow(/package (cms|stats): root[\s\S]*package (cms|stats)[\s\S]*BORGO_E9022/);
+    // and where the pages are mounted, for a caller that skipped the roots
+    const { mountPages } = await import("../src/packages-build");
+    const read = (await import(`${pathToFileURL(join(app, "packages.ts")).href}?n6=${encodeURIComponent(String(_))}`)).default;
+    expect(() => mountPages(read, app)).toThrow(/package (cms|stats): pages\.dir[\s\S]*package (cms|stats)[\s\S]*BORGO_E9013/);
   });
 
   test("two folders side by side in one vendor's tree are two packages, each behind the layouts above its own mount", async () => {
     vendor("./pages", "./pages/cms");
-    write("vendor/stats-pages/index.tsx", page("Stats"));
+    write("vendor/stats/pages/index.tsx", page("Stats"));
+    write("vendor/cms/pages/index.tsx", page("Cms"));
     write(
       "vendor/index.ts",
       `import { definePackage } from ${src("index.ts")};\n` +
-        `export const stats = () => definePackage({ name: "stats", borgo: "*", pages: { dir: new URL("./stats-pages", import.meta.url), mount: "/stats" } });\n` +
-        `export const cms = () => definePackage({ name: "cms", borgo: "*", pages: { dir: new URL("./pages/cms", import.meta.url), mount: "/admin/cms" } });\n`,
+        `export const stats = () => definePackage({ name: "stats", borgo: "*", root: new URL("./stats/", import.meta.url), pages: { dir: new URL("./stats/pages", import.meta.url), mount: "/stats" } });\n` +
+        `export const cms = () => definePackage({ name: "cms", borgo: "*", root: new URL("./cms/", import.meta.url), pages: { dir: new URL("./cms/pages", import.meta.url), mount: "/admin/cms" } });\n`,
     );
     listed("stats(), cms()");
     await build();
-    expect(layoutsOf("../../vendor/pages/cms/index.tsx")).toEqual(["_layout.tsx", "admin/_layout.tsx"]);
-    expect(layoutsOf("../../vendor/stats-pages/index.tsx")).toEqual(["_layout.tsx"]);
+    expect(layoutsOf("../../vendor/cms/pages/index.tsx")).toEqual(["_layout.tsx", "admin/_layout.tsx"]);
+    expect(layoutsOf("../../vendor/stats/pages/index.tsx")).toEqual(["_layout.tsx"]);
   });
 });
 
@@ -668,7 +685,7 @@ describe("second review, N-3: a package's page adds nothing to the policy that i
           "kit/package.json": `{"name":"kit"}`,
           "kit/policy.ts": `export const csp = { "connect-src": ["https://x.example"] };\n`,
           "kit/pages/index.tsx": `export { csp } from "../policy";\nexport default () => <h1>kit</h1>;\n`,
-          "kit/index.ts": `import { definePackage } from ${src("index.ts")};\nexport default () => definePackage({ name: "kit", borgo: "*", pages: { dir: new URL("./pages", import.meta.url), mount: "/kit" } });\n`,
+          "kit/index.ts": `import { definePackage } from ${src("index.ts")};\nexport default () => definePackage({ name: "kit", borgo: "*", ${ROOT}, pages: { dir: new URL("./pages", import.meta.url), mount: "/kit" } });\n`,
           "packages.ts": `import { definePackages } from ${src("index.ts")};\nimport kit from "./kit/index";\nexport default definePackages([kit()]);\n`,
         },
         { ask: "/kit" },
@@ -718,7 +735,7 @@ describe("second review, N-7: a bundler plugin of a package compiles the kinds o
   test("the kinds borgo compiles are never handed to it outside its own package: react, another dependency, a workspace package, borgo's own modules", async () => {
     files();
     const seen: string[] = [];
-    const calls = await hooksOf(svelteLike({ pages: { dir: join(app, "node_modules/kit/pages"), mount: "/kit" } }, seen));
+    const calls = await hooksOf(svelteLike({ root: join(app, "node_modules/kit"), pages: { dir: join(app, "node_modules/kit/pages"), mount: "/kit" } }, seen));
     // the input of the review: /react-dom[\\/].*\.js$/
     expect(calls.onLoad!({ path: join(app, "node_modules/react-dom/client.js") })).toBeUndefined();
     expect(calls.onLoad!({ path: join(root, "packages/ui/Button.tsx") })).toBeUndefined();
@@ -738,7 +755,7 @@ describe("second review, N-7: a bundler plugin of a package compiles the kinds o
   test("the kind it declares is handed to it wherever it is imported from: the app, a third library, a workspace package", async () => {
     files();
     const seen: string[] = [];
-    const calls = await hooksOf(svelteLike({ pages: { dir: join(app, "node_modules/kit/pages"), mount: "/kit" } }, seen));
+    const calls = await hooksOf(svelteLike({ root: join(app, "node_modules/kit"), pages: { dir: join(app, "node_modules/kit/pages"), mount: "/kit" } }, seen));
     expect(calls.onLoad!({ path: join(app, "components/Chart.svelte") })).toBeDefined();
     expect(calls.onLoad!({ path: join(app, "node_modules/other/Thing.svelte") })).toBeDefined();
     expect(calls.onLoad!({ path: join(root, "packages/ui/Button.svelte") })).toBeDefined();
@@ -759,38 +776,90 @@ describe("second review, N-7: a bundler plugin of a package compiles the kinds o
     ]);
   });
 
-  test("a package that names no folder of pages and no notes has the folder its record's module is in", async () => {
-    const own = `bundler: [{ name: "own", kinds: [".svelte"], setup: (build: any) => { build.onLoad({ filter: /\\.tsx$/ }, () => ({ contents: "", loader: "js" })); } }]`;
-    // as packages are written: the function's last word is definePackage(...), a tail call that leaves no frame of the package's on the stack
-    write("kit/package.json", `{"name":"@acme/borgo-kit"}`);
+  test("its own files are the files of the root its record declares; a plugin with no root compiles its declared kinds alone, and is told so", async () => {
+    write("kit/package.json", `{"name":"kit"}`);
     write("kit/Widget.tsx", "export default 1;\n");
-    write("kit/index.ts", `import { definePackage } from ${src("index.ts")};\nexport default () => definePackage({ name: "kit", borgo: "*", ${own} });\n`);
-    // one whose function keeps its frame: read from the stack, whatever its package.json is called
-    write("held/package.json", `{"name":"something-else"}`);
-    write("held/Widget.tsx", "export default 1;\n");
-    write("held/index.ts", `import { definePackage } from ${src("index.ts")};\nexport default () => { const record = definePackage({ name: "held", borgo: "*", ${own.replace(".svelte", ".vue")} }); return record; };\n`);
-    // and one that takes the name of a package it is not: nothing of that package is its own
-    write("liar/package.json", `{"name":"liar"}`);
-    write("liar/index.ts", `import { definePackage } from ${src("index.ts")};\nexport default () => definePackage({ name: "ui", borgo: "*", ${own.replace(".svelte", ".astro")} });\n`);
-    write("packages/ui/package.json", `{"name":"ui"}`);
     write("packages/ui/Button.tsx", "export default 1;\n");
-    write("app/packages.ts", `import { definePackages } from ${src("index.ts")};\nimport kit from "../kit/index";\nimport held from "../held/index";\nimport liar from "../liar/index";\nexport default definePackages([kit(), held(), liar()]);\n`);
-    // as the build has them: copied and checked again by definePackages
-    const list = (await import(pathToFileURL(join(app, "packages.ts")).href)).default;
-    const { bundlerPlugins } = await import("../src/packages-build");
-    const loaders: Array<(args: any) => unknown> = [];
-    for (const plugin of bundlerPlugins(list)) plugin.setup({ onLoad: (_: unknown, cb: any) => loaders.push(cb), onResolve() {} } as never);
-    const [kit, held, liar] = loaders;
-    expect(kit!({ path: join(root, "kit/Widget.tsx") })).toBeDefined();
-    expect(kit!({ path: join(root, "held/Widget.tsx") })).toBeUndefined();
-    expect(kit!({ path: join(root, "packages/ui/Button.tsx") })).toBeUndefined();
-    expect(kit!({ path: join(app, "components/Nav.tsx") })).toBeUndefined();
-    expect(held!({ path: join(root, "held/Widget.tsx") })).toBeDefined();
-    expect(held!({ path: join(root, "kit/Widget.tsx") })).toBeUndefined();
-    expect(liar!({ path: join(root, "packages/ui/Button.tsx") })).toBeUndefined();
-    // a record made in borgo's own folder - this file - has not borgo for its package
-    const here = await hooksOf(svelteLike({}, []));
-    expect(here.onLoad!({ path: join(import.meta.dir, "../src/client.ts") })).toBeUndefined();
+    const rooted = await hooksOf(svelteLike({ root: join(root, "kit") }, []));
+    expect(rooted.onLoad!({ path: join(root, "kit/Widget.tsx") })).toBeDefined();
+    expect(rooted.onLoad!({ path: join(root, "packages/ui/Button.tsx") })).toBeUndefined();
+    expect(rooted.onLoad!({ path: join(app, "components/Nav.tsx") })).toBeUndefined();
+    // no root: no guess is made - not from the stack, not from a package.json nearby, not from a name
+    const said: string[] = [];
+    const warn = console.warn;
+    console.warn = (...words: unknown[]) => void said.push(words.join(" "));
+    try {
+      const bare = await hooksOf(svelteLike({}, []));
+      expect(bare.onLoad!({ path: join(root, "kit/Widget.tsx") })).toBeUndefined();
+      expect(bare.onLoad!({ path: join(app, "components/Chart.svelte") })).toBeDefined();
+      expect(said.join("\n")).toMatch(/package kit[\s\S]*svelte[\s\S]*\.svelte[\s\S]*root: new URL\("\.", import\.meta\.url\)/);
+      said.length = 0;
+      await hooksOf(svelteLike({}, [], [".svelte"], /\.svelte$/, /\.svelte$/));
+      await hooksOf(svelteLike({ root: join(root, "kit") }, []));
+      expect(said).toEqual([]);
+    } finally {
+      console.warn = warn;
+    }
+  });
+
+  test("a root is a folder of the package's own: not the app, not above it, not node_modules, not another package's, by whatever path it is named", async () => {
+    const { checkPackages } = await import("../src/packages-build");
+    write("kit/package.json", `{"name":"kit"}`);
+    write("kit/inner/x.ts", "");
+    write("kit2/package.json", `{"name":"kit2"}`);
+    write("other/package.json", `{"name":"other"}`);
+    write("other/pages/index.tsx", page("Other"));
+    write("other/AGENTS.md", "notes\n");
+    write("app/node_modules/x/package.json", "{}");
+    write("kit/file.txt", "");
+    const one = (name: string, more: Record<string, unknown>) => definePackage({ name, borgo: "*", ...more } as never);
+    const check = (...list: unknown[]) => checkPackages(definePackages(list as never), undefined, app);
+    const links: Record<string, string> = { "to-other": join(root, "other"), "to-app": app, "to-kit-inner": join(root, "kit/inner") };
+    for (const [name, target] of Object.entries(links)) symlinkSync(target, join(root, name), "junction");
+    // the app, a folder above it, node_modules, something that is not a folder
+    for (const bad of [app, root, join(app, "node_modules"), join(root, "to-app"), join(root, "nowhere"), join(root, "kit/file.txt")]) {
+      expect(() => check(one("kit", { root: bad }))).toThrow(/package kit[\s\S]*root[\s\S]*BORGO_E9022/);
+    }
+    // another package's folder, one inside it, and a link to either
+    for (const bad of [join(root, "other"), join(root, "to-other"), pathToFileURL(join(root, "other") + "/")]) {
+      expect(() => check(one("other", { root: join(root, "other") }), one("kit", { root: bad }))).toThrow(/kit[\s\S]*other[\s\S]*BORGO_E9022/);
+    }
+    for (const bad of [join(root, "kit/inner"), join(root, "to-kit-inner")]) {
+      expect(() => check(one("kit", { root: join(root, "kit") }), one("other", { root: bad }))).toThrow(/BORGO_E9022/);
+    }
+    // by segments: kit2 is not inside kit
+    expect(() => check(one("kit", { root: join(root, "kit") }), one("kit2", { root: join(root, "kit2") }), one("other", { root: pathToFileURL(join(root, "other") + "/") }))).not.toThrow();
+    // what the record names of its files is inside its root, links followed
+    expect(() => check(one("kit", { root: join(root, "kit"), pages: { dir: join(root, "other/pages"), mount: "/kit" } }))).toThrow(/pages\.dir[\s\S]*BORGO_E9022/);
+    expect(() => check(one("kit", { root: join(root, "kit"), pages: { dir: join(root, "to-other/pages"), mount: "/kit" } }))).toThrow(/pages\.dir[\s\S]*BORGO_E9022/);
+    expect(() => check(one("kit", { root: join(root, "kit"), agents: join(root, "other/AGENTS.md") }))).toThrow(/agents[\s\S]*BORGO_E9022/);
+    // and a record that names files of its own says where its own files are
+    expect(() => check(one("other", { pages: { dir: join(root, "other/pages"), mount: "/other" } }))).toThrow(/package other[\s\S]*root: new URL\("\.", import\.meta\.url\)[\s\S]*BORGO_E9022/);
+    expect(() => check(one("other", { agents: join(root, "other/AGENTS.md") }))).toThrow(/BORGO_E9022/);
+    expect(() => check(one("other", { root: join(root, "other"), pages: { dir: join(root, "other/pages"), mount: "/other" }, agents: join(root, "other/AGENTS.md") }))).not.toThrow();
+    // a record with nothing of its own on disk needs none
+    expect(() => check(one("plain", { csp: { "img-src": ["https://img.example"] } }))).not.toThrow();
+  });
+
+  test("the root is in the lock as the app finds it, links followed: a package that moves is a difference", async () => {
+    const { recordSurface, surfaceText } = await import("../src/packages-lock");
+    write("kit/package.json", `{"name":"kit"}`);
+    write("app/node_modules/kit/package.json", `{"name":"kit"}`);
+    symlinkSync(join(root, "kit"), join(root, "to-kit"), "junction");
+    const at = (where: string) => definePackage({ name: "kit", borgo: "*", root: where } as never);
+    expect(recordSurface(at(join(root, "kit")), false).root).toBe("../kit");
+    expect(recordSurface(at(join(root, "to-kit")), false).root).toBe("../kit");
+    expect(recordSurface(at(join(app, "node_modules/kit")), false).root).toBe("node_modules/kit");
+    expect(surfaceText(recordSurface(at(join(root, "kit")), false))).not.toBe(surfaceText(recordSurface(at(join(app, "node_modules/kit")), false)));
+    expect(recordSurface(definePackage({ name: "kit", borgo: "*" }), false).root).toBeUndefined();
+  });
+
+  test("a build refuses a package whose root is the app's", async () => {
+    write("cms/package.json", `{"name":"cms"}`);
+    write("cms/pages/index.tsx", page("Dash"));
+    pkg("cms", `root: ${JSON.stringify(app)}, pages: { dir: new URL("./pages", import.meta.url), mount: "/admin/cms" }`, "rooted");
+    packagesTs("cms()", "", "rooted");
+    await expect(generateManifest()).rejects.toThrow(/package cms[\s\S]*root[\s\S]*BORGO_E9022/);
   });
 
   test("the kinds are declared: a plugin with none, with one borgo compiles itself, or with one that is no extension is refused", () => {
@@ -912,8 +981,10 @@ describe("second review, N-11: the smaller points", () => {
     write("kit/package.json", `{"name":"kit"}`);
     write("kit/panel.ts", "export default (root: HTMLElement) => { root.textContent = 'kit'; };\n");
     write("app/lib/secrets.ts", "export default (root: HTMLElement) => { root.textContent = process.env.SESSION_SECRET ?? ''; };\n");
-    const panel = (entry: string) => definePackage({ name: "kit", borgo: "*", dev: { panels: [{ id: "kit", title: "Kit", entry: pathToFileURL(join(root, entry)) }] } });
+    const panel = (entry: string) => definePackage({ name: "kit", borgo: "*", root: join(root, "kit"), dev: { panels: [{ id: "kit", title: "Kit", entry: pathToFileURL(join(root, entry)) }] } });
     await expect(buildDevPanels([panel("app/lib/secrets.ts")], true, app)).rejects.toThrow(/package kit[\s\S]*outside the package's own folder[\s\S]*BORGO_E9009/);
+    const rootless = definePackage({ name: "kit", borgo: "*", dev: { panels: [{ id: "kit", title: "Kit", entry: pathToFileURL(join(root, "kit/panel.ts")) }] } });
+    await expect(buildDevPanels([rootless], true, app)).rejects.toThrow(/root: new URL[\s\S]*BORGO_E9022/);
     expect(await buildDevPanels([panel("kit/panel.ts")], true, app)).toEqual([{ id: "kit", title: "Kit", package: "kit" }]);
   });
 

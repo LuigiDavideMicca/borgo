@@ -19,7 +19,6 @@ import {
   headTagHtml,
   inRange,
   readPackagesValue,
-  recordOrigin,
   resolveHead,
   type PackageChoices,
   type Packages,
@@ -27,6 +26,7 @@ import {
   type PackageHeadTag,
   type PackageRecord,
 } from "./packages";
+import { checkRoots, inRoot, packageRoot } from "./packages-root";
 import { filePathToPattern, isRouteGroup, isSlotFolder } from "./router";
 
 export const PACKAGES_FILE = "packages.ts";
@@ -84,11 +84,13 @@ export function rangeRefusal(pkg: Pick<PackageRecord, "name" | "borgo" | "versio
 // the refusal that does not depend on the app's files: a package outside its
 // range. What the app has accepted of each is packages.lock.json's, checked
 // once everything a package adds is known (packages-lock.ts)
-export function checkPackages(list: readonly PackageRecord[], borgo = BORGO_VERSION): void {
+export function checkPackages(list: readonly PackageRecord[], borgo = BORGO_VERSION, appDir = process.cwd()): void {
   for (const pkg of list) {
     const range = rangeRefusal(pkg, borgo);
     if (range) throw Object.assign(new Error(range), { code: "BORGO_E9011" });
   }
+  // each package's own folder, and what it names of its files inside it (packages-root.ts)
+  checkRoots(list, appDir);
 }
 
 // --- pages --------------------------------------------------------------------
@@ -148,14 +150,14 @@ export function mountPages(list: readonly PackageRecord[], appDir = process.cwd(
           `each package mounts a folder of its own, neither inside another's - a page is behind the app's layouts above the mount of the one package it belongs to`,
       );
     }
-    // the package the folder belongs to: the nearest package.json above it
-    let owner = dir;
-    while (!existsSync(join(owner, "package.json")) && dirname(owner) !== owner) owner = dirname(owner);
-    if (!existsSync(join(owner, "package.json"))) {
-      throw refused("BORGO_E9013", `${at}.dir is ${dir}, outside any package: no package.json is above it - a package's pages are a folder of the package itself`);
+    // the package the folder belongs to: the root its record declares
+    // (packages-root.ts), which is never the app's own folder or one above it
+    const owner = packageRoot(pkg, appDir);
+    if (!owner) {
+      throw refused("BORGO_E9022", `${at}.dir is ${dir}, and the package does not say which folder is its own: the record of a package with pages declares its root - root: new URL(".", import.meta.url), in a file at the top of the package`);
     }
-    if (holds(owner, real(appDir))) {
-      throw refused("BORGO_E9013", `${at}.dir is ${dir}, outside the package: the nearest package.json above it is ${join(owner, "package.json")}, which is the app's own or above the app - a package's pages are a folder inside the package`);
+    if (!inRoot(pkg, dir, appDir)) {
+      throw refused("BORGO_E9022", `${at}.dir is ${dir}, outside the package's root ${owner}: a package's pages are a folder inside the folder it declared as its own`);
     }
     const key = posix(relative(pagesRoot, dir));
     if (isAbsolute(key) || /^[A-Za-z]:/.test(key)) throw refused("BORGO_E9013", `${at}.dir is ${dir}, on another drive than the app: a package's pages are imported from the app's own tree, node_modules included`);
@@ -468,70 +470,6 @@ const inside = (dir: string, path: string): boolean => {
   const rel = relative(dir, path);
   return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
 };
-// the folders that are a package's own: the one its package.json is in, found
-// from what the record names of its files - its pages, its notes. A record
-// that names neither has no folder a plugin of it is shown
-function ownRoots(pkg: PackageRecord, appDir: string): string[] {
-  const roots = new Set<string>();
-  // and the file of the module that made the record, for a package that names neither
-  for (const named of [pkg.pages?.dir, pkg.agents, recordOrigin(pkg), listedRoot(pkg.name, appDir)]) {
-    if (named === undefined) continue;
-    let at: string;
-    try {
-      at = real(packageDir(named));
-    } catch {
-      continue;
-    }
-    const root = packageRootOf(at, appDir);
-    // borgo's own folder is no package's: a record of borgo's own, or one a test makes
-    if (root && real(root) !== BORGO_ROOT) roots.add(real(root));
-  }
-  return [...roots];
-}
-const BORGO_ROOT = real(resolve(import.meta.dir, ".."));
-// Where the module of a listed package is, read from packages.ts itself: the
-// folder of the package.json above each module the file imports, kept for
-// the record that has that package's name - "kit" for kit, @acme/kit,
-// borgo-kit and @acme/borgo-kit. The stack cannot say it: a package's
-// function ends in `return definePackage(...)`, a tail call, and its frame
-// is gone before definePackage runs. Returns the package.json's own path,
-// which packageRootOf reads the folder of
-function listedRoot(name: string, appDir: string): string | undefined {
-  let text: string;
-  try {
-    text = readFileSync(join(appDir, PACKAGES_FILE), "utf8");
-  } catch {
-    return undefined;
-  }
-  let imports: Array<{ path: string }>;
-  try {
-    imports = new Bun.Transpiler({ loader: "ts" }).scanImports(text);
-  } catch {
-    return undefined;
-  }
-  const found = new Set<string>();
-  for (const one of imports) {
-    let file: string;
-    try {
-      file = real(Bun.resolveSync(one.path, appDir));
-    } catch {
-      continue;
-    }
-    const root = packageRootOf(file, appDir);
-    if (!root || real(root) === BORGO_ROOT) continue;
-    let said: unknown;
-    try {
-      said = (JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { name?: unknown }).name;
-    } catch {
-      continue;
-    }
-    if (typeof said !== "string") continue;
-    const bare = said.replace(/^@[^/]+\//, "").replace(/^borgo-/, "");
-    if (bare === name) found.add(join(root, "package.json"));
-  }
-  // two packages that answer to one name: neither is taken for it
-  return found.size === 1 ? [...found][0] : undefined;
-}
 const ofKind = (kinds: readonly string[], path: string): boolean => {
   const name = path.split(/[?#]/)[0]!.toLowerCase();
   return kinds.some((kind) => name.endsWith(kind));
@@ -563,9 +501,12 @@ export function bundlerPlugins(list: readonly PackageRecord[], appDir = process.
   }
   const isPage = (path: string): boolean => packagePageKey(path) !== null || pageDirs.some((dir) => inside(dir, real(path)));
   for (const pkg of list) {
-    const roots = pkg.bundler?.length ? ownRoots(pkg, appDir) : [];
+    // its own files: the root its record declares, and nothing guessed for one that declares none
+    const root = pkg.bundler?.length ? packageRoot(pkg, appDir) : null;
+    const roots = root ? [root] : [];
     for (const plugin of pkg.bundler ?? []) {
       const kinds = plugin.kinds;
+      let hinted = false;
       out.push({
         name: `borgo-package:${pkg.name}:${plugin.name}`,
         setup(build) {
@@ -575,6 +516,15 @@ export function bundlerPlugins(list: readonly PackageRecord[], appDir = process.
             }
             if (typeof callback !== "function") throw refused("BORGO_E9007", `package ${pkg.name}: the bundler plugin ${plugin.name} registers ${kind} without a function`);
             const filter = new RegExp(options.filter.source, options.filter.flags);
+            // a filter that asks for what only a root gives, on a plugin of a
+            // package with none: said once, with the line to write
+            if (!root && !hinted && ["x.ts", "x.tsx", "x.js", "x.jsx", "x.mjs", "x.css", "x.json"].some((sample) => new RegExp(filter.source, filter.flags.replace(/[gy]/g, "")).test(sample))) {
+              hinted = true;
+              console.warn(
+                `package ${terminalSafe(pkg.name)}: the bundler plugin ${terminalSafe(plugin.name)} registers ${kind} with ${String(filter)}, which takes files of kinds borgo compiles - it is handed the kinds it declared alone (${kinds.join(", ")}). ` +
+                  `To compile files of its own package too, the package declares its folder: root: new URL(".", import.meta.url)`,
+              );
+            }
             const namespace = typeof options.namespace === "string" ? options.namespace : undefined;
             (build[kind] as (o: unknown, cb: (args: any) => unknown) => unknown)(namespace === undefined ? { filter } : { filter, namespace }, (args: { path?: string; importer?: string }) => {
               // never a page of a package, never a module borgo compiles
@@ -689,17 +639,6 @@ const AGENTS_MAX = 8 * 1024;
 const UNSEEN = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u2028-\u202F\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF0-\uFFFB]|\uDB40[\uDC00-\uDDEF]/g;
 export const visibleText = (text: string): string => text.replace(UNSEEN, "");
 
-// the folder of the package a file belongs to: the nearest package.json above
-// it, which is never the app's own or one above the app
-export function packageRootOf(path: string, appDir = process.cwd()): string | null {
-  let owner = dirname(path);
-  while (!existsSync(join(owner, "package.json")) && dirname(owner) !== owner) owner = dirname(owner);
-  if (!existsSync(join(owner, "package.json"))) return null;
-  const app = real(appDir);
-  if (app === owner || app.startsWith(owner.endsWith(sep) ? owner : owner + sep)) return null;
-  return owner;
-}
-
 export function agentsText(pkg: PackageRecord, appDir = process.cwd()): string | null {
   if (pkg.agents === undefined) return null;
   const named = packageDir(pkg.agents);
@@ -707,8 +646,11 @@ export function agentsText(pkg: PackageRecord, appDir = process.cwd()): string |
   // by the file the disk has, links followed: a package's notes are a file of
   // the package, never the app's .env or a key of the machine copied into AGENTS.md
   const file = real(named);
-  if (packageRootOf(file, appDir) === null || packageRootOf(named, appDir) !== packageRootOf(file, appDir)) {
-    throw refused("BORGO_E9008", `package ${pkg.name}: agents is ${named}${file === named ? "" : `, a link to ${file}`}, outside the package's own folder: a package's notes are a file of the package, beside its package.json or below it`);
+  if (packageRoot(pkg, appDir) === null) {
+    throw refused("BORGO_E9022", `package ${pkg.name}: agents is ${named}, and the package does not say which folder is its own: root: new URL(".", import.meta.url)`);
+  }
+  if (!inRoot(pkg, file, appDir)) {
+    throw refused("BORGO_E9008", `package ${pkg.name}: agents is ${named}${file === named ? "" : `, a link to ${file}`}, outside the package's own folder ${packageRoot(pkg, appDir)}: a package's notes are a file of the package, in its root or below it`);
   }
   if (!/\.(?:md|markdown|txt)$/i.test(file)) throw refused("BORGO_E9008", `package ${pkg.name}: agents is ${named}, and a package's notes are a Markdown file: AGENTS.md`);
   const text = visibleText(readFileSync(file, "utf8").replaceAll("\r\n", "\n"));

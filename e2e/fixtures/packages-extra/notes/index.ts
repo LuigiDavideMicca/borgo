@@ -7,6 +7,8 @@ export default function notes(options: { mount?: string } = {}) {
     name: "notes",
     version: "0.1.0",
     borgo: "*",
+    // the package's own folder: its pages, its panel and what its plugin compiles are inside it
+    root: new URL(".", import.meta.url),
     pages: { dir: new URL("./pages", import.meta.url), mount: options.mount ?? "/notes", layout: "own" },
     // client modules alone: a kind of file of the package's own - what the browser is sent of a *.motto file.
     // Never a module of the app's own kinds: those are borgo's to compile

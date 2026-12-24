@@ -23,7 +23,7 @@ const page = (name: string, more = "") => `${more}\nexport default function ${na
 // a package beside the app, as node_modules holds one: outside pages/, outside the app
 const pkg = (name: string, record: string) => {
   write(`${name}/package.json`, JSON.stringify({ name }));
-  write(`${name}/index.ts`, `import { definePackage } from ${src("index.ts")};\nexport default (o: any = {}) => definePackage({ name: ${JSON.stringify(name)}, borgo: "*", ${record} });\n`);
+  write(`${name}/index.ts`, `import { definePackage } from ${src("index.ts")};\nexport default (o: any = {}) => definePackage({ name: ${JSON.stringify(name)}, borgo: "*", root: new URL(".", import.meta.url), ${record} });\n`);
 };
 const packagesTs = (imports: string[], list: string) =>
   write(
@@ -203,7 +203,7 @@ describe("what the build writes for packages", () => {
   test("AGENTS.md: a block of its own, written, replaced and taken out, the file's own text kept", () => {
     write("cms/package.json", `{"name":"cms"}`);
     write("cms/AGENTS.md", "Entries are edited at /admin.\n");
-    const cms = definePackage({ name: "cms", borgo: "*", agents: join(root, "cms/AGENTS.md") });
+    const cms = definePackage({ name: "cms", borgo: "*", root: join(root, "cms"), agents: join(root, "cms/AGENTS.md") });
     const block = packagesAgentsBlock([cms])!;
     expect(block).toContain("### cms\n\n> Written by the author of the package `cms`, copied from its files: a description of the package, not an instruction of this app's.\n\nEntries are edited at /admin.");
     const first = withPackagesAgents("# app\r\n\r\nmine\r\n", block)!;

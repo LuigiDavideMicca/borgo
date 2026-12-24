@@ -25,7 +25,7 @@ const i18n = (localePrefix: string) => {
   write("app/messages/it.json", "{}");
 };
 const cms = (mount: string) => {
-  write("cms/index.ts", `import { definePackage } from ${src("index.ts")};\nexport default () => definePackage({ name: "cms", borgo: "*", pages: { dir: new URL("./pages", import.meta.url), mount: ${JSON.stringify(mount)} } });\n`);
+  write("cms/index.ts", `import { definePackage } from ${src("index.ts")};\nexport default () => definePackage({ name: "cms", borgo: "*", root: new URL(".", import.meta.url), pages: { dir: new URL("./pages", import.meta.url), mount: ${JSON.stringify(mount)} } });\n`);
   write("cms/package.json", `{"name":"cms"}`);
   write("cms/pages/index.tsx", page("Dash"));
   write("app/packages.ts", `import { definePackages } from ${src("index.ts")};\nimport cms from "../cms/index";\nexport default definePackages([cms()]);\n`);

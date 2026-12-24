@@ -469,6 +469,10 @@ A page or a layout of a package exports a csp that adds what the package's recor
 
 Two bundler plugins of the app's packages declare the same kind of file. A plugin says which kinds it compiles (`kinds: [".svelte"]`) and is handed every file of those kinds, wherever it is imported from; two plugins for one kind would each answer for the same module, and the first in the list would win without a word. Take one of the two packages out of `packages.ts`, or use the option the package has for another kind. [Packages](packages.md#the-three-transforms).
 
+## BORGO_E9022
+
+The root of a package is not a folder of its own, or what the package names of its files is outside it. A record says which folder is the package's with `root: new URL(".", import.meta.url)`; its pages, its notes, its collections and its dev panels are inside it. Refused: a root that is not a folder that is there, the app's own folder or one above it, a `node_modules` folder, the root of another package or a folder inside one - links followed - and a record that names files and declares no root. For the author of the package to fix; an app that meets it on an update pins the previous version. [Packages](packages.md#the-packages-own-folder).
+
 ## BORGO_E9040
 
 borgo.Under was given a prefix that is not a place for a package. A package's place is a plain path under `/api`, with no trailing slash and no `{wildcard}`: `borgo.Under("/api/analytics")`. [Packages](packages.md#the-go-half).

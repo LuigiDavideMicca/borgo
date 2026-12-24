@@ -86,9 +86,19 @@ The same record is in `.borgo/packages.json` (the TypeScript half) and `.borgo/a
 - **An update is a diff.** Bump a package, run `borgo packages accept`, and the change in what it adds is in the commit, beside the lockfile of the package manager, for whoever reviews it.
 - **The server holds the record to it.** The build writes what it checked of each record into the manifest; the server computes the same from `packages.ts` as it starts and refuses to serve when one differs ([BORGO_E9017](errors.md#borgo_e9017)).
 
-What is pinned: `mount`, `layout`, `pages` (every address), `behind` (the app's layouts that guard them) and `notBehind` (the ones the app's `under` left out), `over`, `csp`, `head` (each tag as written; `headDev` when `borgo dev`'s differ), `settings`, `commands`, `content`, `admin`, `panels`, `adds` (the style transform, each bundler plugin by name with the kinds of file it compiles, sitemap, feeds, llms, types, agents) and `go` (what borgogen read of the package's mount in `main.go`: its prefix, routes, exports, jobs, schedules, commands, tables, the number of its migrations and `migrationsHash`, a hash of the migration files - a migration added or rewritten by an update is a difference to accept). What is **not**: what a package's code does when it runs - see [what a package can reach](#what-a-package-can-reach).
+What is pinned: `root` (the package's own folder, from the app's), `mount`, `layout`, `pages` (every address), `behind` (the app's layouts that guard them) and `notBehind` (the ones the app's `under` left out), `over`, `csp`, `head` (each tag as written; `headDev` when `borgo dev`'s differ), `settings`, `commands`, `content`, `admin`, `panels`, `adds` (the style transform, each bundler plugin by name with the kinds of file it compiles, sitemap, feeds, llms, types, agents) and `go` (what borgogen read of the package's mount in `main.go`: its prefix, routes, exports, jobs, schedules, commands, tables, the number of its migrations and `migrationsHash`, a hash of the migration files - a migration added or rewritten by an update is a difference to accept). What is **not**: what a package's code does when it runs - see [what a package can reach](#what-a-package-can-reach).
 
 A record is plain data, read once. `definePackage` copies the record it is given - each field read one time, a getter refused - checks the copy and returns it frozen; `definePackages`, the build and the server each copy and check every entry again. A package cannot hand the build one record and the server another, mark a record as checked, or change one after the check.
+
+## The package's own folder
+
+A package that names files of its own - `pages.dir`, `agents`, a collection of `content`, a dev panel's `entry` - says which folder is its own:
+
+```ts
+root: new URL(".", import.meta.url), // in a file at the top of the package
+```
+
+It is the one meaning of "the package's files": everything the record names must be inside it, links followed, and a [bundler plugin](#the-three-transforms) of the package may compile the files there. It is declared and never guessed - not from a `package.json` nearby, not from where `definePackage` was called. A root is refused ([BORGO_E9022](errors.md#borgo_e9022)) when it is not a folder that is there, when it is the app's folder or one above it, when it is a `node_modules` folder, and when it is the root of another package of the list or inside one - by whatever path or link it is named. So is a record that names files and declares none. The root is pinned in `packages.lock.json` as a path from the app (`"root": "node_modules/cms"`): a package that moves is a difference to accept.
 
 ## Versions
 
@@ -187,7 +197,7 @@ bundler: [{ name: "svelte", kinds: [".svelte"], setup(build) { build.onLoad({ fi
 
 - **`kinds` is required**, each the end of a file's name from its dot, in lower case. A kind borgo compiles itself - `.ts`, `.tsx`, `.js`, `.css`, `.scss`, `.json`, a picture - is refused ([BORGO_E9007](errors.md#borgo_e9007)): a plugin adds a kind of file, it does not rewrite the app's code or what the app depends on. Two plugins that declare one kind, in one package or in two, are refused ([BORGO_E9021](errors.md#borgo_e9021)). The kinds are in `packages.lock.json`, `"bundler: svelte (.svelte)"`: a release that takes another kind is a difference to accept.
 - **A file of a declared kind is handed to the plugin wherever it is imported from**: the app, a library in `node_modules`, a workspace package beside the app. So is an import of one, whoever makes it.
-- **Its own package's files are handed to it too**, of any kind its `filter` takes. The package's folder is the one that holds the `package.json` above its `pages.dir` or its `agents` file. For a package that declares neither, it is the folder of the module the app's `packages.ts` imports it from, taken when that folder's `package.json` has the record's name (`kit` for `kit`, `@acme/kit`, `borgo-kit` and `@acme/borgo-kit`).
+- **Its own package's files are handed to it too**, of any kind its `filter` takes. The package's folder is the [`root`](#the-packages-own-folder) its record declares; a plugin of a package that declares none is handed its declared kinds alone, and the build says so when its `filter` asks for more.
 - **Nothing else is.** Its callbacks are not called for the pages of any package, for `react-dom` or any other script of a dependency, for borgo's own modules, nor for an import of `react`, `react-dom` or `borgo-framework`. The plugin's `filter` narrows what it is handed and never widens it: `/.*\.js$/` on a plugin that declared `.svelte` receives no `.js`. A plugin that registers without a `filter` of its own is refused ([BORGO_E9007](errors.md#borgo_e9007)).
 
 This is a guard on the contract, not a sandbox: `setup` is code that runs in the build's process ([what a package can reach](#what-a-package-can-reach)).
@@ -333,6 +343,7 @@ export default function analytics(options: { mount?: string } = {}): PackageReco
     name: "analytics",
     version: "0.1.0",
     borgo: "^2.0.0",
+    root: new URL(".", import.meta.url),
     pages: { dir: new URL("./pages", import.meta.url), mount: options.mount ?? "/analytics" },
     settings: { ANALYTICS_SITE: { type: "string", default: "example" } },
   });

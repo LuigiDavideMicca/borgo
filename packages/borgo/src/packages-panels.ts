@@ -4,7 +4,8 @@
 import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { PackageRecord } from "./packages";
-import { packageDir, packageRootOf } from "./packages-build";
+import { packageDir } from "./packages-build";
+import { inRoot, packageRoot } from "./packages-root";
 
 const refused = (code: string, message: string): Error => Object.assign(new Error(`${message} [${code}]`), { code });
 
@@ -28,7 +29,7 @@ export async function buildDevPanels(list: readonly PackageRecord[], dev: boolea
   rmSync(dir, { recursive: true, force: true });
   const assets = join(appDir, "public", "assets");
   if (existsSync(assets)) for (const file of readdirSync(assets)) if (OLD_PUBLIC_FILE.test(file)) rmSync(join(assets, file), { force: true });
-  const panels = dev ? list.flatMap((pkg) => (pkg.dev?.panels ?? []).map((panel) => ({ ...panel, package: pkg.name }))) : [];
+  const panels = dev ? list.flatMap((pkg) => (pkg.dev?.panels ?? []).map((panel) => ({ ...panel, package: pkg.name, of: pkg }))) : [];
   if (!panels.length) return [];
   const built: Array<{ panel: DevPanel; text: string }> = [];
   for (const panel of panels) {
@@ -38,8 +39,11 @@ export async function buildDevPanels(list: readonly PackageRecord[], dev: boolea
     // a file of the package, links followed, as its pages, its collections
     // and its notes are: never a module of the app, bundled for the browser
     const file = realpathSync.native(entry);
-    if (packageRootOf(file, appDir) === null || packageRootOf(entry, appDir) !== packageRootOf(file, appDir)) {
-      throw refused("BORGO_E9009", `package ${panel.package}: dev.panels ${panel.id}: the entry ${entry}${file === entry ? "" : `, a link to ${file},`} is outside the package's own folder: a panel is a file of the package, beside its package.json or below it`);
+    if (packageRoot(panel.of, appDir) === null) {
+      throw refused("BORGO_E9022", `package ${panel.package}: dev.panels ${panel.id}: the entry is ${entry}, and the package does not say which folder is its own: root: new URL(".", import.meta.url)`);
+    }
+    if (!inRoot(panel.of, file, appDir)) {
+      throw refused("BORGO_E9009", `package ${panel.package}: dev.panels ${panel.id}: the entry ${entry}${file === entry ? "" : `, a link to ${file},`} is outside the package's own folder ${packageRoot(panel.of, appDir)}: a panel is a file of the package, in its root or below it`);
     }
     const result = await Bun.build({ entrypoints: [entry], target: "browser", format: "esm", minify: false, throw: false });
     if (!result.success || !result.outputs[0]) throw refused("BORGO_E9009", `package ${panel.package}: the dev panel ${panel.id} did not build: ${result.logs.map(String).join("\n")}`);

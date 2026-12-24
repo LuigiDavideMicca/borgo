@@ -12,6 +12,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CSP_DIRECTIVES } from "./csp";
 import { headTagHtml, resolveHead, type PackageHeadTag, type PackageRecord } from "./packages";
+import { rootText } from "./packages-root";
 
 export const PACKAGES_LOCK = "packages.lock.json";
 export const PACKAGES_LOCK_VERSION = 1;
@@ -40,6 +41,8 @@ export type PackageSurface = {
   // each entry with its role as a word of its own: "Users (admin)" for
   // everybody and "Users" for the role admin are two entries
   admin?: { href: string; label: string; role?: string }[];
+  // its own folder, from the app's folder, links followed: "node_modules/cms"
+  root?: string;
   panels?: string[];
   // what else it does at build or to a convention: "style", "bundler: <plugin> (<kinds>)", "sitemap", "feeds", "llms", "types", "agents"
   adds?: string[];
@@ -59,6 +62,9 @@ export const resolveHeads = (pkg: PackageRecord): PackageHeads => ({ build: reso
 // for it - it must not be asked twice (see PackageHeads)
 export function recordSurface(pkg: PackageRecord, dev: boolean, tags: readonly PackageHeadTag[] = resolveHead(pkg, { dev })): PackageSurface {
   const out: PackageSurface = {};
+  // the package's own folder, from the app's: a package that moves is a difference
+  const root = rootText(pkg);
+  if (root !== undefined) out.root = root;
   if (pkg.pages) {
     out.mount = pkg.pages.mount;
     out.layout = pkg.pages.layout ?? "app";

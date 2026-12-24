@@ -79,11 +79,11 @@ describe("the collections of a package", () => {
   };
   const src = (file: string) => JSON.stringify(pathToFileURL(join(import.meta.dir, "../src", file)).href);
   const packagesTs = (pkg: string, body: string) =>
-    `import { definePackage, definePackages } from ${src("index.ts")};\nconst at = (p) => new URL(p, ${JSON.stringify(pathToFileURL(pkg + "/").href)});\nexport default definePackages([definePackage({ name: "cms", borgo: "*", content: ${body} })]);\n`;
+    `import { definePackage, definePackages } from ${src("index.ts")};\nconst at = (p) => new URL(p, ${JSON.stringify(pathToFileURL(pkg + "/").href)});\nexport default definePackages([definePackage({ name: "cms", borgo: "*", root: at("."), content: ${body} })]);\n`;
 
   test("are written from the app root, as content.ts writes its own", () => {
     const { app, pkg } = world();
-    const cols = packageCollections([{ name: "cms", content: { "cms-notes": { dir: pathToFileURL(join(pkg, "content", "notes")), search: true } } }], app);
+    const cols = packageCollections([{ name: "cms", root: pkg, content: { "cms-notes": { dir: pathToFileURL(join(pkg, "content", "notes")), search: true } } }], app);
     expect(cols).toEqual({ "cms-notes": { dir: "../cms/content/notes", search: true } });
   });
 
@@ -116,10 +116,13 @@ describe("the collections of a package", () => {
   test("a name that is not the package's, a relative folder and a folder of the app are refused", () => {
     const { app, pkg } = world();
     const dir = pathToFileURL(join(pkg, "content", "notes"));
-    expect(() => packageCollections([{ name: "cms", content: { posts: { dir } } }], app)).toThrow(/not a name of this package[\s\S]*BORGO_E9008/);
-    expect(() => packageCollections([{ name: "cms", content: { cms: { dir: "content/notes" } } }], app)).toThrow(/an absolute path or a file: URL[\s\S]*BORGO_E9008/);
+    expect(() => packageCollections([{ name: "cms", root: pkg, content: { posts: { dir } } }], app)).toThrow(/not a name of this package[\s\S]*BORGO_E9008/);
+    expect(() => packageCollections([{ name: "cms", root: pkg, content: { cms: { dir: "content/notes" } } }], app)).toThrow(/an absolute path or a file: URL[\s\S]*BORGO_E9008/);
     mkdirSync(join(app, "content"), { recursive: true });
-    expect(() => packageCollections([{ name: "cms", content: { cms: { dir: pathToFileURL(join(app, "content")) } } }], app)).toThrow(/a folder of the app itself[\s\S]*BORGO_E9008/);
+    expect(() => packageCollections([{ name: "cms", root: pkg, content: { cms: { dir: pathToFileURL(join(app, "content")) } } }], app)).toThrow(/outside the package's own folder[\s\S]*BORGO_E9008/);
+    // a root that would hold the app's folder is refused before any collection is read
+    expect(() => packageCollections([{ name: "cms", root: app, content: { cms: { dir: pathToFileURL(join(app, "content")) } } }], app)).toThrow(/root[\s\S]*BORGO_E9022/);
+    expect(() => packageCollections([{ name: "cms", content: { cms: { dir } } }], app)).toThrow(/root: new URL[\s\S]*BORGO_E9022/);
     expect(() => definePackage({ name: "cms", borgo: "*", content: { posts: { dir } } })).toThrow(/BORGO_E9008/);
     expect(() => definePackage({ name: "cms", borgo: "*", content: { cms: (() => []) as never } })).toThrow(/as content\.ts writes one[\s\S]*BORGO_E9008/);
   });
@@ -134,10 +137,10 @@ describe("the collections of a package", () => {
     } catch {
       return; // a machine that cannot make links
     }
-    expect(() => packageCollections([{ name: "cms", content: { cms: { dir: pathToFileURL(join(pkg, "content", "linked")) } } }], app)).toThrow(/BORGO_E9008/);
+    expect(() => packageCollections([{ name: "cms", root: pkg, content: { cms: { dir: pathToFileURL(join(pkg, "content", "linked")) } } }], app)).toThrow(/BORGO_E9008/);
     // and a path that climbs out of the package by itself
     writeFileSync(join(root, "package.json"), "{}");
-    expect(() => packageCollections([{ name: "cms", content: { cms: { dir: join(pkg, "..", "secrets") } } }], app)).toThrow(/a folder of the app itself|outside the package[\s\S]*BORGO_E9008/);
+    expect(() => packageCollections([{ name: "cms", root: pkg, content: { cms: { dir: join(pkg, "..", "secrets") } } }], app)).toThrow(/a folder of the app itself|outside the package[\s\S]*BORGO_E9008/);
   });
 });
 
@@ -147,7 +150,7 @@ describe("dev panels", () => {
   mkdirSync(join(dir, "node_modules", "stats"), { recursive: true });
   writeFileSync(join(dir, "node_modules", "stats", "package.json"), `{"name":"stats"}`);
   writeFileSync(join(dir, "node_modules", "stats", "panel.ts"), "export default (root: HTMLElement) => { root.textContent = 'views'; };\n");
-  const pkg = definePackage({ name: "stats", borgo: "*", dev: { panels: [{ id: "stats-views", title: "Views", entry: pathToFileURL(join(dir, "node_modules", "stats", "panel.ts")) }] } });
+  const pkg = definePackage({ name: "stats", borgo: "*", root: join(dir, "node_modules", "stats"), dev: { panels: [{ id: "stats-views", title: "Views", entry: pathToFileURL(join(dir, "node_modules", "stats", "panel.ts")) }] } });
 
   test("borgo dev bundles each panel beside the generated files, never among the public assets; a production build removes them", async () => {
     mkdirSync(join(dir, "public", "assets"), { recursive: true });

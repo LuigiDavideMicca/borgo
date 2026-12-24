@@ -71,6 +71,7 @@
       "panels": [
         "analytics"
       ],
+      "root": "../../analytics",
       "settings": [
         "ANALYTICS_KEEP_DAYS",
         "ANALYTICS_SITE"

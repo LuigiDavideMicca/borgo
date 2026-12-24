@@ -30,6 +30,9 @@ export default function analytics(options: AnalyticsOptions = {}): PackageRecord
     version: "0.1.0",
     // packages begin with borgo 2.0; the tree that becomes 2.0 counts as 2.0.0
     borgo: "^2.0.0",
+    // the package's own folder: its pages, notes, collection and panel are
+    // inside it, and the build holds them to it
+    root: new URL(".", import.meta.url),
     pages: { dir: new URL("./pages", import.meta.url), mount, layout: options.layout ?? "app" },
     settings: {
       // the name the views are reported under
