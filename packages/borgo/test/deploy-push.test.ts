@@ -3,7 +3,7 @@
 // (test/fixtures-deploy/fake-ssh.ts), docker one that writes down what it was
 // asked. No socket is opened and no real host is named.
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { composeYml } from "../src/deploy";
@@ -74,7 +74,8 @@ function makeBox(): Box {
   const box = join(root, "box");
   const bin = join(root, "bin");
   for (const d of [app, box, bin, join(app, "pages"), join(app, "node_modules", "x")]) mkdirSync(d, { recursive: true });
-  copyFileSync(join(import.meta.dir, "fixtures-deploy", "docker"), join(bin, "docker"));
+  // written with unix line ends whatever the checkout made of it: sh reads it
+  writeFileSync(join(bin, "docker"), readFileSync(join(import.meta.dir, "fixtures-deploy", "docker"), "utf8").replace(/\r\n/g, "\n"));
   chmodSync(join(bin, "docker"), 0o755);
   writeFileSync(join(app, "package.json"), JSON.stringify({ name: "my-app", scripts: { start: "borgo start" } }));
   writeFileSync(join(app, "Dockerfile"), "FROM scratch\nCOPY . .\n");
