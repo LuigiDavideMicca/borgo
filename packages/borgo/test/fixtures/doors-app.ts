@@ -269,3 +269,138 @@ export const SPELLED = (area: Area): string[] => {
     `/${area}/7?${"q=1&".repeat(300)}`,
   ];
 };
+
+// --- packages behind the doors --------------------------------------------------
+//
+// The same app with packages mounted inside closed subtrees: one subtree per
+// way of closing one, and under each two packages - one inside the app's
+// layout (`a`), one with a layout of its own (`o`). A package's page is
+// behind every door the subtree's own pages are behind, and nothing of the
+// package runs for a visitor who may not come in.
+
+export type PackageArea = "kg" | "kt" | "kl" | "km" | "kw" | "kq";
+export const PACKAGE_CLOSED_BY: Record<PackageArea, string> = {
+  kg: "a layout's guard that redirects",
+  kt: "a layout's guard that throws",
+  kl: "a layout's loader that redirects",
+  km: "a matcher of middleware.ts",
+  kw: "a matcher of api/middleware.go",
+  kq: "the guard of a layout in a route group",
+};
+export const PACKAGE_AREAS = Object.keys(PACKAGE_CLOSED_BY) as PackageArea[];
+// the ones the render service itself closes the document of
+export const PACKAGE_OWN: PackageArea[] = ["kg", "kt", "kl", "km", "kq"];
+export const PACKAGE_MODES = ["a", "o"] as const;
+export type PackageDoor = { id: string; area: PackageArea; mode: "a" | "o"; mount: string };
+export const PACKAGE_DOORS: PackageDoor[] = PACKAGE_AREAS.flatMap((area) => PACKAGE_MODES.map((mode) => ({ id: `${area}${mode}`, area, mode, mount: `/${area}/${mode}` })));
+
+const PLAIN_FRAME = `export default function Frame({ children }: LayoutProps) {
+  return <section>{children}</section>;
+}
+`;
+
+function packageAreaLayout(area: PackageArea): string {
+  if (area === "kg" || area === "kq") {
+    return `import { redirect, type Guard, type LayoutProps } from "borgo-framework";
+${USER}
+export const guard: Guard = ({ request }) => (user(request) ? undefined : redirect("/login"));
+${PLAIN_FRAME}`;
+  }
+  if (area === "kt") {
+    return `import type { Guard, LayoutProps } from "borgo-framework";
+${USER}
+export const guard: Guard = ({ request }) => {
+  if (!user(request)) throw new Error("the session store is down");
+};
+${PLAIN_FRAME}`;
+  }
+  if (area === "kl") {
+    return `import { redirect, type LayoutProps, type LoaderContext } from "borgo-framework";
+${USER}
+export async function loader({ request }: LoaderContext) {
+  return user(request) ? {} : redirect("/login");
+}
+${PLAIN_FRAME}`;
+  }
+  return `import type { LayoutProps } from "borgo-framework";
+${PLAIN_FRAME}`;
+}
+
+function packageFiles(door: PackageDoor): Record<string, string> {
+  const root = `kits/door-${door.id}`;
+  const loaded = (what: string, name: string, more = "") => `import { ran } from "../lib";
+${more}export async function loader() {
+  return { secret: ran("${door.id}.${what}") };
+}
+export default function ${name}({ secret }: { secret: string }) {
+  return <h1>{secret}</h1>;
+}
+`;
+  return {
+    [`${root}/package.json`]: JSON.stringify({ name: `door-${door.id}`, version: "1.0.0", private: true }),
+    [`${root}/index.ts`]: `import { definePackage } from "borgo-framework";
+export default () =>
+  definePackage({
+    name: "door-${door.id}",
+    borgo: "*",
+    pages: { dir: new URL("./pages", import.meta.url), mount: "${door.mount}", layout: "${door.mode === "a" ? "app" : "own"}" },
+  });
+`,
+    [`${root}/lib.ts`]: `import { appendFileSync } from "node:fs";
+export function ran(what: string): string {
+  appendFileSync(process.env.DOORS_LOG!, what + "\\n");
+  return "${SECRET} of " + what;
+}
+`,
+    // a layout of the package's own, with a loader: part of the package, behind the same doors
+    [`${root}/pages/_layout.tsx`]: `import type { LayoutProps } from "borgo-framework";
+import { ran } from "../lib";
+export async function loader() {
+  return { frame: ran("${door.id}.layout") };
+}
+export default function Own({ children }: LayoutProps<typeof loader>) {
+  return <div>{children}</div>;
+}
+`,
+    [`${root}/pages/index.tsx`]: loaded("index", "Index"),
+    [`${root}/pages/[id].tsx`]: `import { defineCard } from "borgo-framework";
+import { ran } from "../lib";
+export async function loader() {
+  return { secret: ran("${door.id}.page") };
+}
+export async function action() {
+  return { saved: ran("${door.id}.action") };
+}
+export const card = defineCard<{ secret: string }>({
+  render: () => <div style={{ width: "100%", height: "100%", backgroundColor: "#3d2f24" }} />,
+  alt: ({ secret }) => secret,
+  origin: "https://doors.test",
+});
+export default function Page({ secret }: { secret: string }) {
+  return <h1>{secret}</h1>;
+}
+`,
+    [`${root}/pages/frozen.tsx`]: loaded("frozen", "Frozen", "export const prerender = true;\n"),
+    // a page kept for everybody, if anything would keep it
+    [`${root}/pages/kept.tsx`]: loaded("kept", "Kept", "export const revalidate = 60;\n"),
+  };
+}
+
+// appFiles() and the packages, the subtrees they are mounted in, packages.ts
+// and a middleware.ts that closes /km as it closes /m. What the app accepts
+// of the packages is written by whoever builds it: `borgo packages accept`
+export function appFilesWithPackages(): Record<string, string> {
+  const files = appFiles();
+  files["middleware.ts"] = files["middleware.ts"]!.replace(`["/m/:path*"]`, `["/m/:path*", "/km/:path*"]`);
+  for (const area of PACKAGE_AREAS) {
+    const dir = area === "kq" ? "pages/(priv)/kq" : `pages/${area}`;
+    files[`${dir}/_layout.tsx`] = packageAreaLayout(area);
+    files[`${dir}/index.tsx`] = `export default () => <h1>${area}</h1>;\n`;
+  }
+  for (const door of PACKAGE_DOORS) Object.assign(files, packageFiles(door));
+  files["packages.ts"] = `import { definePackages } from "borgo-framework";
+${PACKAGE_DOORS.map((door) => `import ${door.id} from "./kits/door-${door.id}/index";`).join("\n")}
+export default definePackages([${PACKAGE_DOORS.map((door) => `${door.id}()`).join(", ")}]);
+`;
+  return files;
+}
