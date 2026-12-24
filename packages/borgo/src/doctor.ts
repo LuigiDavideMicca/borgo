@@ -902,7 +902,45 @@ export async function runChecks(env: DoctorEnv): Promise<Check[]> {
 // a note is never a failure: it stays out of the exit code
 export const isFailure = (r: Check) => !r.ok && !r.info;
 
-export async function doctor(d: DoctorEnv = realEnv()): Promise<number> {
+// What `borgo doctor --json` prints: one object on stdout, in place of the
+// list. "note" is a check that has something to say and is not a broken
+// environment - it never counts towards the exit code. The shape is
+// documented in docs/dev-experience.md and carries a version
+export const DOCTOR_REPORT_VERSION = 1;
+
+export type DoctorReport = {
+  version: typeof DOCTOR_REPORT_VERSION;
+  ok: boolean;
+  failed: number;
+  notes: number;
+  checks: Array<{ name: string; status: "pass" | "note" | "fail"; detail: string; fix?: string }>;
+  // false outside a borgo app, where the project checks are skipped
+  inApp?: boolean;
+};
+
+export function doctorReport(results: readonly Check[], inApp?: boolean): DoctorReport {
+  const failed = results.filter(isFailure).length;
+  return {
+    version: DOCTOR_REPORT_VERSION,
+    ok: failed === 0,
+    failed,
+    notes: results.filter((r) => !r.ok && r.info).length,
+    checks: results.map((r) => ({
+      name: r.name,
+      status: r.ok ? ("pass" as const) : r.info ? ("note" as const) : ("fail" as const),
+      detail: r.detail,
+      ...(!r.ok && r.fix ? { fix: r.fix } : {}),
+    })),
+    ...(inApp === undefined ? {} : { inApp }),
+  };
+}
+
+export async function doctor(d: DoctorEnv = realEnv(), { json = false }: { json?: boolean } = {}): Promise<number> {
+  if (json) {
+    const report = doctorReport(await runChecks(d), d.exists("package.json"));
+    console.log(JSON.stringify(report, null, 2));
+    return report.failed ? 1 : 0;
+  }
   console.log(`\n  ${banner("doctor")}\n`);
   const results = await runChecks(d);
   const width = Math.max(...results.map((r) => r.name.length));

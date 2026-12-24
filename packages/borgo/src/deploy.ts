@@ -65,14 +65,23 @@ export const GLOBAL_FLAGS = ["--tailwind", "--debug"] as const;
 export const COMMAND_FLAGS: Record<string, readonly string[]> = {
   dev: [],
   // production source maps, kept out of what is served: build.ts
-  build: ["--sourcemap"],
-  // still recognised so cli.ts can refuse it by name and say what replaced
-  // it: as an unknown option the message would be "unknown option", which
-  // tells someone upgrading from 0.2x nothing about the topology change
-  start: ["--front-only"],
+  // --json: the report in place of the table, build-report.ts
+  build: ["--sourcemap", "--json"],
+  start: [],
   export: [],
-  doctor: [],
+  doctor: ["--json"],
   mirror: [],
+};
+
+// A flag a major removed is not an "unknown option" to whoever still passes
+// it: the refusal says it is gone, and what to run instead
+// (docs/api-stability.md, "What a major may do")
+export const REMOVED_FLAGS: Record<string, Record<string, string>> = {
+  start: {
+    // refused since 0.30, when the go binary became the front; removed in 2.0
+    "--front-only":
+      "--front-only was removed in borgo 2.0 - the go binary answers the public port and the render service runs behind it on loopback, so the two halves run together: start the app with `borgo start`, without the flag, on one host",
+  },
 };
 
 // `borgo export`'s one valued option, taken off before the check below:
@@ -101,6 +110,8 @@ export function unknownArg(command: string, argv: readonly string[]): string | n
   if (!Object.hasOwn(COMMAND_FLAGS, command ?? "")) return null;
   const known = COMMAND_FLAGS[command]!;
   for (const arg of argv) {
+    const removed = REMOVED_FLAGS[command]?.[arg];
+    if (removed) return removed;
     if (!arg.startsWith("-")) return `unexpected argument "${arg}"`;
     if (!known.includes(arg) && !GLOBAL_FLAGS.includes(arg as (typeof GLOBAL_FLAGS)[number])) {
       return `unknown option "${arg}"`;

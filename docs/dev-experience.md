@@ -26,6 +26,10 @@ The move raised borgo's floors to **Bun 1.4** and **Go 1.27**, together, so ther
 
 Two details you would otherwise discover the hard way. Identical content does not trigger a rebuild: the watcher hashes what it reads, so an editor that touches a `.go`, `.tsx`/`.ts` or `.html` file without changing it costs nothing. Stylesheets are exempt — an unchanged save of `style.scss` still recompiles and reswaps. And the Go rebuild is deduplicated on its *output*, because Windows can deliver a change event while the file is still half-written — a torn read that fails to compile no longer queues a second pointless rebuild.
 
+## What a rebuild took
+
+New in 2.0. `borgo dev` prints `ready in`, counted from the command to an app that answers, with the steps it ran, and after every save a line that says what the rebuild took and where the time went - `api rebuilt in 2.1s (codegen 300ms, go build 1.3s, api restart 480ms)`. A rebuild that failed, or that a newer save replaced, has already said so and prints no such line. [Performance](performance.md#the-dev-loop) names each step and has the script that measures the loop from outside.
+
 ## Nothing outlives the session
 
 Every process borgo starts watches the one that started it and exits with it. Kill the task runner (`bun run dev`, `bunx`), kill `borgo dev` itself with a signal that runs no handlers — the render service and the Go front still go away, releasing their ports and the Go binary. Measured on Windows with `taskkill /F`, no `/T`: both ports free and `.borgo/api.exe` released within three seconds.
@@ -121,6 +125,106 @@ Nineteen checks, in three groups. A check that has nothing to say about your app
 
 Every failing check prints its one-line fix. The exit code is 1 when a *real* check fails, so you can gate a script on it; the informational ones print a note in blue and are deliberately kept out of it, because not having Docker on a laptop is not a broken environment. On Windows it reads `netstat` by row shape rather than by the English word `LISTENING`, so it still names the process holding a port on a localized system.
 
+`borgo doctor --json`, new in 2.0, prints the same checks as one JSON object on stdout, with the same exit code:
+
+```text
+{
+  version: 1,
+  ok: boolean,                // no check failed
+  failed: number,
+  notes: number,
+  checks: Array<{ name: string, status: "pass" | "note" | "fail", detail: string, fix?: string }>,
+  inApp: boolean,             // false outside a borgo app, where the project checks are skipped
+}
+```
+
+A `note` is an informational check with something to say; it never counts towards `failed`. The names of the checks are the ones in the table above, and a release may add one.
+
+## borgo routes
+
+New in 2.0. `bunx borgo routes` prints every address the app answers and what answers it: the pages, the Go routes, and the entries of `client/`.
+
+```text
+  Pages (4)
+
+  ADDRESS     FILE                  MODE                        LAYOUTS                                     GUARDS                    CLIENT JS
+  /           pages/index.tsx       SSR                         pages/_layout.tsx                           -                         88.0 kB gzip, 4 files
+  /about      pages/about.tsx       SSR, static, hydrate=false  pages/_layout.tsx                           -                         none
+  /account    pages/account.tsx     SSR                         pages/_layout.tsx                           middleware.ts [/account]  86.7 kB gzip, 4 files
+  /news       pages/news.tsx        ISR 60s                     pages/_layout.tsx                           -                         86.8 kB gzip, 4 files
+  /tasks/:id  pages/tasks/[id].tsx  SSR                         pages/_layout.tsx > pages/tasks/_layout.tsx  -                         86.6 kB gzip, 4 files
+
+  API routes (2)
+
+  METHOD  ADDRESS          HANDLER     SESSION           GUARDS
+  GET     /api/tasks       ListTasks   session none      -
+  DELETE  /api/tasks       ClearTasks  session required  -
+```
+
+What each column says:
+
+- **MODE** - `SSR`: rendered for each request. `ISR 60s` or `ISR manual`: the page exports [`revalidate`](pages-and-routing.md#cached-pages) and the front keeps a copy. `static`: [`borgo export`](deploy.md#static-export) writes the page as a file; under `borgo start` it is still served as the first word says. `hydrate=false` or `hydrate=visible`: the page's `hydrate` export.
+- **LAYOUTS** - the `_layout.tsx` files around the page, outermost first.
+- **GUARDS** - what runs before the page or the route and may refuse it: [`middleware.ts`](middleware-and-authorization.md) with the matcher entry that covers the address, `api/middleware.go` with the entry of its `Matcher`, and `[every address]` for either file when it has no matcher. A dynamic address is compared with a Go matcher as its pattern, `/tasks/:id`. The **SESSION** column of a Go route is what the handler itself does - `required`, `optional`, `none` - as `.borgo/api-routes.json` records it.
+- **CLIENT JS** - what a first visit downloads to hydrate the page: the client entry, the chunks it imports and the page's own, gzipped. `none` for a `hydrate = false` page - one that draws an island also loads `islands-client.js`, which is not counted, because which pages draw one is known only when they render. `?` when no production build is on record.
+
+The command builds nothing. It reads what `borgo build`, or a `borgo dev` session, left in `.borgo/` - the route table, borgogen's record of the Go routes, the build's inventory - and imports the pages the way `borgo start` does, so what it prints is what the last build would serve. Without a route table it exits `1` and says to build.
+
+### The JSON report
+
+`borgo routes --json` prints one JSON object on stdout and nothing else; a refusal goes to stderr with exit `1`. The shape, version `1`:
+
+```text
+{
+  version: 1,
+  build: { mode: "production" | "dev" | "export" | null },   // null: no build on record
+  pages: Array<{
+    path: string,                      // "/tasks/:id"
+    file: string,                      // "pages/tasks/[id].tsx"
+    mode: "ssr" | "isr",
+    revalidate?: number | "manual",    // isr only
+    tags?: string[],                   // isr only
+    hydrate: true | false | "visible",
+    layouts: string[],                 // outermost first
+    guards: Array<{ file: "middleware.ts" | "api/middleware.go", matcher: string | null }>,
+    static: { exportable: boolean, reason?: string },
+    lang?: string,                     // a route of pages/[lang]/
+    ships: { js: { bytes: number, gzip: number, files: Array<{ file, bytes, gzip }> } | null },
+    notes: string[],                   // an opt-in the page does not get, in words
+  }>,
+  notFound: { file: string, hydrate: true | false | "visible", layouts: string[] } | null,
+  api: Array<{
+    method: string, path: string, handler: string, doc?: string,
+    session: "required" | "optional" | "none", auth: string[],
+    query: string[], status: number[], crossSite?: true,
+    guards: Array<{ file: "api/middleware.go", matcher: string | null }>,
+  }> | null,                           // null: no .borgo/api-routes.json
+  clientEntries: Array<{ name: string, js: string, preload: string[], css: string[], ships: { js: ... | null } }>,
+  middleware: {
+    pages: { file: "middleware.ts", matcher: string[] | null } | null,
+    api: { file: "api/middleware.go", matcher: string[] | null, unread?: true } | null,
+  },
+}
+```
+
+A `matcher` of `null` is a file with no matcher, which covers every address. `ships.js` is `null` when the bytes are not known - no production build on record - and never a guess.
+
+`ships` is where the report says what a route sends where. Today it has one key, `js`. Keys are added to it as the build learns to say more, and to every other object of the report: a reader ignores a key it does not know. Adding a key does not move `version`; removing one, or changing what one means, does - the same rule as [`.borgo/api-routes.json`](api-stability.md#generated-output).
+
+## The docs on disk
+
+New in 2.0. `borgo-framework` carries these pages inside the npm package, as Markdown: `node_modules/borgo-framework/docs/`, one file per page, `README.md` the index. They are the docs of the version that is installed, which is what a person offline and a coding agent both need - the pages on the web describe the newest release.
+
+```bash
+bunx borgo docs                 # the folder, and every page with its title
+bunx borgo docs csrf            # the headings that hold the word, with file and line
+bunx borgo docs cached pages    # every word must be there; the page's name counts
+```
+
+A search reads headings only, outside code blocks, whatever the case, and exits `1` when none matches. What it prints is a path and a line: open the file there. Links between pages work as they do here; a link that leaves `docs/` - to the README, the changelog, an example - points at a file the package does not carry.
+
+An app made by `create-borgo` has an `AGENTS.md` that says the same to a coding agent, with the conventions it would otherwise get wrong.
+
 ## CLI reference
 
 Run these through Bun (`bun run dev`) or directly (`bunx borgo dev`).
@@ -131,22 +235,51 @@ Run these through Bun (`bun run dev`) or directly (`bunx borgo dev`).
 | `borgo build` | generates types, builds client assets into `public/assets/`, compiles the Go binary into `dist/` |
 | `borgo start` | runs from the build output, supervising both processes |
 | `borgo export` | prerenders exportable pages into `dist/site/` — see [static export](deploy.md#static-export) |
-| `borgo deploy init <target>` | writes a deploy config: `caddy`, `nginx`, `systemd` or `compose` — see [deploy](deploy.md#borgo-deploy-init) |
+| `borgo mirror` | runs the Go binary alone, as a cache in front of another server's app — see [mirror](mirror.md) |
+| `borgo deploy init <target>` | writes a deploy config: `caddy`, `nginx`, `systemd`, `compose`, `fly` or `cloudrun` — see [deploy](deploy.md#borgo-deploy-init) |
 | `borgo pwa init` | writes `pwa.ts` and a working `public/sw.js` — see [PWA](pwa.md) |
 | `borgo i18n check` | compares every language's `messages/<lang>.json` with the default language's, exit 1 on any difference — see [checking the files](i18n.md#checking-the-files) |
 | `borgo font add <family>` | downloads a font from Fontsource into `fonts/`, with its licence, and declares it in `fonts.ts`; `borgo font search`, `list` and `remove` beside it — see [fonts](fonts.md#downloading-a-font) |
+| `borgo indexnow` | sends the addresses of the deployed sitemap that changed to IndexNow — see [IndexNow](sitemaps-and-feeds.md#indexnow) |
+| `borgo migrate status`, `borgo migrate up` | asks the app's own binary about its migrations, and applies them — see [migrations](migrate.md) |
+| `borgo check` | reads a production build as a crawler and a phone read it; exit 1 on what a release should not ship — see [testing](testing.md) |
 | `borgo doctor` | environment diagnosis, exit 1 on any failing check that is not informational |
+| `borgo docs [words]` | prints where the docs of the installed version are and lists the pages; with words, the headings that hold them, by file and line — see [the docs on disk](#the-docs-on-disk) |
+| `borgo routes` | prints the pages, the Go routes and the client entries with how each is served, guarded and what it ships; `--json` for the report — see [borgo routes](#borgo-routes) |
 
 Flags:
 
 | Flag | Applies to | Meaning |
 | --- | --- | --- |
 | `--tailwind` | any command (parsed globally); it matters to `dev`, `build`, `start` and `export`, the four that compile CSS | compile CSS with Tailwind instead of SCSS |
-| `--front-only` | `start` | retired in 0.30: the go binary is the front now, so this is refused with an explanation rather than starting a renderer nothing can reach |
 | `--sourcemap` | `build` | write a source map per chunk into `dist/sourcemaps/`; nothing served names one — see [source maps](deploy.md#source-maps) |
+| `--json` | `build`, `doctor`, `routes`, `check` | print the result as one JSON object on stdout - see [doctor](#borgo-doctor), [routes](#the-json-report), the build below and [check](testing.md) |
 | `--debug` | `dev`, `build`, `start`, `export`, `doctor` | print the stack and the cause chain behind a build failure instead of the one-line report |
 | `--force` | `deploy init`, `pwa init` | overwrite an existing generated file |
 | `-h`, `--help`, `-v`, `--version` | — | print the banner and exit 0 |
+
+`borgo build --json`, new in 2.0, prints one JSON object on stdout in place of the table; the banner, the table and every warning go to stderr, and the exit code is what it always was - `0` for a build that finished, `1` for one that did not:
+
+```text
+{
+  version: 1,
+  ok: true,
+  durationMs: number,
+  assets: Array<{
+    file: string,             // "public/assets/client-9f8e7d6c.js"
+    kind: "entry" | "chunk" | "client-entry" | "client-chunk" | "stylesheet" | "font",
+    bytes: number,
+    gzip: number,
+    preloaded?: true,         // a font the document preloads
+  }>,
+  binary: { file: string, bytes: number },   // the Go front, "dist/api"
+}
+
+// a build that failed, with exit 1
+{ version: 1, ok: false, step: "toolchain" | "codegen" | "bundle" | "go", error: string }
+```
+
+`step` is where it stopped: `toolchain` with no `go` on `PATH`, `codegen` in borgogen or the Go env package, `bundle` in anything `public/assets/` is made of, `go` in `go build`. `error` is one line; the full account - the compiler's output, the file and the line - is on stderr, as it is without the flag. All three reports - this one, `doctor`'s and [`routes`'](#the-json-report) - follow one rule: a key may be added, and a key that goes or changes meaning raises `version`.
 
 `borgo build` fails loudly rather than shipping something stale: if type generation fails, the build stops instead of leaving you with yesterday's types. And `borgo start` notices when `public/assets` was last written by `borgo dev` — a development bundle, unminified and uncompressed — and rebuilds it for production instead of serving it silently.
 

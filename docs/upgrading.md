@@ -18,6 +18,8 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 ## 2.0
 
+A major: it may break what it needs to, and [API stability](api-stability.md#what-a-major-may-do) says what it owes for each break - a line here with the edit that moves an app across, and a failure that names the fix.
+
 ### Floors and dependencies
 
 Go and Bun stay where 1.7 left them: the `go` directive is `go 1.27.5` and `engines.bun` is `>=1.5.0`, the newest stable release of each. What moves:
@@ -29,6 +31,24 @@ Go and Bun stay where 1.7 left them: the `go` directive is `go 1.27.5` and `engi
 - **A queue says when its read of what is due is cut short.** Package `jobs` never looked at the error that ends such a read: a tick that lost its connection midway worked the kinds it had read and said nothing. It still works them, and logs `borgo jobs: what is due: …` through `Queue.Logf`. A new line in the log of an app whose database drops connections, and nothing to change.
 
 A new app from `create-borgo` starts with these ranges. An app scaffolded earlier keeps the ones in its own `package.json`: only the two React lines above are required.
+
+### CLI and tooling
+
+**`borgo start --front-only` is removed.** The flag ran the Bun front alone against an API on another host. Since 0.30 the Go binary is the front and the render service runs behind it on loopback, so the flag has been refused with an explanation ever since; 2.0 takes it out. Passing it stops `borgo start` before anything runs, exit `1`:
+
+```text
+--front-only was removed in borgo 2.0 - the go binary answers the public port and the render service runs behind it on loopback, so the two halves run together: start the app with `borgo start`, without the flag, on one host
+```
+
+What to do: `grep -rn -- "--front-only" Dockerfile docker-compose.yml package.json deploy/ *.service` and delete the flag where it is found. `borgo start` on one host is the whole command; [deploy](deploy.md) has the shapes it is run in.
+
+Not breaks, and nothing to do for them:
+
+- **`borgo dev` says what each rebuild took.** The line `ready in` now counts from the command to an app that answers, with its steps - a line of the shape `ready in 9.8s (codegen 410ms, go build 7.9s, api start 520ms, bundle 610ms, render start 380ms)` - where it was the render service's own start alone, and every save ends in a line of the same shape: `api rebuilt in 2.1s (codegen 300ms, go build 1.3s, api restart 480ms)`. [Performance](performance.md#the-dev-loop) names the steps. A script that waits for `ready in` in the output of `borgo dev` still finds it, once, when the app answers.
+- **New commands**: [`borgo routes`](dev-experience.md#borgo-routes) and [`borgo docs`](dev-experience.md#the-docs-on-disk); **`--json`** on `borgo doctor`, `borgo build` and `borgo routes`, each a versioned shape.
+- **The npm package carries its docs**, `node_modules/borgo-framework/docs/`: the tarball goes from about 0.48 MB to about 0.97 MB.
+- **`create-borgo` writes an `AGENTS.md`**. An app made earlier has none; nothing reads the file but a coding agent.
+- **`.borgo/routes.gen.tsx` exports one more name**, `layoutFiles`: each page's layout files, outermost first. Generated, and read by `borgo routes`.
 
 ## 1.7
 

@@ -1,6 +1,6 @@
 # Auth and sessions
 
-Mechanics, not policy: borgo gives you signed-cookie sessions, password hashing behind a swappable interface, ready-made login/logout/register handlers over a user provider *you* supply, a hook that is told what those handlers saw, guards for both sides of the bridge, and CSRF protection for form actions and for browser calls that change something through `/api/*`. It imposes no database, no user schema, and no OAuth opinion — those stay in your hands.
+Mechanics, not policy: borgo gives you signed-cookie sessions, password hashing behind a swappable interface, ready-made login/logout/register handlers over a user provider *you* supply, a hook that is told what those handlers saw, guards for both sides of the bridge, and CSRF protection for form actions and for browser calls that change something through `/api/*`. It imposes no database and no user schema — those stay in your hands. Signing in through a provider is three packages beside the core, each onto the same session: [`borgo/oidc`](#signing-in-through-a-provider-borgooidc), [`borgo/saml`](#signing-in-through-a-saml-provider-borgosaml) and [`borgo/ldap`](#signing-in-against-a-directory-borgoldap).
 
 The complete flow — register, login, protected page, logout — is wired in `examples/tasks` (`api/users.go`, `pages/login.tsx`, `pages/register.tsx`, `pages/account.tsx`).
 

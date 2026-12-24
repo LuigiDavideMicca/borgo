@@ -28,7 +28,7 @@ What configuration exists is environment variables, and they describe facts abou
 
 ### 4. Keep the public API small
 
-The Go module exports roughly two dozen symbols. The npm package has one entry point users are expected to import. That is the whole surface, and it is small enough that [the reference](docs/api-reference.md) fits on one page.
+The root Go package exports a little over a hundred names, and the npm package has one entry point users are expected to import. That is the whole surface, and [the reference](docs/api-reference.md) lists all of it in one file of about a thousand lines.
 
 Every export is a promise that outlives the release it shipped in. An unexported helper can be rewritten on a Tuesday; an exported one is a support obligation for the rest of 1.x. When a change can be made without adding a name, make it without adding a name.
 
