@@ -784,8 +784,45 @@ the directive in the file the build read. Its exports' statics are walked
 one level by the server (`Object.keys`, property reads): a getter there runs
 at boot, in a process the package already runs in.
 
-**Addresses in the document.** The entry and its chunks are names from
-`.borgo/boundaries.json`, read with a plain-name filter
+**The file only nesting needs (`boundary-nest.js`).** What mounts a
+boundary among another's server children - the class component that reads
+the fiber, the inner root's providers, the `$`/`/$` comments around an inner
+boundary's nodes - is not in a page's entry. It is one file, built apart,
+which imports nothing (the runtime hands it the React it has) and is named
+after its own bytes (`b--nest-<8 of 0-9a-z>.js`: the bundler's hash differs
+with the folder a build runs in, and no page's entry can be named `b--`).
+The runtime decides alone whether to ask for it: its scan of the document,
+which now reads the templates of undrawn server children too, sets a flag
+when a marker of this render's token opens a boundary inside a slot or
+inside such a template, and only then runs `import("./b--nest-....js")` - a
+literal the build wrote, resolved by the browser beside the entry, never
+made from anything in the document - and mounts every root when it has
+come. A forged marker cannot set the flag (no token); if it could, the cost
+would be one request for a static file. If the file does not come, the roots
+are mounted without it: the boundaries among server children stay the
+server's markup, inert, and the rest of the page lives. The server says the
+same thing independently, to save a round trip and for nothing else: the
+engine keeps `inSlot` (true while it walks server children, drawn or in a
+template; saved and restored with every task, as `layer` is) and passes it to
+`layers.bound`; under `react-dom/server` a context does the same. When a
+boundary was recorded there, the document's tail names the file in a
+`modulepreload`. A wrong answer either way costs a request or a few
+milliseconds, never a boundary: `boundaries-react.test.ts` holds that the
+two renderers and the browser's own scan agree on nine page shapes, and
+`boundaries-dom.test.ts` that the flag survives a server component that
+waits. (A Suspense that failed after a nested boundary was recorded leaves
+the hint in: one request for nothing.)
+
+**A Suspense of the server's among server children.** The engine writes
+`<!--$-->...<!--/$-->` around a completed Suspense in every layer, so a
+slot's nodes may hold such a pair that is not the runtime's. The root around
+the slot is shown it as a boundary that never hydrates (it must not describe
+nodes it did not make), and a client boundary inside it is mounted from the
+end of the slot, between comments of its own. Before this was told apart
+from the runtime's own pair, such a boundary was never hydrated.
+
+**Addresses in the document.** The entry, its chunks and the nest file are
+names from `.borgo/boundaries.json`, read with a plain-name filter
 (`^[A-Za-z0-9._-]+\.js$`), prefixed by the asset origin and HTML-escaped.
 
 Held by: `boundaries.test.ts` (directive, graph, the re-export warning,
