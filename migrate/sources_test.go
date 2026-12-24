@@ -82,7 +82,7 @@ func TestASourceIsNamedOnceAsAPackageIs(t *testing.T) {
 }
 
 func TestWhatAPackageNoLongerMountedLeftIsNotAhead(t *testing.T) {
-	m := sourced(map[string]string{"0001_init.sql": "select 1;"}, "analytics", map[string]string{"0001_views.sql": "select 1;"})
+	m := sourced(map[string]string{"0001_init.sql": "select 1;"}, "analytics", map[string]string{"0001_views.sql": "create table analytics_views (id integer);"})
 	got, err := m.files()
 	if err != nil {
 		t.Fatal(err)

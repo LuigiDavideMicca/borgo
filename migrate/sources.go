@@ -13,10 +13,11 @@ import (
 // 0001 is not the app's 0001. Provisional in 2.0, with the rest of the
 // package surface.
 //
-// A package's files may create, alter and drop only tables and indexes whose
-// names begin with its own name and an underscore - analytics_views for the
-// package analytics, my_cms_entries for my-cms - and Up refuses a file that
-// names another before anything runs.
+// A package's files hold only statements of a short list of forms, each on
+// tables and indexes whose names begin with the package's name and an
+// underscore - analytics_views for the package analytics, my_cms_entries for
+// my-cms - and Up refuses a file with any other statement before anything
+// runs. The check is advisory, not a sandbox: see Advisory.
 type Source struct {
 	Name string
 	FS   fs.FS
@@ -62,6 +63,14 @@ func (m *Migrator) files() ([]file, error) {
 			return nil, fmt.Errorf("%w: the package %s is among the sources twice - hand its migrations over once [BORGO_E8051]", ErrSource, s.Name)
 		}
 		seen[s.Name] = true
+		if why := ReservedName(s.Name); why != "" {
+			return nil, fmt.Errorf("%w: %q cannot be the name of a package: %s [BORGO_E8053]", ErrSource, s.Name, why)
+		}
+		for _, other := range m.Sources {
+			if other.Name != s.Name && strings.HasPrefix(TablePrefix(other.Name), TablePrefix(s.Name)) {
+				return nil, fmt.Errorf("%w: the tables of the package %s begin with %s, and so do those of the package %s (%s): one could write the other's - rename one of the two [BORGO_E8052]", ErrSource, s.Name, TablePrefix(s.Name), other.Name, TablePrefix(other.Name))
+			}
+		}
 		if s.FS == nil {
 			return nil, fmt.Errorf("%w: the package %s has no FS [BORGO_E8051]", ErrSource, s.Name)
 		}
@@ -97,119 +106,6 @@ func (m *Migrator) mounted(recorded string) bool {
 	return false
 }
 
-// owned refuses a file of a package that creates, alters or drops a table or
-// an index that is not the package's. What is read is the statement's first
-// words; a name inside a function body, a trigger's body or dynamic sql is
-// not seen, and neither is what an insert, an update or a delete writes to.
-func owned(pkg string, f file, dialect Dialect) error {
-	prefix := strings.ToUpper(TablePrefix(pkg))
-	for _, s := range split(f.body, dialect == Postgres) {
-		for _, name := range touched(s.words) {
-			bare := name
-			if at := strings.LastIndexByte(bare, '.'); at >= 0 {
-				bare = bare[at+1:]
-			}
-			if name == "q" || bare == "" {
-				return fmt.Errorf("%w: %s/%s names a table or an index in quotes, which cannot be checked - write it bare, %s... [BORGO_E8050]", ErrSource, pkg, f.name, strings.ToLower(prefix))
-			}
-			if !strings.HasPrefix(bare, prefix) {
-				return fmt.Errorf("%w: %s/%s touches %s in %q - a table or an index of the package %s is named %s... [BORGO_E8050]", ErrSource, pkg, f.name, strings.ToLower(bare), firstWords(s.words), pkg, strings.ToLower(prefix))
-			}
-		}
-	}
-	return nil
-}
-
-func firstWords(words []string) string {
-	if len(words) > 6 {
-		words = words[:6]
-	}
-	return strings.ToLower(strings.Join(words, " "))
-}
-
-// touched is the tables and indexes a statement creates, alters or drops, in
-// upper case as the words are; "q" for a name written in quotes
-func touched(words []string) []string {
-	if len(words) < 3 {
-		return nil
-	}
-	i := 1
-	skip := func(any ...string) {
-		for i < len(words) {
-			found := false
-			for _, w := range any {
-				if words[i] == w {
-					found = true
-				}
-			}
-			if !found {
-				return
-			}
-			i++
-		}
-	}
-	name := func() string {
-		skip("IF", "NOT", "EXISTS", "ONLY", "CONCURRENTLY")
-		if i >= len(words) {
-			return ""
-		}
-		w := words[i]
-		if w == "Q" {
-			return "q"
-		}
-		end := 0
-		for end < len(w) && (wordByte(w[end]) || w[end] == '.') {
-			end++
-		}
-		return w[:end]
-	}
-	switch words[0] {
-	case "CREATE":
-		skip("TEMP", "TEMPORARY", "UNLOGGED", "GLOBAL", "LOCAL", "UNIQUE", "VIRTUAL")
-		if i >= len(words) {
-			return nil
-		}
-		switch words[i] {
-		case "TABLE":
-			i++
-			return []string{name()}
-		case "INDEX":
-			i++
-			// create index on t (...): postgres names it after the table
-			if i < len(words) && words[i] == "ON" {
-				i++
-				return []string{name()}
-			}
-			idx := name()
-			i++
-			for i < len(words) && words[i] != "ON" {
-				i++
-			}
-			i++
-			return []string{idx, name()}
-		}
-	case "ALTER", "DROP":
-		if words[i] == "TABLE" || words[i] == "INDEX" {
-			i++
-			var out []string
-			for {
-				out = append(out, name())
-				// drop table a, b
-				if i < len(words) && strings.HasSuffix(words[i], ",") && i+1 < len(words) {
-					i++
-					continue
-				}
-				if i+1 < len(words) && words[i+1] == "," && i+2 < len(words) {
-					i += 2
-					continue
-				}
-				return out
-			}
-		}
-	}
-	return nil
-}
-
 // Tables is the tables the migrations of fsys create, in the order they are
 // created, in lower case: what a build prints of a package.
 func Tables(fsys fs.FS, dialect Dialect) ([]string, error) {
@@ -223,22 +119,19 @@ func Tables(fsys fs.FS, dialect Dialect) ([]string, error) {
 	var out []string
 	seen := map[string]bool{}
 	for _, f := range files {
-		for _, s := range split(f.body, dialect == Postgres) {
-			if len(s.words) < 3 || s.words[0] != "CREATE" {
+		for _, st := range split(f.body, dialect == Postgres) {
+			t := tokens(st.words)
+			if len(t) == 0 || t[0] != "CREATE" {
 				continue
 			}
-			for i, w := range s.words[:len(s.words)-1] {
-				if w == "TABLE" {
-					t := touched(s.words)
-					if len(t) == 1 && t[0] != "q" && t[0] != "" && !seen[t[0]] {
-						seen[t[0]] = true
-						out = append(out, strings.ToLower(t[0]))
-					}
-					break
-				}
-				if i > 4 {
-					break
-				}
+			i := skipWords(t, 1, "TEMP", "TEMPORARY", "UNLOGGED", "GLOBAL", "LOCAL")
+			if i >= len(t) || t[i] != "TABLE" {
+				continue
+			}
+			i = skipWords(t, i+1, "IF", "NOT", "EXISTS")
+			if i < len(t) && isName(t[i]) && !seen[t[i]] {
+				seen[t[i]] = true
+				out = append(out, strings.ToLower(t[i]))
 			}
 		}
 	}

@@ -44,7 +44,7 @@ func TestAPackagesMigrationsAreRecordedUnderItsName(t *testing.T) {
 			t.Fatalf("a second up: %v %v", again, err)
 		}
 		out.Reset()
-		if code := m.Command(context.Background(), []string{"status"}, &out); code != 0 || !strings.Contains(out.String(), "applied   analytics/0001_a.sql") || !strings.Contains(out.String(), "applied   0001_a.sql") {
+		if code := m.Command(context.Background(), []string{"status"}, &out); code != 0 || !strings.Contains(out.String(), "applied   analytics/0001_a.sql") || !strings.Contains(out.String(), "applied   0001_a.sql") || !strings.Contains(out.String(), "packages: the check of a package's migrations is advisory, not a sandbox") {
 			t.Fatalf("status: %d %q", code, out.String())
 		}
 		// the package taken out of main.go: its record and its table stay,

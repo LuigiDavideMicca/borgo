@@ -82,6 +82,9 @@ func (m *Migrator) Command(ctx context.Context, args []string, out io.Writer) in
 		default:
 			fmt.Fprintln(out, "up to date")
 		}
+		if len(m.Sources) > 0 {
+			fmt.Fprintln(out, "packages: "+Advisory)
+		}
 		return code
 	case "up":
 		dry := false
