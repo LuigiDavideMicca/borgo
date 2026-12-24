@@ -42,7 +42,7 @@ import { checkImagesConfig, resolveRuntimeImages, type ImagesConfig } from "./im
 import { buildContent, contentImages, readContentFolders } from "./content-run";
 import { localizeRoutes, patternToKey, type LocalizedRoute } from "./localized";
 import { field } from "./forms";
-import { compareRoutes, filePathToPattern, isRouteGroup, patternRefusal, routeGroups, withoutGroups } from "./router";
+import { compareRoutes, filePathToPattern, isRouteGroup, isSlotFolder, patternRefusal, SLOT_FOLDER, routeGroups, slotFolder, slotFolderName, withoutGroups } from "./router";
 import { exitOnSignals, type AssetNames } from "./util";
 import {
   ClientBundleFailed,
@@ -180,7 +180,6 @@ export function slotPageRefusal(file: string, exports: readonly string[]): strin
 }
 
 export function planSlots(files: readonly string[]): SlotPlan {
-  const isSlotFolder = (folder: string) => folder.startsWith("@");
   const foldersOf = (file: string) => file.split("/").slice(0, -1);
   const isSlotFile = (file: string) => foldersOf(file).some(isSlotFolder);
   const layoutDirs = new Set(
@@ -201,7 +200,7 @@ export function planSlots(files: readonly string[]): SlotPlan {
     const at = parts.findIndex((part, i) => i < parts.length - 1 && isSlotFolder(part));
     const dir = parts.slice(0, at).join("/");
     const folder = parts[at]!;
-    const name = folder.slice(1);
+    const name = slotFolderName(folder);
     const inside = parts.slice(at + 1);
     const base = inside[inside.length - 1]!;
     const where = `pages/${dir ? dir + "/" : ""}${folder}/`;
@@ -229,7 +228,7 @@ export function planSlots(files: readonly string[]): SlotPlan {
     }
     if (!layoutDirs.has(dir)) {
       problems.push(
-        `${where} is a slot of pages/${dir ? dir + "/" : ""}_layout.tsx, and there is no such file - since 2.0 a folder of pages/ whose name starts with @ is a slot of the layout beside it, and no part of an address. For a slot, add the layout. For pages at /${[...routeSegments(dir), folder].join("/")}/... as 1.x routed them, rename the folder so that its name does not start with @ and send the old addresses there from redirects.ts; one page keeps the address as a file, pages/${dir ? dir + "/" : ""}${folder}.tsx`,
+        `${where} is a slot of pages/${dir ? dir + "/" : ""}_layout.tsx, and there is no such file - since 2.0 a folder of pages/ whose name starts with ${SLOT_FOLDER.before} is a slot of the layout beside it, and no part of an address. For a slot, add the layout. For pages at /${[...routeSegments(dir), folder].join("/")}/... as 1.x routed them, rename the folder so that its name does not start with ${SLOT_FOLDER.before} and send the old addresses there from redirects.ts; one page keeps the address as a file, pages/${dir ? dir + "/" : ""}${folder}.tsx`,
       );
       continue;
     }
@@ -270,7 +269,7 @@ export function planSlots(files: readonly string[]): SlotPlan {
       const held = interceptors.get(dir) ?? [];
       const twin = held.find((one) => one.slot === name && one.target === target);
       if (twin) {
-        problems.push(`pages/${twin.file} and pages/${file} are both shown in @${name} for pages/${target} - move or delete one of the two`);
+        problems.push(`pages/${twin.file} and pages/${file} are both shown in ${slotFolder(name)} for pages/${target} - move or delete one of the two`);
         continue;
       }
       held.push({ slot: name, file, target });
@@ -280,7 +279,7 @@ export function planSlots(files: readonly string[]): SlotPlan {
     const place = withoutGroups(inside.join("/"));
     const other = byPlace.get(place);
     if (other) {
-      problems.push(`pages/${other} and pages/${file} are both the @${name} of one page: a route group is no part of a place - move or delete one of the two`);
+      problems.push(`pages/${other} and pages/${file} are both the ${slotFolder(name)} of one page: a route group is no part of a place - move or delete one of the two`);
       continue;
     }
     byPlace.set(place, file);
@@ -313,9 +312,9 @@ export function planSlots(files: readonly string[]): SlotPlan {
         for (const dir of chainOf(file)) {
           for (const [name, byPlace] of slots.get(dir) ?? []) {
             if (byPlace.has(placeIn(dir, file)) || byPlace.has("default.tsx")) continue;
-            const where = `pages/${dir ? dir + "/" : ""}@${name}/`;
+            const where = `pages/${dir ? dir + "/" : ""}${slotFolder(name)}/`;
             throw new Error(
-              `${where} has no page for pages/${file} and no default.tsx - add one of the two: ${where}default.tsx is what the slot shows wherever it has no page of its own, and \`export default () => null\` is a slot that shows nothing. (Since 2.0 a folder of pages/ whose name starts with @ is a slot of the layout beside it and no part of an address: for pages at /@${name}/... as 1.x routed them, rename the folder and send the old addresses there from redirects.ts.)`,
+              `${where} has no page for pages/${file} and no default.tsx - add one of the two: ${where}default.tsx is what the slot shows wherever it has no page of its own, and \`export default () => null\` is a slot that shows nothing. (Since 2.0 a folder of pages/ whose name starts with ${SLOT_FOLDER.before} is a slot of the layout beside it and no part of an address: for pages at /${slotFolder(name)}/... as 1.x routed them, rename the folder and send the old addresses there from redirects.ts.)`,
             );
           }
         }

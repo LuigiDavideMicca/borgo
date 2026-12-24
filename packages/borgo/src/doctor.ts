@@ -14,7 +14,7 @@ import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { banner, c, g } from "./colors";
 import { patternToKey } from "./localized";
-import { filePathToPattern, routeGroups } from "./router";
+import { filePathToPattern, isSlotFolder, routeGroups, SLOT_FOLDER } from "./router";
 
 // info: bad news worth printing that is not a broken environment; never counts
 // towards the exit code, never renders red
@@ -894,7 +894,7 @@ export function checkSlots(d: DoctorEnv): Check | null {
   const folders = new Set<string>();
   for (const file of d.listTree("pages").map((p) => p.replaceAll("\\", "/"))) {
     const parts = file.split("/");
-    const at = parts.findIndex((part, i) => i < parts.length - 1 && part.startsWith("@"));
+    const at = parts.findIndex((part, i) => i < parts.length - 1 && isSlotFolder(part));
     if (at >= 0 && file.endsWith(".tsx")) folders.add(parts.slice(0, at + 1).join("/"));
   }
   if (!folders.size) return null;
@@ -904,7 +904,7 @@ export function checkSlots(d: DoctorEnv): Check | null {
     name: "slots",
     ok: true,
     info: true,
-    detail: `${all.map((folder) => `pages/${folder}/`).join(" and ")} ${all.length === 1 ? "is a slot" : "are slots"}: since 2.0 a folder of pages/ whose name starts with @ is a prop of the layout beside it and no part of an address - ${old} is no page`,
+    detail: `${all.map((folder) => `pages/${folder}/`).join(" and ")} ${all.length === 1 ? "is a slot" : "are slots"}: since 2.0 a folder of pages/ whose name starts with ${SLOT_FOLDER.before} is a prop of the layout beside it and no part of an address - ${old} is no page`,
   };
 }
 

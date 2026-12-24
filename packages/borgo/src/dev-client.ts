@@ -3,6 +3,7 @@
 // mount.ts reaches it behind NODE_ENV, so no production bundle holds it.
 import { asProps, type ClientPageModule, type ClientRoute } from "./mount";
 import { showOverlay } from "./client-overlay";
+import { isSlotFolder } from "./router";
 
 export function attachDevOverlay() {
   window.addEventListener("error", (event) => {
@@ -31,7 +32,7 @@ export function devUpdatePlan(files: string[], currentFile: string | null, entri
   }
   // (2.0) a slot page - a file of a folder @name/ of pages/ - is in the entry
   // with its layout, and shown with pages that are not its own file
-  if (files.some((f) => f.startsWith("pages/") && /\/@[^/]+\//.test(f))) return "reload";
+  if (files.some((f) => f.startsWith("pages/") && f.split("/").slice(1, -1).some(isSlotFolder))) return "reload";
   if (!currentFile) return "reload";
   // a module outside pages/ (a component, a hook) can be under the page on screen
   return files.some((f) => !f.startsWith("pages/") || f === "pages/" + currentFile) ? "apply" : "skip";

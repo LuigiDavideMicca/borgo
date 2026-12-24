@@ -440,7 +440,7 @@ export function slotProps(
     const fallback = module.ErrorBoundary ?? slotNotice(createElement);
     let element =
       own && own[SLOT_ERROR] === true
-        ? createElement(fallback, { error: new Error(`the slot @${name} could not be loaded`), reset: reloadPage })
+        ? createElement(fallback, { error: new Error(`the slot ${slotFolder(name)} could not be loaded`), reset: reloadPage })
         : createElement(module.default, own ?? null);
     if (Suspense) element = createElement(Suspense, { fallback: module.Loading ? createElement(module.Loading) : null }, element);
     if (Boundary) element = createElement(Boundary, { fallback, resetOn, report }, element);
@@ -720,7 +720,7 @@ export async function loadRoute(
       frames.slice(i + 1).forEach(dropped);
       dropped(own);
       dropSlots();
-      throw new Error(`a layout's loader of pages/${route.file} returned "${taken}", which is the name of its slot @${taken}: rename one of the two`);
+      throw new Error(`a layout's loader of pages/${route.file} returned "${taken}", which is the name of its slot ${slotFolder(taken)}: rename one of the two`);
     }
     data.push(frames[i] ? (loaded ?? {}) : null);
   }
@@ -739,13 +739,13 @@ export async function loadRoute(
         if (loaded instanceof Response) {
           void loaded.body?.cancel().catch(() => {});
           throw new Error(
-            `the loader of the slot @${name} of pages/${route.file} returned a Response: a slot's loader returns props - what answers for the page is its guard, or its own loader`,
+            `the loader of the slot ${slotFolder(name)} of pages/${route.file} returned a Response: a slot's loader returns props - what answers for the page is its guard, or its own loader`,
           );
         }
         held[name] = plainObject(loaded) ? loaded : {};
       } catch (error) {
         held[name] = { [SLOT_ERROR]: true };
-        onSlotError?.(error, `@${name}`);
+        onSlotError?.(error, slotFolder(name));
       }
     }
     slots.push(held);
@@ -881,6 +881,16 @@ export function filePathToPattern(file: string): string {
   const cleaned = bracketsToParams(withoutGroups(file).replace(/\.tsx$/, "")).replace(/(^|\/)index$/, "");
   return "/" + cleaned.replace(/^\//, "");
 }
+
+// How a slot's folder is spelled under pages/: pages/dashboard/@team/. The
+// one place that says it: the build, borgo routes, borgo doctor, the dev
+// client and every message ask here, so that another spelling is a change of
+// these two strings - and, for one in parentheses, of isRouteGroup below,
+// which would read it as a group
+export const SLOT_FOLDER = { before: "@", after: "" } as const;
+export const isSlotFolder = (folder: string): boolean => folder.startsWith(SLOT_FOLDER.before) && folder.endsWith(SLOT_FOLDER.after);
+export const slotFolderName = (folder: string): string => folder.slice(SLOT_FOLDER.before.length, folder.length - SLOT_FOLDER.after.length);
+export const slotFolder = (name: string): string => `${SLOT_FOLDER.before}${name}${SLOT_FOLDER.after}`;
 
 // a folder name that is a route group: parentheses around a name with none inside
 export const isRouteGroup = (folder: string): boolean => /^\([^()]+\)$/.test(folder);

@@ -24,7 +24,7 @@ import type { ClientEntryIndex } from "./client-entries";
 import { goGuard, planExport } from "./export";
 import { isrPolicyTable } from "./isr";
 import { resolvePageMiddleware } from "./page-middleware";
-import type { HydrateMode, Route } from "./router";
+import { slotFolder, type HydrateMode, type Route } from "./router";
 import type { AssetNames } from "./util";
 
 export const ROUTES_VERSION = 1;
@@ -328,13 +328,13 @@ function slotsText(page: PageRow, layout: string): string {
   const own = (page.slots ?? []).filter((slot) => slot.layout === layout);
   if (!own.length) return "";
   const folder = layout.slice(0, -"_layout.tsx".length);
-  const inSlot = (name: string, file: string) => file.slice(`${folder}@${name}/`.length);
+  const inSlot = (name: string, file: string) => file.slice(`${folder}${slotFolder(name)}/`.length);
   // and the pages shown over this one in the slot, by the interceptor's file
   const over = (name: string) => {
     const files = (page.intercepts ?? []).filter((one) => one.layout === layout && one.slot === name).map((one) => inSlot(name, one.file).replace(/^\(\.+\)+/, ""));
     return files.length ? `, over it: ${files.join(" ")}` : "";
   };
-  return ` (${own.map((slot) => `@${slot.name}: ${inSlot(slot.name, slot.file)}${over(slot.name)}`).join(", ")})`;
+  return ` (${own.map((slot) => `${slotFolder(slot.name)}: ${inSlot(slot.name, slot.file)}${over(slot.name)}`).join(", ")})`;
 }
 
 export function pageMode(page: PageRow): string {

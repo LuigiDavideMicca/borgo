@@ -7,7 +7,7 @@ import { renderToString } from "react-dom/server";
 import { generateManifest, planSlots } from "../src/build";
 import { checkSlots, isFailure, type DoctorEnv } from "../src/doctor";
 import { erroredRender, planExport } from "../src/export";
-import { LAYOUT_DATA, SLOT_DATA, SLOT_ERROR, slotFailureOf, loadRoute, makeRouteBoundary, resolveHead, slotProps, splitLayoutData, type LoaderContext, type Route, type SlotModule } from "../src/router";
+import { LAYOUT_DATA, SLOT_DATA, SLOT_ERROR, SLOT_FOLDER, isSlotFolder, slotFolder, slotFolderName, slotFailureOf, loadRoute, makeRouteBoundary, resolveHead, slotProps, splitLayoutData, type LoaderContext, type Route, type SlotModule } from "../src/router";
 import { formatRoutes, routeTable } from "../src/routes";
 import { routeLoaders } from "../src/util";
 
@@ -326,5 +326,32 @@ describe("borgo doctor", () => {
 
   test("says nothing in an app without one", () => {
     expect(checkSlots(env(["index.tsx", "@me.tsx"]))).toBeNull();
+  });
+});
+
+// How a slot's folder is spelled is one decision, and may be taken again:
+// "@name" is also how an address of a handle is written (/@ada). Everything
+// that reads or writes the spelling asks router.ts
+describe("the spelling of a slot's folder", () => {
+  test("is said in one place, and read and written through it", () => {
+    expect(SLOT_FOLDER).toEqual({ before: "@", after: "" });
+    expect([isSlotFolder("@modal"), isSlotFolder("modal"), isSlotFolder("(modal)"), isSlotFolder("[id]")]).toEqual([true, false, false, false]);
+    expect(slotFolderName("@modal")).toBe("modal");
+    expect(slotFolder("modal")).toBe("@modal");
+    expect(slotFolderName(slotFolder("team"))).toBe("team");
+  });
+
+  test("no other source file spells it", async () => {
+    const spelled = /startsWith\("@"\)|[`"'/ (]@\$\{|\/@\[|"@" ?\+|\.slice\(1\)/;
+    const found: string[] = [];
+    for (const file of ["build.ts", "doctor.ts", "dev-client.ts", "routes.ts", "router.ts", "mount.ts", "export.ts", "server.ts", "util.ts"]) {
+      const text = await Bun.file(new URL(`../src/${file}`, import.meta.url)).text();
+      text.split("\n").forEach((line, i) => {
+        // the one place, and what is no slot's: a package@version, an address of an email
+        if (/SLOT_FOLDER\b/.test(line) || !/slot|Slot/.test(line)) return;
+        if (spelled.test(line)) found.push(`${file}:${i + 1}: ${line.trim()}`);
+      });
+    }
+    expect(found).toEqual([]);
   });
 });
