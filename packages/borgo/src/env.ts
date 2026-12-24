@@ -214,23 +214,23 @@ export function defineEnv<const S extends EnvSchema>(
   for (const name of Object.keys(client)) {
     if (!name.startsWith(CLIENT_ENV_PREFIX)) {
       throw new Error(
-        `borgo env: client variable ${name} must start with ${CLIENT_ENV_PREFIX} - the prefix is what marks a value as safe to ship to every browser`,
+        `borgo env: client variable ${name} must start with ${CLIENT_ENV_PREFIX} - the prefix is what marks a value as safe to ship to every browser [BORGO_E2003]`,
       );
     }
   }
   for (const name of Object.keys(server)) {
     if (name.startsWith(CLIENT_ENV_PREFIX)) {
       throw new Error(
-        `borgo env: server variable ${name} carries the ${CLIENT_ENV_PREFIX} prefix - declare it under client, or rename it so it cannot be mistaken for one the browser may see`,
+        `borgo env: server variable ${name} carries the ${CLIENT_ENV_PREFIX} prefix - declare it under client, or rename it so it cannot be mistaken for one the browser may see [BORGO_E2003]`,
       );
     }
     if (name.startsWith("BORGO_") || name === "PORT" || name === "API_PORT" || name === "API_URL") {
       throw new Error(
-        `borgo env: ${name} is borgo's own - the framework already validates it at boot, and declaring it here would give it two sources of truth`,
+        `borgo env: ${name} is borgo's own - the framework already validates it at boot, and declaring it here would give it two sources of truth [BORGO_E2003]`,
       );
     }
     if (Object.hasOwn(client, name)) {
-      throw new Error(`borgo env: ${name} is declared as both server and client`);
+      throw new Error(`borgo env: ${name} is declared as both server and client [BORGO_E2003]`);
     }
   }
 
@@ -269,7 +269,7 @@ export function defineEnv<const S extends EnvSchema>(
       // a broken default is the author's mistake, thrown at define: the one
       // value guaranteed to reach production must not be the one unchecked
       const mistake = defaultMistake(name, spec);
-      if (mistake) throw new Error(`borgo env: ${mistake}`);
+      if (mistake) throw new Error(`borgo env: ${mistake} [BORGO_E2003]`);
       const raw = runtimeEnv[name];
       if (raw === undefined || raw === "") {
         if (spec.default !== undefined) {

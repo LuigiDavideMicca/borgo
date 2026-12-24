@@ -413,22 +413,22 @@ export async function csrfRefusalCause(req: Request): Promise<string> {
   if (foreignOrigin(req)) {
     const site = req.headers.get("sec-fetch-site");
     const said = site ? `Sec-Fetch-Site: ${site}` : `Origin: ${req.headers.get("origin")}`;
-    return `the browser says a page of another origin posted this form (${said}), and a page's action takes no post from another origin. If it is this app behind a proxy, the proxy is changing the Host.`;
+    return `the browser says a page of another origin posted this form (${said}), and a page's action takes no post from another origin. If it is this app behind a proxy, the proxy is changing the Host. [BORGO_E3009]`;
   }
   const cookies = req.headers.get("cookie");
   if (!csrfCookieValue(cookies)) {
     return hasCookie(cookies, CSRF_COOKIE)
-      ? "the request carries two borgo_csrf cookies that disagree, which reads as no token. Clear the cookies of this host: another app on the same host or on a parent domain has set one."
-      : "the request carries a session and no borgo_csrf cookie: the page this form was on was not rendered by this server, or its cookies were cleared since. Reload the page and post again.";
+      ? "the request carries two borgo_csrf cookies that disagree, which reads as no token. Clear the cookies of this host: another app on the same host or on a parent domain has set one. [BORGO_E3003]"
+      : "the request carries a session and no borgo_csrf cookie: the page this form was on was not rendered by this server, or its cookies were cleared since. Reload the page and post again. [BORGO_E3002]";
   }
   let given = "";
   try {
     given = String((await req.clone().formData()).get(CSRF_FIELD) ?? "");
   } catch {}
   if (!given) {
-    return `the form was posted with no ${CSRF_FIELD} field: put <CsrfField /> inside the <form> (import { CsrfField } from "borgo-framework").`;
+    return `the form was posted with no ${CSRF_FIELD} field: put <CsrfField /> inside the <form> (import { CsrfField } from "borgo-framework"). [BORGO_E3007]`;
   }
-  return `the ${CSRF_FIELD} field does not match the borgo_csrf cookie: the page was rendered before the cookie changed (a sign-in in another tab, cleared cookies). Reload the page and post again; if the field is written by hand, render <CsrfField /> instead.`;
+  return `the ${CSRF_FIELD} field does not match the borgo_csrf cookie: the page was rendered before the cookie changed (a sign-in in another tab, cleared cookies). Reload the page and post again; if the field is written by hand, render <CsrfField /> instead. [BORGO_E3008]`;
 }
 
 // every variable parsed here reads 0 as "no limit", so a fraction is refused

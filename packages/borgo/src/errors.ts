@@ -10,14 +10,16 @@ export type ErrorEntry = {
 };
 
 export const ERRORS: Record<string, ErrorEntry> = {
-  // 1xxx: what 2.0 removed
+  // 1xxx: what 2.0 removed, or left without effect
   BORGO_E1001: { where: "codegen", meaning: "A Go file calls borgo.WriteJSON, which 2.0 removed." },
   BORGO_E1002: { where: "cli", meaning: "`borgo start` was given --front-only, which 2.0 removed." },
   BORGO_E1003: { where: "build", meaning: "The app has both style.scss and a style.css that imports Tailwind." },
   BORGO_E1004: { where: "build", meaning: "style.css is the app's only stylesheet and its first import is not Tailwind's." },
+  BORGO_E1005: { where: "cli", meaning: "A command was given --tailwind, which decides nothing since 2.0." },
   // 2xxx: a boot refused for the environment
   BORGO_E2001: { where: "boot", meaning: "The app uses sessions and SESSION_SECRET is not set." },
   BORGO_E2002: { where: "boot", meaning: "A variable env.ts declares is missing or not valid." },
+  BORGO_E2003: { where: "boot", meaning: "env.ts declares a variable in a way it cannot be declared." },
   // 3xxx: a request the CSRF check refused, explained under borgo dev
   BORGO_E3001: { where: "dev", meaning: "A form was posted to an /api route by a page of another origin." },
   BORGO_E3002: { where: "dev", meaning: "A request with a session carries no borgo_csrf cookie." },
@@ -25,12 +27,46 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E3004: { where: "dev", meaning: "A form was posted straight to an /api route." },
   BORGO_E3005: { where: "dev", meaning: "A request to /api that changes something has no X-CSRF-Token header." },
   BORGO_E3006: { where: "dev", meaning: "The X-CSRF-Token header does not match the borgo_csrf cookie." },
-  // 4xxx: a build refused for what the app declares
+  BORGO_E3007: { where: "dev", meaning: "A page's form was posted with no CSRF field." },
+  BORGO_E3008: { where: "dev", meaning: "The CSRF field of a page's form does not match the borgo_csrf cookie." },
+  BORGO_E3009: { where: "dev", meaning: "A page's form was posted by a page of another origin." },
+  // 4xxx: a build refused, or warned, for what the app declares
   BORGO_E4001: { where: "build", meaning: "client.config.ts is not what the build can read." },
+  BORGO_E4002: { where: "build", meaning: "A page file has a catch-all segment that is not the last one." },
+  BORGO_E4003: { where: "build", meaning: "Two page files route the same address." },
   // 5xxx: a command that cannot run where it was run
   BORGO_E5001: { where: "cli", meaning: "`borgo upgrade` was run outside the root of a borgo app." },
-  // 6xxx: what borgo doctor fails on
+  // 6xxx: the checks of borgo doctor: a failing check carries its own
   BORGO_E6001: { where: "doctor", meaning: "react or react-dom is older than the floor borgo-framework asks for." },
+  BORGO_E6002: { where: "doctor", meaning: "bun is missing from PATH, does not answer, or is older than the floor." },
+  BORGO_E6003: { where: "doctor", meaning: "The bun the render service would run is missing or older than the floor." },
+  BORGO_E6004: { where: "doctor", meaning: "The bun on PATH is a shim that starts another bun." },
+  BORGO_E6005: { where: "doctor", meaning: "A second bun of another version is on PATH." },
+  BORGO_E6006: { where: "doctor", meaning: "engines.bun of package.json cannot be read, or asks for less than borgo does." },
+  BORGO_E6007: { where: "doctor", meaning: "go is missing from PATH, does not answer, or is older than the floor." },
+  BORGO_E6008: { where: "doctor", meaning: "A node on PATH that a tool may pick in place of bun." },
+  BORGO_E6009: { where: "doctor", meaning: "docker is missing or its server does not answer." },
+  BORGO_E6010: { where: "doctor", meaning: "The public port is not a port, or is in use." },
+  BORGO_E6011: { where: "doctor", meaning: "The api's internal port is not a port, or is in use." },
+  BORGO_E6012: { where: "doctor", meaning: "The disk has too little free space for an install and a build." },
+  BORGO_E6013: { where: "doctor", meaning: "The dev api binary cannot be replaced: a process holds it." },
+  BORGO_E6014: { where: "doctor", meaning: "The generated api types are missing or older than a file of api/." },
+  BORGO_E6015: { where: "doctor", meaning: "The dependencies are not installed." },
+  BORGO_E6016: { where: "doctor", meaning: "The installed react, react-dom or borgo tooling does not fit this borgo." },
+  BORGO_E6017: { where: "doctor", meaning: "images/ is used and no image encoder is installed." },
+  BORGO_E6018: { where: "doctor", meaning: "A page declares a card and the card renderer is not installed." },
+  BORGO_E6019: { where: "doctor", meaning: "A folder the build writes into is not writable." },
+  BORGO_E6020: { where: "doctor", meaning: "The browsers of Playwright are not installed." },
+  // 7xxx: a //borgo:route directive borgogen cannot read
+  BORGO_E7001: { where: "codegen", meaning: "A //borgo:route directive writes one attribute twice." },
+  BORGO_E7002: { where: "codegen", meaning: "An attribute of a //borgo:route directive is not written the way it is read." },
+  BORGO_E7003: { where: "codegen", meaning: "A //borgo:route directive has an attribute borgogen does not know." },
+  BORGO_E7004: { where: "codegen", meaning: "A //borgo:route directive has by= or store= and no limit=." },
+  BORGO_E7005: { where: "codegen", meaning: "The limit= of a //borgo:route directive is not N/duration." },
+  BORGO_E7006: { where: "codegen", meaning: "The by= of a //borgo:route directive does not name a func(*http.Request) string of the package." },
+  BORGO_E7007: { where: "codegen", meaning: "The store= of a //borgo:route directive does not name a borgo.LimitStore of the package." },
+  BORGO_E7008: { where: "codegen", meaning: "A cross-site route is not a POST." },
+  BORGO_E7009: { where: "codegen", meaning: "A cross-site route needs a session, which it is never lent." },
 };
 
 export const ERROR_DOCS = "errors.md";

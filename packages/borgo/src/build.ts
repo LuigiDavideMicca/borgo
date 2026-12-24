@@ -131,12 +131,12 @@ export function refuseUnroutable(pages: Array<{ pattern: string; file: string }>
   const seen = new Map<string, string>();
   for (const { pattern, file } of pages) {
     const reason = patternRefusal(pattern);
-    if (reason?.startsWith("a [...")) throw new Error(`pages/${file}: ${reason}`);
+    if (reason?.startsWith("a [...")) throw new Error(`pages/${file}: ${reason} [BORGO_E4002]`);
     if (reason) warn(`  ${c.terracotta(g.change)} pages/${file} routes ${pattern}, which ${reason}`);
     // /docs/:slug+ and /docs/:path+ are one route spelled twice
     const shape = pattern.replace(/:\w+/g, ":");
     const other = seen.get(shape);
-    if (other) warn(`  ${c.terracotta(g.change)} pages/${file} and pages/${other} both route ${pattern} ${g.dot} only one of them is ever reached`);
+    if (other) warn(`  ${c.terracotta(g.change)} pages/${file} and pages/${other} both route ${pattern} ${g.dot} only one of them is ever reached [BORGO_E4003]`);
     else seen.set(shape, file);
   }
 }
@@ -1424,7 +1424,7 @@ export function stylesheetPipeline(dir = "."): StylesheetPipeline {
 // marks the environment its children inherit.
 export function tailwindFlagNotice(argv: string[]): string | null {
   if (!argv.includes("--tailwind")) return null;
-  return '--tailwind does nothing since 2.0: a style.css whose first import is `@import "tailwindcss";` is compiled by Tailwind on every command - remove it from the scripts of package.json';
+  return '--tailwind does nothing since 2.0: a style.css whose first import is `@import "tailwindcss";` is compiled by Tailwind on every command - remove it from the scripts of package.json [BORGO_E1005]';
 }
 
 // true only if this build compiled the stylesheet: what it did not write it must not rename or record

@@ -272,7 +272,7 @@ func run(root string) (err error) {
 		query, status, session, auth := rf.record(method, r.authed, flow.status)
 		if r.crossSite && session != "none" {
 			if session == "required" {
-				fail("%s: %q is a cross-site route and answers nobody without a session: a route open to other sites is lent no session, so it would refuse every request", r.pos, r.pattern)
+				fail("%s: %q is a cross-site route and answers nobody without a session: a route open to other sites is lent no session, so it would refuse every request [BORGO_E7009]", r.pos, r.pattern)
 			}
 			warn("%s: %q is a cross-site route and reads the session: a route open to other sites is lent none, so there is never one there", r.pos, r.pattern)
 			_, _, session, auth = (&facts{readsAuthz: rf.readsAuthz}).record(method, false, nil)
@@ -484,7 +484,7 @@ func collectDirectives(pkg *packages.Package, decls map[*types.Func]*ast.FuncDec
 				fail("%s: //borgo:route %q: want \"METHOD /path\" with METHOD one of GET POST PUT PATCH DELETE HEAD OPTIONS", pos, pattern)
 			}
 			if method, _ := splitPattern(pattern); crossSite && method != "POST" {
-				fail("%s: //borgo:route %q cross-site: a route open to other sites is a POST's, the one method their forms can send", pos, pattern)
+				fail("%s: //borgo:route %q cross-site: a route open to other sites is a POST's, the one method their forms can send [BORGO_E7008]", pos, pattern)
 			}
 			if sig, ok := fn.Type().(*types.Signature); ok {
 				if sig.Recv() != nil {

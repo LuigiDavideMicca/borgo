@@ -120,7 +120,7 @@ func routeAttributes(pkg *packages.Package, pos token.Position, pattern string, 
 	for _, attr := range attrs {
 		name, value, valued := strings.Cut(attr, "=")
 		if seen[name] {
-			fail("%s: //borgo:route %q: %s is written twice", pos, pattern, name)
+			fail("%s: //borgo:route %q: %s is written twice [BORGO_E7001]", pos, pattern, name)
 		}
 		seen[name] = true
 		switch {
@@ -133,14 +133,14 @@ func routeAttributes(pkg *packages.Package, pos token.Position, pattern string, 
 		case name == "store" && valued:
 			store = value
 		case name == "cross-site" || name == "limit" || name == "by" || name == "store":
-			fail("%s: //borgo:route %q: %q is not how %s is written; %s", pos, pattern, attr, name, attributeHelp)
+			fail("%s: //borgo:route %q: %q is not how %s is written; %s [BORGO_E7002]", pos, pattern, attr, name, attributeHelp)
 		default:
-			fail("%s: //borgo:route %q: unknown attribute %q; %s", pos, pattern, attr, attributeHelp)
+			fail("%s: //borgo:route %q: unknown attribute %q; %s [BORGO_E7003]", pos, pattern, attr, attributeHelp)
 		}
 	}
 	if limit == nil {
 		if seen["by"] || seen["store"] {
-			fail("%s: //borgo:route %q: by= and store= say how a limit counts, and this route declares no limit=; %s", pos, pattern, attributeHelp)
+			fail("%s: //borgo:route %q: by= and store= say how a limit counts, and this route declares no limit=; %s [BORGO_E7004]", pos, pattern, attributeHelp)
 		}
 		return crossSite, nil
 	}
@@ -158,11 +158,11 @@ func parseLimit(pos token.Position, pattern, value string) *routeLimit {
 	count, window, ok := strings.Cut(value, "/")
 	most, err := strconv.Atoi(count)
 	if !ok || err != nil || most <= 0 {
-		fail("%s: //borgo:route %q: limit=%s: want limit=N/duration with N a positive whole number, as in limit=5/1m", pos, pattern, value)
+		fail("%s: //borgo:route %q: limit=%s: want limit=N/duration with N a positive whole number, as in limit=5/1m [BORGO_E7005]", pos, pattern, value)
 	}
 	per, err := time.ParseDuration(window)
 	if err != nil || per <= 0 {
-		fail("%s: //borgo:route %q: limit=%s: %q is not a positive duration as Go writes one - 30s, 1m, 1h30m - as in limit=5/1m", pos, pattern, value, window)
+		fail("%s: //borgo:route %q: limit=%s: %q is not a positive duration as Go writes one - 30s, 1m, 1h30m - as in limit=5/1m [BORGO_E7005]", pos, pattern, value, window)
 	}
 	return &routeLimit{most: most, per: per}
 }
@@ -177,7 +177,7 @@ func limitKeyFunc(pkg *packages.Package, pos token.Position, pattern, name strin
 			sig.Params().At(0).Type().String() == "*net/http.Request" && types.Identical(sig.Results().At(0).Type(), types.Typ[types.String])
 	}
 	if !ok {
-		fail("%s: //borgo:route %q: by=%s: want the name of a func(*http.Request) string declared in this package, which says what a request is counted under", pos, pattern, name)
+		fail("%s: //borgo:route %q: by=%s: want the name of a func(*http.Request) string declared in this package, which says what a request is counted under [BORGO_E7006]", pos, pattern, name)
 	}
 	return name
 }
@@ -197,7 +197,7 @@ func limitStoreVar(pkg *packages.Package, pos token.Position, pattern, name stri
 		}
 	}
 	if !ok {
-		fail("%s: //borgo:route %q: store=%s: want the name of a variable declared in this package that is a borgo.LimitStore, where the count is kept", pos, pattern, name)
+		fail("%s: //borgo:route %q: store=%s: want the name of a variable declared in this package that is a borgo.LimitStore, where the count is kept [BORGO_E7007]", pos, pattern, name)
 	}
 	return name
 }

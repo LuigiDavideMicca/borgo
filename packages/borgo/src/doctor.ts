@@ -874,29 +874,32 @@ export async function runChecks(env: DoctorEnv): Promise<Check[]> {
       return answer;
     },
   };
+  // each check has a code of its own (docs/errors.md), which a failure of it
+  // carries in --json; one a check set itself, for a failure it names, stays
+  const coded = (code: string, check: Check | null): Check | null => (check === null ? null : { ...check, code: check.code ?? code });
   const results: Array<Check | null> = [
     // toolchain
-    checkBun(d),
-    checkRenderBun(d),
-    checkBunShim(d),
-    checkSecondBun(d),
-    checkEnginesBun(d),
-    checkGo(d),
-    checkNode(d),
-    checkDocker(d),
+    coded("BORGO_E6002", checkBun(d)),
+    coded("BORGO_E6003", checkRenderBun(d)),
+    coded("BORGO_E6004", checkBunShim(d)),
+    coded("BORGO_E6005", checkSecondBun(d)),
+    coded("BORGO_E6006", checkEnginesBun(d)),
+    coded("BORGO_E6007", checkGo(d)),
+    coded("BORGO_E6008", checkNode(d)),
+    coded("BORGO_E6009", checkDocker(d)),
     // machine
-    await checkPortSetting(d, "PORT", 3000, "front"),
-    await checkPortSetting(d, "API_PORT", 3501, "api"),
-    checkDisk(d),
+    coded("BORGO_E6010", await checkPortSetting(d, "PORT", 3000, "front")),
+    coded("BORGO_E6011", await checkPortSetting(d, "API_PORT", 3501, "api")),
+    coded("BORGO_E6012", checkDisk(d)),
     // project
-    checkApiBinary(d),
-    checkApiTypes(d),
-    checkNodeModules(d),
-    checkDeps(d),
-    checkImageEncoder(d),
-    checkCardRenderer(d),
-    checkWritable(d),
-    checkPlaywright(d),
+    coded("BORGO_E6013", checkApiBinary(d)),
+    coded("BORGO_E6014", checkApiTypes(d)),
+    coded("BORGO_E6015", checkNodeModules(d)),
+    coded("BORGO_E6016", checkDeps(d)),
+    coded("BORGO_E6017", checkImageEncoder(d)),
+    coded("BORGO_E6018", checkCardRenderer(d)),
+    coded("BORGO_E6019", checkWritable(d)),
+    coded("BORGO_E6020", checkPlaywright(d)),
   ];
   return results.filter((r): r is Check => r !== null);
 }
