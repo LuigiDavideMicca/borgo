@@ -103,13 +103,16 @@ func (s *SMTP) Send(ctx context.Context, m Message) error {
 	// net/smtp knows no context, and a closed connection is what it hears
 	done := make(chan struct{})
 	defer close(done)
-	go func() {
+	// it is handed the connection that was dialled: conn is assigned again
+	// below for TLS from the first byte, and a goroutine that read the
+	// variable would race with that
+	go func(raw net.Conn) {
 		select {
 		case <-ctx.Done():
-			conn.Close()
+			raw.Close()
 		case <-done:
 		}
-	}()
+	}(conn)
 
 	tlsConfig := s.TLSConfig.Clone()
 	if tlsConfig == nil {

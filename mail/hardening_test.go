@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // a server that refuses a letter names who it was to, and what a transport
@@ -76,5 +77,30 @@ func TestAProviderIsSentTheAddressAsItWasParsed(t *testing.T) {
 	// called on its own, with what is no address, it makes no request
 	if _, err := (JSON{URL: api.URL}).Request(context.Background(), Message{From: "a@example.org", To: []string{"not an address"}}, Envelope{}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("%v", err)
+	}
+}
+
+// a send over TLS from the first byte is ended by its context like any
+// other: the connection that is closed is the one that was dialled, under
+// the TLS. (The race this guards - the goroutine reading a variable the
+// send assigns again - is one only the race detector shows.)
+func TestCancellingEndsASendOverImplicitTLS(t *testing.T) {
+	s, config := serve(t, &server{implicit: true, hang: "MAIL"})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- (&SMTP{Addr: s.addr(), Security: TLS, TLSConfig: config, Timeout: 10 * time.Second}).Send(ctx, letter)
+	}()
+	for i := 0; i < 400 && !strings.Contains(s.said(), "MAIL"); i++ {
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("a cancelled send went through")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the send outlived its context")
 	}
 }
