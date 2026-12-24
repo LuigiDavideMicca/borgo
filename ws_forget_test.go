@@ -408,3 +408,43 @@ func TestADeliveredMarkPastTheBoundCutsTheTopicsItCarriesAndNoOther(t *testing.T
 		t.Fatalf("%d widenings counted", got)
 	}
 }
+
+// N7 of the second security review: a message was sized by the length of
+// its names, and JSON writes some characters six times longer - an
+// ampersand, an angle bracket. A Forget of twenty such topics was one
+// message of 15,000 bytes: a NOTIFY refused it, and the other instances
+// never cut. A message is sized as it is written, and split
+func TestARevocationMessageIsSizedAsItIsWritten(t *testing.T) {
+	keepOnly(t, "room:*")
+	a, _ := startRelay(t, nil)
+	b, _ := startRelay(t, nil)
+	withProcessRelay(t, a)
+	var bus []json.RawMessage
+	FanOutForget(func(cut json.RawMessage) error {
+		if len(cut) >= 4000 {
+			return fmt.Errorf("a message of %d bytes", len(cut))
+		}
+		bus = append(bus, cut)
+		return b.forgetDelivered(cut)
+	})
+	t.Cleanup(func() { FanOutForget(nil) })
+	var topics []string
+	for i := 0; i < 20; i++ {
+		topic := fmt.Sprintf("room:%02d", i) + strings.Repeat("&", 121)
+		topics = append(topics, topic)
+		pushN(t, b, topic, 1)
+	}
+	if err := Forget(topics...); err != nil {
+		t.Fatal(err)
+	}
+	if len(bus) < 2 {
+		t.Fatalf("twenty topics of 768 bytes as written went out in %d messages", len(bus))
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, topic := range topics {
+		if b.keeper.kept[topic].gen != 1 {
+			t.Fatalf("%.10s was not cut on the other instance", topic)
+		}
+	}
+}

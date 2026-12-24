@@ -141,9 +141,20 @@ func (h *wsRelay) forgottenSince(seen uint64, topics []string) bool {
 	return false
 }
 
-// what one message names at most, in bytes: a Postgres NOTIFY carries fewer
-// than 8,000, and a name written as json can be longer than it is
-const forgetMessageMost = 2500
+// what the names of one message come to at most, in bytes as they are
+// written: a Postgres NOTIFY carries fewer than 8,000, a message is told to
+// stay under 4,000, and what it says beside its names is under 300
+const forgetMessageMost = 3600
+
+// forgetNameSize is what a name costs in a message: as JSON writes it, which
+// for an ampersand or an angle bracket is six bytes, and its comma. Counted
+// by its length, twenty topic names of such characters were one message of
+// 15,000 bytes, which a NOTIFY refuses - and the other instances never cut
+// (N7 of the second security review)
+func forgetNameSize(name string) int {
+	written, _ := json.Marshal(name)
+	return len(written) + 1
+}
 
 type forgetMessage struct {
 	V int `json:"v"`
@@ -217,7 +228,7 @@ func (h *wsRelay) tell(cut revoked) error {
 		m.Topics, m.Readers, m.Held, size = nil, nil, nil, 0
 		clear(inHeld)
 	}
-	sized := func(name string) int { return len(name) + 3 }
+	sized := forgetNameSize
 	for _, topic := range cut.topics {
 		if size > 0 && size+sized(topic) > forgetMessageMost {
 			flush()
