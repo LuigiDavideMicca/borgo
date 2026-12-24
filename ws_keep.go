@@ -638,8 +638,8 @@ func (h *wsRelay) cutAt(topics []string) {
 // readers remembered, the topics are cut as before. Called with mu held
 //
 // It returns whether the topics were cut, which is what the other instances
-// are told. topics is nil for a reader another instance closed: past the
-// bound there is nothing narrower left than every history
+// are told. For a reader another instance closed, topics are the ones the
+// message carried
 func (h *wsRelay) revoke(who string, topics []string) (cut bool) {
 	k := &h.keeper
 	if len(k.kept) == 0 {
@@ -673,13 +673,6 @@ func (h *wsRelay) revoke(who string, topics []string) (cut bool) {
 	if who == "" || who == readerNobody || (!marked && k.mostRevoked > 0 && int64(len(k.revoked)) >= k.mostRevoked) {
 		if who != "" && who != readerNobody {
 			keepStats.widened.Add(1)
-		}
-		if topics == nil {
-			for _, t := range k.kept {
-				t.gen++
-				h.emptyHistory(t)
-			}
-			return true
 		}
 		h.cutAt(topics)
 		return true

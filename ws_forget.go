@@ -72,7 +72,7 @@ func DeliverForget(cut json.RawMessage) error {
 		return err
 	}
 	if relay := processRelay.Load(); relay != nil {
-		relay.forget(m.From, m.Topics, readers)
+		relay.forget(m.From, m.Topics, readers, m.Held)
 	}
 	return nil
 }
@@ -151,19 +151,27 @@ type forgetMessage struct {
 	From    string   `json:"from"`
 	Topics  []string `json:"topics,omitempty"`
 	Readers []string `json:"readers,omitempty"`
+	// the topics the sockets of those readers held when they were closed:
+	// what an instance past its bound of readers cuts in their place
+	Held []string `json:"held,omitempty"`
 }
 
 // forgetDelivered is DeliverForget for this relay
 func (h *wsRelay) forgetDelivered(cut json.RawMessage) error {
 	m, readers, err := readForget(cut)
 	if err == nil {
-		h.forget(m.From, m.Topics, readers)
+		h.forget(m.From, m.Topics, readers, m.Held)
 	}
 	return err
 }
 
-// forget applies a revocation another instance made
-func (h *wsRelay) forget(from string, topics, readers []string) {
+// forget applies a revocation another instance made. Past this instance's
+// bound of readers a mark becomes the cut of the topics the message says
+// those readers' sockets held, as it was where they were closed. It was the
+// cut of every history here - the receiver knew no topics - and a receiver
+// holds the marks of the whole fleet, so it is past the bound first (N3 of
+// the second security review)
+func (h *wsRelay) forget(from string, topics, readers, held []string) {
 	if from == h.id {
 		return
 	}
@@ -174,7 +182,7 @@ func (h *wsRelay) forget(from string, topics, readers []string) {
 		h.cutAt(topics)
 	}
 	for _, who := range readers {
-		h.revoke(who, nil)
+		h.revoke(who, held)
 	}
 }
 
@@ -183,6 +191,8 @@ func (h *wsRelay) forget(from string, topics, readers []string) {
 // ended
 type revoked struct {
 	topics, readers []string
+	// by reader, the topics its closed sockets held
+	held map[string][]string
 }
 
 // tell hands what was revoked to the bus, in as many messages as it takes.
@@ -195,6 +205,7 @@ func (h *wsRelay) tell(cut revoked) error {
 	var first error
 	m := forgetMessage{V: forgetMessageVersion, From: h.id}
 	size := 0
+	inHeld := map[string]bool{}
 	flush := func() {
 		raw, err := json.Marshal(m)
 		if err == nil {
@@ -203,20 +214,52 @@ func (h *wsRelay) tell(cut revoked) error {
 		if err != nil && first == nil {
 			first = err
 		}
-		m.Topics, m.Readers, size = nil, nil, 0
+		m.Topics, m.Readers, m.Held, size = nil, nil, nil, 0
+		clear(inHeld)
 	}
-	add := func(list *[]string, name string) {
-		if size > 0 && size+len(name) > forgetMessageMost {
+	sized := func(name string) int { return len(name) + 3 }
+	for _, topic := range cut.topics {
+		if size > 0 && size+sized(topic) > forgetMessageMost {
 			flush()
 		}
-		*list = append(*list, name)
-		size += len(name) + 3
+		m.Topics = append(m.Topics, topic)
+		size += sized(topic)
 	}
-	for _, topic := range cut.topics {
-		add(&m.Topics, topic)
+	// a reader travels with the topics its sockets held: where they do not
+	// fit one message, it is named again in the next with the rest
+	pair := func(reader, topic string) {
+		named := len(m.Readers) > 0 && m.Readers[len(m.Readers)-1] == reader
+		cost := 0
+		if !named {
+			cost += sized(reader)
+		}
+		if topic != "" && !inHeld[topic] {
+			cost += sized(topic)
+		}
+		if size > 0 && size+cost > forgetMessageMost {
+			flush()
+			named = false
+		}
+		if !named {
+			m.Readers = append(m.Readers, reader)
+			size += sized(reader)
+		}
+		if topic != "" && !inHeld[topic] {
+			m.Held, inHeld[topic] = append(m.Held, topic), true
+			size += sized(topic)
+		}
 	}
 	for _, who := range cut.readers {
-		add(&m.Readers, base64.RawURLEncoding.EncodeToString([]byte(strings.TrimPrefix(who, readerPrefix))))
+		reader := base64.RawURLEncoding.EncodeToString([]byte(strings.TrimPrefix(who, readerPrefix)))
+		topics := slices.Clone(cut.held[who])
+		slices.Sort(topics)
+		topics = slices.Compact(topics)
+		if len(topics) == 0 {
+			pair(reader, "")
+		}
+		for _, topic := range topics {
+			pair(reader, topic)
+		}
 	}
 	if size > 0 {
 		flush()

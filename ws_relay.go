@@ -549,11 +549,12 @@ func (h *wsRelay) disconnect(match func(session json.RawMessage, topics []string
 	for _, who := range order {
 		if h.revoke(who, closed[who]) {
 			told.topics = append(told.topics, closed[who]...)
-		} else if who != "" {
+		} else if strings.HasPrefix(who, readerPrefix) {
 			told.readers = append(told.readers, who)
 		}
 	}
 	h.mu.Unlock()
+	told.held = closed
 	// the other instances revoke what this one did, when there is a bus
 	slices.Sort(told.topics)
 	told.topics = slices.Compact(told.topics)

@@ -93,7 +93,9 @@ func TestARevocationReachesTheOtherInstancesThroughTheBus(t *testing.T) {
 	if n := Disconnect(func(s testSession, _ []string) bool { return s.User == "eve" }); n != 1 {
 		t.Fatalf("closed %d", n)
 	}
-	if len(bus) != 2 || strings.Contains(string(bus[1]), "room:8") {
+	// the reader, and the topic its socket held for an instance past its
+	// bound; no topic is cut
+	if len(bus) != 2 || strings.Contains(string(bus[1]), `"topics"`) || !strings.Contains(string(bus[1]), `"held":["room:8"]`) {
 		t.Fatalf("the bus was handed %s", bus[1:])
 	}
 	pushN(t, b, "room:8", 1)
@@ -344,5 +346,65 @@ func TestAMarkIsNotLetGoOfByAClockThatRanAhead(t *testing.T) {
 			t.Fatalf("%s's mark was let go of while the token it ended lives: %+v", name, got)
 		}
 		back.conn.Close()
+	}
+}
+
+// N3 of the second security review: a reader's mark that came over the bus
+// past the bound cut every history of the instance that received it - the
+// receiver knew no topics, and "everything" was the only wider thing it had.
+// The message carries the topics the closed sockets held, and past the bound
+// those are cut, as the instance that closed them would have: no more
+func TestADeliveredMarkPastTheBoundCutsTheTopicsItCarriesAndNoOther(t *testing.T) {
+	resetTopicChecks(t)
+	t.Setenv("SESSION_SECRET", checkSecret)
+	keepOnly(t, "feed", "room:*")
+	CanSubscribe(admitAll)
+	a, baseA := startRelay(t, func(r *wsRelay) { r.opts.dev = false })
+	b, _ := startRelay(t, func(r *wsRelay) { r.opts.dev = false })
+	withProcessRelay(t, a)
+	b.keeper.mostRevoked = 8
+	var bus []json.RawMessage
+	FanOutForget(func(cut json.RawMessage) error {
+		bus = append(bus, cut)
+		return nil
+	})
+	t.Cleanup(func() { FanOutForget(nil) })
+	for _, relay := range []*wsRelay{a, b} {
+		pushN(t, relay, "feed", 1)
+		pushN(t, relay, "room:1", 1)
+		pushN(t, relay, "room:2", 1)
+	}
+	gens := func() string {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return fmt.Sprint(b.keeper.kept["feed"].gen, b.keeper.kept["room:1"].gen, b.keeper.kept["room:2"].gen, b.keeper.kept["feed"].n)
+	}
+	// nine readers are closed on a, each holding room:1
+	for i := 0; i < 9; i++ {
+		cookie := setAndExtract(t, testSession{User: fmt.Sprint("u", i)}, time.Hour)
+		dialWSRaw(t, baseA, relayRequest("topics=room:1&resume=0", "http://app.test", "Sec-WebSocket-Version: 13\r\nCookie: "+cookie.Name+"="+cookie.Value+"\r\n")).joined("room:1")
+	}
+	if n := Disconnect(func(testSession, []string) bool { return true }); n != 9 {
+		t.Fatalf("closed %d", n)
+	}
+	if len(bus) == 0 {
+		t.Fatal("the bus was handed nothing")
+	}
+	widened := keepStats.widened.Load()
+	for _, cut := range bus {
+		var m forgetMessage
+		if err := json.Unmarshal(cut, &m); err != nil || len(m.Readers) == 0 || fmt.Sprint(m.Held) != "[room:1]" || len(m.Topics) != 0 {
+			t.Fatalf("the bus was handed %s", cut)
+		}
+		if err := b.forgetDelivered(cut); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// eight are marked; the ninth is past the bound of b
+	if got := gens(); got != "0 1 0 1" {
+		t.Fatalf("the cut counts of feed, room:1 and room:2, and what feed holds: %s - only room:1 was held by the readers closed", got)
+	}
+	if got := keepStats.widened.Load() - widened; got != 1 {
+		t.Fatalf("%d widenings counted", got)
 	}
 }
