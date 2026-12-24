@@ -95,11 +95,15 @@ export function packagesRuntime(
         `nothing is served from a record no build was held to. Build again with this borgo (\`borgo build\`) [BORGO_E9017]`,
     );
   }
+  // each package's tags, asked for once: the array compared with the build's
+  // is the array written into the document. Asked twice, a head that answers
+  // by turns passed the comparison and wrote something else
+  const tagsOf = new Map(list.map((pkg) => [pkg.name, resolveHead(pkg, { dev })]));
   {
     const names = list.map((pkg) => pkg.name);
     const differs = [...new Set([...names, ...Object.keys(checked)])].find((name) => {
       const pkg = list.find((one) => one.name === name);
-      return !pkg || checked[name] !== surfaceText(recordSurface(pkg, dev));
+      return !pkg || checked[name] !== surfaceText(recordSurface(pkg, dev, tagsOf.get(pkg.name)!));
     });
     if (differs !== undefined) {
       throw new Error(
@@ -109,7 +113,7 @@ export function packagesRuntime(
     }
   }
   if (!list.length) return NONE;
-  const head = list.map((pkg) => ({ package: pkg.name, tags: resolveHead(pkg, { dev }) })).filter((h) => h.tags.length);
+  const head = list.map((pkg) => ({ package: pkg.name, tags: tagsOf.get(pkg.name)! })).filter((h) => h.tags.length);
   const ctx: PackageListContext = { dev, origin };
   const withSitemap = list.filter((pkg) => pkg.sitemap);
   const withFeeds = list.filter((pkg) => pkg.feeds);

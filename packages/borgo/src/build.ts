@@ -1,5 +1,5 @@
 import { Glob } from "bun";
-import { PACKAGES_LOCK, checkLock, packageSurface, recordSurface, surfaceText, type PackageSurface } from "./packages-lock";
+import { PACKAGES_LOCK, checkLock, packageSurface, recordSurface, resolveHeads, surfaceText, type PackageHeads, type PackageSurface } from "./packages-lock";
 import {
   existsSync,
   mkdirSync,
@@ -1386,10 +1386,14 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     }
   }
   // what each package adds, against what the app accepted of it: packages.lock.json
+  const packageHeads = new Map<string, PackageHeads>();
   if (packages) {
     const goHalf = readGoPackages() ?? [];
     const surfaces: Record<string, PackageSurface> = {};
     for (const pkg of packages) {
+      // asked once per mode in a build: the lock, the manifest and
+      // .borgo/packages.json are written from this one answer
+      packageHeads.set(pkg.name, resolveHeads(pkg));
       const m = mounted.find((one) => one.name === pkg.name);
       const { name: _name, module: _module, ...go } = (goHalf.find((one) => one.name === pkg.name) ?? {}) as Record<string, unknown>;
       surfaces[pkg.name] = packageSurface(pkg, {
@@ -1398,6 +1402,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
         notBehind: m ? chains.get(m.name)!.skipped.map((dir) => `pages/${dir ? dir + "/" : ""}_layout.tsx`) : undefined,
         over: takenOver[pkg.name],
         go: Object.keys(go).length ? go : null,
+        heads: packageHeads.get(pkg.name),
       });
     }
     // a package mounted in main.go that packages.ts does not list has a Go half alone
@@ -1407,7 +1412,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
       surfaces[one.name] = { go };
     }
     checkLock(surfaces);
-    buildSurfaces = { dev, record: Object.fromEntries(packages.map((pkg) => [pkg.name, surfaceText(recordSurface(pkg, dev))])) };
+    buildSurfaces = { dev, record: Object.fromEntries(packages.map((pkg) => [pkg.name, surfaceText(recordSurface(pkg, dev, packageHeads.get(pkg.name)![dev ? "dev" : "build"]))])) };
   } else if (existsSync(PACKAGES_LOCK) || (readGoPackages() ?? []).length) {
     const surfaces: Record<string, PackageSurface> = {};
     for (const one of readGoPackages() ?? []) {
@@ -1758,7 +1763,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
   // build's own report read
   const packageTypes = packages ? await writePackageTypes(packages, dev) : {};
   if (packages || existsSync(".borgo/admin.gen.ts")) await writeAdmin(packages ?? []);
-  if (packages) await writeIfChanged(PACKAGES_SUMMARY, `${JSON.stringify(summarize(packages, mounted, packageTypes, dev), null, 2)}\n`);
+  if (packages) await writeIfChanged(PACKAGES_SUMMARY, `${JSON.stringify(summarize(packages, mounted, packageTypes, dev, packageHeads), null, 2)}\n`);
   else rmSync(PACKAGES_SUMMARY, { force: true });
   if (packages && existsSync("AGENTS.md")) {
     const agents = withPackagesAgents(readFileSync("AGENTS.md", "utf8"), packagesAgentsBlock(packages));

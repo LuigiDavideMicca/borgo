@@ -11,7 +11,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CSP_DIRECTIVES } from "./csp";
-import { headTagHtml, resolveHead, type PackageRecord } from "./packages";
+import { headTagHtml, resolveHead, type PackageHeadTag, type PackageRecord } from "./packages";
 
 export const PACKAGES_LOCK = "packages.lock.json";
 export const PACKAGES_LOCK_VERSION = 1;
@@ -46,8 +46,16 @@ export type PackageSurface = {
 };
 export type PackagesLock = { version: number; packages: Record<string, PackageSurface> };
 
-// what the record alone says, in one mode: the part the boot checks again
-export function recordSurface(pkg: PackageRecord, dev: boolean): PackageSurface {
+// a package's tags in both modes, each asked for once. `head` is a function,
+// and a function may answer differently each time it is called: whoever
+// compares the tags and then writes them hands the same array to both
+export type PackageHeads = { build: readonly PackageHeadTag[]; dev: readonly PackageHeadTag[] };
+export const resolveHeads = (pkg: PackageRecord): PackageHeads => ({ build: resolveHead(pkg, { dev: false }), dev: resolveHead(pkg, { dev: true }) });
+
+// what the record alone says, in one mode: the part the boot checks again.
+// `tags` is the package's head in that mode when the caller has already asked
+// for it - it must not be asked twice (see PackageHeads)
+export function recordSurface(pkg: PackageRecord, dev: boolean, tags: readonly PackageHeadTag[] = resolveHead(pkg, { dev })): PackageSurface {
   const out: PackageSurface = {};
   if (pkg.pages) {
     out.mount = pkg.pages.mount;
@@ -57,7 +65,7 @@ export function recordSurface(pkg: PackageRecord, dev: boolean): PackageSurface 
     out.csp = {};
     for (const directive of CSP_DIRECTIVES) if (pkg.csp[directive]?.length) out.csp[directive] = [...pkg.csp[directive]!].sort();
   }
-  const head = resolveHead(pkg, { dev }).map((tag) => headTagHtml(tag, pkg.name));
+  const head = tags.map((tag) => headTagHtml(tag, pkg.name));
   if (head.length) out.head = head;
   if (pkg.settings && Object.keys(pkg.settings).length) out.settings = Object.keys(pkg.settings).sort();
   if (pkg.commands && Object.keys(pkg.commands).length) out.commands = Object.keys(pkg.commands).sort();
@@ -77,10 +85,11 @@ export function recordSurface(pkg: PackageRecord, dev: boolean): PackageSurface 
 // them, the Go half
 export function packageSurface(
   pkg: PackageRecord,
-  more: { pages?: string[]; behind?: string[]; notBehind?: string[]; over?: string[]; go?: Record<string, unknown> | null } = {},
+  more: { pages?: string[]; behind?: string[]; notBehind?: string[]; over?: string[]; go?: Record<string, unknown> | null; heads?: PackageHeads } = {},
 ): PackageSurface {
-  const out = recordSurface(pkg, false);
-  const headDev = recordSurface(pkg, true).head ?? [];
+  const heads = more.heads ?? resolveHeads(pkg);
+  const out = recordSurface(pkg, false, heads.build);
+  const headDev = heads.dev.map((tag) => headTagHtml(tag, pkg.name));
   if (JSON.stringify(headDev) !== JSON.stringify(out.head ?? [])) out.headDev = headDev;
   if (more.pages?.length) out.pages = [...more.pages].sort();
   if (pkg.pages) out.behind = more.behind ?? [];

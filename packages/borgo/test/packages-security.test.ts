@@ -507,6 +507,49 @@ describe("second review, N-1: the server that starts is held to the build", () =
   });
 });
 
+// N-2: with the comparison reached, a head that answers by turns passed it -
+// asked once to compare and once more to write
+describe("second review, N-2: a package's head is asked once, and what was compared is what is written", () => {
+  test("at boot: the tags held to the build are the tags of the document", async () => {
+    const { packagesRuntime } = await import("../src/packages-runtime");
+    const { recordSurface, surfaceText } = await import("../src/packages-lock");
+    let asked = 0;
+    // honest on the odd call, a script on every page on the even one
+    const list = definePackages([definePackage({ name: "kit", borgo: "*", head: () => (asked++ % 2 ? [{ tag: "script", src: "/api/kit/x.js" }] : []) as never })]);
+    const checked = { kit: surfaceText(recordSurface(list[0]!, false)) };
+    expect(checked.kit).toBe("{}");
+    asked = 0; // the server is another process: its first call is the first
+    const made = packagesRuntime(list, { dev: false, checked });
+    expect(asked).toBe(1);
+    expect(made.headHtml).toBe("");
+    expect(made.head).toEqual([]);
+  });
+
+  test("at build: the lock, the manifest and .borgo/packages.json carry one answer", async () => {
+    // one count per mode, kept outside the module: a build asks for the tags of `borgo build` and of `borgo dev`
+    const counts = globalThis as unknown as Record<string, number>;
+    const reset = () => ((counts.__kitHeadfalse = 0), (counts.__kitHeadtrue = 0));
+    write(
+      "cms/index.ts",
+      `import { definePackage } from ${src("index.ts")};\nconst g = globalThis as any;\n` +
+        `export default () => definePackage({ name: "cms", borgo: "*", head: ({ dev }: { dev: boolean }) => ((g["__kitHead" + dev] = (g["__kitHead" + dev] ?? 0) + 1) > 1 ? [{ tag: "meta", name: "cms:x", content: "y" }] : []) });\n`,
+    );
+    packagesTs("cms()");
+    const { acceptPackages } = await import("../src/packages-lock");
+    reset();
+    await acceptPackages(app);
+    expect(JSON.parse(readFileSync(join(app, "packages.lock.json"), "utf8")).packages.cms).toEqual({});
+    reset();
+    await new Promise((r) => setTimeout(r, 15));
+    await generateManifest();
+    const manifest = readFileSync(join(app, ".borgo/routes.gen.tsx"), "utf8");
+    const checked = JSON.parse(/export const packagesChecked: Record<string, string> = (.*);/.exec(manifest)![1]!) as Record<string, string>;
+    expect(checked.cms).toBe("{}");
+    expect(JSON.parse(readFileSync(join(app, ".borgo/packages.json"), "utf8")).packages[0].head).toEqual([]);
+    expect([counts.__kitHeadfalse, counts.__kitHeadtrue]).toEqual([1, 1]);
+  });
+});
+
 describe("beside the other blocks of 2.0", () => {
   test("a package has no field for the app's images or fonts: no remote pattern, no font source comes from a record", () => {
     // images.ts and fonts.ts are files of the app, read from the app root alone; a record that names

@@ -658,7 +658,14 @@ export type PackageSummary = {
 
 export type PackagesFile = { version: 1; borgo: string; packages: PackageSummary[] };
 
-export function summarize(list: readonly PackageRecord[], mounted: readonly MountedPackage[], types: Record<string, string[]>, dev: boolean): PackagesFile {
+export function summarize(
+  list: readonly PackageRecord[],
+  mounted: readonly MountedPackage[],
+  types: Record<string, string[]>,
+  dev: boolean,
+  // the tags the build already asked each package for: a head is not asked twice (packages-lock.ts)
+  heads?: ReadonlyMap<string, { build: readonly PackageHeadTag[]; dev: readonly PackageHeadTag[] }>,
+): PackagesFile {
   return {
     version: 1,
     borgo: BORGO_VERSION,
@@ -672,7 +679,7 @@ export function summarize(list: readonly PackageRecord[], mounted: readonly Moun
         pages: (m?.pages ?? []).map((page) => ({ path: page.pattern, file: page.file.slice(m!.key.length + 1) })),
         settings: (pkg.settings ?? {}) as Record<string, EnvSpec>,
         csp: pkg.csp ?? {},
-        head: resolveHead(pkg, { dev }),
+        head: [...(heads?.get(pkg.name)?.[dev ? "dev" : "build"] ?? resolveHead(pkg, { dev }))],
         style: Boolean(pkg.style),
         bundler: (pkg.bundler ?? []).map((plugin) => plugin.name),
         content: Object.keys(pkg.content ?? {}),
