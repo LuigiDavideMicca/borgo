@@ -48,7 +48,7 @@ The default pipeline compiles the single root `style.scss` into `public/assets/s
 
 ### Tailwind, opt-in
 
-Tailwind v4 is the app's choice, written where the app's styles are: a `style.css` in the app root whose first import is `@import "tailwindcss";` is compiled by Tailwind. Nothing is detected from `node_modules`, and your CSS pipeline does not change because a package appeared there: the stylesheet says what it is, in its first line.
+Tailwind v4 is the app's choice, written in two places the app owns: a `style.css` in the app root whose first import is `@import "tailwindcss";`, and the line of [`packages.ts`](packages.md#tailwind) that lists `tailwind()`, the package that compiles it. Nothing is detected from `node_modules`, and your CSS pipeline does not change because a package appeared there.
 
 New projects get it wired by the scaffolder:
 
@@ -56,7 +56,7 @@ New projects get it wired by the scaffolder:
 bunx create-borgo@latest my-app --tailwind
 ```
 
-For an existing app, two steps. Install it:
+For an existing app, three steps. Install it:
 
 ```bash
 bun add -d tailwindcss @tailwindcss/postcss postcss
@@ -66,6 +66,15 @@ And make `style.css` the app's stylesheet, in the app root, in place of `style.s
 
 ```css
 @import "tailwindcss";
+```
+
+And list the package, in a `packages.ts` at the app root:
+
+```ts
+import { definePackages } from "borgo-framework";
+import tailwind from "borgo-framework/tailwind";
+
+export default definePackages([tailwind()]);
 ```
 
 That is all: `dev`, `build`, `start` and `export` read the same file and compile it the same way, with nothing in `package.json` to remember.
@@ -372,6 +381,7 @@ That is the entry most clients take, in the file each of them names; the working
 | Tool | Arguments | What it answers |
 |---|---|---|
 | `routes` | none | [`borgo routes --json`](#the-json-report): every page and api route, with its file and line. |
+| `packages` | none | What the last build recorded of the app's [packages](packages.md): each with its pages, routes, tables, additions to the policy, head tags and commands. Read from `.borgo/`, with no code of a package run. |
 | `errors` | none | [The errors of the running `borgo dev`](#the-errors-as-json), each with its frames and its [code](errors.md). Says so when no dev session is running. |
 | `doctor` | none | [`borgo doctor --json`](#borgo-doctor). |
 | `check` | `url?`, `max_pages?`, `browser?` | [`borgo check --json`](testing.md) of an app that is running at `url`, on this machine. The browser pass is off unless `browser` is `true`. |

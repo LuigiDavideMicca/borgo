@@ -129,6 +129,18 @@ Four packages beside the core, each to import or not: the root package imports n
 - **[Package `passkey`](passkey.md)**: WebAuthn, the relying party's half.
 - **A job for later**, in [package `jobs`](jobs.md#a-job-for-later): `EnqueueAt` and `EnqueueIn`. And [what a jobs page asks](jobs.md#an-admin-page) - `List`, `Get`, `RunNow`, `Cancel`, and `jobs.Admin`, the same as handlers behind a check of yours. Provisional.
 
+### Packages
+
+New in 2.0, and provisional: [packages](packages.md) - a `packages.ts` at the app root that lists code written elsewhere, each package adding pages under a mount, settings, accepted additions to the policy, head tags, and a Go half mounted in `main.go` with `pkg.Mount(borgo.Under("/api/name"), options)`. An app that lists none is unchanged, with three exceptions:
+
+- **Tailwind is a package the app lists.** A `style.css` that imports `"tailwindcss"` is compiled by `tailwind()` of `borgo-framework/tailwind`, named in `packages.ts`; without that line the build stops and prints the file to write ([BORGO_E8015](errors.md#borgo_e8015)). `bunx borgo upgrade --write` writes `packages.ts` for an app that has none (step `2.0/tailwind-package`); in an app that has one it says where to add the line. `bunx create-borgo --tailwind` writes the file.
+- **Tailwind compiles through `@tailwindcss/postcss` alone.** 1.x fell back to running `@tailwindcss/cli` when the PostCSS plugin was not installed; 2.0 does not. An app with only the CLI installs the plugin - `bun add -d @tailwindcss/postcss postcss` - which the same step names, and the build's refusal names too.
+- **A `packages.ts` at the app root is read.** An app that had a file of that name for a purpose of its own renames it: the build stops on a default export that `definePackages` did not make ([BORGO_E8001](errors.md#borgo_e8001)), and the step `2.0/tailwind-package` lists the file.
+
+What to check after adding a package: the block `borgo build` prints for it, and `borgo doctor`, which fails on a package built for another borgo.
+
+Also new, for an app that mounts a package in Go: `migrate.Migrator.Sources`, and the `package` field of a route in `.borgo/api-routes.json`. `borgo mcp` has a seventh tool, `packages`.
+
 ### The typed bridge
 
 Regenerate and commit first: `go tool borgogen` (or `bun run build`) rewrites `.borgo/api-types.d.ts`, and a CI step that diffs it against the committed copy fails until the new one is committed. What changed in it, and what each change asks of an app:

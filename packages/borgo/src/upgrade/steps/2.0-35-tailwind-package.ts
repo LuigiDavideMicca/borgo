@@ -1,7 +1,8 @@
 // Tailwind is a package of packages.ts in 2.0: a style.css that imports
 // "tailwindcss" stops the build until the app lists it (stylesheetPipeline in
 // build.ts, BORGO_E8015). The file is written when the app has none; the
-// postcss plugin the package compiles with is an install a person runs.
+// postcss plugin the package compiles with is an install a person runs, and
+// a packages.ts that was the app's own file is a rename a person makes.
 import { eolOf, type Finding, type Step } from "../../upgrade";
 
 export const PACKAGES_TS = `// The packages of this app, in the order they apply. A package adds only what
@@ -23,9 +24,13 @@ const step: Step = {
   docs: "upgrading.md#packages",
   detect(app) {
     const css = app.read("style.css");
+    const packages = app.read("packages.ts");
+    // a file of this name that was the app's own: 2.0 reads it as the list
+    if (packages !== null && !/\bdefinePackages\b/.test(packages)) {
+      return [{ file: "packages.ts", line: 1, manual: true, message: "packages.ts at the app root is read by borgo since 2.0, as the list of the app's packages, and this one does not call definePackages: rename the file, and its imports" }];
+    }
     if (css === null || !IMPORTS_TAILWIND.test(css)) return [];
     const found: Finding[] = [];
-    const packages = app.read("packages.ts");
     if (packages === null) {
       found.push({ file: "packages.ts", line: 1, manual: false, message: "write packages.ts listing tailwind(): the stylesheet is compiled by the package, and no longer because of its first import alone", data: { write: true } });
     } else if (!LISTS_TAILWIND.test(packages)) {

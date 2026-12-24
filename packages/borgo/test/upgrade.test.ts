@@ -277,6 +277,12 @@ describe("2.0/tailwind-package", () => {
     expect(lines).toEqual([]);
   });
 
+  test("a packages.ts that was the app's own file is named, whatever the stylesheet", async () => {
+    const { lines } = await findings({ "package.json": pkg({}), "packages.ts": "export const packages = ['a'];\n" });
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("manual packages.ts: packages.ts at the app root is read by borgo since 2.0");
+  });
+
   test("a packages.ts without it is a person's to edit, and a missing postcss plugin is named with its command", async () => {
     const { lines } = await findings({
       "package.json": pkg({ "@tailwindcss/cli": "^4" }),
@@ -284,6 +290,7 @@ describe("2.0/tailwind-package", () => {
       "packages.ts": 'import { definePackages } from "borgo-framework";\nexport default definePackages([]);\n',
     });
     expect(lines).toHaveLength(2);
+    lines.sort().reverse();
     expect(lines[0]).toContain('manual packages.ts: add Tailwind to the list');
     expect(lines[1]).toContain("bun add -d @tailwindcss/postcss postcss");
     expect(lines[1]).toContain("@tailwindcss/cli");
@@ -317,7 +324,7 @@ describe.skipIf(!hasGo)("an app in the shape of 1.7", () => {
       "versions rewrite go.mod:7",
       "versions rewrite package.json:12",
     ]);
-    expect(report.pending).toEqual({ rewrites: 16, manual: 0, total: 16 });
+    expect(report.pending).toEqual({ rewrites: 17, manual: 0, total: 17 });
     expect(report.commands).toEqual(["bun install", "go mod tidy", "bun run typecheck", "bun run build"]);
   }, 120_000);
 
