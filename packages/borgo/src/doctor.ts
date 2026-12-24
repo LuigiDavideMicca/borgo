@@ -13,6 +13,8 @@ import {
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { banner, c, g } from "./colors";
+import { patternToKey } from "./localized";
+import { filePathToPattern, routeGroups } from "./router";
 
 // info: bad news worth printing that is not a broken environment; never counts
 // towards the exit code, never renders red
@@ -860,6 +862,29 @@ export function checkCardRenderer(d: DoctorEnv): Check | null {
   return { name, ok: true, detail: "satori and @resvg/resvg-wasm installed" };
 }
 
+// 2.0 gave a folder in parentheses a meaning, and an app that had one in 1.x
+// builds without a word unless its own code links to the old address: said
+// here, as a note, for each folder it applies to
+export function checkRouteGroups(d: DoctorEnv): Check | null {
+  if (!d.exists("pages")) return null;
+  const pages = d
+    .listTree("pages")
+    .map((p) => p.replaceAll("\\", "/"))
+    .filter((p) => p.endsWith(".tsx") && !p.split("/").pop()!.startsWith("_"))
+    .sort();
+  const groups = [...new Set(pages.flatMap(routeGroups))].sort();
+  if (!groups.length) return null;
+  const example = pages.find((p) => routeGroups(p).length)!;
+  const key = (file: string) => patternToKey(filePathToPattern(file));
+  const old = "/" + example.replace(/\.tsx$/, "").replace(/(^|\/)index$/, "");
+  return {
+    name: "route groups",
+    ok: true,
+    info: true,
+    detail: `${groups.map((group) => `pages/${group}/`).join(" and ")} ${groups.length === 1 ? "is a route group" : "are route groups"}: since 2.0 a folder in parentheses is no part of an address - pages/${example} is ${key(example)}, not ${old}`,
+  };
+}
+
 export async function runChecks(env: DoctorEnv): Promise<Check[]> {
   // four checks ask bun its version, each a process: one answer serves them
   const answers = new Map<string, { code: number; out: string }>();
@@ -893,6 +918,7 @@ export async function runChecks(env: DoctorEnv): Promise<Check[]> {
     checkDeps(d),
     checkImageEncoder(d),
     checkCardRenderer(d),
+    checkRouteGroups(d),
     checkWritable(d),
     checkPlaywright(d),
   ];

@@ -2,7 +2,7 @@
 // language and per address, with the address translated by pathnames. Read
 // by the build, which writes the routes out; nothing here runs per request.
 import type { I18n } from "./i18n";
-import { bracketsToParams, compareRoutes, filePathToPattern, matchRoute } from "./router";
+import { bracketsToParams, compareRoutes, filePathToPattern, matchRoute, withoutGroups } from "./router";
 
 export const LOCALIZED_DIR = "[lang]";
 
@@ -21,8 +21,16 @@ export type LocalizedRoute = {
   fixed?: Record<string, string>;
 };
 
-const innerFile = (file: string) => (file === `${LOCALIZED_DIR}.tsx` ? "index.tsx" : file.slice(LOCALIZED_DIR.length + 1));
-export const isLocalized = (file: string) => file.startsWith(`${LOCALIZED_DIR}/`) || file === `${LOCALIZED_DIR}.tsx`;
+// a route group is no segment: pages/(site)/[lang]/ and pages/[lang]/(site)/
+// are both pages/[lang]/ to an address
+const innerFile = (grouped: string) => {
+  const file = withoutGroups(grouped);
+  return file === `${LOCALIZED_DIR}.tsx` ? "index.tsx" : file.slice(LOCALIZED_DIR.length + 1);
+};
+export const isLocalized = (grouped: string) => {
+  const file = withoutGroups(grouped);
+  return file.startsWith(`${LOCALIZED_DIR}/`) || file === `${LOCALIZED_DIR}.tsx`;
+};
 
 // every page, with the ones under pages/[lang]/ expanded. A key of pathnames
 // that names no page, two addresses that would be one, a translation that

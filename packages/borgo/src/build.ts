@@ -42,7 +42,7 @@ import { checkImagesConfig, resolveRuntimeImages, type ImagesConfig } from "./im
 import { buildContent, contentImages, readContentFolders } from "./content-run";
 import { localizeRoutes, patternToKey, type LocalizedRoute } from "./localized";
 import { field } from "./forms";
-import { compareRoutes, filePathToPattern, patternRefusal } from "./router";
+import { compareRoutes, filePathToPattern, isRouteGroup, patternRefusal, routeGroups } from "./router";
 import { exitOnSignals, type AssetNames } from "./util";
 import {
   ClientBundleFailed,
@@ -135,9 +135,84 @@ export function refuseUnroutable(pages: Array<{ pattern: string; file: string }>
     // /docs/:slug+ and /docs/:path+ are one route spelled twice
     const shape = pattern.replace(/:\w+/g, ":");
     const other = seen.get(shape);
+    // through a route group it is refused: before 2.0 no two folders could
+    // hold one address, so nothing built relies on which of the two wins
+    if (other && (routeGroups(file).length || routeGroups(other).length)) {
+      const [first, second] = [file, other].sort();
+      throw new Error(
+        `pages/${first} and pages/${second} are both the page of ${pattern}: a folder in parentheses is a route group and is no part of the address (2.0), so the two files claim one address - move or delete one of the two`,
+      );
+    }
     if (other) warn(`  ${c.terracotta(g.change)} pages/${file} and pages/${other} both route ${pattern} ${g.dot} only one of them is ever reached`);
     else seen.set(shape, file);
   }
+}
+
+export type GroupAddressRef = { file: string; line: number; found: string; group: string; write: string };
+
+// 2.0 gave pages/(name)/ a meaning: in 1.x the folder was a segment, and its
+// pages were at /(name)/.... An app that still links to that address - a
+// string that starts there, in its own code - would find a 404 where 1.x
+// answered: found here, by file and line, with the address to write.
+// `files` are the files of pages/; `sources` the app's code, by path from its root
+export function groupAddressRefs(files: readonly string[], sources: ReadonlyMap<string, string>): GroupAddressRef[] {
+  const groups = [...new Set(files.flatMap((file) => file.split("/").slice(0, -1).filter(isRouteGroup)))];
+  if (!groups.length) return [];
+  const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const spelled = groups.map((group) => `${literal(group)}|%28${literal(group.slice(1, -1))}%29`).join("|");
+  // a string that is an address of this app: opened by a quote, a path from
+  // the root, the folder as one whole segment of it
+  const address = new RegExp("[\"'`]((?:/[^\"'`\\s/?#]+)*/(" + spelled + ")((?:/[^\"'`\\s?#]*)?))(?=[\"'`?#])", "gi");
+  const refs: GroupAddressRef[] = [];
+  for (const [file, source] of sources) {
+    if (!source.includes("(") && !/%28/i.test(source)) continue;
+    const lines = source.split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      for (const m of lines[i]!.matchAll(address)) {
+        const found = m[1]!;
+        // the from of a redirect is the old address on purpose: where it is sent on from
+        if (/\bfrom["']?\s*:\s*$/.test(lines[i]!.slice(0, m.index))) continue;
+        const group = groups.find((one) => one === m[2] || `%28${one.slice(1, -1)}%29`.toLowerCase() === m[2]!.toLowerCase())!;
+        const write =
+          found
+            .split("/")
+            .filter((segment) => !groups.some((one) => one === segment || `%28${one.slice(1, -1)}%29`.toLowerCase() === segment.toLowerCase()))
+            .join("/") || "/";
+        refs.push({ file, line: i + 1, found, group, write });
+      }
+    }
+  }
+  return refs.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
+}
+
+// the app's own code, for groupAddressRefs: pages/ as the build already read
+// it, and every other source file of the app
+function groupSources(pageSources: ReadonlyMap<string, string>, root = "."): Map<string, string> {
+  const sources = new Map<string, string>();
+  for (const [file, text] of pageSources) sources.set(`pages/${file}`, text);
+  for (const rel of walkSources(root)) {
+    const path = rel.replaceAll("\\", "/");
+    if (sources.has(path) || !CODE_EXT.has(extname(path).toLowerCase())) continue;
+    try {
+      if (statSync(join(root, rel)).size > MAX_SOURCE_BYTES) continue;
+      sources.set(path, readFileSync(join(root, rel), "utf8"));
+    } catch {}
+  }
+  return sources;
+}
+
+export function refuseGroupAddresses(files: readonly string[], pageSources: ReadonlyMap<string, string>, root = "."): void {
+  if (!files.some((file) => routeGroups(file).length || file.split("/").slice(0, -1).some(isRouteGroup))) return;
+  const refs = groupAddressRefs(files, groupSources(pageSources, root));
+  if (!refs.length) return;
+  const group = refs[0]!.group;
+  throw new Error(
+    [
+      `pages/${group}/ is a route group since 2.0: a folder in parentheses holds pages and a layout and is no part of their addresses, so its pages moved from /${group}/... to the address without it. This app still names the old address:`,
+      ...refs.map((ref) => `  ${ref.file}:${ref.line}: ${ref.found} ${g.dot} write ${ref.write}`),
+      `To keep the address 1.x gave it instead, rename the folder so that its name is not in parentheses, and send /${group}/... there from redirects.ts.`,
+    ].join("\n"),
+  );
 }
 
 // paths the front server answers before the route table is consulted, the
@@ -1030,6 +1105,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     .map((file) => ({ file, pattern: filePathToPattern(file) }))
     .sort((a, b) => compareRoutes(a.pattern, b.pattern));
   refuseUnroutable(pageFiles);
+  refuseGroupAddresses(files, sources);
 
   // i18n.ts names the languages: every page under pages/[lang]/ becomes one
   // route per language, at its translated address

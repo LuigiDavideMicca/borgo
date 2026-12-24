@@ -43,6 +43,14 @@ What to do: remove `--tailwind` from the scripts of `package.json`, when conveni
 
 An app scaffolded by `create-borgo --tailwind` is in neither case and needs no edit.
 
+### Routes
+
+**A folder of `pages/` whose name is in parentheses is a route group, and no longer a segment of the address.** `pages/(shop)/cart.tsx` was the page of `/(shop)/cart` in 1.x; in 2.0 it is the page of `/cart`, and `pages/(shop)/_layout.tsx` is a layout for the pages of that folder alone. This is what [route groups](pages-and-routing.md#route-groups) are: a second frame for a set of pages without a segment in their addresses, which 1.x could not express. Only a folder whose *whole* name is in parentheses changes: `pages/(x).tsx` and `pages/a(b)/c.tsx` route as before.
+
+What says so: `borgo build` and `borgo dev` stop when the app's own code still names the old address in a string — `pages/(shop)/ is a route group since 2.0… pages/index.tsx:14: /(shop)/cart · write /cart` — once per place, by file and line; `tsc` refuses `href("/(shop)/cart")`, the route no longer being one; two files that become one address stop the build, naming both; and `borgo doctor` lists every folder that is a group, with one page and its address, for the app that had such a folder and no link to it.
+
+What to do: to take the new meaning, replace `/(shop)/…` with the address without the folder wherever the build names it. Old links from outside can follow: `{ from: "/(shop)/[...rest]", to: "/[...rest]", status: 308 }` in `redirects.ts` — the `from` of a redirect is the one place the build lets the old address stand. To keep the pages where 1.x had them, rename the folder so that its name is not in parentheses, and send the old addresses there in `redirects.ts`: `{ from: "/(shop)/[...rest]", to: "/shop/[...rest]", status: 308 }`. No folder name keeps the address `/(shop)/…` itself; a single page keeps one as a file, `pages/(shop).tsx`.
+
 ### Floors and dependencies
 
 Go and Bun stay where 1.7 left them: the `go` directive is `go 1.27.5` and `engines.bun` is `>=1.5.0`, the newest stable release of each. What moves:

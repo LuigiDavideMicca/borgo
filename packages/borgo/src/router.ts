@@ -519,9 +519,28 @@ export const bracketsToParams = (path: string): string =>
 
 // pages/index.tsx -> /, pages/about.tsx -> /about, pages/tasks/[id].tsx -> /tasks/:id,
 // pages/docs/[...slug].tsx -> /docs/:slug+, pages/docs/[[...slug]].tsx -> /docs/:slug*
+//
+// (2.0) A folder whose whole name is in parentheses - pages/(marketing)/ - is a
+// route group: it holds pages and may hold a _layout.tsx, and is no segment
+// of their addresses. pages/(marketing)/about.tsx -> /about. Only a folder:
+// pages/(x).tsx is a page at /(x)
 export function filePathToPattern(file: string): string {
-  const cleaned = bracketsToParams(file.replace(/\.tsx$/, "")).replace(/(^|\/)index$/, "");
+  const cleaned = bracketsToParams(withoutGroups(file).replace(/\.tsx$/, "")).replace(/(^|\/)index$/, "");
   return "/" + cleaned.replace(/^\//, "");
+}
+
+// a folder name that is a route group: parentheses around a name with none inside
+export const isRouteGroup = (folder: string): boolean => /^\([^()]+\)$/.test(folder);
+
+// the route groups a page file is in, outermost first
+export const routeGroups = (file: string): string[] => file.split("/").slice(0, -1).filter(isRouteGroup);
+
+// a page file as its address reads it: without the folders that are groups
+export function withoutGroups(file: string): string {
+  if (!file.includes("(")) return file;
+  const folders = file.split("/");
+  const name = folders.pop()!;
+  return [...folders.filter((folder) => !isRouteGroup(folder)), name].join("/");
 }
 
 // what a page receives for its segments: a string for [param], a list for

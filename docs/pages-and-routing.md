@@ -18,6 +18,39 @@ React components in `pages/`, routed by file name. There is no route configurati
 
 A `[param]` segment matches exactly one path segment; `[...param]` and `[[...param]]` match the rest of the path, as described in [catch-all routes](#catch-all-routes). Trailing slashes are ignored when matching, so `/tasks/` and `/tasks` are the same route. **A leading underscore means "not a route."** Every file in `pages/` whose basename starts with `_` is excluded from the route table; three of them are then given a job instead â€” `_layout.tsx` wraps its directory, `_404.tsx` and `_500.tsx` become the error pages. Any other `_`-prefixed file is simply never served: `pages/_helpers.tsx` builds and ships nothing, silently. The rule is on the *basename*, not the directory, so an underscore on a folder hides nothing: `pages/_components/Button.tsx` has a plain basename and becomes a live route at `/_components/Button`. Put shared components in `components/`, outside `pages/` entirely.
 
+### Route groups
+
+*New in 2.0.* A folder whose whole name is in parentheses holds pages without being a segment of their addresses. It is how two sets of pages at the same level get two different frames:
+
+```
+pages/
+  _layout.tsx                  every page
+  (marketing)/
+    _layout.tsx                the site's header and footer
+    index.tsx                  /
+    pricing.tsx                /pricing
+  (app)/
+    _layout.tsx                the app's sidebar
+    tasks/[id].tsx             /tasks/:id
+```
+
+| File | Route |
+| --- | --- |
+| `pages/(marketing)/index.tsx` | `/` |
+| `pages/(marketing)/pricing.tsx` | `/pricing` |
+| `pages/(app)/tasks/[id].tsx` | `/tasks/:id` |
+| `pages/docs/(guide)/[...slug].tsx` | `/docs/a`, `/docs/a/b`, ... |
+
+A group changes where a file is and which `_layout.tsx` files wrap it, and nothing else: the address, the [typed route](#links-to-pages) `href()` takes (`"/tasks/[id]"`), the key a [cached page](#cached-pages) is kept under, the sitemap's entry, the file `borgo export` writes and the order pages are tried in are all those of the address without the folder. `borgo routes` shows the folder in the FILE and LAYOUTS columns and not in the ADDRESS. Groups nest (`pages/(app)/(wide)/board.tsx` is `/board`, under three layouts), sit at any depth, and go on either side of `pages/[lang]/` in an app with `i18n.ts`: `pages/(site)/[lang]/about.tsx` and `pages/[lang]/(site)/about.tsx` are both the `about` page of every language. A client navigation from a page of one group to a page of another keeps the layouts the two share — `pages/_layout.tsx` above — mounted, and swaps the rest.
+
+The name inside the parentheses is for you; nothing reads it. Only a folder is a group: `pages/(x).tsx` is a page at `/(x)`, and a name with parentheses in part of it (`a(b)/`) is a segment like any other. `_404.tsx` and `_500.tsx` stay the app's two error pages at the root of `pages/`, inside no group.
+
+**Two files, one address.** Since a group adds nothing to the address, two groups can each hold the file of one page. That stops the build, naming both:
+
+```
+pages/(app)/about.tsx and pages/(marketing)/about.tsx are both the page of /about: a folder in parentheses is a route group and is no part of the address (2.0), so the two files claim one address - move or delete one of the two
+```
+
 ### Catch-all routes
 
 `[...slug]` as the last segment of a file's name takes one segment or more; `[[...slug]]` takes any number, none included. The page receives them as a list, each segment decoded on its own:
