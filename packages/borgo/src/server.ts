@@ -1,5 +1,5 @@
 import { BUNDLE_MS_HEADER, DEV_TIMED_ENV } from "./dev-timings";
-import { LINK_API_ORIGIN, claimSocket, frontServesTLS, keepSocket, keyFingerprint, linkFetch, ownerOnly, secureCookieAttrs } from "./link";
+import { LINK_API_ORIGIN, claimSocket, frontServesTLS, installLink, keepSocket, keyFingerprint, ownerOnly, secureCookieAttrs } from "./link";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -633,7 +633,7 @@ export async function serve({
   // reaches the api on the other one, by a name fetch sends down it (link.ts)
   const link = render ? switches.link : null;
   if (link) {
-    globalThis.fetch = linkFetch(globalThis.fetch, link);
+    installLink(link);
     // the generated go.ts reads the key where the supervisor of both halves leaves it
     process.env.BORGO_INTERNAL_KEY = switches.internalKey;
     await claimSocket(link.render);

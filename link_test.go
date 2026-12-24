@@ -640,3 +640,27 @@ func TestAListenerClosesItsOwnSocketFileAndNoOtherOnes(t *testing.T) {
 		t.Errorf("a listener closed and left its socket file: %v", err)
 	}
 }
+
+// N9: the name that stands for a socket resolves nowhere, and a name of the
+// link's shape that no socket stands behind is not handed to a resolver
+func TestANameOfTheLinkIsNeverLookedUp(t *testing.T) {
+	u := unixRenderURL(filepath.Join(linkDirForTest(t), "render.sock"))
+	if !strings.HasSuffix(u.Hostname(), ".invalid") {
+		t.Errorf("the render service on a socket is named %q: a name outside .invalid is somebody's to resolve", u.Hostname())
+	}
+	dialled := tcpDialer
+	t.Cleanup(func() { tcpDialer = dialled })
+	var asked atomic.Int64
+	tcpDialer = &net.Dialer{Timeout: time.Second, Resolver: &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+		asked.Add(1)
+		return nil, errors.New("no resolver in this test")
+	}}}
+	conn, err := linkDial(t.Context(), "tcp", "0123456789abcdef"+linkHostSuffix+":80")
+	if err == nil {
+		conn.Close()
+		t.Fatal("a name of the link nobody registered was dialled")
+	}
+	if asked.Load() != 0 {
+		t.Errorf("the name went to a resolver %d times", asked.Load())
+	}
+}

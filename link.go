@@ -256,7 +256,9 @@ func (loopbackPeer) RemoteAddr() net.Addr { return linkPeerAddr }
 // and compare hosts, and none of them needs to know. The transport's dialer
 // is the one place that does.
 
-const linkHostSuffix = ".sock.borgo.internal"
+// .invalid never resolves (RFC 6761): a name of the link that misses the
+// link's dialer reaches nobody, where .internal is a private dns's to answer
+const linkHostSuffix = ".sock.borgo.invalid"
 
 var linkHosts sync.Map // host -> socket path
 
@@ -336,6 +338,12 @@ var tcpDialer = &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Seco
 func linkDial(ctx context.Context, network, addr string) (net.Conn, error) {
 	path := linkSocketOf(addr)
 	if path == "" {
+		// a name of the link that no socket stands behind is never looked
+		// up: the request that follows the dial carries the key
+		if host, _, err := net.SplitHostPort(addr); err == nil && strings.HasSuffix(host, linkHostSuffix) {
+			linkErrors.Add(1)
+			return nil, fmt.Errorf("borgo: %s names a socket of the link that this process never opened: nothing was dialled", host)
+		}
 		return tcpDialer.DialContext(ctx, network, addr)
 	}
 	conn, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "unix", path)

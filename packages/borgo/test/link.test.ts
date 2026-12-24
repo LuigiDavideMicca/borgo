@@ -4,8 +4,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { callExport } from "../src/go-call";
 import { join } from "node:path";
-import { LINK_API_ORIGIN, frontServesTLS, secureCookieAttrs, linkOwnerAllowed, claimSocket, keepSocket, frontDownExit, handOn, handedSocket, keptFromOthers, watchFront, internalKeyFromEnv, keyFingerprint, linkFetch, linkFromEnv, linkStartMode } from "../src/link";
+import { LINK_API_ORIGIN, installLink, linkInstalled, linkOff, frontServesTLS, secureCookieAttrs, linkOwnerAllowed, claimSocket, keepSocket, frontDownExit, handOn, handedSocket, keptFromOthers, watchFront, internalKeyFromEnv, keyFingerprint, linkFetch, linkFromEnv, linkStartMode } from "../src/link";
 
 const KEY = "0123456789abcdef0123456789abcdef";
 const made: string[] = [];
@@ -204,6 +205,73 @@ describe("a render service whose front is gone", () => {
       clearInterval(watch);
       front.stop(true);
     }
+  });
+});
+
+describe("who decides that the link is on", () => {
+  const exportsOf = (d: string) => {
+    const link = linkFromEnv({ BORGO_LINK_DIR: d }, anywhere)!;
+    const seen: string[] = [];
+    const front = Bun.serve({
+      unix: link.api,
+      fetch(req) {
+        seen.push(`${new URL(req.url).pathname} ${req.headers.get("x-borgo-internal")}`);
+        return Response.json({ result: "from the front" });
+      },
+    });
+    return { link, seen, front };
+  };
+  const saved = { fetch: globalThis.fetch, dir: process.env.BORGO_LINK_DIR, key: process.env.BORGO_INTERNAL_KEY, port: process.env.API_PORT, dev: process.env.BORGO_DEV };
+  afterEach(() => {
+    globalThis.fetch = saved.fetch;
+    linkOff();
+    for (const [name, value] of [["BORGO_LINK_DIR", saved.dir], ["BORGO_INTERNAL_KEY", saved.key], ["API_PORT", saved.port], ["BORGO_DEV", saved.dev]] as const) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+
+  test("the name of the api resolves nowhere: a reserved .invalid name", () => {
+    expect(new URL(LINK_API_ORIGIN).hostname.endsWith(".invalid")).toBe(true);
+  });
+
+  test("the server, once: an export goes down the socket it installed, whatever fetch has become since", async () => {
+    const d = dir();
+    const { link, seen, front } = exportsOf(d);
+    try {
+      process.env.BORGO_INTERNAL_KEY = KEY;
+      delete process.env.API_PORT;
+      installLink(link);
+      expect(linkInstalled()).toBe(true);
+      // something of the app's replaced fetch after the boot, and knows nothing of sockets
+      const asked: string[] = [];
+      globalThis.fetch = ((input: unknown) => {
+        asked.push(String(input));
+        return Promise.reject(new Error("not the link's fetch"));
+      }) as unknown as typeof fetch;
+      expect(await callExport<string>("Hello", [])).toBe("from the front");
+      expect(seen).toEqual([`/__borgo/export/Hello ${KEY}`]);
+      expect(asked).toEqual([]);
+    } finally {
+      front.stop(true);
+    }
+  });
+
+  test("a process with the environment and without the link fails closed: the key goes nowhere", async () => {
+    const d = dir();
+    process.env.BORGO_LINK_DIR = d;
+    process.env.BORGO_INTERNAL_KEY = KEY;
+    process.env.API_PORT = "3501";
+    delete process.env.BORGO_DEV;
+    const asked: string[] = [];
+    globalThis.fetch = ((input: unknown) => {
+      asked.push(String(input));
+      return Promise.resolve(Response.json({ result: "from whoever answers" }));
+    }) as unknown as typeof fetch;
+    let said = "";
+    await callExport("Hello", []).catch((error) => (said = (error as Error).message));
+    expect(said).toMatch(/BORGO_LINK_DIR.*not the render service/);
+    expect(asked).toEqual([]);
   });
 });
 

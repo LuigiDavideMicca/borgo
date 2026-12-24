@@ -13,8 +13,11 @@ export const LINK_API_SOCKET = "api.sock";
 export const LINK_MAX_PATH = 103;
 // the front's internal listener, as a name: a url carries no socket, so the
 // api is addressed by this origin and linkFetch sends such a request down
-// <dir>/api.sock. Nothing resolves it and nothing is meant to.
-export const LINK_API_ORIGIN = "http://api.sock.borgo.internal";
+// <dir>/api.sock. Nothing resolves it and nothing can: .invalid is reserved
+// for names that never do (RFC 6761), so a request for it that misses the
+// wrapped fetch - a replaced global, a child process - reaches no resolver's
+// answer, where a name under .internal is any private dns's to give.
+export const LINK_API_ORIGIN = "http://api.sock.borgo.invalid";
 const KEY_MIN_LEN = 32;
 
 export type Link = { dir: string; render: string; api: string };
@@ -113,6 +116,26 @@ export function internalKeyFromEnv(env: Env): string {
 
 // what both halves print at boot, so a mismatch between two containers is read off two lines
 export const keyFingerprint = (key: string): string => new Bun.CryptoHasher("sha256").update(key).digest("hex").slice(0, 8);
+
+// Whether the link is on is decided once, by the server that reads the
+// switches (util.ts renderSwitches), and left here for everything else in the
+// process: go-call.ts reads this mark and never the environment, so the two
+// cannot disagree, and a process that has the variables without having
+// started a server - a child the app spawned - has no mark and sends nothing.
+const LINK_MARK = Symbol.for("borgo.link");
+type Mark = { origin: string; fetch: typeof fetch };
+const marks = globalThis as unknown as Record<symbol, Mark | undefined>;
+
+export function installLink(link: Link): void {
+  const wrapped = linkFetch(globalThis.fetch, link);
+  globalThis.fetch = wrapped;
+  // the export calls keep this one, whatever the global becomes later
+  marks[LINK_MARK] = { origin: LINK_API_ORIGIN, fetch: wrapped };
+}
+export const linkInstalled = (): boolean => marks[LINK_MARK] !== undefined;
+export const linkOff = (): void => {
+  delete marks[LINK_MARK];
+};
 
 // fetch, with the requests for the api's name sent down its socket
 export function linkFetch(real: typeof fetch, link: Link): typeof fetch {

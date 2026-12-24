@@ -33,16 +33,26 @@ const connRefused = (err: unknown) => {
 export async function callExport<T>(name: string, args: unknown[]): Promise<T> {
   const port = env().API_PORT;
   const key = env().BORGO_INTERNAL_KEY;
-  // BORGO_LINK_DIR: the api is on a socket, addressed by the name the render
-  // service's fetch sends down it (LINK_API_ORIGIN of link.ts, spelled here
-  // because this file imports nothing)
-  const link = !!env().BORGO_LINK_DIR && env().BORGO_DEV !== "1";
+  // BORGO_LINK_DIR: the api is on a socket. The server decided that and left
+  // a mark with the fetch that reaches it (installLink of link.ts, read by
+  // its symbol because this file imports nothing); the environment is not
+  // asked, so this cannot disagree with the server
+  const link = (globalThis as unknown as Record<symbol, { origin: string; fetch: typeof fetch } | undefined>)[Symbol.for("borgo.link")];
+  // the variables without the mark: a process that inherited a render
+  // service's environment and is not one. The api is on no port here, and
+  // the key is sent to nobody
+  if (!link && env().BORGO_LINK_DIR && env().BORGO_DEV !== "1") {
+    throw new Error(
+      `go export ${name}: BORGO_LINK_DIR is set and this process is not the render service that listens there: the api is reached through the socket the render service opened, and the key of the link is not sent from anywhere else`,
+    );
+  }
   if ((!port && !link) || !key) {
     throw new Error(
       `go export ${name}: this process is not a borgo render service (API_PORT and BORGO_INTERNAL_KEY are unset). Exports are called from middleware.ts, loaders and actions, never from the browser`,
     );
   }
-  const url = `${link ? "http://api.sock.borgo.internal" : `http://127.0.0.1:${port}`}/__borgo/export/${name}`;
+  const url = `${link ? link.origin : `http://127.0.0.1:${port}`}/__borgo/export/${name}`;
+  const send = link ? link.fetch : fetch;
   const init = {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Borgo-Internal": key },
@@ -55,7 +65,7 @@ export async function callExport<T>(name: string, args: unknown[]): Promise<T> {
   let res: Response;
   for (let attempt = 0; ; attempt++) {
     try {
-      res = await fetch(url, init);
+      res = await send(url, init);
       break;
     } catch (err) {
       if (attempt >= retries || !connRefused(err)) throw err;
