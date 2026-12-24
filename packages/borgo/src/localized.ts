@@ -1,7 +1,7 @@
 // The routes of pages/[lang]/ once i18n.ts names the languages: one route per
 // language and per address, with the address translated by pathnames. Read
 // by the build, which writes the routes out; nothing here runs per request.
-import type { I18n } from "./i18n";
+import { languagePrefix, type I18n } from "./i18n";
 import { bracketsToParams, compareRoutes, filePathToPattern, matchRoute, withoutGroups } from "./router";
 
 export const LOCALIZED_DIR = "[lang]";
@@ -97,7 +97,7 @@ export function localizeRoutes(pages: PageFile[], i18n: I18n): LocalizedRoute[] 
       for (const lang of i18n.languages) {
         const entry = i18n.pathnames[key];
         const translated = entry === undefined ? key : typeof entry === "string" ? entry : ((entry as Record<string, string>)[lang] ?? key);
-        const path = `/${lang}${translated === "/" ? "" : translated}`;
+        const path = `${languagePrefix(i18n, lang)}${translated === "/" ? "" : translated}` || "/";
         claim({ file: page.file, pattern: keyToPattern(path), i18n: { lang, key }, fixed: { ...params, lang } });
       }
     }

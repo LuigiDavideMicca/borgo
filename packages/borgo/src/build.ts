@@ -26,7 +26,7 @@ import { stampWorkerFile, writeBuiltPublic } from "./pwa";
 import { MANIFEST_PATH, planPwa, readPwa } from "./pwa-build";
 import { isReused, parentGone, processStart, readParent, selfStart, type StartToken } from "./parent-watch";
 import { matcherRefusal } from "./page-middleware";
-import { defineI18n, type I18n } from "./i18n";
+import { asNeededRedirects, defineI18n, type I18n } from "./i18n";
 import { checkTrailingSlash, compileHosts, compileRedirects, hostMatches, type CompiledHosts, type Redirect, type TrailingSlash } from "./redirects";
 import { compileSites, defineSites, type Sites, type SitesConfig } from "./sites";
 import { checkCsp } from "./csp";
@@ -1119,7 +1119,15 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
   warnDeadRoutes(pages);
   await checkPageCsp(files, sources, process.cwd(), dev);
   const redirectsFile = await reads.redirects;
-  const redirectEntries = redirectsFile?.redirects ?? null;
+  // i18n.ts's "as-needed" sends /<default language>/... to the address without
+  // it: entries of the same table, after the app's own, and not where the app
+  // wrote a redirect of that address itself
+  const ownRedirects = redirectsFile?.redirects ?? null;
+  const shapeOfFrom = (from: unknown) => (typeof from === "string" ? from.replace(/\[\[?(\.\.\.)?\w+\]?\]/g, ":") : "");
+  const languageRedirects = (i18n ? asNeededRedirects(i18n) : []).filter(
+    (ours) => !(Array.isArray(ownRedirects) ? ownRedirects : []).some((own) => shapeOfFrom((own as { from?: unknown } | null)?.from) === shapeOfFrom(ours.from)),
+  );
+  const redirectEntries = languageRedirects.length && (ownRedirects === null || Array.isArray(ownRedirects)) ? [...(ownRedirects ?? []), ...languageRedirects] : ownRedirects;
   const hosts = redirectsFile?.hosts ?? null;
   const trailingSlash = redirectsFile?.trailingSlash ?? null;
   const redirects = redirectEntries

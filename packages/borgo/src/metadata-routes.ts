@@ -4,7 +4,7 @@
 // declared, never under the Host a request carried.
 import type { FeedAuthor, FeedDeclaration, FeedItem, Feeds } from "./feeds";
 import { checkFeedAuthor, LANG_SEGMENT, ROBOTS_PATH, SITEMAP_PATH } from "./feeds";
-import { localizedPath, xDefault, type I18n, type RouteI18n } from "./i18n";
+import { languagePrefix, localizedPath, xDefault, type I18n, type RouteI18n } from "./i18n";
 import { checkSections, LLMS_FULL_PATH, LLMS_PATH, llmsFullText, llmsText, resolveLlmsHead, type Llms, type ResolvedSection } from "./llms";
 import type { Site } from "./sites";
 import { keyToPattern } from "./localized";
@@ -285,14 +285,16 @@ function hrefOf(value: unknown, origin: string, at: string): string {
 
 // --- feeds -----------------------------------------------------------------------
 
-export type FeedAddress = { path: string; feed: FeedDeclaration; lang?: string };
+// prefix: what the language's addresses start with, "" for the default
+// language where i18n.ts leaves its prefix out
+export type FeedAddress = { path: string; feed: FeedDeclaration; lang?: string; prefix?: string };
 
 // every address a feed answers at: one, or one per language
 export function feedAddresses(feeds: Feeds | null | undefined, i18n: I18n | null | undefined): FeedAddress[] {
   return (feeds?.feeds ?? []).flatMap((feed) => {
     if (!feed.path.startsWith(LANG_SEGMENT + "/")) return [{ path: feed.path, feed }];
     if (!i18n) throw new Error(`feeds.ts: ${feed.path} is one feed per language, and there is no i18n.ts to name them`);
-    return i18n.languages.map((lang) => ({ path: `/${lang}${feed.path.slice(LANG_SEGMENT.length)}`, feed, lang }));
+    return i18n.languages.map((lang) => ({ path: `${languagePrefix(i18n, lang)}${feed.path.slice(LANG_SEGMENT.length)}`, feed, lang, prefix: languagePrefix(i18n, lang) }));
   });
 }
 
@@ -348,7 +350,8 @@ export async function feedBody(address: FeedAddress, origin: string, context: Si
   if (format === "atom" && !feed.author && items.some((i) => !i.author)) {
     throw new Error(`${at}: an Atom feed names an author for every entry - set author on the feed, or on every item`);
   }
-  const link = (feed.link ?? (lang ? "/[lang]" : "/")).replace("[lang]", lang ?? "");
+  const template = feed.link ?? (lang ? "/[lang]" : "/");
+  const link = (address.prefix === undefined ? template : template.replace("/[lang]", address.prefix)).replace("[lang]", lang ?? "") || "/";
   const channel = {
     format,
     title: textOf(feed.title, lang, `${at}: title`, true, context.site)!,
