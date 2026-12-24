@@ -299,6 +299,9 @@ func (m *mirror) count(r *http.Request, result string) {
 type mirrorResultKey struct{}
 
 func (m *mirror) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if refuseNoTarget(w, r) {
+		return
+	}
 	result := new(string)
 	r = r.WithContext(context.WithValue(r.Context(), mirrorResultKey{}, result))
 	m.serve(w, r)

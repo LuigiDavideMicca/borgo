@@ -475,7 +475,30 @@ func dropStatedNames(r *http.Request) {
 	}
 }
 
+// refuseNoTarget answers 400 to a request that names no page and no handler:
+// CONNECT, which asks for a tunnel nothing here opens; a request-target of
+// "*", which only OPTIONS may carry (and net/http answers that one itself);
+// and PRI, the first line of the HTTP/2 preface, from a client that believes
+// a port that speaks HTTP/1.1 speaks h2c. They used to travel on as the path
+// "*" - to the render service, on the front. True when it answered.
+func refuseNoTarget(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method != http.MethodConnect && r.Method != "PRI" && r.RequestURI != "*" && r.URL.Path != "*" {
+		return false
+	}
+	// what follows a preface is frames, not a request: an HTTP/1.1
+	// connection ends here. Over HTTP/2 the stream is answered and the
+	// connection, which carries the client's other streams, stays
+	if r.ProtoMajor < 2 {
+		w.Header().Set("Connection", "close")
+	}
+	http.Error(w, "this request names no path: CONNECT and a request-target of * are not served", http.StatusBadRequest)
+	return true
+}
+
 func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if refuseNoTarget(w, r) {
+		return
+	}
 	// decided on the cleaned path: go leaves dot segments in URL.Path and the
 	// render service normalises them, so /x/../__borgo/routes would pass a
 	// prefix test here and land on the routes handler there (found by the

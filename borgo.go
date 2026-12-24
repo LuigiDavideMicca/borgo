@@ -1456,6 +1456,9 @@ func apiOnlyHandler(security *securityConfig, maxBody int64, app *appMiddleware,
 	// both shapes - absent (found by the verifier of phase 7)
 	// the headers outside the slash refusal, as on the front: its 400 is an answer of this port too
 	return withFormCleanup(security.middleware(refuseSlashAlias(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if refuseNoTarget(w, r) {
+			return
+		}
 		if rules := exportLanguageRules.Load(); rules != nil {
 			r = withExportLanguage(r, rules)
 		}

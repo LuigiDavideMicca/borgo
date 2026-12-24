@@ -1604,3 +1604,87 @@ func TestTheFrontTellsTheRenderServiceThatItServesTLS(t *testing.T) {
 		renderer.Close()
 	}
 }
+
+// A request with no page behind it: PRI * (the HTTP/2 preface sent to a port
+// that speaks HTTP/1.1), GET * and CONNECT. The plain port passed them to the
+// render service as the path "*"; they are answered 400 here and go nowhere.
+func TestRequestsForNoPathAreRefusedAtTheFront(t *testing.T) {
+	quietLog(t)
+	var reached atomic.Int64
+	renderer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/__borgo/routes" {
+			reached.Add(1)
+		}
+		io.WriteString(w, "<html>rendered</html>")
+	}))
+	defer renderer.Close()
+	u, _ := url.Parse(renderer.URL)
+	handler := newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll}, u, testInternalKey, 5*time.Second)
+
+	// the plain port, as bytes
+	plain := httptest.NewServer(handler)
+	defer plain.Close()
+	for _, first := range []string{
+		"PRI * HTTP/1.1",
+		"GET * HTTP/1.1",
+		"POST * HTTP/1.1",
+		"CONNECT app.test:443 HTTP/1.1",
+		"CONNECT 127.0.0.1:22 HTTP/1.1",
+	} {
+		conn, err := net.Dial("tcp", strings.TrimPrefix(plain.URL, "http://"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		io.WriteString(conn, first+"\r\nHost: app.test\r\nConnection: close\r\n\r\n")
+		conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		answer, _ := io.ReadAll(conn)
+		conn.Close()
+		if !strings.HasPrefix(string(answer), "HTTP/1.1 400") {
+			t.Errorf("%s: answered %q", first, strings.SplitN(string(answer), "\r\n", 2)[0])
+		}
+	}
+	// the preface itself, as a client that believes the port speaks HTTP/2 sends it
+	conn, err := net.Dial("tcp", strings.TrimPrefix(plain.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.WriteString(conn, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	answer, _ := io.ReadAll(conn)
+	conn.Close()
+	if !strings.HasPrefix(string(answer), "HTTP/1.1 400") && !strings.HasPrefix(string(answer), "HTTP/1.0 400") {
+		t.Errorf("the HTTP/2 preface on the plain port: answered %q", strings.SplitN(string(answer), "\r\n", 2)[0])
+	}
+
+	// and over HTTP/2: :path * and CONNECT
+	pair := goodPair(t, "one")
+	tlsEnv(t, pair)
+	base, _ := serveHTTPS(t, handler, nil)
+	w := dialH2(t, base, poolOf(pair))
+	w.write(h2FrameSettings, 0, 0, nil)
+	blocks := [][]byte{
+		hpackLiteral(":method", "GET", ":scheme", "https", ":authority", "app.test", ":path", "*"),
+		hpackLiteral(":method", "CONNECT", ":authority", "app.test:443"),
+	}
+	for i, block := range blocks {
+		stream := uint32(1 + 2*i)
+		w.write(h2FrameHeaders, 0x4|0x1, stream, block)
+		f, ok := w.until(func(f h2Frame) bool { return (f.kind == h2FrameHeaders || f.kind == 0x3) && f.stream == stream })
+		// :status 400 is entry 12 of HPACK's static table: one byte, 0x8c
+		if !ok || f.kind != h2FrameHeaders || len(f.payload) == 0 || f.payload[0] != 0x8c {
+			t.Errorf("h2 request %d: answered with frame %+v, want HEADERS with :status 400", i, f)
+		}
+	}
+	if reached.Load() != 0 {
+		t.Errorf("%d of these requests reached the render service", reached.Load())
+	}
+	// OPTIONS * is the server's own to answer, and still is
+	conn, _ = net.Dial("tcp", strings.TrimPrefix(plain.URL, "http://"))
+	io.WriteString(conn, "OPTIONS * HTTP/1.1\r\nHost: app.test\r\nConnection: close\r\n\r\n")
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	answer, _ = io.ReadAll(conn)
+	conn.Close()
+	if !strings.HasPrefix(string(answer), "HTTP/1.1 200") {
+		t.Errorf("OPTIONS *: answered %q", strings.SplitN(string(answer), "\r\n", 2)[0])
+	}
+}
