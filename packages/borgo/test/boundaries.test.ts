@@ -301,6 +301,20 @@ describe("what crosses a boundary", () => {
       expect((thrown as BoundaryPropError).message).toMatch(message);
       expect((thrown as BoundaryPropError).code).toBe("BORGO_E4151");
     }
+    // depth: far above what a component is given, far below what the walk's own stack holds. Data a request can
+    // shape (parsed JSON) is refused as this request's error, whatever its depth, and never as the renderer's
+    const nest = (levels: number) => JSON.parse("[".repeat(levels) + "]".repeat(levels));
+    expect(JSON.stringify(cross({ d: nest(64) }).wire)).toBe(`{"d":${JSON.stringify(nest(64))}}`);
+    for (const levels of [65, 5_000, 200_000]) {
+      let thrown: unknown;
+      try { cross({ d: nest(levels) }); } catch (e) { thrown = e; }
+      expect(thrown).toBeInstanceOf(BoundaryPropError);
+      expect((thrown as BoundaryPropError).message).toMatch(/^a value nested more than 64 levels deep cannot be passed.*props\.d(\[0\]){64} of <Card> \[BORGO_E4151\]$/);
+    }
+    const deepObject: Record<string, unknown> = {};
+    let at = deepObject;
+    for (let i = 0; i < 70; i++) at = at.k = {};
+    expect(() => cross({ deepObject })).toThrow(BoundaryPropError);
     // the same object twice is not an object that holds itself
     const shared = { a: 1 };
     expect(JSON.stringify(cross({ x: shared, y: shared }).wire)).toBe('{"x":{"a":1},"y":{"a":1}}');

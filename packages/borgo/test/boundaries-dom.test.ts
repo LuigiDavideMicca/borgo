@@ -309,3 +309,15 @@ test("a forged slot does not take the place of the server children of a boundary
   expect(document.querySelector(".later .late")!.textContent).toBe("late text");
   expect(document.querySelector(".later .spoof")).toBeNull();
 });
+
+test("data nested deeper than a prop may be is the request's own error (BORGO_E4151), never something the renderer hands the route back for", () => {
+  const deep = JSON.parse("[".repeat(100_000) + "]".repeat(100_000));
+  let thrown: unknown;
+  try {
+    serve(() => h("main", null, h(Like, { start: deep })));
+  } catch (e) {
+    thrown = e;
+  }
+  expect(thrown).not.toBeInstanceOf(engine.Unsupported);
+  expect((thrown as { code?: string }).code).toBe("BORGO_E4151");
+});

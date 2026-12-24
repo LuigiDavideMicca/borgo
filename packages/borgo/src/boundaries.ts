@@ -358,6 +358,9 @@ export class BoundaryPropError extends BorgoError {
   }
 }
 
+// how deep below props a list or an object may stand
+const MAX_DEPTH = 64;
+
 const at = (path: string, key: string | number) => (typeof key === "number" ? `${path}[${key}]` : /^[A-Za-z_$][\w$]*$/.test(key) ? `${path}.${key}` : `${path}[${JSON.stringify(key)}]`);
 
 export type Crossed = {
@@ -419,6 +422,9 @@ export function crossProps(props: unknown, slot: (node: unknown) => [number, unk
       return 2;
     }
     if (open.has(o)) refuse("an object that holds itself", path);
+    // the walk is one call per level: data deeper than any component is given is refused here, as this request's
+    // error, before it could end the walk's stack and read as something the renderer does not take
+    if (keys.length > MAX_DEPTH) refuse(`a value nested more than ${MAX_DEPTH} levels deep`, path);
     open.add(o);
     if (Array.isArray(o)) {
       const w = new Array(o.length);
