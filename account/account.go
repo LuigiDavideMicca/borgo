@@ -71,6 +71,9 @@ type Store interface {
 	// delete ... returning - so that of two requests with one link, one
 	// takes it.
 	Take(ctx context.Context, purpose, hash string) (Token, bool, error)
+	// Revoke deletes every token of this purpose and account; none is not
+	// an error.
+	Revoke(ctx context.Context, purpose, account string) error
 }
 
 // MemoryStore is a Store in this process's memory.
@@ -112,6 +115,18 @@ func (s *MemoryStore) Take(_ context.Context, purpose, hash string) (Token, bool
 		return Token{}, false, nil
 	}
 	return t, true, nil
+}
+
+// Revoke is Store's.
+func (s *MemoryStore) Revoke(_ context.Context, purpose, account string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for key, t := range s.tokens {
+		if t.Purpose == purpose && t.Account == account {
+			delete(s.tokens, key)
+		}
+	}
+	return nil
 }
 
 func (s *MemoryStore) all() []Token {
@@ -621,7 +636,28 @@ func (x *Reset) finish(ctx context.Context, token, hash string) (string, error) 
 	if err := x.SetPassword(ctx, t.Account, hash); err != nil {
 		return "", fmt.Errorf("account: set the password: %w", err)
 	}
+	// no other link of the account's outlives the reset: one asked for while
+	// this one was being used, or kept by a store that does not replace. The
+	// password is set either way, so a store that fails here is not the
+	// reset's failure
+	x.Store.Revoke(ctx, purposeReset, t.Account)
 	return t.Account, nil
+}
+
+// Revoke ends the reset link the account has outstanding, if any. Call it
+// wherever the app changes what a link would open without this package:
+// a password changed from the settings page, an address changed, an account
+// closed or suspended. A link in an inbox is a key, and it must not fit a
+// lock that was changed for a reason. Complete does it itself, and Verify's
+// Confirm does when the two share a Store.
+func (x *Reset) Revoke(ctx context.Context, id string) error {
+	if x.Store == nil {
+		return errors.New("account: a Reset needs a Store")
+	}
+	if err := x.Store.Revoke(ctx, purposeReset, id); err != nil {
+		return fmt.Errorf("account: the store of links: %w", err)
+	}
+	return nil
 }
 
 // RequestHandler asks for a reset: POST {"email": "..."}. It answers 202
@@ -839,7 +875,24 @@ func (v *Verify) Confirm(ctx context.Context, token string) (id, email string, e
 	if err := v.Confirmed(ctx, t.Account, t.Email); err != nil {
 		return "", "", fmt.Errorf("account: confirm: %w", err)
 	}
+	// the account's address is this one now: a reset link that went to the
+	// one before it - in the same store, as a Reset beside this keeps it -
+	// stops working
+	v.Store.Revoke(ctx, purposeReset, t.Account)
 	return t.Account, t.Email, nil
+}
+
+// Revoke ends the confirmation link the account has outstanding, if any:
+// for an account that is closed, or whose address changed again before the
+// first change was confirmed and no new letter is sent.
+func (v *Verify) Revoke(ctx context.Context, id string) error {
+	if v.Store == nil {
+		return errors.New("account: a Verify needs a Store")
+	}
+	if err := v.Store.Revoke(ctx, purposeConfirm, id); err != nil {
+		return fmt.Errorf("account: the store of links: %w", err)
+	}
+	return nil
 }
 
 // ConfirmHandler confirms an address: POST {"token": "..."}, from the page

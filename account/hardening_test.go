@@ -233,3 +233,111 @@ func TestOneAccountIsWrittenToThreeTimesHoweverItIsSpelled(t *testing.T) {
 		t.Fatalf("%d letters to one account in an hour, by forty spellings of its address", n)
 	}
 }
+
+// a store that keeps every link it is given, as a table with no unique
+// index on the account would
+type keepAll struct {
+	mu     sync.Mutex
+	tokens []Token
+}
+
+func (k *keepAll) Put(_ context.Context, t Token) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.tokens = append(k.tokens, t)
+	return nil
+}
+
+func (k *keepAll) Take(_ context.Context, purpose, hash string) (Token, bool, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	for i, t := range k.tokens {
+		if t.Purpose == purpose && t.Hash == hash {
+			k.tokens = append(k.tokens[:i], k.tokens[i+1:]...)
+			return t, true, nil
+		}
+	}
+	return Token{}, false, nil
+}
+
+func (k *keepAll) Revoke(_ context.Context, purpose, account string) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	kept := k.tokens[:0]
+	for _, t := range k.tokens {
+		if t.Purpose != purpose || t.Account != account {
+			kept = append(kept, t)
+		}
+	}
+	k.tokens = kept
+	return nil
+}
+
+// a reset link that is in an inbox when the password or the address changes
+// some other way is a key that still fits
+func TestALinkIsRevokedWhenTheAccountChanges(t *testing.T) {
+	ctx := context.Background()
+	ask := func(w *world) string {
+		t.Helper()
+		if err := w.reset.Request(ctx, "ada@example.org"); err != nil {
+			t.Fatal(err)
+		}
+		letter, _ := w.out.Last()
+		return tokenIn(t, letter, "https://app.example/reset")
+	}
+	// the app changed the password itself, and says so
+	w := newWorld(t)
+	token := ask(w)
+	if err := w.reset.Revoke(ctx, "user-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.reset.Complete(ctx, token, "a new long password"); err != ErrToken {
+		t.Fatalf("after Revoke: %v", err)
+	}
+	// another account's link is not touched
+	token = ask(w)
+	w.reset.Revoke(ctx, "user-2")
+	if _, err := w.reset.Complete(ctx, token, "a new long password"); err != nil {
+		t.Fatalf("revoking another account's: %v", err)
+	}
+
+	// an address confirmed - a new one, after a change - ends the reset link
+	// that went to the address before it
+	w = newWorld(t)
+	token = ask(w)
+	if err := w.verify.Send(ctx, "user-1", "ada@new.example"); err != nil {
+		t.Fatal(err)
+	}
+	letter, _ := w.out.Last()
+	if _, _, err := w.verify.Confirm(ctx, tokenIn(t, letter, "https://app.example/confirm")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.reset.Complete(ctx, token, "a new long password"); err != ErrToken {
+		t.Fatalf("after the address changed: %v", err)
+	}
+	// and Verify revokes its own
+	if err := w.verify.Send(ctx, "user-1", "ada@new.example"); err != nil {
+		t.Fatal(err)
+	}
+	letter, _ = w.out.Last()
+	if err := w.verify.Revoke(ctx, "user-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := w.verify.Confirm(ctx, tokenIn(t, letter, "https://app.example/confirm")); err != ErrToken {
+		t.Fatalf("a confirmation after Revoke: %v", err)
+	}
+
+	// a reset that went through leaves no other link of the account's, even
+	// in a store that kept them all
+	w = newWorld(t)
+	all := &keepAll{}
+	w.reset.Store = all
+	first := ask(w)
+	second := ask(w)
+	if _, err := w.reset.Complete(ctx, second, "a new long password"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.reset.Complete(ctx, first, "the attacker's password"); err != ErrToken {
+		t.Fatalf("an older link after a reset: %v", err)
+	}
+}
