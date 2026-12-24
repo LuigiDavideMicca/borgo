@@ -1,0 +1,5 @@
+{
+  "name": "authz-doors",
+  "private": true,
+  "type": "module"
+}

@@ -342,8 +342,9 @@ test.describe("a page shown over the page one came from", () => {
     await expect(page.locator("#modal h2")).toHaveText("Account of ada in a modal");
     await expect(page).toHaveURL(base + "/account");
     await gridUnder(page);
-    // the interceptor's own loader was asked, not the page's
-    expect((await counts())[0]).toBe(loads);
+    // the interceptor's own loader gave the props, and the page's ran before
+    // it as a gate: a page's loader may answer in the page's place
+    expect((await counts())[0]).toBeGreaterThan(loads);
   });
 
   test("the render service decides from its own table, and the front keeps no intercepted answer", async () => {

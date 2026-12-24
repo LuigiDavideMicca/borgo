@@ -39,7 +39,7 @@ export default defineConfig({
     {
       name: "app",
       dependencies: ["served-app"],
-      testIgnore: /fastrefresh|export|clear-all|isr|borgo-check|i18n-never|i18n-detect|sites|site-template|client-polish|(?:pwa|theme|routes|i18n-as-needed)\.e2e\.ts$/,
+      testIgnore: /fastrefresh|export|clear-all|isr|borgo-check|i18n-never|i18n-detect|sites|site-template|client-polish|(?:pwa|theme|routes|i18n-as-needed|authz-doors)\.e2e\.ts$/,
       use: { baseURL: appURL },
     },
     // an app of its own, built from e2e/fixtures/i18n-never and served on
@@ -78,6 +78,12 @@ export default defineConfig({
     {
       name: "routes",
       testMatch: /routes\.e2e\.ts$/,
+    },
+    // e2e/fixtures/authz-doors and packages/borgo/test/fixtures/doors-app.ts,
+    // an app of its own: every door of a closed page, through the go front
+    {
+      name: "authz-doors",
+      testMatch: /authz-doors\.e2e\.ts$/,
     },
     // e2e/fixtures/i18n-as-needed, an app of its own: the default language
     // without a prefix, through the go front
