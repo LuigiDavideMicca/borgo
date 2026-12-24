@@ -3,6 +3,8 @@ package account
 import (
 	"bytes"
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -16,6 +18,7 @@ import (
 	"time"
 
 	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/jobs"
 	"github.com/LuigiDavideMicca/borgo/mail"
 )
 
@@ -424,5 +427,76 @@ func TestTheLogDoesNotNameWhoAsked(t *testing.T) {
 	}
 	if strings.Contains(said, "ada@") {
 		t.Fatalf("the log names the mailbox: %s", said)
+	}
+}
+
+// the jobs table, as far as an enqueue goes: what was written to it
+type written struct {
+	mu   sync.Mutex
+	rows []string
+}
+
+func (w *written) ExecContext(_ context.Context, _ string, args ...any) (sql.Result, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.rows = append(w.rows, fmt.Sprint(args...))
+	return driver.RowsAffected(1), nil
+}
+
+// a reset letter is a key to the account, and a queued letter is a row of a
+// table until it is sent: through a queue that keeps it as it is, neither
+// letter goes unless the app says in so many words that it may
+func TestALinkIsNotQueuedInTheClear(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld(t)
+	table := &written{}
+	q := jobs.New(nil)
+	queued := mail.Queue(q, table, w.out, mail.QueueOptions{})
+	w.reset.Mailer, w.verify.Mailer = queued, queued
+
+	if err := w.reset.Usable(); err == nil || !strings.Contains(err.Error(), "Seal") || !strings.Contains(err.Error(), "AllowPlaintextQueue") {
+		t.Fatalf("a Reset over a queue that is not sealed: %v", err)
+	}
+	if err := w.verify.Usable(); err == nil || !strings.Contains(err.Error(), "AllowPlaintextQueue") {
+		t.Fatalf("a Verify over a queue that is not sealed: %v", err)
+	}
+	if err := w.reset.Request(ctx, "ada@example.org"); err == nil {
+		t.Fatal("a reset letter was queued in the clear")
+	}
+	if err := w.verify.Send(ctx, "user-1", "ada@example.org"); err == nil {
+		t.Fatal("a confirmation was queued in the clear")
+	}
+	if len(table.rows) != 0 || len(w.store.all()) != 0 {
+		t.Fatalf("%d rows written, %d links kept", len(table.rows), len(w.store.all()))
+	}
+
+	// said in so many words
+	w.reset.AllowPlaintextQueue, w.verify.AllowPlaintextQueue = true, true
+	if err := w.reset.Request(ctx, "ada@example.org"); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.verify.Send(ctx, "user-1", "ada@example.org"); err != nil {
+		t.Fatal(err)
+	}
+	if len(table.rows) != 2 || !strings.Contains(table.rows[0], "https://app.example/reset?token=") {
+		t.Fatalf("%v", table.rows)
+	}
+
+	// sealed, it goes with nothing said
+	w = newWorld(t)
+	table = &written{}
+	q = jobs.New(nil)
+	q.Seal = func(_, _, p string) (string, error) { return "sealed", nil }
+	q.Open = func(_, _, p string) (string, error) { return p, nil }
+	queued = mail.Queue(q, table, w.out, mail.QueueOptions{})
+	w.reset.Mailer, w.verify.Mailer = queued, queued
+	if err := w.reset.Request(ctx, "ada@example.org"); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.verify.Send(ctx, "user-1", "ada@example.org"); err != nil {
+		t.Fatal(err)
+	}
+	if len(table.rows) != 2 || strings.Contains(table.rows[0], "token=") {
+		t.Fatalf("%v", table.rows)
 	}
 }

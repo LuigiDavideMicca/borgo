@@ -395,11 +395,27 @@ func accepted(w http.ResponseWriter) {
 	borgo.JSON(w, http.StatusAccepted, map[string]bool{"ok": true})
 }
 
+// sealedOrSaid refuses a mailer that would keep the letter readable: a
+// mail.Queue - anything that answers Sealed - whose queue has no Seal
+func sealedOrSaid(what string, m mail.Mailer, allowed bool) error {
+	if q, ok := m.(interface{ Sealed() bool }); ok && !q.Sealed() && !allowed {
+		return fmt.Errorf("account: the Mailer of %s is a queue that keeps its letters in the borgo_jobs table as they are, and this letter carries a link that opens the account: set the queue's Seal and Open, or set AllowPlaintextQueue to say that whoever reads that table may read the links", what)
+	}
+	return nil
+}
+
 // Reset is a password reset by mail.
 type Reset struct {
 	// where the letter goes: a transport, or mail.Queue - with the queue's
-	// Seal set, since the letter is a key to the account. Required
+	// Seal and Open set, since the letter is a key to the account: through
+	// a queue without them nothing is sent, and Usable says why. Required
 	Mailer mail.Mailer
+	// AllowPlaintextQueue lets the letter go through a mail.Queue that is
+	// not sealed. It is then in the borgo_jobs table, link and all, until it
+	// is sent - and for as long as the queue keeps a finished or a dead job
+	// - for whoever can read that table or a backup of it: within the hour
+	// the link works, that is the account
+	AllowPlaintextQueue bool
 	// where the links are kept, hashed. Required
 	Store Store
 	// the page of the app the link opens, which asks for the new password
@@ -477,6 +493,9 @@ func (x *Reset) Usable() error {
 		return errors.New("account: a Reset needs a Lookup")
 	case x.SetPassword == nil:
 		return errors.New("account: a Reset needs a SetPassword, which stores the hash and ends the account's sessions")
+	}
+	if err := sealedOrSaid("a Reset", x.Mailer, x.AllowPlaintextQueue); err != nil {
+		return err
 	}
 	return usableURL("a Reset", x.URL)
 }
@@ -800,6 +819,9 @@ type Verify struct {
 	// as Reset's. Required
 	Mailer mail.Mailer
 	Store  Store
+	// as Reset's: a confirmation link in a table that can be read confirms
+	// an address for whoever read it
+	AllowPlaintextQueue bool
 	// the page of the app the link opens, which posts the token to
 	// ConfirmHandler. Required
 	URL string
@@ -841,6 +863,9 @@ func (v *Verify) Usable() error {
 		return errors.New("account: a Verify needs a Store")
 	case v.Confirmed == nil:
 		return errors.New("account: a Verify needs a Confirmed")
+	}
+	if err := sealedOrSaid("a Verify", v.Mailer, v.AllowPlaintextQueue); err != nil {
+		return err
 	}
 	return usableURL("a Verify", v.URL)
 }
