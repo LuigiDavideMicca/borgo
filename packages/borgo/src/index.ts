@@ -69,7 +69,7 @@ export type {
 export { defineLlms } from "./llms";
 export type { Llms, LlmsConfig, LlmsContext, LlmsLink, LlmsSection } from "./llms";
 export { defineFont } from "./fonts";
-export type { FallbackFont, Font, FontCardSource, FontDeclaration, FontDisplay, FontSource, FontStyle } from "./fonts";
+export type { FallbackFont, Font, FontCardSource, FontDeclaration, FontDisplay, FontSource, FontStyle, FontSubset } from "./fonts";
 export { defineCsp } from "./csp";
 export type { Csp, CspDirective } from "./csp";
 export { defineCard } from "./card";
