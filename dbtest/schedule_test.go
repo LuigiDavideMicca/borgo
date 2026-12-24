@@ -141,7 +141,9 @@ func TestTheRunsThatFailedAreKept(t *testing.T) {
 		q.Enqueue(ctx, db, "slow", "s1", "")
 		start(t, q)
 		eventually(t, "the hook is dead", func() bool { return read(t, b, db, "hook", "h1").state == "dead" })
-		eventually(t, "the slow one waits", func() bool { return read(t, b, db, "slow", "s1").attempts == 1 && read(t, b, db, "slow", "s1").state == "ready" })
+		eventually(t, "the slow one waits", func() bool {
+			return read(t, b, db, "slow", "s1").attempts == 1 && read(t, b, db, "slow", "s1").state == "ready"
+		})
 		d, found, err := q.Get(ctx, idOf(t, b, db, "hook", "h1"))
 		if err != nil || !found || d.State != jobs.StateDead || d.MaxAttempts != 3 || len(d.History) != 3 || d.FinishedAt.IsZero() {
 			t.Fatalf("%+v %v %v", d, found, err)

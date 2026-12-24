@@ -290,7 +290,8 @@ func FuzzCompose(f *testing.F) {
 		if err != nil || len(got) != 1 || got[0].Address != want.Address || len(e.To) != 1 || e.To[0] != want.Address {
 			t.Fatalf("the recipient %q became %v / %v (%v)", to, got, e.To, err)
 		}
-		if s, err := new(mime.WordDecoder).DecodeHeader(msg.Header.Get("Subject")); err != nil || s != strings.TrimSpace(subject) {
+		// runs of spaces are folded to one, as a header's folding would leave them
+		if s, err := new(mime.WordDecoder).DecodeHeader(msg.Header.Get("Subject")); err != nil || s != strings.Join(strings.Fields(subject), " ") {
 			t.Fatalf("the subject %q became %q (%v)", subject, s, err)
 		}
 		if strings.ContainsAny(e.From, " \r\n<>") || strings.ContainsAny(e.To[0], " \r\n<>") {
