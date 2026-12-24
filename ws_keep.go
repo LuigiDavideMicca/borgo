@@ -251,8 +251,10 @@ func keepEnvRefusal() error {
 	if _, err := keepBoundFromEnv("BORGO_REALTIME_KEEP_TOPICS", defaultKeepTopics); err != nil {
 		return err
 	}
-	_, err := keepBoundFromEnv("BORGO_REALTIME_KEEP_READERS", defaultMostRevoked)
-	return err
+	if _, err := keepBoundFromEnv("BORGO_REALTIME_KEEP_READERS", defaultMostRevoked); err != nil {
+		return err
+	}
+	return forgetBusKeyRefusal()
 }
 
 // what /metrics says of the histories; counted wherever they change

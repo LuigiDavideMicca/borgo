@@ -24,6 +24,7 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E2102: { where: "boot", meaning: "borgo.Keep, or a hub's Keep, was given options outside what can be kept." },
   BORGO_E2103: { where: "boot", meaning: "borgo.Keep, or a hub's Keep, was called twice for the same thing, or after serving began." },
   BORGO_E2104: { where: "boot", meaning: "BORGO_REALTIME_KEEP_BYTES, BORGO_REALTIME_KEEP_TOPICS or BORGO_REALTIME_KEEP_READERS is not a whole number." },
+  BORGO_E2105: { where: "boot", meaning: "BORGO_REALTIME_BUS_KEY is set and shorter than 32 bytes." },
   // 3xxx: a request the CSRF check refused, explained under borgo dev
   BORGO_E3001: { where: "dev", meaning: "A form was posted to an /api route by a page of another origin." },
   BORGO_E3002: { where: "dev", meaning: "A request with a session carries no borgo_csrf cookie." },

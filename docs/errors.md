@@ -54,6 +54,10 @@ A variable that `env.ts` declares is missing or not valid; the message lists eac
 
 `BORGO_REALTIME_KEEP_BYTES`, `BORGO_REALTIME_KEEP_TOPICS` or `BORGO_REALTIME_KEEP_READERS` is not a whole number, zero or more. They bound what every kept topic of the process holds together, and the readers whose tokens were ended that it remembers - 64 MiB, 10,000 topics and 65,536 readers unset, `0` for no bound - and the boot refuses a value it cannot read rather than run with a bound nobody chose. [Realtime](realtime.md#what-bounds-a-history).
 
+## BORGO_E2105
+
+`BORGO_REALTIME_BUS_KEY` is set and shorter than 32 bytes. It signs the revocations instances hand each other over the app's bus, and a short key is a searchable one. Set the same value of 32 bytes or more in every instance - `openssl rand -base64 48` - or leave it unset in all. [More than one instance](more-than-one-instance.md#revocations-fanoutforget-and-deliverforget).
+
 ## BORGO_E3001
 
 A form was posted to an `/api` route by a page of another origin. Said under `borgo dev`; production answers `403 invalid csrf token`. If the other origin is yours, mount the route `cross-site` and check the caller; behind a proxy, the proxy is changing the `Host`. [Security](security.md).

@@ -21,11 +21,13 @@ package borgo
 // brings back to the instance that sent it is passed over.
 
 import (
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"log"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -80,8 +82,15 @@ func DeliverForget(cut json.RawMessage) error {
 // readForget is a revocation as the bus brought it, with its readers named
 // as this process names them
 func readForget(cut json.RawMessage) (m forgetMessage, readers []string, err error) {
+	if len(cut) > forgetMessageBytesMost {
+		// FanOutForget hands on nothing this long: not ours, and not read
+		return m, nil, fmt.Errorf("borgo.DeliverForget: a message of %d bytes, and borgo.FanOutForget hands on none of more than %d: it is not a revocation of this app's, and nothing was revoked", len(cut), forgetMessageBytesMost)
+	}
 	if err := json.Unmarshal(cut, &m); err != nil || m.V != forgetMessageVersion || (len(m.Topics) == 0 && len(m.Readers) == 0) {
 		return m, nil, fmt.Errorf("borgo.DeliverForget: not a revocation as borgo.FanOutForget hands them on: deliver what the bus was given, as it was")
+	}
+	if key := forgetBusKey(); key != nil && !hmac.Equal([]byte(forgetMAC(key, m)), []byte(m.Mac)) {
+		return m, nil, fmt.Errorf("borgo.DeliverForget: the message is not signed with this instance's BORGO_REALTIME_BUS_KEY, and nothing was revoked: every instance is given the same key, and whoever else writes to the bus has none")
 	}
 	for i, reader := range m.Readers {
 		sum, err := base64.RawURLEncoding.DecodeString(reader)
@@ -146,6 +155,40 @@ func (h *wsRelay) forgottenSince(seen uint64, topics []string) bool {
 // stay under 4,000, and what it says beside its names is under 300
 const forgetMessageMost = 3600
 
+// what a message is at most, as DeliverForget takes one
+const forgetMessageBytesMost = 4000
+
+// forgetBusKey is BORGO_REALTIME_BUS_KEY: with it every revocation handed to
+// the bus is signed, and DeliverForget takes none that is not. Whoever can
+// write to the bus can otherwise cut any topic of any instance, as often as
+// they like (N8 of the second security review) - they can read nothing by
+// it, and can make every reader refetch. nil when unset
+func forgetBusKey() []byte {
+	if key := os.Getenv("BORGO_REALTIME_BUS_KEY"); key != "" {
+		return []byte(key)
+	}
+	return nil
+}
+
+// forgetBusKeyRefusal is why the boot stops for the key that is set
+func forgetBusKeyRefusal() error {
+	if key := forgetBusKey(); key != nil && len(key) < 32 {
+		return fmt.Errorf("borgo: BORGO_REALTIME_BUS_KEY is %d bytes, and a key is at least 32 (openssl rand -base64 48): the same in every instance, or unset in all [BORGO_E2105]", len(key))
+	}
+	return nil
+}
+
+// forgetMAC is the signature of a message: an HMAC of it as it is written
+// without one
+func forgetMAC(key []byte, m forgetMessage) string {
+	m.Mac = ""
+	written, _ := json.Marshal(m)
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte("borgo realtime forget v1\n"))
+	mac.Write(written)
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
 // forgetNameSize is what a name costs in a message: as JSON writes it, which
 // for an ampersand or an angle bracket is six bytes, and its comma. Counted
 // by its length, twenty topic names of such characters were one message of
@@ -165,6 +208,8 @@ type forgetMessage struct {
 	// the topics the sockets of those readers held when they were closed:
 	// what an instance past its bound of readers cuts in their place
 	Held []string `json:"held,omitempty"`
+	// with BORGO_REALTIME_BUS_KEY: forgetMAC
+	Mac string `json:"mac,omitempty"`
 }
 
 // forgetDelivered is DeliverForget for this relay
@@ -217,7 +262,11 @@ func (h *wsRelay) tell(cut revoked) error {
 	m := forgetMessage{V: forgetMessageVersion, From: h.id}
 	size := 0
 	inHeld := map[string]bool{}
+	key := forgetBusKey()
 	flush := func() {
+		if m.Mac = ""; key != nil {
+			m.Mac = forgetMAC(key, m)
+		}
 		raw, err := json.Marshal(m)
 		if err == nil {
 			err = (*send)(raw)

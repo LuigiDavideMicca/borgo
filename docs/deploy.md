@@ -936,6 +936,7 @@ These are borgo's own variables. Your application's variables get the same disci
 | `BORGO_WS_HANDSHAKES_PER_SESSION` | `120` | websocket handshakes one session opens in a minute, from any address; past it `429`. `0` is no limit |
 | `BORGO_REALTIME_KEEP_BYTES` | `67108864` | bytes of events the topics kept by `borgo.Keep` hold together; past it the largest are emptied first. `0` is no bound |
 | `BORGO_REALTIME_KEEP_TOPICS` | `10000` | topics nobody holds that the process keeps a history for; past it the longest quiet is dropped. `0` is no bound |
+| `BORGO_REALTIME_BUS_KEY` | unset | with several instances and [revocations on a bus](more-than-one-instance.md#revocations-fanoutforget-and-deliverforget) that others can write to: the key every revocation is signed with, the same in every instance, 32 bytes minimum, never logged. Shorter refuses the boot. Unset, a revocation is taken from whoever can publish on the bus |
 | `BORGO_REALTIME_KEEP_READERS` | `65536` | readers whose resume tokens a revocation ended, each remembered for a day - about 150 bytes each. Past it a revocation cuts the topics of the sockets it closes for every reader, and `borgo_ws_revocations_widened_total` counts it. `0` is no bound |
 | `BORGO_RENDER_PROCESSES` | `1` | how many [render services](#more-than-one-core-for-the-pages) `borgo start` runs, 1 to 64 |
 | `BORGO_RENDER_DOWN_EXIT` | never | a duration, `90s`: the front exits when the render service has not answered for that long, for the restart policy to start both again |

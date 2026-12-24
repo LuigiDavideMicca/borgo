@@ -448,3 +448,74 @@ func TestARevocationMessageIsSizedAsItIsWritten(t *testing.T) {
 		}
 	}
 }
+
+// N8 of the second security review: DeliverForget took whatever the bus
+// brought - any number of topics and readers, from anybody who can write
+// there. A message is no larger than FanOutForget makes one, and with
+// BORGO_REALTIME_BUS_KEY set in every instance it is signed, and one that
+// is not, or was changed on the way, is refused
+func TestDeliverForgetBoundsAMessageAndReadsItsSignature(t *testing.T) {
+	keepOnly(t, "room:*")
+	a, _ := startRelay(t, nil)
+	b, _ := startRelay(t, nil)
+	withProcessRelay(t, a)
+	var bus []json.RawMessage
+	FanOutForget(func(cut json.RawMessage) error {
+		bus = append(bus, cut)
+		return nil
+	})
+	t.Cleanup(func() { FanOutForget(nil) })
+	pushN(t, b, "room:1", 1)
+	pushN(t, b, "room:2", 1)
+	gen := func(topic string) uint64 {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return b.keeper.kept[topic].gen
+	}
+	// larger than any message FanOutForget hands on
+	var many []string
+	for i := 0; i < 2000; i++ {
+		many = append(many, fmt.Sprint("room:", i))
+	}
+	huge, _ := json.Marshal(forgetMessage{V: forgetMessageVersion, From: "another", Topics: many})
+	if err := b.forgetDelivered(huge); err == nil || !strings.Contains(err.Error(), "bytes") {
+		t.Fatalf("a message of %d bytes: %v", len(huge), err)
+	}
+
+	// no key: as before
+	Forget("room:1")
+	if err := b.forgetDelivered(bus[0]); err != nil || gen("room:1") != 1 {
+		t.Fatalf("without a key: %v", err)
+	}
+	unsigned := bus[0]
+
+	t.Setenv("BORGO_REALTIME_BUS_KEY", strings.Repeat("k", 32))
+	Forget("room:2")
+	signed := bus[1]
+	if !strings.Contains(string(signed), `"mac":"`) {
+		t.Fatalf("with a key the bus was handed %s", signed)
+	}
+	// changed on the way, or written by somebody without the key
+	forged := json.RawMessage(strings.Replace(string(signed), "room:2", "room:1", 1))
+	for what, cut := range map[string]json.RawMessage{"a changed message": forged, "an unsigned message": unsigned} {
+		if err := b.forgetDelivered(cut); err == nil || !strings.Contains(err.Error(), "BORGO_REALTIME_BUS_KEY") {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	if gen("room:1") != 1 || gen("room:2") != 0 {
+		t.Fatal("a message that was refused cut a topic")
+	}
+	if err := b.forgetDelivered(signed); err != nil || gen("room:2") != 1 {
+		t.Fatalf("the signed message: %v", err)
+	}
+	// another key
+	t.Setenv("BORGO_REALTIME_BUS_KEY", strings.Repeat("j", 32))
+	if err := b.forgetDelivered(signed); err == nil {
+		t.Fatal("a message signed with another key was taken")
+	}
+	// and a key too short to be one refuses the boot
+	t.Setenv("BORGO_REALTIME_BUS_KEY", "short")
+	if err := CheckEnv(); err == nil || !strings.Contains(err.Error(), "[BORGO_E2105]") {
+		t.Fatalf("CheckEnv let a key of 5 bytes through: %v", err)
+	}
+}
