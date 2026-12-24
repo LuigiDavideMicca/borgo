@@ -68,7 +68,7 @@ function literal(node) {
 // `compact` = { base, runtime }: the build keeps ONE list of fallbacks for all modules. A fallback is then a number
 // (base + its index in this file), the module imports nothing but the two helpers of `compact.runtime`, and the
 // fallback sources are returned as `fallbacks` for the build to put in one lazily imported module.
-function transform(source, filename, runtimePath = "ssr-string/static-runtime", lazy = null, compact = null) {
+function transform(source, filename, runtimePath = "ssr-string/static-runtime", lazy = null, compact = null, opts = null) {
   const fbs = [];
   const CE = compact ? "" : "__ssrCE, ";
   const SN = compact && compact.globals ? "__bS" : "__ssrS", TN = compact && compact.globals ? "__bT" : "__ssrT";
@@ -249,7 +249,7 @@ function transform(source, filename, runtimePath = "ssr-string/static-runtime", 
       flush(st);
       st.ops.push(3, st.holes.length, idx, n);
       fb += `{h[${st.holes.length}]}`;
-      st.holes.push(c.el ? keep(c.el) : c.expr.type === "JSXFragment" || c.expr.type === "JSXElement" ? srcOf(c.expr) : srcOf(c.expr));
+      st.holes.push(c.el ? keep(c.el) : srcOf(c.expr, true));
       st.text = null;
       stats.slots++;
     }
@@ -310,58 +310,183 @@ function transform(source, filename, runtimePath = "ssr-string/static-runtime", 
     stats.templateRoots++;
     return `__ssrT(${CE}__t${id}, [${st.holes.join(", ")}], __f${id}${keySrc !== null ? ", " + keySrc : ""})`;
   }
-  // source of a node with the JSX inside it transformed
-  function srcOf(node) {
+  // ---- where an element may be compiled ------------------------------------------------------------------------
+  // A host element can be a string only where nothing but the renderer will ever look at it, and the transform has
+  // to SEE that, in this file, or leave the JSX as written. The one place it can see it: the element is (part of)
+  // what a component returns - through host elements, fragments, React's own wrappers, conditionals, `&&`/`||`/`??`,
+  // arrays, and the callback of an Array.prototype.map (checked when it runs, see __ssrM). What a component returns
+  // goes to the renderer and to nobody else. Everything else an element can do is a way to be read by code: be
+  // returned by a function that is not known to be a component, be assigned, held in a variable, an object or a
+  // closure, be passed as an argument or as a prop, be spread, or sit anywhere under a component's tag - Radix's Slot
+  // (`asChild`) clones its child with more props, a list filters its children by `type`. All of those stay JSX.
+  //
+  // A function is a component when this file shows it: a capitalised function declaration or `const Name = ` (also
+  // through memo/forwardRef), or the default export, AND its name is never used as a value here (called, passed,
+  // stored): only as a JSX tag, in an export, or handed to memo/forwardRef. What the file cannot show is another
+  // module calling an exported component as a plain function and reading what it returns; React's own rule that a
+  // component is rendered and not called is the one assumption left.
+  const isFn = (n) => n && (n.type === "ArrowFunctionExpression" || n.type === "FunctionExpression" || n.type === "FunctionDeclaration");
+  const cap = (name) => typeof name === "string" && /^[A-Z]/.test(name);
+  const reactNames = new Map(); // local name -> name exported by "react"
+  const reactNs = new Set(); // default / namespace imports of "react"
+  const valueUsed = new Set(); // identifiers used as a value somewhere in the file
+  const contexts = new Set(); // const X = createContext(...)
+  const components = new Set(); // function nodes
+  const wrapperOf = (call) => {
+    if (!call || call.type !== "CallExpression") return null;
+    const c = call.callee;
+    const name = c.type === "Identifier" ? reactNames.get(c.name) : c.type === "MemberExpression" && !c.computed && c.object.type === "Identifier" && reactNs.has(c.object.name) ? c.property.name : null;
+    return name === "memo" || name === "forwardRef" || name === "createContext" ? name : null;
+  };
+  // the function a declarator or a default export names, through memo(forwardRef(...))
+  const unwrapFn = (n) => {
+    while (n && n.type === "CallExpression" && (wrapperOf(n) === "memo" || wrapperOf(n) === "forwardRef") && n.arguments.length >= 1) n = n.arguments[0];
+    while (n && (n.type === "ParenthesizedExpression" || n.type === "TSAsExpression" || n.type === "TSSatisfiesExpression")) n = n.expression;
+    return isFn(n) && !n.generator ? n : null;
+  };
+  for (const st of ast.body) {
+    if (st.type !== "ImportDeclaration" || st.source.value !== "react") continue;
+    for (const sp of st.specifiers) {
+      if (sp.type === "ImportSpecifier") reactNames.set(sp.local.name, sp.imported.name ?? sp.imported.value);
+      else reactNs.add(sp.local.name);
+    }
+  }
+  // names are compared, not scopes: a name bound more than once in the file (a parameter that shadows an import,
+  // two functions of one name) is trusted for nothing
+  const bound = new Map();
+  const bind = (pt) => {
+    if (!pt) return;
+    if (pt.type === "Identifier") bound.set(pt.name, (bound.get(pt.name) ?? 0) + 1);
+    else if (pt.type === "ObjectPattern") for (const pr of pt.properties) bind(pr.type === "RestElement" ? pr.argument : pr.value);
+    else if (pt.type === "ArrayPattern") for (const e of pt.elements) bind(e);
+    else if (pt.type === "AssignmentPattern") bind(pt.left);
+    else if (pt.type === "RestElement") bind(pt.argument);
+    else if (pt.type === "TSParameterProperty") bind(pt.parameter);
+  };
+  const once = (name) => bound.get(name) === 1;
+  const candidates = []; // [name | null, fn]
+  (function scan(n, parent, key) {
+    if (!n || typeof n !== "object") return;
+    if (Array.isArray(n)) { for (const x of n) scan(x, parent, key); return; }
+    if (typeof n.type !== "string") return;
+    if (n.type === "Identifier") {
+      const declared = (parent.type === "FunctionDeclaration" && key === "id") || (parent.type === "VariableDeclarator" && key === "id") || parent.type === "ExportSpecifier" || (parent.type === "ExportDefaultDeclaration" && key === "declaration") || (parent.type === "CallExpression" && key === "arguments" && (wrapperOf(parent) === "memo" || wrapperOf(parent) === "forwardRef"));
+      if (!declared) valueUsed.add(n.name);
+      return;
+    }
+    if (isFn(n)) { if (n.type !== "ArrowFunctionExpression" && n.id) bind(n.id); for (const prm of n.params) bind(prm); }
+    else if (n.type === "VariableDeclarator") bind(n.id);
+    else if (n.type === "ClassDeclaration" || n.type === "ClassExpression") bind(n.id);
+    else if (n.type === "CatchClause") bind(n.param);
+    else if (n.type === "ImportSpecifier" || n.type === "ImportDefaultSpecifier" || n.type === "ImportNamespaceSpecifier") bind(n.local);
+    if (n.type === "FunctionDeclaration" && !n.generator && n.id && cap(n.id.name)) candidates.push([n.id.name, n]);
+    if (n.type === "VariableDeclarator" && n.id.type === "Identifier" && n.init) {
+      if (wrapperOf(n.init) === "createContext") contexts.add(n.id.name);
+      const fn = cap(n.id.name) ? unwrapFn(n.init) : null;
+      if (fn) candidates.push([n.id.name, fn]);
+    }
+    if (n.type === "ExportDefaultDeclaration") {
+      const fn = unwrapFn(n.declaration);
+      if (fn) candidates.push([fn.id ? fn.id.name : null, fn]);
+    }
+    for (const k in n) if (k !== "type" && k !== "start" && k !== "end") scan(n[k], n, k);
+  })(ast, { type: "" }, "");
+  for (const [name, fn] of candidates) if (name === null || (!valueUsed.has(name) && once(name))) components.add(fn);
+  // React's own wrappers render their children and read none: <Suspense>, <Fragment>, <StrictMode>, <Profiler>,
+  // imported from "react" in this file, and a context made here with createContext (<Ctx>, <Ctx.Provider>)
+  const TRANSPARENT = new Set(["Suspense", "Fragment", "StrictMode", "Profiler"]);
+  const transparent = (el) => {
+    const n = el.openingElement.name;
+    if (n.type === "JSXIdentifier") return once(n.name) && (TRANSPARENT.has(reactNames.get(n.name)) || contexts.has(n.name));
+    if (n.type === "JSXMemberExpression" && n.object.type === "JSXIdentifier") {
+      if (!once(n.object.name)) return false;
+      if (reactNs.has(n.object.name)) return TRANSPARENT.has(n.property.name);
+      return contexts.has(n.object.name) && n.property.name === "Provider";
+    }
+    return false;
+  };
+  const everyFunctionRenders = !!(opts && opts.everyFunctionRenders); // tests only: the corpus is written as `() => <jsx/>`
+  let underComponent = 0;
+
+  // source of a node with the JSX inside it transformed; `safe`: the node's value goes to the renderer and nowhere else
+  function srcOf(node, safe = false) {
     const edits = [];
-    visit(node, edits, false);
+    visit(node, edits, false, safe, false);
     return apply(node.start, node.end, edits);
   }
   // an element we leave as JSX: its attributes and children are still visited
   function keep(el) {
     const edits = [];
-    inside(el, edits);
+    insideElement(el, edits, true);
     return apply(el.start, el.end, edits);
   }
-  // Who can look at an element decides whether it may be compiled. A host element that is only rendered can be a
-  // string: nothing reads it. One that a COMPONENT is given - as a child or in a prop, directly or through a
-  // conditional, an array, a fragment or the result of a callback written there (a render prop) - can be read by
-  // that component: Radix's Slot (`asChild`) clones its child with more props, a list reads `child.type`. Such an
-  // element stays the element the page wrote (GIVEN). So does one a variable holds (HELD), which may be handed
-  // to a component later. Below an element that stays, its own host children are only rendered again: nothing
-  // merges props into a grandchild, so they are compiled.
-  const HELD = 1, GIVEN = 2;
-  function inside(node, edits, ctx = 0) {
-    const t = node.type;
-    let down = ctx;
-    if (t === "JSXElement") down = hostName(node) ? 0 : GIVEN;
-    // a function written in a variable is a component or a helper of its own: what it returns is not what the
-    // variable holds. One written where a component reads it is a render prop, and what it returns is given
-    else if (t === "ArrowFunctionExpression" || t === "FunctionExpression" || t === "FunctionDeclaration") down = ctx === GIVEN ? GIVEN : 0;
-    for (const k in node) {
-      if (k === "type" || k === "start" || k === "end") continue;
-      const v = node[k];
-      const jsxChild = (t === "JSXElement" || t === "JSXFragment") && k === "children";
-      const c = down === 0 && ((t === "VariableDeclarator" && k === "init") || (t === "AssignmentExpression" && k === "right") || (t === "PropertyDefinition" && k === "value")) ? HELD : down;
-      if (Array.isArray(v)) for (const n of v) visit(n, edits, jsxChild, c);
-      else visit(v, edits, t === "JSXAttribute" && k === "value", c);
+  function insideElement(el, edits, safe) {
+    const host = hostName(el);
+    const through = host !== null || transparent(el);
+    if (!through) underComponent++;
+    for (const a of el.openingElement.attributes) {
+      // what <Suspense> shows while it waits is rendered like its children
+      const rendered = safe && !host && through && a.type === "JSXAttribute" && a.name.name === "fallback" && a.value && a.value.type === "JSXExpressionContainer";
+      if (rendered) visit(a.value.expression, edits, false, true, false);
+      else visit(a, edits, false, false, false);
     }
+    for (const c of el.children) visit(c, edits, true, through && safe, false);
+    if (!through) underComponent--;
   }
-  function visit(node, edits, jsxChild, ctx = 0) {
-    if (!node || typeof node !== "object" || typeof node.type !== "string") return;
-    if (node.type === "JSXElement") {
-      const a0 = stats.staticElements + stats.templatedElements;
-      const r = ctx !== 0 && hostName(node) ? null : tryElement(node);
-      if (r !== null) {
-        const absorbed = stats.staticElements + stats.templatedElements - a0; // the host elements folded into it
-        stats.jsxElements += absorbed;
-        stats.hostElements += absorbed;
-        edits.push({ start: node.start, end: node.end, text: jsxChild ? `{${r}}` : r });
-        return;
+  function visitFn(fn, edits, renders) {
+    for (const prm of fn.params) visit(prm, edits, false, false, false);
+    if (fn.body && fn.body.type !== "BlockStatement") visit(fn.body, edits, false, renders, false);
+    else visit(fn.body, edits, false, false, renders);
+  }
+  // xs.map((x) => <li>...</li>) in a place that is rendered: the elements go from the callback into the array and
+  // from the array to the renderer, IF map is the array's own. That is known only when it runs, so both callbacks
+  // are written and __ssrM picks: the compiled one for a real array, the one as written for anything else
+  function arrayMap(node, edits) {
+    if (compact || node.optional || node.arguments.length !== 1) return false;
+    const c = node.callee, fn = node.arguments[0];
+    if (c.type !== "MemberExpression" || c.computed || c.optional || c.property.name !== "map") return false;
+    if (!(fn.type === "ArrowFunctionExpression" || fn.type === "FunctionExpression") || fn.async || fn.generator) return false;
+    const save = { ...stats }, hl = hoisted.length, u = uid, fl = fbs.length;
+    const e2 = [];
+    visitFn(fn, e2, true);
+    if (e2.length === 0) { Object.assign(stats, save); hoisted.length = hl; uid = u; fbs.length = fl; return false; }
+    edits.push({ start: node.start, end: node.end, text: `__ssrM(${srcOf(c.object)}, ${apply(fn.start, fn.end, e2)}, ${slice(fn)})` });
+    return true;
+  }
+  function visit(node, edits, jsxChild, safe, ret) {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) { for (const n of node) visit(n, edits, jsxChild, safe, ret); return; }
+    if (typeof node.type !== "string") return;
+    const t = node.type;
+    if (isFn(node)) return visitFn(node, edits, components.has(node) || (everyFunctionRenders && underComponent === 0));
+    if (t === "JSXElement") {
+      if (safe && hostName(node)) {
+        const a0 = stats.staticElements + stats.templatedElements;
+        const r = tryElement(node);
+        if (r !== null) {
+          const absorbed = stats.staticElements + stats.templatedElements - a0; // the host elements folded into it
+          stats.jsxElements += absorbed;
+          stats.hostElements += absorbed;
+          edits.push({ start: node.start, end: node.end, text: jsxChild ? `{${r}}` : r });
+          return;
+        }
       }
       stats.jsxElements++;
       if (hostName(node)) stats.hostElements++;
+      return insideElement(node, edits, safe);
     }
-    inside(node, edits, ctx);
+    if (t === "JSXFragment") { for (const c of node.children) visit(c, edits, true, safe, false); return; }
+    if (t === "JSXExpressionContainer" || t === "ParenthesizedExpression" || t === "TSAsExpression" || t === "TSSatisfiesExpression" || t === "TSNonNullExpression") return visit(node.expression, edits, false, safe, false);
+    if (t === "ConditionalExpression") { visit(node.test, edits, false, false, false); visit(node.consequent, edits, false, safe, false); visit(node.alternate, edits, false, safe, false); return; }
+    if (t === "LogicalExpression") { visit(node.left, edits, false, safe, false); visit(node.right, edits, false, safe, false); return; }
+    if (t === "SequenceExpression") { node.expressions.forEach((e, i) => visit(e, edits, false, safe && i === node.expressions.length - 1, false)); return; }
+    if (t === "ArrayExpression") { for (const e of node.elements) if (e) visit(e, edits, false, safe && e.type !== "SpreadElement", false); return; }
+    if (t === "ReturnStatement") return visit(node.argument, edits, false, ret, false);
+    if (t === "CallExpression" && safe && arrayMap(node, edits)) return;
+    for (const k in node) {
+      if (k === "type" || k === "start" || k === "end") continue;
+      visit(node[k], edits, false, false, ret);
+    }
   }
   function apply(start, end, edits) {
     edits.sort((a, b) => a.start - b.start);
@@ -369,7 +494,9 @@ function transform(source, filename, runtimePath = "ssr-string/static-runtime", 
     for (const e of edits) { s += source.slice(pos, e.start) + e.text; pos = e.end; }
     return s + source.slice(pos, end);
   }
-  const body = srcOf(ast);
+  const bodyEdits = [];
+  visit(ast, bodyEdits, false, false, false);
+  const body = apply(ast.start, ast.end, bodyEdits);
   // the denominators come from a walk of their own, not from the decisions above
   stats.jsxElements = 0;
   stats.hostElements = 0;
@@ -387,10 +514,10 @@ function transform(source, filename, runtimePath = "ssr-string/static-runtime", 
     return { code: head + hoisted.join("\n") + "\n" + body, changed: true, stats, fallbacks: fbs };
   }
   if (lazy !== null) {
-    const head = `import { createElement as __ssrCE } from "react";\nimport { __ssrS, __ssrT, __ssrF } from ${JSON.stringify(runtimePath)};\nconst __ssrFB = __ssrF(() => import(${JSON.stringify(lazy)}), __ssrCE);\n`;
+    const head = `import { createElement as __ssrCE } from "react";\nimport { __ssrS, __ssrT, __ssrM, __ssrF } from ${JSON.stringify(runtimePath)};\nconst __ssrFB = __ssrF(() => import(${JSON.stringify(lazy)}), __ssrCE);\n`;
     return { code: head + hoisted.join("\n") + "\n" + body, changed: true, stats, fallbackCode: "/** @jsxRuntime classic */\n/** @jsx __ce */\nexport const __ssrFallback = (__ce) => [\n" + fbs.join(",\n") + "\n];\n" };
   }
-  const head = `import { createElement as __ssrCE } from "react";\nimport { __ssrS, __ssrT } from ${JSON.stringify(runtimePath)};\n`;
+  const head = `import { createElement as __ssrCE } from "react";\nimport { __ssrS, __ssrT, __ssrM } from ${JSON.stringify(runtimePath)};\n`;
   return { code: head + hoisted.join("\n") + "\n" + body, changed: true, stats };
 }
 

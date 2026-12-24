@@ -6,6 +6,10 @@ StaticHtml.$$ssr = 1;
 export function Template(props) { return typeof props.f === "number" ? one(props.f)(props.h) : props.f(props.h); }
 Template.$$ssr = 2;
 export const __ssrS = (ce, html, f, key) => ce(StaticHtml, key === undefined ? { html, f } : { key, html, f });
+// xs.map(cb) where the result is rendered: the compiled callback only when `map` is the array's own, so that the
+// elements it returns go into a plain array and from there to the renderer; anything else gets the callback as written
+const arrayMap = Array.prototype.map;
+export const __ssrM = (xs, compiled, plain) => xs.map(Array.isArray(xs) && xs.map === arrayMap ? compiled : plain);
 export const __ssrT = (ce, t, h, f, key) => ce(Template, key === undefined ? { t, h, f } : { key, t, h, f });
 // ---- lazy fallbacks: the original JSX of a module lives in a sibling chunk that is imported only when a page is
 // handed back to Fizz. `loadFallbacks()` is awaited by the engine wrapper before it calls Fizz; a fallback reached

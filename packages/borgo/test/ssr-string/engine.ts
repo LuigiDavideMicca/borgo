@@ -14,7 +14,11 @@ export const renderToHtml: (element: unknown, options?: any) => any = engine.ren
 export const Unsupported: new (...a: any[]) => Error & { reason: string } = engine.Unsupported;
 export const escapeHtml: (s: string) => string = engine.escapeHtml;
 export const setNativeEscape: (on: boolean) => void = engine.useNativeEscape;
-export const transform: (source: string, filename: string, runtime?: string, lazy?: string | null) => any = createTransform(React, engine);
+export const transform: (source: string, filename: string, runtime?: string, lazy?: string | null, compact?: null, opts?: { everyFunctionRenders?: boolean } | null) => any = createTransform(React, engine);
+// The corpus is written as `C("name", () => <jsx />)`: arrows handed to a function, which the transform rightly
+// refuses to take for components. To hold the BYTES of what it compiles to react-dom/server's on those cases, the
+// corpus is also transformed with every function taken for one - a mode of the tests, not of borgo
+export const transformAll = (source: string, filename: string, runtime?: string, lazy: string | null = null) => transform(source, filename, runtime, lazy, null, { everyFunctionRenders: true });
 export const RUNTIME = fileURLToPath(new URL("../../src/ssr-string/static-runtime.js", import.meta.url)).replace(/\\/g, "/");
 // where a test writes the modules it generates: inside the package, so that "react" resolves from them
 export const GEN = fileURLToPath(new URL("./.gen/", import.meta.url));

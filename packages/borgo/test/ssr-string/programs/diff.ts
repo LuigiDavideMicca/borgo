@@ -6,11 +6,13 @@ import * as ReactDOM from "react-dom";
 import { renderToReadableStream } from "react-dom/server";
 import { createStringSsr } from "../../../src/ssr-string/index";
 import { cases, resetCache, type Case } from "../corpus";
-import { collect, GEN, renderToHtml, report, RUNTIME, transform, Unsupported } from "../engine";
+import { collect, GEN, renderToHtml, report, RUNTIME, transform, transformAll, Unsupported } from "../engine";
 (globalThis as any).__DELAY_SCALE = 0.05;
 type Mod = { cases: Case[]; resetCache: () => void };
 let transformed: Mod;
 let lazy: Mod;
+let strict: Mod;
+let share: unknown;
 const fizz = async (el: unknown, opts: any) => new Response(await renderToReadableStream(el as never, opts)).text();
 const ours = async (el: unknown, opts: any) => collect(renderToHtml(el, opts));
 const shellOf = (html: string) => html.split('<div hidden id="S:')[0];
@@ -24,10 +26,16 @@ const firstDiff = (a: string, b: string) => {
   mkdirSync(GEN, { recursive: true });
   const from = fileURLToPath(new URL("../corpus.tsx", import.meta.url));
   const source = readFileSync(from, "utf8");
-  const t = transform(source, from, RUNTIME);
+  const t = transformAll(source, from, RUNTIME);
   if (t.error || !t.changed) throw new Error("the corpus was not transformed: " + t.error);
   writeFileSync(GEN + "corpus.transformed.tsx", t.code);
-  const l = transform(source, from, RUNTIME, "./corpus.lazy.fallback.jsx");
+  // and as borgo transforms it: only what a known component returns
+  const st = transform(source, from, RUNTIME);
+  if (st.error) throw new Error("the corpus was not transformed: " + st.error);
+  writeFileSync(GEN + "corpus.strict.tsx", st.code);
+  strict = await import(GEN + "corpus.strict.tsx");
+  share = { all: t.stats, strict: st.stats };
+  const l = transformAll(source, from, RUNTIME, "./corpus.lazy.fallback.jsx");
   writeFileSync(GEN + "corpus.lazy.tsx", l.code);
   writeFileSync(GEN + "corpus.lazy.fallback.jsx", l.fallbackCode);
   transformed = await import(GEN + "corpus.transformed.tsx");
@@ -99,10 +107,20 @@ const out: any = { cases: cases.length, expectedFallbacks: cases.filter((c) => c
       } catch (e: any) {
         wrong.push(`${label} (transformed): threw ${String(e?.message ?? e)}`);
       }
+      if (c.expect !== "fallback" && !fErr) {
+        try {
+          strict.resetCache();
+          const t = await ours(strict.cases.find((x) => x.name === c.name)!.el(), mk([]));
+          if (t.html !== f && !(c.async && o && shellOf(t.html) === shellOf(o.html))) wrong.push(`${label} (transformed as borgo does): ${firstDiff(f, t.html)}`);
+        } catch (e: any) {
+          wrong.push(`${label} (transformed as borgo does): threw ${String(e?.message ?? e)}`);
+        }
+      }
     }
   }
   out.wrong = wrong;
   out.tally = tally;
+  out.share = share;
   // each route the wrapper handed back is denied after its first refusal
   out.denied = Object.keys((await ssr.state()).denied).length;
 }

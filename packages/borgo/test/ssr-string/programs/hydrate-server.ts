@@ -9,11 +9,11 @@ import * as ReactDOM from "react-dom";
 import { renderToReadableStream } from "react-dom/server";
 import { createStringSsr } from "../../../src/ssr-string/index";
 import { cases, resetCache, type Case } from "../corpus";
-import { GEN, RUNTIME, transform } from "../engine";
+import { GEN, RUNTIME, transformAll } from "../engine";
 
 mkdirSync(GEN, { recursive: true });
 const from = fileURLToPath(new URL("../corpus.tsx", import.meta.url));
-const t = transform(readFileSync(from, "utf8"), from, RUNTIME);
+const t = transformAll(readFileSync(from, "utf8"), from, RUNTIME);
 if (t.error || !t.changed) throw new Error("the corpus was not transformed: " + t.error);
 writeFileSync(GEN + "corpus.hydrate.tsx", t.code);
 const transformed: { cases: Case[]; resetCache: () => void } = await import(GEN + "corpus.hydrate.tsx");
