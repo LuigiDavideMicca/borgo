@@ -702,7 +702,7 @@ export function sessionFrom(req: Request, render: boolean): import("./router").S
 export const SHARED_RENDER_HEADER = "X-Borgo-Shared";
 // (2.0) a document asked for by something that keeps it and is no cache of the
 // front - borgo export: rendered for the one who asks, as any document, and
-// marked like a shared render when it completed as a failure
+// marked when a slot of it failed to load
 export const STRICT_RENDER_HEADER = "X-Borgo-Strict";
 // on every response in render mode: the go front reloads the page policy
 // table when the stamp changes, i.e. when this process was restarted

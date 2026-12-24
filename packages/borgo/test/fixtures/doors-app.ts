@@ -174,6 +174,16 @@ export default function Page({ secret }: { secret: string }) {
   return <h1>{secret}</h1>;
 }
 `;
+    // a page that asks to be exported: what borgo export does with it is the door
+    files[`${dir}/frozen.tsx`] = `import { ran } from "../../lib/doors";
+export const prerender = true;
+export async function loader() {
+  return { secret: ran("${area}.frozen") };
+}
+export default function Frozen({ secret }: { secret: string }) {
+  return <h1>{secret}</h1>;
+}
+`;
     files[`${dir}/@side/default.tsx`] = `import { ran } from "../../../lib/doors";
 export async function loader() {
   return { secret: ran("${area}.slot") };

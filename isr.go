@@ -55,7 +55,7 @@ const (
 	sharedTooLargeHeader = "X-Borgo-Shared-Too-Large"
 	sharedRenderHeader   = "X-Borgo-Shared"
 	// what borgo export asks its own render service with (2.0): a document
-	// drained and marked when it completed as a failure. Never a client's
+	// drained, and marked when a slot of it failed to load. Never a client's
 	strictRenderHeader = "X-Borgo-Strict"
 	bootHeader         = "X-Borgo-Boot"
 	unmeasuredHeader   = "X-Borgo-Unmeasured"

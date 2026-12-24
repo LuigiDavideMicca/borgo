@@ -70,7 +70,7 @@ export const GO_GUARD_UNREAD =
   "api/middleware.go's Matcher is not a list of string literals - borgo export cannot tell which pages it guards";
 
 // what the render service said of a document it completed as a failure - a
-// suspense boundary that threw, a slot whose loader failed - or null
+// slot whose loader failed - or null
 export function erroredRender(headers: Headers): string | null {
   const said = headers.get(RENDER_ERRORED_HEADER);
   return said ? `rendered with a failure (${said}): a page is not exported as it failed` : null;

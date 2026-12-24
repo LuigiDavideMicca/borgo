@@ -1056,16 +1056,19 @@ export async function serve({
   }
 
   // a document for somebody who keeps it: drained, and marked when it
-  // completed as a failure - a suspense boundary that threw, a slot that
-  // could not be loaded
+  // completed as a failure. For the front's shared copy that is a suspense
+  // boundary that threw, or a slot that could not be loaded. For borgo
+  // export it is the slot alone: a boundary that throws on the server is how
+  // a component is drawn in the browser only, and such a page was always
+  // exported with its fallback
   async function keptRender(req: Request, route: Route, params: RouteParamValues, status: number, shared: boolean): Promise<Response> {
-    const failed = { errored: false };
+    const failed = shared ? { errored: false } : undefined;
     const res = await renderPage(req, route, params, status, undefined, [], shared, failed);
     // the bytes as they are: an export's request may have asked for them compressed
     const body = await res.arrayBuffer();
     const headers = new Headers(res.headers);
     const slot = slotFailureOf(req);
-    if (failed.errored) headers.set(RENDER_ERRORED_HEADER, "a suspense boundary threw during the shared render");
+    if (failed?.errored) headers.set(RENDER_ERRORED_HEADER, "a suspense boundary threw during the shared render");
     else if (slot) headers.set(RENDER_ERRORED_HEADER, slot);
     return new Response(body, { status: res.status, headers });
   }

@@ -280,33 +280,41 @@ describe.skipIf(!able)("no door of the render service opens for a visitor who ma
 
   // --- borgo export ------------------------------------------------------------------
 
+  // The app with its Go half, as e2e/authz-doors.e2e.ts serves it: an export
+  // builds the api when a loader is there to call it, and borgogen reads
+  // api/middleware.go's matcher. Each subtree has a page that asks to be
+  // exported (prerender = true)
   test("borgo export writes no file of a closed page", async () => {
     proc?.kill();
     await proc?.exited;
     proc = null;
+    const repo = join(import.meta.dir, "../../..");
+    cpSync(join(repo, "e2e/fixtures/authz-doors/api"), join(dir, "api"), { recursive: true });
+    for (const file of ["go.mod", "main.go"]) cpSync(join(repo, "e2e/fixtures/authz-doors", file), join(dir, file));
+    cpSync(join(repo, "go.sum"), join(dir, "go.sum"));
+    const env = { ...process.env, BORGO_RELOAD: "1", BORGO_HOST: "127.0.0.1", DOORS_LOG: log };
+    const tidy = Bun.spawnSync(["go", "mod", "tidy"], { cwd: dir, env, stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+    expect([tidy.exitCode, tidy.stderr.toString()]).toEqual([0, expect.any(String)]);
     writeFileSync(log, "");
-    const run = Bun.spawnSync([process.execPath, CLI, "export"], {
-      cwd: dir,
-      env: { ...process.env, BORGO_RELOAD: "1", BORGO_HOST: "127.0.0.1", DOORS_LOG: log },
-      stdout: "pipe",
-      stderr: "pipe",
-      timeout: 120_000,
-    });
+    const run = Bun.spawnSync([process.execPath, CLI, "export"], { cwd: dir, env, stdout: "pipe", stderr: "pipe", timeout: 240_000 });
     const said = run.stdout.toString() + run.stderr.toString();
-    // a guard, and a matcher of middleware.ts, keep a page out and say so
-    for (const area of ["g", "t", "m"] as const) {
+    // a guard, a matcher of middleware.ts and one of api/middleware.go keep
+    // a page out before anything is rendered, and say so
+    for (const area of ["g", "t", "m", "w"] as const) {
       expect([area, lines().filter(behind(area))]).toEqual([area, []]);
-      expect(said).toMatch(new RegExp(`/${area}\\s[^\\n]*skipped`));
+      expect(said).toMatch(new RegExp(`/${area}/frozen\\s[^\\n]*skipped`));
     }
-    // a layout's loader that redirects is no page to write: the export fails, and publishes nothing
-    for (const out of ["dist/site", ".borgo/export-stage"]) {
-      if (!existsSync(join(dir, out))) continue;
-      for (const file of new Bun.Glob("**/*").scanSync({ cwd: join(dir, out), onlyFiles: true })) {
-        expect([file, readFileSync(join(dir, out, file)).includes(SECRET)]).toEqual([file, false]);
-      }
+    // a layout's loader that redirects is asked, and its answer is no page:
+    // the export fails on it, by name, and publishes nothing
+    expect(said).toMatch(/\/l\/frozen\s+responded 30\d/);
+    expect(run.exitCode).toBe(1);
+    expect(existsSync(join(dir, "dist/site"))).toBe(false);
+    for (const file of new Bun.Glob("**/*.html").scanSync({ cwd: dir, onlyFiles: true, dot: true })) {
+      if (file.replaceAll("\\", "/").startsWith("node_modules/")) continue;
+      expect([file, readFileSync(join(dir, file), "utf8").includes(SECRET)]).toEqual([file, false]);
     }
     expect(said).not.toContain(SECRET);
-  }, 180_000);
+  }, 420_000);
 });
 
 // --- under pages/[lang] ----------------------------------------------------------------
