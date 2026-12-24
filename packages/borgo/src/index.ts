@@ -103,6 +103,7 @@ export interface PageRoutes {}
 // useTheme() and setTheme()
 export interface AppTheme {}
 export { href } from "./href";
+export { OnlyIfDrawn } from "./only-if-drawn";
 export type { HrefArgs, HrefOptions, HrefParams, PageRoute } from "./href";
 
 // content.ts's collections, name -> the data of an entry: filled in by the app

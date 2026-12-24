@@ -94,7 +94,7 @@ function Slot({ k }) {
       m.t = 0;
     }
     // shown later, or again, or by a render that is not a hydration
-    if (m.h || !hydrating || !m.n[0].isConnected) { m.h = 1; return; }
+    if (m.h || !hydrating || !m.n[0]?.isConnected) { m.h = 1; return; }
     m.h = 1;
     const out = [];
     for (let i = 0, deep = 0; i < m.n.length; i++) {

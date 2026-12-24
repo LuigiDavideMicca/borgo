@@ -58,6 +58,8 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E4143: { where: "build", meaning: "The animations of one build are more pixels, over all their frames, than a build makes." },
   BORGO_E4150: { where: "build", meaning: "A \"use client\" module of a server page cannot be made a boundary." },
   BORGO_E4151: { where: "render", meaning: "A server component passed a client component a prop that cannot cross to the browser." },
+  BORGO_E4152: { where: "render", meaning: "<OnlyIfDrawn> is drawn by a server component, where it guards nothing." },
+  BORGO_E4153: { where: "dev", meaning: "A client component did not draw the server children it was given, and they were sent hidden." },
   // 42xx: borgo's page renderer stepping aside for react-dom/server: a line of the log, never a failed page
   BORGO_E4201: { where: "boot", meaning: "The page renderer is off for this process: every page renders with react-dom/server." },
   BORGO_E4202: { where: "render", meaning: "A page was handed back to react-dom/server: it uses something the page renderer does not take." },

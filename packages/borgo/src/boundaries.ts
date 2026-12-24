@@ -12,6 +12,7 @@
 //
 // Nothing here runs without the switch: build.ts and server.ts ask for it behind islandScopeBuild.
 import { BorgoError } from "./errors";
+import { OnlyIfDrawn } from "./only-if-drawn";
 
 // ---------------------------------------------------------------- one module
 
@@ -389,8 +390,9 @@ export type Crossed = {
 // and plain objects of those. A React element crosses as a slot: server-rendered HTML the client component places.
 // Nothing else does, and what does not is refused by name - a function, a symbol, a bigint, a number JSON cannot
 // write, an instance of a class (a Date, a Map, a promise), undefined in a list, an object that holds itself.
-// `slot(node)` registers a server child and answers [its number, the element that stands for it on the server].
-export function crossProps(props: unknown, slot: (node: unknown) => [number, unknown], component = "Component"): Crossed {
+// `slot(node, guarded)` registers a server child and answers [its number, the element that stands for it on the
+// server]. guarded: the child was wrapped in <OnlyIfDrawn>, and is what that held: sent only where it is drawn.
+export function crossProps(props: unknown, slot: (node: unknown, guarded?: boolean) => [number, unknown], component = "Component"): Crossed {
   const slots: (string | number)[][] = [];
   const open = new Set<object>();
   const refuse = (what: string, path: string): never => {
@@ -425,7 +427,7 @@ export function crossProps(props: unknown, slot: (node: unknown) => [number, unk
     }
     const o = v as Record<string, unknown>;
     if (o.$$typeof === ELEMENT) {
-      const [k, element] = slot(v);
+      const [k, element] = o.type === OnlyIfDrawn ? slot((o.props as { children?: unknown } | null)?.children, true) : slot(v);
       slots.push([k, ...keys]);
       // in a list its place is kept (0); under a key nothing is written
       out.w = 0;
@@ -486,6 +488,58 @@ export function boundaryToken(): string {
   let token = "";
   for (const byte of crypto.getRandomValues(new Uint8Array(8))) token += (byte % 36).toString(36);
   return token;
+}
+
+export class BoundaryGuardError extends BorgoError {
+  constructor() {
+    super("BORGO_E4152", "<OnlyIfDrawn> guards the children a server component passes to a client component, and stands directly in the prop: <Gate><OnlyIfDrawn>...</OnlyIfDrawn></Gate>. Here it is drawn by a server component, where it would guard nothing and what it holds would be sent [BORGO_E4152]");
+    this.name = "BoundaryGuardError";
+  }
+}
+
+// what borgo dev says, once per component and page, when a client component left server children undrawn
+export const undrawnNotice = (component: string, file: string) =>
+  `borgo: <${component}> in pages/${file} did not draw the server children it was given. They were rendered and sent all the same, hidden in a <template>, for when it shows them: if a visitor must not receive them, decide on the server what to pass, or wrap them in <OnlyIfDrawn> [BORGO_E4153]`;
+
+const componentName = (type: unknown): string => {
+  const named = type as { displayName?: unknown; name?: unknown } | null;
+  return typeof named?.displayName === "string" && named.displayName ? named.displayName : typeof named?.name === "string" && named.name ? named.name : "Component";
+};
+
+// What the renderer is handed with a server page that has boundaries (engine.js, layers): the token of this
+// document, and what to do with a component it meets in the server layer. `records` is emptied and becomes
+// [token, record of boundary 1, ...]. `table`: the page's client components (referenceTable)
+export function boundaryLayers(
+  table: WeakMap<object, BoundaryRef>,
+  records: (string | BoundaryRecord | 0)[],
+  on: { undrawn?: (component: string) => void } = {},
+) {
+  const token = boundaryToken();
+  records.length = 0;
+  records.push(token);
+  return {
+    token,
+    // a client component of the page's table: recorded with what crosses, and rendered with what the browser
+    // will read back. Anything else is a server component (null)
+    bound(type: unknown, props: unknown, slot: (node: unknown, guarded?: boolean) => [number, unknown]): { n: number; props: Record<string, unknown> } | null {
+      // (one that stood directly in a prop of a client component never comes here: crossProps took it)
+      if (type === OnlyIfDrawn) throw new BoundaryGuardError();
+      if (type === null || (typeof type !== "function" && typeof type !== "object")) return null;
+      const ref = table.get(type);
+      if (ref === undefined) return null;
+      const crossed = crossProps(props, slot, componentName(type));
+      return { n: records.push(boundaryRecord(ref, crossed)) - 1, props: crossed.local };
+    },
+    // a Suspense that failed took these boundaries' markup with it: their props are not written either. The
+    // place is kept, so that the ones after them keep their numbers
+    unbound(numbers: readonly number[]): void {
+      for (const n of numbers) records[n] = 0;
+    },
+    // a client component did not draw server children it was given: they were sent all the same, in a template
+    undrawn(type: unknown): void {
+      on.undrawn?.(componentName(type));
+    },
+  };
 }
 
 // One boundary of a document, as the page's script carries it: [reference, props?, slots?], shortest first

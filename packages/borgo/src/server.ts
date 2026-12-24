@@ -56,7 +56,7 @@ import { NOT_FOUND_SHARED_PATH, RENDER_ERRORED_HEADER, isrPolicyTable, notFoundP
 import { THEME_PATH, holdSettings, lookFromCookie, themeFromCookie, themeRules, themeScript, type ThemeSettings } from "./theme";
 import { pageRenderer } from "./ssr-string/index";
 import { rendererSwitches } from "./ssr-string/switches";
-import { boundaryRecord, boundaryToken, crossProps, onceLoaded, referenceTable, type BoundaryRecord, type BoundaryRef } from "./boundaries";
+import { boundaryLayers, onceLoaded, referenceTable, undrawnNotice, type BoundaryRecord, type BoundaryRef } from "./boundaries";
 import { readBoundaryIndex } from "./boundaries-build";
 import { answerThemePost } from "./theme-server";
 import { overlayHtml } from "./overlay";
@@ -646,6 +646,17 @@ export async function serve({
       }
     }
   }
+  // A client component that did not draw server children it was given: they were sent all the same. Counted for
+  // BORGO_SSR_STATS, and under borgo dev said once per component and page - the developer who wrote a gate as a
+  // client component reads it at the first request
+  const saidUndrawn = new Set<string>();
+  const undrawnOn = (file: string) => (component: string) => {
+    (renderPageStream as { note?: (key: string, what: string) => void }).note?.(file, "undrawn");
+    const key = `${file}\n${component}`;
+    if (!dev || saidUndrawn.has(key) || saidUndrawn.size >= 2048) return;
+    saidUndrawn.add(key);
+    console.error(undrawnNotice(component, file));
+  };
   registerIslands(islands, islandLayers ? scopedIslandElement(React, () => (renderPageStream as unknown as { scoping: () => boolean }).scoping()) : React.createElement);
   registerCsrf({
     createElement: React.createElement,
@@ -874,27 +885,7 @@ export async function serve({
               // the first pages of a process are react-dom/server's while the renderer loads; a page with
               // boundaries waits for it instead, once: rendered by react-dom/server it would answer no click
               await (renderPageStream as unknown as { state: () => Promise<unknown> }).state();
-              const table = await bounded.table();
-              const token = boundaryToken();
-              records.length = 0;
-              records.push(token);
-              layers = {
-                ...layers,
-                token,
-                // a Suspense that failed took these boundaries' markup with it: their props are not written
-                // either. The place is kept, so that the ones after them keep their numbers
-                unbound: (numbers: number[]) => {
-                  for (const n of numbers) records[n] = 0;
-                },
-                bound: (type: unknown, props: unknown, slot: (node: unknown) => [number, unknown]) => {
-                  if (type === null || (typeof type !== "function" && typeof type !== "object")) return null;
-                  const ref = table.get(type);
-                  if (ref === undefined) return null;
-                  const named = type as { displayName?: unknown; name?: unknown };
-                  const crossed = crossProps(props, slot, typeof named.displayName === "string" ? named.displayName : typeof named.name === "string" && named.name ? named.name : "Component");
-                  return { n: records.push(boundaryRecord(ref, crossed)) - 1, props: crossed.local };
-                },
-              };
+              layers = { ...layers, ...boundaryLayers(await bounded.table(), records, { undrawn: undrawnOn(route.file) }) };
             }
             init = { ...init, noClient: true, ...(layers ? { layers } : {}) } as typeof init;
           }

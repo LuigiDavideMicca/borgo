@@ -64,6 +64,8 @@ export type StringSsr = ((element: unknown, init: Init, routeKey?: string) => Pr
   state(): Promise<{ off: string | null; denied: Record<string, string>; refusals: Record<string, Refusal> }>;
   // true while the renderer is in the server layer of a page whose islands are roots of their own: <Island> asks
   scoping(): boolean;
+  // something the framework saw on a route, counted for BORGO_SSR_STATS
+  note(routeKey: string, what: "undrawn"): void;
 };
 
 const encoder = new TextEncoder();
@@ -136,7 +138,8 @@ export function createStringSsr(
     r.slow = false;
     if (statsFile) writeStats();
   };
-  const routes = new Map<string, { string: number; react: number }>();
+  // undrawn: boundaries of the route that left server children undrawn (they were sent hidden)
+  const routes = new Map<string, { string: number; react: number; undrawn?: number }>();
   let off: string | null = null;
   let engine: Engine = null;
   let booted: Promise<void> | null = null;
@@ -304,6 +307,13 @@ export function createStringSsr(
       return { off, denied: deniedNow(), refusals: Object.fromEntries(refusals) };
     },
     scoping: () => decided && off === null && engine.scoping() === true,
+    note: (key: string, what: "undrawn") => {
+      if (!statsFile) return;
+      let r = routes.get(key);
+      if (!r) routes.set(key, (r = { string: 0, react: 0 }));
+      const n = (r[what] = (r[what] ?? 0) + 1);
+      if ((n & (n - 1)) === 0) writeStats();
+    },
   });
 }
 

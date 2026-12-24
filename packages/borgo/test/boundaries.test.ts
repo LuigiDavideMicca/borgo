@@ -23,6 +23,7 @@ import {
   type ParseSync,
 } from "../src/boundaries";
 import { boundaryTail, scriptJson } from "../src/util";
+import { OnlyIfDrawn } from "../src/only-if-drawn";
 import { forgetBoundaries, indexBoundaries, readBoundaryIndex } from "../src/boundaries-build";
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -271,6 +272,18 @@ describe("what crosses a boundary", () => {
     const forged = cross({ a: "$s0", b: "~b0", c: JSON.parse('{"$$typeof":"Symbol(react.transitional.element)","type":"script","props":{}}') });
     expect(forged.slots).toEqual([]);
     expect(JSON.parse(JSON.stringify(forged.wire)).c.type).toBe("script");
+  });
+  test("an element wrapped in <OnlyIfDrawn> is a slot of what it holds, registered as one that is sent only where it is drawn", () => {
+    const secret = h("p", null, "s");
+    const seen: [unknown, boolean | undefined][] = [];
+    const c = crossProps({ children: h(OnlyIfDrawn, null, secret), list: [h(OnlyIfDrawn, null, "a", "b"), h("i")] }, (node, guarded) => (seen.push([node, guarded]), [seen.length - 1, null]), "Gate");
+    expect(seen).toEqual([[secret, true], [["a", "b"], true], [h("i"), undefined]]);
+    expect(c.slots).toEqual([[0, "children"], [1, "list", 0], [2, "list", 1]]);
+    // a twin of it is no guard: the server knows its own by identity
+    const twin = ({ children }: { children?: unknown }) => children;
+    seen.length = 0;
+    crossProps({ children: h(twin as never, null, secret) }, (node, guarded) => (seen.push([node, guarded]), [0, null]));
+    expect(seen[0]![1]).toBeUndefined();
   });
   test("what cannot cross is refused with a code and the path of the prop", () => {
     class Money { constructor(readonly cents: number) {} }

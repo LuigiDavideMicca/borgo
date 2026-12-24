@@ -6,7 +6,8 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import * as React from "react";
 import * as ReactDOM from "react-dom";
-import { boundaryRecord, boundaryToken, crossProps, referenceTable, type BoundaryRecord } from "../src/boundaries";
+import { boundaryLayers, referenceTable, type BoundaryRecord } from "../src/boundaries";
+import { OnlyIfDrawn } from "../src/only-if-drawn";
 import { scriptJson } from "../src/util";
 // @ts-ignore javascript
 import { createEngine } from "../src/ssr-string/engine.js";
@@ -63,26 +64,27 @@ function Later({ children }: { children?: React.ReactNode }) {
   return h("div", { className: "later" }, h("button", { className: "open", onClick: () => setOpen(!open) }, "open"), open ? children : null);
 }
 const Tabs = Object.assign(function Tabs({ children }: { children?: React.ReactNode }) { return h("nav", null, children); }, { Tab: function Tab({ name }: { name: string }) { const [on, set] = React.useState(false); return h("a", { className: on ? "on" : "off", onClick: () => set(true) }, name); } });
+// what a paywall or a role gate is when it is written as a client component
+function Gate({ allowed, children }: { allowed: boolean; children?: React.ReactNode }) {
+  const [open, setOpen] = React.useState(allowed);
+  return h("div", { className: "gate" }, h("button", { className: "unlock", onClick: () => setOpen(true) }, "unlock"), open ? children : h("p", { className: "teaser" }, "sign in"));
+}
 // suspends once, at its root, before it draws its children
 let waited: Promise<string> | null = null;
 function Slow({ children }: { children?: React.ReactNode }) {
   const said = waited ? React.use(waited) : "now";
   return h("div", { className: "slow" }, h("u", null, said), children);
 }
-const table = [Disclosure, Like, Card, Provider, Themed, Later, Tabs, Slow, Differs];
+const table = [Disclosure, Like, Card, Provider, Themed, Later, Tabs, Slow, Differs, Gate];
 const refs = referenceTable(table);
 
 // ---- the server: a page of server components with those boundaries in it
-async function serveLate(page: () => unknown, go: () => void): Promise<{ html: string; records: (string | BoundaryRecord)[] }> {
-  const token = boundaryToken();
-  const records: (string | BoundaryRecord)[] = [token];
-  const bound = (type: unknown, props: unknown, slot: (node: unknown) => [number, unknown]) => {
-    const ref = typeof type === "function" ? refs.get(type) : undefined;
-    if (ref === undefined) return null;
-    const crossed = crossProps(props, slot, (type as { name?: string }).name);
-    return { n: records.push(boundaryRecord(ref, crossed)) - 1, props: crossed.local };
-  };
-  const r = engine.renderToHtml(page(), { onError(e: unknown) { throw e; }, layers: { plain: true, bound, token } });
+// the components the server said did not draw the server children they were given
+const undrawn: string[] = [];
+const layersFor = (records: (string | BoundaryRecord | 0)[]) => ({ plain: true, ...boundaryLayers(refs, records, { undrawn: (component) => void undrawn.push(component) }) });
+async function serveLate(page: () => unknown, go: () => void): Promise<{ html: string; records: (string | BoundaryRecord | 0)[] }> {
+  const records: (string | BoundaryRecord | 0)[] = [];
+  const r = engine.renderToHtml(page(), { onError(e: unknown) { throw e; }, layers: layersFor(records) });
   if (typeof r === "string") throw new Error("nothing was pending");
   go();
   const { shell, rest } = await r;
@@ -90,17 +92,10 @@ async function serveLate(page: () => unknown, go: () => void): Promise<{ html: s
   for await (const chunk of rest) html += chunk;
   return { html, records };
 }
-function serve(page: () => unknown): { html: string; records: (string | BoundaryRecord)[] } {
-  const token = boundaryToken();
-  const records: (string | BoundaryRecord)[] = [token];
-  const bound = (type: unknown, props: unknown, slot: (node: unknown) => [number, unknown]) => {
-    if (type === null || (typeof type !== "function" && typeof type !== "object")) return null;
-    const ref = refs.get(type);
-    if (ref === undefined) return null;
-    const crossed = crossProps(props, slot, (type as { name?: string }).name);
-    return { n: records.push(boundaryRecord(ref, crossed)) - 1, props: crossed.local };
-  };
-  const html = engine.renderToHtml(page(), { onError(e: unknown) { throw e; }, noClient: true, layers: { plain: true, bound, token } });
+function serve(page: () => unknown): { html: string; records: (string | BoundaryRecord | 0)[] } {
+  const records: (string | BoundaryRecord | 0)[] = [];
+  undrawn.length = 0;
+  const html = engine.renderToHtml(page(), { onError(e: unknown) { throw e; }, noClient: true, layers: layersFor(records) });
   if (typeof html !== "string") throw new Error("the page streamed");
   return { html, records };
 }
@@ -376,14 +371,7 @@ function Throws(): never {
 }
 test("the props of a boundary inside a Suspense that failed are not in the document: its record is blank, and the ones after it keep their numbers", async () => {
   const errs: unknown[] = [];
-  const records: (string | BoundaryRecord | 0)[] = ["tok00000"];
-  const bound = (type: unknown, props: unknown, slot: (node: unknown) => [number, unknown]) => {
-    const ref = typeof type === "function" ? refs.get(type) : undefined;
-    if (ref === undefined) return null;
-    const crossed = crossProps(props, slot, (type as { name?: string }).name);
-    return { n: records.push(boundaryRecord(ref, crossed)) - 1, props: crossed.local };
-  };
-  const unbound = (ns: number[]) => { for (const n of ns) records[n] = 0; };
+  const records: (string | BoundaryRecord | 0)[] = [];
   const Page = () =>
     h("main", null,
       h(Like, { start: 1 }),
@@ -392,14 +380,14 @@ test("the props of a boundary inside a Suspense that failed are not in the docum
         h(React.Suspense, { fallback: null }, h(Card, { title: "inner-secret" })),
         h(Throws)),
       h(Like, { start: 3 }));
-  const html = engine.renderToHtml(h(Page), { onError(e: unknown) { errs.push(e); }, noClient: true, layers: { plain: true, bound, unbound, token: "tok00000" } });
+  const html = engine.renderToHtml(h(Page), { onError(e: unknown) { errs.push(e); }, noClient: true, layers: layersFor(records) });
   expect(errs.length).toBe(1);
   expect(html).toContain("unavailable");
   const script = scriptJson(records);
   expect(script).not.toContain("IT60X0542811101000000123456");
   expect(script).not.toContain("inner-secret");
   expect(script).not.toContain("41");
-  expect(records).toEqual(["tok00000", [1, { start: 1 }], 0, 0, 0, [1, { start: 3 }]]);
+  expect(records).toEqual([records[0]!, [1, { start: 1 }], 0, 0, 0, [1, { start: 3 }]]);
   // and the browser hydrates what is there under the numbers the markers carry
   errors.length = 0;
   document.body.innerHTML = html as string;
@@ -497,4 +485,58 @@ test("a nested boundary that cannot be mounted costs that boundary, not the root
   cardClicks = 0;
   await click(document.querySelector("h2"));
   expect(cardClicks).toBe(1);
+});
+
+// ---- server children a client component does not draw (the review's first finding)
+let secretsRan = 0;
+const AdminSecrets = () => (secretsRan++, h("pre", { className: "secret" }, "API_KEY=sk_live_123"));
+
+test("server children a client component does not draw are rendered and sent, in a template, and the server says which component did so", async () => {
+  secretsRan = 0;
+  const Page = () => h("main", null, h(Gate, { allowed: false }, h(AdminSecrets)), h(Gate, { allowed: true }, h("p", null, "open")), h(Later, null, h("s", null, "x")));
+  const { html } = await load(Page);
+  expect(secretsRan).toBe(1);
+  expect(html).toContain("<template><pre class=\"secret\">API_KEY=sk_live_123</pre></template>");
+  // once per boundary that left children undrawn, by the component's name
+  expect(undrawn).toEqual(["Gate", "Later"]);
+  await click(document.querySelector(".unlock"));
+  expect(document.querySelector(".gate .secret")!.textContent).toBe("API_KEY=sk_live_123");
+});
+
+test("children wrapped in <OnlyIfDrawn> are not rendered and not sent unless the client component draws them on the server", async () => {
+  secretsRan = 0;
+  const Page = (allowed: boolean) => () => h("main", null, h(Gate, { allowed }, h(OnlyIfDrawn, null, h(AdminSecrets), h("em", null, "more"))), h(Like, { start: 1 }));
+  const { html, records } = await load(Page(false));
+  expect(secretsRan).toBe(0);
+  expect(html).not.toContain("sk_live");
+  expect(html).not.toContain("<template");
+  expect(scriptJson(records)).not.toContain("sk_live");
+  expect(undrawn).toEqual([]);
+  expect(errors).toEqual([]);
+  // the browser has nothing to show in their place, and nothing breaks
+  await click(document.querySelector(".unlock"));
+  expect(document.querySelector(".gate .teaser")).toBeNull();
+  expect(document.querySelector(".gate .secret")).toBeNull();
+  const like = document.querySelector("[data-like]")!;
+  await click(like);
+  expect(like.textContent).toBe("likes 2");
+  expect(errors).toEqual([]);
+  // drawn on the server: where the component put them, hydrated as any server children
+  const drawn = await load(Page(true));
+  expect(secretsRan).toBe(1);
+  expect(drawn.html).toMatch(/<!--~s\d+\.\w+--><pre class="secret">API_KEY=sk_live_123<\/pre><em>more<\/em><!--~\/-->/);
+  expect(errors).toEqual([]);
+  expect(sameNodes(drawn.before)).toBe(true);
+});
+
+test("<OnlyIfDrawn> anywhere but directly in a prop of a client component is an error, not children sent in silence", () => {
+  for (const page of [
+    () => h("main", null, h(Gate, { allowed: false }, h("div", null, h(OnlyIfDrawn, null, h(AdminSecrets))))),
+    () => h("main", null, h(OnlyIfDrawn, null, h(AdminSecrets))),
+  ]) {
+    let thrown: unknown;
+    try { serve(page); } catch (e) { thrown = e; }
+    expect((thrown as { code?: string }).code).toBe("BORGO_E4152");
+    expect(thrown).not.toBeInstanceOf(engine.Unsupported);
+  }
 });

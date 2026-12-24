@@ -661,7 +661,7 @@ function renderNode(node) {
     else if (mark === 3) renderSlot(node.props.s);
     else if (mark === 4) renderRegion(node.props.c);
     else if (mark === 5) renderClient(node.props);
-    else renderUndrawn(node.props.s);
+    else renderUndrawn(node.props.s, node.props.c);
     return;
   }
   const pFmt = fmt, pCtx = ctxTop, pId = treeId, pOv = treeOverflow, pOut = out, pLen = seg.chunks.length, pLast = lastText;
@@ -1238,8 +1238,9 @@ function renderSlot(sl) {
 // <!--~/-->, and after it each server child the component did not draw, <!--~l<k>--><template>. No props in a
 // comment. useId counts from the boundary as hydrateRoot will, under identifierPrefix "<n>": "_<n>R_<tree>_".
 let boundSlots = null;
-const boundSlot = (node) => {
-  const sl = { k: req.n++, node, r: false, t: req.tk };
+const boundSlot = (node, guarded) => {
+  // g: sent only where the component draws it (the framework's <OnlyIfDrawn>)
+  const sl = { k: req.n++, node, r: false, t: req.tk, g: guarded === true };
   (boundSlots ??= []).push(sl);
   return [sl.k, React.createElement(SlotOut, { s: sl })];
 };
@@ -1262,16 +1263,25 @@ function renderBound(type, r, slots) {
     const child = newSeg(false, true);
     seg.chunks.push(out, child);
     out = "";
-    req.late.push({ node: React.createElement(Undrawn, { s: slots }), seg: child, boundary: curBoundary, fmt, ctx: ctxTop, treeId, treeOverflow, ts: null, req, layer, idScope });
+    req.late.push({ node: React.createElement(Undrawn, { s: slots, c: type }), seg: child, boundary: curBoundary, fmt, ctx: ctxTop, treeId, treeOverflow, ts: null, req, layer, idScope });
     if (curBoundary !== null) curBoundary.pending++;
     else req.pendingRoot++;
     req.pendingAll++;
-  } else renderUndrawn(slots);
+  } else renderUndrawn(slots, type);
 }
-// the server children a client component was given and did not draw: after it, each in a template
-function renderUndrawn(slots) {
-  for (const sl of slots)
-    if (!sl.r) { sl.r = true; out += "<!--~l" + sl.k + sl.t + "--><template>"; lastText = false; renderNode(sl.node); out += "</template>"; lastText = false; }
+// The server children a client component was given and did not draw: after it, each in a template - the browser
+// may show them later, so they are rendered and SENT. The framework is told (layers.undrawn), once per boundary.
+// Except the ones it was asked to send only where they are drawn: those are not rendered at all
+function renderUndrawn(slots, type) {
+  let sent = false;
+  for (const sl of slots) {
+    if (sl.r) continue;
+    sl.r = true;
+    if (sl.g) continue;
+    sent = true;
+    out += "<!--~l" + sl.k + sl.t + "--><template>"; lastText = false; renderNode(sl.node); out += "</template>"; lastText = false;
+  }
+  if (sent && req.undrawn !== null) req.undrawn(type);
 }
 const EMPTY_PROPS = {};
 function renderComponent(node, type, props) {
@@ -1317,7 +1327,7 @@ function renderComponent(node, type, props) {
       return;
     }
     if (mark === 6) {
-      renderUndrawn(props.s);
+      renderUndrawn(props.s, props.c);
       return;
     }
     if (type.prototype && type.prototype.isReactComponent) renderClass(node, type, props);
@@ -2223,6 +2233,8 @@ function createRequest(options) {
     bound: (options && options.layers && options.layers.bound) || null,
     // layers.unbound(numbers): the boundaries of those numbers were inside a Suspense that failed; their markup is gone
     unbound: (options && options.layers && options.layers.unbound) || null,
+    // layers.undrawn(type): a boundary of that component left server children undrawn, and they were sent hidden
+    undrawn: (options && options.layers && options.layers.undrawn) || null,
     // layers.token: what this document's markers carry after their number, so that a comment the app's own HTML
     // holds is not one of them
     tk: options && options.layers && typeof options.layers.token === "string" && options.layers.token ? "." + options.layers.token : "",
