@@ -26,6 +26,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"log"
+	"math/bits"
 	"os"
 	"slices"
 	"strconv"
@@ -265,8 +266,10 @@ type topicHistory struct {
 	bytes int
 	// the last event, or the last socket leaving
 	last int64
-	// among the histories nobody holds, and among those with events
+	// among the histories nobody holds, and among those of its size that
+	// hold events
 	idle, active *list.Element
+	class        int
 }
 
 func (t *topicHistory) at(i int) *keptEvent { return &t.ring[(t.head+i)%len(t.ring)] }
@@ -295,9 +298,10 @@ type keeper struct {
 	kept map[string]*topicHistory
 	// nobody holds them, the longest quiet first: what a full table drops
 	idle *list.List
-	// they hold events, the longest without a new one first: what a full
-	// memory empties
-	active    *list.List
+	// they hold events, by size - a list for each power of two of bytes, the
+	// longest without a new event first: what a full memory empties, from the
+	// largest down
+	bySize    [keepSizeClasses]list.List
 	bytes     int64
 	mostBytes int64
 	mostTopic int64
@@ -322,7 +326,49 @@ type revocation struct {
 func newKeeper() keeper {
 	bytes, _ := keepBoundFromEnv("BORGO_REALTIME_KEEP_BYTES", defaultKeepBytes)
 	topics, _ := keepBoundFromEnv("BORGO_REALTIME_KEEP_TOPICS", defaultKeepTopics)
-	return keeper{idle: list.New(), active: list.New(), mostBytes: bytes, mostTopic: topics, mostRevoked: defaultMostRevoked}
+	return keeper{idle: list.New(), mostBytes: bytes, mostTopic: topics, mostRevoked: defaultMostRevoked}
+}
+
+// a history of 2 MiB is of the largest size there is
+const keepSizeClasses = 24
+
+// sizeClass is the list a history of so many bytes is in: 0 for none
+func sizeClass(bytes int) int { return min(bits.Len(uint(bytes)), keepSizeClasses-1) }
+
+// sized puts a history in the list of its size after its bytes changed, at
+// the end of it when an event was written. Called with mu held
+func (h *wsRelay) sized(t *topicHistory, wrote bool) {
+	k := &h.keeper
+	class := sizeClass(t.bytes)
+	if t.n == 0 {
+		class = 0
+	}
+	if t.active != nil && class != t.class {
+		k.bySize[t.class].Remove(t.active)
+		t.active = nil
+	}
+	switch {
+	case class == 0:
+	case t.active == nil:
+		t.active, t.class = k.bySize[class].PushBack(t), class
+	case wrote:
+		k.bySize[class].MoveToBack(t.active)
+	}
+}
+
+// largest is the history a full memory empties: of the largest size held,
+// the one longest without an event. One that holds much is what filling the
+// memory takes, and a quiet room of a few events is not: emptying the
+// quietest let an account that keeps a few dozen fat topics fresh push every
+// quiet room out, for good (L1 of the security review). Called with mu held
+func (h *wsRelay) largest() *topicHistory {
+	k := &h.keeper
+	for class := keepSizeClasses - 1; class > 0; class-- {
+		if front := k.bySize[class].Front(); front != nil {
+			return front.Value.(*topicHistory)
+		}
+	}
+	return nil
 }
 
 // an epoch is 12 random bytes, written in 16 characters
@@ -389,10 +435,7 @@ func (h *wsRelay) emptyHistory(t *topicHistory) {
 	keepStats.bytes.Add(-int64(t.bytes))
 	clear(t.ring)
 	t.head, t.n, t.bytes = 0, 0, 0
-	if t.active != nil {
-		k.active.Remove(t.active)
-		t.active = nil
-	}
+	h.sized(t, false)
 }
 
 // dropOldest lets go of the oldest event a topic holds
@@ -405,10 +448,7 @@ func (h *wsRelay) dropOldest(t *topicHistory) {
 	t.bytes -= size
 	h.keeper.bytes -= int64(size)
 	keepStats.bytes.Add(-int64(size))
-	if t.n == 0 && t.active != nil {
-		h.keeper.active.Remove(t.active)
-		t.active = nil
-	}
+	h.sized(t, false)
 }
 
 // expire lets go of the events older than the rule keeps them
@@ -476,18 +516,17 @@ func (h *wsRelay) keep(topic string, message *wsEventWriter) {
 	t.bytes += size
 	k.bytes += int64(size)
 	keepStats.bytes.Add(int64(size))
-	if t.active == nil {
-		t.active = k.active.PushBack(t)
-	} else {
-		k.active.MoveToBack(t.active)
-	}
-	// past what the process keeps, the topics longest without an event are
-	// emptied first; this one is the last of them
-	for k.mostBytes > 0 && k.bytes > k.mostBytes && k.active.Len() > 0 {
-		oldest := k.active.Front().Value.(*topicHistory)
-		keepStats.evictedBytes.Add(int64(oldest.bytes))
+	h.sized(t, true)
+	// past what the process keeps, the largest histories are emptied first -
+	// this one among them, when it is
+	for k.mostBytes > 0 && k.bytes > k.mostBytes {
+		most := h.largest()
+		if most == nil {
+			break
+		}
+		keepStats.evictedBytes.Add(int64(most.bytes))
 		keepStats.broken.Add(1)
-		h.emptyHistory(oldest)
+		h.emptyHistory(most)
 	}
 }
 

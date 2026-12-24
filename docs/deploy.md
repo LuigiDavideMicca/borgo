@@ -934,7 +934,7 @@ These are borgo's own variables. Your application's variables get the same disci
 | `BORGO_MAX_CONNECTIONS_PER_CLIENT` | `1000` | event streams and websockets one client address holds; the next is answered `429`. `0` is no limit. 200 before 1.5.0 |
 | `BORGO_WS_HANDSHAKES_PER_CLIENT` | `1200` | websocket handshakes one client address opens in a minute; the next is answered `429` with `Retry-After`. `0` is no limit |
 | `BORGO_WS_HANDSHAKES_PER_SESSION` | `120` | websocket handshakes one session opens in a minute, from any address; past it `429`. `0` is no limit |
-| `BORGO_REALTIME_KEEP_BYTES` | `67108864` | bytes of events the topics kept by `borgo.Keep` hold together; past it the longest quiet are emptied. `0` is no bound |
+| `BORGO_REALTIME_KEEP_BYTES` | `67108864` | bytes of events the topics kept by `borgo.Keep` hold together; past it the largest are emptied first. `0` is no bound |
 | `BORGO_REALTIME_KEEP_TOPICS` | `10000` | topics nobody holds that the process keeps a history for; past it the longest quiet is dropped. `0` is no bound |
 | `BORGO_RENDER_PROCESSES` | `1` | how many [render services](#more-than-one-core-for-the-pages) `borgo start` runs, 1 to 64 |
 | `BORGO_RENDER_DOWN_EXIT` | never | a duration, `90s`: the front exits when the render service has not answered for that long, for the restart policy to start both again |

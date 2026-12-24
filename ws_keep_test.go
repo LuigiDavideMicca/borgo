@@ -1884,3 +1884,61 @@ func TestANameNobodyWroteToHasNoHistoryUntilItsFirstEvent(t *testing.T) {
 		t.Fatal("a claimed position made a history")
 	}
 }
+
+// L1 of the security review: past the bytes of the process the topic longest
+// without an event was emptied, whole. An account that can write to a few
+// dozen topics fills each to its bound and keeps them fresh; from then on
+// every overflow emptied a quiet room, never one of its own. The largest
+// goes first
+func TestPastTheBytesOfTheProcessTheLargestHistoryIsEmptiedFirst(t *testing.T) {
+	keepWith(t, "room:*", KeepOptions{Events: 100, For: time.Minute, Bytes: 16 << 10})
+	relay, _ := startRelay(t, nil)
+	relay.keeper.mostBytes = 64 << 10
+	for i := 0; i < 4; i++ {
+		pushN(t, relay, fmt.Sprintf("room:quiet%d", i), 3)
+	}
+	evicted := keepStats.evictedBytes.Load()
+	big := strings.Repeat("x", 3000)
+	for round := 0; round < 3; round++ {
+		for i := 0; i < 8; i++ {
+			for j := 0; j < 5; j++ {
+				if err := relay.publishEvent(fmt.Sprintf("room:fat%d", i), "message", big); err != nil {
+					t.Fatal(err)
+				}
+				if _, bytes, sum := keptTotals(relay); bytes > 64<<10 || bytes != sum {
+					t.Fatalf("the process keeps %d bytes (%d in the histories)", bytes, sum)
+				}
+			}
+		}
+	}
+	if keepStats.evictedBytes.Load() == evicted {
+		t.Fatal("nothing was let go of: the test filled too little")
+	}
+	for i := 0; i < 4; i++ {
+		if _, n, _, _ := historyOfTopic(relay, fmt.Sprintf("room:quiet%d", i)); n != 3 {
+			t.Fatalf("a quiet room of three small events was emptied to make room for topics of %d bytes", 16<<10)
+		}
+	}
+	// every history that holds events is in the list its size puts it in
+	relay.mu.Lock()
+	defer relay.mu.Unlock()
+	listed := 0
+	for class := range relay.keeper.bySize {
+		for e := relay.keeper.bySize[class].Front(); e != nil; e = e.Next() {
+			h := e.Value.(*topicHistory)
+			if h.n == 0 || sizeClass(h.bytes) != class {
+				t.Fatalf("%s, of %d bytes and %d events, is listed among sizes %d", h.topic, h.bytes, h.n, class)
+			}
+			listed++
+		}
+	}
+	holding := 0
+	for _, h := range relay.keeper.kept {
+		if h.n > 0 {
+			holding++
+		}
+	}
+	if listed != holding {
+		t.Fatalf("%d histories listed by size, %d hold events", listed, holding)
+	}
+}
