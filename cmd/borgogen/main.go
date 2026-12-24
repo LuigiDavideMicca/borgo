@@ -13,8 +13,10 @@
 //     typing the browser's subscribe callback per topic.
 //   - api/borgo.gen.go - mounting for handlers annotated with a
 //     "//borgo:route METHOD /path" directive, so init() boilerplate is
-//     optional. Manual borgo.Handle registration keeps working alongside. A
-//     third word, "cross-site", mounts it with borgo.HandleCrossSite.
+//     optional. Manual borgo.Handle registration keeps working alongside.
+//     After the path come the route's attributes: "cross-site" mounts it
+//     with borgo.HandleCrossSite, and "limit=5/1m" inside borgo.Limit
+//     (directive.go).
 package main
 
 import (
@@ -74,7 +76,9 @@ type route struct {
 	// crossSite: registered with borgo.HandleCrossSite, which takes a post
 	// from any site and lends it no session
 	crossSite bool
-	pos       token.Position
+	// limit: the limit= of its directive, nil for a route that declares none
+	limit *routeLimit
+	pos   token.Position
 }
 
 type genError struct{ msg string }
@@ -198,7 +202,13 @@ func run(root string) (err error) {
 		hpkg, hdecls, body := handlerBody(pkg, decls, r, loader)
 		gen.multipart = false
 		flow := statusesOf(hpkg, hdecls, body, loader)
-		resp, req := gen.bridgeTypes(hpkg, hdecls, body, loader, flow)
+		said := &notes{root: root}
+		ownHandler := r.handler != nil && r.handler.Pkg() != nil && r.handler.Pkg().Path() == borgoPath
+		if body == nil && r.signup == nil && r.auth == nil && borgoAnswer(r.handler) == nil && !ownHandler {
+			// collectRoutes and handlerBody said why, where the generator ran
+			said.say(said.where(r.pos) + ": the handler of this route is not a function this generator reads - a function, a closure or a conversion of one, declared in this module - so its request and response types stay unknown")
+		}
+		resp, req := gen.bridgeTypes(hpkg, hdecls, body, loader, flow, said)
 		if r.signup != nil {
 			// decoded by Bind inside Signup: addressable, inbound
 			refuseJSONFile(r.signup, r.pos, "borgo.Signup")
@@ -230,7 +240,13 @@ func run(root string) (err error) {
 			// the client builds a FormData for this route instead of JSON
 			entry += "; multipart: true"
 		}
-		routeNotes := flow.frameworkRefusals(hpkg, loader, r.authed, gen.multipart, false)
+		for _, note := range flow.frameworkRefusals(hpkg, loader, r.authed, gen.multipart, r.limit) {
+			said.say(note)
+		}
+		for _, note := range said.list {
+			// said where the generator runs, and kept in api-routes.json
+			fmt.Fprintf(os.Stderr, "borgogen: note: %s: %s\n", r.pattern, note)
+		}
 		errs, errsTS := gen.refusalTypes(flow)
 		if errsTS != "" {
 			// what the route refuses with, by status: ApiError.is narrows on it
@@ -271,7 +287,7 @@ func run(root string) (err error) {
 			File: file, Line: line,
 			Response: resp, Request: req, Multipart: gen.multipart,
 			Query: query, Status: status, Session: session, Auth: auth, CrossSite: r.crossSite,
-			Errors: errs, Notes: routeNotes,
+			Errors: errs, Notes: said.list, Limit: r.limit.record(),
 		})
 	}
 
@@ -458,9 +474,9 @@ func collectDirectives(pkg *packages.Package, decls map[*types.Func]*ast.FuncDec
 			if m == nil {
 				continue
 			}
-			pattern, crossSite := strings.CutSuffix(strings.TrimSpace(m[1]), " cross-site")
-			pattern = strings.TrimSpace(pattern)
 			pos := pkg.Fset.Position(comment.Pos())
+			pattern, attrs := splitDirective(m[1])
+			crossSite, limit := routeAttributes(pkg, pos, pattern, attrs)
 			if !patternRe.MatchString(pattern) {
 				fail("%s: //borgo:route %q: want \"METHOD /path\" with METHOD one of GET POST PUT PATCH DELETE HEAD OPTIONS", pos, pattern)
 			}
@@ -482,7 +498,7 @@ func collectDirectives(pkg *packages.Package, decls map[*types.Func]*ast.FuncDec
 				fail("%s: pattern %q already registered by %s", pos, pattern, prev)
 			}
 			taken[pattern] = fn.Name() + " (//borgo:route)"
-			out = append(out, route{pattern: pattern, handler: fn, crossSite: crossSite, pos: pos})
+			out = append(out, route{pattern: pattern, handler: fn, crossSite: crossSite, limit: limit, pos: pos})
 		}
 	}
 	return out
@@ -1050,7 +1066,7 @@ func writeMounting(root, pkgName string, directives []route, scope *types.Scope,
 		if r.crossSite {
 			handle = "HandleCrossSite"
 		}
-		fmt.Fprintf(&out, "\t%s.%s(%q, %s)\n", qualifier, handle, r.pattern, r.handler.Name())
+		fmt.Fprintf(&out, "\t%s.%s(%q, %s)\n", qualifier, handle, r.pattern, r.limit.wrap(qualifier, r.handler.Name()))
 	}
 	if mw.present {
 		matcher := "nil"
@@ -2162,7 +2178,7 @@ func takesHTTP(fn *types.Func) bool {
 // handler. Helper calls are followed: freely within the same package, and
 // into other packages of the same module when the helper is a package-level
 // function taking a writer or request, capped at maxCrossPkgDepth hops.
-func (g *tsGen) bridgeTypes(pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl, decl *ast.FuncDecl, loader *helperLoader, flow *statusWalker) (response, request string) {
+func (g *tsGen) bridgeTypes(pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl, decl *ast.FuncDecl, loader *helperLoader, flow *statusWalker, said *notes) (response, request string) {
 	var resp, refused, req union
 	// a body whose status is known to be an error only by the constant a
 	// helper was handed, or by a WriteHeader before it, is a refusal, which
@@ -2204,14 +2220,22 @@ func (g *tsGen) bridgeTypes(pkg *packages.Package, decls map[*types.Func]*ast.Fu
 						req.add(g.tsType(inst.TypeArgs.At(0), inbound()))
 					} else if len(call.Args) != 3 || !isErrorStatus(pkg.TypesInfo, call.Args[1]) {
 						// JSON hands the value to encoding/json through an any,
-						// so what reaches the wire is the unaddressable shape
-						answer(call).add(g.tsType(inst.TypeArgs.At(0), site{}))
+						// so what reaches the wire is the unaddressable shape.
+						// borgo.JSON(w, 200, any(v)) is v's, not any's
+						t, dynamic := jsonType(pkg.TypesInfo, call)
+						if dynamic {
+							said.add(pkg.Fset, call.Pos(), "borgo.JSON is handed a value whose static type is an interface: what it writes is decided at run time, so this answer is typed unknown")
+						}
+						answer(call).add(g.tsType(t, site{}))
 					}
 				}
 			case "WriteJSON":
 				if len(call.Args) == 3 && !isErrorStatus(pkg.TypesInfo, call.Args[1]) {
-					if tv := pkg.TypesInfo.Types[call.Args[2]]; tv.Type != nil {
-						answer(call).add(g.tsType(types.Default(tv.Type), site{}))
+					if t, dynamic := staticBehind(pkg.TypesInfo, call.Args[2]); t != nil {
+						if dynamic {
+							said.add(pkg.Fset, call.Pos(), "borgo.WriteJSON is handed a value whose static type is an interface: what it writes is decided at run time, so this answer is typed unknown")
+						}
+						answer(call).add(g.tsType(t, site{}))
 					}
 				}
 			case "":
@@ -2219,7 +2243,19 @@ func (g *tsGen) bridgeTypes(pkg *packages.Package, decls map[*types.Func]*ast.Fu
 					answer(call).add(g.tsType(t, site{}))
 					return true
 				}
+				if t := flow.encoded[call]; t != nil {
+					// enc := json.NewEncoder(w); enc.Encode(v)
+					if isDynamic(t) {
+						said.add(pkg.Fset, call.Pos(), "an encoder on the response writer is handed a value whose static type is an interface: what it writes is decided at run time, so this answer is typed unknown")
+					}
+					answer(call).add(g.tsType(t, site{}))
+					return true
+				}
 				fn := calledFunc(pkg.TypesInfo, call)
+				if why := unfollowed(pkg, loader, d.Body, call, fn); why != "" {
+					said.add(pkg.Fset, call.Pos(), why)
+					return true
+				}
 				if fn == nil {
 					return true
 				}
@@ -2227,11 +2263,11 @@ func (g *tsGen) bridgeTypes(pkg *packages.Package, decls map[*types.Func]*ast.Fu
 					walk(pkg, decls, decls[fn], depth)
 					return true
 				}
-				if fn.Pkg() == nil || !loader.sameModule(fn.Pkg().Path()) || !takesHTTP(fn) {
+				if fn.Pkg() == nil || !loader.sameModule(fn.Pkg().Path()) {
 					return true
 				}
-				if sig, ok := fn.Type().(*types.Signature); !ok || sig.Recv() != nil {
-					// methods cannot be matched by name across loads
+				if !takesHTTP(fn) && !handsHTTP(pkg.TypesInfo, call) {
+					// db.Find, a log helper: nothing to answer with
 					return true
 				}
 				if depth >= maxCrossPkgDepth {
@@ -2241,11 +2277,13 @@ func (g *tsGen) bridgeTypes(pkg *packages.Package, decls map[*types.Func]*ast.Fu
 						capped[fn] = true
 						warn("%s: %s.%s is more than %d package hops from the handler, so it was not followed; a borgo.JSON or borgo.Bind inside it is missing from this route's types",
 							pkg.Fset.Position(call.Pos()), fn.Pkg().Name(), fn.Name(), maxCrossPkgDepth)
+						said.add(pkg.Fset, call.Pos(), fn.Pkg().Name()+"."+fn.Name()+" is more than "+itoa(maxCrossPkgDepth)+" package hops from the handler, so it was not followed: a borgo.JSON or borgo.Bind inside it is missing from this route's types")
 					}
 					return true
 				}
 				if hp := loader.load(fn.Pkg().Path(), pkg.Fset.Position(call.Pos()).String()+": "); hp != nil {
-					walk(hp.pkg, hp.decls, hp.byName[fn.Name()], depth+1)
+					// a function by its name, a method by its receiver's and its own
+					walk(hp.pkg, hp.decls, hp.declOf(fn), depth+1)
 				}
 			}
 			return true

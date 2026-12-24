@@ -565,6 +565,21 @@ export function openapi(file: RouteFile, types: string, options: OpenApiOptions 
   return doc;
 }
 
+/**
+ * What borgogen could not follow, route by route: the `notes` of
+ * `.borgo/api-routes.json`, for `borgo check` to list. Empty when the file is
+ * not there, or is one this borgo does not read.
+ */
+export function bridgeNotes(root = process.cwd()): { pattern: string; note: string }[] {
+  try {
+    const file = JSON.parse(readFileSync(join(root, ".borgo", "api-routes.json"), "utf8")) as RouteFile;
+    if (file.version !== 1 || !Array.isArray(file.routes)) return [];
+    return file.routes.flatMap((r) => (r.notes ?? []).map((note) => ({ pattern: r.pattern, note })));
+  } catch {
+    return [];
+  }
+}
+
 const USAGE = `usage: borgo openapi [--out <file>] [--title <text>] [--version <text>] [--server <url>]...
 
   Writes the OpenAPI 3.1 document of the app's api, from .borgo/api-routes.json

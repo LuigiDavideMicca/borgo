@@ -84,11 +84,8 @@ func argType(info *types.Info, call *ast.CallExpr, i int) types.Type {
 	if i >= len(call.Args) {
 		return nil
 	}
-	tv := info.Types[call.Args[i]]
-	if tv.Type == nil {
-		return nil
-	}
-	return types.Default(tv.Type)
+	t, _ := staticBehind(info, call.Args[i])
+	return t
 }
 
 const (
@@ -99,12 +96,16 @@ const (
 // frameworkRefusals adds what borgo's own code answers for this route: the
 // statuses of BindError, Authed's 401, a limit's 429. A note comes back for
 // what could not be said
-func (sw *statusWalker) frameworkRefusals(pkg *packages.Package, loader *helperLoader, authed, multipart, limited bool) (notes []string) {
+func (sw *statusWalker) frameworkRefusals(pkg *packages.Package, loader *helperLoader, authed, multipart bool, limit *routeLimit) (notes []string) {
 	if authed {
 		sw.refused(401).shape(errorShape)
 	}
-	if limited {
+	if limit != nil {
 		sw.refused(429).shape(errorShape)
+		if limit.store != "" {
+			// a store that fails refuses the request
+			sw.refused(503).shape(errorShape)
+		}
 	}
 	if !sw.bindErrors {
 		return nil

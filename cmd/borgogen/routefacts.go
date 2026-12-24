@@ -81,6 +81,8 @@ type routeRecord struct {
 	// as the errors member of its entry in api-types.d.ts; left out of a
 	// route no refusal of which the code shows (refusals.go)
 	Errors map[string]string `json:"errors,omitempty"`
+	// the limit= of its //borgo:route; left out of a route that declares none
+	Limit *limitRecord `json:"limit,omitempty"`
 	// what the analysis could not follow in this route, one sentence each;
 	// left out of a route read whole
 	Notes []string `json:"notes,omitempty"`
@@ -293,7 +295,8 @@ func (fw *factWalker) walk(pkg *packages.Package, decls map[*types.Func]*ast.Fun
 func (fw *factWalker) call(pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl, call *ast.CallExpr, b bindings, isQuery func(ast.Expr) bool, depth int) {
 	info := pkg.TypesInfo
 	if name, _ := borgoFunc(info, call); name != "" {
-		if name == "GetSession" {
+		switch name {
+		case "GetSession":
 			fw.f.readsSession = true
 		}
 		return
@@ -338,7 +341,7 @@ func (fw *factWalker) call(pkg *packages.Package, decls map[*types.Func]*ast.Fun
 		}
 		return
 	}
-	next, ok := followed(fw.loader, pkg, decls, fn, depth)
+	next, ok := followed(fw.loader, pkg, decls, fn, depth, call)
 	if !ok {
 		return
 	}
@@ -394,22 +397,21 @@ type followedFunc struct {
 // followed finds the body of a function of the app's, as far as bridgeTypes
 // follows it: the same package freely, another of the module when it is a
 // package-level function taking the writer or the request
-func followed(loader *helperLoader, pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl, fn *types.Func, depth int) (followedFunc, bool) {
+func followed(loader *helperLoader, pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl, fn *types.Func, depth int, call *ast.CallExpr) (followedFunc, bool) {
 	out := followedFunc{pkg: pkg, decls: decls, depth: depth}
 	switch {
 	case fn.Pkg() == pkg.Types:
 		out.decl = decls[fn]
-	case fn.Pkg() == nil || !loader.sameModule(fn.Pkg().Path()) || !takesHTTP(fn) || depth >= maxCrossPkgDepth:
+	case fn.Pkg() == nil || !loader.sameModule(fn.Pkg().Path()) || depth >= maxCrossPkgDepth:
+		return out, false
+	case !takesHTTP(fn) && !handsHTTP(pkg.TypesInfo, call):
 		return out, false
 	default:
-		if sig, ok := fn.Type().(*types.Signature); !ok || sig.Recv() != nil {
-			return out, false
-		}
 		hp := loader.load(fn.Pkg().Path(), "")
 		if hp == nil {
 			return out, false
 		}
-		out = followedFunc{pkg: hp.pkg, decls: hp.decls, decl: hp.byName[fn.Name()], depth: depth + 1}
+		out = followedFunc{pkg: hp.pkg, decls: hp.decls, decl: hp.declOf(fn), depth: depth + 1}
 	}
 	return out, out.decl != nil && out.decl.Body != nil
 }

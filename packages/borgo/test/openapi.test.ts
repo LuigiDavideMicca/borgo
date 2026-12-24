@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { componentName, declarations, openapi, openapiCommand, type RouteFile, type Schema } from "../src/openapi";
+import { bridgeNotes, componentName, declarations, openapi, openapiCommand, type RouteFile, type Schema } from "../src/openapi";
 
 const dirs: string[] = [];
 afterAll(() => {
@@ -323,6 +323,16 @@ describe("borgo openapi", () => {
     } finally {
       console.error = error;
     }
+  });
+
+  test("the notes of api-routes.json are read for borgo check, and no file is no notes", () => {
+    const dir = mkdtempSync(join(tmpdir(), "borgo-notes-"));
+    dirs.push(dir);
+    expect(bridgeNotes(dir)).toEqual([]);
+    mkdirSync(join(dir, ".borgo"));
+    const routes = [{ ...FILE.routes[0]!, notes: ["api/tasks.go:20: a function value is handed the response writer here"] }, FILE.routes[1]!];
+    writeFileSync(join(dir, ".borgo", "api-routes.json"), JSON.stringify({ version: 1, routes }));
+    expect(bridgeNotes(dir)).toEqual([{ pattern: "GET /api/tasks", note: "api/tasks.go:20: a function value is handed the response writer here" }]);
   });
 
   // the example app, as borgogen writes it today: generated here, nothing committed

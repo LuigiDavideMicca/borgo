@@ -24,7 +24,12 @@ Regenerate and commit first: `go tool borgogen` (or `bun run build`) rewrites `.
 
 - **Every route says what it refuses with.** An entry of `ApiRoutes` gains `errors: { 404: Refusal; … }`, [the bodies borgogen could read by status](typed-bridge.md#typed-errors-what-a-route-refuses-with), and `ApiError.is(error, route, status)` narrows a caught error to one of them. Nothing to edit: code that reads `.status`, `.message`, `.body`, `json()` and `fields()` off an `ApiError` compiles as it did. `ApiError` gains a public `route`; a subclass of yours that declares its own `route` of another type fails `tsc` with `TS2416`, and the edit is to rename the subclass's field.
 
-`.borgo/api-routes.json` gains `file`, `line`, `errors` and `notes` per route. They are additions, so `version` stays `1` and a reader written for 1.5 reads the file as before.
+- **A route that was `unknown` may now have a type.** borgogen follows [four things it used to stop at](typed-bridge.md#honest-limits): an encoder kept in a variable, a method of another package of the module, a helper that is handed the writer inside a struct, and `borgo.JSON(w, status, any(v))`. A call whose result was cast to a type of your own - `(await api("GET /api/report")) as Report` - compiled against `unknown` whatever `Report` was, and now fails with `TS2352` when `Report` is not what the handler writes. The edit: delete the cast and use the generated type, or correct the hand-written one; the handler was always writing what the error now shows.
+- **borgogen says what it could not follow.** Lines beginning `borgogen: note:` are new in the output of `borgo dev` and `bun run build`; they fail nothing. A script that treated any output of borgogen on standard error as a failure should match `borgogen: warning:` or the exit code instead.
+- **`//borgo:route` takes attributes after the path.** A word after the path that is not `cross-site`, `limit=`, `by=` or `store=` was refused before 2.0 as a malformed pattern and is refused now as an unknown attribute, with the same file and line; no directive that generated in 1.7 reads differently in 2.0. New: [`limit=5/1m`](typed-bridge.md#a-limit-on-the-directive), which replaces `borgo.Handle(pattern, borgo.Limit(…)(h))` where the types of `h` matter. The route mounted by hand keeps working.
+- **New, with nothing to change:** [`borgo openapi`](typed-bridge.md#an-openapi-document-borgo-openapi).
+
+`.borgo/api-routes.json` gains `file`, `line`, `errors`, `limit` and `notes` per route. They are additions, so `version` stays `1` and a reader written for 1.5 reads the file as before.
 
 ## 1.7
 

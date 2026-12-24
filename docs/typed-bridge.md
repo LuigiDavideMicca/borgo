@@ -17,6 +17,38 @@ func ListTasks(w http.ResponseWriter, r *http.Request) {
 
 Prefer explicitness? `borgo.Handle("GET /api/tasks", ListTasks)` in an `init()` works identically and feeds the same types. `main.go` stays five lines: import your `api` package, call `borgo.Serve()`.
 
+### A limit on the directive
+
+New in 2.0. The directive takes attributes after the path, and `limit=` is the one for [rate limiting a route](security.md#rate-limiting-a-route-borgolimit):
+
+```go
+// at most five in a minute from one client address
+//
+//borgo:route POST /api/contact limit=5/1m
+func SendContact(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusAccepted)
+}
+```
+
+borgogen mounts the handler inside `borgo.Limit(5, time.Minute, nil)` - the same function a registration by hand calls - and the route **keeps its types**, which `borgo.Handle("POST /api/contact", borgo.Limit(…)(SendContact))` does not: there the handler is the result of a call, and its request and response are `unknown`.
+
+| Attribute | Meaning |
+| --- | --- |
+| `limit=N/duration` | one key is answered at most `N` times in the duration, written as `time.ParseDuration` reads it: `5/1m`, `100/1h`, `3/30s`, `10/1h30m`. Past it the answer is `429` with `Retry-After` |
+| `by=name` | what a request is counted under: a `func(*http.Request) string` of the `api` package. Left out, the client's address (`borgo.ByClient`); a request it returns `""` for is not counted |
+| `store=name` | where the count is kept: a package-level variable of `api` that is a `borgo.LimitStore`, for [a count every instance shares](security.md#a-count-every-instance-shares-borgolimitwith). The limit's name in the store is the pattern in the letters a name takes: `POST.api.contact` |
+| `cross-site` | since 1.6: [a route other sites may post to](security.md#a-route-other-sites-may-post-to) |
+
+Attributes come in any order, each at most once: `//borgo:route POST /api/paid cross-site limit=100/1s`. The route's record in `api-routes.json` carries `limit`, its [errors](#typed-errors-what-a-route-refuses-with) gain `429` (and `503` with a store, which refuses when it fails), and [`borgo openapi`](#an-openapi-document-borgo-openapi) writes both.
+
+A word after the path that is not one of these stops the generator before it writes anything, with the directive's file and line and how the attribute is written:
+
+```
+api/contact.go:41:1: //borgo:route "POST /api/contact": limit=5/minute: "minute" is not a positive duration as Go writes one - 30s, 1m, 1h30m - as in limit=5/1m
+```
+
+A limit that is not a constant of the route - one read from the environment, one per plan - stays code: `borgo.Limit` in [`api/middleware.go`](middleware-and-authorization.md#rate-limiting), which keeps the types too.
+
 ## It is a normal Go module
 
 This is worth stating plainly, because the framework's own zero-dependency rule sometimes reads as a restriction on *your* code. It is not. Your `api/` package is ordinary Go: `go get` whatever you want and use it.
@@ -636,6 +668,26 @@ One trap worth knowing: TypeScript skips dot-directories, so `.borgo/api-types.d
 
 Every template ships this. If your editor suddenly cannot find the route types, that line is the first thing to check.
 
+## Versioning an api: a prefix, not a mechanism
+
+borgo has no api versions, and 2.0 does not add them: no header negotiated, no `version=` on the directive, no second set of generated types. The reason is the same as for the bridge itself. The app's own pages are built and deployed with its handlers, so for them there is one version, the current one, and a mechanism would be weight carried for a case that cannot occur.
+
+A route somebody else calls - a mobile app in a store, a partner's integration - is a different contract, and the way to version it is the plainest one Go has: **a prefix in the path, and both handlers alive for as long as both are called.**
+
+```go no-check
+//borgo:route GET /api/v1/orders/{id}
+func GetOrderV1(w http.ResponseWriter, r *http.Request) { /* the shape the old app reads */ }
+
+//borgo:route GET /api/v2/orders/{id}
+func GetOrderV2(w http.ResponseWriter, r *http.Request) { /* the new one */ }
+```
+
+- **The types follow by themselves.** Two patterns are two keys of `ApiRoutes` with two response types; a struct that changes becomes two structs, `OrderV1` and `OrderV2`, and the compiler keeps them apart. The pages call whichever they were written for.
+- **Version what outsiders call, and nothing else.** `/api/v1/…` for the routes in the document you hand out, `/api/…` for the ones only the pages use. [`borgo openapi`](#an-openapi-document-borgo-openapi) writes every route; a consumer's document is that one filtered by prefix.
+- **A middleware matches a version by its prefix**: `Matcher = []string{"/api/v1/"}` in [`api/middleware.go`](middleware-and-authorization.md) puts a deprecation header, or a key check, on one version and not the other.
+- **Retire a version by its traffic**, not by a date: the [access log](deploy.md#request-ids-and-logs) says who still calls `/api/v1/`, and the day nobody does, the handlers and their types are deleted in one commit - and every `api()` call that still names them stops compiling.
+- **Inside one version, add; do not change.** A new optional field breaks no reader. A field renamed, removed or retyped is the next prefix.
+
 ## An OpenAPI document: borgo openapi
 
 New in 2.0. A mobile client, a partner, a tool that draws a reference do not read `api-types.d.ts`. `borgo openapi` writes what borgogen knows as an OpenAPI 3.1 document, from `.borgo/api-routes.json` and `.borgo/api-types.d.ts` and nothing else: no handler runs, and the Go is not read again.
@@ -666,19 +718,34 @@ borgo openapi --out openapi.json --title "Tasks API" --version 2.1.0 --server ht
 
 ## Honest limits
 
-The bridge is static analysis, and it says `unknown` rather than guessing. What it cannot see:
+The bridge is static analysis, and it says `unknown` rather than guessing. From 2.0 it also says *where* it stopped: no blind spot is silent. Each place the walk does not follow is a **note** naming the route, the file and line, and the reason - printed as `borgogen: note: …` wherever the generator runs (`borgo dev`, `bun run build`, `go tool borgogen`), written to the route's `notes` in `.borgo/api-routes.json`, and listed by `borgo check` under `typed bridge`. A note is not a warning: it fails nothing, `--strict` included.
 
-- helper functions **outside your module** — a response written by a vendored or third-party package;
-- helper functions in another package of your module that are more than **three package hops** away, or that are methods, or that do not take an `http.ResponseWriter`/`*http.Request`. In-package helpers have none of these restrictions; the hop limit is warned about, the other two are not;
-- an encoder stored in a variable before use (`enc := json.NewEncoder(w)`) rather than the inline chain;
-- dynamically chosen types: `borgo.JSON(w, s, any(x))` types as the static type of the expression, which is `any`;
-- anything reached through reflection.
+What 2.0 follows that 1.x did not:
+
+- **an encoder kept in a variable**, `enc := json.NewEncoder(w)` and `enc.Encode(v)` later, where the variable is only ever encoded with;
+- **a method of another package** of your module - `things.List(w, r)` on a `*things.Service` - matched by its receiver's type and its name;
+- **a helper of another package that takes no `http.ResponseWriter` and no `*http.Request`** of its own, when the call hands it one inside something else: `reply.To(w).Thing(…)`, where `Reply` is a struct that holds the writer;
+- **a value converted to `any` in the call**: `borgo.JSON(w, 200, any(x))` is typed as `x`.
+
+What it still cannot see, and now says:
+
+| The walk meets | The note |
+| --- | --- |
+| a helper **outside your module** that is handed the writer - a vendored or third-party `render.JSON(w, v)` | `… is outside this module and is handed the response writer: its source is not read` |
+| a helper more than **three package hops** from the handler | `… is more than 3 package hops from the handler, so it was not followed` |
+| a call through an **interface** that is handed the writer | `the method … is called through an interface …: which implementation runs is decided at run time` |
+| a call of a **function value** - a field, a parameter, a package variable - that is handed the writer | `a function value is handed the response writer here …` |
+| a **dynamically chosen type**: a variable of type `any`, or of any other interface, handed to `borgo.JSON`, `borgo.WriteJSON` or an encoder | `… is handed a value whose static type is an interface …, so this answer is typed unknown` |
+| a handler that is **not a function**, a closure or a conversion of one, or one declared outside the module - `borgo.Limit(…)(h)` mounted by hand is the usual one, and [`limit=`](#a-limit-on-the-directive) is its cure | `the handler of this route is not a function this generator reads …` |
+| a `Validate` that returns `borgo.Refuse`, or one in a package the generator does not read | `… what borgo.BindError answers for this route is left out of its errors` |
+
+A closure of the handler's own, `send := func(…) {…}` called in the same function, is read in place and says nothing. Anything reached through **reflection** is beyond both lists, and beyond a note: there is no call to hang it on.
 
 And three things it does not try to be:
 
 - **It is not a contract with anybody else.** The types are generated for the app's own pages, from the app's own handlers. From 2.0 [`borgo openapi`](#an-openapi-document-borgo-openapi) writes the same facts as an OpenAPI document for the readers who are not those pages; it describes what the code does today and promises nothing about tomorrow, so an api that outside parties call still wants its routes few, stable and [versioned by their path](#versioning-an-api-a-prefix-not-a-mechanism).
 - **It has no opinion on pagination.** A list route takes whatever cursor its query takes and says in its response whether there is more; `borgo` gives neither a page type nor a helper, because the right shape is the database's.
-- **It does not version the api.** The pages and the handlers ship in one deploy and change together, which is what makes the bridge safe; [a tab opened before a deploy](deploy.md) is sent to load the new page whole. A route other software depends on is versioned the way any Go api is: a new path beside the old one.
+- **It does not version the api.** The pages and the handlers ship in one deploy and change together, which is what makes the bridge safe; [a tab opened before a deploy](deploy.md) is sent to load the new page whole. A route other software depends on is [versioned by its path](#versioning-an-api-a-prefix-not-a-mechanism).
 
 The escape hatch is visible, not silent: you get `unknown`, and a compile error at the point of use, rather than a plausible-looking type that is wrong.
 

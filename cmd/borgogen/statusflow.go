@@ -667,12 +667,7 @@ func (f *fnWalk) call(call *ast.CallExpr, st written) written {
 	if name, _ := borgoFunc(info, call); name != "" {
 		switch name {
 		case "JSON":
-			var t types.Type
-			if _, sel := borgoFunc(info, call); sel != nil {
-				if inst, ok := info.Instances[sel]; ok && inst.TypeArgs.Len() == 1 {
-					t = inst.TypeArgs.At(0)
-				}
-			}
+			t, _ := jsonType(info, call)
 			return f.body(call, st, code(1), t)
 		case "WriteJSON":
 			return f.body(call, st, code(1), argType(info, call, 2))
@@ -776,7 +771,7 @@ func (f *fnWalk) call(call *ast.CallExpr, st written) written {
 			return f.unread(st, 200)
 		}
 	}
-	next, ok := followed(f.loader, f.pkg, f.decls, fn, f.depth)
+	next, ok := followed(f.loader, f.pkg, f.decls, fn, f.depth, call)
 	if !ok {
 		return st
 	}

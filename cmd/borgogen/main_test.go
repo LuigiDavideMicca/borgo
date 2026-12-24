@@ -419,6 +419,13 @@ func TestGenerateErrors(t *testing.T) {
 		{"pattern without method", "nospace", `want "METHOD /path"`},
 		{"cross-site on a route that is no POST", "crosssiteget", "a POST's"},
 		{"cross-site on a route that refuses without a session", "crosssiteauthed", "is lent no session"},
+		// M6: an attribute of //borgo:route that cannot be read stops the run,
+		// with the directive's file and line, and says how it is written
+		{"limit with a duration go does not read", "badlimit", `api.go:15:1: //borgo:route "POST /api/x": limit=5/minute: "minute" is not a positive duration`},
+		{"an attribute nobody knows", "badattr", `api.go:15:1: //borgo:route "POST /api/x": unknown attribute "limt=5/1m"; a route takes cross-site, limit=N/duration`},
+		{"by= that is not a key function", "badlimitby", `by=notAKey: want the name of a func(*http.Request) string`},
+		{"store= that is not a LimitStore", "badlimitstore", `store=notAStore: want the name of a variable declared in this package that is a borgo.LimitStore`},
+		{"by= without a limit", "byalone", `this route declares no limit=`},
 		{"directive on method", "method", "package-level"},
 		{"directive on generic function", "genericfn", "type parameters"},
 		{"missing api dir", "none", "no api/ directory"},
