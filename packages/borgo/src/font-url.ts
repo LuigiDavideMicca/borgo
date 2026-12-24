@@ -5,8 +5,19 @@
 // by the address its name resolves to, asked again at every redirect - a few
 // redirects at most, a size past which the answer is dropped, and bytes that
 // are a font before a byte is written.
+//
+// The name is resolved once per hop, here, and the socket is opened to the
+// address that was checked, with the name sent as the host and - over https
+// - as the name the certificate must carry. fetch would resolve the name a
+// second time by itself, and a name that answered a public address to the
+// check could answer a private one to the connection; it would also hand
+// the whole request to a proxy of the environment, which resolves the name
+// where no check of ours reaches. So the request is written on a socket of
+// node:net or node:tls, which read no HTTP_PROXY, HTTPS_PROXY or ALL_PROXY.
 import { lookup as dnsLookup } from "node:dns/promises";
-import { isIP } from "node:net";
+import { connect as connectPlain, isIP, type Socket } from "node:net";
+import { connect as connectTls } from "node:tls";
+import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
 import { fontFormat, type FontFormat } from "./font-metrics";
 import { FontSourceError, LIMITS } from "./font-source";
 
@@ -120,9 +131,189 @@ const systemLookup: Lookup = async (host) => (await dnsLookup(host, { all: true,
 
 export type FetchedFont = { bytes: Uint8Array; format: FontFormat; url: string };
 
+type Answer = { status: number; headers: Map<string, string>; body: Uint8Array };
+
+class AnswerError extends Error {
+  constructor(
+    readonly kind: "reach" | "time" | "large" | "cut" | "shape",
+    readonly code = "",
+  ) {
+    super(kind);
+  }
+}
+
+const MAX_HEAD = 64 * 1024;
+
+const indexOf = (bytes: Uint8Array, needle: number[], from = 0): number => {
+  outer: for (let i = from; i <= bytes.length - needle.length; i++) {
+    for (let j = 0; j < needle.length; j++) if (bytes[i + j] !== needle[j]) continue outer;
+    return i;
+  }
+  return -1;
+};
+
+// the body of an answer sent in chunks; null while its last chunk has not come
+function dechunk(raw: Uint8Array, max: number): Uint8Array | null {
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  let at = 0;
+  for (;;) {
+    const end = indexOf(raw, [13, 10], at);
+    if (end < 0) {
+      if (raw.length - at > 1024) throw new AnswerError("shape");
+      return null;
+    }
+    const line = new TextDecoder().decode(raw.subarray(at, end)).split(";")[0]!.trim();
+    if (!/^[0-9a-fA-F]{1,8}$/.test(line)) throw new AnswerError("shape");
+    const length = Number.parseInt(line, 16);
+    at = end + 2;
+    if (length === 0) break;
+    size += length;
+    if (size > max) throw new AnswerError("large");
+    if (at + length + 2 > raw.length) return null;
+    parts.push(raw.subarray(at, at + length));
+    at += length + 2;
+  }
+  const out = new Uint8Array(size);
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
+}
+
+// One GET on a socket opened to `address`: the name of `u` is what the server
+// is told and what its certificate is held to, and is never resolved again.
+// The answer is read to `max` bytes of body and no further.
+function pinnedGet(u: URL, address: string, max: number, deadline: AbortSignal, ca?: string): Promise<Answer> {
+  const secure = u.protocol === "https:";
+  const host = u.hostname.replace(/^\[|\]$/g, "");
+  const port = u.port ? Number(u.port) : secure ? 443 : 80;
+  return new Promise<Answer>((resolve, reject) => {
+    let settled = false;
+    let socket: Socket;
+    const chunks: Uint8Array[] = [];
+    let received = 0;
+    let head: { status: number; headers: Map<string, string>; bodyAt: number } | null = null;
+    const finish = (error: AnswerError | null, answer?: Answer) => {
+      if (settled) return;
+      settled = true;
+      deadline.removeEventListener("abort", onAbort);
+      socket?.destroy();
+      if (error) reject(error);
+      else resolve(answer!);
+    };
+    const onAbort = () => finish(new AnswerError("time"));
+    if (deadline.aborted) return void reject(new AnswerError("time"));
+    deadline.addEventListener("abort", onAbort);
+    const whole = (): Uint8Array => {
+      if (chunks.length !== 1) {
+        const all = new Uint8Array(received);
+        let offset = 0;
+        for (const c of chunks) {
+          all.set(c, offset);
+          offset += c.length;
+        }
+        chunks.length = 0;
+        chunks.push(all);
+      }
+      return chunks[0] ?? new Uint8Array();
+    };
+    // what has come so far, read as far as it goes; `ended` once the server closed
+    const read = (ended: boolean) => {
+      try {
+        if (!head) {
+          const all = whole();
+          const end = indexOf(all, [13, 10, 13, 10]);
+          if (end < 0) {
+            if (all.length > MAX_HEAD || ended) throw new AnswerError(ended ? "cut" : "shape");
+            return;
+          }
+          const lines = new TextDecoder("latin1").decode(all.subarray(0, end)).split("\r\n");
+          const status = /^HTTP\/1\.[01] ([0-9]{3})(?: |$)/.exec(lines[0] ?? "");
+          if (!status) throw new AnswerError("shape");
+          const headers = new Map<string, string>();
+          for (const line of lines.slice(1)) {
+            const colon = line.indexOf(":");
+            if (colon > 0) headers.set(line.slice(0, colon).trim().toLowerCase(), line.slice(colon + 1).trim());
+          }
+          head = { status: Number(status[1]), headers, bodyAt: end + 4 };
+        }
+        const { status, headers, bodyAt } = head;
+        const done = (body: Uint8Array) => finish(null, { status, headers, body });
+        // a redirect, an error: nothing of the body is wanted
+        if (status < 200 || status >= 300) return done(new Uint8Array());
+        const declared = headers.get("content-length");
+        if (declared !== undefined && !/^[0-9]{1,15}$/.test(declared)) throw new AnswerError("shape");
+        const chunked = /(^|,)\s*chunked\s*$/i.test(headers.get("transfer-encoding") ?? "");
+        // by its header, before a byte of it is kept
+        if (!chunked && declared !== undefined && Number(declared) > max) return done(new Uint8Array());
+        const body = received - bodyAt;
+        // chunk sizes and their line ends ride with a chunked body: room for them, no more
+        if (body > (chunked ? max + (max >> 3) + 4096 : max)) throw new AnswerError("large");
+        if (chunked) {
+          const out = dechunk(whole().subarray(bodyAt), max);
+          if (out) return done(out);
+          if (ended) throw new AnswerError("cut");
+          return;
+        }
+        if (declared !== undefined) {
+          if (body >= Number(declared)) return done(whole().subarray(bodyAt, bodyAt + Number(declared)));
+          if (ended) throw new AnswerError("cut");
+          return;
+        }
+        if (ended) done(whole().subarray(bodyAt));
+      } catch (error) {
+        finish(error instanceof AnswerError ? error : new AnswerError("shape"));
+      }
+    };
+    const send = () => {
+      socket.write(
+        `GET ${u.pathname}${u.search} HTTP/1.1\r\nHost: ${u.host}\r\nAccept: font/woff2,font/woff,font/ttf,font/otf,*/*;q=0.1\r\n` +
+          "Accept-Encoding: identity\r\nUser-Agent: borgo-font-add\r\nConnection: close\r\n\r\n",
+      );
+    };
+    try {
+      socket = secure
+        ? connectTls({ host: address, port, servername: isIP(host) ? undefined : host, ALPNProtocols: ["http/1.1"], rejectUnauthorized: true, ...(ca ? { ca } : {}) }, send)
+        : connectPlain({ host: address, port }, send);
+    } catch (error) {
+      return void finish(new AnswerError("reach", (error as { code?: string }).code));
+    }
+    socket.on("data", (chunk: Uint8Array) => {
+      chunks.push(chunk);
+      received += chunk.length;
+      read(false);
+    });
+    socket.on("end", () => read(true));
+    socket.on("close", () => finish(new AnswerError(head ? "cut" : "reach")));
+    socket.on("error", (error: { code?: string }) => finish(new AnswerError(head ? "cut" : "reach", error.code)));
+  });
+}
+
+// a body the server packed though it was asked not to
+function unpacked(body: Uint8Array, encoding: string, max: number): Uint8Array {
+  const how = encoding.trim().toLowerCase();
+  if (how === "" || how === "identity") return body;
+  try {
+    const options = { maxOutputLength: max + 1 };
+    if (how === "gzip" || how === "x-gzip") return new Uint8Array(gunzipSync(body, options));
+    if (how === "deflate") return new Uint8Array(inflateSync(body, options));
+    if (how === "br") return new Uint8Array(brotliDecompressSync(body, options));
+  } catch (error) {
+    throw new AnswerError((error as { code?: string }).code === "ERR_BUFFER_TOO_LARGE" ? "large" : "shape");
+  }
+  throw new AnswerError("shape");
+}
+
 // One font from one address. Every hop is held to the same rules as the
 // first: its shape, and every address its host resolves to
-export async function fetchFontUrl(url: string, options: { loopback?: boolean; lookup?: Lookup; max?: number; timeoutMs?: number } = {}): Promise<FetchedFont> {
+export async function fetchFontUrl(
+  url: string,
+  // ca: certificates to trust besides the system's - a test's own; nothing of the command sets it
+  options: { loopback?: boolean; lookup?: Lookup; max?: number; timeoutMs?: number; ca?: string } = {},
+): Promise<FetchedFont> {
   const loopback = options.loopback === true;
   const lookup = options.lookup ?? systemLookup;
   const max = options.max ?? LIMITS.font;
@@ -153,16 +344,22 @@ export async function fetchFontUrl(url: string, options: { loopback?: boolean; l
         );
       }
     }
-    let res: Response;
+    // to the first of the addresses that were checked - all of them were - and to no other
+    let res: Answer;
+    let bytes: Uint8Array;
     try {
-      res = await fetch(at, { redirect: "manual", signal: deadline, credentials: "omit", headers: { accept: "font/woff2,font/woff,font/ttf,font/otf,*/*;q=0.1" } });
+      res = await pinnedGet(u, addresses[0]!, max, deadline, options.ca);
+      bytes = res.status >= 200 && res.status < 300 ? unpacked(res.body, res.headers.get("content-encoding") ?? "", max) : res.body;
     } catch (error) {
-      const name = (error as { name?: string }).name;
-      if (name === "TimeoutError" || name === "AbortError") throw refusedAnswer(`${u.host} did not send the font in ${(options.timeoutMs ?? LIMITS.timeoutMs) / 1000}s`);
-      throw refusedAnswer(`could not reach ${u.host}${(error as { code?: string }).code ? ` (${(error as { code?: string }).code})` : ""}`);
+      const kind = error instanceof AnswerError ? error.kind : "reach";
+      if (kind === "time") throw refusedAnswer(`${u.host} did not send the font in ${(options.timeoutMs ?? LIMITS.timeoutMs) / 1000}s`);
+      if (kind === "large") throw refusedAnswer(`${printableUrl(at)} sent more than the ${max} bytes borgo takes for a font`);
+      if (kind === "cut") throw refusedAnswer(`${u.host} stopped sending before the font was whole`);
+      if (kind === "shape") throw refusedAnswer(`${u.host} answered something that is not an http answer`);
+      const code = error instanceof AnswerError ? error.code.replace(/[^A-Z0-9_]/g, "").slice(0, 40) : "";
+      throw refusedAnswer(`could not reach ${u.host}${code ? ` (${code})` : ""}`);
     }
     if (res.status >= 300 && res.status < 400) {
-      await res.body?.cancel();
       const location = res.headers.get("location");
       if (!location) throw refusedAnswer(`${printableUrl(at)} answered ${res.status} with no address to go to`);
       if (hop >= MAX_URL_REDIRECTS) throw refusedAddress(`${printableUrl(url)} leads through more than ${MAX_URL_REDIRECTS} redirects - give the address the font is at`);
@@ -173,39 +370,10 @@ export async function fetchFontUrl(url: string, options: { loopback?: boolean; l
       }
       continue;
     }
-    if (!res.ok) {
-      await res.body?.cancel();
-      throw refusedAnswer(`${printableUrl(at)} answered ${res.status}`);
-    }
+    if (res.status < 200 || res.status >= 300) throw refusedAnswer(`${printableUrl(at)} answered ${res.status}`);
     const declared = Number(res.headers.get("content-length"));
-    if (declared > max) {
-      await res.body?.cancel();
-      throw refusedAnswer(`${printableUrl(at)} is ${declared} bytes, past the ${max} borgo takes for a font`);
-    }
-    const chunks: Uint8Array[] = [];
-    let size = 0;
-    try {
-      const reader = res.body!.getReader();
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        size += value.length;
-        if (size > max) {
-          await reader.cancel();
-          throw refusedAnswer(`${printableUrl(at)} sent more than the ${max} bytes borgo takes for a font`);
-        }
-        chunks.push(value);
-      }
-    } catch (error) {
-      if (error instanceof FontSourceError) throw error;
-      throw refusedAnswer(`${u.host} stopped sending before the font was whole`);
-    }
-    const bytes = new Uint8Array(size);
-    let offset = 0;
-    for (const chunk of chunks) {
-      bytes.set(chunk, offset);
-      offset += chunk.length;
-    }
+    if (declared > max) throw refusedAnswer(`${printableUrl(at)} is ${declared} bytes, past the ${max} borgo takes for a font`);
+    if (bytes.length > max) throw refusedAnswer(`${printableUrl(at)} sent more than the ${max} bytes borgo takes for a font`);
     // by its bytes, whatever the address ends in and whatever type the host says
     const format = fontFormat(bytes);
     if (!format) {

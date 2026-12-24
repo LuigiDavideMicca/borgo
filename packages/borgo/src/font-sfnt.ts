@@ -77,6 +77,20 @@ function addTable(tables: Map<string, Uint8Array>, tag: string, data: Uint8Array
   tables.set(tag, data);
 }
 
+// the byte ranges a directory names: none may lie over the directory or over
+// another. A file that names one megabyte 512 times is a megabyte to read
+// and half a gigabyte to write back, and no real font shares bytes
+function refuseShared(ranges: { tag: string; offset: number; length: number }[], directoryEnd: number): void {
+  const taken = ranges.filter((r) => r.length > 0).sort((a, b) => a.offset - b.offset);
+  let end = directoryEnd;
+  let last = "";
+  for (const r of taken) {
+    if (r.offset < end) refuse(last === "" ? `the ${r.tag} table lies over the directory of the file` : `the ${r.tag} and ${last} tables name the same bytes`);
+    end = r.offset + r.length;
+    last = r.tag;
+  }
+}
+
 function readSfnt(bytes: Uint8Array): Sfnt {
   const r = new Reader(bytes);
   const flavor = r.u32();
@@ -84,13 +98,19 @@ function readSfnt(bytes: Uint8Array): Sfnt {
   if (count === 0 || count > MAX_TABLES) refuse(`it names ${count} tables`);
   r.skip(6);
   const tables = new Map<string, Uint8Array>();
+  const ranges: { tag: string; offset: number; length: number }[] = [];
+  let total = 0;
   for (let i = 0; i < count; i++) {
     const tag = r.tag();
     r.skip(4);
     const offset = r.u32();
     const length = r.u32();
+    total += length;
+    if (total > MAX_SFNT) refuse(`its tables declare more than ${MAX_SFNT} bytes`);
+    ranges.push({ tag, offset, length });
     addTable(tables, tag, sliceOf(bytes, offset, length, `the ${tag} table`));
   }
+  refuseShared(ranges, 12 + count * 16);
   return { flavor, tables };
 }
 
@@ -102,15 +122,26 @@ function readWoff(bytes: Uint8Array): Sfnt {
   if (count === 0 || count > MAX_TABLES) refuse(`it names ${count} tables`);
   r.at = 44;
   const tables = new Map<string, Uint8Array>();
+  // asked of the whole directory before a table is inflated
+  const ranges: { tag: string; offset: number; length: number }[] = [];
   let total = 0;
+  for (let i = 0; i < count; i++) {
+    const tag = r.tag();
+    const offset = r.u32();
+    const length = r.u32();
+    total += r.u32();
+    r.skip(4);
+    if (total > MAX_SFNT) refuse(`its tables declare more than ${MAX_SFNT} bytes once inflated`);
+    ranges.push({ tag, offset, length });
+  }
+  refuseShared(ranges, 44 + count * 20);
+  r.at = 44;
   for (let i = 0; i < count; i++) {
     const tag = r.tag();
     const offset = r.u32();
     const compressed = r.u32();
     const original = r.u32();
     r.skip(4);
-    total += original;
-    if (total > MAX_SFNT) refuse(`its tables declare more than ${MAX_SFNT} bytes once inflated`);
     const raw = sliceOf(bytes, offset, compressed, `the ${tag} table`);
     let data = raw;
     if (compressed < original) {
@@ -482,6 +513,10 @@ export function tableChecksum(data: Uint8Array): number {
 // the tables in the order an sfnt lists them, with a head that says nothing of a checksum yet
 function prepared(sfnt: Sfnt, lossless: boolean): [string, Uint8Array][] {
   const tables = [...sfnt.tables].filter(([tag]) => tag !== "DSIG").sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  // the bound of the readers, held again where a font is written
+  let total = 0;
+  for (const [, data] of tables) total += data.length;
+  if (total > MAX_SFNT) refuse(`its tables are more than ${MAX_SFNT} bytes together`);
   return tables.map(([tag, data]): [string, Uint8Array] => {
     if (tag !== "head") return [tag, data];
     const head = data.slice();
