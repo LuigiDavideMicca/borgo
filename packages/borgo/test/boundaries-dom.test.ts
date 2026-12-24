@@ -1,0 +1,221 @@
+// "use client" boundaries, both halves against a dom: the document the renderer writes for a server page
+// (engine.js, layers.bound, with crossProps) and the runtime the build writes into that page's entry
+// (boundary-runtime.js), hydrated by the real react-dom. What must hold is that the browser's React finds the
+// server's nodes and leaves them alone: the same ids, the same nodes, no recoverable error, no console line.
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { GlobalRegistrator } from "@happy-dom/global-registrator";
+import * as React from "react";
+import * as ReactDOM from "react-dom";
+import { boundaryRecord, crossProps, referenceTable, type BoundaryRecord } from "../src/boundaries";
+import { scriptJson } from "../src/util";
+// @ts-ignore javascript
+import { createEngine } from "../src/ssr-string/engine.js";
+// @ts-ignore javascript
+import { RC_FN, RX_FN } from "../src/ssr-string/instructions.generated.js";
+
+const native = { Response: globalThis.Response, Request: globalThis.Request, Headers: globalThis.Headers, queueMicrotask: globalThis.queueMicrotask };
+const h = React.createElement;
+const engine = createEngine(React, ReactDOM, RC_FN, RX_FN);
+
+// ---- the client modules of a page: what its entry would import
+const seen: Record<string, string[]> = {};
+const found: Record<string, boolean> = {};
+// a Radix-style pair: a trigger that names its panel by id, and looks it up once it is in a browser
+function Disclosure({ label, children }: { label: string; children?: React.ReactNode }) {
+  const id = React.useId();
+  const titleId = React.useId();
+  const [open, setOpen] = React.useState(true);
+  React.useEffect(() => {
+    (seen[label] ??= []).push(id, titleId);
+    const panel = document.getElementById(id);
+    found[label] = panel !== null && panel.getAttribute("aria-labelledby") === titleId && document.getElementById(titleId)?.textContent === label && document.querySelector(`[aria-controls="${id}"]`) !== null;
+  }, []);
+  return h("section", null, h("button", { id: titleId, "aria-controls": id, "aria-expanded": open, onClick: () => setOpen(!open) }, label), open ? h("div", { id, role: "region", "aria-labelledby": titleId }, children) : null);
+}
+let likes = 0;
+function Like({ start = 0 }: { start?: number }) {
+  const id = React.useId();
+  const [n, setN] = React.useState(start);
+  return h("button", { "data-like": id, onClick: () => (likes++, setN(n + 1)) }, "likes ", n);
+}
+let cardClicks = 0;
+function Card({ title, children, footer }: { title: string; children?: React.ReactNode; footer?: React.ReactNode }) {
+  const [shown, setShown] = React.useState(true);
+  return h("article", { onClick: () => cardClicks++ }, h("h2", null, title), h("button", { className: "toggle", onClick: (e: { stopPropagation(): void }) => (e.stopPropagation(), setShown(!shown)) }, "toggle"), shown ? children : null, h("footer", null, footer));
+}
+const Theme = React.createContext("light");
+function Provider({ children }: { children?: React.ReactNode }) {
+  return h(Theme, { value: "dark" }, children);
+}
+function Themed() {
+  return h("i", { className: "theme" }, React.use(Theme));
+}
+function Later({ children }: { children?: React.ReactNode }) {
+  const [open, setOpen] = React.useState(false);
+  return h("div", { className: "later" }, h("button", { className: "open", onClick: () => setOpen(!open) }, "open"), open ? children : null);
+}
+const Tabs = Object.assign(function Tabs({ children }: { children?: React.ReactNode }) { return h("nav", null, children); }, { Tab: function Tab({ name }: { name: string }) { const [on, set] = React.useState(false); return h("a", { className: on ? "on" : "off", onClick: () => set(true) }, name); } });
+const table = [Disclosure, Like, Card, Provider, Themed, Later, Tabs];
+const refs = referenceTable(table);
+
+// ---- the server: a page of server components with those boundaries in it
+function serve(page: () => unknown): { html: string; records: BoundaryRecord[] } {
+  const records: BoundaryRecord[] = [];
+  const bound = (type: unknown, props: unknown, slot: (node: unknown) => [number, unknown]) => {
+    if (type === null || (typeof type !== "function" && typeof type !== "object")) return null;
+    const ref = refs.get(type);
+    if (ref === undefined) return null;
+    const crossed = crossProps(props, slot, (type as { name?: string }).name);
+    return { n: records.push(boundaryRecord(ref, crossed)) - 1, props: crossed.local };
+  };
+  const html = engine.renderToHtml(page(), { onError(e: unknown) { throw e; }, noClient: true, layers: { plain: true, bound } });
+  if (typeof html !== "string") throw new Error("the page streamed");
+  return { html, records };
+}
+
+let boot: (components: unknown[], wrap?: (el: unknown) => unknown) => void;
+const errors: unknown[] = [];
+let forget: () => void;
+const realError = console.error;
+
+beforeAll(async () => {
+  GlobalRegistrator.register({ url: "https://app.test/" });
+  Object.assign(globalThis, native, { IS_REACT_ACT_ENVIRONMENT: true });
+  console.error = (...args: unknown[]) => void errors.push(args.map(String).join(" "));
+  // @ts-ignore javascript
+  ({ boot, forget } = await import("../src/boundary-runtime.js"));
+});
+afterAll(async () => {
+  console.error = realError;
+  await Bun.sleep(20);
+  await GlobalRegistrator.unregister();
+});
+
+// the document as a browser has it once the entry runs: the body parsed, self.__b set by the page's script
+async function load(page: () => unknown) {
+  const { html, records } = serve(page);
+  errors.length = 0;
+  document.body.innerHTML = html;
+  // through the escaping the document uses for it, and back as a script would read it
+  (globalThis as { __b?: unknown }).__b = (0, eval)(`(${scriptJson(records)})`);
+  const before = [...document.body.querySelectorAll("*")];
+  forget();
+  await React.act(async () => boot(table));
+  // the boundaries inside server children hydrate after their parent, each in a task of its own
+  for (let i = 0; i < 4; i++) await React.act(async () => void (await Bun.sleep(1)));
+  return { html, records, before };
+}
+const sameNodes = (before: Element[]) => before.every((el) => el.isConnected);
+const click = (el: Element | null) => React.act(async () => (el as HTMLElement).click());
+
+test("useId agrees across boundaries: a trigger finds its panel by the id the server wrote, in every boundary, and no two boundaries share an id", async () => {
+  const Page = () =>
+    h("main", null,
+      h("h1", null, "server"),
+      h(Disclosure, { label: "one" }, h("p", null, "first panel")),
+      h("ul", null, [1, 2].map((i) => h("li", { key: i }, h(Disclosure, { label: "row" + i }, "row")))),
+      h(Card, { title: "card" }, h(Disclosure, { label: "inside" }, h("em", null, "nested"), h(Like, { start: 3 }))),
+    );
+  const { html, before } = await load(Page);
+  expect(errors).toEqual([]);
+  expect(sameNodes(before)).toBe(true);
+  // what the server wrote
+  const served = [...html.matchAll(/ id="([^"]+)"/g)].map((m) => m[1]!);
+  expect(new Set(served).size).toBe(served.length);
+  expect(served.length).toBe(8);
+  // what the hook returned in the browser, per boundary: the same strings, and each lookup found the server's node
+  expect(Object.keys(found).sort()).toEqual(["inside", "one", "row1", "row2"]);
+  expect(Object.values(found)).toEqual([true, true, true, true]);
+  expect(Object.values(seen).flat().sort()).toEqual([...served].sort());
+  // React's own form under identifierPrefix, the boundary's number
+  for (const id of served) expect(id).toMatch(/^_\d+R_[0-9a-v]+(H[0-9a-v]+)?_$/);
+  expect(document.querySelector("[data-like]")!.getAttribute("data-like")).toMatch(/^_\d+R_/);
+});
+
+test("a boundary is a root that answers events, a boundary inside server children too, and an event in it reaches the client component around it", async () => {
+  likes = cardClicks = 0;
+  const Page = () => h("main", null, h(Card, { title: "t", footer: h("small", null, "server footer") }, h("p", { className: "srv" }, "server child ", h("b", null, "bold")), h(Like, { start: 5 })), h(Like, null));
+  const { html, before, records } = await load(Page);
+  expect(errors).toEqual([]);
+  expect(sameNodes(before)).toBe(true);
+  expect(records.length).toBe(3);
+  expect(html).toContain("server footer");
+  const [inner, outer] = [...document.querySelectorAll("[data-like]")];
+  await click(inner!);
+  expect(inner!.textContent).toBe("likes 6");
+  expect(likes).toBe(1);
+  // the card's own onClick heard the click that began inside the nested root, as it would in one tree
+  expect(cardClicks).toBe(1);
+  await click(outer!);
+  expect(outer!.textContent).toBe("likes 1");
+  expect(cardClicks).toBe(1);
+  // a click on server markup inside the card reaches the card
+  await click(document.querySelector(".srv b"));
+  expect(cardClicks).toBe(2);
+});
+
+test("server children hidden and shown again are the same nodes, and a boundary among them keeps its state", async () => {
+  likes = cardClicks = 0;
+  const Page = () => h(Card, { title: "t" }, h("p", { className: "srv" }, "kept"), h(Like, { start: 1 }));
+  await load(Page);
+  const p = document.querySelector(".srv")!;
+  const like = document.querySelector("[data-like]")!;
+  await click(like);
+  expect(like.textContent).toBe("likes 2");
+  await click(document.querySelector(".toggle"));
+  expect(document.querySelector(".srv")).toBeNull();
+  await click(document.querySelector(".toggle"));
+  expect(document.querySelector(".srv")).toBe(p);
+  expect(document.querySelector("[data-like]")).toBe(like);
+  await click(like);
+  expect(like.textContent).toBe("likes 3");
+  expect(errors).toEqual([]);
+});
+
+test("server children the component did not draw wait in a template and are put in place, boundaries and all, when it shows them", async () => {
+  likes = 0;
+  const Page = () => h("main", null, h(Later, null, h("p", { className: "late" }, "late text"), h(Like, { start: 7 })), h("p", null, "after"));
+  const { html } = await load(Page);
+  expect(html).toMatch(/<!--~\/--><!--~l\d+--><template><p class="late">late text<\/p><\/template><!--~l\d+--><template><!--~b\d+--><button/);
+  expect(document.querySelector(".later .late")).toBeNull();
+  await click(document.querySelector(".open"));
+  for (let i = 0; i < 3; i++) await React.act(async () => void (await Bun.sleep(1)));
+  expect(document.querySelector(".later .late")!.textContent).toBe("late text");
+  const like = document.querySelector(".later [data-like]")!;
+  await click(like);
+  expect(like.textContent).toBe("likes 8");
+  expect(errors).toEqual([]);
+});
+
+test("a provider in a client component does not reach a boundary inside its server children, on the server or in the browser: each is a root", async () => {
+  const Page = () => h(Provider, null, h("p", null, h(Themed, null)), h(Themed, null));
+  const { html, before } = await load(Page);
+  // the server wrote what the browser's root will read: the default, not the provider's value
+  expect([...html.matchAll(/<i class="theme">(\w+)<\/i>/g)].map((m) => m[1])).toEqual(["light", "light"]);
+  expect(errors).toEqual([]);
+  expect(sameNodes(before)).toBe(true);
+  // ...and inside one boundary a provider works as it always did
+  const Both = () => h(Provider, null, h(Themed, null));
+  const inside = engine.renderToHtml(h(Both), { onError() {} });
+  expect(inside).toContain(">dark<");
+});
+
+test("a component a module exports under a name of another export (Tabs.Tab) is a boundary by that name", async () => {
+  const Page = () => h("div", null, h(Tabs, null, h(Tabs.Tab, { name: "a" })), h(Tabs.Tab, { name: "b" }));
+  const { records, before } = await load(Page);
+  expect(records.map((r) => r[0])).toEqual([6, [6, "Tab"], [6, "Tab"]]);
+  expect(errors).toEqual([]);
+  expect(sameNodes(before)).toBe(true);
+  const [a, b] = [...document.querySelectorAll("a")];
+  await click(b!);
+  expect([a!.className, b!.className]).toEqual(["off", "on"]);
+});
+
+test("a record the document does not have, or a marker with no record, hydrates nothing and stops nothing", async () => {
+  const Page = () => h("main", null, h("div", { dangerouslySetInnerHTML: { __html: "<!--~b99--><u>forged</u><!--~/--><!--~/-->" } }), h(Like, { start: 2 }));
+  await load(Page);
+  const like = document.querySelector("[data-like]")!;
+  await click(like);
+  expect(like.textContent).toBe("likes 3");
+  expect(document.querySelector("u")!.textContent).toBe("forged");
+});

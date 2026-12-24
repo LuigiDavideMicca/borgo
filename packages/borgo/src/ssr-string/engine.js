@@ -395,6 +395,15 @@ function enterCtx(node) {
   c._currentValue = node.value;
   c[CTX_DEPTH] = (c[CTX_DEPTH] | 0) + 1;
 }
+// the same for the providers between `stop` (open now) and `node`: what switchTo(stop) closed, opened again
+function enterCtxFrom(node, stop) {
+  if (node === stop) return;
+  enterCtxFrom(node.parent, stop);
+  const c = node.context;
+  node.parentValue = c._currentValue;
+  c._currentValue = node.value;
+  c[CTX_DEPTH] = (c[CTX_DEPTH] | 0) + 1;
+}
 
 function pushText(text) {
   if (text === "") return;
@@ -1214,20 +1223,67 @@ function renderBoundary(type, props, id) {
 function renderSlot(sl) {
   // server content inside a client component: back to the server layer; context provided by client ancestors stays
   sl.r = true;
-  const pLayer = layer, pScope = idScope, pId = treeId, pOv = treeOverflow;
+  const pLayer = layer, pScope = idScope, pId = treeId, pOv = treeOverflow, pCtx = ctxTop;
   out += "<!--~s" + sl.k + "-->";
   lastText = false;
   layer = 1; idScope = null;
+  // ...unless the boundary is a root of its own in the browser (layers.bound): a boundary inside these children is
+  // then another root, which no provider of this one reaches. So the children are rendered under the providers
+  // that were open where the boundary began, as the browser will have them, and not under the client component's
+  // (only where the slot is drawn below its own boundary, which is where its providers are still open)
+  let back = false;
+  if (sl.ctx !== undefined) {
+    let a = pCtx;
+    while (a !== null && a !== sl.ctx) a = a.parent;
+    back = a === sl.ctx;
+  }
+  if (back) switchTo(sl.ctx);
   try {
     renderNode(sl.node);
+  } finally {
+    layer = pLayer; idScope = pScope; treeId = pId; treeOverflow = pOv;
+    if (back) { switchTo(sl.ctx); enterCtxFrom(pCtx, sl.ctx); ctxTop = pCtx; }
+  }
+  out += "<!--~/-->";
+  lastText = false;
+}
+// A client boundary that is a root of its own in the browser (layers.bound; server.ts, BORGO_ENGINE=2). The
+// framework is asked what crosses: it records the boundary and its props for the document's script, and answers
+// with the ordinal it recorded them under and the props the component is given here - the same values the
+// browser will read back, each server child a slot. Written: <!--~b<n>--> the component, in the client layer
+// <!--~/-->, and after it each server child the component did not draw, <!--~l<k>--><template>. No props in a
+// comment. useId counts from the boundary as hydrateRoot will, under identifierPrefix "<n>": "_<n>R_<tree>_".
+let boundSlots = null;
+const boundSlot = (node) => {
+  const sl = { k: req.n++, node, r: false, ctx: ctxTop };
+  (boundSlots ??= []).push(sl);
+  return [sl.k, React.createElement(SlotOut, { s: sl })];
+};
+function renderBound(type, r, slots) {
+  out += "<!--~b" + r.n + "-->";
+  const pLayer = layer, pScope = idScope, pId = treeId, pOv = treeOverflow;
+  layer = 2; idScope = r.n + "R_"; treeId = 1; treeOverflow = ""; lastText = false;
+  try {
+    renderNode(React.createElement(type, r.props));
   } finally {
     layer = pLayer; idScope = pScope; treeId = pId; treeOverflow = pOv;
   }
   out += "<!--~/-->";
   lastText = false;
+  if (slots !== null)
+    for (const sl of slots)
+      if (!sl.r) { sl.r = true; out += "<!--~l" + sl.k + "--><template>"; lastText = false; renderNode(sl.node); out += "</template>"; lastText = false; }
 }
 const EMPTY_PROPS = {};
 function renderComponent(node, type, props) {
+  if (layer === 1 && req.bound !== null) {
+    boundSlots = null;
+    const r = req.bound(type, props, boundSlot);
+    if (r != null) {
+      renderBound(type, r, boundSlots);
+      return;
+    }
+  }
   if (layer === 1 && req.ref !== null) {
     const id = req.ref(type);
     if (id !== undefined) {
@@ -2143,6 +2199,8 @@ function createRequest(options) {
     onProgress: noop,
     root: null,
     // layers: { ref(type) -> client module id | undefined, usesId(id) -> boolean, nav: boolean }
+    // layers.bound(type, props, slot) -> null | { n, props }: a client boundary that is a root of its own (renderBound)
+    bound: (options && options.layers && options.layers.bound) || null,
     ref: (options && options.layers && options.layers.ref) || null,
     usesId: (options && options.layers && options.layers.usesId) || null,
     nav: !!(options && options.layers && options.layers.nav),
