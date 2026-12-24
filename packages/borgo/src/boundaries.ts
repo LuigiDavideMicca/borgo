@@ -519,6 +519,8 @@ export function boundaryLayers(
   records.push(token);
   return {
     token,
+    // is it a client component of the page
+    has: (type: unknown): boolean => type !== null && (typeof type === "function" || typeof type === "object") && table.has(type),
     // a client component of the page's table: recorded with what crosses, and rendered with what the browser
     // will read back. Anything else is a server component (null)
     bound(type: unknown, props: unknown, slot: (node: unknown, guarded?: boolean) => [number, unknown]): { n: number; props: Record<string, unknown> } | null {

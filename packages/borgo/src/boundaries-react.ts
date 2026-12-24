@@ -1,0 +1,286 @@
+// "use client" boundaries of a server page when react-dom/server renders it: under `borgo dev`, with
+// BORGO_SSR=react, while borgo's renderer loads, and on a route that renderer handed back. react-dom/server knows
+// nothing of boundaries, so the tree it is given is not the page's own: every server component is stood in for by
+// one that calls it and reads what it returns, and a client component of the page's table by one that records it
+// through the same crossProps and the same records as the renderer, and writes the same markers around it.
+//
+// What comes out is the document the renderer writes, with two differences the browser is told about:
+//   - a boundary's marker is <!--~c<n>.<token>--> and not ~b: React rendered the page as one tree, so the ids
+//     useId gave inside a boundary are that tree's and not the boundary's own. The browser's runtime renders such
+//     a boundary anew, in the same commit that takes the server's nodes away, and does not hydrate it;
+//   - server children no client component drew stand at the end of the page and not after their boundary: only
+//     when everything else is rendered is it known which were not drawn.
+// The records are the same values, numbered in the order React met the boundaries.
+//
+// A marker is a comment, which React cannot write: it writes <template data-borgo-m="...">, and the bytes are
+// exchanged on their way out (swapMarkers). A <template> may stand wherever a comment may.
+import type * as ReactTypes from "react";
+import { BoundaryGuardError, type boundaryLayers } from "./boundaries";
+import { OnlyIfDrawn } from "./only-if-drawn";
+
+const ELEMENT = Symbol.for("react.transitional.element");
+const MEMO = Symbol.for("react.memo");
+const FORWARD_REF = Symbol.for("react.forward_ref");
+const LAZY = Symbol.for("react.lazy");
+const CONTEXT = Symbol.for("react.context");
+const CONSUMER = Symbol.for("react.consumer");
+
+const OPEN = '<template data-borgo-m="';
+const CLOSE = '"></template>';
+// what a marker says: it closes, or it opens a boundary, a slot or a template with a number and the token
+const SAYS = /^(?:\/|([csl])(\d+)\.([0-9a-z]+))$/;
+const LONGEST = 48;
+
+// The bytes of a document on their way out: each <template data-borgo-m="x"></template> becomes <!--~x-->.
+// `met(kind, number, token)` hears every marker that opens. What is held back between two pieces is a marker cut
+// in two, never more than one marker's length
+export function swapMarkers(met: (kind: string, n: number, token: string) => void = () => {}) {
+  let held = "";
+  const swap = (text: string, last: boolean): string => {
+    let s = held + text;
+    held = "";
+    let out = "";
+    let at = 0;
+    for (;;) {
+      const i = s.indexOf(OPEN, at);
+      if (i < 0) break;
+      const j = s.indexOf(CLOSE, i + OPEN.length);
+      if (j < 0) {
+        // not whole yet: kept for the next piece, unless it is already longer than a marker is
+        if (!last && s.length - i < OPEN.length + LONGEST + CLOSE.length) {
+          held = s.slice(i);
+          s = s.slice(0, i);
+        }
+        break;
+      }
+      const said = SAYS.exec(j - i - OPEN.length <= LONGEST ? s.slice(i + OPEN.length, j) : "");
+      if (!said) {
+        // a template of the app's own
+        at = i + 1;
+        continue;
+      }
+      if (said[1]) met(said[1], Number(said[2]), said[3]!);
+      out += s.slice(0, i) + "<!--~" + said[0] + "-->";
+      s = s.slice(j + CLOSE.length);
+      at = 0;
+    }
+    if (!last && !held) {
+      // the piece may end inside the first bytes of a marker
+      for (let k = Math.min(OPEN.length - 1, s.length); k > 0; k--) {
+        if (s.endsWith(OPEN.slice(0, k))) {
+          held = s.slice(s.length - k);
+          s = s.slice(0, s.length - k);
+          break;
+        }
+      }
+    }
+    return out + s;
+  };
+  return { push: (text: string) => swap(text, false), end: () => swap("", true) };
+}
+
+type Layers = ReturnType<typeof boundaryLayers>;
+type Slot = { k: number; node: unknown; g: boolean; r: boolean };
+type Element = { $$typeof: symbol; type: unknown; key: string | null; props: Record<string, unknown>; _store?: { validated?: number } };
+
+export type ReactBoundaries = {
+  // the page's tree, as react-dom/server is given it
+  element: unknown;
+  // the body react-dom/server wrote, as the document carries it: the markers exchanged, and at its end the server
+  // children nothing drew. A record whose boundary is not in what was written (a Suspense that failed) is blanked
+  body: <T extends ReadableStream<Uint8Array>>(rendered: T) => T;
+};
+
+// `render(element, prefix)`: a part of the page rendered apart, whole, under ids of its own
+export function reactBoundaries(
+  React: typeof ReactTypes,
+  element: unknown,
+  layers: Layers,
+  records: unknown[],
+  render: (element: unknown, identifierPrefix: string) => Promise<string>,
+): ReactBoundaries {
+  const h = React.createElement as (type: unknown, props?: unknown, ...children: unknown[]) => unknown;
+  const token = "." + layers.token;
+  const mark = (says: string) => h("template", { "data-borgo-m": says });
+  let slotNumber = 0;
+  // every boundary that was given server children, with them
+  const given: { type: unknown; slots: Slot[] }[] = [];
+
+  // a server child, where the client component draws it
+  function SlotOut({ s }: { s: Slot }) {
+    s.r = true;
+    return h(React.Fragment, null, mark("s" + s.k + token), rewrite(s.node), mark("/"));
+  }
+  const bound = (type: unknown, props: unknown) => {
+    const slots: Slot[] = [];
+    const r = layers.bound(type, props, (node, guarded) => {
+      const s: Slot = { k: slotNumber++, node, g: guarded === true, r: false };
+      slots.push(s);
+      return [s.k, h(SlotOut, { s })];
+    })!;
+    if (slots.length) given.push({ type, slots });
+    return h(React.Fragment, null, mark("c" + r.n + token), h(type, r.props), mark("/"));
+  };
+
+  // What stands in for a component: itself for what is not one. A client component of the page becomes the
+  // boundary around it; a server component is called as it would be, and what it returns is read
+  const stood = new WeakMap<object, unknown>();
+  const named = <T extends object>(stand: T, type: unknown): T => {
+    const of = type as { displayName?: unknown; name?: unknown };
+    const name = typeof of.displayName === "string" && of.displayName ? of.displayName : typeof of.name === "string" ? of.name : "";
+    if (name) Object.defineProperty(stand, "name", { value: name, configurable: true });
+    return stand;
+  };
+  const standIn = (type: unknown): unknown => {
+    if (type === null || (typeof type !== "function" && typeof type !== "object")) return type;
+    const known = stood.get(type);
+    if (known !== undefined) return known;
+    let stand: unknown = type;
+    if (type === OnlyIfDrawn) {
+      // (one that stood directly in a prop of a client component never comes here: crossProps took it)
+      stand = () => {
+        throw new BoundaryGuardError();
+      };
+    } else if (layers.has(type)) {
+      stand = named((props: unknown) => bound(type, props), type);
+    } else if (typeof type === "function") {
+      if ((type as { prototype?: { isReactComponent?: unknown } }).prototype?.isReactComponent) {
+        const Base = type as new (...args: unknown[]) => { render(): unknown };
+        stand = named(
+          class extends Base {
+            render() {
+              return rewrite(super.render());
+            }
+          },
+          type,
+        );
+      } else {
+        const fn = type as (props: unknown, second?: unknown) => unknown;
+        stand = named((props: unknown, second?: unknown) => rewrite(fn(props, second)), type);
+      }
+    } else {
+      const of = type as { $$typeof?: symbol; type?: unknown; render?: (props: unknown, ref: unknown) => unknown; _payload?: unknown; _init?: (payload: unknown) => unknown };
+      if (of.$$typeof === MEMO) stand = standIn(of.type);
+      else if (of.$$typeof === FORWARD_REF && typeof of.render === "function") {
+        const drawn = of.render;
+        stand = React.forwardRef(named((props: unknown, ref: unknown) => rewrite(drawn(props, ref)) as never, drawn));
+      } else if (of.$$typeof === LAZY && typeof of._init === "function") {
+        // (while it loads, _init throws what it waits for, as React expects of it)
+        stand = { $$typeof: LAZY, _payload: of, _init: (lazy: typeof of) => standIn(lazy._init!(lazy._payload)) };
+      }
+    }
+    stood.set(type, stand);
+    return stand;
+  };
+
+  const waited = new WeakMap<object, unknown>();
+  // What a server component returned, with every component in it stood in for. An element whose type is a
+  // component keeps its props as they are: they are that component's to read, and what it returns of them is read
+  // when it is rendered
+  function rewrite(node: unknown): unknown {
+    if (node === null || typeof node !== "object") return node;
+    if (Array.isArray(node)) {
+      let out: unknown[] | null = null;
+      for (let i = 0; i < node.length; i++) {
+        const next = rewrite(node[i]);
+        if (next !== node[i]) (out ??= node.slice())[i] = next;
+      }
+      return out ?? node;
+    }
+    const el = node as Element;
+    if (el.$$typeof !== ELEMENT) {
+      if (typeof (node as { then?: unknown }).then === "function") {
+        // a promise of a node: the same promise for the same one, as React asks of what it waits for
+        let later = waited.get(node);
+        if (!later) waited.set(node, (later = (node as Promise<unknown>).then(rewrite)));
+        return later;
+      }
+      if (typeof (node as { [Symbol.iterator]?: unknown })[Symbol.iterator] === "function") return rewrite(Array.from(node as Iterable<unknown>));
+      return node;
+    }
+    const type = el.type;
+    let next: Element;
+    const kind = typeof type === "object" && type !== null ? (type as { $$typeof?: symbol }).$$typeof : undefined;
+    if (typeof type === "string" || typeof type === "symbol" || kind === CONTEXT || kind === CONSUMER) {
+      // an element, a fragment, a Suspense, a provider: what it holds
+      const props = el.props;
+      const children = typeof props.children === "function" && kind === CONSUMER ? reads(props.children as (value: unknown) => unknown) : rewrite(props.children);
+      const fallback = props.fallback === undefined ? undefined : rewrite(props.fallback);
+      if (children === props.children && fallback === props.fallback) return node;
+      next = h(type, { ...props, ...(el.key === null ? {} : { key: el.key }), children, ...(fallback === undefined ? {} : { fallback }) }) as Element;
+    } else {
+      const stand = standIn(type);
+      if (stand === type) return node;
+      next = h(stand, el.key === null ? el.props : { ...el.props, key: el.key }) as Element;
+    }
+    // (React's development build asks every element in a list for a key once, and remembers on the element that
+    // it asked: what stands in for an element was asked when that one was)
+    if (next._store && el._store) next._store.validated = el._store.validated;
+    return next;
+  }
+  const readers = new WeakMap<object, unknown>();
+  const reads = (fn: (value: unknown) => unknown) => {
+    let reader = readers.get(fn);
+    if (!reader) readers.set(fn, (reader = (value: unknown) => rewrite(fn(value))));
+    return reader;
+  };
+
+  const body = <T extends ReadableStream<Uint8Array>>(rendered: T): T => {
+    const written = new Set<number>();
+    const swap = () => swapMarkers((kind, n, said) => void (kind === "c" && "." + said === token && written.add(n)));
+    // the server children nothing drew, each rendered apart and whole; rendering one may give more
+    const undrawn = async (): Promise<string> => {
+      let html = "";
+      for (let i = 0; i < given.length; i++) {
+        const { type, slots } = given[i]!;
+        let sent = false;
+        for (const s of slots) {
+          if (s.r) continue;
+          s.r = true;
+          // sent only where it is drawn (<OnlyIfDrawn>): not rendered at all
+          if (s.g) continue;
+          sent = true;
+          const part = swap();
+          html += `<!--~l${s.k}${token}--><template>${part.push(await render(rewrite(s.node), `u${s.k}`))}${part.end()}</template>`;
+        }
+        if (sent) layers.undrawn(type);
+      }
+      return html;
+    };
+    const reader = rendered.getReader();
+    const decoder = new TextDecoder();
+    const encoder = new TextEncoder();
+    const main = swap();
+    const out = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        try {
+          for (;;) {
+            const step = await reader.read();
+            if (step.done) {
+              const tail = main.push(decoder.decode()) + main.end() + (await undrawn());
+              // what was recorded and is not in what was written went with a Suspense that failed: not sent
+              for (let n = 1; n < records.length; n++) if (!written.has(n)) records[n] = 0;
+              if (tail) controller.enqueue(encoder.encode(tail));
+              controller.close();
+              return;
+            }
+            const text = main.push(decoder.decode(step.value, { stream: true }));
+            if (text) {
+              controller.enqueue(encoder.encode(text));
+              return;
+            }
+          }
+        } catch (error) {
+          controller.error(error);
+        }
+      },
+      cancel(reason) {
+        return reader.cancel(reason);
+      },
+    });
+    // (allReady and whatever else the renderer hung on its stream)
+    return Object.assign(out, { ...(rendered as unknown as Record<string, unknown>) }) as unknown as T;
+  };
+
+  return { element: rewrite(element), body };
+}
