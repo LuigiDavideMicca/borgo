@@ -480,3 +480,53 @@ func TestShutdownClosesTakenConnectionsTogetherAndWithinABound(t *testing.T) {
 	}
 	_ = keep
 }
+
+// a writer of somebody else's with a Hijack of its own and an Unwrap, as
+// chi's and httpsnoop's have: it asks the writer under it by the assertion
+type foreignWriter struct{ http.ResponseWriter }
+
+func (f foreignWriter) Unwrap() http.ResponseWriter { return f.ResponseWriter }
+
+func (f foreignWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return f.ResponseWriter.(http.Hijacker).Hijack()
+}
+
+// L1: the relay's socket stays the relay's through such a writer, put there
+// by the app's middleware: not counted as a handler's, not recorded as taken
+func TestAForeignWriterBetweenBorgosDoesNotMakeTheRelayAHandler(t *testing.T) {
+	resetHijacks(t)
+	hijackedConns.max.Store(1)
+	hijackedConns.held.Add(1) // the handlers' one place is taken
+	defer hijackedConns.held.Add(-1)
+	resetTopicChecks(t)
+	CanSubscribe(admitAll)
+	relay := newWSRelay(wsRelayOptions{})
+	withProcessRelay(t, relay)
+	app := &appMiddleware{wrap: func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(foreignWriter{w}, r)
+		})
+	}}
+	renderer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(404) }))
+	defer renderer.Close()
+	u, _ := url.Parse(renderer.URL)
+	counters := newMetrics(time.Now())
+	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, app: app, ws: relay, metrics: counters}, u, testInternalKey, time.Second))
+	defer front.Close()
+	taken := hijacks.ok.Load()
+	p := dialWSRaw(t, front.URL, wsHandshakeOn("/ws?topics=a"))
+	if p.res.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("the relay answered %d with the handlers' places full", p.res.StatusCode)
+	}
+	if hijacks.ok.Load() != taken || hijackedConns.held.Load() != 1 {
+		t.Error("the relay's socket was counted as a handler's hijack")
+	}
+	p.conn.Close()
+	deadline := time.Now().Add(3 * time.Second)
+	for !strings.Contains(counters.render(time.Now()), `route="/ws"`) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if page := counters.render(time.Now()); !strings.Contains(page, `route="/ws",status="200"} 1`) {
+		t.Errorf("the socket is not recorded as the relay's:\n%s", page)
+	}
+}

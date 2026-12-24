@@ -165,10 +165,13 @@ func takeBelow(w http.ResponseWriter, t *taking) (net.Conn, *bufio.ReadWriter, e
 		case guardedWriter:
 			return below.take(t)
 		case http.Hijacker:
-			if guardedBelow(w) {
+			if next := guardedUnder(w); next != nil {
 				// a wrapper with a Hijack of its own over one of borgo's
-				// writers: its method reaches the guard, which asks again
-				// from there and counts
+				// writers: its method reaches that writer's Hijack, which
+				// goes on with this attempt - who asks, what was learned -
+				// and not with a new one (pendingTakes)
+				pendingTakes.Store(next, t)
+				defer pendingTakes.Delete(next)
 				return below.Hijack()
 			}
 			return takeConnection(below, t)
@@ -181,18 +184,34 @@ func takeBelow(w http.ResponseWriter, t *taking) (net.Conn, *bufio.ReadWriter, e
 	}
 }
 
-// guardedBelow reports whether one of borgo's writers stands under w
-func guardedBelow(w http.ResponseWriter) bool {
+// guardedUnder is the first of borgo's writers under w, or nil
+func guardedUnder(w http.ResponseWriter) guardedWriter {
 	for {
 		u, ok := w.(interface{ Unwrap() http.ResponseWriter })
 		if !ok {
-			return false
+			// a wrapper with no Unwrap hides what is under it: the attempt
+			// begins again at whichever writer of borgo's its Hijack
+			// reaches, as a handler's. Stated in the design note
+			return nil
 		}
 		w = u.Unwrap()
-		if _, ok := w.(guardedWriter); ok {
-			return true
+		if g, ok := w.(guardedWriter); ok {
+			return g
 		}
 	}
+}
+
+// pendingTakes is the attempt on its way through somebody else's Hijack to
+// the writer of borgo's under it: by that writer, for the length of the call
+var pendingTakes sync.Map // guardedWriter -> *taking
+
+// takingFor is the attempt a writer's Hijack belongs to: the one that came
+// down to the wrapper above it, or a new one, a handler's
+func takingFor(w guardedWriter) *taking {
+	if t, ok := pendingTakes.LoadAndDelete(w); ok {
+		return t.(*taking)
+	}
+	return &taking{}
 }
 
 // takeConnection is the one place a connection leaves net/http: counted
@@ -484,7 +503,9 @@ func (b *watchedBody) Read(p []byte) (int, error) {
 func (b *watchedBody) Close() error { return b.body.Close() }
 
 // Hijack takes the connection, by the guard of hijack.go.
-func (w *recoverWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) { return w.take(&taking{}) }
+func (w *recoverWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return w.take(takingFor(w))
+}
 
 func (w *recoverWriter) take(t *taking) (net.Conn, *bufio.ReadWriter, error) {
 	// a staged cookie refuses a handler, whose 101 is its own and would lose
@@ -545,7 +566,7 @@ func (w *recoverWriter) ReadFrom(src io.Reader) (int64, error) {
 
 // Hijack takes the connection, by the guard of hijack.go.
 func (g *gzipResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
-	return g.take(&taking{})
+	return g.take(takingFor(g))
 }
 
 func (g *gzipResponseWriter) take(t *taking) (net.Conn, *bufio.ReadWriter, error) {
@@ -614,7 +635,9 @@ func (g *gzipResponseWriter) ReadFrom(src io.Reader) (int64, error) {
 }
 
 // Hijack takes the connection, by the guard of hijack.go.
-func (s *statusWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) { return s.take(&taking{}) }
+func (s *statusWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return s.take(takingFor(s))
+}
 
 func (s *statusWriter) take(t *taking) (net.Conn, *bufio.ReadWriter, error) {
 	if s.status != 0 || s.timed {
@@ -648,7 +671,9 @@ func (s *statusWriter) ReadFrom(src io.Reader) (int64, error) {
 }
 
 // Hijack takes the connection, by the guard of hijack.go.
-func (s *securedWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) { return s.take(&taking{}) }
+func (s *securedWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return s.take(takingFor(s))
+}
 
 func (s *securedWriter) take(t *taking) (net.Conn, *bufio.ReadWriter, error) {
 	if s.committed {
@@ -674,7 +699,9 @@ func (s *securedWriter) ReadFrom(src io.Reader) (int64, error) {
 }
 
 // Hijack takes the connection, by the guard of hijack.go.
-func (p *progressWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) { return p.take(&taking{}) }
+func (p *progressWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return p.take(takingFor(p))
+}
 
 func (p *progressWriter) take(t *taking) (net.Conn, *bufio.ReadWriter, error) {
 	if p.decided {
