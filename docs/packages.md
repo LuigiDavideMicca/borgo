@@ -46,7 +46,7 @@ After the assets, one block per package, with everything it adds to this build:
       commands  borgo analytics where, borgo analytics prune
 ```
 
-The same record is in `.borgo/packages.json` (the TypeScript half) and `.borgo/api-packages.json` (what `main.go` mounts, read by borgogen), and `borgo build --json` carries the lines. Read the block when a package is added and when it is updated: it is the whole of what the package does to the app that borgo can see. What it cannot see is said under [what a package can reach](#what-a-package-can-reach).
+The same record is in `.borgo/packages.json` (the TypeScript half) and `.borgo/api-packages.json` (what `main.go` mounts, read by borgogen); under `borgo build --json` the block is printed on stderr with the rest of what a person reads, and the two files are what a tool reads. Read the block when a package is added and when it is updated: it is the whole of what the package does to the app that borgo can see. What it cannot see is said under [what a package can reach](#what-a-package-can-reach).
 
 ## Versions
 
