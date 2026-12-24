@@ -9,6 +9,8 @@ import (
 	"net/smtp"
 	"net/textproto"
 	"time"
+
+	"github.com/LuigiDavideMicca/borgo/jobs"
 )
 
 // Security is how an SMTP connection is kept private.
@@ -176,11 +178,17 @@ func (s *SMTP) Send(ctx context.Context, m Message) error {
 	return nil
 }
 
-// said is a step's error: one the server will repeat when it answered 5xx
+// said is a step's error: one the server will repeat when it answered 5xx.
+// What a server answers names the mailbox it refused, and this error is
+// what a log and a dead job keep: the answer goes through jobs.Scrub, which
+// leaves of a mailbox its domain
 func said(step string, err error) error {
 	var answer *textproto.Error
-	if errors.As(err, &answer) && answer.Code >= 500 && answer.Code < 600 {
-		return fmt.Errorf("%w: %s: %d %s", ErrRejected, step, answer.Code, answer.Msg)
+	if errors.As(err, &answer) {
+		if answer.Code >= 500 && answer.Code < 600 {
+			return fmt.Errorf("%w: %s: %d %s", ErrRejected, step, answer.Code, jobs.Scrub(answer.Msg))
+		}
+		return fmt.Errorf("mail: %s: %d %s", step, answer.Code, jobs.Scrub(answer.Msg))
 	}
 	return fmt.Errorf("mail: %s: %w", step, err)
 }

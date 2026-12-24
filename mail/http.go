@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+
+	"github.com/LuigiDavideMicca/borgo/jobs"
 )
 
 // Provider is a mail service with an HTTP API, as HTTP speaks to one: it
@@ -67,8 +69,9 @@ func (h *HTTP) Send(ctx context.Context, m Message) error {
 	}
 	defer res.Body.Close()
 	// what the provider says is for a log, and is cut: nothing it answers
-	// is worth a megabyte
+	// is worth a megabyte - and scrubbed, since it names who the letter was to
 	said, _ := io.ReadAll(io.LimitReader(res.Body, 512))
+	said = []byte(jobs.Scrub(string(said)))
 	switch {
 	case res.StatusCode >= 200 && res.StatusCode < 300:
 		return nil
