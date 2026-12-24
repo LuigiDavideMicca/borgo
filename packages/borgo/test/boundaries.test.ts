@@ -389,7 +389,7 @@ describe("the token of a document's markers", () => {
 });
 
 describe("what the build records and the document says", () => {
-  const plan = { classified: { pages: {}, server: [], client: [] }, entries: new Map([["index.tsx", ".borgo/b-index.tsx"], ["blog/[slug].tsx", ".borgo/b-blog-slug.tsx"]]) };
+  const plan = { classified: { pages: {}, server: [], client: [], warnings: [] }, entries: new Map([["index.tsx", ".borgo/b-index.tsx"], ["blog/[slug].tsx", ".borgo/b-blog-slug.tsx"]]) };
   const metafile = {
     outputs: {
       "./b-index-aaaa1111.js": { entryPoint: ".borgo/b-index.tsx", imports: [{ path: "./b-cccc3333.js", kind: "import-statement" }, { path: "./b-lazy4444.js", kind: "dynamic-import" }] },

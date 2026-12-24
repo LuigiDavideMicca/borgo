@@ -102,7 +102,7 @@ const pages: Record<string, () => unknown> = {
       h(Frame, null, h(Counter, { label: "in a class" })),
       h(MemoServer, null, h(Counter, { label: "in a memo" })),
       h(Forwarded, null, h(Counter, { label: "in a forwardRef" })),
-      h(ServerTheme, { value: "fancy" }, h(ServerTheme.Consumer, null, (v: string) => h("div", { className: v }, h(Counter, { label: "in a consumer" })))),
+      h(ServerTheme, { value: "fancy" }, h(ServerTheme.Consumer, null, ((v: string) => h("div", { className: v }, h(Counter, { label: "in a consumer" }))) as unknown as React.ReactNode)),
       [h(Counter, { key: "a", label: "in a list" }), h(React.Fragment, { key: "b" }, h(Counter, { label: "in a fragment" }))],
       h(OnlyCounters, null, h(Counter, { label: "kept by its type" }), h("s", null, "dropped")),
       h(Memoed, { text: "memo" }),

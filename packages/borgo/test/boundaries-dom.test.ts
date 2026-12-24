@@ -252,7 +252,7 @@ test("a provider in a client component reaches the client components among its s
 test("a component a module exports under a name of another export (Tabs.Tab) is a boundary by that name", async () => {
   const Page = () => h("div", null, h(Tabs, null, h(Tabs.Tab, { name: "a" })), h(Tabs.Tab, { name: "b" }));
   const { records, before } = await load(Page);
-  expect(records.slice(1).map((r) => r[0])).toEqual([6, [6, "Tab"], [6, "Tab"]]);
+  expect(records.slice(1).map((r) => (r as BoundaryRecord)[0])).toEqual([6, [6, "Tab"], [6, "Tab"]]);
   expect(errors).toEqual([]);
   expect(sameNodes(before)).toBe(true);
   const [a, b] = [...document.querySelectorAll("a")];
