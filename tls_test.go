@@ -1349,7 +1349,7 @@ func TestAnHTTP2RequestWithoutABodyTakesNoPlaceAmongTheBodies(t *testing.T) {
 	}))
 	defer renderer.Close()
 	u, _ := url.Parse(renderer.URL)
-	front := newFrontHandler(apiUnderTest(), frontOptions{maxRenders: 200}, u, testInternalKey, 10*time.Second)
+	front := newFrontHandler(apiUnderTest(), frontOptions{maxRenders: 400}, u, testInternalKey, 10*time.Second) // one client's share of the renders: 108
 	// the chain the public port has: the bodies are counted in progressDeadlines
 	base, _ := serveHTTPS(t, progressDeadlines(front), nil)
 	client := tlsClient(poolOf(pair), true)
@@ -1416,5 +1416,60 @@ func TestAnHTTP2RequestWithoutABodyTakesNoPlaceAmongTheBodies(t *testing.T) {
 		if got := <-seen; got != c.want || res.ProtoMajor != 2 {
 			t.Errorf("%s over HTTP/%d: hasBody is %v, want %v", c.name, res.ProtoMajor, got, c.want)
 		}
+	}
+}
+
+// N2: a client that keeps its HTTP/2 flow-control windows at zero holds each
+// handler in its write. One address holds a quarter of the render places and
+// of BORGO_MAX_INFLIGHT that way, never all of them: another address is
+// answered meanwhile.
+func TestOneClientHoldingItsWindowsShutDoesNotTakeEveryPlace(t *testing.T) {
+	quietLog(t)
+	pair := goodPair(t, "one")
+	tlsEnv(t, pair)
+	before := apiGuard.Load()
+	apiGuard.Store(&guardConfig{max: 40}) // one client's share: 18
+	t.Cleanup(func() { apiGuard.Store(before) })
+	big := strings.Repeat("x", 8<<10)
+	renderer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		io.WriteString(w, "<html>"+big+"</html>")
+	}))
+	defer renderer.Close()
+	u, _ := url.Parse(renderer.URL)
+	api := http.NewServeMux()
+	api.HandleFunc("GET /api/big", func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, big) })
+	front := newFrontHandler(api, frontOptions{maxRenders: 40, renderWait: 300 * time.Millisecond}, u, testInternalKey, 10*time.Second)
+	base, _ := serveHTTPS(t, progressDeadlines(front), func(srv *http.Server) { srv.WriteTimeout = 30 * time.Second })
+	pool := poolOf(pair)
+
+	for _, c := range []struct{ name, path string }{{"the render places", "/page"}, {"BORGO_MAX_INFLIGHT", "/api/big"}} {
+		w := dialH2(t, base, pool)
+		// SETTINGS_INITIAL_WINDOW_SIZE = 0: no stream may be sent a byte of body
+		w.write(h2FrameSettings, 0, 0, []byte{0, 4, 0, 0, 0, 0})
+		go w.until(func(h2Frame) bool { return false })
+		for i := range 40 {
+			// END_STREAM | END_HEADERS
+			w.write(h2FrameHeaders, 0x5, uint32(2*i+1), h2Get(c.path+"?n="+strconv.Itoa(i), "x-forwarded-for", "203.0.113.9"))
+		}
+		// every handler that will block has: the answers are 8 KiB, the buffer 4
+		time.Sleep(500 * time.Millisecond)
+		req, _ := http.NewRequest("GET", base+c.path+"?visitor", nil)
+		req.Header.Set("X-Forwarded-For", "198.51.100.7")
+		client := tlsClient(pool, true)
+		client.Timeout = 5 * time.Second
+		res, err := client.Do(req)
+		if err != nil {
+			t.Errorf("%s: another address was not answered while one held its windows shut: %v", c.name, err)
+		} else {
+			io.Copy(io.Discard, res.Body)
+			res.Body.Close()
+			if res.StatusCode != 200 {
+				t.Errorf("%s: another address was answered %d while one held its windows shut", c.name, res.StatusCode)
+			}
+		}
+		w.conn.Close()
+		// the places come back when the connection ends
+		time.Sleep(200 * time.Millisecond)
 	}
 }

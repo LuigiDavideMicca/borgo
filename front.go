@@ -385,6 +385,8 @@ type front struct {
 	gate *renderGate
 	// the places one client's unfinished bodies may hold: limits.go
 	sending *clientCap
+	// one client's share of the gate (renderShare)
+	renders *clientCap
 	// redirects.ts's hosts and trailing slash, as the build wrote them
 	site bootSite
 	api  http.Handler
@@ -822,7 +824,24 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 	// by its answer and not by its headers, which anybody can write - a plain
 	// GET with an Upgrade was a render outside the limit. An open websocket
 	// is not a render, so the place goes back with the 101 (ModifyResponse)
+	// its client's share first, waited for as a place is: the client's own
+	// requests are what frees one
+	mine := func() {}
+	if f.renders != nil {
+		release, ok := f.renders.takeWithin(r, f.gate.wait)
+		if !ok {
+			if r.Context().Err() != nil {
+				w.WriteHeader(statusClientClosed)
+				return
+			}
+			rendersRefused.Add(1)
+			rendersBusy(w)
+			return
+		}
+		mine = release
+	}
 	if !f.gate.enter(r.Context().Done()) {
+		mine()
 		if r.Context().Err() != nil {
 			w.WriteHeader(statusClientClosed)
 			return
@@ -830,7 +849,10 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 		rendersBusy(w)
 		return
 	}
-	leave := sync.OnceFunc(f.gate.leave)
+	leave := sync.OnceFunc(func() {
+		f.gate.leave()
+		mine()
+	})
 	defer leave()
 	if r.Header.Get("Upgrade") != "" {
 		r = r.WithContext(context.WithValue(r.Context(), renderPlaceKey{}, leave))
@@ -1071,7 +1093,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 		ErrorHandler:  renderDown.unavailable,
 	}
 	rc.gate = gate
-	f := &front{maxURL: opts.maxURL, gate: gate, sending: sendingCap(gate), api: api, ws: opts.ws, devCh: opts.devCh, assets: opts.assets, isr: opts.isr, policies: policies, proxy: proxy, health: health, ready: readyz(probe.reachability), metrics: metricsEndpoint, dev: opts.dev, csrf: opts.csrf, trusted: opts.trusted, app: opts.app, cdn: opts.cdn, assetOrigin: opts.assetOrigin, ownCSP: opts.ownCSP, site: opts.site, images: opts.images}
+	f := &front{maxURL: opts.maxURL, gate: gate, sending: sendingCap(gate), renders: renderShare(gate), api: api, ws: opts.ws, devCh: opts.devCh, assets: opts.assets, isr: opts.isr, policies: policies, proxy: proxy, health: health, ready: readyz(probe.reachability), metrics: metricsEndpoint, dev: opts.dev, csrf: opts.csrf, trusted: opts.trusted, app: opts.app, cdn: opts.cdn, assetOrigin: opts.assetOrigin, ownCSP: opts.ownCSP, site: opts.site, images: opts.images}
 	if opts.vitals != nil {
 		// a report is filed under the pattern of the page its path is, the
 		// label the counters of requests use, so the two series join on it:

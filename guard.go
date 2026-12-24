@@ -81,6 +81,8 @@ type guardHold struct {
 	once  sync.Once
 	slot  bool
 	timer *time.Timer
+	// the place among its client's requests in flight
+	leave func()
 }
 
 func (h *guardHold) release() {
@@ -90,6 +92,9 @@ func (h *guardHold) release() {
 		}
 		if h.slot {
 			guardServing.Add(-1)
+		}
+		if h.leave != nil {
+			h.leave()
 		}
 	})
 }
@@ -102,6 +107,24 @@ func longLived(r *http.Request) {
 	}
 }
 
+// guardClients counts the requests in flight by client, as every limit by
+// client does (ByClient: the address, an IPv6 /64 as one)
+var guardClients = newClientCap(0)
+
+// inflightPerClient is one client's share of a limit on what is in flight:
+// a quarter and eight more, and never more than the limit. 264 of the
+// default 1,024 of BORGO_MAX_INFLIGHT: more than the 100 streams one HTTP/2
+// connection carries and than the six connections a browser opens over
+// HTTP/1.1, so no browser meets it, and four addresses are needed to do what
+// one did. The eight are for small limits: a browser's six connections fit
+// in the share of any limit, and a limit of ten or less has no share at all -
+// it is its operator's own measure.
+func inflightPerClient(max int64) int64 {
+	return min(max, (max+3)/4+inflightClientFloor)
+}
+
+const inflightClientFloor = 8
+
 func guardRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cfg := apiGuard.Load()
@@ -113,7 +136,24 @@ func guardRequests(next http.Handler) http.Handler {
 		}
 		hold := &guardHold{}
 		if cfg.max > 0 {
+			// one address holds a share of the places and never all of
+			// them: a client that does not read its answers - over HTTP/2,
+			// a hundred streams of one connection with their windows shut -
+			// kept every handler in its write and every place taken
+			// (a share that is the whole limit is the limit's to refuse)
+			leave := func() {}
+			if share := inflightPerClient(cfg.max); share < cfg.max {
+				var ok bool
+				if leave, ok = guardClients.takeUpTo(r, share); !ok {
+					overloadsTotal.Add(1)
+					w.Header().Set("Retry-After", "1")
+					writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many requests are in flight from this address, try again in a moment"})
+					return
+				}
+			}
+			hold.leave = leave
 			if guardServing.Add(1) > cfg.max {
+				leave()
 				guardServing.Add(-1)
 				overloadsTotal.Add(1)
 				w.Header().Set("Retry-After", "1")
