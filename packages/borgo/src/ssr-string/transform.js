@@ -114,9 +114,15 @@ function transform(source, filename, runtimePath = "ssr-string/static-runtime", 
   // static attributes: [name, value] pairs, or null when the element has anything dynamic we do not take
   const attrsOf = (el) => {
     const list = [];
+    const names = new Set();
     for (const a of el.openingElement.attributes) {
       if (a.type !== "JSXAttribute" || a.name.type !== "JSXIdentifier") return null;
       const name = a.name.name;
+      // A name written twice (TypeScript refuses it, Bun and the parser do not). JSX keeps the last - the props
+      // are an object - while a browser keeps the FIRST of two attributes in the HTML: written as the source has
+      // them, <a href={u} href="/safe"> would send the visitor to u. Such an element stays JSX, key and ref too.
+      if (names.has(name)) return null;
+      names.add(name);
       if (name === "children" || name === "dangerouslySetInnerHTML") return null;
       if (name === "key" || name === "ref") {
         // not rendered; an expression with side effects keeps the element dynamic

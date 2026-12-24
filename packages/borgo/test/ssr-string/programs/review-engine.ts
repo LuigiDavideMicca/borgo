@@ -370,6 +370,41 @@ if (which === "transform") {
       check(`transform ${attr} on ${body.includes("static") ? "a static element" : "a template"}`, right, got);
     }
   }
+  // N3: an attribute written twice. JSX keeps the last (the props are an object), a browser the FIRST of two
+  // attributes in the HTML: written as the source has them, <a href={u} href="/safe"> sent the visitor to u
+  const twice = [
+    '<a href={v} href="/safe" className="l">x</a>',
+    '<a href="/safe" href={v} className="l">x</a>',
+    '<a href="/first" href="/safe">static</a>',
+    '<div className="safe" className={v}>t</div>',
+    '<div className={v} className="safe">t</div>',
+    '<p title="a" title="b">static</p>',
+    '<p title={v} title={null}>t</p>',
+    '<p title={v} title>t</p>',
+    '<input value="a" value={v} readOnly />',
+    '<p id="a" key="k" id={v}>t</p>',
+    '<p data-x="1" data-x="2" data-y={v}>t</p>',
+    '<button onClick={v} onClick={() => {}} title={v}>t</button>',
+    '<section><h2>static</h2><a href={v} href="/safe">x</a></section>',
+    '<section className={v}><p title="a" title="b">static</p></section>',
+    '<i key="a" key={v}>t</i>',
+  ];
+  const { renderToString } = await import("react-dom/server");
+  for (const body of twice) {
+    const source = `export const make = (v) => [${body}];\n`;
+    const plain = GEN + `review-twice-${n}.jsx`, file = GEN + `review-twice-${n++}-t.jsx`;
+    let right: string, got: string;
+    try {
+      writeFileSync(plain, source);
+      const made = (await import(plain)).make("https://evil.example/")[0];
+      right = made.key + " " + renderToString(made);
+      const t = transformAll(source, file, RUNTIME);
+      writeFileSync(file, t.code);
+      const el = (await import(file)).make("https://evil.example/")[0];
+      got = el.key + " " + (await outcome(() => el));
+    } catch (e) { right ??= "?"; got = "THROWS " + String((e as Error)?.message ?? e).slice(0, 120); }
+    check(`N3 transform ${body}`, right, got);
+  }
 }
 
 if (which === "deep") {

@@ -28,7 +28,10 @@ function attrs(tag: string) {
   const n = Math.floor(rnd() * 4);
   for (let i = 0; i < n; i++) {
     const name = rnd() < 0.5 && SPECIAL[tag] ? pick(SPECIAL[tag]) : pick(ATTRS);
-    if (seen.has(name)) continue; seen.add(name);
+    // now and then a name twice (TypeScript refuses it, Bun does not): JSX keeps the last, a browser the first of
+    // two attributes, so such an element must stay JSX
+    if (seen.has(name) && rnd() >= 0.1) continue;
+    seen.add(name);
     if (name === "style") s += rnd() < 0.5 ? ` style={{ color: "red", marginTop: ${Math.floor(rnd() * 9)}, lineHeight: 1.5 }}` : ` style={v[12]}`;
     else if (name === "onClick") s += ` onClick={${pick(["() => {}", "noop"])}}`;
     else if (name === "ref") s += ` ref={noop}`;

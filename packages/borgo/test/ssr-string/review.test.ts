@@ -53,10 +53,10 @@ test("depth: wherever react-dom/server renders 1,000 to 20,000 levels the engine
   expect(Object.values(r.table as Record<string, Record<string, string>>).every((row) => row["1000"]!.startsWith("renders / "))).toBe(true);
 }, 300_000);
 
-test("the transform writes a key given as a JSX string as its value, never as its source text", async () => {
+test("the transform writes a key given as a JSX string as its value, never as its source text; N3: an attribute written twice is written once, the last, as JSX has it", async () => {
   const r = await program("review-engine", ["transform"]);
   expect(r.different).toEqual([]);
-  expect(r.cases).toBe(16);
+  expect(r.cases).toBe(31);
 }, 60_000);
 
 test("what a file's cached transform is keyed by includes the parser's version and Bun's", async () => {
