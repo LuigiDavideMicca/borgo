@@ -2,7 +2,8 @@
 // entry of each such page by the build (boundaries.ts, boundaryEntrySource), followed by that page's client
 // modules and one call of boot(): no module of its own, no request of its own.
 //
-// The server wrote, around each client component it rendered, <!--~b<n>.<token>--> ... <!--~/-->, and in one script
+// The server wrote, around each client component it rendered, <!--~b<n>.<token>--> ... <!--~/--> (<!--~c when the
+// boundary is to be rendered anew and not hydrated: mount), and in one script
 // self.__b = [token, [reference, props, slots] ...], the n-th for boundary n. The token is of this render and on
 // every marker that opens (b, s, l): a comment the app's own HTML holds does not have it, and is no marker.
 // Each boundary is hydrated as a React root of its own, on an object that stands for "the nodes between its two
@@ -34,6 +35,9 @@ let table, wrap;
 
 // the container of a root: the nodes between s and e
 function box(s, e) {
+  // (scan may have put a "$" after s and a "/$" before e, for the root around this one: the nodes are between
+  // those, and React takes a "$" at the top of a root for a boundary of its own)
+  const end = () => (e.previousSibling.data === "/$" ? e.previousSibling : e);
   const f = {
     nodeType: 1,
     ownerDocument: document,
@@ -43,11 +47,10 @@ function box(s, e) {
     get tagName() { const name = e.parentNode.nodeName; return /^(HTML|HEAD|BODY)$/.test(name) ? "DIV" : name; },
     get nodeName() { return f.tagName; },
     get namespaceURI() { return e.parentNode.namespaceURI; },
-    // (past the comment scan may have put after s: React takes a "$" at the top of a root for a boundary of its own)
-    get firstChild() { let n = s.nextSibling; if (n.data === "$") n = n.nextSibling; return n === e || n.data === "/$" ? null : n; },
-    // what React does to a container whose hydration failed, before it renders the root anew
-    set textContent(_) { while (s.nextSibling !== e) s.nextSibling.remove(); },
-    appendChild(n) { n.$f = f; return e.parentNode.insertBefore(n, e); },
+    get firstChild() { let n = s.nextSibling; if (n.data === "$") n = n.nextSibling; return n === end() ? null : n; },
+    // what React does to a container before it renders the root from nothing
+    set textContent(_) { for (let n; (n = f.firstChild); ) n.remove(); },
+    appendChild(n) { n.$f = f; return e.parentNode.insertBefore(n, end()); },
     insertBefore(n, before) { n.$f = f; return e.parentNode.insertBefore(n, before); },
     removeChild(n) { return n.parentNode.removeChild(n); },
     // every root asks for the same listeners: one real listener per event, on the document, finds the roots
@@ -119,6 +122,13 @@ function Slot({ k }) {
     }
     return out;
   });
+  // when it is taken away: the nodes that stand between its two comments NOW - a root inside it may have put
+  // others in place of the ones the server wrote - are what is shown the next time
+  useLayoutEffect(() => () => {
+    const n = [];
+    for (let x = m.n[0]; x; x = x === m.n[m.n.length - 1] ? 0 : x.nextSibling) n.push(x);
+    m.n = n;
+  }, []);
   // the same nodes, in front of one marker React owns; then the boundaries among them that have no place of
   // their own above, each mounted from here
   return [adopted || h("template", { key: 0, ref: (t) => { if (t) t.before(...m.n); else for (const n of m.n) n.remove(); } }), m.b.map((s) => (adopted && s.$d ? null : h(Nest, { key: s.$k, s })))];
@@ -150,13 +160,14 @@ function Inner({ s, cs, d }) {
   return d && kept;
 }
 
-// The root of a boundary. One that waited in a template is rendered, not hydrated: what the server drew of it was
-// drawn under the values its providers had then, and they may be others by the time it is shown
+// The root of a boundary. Two kinds are rendered and not hydrated - React takes the server's nodes away in the
+// commit that puts its own in, so nothing is seen of it: one that waited in a template (what the server drew of
+// it was drawn under the values its providers had then, and they may be others by the time it is shown), and
+// one react-dom/server rendered as part of the whole page (<!--~c: its ids are that render's, not its own)
 function mount(s, el) {
   const b = box(s, s.$e);
   const o = { identifierPrefix: s.$k };
   if (!s.$c) return hydrateRoot(b, el, o);
-  b.textContent = "";
   const root = createRoot(b, o);
   root.render(el);
   return root;
@@ -193,7 +204,7 @@ function scan(root, m) {
       const [k, t] = d.slice(2).split(".");
       if (!t || t !== (self.__b || 0)[0]) continue;
       c.$k = k;
-      c.$c = m;
+      c.$c = m || d[1] === "c";
       if (d[1] === "l") slots[k] ||= { t: c.nextSibling };
       else open.push(c);
     } else {

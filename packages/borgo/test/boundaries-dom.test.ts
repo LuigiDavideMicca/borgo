@@ -69,13 +69,18 @@ function Gate({ allowed, children }: { allowed: boolean; children?: React.ReactN
   const [open, setOpen] = React.useState(allowed);
   return h("div", { className: "gate" }, h("button", { className: "unlock", onClick: () => setOpen(true) }, "unlock"), open ? children : h("p", { className: "teaser" }, "sign in"));
 }
+// its one node is another element after a click
+function Swap() {
+  const [on, set] = React.useState(false);
+  return h(on ? "u" : "b", { className: "swap", onClick: () => set(!on) }, on ? "new" : "old");
+}
 // suspends once, at its root, before it draws its children
 let waited: Promise<string> | null = null;
 function Slow({ children }: { children?: React.ReactNode }) {
   const said = waited ? React.use(waited) : "now";
   return h("div", { className: "slow" }, h("u", null, said), children);
 }
-const table = [Disclosure, Like, Card, Provider, Themed, Later, Tabs, Slow, Differs, Gate];
+const table = [Disclosure, Like, Card, Provider, Themed, Later, Tabs, Slow, Differs, Gate, Swap];
 const refs = referenceTable(table);
 
 // ---- the server: a page of server components with those boundaries in it
@@ -539,4 +544,18 @@ test("<OnlyIfDrawn> anywhere but directly in a prop of a client component is an 
     expect((thrown as { code?: string }).code).toBe("BORGO_E4152");
     expect(thrown).not.toBeInstanceOf(engine.Unsupported);
   }
+});
+
+test("server children hidden and shown again hold what the boundaries among them drew since, not what the server wrote", async () => {
+  const Page = () => h("main", null, h(Card, { title: "t" }, h(Swap), h("p", { className: "srv" }, h(Swap))));
+  await load(Page);
+  for (const el of [...document.querySelectorAll(".swap")]) await click(el);
+  expect([...document.querySelectorAll(".swap")].map((el) => el.localName + el.textContent)).toEqual(["unew", "unew"]);
+  await click(document.querySelector(".toggle"));
+  expect(document.querySelectorAll(".swap").length).toBe(0);
+  await click(document.querySelector(".toggle"));
+  expect([...document.querySelectorAll(".swap")].map((el) => el.localName + el.textContent)).toEqual(["unew", "unew"]);
+  for (const el of [...document.querySelectorAll(".swap")]) await click(el);
+  expect([...document.querySelectorAll(".swap")].map((el) => el.localName + el.textContent)).toEqual(["bold", "bold"]);
+  expect(errors).toEqual([]);
 });
