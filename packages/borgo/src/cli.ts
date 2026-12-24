@@ -172,7 +172,17 @@ switch (command) {
     if (json) {
       print(
         JSON.stringify(
-          buildReport({ assets, clientAssets, stylesheet: names["style.css"], fonts, preloaded, binary: { file: bin, bytes: binSize }, durationMs: performance.now() - t0, size }),
+          buildReport({
+            assets,
+            clientAssets,
+            stylesheet: names["style.css"],
+            fonts,
+            preloaded,
+            binary: { file: bin, bytes: binSize },
+            durationMs: performance.now() - t0,
+            size,
+            packages: (await import("./packages-report")).packagesData(),
+          }),
           null,
           2,
         ),
@@ -515,11 +525,20 @@ switch (command) {
   }
 
   default: {
-    // (packages) `borgo <package> <command>`: a command of a package the app lists
-    if (command && /^[a-z][a-z0-9-]*$/.test(command) && (existsSync("packages.ts") || existsSync(".borgo/api-packages.json"))) {
-      const { packageCommand } = await import("./packages-cli");
-      const code = await packageCommand(command, process.argv.slice(3));
-      if (code !== null) process.exit(code);
+    // (packages) `borgo <package> <command>`: a command of a package the app
+    // lists. The word is looked for among the names the last build wrote
+    // down, read as data: packages.ts is imported, and a package's code run,
+    // for a word that is one of them and for no other - not for `borgo help`,
+    // not for a typo
+    if (command && /^[a-z][a-z0-9-]*$/.test(command)) {
+      const { recordedPackageNames } = await import("./packages-report");
+      if (recordedPackageNames().includes(command)) {
+        const { packageCommand } = await import("./packages-cli");
+        const code = await packageCommand(command, process.argv.slice(3));
+        if (code !== null) process.exit(code);
+      } else if (existsSync("packages.ts") && !existsSync(".borgo/packages.json")) {
+        console.error(`\n  ${c.dim(`${g.dot} a command of a package (borgo <package> <command>) is known once \`borgo build\` or \`borgo dev\` has run: no build of this app is on record`)}`);
+      }
     }
     console.log(`\n  ${banner()}\n\n  usage: borgo <dev|build|start|mirror|export|deploy|pwa|doctor|i18n|font|indexnow|migrate|check|routes|openapi|docs|upgrade|mcp>\n`);
     // the banner answers --help and --version, which must not exit 1
