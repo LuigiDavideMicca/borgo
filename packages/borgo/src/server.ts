@@ -56,7 +56,7 @@ import { THEME_PATH, holdSettings, lookFromCookie, themeFromCookie, themeRules, 
 import { answerThemePost } from "./theme-server";
 import { overlayHtml } from "./overlay";
 import { answerForDoor, decidePage, leftOpen, resolvePageMiddleware } from "./page-middleware";
-import { NOT_FOUND_HEADER, canonicalPath, compileRoutes, interceptFor, interceptedRoute, makeRouteBoundary, routeGuards, safeDecode, slotProps, trimTrailingSlashes, splitLayoutData, type Head, type Route, type RouteParamValues } from "./router";
+import { NOT_FOUND_HEADER, canonicalPath, compileRoutes, interceptFor, interceptedRoute, makeRouteBoundary, slotFailureOf, routeGuards, safeDecode, slotProps, trimTrailingSlashes, splitLayoutData, type Head, type Route, type RouteParamValues } from "./router";
 import {
   answerNotFound,
   csrfRejects,
@@ -71,6 +71,7 @@ import {
   apiHopHeaders,
   internalKeyRejects,
   SHARED_RENDER_HEADER,
+  STRICT_RENDER_HEADER,
   BOOT_HEADER,
   ROUTES_PATH,
   sessionFrom,
@@ -938,7 +939,7 @@ export async function serve({
     // visitor's. Past the internal key, which only the front holds; anybody
     // else asking for the name was answered 404 at the front's door
     if (render && notFound && url.pathname === NOT_FOUND_SHARED_PATH && req.headers.get(SHARED_RENDER_HEADER) === "1") {
-      return renderPage(req, notFound, {}, 404, undefined, [], true);
+      return keptRender(req, notFound, {}, 404, true);
     }
 
     // behind middleware.ts like a page, ahead of the router: a [slug] page
@@ -1006,6 +1007,7 @@ export async function serve({
         }
       }
       if (wantsProps) return sendJson(req, { notFound: true }, { status: 404 });
+      if (notFound && req.headers.get(STRICT_RENDER_HEADER) === "1") return keptRender(req, notFound, {}, 404, false);
       if (notFound) return renderPage(req, notFound, {}, 404);
       return new Response("not found", { status: 404 });
     }
@@ -1043,18 +1045,29 @@ export async function serve({
     // drained here so a suspense boundary that errored - which react
     // completes as a 200 serving its fallback - is marked before the front
     // asks its storability questions
-    if (render && req.headers.get(SHARED_RENDER_HEADER) === "1") {
-      const failed = { errored: false };
-      const res = await renderPage(req, matched.route, matched.params, 200, undefined, [], true, failed);
-      const html = await res.text();
-      const headers = new Headers(res.headers);
-      if (failed.errored) {
-        headers.set(RENDER_ERRORED_HEADER, "a suspense boundary threw during the shared render");
-      }
-      return new Response(html, { status: res.status, headers });
-    }
+    // (2.0) and a slot whose loader failed is a 200 as well, with the slot's
+    // error state in it: marked the same way. borgo export asks the same of
+    // its own renders, which are nobody's shared copy
+    const shared = Boolean(render) && req.headers.get(SHARED_RENDER_HEADER) === "1";
+    const keeps = shared || req.headers.get(STRICT_RENDER_HEADER) === "1";
+    if (keeps) return keptRender(req, matched.route, matched.params, 200, shared);
 
     return renderPage(req, matched.route, matched.params, 200);
+  }
+
+  // a document for somebody who keeps it: drained, and marked when it
+  // completed as a failure - a suspense boundary that threw, a slot that
+  // could not be loaded
+  async function keptRender(req: Request, route: Route, params: RouteParamValues, status: number, shared: boolean): Promise<Response> {
+    const failed = { errored: false };
+    const res = await renderPage(req, route, params, status, undefined, [], shared, failed);
+    // the bytes as they are: an export's request may have asked for them compressed
+    const body = await res.arrayBuffer();
+    const headers = new Headers(res.headers);
+    const slot = slotFailureOf(req);
+    if (failed.errored) headers.set(RENDER_ERRORED_HEADER, "a suspense boundary threw during the shared render");
+    else if (slot) headers.set(RENDER_ERRORED_HEADER, slot);
+    return new Response(body, { status: res.status, headers });
   }
 
   // the go front asks this to report the render service as reachable; it

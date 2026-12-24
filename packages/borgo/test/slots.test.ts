@@ -6,8 +6,8 @@ import { Component, Suspense, createElement, type ReactNode } from "react";
 import { renderToString } from "react-dom/server";
 import { generateManifest, planSlots } from "../src/build";
 import { checkSlots, isFailure, type DoctorEnv } from "../src/doctor";
-import { planExport } from "../src/export";
-import { LAYOUT_DATA, SLOT_DATA, SLOT_ERROR, loadRoute, makeRouteBoundary, resolveHead, slotProps, splitLayoutData, type LoaderContext, type Route, type SlotModule } from "../src/router";
+import { erroredRender, planExport } from "../src/export";
+import { LAYOUT_DATA, SLOT_DATA, SLOT_ERROR, slotFailureOf, loadRoute, makeRouteBoundary, resolveHead, slotProps, splitLayoutData, type LoaderContext, type Route, type SlotModule } from "../src/router";
 import { formatRoutes, routeTable } from "../src/routes";
 import { routeLoaders } from "../src/util";
 
@@ -151,6 +151,31 @@ describe("a slot's data", () => {
     const failing = slotted({ default: Page }, [{ default: Page }], [{ side: { default: Page, loader: async () => { throw new Error("boom"); } } }]);
     await wired.runLoader(new Request("http://app.test/dashboard"), failing, {});
     expect(warned.join("\n")).toContain("the slot @side of pages/dashboard/index.tsx failed to load: boom");
+  });
+
+  // a document with a slot that failed is a 200: whoever keeps documents for
+  // everybody - the front's page cache, borgo export - has to be told
+  test("a slot that failed marks the request: the render is not one to keep", async () => {
+    const wired = routeLoaders({ apiUrl: "", serverError: null, apiFor: () => ({}) as never, sessionFor: () => null, localsFor: () => ({}), warn: () => {} });
+    const failing = slotted({ default: Page }, [{ default: Page }], [{ side: { default: Page, loader: async () => { throw new Error("boom"); } } }]);
+    const req = new Request("http://app.test/dashboard");
+    expect(slotFailureOf(req)).toBeNull();
+    await wired.runLoader(req, failing, {});
+    expect(slotFailureOf(req)).toBe("the slot @side failed to load");
+    const fine = new Request("http://app.test/dashboard");
+    await wired.runLoader(fine, slotted({ default: Page }, [{ default: Page }], [{ side: { default: Page, loader: async () => ({}) } }]), {});
+    expect(slotFailureOf(fine)).toBeNull();
+  });
+
+  test("the render service says so on a shared render and on an export's, and the export refuses the page", async () => {
+    const server = await Bun.file(new URL("../src/server.ts", import.meta.url)).text();
+    expect(server).toContain("const keeps = shared || req.headers.get(STRICT_RENDER_HEADER) === \"1\";");
+    expect(server).toContain("const slot = slotFailureOf(req);");
+    expect(erroredRender(new Headers())).toBeNull();
+    expect(erroredRender(new Headers({ "X-Borgo-Render-Errored": "the slot @side failed to load" }))).toBe("rendered with a failure (the slot @side failed to load): a page is not exported as it failed");
+    const exporter = await Bun.file(new URL("../src/export.ts", import.meta.url)).text();
+    expect(exporter.match(/erroredRender\(res\.headers\)/g)?.length).toBe(2);
+    expect(exporter).toContain("[STRICT_RENDER_HEADER]: \"1\",");
   });
 
   test("borgo export freezes a page with a slot loader only when the page says prerender", () => {

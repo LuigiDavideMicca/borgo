@@ -21,6 +21,7 @@ import {
   NOT_FOUND_HEADER,
   guardRoute,
   guardedOf,
+  noteSlotFailure,
   type GuardData,
   jsonLdTexts,
   loadRoute,
@@ -699,6 +700,10 @@ export function sessionFrom(req: Request, render: boolean): import("./router").S
 // request arrives anonymised, the render mints no csrf token, and the
 // response is drained here so the errored-render mark can travel as a header
 export const SHARED_RENDER_HEADER = "X-Borgo-Shared";
+// (2.0) a document asked for by something that keeps it and is no cache of the
+// front - borgo export: rendered for the one who asks, as any document, and
+// marked like a shared render when it completed as a failure
+export const STRICT_RENDER_HEADER = "X-Borgo-Strict";
 // on every response in render mode: the go front reloads the page policy
 // table when the stamp changes, i.e. when this process was restarted
 export const BOOT_HEADER = "X-Borgo-Boot";
@@ -1809,6 +1814,7 @@ export function routeLoaders(wiring: {
             bare: route === serverError,
             // a slot that failed to load is shown as failed, and said here: nothing else would
             onSlotError: (error, slot) => {
+              noteSlotFailure(req, slot);
               warn(`the slot ${slot} of pages/${route.file} failed to load: ${error instanceof Error ? error.message : String(error)}`);
               reportServerError(error, { request: req });
             },

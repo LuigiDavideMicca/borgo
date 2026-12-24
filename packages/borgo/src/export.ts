@@ -22,7 +22,8 @@ import type { Llms } from "./llms";
 import { indexNowKeyPath, type Sitemap, type SitemapContext } from "./sitemap";
 import { canonicalPath, matchRoute, routeGuards, type PrerenderParams, type Route } from "./router";
 import { cardOf, cardPath, CARD_TYPE, isCard } from "./card";
-import { freePorts, frontTopology, goBinName, INTERNAL_KEY_HEADER, renderEnv, runBorgogen, withoutRenderEnv } from "./util";
+import { freePorts, frontTopology, goBinName, INTERNAL_KEY_HEADER, renderEnv, runBorgogen, STRICT_RENDER_HEADER, withoutRenderEnv } from "./util";
+import { RENDER_ERRORED_HEADER } from "./isr";
 import { goBuildEnv, sweepAbandoned } from "./go-build";
 
 type ExportModule = Route["module"];
@@ -67,6 +68,13 @@ export function exportApiEnv(env: NodeJS.ProcessEnv, apiPort: number, frontPort:
 // can say which pages it leaves alone
 export const GO_GUARD_UNREAD =
   "api/middleware.go's Matcher is not a list of string literals - borgo export cannot tell which pages it guards";
+
+// what the render service said of a document it completed as a failure - a
+// suspense boundary that threw, a slot whose loader failed - or null
+export function erroredRender(headers: Headers): string | null {
+  const said = headers.get(RENDER_ERRORED_HEADER);
+  return said ? `rendered with a failure (${said}): a page is not exported as it failed` : null;
+}
 
 export function goGuard(text: string | null): ((path: string) => boolean) | null {
   if (text === null) return null;
@@ -668,6 +676,8 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
   // the render service believes it from whoever holds the key, as from the front
   const renderHeaders: Record<string, string> = {
     [INTERNAL_KEY_HEADER]: topology.key,
+    // a render that completed as a failure is said, and is no page to write
+    [STRICT_RENDER_HEADER]: "1",
     ...(options.language !== undefined ? { [LANGUAGE_HEADER]: options.language } : {}),
   };
   // and nothing that carries it follows a redirect: the key stays on loopback
@@ -779,6 +789,8 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
     const htmlOf = inOrder(pages, 8, async ({ path }) => {
       const res = await fetch(`${renderBase}${path}`, { headers: renderHeaders, redirect: "manual" });
       if (!res.ok) throw new Error(`responded ${res.status}`);
+      const errored = erroredRender(res.headers);
+      if (errored) throw new Error(errored);
       return await res.text();
     });
     for (const { path, route } of pages) {
@@ -817,6 +829,8 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
               : `responded ${res.status}`,
           );
         }
+        const errored = erroredRender(res.headers);
+        if (errored) throw new Error(errored);
         const html = await res.text();
         const residue = requestResidue(html);
         if (residue.length) throw noteRefusal("404", residue);

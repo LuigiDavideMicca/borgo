@@ -752,6 +752,13 @@ export async function loadRoute(
   return { ...alone, [LAYOUT_DATA]: data, [SLOT_DATA]: slots };
 }
 
+// A slot that failed to load leaves a document that is a 200 with a broken
+// corner. The request is marked, for whoever is about to keep that document
+// for everybody: the front's page cache, borgo export
+const slotFailures = new WeakMap<Request, string>();
+export const noteSlotFailure = (req: Request, slot: string): void => void slotFailures.set(req, `the slot ${slot} failed to load`);
+export const slotFailureOf = (req: Request): string | null => slotFailures.get(req) ?? null;
+
 // what the guards handed down for a request about to run an action: kept
 // beside the request, for the action's context
 const guardedByRequest = new WeakMap<Request, GuardData>();
