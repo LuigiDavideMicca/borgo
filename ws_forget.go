@@ -391,7 +391,8 @@ func clearForgetFors() {
 // no bus. With more than one instance, send the change on the app's bus and
 // call it in each.
 func ForgetFor[T any](match func(session T) bool) int {
-	accepts := func(raw json.RawMessage) bool {
+	var said sync.Once
+	accepts := func(raw json.RawMessage) (ended bool) {
 		// no session, or one stored as null, which would decode into any T
 		if len(raw) == 0 || string(raw) == "null" {
 			return false
@@ -400,6 +401,20 @@ func ForgetFor[T any](match func(session T) bool) int {
 		if json.Unmarshal(raw, &session) != nil {
 			return false
 		}
+		// match is the app's, and is asked for a day on the goroutines of
+		// handshakes that were already answered: one that panicked there
+		// left its socket answered and never served, at every dial (N4 of
+		// the second security review). A panic is the answer yes - this
+		// session's tokens ended, and it refetches - since no is the answer
+		// that lets a reader the call was made for resume
+		defer func() {
+			if v := recover(); v != nil {
+				ended = true
+				said.Do(func() {
+					log.Printf("borgo.ForgetFor: the function it was given panicked for a session, and that session is counted among those it accepts for as long as the call is remembered - its resumes do not recover (said once for this call): %v", v)
+				})
+			}
+		}()
 		return match(session)
 	}
 	relay := processRelay.Load()

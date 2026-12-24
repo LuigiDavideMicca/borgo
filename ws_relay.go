@@ -392,7 +392,9 @@ func (h *wsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	})
 	// and what ForgetFor ended for this session: asked here, since it is the
 	// app's function that answers
-	if claims != nil {
+	// Only for a handshake that presents a token: a first join has nothing
+	// to end
+	if slices.ContainsFunc(claims, func(c resumeClaim) bool { return c.claimed }) {
 		data, has := sessionData(r)
 		if mark := forgottenFor(data, has); mark > 0 {
 			for i := range claims {

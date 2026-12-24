@@ -1,11 +1,14 @@
 package borgo
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -517,5 +520,79 @@ func TestDeliverForgetBoundsAMessageAndReadsItsSignature(t *testing.T) {
 	t.Setenv("BORGO_REALTIME_BUS_KEY", "short")
 	if err := CheckEnv(); err == nil || !strings.Contains(err.Error(), "[BORGO_E2105]") {
 		t.Fatalf("CheckEnv let a key of 5 bytes through: %v", err)
+	}
+}
+
+// N4 of the second security review: the function ForgetFor is given is the
+// app's, kept for a day, and asked on the goroutine of a handshake that was
+// already answered 101. One that panics for some sessions - a nil a field
+// away - left that socket answered and never served, at every dial, for a
+// day. A panic is caught: it counts as "yes, this session's tokens ended",
+// which costs that reader a refetch and lets nobody resume who should not,
+// and it is said once. And nobody is asked who presents no token
+func TestAForgetForThatPanicsEndsTheTokenAndServesTheSocket(t *testing.T) {
+	resetTopicChecks(t)
+	resetForgetFors(t)
+	t.Setenv("SESSION_SECRET", checkSecret)
+	keepOnly(t, "feed")
+	CanSubscribe(admitAll)
+	relay, base := startRelay(t, func(r *wsRelay) { r.opts.dev = false })
+	withProcessRelay(t, relay)
+	hub := keptHub(KeepOptions{Events: 16, For: time.Minute})
+	ada := setAndExtract(t, testSession{User: "ada"}, time.Hour)
+	as := func(query string) *wsPeer {
+		return dialWSRaw(t, base, relayRequest(query, "http://app.test", "Sec-WebSocket-Version: 13\r\nCookie: "+ada.Name+"="+ada.Value+"\r\n"))
+	}
+	pushN(t, relay, "feed", 1)
+	hub.Publish("tick", 1)
+	a := as("topics=feed&resume=0")
+	word := a.joined("feed")
+	a.conn.Close()
+	s := openHub(t, hub, "", ada)
+	id := s.blocks(1)[0].id
+	s.close()
+	waitFor(t, func() bool { relay.mu.Lock(); defer relay.mu.Unlock(); return len(relay.members) == 0 }, "the socket to leave")
+
+	var logged bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(prev) })
+	var asked atomic.Int32
+	var org *testSession
+	ForgetFor(func(s testSession) bool {
+		asked.Add(1)
+		return s.User == org.User
+	})
+	if asked.Load() != 0 {
+		t.Fatalf("asked %d times with no socket open", asked.Load())
+	}
+	pushN(t, relay, "feed", 1)
+	// a first join presents no token: nobody is asked, and it is served
+	first := as("topics=feed&resume=0")
+	first.joined("feed")
+	first.conn.Close()
+	if asked.Load() != 0 {
+		t.Fatalf("a handshake with no token asked the app's function %d times", asked.Load())
+	}
+	// with a token: the panic is the answer "ended", and the socket is served
+	for i := 0; i < 2; i++ {
+		back := as("topics=feed&resume=" + at(1, word))
+		if got := back.joined("feed"); got.Recovered {
+			t.Fatalf("a token was honoured over a function that panicked: %+v", got)
+		}
+		pushN(t, relay, "feed", 1)
+		if got := seqs(t, "feed", []string{back.nextEvent(time.Second)}); len(got) != 1 {
+			t.Fatal("the socket was not served")
+		}
+		back.conn.Close()
+	}
+	if got := openHub(t, hub, id, ada).settled(); resets(got) != 1 {
+		t.Fatalf("the hub, over a function that panicked: %+v", got)
+	}
+	if asked.Load() < 3 {
+		t.Fatalf("asked %d times", asked.Load())
+	}
+	if n := strings.Count(logged.String(), "borgo.ForgetFor"); n != 1 {
+		t.Fatalf("said %d times: %s", n, logged.String())
 	}
 }
