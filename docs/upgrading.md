@@ -55,6 +55,19 @@ Go and Bun stay where 1.7 left them: the `go` directive is `go 1.27.5` and `engi
 
 A new app from `create-borgo` starts with these ranges. An app scaffolded earlier keeps the ones in its own `package.json`: only the two React lines above are required.
 
+### The renderer
+
+Nothing here changes an app that sets no variable: pages are rendered by `react-dom/server`, as in 1.x. 2.0 ships a renderer of its own behind `BORGO_SSR=string` ([what it is](architecture.md#the-page-renderer), [what it measures](performance.md#the-page-renderer)), and one new dependency that arrives either way.
+
+**`borgo-framework` depends on `oxc-parser`, a native module.** It is the parser of the static-segment transform, pinned to `0.164.0`, and it is installed with every app, used or not: about 6 MB, of which one binary for the platform (Linux x64 and arm64 for glibc and for musl, macOS arm64 and x64, Windows x64). It has no install script. What to do: nothing, in most apps. An image built with `bun install --production` keeps it, which is right. If the install runs with `--omit=optional` or `--no-optional`, or `node_modules` is copied between operating systems or from glibc to musl, the binary is missing: nothing fails, and `BORGO_SSR_STATIC=1` then prints `the static-segment transform is off for this process` and changes nothing.
+
+The rest applies only to an app that sets `BORGO_SSR=string`:
+
+- **A page's components can run twice in one request.** When the renderer meets something it does not implement, `react-dom/server` renders the page from the start, and the route is remembered. A render with a side effect — a counter, a log line, a write — does it twice on that first request. React asks for pure renders already; this is one more place that shows an impure one.
+- **A streamed page's late chunks may arrive in another order, cut at other places.** The bytes of the shell and of each boundary are the same; a boundary is written whole when it completes, where `react-dom/server` may also flush parts of one. A test that compares the raw stream of a page with `<Suspense>` should compare the final DOM.
+- **With `BORGO_SSR_STATIC=1`, host JSX that is only rendered is a string on the server, not an element.** The transform leaves an element alone wherever a component could read it: a child or a prop of a component (directly, or through a conditional, an array, a fragment or what a render prop returns) and an element kept in a variable stay the elements you wrote, so `cloneElement`, `React.Children` and Radix's `asChild` see what they saw. What it cannot follow is an element that reaches a component some other way — returned by a helper function and then passed on, for one. If a component of yours reads `type` or `props` of such an element, or clones it, the server's markup will lack what the browser's has: build that element in the JSX of the component that receives it, or keep the variable.
+- **`borgo dev` does not use it.** Development renders with `react-dom/server` whatever the variable says, so a difference between the two renderers would show between `dev` and `start`: [the FAQ](faq-and-troubleshooting.md#troubleshooting) says how to see which rendered a page, and `BORGO_SSR=react` (or no variable) is the way back.
+
 ### CLI and tooling
 
 **`borgo start --front-only` is removed.** The flag ran the Bun front alone against an API on another host. Since 0.30 the Go binary is the front and the render service runs behind it on loopback, so the flag has been refused with an explanation ever since; 2.0 takes it out. Passing it stops `borgo start` before anything runs, exit `1`:

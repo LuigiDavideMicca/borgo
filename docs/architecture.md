@@ -147,6 +147,20 @@ The response carries `Content-Type: text/html; charset=utf-8`, `Cache-Control: p
 
 A `HEAD` renders for real — the status and headers must be what a `GET` would say — and only the body is dropped and cancelled, so the render does not keep going into a stream nobody reads.
 
+### The page renderer
+
+Step 5 above is `react-dom/server` unless the app asks for the other renderer. New in 2.0, behind a switch: `BORGO_SSR=string` under `borgo start` renders pages with a renderer of borgo's own (`packages/borgo/src/ssr-string`), which runs the page's components itself, with the hooks a server render needs, and writes the HTML as strings. What it writes is what `react-dom/server` writes, byte for byte — the separators between text nodes, the boundary comments, the ids of `useId`, the inline scripts of a streamed boundary, which are copied from the installed `react-dom` — so the browser's `hydrateRoot`, which is React's own and unchanged, takes it. [Performance](performance.md#the-page-renderer) has what that buys and what it costs.
+
+Three rules keep it from ever being the reason a page is wrong:
+
+- **What it does not implement it refuses, and `react-dom/server` renders the page.** A `<title>` or a stylesheet with `precedence` inside a component, a `<form action={fn}>`, `<ViewTransition>`, a whole `<html>` document: on meeting one it stops, the page is rendered by `react-dom/server` instead, and the route is remembered, so only its first request pays for both. The components of that request may therefore have run twice; a render has no side effects in React anyway.
+- **It runs only beside the React it was compared on.** At its first render it checks that React is one of the versions it is pinned to (19.3.1), that React's internals have the shape it reads, and that a canary page comes out the same bytes from both renderers. If any of the three fails it is off for the life of the process, pages render with `react-dom/server`, and the log says so once: `borgo: the string renderer is off for this process (react 19.4.0 is not one of the versions it was checked against (19.3.1)); pages render with react-dom/server`. A newer React is added to the pin when the scheduled `react-release` job of CI is green on it.
+- **Under `borgo dev` pages are always `react-dom/server`'s.** The development build of React writes other bytes (a failed boundary carries its message) and has warnings worth keeping.
+
+`BORGO_SSR_STATIC=1`, with it, adds the *static-segment transform*: as the render process loads the app's own `.tsx` and `.jsx`, host JSX that cannot change becomes one escaped string and host JSX with holes a template, so the renderer copies bytes where it would have walked elements. The browser's bundles are built elsewhere from the sources as written and do not change; the JSX as written stays in the module, and is what `react-dom/server` renders on a fallback. The transform's parser is `oxc-parser`, a native module: where it cannot be loaded the transform is off, the log says so once, and pages load as written. A file it cannot take is loaded as written.
+
+`BORGO_SSR_STATS=<path>` writes one JSON file per render process, `<path>.<pid>.json`: per route how many renders each renderer did, the routes handed back with the reason, and what the transform changed.
+
 ### `/api/*`
 
 There is no proxy left on this path. The `ServeMux` that holds your handlers is in the process that answered the port, so the request reaches `api/*.go` with nothing between but the front's own middleware: the body limit (`BORGO_MAX_BODY`, 32 MB), the CSRF check on unsafe methods, and the request counters. Nothing is serialized, nothing is buffered to make a retry possible, and there is no second deadline to tune.
