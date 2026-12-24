@@ -56,10 +56,10 @@ declare module "borgo-framework" {
     "GET /api/events": { response: unknown };
     "POST /api/login": { response: Me; request: Credentials$Request };
     "POST /api/logout": { response: unknown };
-    "GET /api/me": { response: Me };
-    "GET /api/notes": { response: NoteList };
-    "POST /api/notes": { response: NoteItem; request: NoteCreate$Request };
-    "DELETE /api/notes/{id}": { response: Deleted };
+    "GET /api/me": { response: Me; errors: { 401: { error: string } | undefined } };
+    "GET /api/notes": { response: NoteList; errors: { 500: undefined } };
+    "POST /api/notes": { response: NoteItem; request: NoteCreate$Request; errors: { 400: { error: string }; 413: { error: string }; 415: { error: string }; 500: undefined } };
+    "DELETE /api/notes/{id}": { response: Deleted; errors: { 400: undefined; 500: undefined } };
     "POST /api/register": { response: Me; request: Signup$Request };
   }
   interface WsEvents {
