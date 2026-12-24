@@ -206,6 +206,10 @@ A folder of `pages/` starts with `@`. A note: since 2.0 it is a slot of the layo
 
 A page or a layout exports `guard`. A note: since 2.0 it runs before the loaders and actions of the page, or of every page under the layout, and is not sent to the browser. Rename an export that was the app's own. [borgo doctor](dev-experience.md#borgo-doctor).
 
+## BORGO_E6024
+
+A package of packages.ts is built for a range of borgo this one is outside of. `borgo doctor` read packages.ts and one of its packages declares a `borgo` range that does not hold this version. Install a version of the package made for this borgo, or take its line out of packages.ts. The same package stops `borgo build` with [BORGO_E8011](#borgo_e8011). [Packages](packages.md#versions).
+
 ## BORGO_E7001
 
 A `//borgo:route` directive writes one attribute twice, as two `limit=`. Keep one. [Typed bridge](typed-bridge.md).
@@ -241,3 +245,131 @@ A `//borgo:route` marked `cross-site` is not a `POST`, the one method another si
 ## BORGO_E7009
 
 A `cross-site` route is guarded by a session, and a route open to other sites is lent none: it would refuse every request. Drop the guard and check the caller in the handler, or drop `cross-site`. [Security](security.md).
+
+## BORGO_E8001
+
+packages.ts is not a list made by definePackages, or does not load. `packages.ts` must `export default definePackages([...])`, each entry a record made by `definePackage` (or by a package's own function), named once, in the order they apply. Also raised when the file throws while it loads, when a name is listed twice, and when `accept` is handed something that is not a record. [Packages](packages.md#packagests).
+
+## BORGO_E8002
+
+A package's record has a field borgo does not know, or no valid name. A record holds only the fields of the contract; a field outside it is refused, with the reason when the field names something a package may not do (a `middleware`, a `setup`, `routes` of its own in TypeScript). The name is lower-case letters, digits and `-`, and is not one borgo keeps for its own commands. [Packages](packages.md#what-a-package-cannot-do).
+
+## BORGO_E8003
+
+The pages of a package are not declared as a folder, a mount and a layout. `pages` is `{ dir, mount, layout? }`: an absolute folder (`new URL("./pages", import.meta.url)`), a mount that is a plain path with no parameter, and `layout` `"app"` or `"own"`. Two packages cannot be mounted one inside the other. [Packages](packages.md#pages).
+
+## BORGO_E8004
+
+A setting of a package is not declared the way env.ts declares one, or lacks the package's prefix. `settings` are server variables in the shape of `env.ts`, each named `<PACKAGE>_...` in capitals, with no `validate` function. A package cannot declare a variable of the app's, nor one sent to the browser. [Packages](packages.md#settings).
+
+## BORGO_E8005
+
+A package asks the content security policy for more than origins. What a package may add to the policy is a list of origins per directive: `https://stats.example.com`. A wildcard, a scheme, a keyword such as `'unsafe-inline'` and `'none'` are refused - only the app's own `csp.ts` can say those. [Packages](packages.md#the-content-security-policy).
+
+## BORGO_E8006
+
+A head tag of a package is not one of the tags a package may add. `head()` returns data, never markup: a `script` with a `src` (no inline body), a `link`, or a `meta`, with the attributes the type lists. A script or a stylesheet of another origin must be of an origin the package's own `csp` declares. [Packages](packages.md#head-tags).
+
+## BORGO_E8007
+
+The style or bundler transform of a package is not what the contract takes. `style` is a function from the stylesheet's text to text, and it must return a string. `bundler` is a list of Bun plugins, each with a `filter` that says which client modules it reads; a plugin never sees a page of another package or a server module. [Packages](packages.md#the-three-transforms).
+
+## BORGO_E8008
+
+An entry a package adds to content, the sitemap, feeds, llms, admin, types or agents is not in its shape. Each of these is data in the shape the convention already has: `content` collections named for the package, `sitemap`/`feeds`/`llms` functions returning entries, `admin` entries with a label and an address, `types` as `.d.ts` files by name, `agents` as a Markdown file. The message names the field and the entry. [Packages](packages.md#entries-in-the-apps-conventions).
+
+## BORGO_E8009
+
+A dev panel of a package is not declared with an id, a title and an entry, or its module does not build. `dev.panels` entries are `{ id, title, entry }`, the entry a module whose default export is `(root, panel) => void`. Panels exist under `borgo dev` alone. [Packages](packages.md#dev-panels).
+
+## BORGO_E8010
+
+A command of a package is not a function under a plain name. `commands` maps a name - lower-case letters, digits and `-` - to a function taking the arguments. It is run as `borgo <package> <name>`. [Packages](packages.md#commands).
+
+## BORGO_E8011
+
+A package is built for a range of borgo this one is outside of. The record's `borgo` field is a version range and this borgo is not in it: the build stops rather than run a package against a contract it was not written for. Install a version of the package made for this borgo. A range borgo cannot read is refused with the same code. [Packages](packages.md#versions).
+
+## BORGO_E8012
+
+A package adds to the content security policy and packages.ts has not accepted the addition. Every origin a package adds to the policy is written, by the app, in `packages.ts`: `accept(pkg(), { csp: { "script-src": ["https://stats.example.com"] } })`. The message prints the line to write. An update of the package that asks for one more origin stops the build the same way, until that origin is accepted too. [Packages](packages.md#the-content-security-policy).
+
+## BORGO_E8013
+
+The folder of pages a package mounts holds something a package cannot bring. A package's folder holds pages and layouts. Slots (`@name`), interceptors, `_404`/`_error` pages and an empty or missing folder are refused, and so is a mount with `layout: "app"` under an app layout that has slots. [Packages](packages.md#pages).
+
+## BORGO_E8014
+
+A page of a package and a page of the app, or of another package, answer the same address. Nothing overrides anything: two pages at one address stop the build, naming both files. Move the package's mount in `packages.ts`, or the app's page. [Packages](packages.md#collisions).
+
+## BORGO_E8015
+
+style.css imports Tailwind and packages.ts does not list the tailwind package. Since 2.0 Tailwind is a package: `import tailwind from "borgo-framework/tailwind"` and `tailwind()` in `definePackages([...])`. `borgo upgrade --write` writes the file for an app that has none. Also raised when `@tailwindcss/postcss` or `postcss` is not installed. [Upgrading](upgrading.md#packages).
+
+## BORGO_E8016
+
+`borgo <package> <command>` names a command the package does not have. The message lists the commands the package has. A command of its Go half is known once `borgo build` or `borgo dev` has written `.borgo/api-packages.json`. [Packages](packages.md#commands).
+
+## BORGO_E8040
+
+borgo.Under was given a prefix that is not a place for a package. A package's place is a plain path under `/api`, with no trailing slash and no `{wildcard}`: `borgo.Under("/api/analytics")`. [Packages](packages.md#the-go-half).
+
+## BORGO_E8041
+
+Two packages are mounted at prefixes one inside the other. Each package has a prefix of its own; one that is, holds or is inside another's is refused. [Packages](packages.md#the-go-half).
+
+## BORGO_E8042
+
+The name a package gives its Mounter is not a package's name, or the Mounter already has one. `m.Package("analytics")`: lower-case letters, digits and `-`, a letter first, said once per Mount. [Packages](packages.md#the-go-half).
+
+## BORGO_E8043
+
+A package is mounted twice. Its tables, jobs and commands have one owner: call the package's `Mount` once. [Packages](packages.md#the-go-half).
+
+## BORGO_E8044
+
+A pattern or a handler given to Mounter.Handle is not valid. The pattern is `"METHOD /path"`, the path starting at the package's prefix: `"GET /"`, `"POST /collect"`. The handler is not nil. [Packages](packages.md#the-go-half).
+
+## BORGO_E8045
+
+A package was mounted after borgo.Serve. What a package adds is mounted when serving starts: call its `Mount` in `main`, before `borgo.Serve`. Nothing is loaded while the app runs. [Packages](packages.md#what-a-package-cannot-do).
+
+## BORGO_E8046
+
+A name a package gives a job, a cron entry, a command, an export or a readiness check is not valid, or a value it hands over is nil. Lower-case letters, digits and `-`, a letter first; the package's name is put before it (`analytics.rollup`). [Packages](packages.md#the-go-half).
+
+## BORGO_E8047
+
+`./app package <name> <command>` names a package that is not mounted, or a command it does not have. The Go half of `borgo <package> <command>`. The package is mounted in `main.go` before `borgo.PackageCommand` is reached. [Packages](packages.md#commands).
+
+## BORGO_E8050
+
+A migration of a package touches a table or an index that is not the package's. A package's migrations create, alter and drop only names that start with its own prefix (`analytics_`), written bare so that they can be checked. `migrate` refuses the file before running any of it. [Packages](packages.md#migrations).
+
+## BORGO_E8051
+
+The migration sources of a package are not named, or are handed over twice. `migrate.Source{Name, FS}`: the package's name, once. [Packages](packages.md#migrations).
+
+## BORGO_E8060
+
+borgo.Under is given a prefix borgogen cannot read. The prefix is one constant string, so that the package's routes are typed and listed: `borgo.Under("/api/name")`. [Packages](packages.md#the-go-half).
+
+## BORGO_E8061
+
+borgo.Under is not handed straight to a package's Mount function. Write the call as `pkg.Mount(borgo.Under("/api/name"), options)`: a Mounter kept in a variable, or handed to a closure or a method, cannot be read. [Packages](packages.md#the-go-half).
+
+## BORGO_E8062
+
+The function a package is mounted by has no //borgo:package directive, or one with a bad name. `//borgo:package name` in the doc comment of the package's `Mount`. [Packages](packages.md#writing-a-package).
+
+## BORGO_E8063
+
+The name a package says to its Mounter is not the name of its directive, or is never said. The first line of `Mount` is `m.Package("name")`, the name of the `//borgo:package` directive. [Packages](packages.md#writing-a-package).
+
+## BORGO_E8064
+
+A pattern a package gives m.Handle cannot be read. A mounted route is typed and listed by its pattern: write it as a constant, `m.Handle("GET /path", handler)`. [Packages](packages.md#writing-a-package).
+
+## BORGO_E8065
+
+A package is mounted twice in main.go. Call its `Mount` once. The same mistake at boot is [BORGO_E8043](#borgo_e8043). [Packages](packages.md#the-go-half).

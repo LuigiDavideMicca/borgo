@@ -20,6 +20,7 @@ import {
   type Step,
 } from "../src/upgrade";
 import { firstImportOffset } from "../src/upgrade/steps/2.0-30-stylesheet";
+import { PACKAGES_TS } from "../src/upgrade/steps/2.0-35-tailwind-package";
 
 const repo = join(import.meta.dir, "../../..");
 const cli = join(import.meta.dir, "../src/cli.ts");
@@ -79,6 +80,11 @@ const PACKAGE_17 = `{
     "borgo-framework": "^1.7.0",
     "react": "^19.3.0",
     "react-dom": "^19.3.0"
+  },
+  "devDependencies": {
+    "tailwindcss": "^4.3.0",
+    "@tailwindcss/postcss": "^4.3.0",
+    "postcss": "^8.5.0"
   }
 }
 `;
@@ -244,6 +250,46 @@ describe("versions and arguments", () => {
   });
 });
 
+describe("2.0/tailwind-package", () => {
+  const findings = async (files: Record<string, string>) => {
+    const root = mkdtempSync(join(tmpdir(), "borgo-upgrade-tw-"));
+    for (const [file, text] of Object.entries(files)) writeFileSync(join(root, file), text);
+    try {
+      const step = { id: "2.0/tailwind-package" };
+      const report = await upgrade(root, { to: "2.0.0" });
+      return { step, lines: (report.steps.find((one) => one.id === step.id)?.findings ?? []).map((f) => `${f.kind} ${f.file}: ${f.message}`) };
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+  const pkg = (dev: Record<string, string>) => JSON.stringify({ name: "a", dependencies: { "borgo-framework": "^1.7.0" }, devDependencies: dev });
+
+  test("a stylesheet that does not import tailwindcss asks for nothing", async () => {
+    expect((await findings({ "package.json": pkg({}), "style.css": "body{}\n" })).lines).toEqual([]);
+  });
+
+  test("a packages.ts that lists tailwind is left alone", async () => {
+    const { lines } = await findings({
+      "package.json": pkg({ "@tailwindcss/postcss": "^4", postcss: "^8" }),
+      "style.css": '@import "tailwindcss";\n',
+      "packages.ts": PACKAGES_TS,
+    });
+    expect(lines).toEqual([]);
+  });
+
+  test("a packages.ts without it is a person's to edit, and a missing postcss plugin is named with its command", async () => {
+    const { lines } = await findings({
+      "package.json": pkg({ "@tailwindcss/cli": "^4" }),
+      "style.css": '@import "tailwindcss";\n',
+      "packages.ts": 'import { definePackages } from "borgo-framework";\nexport default definePackages([]);\n',
+    });
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain('manual packages.ts: add Tailwind to the list');
+    expect(lines[1]).toContain("bun add -d @tailwindcss/postcss postcss");
+    expect(lines[1]).toContain("@tailwindcss/cli");
+  });
+});
+
 describe.skipIf(!hasGo)("an app in the shape of 1.7", () => {
   test("the plan names every edit by file and line and writes nothing", async () => {
     const root = mechanical("plan");
@@ -261,6 +307,7 @@ describe.skipIf(!hasGo)("an app in the shape of 1.7", () => {
       "2.0/tailwind-flag rewrite package.json:8",
       "2.0/stylesheet rewrite style.css:4",
       "2.0/stylesheet rewrite style.scss:1",
+      "2.0/tailwind-package rewrite packages.ts:1",
       "2.0/front-only rewrite package.json:8",
       "2.0/csrf-dev rewrite .env:2",
       "2.0/csrf-dev rewrite package.json:6",
@@ -287,9 +334,11 @@ describe.skipIf(!hasGo)("an app in the shape of 1.7", () => {
 
     const report = await upgrade(root, { to: "2.0.0", write: true });
     expect(report.wrote).toBe(true);
-    expect(report.applied.reduce((n, s) => n + s.findings.length, 0)).toBe(16);
+    expect(report.applied.reduce((n, s) => n + s.findings.length, 0)).toBe(17);
     expect(report.steps).toEqual([]);
     expect(report.ok).toBe(true);
+    // Tailwind is listed: the package of packages.ts, in the app's line endings
+    expect(read(root, "packages.ts")).toBe(crlf(PACKAGES_TS));
 
     // go: renamed on the borgo import alone, bytes and line endings kept
     expect(removedByBuild(root)).not.toContain("removed in 2.0");

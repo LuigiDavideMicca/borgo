@@ -440,8 +440,18 @@ if (template === "full") {
 if (tailwind) {
   rmSync(join(target, "style.scss"));
   renameSync(join(target, "tailwind.css"), join(target, "style.css"));
-  // nothing is added to the scripts: since borgo 2.0 the first import of
-  // style.css, `@import "tailwindcss";`, is what hands it to Tailwind
+  // nothing is added to the scripts: since borgo 2.0 Tailwind is a package
+  // the app lists in packages.ts, and that line is what compiles style.css
+  writeFileSync(
+    join(target, "packages.ts"),
+    `// The packages of this app, in the order they apply. A package adds only what
+// it declares here, and \`borgo build\` prints it: docs/packages.md
+import { definePackages } from "borgo-framework";
+import tailwind from "borgo-framework/tailwind";
+
+export default definePackages([tailwind()]);
+`,
+  );
   addDevDeps({
     tailwindcss: "^4.3.0",
     "@tailwindcss/postcss": "^4.3.0",

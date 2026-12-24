@@ -99,10 +99,10 @@ describe("borgo mcp", () => {
     expect((await s.call("ping")).result).toEqual({});
   }, 60_000);
 
-  test("tools/list names the six tools, each with a schema", async () => {
+  test("tools/list names the seven tools, each with a schema", async () => {
     const reply = await s.call("tools/list");
     const tools = reply.result.tools as Array<{ name: string; description: string; inputSchema: { type: string } }>;
-    expect(tools.map((t) => t.name)).toEqual(["routes", "errors", "doctor", "check", "docs_search", "upgrade_plan"]);
+    expect(tools.map((t) => t.name)).toEqual(["routes", "packages", "errors", "doctor", "check", "docs_search", "upgrade_plan"]);
     for (const tool of tools) {
       expect(tool.description.length).toBeGreaterThan(20);
       expect(tool.inputSchema.type).toBe("object");

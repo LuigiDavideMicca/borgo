@@ -56,7 +56,9 @@ describe("the registry of error codes", () => {
     const ts = codesIn(join(import.meta.dir, "../src"), (name) => name.endsWith(".ts") && name !== "errors.ts", true);
     const go = codesIn(repo, (name) => name.endsWith(".go") && !name.endsWith("_test.go"), false);
     const gen = codesIn(join(repo, "cmd"), (name) => name.endsWith(".go") && !name.endsWith("_test.go"), true);
-    const used = new Set([...ts.keys(), ...go.keys(), ...gen.keys()]);
+    // package migrate refuses the migrations of a mounted package (BORGO_E805x)
+    const migrate = codesIn(join(repo, "migrate"), (name) => name.endsWith(".go") && !name.endsWith("_test.go"), false);
+    const used = new Set([...ts.keys(), ...go.keys(), ...gen.keys(), ...migrate.keys()]);
     for (const code of used) expect(codes).toContain(code);
     for (const code of codes) expect([...used]).toContain(code);
   });
