@@ -39,7 +39,7 @@ export default defineConfig({
     {
       name: "app",
       dependencies: ["served-app"],
-      testIgnore: /fastrefresh|export|clear-all|isr|borgo-check|i18n-never|i18n-detect|sites|site-template|client-polish|(?:pwa|theme|routes)\.e2e\.ts$/,
+      testIgnore: /fastrefresh|export|clear-all|isr|borgo-check|i18n-never|i18n-detect|sites|site-template|client-polish|(?:pwa|theme|routes|i18n-as-needed)\.e2e\.ts$/,
       use: { baseURL: appURL },
     },
     // an app of its own, built from e2e/fixtures/i18n-never and served on
@@ -78,6 +78,12 @@ export default defineConfig({
     {
       name: "routes",
       testMatch: /routes\.e2e\.ts$/,
+    },
+    // e2e/fixtures/i18n-as-needed, an app of its own: the default language
+    // without a prefix, through the go front
+    {
+      name: "i18n-as-needed",
+      testMatch: /i18n-as-needed\.e2e\.ts$/,
     },
     // e2e/fixtures/pwa, an app with a pwa.ts, on a server of its own: the
     // manifest and the head as the browser reads them, on a desk and on a phone
