@@ -229,7 +229,7 @@ What the switch changes, on those pages and no others:
 
 What it costs: the islands entry is one line longer. On the example app, 954 bytes without the switch and 1,030 with it (550 and 583 gzipped, 473 and 501 as brotli); every other file of the build is the same bytes, by hash. That byte count is why it is a switch and not the default: borgo's rule for 2.0 is that no page ships more than it did.
 
-Both sides must agree, and borgo checks: a server started with `BORGO_ENGINE=2` on a build made without it would write scopes the browser does not read, so it logs `borgo: BORGO_ENGINE=2 needs a build made with it` once and renders as without the variable. A build made with it and served without it hydrates under React's default ids, as in 1.x. It needs borgo's renderer: with `BORGO_SSR=react`, under `borgo dev`, or on a React the renderer is not pinned to, pages render as without it.
+Both sides must agree, and borgo checks: a server started with `BORGO_ENGINE=2` on a build made without it would write scopes the browser does not read, so it logs `borgo: BORGO_ENGINE=2 needs a build made with it` once and renders as without the variable. A build made with it and served without it hydrates under React's default ids, as in 1.x. The id scopes and the markup need borgo's renderer: with `BORGO_SSR=react`, under `borgo dev`, or on a React the renderer is not pinned to, pages render as without them. The `"use client"` boundaries below do not: they are there under every renderer.
 
 ### `"use client"` in a server page
 
@@ -237,14 +237,64 @@ With `BORGO_ENGINE=2`, a `hydrate = false` page is a tree of server components, 
 
 - **Where the directive counts.** At the top of the module, before any statement, written as `"use client"` or `'use client'`. In the app and in `node_modules`: a UI kit that ships its components with the directive works as it is, and of a kit imported by name (`import { Dialog } from "ui-kit"`) only the modules that hold those names are sent. A page, a layout or a slot page that itself begins with the directive is refused at build ([BORGO_E4150](errors.md#borgo_e4150)): a page of client components is a page without `hydrate = false`.
 - **What may be passed.** Text, numbers, booleans, `null`, lists and plain objects of those — what JSON writes — and elements. A function, a class instance (a `Date`, a `Map`, a promise), a symbol or a bigint cannot cross, and the page fails with [BORGO_E4151](errors.md#borgo_e4151), which names the prop: `props.items[2].onClick of <Menu>`. `-0` arrives as `0`, and a prop that is `undefined` arrives absent.
-- **Server children.** An element passed as `children`, or as any other prop, is rendered by the server and handed to the client component as markup it places and never reads: `<Disclosure><Members /></Disclosure>` with `Members` reading the database works, and `Members` is not sent. The client component may show it, hide it and show it again; it cannot look inside it (`Children.map` sees one opaque child) and should draw it once.
+- **Server children.** An element passed as `children`, or as any other prop, is rendered by the server and handed to the client component as markup it places and never reads: `<Disclosure><Members /></Disclosure>` with `Members` reading the database works, and the code of `Members` is not sent. The client component may show it, hide it and show it again; it cannot look inside it (`Children.map` sees one opaque child) and should draw it once. Its markup is sent whether or not the component draws it: see [below](#server-children-are-sent-whether-or-not-they-are-drawn).
+- **A boundary is known by its value.** A component is a client component of the page when a `"use client"` module exports it — also one that only exports it again from a module without the directive (`"use client"; export { UserRow } from "./UserRow"`). It is then a boundary wherever the page draws that value, including where a server module imports it straight from `./UserRow`: its props there are sent too. The build names the case ([BORGO_E4155](errors.md#borgo_e4155)); import it from the client module everywhere, or put the directive where the component is written.
 - **`useId`.** Each boundary has an id scope of its own, the same on both sides: the id in the HTML is the id the hook returns in the browser, and no two boundaries share one. A trigger that names its panel with `aria-controls` finds it.
-- **Context stops at server children.** Each boundary is a React root. A provider in a client component reaches the client components that component itself draws, and not a boundary that came in through `children` from the server — the server renders it the same way, so the two agree. An app-wide provider belongs in each boundary that needs it, or the page hydrates as a whole.
+- **Context crosses server children.** A provider in a client component reaches the client components among its server children, as in one tree: a theme, a session or a query-client provider drawn by the root layout around `{children}` is read by every client component of the page, on the server and in the browser, and a new value reaches them in the same commit. What a *server* component provides is another matter: it is read while the server renders, by server and client components alike, and is not sent — in the browser a client component finds that context's default. Provide from a client component what client components read.
 - **Events** bubble as in one tree: a click inside a boundary that sits in another's server children reaches the outer component's handlers.
 
-What it costs, on a test app (`packages/borgo/test/fixtures/boundaries-app`): its server page with three boundaries is one document and one script, 67.6 kB gzipped, React included; the same page hydrated whole is four requests and 80.5 kB, and the same counter as an island three requests and 70.1 kB. The page's entry is generated for that page — its client components and about 1.2 kB of code that finds and hydrates them — and bundled apart from the hydrated pages' bundle, so that no file of theirs changes; the price is that a visitor who opens both kinds of page downloads React once for each. A page that has both `<Island>` and boundaries loads both copies: make the island a client component.
+What it costs, on a test app (`packages/borgo/test/fixtures/boundaries-app`): its server page with three boundaries is one document and one script, 68.3 kB gzipped, React included; the same page hydrated whole is four requests and 80.5 kB, and the same counter as an island three requests and 70.1 kB. The page's entry is generated for that page — its client components and about 1.9 kB (gzipped; 4.0 kB minified) of code that finds and hydrates them — and bundled apart from the hydrated pages' bundle, so that no file of theirs changes; the price is that a visitor who opens both kinds of page downloads React once for each. When several server pages share a client component, the bundler moves it into a file of its own, and each of those pages asks for one file more. A page that has both `<Island>` and boundaries loads both copies of React — on the test app six requests and 139 kB against three and 69 kB: make the island a client component.
 
-Not there yet: under `borgo dev`, with `BORGO_SSR=react`, on a page the renderer handed back to `react-dom/server` and without the switch, a `"use client"` component is rendered and not hydrated — markup that answers no click. Client-side navigation to and between server pages is the same full page load `hydrate = false` pages always had.
+#### Server children are sent whether or not they are drawn
+
+A client component decides in the browser what it shows. So everything it is given goes to the browser — that is what lets a closed dialog open, or the second tab show, without asking the server — and a client component cannot keep anything from a visitor:
+
+```tsx
+// components/Gate.tsx
+"use client";
+export function Gate({ allowed, children }: { allowed: boolean; children?: React.ReactNode }) {
+  return allowed ? children : <p>Sign in to see this.</p>;
+}
+
+// pages/admin.tsx - WRONG: the secrets are in the page's source for everyone
+<Gate allowed={user.admin}>
+  <AdminSecrets />
+</Gate>
+```
+
+`<AdminSecrets />` is rendered on the server and its markup is sent inside a `<template>` after the gate, for when the gate draws it. A visitor who is not an admin does not see it on the page and reads it in the page's source. This is how React's server components behave everywhere, and it is the same under every renderer borgo has.
+
+Decide on the server, where the answer is known and nothing is sent by deciding:
+
+```tsx
+{user.admin ? <AdminSecrets /> : <p>Sign in to see this.</p>}
+```
+
+When the decision has to stay in the client component as it is written — a component from a kit, a gate used in fifty places — wrap what it is given in `<OnlyIfDrawn>`:
+
+```tsx
+import { OnlyIfDrawn } from "borgo-framework";
+
+<Gate allowed={user.admin}>
+  <OnlyIfDrawn>
+    <AdminSecrets />
+  </OnlyIfDrawn>
+</Gate>
+```
+
+What stands in `<OnlyIfDrawn>` is rendered and sent only if the client component draws it while the server renders the page. If it does not, `AdminSecrets` does not run at all, and nothing of it is in the document — which also means the component has nothing to show if it changes its mind in the browser: it is for gates, not for dialogs. It goes directly in a prop of a client component (`children`, or any other); drawn anywhere else it guards nothing, and the page fails with [BORGO_E4152](errors.md#borgo_e4152) rather than leak. It adds no code to the browser.
+
+`borgo dev` says it the first time it happens: when a client component leaves server children undrawn, one line per component and page ([BORGO_E4153](errors.md#borgo_e4153)) names both and says the children were sent hidden. In production nothing is logged, and `BORGO_SSR_STATS` counts it per route.
+
+#### One page, whatever renders it
+
+A server page has its boundaries under every way borgo renders it. Borgo's own renderer writes each boundary so that the browser hydrates it: the server's nodes are kept, and `useId` returns the ids that are in the HTML. Under `borgo dev`, with `BORGO_SSR=react`, and for a page that renderer hands back (something it does not take, such as a part that arrives after the first bytes), `react-dom/server` renders the page: the same markup, the same props sent, the same server children, sent or withheld by the same rules — and the browser renders each boundary anew in place of the server's markup instead of hydrating it, because `react-dom/server` numbers the page's ids as one tree. Nothing is seen of it; it is a little more work at load, and what only the markup held (text typed into an uncontrolled field before the script ran) starts over. A production server says once per page when this happens ([BORGO_E4154](errors.md#borgo_e4154)).
+
+Whether a page has boundaries is decided by the build: `borgo build` and `borgo dev` run with `BORGO_ENGINE=2` write the pages' entries, and a server that finds them serves them, whatever its own variables say. A build made without the variable has none, and a `"use client"` component on a `hydrate = false` page is then what it was in 1.x: markup.
+
+A copy of a page kept by the page cache, an export or a CDN keeps the markers and the records it was written with, and works as the first response did: nothing in them belongs to one request. (Each document marks its boundaries with a short random token, so that a comment in HTML the app itself writes — user content through `dangerouslySetInnerHTML` — is never taken for a boundary. It is not a secret and not the CSP nonce.)
+
+Not there yet: client-side navigation to and between server pages is the same full page load `hydrate = false` pages always had.
 
 ## Scripts that are not React
 

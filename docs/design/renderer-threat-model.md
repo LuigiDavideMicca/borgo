@@ -623,12 +623,25 @@ The reference written to the browser is the index, a number the server
 chose, or `[index, "Name"]` where the name is an own enumerable key of the
 export read at boot.
 
+Identity cuts both ways. A client module that only exports again what a
+module *without* the directive wrote (`"use client"; export { UserRow } from
+"./UserRow"`) makes that value a boundary wherever the page draws it, also
+where a server module imported it from `./UserRow` directly: the props
+passed there are serialised, though nothing in that server module names a
+client module. The build follows names, which limits how often this happens,
+and warns when it does (`BORGO_E4155`, `classifyPages` `warnings`); it does
+not prevent it.
+
 **What crosses.** `crossProps` walks the props and writes: strings, finite
 numbers, booleans, `null`, arrays, and objects whose prototype is
 `Object.prototype` or `null`. Refused with `BORGO_E4151` (the page fails as
 on any throw): functions, symbols, bigints, `NaN`/`Infinity`, `undefined` in
 a list, any other prototype (class instances, `Date`, `Map`, promises),
-an object reachable from itself, and a key named `__proto__` (which an
+an object reachable from itself, a value nested more than 64 levels deep
+(before the walk's own recursion could exhaust the stack: a `RangeError`
+there would be taken by the engine for "a tree too deep", and the route
+handed back to `react-dom/server` for everyone - it is this request's error
+instead), and a key named `__proto__` (which an
 object literal in the browser would take for a prototype). Getters are read
 once, on the server. The copy the server-side render of the component is
 given is the same walk's output, so both sides see the same values.
@@ -642,23 +655,112 @@ in it is a string wherever it sits.
 
 **Server children are out of band.** An element among the props is not
 written as data. The engine renders it where the client component draws it,
-between `<!--~s<k>-->` and `<!--~/-->` (or, undrawn, in a `<template>` after
-the boundary), and the record lists `[k, ...path]`. Nothing *inside* the
+between `<!--~s<k>.<token>-->` and `<!--~/-->` (or, undrawn, in a
+`<template>` after `<!--~l<k>.<token>-->`), and the record lists
+`[k, ...path]`. Nothing *inside* the
 props says "this is a slot": there is no reserved string, so no string from
 a request can become one, and an object shaped like a React element that
 came from JSON has a string `$$typeof` and is refused by React as it always
 was.
 
+**Undrawn server children are sent.** A client component decides in the
+browser what it shows, so what it is given is rendered and sent whether or
+not its server render drew it: `<Gate allowed={false}><AdminSecrets/></Gate>`
+puts the secrets in a `<template>`. This is React's own model and is kept
+(closed dialogs, tabs); what was a trap is that other renderers of the same
+page behaved differently, and they no longer do (below). A developer meets
+it in three places: the documentation's section of that name, a line of
+`borgo dev` once per component and page (`BORGO_E4153`; `layers.undrawn`,
+counted in `BORGO_SSR_STATS` as `undrawn`), and `<OnlyIfDrawn>`: a slot
+whose element was wrapped in it is rendered only where the client component
+draws it, and otherwise *not rendered at all* - its components do not run
+(`renderUndrawn` skips `sl.g`). The wrapper is recognised by identity in
+`crossProps`, never by a prop or a string; drawn by a server component,
+where it would guard nothing, it throws `BORGO_E4152`. What to attack: a
+path by which a guarded slot is rendered without being drawn (the deferred
+"late" task of a boundary that suspended; the react-dom path's end-of-page
+pass), and a guarded slot drawn twice.
+
 **Markers data could forge.** The boundary and slot markers are comments.
 Text and attributes cannot write a comment (escaping, above). Raw HTML the
-app passes to `dangerouslySetInnerHTML` can, as it can write a `<script>`:
-a forged `<!--~b<n>-->…<!--~/-->` makes the entry hydrate *the app's own
-component n with the server's own props for n* over the forged range — a
-broken region, no new code and no chosen props, since both come from the
-script the server wrote. A forged number with no record is skipped
-(`boundaries-dom` test). There is no per-request token in the markers: it
-would cost bytes on every boundary to protect a channel that already
-executes script.
+app passes to `dangerouslySetInnerHTML` can - sanitised user content keeps
+comments in more than one sanitiser's default - and a page whose CSP stops
+an injected `<script>` would not stop a comment. So every marker that opens
+(`b`, `c`, `s`, `l`) carries a token drawn for that render
+(`boundaryToken`: 8 characters of `[0-9a-z]` from `crypto.getRandomValues`,
+about 41 bits), and the browser takes a marker only when its token is
+`self.__b[0]`, which the nonced script wrote. HTML the app holds was written
+before the token existed, so it cannot carry it. It is not the CSP nonce and
+is not derived from it: the page cache swaps the nonce in a stored copy by
+replacing its bytes (`isr.go`), the edge copy refuses a document whose
+nonced script text holds the nonce (`cdn.go`), and a nonce in a comment
+could be read by markup without script. A stored or exported copy keeps its
+token, and the argument holds for it as long as no HTML written *after* the
+copy was made is put into it - which nothing in borgo does. It costs 9 bytes
+per opening marker and 11 in the script. Not a secret against a reader of
+the same document: an attacker whose HTML is inserted *by script, after
+load* can read `self.__b[0]`; that attacker already runs in the page.
+
+Around the token, the scan gives nothing to a marker that is not the
+server's: `n` must be digits and `self.__b[n]` an array (`~blength`,
+`~b__proto__` are no record); a closing comment closes only the innermost
+open marker *with the same parent* (an HTML parser that moved one - `<p>`
+around a block element - costs that boundary, and markers opened under a
+parent the walk has left are dropped); every mount is in a `try`, so one
+boundary that throws does not stop the rest (`boundaries-dom` tests for
+each).
+
+**A failed Suspense boundary.** When the content of a `<Suspense>` in the
+server layer fails after a boundary inside it was recorded, its segment is
+dropped and so are its records: `req.unbound` blanks them (`0`, the index
+kept), so the props of a component that is in no markup are not in
+`self.__b` (`boundaries-dom` and `boundaries-react` tests).
+
+**The same page under `react-dom/server`** (`boundaries-react.ts`): under
+`borgo dev`, with `BORGO_SSR=react`, while the renderer loads, when it is off
+and when it hands a page back, the tree `react-dom/server` is given has a
+stand-in for every server component (which calls it and walks what it
+returns) and for every client component of the table (which records it
+through the same `boundaryLayers`/`crossProps` and writes the same markers).
+A marker is written as `<template data-borgo-m="…">` and exchanged for the
+comment on the way out (`swapMarkers`): the value is matched against
+`^(/|[csl]\d+\.[0-9a-z]+)$`, so nothing else an app puts in such a template
+becomes a comment, and an app that writes that attribute itself still needs
+the token. Boundaries are marked `~c`: the browser renders them anew
+(`createRoot`) instead of hydrating, since their ids are the whole page's.
+Undrawn server children are rendered at the end of the page, apart, under
+the contexts their boundary stood in; a guarded one is not rendered. A
+record whose marker is not in the bytes written (a failed Suspense) is
+blanked before the script is written. What to attack: a component shape the
+stand-ins miss, so that a boundary below it is silently inert (function,
+class, memo, forwardRef, lazy, context consumer, async, promises and
+iterables are covered by tests; an element type the walk does not know is
+left as it is, and what it draws is not walked); a server component that
+compares `child.type` with a component (types of component elements are
+replaced only when React is handed them, in `rewrite`, so what a server
+component *receives* is the app's own elements); `<Island>`, which is left
+whole so that a client component inside it stays the island's.
+
+**Context across server children.** A boundary inside another's server
+children is a root of its own, mounted by the root around it: where the
+slot is drawn, a class component reads the fiber above it
+(`_reactInternals`, `.return`, `tag === 10` whose `type` is the context)
+to learn which contexts are provided there, a function component reads each
+with `use`, and the inner root is rendered inside providers of the same
+contexts with those values. This reads React internals that no API
+promises: on another React the worst case is that no provider is found and
+the inner boundaries see defaults (the tests in `boundaries-dom` fail on a
+React where that happens; the pin is react-dom 19.3.1). Only what a *client*
+provider provides crosses in the browser; a context a *server* component
+provides reaches client components during the server render only, and the
+two then disagree - documented, not detected. Where an inner boundary's
+nodes stand directly among the slot's nodes, the outer root is shown them as
+a Suspense boundary that never hydrates, so that it never touches them; a
+context change that React propagates "to the whole tree"
+(`forcePropagateEntireTree`: a slot inside a hidden or suspended part of
+the client component) could still reach that boundary and make React
+discard those nodes - the inner root would then hold detached nodes. Not
+reproduced; not ruled out.
 
 **The browser side.** The entry imports the page's client modules by name
 and nothing else; `self.__b` is read once. A boundary is `hydrateRoot` on a
@@ -686,14 +788,23 @@ at boot, in a process the package already runs in.
 `.borgo/boundaries.json`, read with a plain-name filter
 (`^[A-Za-z0-9._-]+\.js$`), prefixed by the asset origin and HTML-escaped.
 
-Held by: `boundaries.test.ts` (directive, graph, references, every refusal
-with its path, `scriptJson` round trip of hostile strings and keys, the
-record filter, the tail) and `boundaries-dom.test.ts` (engine output
-hydrated by `react-dom/client` in happy-dom: no recoverable error, same
-nodes, ids equal on both sides, events, slots, a forged marker). **Not
-held by anything yet:** a real browser's parser and React's hydration in
-it, the full `review`/`layers-fuzz` suites after the engine change, and
-any fuzzing of `crossProps` or of the runtime's marker scan.
+Held by: `boundaries.test.ts` (directive, graph, the re-export warning,
+references, every refusal with its path, the depth limit, `scriptJson`
+round trip of hostile strings and keys, the record filter, the tail, the
+token's shape, `<OnlyIfDrawn>` in `crossProps`), `boundaries-dom.test.ts`
+(engine output hydrated by `react-dom/client` in happy-dom: no recoverable
+error, same nodes, ids equal on both sides, events, slots, forged markers
+with and without the token, moved and lone closing comments, a mount that
+throws, a failed Suspense, providers across server children, failed
+hydration, undrawn and guarded slots) and `boundaries-react.test.ts` (the
+marker exchange cut at every byte; for each page shape, the records of the
+two renderers equal and the document in the browser equal before and after
+the same clicks; the hand-back through the renderer in production mode).
+**Not held by anything yet:** a real browser's parser and React's hydration
+in it (happy-dom is not an HTML5 tree builder: the moved-marker cases are
+built by hand), `borgo dev` end to end, the full `review`/`layers-fuzz`
+suites after the engine changes, and any fuzzing of `crossProps`, of
+`swapMarkers` or of the runtime's marker scan.
 
 ## What is not covered
 
