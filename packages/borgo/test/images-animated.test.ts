@@ -19,6 +19,8 @@ import {
   type Encoder,
 } from "../src/images-build";
 import { bunEncoder } from "../src/images-bun";
+import { buildAssets, buildLeftUnfinished, readBuildImages, readBuildOutputs } from "../src/build";
+import { existsSync, statSync } from "node:fs";
 
 const repo = join(import.meta.dir, "..", "..", "..");
 const encoder = () => loadEncoder(repo);
@@ -317,4 +319,51 @@ describe("<Image> of an image that moves", () => {
     expect(isStaticImage({ ...spin, still: [{ type: "text/html", candidates: [["/x", 1]] }] })).toBe(false);
     expect(readBuiltImages({ "images/spin.gif": { ...spin, still: [{ type: "image/png", candidates: [["https://elsewhere.example/a.png", 64]] }] } })).toBeNull();
   });
+});
+
+describe("a whole build with a gif in images/", () => {
+  const host = join(repo, "examples", "tasks");
+  const ready = existsSync(join(host, "node_modules/react"));
+  test.skipIf(!ready)(
+    "the animation and its still frame land in public/assets, vouched for by length, and the page's chunk carries both",
+    async () => {
+      const dir = mkdtempSync(join(host, "borgo-images-animated-"));
+      const cwd = process.cwd();
+      try {
+        const files: Record<string, string | Uint8Array> = {
+          "index.html": readFileSync(join(repo, "packages/create-borgo/templates/base/index.html"), "utf8"),
+          "style.scss": "body { color: rebeccapurple; }\n",
+          "images.ts": 'import { defineImages } from "borgo-framework";\nexport const images = defineImages({ widths: [64, 512] });\n',
+          "images/spin.gif": await moving("gif", 120, 60),
+          "pages/index.tsx": 'import { Image } from "borgo-framework";\nimport spin from "@/images/spin.gif";\nexport default () => <Image src={spin} alt="" />;\n',
+          "tsconfig.json": JSON.stringify({ compilerOptions: { paths: { "@/*": ["./*"] }, jsx: "react-jsx" } }),
+        };
+        mkdirSync(join(dir, "public"), { recursive: true });
+        for (const [rel, body] of Object.entries(files)) {
+          mkdirSync(join(dir, rel, ".."), { recursive: true });
+          writeFileSync(join(dir, rel), body);
+        }
+        process.chdir(dir);
+        await buildAssets(false);
+        const record = readBuildImages()!["images/spin.gif"]!;
+        expect(record.sources.map((s) => s.type)).toEqual(["image/webp", "image/gif"]);
+        expect(record.still!.map((s) => s.type)).toEqual(["image/avif", "image/webp", "image/png"]);
+        const outputs = readBuildOutputs();
+        for (const source of [...record.sources, ...record.still!]) {
+          for (const [url] of source.candidates) {
+            const name = url.slice("/assets/".length);
+            expect(outputs.sizes.get(name), name).toBe(statSync(join(dir, "public", "assets", name)).size);
+          }
+        }
+        const js = [...new Bun.Glob("public/assets/*.js").scanSync(dir)].map((f) => readFileSync(join(dir, f), "utf8")).join("\n");
+        expect(js).toContain(record.src);
+        expect(js).toContain(record.still![0]!.candidates[0]![0]);
+        expect(buildLeftUnfinished()).toBe(false);
+      } finally {
+        process.chdir(cwd);
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    120_000,
+  );
 });
