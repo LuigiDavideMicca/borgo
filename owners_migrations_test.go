@@ -76,14 +76,11 @@ func TestTheMigrationsAPackageHandsOverAreTheOnesTheBuildRead(t *testing.T) {
 	}
 }
 
-// The same in a binary of its own, through Serve: an app that mounts a
-// package of its module, with the generated list a build would have written
-// for the directory the package embeds. Handed those files the app gets past
-// the check; handed files built in code, it does not start.
-func TestABinaryWhosePackageHandsOverOtherMigrationsDoesNotServe(t *testing.T) {
-	if testing.Short() {
-		t.Skip("builds a binary")
-	}
+// shopBinary builds an app of the module named, from files, with borgo
+// replaced by this tree and nothing resolved from the network, and returns
+// how to run it: what the binary said, with env added to the environment
+func shopBinary(t *testing.T, module string, files map[string]string) func(env ...string) string {
+	t.Helper()
 	root, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
@@ -118,15 +115,29 @@ func TestABinaryWhosePackageHandsOverOtherMigrationsDoesNotServe(t *testing.T) {
 			requires = append(requires, "\t"+f[1]+" "+f[2])
 		}
 	}
-	const sql = "create table kit_notes (id integer);\n"
-	digest, err := migrate.Digest(fstest.MapFS{"0001_notes.sql": {Data: []byte(sql)}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	write("go.mod", "module example.com/shop\n\ngo "+goVersion+"\n\nrequire (\n\t"+borgoImport+" v0.0.0\n"+strings.Join(requires, "\n")+"\n)\n\nreplace "+borgoImport+" => "+filepath.ToSlash(root)+"\n")
+	write("go.mod", "module "+module+"\n\ngo "+goVersion+"\n\nrequire (\n\t"+borgoImport+" v0.0.0\n"+strings.Join(requires, "\n")+"\n)\n\nreplace "+borgoImport+" => "+filepath.ToSlash(root)+"\n")
 	write("go.sum", string(sum))
-	write("kit/migrations/0001_notes.sql", sql)
-	write("kit/kit.go", `package kit
+	for path, text := range files {
+		write(path, strings.ReplaceAll(strings.ReplaceAll(text, "BORGO", borgoImport), "MODULE", module))
+	}
+	bin := filepath.Join(dir, "shop.exe")
+	build := exec.Command("go", "build", "-o", bin, ".")
+	build.Dir = dir
+	build.Env = append(os.Environ(), "GOFLAGS=-mod=mod", "GOPROXY=off", "GOWORK=off")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Skipf("the fixture does not build here (no network, or a module missing from the cache): %v\n%s", err, out)
+	}
+	return func(env ...string) string {
+		cmd := exec.Command(bin)
+		cmd.Dir = dir
+		// the loopback and a port of the system's choosing, should it get as far as listening
+		cmd.Env = append(append(os.Environ(), "BORGO_HOST=127.0.0.1", "API_PORT=0", "PORT=0", "SESSION_SECRET="+strings.Repeat("s", 40)), env...)
+		out, _ := cmd.CombinedOutput()
+		return string(out)
+	}
+}
+
+const shopKit = `package kit
 
 import (
 	"embed"
@@ -134,7 +145,7 @@ import (
 	"os"
 	"testing/fstest"
 
-	"`+borgoImport+`"
+	"BORGO"
 )
 
 //go:embed migrations/*.sql
@@ -148,10 +159,9 @@ func Mount(m *borgo.Mounter) {
 	}
 	m.Migrations(files)
 }
-`)
-	// as borgogen writes it for this app
-	write("api/borgo.gen.go", "package api\n\nimport \""+borgoImport+"\"\n\nfunc init() {\n\tborgo.ExpectMounted(\"example.com/shop\",\n\t\tborgo.MountedPackage{Name: \"kit\", Prefix: \"/api/kit\", Import: \"example.com/shop/kit\", Migrations: true, MigrationsHash: \""+digest+"\"},\n\t)\n}\n")
-	write("main.go", `package main
+`
+
+const shopMain = `package main
 
 import (
 	"context"
@@ -159,9 +169,8 @@ import (
 	"os"
 	"time"
 
-	"`+borgoImport+`"
-	_ "example.com/shop/api"
-	"example.com/shop/kit"
+	"BORGO"
+	IMPORTS
 )
 
 func main() {
@@ -174,27 +183,63 @@ func main() {
 		os.Exit(3)
 	}
 }
-`)
-	bin := filepath.Join(dir, "shop.exe")
-	build := exec.Command("go", "build", "-o", bin, ".")
-	build.Dir = dir
-	build.Env = append(os.Environ(), "GOFLAGS=-mod=mod", "GOPROXY=off", "GOWORK=off")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Skipf("the fixture does not build here (no network, or a module missing from the cache): %v\n%s", err, out)
+`
+
+// The same in a binary of its own, through Serve: an app that mounts a
+// package of its module, with the generated list a build would have written
+// for the directory the package embeds. Handed those files the app gets past
+// the check; handed files built in code, it does not start.
+func TestABinaryWhosePackageHandsOverOtherMigrationsDoesNotServe(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a binary")
 	}
-	run := func(other string) string {
-		cmd := exec.Command(bin)
-		cmd.Dir = dir
-		// the loopback and a port of the system's choosing, should it get as far as listening
-		cmd.Env = append(os.Environ(), "KIT_OTHER="+other, "BORGO_HOST=127.0.0.1", "API_PORT=0", "PORT=0", "SESSION_SECRET="+strings.Repeat("s", 40))
-		out, _ := cmd.CombinedOutput()
-		return string(out)
+	const sql = "create table kit_notes (id integer);\n"
+	digest, err := migrate.Digest(fstest.MapFS{"0001_notes.sql": {Data: []byte(sql)}})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if out := run("1"); !strings.Contains(out, "[BORGO_E9077]") || !strings.Contains(out, "kit") {
+	run := shopBinary(t, "example.com/shop", map[string]string{
+		"kit/migrations/0001_notes.sql": sql,
+		"kit/kit.go":                    shopKit,
+		// as borgogen writes it for this app
+		"api/borgo.gen.go": "package api\n\nimport \"BORGO\"\n\nfunc init() {\n\tborgo.ExpectMounted(\"MODULE\",\n\t\tborgo.MountedPackage{Name: \"kit\", Prefix: \"/api/kit\", Import: \"MODULE/kit\", Migrations: true, MigrationsHash: \"" + digest + "\"},\n\t)\n}\n",
+		"main.go":          strings.ReplaceAll(shopMain, "IMPORTS", "_ \"MODULE/api\"\n\t\"MODULE/kit\""),
+	})
+	if out := run("KIT_OTHER=1"); !strings.Contains(out, "[BORGO_E9077]") || !strings.Contains(out, "kit") {
 		t.Errorf("files built in code: the binary said\n%s\nwant BORGO_E9077", out)
 	}
 	// the embedded directory the build read: not refused for its migrations, nor for its mounting
-	if out := run("0"); strings.Contains(out, "BORGO_E9077") || strings.Contains(out, "BORGO_E906") {
+	if out := run("KIT_OTHER=0"); strings.Contains(out, "BORGO_E9077") || strings.Contains(out, "BORGO_E906") {
 		t.Errorf("the files the build read: the binary said\n%s", out)
 	}
+}
+
+// The third review, T-8: a binary was a test's when the path of its main
+// package ended in ".test" - and shop.test is a name people give a local
+// module. Such an app, mounting a package with no generated list, started.
+func TestAnAppWhoseModuleIsNamedLikeATestIsNotATest(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a binary")
+	}
+	run := shopBinary(t, "shop.test", map[string]string{
+		"kit/migrations/0001_notes.sql": "create table kit_notes (id integer);\n",
+		"kit/kit.go":                    shopKit,
+		// no api/borgo.gen.go: the mounting was read by no build
+		"main.go": strings.ReplaceAll(shopMain, "IMPORTS", "\"MODULE/kit\""),
+	})
+	if out := run(); !strings.Contains(out, "[BORGO_E9068]") || !strings.Contains(out, "kit") {
+		t.Errorf("a mount the build did not read, in the module shop.test: the binary said\n%s\nwant BORGO_E9068", out)
+	}
+}
+
+// an allowance names a module, and on the hosts where a module is
+// host/owner/repository an owner alone is every repository of theirs
+func TestAnAllowanceOnAForgeNamesARepository(t *testing.T) {
+	freshOwners(t)
+	for _, wide := range []string{"github.com/acme", "gitlab.com/group", "bitbucket.org/team", "codeberg.org/someone", "gitea.com/org", "git.sr.ht/~user"} {
+		if msg := panicOf(func() { AllowRegistrations(wide) }); !strings.Contains(msg, "[BORGO_E9069]") || !strings.Contains(msg, "repositor") {
+			t.Errorf("AllowRegistrations(%q): panic = %q, want a refusal that asks for the repository", wide, msg)
+		}
+	}
+	AllowRegistrations("github.com/acme/health", "gitlab.com/group/sub/project", "gopkg.in/yaml.v3", "example.com/dep", "go.uber.org/zap", "git.sr.ht/~user/repo")
 }

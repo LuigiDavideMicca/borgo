@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"testing"
 )
 
 // Who registered what. Every route, middleware, export, scheduled job,
@@ -131,13 +132,19 @@ func RouteOwner(pattern string) string {
 // A call from a package that is not the app's is itself refused at boot.
 // A path is at least a module's - a host and a name under it,
 // "github.com/acme/health": "github.com" alone would allow every package
-// hosted there, and panics [BORGO_E9069]. What each allowed path registered
+// hosted there, and "github.com/acme" every repository of one owner; both
+// panic [BORGO_E9069]. What each allowed path registered
 // is logged when the app starts.
 func AllowRegistrations(importPaths ...string) {
 	by, _ := callerOwner()
 	for _, p := range importPaths {
 		if !modulePathRe.MatchString(p) {
 			panic(fmt.Sprintf("borgo.AllowRegistrations: %q is not the import path of a module - a host and at least one name under it, \"github.com/acme/health\": a host alone would allow every package hosted there [BORGO_E9069]", p))
+		}
+		// where a module is host/owner/repository, an owner alone is every
+		// repository of theirs
+		if parts := strings.Split(p, "/"); forgeHosts[parts[0]] && len(parts) < 3 {
+			panic(fmt.Sprintf("borgo.AllowRegistrations: %q names an owner on %s, not a module: it would allow every repository of theirs - name the repository, \"%s/health\" [BORGO_E9069]", p, parts[0], p))
 		}
 	}
 	owners.mu.Lock()
@@ -149,6 +156,9 @@ func AllowRegistrations(importPaths ...string) {
 		owners.allowed[p] = by
 	}
 }
+
+// the hosts whose modules are host/owner/repository
+var forgeHosts = map[string]bool{"github.com": true, "gitlab.com": true, "bitbucket.org": true, "codeberg.org": true, "gitea.com": true, "git.sr.ht": true}
 
 // a host with a dot in it, then one segment or more
 var modulePathRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*)+(/[A-Za-z0-9._~-]+)+$`)
@@ -231,7 +241,10 @@ var buildMain = func() (module string, test bool) {
 	if !ok {
 		return "", false
 	}
-	return info.Main.Path, strings.HasSuffix(info.Path, ".test")
+	// asked of the testing package, which knows: the path of the main
+	// package ends in ".test" for a test's binary, and for an app whose
+	// module somebody named shop.test
+	return info.Main.Path, testing.Testing()
 }
 
 // appModule is the module of the app: the main module the binary was built
