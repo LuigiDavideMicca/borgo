@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"sync"
 	"sync/atomic"
+	"time"
 	"weak"
 )
 
@@ -427,12 +428,46 @@ func (st *serverTaken) shut() {
 	conns := st.conns
 	st.conns = nil
 	st.mu.Unlock()
+	// all at once: one Close may wait - a tls.Conn writes its alert, for up
+	// to five seconds, to a peer that stopped reading - and one after another
+	// the last was closed long after the server said it had stopped
+	var closing sync.WaitGroup
+	var slow []*hijackedConn
+	var mu sync.Mutex
 	for key := range conns {
-		if c := key.Value(); c != nil {
-			c.Close()
+		c := key.Value()
+		if c == nil {
+			continue
+		}
+		closing.Go(func() {
+			done := make(chan struct{})
+			go func() {
+				c.Close()
+				close(done)
+			}()
+			select {
+			case <-done:
+			case <-time.After(takenCloseBound):
+				mu.Lock()
+				slow = append(slow, c)
+				mu.Unlock()
+			}
+		})
+	}
+	closing.Wait()
+	// past the bound the connection underneath is closed without a word: a
+	// Close still waiting on its peer ends there, and nothing outlives the
+	// server for the sake of a goodbye
+	for _, c := range slow {
+		if under, ok := c.Conn.(interface{ NetConn() net.Conn }); ok {
+			under.NetConn().Close()
 		}
 	}
 }
+
+// takenCloseBound is how long the shutdown waits for the Close of a taken
+// connection before it closes the connection underneath
+var takenCloseBound = 2 * time.Second
 
 // the request's body as the recovery writer watches it: the same allocation
 // as the writer, so a request with a body costs no more than one without

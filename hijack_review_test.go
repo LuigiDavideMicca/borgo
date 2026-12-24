@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -404,4 +405,78 @@ func TestASlowPipeIsNotCutByTheWriteTimeout(t *testing.T) {
 	if string(body) != "one two three" {
 		t.Errorf("the reader got %q (%v)", body, err)
 	}
+}
+
+// a connection whose Close takes its time, as a tls.Conn's does while it
+// writes its alert to a peer that stopped reading
+type slowClosingConn struct {
+	net.Conn
+	closing time.Duration
+	closed  atomic.Bool
+	forced  atomic.Bool
+}
+
+func (c *slowClosingConn) Close() error {
+	time.Sleep(c.closing)
+	c.closed.Store(true)
+	return nil
+}
+
+// what tls.Conn names its own: the connection under it, closed without a word
+func (c *slowClosingConn) NetConn() net.Conn { return forcedConn{c} }
+
+type forcedConn struct{ c *slowClosingConn }
+
+func (f forcedConn) Close() error                   { f.c.forced.Store(true); return nil }
+func (forcedConn) Read([]byte) (int, error)         { return 0, io.EOF }
+func (forcedConn) Write(p []byte) (int, error)      { return len(p), nil }
+func (forcedConn) LocalAddr() net.Addr              { return nil }
+func (forcedConn) RemoteAddr() net.Addr             { return nil }
+func (forcedConn) SetDeadline(time.Time) error      { return nil }
+func (forcedConn) SetReadDeadline(time.Time) error  { return nil }
+func (forcedConn) SetWriteDeadline(time.Time) error { return nil }
+
+// L6: the shutdown closes what handlers took all at once, and waits for the
+// slow ones no longer than one bound: past it the connection underneath is
+// closed, so none outlives the server
+func TestShutdownClosesTakenConnectionsTogetherAndWithinABound(t *testing.T) {
+	bound := takenCloseBound
+	takenCloseBound = 300 * time.Millisecond
+	defer func() { takenCloseBound = bound }()
+	st := &serverTaken{}
+	var quick, slow []*slowClosingConn
+	var keep []*hijackedConn
+	for i := range 8 {
+		c := &slowClosingConn{closing: 100 * time.Millisecond}
+		if i%2 == 1 {
+			c.closing = 5 * time.Second
+			slow = append(slow, c)
+		} else {
+			quick = append(quick, c)
+		}
+		hijackedConns.held.Add(1)
+		held := &hijackedConn{Conn: c}
+		keep = append(keep, held)
+		st.hold(held)
+	}
+	began := time.Now()
+	st.shut()
+	if took := time.Since(began); took > 2*time.Second {
+		t.Errorf("the shutdown took %s for eight connections, four of them 5 s to close", took)
+	}
+	for _, c := range quick {
+		if !c.closed.Load() {
+			t.Error("a connection that closes in 100 ms was not closed")
+		}
+	}
+	for _, c := range slow {
+		if !c.forced.Load() {
+			t.Error("a connection still closing at the bound was left open underneath")
+		}
+	}
+	if held := hijackedConns.held.Load(); held != 0 {
+		t.Errorf("%d places are still held after the shutdown", held)
+		hijackedConns.held.Store(0)
+	}
+	_ = keep
 }
