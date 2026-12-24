@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -240,23 +241,97 @@ func hubID(epoch string, seq uint64, word string) []byte {
 	return append(b, '\n')
 }
 
+// a stream of a kept hub that is open, by its reader: a revocation of the
+// reader ends it, and the browser brings it back through the guard of its
+// route. Hubs are the app's own and are listed nowhere; their streams are
+var keptStreams struct {
+	mu   sync.Mutex
+	open map[*keptStream]struct{}
+}
+
+type keptStream struct {
+	// the name its reader's marks are filed under, and its session
+	name    string
+	session []byte
+	has     bool
+	end     chan struct{}
+}
+
+// endKeptStreams ends the open streams pick accepts, in every kept hub of
+// the process. pick may be the app's function, and runs without the lock
+func endKeptStreams(pick func(*keptStream) bool) {
+	keptStreams.mu.Lock()
+	open := make([]*keptStream, 0, len(keptStreams.open))
+	for s := range keptStreams.open {
+		open = append(open, s)
+	}
+	keptStreams.mu.Unlock()
+	for _, s := range open {
+		if pick(s) {
+			keptStreams.mu.Lock()
+			if _, still := keptStreams.open[s]; still {
+				delete(keptStreams.open, s)
+				close(s.end)
+			}
+			keptStreams.mu.Unlock()
+		}
+	}
+}
+
+// hubNow is the moment a hub's word is given: the relay's, where there is
+// one, so that a word and a reader's mark are in the order they were made
+func hubNow() time.Time {
+	relay := processRelay.Load()
+	if relay == nil {
+		return time.Now()
+	}
+	relay.mu.Lock()
+	defer relay.mu.Unlock()
+	return relay.issueNow()
+}
+
 // serveKept is one stream of a kept hub, until it ends
 func (h *SSEHub) serveKept(stream *SSEStream, r *http.Request) {
 	// read before the hub's lock is taken: the session may ask the app's
 	// CheckSession
-	key, who, now := resumeKey(), wsResumeIdentity(r), time.Now()
+	key, who := resumeKey(), wsResumeIdentity(r)
+	data, has := sessionData(r)
+	name, broken := readerName(data, has, who)
 	lastID, came := "", false
 	if given := r.Header.Values("Last-Event-ID"); len(given) > 0 {
 		lastID, came = given[0], true
 	}
+	// open to a revocation before its word is given: one that comes between
+	// the two ends the stream, and the word with it
+	self := &keptStream{name: name, session: data, has: has, end: make(chan struct{})}
+	keptStreams.mu.Lock()
+	if keptStreams.open == nil {
+		keptStreams.open = map[*keptStream]struct{}{}
+	}
+	keptStreams.open[self] = struct{}{}
+	keptStreams.mu.Unlock()
+	defer func() {
+		keptStreams.mu.Lock()
+		delete(keptStreams.open, self)
+		keptStreams.mu.Unlock()
+	}()
 	var claim hubClaim
 	if came {
-		claim = readLastEventID(key, lastID, who, now)
-		// a word of before a ForgetFor that accepts this session is nobody's
-		if data, has := sessionData(r); claim.signed && claim.issued <= forgottenFor(data, has) {
-			claim.signed = false
+		claim = readLastEventID(key, lastID, who, time.Now())
+		if claim.signed {
+			// a word of before its reader's tokens ended is nobody's: by a
+			// ForgetFor that accepts this session, by a mark of the reader
+			// or of its account, or because its account cannot be named
+			ended := forgottenFor(data, has)
+			if relay := processRelay.Load(); relay != nil {
+				ended = max(ended, relay.endedAt(name))
+			}
+			if broken || claim.issued <= ended {
+				claim.signed = false
+			}
 		}
 	}
+	now := hubNow()
 	wake := make(chan struct{}, 1)
 
 	h.mu.Lock()
@@ -265,7 +340,7 @@ func (h *SSEHub) serveKept(stream *SSEStream, r *http.Request) {
 		return
 	}
 	k := h.kept
-	k.expire(now.UnixNano())
+	k.expire(time.Now().UnixNano())
 	// whole or not at all: this reader's own word, of this history, since the
 	// last cut, from a position it was given and that the hub still reaches
 	// the present from
@@ -339,7 +414,7 @@ func (h *SSEHub) serveKept(stream *SSEStream, r *http.Request) {
 			at := cursor
 			h.mu.Unlock()
 			if lost {
-				word = hubWord(key, epoch, gen, at, time.Now(), who)
+				word = hubWord(key, epoch, gen, at, hubNow(), who)
 				reset := append(hubID(epoch, at, word), "event: "+sseResetEvent+"\ndata: {}\n\n"...)
 				if stream.write(reset) != nil {
 					return
@@ -359,6 +434,9 @@ func (h *SSEHub) serveKept(stream *SSEStream, r *http.Request) {
 			return
 		case <-closed:
 			return
+		case <-self.end:
+			// its reader's tokens ended: back through the guard of the route
+			return
 		case <-ping.C:
 			if stream.Ping() != nil {
 				return
@@ -368,7 +446,7 @@ func (h *SSEHub) serveKept(stream *SSEStream, r *http.Request) {
 			// holds it as the last id it read. Everything up to cursor has
 			// been written, so that is where the stream stands (L6 of the
 			// security review)
-			word = hubWord(key, epoch, gen, cursor, time.Now(), who)
+			word = hubWord(key, epoch, gen, cursor, hubNow(), who)
 			if stream.write(append(hubID(epoch, cursor, word), '\n')) != nil {
 				return
 			}

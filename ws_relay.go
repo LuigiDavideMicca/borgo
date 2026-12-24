@@ -100,6 +100,9 @@ type wsMember struct {
 	// the reader a resume token of this socket is given to: resumeIdentity.
 	// Empty in an app that keeps no topic
 	who string
+	// the name its reader's marks are filed under: who, or the account's
+	// where borgo.ReaderKey names one
+	name string
 	// the topics it asked to resume
 	asks []string
 	// its place in line for a fresh token, when it asked for any
@@ -406,15 +409,27 @@ func (h *wsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// every socket of an app that keeps a topic is remembered by its reader:
 	// a Disconnect ends that reader's tokens, whichever socket was given them
-	if who == "" && (claims != nil || keepRules.Load() != nil) {
+	if who == "" && (claims != nil || keepRules.Load() != nil || readerKey.Load() != nil) {
 		who = wsResumeIdentity(r)
+	}
+	// and by the name its marks are filed under: the session, or the account
+	// it says it is of. A key that cannot be asked ends what is presented
+	name := who
+	if who != "" {
+		data, has := sessionData(r)
+		broken := false
+		if name, broken = readerName(data, has, who); broken {
+			for i := range claims {
+				claims[i].revoked = claims[i].claimed
+			}
+		}
 	}
 	// joined before the socket is served: one that ends at once must still
 	// find itself there to leave. Unless a Disconnect ran since the handshake
 	// began: its checks may have read the side of a change that call was
 	// made to revoke, so it is sent back to dial again and be judged afresh.
 	// One pass of checks per handshake, however many Disconnects there are
-	owed, judgedStill := h.joinIfJudged(c, r, topics, judged, forgets, marks, claims, who)
+	owed, judgedStill := h.joinIfJudged(c, r, topics, judged, forgets, marks, claims, who, name)
 	if !judgedStill {
 		c.close(wsCloseTryAgainLater, wsDialAgain)
 		c.serve(nil, nil)
@@ -458,7 +473,7 @@ func (h *wsRelay) upgrade(w http.ResponseWriter, r *http.Request) *wsConn {
 // read, or since the session was: the answer may be one a middleware in
 // front of the relay took before the handshake began. Or unless a Forget
 // since named one of its topics
-func (h *wsRelay) joinIfJudged(c *wsConn, r *http.Request, topics []string, judged, forgets, marks uint64, claims []resumeClaim, who string) (owed []tokenOwed, joined bool) {
+func (h *wsRelay) joinIfJudged(c *wsConn, r *http.Request, topics []string, judged, forgets, marks uint64, claims []resumeClaim, who, name string) (owed []tokenOwed, joined bool) {
 	session, _ := sessionData(r)
 	payer := ""
 	if claims != nil {
@@ -476,7 +491,7 @@ func (h *wsRelay) joinIfJudged(c *wsConn, r *http.Request, topics []string, judg
 	// or its reader was marked since: by a Disconnect of another instance,
 	// which moves no count of this one. The answer it holds may be of
 	// before the change that mark was made for
-	if h.marks.Load() != marks && h.keeper.revoked[who].serial > marks {
+	if h.marks.Load() != marks && max(h.keeper.revoked[name].serial, h.keeper.floorSerial) > marks {
 		return nil, false
 	}
 	var asks []string
@@ -485,7 +500,7 @@ func (h *wsRelay) joinIfJudged(c *wsConn, r *http.Request, topics []string, judg
 			asks = append(asks, topics[i])
 		}
 	}
-	m := wsMember{session: session, topics: topics, who: who, asks: asks}
+	m := wsMember{session: session, topics: topics, who: who, name: name, asks: asks}
 	if len(asks) > 0 {
 		m.renew = h.renewLater(c)
 	}
@@ -501,7 +516,7 @@ func (h *wsRelay) joinIfJudged(c *wsConn, r *http.Request, topics []string, judg
 		h.keptHeld(topic)
 	}
 	if claims != nil {
-		owed = h.joinKept(c, topics, claims, who, payer)
+		owed = h.joinKept(c, topics, claims, name, payer)
 	}
 	h.countSoon()
 	return owed, true
@@ -543,10 +558,10 @@ func (h *wsRelay) disconnect(match func(session json.RawMessage, topics []string
 			// peer that never answers used to hold its topics, and its place
 			// in Subscribers, for the whole grace of a close
 			h.leave(c)
-			if _, seen := closed[m.who]; !seen {
-				order = append(order, m.who)
+			if _, seen := closed[m.name]; !seen {
+				order = append(order, m.name)
 			}
-			closed[m.who] = append(closed[m.who], m.topics...)
+			closed[m.name] = append(closed[m.name], m.topics...)
 			n++
 		}
 	}
@@ -559,7 +574,7 @@ func (h *wsRelay) disconnect(match func(session json.RawMessage, topics []string
 	for _, who := range order {
 		if h.revoke(who, closed[who]) {
 			told.topics = append(told.topics, closed[who]...)
-		} else if strings.HasPrefix(who, readerPrefix) {
+		} else if named(who) {
 			told.readers = append(told.readers, who)
 		}
 	}

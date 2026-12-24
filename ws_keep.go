@@ -356,7 +356,11 @@ type keeper struct {
 	// the readers a Disconnect closed, and the moment of each: no token given
 	// to one of them at or before it is honoured, on any topic. A reader is
 	// let go of when no token of before its mark can still be alive
-	revoked     map[string]mark
+	revoked map[string]mark
+	// the moment up to which every token ended: a name revoked past the
+	// bound of readers, with no topics to cut in its place
+	floor       int64
+	floorSerial uint64
 	revocations []revocation
 	mostRevoked int64
 	// the moment of the latest token and of the latest mark, in milliseconds:
@@ -650,8 +654,9 @@ func (h *wsRelay) cutAt(topics []string) {
 // message carried
 func (h *wsRelay) revoke(who string, topics []string) (cut bool) {
 	k := &h.keeper
-	if len(k.kept) == 0 {
-		// no history, so no token that names one
+	if who == "" || (len(k.kept) == 0 && !named(who)) {
+		// a socket of an app that keeps nothing, which is remembered by no
+		// name; or nobody, with no history to cut
 		return false
 	}
 	now := h.markNow()
@@ -678,8 +683,8 @@ func (h *wsRelay) revoke(who string, topics []string) (cut bool) {
 	// closed: one account with a few tabs, taken out of a room again and
 	// again, filled it, and every Disconnect of anybody was a cut of its
 	// topics from then on (N1 of the second security review)
-	if who == "" || who == readerNobody || (!marked && k.mostRevoked > 0 && int64(len(k.revoked)) >= k.mostRevoked) {
-		if who != "" && who != readerNobody {
+	if !named(who) || (!marked && k.mostRevoked > 0 && int64(len(k.revoked)) >= k.mostRevoked) {
+		if named(who) {
 			keepStats.widened.Add(1)
 		}
 		if len(topics) > 0 {
@@ -687,6 +692,11 @@ func (h *wsRelay) revoke(who string, topics []string) (cut bool) {
 			// one of this reader would have been
 			h.noteForget(topics)
 			h.cutAt(topics)
+		} else if named(who) {
+			// an account named by its key, with no socket whose topics
+			// could be cut in its place: every token given so far ends, and
+			// every handshake in flight is judged again
+			k.floor, k.floorSerial = now, h.marks.Add(1)
 		}
 		return true
 	}
@@ -710,6 +720,14 @@ func (h *wsRelay) revoke(who string, topics []string) (cut bool) {
 		k.revocations = live
 	}
 	return false
+}
+
+// endedAt is the moment up to which the tokens of this reader ended, 0 for
+// none: for a kept hub, whose ids are tokens of the same readers
+func (h *wsRelay) endedAt(name string) int64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return max(h.keeper.revoked[name].at, h.keeper.floor)
 }
 
 // markNow is the moment of a revocation: after every token given so far
@@ -1201,7 +1219,7 @@ func countResume(result string) {
 // topic with no history is answered that it has none.
 // Called with mu held, after the socket joined and before it is served, so
 // nothing live is queued before these and nothing is queued twice
-func (h *wsRelay) joinKept(c *wsConn, topics []string, claims []resumeClaim, who, payer string) (owed []tokenOwed) {
+func (h *wsRelay) joinKept(c *wsConn, topics []string, claims []resumeClaim, name, payer string) (owed []tokenOwed) {
 	now, wall := h.issueNow(), time.Now().UnixNano()
 	k := &h.keeper
 	// what the reader has left of the minute bounds the handshake too
@@ -1212,8 +1230,10 @@ func (h *wsRelay) joinKept(c *wsConn, topics []string, claims []resumeClaim, who
 	spent, counted := k.replays[payer]
 	frames, bytes := min(replayMostFrames, replayAMinuteFrames-spent.frames), min(replayMostBytes, replayAMinuteBytes-spent.bytes)
 	expires := now.Add(resumeTokenLife).UnixMilli()
-	last, revoked := k.revoked[who]
-	revokedAt := last.at
+	// the reader's mark, or the moment every token ended
+	last, revoked := k.revoked[name]
+	revokedAt := max(last.at, k.floor)
+	revoked = revoked || k.floor > 0
 	for i, topic := range topics {
 		claim := &claims[i]
 		if !claim.asked {

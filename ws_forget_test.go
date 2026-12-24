@@ -681,3 +681,252 @@ func TestADeliveredMarkClosesTheReadersSocketsHere(t *testing.T) {
 		t.Fatalf("%d sockets are left on b", left)
 	}
 }
+
+// readerKeyed declares how a test's sessions name their account, for the test
+func readerKeyed(t *testing.T, key func(testSession) string) {
+	t.Helper()
+	prev := readerKey.Swap(nil)
+	t.Cleanup(func() { readerKey.Store(prev) })
+	ReaderKey(key)
+}
+
+// N2 of the second security review: ForgetFor keeps a function, which can be
+// neither compared nor sent - two calls for one user were two of the 256
+// remembered, the 257th ended every token of the process, and each instance
+// had to be called. An app that says once how a session names its account
+// revokes by name: ForgetReaders ends every token of the accounts named, on
+// every device and every instance, closes their sockets and their streams,
+// and a name is one entry however often it is revoked
+func TestForgetReadersEndsAnAccountOnEveryDeviceAndInstance(t *testing.T) {
+	resetTopicChecks(t)
+	t.Setenv("SESSION_SECRET", checkSecret)
+	keepOnly(t, "feed")
+	CanSubscribe(admitAll)
+	readerKeyed(t, func(s testSession) string { return s.User })
+	a, baseA := startRelay(t, func(r *wsRelay) { r.opts.dev = false })
+	b, baseB := startRelay(t, func(r *wsRelay) { r.opts.dev = false })
+	withProcessRelay(t, a)
+	var bus []json.RawMessage
+	FanOutForget(func(cut json.RawMessage) error {
+		bus = append(bus, cut)
+		return b.forgetDelivered(cut)
+	})
+	t.Cleanup(func() { FanOutForget(nil) })
+	hub := keptHub(KeepOptions{Events: 16, For: time.Minute})
+	as := func(base string, cookie *http.Cookie, query string) *wsPeer {
+		return dialWSRaw(t, base, relayRequest(query, "http://app.test", "Sec-WebSocket-Version: 13\r\nCookie: "+cookie.Name+"="+cookie.Value+"\r\n"))
+	}
+	pushN(t, a, "feed", 1)
+	pushN(t, b, "feed", 1)
+	hub.Publish("tick", 1)
+	phone := setAndExtract(t, testSession{User: "eve", Role: "phone"}, time.Hour)
+	laptop := setAndExtract(t, testSession{User: "eve", Role: "laptop"}, time.Hour)
+	ada := setAndExtract(t, testSession{User: "ada"}, time.Hour)
+	// eve's phone was given a token by a and is in a pocket; her laptop holds
+	// a socket on b, and a stream of the hub
+	p := as(baseA, phone, "topics=feed&resume=0")
+	phoneWord := p.joined("feed")
+	p.conn.Close()
+	q := as(baseA, ada, "topics=feed&resume=0")
+	adaWord := q.joined("feed")
+	q.conn.Close()
+	onB := as(baseB, laptop, "topics=feed&resume=0")
+	onB.joined("feed")
+	adaB := as(baseB, ada, "topics=feed&resume=0")
+	adaB.joined("feed")
+	onB.frames(quiet)
+	adaB.frames(quiet)
+	eveStream, adaStream := openHub(t, hub, "", laptop), openHub(t, hub, "", ada)
+	eveID := eveStream.blocks(1)[0].id
+	adaStream.blocks(1)
+
+	cut, widened := keepStats.cut.Load(), keepStats.widened.Load()
+	if err := ForgetReaders("eve"); err != nil {
+		t.Fatal(err)
+	}
+	// what crossed names an account by a hash, and nothing else
+	if len(bus) != 1 || !strings.Contains(string(bus[0]), `"keys":["`) || strings.Contains(string(bus[0]), "eve") {
+		t.Fatalf("the bus was handed %s", bus)
+	}
+	// her socket on the other instance, and her stream
+	onB.closed(wsCloseTryAgainLater, "dial again", time.Second)
+	select {
+	case <-eveStream.served:
+	case <-time.After(streamDeadline):
+		t.Fatal("her stream of the hub was not ended")
+	}
+	pushN(t, a, "feed", 1)
+	pushN(t, b, "feed", 1)
+	hub.Publish("tick", 2)
+	// her phone, on the session and the instance the call never saw a socket of
+	back := as(baseA, phone, "topics=feed&resume="+at(1, phoneWord))
+	if got := back.joined("feed"); got.Recovered {
+		t.Fatalf("the account's other device resumed: %+v", got)
+	}
+	back.conn.Close()
+	if got := openHub(t, hub, eveID, laptop).settled(); resets(got) != 1 || len(eventSeqs(t, got)) != 0 {
+		t.Fatalf("the hub, to the account: %+v", got)
+	}
+	// nobody else: ada's socket and stream are open and fed, and her token is good
+	if got := seqs(t, "feed", []string{adaB.nextEvent(time.Second)}); fmt.Sprint(got) != "[2]" {
+		t.Fatalf("another reader's socket read %v", got)
+	}
+	if got := adaStream.blocks(2); fmt.Sprint(eventSeqs(t, got)) != "[2]" {
+		t.Fatalf("another reader's stream: %+v", got)
+	}
+	other := as(baseA, ada, "topics=feed&resume="+at(1, adaWord))
+	if got := other.joined("feed"); !got.Recovered {
+		t.Fatalf("another reader was told %+v", got)
+	}
+	other.conn.Close()
+	// a name is one entry, however often it is revoked: 300 calls end nothing more
+	for i := 0; i < 300; i++ {
+		if err := ForgetReaders("eve"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, relay := range []*wsRelay{a, b} {
+		relay.mu.Lock()
+		marked, entries := len(relay.keeper.revoked), len(relay.keeper.revocations)
+		relay.mu.Unlock()
+		if marked != 1 || entries > 66 {
+			t.Fatalf("one account revoked 301 times is %d marks and %d entries", marked, entries)
+		}
+	}
+	if c, w := keepStats.cut.Load()-cut, keepStats.widened.Load()-widened; c != 1 || w != 0 {
+		t.Fatalf("%d resumes cut, %d revocations widened", c, w)
+	}
+	later := as(baseA, ada, "topics=feed&resume="+at(1, adaWord))
+	if got := later.joined("feed"); !got.Recovered {
+		t.Fatalf("after 300 more calls another reader was told %+v", got)
+	}
+	later.conn.Close()
+}
+
+// With a key declared a Disconnect marks the account, not the session it
+// found a socket of: the same person's other device holds no token either
+func TestADisconnectMarksTheAccountWhereAKeyIsDeclared(t *testing.T) {
+	resetTopicChecks(t)
+	t.Setenv("SESSION_SECRET", checkSecret)
+	keepOnly(t, "feed")
+	CanSubscribe(admitAll)
+	readerKeyed(t, func(s testSession) string { return s.User })
+	relay, base := startRelay(t, func(r *wsRelay) { r.opts.dev = false })
+	withProcessRelay(t, relay)
+	as := func(cookie *http.Cookie, query string) *wsPeer {
+		return dialWSRaw(t, base, relayRequest(query, "http://app.test", "Sec-WebSocket-Version: 13\r\nCookie: "+cookie.Name+"="+cookie.Value+"\r\n"))
+	}
+	pushN(t, relay, "feed", 1)
+	phone := setAndExtract(t, testSession{User: "eve", Role: "phone"}, time.Hour)
+	laptop := setAndExtract(t, testSession{User: "eve", Role: "laptop"}, time.Hour)
+	p := as(phone, "topics=feed&resume=0")
+	word := p.joined("feed")
+	p.conn.Close()
+	as(laptop, "topics=feed&resume=0").joined("feed")
+	if n := Disconnect(func(s testSession, _ []string) bool { return s.Role == "laptop" }); n != 1 {
+		t.Fatalf("closed %d", n)
+	}
+	pushN(t, relay, "feed", 1)
+	back := as(phone, "topics=feed&resume="+at(1, word))
+	if got := back.joined("feed"); got.Recovered {
+		t.Fatalf("the account's other session resumed: %+v", got)
+	}
+	back.conn.Close()
+}
+
+// Past the bound of readers a name has no topics to cut in its place: every
+// token given so far ends, which is wider and never narrower, and is counted
+func TestPastTheBoundForgetReadersEndsEveryToken(t *testing.T) {
+	resetTopicChecks(t)
+	t.Setenv("SESSION_SECRET", checkSecret)
+	keepOnly(t, "feed")
+	CanSubscribe(admitAll)
+	readerKeyed(t, func(s testSession) string { return s.User })
+	relay, base := startRelay(t, func(r *wsRelay) { r.opts.dev = false; r.keeper.mostRevoked = 2 })
+	withProcessRelay(t, relay)
+	pushN(t, relay, "feed", 1)
+	ada := setAndExtract(t, testSession{User: "ada"}, time.Hour)
+	as := func(query string) *wsPeer {
+		return dialWSRaw(t, base, relayRequest(query, "http://app.test", "Sec-WebSocket-Version: 13\r\nCookie: "+ada.Name+"="+ada.Value+"\r\n"))
+	}
+	p := as("topics=feed&resume=0")
+	word := p.joined("feed")
+	p.conn.Close()
+	widened := keepStats.widened.Load()
+	ForgetReaders("u1", "u2")
+	q := as("topics=feed&resume=" + at(1, word))
+	if got := q.joined("feed"); !got.Recovered || keepStats.widened.Load() != widened {
+		t.Fatalf("within the bound: %+v", got)
+	}
+	q.conn.Close()
+	ForgetReaders("u3")
+	if got := keepStats.widened.Load() - widened; got != 1 {
+		t.Fatalf("%d widenings counted", got)
+	}
+	relay.mu.Lock()
+	gen, held := relay.keeper.kept["feed"].gen, relay.keeper.kept["feed"].n
+	relay.mu.Unlock()
+	if gen != 0 || held != 1 {
+		t.Fatal("a history was cut for a name that holds no topic")
+	}
+	r := as("topics=feed&resume=" + at(1, word))
+	got := r.joined("feed")
+	if got.Recovered {
+		t.Fatalf("past the bound a token of before was honoured: %+v", got)
+	}
+	r.conn.Close()
+	// and one given since is good
+	pushN(t, relay, "feed", 1)
+	s := as("topics=feed&resume=" + at(1, got))
+	if again := s.joined("feed"); !again.Recovered {
+		t.Fatalf("a token given after: %+v", again)
+	}
+	s.conn.Close()
+}
+
+// The function that names an account is the app's: one that panics for a
+// session leaves that session with no resume - never with one a revocation
+// of its account could not reach - and the socket is served
+func TestAReaderKeyThatPanicsLetsNothingResume(t *testing.T) {
+	resetTopicChecks(t)
+	t.Setenv("SESSION_SECRET", checkSecret)
+	keepOnly(t, "feed")
+	CanSubscribe(admitAll)
+	var broken atomic.Bool
+	var nobody *testSession
+	readerKeyed(t, func(s testSession) string {
+		if broken.Load() {
+			return nobody.User
+		}
+		return s.User
+	})
+	relay, base := startRelay(t, func(r *wsRelay) { r.opts.dev = false })
+	withProcessRelay(t, relay)
+	pushN(t, relay, "feed", 1)
+	ada := setAndExtract(t, testSession{User: "ada"}, time.Hour)
+	as := func(query string) *wsPeer {
+		return dialWSRaw(t, base, relayRequest(query, "http://app.test", "Sec-WebSocket-Version: 13\r\nCookie: "+ada.Name+"="+ada.Value+"\r\n"))
+	}
+	p := as("topics=feed&resume=0")
+	word := p.joined("feed")
+	p.conn.Close()
+	var logged bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(prev) })
+	broken.Store(true)
+	for i := 0; i < 2; i++ {
+		back := as("topics=feed&resume=" + at(1, word))
+		if got := back.joined("feed"); got.Recovered {
+			t.Fatalf("a session whose account could not be named resumed: %+v", got)
+		}
+		pushN(t, relay, "feed", 1)
+		if got := seqs(t, "feed", []string{back.nextEvent(time.Second)}); len(got) != 1 {
+			t.Fatal("the socket was not served")
+		}
+		back.conn.Close()
+	}
+	if n := strings.Count(logged.String(), "borgo.ReaderKey"); n != 1 {
+		t.Fatalf("said %d times: %s", n, logged.String())
+	}
+}

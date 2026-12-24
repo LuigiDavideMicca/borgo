@@ -58,6 +58,10 @@ A variable that `env.ts` declares is missing or not valid; the message lists eac
 
 `BORGO_REALTIME_BUS_KEY` is set and shorter than 32 bytes. It signs the revocations instances hand each other over the app's bus, and a short key is a searchable one. Set the same value of 32 bytes or more in every instance - `openssl rand -base64 48` - or leave it unset in all. [More than one instance](more-than-one-instance.md#revocations-fanoutforget-and-deliverforget).
 
+## BORGO_E2106
+
+`borgo.ReaderKey` was called twice, or after `borgo.Serve`. An account has one key, and sockets joined before it was declared are remembered by their session alone, which a revocation by key would not find. Declare it once, in `init()` or before calling `Serve`. [Realtime](realtime.md#when-someone-loses-access).
+
 ## BORGO_E3001
 
 A form was posted to an `/api` route by a page of another origin. Said under `borgo dev`; production answers `403 invalid csrf token`. If the other origin is yours, mount the route `cross-site` and check the caller; behind a proxy, the proxy is changing the `Host`. [Security](security.md).
