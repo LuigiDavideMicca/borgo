@@ -1,0 +1,408 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { stylesheetPipeline, tailwindFlagNotice } from "../src/build";
+import { unknownArg } from "../src/deploy";
+import { managedBlock, AGENTS_BEGIN, AGENTS_END } from "../src/agents-block";
+import {
+  compareVersions,
+  currentVersion,
+  loadSteps,
+  parseUpgradeArgv,
+  replaceScript,
+  stepApplies,
+  upgrade,
+  UPGRADE_REPORT_VERSION,
+  type Step,
+} from "../src/upgrade";
+import { firstImportOffset } from "../src/upgrade/steps/2.0-30-stylesheet";
+
+const repo = join(import.meta.dir, "../../..");
+const cli = join(import.meta.dir, "../src/cli.ts");
+const BORGO = "github.com/LuigiDavideMicca/borgo";
+const hasGo = Bun.spawnSync(["go", "version"], { stdout: "ignore", stderr: "ignore" }).exitCode === 0;
+
+let base: string;
+let borgogen: string;
+beforeAll(() => {
+  base = mkdtempSync(join(tmpdir(), "borgo-upgrade-"));
+  // the build's own check of what 2.0 removed from Go: borgogen, built once
+  borgogen = join(base, process.platform === "win32" ? "borgogen.exe" : "borgogen");
+  if (hasGo) {
+    const built = Bun.spawnSync(["go", "build", "-o", borgogen, "./cmd/borgogen"], { cwd: repo, stdout: "pipe", stderr: "pipe", timeout: 240_000 });
+    if (built.exitCode !== 0) throw new Error(built.stderr.toString());
+  }
+}, 250_000);
+afterAll(() => rmSync(base, { recursive: true, force: true }));
+
+function app(name: string, files: Record<string, string>): string {
+  const root = join(base, name);
+  for (const [file, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, file)), { recursive: true });
+    writeFileSync(join(root, file), text);
+  }
+  return root;
+}
+
+const read = (root: string, file: string) => readFileSync(join(root, file), "utf8");
+const crlf = (text: string) => text.replace(/\r?\n/g, "\r\n");
+
+function snapshot(root: string): Record<string, string> {
+  const all: Record<string, string> = {};
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else all[full.slice(root.length + 1).replaceAll("\\", "/")] = readFileSync(full, "utf8");
+    }
+  };
+  walk(root);
+  return all;
+}
+
+// an app as `create-borgo@1.7 --tailwind` made it and a year of work left it
+const PACKAGE_17 = `{
+  "name": "shop",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "BORGO_CSRF=1 borgo dev --tailwind",
+    "build": "borgo build --tailwind",
+    "start": "borgo start --tailwind --front-only",
+    "typecheck": "go tool borgogen && tsc --noEmit"
+  },
+  "dependencies": {
+    "borgo-framework": "^1.7.0",
+    "react": "^19.3.0",
+    "react-dom": "^19.3.0"
+  }
+}
+`;
+
+const GOMOD_17 = `module shop
+
+go 1.27.5
+
+tool ${BORGO}/cmd/borgogen
+
+require ${BORGO} v1.7.0
+`;
+
+const NOTES_GO = `package api
+
+import (
+	"net/http"
+
+	"${BORGO}"
+)
+
+type sink struct{}
+
+func (sink) WriteJSON(w http.ResponseWriter, status int, v any) {}
+
+//borgo:route GET /api/notes
+func Notes(w http.ResponseWriter, r *http.Request) {
+	var s sink
+	s.WriteJSON(w, 200, nil) // the app's own method: not borgo.WriteJSON(
+	if r.URL.Query().Get("x") != "" {
+		borgo.WriteJSON(w, http.StatusBadRequest, map[string]string{"error": "borgo.WriteJSON("})
+		return
+	}
+	borgo.
+		WriteJSON(w, 200, []string{})
+}
+`;
+
+const ALIAS_GO = `package api
+
+import (
+	"net/http"
+
+	b "${BORGO}"
+)
+
+//borgo:route GET /api/other
+func Other(w http.ResponseWriter, r *http.Request) { b.WriteJSON(w, 200, 1) }
+`;
+
+const AUTH_GO = `package api
+
+import (
+	"net/http"
+
+	"${BORGO}"
+)
+
+//borgo:route POST /api/login
+func Login(w http.ResponseWriter, r *http.Request) {
+	borgo.SetSession(w, r, "1")
+}
+`;
+
+const STYLE_CSS = `/* the shop */
+@charset "utf-8";
+@import "./base.css";
+@import "tailwindcss";
+
+body { margin: 0; }
+`;
+
+const AGENTS_OLD = `# shop
+
+Ours, above.
+
+${AGENTS_BEGIN}
+an older block
+${AGENTS_END}
+
+Ours, below.
+`;
+
+const mechanical = (name: string) =>
+  app(name, {
+    "package.json": crlf(PACKAGE_17),
+    "go.mod": GOMOD_17,
+    "main.go": `package main\n\nimport (\n\t"${BORGO}"\n\t_ "shop/api"\n)\n\nfunc main() { borgo.Serve() }\n`,
+    "api/notes.go": crlf(NOTES_GO),
+    "api/other.go": ALIAS_GO,
+    "api/auth.go": AUTH_GO,
+    "style.css": crlf(STYLE_CSS),
+    "style.scss": "",
+    ".env": "PORT=3000\nBORGO_CSRF=1\nNAME=shop\n",
+    ".env.production": "SESSION_SECRET=0123456789012345678901234567890123456789\n",
+    "AGENTS.md": crlf(AGENTS_OLD),
+    "pages/index.tsx": `import { CsrfField } from "borgo-framework";\nexport default function Page() {\n  return <form method="post"><CsrfField /><button>go</button></form>;\n}\n`,
+  });
+
+function removedByBuild(root: string): string {
+  const proc = Bun.spawnSync([borgogen], { cwd: root, stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+  return proc.stderr.toString() + proc.stdout.toString();
+}
+
+describe("versions and arguments", () => {
+  test("versions compare by number, and a range gives its floor", () => {
+    expect(compareVersions("1.7.0", "2.0.0")).toBe(-1);
+    expect(compareVersions("1.10.0", "1.9.9")).toBe(1);
+    expect(compareVersions("2.0.0", "2.0.0")).toBe(0);
+    const root = app("versions", { "package.json": '{"dependencies":{"borgo-framework":"^1.6.2"}}' });
+    expect(currentVersion(root)).toBe("1.6.2");
+    const goOnly = app("versions-go", { "package.json": '{"dependencies":{"borgo-framework":"workspace:*"}}', "go.mod": GOMOD_17 });
+    expect(currentVersion(goOnly)).toBe("1.7.0");
+    expect(currentVersion(app("not-an-app", { "package.json": "{}" }))).toBeNull();
+  });
+
+  test("a step runs from its floor on, for a target at or past its release", () => {
+    const step = { from: "1.0.0", to: "2.0.0" } as Step;
+    expect(stepApplies(step, "1.7.0", "2.0.0")).toBe(true);
+    expect(stepApplies(step, "1.7.0", "1.8.0")).toBe(false);
+    expect(stepApplies(step, "0.30.0", "2.0.0")).toBe(false);
+    // an app whose manifests already say 2.0 is still checked for what 2.0 asks
+    expect(stepApplies(step, "2.0.0", "2.1.0")).toBe(true);
+    expect(stepApplies({ from: "1.0.0", to: "*" } as Step, "1.7.0", "1.7.1")).toBe(true);
+  });
+
+  test("the plan is the default: nothing is written without --write", () => {
+    expect(parseUpgradeArgv([])).toMatchObject({ ok: true, write: false, check: false, json: false });
+    expect(parseUpgradeArgv(["--dry-run"])).toMatchObject({ ok: true, write: false });
+    expect(parseUpgradeArgv(["--write", "--to", "v2.0.0", "--json"])).toMatchObject({ ok: true, write: true, to: "2.0.0", json: true });
+    expect(parseUpgradeArgv(["--to=2.1.0", "--confirm", "2.0/session-secret"])).toMatchObject({ ok: true, to: "2.1.0", confirm: ["2.0/session-secret"] });
+    expect(parseUpgradeArgv(["--write", "--dry-run"])).toMatchObject({ ok: false });
+    expect(parseUpgradeArgv(["--force"])).toEqual({ ok: false, reason: 'unknown option "--force"' });
+    expect(parseUpgradeArgv(["--to"])).toMatchObject({ ok: false });
+  });
+
+  test("every step file gives steps with an id of their own, and the docs they name exist", async () => {
+    const steps = await loadSteps();
+    expect(steps.length).toBeGreaterThanOrEqual(9);
+    expect(new Set(steps.map((s) => s.id)).size).toBe(steps.length);
+    for (const step of steps) {
+      const [page, anchor] = step.docs.split("#");
+      const text = readFileSync(join(repo, "docs", page!), "utf8");
+      if (anchor) {
+        const anchors = [...text.matchAll(/^#+\s+(.*)$/gm)].map((m) =>
+          m[1]!.trim().toLowerCase().replace(/[^\w\- ]/g, "").replaceAll(" ", "-"),
+        );
+        expect(anchors).toContain(anchor);
+      }
+    }
+  });
+
+  test("a script is replaced in the text of package.json, which keeps everything else", () => {
+    const text = crlf(PACKAGE_17);
+    const next = replaceScript(text, "build", "borgo build --tailwind", "borgo build");
+    expect(next).toBe(text.replace('"borgo build --tailwind"', '"borgo build"'));
+    expect(next).toContain("\r\n");
+  });
+
+  test("the first import of a stylesheet stands past comments, @charset and a layer order", () => {
+    const css = '/* a */\n@charset "utf-8";\n@layer a, b;\n@import "x";';
+    expect(css.slice(firstImportOffset(css))).toBe('@import "x";');
+  });
+});
+
+describe.skipIf(!hasGo)("an app in the shape of 1.7", () => {
+  test("the plan names every edit by file and line and writes nothing", async () => {
+    const root = mechanical("plan");
+    const before = snapshot(root);
+    const report = await upgrade(root, { to: "2.0.0" });
+    expect(snapshot(root)).toEqual(before);
+    expect(report).toMatchObject({ version: UPGRADE_REPORT_VERSION, current: "1.7.0", target: "2.0.0", wrote: false, ok: false, applied: [] });
+    const lines = report.steps.flatMap((s) => s.findings.map((f) => `${s.id} ${f.kind} ${f.file}:${f.line}`));
+    expect(lines).toEqual([
+      "2.0/write-json rewrite api/notes.go:18",
+      "2.0/write-json rewrite api/notes.go:22",
+      "2.0/write-json rewrite api/other.go:10",
+      "2.0/tailwind-flag rewrite package.json:6",
+      "2.0/tailwind-flag rewrite package.json:7",
+      "2.0/tailwind-flag rewrite package.json:8",
+      "2.0/stylesheet rewrite style.css:4",
+      "2.0/stylesheet rewrite style.scss:1",
+      "2.0/front-only rewrite package.json:8",
+      "2.0/csrf-dev rewrite .env:2",
+      "2.0/csrf-dev rewrite package.json:6",
+      "2.0/react-floor rewrite package.json:13",
+      "2.0/react-floor rewrite package.json:14",
+      "agents-block rewrite AGENTS.md:5",
+      "versions rewrite go.mod:7",
+      "versions rewrite package.json:12",
+    ]);
+    expect(report.pending).toEqual({ rewrites: 16, manual: 0, total: 16 });
+    expect(report.commands).toEqual(["bun install", "go mod tidy", "bun run typecheck", "bun run build"]);
+  }, 120_000);
+
+  test("--write makes them, the build's own checks of what 2.0 removed pass, and a second run finds nothing", async () => {
+    const root = mechanical("write");
+    // before: the three checks a 2.0 build makes all refuse this app
+    expect(removedByBuild(root)).toContain("borgo.WriteJSON was removed in 2.0");
+    expect(removedByBuild(root)).toContain("b.WriteJSON was removed in 2.0");
+    // the stylesheet --tailwind handed to Tailwind would be ignored without a word: style.scss is compiled
+    expect(stylesheetPipeline(root).kind).toBe("sass");
+    const scriptsBefore = JSON.parse(read(root, "package.json")).scripts as Record<string, string>;
+    expect(unknownArg("start", scriptsBefore.start!.split(" ").slice(2))).toContain("--front-only was removed");
+    expect(tailwindFlagNotice(scriptsBefore.build!.split(" "))).not.toBeNull();
+
+    const report = await upgrade(root, { to: "2.0.0", write: true });
+    expect(report.wrote).toBe(true);
+    expect(report.applied.reduce((n, s) => n + s.findings.length, 0)).toBe(16);
+    expect(report.steps).toEqual([]);
+    expect(report.ok).toBe(true);
+
+    // go: renamed on the borgo import alone, bytes and line endings kept
+    expect(removedByBuild(root)).not.toContain("removed in 2.0");
+    expect(read(root, "api/notes.go")).toBe(
+      crlf(NOTES_GO)
+        .replace('borgo.WriteJSON(w, http.StatusBadRequest', "borgo.JSON(w, http.StatusBadRequest")
+        .replace("borgo.\r\n\t\tWriteJSON(w, 200", "borgo.\r\n\t\tJSON(w, 200"),
+    );
+    expect(read(root, "api/other.go")).toBe(ALIAS_GO.replace("b.WriteJSON", "b.JSON"));
+    expect(read(root, "api/other.go")).not.toContain("\r\n");
+
+    // the scripts, and nothing else of package.json
+    const pkg = read(root, "package.json");
+    expect(pkg).toBe(
+      crlf(PACKAGE_17)
+        .replace("BORGO_CSRF=1 borgo dev --tailwind", "borgo dev")
+        .replace("borgo build --tailwind", "borgo build")
+        .replace("borgo start --tailwind --front-only", "borgo start")
+        .replace('"borgo-framework": "^1.7.0"', '"borgo-framework": "^2.0.0"')
+        .replaceAll('"^19.3.0"', '"^19.3.1"'),
+    );
+    const scripts = JSON.parse(pkg).scripts as Record<string, string>;
+    for (const script of Object.values(scripts)) expect(tailwindFlagNotice(script.split(" "))).toBeNull();
+    expect(unknownArg("start", scripts.start!.split(" ").slice(2))).toBeNull();
+
+    // the stylesheet: Tailwind's, the import first of the imports, the unused one gone
+    expect(existsSync(join(root, "style.scss"))).toBe(false);
+    expect(stylesheetPipeline(root).kind).toBe("tailwind");
+    expect(read(root, "style.css")).toBe(crlf('/* the shop */\n@charset "utf-8";\n@import "tailwindcss";\n@import "./base.css";\n\nbody { margin: 0; }\n'));
+
+    expect(read(root, ".env")).toBe("PORT=3000\nNAME=shop\n");
+    expect(read(root, "go.mod")).toBe(GOMOD_17.replace("v1.7.0", "v2.0.0"));
+    const agents = read(root, "AGENTS.md");
+    expect(agents).toBe(crlf(AGENTS_OLD.replace(`${AGENTS_BEGIN}\nan older block\n${AGENTS_END}`, managedBlock())));
+
+    // again: nothing pending, and not a byte moves
+    const after = snapshot(root);
+    const second = await upgrade(root, { to: "2.0.0", write: true });
+    expect(second.pending.total).toBe(0);
+    expect(second.applied).toEqual([]);
+    expect(snapshot(root)).toEqual(after);
+  }, 180_000);
+
+  test("what a command cannot do is left for a person, by file and line, and stays pending", async () => {
+    const root = app("manual", {
+      "package.json": PACKAGE_17.replace('"dev": "BORGO_CSRF=1 borgo dev --tailwind"', '"dev": "borgo dev"').replace("borgo build --tailwind", "borgo build").replace(" --tailwind --front-only", ""),
+      "go.mod": GOMOD_17,
+      "api/auth.go": AUTH_GO,
+      "api/app_test.go": `package api\n\nimport (\n\t"testing"\n\n\t"${BORGO}"\n)\n\nfunc TestBoot(t *testing.T) {\n\t_ = borgo.ServeContext\n}\n`,
+      "worker/worker.go": `package worker\n\nimport "${BORGO}/jobs"\n\nvar _ = jobs.Schema\n`,
+      "Dockerfile": 'FROM oven/bun:1.5\nRUN bunx borgo build --tailwind\nCMD ["bun", "x", "borgo", "start", "--front-only"]\n',
+      ".github/workflows/ci.yml": "steps:\n  - run: bun create borgo app --tailwind\n  - run: bunx borgo build --tailwind\n",
+      "style.css": "body { margin: 0; }\n",
+      "pages/new.tsx": `export default function Page() {\n  return (\n    <form method="post" onSubmit={(e) => e.preventDefault()}>\n      <button>go</button>\n    </form>\n  );\n}\n`,
+      "islands/Like.tsx": `export function Like() {\n  const send = () =>\n    fetch("/api/likes", { method: "POST" });\n  const read = () => fetch("/api/likes");\n  return <button onClick={send}>like</button>;\n}\n`,
+      "AGENTS.md": `${AGENTS_BEGIN}\nno end marker\n`,
+    });
+    const report = await upgrade(root, { to: "2.0.0", write: true });
+    const lines = report.steps.flatMap((s) => s.findings.map((f) => `${s.id} ${f.kind} ${f.file}:${f.line}`));
+    expect(lines).toEqual([
+      "2.0/tailwind-flag manual .github/workflows/ci.yml:3",
+      "2.0/tailwind-flag manual Dockerfile:2",
+      "2.0/stylesheet manual style.css:1",
+      "2.0/front-only manual Dockerfile:3",
+      "2.0/csrf-dev manual islands/Like.tsx:3",
+      "2.0/csrf-dev manual pages/new.tsx:3",
+      "2.0/session-secret manual api/app_test.go:10",
+      "2.0/session-secret confirm api/auth.go:11",
+      "2.0/jobs-history manual worker/worker.go:3",
+      "agents-block manual AGENTS.md:1",
+    ]);
+    expect(report.ok).toBe(false);
+    expect(report.pending.rewrites).toBe(0);
+    expect(report.pending.manual).toBe(10);
+    expect(stylesheetPipeline(root).kind).toBe("refused");
+    // a person's files were not touched
+    expect(read(root, "Dockerfile")).toContain("--front-only");
+    expect(read(root, "pages/new.tsx")).not.toContain("CsrfField");
+  }, 120_000);
+
+  test("the command: --json is one object, --check exits 1 while anything is pending, --confirm closes what no file can show", async () => {
+    const root = app("command", {
+      "package.json": PACKAGE_17.replace('"dev": "BORGO_CSRF=1 borgo dev --tailwind"', '"dev": "borgo dev"').replace("borgo build --tailwind", "borgo build").replace(" --tailwind --front-only", "").replaceAll("^19.3.0", "^19.3.1").replace("^1.7.0", "^2.0.0"),
+      "go.mod": GOMOD_17.replace("v1.7.0", "v2.0.0"),
+      "api/auth.go": AUTH_GO,
+    });
+    const run = async (...args: string[]) => {
+      const child = Bun.spawn([process.execPath, cli, "upgrade", ...args], { cwd: root, stdout: "pipe", stderr: "pipe", env: { ...process.env, NO_COLOR: "1" } });
+      const timer = setTimeout(() => child.kill(), 100_000);
+      const [out, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+      clearTimeout(timer);
+      return { out, code };
+    };
+    const plan = await run("--to", "2.0.0", "--json");
+    expect(plan.code).toBe(0);
+    const report = JSON.parse(plan.out);
+    expect(report).toMatchObject({ version: 1, current: "2.0.0", target: "2.0.0", ok: false, pending: { rewrites: 0, manual: 1, total: 1 } });
+    expect(report.steps[0]).toMatchObject({ id: "2.0/session-secret", findings: [{ file: "api/auth.go", line: 11, kind: "confirm" }] });
+
+    const check = await run("--to", "2.0.0", "--check");
+    expect(check.code).toBe(1);
+    expect(check.out).toContain("api/auth.go:11: this app uses sessions (borgo.SetSession)");
+    expect(check.out).toContain("--confirm <step>");
+
+    expect((await run("--to", "2.0.0", "--confirm", "no-such-step")).code).toBe(1);
+    const confirmed = await run("--to", "2.0.0", "--check", "--confirm", "2.0/session-secret");
+    expect(confirmed.code).toBe(0);
+    expect(confirmed.out).toContain("nothing to do");
+    expect(JSON.parse(read(root, "borgo-upgrade.json"))).toMatchObject({ version: 1, confirmed: { "2.0/session-secret": expect.any(String) } });
+    expect((await run("--to", "2.0.0", "--check")).code).toBe(0);
+
+    expect((await run("--force")).code).toBe(1);
+  }, 180_000);
+
+  test("outside an app it says so and exits 1", async () => {
+    const root = app("empty", { "package.json": "{}" });
+    await expect(upgrade(root, { to: "2.0.0" })).rejects.toThrow("not the root of a borgo app");
+  });
+});

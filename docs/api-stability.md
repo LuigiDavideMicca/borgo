@@ -101,7 +101,7 @@ Breaking:
 - Changing the exported names or types of `.borgo/routes.gen.tsx`, `.borgo/client-routes.gen.ts`, `.borgo/api-types.d.ts` or, since 1.4, `.borgo/page-routes.d.ts` — `routes`, `notFound`, `serverError`, the `ApiRoutes`, `WsEvents` and `PageRoutes` augmentations, and how a page's address is spelled as a key of `PageRoutes`.
 - Changing how a Go type maps to a TypeScript type, where the new mapping fails to compile against existing app code.
 - Since 1.5.0, removing a field of `.borgo/api-routes.json`, or changing what one means, without raising its `version`. Adding a field is not breaking; neither is a fact the analysis learns to see that it left out before.
-- Since 2.0, removing a key of what `borgo routes --json`, `borgo doctor --json` or `borgo build --json` print, or changing what one means, without raising the `version` the report carries. Adding a key is not breaking, and neither is a check `borgo doctor` gains.
+- Since 2.0, removing a key of what `borgo routes --json`, `borgo doctor --json`, `borgo build --json` or `borgo upgrade --json` print, or changing what one means, without raising the `version` the report carries. Adding a key is not breaking, and neither is a check `borgo doctor` gains.
 - Changing the generated file *paths*, which apps commit, `.gitignore` and diff in CI.
 
 Not breaking:
@@ -152,7 +152,7 @@ What a major owes in exchange, for **every** break, with no exception:
 
 1. **A line in [upgrading](upgrading.md)**, under the major's heading: what changed, why, and the exact edit that moves an app across. The list is complete: a break that is not on it is a bug, and is fixed as one.
 2. **A failure that names the fix.** An app that still uses the old form fails at `borgo build`, at boot or in `tsc` with a message that says what to write instead. A break never shows up as different behaviour in production with nothing said. Where a silent change of meaning cannot be turned into an error, `borgo doctor` reports each place it applies.
-3. **`borgo upgrade`** makes the edit itself wherever it is mechanical, and lists what it left for a person, by file and line.
+3. **[`borgo upgrade`](dev-experience.md#borgo-upgrade)** makes the edit itself wherever it is mechanical, and lists what it left for a person, by file and line.
 4. **The previous major gets the warning where it can.** If the last minor of the old major can name the replacement without changing behaviour, it does. This is a courtesy, not a gate: a major is not held back for it.
 
 What a major does not do: break something for tidiness. Each break on the list carries its reason, and "the old name was ugly" is not one.

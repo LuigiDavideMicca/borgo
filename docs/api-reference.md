@@ -828,6 +828,7 @@ Run from an app root — the directory holding `pages/`.
 | `borgo i18n check` | New in 1.3. Compares every language's `messages/<lang>.json` with the default language's: keys and array positions, `{placeholders}` and `<tags>`, messages `t()` cannot read. Exits 1 on any. | stable |
 | `borgo docs [words]` | New in 2.0. Prints the folder the package carries its docs in, `node_modules/borgo-framework/docs/`, and lists the pages; with words, the headings that hold all of them, by file and line. Exits `1` when no heading matches. | stable |
 | `borgo routes` | New in 2.0. Prints the pages, the Go routes and the entries of `client/` from what the last build wrote: file, how each is served, layouts, guards and the client JavaScript a visit downloads. Builds nothing; exits `1` without a route table. `--json` prints [the report](dev-experience.md#the-json-report). | stable |
+| `borgo upgrade` | New in 2.0. Prints what a release asks of the app, by file and line; `--write` makes the edits that are mechanical, `--check` exits `1` while anything is pending, `--json` prints [the report](dev-experience.md#borgo-upgrade), `--to <version>` names the release, `--confirm <step>` records what no file can show. Installs and migrates nothing. | stable |
 | `borgo` / `borgo --help` / `-h` / `--version` / `-v` | Banner and usage; exits 0. An unknown command exits 1. | stable |
 
 | Flag | Applies to | What it does | Stability |

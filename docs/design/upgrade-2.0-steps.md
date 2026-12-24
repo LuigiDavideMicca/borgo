@@ -2,7 +2,7 @@
 
 One row per break of 2.0, for the `borgo upgrade` command to be written from: how the old form is found in an app, and what the command does about it — the rewrite, where it is mechanical, or the line it prints for a person, by file and line. [Upgrading](../upgrading.md#20) is the same list said to people; a break that is in one and not in the other is a bug.
 
-Not written yet: the command itself. This page is its specification.
+The command is `packages/borgo/src/upgrade.ts`, and each row below is one file of `packages/borgo/src/upgrade/steps/`, named in the last section. A later block that breaks something adds a row here, a paragraph to Upgrading, and a step file: `export default` a `Step` - `{ id, from, to, title, docs, detect(app), apply?(app, findings), commands?(findings) }`. `detect` returns findings, each `{ file, line, message, manual }`; `apply` is handed the ones that are not manual, all at once, and must be safe to run on its own result. Every `detect` runs before any `apply`, on the tree as it was found.
 
 ## Tightened defaults and conventions
 
@@ -12,3 +12,35 @@ Not written yet: the command itself. This page is its specification.
 | The CSRF check is on under `borgo dev` | (a) a `.tsx` under `pages/`, `islands/` or `lib/` with a `<form` whose `method` is `post` (any case) and no `<CsrfField` between it and its `</form>`; (b) a call `fetch(` whose first argument is a string or template starting `/api` and whose options name a `method` other than `GET`/`HEAD`; (c) `BORGO_CSRF=1` in a script of `package.json` or a `.env*` file | (a) insert `<CsrfField />` as the first child of the form and add the import from `borgo-framework`; (b) rename `fetch` to `apiFetch` and add the import; (c) remove the assignment | A `<form>` built by a component of the app's own (the tag is not in the file that sets `method`), a `fetch` whose address or method is computed, and any shell or test script that posts to the dev server with a cookie jar: listed by file and line |
 | `borgo.WriteJSON` is removed | A selector `X.WriteJSON` in any `.go` file of the app's module, where `X` is the name the file imports `github.com/LuigiDavideMicca/borgo` under (what `borgogen`'s `refuseRemoved` finds, syntax only) | Rename the selector to `X.JSON`; arguments unchanged. `gofmt` the file | Nothing: the bridge read both names alike, so `.borgo/api-types.d.ts` does not change |
 | Tailwind is decided by the first import of `style.css`; `--tailwind` does nothing | (a) `--tailwind` in a script of `package.json`, a `Dockerfile`, a CI file or a unit; (b) `style.scss` and a `style.css` that imports `tailwindcss` both in the app root; (c) a `style.css` with no `style.scss` beside it whose first import is not `tailwindcss` (the test is `importsTailwind` in `packages/borgo/src/build.ts`) | (a) remove the flag from `package.json` scripts. (c) when the file has `@import "tailwindcss"` further down: move that line above the other imports. (b) when a script of `package.json` had `--tailwind` before step (a): the app is Tailwind's, delete `style.scss` after showing it | (a) the flag in files other than `package.json`, by file and line. (b) with no script that had the flag: which of the two stylesheets to delete. (c) with no Tailwind import anywhere in the file: add the import, or rename to `style.scss` |
+
+## Removed flags, floors and data
+
+| Break | Detection | Rewrite | Left for a person |
+|---|---|---|---|
+| `borgo start --front-only` is removed | `--front-only` in a script of `package.json`, a `Dockerfile`, a compose file, a CI workflow, a unit or a shell script | Remove the flag from `package.json` scripts | The flag in any other file, by file and line |
+| The React floor is 19.3.1 | `react` or `react-dom` in `package.json` with a range whose lowest version is below it | Rewrite the range to `^19.3.1`; print `bun install` | A range with no version in it (a tag, a URL); `babel-preset-solid` with no `overrides.parse5` |
+| The `borgo_jobs` table gains a column | A Go file of the app imports `…/borgo/jobs` | None: a migration is the app's to write and to run | The statement, until a `.sql` or `.go` file of the app has `add column history` or `jobs.SchemaUpgrade`; after that, a reminder to run it before the deploy, closed with `--confirm 2.0/jobs-history` |
+| The manifests name 2.0 | `borgo-framework` in `package.json` and the `require` of the Go module in `go.mod`, below the target | Rewrite both; print `bun install`, `go mod tidy`, `bun run typecheck`, `bun run build` | Nothing |
+| `AGENTS.md` carries the block of the version | The text between the two markers differs from this version's | Replace it, in the file's own line endings | Markers that are missing one of the pair, doubled or out of order. An app with no `AGENTS.md` is left without one |
+
+## What the command does differently from the rows above, and why
+
+- **`borgo.WriteJSON`: the file is not passed through `gofmt`.** The rename replaces the bytes of the identifier, at the offset the Go parser gives, so the file keeps its line endings and its formatting; `JSON` is shorter than `WriteJSON` and nothing gofmt aligns can follow a call's name on its line.
+- **The CSRF rewrites (a) and (b) are not made.** Inserting `<CsrfField />` and renaming `fetch` to `apiFetch` need a TSX parser, and the package has none it can rely on at run time. Both are found by pattern and listed by file and line; only (c), `BORGO_CSRF=1`, is rewritten.
+- **`SESSION_SECRET`: no `.env` is offered.** The command asks nothing. Where the app uses sessions is read from the Go files when `api/borgo.gen.go` does not say yet - an app that 2.0 has not built.
+- **The stylesheet, a case the table did not have**: the scripts pass `--tailwind`, `style.scss` exists, and `style.css` imports Tailwind but not first. 1.x compiled `style.css`; 2.0 would compile `style.scss` and ignore the other without a word. The command moves the import and deletes `style.scss`, as in (b).
+
+## The step files
+
+| Step id | File |
+|---|---|
+| `2.0/write-json` | `2.0-10-write-json.ts`, with `go-facts.go.txt`, the Go helper it builds |
+| `2.0/tailwind-flag` | `2.0-20-tailwind-flag.ts` |
+| `2.0/stylesheet` | `2.0-30-stylesheet.ts` |
+| `2.0/front-only` | `2.0-40-front-only.ts` |
+| `2.0/csrf-dev` | `2.0-50-csrf-dev.ts` |
+| `2.0/session-secret` | `2.0-60-session-secret.ts` |
+| `2.0/react-floor` | `2.0-70-react-floor.ts` |
+| `2.0/jobs-history` | `2.0-80-jobs-history.ts` |
+| `agents-block` | `80-agents-block.ts` (every upgrade) |
+| `versions` | `90-versions.ts` (every upgrade) |

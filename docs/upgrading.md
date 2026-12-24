@@ -20,6 +20,8 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 A major: it may break what it needs to, and [API stability](api-stability.md#what-a-major-may-do) says what it owes for each break - a line here with the edit that moves an app across, and a failure that names the fix.
 
+**`bunx borgo upgrade` does the mechanical part.** Install 2.0 (`bun add borgo-framework@^2`), run `bunx borgo upgrade` in the app for the plan, then `bunx borgo upgrade --write`: it renames `borgo.WriteJSON`, takes `--tailwind`, `--front-only` and `BORGO_CSRF=1` out of the scripts, moves the Tailwind import first, raises React, `borgo-framework` and the Go module in the manifests, and prints everything below that is left for a person, by file and line. [borgo upgrade](dev-experience.md#borgo-upgrade) has the rest.
+
 ### Tightened defaults and conventions
 
 **An app that uses sessions does not start in production without `SESSION_SECRET`.** In 1.x it started, `/healthz` was green, and the first sign-in answered `500 {"error":"session write failed"}`. Now `borgo build` writes `borgo.UsesSessions("api/auth.go:12: borgo.SetSession")` into `api/borgo.gen.go` when `api/` uses `SetSession`, `GetSession`, `Authed`, `Auth`, `Signup`, `CheckSession` or the `oidc`, `saml` or `ldap` module, and the boot answers `borgo: this app uses sessions (api/auth.go:12: borgo.SetSession) and SESSION_SECRET is not set, so borgo refuses to start…`. Under `borgo dev` the same words are a warning and the app runs. An app with no sessions starts without a key as before.
@@ -68,7 +70,8 @@ What to do: `grep -rn -- "--front-only" Dockerfile docker-compose.yml package.js
 Not breaks, and nothing to do for them:
 
 - **`borgo dev` says what each rebuild took.** The line `ready in` now counts from the command to an app that answers, with its steps - a line of the shape `ready in 9.8s (codegen 410ms, go build 7.9s, api start 520ms, bundle 610ms, render start 380ms)` - where it was the render service's own start alone, and every save ends in a line of the same shape: `api rebuilt in 2.1s (codegen 300ms, go build 1.3s, api restart 480ms)`. [Performance](performance.md#the-dev-loop) names the steps. A script that waits for `ready in` in the output of `borgo dev` still finds it, once, when the app answers.
-- **New commands**: [`borgo routes`](dev-experience.md#borgo-routes) and [`borgo docs`](dev-experience.md#the-docs-on-disk); **`--json`** on `borgo doctor`, `borgo build` and `borgo routes`, each a versioned shape.
+- **New commands**: [`borgo routes`](dev-experience.md#borgo-routes), [`borgo docs`](dev-experience.md#the-docs-on-disk) and [`borgo upgrade`](dev-experience.md#borgo-upgrade); **`--json`** on `borgo doctor`, `borgo build`, `borgo routes` and `borgo upgrade`, each a versioned shape.
+- **`borgo upgrade --confirm <step>` writes `borgo-upgrade.json`** in the app root, a file to commit: which of the steps no file can show - a key set on the host, a migration run - somebody has done.
 - **The npm package carries its docs**, `node_modules/borgo-framework/docs/`: the tarball goes from about 0.48 MB to about 0.97 MB.
 - **`create-borgo` writes an `AGENTS.md`**. An app made earlier has none; nothing reads the file but a coding agent.
 - **`.borgo/routes.gen.tsx` exports one more name**, `layoutFiles`: each page's layout files, outermost first. Generated, and read by `borgo routes`.

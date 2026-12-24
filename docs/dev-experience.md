@@ -223,6 +223,54 @@ A search reads headings only, outside code blocks, whatever the case, and exits 
 
 An app made by `create-borgo` has an `AGENTS.md` that says the same to a coding agent, with the conventions it would otherwise get wrong.
 
+## borgo upgrade
+
+New in 2.0. `bunx borgo upgrade`, run in the app, moves it across a release that breaks something: it makes the edits that are mechanical and lists what is left for a person, by file and line. [Upgrading](upgrading.md) is the same list in prose.
+
+```bash
+bunx borgo upgrade              # the plan: what it would rewrite, what is yours. Writes nothing
+bunx borgo upgrade --write      # makes the rewrites, then says what is left
+bunx borgo upgrade --check      # exit 1 while anything is pending: a line for CI
+bunx borgo upgrade --json       # the report as one JSON object
+bunx borgo upgrade --to 2.0.0   # the release to move to; default: the borgo that runs the command
+```
+
+The order that works: install the new `borgo-framework` (`bun add borgo-framework@^2`), run `bunx borgo upgrade`, read the plan, run it again with `--write`, then run the commands it prints. It asks nothing, and it never installs, tidies or migrates: `bun install`, `go mod tidy` and a migration are printed for a person to run. `--dry-run` is accepted and is the default.
+
+What it rewrites for 2.0:
+
+- `borgo.WriteJSON` becomes `borgo.JSON` in every Go file of the app's module. The files are read as Go, not as text: only a call on the name the file imports borgo under is renamed - a method of yours called `WriteJSON`, a comment and a string are left alone - and nothing else in the file moves, line endings included. It needs `go` on `PATH`; without it the step is left for a person.
+- `--tailwind` and `--front-only` go out of the scripts of `package.json`, and `BORGO_CSRF=1` out of the scripts and the `.env` files.
+- `@import "tailwindcss";` moves to the top of the imports of `style.css` when it stood lower; when the scripts passed `--tailwind` and a `style.scss` stands beside it, that file, which 1.x never compiled, is deleted. The plan names it first.
+- `react` and `react-dom` move to `^19.3.1`, `borgo-framework` in `package.json` and the Go module in `go.mod` to the target.
+- The block of `AGENTS.md` between borgo's two markers is replaced by this version's. An app with no `AGENTS.md` gets none.
+
+What it leaves, each with its file and line: the same flags in a `Dockerfile`, a compose file, a CI workflow, a unit or a script; a stylesheet arrangement it cannot decide; a `<form method="post">` with no `<CsrfField />` and a `fetch` to `/api` that changes something; a test that boots the app without `SESSION_SECRET`; and two things no file can show - that `SESSION_SECRET` is set where the app is deployed, and that the `borgo_jobs` migration has run. Those two are marked `?` and stay pending until somebody says they are done:
+
+```bash
+bunx borgo upgrade --confirm 2.0/session-secret
+```
+
+That writes `borgo-upgrade.json` in the app root, a file to commit: the step's name and the day. `--check` in CI then passes for everybody.
+
+Every step can run again on its own result: a second `--write` finds nothing and changes no byte. The report of `--json`, version `1`:
+
+```text
+{
+  version: 1,
+  current: "1.7.0", target: "2.0.0",
+  wrote: boolean,                      // --write was given
+  applied: Step[],                     // what --write changed, by the file and line it was at
+  steps: Step[],                       // what is still to do
+  commands: string[],                  // what to run afterwards
+  pending: { rewrites: number, manual: number, total: number },
+  ok: boolean                          // nothing pending
+}
+// Step: { id, title, docs, findings: { file, line, column?, message, kind: "rewrite" | "manual" | "confirm" }[] }
+```
+
+A step is one file of `src/upgrade/steps/` in the package: what finds the old form, and what rewrites it.
+
 ## CLI reference
 
 Run these through Bun (`bun run dev`) or directly (`bunx borgo dev`).
@@ -244,6 +292,7 @@ Run these through Bun (`bun run dev`) or directly (`bunx borgo dev`).
 | `borgo doctor` | environment diagnosis, exit 1 on any failing check that is not informational |
 | `borgo docs [words]` | prints where the docs of the installed version are and lists the pages; with words, the headings that hold them, by file and line — see [the docs on disk](#the-docs-on-disk) |
 | `borgo routes` | prints the pages, the Go routes and the client entries with how each is served, guarded and what it ships; `--json` for the report — see [borgo routes](#borgo-routes) |
+| `borgo upgrade` | prints what a release asks of this app, by file and line; `--write` makes the mechanical edits, `--check` exits 1 while anything is pending — see [borgo upgrade](#borgo-upgrade) |
 
 Flags:
 
@@ -251,7 +300,7 @@ Flags:
 | --- | --- | --- |
 | `--tailwind` | any command (parsed globally) | nothing, since 2.0: accepted so that 1.x scripts run, with one line saying so. [The stylesheet's first import](#tailwind-opt-in) decides |
 | `--sourcemap` | `build` | write a source map per chunk into `dist/sourcemaps/`; nothing served names one — see [source maps](deploy.md#source-maps) |
-| `--json` | `build`, `doctor`, `routes`, `check` | print the result as one JSON object on stdout - see [doctor](#borgo-doctor), [routes](#the-json-report), the build below and [check](testing.md) |
+| `--json` | `build`, `doctor`, `routes`, `check`, `upgrade` | print the result as one JSON object on stdout - see [doctor](#borgo-doctor), [routes](#the-json-report), the build below, [check](testing.md) and [upgrade](#borgo-upgrade) |
 | `--debug` | `dev`, `build`, `start`, `export`, `doctor` | print the stack and the cause chain behind a build failure instead of the one-line report |
 | `--force` | `deploy init`, `pwa init` | overwrite an existing generated file |
 | `-h`, `--help`, `-v`, `--version` | — | print the banner and exit 0 |

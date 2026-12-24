@@ -1,0 +1,184 @@
+// The Go half of `borgo upgrade`: what an app's Go files say about borgo,
+// read as syntax, and the renames a major asks for, made on the bytes of the
+// identifier alone - so a file keeps its line endings, its formatting and
+// everything else it had. Standard library only: it is built outside any
+// module, from a copy of this file (it is kept as .txt so that no `go build
+// ./...` of an app, or of borgo, ever takes it for a package).
+//
+//	facts find   <root> <Name>...        JSON on stdout
+//	facts rename <root> <Old=New>...     rewrites, then JSON of what it changed
+//
+// The walk is borgogen's own (cmd/borgogen/removed.go): what one finds the
+// other refuses.
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+const borgoPath = "github.com/LuigiDavideMicca/borgo"
+
+type use struct {
+	Name   string `json:"name"`
+	Line   int    `json:"line"`
+	Column int    `json:"column"`
+	offset int
+}
+
+type imp struct {
+	Path string `json:"path"`
+	Line int    `json:"line"`
+}
+
+type fileFacts struct {
+	File    string `json:"file"`
+	Alias   string `json:"alias"`
+	Test    bool   `json:"test"`
+	Imports []imp  `json:"imports"`
+	Uses    []use  `json:"uses"`
+	path    string
+}
+
+func walk(root string, names map[string]bool) []fileFacts {
+	var out []fileFacts
+	fset := token.NewFileSet()
+	filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			name := d.Name()
+			if path != root && (strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") || name == "node_modules" || name == "vendor" || name == "testdata" || name == "dist") {
+				return filepath.SkipDir
+			}
+			if path != root {
+				if _, err := os.Stat(filepath.Join(path, "go.mod")); err == nil {
+					return filepath.SkipDir
+				}
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") || d.Name() == "borgo.gen.go" {
+			return nil
+		}
+		src, err := os.ReadFile(path)
+		if err != nil || !strings.Contains(string(src), borgoPath) {
+			return nil
+		}
+		file, _ := parser.ParseFile(fset, path, src, parser.SkipObjectResolution)
+		if file == nil {
+			return nil
+		}
+		rel := path
+		if r, err := filepath.Rel(root, path); err == nil {
+			rel = r
+		}
+		facts := fileFacts{File: filepath.ToSlash(rel), Test: strings.HasSuffix(path, "_test.go"), Imports: []imp{}, Uses: []use{}, path: path}
+		for _, spec := range file.Imports {
+			p, _ := strconv.Unquote(spec.Path.Value)
+			if p != borgoPath && !strings.HasPrefix(p, borgoPath+"/") {
+				continue
+			}
+			facts.Imports = append(facts.Imports, imp{Path: p, Line: fset.Position(spec.Pos()).Line})
+			if p == borgoPath {
+				facts.Alias = "borgo"
+				if spec.Name != nil {
+					facts.Alias = spec.Name.Name
+				}
+			}
+		}
+		if len(facts.Imports) == 0 {
+			return nil
+		}
+		if facts.Alias != "" && facts.Alias != "_" && facts.Alias != "." {
+			ast.Inspect(file, func(n ast.Node) bool {
+				sel, ok := n.(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				x, ok := sel.X.(*ast.Ident)
+				if !ok || x.Name != facts.Alias || !names[sel.Sel.Name] {
+					return true
+				}
+				pos := fset.Position(sel.Sel.Pos())
+				facts.Uses = append(facts.Uses, use{Name: sel.Sel.Name, Line: pos.Line, Column: pos.Column, offset: pos.Offset})
+				return true
+			})
+		}
+		out = append(out, facts)
+		return nil
+	})
+	return out
+}
+
+func main() {
+	if len(os.Args) < 3 {
+		fmt.Fprintln(os.Stderr, "usage: facts find|rename <root> <names>...")
+		os.Exit(2)
+	}
+	mode, root, args := os.Args[1], os.Args[2], os.Args[3:]
+	names := map[string]bool{}
+	renames := map[string]string{}
+	for _, arg := range args {
+		if mode == "rename" {
+			from, to, ok := strings.Cut(arg, "=")
+			if !ok || !token.IsIdentifier(from) || !token.IsIdentifier(to) {
+				fmt.Fprintf(os.Stderr, "facts: %q is not Old=New\n", arg)
+				os.Exit(2)
+			}
+			renames[from] = to
+			names[from] = true
+		} else {
+			names[arg] = true
+		}
+	}
+	found := walk(root, names)
+	if mode == "rename" {
+		changed := []fileFacts{}
+		for _, facts := range found {
+			if len(facts.Uses) == 0 {
+				continue
+			}
+			src, err := os.ReadFile(facts.path)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "facts:", err)
+				os.Exit(1)
+			}
+			// from the end, so that an offset read before the edits still holds
+			sort.Slice(facts.Uses, func(i, j int) bool { return facts.Uses[i].offset > facts.Uses[j].offset })
+			for _, u := range facts.Uses {
+				end := u.offset + len(u.Name)
+				if end > len(src) || string(src[u.offset:end]) != u.Name {
+					fmt.Fprintf(os.Stderr, "facts: %s:%d: the file is not what was parsed\n", facts.File, u.Line)
+					os.Exit(1)
+				}
+				src = append(src[:u.offset:u.offset], append([]byte(renames[u.Name]), src[end:]...)...)
+			}
+			info, err := os.Stat(facts.path)
+			mode := fs.FileMode(0o644)
+			if err == nil {
+				mode = info.Mode().Perm()
+			}
+			if err := os.WriteFile(facts.path, src, mode); err != nil {
+				fmt.Fprintln(os.Stderr, "facts:", err)
+				os.Exit(1)
+			}
+			changed = append(changed, facts)
+		}
+		found = changed
+	}
+	if found == nil {
+		found = []fileFacts{}
+	}
+	json.NewEncoder(os.Stdout).Encode(map[string]any{"files": found})
+}
