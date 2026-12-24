@@ -7,7 +7,15 @@
 // a topic the page already holds is joined without a word to the server, and
 // a new one later dials a socket of its own - judged then, as any subscribe
 // is. Whatever has to dial again dials as one.
+//
+// A topic some subscription holds with resume: true says its position at the
+// handshake, and its subscriptions are open when the relay has said where the
+// topic stands ("__joined"). The position is the topic's on this socket; what
+// each subscription is owed is its own: one that was there before the socket
+// fell is sent what the relay replays, one that came since - or never asked -
+// starts at the present.
 
+import { JOINED, readJoined, resumeEntry, type Position } from "./client-api";
 import type { SubscribeOptions } from "./index";
 
 type Handle = {
@@ -19,9 +27,22 @@ type Handle = {
   opened: boolean;
   closed: boolean;
   attempts: number;
+  // where its topic stood on the socket it was last on, carried to the next
+  at?: Position | null;
+  // no event numbered at or below it is this subscription's
+  floor?: number;
 };
 
-type Seat = { handles: Set<Handle>; count?: unknown };
+type Seat = {
+  handles: Set<Handle>;
+  count?: unknown;
+  // the topic was asked to resume on this socket
+  asks?: boolean;
+  // and the relay's word on it has not come
+  awaiting?: boolean;
+  // where it stands: the last number read
+  at?: Position | null;
+};
 
 type Link = {
   ws: WebSocket;
@@ -101,7 +122,10 @@ function settle(due = false) {
       waiting.delete(handle);
       seat.handles.add(handle);
       handle.link = link;
-      if (link.open) joined(handle, seat);
+      // what the topic was sent so far is not owed to who joins now
+      handle.at = undefined;
+      handle.floor = seat.at?.seq;
+      if (link.open && !seat.awaiting) joined(handle, seat, false);
       break;
     }
   }
@@ -125,15 +149,18 @@ function settle(due = false) {
   if (due) {
     const seats = new Map<string, Seat>();
     for (const handle of waiting) {
-      const seat = seats.get(handle.topic) ?? { handles: new Set() };
+      const seat: Seat = seats.get(handle.topic) ?? { handles: new Set() };
       seat.handles.add(handle);
+      seat.asks ||= handle.options.resume === true;
+      seat.at ??= handle.at;
       seats.set(handle.topic, seat);
     }
     waiting.clear();
     let group = new Map<string, Seat>();
     let length = 0;
     for (const [topic, seat] of seats) {
-      const size = encodeURIComponent(topic).length + 1;
+      if (!seat.asks) seat.at = undefined;
+      const size = encodeURIComponent(topic).length + 1 + (seat.asks ? resumeEntry(seat.at).length + 1 : 2);
       if (group.size && (group.size === MAX_TOPICS || length + size > MAX_QUERY)) {
         dial(group);
         group = new Map();
@@ -155,11 +182,18 @@ function sayLeft(link: Link) {
 function dial(seats: Map<string, Seat>) {
   const scheme = location.protocol === "https:" ? "wss" : "ws";
   const topics = [...seats.keys()].map(encodeURIComponent).join(",");
+  // one entry for each topic, in their order: "-" for one that does not ask.
+  // Left out when none does, which is the handshake of the release before
+  const all = [...seats.values()];
+  const resume = all.some((seat) => seat.asks) ? `&resume=${all.map((seat) => (seat.asks ? resumeEntry(seat.at) : "-")).join(",")}` : "";
   // batch=1: this client reads a frame holding several events
-  const ws = new WebSocket(`${scheme}://${location.host}/ws?topics=${topics}&batch=1`);
+  const ws = new WebSocket(`${scheme}://${location.host}/ws?topics=${topics}&batch=1${resume}`);
   const link: Link = { ws, open: false, asked: seats.size, seats, left: [] };
   links.add(link);
-  for (const seat of seats.values()) for (const handle of seat.handles) handle.link = link;
+  for (const seat of all) {
+    seat.awaiting = seat.asks;
+    for (const handle of seat.handles) handle.link = link;
+  }
 
   ws.onmessage = (event) => {
     // the first word from the relay, a count at the latest, and not onopen:
@@ -169,7 +203,10 @@ function dial(seats: Map<string, Seat>) {
     if (!link.open && links.has(link)) {
       link.open = true;
       sayLeft(link);
-      for (const seat of [...seats.values()]) for (const handle of [...seat.handles]) joined(handle, seat);
+      for (const seat of [...seats.values()]) {
+        // a topic that resumes is open at the relay's word on it
+        if (!seat.awaiting) for (const handle of [...seat.handles]) joined(handle, seat, false);
+      }
     }
     let message: unknown;
     try {
@@ -180,20 +217,45 @@ function dial(seats: Map<string, Seat>) {
     for (const one of Array.isArray(message) ? message : [message]) {
       const seat = one && seats.get(one.topic);
       if (!seat) continue;
+      if (seat.asks) {
+        if (one.event === JOINED) {
+          if (seat.awaiting) said(seat, readJoined(one.data));
+          continue;
+        }
+        // a server that says no word: a release before this one
+        if (seat.awaiting) said(seat, { position: null, recovered: false });
+        if (seat.at && typeof one.seq === "number") {
+          // read already: sent again by a replay
+          if (one.seq <= seat.at.seq) continue;
+          if (one.seq > seat.at.seq + 1) {
+            // a number was skipped: the topic leaves this socket and dials
+            // again with its position, answered whole or not at all
+            regroup(link, one.topic, seat);
+            continue;
+          }
+          seat.at.seq = one.seq;
+        }
+      }
       if (one.event === "__count") seat.count = one.data;
-      for (const handle of [...seat.handles]) call(handle, () => handle.onEvent(one.event, one.data));
+      for (const handle of [...seat.handles]) {
+        if (handle.floor !== undefined && typeof one.seq === "number" && one.seq <= handle.floor) continue;
+        call(handle, () => handle.onEvent(one.event, one.data));
+      }
     }
   };
   ws.onclose = (event) => {
     if (!links.delete(link)) return;
     const handles = [...seats.values()].flatMap((seat) => [...seat.handles]);
     for (const handle of handles) handle.link = null;
+    // where each topic stood goes with its subscriptions to the next socket.
+    // One whose word never came keeps the position it dialled with
+    for (const seat of seats.values()) for (const handle of seat.handles) if (!seat.awaiting) handle.at = seat.at;
     if (event.code === REFUSED) {
       if (link.asked > 1) {
         // one of the topics, or the page's origin: each asks for itself, and
         // the verdict of one is not the others'
         for (const [topic, seat] of [...seats]) {
-          if (seat.handles.size) dial(new Map([[topic, { handles: seat.handles }]]));
+          if (seat.handles.size) dial(new Map([[topic, { handles: seat.handles, asks: seat.asks, at: seat.at }]]));
         }
         return;
       }
@@ -207,32 +269,72 @@ function dial(seats: Map<string, Seat>) {
       }
       return;
     }
-    if (!handles.length) return;
-    const attempts = Math.max(...handles.map((handle) => handle.attempts));
-    for (const handle of handles) {
-      handle.attempts = attempts + 1;
-      waiting.add(handle);
-    }
-    // spread as subscribe's own redial is; the sockets that fell together
-    // wait for one timer, the soonest, and come back as one
-    const wait = Math.round(Math.min(30_000, 1_000 * 2 ** attempts) * (0.5 + Math.random() / 2));
-    const at = Date.now() + wait;
-    if (retry !== undefined && retryAt <= at) return;
-    clearTimeout(retry);
-    retryAt = at;
-    retry = setTimeout(() => {
-      retry = undefined;
-      settle(true);
-    }, wait);
+    later(handles);
   };
 }
 
-function joined(handle: Handle, seat: Seat) {
+// later puts the subscriptions back in line to dial, after a wait
+function later(handles: Handle[]) {
+  if (!handles.length) return;
+  const attempts = Math.max(...handles.map((handle) => handle.attempts));
+  for (const handle of handles) {
+    handle.attempts = attempts + 1;
+    waiting.add(handle);
+  }
+  // spread as subscribe's own redial is; the sockets that fell together
+  // wait for one timer, the soonest, and come back as one
+  const wait = Math.round(Math.min(30_000, 1_000 * 2 ** attempts) * (0.5 + Math.random() / 2));
+  const at = Date.now() + wait;
+  if (retry !== undefined && retryAt <= at) return;
+  clearTimeout(retry);
+  retryAt = at;
+  retry = setTimeout(() => {
+    retry = undefined;
+    settle(true);
+  }, wait);
+}
+
+// said is the relay's word on a topic that asked to resume: its
+// subscriptions are open, each told whether what it missed follows
+function said(seat: Seat, word: { position: Position | null; recovered: boolean }) {
+  seat.awaiting = false;
+  const before = seat.at;
+  // recovered is of the history the position was of, or of none
+  const recovered = word.recovered && !!before && word.position!.epoch === before.epoch;
+  seat.at = recovered ? { ...before!, token: word.position!.token } : word.position;
+  for (const handle of [...seat.handles]) {
+    // owed the replay: it asked, and it was on the topic at that position
+    const owed = recovered && handle.options.resume === true && handle.at === before;
+    handle.floor = owed ? before!.seq : word.position?.seq;
+    handle.at = undefined;
+    joined(handle, seat, owed);
+  }
+}
+
+// regroup takes a topic off a socket that skipped one of its numbers
+function regroup(link: Link, topic: string, seat: Seat) {
+  link.seats.delete(topic);
+  const handles = [...seat.handles];
+  for (const handle of handles) {
+    handle.link = null;
+    handle.at = seat.at;
+  }
+  if (!link.seats.size) {
+    links.delete(link);
+    link.ws.close();
+  } else {
+    link.left.push(topic);
+    sayLeft(link);
+  }
+  later(handles);
+}
+
+function joined(handle: Handle, seat: Seat, recovered: boolean) {
   handle.attempts = 0;
   for (const message of handle.queue.splice(0)) handle.link!.ws.send(message);
   const reconnected = handle.opened;
   handle.opened = true;
-  call(handle, () => handle.options.onOpen?.({ reconnected }));
+  call(handle, () => handle.options.onOpen?.({ reconnected, recovered }));
   // the server says the count when it changes, and for it nothing did
   if (seat.count !== undefined) call(handle, () => handle.onEvent("__count", seat.count));
 }
