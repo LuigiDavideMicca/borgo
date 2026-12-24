@@ -87,6 +87,7 @@ const MemoServer = React.memo(function MemoServer({ children }: { children?: Rea
 const Forwarded = React.forwardRef<HTMLElement, { children?: React.ReactNode }>(function Forwarded({ children }, ref) { return h("footer", { ref }, children); });
 const Lazy = React.lazy(async () => ({ default: ({ children }: { children?: React.ReactNode }) => h("blockquote", null, children) }));
 const ServerTheme = React.createContext("plain");
+const ReadsServerTheme = () => h("em", { className: "read" }, React.use(ServerTheme));
 const Async = async ({ children }: { children?: React.ReactNode }) => (await Promise.resolve(), h("article", null, children));
 function Throws(): never {
   throw new Error("no access");
@@ -110,6 +111,8 @@ const pages: Record<string, () => unknown> = {
     ),
   provider: () => h(Layout, null, h(Provider, null, h("p", null, h(Themed)), h(Themed), h(Disclosure, { title: "d" }, h("q", null, h(Themed)))), h(Themed)),
   gate: () => h(Layout, null, h(Gate, { allowed: false }, h(Secrets), h(Counter, { label: "hidden" })), h(Gate, { allowed: true }, h("p", { className: "open" }, "open")), h(Gate, { allowed: false }, h(OnlyIfDrawn, null, h(Secrets)))),
+  // what a server component provides reaches the server children a client component did not draw, too
+  provided: () => h(Layout, null, h(ServerTheme, { value: "fancy" }, h(Gate, { allowed: false }, h(ReadsServerTheme)), h(ServerTheme, { value: "inner" }, h(Gate, { allowed: false }, h(ReadsServerTheme))))),
   failed: () => h(Layout, null, h(Counter, { start: 1 }), h(React.Suspense, { fallback: h("i", null, "unavailable") }, h(Counter, { start: 41, label: "IT60X0542811101000000123456" }), h(Throws)), h(Counter, { start: 3 })),
 };
 

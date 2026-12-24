@@ -106,8 +106,12 @@ export function reactBoundaries(
   const token = "." + layers.token;
   const mark = (says: string) => h("template", { "data-borgo-m": says });
   let slotNumber = 0;
-  // every boundary that was given server children, with them
-  const given: { type: unknown; slots: Slot[] }[] = [];
+  // every context a server component provided so far: what is read of each where a boundary stands is what the
+  // server children it does not draw are rendered under, apart, at the end
+  const provided = new Set<unknown>();
+  // every boundary that was given server children, with them and with those contexts' values at its place
+  const given: { type: unknown; slots: Slot[]; cs: unknown[]; vs: unknown[] }[] = [];
+  const use = React.use as (context: unknown) => unknown;
 
   // a server child, where the client component draws it
   function SlotOut({ s }: { s: Slot }) {
@@ -121,7 +125,10 @@ export function reactBoundaries(
       slots.push(s);
       return [s.k, h(SlotOut, { s })];
     })!;
-    if (slots.length) given.push({ type, slots });
+    if (slots.length) {
+      const cs = [...provided];
+      given.push({ type, slots, cs, vs: cs.map(use) });
+    }
     return h(React.Fragment, null, mark("c" + r.n + token), h(type, r.props), mark("/"));
   };
 
@@ -208,6 +215,7 @@ export function reactBoundaries(
     const kind = typeof type === "object" && type !== null ? (type as { $$typeof?: symbol }).$$typeof : undefined;
     if (typeof type === "string" || typeof type === "symbol" || kind === CONTEXT || kind === CONSUMER) {
       // an element, a fragment, a Suspense, a provider: what it holds
+      if (kind === CONTEXT) provided.add(type);
       const props = el.props;
       const children = typeof props.children === "function" && kind === CONSUMER ? reads(props.children as (value: unknown) => unknown) : rewrite(props.children);
       const fallback = props.fallback === undefined ? undefined : rewrite(props.fallback);
@@ -237,7 +245,7 @@ export function reactBoundaries(
     const undrawn = async (): Promise<string> => {
       let html = "";
       for (let i = 0; i < given.length; i++) {
-        const { type, slots } = given[i]!;
+        const { type, slots, cs, vs } = given[i]!;
         let sent = false;
         for (const s of slots) {
           if (s.r) continue;
@@ -246,7 +254,7 @@ export function reactBoundaries(
           if (s.g) continue;
           sent = true;
           const part = swap();
-          html += `<!--~l${s.k}${token}--><template>${part.push(await render(rewrite(s.node), `u${s.k}`))}${part.end()}</template>`;
+          html += `<!--~l${s.k}${token}--><template>${part.push(await render(cs.reduce((inside, context, at) => h(context, { value: vs[at] }, inside), rewrite(s.node)), `u${s.k}`))}${part.end()}</template>`;
         }
         if (sent) layers.undrawn(type);
       }
