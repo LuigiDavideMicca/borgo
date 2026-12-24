@@ -307,6 +307,16 @@ jobs:
       - name: e2e tests
         run: npx playwright test
 
+      # the example once more, its pages rendered by the other renderer: the
+      # default above, and here the one behind the switch (ssr-string and its
+      # static-segment transform). One column is enough: no go is involved.
+      - name: e2e tests, pages by the other renderer
+        if: matrix.column == 'go-latest'
+        run: npx playwright test --project=app
+        env:
+          BORGO_SSR: string
+          BORGO_SSR_STATIC: "1"
+
       - name: scaffold test
         run: |
           tmp="$(mktemp -d)"
@@ -436,6 +446,93 @@ jobs:
 
       - name: bun tests
         run: bun run test
+
+  # borgo's page renderer (packages/borgo/src/ssr-string) writes what
+  # react-dom/server writes, and is pinned to the react versions it was
+  # compared on: on any other it turns itself off and pages render with
+  # react-dom/server. This job is how a version gets into the pin. Weekly, on
+  # the three channels react publishes: it installs that react over the
+  # lockfile's and runs everything the renderer is held to - that the pin does
+  # leave it off (asserted, not assumed), the differential corpus, the inline
+  # scripts of a streamed boundary against that release's own, the fuzzers at
+  # full counts, the hydration of the corpus in chromium with development
+  # react, and real libraries. All green on a new stable: add the version to
+  # PINNED_REACT in engine.js, one line. Anything red: nothing to do in a
+  # hurry, that react keeps rendering through react-dom/server.
+  # A dependabot bump of react needs no job of its own: the pull request's ci
+  # runs the same tests, at the reduced counts, on the lockfile it proposes.
+  react-release:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        react: [latest, next, canary]
+    name: react-release (${{ matrix.react }})
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+
+      - name: install workspace with react ${{ matrix.react }}
+        run: |
+          # an override, so that every package of the workspace resolves the one react
+          bun -e '
+            const pkg = await Bun.file("package.json").json();
+            pkg.overrides = { ...pkg.overrides, react: process.argv[1], "react-dom": process.argv[1] };
+            await Bun.write("package.json", JSON.stringify(pkg, null, 2) + "\n");
+          ' "${{ matrix.react }}"
+          bun install
+          bun -e 'console.log("react under test:", require("react/package.json").version, "react-dom:", require("react-dom/package.json").version)'
+
+      - name: what changed in react's server renderer since the pin
+        continue-on-error: true
+        run: |
+          version=$(bun -e 'console.log(require("react/package.json").version)')
+          # a canary names its commit (19.4.0-canary-<sha>-<date>), a release its tag
+          ref=$(echo "$version" | sed -n 's/.*-\(canary\|experimental\|rc\)-\([0-9a-f]\{8,\}\)-.*/\2/p')
+          [ -n "$ref" ] || ref="v$version"
+          git clone --quiet --filter=blob:none --no-checkout https://github.com/facebook/react.git /tmp/react
+          git -C /tmp/react fetch --quiet origin "$ref" || true
+          {
+            echo "react $version ($ref) against v19.3.1"
+            git -C /tmp/react diff --stat v19.3.1 "$ref" -- \
+              packages/react-dom-bindings/src/server/ReactFizzConfigDOM.js \
+              packages/react-server/src/ReactFizzServer.js \
+              packages/react-server/src/ReactFizzHooks.js \
+              packages/react-server/src/ReactFizzTreeContext.js
+          } | tee react-fizz-diff.txt
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: react-fizz-diff-${{ matrix.react }}
+          path: react-fizz-diff.txt
+          if-no-files-found: ignore
+
+      - name: the renderer's tests, fuzzers at full counts
+        run: bun test packages/borgo/test/ssr-string
+        env:
+          BORGO_HOST: 127.0.0.1
+          BORGO_SSR_FULL: "1"
+
+      - name: real libraries on that react
+        working-directory: packages/borgo/test/ssr-string/libraries
+        run: |
+          bun add "react@${{ matrix.react }}" "react-dom@${{ matrix.react }}"
+          bun test ../libraries.test.ts
+
+      - name: install playwright chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: the corpus hydrates in chromium as react-dom/server's does
+        run: npx playwright test --project=renderer
+        env:
+          # the renderer project starts a server of its own: the example app is
+          # not built here (playwright.config.ts)
+          BORGO_E2E_NO_APP: "1"
 
   # borgo dev supervises the api on macOS too, and the watchdog's darwin branch
   # cannot be reached from the ubuntu job: /proc answers there, kern.proc.pid

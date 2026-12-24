@@ -132,7 +132,10 @@ export default defineConfig({
       dependencies: ["dev"],
     },
   ],
-  webServer: {
+  // BORGO_E2E_NO_APP=1: for a run of the projects that start a server of their
+  // own and never ask the example's (the renderer project in the react-release
+  // job of ci.yml), the example is neither built nor started
+  webServer: process.env.BORGO_E2E_NO_APP === "1" ? undefined : {
     command: "bun run build && bun run start",
     cwd: "examples/tasks",
     url: appURL,
