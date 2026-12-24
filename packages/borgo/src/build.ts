@@ -71,7 +71,7 @@ import {
   writePackageTypes,
   type MountedPackage,
 } from "./packages-build";
-import { mergePackageContent } from "./packages-content";
+import { readPackageContentFolders, withPackageCollections } from "./packages-content";
 import { buildDevPanels } from "./packages-panels";
 import type { PackageRecord } from "./packages";
 import {
@@ -2587,6 +2587,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   const imagesRead = ahead(readImagesConfig());
   const fontsRead = ahead(readFonts());
   const contentRead = ahead(readContentFolders());
+  const packageContentRead = ahead(readPackageContentFolders());
   const { hasIslands, pwa, theme } = await generateManifest(dev, imagesRead);
   const lastNames = readAssetNames();
   // sass starts a process and loads itself: beside the fonts, the images and
@@ -2604,15 +2605,14 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   const fontDeclarations = await fontsRead;
   const fontPlan = fontDeclarations ? await planFonts(fontDeclarations) : null;
   // content.ts's folders first: the images beside its Markdown are made with those of images/
-  const contentConfig = await contentRead;
+  // content.ts's folders and those of the packages' collections, as one
+  const contentConfig = withPackageCollections(await contentRead, await packageContentRead);
   const imagePlan = await planImages(process.cwd(), undefined, undefined, await imagesRead, contentImages(contentConfig));
   // before the bundle too: a broken link or a refused frontmatter fails the build early
   const contentFiles = contentConfig ? await buildContent(imagePlan?.extra ?? {}, outDir) : [];
   wrote.push(...contentFiles);
-  // packages.ts: the collections packages supply, beside content.ts's own;
-  // and, under borgo dev, the panels they add to the page
+  // packages.ts: under borgo dev, the panels its packages add to the overlay
   const listed = (await packagesOfBuild()).list;
-  if (listed || existsSync(".borgo/packages.json")) await mergePackageContent(listed ?? [], dev, process.cwd(), Boolean(contentConfig));
   await buildDevPanels(listed ?? [], dev, outDir);
   const stylesheet = await css;
 

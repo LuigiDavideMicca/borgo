@@ -47,7 +47,8 @@ export default function analytics(options: AnalyticsOptions = {}): PackageRecord
     ],
     // one rule for its own page, after whatever the app's stylesheet is
     style: (css) => `${css}\n.analytics-views td{padding:.25rem .75rem;font-variant-numeric:tabular-nums}\n`,
-    content: { "analytics-notes": () => [{ slug: "about", data: { title: "What is counted", text: "A path and a time. No cookie, no address." } }] },
+    // Markdown of the package's own, compiled by the app's content pipeline
+    content: { "analytics-notes": { dir: new URL("./content/notes", import.meta.url) } },
     sitemap: () => [],
     llms: () => [{ title: "Page views", path: mount, description: "The views this site has collected, by page." }],
     types: () => ({ "analytics.d.ts": "declare module \"borgo-example-analytics/stat\" {\n  export type Stat = { path: string; views: number };\n}\n" }),

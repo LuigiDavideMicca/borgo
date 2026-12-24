@@ -1,11 +1,12 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { checkPackages, type DoctorEnv } from "../src/doctor";
 import { definePackage } from "../src/packages";
-import { mergePackageContent } from "../src/packages-content";
+import { buildContent } from "../src/content-run";
+import { packageCollections, readPackageContentFolders, withPackageCollections } from "../src/packages-content";
 import { buildDevPanels, DEV_PANELS_ENTRY } from "../src/packages-panels";
 import { packageCommands } from "../src/packages-cli";
 import { packagesRuntime } from "../src/packages-runtime";
@@ -56,41 +57,79 @@ describe("borgo doctor and the packages", () => {
 });
 
 describe("the collections of a package", () => {
-  const notes = definePackage({ name: "cms", borgo: "*", content: { "cms-notes": () => [{ slug: "a", data: { title: "A" } }, { slug: "b/c" }] } });
+  // an app and a package beside it, each a folder with a package.json
+  const world = () => {
+    const root = tmp();
+    const app = join(root, "app");
+    const pkg = join(root, "cms");
+    mkdirSync(join(app, ".borgo"), { recursive: true });
+    mkdirSync(join(pkg, "content", "notes"), { recursive: true });
+    writeFileSync(join(app, "package.json"), "{}");
+    writeFileSync(join(pkg, "package.json"), "{}");
+    writeFileSync(join(pkg, "content", "notes", "hello.md"), "---\ntitle: Hello\n---\n\nSome **bold** words.\n");
+    return { root, app, pkg };
+  };
+  const src = (file: string) => JSON.stringify(pathToFileURL(join(import.meta.dir, "../src", file)).href);
+  const packagesTs = (pkg: string, body: string) =>
+    `import { definePackage, definePackages } from ${src("index.ts")};\nconst at = (p) => new URL(p, ${JSON.stringify(pathToFileURL(pkg + "/").href)});\nexport default definePackages([definePackage({ name: "cms", borgo: "*", content: ${body} })]);\n`;
 
-  test("are written beside the app's own, as data", async () => {
-    const dir = tmp();
-    mkdirSync(join(dir, ".borgo"));
-    writeFileSync(join(dir, ".borgo/content.json"), JSON.stringify({ collections: { posts: { entries: [] } } }));
-    expect(await mergePackageContent([notes], false, dir, true)).toEqual(["cms-notes"]);
-    const built = parseContent(readFileSync(join(dir, ".borgo/content.json"), "utf8")) as unknown as { collections: Record<string, { entries: Array<Record<string, unknown>>; kind: string }> };
-    expect(Object.keys(built.collections)).toEqual(["posts", "cms-notes"]);
-    expect(built.collections["cms-notes"]!.kind).toBe("data");
-    expect(built.collections["cms-notes"]!.entries).toEqual([
-      { collection: "cms-notes", slug: "a", id: "a", file: "package:cms", data: { title: "A" } },
-      { collection: "cms-notes", slug: "b/c", id: "c", file: "package:cms", data: {} },
-    ]);
+  test("are written from the app root, as content.ts writes its own", () => {
+    const { app, pkg } = world();
+    const cols = packageCollections([{ name: "cms", content: { "cms-notes": { dir: pathToFileURL(join(pkg, "content", "notes")), search: true } } }], app);
+    expect(cols).toEqual({ "cms-notes": { dir: "../cms/content/notes", search: true } });
   });
 
-  test("never merge into a collection of the app's, and never under a name that is not the package's", async () => {
-    const dir = tmp();
-    mkdirSync(join(dir, ".borgo"));
-    writeFileSync(join(dir, ".borgo/content.json"), JSON.stringify({ collections: { "cms-notes": { entries: [] } } }));
-    expect(mergePackageContent([notes], false, dir, true)).rejects.toThrow(/already has[\s\S]*BORGO_E8008/);
-    expect(() => definePackage({ name: "cms", borgo: "*", content: { posts: () => [] } })).toThrow(/"cms-posts"[\s\S]*BORGO_E8008|BORGO_E8008/);
+  test("go through the pipeline of content.ts: Markdown rendered, a title, a search index, with no content.ts in the app", async () => {
+    const { app, pkg } = world();
+    writeFileSync(join(app, "packages.ts"), packagesTs(pkg, `{ "cms-notes": { dir: at("./content/notes"), search: true } }`));
+    const folders = withPackageCollections(null, await readPackageContentFolders(app));
+    expect(Object.keys(folders!.collections)).toEqual(["cms-notes"]);
+    const files = await buildContent({}, "public/assets", app);
+    expect(files.some((file) => file.includes("cms-notes"))).toBe(true);
+    const built = parseContent(readFileSync(join(app, ".borgo/content.json"), "utf8")) as unknown as { collections: Record<string, { entries: Array<{ slug: string; title: string; html: string }> }> };
+    const entry = built.collections["cms-notes"]!.entries[0]!;
+    expect(entry.slug).toBe("hello");
+    expect(entry.title).toBe("Hello");
+    expect(entry.html).toContain("<strong>bold</strong>");
+  }, 60_000);
+
+  test("are compiled with the app's own, and a name both have is refused", async () => {
+    const { app, pkg } = world();
+    mkdirSync(join(app, "content", "posts"), { recursive: true });
+    writeFileSync(join(app, "content", "posts", "one.md"), "# One\n");
+    writeFileSync(join(app, "content.ts"), `import { defineContent } from ${src("index.ts")};\nexport const content = defineContent({ collections: { posts: { dir: "content/posts" } } });\n`);
+    writeFileSync(join(app, "packages.ts"), packagesTs(pkg, `{ "cms-notes": { dir: at("./content/notes") } }`));
+    await buildContent({}, "public/assets", app);
+    const built = JSON.parse(readFileSync(join(app, ".borgo/content.json"), "utf8")) as { collections: Record<string, unknown> };
+    expect(Object.keys(built.collections).sort()).toEqual(["cms-notes", "posts"]);
+    expect(() => withPackageCollections({ collections: { "cms-notes": { dir: "content/posts" } } }, { "cms-notes": { dir: "../cms/content/notes" } })).toThrow(/never merged into another[\s\S]*BORGO_E8008/);
+  }, 60_000);
+
+  test("a name that is not the package's, a relative folder and a folder of the app are refused", () => {
+    const { app, pkg } = world();
+    const dir = pathToFileURL(join(pkg, "content", "notes"));
+    expect(() => packageCollections([{ name: "cms", content: { posts: { dir } } }], app)).toThrow(/not a name of this package[\s\S]*BORGO_E8008/);
+    expect(() => packageCollections([{ name: "cms", content: { cms: { dir: "content/notes" } } }], app)).toThrow(/an absolute path or a file: URL[\s\S]*BORGO_E8008/);
+    mkdirSync(join(app, "content"), { recursive: true });
+    expect(() => packageCollections([{ name: "cms", content: { cms: { dir: pathToFileURL(join(app, "content")) } } }], app)).toThrow(/a folder of the app itself[\s\S]*BORGO_E8008/);
+    expect(() => definePackage({ name: "cms", borgo: "*", content: { posts: { dir } } })).toThrow(/BORGO_E8008/);
+    expect(() => definePackage({ name: "cms", borgo: "*", content: { cms: (() => []) as never } })).toThrow(/as content\.ts writes one[\s\S]*BORGO_E8008/);
   });
 
-  test("a slug twice, or data JSON cannot carry, is refused by entry", async () => {
-    const twice = definePackage({ name: "cms", borgo: "*", content: { cms: () => [{ slug: "a" }, { slug: "a" }] } });
-    expect(mergePackageContent([twice], false, tmp(), false)).rejects.toThrow(/content\.cms\(\)\[1\][\s\S]*BORGO_E8008/);
-  });
-
-  test("the file a package left is removed when no package has a collection and the app has no content.ts", async () => {
-    const dir = tmp();
-    await mergePackageContent([notes], false, dir, false);
-    expect(existsSync(join(dir, ".borgo/content.json"))).toBe(true);
-    await mergePackageContent([], false, dir, false);
-    expect(existsSync(join(dir, ".borgo/content.json"))).toBe(false);
+  test("a folder that is a link out of the package is refused", () => {
+    const { root, app, pkg } = world();
+    const outside = join(root, "secrets");
+    mkdirSync(outside);
+    writeFileSync(join(outside, "key.md"), "# key\n");
+    try {
+      symlinkSync(outside, join(pkg, "content", "linked"), "junction");
+    } catch {
+      return; // a machine that cannot make links
+    }
+    expect(() => packageCollections([{ name: "cms", content: { cms: { dir: pathToFileURL(join(pkg, "content", "linked")) } } }], app)).toThrow(/BORGO_E8008/);
+    // and a path that climbs out of the package by itself
+    writeFileSync(join(root, "package.json"), "{}");
+    expect(() => packageCollections([{ name: "cms", content: { cms: { dir: join(pkg, "..", "secrets") } } }], app)).toThrow(/a folder of the app itself|outside the package[\s\S]*BORGO_E8008/);
   });
 });
 

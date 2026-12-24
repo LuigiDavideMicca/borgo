@@ -592,7 +592,7 @@ New in 2.0, provisional. See [packages](packages.md#the-go-half).
 
 | Export | What it is for | Stability |
 | --- | --- | --- |
-| `PackageRecord`, `Packages`, `PackagePages`, `PackageHeadTag`, `PackageAcceptance`, `PackageContentEntry`, `PackageAdminEntry`, `PackageDevPanel`, `PackageCommand` | New in 2.0. The shapes of [a package's record](packages.md#writing-a-package). | provisional |
+| `PackageRecord`, `Packages`, `PackagePages`, `PackageHeadTag`, `PackageAcceptance`, `PackageCollection`, `PackageAdminEntry`, `PackageDevPanel`, `PackageCommand` | New in 2.0. The shapes of [a package's record](packages.md#writing-a-package). | provisional |
 | `ApiRoutes` | Empty interface the generated `.borgo/api-types.d.ts` augments with one entry per Go route. The seam of the typed bridge. | stable |
 | `PageRoutes` | New in 1.4. Empty interface the generated `.borgo/page-routes.d.ts` augments with one key per address the router answers, `"/blog/[slug]": true`. What `href` is typed by. | stable |
 | `AppTheme` | New in 1.6. Empty interface the generated `.borgo/page-routes.d.ts` augments with the names of `theme.ts`'s `themes` and the values of its `axes`. What `Theme`, `useTheme` and `setTheme` are typed by. | stable |

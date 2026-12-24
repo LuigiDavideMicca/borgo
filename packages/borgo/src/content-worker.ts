@@ -11,6 +11,7 @@ import { checkContentShape, type ContentConfig } from "./content";
 import { BUILT_CONTENT_PATH as BUILT_CONTENT } from "./content-runtime";
 import { CONTENT_FILE, ContentRefused, compileContent, loadHighlighter, serializeContent, type ContentI18n } from "./content-build";
 import type { StaticImage } from "./image-types";
+import { packageCollections, withPackageCollections, type DeclaredCollections } from "./packages-content";
 import type { TrailingSlash } from "./redirects";
 
 export type WorkerInput = { marker: string; images: Record<string, StaticImage>; outDir: string };
@@ -20,9 +21,13 @@ export type WorkerAnswer =
 
 async function run(input: WorkerInput): Promise<WorkerAnswer> {
   const root = process.cwd();
-  const module = (await import(pathToFileURL(join(root, CONTENT_FILE)).href)) as { content?: unknown };
-  const config = module.content as ContentConfig | undefined;
-  if (!config) return { ok: false, message: 'content.ts must export const content = defineContent({ collections: { ... } }) from "borgo-framework"' };
+  const module = existsSync(join(root, CONTENT_FILE)) ? ((await import(pathToFileURL(join(root, CONTENT_FILE)).href)) as { content?: unknown }) : null;
+  if (module && !module.content) return { ok: false, message: 'content.ts must export const content = defineContent({ collections: { ... } }) from "borgo-framework"' };
+  // the collections of the packages of packages.ts, compiled with the app's
+  // own in one pass: imported here for their schemas, as content.ts is
+  const listed = existsSync(join(root, "packages.ts")) ? ((await import(pathToFileURL(join(root, "packages.ts")).href)) as { default?: unknown }).default : null;
+  const config = withPackageCollections((module?.content as ContentConfig | undefined) ?? null, Array.isArray(listed) ? packageCollections(listed as DeclaredCollections, root) : {});
+  if (!config) return { ok: false, message: "no collection to build: neither content.ts nor a package of packages.ts names one" };
   // again here: defineContent is what refuses a malformed collection, and an object built by hand skipped it
   checkContentShape(config, true);
   let i18n: ContentI18n | null = null;

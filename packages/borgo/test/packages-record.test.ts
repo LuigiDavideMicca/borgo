@@ -73,7 +73,7 @@ describe("definePackage", () => {
     expect(code(() => definePackage({ ...base, dev: { panels: [{ id: "other", title: "x", entry: "x.ts" }] } }))).toStartWith("BORGO_E8009");
     expect(definePackage({ ...base, dev: { panels: [{ id: "cms-drafts", title: "Drafts", entry: "x.ts" }] } })).toBeDefined();
     expect(code(() => definePackage({ ...base, admin: [{ label: "x", href: "https://evil.example" }] }))).toStartWith("BORGO_E8008");
-    expect(code(() => definePackage({ ...base, content: { Posts: () => [] } }))).toStartWith("BORGO_E8008");
+    expect(code(() => definePackage({ ...base, content: { Posts: { dir: "/x" } } }))).toStartWith("BORGO_E8008");
   });
 });
 

@@ -10,6 +10,7 @@
 // Browser-safe like every module index.ts re-exports: no node, no bun.
 import { CSP_DIRECTIVES, checkCsp, cspKey, mergeCsp, type Csp, type CspDirective } from "./csp";
 import type { ClientPlugin } from "./client-config";
+import type { CollectionConfig } from "./content";
 import type { EnvSpec } from "./env";
 
 // a refusal carries its code (errors.ts, docs/errors.md). Written out here,
@@ -33,9 +34,11 @@ export type PackageStyleContext = {
   dev: boolean;
 };
 
-// an entry of a content collection a package supplies
-export type PackageContentEntry = { slug: string; data?: Record<string, unknown> };
-export type PackageContentLoader = (ctx: { dev: boolean }) => PackageContentEntry[] | Promise<PackageContentEntry[]>;
+// a content collection a package supplies: what content.ts writes for one of
+// the app's - Markdown or data, a schema, an address, a search index - with
+// the folder (or the one file) named inside the package, as an absolute path
+// or a file: URL: new URL("./content/notes", import.meta.url)
+export type PackageCollection = Omit<CollectionConfig<any>, "dir" | "file"> & { dir?: string | URL; file?: string | URL };
 
 export type PackageSitemapEntry = { path: string; lastModified?: string | Date };
 export type PackageFeedItem = { feed: string; title: string; path: string; date: string | Date; summary?: string };
@@ -72,7 +75,7 @@ export type PackageRecord = {
   style?: (css: string, ctx: PackageStyleContext) => string | Promise<string>;
   // bun plugins for the client graph only, each with a filter of its own
   bundler?: readonly ClientPlugin[];
-  content?: Record<string, PackageContentLoader>;
+  content?: Record<string, PackageCollection>;
   sitemap?: (ctx: PackageListContext) => PackageSitemapEntry[] | Promise<PackageSitemapEntry[]>;
   feeds?: (ctx: PackageListContext) => PackageFeedItem[] | Promise<PackageFeedItem[]>;
   llms?: (ctx: PackageListContext) => PackageLlmsEntry[] | Promise<PackageLlmsEntry[]>;
@@ -432,9 +435,13 @@ export function definePackage(record: PackageRecord): PackageRecord {
     });
   }
   if (r.content !== undefined) {
-    if (!isPlain(r.content)) throw refused("BORGO_E8008", `${at}: content is an object of loaders by collection, { posts: (ctx) => entries }`);
+    if (!isPlain(r.content)) throw refused("BORGO_E8008", `${at}: content is an object of collections by name, as content.ts writes them: { "${name}-notes": { dir: new URL("./content/notes", import.meta.url) } }`);
     for (const [collection, loader] of Object.entries(r.content)) {
-      if (!/^[a-z][a-z0-9-]*$/.test(collection) || !fn(loader)) throw refused("BORGO_E8008", `${at}: content.${collection} is a function that returns the entries of a collection named in lower-case letters, digits and -`);
+      const col = loader as { dir?: unknown; file?: unknown } | null;
+      const where = (value: unknown) => value instanceof URL || (typeof value === "string" && value !== "");
+      if (!/^[a-z][a-z0-9-]*$/.test(collection) || !isPlain(col) || (col.dir === undefined) === (col.file === undefined) || !where(col.dir ?? col.file)) {
+        throw refused("BORGO_E8008", `${at}: content.${collection} is a collection as content.ts writes one, named in lower-case letters, digits and -, with its folder (or its one file) inside the package: { dir: new URL("./content/notes", import.meta.url) }`);
+      }
       if (collection !== name && !collection.startsWith(`${name}-`)) throw refused("BORGO_E8008", `${at}: content.${collection} is not a name of this package - its collections are "${name}" or start with "${name}-": "${name}-${collection}"`);
     }
   }
