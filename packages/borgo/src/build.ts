@@ -1633,7 +1633,9 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
           roots: [file, ...layoutsFor(file).map((dir) => `${dir ? dir + "/" : ""}_layout.tsx`), ...(shownSlots(file) ?? []).flatMap((layer) => Object.values(layer))].map((f) => `pages/${f}`),
         }))
     : [];
-  return { hasIslands: islandFiles.length > 0, pwa, theme, serverPages, themeClient: themeClient ? JSON.stringify(themeClient) : null };
+  // whether any page is hydrated as a whole: with the islands, what the pages' own bundle is for
+  const hydratedPages = [...pages.map((p) => p.file), ...(files.includes("_404.tsx") ? ["_404.tsx"] : [])].some((file) => hydrateOf.get(file) !== "false");
+  return { hasIslands: islandFiles.length > 0, hydratedPages, pwa, theme, serverPages, themeClient: themeClient ? JSON.stringify(themeClient) : null };
 }
 
 export type Asset = { path: string; kind: "entry-point" | "chunk" | string; size: number };
@@ -2533,7 +2535,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   const imagesRead = ahead(readImagesConfig());
   const fontsRead = ahead(readFonts());
   const contentRead = ahead(readContentFolders());
-  const { hasIslands, pwa, theme, serverPages, themeClient } = await generateManifest(dev, imagesRead);
+  const { hasIslands, hydratedPages, pwa, theme, serverPages, themeClient } = await generateManifest(dev, imagesRead);
   // BORGO_ENGINE=2: the "use client" modules of the server pages, an entry per page that has one. A build
   // without the switch has no such entry and no such file: its bundles are what they were
   let boundaries: BoundaryPlan | null = null;
@@ -2619,10 +2621,21 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   // client.config.ts's `islands: true`: its plugins compile what the islands
   // import too, narrowed so that none of them is ever shown a page
   const forIslands = clientConfig?.islands ? islandPlugins((clientConfig.plugins ?? []) as import("bun").BunPlugin[]) : [];
+  // BORGO_ENGINE=2, an app with "use client" boundaries: their entries are built WITH the pages' bundle, so that
+  // there is one React in /assets/ - a page with an island and a boundary loads it once, and so does a visitor who
+  // goes from a hydrated page to a server page. The bundler then keeps what the two kinds of page share (React)
+  // in a file apart from what only the hydrated pages use, and a hydrated page asks for one file more than it
+  // does in a build without boundaries, of the same bytes in all. Only in an app that has a hydrated page or an
+  // island beside its server pages: one of server pages alone has no second React to save, and would be given
+  // the pages' loader for nothing. Not under dev (fast refresh is the pages' own), and not where
+  // client.config.ts gives the pages' bundle plugins or shared files of its own: there the entries stay a bundle
+  // apart, as below. A build with no boundary has no such entry, and is what it was
+  const joined = !dev && !!boundaries?.entries.size && (hasIslands || hydratedPages) && !shared && !forIslands.length;
   const result = await Bun.build({
     entrypoints: [
       `${genDir}/client.tsx`,
       ...(hasIslands ? [`${genDir}/islands-client.tsx`] : []),
+      ...(joined ? boundaries!.entries.values() : []),
       // its own entry, loaded by the shell as a module script BEFORE the
       // client: shared chunks holding refresh-transformed modules evaluate
       // before the client entry's own body, so a prelude inside that body is
@@ -2641,6 +2654,8 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     metafile: !dev,
     // dev keeps the entry name fixed: the shell is resolved once at boot
     naming: { entry: dev ? "[name].[ext]" : "[name]-[hash].[ext]", chunk: "[name]-[hash].[ext]" },
+    // (the one import a boundary entry leaves for the browser: boundary-nest.js, written beside it below)
+    ...(joined && boundaries!.nest ? { external: [`./${boundaries!.nest.name}`] } : {}),
     define,
     plugins: [...(shared ? [shared.plugin] : []), ...forIslands, appTranspile(define, dev, envSwap), imageImportPlugin(imagePlan?.images ?? null)],
     // bun's own fast-refresh transform, in place of the babel plugin this
@@ -2715,11 +2730,25 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   const assets = result.outputs.map((o) => ({ path: outPath(o.path), kind: o.kind, size: o.size }));
 
   const named = (p: string) => p.replaceAll("\\", "/").split("/").pop()!;
-  // BORGO_ENGINE=2: the entries of the server pages' "use client" boundaries, a bundle of their own. In the
-  // pages' bundle they would move what they share with it into chunks of its own, and a page that is hydrated
-  // would ask for more files than it does without the switch; apart, every file above is what it was
+  // BORGO_ENGINE=2: the entries of the server pages' "use client" boundaries. Built above with the pages' bundle
+  // (joined), or here as a bundle of their own, with a React of its own
   let boundaryOutputs: ClientBuild["outputs"] = [];
-  if (boundaries?.entries.size) {
+  // ...and the one file every entry may ask for (boundary-nest.js), which the bundler was not shown
+  const writeNest = async () => {
+    if (!boundaries?.nest) return;
+    const path = join(outDir, boundaries.nest.name);
+    await Bun.write(path, boundaries.nest.text);
+    boundaryOutputs.push({ path, kind: "chunk", hash: boundaries.nest.hash, size: Buffer.byteLength(boundaries.nest.text) });
+  };
+  if (joined) {
+    try {
+      writeBoundaryIndex(genDir, indexBoundaries(boundaries!, result.metafile, (name) => named(outPath(result.outputs.find((o) => named(o.path) === name)?.path ?? name))));
+    } catch (error) {
+      takeBack([...result.outputs.map((o) => outPath(o.path)), ...(clientBuild?.outputs ?? []).map((o) => o.path)]);
+      throw error;
+    }
+    await writeNest();
+  } else if (boundaries?.entries.size) {
     const bundle = await Bun.build({
       entrypoints: [...boundaries.entries.values()],
       outdir: outDir,
@@ -2749,12 +2778,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
       renameSync(output.path, join(process.cwd(), "dist", "sourcemaps", basename(output.path)));
     }
     boundaryOutputs = bundle.outputs.filter((o) => o.kind !== "sourcemap" && !o.path.endsWith(".map")).map((o) => ({ path: o.path, kind: o.kind, hash: o.hash, size: o.size }));
-    // ...and the one file every entry may ask for (boundary-nest.js), which the bundler was not shown
-    if (boundaries.nest) {
-      const path = join(outDir, boundaries.nest.name);
-      await Bun.write(path, boundaries.nest.text);
-      boundaryOutputs.push({ path, kind: "chunk", hash: boundaries.nest.hash, size: Buffer.byteLength(boundaries.nest.text) });
-    }
+    await writeNest();
     try {
       writeBoundaryIndex(genDir, indexBoundaries(boundaries, bundle.metafile));
     } catch (error) {

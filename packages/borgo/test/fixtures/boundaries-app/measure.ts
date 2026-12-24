@@ -1,7 +1,7 @@
 // Builds this app once and asks its render service for each page, once: what the document weighs, which scripts
 // it names and what they weigh, and whether a text only server components reach is in any file a browser is sent.
 // Not a test and not run by one: `NODE_ENV=production bun measure.ts` here, with BORGO_ENGINE=2 or without, on
-// a quiet machine (--html prints the documents too). It needs react beside it, found from packages/borgo; while
+// a quiet machine (--html prints the documents too; BOUNDARIES_KEEP=<folder> leaves a copy of public/assets there). It needs react beside it, found from packages/borgo; while
 // it runs there is a node_modules/ here with borgo-framework linked into it, and nothing of it is left after.
 import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, rmdirSync, symlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -81,6 +81,7 @@ for (const path of ["/", "/flat", "/provider", "/both", "/plain", "/island", "/h
     ...(process.argv.includes("--html") ? { html } : {}),
   };
 }
+if (process.env.BOUNDARIES_KEEP) cpSync("public/assets", process.env.BOUNDARIES_KEEP, { recursive: true });
 const holds = (text: string) => Object.keys(assets).filter((name) => assets[name]!.includes(text));
 console.log(
   "MEASURED " +

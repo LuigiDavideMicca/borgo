@@ -408,6 +408,21 @@ describe("what the build records and the document says", () => {
       "blog/[slug].tsx": { entry: "b-blog-slug-bbbb2222.js", preload: ["b-cccc3333.js", "b-dddd5555.js"], nest: "b--nest-6666abcd.js" },
     });
     expect(indexBoundaries({ ...plan, nest: null }, metafile)["index.tsx"]).toEqual({ entry: "b-index-aaaa1111.js", preload: ["b-cccc3333.js", "b-dddd5555.js"] });
+    // built with the pages' bundle (an app that has hydrated pages or islands too): the chunk that holds React is
+    // the one the pages' entry imports, under whatever name the bundler gave it, and what only the pages use is
+    // not a boundary page's to fetch
+    const joined = {
+      outputs: {
+        "./client-eeee1111.js": { entryPoint: ".borgo/client.tsx", imports: [{ path: "./client-react222.js", kind: "import-statement" }, { path: "./client-rest3333.js", kind: "import-statement" }, { path: "./[...all]-ffff4444.js", kind: "dynamic-import" }] },
+        "./b-index-aaaa1111.js": { entryPoint: ".borgo/b-index.tsx", imports: [{ path: "./client-react222.js", kind: "import-statement" }, { path: "./[shared]-5555aaaa.js", kind: "import-statement" }] },
+        "./client-react222.js": { imports: [] },
+        "./client-rest3333.js": { imports: [{ path: "./client-react222.js", kind: "import-statement" }] },
+        "./[shared]-5555aaaa.js": { imports: [{ path: "./client-react222.js", kind: "import-statement" }] },
+      },
+    };
+    expect(indexBoundaries({ entries: new Map([["index.tsx", ".borgo/b-index.tsx"]]), nest: null }, joined, (name) => name.replace(/[[\]]/g, ""))).toEqual({
+      "index.tsx": { entry: "b-index-aaaa1111.js", preload: ["client-react222.js", "shared-5555aaaa.js"] },
+    });
     expect(() => indexBoundaries({ ...plan, entries: new Map([["x.tsx", ".borgo/b-x.tsx"]]) }, metafile)).toThrow(/no file for \.borgo\/b-x\.tsx.*BORGO_E4150/);
   });
   test("the record is read as data: an address that is not a plain script name is not written into a document", () => {
