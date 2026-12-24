@@ -21,7 +21,7 @@ export function terminalSafe(text: unknown, max = 200): string {
     // CSI, OSC and the two-byte escapes, whole
     .replace(/\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?|\u001b[@-Z\\-_]/g, "")
     .replace(/[\u0000-\u001f\u007f-\u009f]/g, " ")
-    .replace(/[\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff]/g, "");
+    .replace(/[\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff\ufff9-\ufffb]/g, "");
   return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
 }
 

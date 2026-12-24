@@ -14,6 +14,7 @@ dev build start mirror export check deploy pwa doctor docs i18n font indexnow mc
 session sessions user users account accounts auth csrf database db schema public-schema migrations jobs job cron storage mail smtp
 node bun npm go port host home path tz lang ci site sites origin trusted render front
 pg sqlite tailwind
+constructor prototype
 `
 
 // why, for the names whose reason is worth more than the general one

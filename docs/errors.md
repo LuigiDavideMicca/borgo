@@ -433,6 +433,8 @@ A package is built for a range of borgo this one is outside of. The record's `bo
 
 What the packages of the app add is not what packages.lock.json accepted. `packages.lock.json` holds what the app takes of each package it lists: the mount, the layout and every address of its pages, the app's layouts above them, its additions to the content security policy, its head tags as written, its settings, commands, collections, and the prefix, routes, tables, jobs, schedules and commands of its Go half. The build computes the same from the packages and compares; one difference in either direction - a package that adds what the file does not have, a file that takes what no package adds - stops the build with one line per difference. Read them, then run `borgo packages accept`, which writes the file; commit it with the change that caused it. [Packages](packages.md#what-the-app-accepts).
 
+The same code is given for a file that cannot be compared at all: one in another format (`"version"` is not 2), or one that is not the text borgo writes for what it says - a key written twice, a character written as an escape, a key beside `version` and `packages`. In each case `borgo packages accept` prints everything the packages add and writes the file again.
+
 ## BORGO_E9013
 
 The folder of pages a package mounts holds something a package cannot bring. A package's folder holds pages and layouts. Slots (`@name`), interceptors, `_404`/`_error` pages and an empty or missing folder are refused, and so is a mount with `layout: "app"` under an app layout that has slots. [Packages](packages.md#pages).
@@ -472,6 +474,10 @@ Two bundler plugins of the app's packages declare the same kind of file. A plugi
 ## BORGO_E9022
 
 The root of a package is not a folder of its own, or what the package names of its files is outside it. A record says which folder is the package's with `root: new URL(".", import.meta.url)`; its pages, its notes, its collections and its dev panels are inside it. Refused: a root that is not a folder that is there, the app's own folder or one above it, a folder borgo reads as the app's (`pages`, `islands`, `lib`, `content`, `public`, `client`, `api`, `.borgo`, `dist`...) or one inside it, under `node_modules` anything but one installed package's folder (`name` or `@scope/name` after the last `node_modules`), the root of another package or a folder inside one - links followed - and a record that names files and declares no root. For the author of the package to fix; an app that meets it on an update pins the previous version. [Packages](packages.md#the-packages-own-folder).
+
+## BORGO_E9023
+
+Something a package adds - the name of one of its pages' files, its root, a route, a table or a job of its Go half - holds a character that is not shown as it is: a control character, one that changes the direction text is shown in (U+202E and its kin), or one with no width. `packages.lock.json` is read by a person before it is accepted, in an editor and in the terminal where `borgo packages accept` prints it, and such a character makes one address read as another. The error names the package and writes the character as an escape. Rename what carries it. The record's own text - an admin label, a panel's title, a plugin's name - is held to the same rule where the record is made ([BORGO_E9008](#borgo_e9008), [BORGO_E9009](#borgo_e9009), [BORGO_E9007](#borgo_e9007)).
 
 ## BORGO_E9040
 

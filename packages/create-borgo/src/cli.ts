@@ -455,7 +455,7 @@ export default definePackages([tailwind()]);
   // what the app accepts of its packages, as `borgo packages accept` writes it:
   // the build compares this file with what the packages add
   writeFileSync(join(target, "packages.lock.json"), `{
-  "version": 1,
+  "version": 2,
   "packages": {
     "tailwind": {
       "adds": [

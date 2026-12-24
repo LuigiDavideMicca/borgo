@@ -136,6 +136,7 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E9020: { where: "build", meaning: "A page or a layout of a package exports a csp that adds what the package's record does not declare." },
   BORGO_E9021: { where: "build", meaning: "Two bundler plugins of the app's packages declare the same kind of file." },
   BORGO_E9022: { where: "build", meaning: "The root of a package is not a folder of its own, or what the package names of its files is outside it." },
+  BORGO_E9023: { where: "build", meaning: "Something a package adds holds a character that is not shown as it is: a control, a change of text direction, or one with no width." },
   BORGO_E9040: { where: "boot", meaning: "borgo.Under was given a prefix that is not a place for a package." },
   BORGO_E9041: { where: "boot", meaning: "Two packages are mounted at prefixes one inside the other." },
   BORGO_E9042: { where: "boot", meaning: "The name a package gives its Mounter is not a package's name, or the Mounter already has one." },

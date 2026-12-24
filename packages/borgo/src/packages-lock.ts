@@ -11,11 +11,12 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CSP_DIRECTIVES } from "./csp";
-import { headTagHtml, resolveHead, type PackageHeadTag, type PackageRecord } from "./packages";
+import { headTagHtml, resolveHead, unseen, type PackageHeadTag, type PackageRecord } from "./packages";
+import { terminalSafe } from "./packages-conventions";
 import { rootPackageName, rootText } from "./packages-root";
 
 export const PACKAGES_LOCK = "packages.lock.json";
-export const PACKAGES_LOCK_VERSION = 1;
+export const PACKAGES_LOCK_VERSION = 2;
 
 const refused = (code: string, message: string): Error => Object.assign(new Error(`${message} [${code}]`), { code });
 
@@ -144,16 +145,83 @@ export function readLock(dir = process.cwd()): PackagesLock | null {
   const file = join(dir, PACKAGES_LOCK);
   if (!existsSync(file)) return null;
   let lock: unknown;
+  const text = readFileSync(file, "utf8");
   try {
-    lock = JSON.parse(readFileSync(file, "utf8"));
+    lock = JSON.parse(text);
   } catch (error) {
     throw refused("BORGO_E9012", `${PACKAGES_LOCK} is not JSON (${error instanceof Error ? error.message : String(error)}): write it again with \`borgo packages accept\``);
   }
   const l = lock as Partial<PackagesLock> | null;
+  if (l && typeof l === "object" && typeof l.version === "number" && l.version !== PACKAGES_LOCK_VERSION) {
+    throw refused(
+      "BORGO_E9012",
+      `${PACKAGES_LOCK} is in format ${terminalSafe(l.version, 20)}, and this borgo reads format ${PACKAGES_LOCK_VERSION}: what it accepted is not compared across formats. Run \`borgo packages accept\`, which says what the packages of this app add and writes the file again - read it, and commit it`,
+    );
+  }
   if (!l || typeof l !== "object" || l.version !== PACKAGES_LOCK_VERSION || !l.packages || typeof l.packages !== "object" || Array.isArray(l.packages)) {
     throw refused("BORGO_E9012", `${PACKAGES_LOCK} is not a lock this borgo wrote ({ "version": ${PACKAGES_LOCK_VERSION}, "packages": { ... } }): write it again with \`borgo packages accept\``);
   }
+  // The file is what a person reviewed, so it is the text borgo writes of
+  // what it parsed to, and nothing a parser and a reader take differently: a
+  // key written twice, of which the parser keeps the last and the reader saw
+  // the first; a key beside "packages". White space is the checkout's and
+  // the formatter's, and the order of keys is whoever merged it last: what
+  // is compared is the characters outside white space, as a count of each -
+  // a key twice or a value spelled with escapes is more of them or others
+  if (squeezed(text) !== squeezed(lockText(l.packages as Record<string, PackageSurface>))) {
+    throw refused(
+      "BORGO_E9012",
+      `${PACKAGES_LOCK} is not the text borgo writes for what it says - a key twice, a character written as an escape, or something added beside "version" and "packages" - so what a person read in it and what is compared may not be the same thing: write it again with \`borgo packages accept\`, and read what that prints`,
+    );
+  }
   return l as PackagesLock;
+}
+
+// the characters of a JSON text without the white space between its tokens, in one order
+function squeezed(json: string): string {
+  let out = "";
+  let quoted = false;
+  for (let i = 0; i < json.length; i++) {
+    const ch = json[i]!;
+    if (quoted) {
+      out += ch;
+      if (ch === "\\") out += json[++i] ?? "";
+      else if (ch === '"') quoted = false;
+    } else if (ch === '"') {
+      quoted = true;
+      out += ch;
+    } else if (ch !== " " && ch !== "\n" && ch !== "\r" && ch !== "\t") out += ch;
+  }
+  return [...out].sort().join("");
+}
+
+// What a surface says goes to a file a person reads and to a terminal: no
+// string of it, and no key, holds a character that is not shown as it is.
+// The record's own fields are held where the record is made; this is the
+// rest - the names of a package's files, its root, what the Go half listed
+function checkShown(surfaces: Record<string, PackageSurface>): void {
+  const walk = (value: unknown, name: string, at: string): void => {
+    if (typeof value === "string") {
+      const odd = unseen(value);
+      if (odd) {
+        throw refused(
+          "BORGO_E9023",
+          `package ${terminalSafe(name, 80)}: ${terminalSafe(at, 120)} holds the character ${odd} in ${JSON.stringify(value).replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`).slice(0, 200)} - ` +
+            `a control, a change of the direction text is shown in, or a character with no width. ${PACKAGES_LOCK} is read by a person before it is accepted, and nothing in it is shown otherwise than it is: rename what carries it`,
+        );
+      }
+    } else if (Array.isArray(value)) value.forEach((one) => walk(one, name, at));
+    else if (value && typeof value === "object") {
+      for (const [key, one] of Object.entries(value)) {
+        walk(key, name, at ? `${at}, a key` : "a key");
+        walk(one, name, at ? `${at}.${key}` : key);
+      }
+    }
+  };
+  for (const [name, surface] of Object.entries(surfaces)) {
+    walk(name, name, "its name");
+    walk(surface, name, "");
+  }
 }
 
 export function lockText(surfaces: Record<string, PackageSurface>): string {
@@ -162,20 +230,27 @@ export function lockText(surfaces: Record<string, PackageSurface>): string {
   return JSON.stringify({ version: PACKAGES_LOCK_VERSION, packages }, null, 2) + "\n";
 }
 
-const short = (value: unknown): string => {
+const cut = (value: unknown): string => {
   const text = JSON.stringify(value);
   return text === undefined ? "nothing" : text.length > 400 ? `${text.slice(0, 400)}...` : text;
 };
 
 // what differs between what is accepted and what the packages are now, one
 // line each: "package cms: mount: accepted "/admin", now "/account""
-export function lockDifferences(lock: PackagesLock | null, surfaces: Record<string, PackageSurface>): string[] {
+// `whole`: nothing is cut short - what `borgo packages accept` prints, which
+// is all a person has to read before the file says it. Every line is safe to
+// print, whatever the file somebody wrote holds
+export function lockDifferences(lock: PackagesLock | null, surfaces: Record<string, PackageSurface>, whole = false): string[] {
+  return differences(lock, surfaces, whole).map((line) => terminalSafe(line, whole ? 200_000 : 4000));
+}
+function differences(lock: PackagesLock | null, surfaces: Record<string, PackageSurface>, whole: boolean): string[] {
+  const short = whole ? (value: unknown) => JSON.stringify(value) ?? "nothing" : cut;
   const out: string[] = [];
   const accepted = lock?.packages ?? {};
   for (const name of Object.keys(surfaces).sort()) {
     const now = canonical(surfaces[name]) as Record<string, unknown>;
     if (!Object.hasOwn(accepted, name)) {
-      out.push(`package ${name}: not accepted yet - it adds ${short(now)}`);
+      out.push(`package ${name}: not accepted yet - it adds ${whole ? JSON.stringify(now, null, 2).replaceAll("\n", "\n  ") : short(now)}`);
       continue;
     }
     const was = canonical(accepted[name]) as Record<string, unknown>;
@@ -202,15 +277,28 @@ export function lockDifferences(lock: PackagesLock | null, surfaces: Record<stri
 // `borgo packages accept` sets `write`: the build then writes the lock where
 // it would have compared it. `borgo packages` sets `collect`, and is handed
 // the differences where the build would have stopped on them
-export const lockMode: { write: boolean; collect: string[] | null } = { write: false, collect: null };
+export const lockMode: { write: boolean; collect: string[] | null; say: ((lines: string[]) => void) | null } = { write: false, collect: null, say: null };
 
 // The gate. Exact in both directions: a package that adds what the lock does
 // not have is refused, and so is a lock that takes what no package adds
 export function checkLock(surfaces: Record<string, PackageSurface>, dir = process.cwd()): void {
+  checkShown(surfaces);
   if (lockMode.write) {
     const text = lockText(surfaces);
     const file = join(dir, PACKAGES_LOCK);
     if (Object.keys(surfaces).length === 0 && !existsSync(file)) return;
+    // said before it is written: accepting is reading this. Against the file
+    // as it stands; a file that cannot be read - another format, edited by
+    // hand - accepted nothing, and everything is said in full
+    let before: PackagesLock | null = null;
+    let unread: string | null = null;
+    try {
+      before = readLock(dir);
+    } catch (error) {
+      unread = `${PACKAGES_LOCK} as it stands is not compared, and everything the packages add is listed: ${terminalSafe(error instanceof Error ? error.message.split("\n")[0] : error, 400)}`;
+    }
+    const lines = lockDifferences(before, surfaces, true);
+    lockMode.say?.(unread ? [unread, ...lines] : lines);
     if (!existsSync(file) || readFileSync(file, "utf8") !== text) writeFileSync(file, text);
     return;
   }
@@ -231,15 +319,19 @@ export function checkLock(surfaces: Record<string, PackageSurface>, dir = proces
 }
 
 // `borgo packages accept`: the build of the route table, writing the lock
-export async function acceptPackages(dir = process.cwd()): Promise<PackagesLock | null> {
+// `say` is handed what is about to be accepted - the differences from the
+// file as it stands, each in full - before the file is written
+export async function acceptPackages(dir = process.cwd(), say?: (lines: string[]) => void): Promise<PackagesLock | null> {
   const { generateManifest } = await import("./build");
   const cwd = process.cwd();
   lockMode.write = true;
+  lockMode.say = say ?? null;
   try {
     if (cwd !== dir) process.chdir(dir);
     await generateManifest(false);
   } finally {
     lockMode.write = false;
+    lockMode.say = null;
     if (cwd !== dir) process.chdir(cwd);
   }
   return readLock(dir);

@@ -329,7 +329,7 @@ describe("tailwind", () => {
       expect(listed).toContain('import tailwind from "borgo-framework/tailwind";');
       expect(listed).toContain("definePackages([tailwind()])");
       // and accepted, so the first build needs no other command
-      expect(JSON.parse(readFileSync(join(app, "packages.lock.json"), "utf8"))).toEqual({ version: 1, packages: { tailwind: { adds: ["style"] } } });
+      expect(JSON.parse(readFileSync(join(app, "packages.lock.json"), "utf8"))).toEqual({ version: 2, packages: { tailwind: { adds: ["style"] } } });
     });
   }
 

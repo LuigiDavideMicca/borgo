@@ -156,9 +156,9 @@ describe("what stops a build before anything is mounted", () => {
     const tracker = definePackage({ name: "tracker", borgo: "*", csp: { "script-src": ["https://t.example"], "connect-src": ["https://t.example"] } });
     const surfaces = { tracker: packageSurface(tracker) };
     expect(() => checkLock(surfaces, app)).toThrow(/package tracker: not accepted yet[\s\S]*https:\/\/t\.example[\s\S]*borgo packages accept[\s\S]*BORGO_E9012/);
-    const partly = { version: 1, packages: { tracker: { csp: { "script-src": ["https://t.example"] } } } };
+    const partly = { version: 2, packages: { tracker: { csp: { "script-src": ["https://t.example"] } } } };
     expect(lockDifferences(partly, surfaces)).toEqual(['package tracker: csp: accepted {"script-src":["https://t.example"]}, now {"connect-src":["https://t.example"],"script-src":["https://t.example"]}']);
-    expect(lockDifferences({ version: 1, packages: { tracker: surfaces.tracker } }, surfaces)).toEqual([]);
+    expect(lockDifferences({ version: 2, packages: { tracker: surfaces.tracker } }, surfaces)).toEqual([]);
   });
 
   test("a packages.ts that exports something else", async () => {

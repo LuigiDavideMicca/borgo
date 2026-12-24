@@ -99,7 +99,22 @@ export type PackageRecord = {
 export type PackageBundlerPlugin = ClientPlugin & { kinds: readonly string[] };
 // what borgo's own pipeline compiles: scripts, stylesheets, json, pictures
 export const BORGO_COMPILED = /\.(?:[cm]?[jt]sx?|css|scss|sass|json|jpe?g|png|webp|avif|gif|svg|bmp|tiff?|ico|heic)$/i;
+// what bun compiles by itself, with no plugin asked: data it reads as a
+// module, text, WebAssembly, a native addon, a page, a shell script, a
+// database. A plugin that declared one would be handed the app's own files
+// of that kind in place of bun
+export const BUN_COMPILED = /\.(?:jsonc|json5|toml|ya?ml|txt|text|md|xml|wasm|node|napi|html?|sh|sqlite|db)$/i;
 const BUNDLER_KIND = /^(?:\.[a-z0-9]+)+$/;
+// the name a plugin goes by in the lock, in the build's report and in errors
+const PLUGIN_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
+// A character that moves the cursor, reverses the order text is shown in or
+// takes no room at all: none is in what a package says of itself, which is
+// read by a person in packages.lock.json and in a terminal before it is accepted
+const UNSEEN = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff\ufff9-\ufffb]/;
+export const unseen = (text: string): string | null => {
+  const found = UNSEEN.exec(text);
+  return found ? `\\u${found[0].charCodeAt(0).toString(16).padStart(4, "0")}` : null;
+};
 export const bundlerKinds = (pkg: Pick<PackageRecord, "bundler">): Array<{ plugin: string; kinds: readonly string[] }> =>
   (pkg.bundler ?? []).map((plugin) => ({ plugin: plugin.name, kinds: plugin.kinds }));
 
@@ -148,19 +163,20 @@ export const RESERVED_PACKAGE_NAMES = [
   // the prefixes of the databases' own tables, and the one package borgo
   // ships under a name: the build reads "tailwind" in the list as borgo's
   "pg", "sqlite", "tailwind",
+  // a name is a key of objects - the lock's, the choices', the report's
+  "constructor", "prototype",
 ];
 // One list with Go's (migrate/reserved.go, which a test of each side reads):
 // a name refused here is refused where a package is mounted, and the other way
 export const isReservedPackageName = (name: string): boolean => RESERVED_PACKAGE_NAMES.includes(name) || name.startsWith("borgo-");
-// borgo's own packages, which carry a reserved name: the records
-// borgo-framework/tailwind makes, and what definePackage returns of one. A
-// copy of such a record, or another record under the name, is not one
-const BORGO_OWN_NAMES = ["tailwind"];
-const ownRecords = new WeakSet<object>();
-export function defineOwnPackage(record: PackageRecord): PackageRecord {
-  ownRecords.add(record);
-  return definePackage(record);
-}
+// borgo's own package, which carries a reserved name. This module is one any
+// file can import by its path, so nothing it exports marks a record as
+// borgo's: under the name a record is a stylesheet's and nothing more - a
+// name, a range, a style - and whether its style is the function
+// borgo-framework/tailwind made is asked of that file, which keeps the
+// functions it made to itself, where the app's list is checked
+// (packages-build.ts, checkPackages)
+const BORGO_OWN_SHAPE: Record<string, readonly string[]> = { tailwind: ["name", "borgo", "style"] };
 // variables no package declares, whatever its name is: borgo's own, and the
 // ones an app's secrets and its platform already have
 const RESERVED_SETTING = /^(?:BORGO_|SESSION_|DATABASE_|NODE_|BUN_|PORT$|API_PORT$|HOST$|PATH$|HOME$|TZ$)/;
@@ -490,7 +506,8 @@ export function definePackage(record: PackageRecord): PackageRecord {
   if (typeof name !== "string" || !PACKAGE_NAME.test(name)) {
     throw refused("BORGO_E9002", `definePackage: name is ${JSON.stringify(name)}, and a package's name is lower-case letters, digits and -, starting with a letter: it is the namespace of its tables, jobs, settings and commands`);
   }
-  const borgoOwn = ownRecords.has(record) && BORGO_OWN_NAMES.includes(name);
+  const shape = Object.hasOwn(BORGO_OWN_SHAPE, name) ? BORGO_OWN_SHAPE[name]! : null;
+  const borgoOwn = shape !== null && typeof r.style === "function" && Object.keys(r).every((key) => shape.includes(key));
   if (isReservedPackageName(name) && !borgoOwn) throw refused("BORGO_E9002", `definePackage: "${name}" is a name borgo keeps for itself - a command, a folder or a namespace of its own`);
   const at = `package ${name}`;
   for (const key of Object.keys(r)) {
@@ -529,6 +546,9 @@ export function definePackage(record: PackageRecord): PackageRecord {
       if (!p || typeof p !== "object" || typeof p.name !== "string" || typeof p.setup !== "function") {
         throw refused("BORGO_E9007", `${at}: bundler[${i}] is not a bun plugin: an object with a name and a setup(build) function`);
       }
+      if (!PLUGIN_NAME.test(p.name)) {
+        throw refused("BORGO_E9007", `${at}: bundler[${i}] is named ${JSON.stringify(p.name).slice(0, 80)}, and a plugin's name is lower-case letters, digits and -: "svelte" - it is written in packages.lock.json beside the kinds it compiles, and read there`);
+      }
       const says = `${at}: the bundler plugin ${JSON.stringify(p.name)}`;
       if (!Array.isArray(p.kinds) || p.kinds.length === 0 || p.kinds.length > 32) {
         throw refused("BORGO_E9007", `${says} does not say which kinds of file it compiles: kinds: [".svelte"] - a file of a kind it declares is handed to it wherever it is imported from, and nothing else outside the package is`);
@@ -539,6 +559,9 @@ export function definePackage(record: PackageRecord): PackageRecord {
         }
         if (BORGO_COMPILED.test(`x${kind}`)) {
           throw refused("BORGO_E9007", `${says} declares the kind ${kind}, which borgo compiles itself: a plugin of a package adds a kind of file - ".svelte", ".vue" - and never takes the app's scripts, stylesheets, json or pictures`);
+        }
+        if (BUN_COMPILED.test(`x${kind}`)) {
+          throw refused("BORGO_E9007", `${says} declares the kind ${kind}, which bun compiles by itself: declared, every file of that kind the app imports would be handed to the package in bun's place`);
         }
         if ((p.kinds as unknown[]).filter((other) => other === kind).length > 1) throw refused("BORGO_E9007", `${says} declares the kind ${kind} twice`);
       }
@@ -562,6 +585,12 @@ export function definePackage(record: PackageRecord): PackageRecord {
       if (!isPlain(e) || typeof e.label !== "string" || !e.label.trim() || typeof e.href !== "string" || !STATIC_PATH.test(e.href) || (e.role !== undefined && typeof e.role !== "string")) {
         throw refused("BORGO_E9008", `${at}: admin[${i}] is { label, href, role }: a label, an address of the app ("/admin") and, when it has one, the role it is for`);
       }
+      for (const key of ["label", "role"] as const) {
+        const odd = typeof e[key] === "string" ? unseen(e[key] as string) : null;
+        if (odd || (typeof e[key] === "string" && (e[key] as string).length > 200)) {
+          throw refused("BORGO_E9008", `${at}: admin[${i}].${key} ${odd ? `holds the character ${odd}, which is not shown where it is read: a ${key} is plain text` : "is longer than 200 characters"}`);
+        }
+      }
       for (const key of Object.keys(e)) if (!["label", "href", "role"].includes(key)) throw refused("BORGO_E9008", `${at}: admin[${i}] has "${key}", which is none of label, href, role`);
     });
   }
@@ -575,6 +604,8 @@ export function definePackage(record: PackageRecord): PackageRecord {
         if (!isPlain(p) || typeof p.id !== "string" || !/^[a-z][a-z0-9-]*$/.test(p.id) || typeof p.title !== "string" || !p.title.trim() || (typeof p.entry !== "string" && !(p.entry instanceof URL))) {
           throw refused("BORGO_E9009", `${at}: dev.panels[${i}] is { id, title, entry }: an id of lower-case letters, digits and -, a title, and the module the panel is - new URL("./panel.ts", import.meta.url)`);
         }
+        const odd = unseen(p.title);
+        if (odd || p.title.length > 200) throw refused("BORGO_E9009", `${at}: dev.panels[${i}].title ${odd ? `holds the character ${odd}, which is not shown where it is read: a title is plain text` : "is longer than 200 characters"}`);
         if (p.id !== name && !p.id.startsWith(`${name}-`)) throw refused("BORGO_E9009", `${at}: dev.panels[${i}].id is "${p.id}", and a panel's id is the package's name or starts with it: "${name}" or "${name}-${p.id}"`);
       });
     }
@@ -589,9 +620,7 @@ export function definePackage(record: PackageRecord): PackageRecord {
     throw refused("BORGO_E9022", `${at}: root is the package's own folder, as a path or a file: URL - root: new URL(".", import.meta.url)`);
   }
   if (r.agents !== undefined && typeof r.agents !== "string" && !(r.agents instanceof URL)) throw refused("BORGO_E9008", `${at}: agents is a Markdown file of the package: new URL("./AGENTS.md", import.meta.url)`);
-  const made = deepFreeze(r) as unknown as PackageRecord;
-  if (borgoOwn) ownRecords.add(made);
-  return made;
+  return deepFreeze(r) as unknown as PackageRecord;
 }
 
 // --- a record as data --------------------------------------------------------

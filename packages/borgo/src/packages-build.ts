@@ -5,6 +5,7 @@
 // generated files under .borgo/, and the lines the build prints so that what
 // a package adds is read before it is shipped.
 import { createdConventionLines, terminalSafe } from "./packages-conventions";
+import { isBorgoTailwind } from "./tailwind";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -88,6 +89,18 @@ export function checkPackages(list: readonly PackageRecord[], borgo = BORGO_VERS
   for (const pkg of list) {
     const range = rangeRefusal(pkg, borgo);
     if (range) throw Object.assign(new Error(range), { code: "BORGO_E9011" });
+  }
+  // the name borgo keeps for its own package is that package's: the record
+  // borgo-framework/tailwind made, by the function only that file has
+  for (const pkg of list) {
+    if (pkg.name === "tailwind" && !isBorgoTailwind(pkg)) {
+      throw Object.assign(
+        new Error(
+          `package tailwind: "tailwind" is the name of the package borgo ships, and this record is not the one borgo-framework/tailwind makes - import tailwind from "borgo-framework/tailwind" and list tailwind(); a package of anybody else goes by another name [BORGO_E9002]`,
+        ),
+        { code: "BORGO_E9002" },
+      );
+    }
   }
   // each package's own folder, and what it names of its files inside it (packages-root.ts)
   checkRoots(list, appDir);

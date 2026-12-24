@@ -556,12 +556,17 @@ switch (command) {
       if (sub === "accept") {
         const { readFileSync: read } = await import("node:fs");
         const before = existsSync(PACKAGES_LOCK) ? read(PACKAGES_LOCK, "utf8") : null;
-        const lock = await acceptPackages();
+        // what is accepted is said before the file says it: the differences
+        // from the file as it stands, each in full
+        const lock = await acceptPackages(process.cwd(), (lines) => {
+          if (!lines.length) return;
+          console.log(`\n  what ${PACKAGES_LOCK} is about to accept:\n${lines.map((line) => `      ${line.replaceAll("\n", "\n      ")}`).join("\n")}`);
+        });
         const names = Object.keys(lock?.packages ?? {});
         const after = existsSync(PACKAGES_LOCK) ? read(PACKAGES_LOCK, "utf8") : null;
         console.log(
           `\n  ${c.sage(g.ok)} ${PACKAGES_LOCK} ${before === after ? "already says" : "now says"} what the app takes of ${names.length ? names.join(", ") : "no package"}` +
-            `${before === after ? "" : ` ${g.dot} read its diff and commit it with the change that caused it`}\n`,
+            `${before === after ? "" : ` ${g.dot} it is the list above: read it, and commit the file with the change that caused it`}\n`,
         );
         process.exit(0);
       }

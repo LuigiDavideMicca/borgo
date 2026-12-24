@@ -17,7 +17,7 @@ export default definePackages([tailwind()]);
 // tailwind() alone: the build compares packages.lock.json with what the
 // packages add, and an app upgraded by this step builds without another command
 export const PACKAGES_LOCK_JSON = `{
-  "version": 1,
+  "version": 2,
   "packages": {
     "tailwind": {
       "adds": [

@@ -994,7 +994,8 @@ describe("second review, N-11: the smaller points", () => {
     const tailwind = (await import("../src/tailwind")).default;
     expect(definePackages([tailwind()])[0]!.name).toBe("tailwind");
     // a copy of borgo's record is not borgo's record
-    expect(() => definePackages([{ ...tailwind(), style: (css: string) => css } as never])).toThrow(/BORGO_E9002/);
+    const { checkPackages } = await import("../src/packages-build");
+    expect(() => checkPackages(definePackages([{ ...tailwind(), style: (css: string) => css } as never]), undefined, app)).toThrow(/BORGO_E9002/);
     const go = readFileSync(join(import.meta.dir, "../../../migrate/reserved.go"), "utf8");
     const words = /const reservedWords = `([^`]*)`/.exec(go)![1]!.split(/\s+/).filter(Boolean);
     expect([...words].sort()).toEqual([...RESERVED_PACKAGE_NAMES].sort());
@@ -1181,6 +1182,112 @@ describe("third review, T-4: a root is a folder that can be a package's own", ()
     expect(bootText(store, false)).not.toContain(`"root":`);
     // another package at the root is another record
     expect(bootText(at("node_modules/other"), false)).not.toBe(bootText(copied, false));
+  });
+});
+
+// T-8: the smaller points of the third review.
+describe("third review, T-8: the smaller points", () => {
+  test("borgo's own package is known by what borgo's own file made, not by a mark a file path reaches", async () => {
+    const packages = (await import("../src/packages")) as Record<string, unknown>;
+    const { checkPackages } = await import("../src/packages-build");
+    const tailwind = (await import("../src/tailwind")).default;
+    // the door that was: any module could import it by its path and take the name
+    expect(packages.defineOwnPackage).toBeUndefined();
+    const check = (...list: unknown[]) => checkPackages(definePackages(list as never), undefined, app);
+    // the name with anything else in the record is refused where it is written
+    expect(() => definePackage({ name: "tailwind", borgo: "*" })).toThrow(/BORGO_E9002/);
+    expect(() => definePackage({ name: "tailwind", borgo: "*", style: (css: string) => css, head: () => [] } as never)).toThrow(/BORGO_E9002/);
+    expect(() => definePackage({ name: "tailwind", borgo: "*", style: (css: string) => css, csp: { "img-src": ["https://x.example"] } } as never)).toThrow(/BORGO_E9002/);
+    // and one that is only a stylesheet's is held to borgo's own function when the app lists it
+    expect(() => check(definePackage({ name: "tailwind", borgo: "*", style: (css: string) => css } as never))).toThrow(/tailwind[\s\S]*borgo-framework\/tailwind[\s\S]*BORGO_E9002/);
+    expect(() => check({ ...tailwind(), style: (css: string) => css })).toThrow(/BORGO_E9002/);
+    expect(() => check(tailwind())).not.toThrow();
+    expect(() => check(tailwind({ optimize: false }), definePackage({ name: "kit", borgo: "*" }))).not.toThrow();
+  });
+
+  test("a control, bidirectional or invisible character is in nothing a package says to the lock or the terminal", async () => {
+    const { checkLock, lockDifferences } = await import("../src/packages-lock");
+    const rlo = "\u202e";
+    expect(() => definePackage({ name: "kit", borgo: "*", admin: [{ label: `Users${rlo}`, href: "/admin" }] })).toThrow(/BORGO_E9008/);
+    expect(() => definePackage({ name: "kit", borgo: "*", admin: [{ label: "Users", href: "/admin", role: "ad\u200bmin" }] })).toThrow(/BORGO_E9008/);
+    expect(() => definePackage({ name: "kit", borgo: "*", dev: { panels: [{ id: "kit", title: "Kit\u009b2J", entry: "/x/panel.ts" }] } })).toThrow(/BORGO_E9009/);
+    for (const name of ["x\u009b", "My Plugin", "svelte (.tsx)", "a\u202eb", ""]) {
+      expect(() => definePackage({ name: "kit", borgo: "*", bundler: [{ name, kinds: [".svelte"], setup() {} }] } as never)).toThrow(/BORGO_E9007/);
+    }
+    expect(() => definePackage({ name: "kit", borgo: "*", bundler: [{ name: "svelte-5", kinds: [".svelte"], setup() {} }] } as never)).not.toThrow();
+    // whatever reaches the lock by another way - a file's name, a route of the Go half - stops there
+    for (const surface of [{ pages: [`/admin/cms/a${rlo}b`] }, { go: { routes: ["GET /api/kit/\u200bx"] } }, { go: { tables: ["kit_a\u009b"] } }, { root: "../k\u2066it" }, { go: { ["jo\u202ebs"]: ["kit.a"] } }]) {
+      expect(() => checkLock({ kit: surface as never }, app)).toThrow(/package kit[\s\S]*\\u[0-9a-f]{4}[\s\S]*BORGO_E9023/);
+    }
+    // a lock somebody wrote with one: what is printed of it is safe to print
+    const lines = lockDifferences({ version: 2, packages: { kit: { adds: [`bundler: x\u009b2J\u202e (.svelte)`] } } }, { kit: {} }).join("\n");
+    expect(lines).not.toMatch(/[\u0080-\u009f\u202a-\u202e\u2066-\u2069\u200b-\u200f]/);
+    expect(lines).toContain("bundler: x");
+  });
+
+  test("constructor and prototype are not names of a package", () => {
+    for (const name of ["constructor", "prototype"]) expect(() => definePackage({ name, borgo: "*" })).toThrow(/BORGO_E9002/);
+    // the others of Object.prototype are not names a package can write at all
+    for (const name of ["__proto__", "toString", "hasOwnProperty", "valueOf"]) expect(() => definePackage({ name, borgo: "*" })).toThrow(/BORGO_E9002/);
+  });
+
+  test("a kind bun compiles by itself is not a kind a package's plugin declares", () => {
+    const plugin = (kinds: string[]) => definePackage({ name: "kit", borgo: "*", bundler: [{ name: "x", kinds, setup() {} }] } as never);
+    for (const kind of [".jsonc", ".json5", ".toml", ".yaml", ".yml", ".txt", ".wasm", ".html", ".xml", ".md", ".node", ".sqlite", ".sh"]) {
+      expect(() => plugin([kind])).toThrow(/compiles? (?:it)?self[\s\S]*BORGO_E9007|BORGO_E9007/);
+    }
+    expect(() => plugin([".svelte", ".vue", ".mdx", ".astro", ".graphql"])).not.toThrow();
+  });
+
+  test("`borgo packages accept` says what it accepts before it writes it", async () => {
+    const { acceptPackages, PACKAGES_LOCK } = await import("../src/packages-lock");
+    cms("/admin/cms");
+    packagesTs("cms()");
+    const said: Array<{ lines: string[]; written: string | null }> = [];
+    const say = (lines: string[]) => said.push({ lines, written: existsSync(join(app, PACKAGES_LOCK)) ? readFileSync(join(app, PACKAGES_LOCK), "utf8") : null });
+    await acceptPackages(app, say);
+    // the first time: everything the package adds, in full, with no file there yet
+    expect(said).toHaveLength(1);
+    expect(said[0]!.written).toBeNull();
+    expect(said[0]!.lines.join("\n")).toMatch(/package cms: not accepted yet[\s\S]*"mount":\s*"\/admin\/cms"[\s\S]*"pages":/);
+    const first = readFileSync(join(app, PACKAGES_LOCK), "utf8");
+    // nothing changed: nothing to say
+    await new Promise((r) => setTimeout(r, 15));
+    await acceptPackages(app, say);
+    expect(said[1]!.lines).toEqual([]);
+    // a page more: the difference, while the file still says what was accepted before
+    write("cms/pages/secret.tsx", page("Secret"));
+    await new Promise((r) => setTimeout(r, 15));
+    await acceptPackages(app, say);
+    expect(said[2]!.written).toBe(first);
+    expect(said[2]!.lines.join("\n")).toMatch(/package cms: pages: now also "\/admin\/cms\/secret"/);
+    expect(readFileSync(join(app, PACKAGES_LOCK), "utf8")).not.toBe(first);
+  });
+
+  test("the lock has a format, and a file of another one is a plain refusal that names the command", async () => {
+    const { lockText, readLock, PACKAGES_LOCK, PACKAGES_LOCK_VERSION } = await import("../src/packages-lock");
+    expect(PACKAGES_LOCK_VERSION).toBe(2);
+    expect(JSON.parse(lockText({})).version).toBe(2);
+    cms("/admin/cms");
+    packagesTs("cms()");
+    await build();
+    const text = readFileSync(join(app, PACKAGES_LOCK), "utf8");
+    expect(readLock(app)!.version).toBe(2);
+    // the format of before this one
+    writeFileSync(join(app, PACKAGES_LOCK), text.replace('"version": 2', '"version": 1'));
+    expect(() => readLock(app)).toThrow(/format 1[\s\S]*borgo packages accept[\s\S]*BORGO_E9012/);
+    await new Promise((r) => setTimeout(r, 15));
+    await expect(generateManifest()).rejects.toThrow(/borgo packages accept[\s\S]*BORGO_E9012/);
+    // a file that is not the text borgo writes - a key twice, of which a parser keeps the last - is not read
+    writeFileSync(join(app, PACKAGES_LOCK), text.replace('"cms": {', '"cms": {\n      "mount": "/elsewhere",'));
+    expect(() => readLock(app)).toThrow(/not the text[\s\S]*borgo packages accept[\s\S]*BORGO_E9012/);
+    // line ends are the checkout's
+    writeFileSync(join(app, PACKAGES_LOCK), text.replaceAll("\n", "\r\n"));
+    expect(readLock(app)!.packages.cms!.mount).toBe("/admin/cms");
+    // and accepting again writes this format over the old one
+    writeFileSync(join(app, PACKAGES_LOCK), text.replace('"version": 2', '"version": 1'));
+    await build();
+    expect(readFileSync(join(app, PACKAGES_LOCK), "utf8")).toBe(text);
   });
 });
 
