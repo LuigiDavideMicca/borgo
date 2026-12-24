@@ -56,7 +56,8 @@ import { NOT_FOUND_SHARED_PATH, RENDER_ERRORED_HEADER, isrPolicyTable, notFoundP
 import { THEME_PATH, holdSettings, lookFromCookie, themeFromCookie, themeRules, themeScript, type ThemeSettings } from "./theme";
 import { pageRenderer } from "./ssr-string/index";
 import { rendererSwitches } from "./ssr-string/switches";
-import { boundaryLayers, onceLoaded, referenceTable, undrawnNotice, type BoundaryRecord, type BoundaryRef } from "./boundaries";
+import { boundariesByReactNotice, boundaryLayers, onceLoaded, referenceTable, undrawnNotice, type BoundaryRecord, type BoundaryRef } from "./boundaries";
+import { reactBoundaries, type ReactBoundaries } from "./boundaries-react";
 import { readBoundaryIndex } from "./boundaries-build";
 import { answerThemePost } from "./theme-server";
 import { overlayHtml } from "./overlay";
@@ -629,9 +630,13 @@ export async function serve({
   }
   // ...and the "use client" modules its server components import are boundaries: what the build recorded of them
   // (boundaries.ts). A page's table - which values are its client components - is made the first time the page is
-  // rendered, from the modules the page itself imported
+  // rendered, from the modules the page itself imported.
+  // By the build and by nothing else: a build made with BORGO_ENGINE=2 wrote the entries of these pages, and the
+  // pages have their boundaries whatever renders them - borgo's renderer, or react-dom/server under borgo dev,
+  // with BORGO_SSR=react, and for a page that renderer hands back (boundaries-react.ts). A build made without the
+  // variable left no index, and nothing below is reached
   const boundaryPages = new Map<string, { entry: string; preload: string[]; table: () => Promise<WeakMap<object, BoundaryRef>> }>();
-  if (islandLayers) {
+  {
     const index = readBoundaryIndex(".borgo");
     if (Object.keys(index).length) {
       const { boundaries } = (await import(pathToFileURL(join(process.cwd(), ".borgo/boundaries.gen.ts")).href)) as { boundaries: Record<string, () => Promise<unknown[]>> };
@@ -656,6 +661,16 @@ export async function serve({
     if (!dev || saidUndrawn.has(key) || saidUndrawn.size >= 2048) return;
     saidUndrawn.add(key);
     console.error(undrawnNotice(component, file));
+  };
+  // A page with boundaries that react-dom/server rendered where borgo's renderer was asked for: the same page,
+  // whose boundaries the browser renders anew instead of hydrating. Said once per page and reason - not while
+  // the renderer loads, which is the first pages of every process - and not under borgo dev, where it is the rule
+  const saidHandedBack = new Set<string>();
+  const handedBack = (file: string, why: string) => {
+    const key = `${file}\n${why}`;
+    if (dev || why === "loading" || saidHandedBack.has(key) || saidHandedBack.size >= 2048) return;
+    saidHandedBack.add(key);
+    console.error(boundariesByReactNotice(file, why));
   };
   registerIslands(islands, islandLayers ? scopedIslandElement(React, () => (renderPageStream as unknown as { scoping: () => boolean }).scoping()) : React.createElement);
   registerCsrf({
@@ -879,15 +894,38 @@ export async function serve({
           // (noClient: nothing in the browser could render a part the renderer refuses after the shell)
           if (route.module.hydrate === false) {
             let layers: Record<string, unknown> | undefined = islandLayers;
-            if (bounded && layers) {
+            let handBack: ((why: string) => ReactBoundaries) | undefined;
+            if (bounded) {
               // a client component of this page's table, met in the server layer: recorded with what crosses, and
               // rendered with what the browser will read back. Anything else is a server component
+              const table = await bounded.table();
+              // (each call starts the records over: what a render that was given up had recorded is not sent)
+              const made = () => boundaryLayers(table, records, { undrawn: undrawnOn(route.file) });
+              // ...and when the page is react-dom/server's - the renderer is loading, off, or does not take the
+              // page - the same records and the same markers, from the tree itself
+              const apart = async (part: unknown, identifierPrefix: string) => {
+                const stream = await renderToReadableStream(part as React.ReactNode, { ...init, identifierPrefix, bootstrapScripts: undefined, bootstrapModules: undefined, bootstrapScriptContent: undefined });
+                await stream.allReady;
+                return new Response(stream).text();
+              };
+              // (<Island> as the app's own modules have it: the same module, which is how its registry is one)
+              const { Island } = await import("./index");
+              handBack = (why) => {
+                handedBack(route.file, why);
+                return reactBoundaries(React, element, made(), records, apart, (type) => type === Island);
+              };
+              if (!layers) {
+                // no renderer of borgo's in this process (borgo dev, BORGO_SSR=react)
+                const page = handBack("BORGO_SSR=react");
+                return pageStream(page.body(await renderToReadableStream(page.element as React.ReactNode, init)), pathNeedles, rendered(route.file));
+              }
               // the first pages of a process are react-dom/server's while the renderer loads; a page with
-              // boundaries waits for it instead, once: rendered by react-dom/server it would answer no click
+              // boundaries waits for it instead, once: it would be the same page, but with boundaries the browser
+              // renders anew, and a copy of it may be kept for long (page cache, export)
               await (renderPageStream as unknown as { state: () => Promise<unknown> }).state();
-              layers = { ...layers, ...boundaryLayers(await bounded.table(), records, { undrawn: undrawnOn(route.file) }) };
+              layers = { ...layers, ...made() };
             }
-            init = { ...init, noClient: true, ...(layers ? { layers } : {}) } as typeof init;
+            init = { ...init, noClient: true, ...(layers ? { layers } : {}), ...(handBack ? { handBack } : {}) } as typeof init;
           }
           return pageStream(await renderPageStream(element, init, route.file), pathNeedles, rendered(route.file));
         },

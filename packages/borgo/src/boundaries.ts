@@ -501,6 +501,11 @@ export class BoundaryGuardError extends BorgoError {
 export const undrawnNotice = (component: string, file: string) =>
   `borgo: <${component}> in pages/${file} did not draw the server children it was given. They were rendered and sent all the same, hidden in a <template>, for when it shows them: if a visitor must not receive them, decide on the server what to pass, or wrap them in <OnlyIfDrawn> [BORGO_E4153]`;
 
+// what a server says, once per page and reason, when react-dom/server rendered a page with boundaries in place
+// of borgo's renderer
+export const boundariesByReactNotice = (file: string, why: string) =>
+  `borgo: pages/${file} has "use client" boundaries and was rendered by react-dom/server (${why === "off" ? "the page renderer is off" : why === "BORGO_SSR=react" ? why : "the page renderer does not take it"}): the page is the same and answers the same, but the browser renders each boundary anew instead of hydrating it [BORGO_E4154]`;
+
 const componentName = (type: unknown): string => {
   const named = type as { displayName?: unknown; name?: unknown } | null;
   return typeof named?.displayName === "string" && named.displayName ? named.displayName : typeof named?.name === "string" && named.name ? named.name : "Component";

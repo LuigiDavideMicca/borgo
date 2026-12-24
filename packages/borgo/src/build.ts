@@ -1625,7 +1625,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
 
   // BORGO_ENGINE=2: the pages that are never hydrated, each with the files it is rendered from - where the
   // build looks for "use client" modules (boundaries.ts). None without the switch
-  const serverPages = islandScopeBuild(dev)
+  const serverPages = boundariesBuild()
     ? [...pages.map((p) => p.file), ...(files.includes("_404.tsx") ? ["_404.tsx"] : [])]
         .filter((file) => hydrateOf.get(file) === "false")
         .map((file) => ({
@@ -2248,6 +2248,9 @@ export function buildDefine(dev: boolean, env: NodeJS.ProcessEnv = process.env):
 // No source the browser is sent changes, so a build without the variable is the bytes it always was. Never
 // under dev, whose pages are react-dom/server's
 export const islandScopeBuild = (dev: boolean, env: NodeJS.ProcessEnv = process.env): boolean => !dev && rendererSwitches(env).islandScopeBuild;
+// ...and the "use client" modules of such a page are boundaries, under dev as well: there react-dom/server renders
+// the page, and its boundaries are the same ones (boundaries-react.ts)
+export const boundariesBuild = (env: NodeJS.ProcessEnv = process.env): boolean => rendererSwitches(env).islandScopeBuild;
 
 // what the last build was, for the server: it writes an island's scope only into a document whose bundle reads it
 const islandScopePath = `${genDir}/island-scope`;
@@ -2534,7 +2537,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   // BORGO_ENGINE=2: the "use client" modules of the server pages, an entry per page that has one. A build
   // without the switch has no such entry and no such file: its bundles are what they were
   let boundaries: BoundaryPlan | null = null;
-  if (islandScopeBuild(dev)) boundaries = await planBoundaries(process.cwd(), genDir, serverPages, { theme: themeClient });
+  if (boundariesBuild()) boundaries = await planBoundaries(process.cwd(), genDir, serverPages, { theme: themeClient });
   else forgetBoundaries(genDir);
   const lastNames = readAssetNames();
   // sass starts a process and loads itself: beside the fonts, the images and
@@ -2718,13 +2721,15 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
       entrypoints: [...boundaries.entries.values()],
       outdir: outDir,
       splitting: true,
-      development: false,
-      minify: true,
+      // (dev: React's development build, as the pages' own bundle has there; named by content all the same - the
+      // render process reads the names from the index when it starts, which it does after every build)
+      development: dev,
+      minify: !dev,
       metafile: true,
       naming: { entry: "[name]-[hash].[ext]", chunk: "b-[hash].[ext]" },
       define,
       plugins: [appTranspile(define, dev, envSwap), imageImportPlugin(imagePlan?.images ?? null)],
-      ...(sourceMaps ? { sourcemap: "external" as const } : {}),
+      ...(sourceMaps && !dev ? { sourcemap: "external" as const } : {}),
       throw: false,
     });
     const undo = () => takeBack([...result.outputs.map((o) => outPath(o.path)), ...bundle.outputs.map((o) => o.path), ...(clientBuild?.outputs ?? []).map((o) => o.path)]);

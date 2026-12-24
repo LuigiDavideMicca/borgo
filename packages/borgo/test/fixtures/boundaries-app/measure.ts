@@ -51,7 +51,7 @@ await serve({ dev: false, quiet: true });
 const gz = (bytes: Uint8Array | string) => Bun.gzipSync(typeof bytes === "string" ? Buffer.from(bytes) : bytes).length;
 const assets = Object.fromEntries(readdirSync("public/assets").map((name) => [name, readFileSync(join("public/assets", name))]));
 const pages: Record<string, unknown> = {};
-for (const path of ["/", "/plain", "/island", "/hydrated"]) {
+for (const path of ["/", "/flat", "/provider", "/both", "/plain", "/island", "/hydrated"]) {
   const res = await fetch(`http://127.0.0.1:${topology.renderPort}${path}`, { headers: { "X-Borgo-Internal": topology.key }, signal: AbortSignal.timeout(20_000) });
   const html = await res.text();
   // what the document makes a browser fetch before anything runs: its scripts, and the chunks it preloads
@@ -68,8 +68,15 @@ for (const path of ["/", "/plain", "/island", "/hydrated"]) {
     status: res.status,
     documentBytes: html.length,
     documentGzip: gz(html),
+    // how the boundaries were written: b by borgo's renderer (hydrated), c by react-dom/server (rendered anew)
+    boundaries: [...html.matchAll(/<!--~([bc])\d+\.[0-9a-z]{8}-->/g)].map((m) => m[1]).join(""),
+    records: /self\.__b=/.test(html),
+    sentHidden: html.includes("SENT-HIDDEN-MARKER-2b7e"),
+    guardedSent: html.includes("NOT-SENT-MARKER-c41d"),
     scripts: [...all].map((name) => `${name} ${assets[name]!.length}/${gz(assets[name]!)}`),
     jsGzip: [...all].reduce((sum, name) => sum + gz(assets[name]!), 0),
+    // the same bytes as one file: what the count above owes to being several files
+    jsGzipAsOne: gz(Buffer.concat([...all].map((name) => assets[name]!))),
     requests: 1 + all.size,
     ...(process.argv.includes("--html") ? { html } : {}),
   };
@@ -80,6 +87,7 @@ console.log(
     JSON.stringify(
       {
         engine: process.env.BORGO_ENGINE ?? null,
+        ssr: process.env.BORGO_SSR ?? null,
         pages,
         assets: Object.fromEntries(Object.entries(assets).map(([name, bytes]) => [name, `${bytes.length}/${gz(bytes)} ${new Bun.CryptoHasher("sha256").update(bytes).digest("hex").slice(0, 12)}`])),
         serverOnlyTextIn: holds("SERVER-ONLY-MARKER-7f3a"),

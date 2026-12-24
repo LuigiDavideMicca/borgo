@@ -266,6 +266,18 @@ test("a page with a part that arrives later is react-dom/server's (borgo's rende
   expect(reported).toEqual([]);
 });
 
+test("a client component of the page drawn inside an island is the island's, not a boundary: as under borgo's renderer", async () => {
+  const IslandLike = ({ label }: { label: string }) => h("div", { "data-borgo-island": "Counter" }, h(Counter, { label }));
+  const page = () => h(Layout, null, h(IslandLike, { label: "island" }), h(Counter, { label: "boundary" }));
+  const records: (string | BoundaryRecord | 0)[] = [];
+  const made = reactBoundaries(React, page(), boundaryLayers(refs, records, {}), records, async () => "", (type) => type === IslandLike);
+  const stream = await renderToReadableStream(made.element as React.ReactNode);
+  const html = await new native.Response(made.body(stream)).text();
+  expect(records.slice(1)).toEqual([[0, { label: "boundary" }]]);
+  expect(html.match(/<!--~c/g)!.length).toBe(1);
+  expect(html).toMatch(/<div data-borgo-island="Counter"><p class="counter">/);
+});
+
 test("what the pages above hold: the secrets a gate does not draw are sent unless they stand in <OnlyIfDrawn>, by either renderer", async () => {
   for (const by of [byEngine, byReact]) {
     secretsRan = 0;

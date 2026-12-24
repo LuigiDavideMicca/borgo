@@ -91,13 +91,16 @@ export type ReactBoundaries = {
   body: <T extends ReadableStream<Uint8Array>>(rendered: T) => T;
 };
 
-// `render(element, prefix)`: a part of the page rendered apart, whole, under ids of its own
+// `render(element, prefix)`: a part of the page rendered apart, whole, under ids of its own.
+// `whole(type)`: a component whose inside is not the server layer and is left as it is - <Island>, a root of its
+// own that the islands' entry hydrates: a client component of the page drawn inside one is part of the island
 export function reactBoundaries(
   React: typeof ReactTypes,
   element: unknown,
   layers: Layers,
   records: unknown[],
   render: (element: unknown, identifierPrefix: string) => Promise<string>,
+  whole: (type: unknown) => boolean = () => false,
 ): ReactBoundaries {
   const h = React.createElement as (type: unknown, props?: unknown, ...children: unknown[]) => unknown;
   const token = "." + layers.token;
@@ -136,7 +139,9 @@ export function reactBoundaries(
     const known = stood.get(type);
     if (known !== undefined) return known;
     let stand: unknown = type;
-    if (type === OnlyIfDrawn) {
+    if (whole(type)) {
+      // as it is
+    } else if (type === OnlyIfDrawn) {
       // (one that stood directly in a prop of a client component never comes here: crossProps took it)
       stand = () => {
         throw new BoundaryGuardError();
