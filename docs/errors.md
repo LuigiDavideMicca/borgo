@@ -551,7 +551,7 @@ What a mounted package registered is not what the build read of it. borgogen rea
 
 ## BORGO_E9069
 
-`borgo.Under`, `borgo.AllowRegistrations` or `borgo.ExpectMounted` was called by code that is not the app's. Where a package is mounted, and which dependency may register by itself, are the app's lines in `main.go`: a dependency cannot mount itself or allow itself. Also raised when `ExpectMounted` is called twice. [Packages](packages.md#who-registered-what).
+`borgo.Under`, `borgo.AllowRegistrations` or `borgo.ExpectMounted` was called by code that is not the app's. Where a package is mounted, and which dependency may register by itself, are the app's lines in `main.go`: a dependency cannot mount itself or allow itself. The app is the module the binary was built from, as Go records it in the binary - not what a caller says: an `ExpectMounted` that names another module, or a second one made from outside the app's module, is refused too. [Packages](packages.md#who-registered-what).
 
 ## BORGO_E9070
 

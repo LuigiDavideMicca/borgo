@@ -5,6 +5,7 @@ import "github.com/LuigiDavideMicca/borgo"
 
 func init() {
 	borgo.UsesSessions("api/api.go:26: borgo.Auth")
+	borgo.ExpectMounted("github.com/LuigiDavideMicca/borgo")
 	borgo.Handle("GET /api/a-okreused", aOkReused)
 	borgo.Handle("GET /api/b-helperoptional", bHelper)
 	borgo.Handle("GET /api/c-wrapped", cWrapped)

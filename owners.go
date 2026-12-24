@@ -9,8 +9,9 @@ import (
 	"sync"
 )
 
-// Who registered what. Every route, middleware, export, scheduled job and
-// readiness check is recorded with the Go package whose code called the
+// Who registered what. Every route, middleware, export, scheduled job,
+// readiness check and process-wide hook (OnPublish, OnPanic, OnPurge,
+// ServeImagesFrom, an image codec) is recorded with the Go package whose code called the
 // registering function, read from the stack. When serving starts the record
 // is held against three things: the app's own module, the packages the app
 // mounted with Under, and - when borgogen wrote one - the list of what each
@@ -26,7 +27,8 @@ const borgoImport = "github.com/LuigiDavideMicca/borgo"
 
 // registration is one thing somebody registered
 type registration struct {
-	// "route", "cross-site route", "middleware", "export", "cron", "readiness check", "job kind", "command"
+	// "route", "cross-site route", "middleware", "export", "cron", "readiness check", "job kind", "command",
+	// "publish stamp", "panic hook", "purge hook", "image store", "image encoder", "image decoder"
 	kind string
 	what string
 	// the import path of the package whose code registered it; "main" for
@@ -47,11 +49,17 @@ var owners struct {
 	// what borgogen read, when its generated file said it
 	expected   *expectedMounts
 	expectedBy string
+	// every call of ExpectMounted after the first: a second generated file
+	// of the app's own module (a binary that links two api packages), or
+	// somebody who is not the app - told apart at Serve
+	alsoExpected []expectedMounts
 }
 
 type expectedMounts struct {
 	app      string
 	packages []MountedPackage
+	// who called, for a call after the first
+	by, at string
 }
 
 // funcPackage is the import path of the package a function of the stack
@@ -137,14 +145,20 @@ func AllowRegistrations(importPaths ...string) {
 
 // ExpectMounted is called by the file borgogen generates, api/borgo.gen.go,
 // with the app's module and what each package the app mounts was read to
-// register. Serve refuses to start when what was registered is something
-// else [BORGO_E9068]. Not for an app to call.
+// register - in every app, one that mounts nothing included, so that the
+// call is made once and by the app. Serve refuses to start when what was
+// registered is something else [BORGO_E9068], when the call was made from
+// outside the app's module, or when it names another module than the one
+// the binary was built from [BORGO_E9069]. Not for an app to call.
 func ExpectMounted(appModule string, packages ...MountedPackage) {
 	by, at := callerOwner()
 	owners.mu.Lock()
 	defer owners.mu.Unlock()
 	if owners.expected != nil {
-		panic(fmt.Sprintf("borgo.ExpectMounted: called twice, by %s and at %s (%s): the list of what the app mounts is said once, by the file borgogen generates [BORGO_E9069]", owners.expectedBy, at, by))
+		// not a panic: every generated file makes the call, and a test binary
+		// links more than one. Who the callers are is settled at Serve
+		owners.alsoExpected = append(owners.alsoExpected, expectedMounts{app: appModule, packages: packages, by: by, at: at})
+		return
 	}
 	owners.expected = &expectedMounts{app: appModule, packages: packages}
 	owners.expectedBy = by
@@ -163,18 +177,28 @@ func borgoOwn(pkg string) bool {
 	return within(pkg, borgoImport) && !within(pkg, borgoImport+"/examples")
 }
 
-// appModule is the module of the app: what the generated file said, or the
-// main module the binary was built from. "" in a binary that says neither -
-// a test's - where nothing can be held against it.
+// buildMain is the module the binary was built from, and whether the binary
+// is a test's; "" for a binary that does not say. A variable, for the tests.
+var buildMain = func() (module string, test bool) {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "", false
+	}
+	return info.Main.Path, strings.HasSuffix(info.Path, ".test")
+}
+
+// appModule is the module of the app: the main module the binary was built
+// from. ExpectMounted's argument is taken only by a binary that does not say
+// which module that is - it is the word of whoever called first.
 func appModule() string {
+	if module, _ := buildMain(); module != "" {
+		return module
+	}
 	owners.mu.Lock()
 	expected := owners.expected
 	owners.mu.Unlock()
-	if expected != nil && expected.app != "" {
+	if expected != nil {
 		return expected.app
-	}
-	if info, ok := debug.ReadBuildInfo(); ok {
-		return info.Main.Path
 	}
 	return ""
 }
@@ -190,7 +214,16 @@ func checkRegistrations(app string) error {
 	}
 	expected := owners.expected
 	expectedBy := owners.expectedBy
+	also := append([]expectedMounts(nil), owners.alsoExpected...)
 	owners.mu.Unlock()
+	if expected != nil && len(also) > 0 {
+		// one list, of every generated file linked in
+		all := &expectedMounts{app: expected.app, packages: append([]MountedPackage(nil), expected.packages...)}
+		for _, more := range also {
+			all.packages = append(all.packages, more.packages...)
+		}
+		expected = all
+	}
 
 	mounts.mu.Lock()
 	mounters := append([]*Mounter(nil), mounts.list...)
@@ -245,6 +278,21 @@ func checkRegistrations(app string) error {
 		}
 		if expected != nil && !isApp(expectedBy) {
 			return fmt.Errorf("borgo: borgo.ExpectMounted was called by the package %s, which is not of the app's module %s: the list of what the app mounts is the generated file's to say [BORGO_E9069]", expectedBy, app)
+		}
+		// the app is the module the binary was built from. A list written
+		// for another module is not this app's: a generated file copied from
+		// another app, or a caller that names itself the app
+		if expected != nil && expected.app != "" && expected.app != app {
+			return fmt.Errorf("borgo: borgo.ExpectMounted names %s as the app's module, and this binary was built from %s: the list of what the app mounts is written by borgogen for the app it is built into - build again [BORGO_E9069]", expected.app, app)
+		}
+		// and every other call of it: the app's own, of the same module, or refused
+		for _, more := range also {
+			if !isApp(more.by) {
+				return fmt.Errorf("borgo: borgo.ExpectMounted was called twice, and the second time by the package %s (%s), which is not of the app's module %s: the list of what the app mounts is the generated file's to say [BORGO_E9069]", more.by, more.at, app)
+			}
+			if more.app != "" && more.app != app {
+				return fmt.Errorf("borgo: borgo.ExpectMounted was called twice, and at %s it names %s as the app's module where the app is %s: one binary is one app [BORGO_E9069]", more.at, more.app, app)
+			}
 		}
 		for _, m := range mounters {
 			if !isApp(m.underBy) {

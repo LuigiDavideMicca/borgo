@@ -15,12 +15,12 @@ import (
 func freshOwners(t *testing.T) {
 	t.Helper()
 	owners.mu.Lock()
-	list, allowed, expected, by := append([]registration(nil), owners.list...), owners.allowed, owners.expected, owners.expectedBy
-	owners.allowed, owners.expected, owners.expectedBy = nil, nil, ""
+	list, allowed, expected, by, also := append([]registration(nil), owners.list...), owners.allowed, owners.expected, owners.expectedBy, owners.alsoExpected
+	owners.allowed, owners.expected, owners.expectedBy, owners.alsoExpected = nil, nil, "", nil
 	owners.mu.Unlock()
 	t.Cleanup(func() {
 		owners.mu.Lock()
-		owners.list, owners.allowed, owners.expected, owners.expectedBy = list, allowed, expected, by
+		owners.list, owners.allowed, owners.expected, owners.expectedBy, owners.alsoExpected = list, allowed, expected, by, also
 		owners.mu.Unlock()
 	})
 }
@@ -191,7 +191,16 @@ func TestWhatAPackageRegistersIsWhatTheBuildRead(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "[BORGO_E9068]") || !strings.Contains(err.Error(), "POST "+prefix+"/hidden") || !strings.Contains(err.Error(), name) {
 		t.Fatalf("err = %v, want the refusal of a route the build did not read", err)
 	}
-	wantPanic(t, "BORGO_E9069", "twice", func() { ExpectMounted("x") })
+	// a second call is not a panic - every generated file makes one - and is
+	// held at Serve to who made it and which module it names
+	ExpectMounted("x")
+	owners.mu.Lock()
+	second := owners.alsoExpected
+	owners.alsoExpected = nil
+	owners.mu.Unlock()
+	if len(second) != 1 || second[0].app != "x" || second[0].by != borgoImport {
+		t.Fatalf("the second call was kept as %+v", second)
+	}
 
 	set := func(p MountedPackage) {
 		owners.mu.Lock()

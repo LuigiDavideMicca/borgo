@@ -48,7 +48,7 @@ func Under(prefix string, options ...MountOption) *Mounter
 func Over(patterns ...string) MountOption   // the app's routes a package's may answer in place of
 func ReadyAdvisory() MountOption             // a failing check is reported, and does not decide /readyz
 func AllowRegistrations(importPaths ...string) // dependencies that may register with borgo by themselves
-func ExpectMounted(appModule string, packages ...MountedPackage) // written by borgogen into api/borgo.gen.go
+func ExpectMounted(appModule string, packages ...MountedPackage) // written by borgogen into api/borgo.gen.go, of every app
 func RouteOwner(pattern string) string
 func (m *Mounter) Package(name string) *Mounter
 func (m *Mounter) Handle(pattern string, h http.HandlerFunc)
@@ -170,6 +170,8 @@ A second review, after the fixes of the first, found the checks sound and their 
 - **One folder of pages, one package** (N-6). A route's chain of layouts is found from its file, by the mounted folder that holds it; two packages of one vendor with `pages/` and `pages/cms/` put the second behind the layouts above the first one's mount, while the lock recorded the guard that was left out. Equal and nested folders are refused.
 
 - **A package's page cannot widen the policy** (N-3). A mounted file is a page, pages export `csp`, and the lock pinned the record's `csp` alone. Chosen: refuse what the record does not declare, over a second `pagesCsp` key in the lock - one place to read. Enforced twice because the build reads a declaring file in a process of its own and some files do not load there: the server checks every loaded module before it binds.
+
+- **Who the app is comes from the binary** (N-5). `ExpectMounted` took the app's module from its first caller and was generated only for an app that mounts something, so in an app that mounts nothing a dependency's `init()` could call it with its own module, allow the real app's packages, and register. The app's module is now the main module of the binary's build information; the argument counts only where a binary has none. borgogen writes the call into every app, and a second call is no longer a panic - a test binary links several generated files - but is held at `Serve` to the same rule: made by the app's module, naming the app's module.
 
 ## Stated limits
 

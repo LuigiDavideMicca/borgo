@@ -9,6 +9,7 @@ import (
 )
 
 func init() {
+	borgo.ExpectMounted("github.com/LuigiDavideMicca/borgo")
 	borgo.Export("Membership", func(borgoCtx borgoctx.Context, borgoArgs []borgojson.RawMessage) (any, error) {
 		if len(borgoArgs) != 2 {
 			return nil, borgo.ExportArity("Membership", 2, len(borgoArgs))

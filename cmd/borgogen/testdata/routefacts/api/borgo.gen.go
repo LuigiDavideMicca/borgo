@@ -5,6 +5,7 @@ import "github.com/LuigiDavideMicca/borgo"
 
 func init() {
 	borgo.UsesSessions("api/api.go:27: borgo.Auth")
+	borgo.ExpectMounted("github.com/LuigiDavideMicca/borgo")
 	borgo.Handle("DELETE /api/messages/{id}", remove)
 	borgo.Handle("GET /api/files/{key}", download)
 	borgo.Handle("GET /api/go", goTo)

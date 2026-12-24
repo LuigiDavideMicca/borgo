@@ -5,4 +5,5 @@ import "github.com/LuigiDavideMicca/borgo"
 
 func init() {
 	borgo.UsesSessions("api/login.go:11: borgo.SetSession")
+	borgo.ExpectMounted("github.com/LuigiDavideMicca/borgo")
 }

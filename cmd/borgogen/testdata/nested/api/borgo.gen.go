@@ -4,6 +4,7 @@ package api
 import "github.com/LuigiDavideMicca/borgo"
 
 func init() {
+	borgo.ExpectMounted("github.com/LuigiDavideMicca/borgo")
 	borgo.Handle("GET /api/nested/either", GetEither)
 	borgo.Handle("GET /api/nested/one", GetNested)
 	borgo.Handle("POST /api/nested/push", DoPush)

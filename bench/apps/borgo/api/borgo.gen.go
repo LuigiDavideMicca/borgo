@@ -4,6 +4,7 @@ package api
 import "github.com/LuigiDavideMicca/borgo"
 
 func init() {
+	borgo.ExpectMounted("benchborgo")
 	borgo.Handle("GET /api/events", EventsHandler)
 	borgo.Handle("GET /api/hello", HelloHandler)
 	borgo.Handle("GET /api/items", ItemsHandler)

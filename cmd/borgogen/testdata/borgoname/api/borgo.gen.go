@@ -4,5 +4,6 @@ package api
 import borgoPkg "github.com/LuigiDavideMicca/borgo"
 
 func init() {
+	borgoPkg.ExpectMounted("github.com/LuigiDavideMicca/borgo")
 	borgoPkg.Handle("GET /api/ping", Ping)
 }

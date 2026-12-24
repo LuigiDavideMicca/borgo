@@ -1071,7 +1071,12 @@ func exportAdapters(qualifier string, apiPkg *types.Package, scope *types.Scope,
 }
 
 func writeMounting(root, pkgName string, directives []route, scope *types.Scope, mw middlewareDecl, apiPkg *types.Package, exportFns []exportFn, sessions string, appModule string, mounted []*mountedPackage) {
-	if len(directives) == 0 && !mw.present && len(exportFns) == 0 && sessions == "" && len(mounted) == 0 {
+	// the file is written for every app whose module is known, one that
+	// registers nothing included: its ExpectMounted is the app saying, once
+	// and first-hand, which module it is and what it mounts. Left out when
+	// the app mounted nothing, the call was anybody's to make - a dependency's
+	// init() made it, naming itself the app
+	if len(directives) == 0 && !mw.present && len(exportFns) == 0 && sessions == "" && len(mounted) == 0 && appModule == "" {
 		os.Remove(filepath.Join(root, genGoFile))
 		return
 	}
@@ -1109,6 +1114,9 @@ func writeMounting(root, pkgName string, directives []route, scope *types.Scope,
 	if sessions != "" {
 		// first, so that the boot knows before anything else of the file runs
 		fmt.Fprintf(&out, "\t%s.UsesSessions(%q)\n", qualifier, sessions)
+	}
+	if len(mounted) == 0 && appModule != "" {
+		fmt.Fprintf(&out, "\t%s.ExpectMounted(%s)\n", qualifier, strconv.Quote(appModule))
 	}
 	if len(mounted) > 0 {
 		// what each package the app mounts was read to register: the boot
