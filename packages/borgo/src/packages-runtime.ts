@@ -93,7 +93,7 @@ export function packagesRuntime(value: unknown, { dev, origin = null, canCreate 
     headHtml:
       head.map((h) => h.tags.map((tag) => headTagHtml(tag, h.package)).join("")).join("") +
       // borgo dev alone: the script that lists the packages' panels (packages-build.ts)
-      (dev && list.some((pkg) => pkg.dev?.panels?.length) ? '<script type="module" src="/assets/borgo-panels.js" data-borgo-dev></script>' : ""),
+      (dev && list.some((pkg) => pkg.dev?.panels?.length) ? '<script type="module" src="/__borgo/dev/panels.js" data-borgo-dev></script>' : ""),
     csp: packagesCsp(list),
     envMetas: list.map((pkg) => settingsMeta(pkg)).filter((meta): meta is EnvMeta => meta !== null),
     sitemap(given) {

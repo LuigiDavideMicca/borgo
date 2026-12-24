@@ -2613,7 +2613,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   wrote.push(...contentFiles);
   // packages.ts: under borgo dev, the panels its packages add to the overlay
   const listed = (await packagesOfBuild()).list;
-  await buildDevPanels(listed ?? [], dev, outDir);
+  await buildDevPanels(listed ?? [], dev);
   const stylesheet = await css;
 
   // the app's client env rides into the bundle as one explicit define; a

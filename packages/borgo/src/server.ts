@@ -1218,6 +1218,10 @@ export async function serve({
         }
         // the errors of this session, a browser's report of one, and "open
         // in editor": dev-errors.ts, which only this branch ever imports
+        // the bar of the dev tools and the panels of packages in it (dev-panels.ts)
+        const { devPanels } = await import("./dev-panels");
+        const panel = devPanels(req, url, { behindFront: render });
+        if (panel) return secure(panel);
         const { devTools } = await import("./dev-errors");
         const { overlayPanel } = await import("./overlay");
         const tool = await devTools(req, url, { panel: overlayPanel, behindFront: render });

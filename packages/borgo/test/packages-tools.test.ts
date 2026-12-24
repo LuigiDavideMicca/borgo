@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -9,7 +9,8 @@ import { PACKAGE_TYPES_INCLUDE, coversPackageTypes, tsconfigInclude, withPackage
 import { definePackage } from "../src/packages";
 import { buildContent } from "../src/content-run";
 import { packageCollections, readPackageContentFolders, withPackageCollections } from "../src/packages-content";
-import { buildDevPanels, DEV_PANELS_ENTRY } from "../src/packages-panels";
+import { buildDevPanels, DEV_PANELS_DIR } from "../src/packages-panels";
+import { DEV_PANELS_CLIENT, devPanels, panelKey } from "../src/dev-panels";
 import { packageCommands } from "../src/packages-cli";
 import { packagesRuntime } from "../src/packages-runtime";
 import { definePackages } from "../src/packages";
@@ -140,27 +141,87 @@ describe("dev panels", () => {
   writeFileSync(join(dir, "panel.ts"), "export default (root: HTMLElement) => { root.textContent = 'views'; };\n");
   const pkg = definePackage({ name: "stats", borgo: "*", dev: { panels: [{ id: "stats-views", title: "Views", entry: pathToFileURL(join(dir, "panel.ts")) }] } });
 
-  test("borgo dev bundles each panel and the script that lists them; a production build removes them", async () => {
-    const out = join(dir, "assets");
-    expect(await buildDevPanels([pkg], true, out)).toEqual(["borgo-panel-stats-views.js", DEV_PANELS_ENTRY]);
-    const lister = readFileSync(join(out, DEV_PANELS_ENTRY), "utf8");
-    expect(lister).toContain('"src":"/assets/borgo-panel-stats-views.js"');
-    expect(lister).toContain("attachShadow");
-    expect(readFileSync(join(out, "borgo-panel-stats-views.js"), "utf8")).toContain("views");
-    expect(await buildDevPanels([pkg], false, out)).toEqual([]);
-    expect(existsSync(join(out, DEV_PANELS_ENTRY))).toBe(false);
-    expect(existsSync(join(out, "borgo-panel-stats-views.js"))).toBe(false);
+  test("borgo dev bundles each panel beside the generated files, never among the public assets; a production build removes them", async () => {
+    mkdirSync(join(dir, "public", "assets"), { recursive: true });
+    writeFileSync(join(dir, "public", "assets", "borgo-panels.js"), "old");
+    expect(await buildDevPanels([pkg], true, dir)).toEqual([{ id: "stats-views", title: "Views", package: "stats" }]);
+    expect(readFileSync(join(dir, DEV_PANELS_DIR, "stats-views.js"), "utf8")).toContain("views");
+    expect(JSON.parse(readFileSync(join(dir, DEV_PANELS_DIR, "index.json"), "utf8"))).toEqual([{ id: "stats-views", title: "Views", package: "stats" }]);
+    expect(readdirSync(join(dir, "public", "assets"))).toEqual([]);
+    expect(await buildDevPanels([pkg], false, dir)).toEqual([]);
+    expect(existsSync(join(dir, DEV_PANELS_DIR))).toBe(false);
   });
 
-  test("the document loads the lister under borgo dev alone", () => {
+  test("the document loads the bar of the dev tools under borgo dev alone", () => {
     const list = definePackages([pkg]);
-    expect(packagesRuntime(list, { dev: true, origin: "" }).headHtml).toContain('<script type="module" src="/assets/borgo-panels.js" data-borgo-dev></script>');
+    expect(packagesRuntime(list, { dev: true, origin: "" }).headHtml).toContain('<script type="module" src="/__borgo/dev/panels.js" data-borgo-dev></script>');
     expect(packagesRuntime(list, { dev: false, origin: "" }).headHtml).toBe("");
   });
 
   test("an entry that is not there is refused by package and panel", async () => {
     const gone = definePackage({ name: "stats", borgo: "*", dev: { panels: [{ id: "stats-views", title: "Views", entry: pathToFileURL(join(dir, "nope.ts")) }] } });
-    expect(buildDevPanels([gone], true, join(dir, "assets2"))).rejects.toThrow(/package stats: dev\.panels stats-views[\s\S]*BORGO_E8009/);
+    expect(buildDevPanels([gone], true, tmp())).rejects.toThrow(/package stats: dev\.panels stats-views[\s\S]*BORGO_E8009/);
+  });
+
+  describe("who is served them", () => {
+    const TOKEN = "t".repeat(32);
+    const ask = (path: string, headers: Record<string, string> = {}, behindFront = true, method = "GET") => {
+      const url = new URL(`http://127.0.0.1:3000${path}`);
+      return devPanels(new Request(url, { method, headers: { host: "127.0.0.1:3000", ...headers } }), url, { root: dir, behindFront, token: TOKEN });
+    };
+    const DEV = { "x-borgo-dev-caller": "1" };
+
+    test("not an address of the panels is nobody's here", () => {
+      expect(ask("/__borgo/dev/errors.json", DEV)).toBeNull();
+      expect(ask("/assets/borgo-panels.js", DEV)).toBeNull();
+    });
+
+    test("a caller the front did not say is the developer is told 403 for the bar, the list and a module", async () => {
+      await buildDevPanels([pkg], true, dir);
+      const key = panelKey("stats-views", TOKEN);
+      for (const path of ["/__borgo/dev/panels.js", "/__borgo/dev/panels.json", `/__borgo/dev/panels/stats-views.js?k=${key}`]) {
+        expect(ask(path, { "x-borgo-dev": TOKEN })!.status).toBe(403);
+        // a page of another site, and a name that is not a loopback one
+        expect(ask(path, { ...DEV, "x-borgo-dev": TOKEN, "sec-fetch-site": "cross-site" })!.status).toBe(403);
+        expect(ask(path, { ...DEV, "x-borgo-dev": TOKEN, host: "dev.example.com" })!.status).toBe(403);
+        // with no front before it, a proxy's header says a proxy is there
+        expect(ask(path, { "x-borgo-dev": TOKEN, "x-forwarded-for": "203.0.113.9" }, false)!.status).toBe(403);
+        expect(ask(path, { ...DEV, "x-borgo-dev": TOKEN }, true, "POST")!.status).toBe(405);
+      }
+    });
+
+    test("the list asks for the session's token, and gives each module an address with a key of its own", async () => {
+      await buildDevPanels([pkg], true, dir);
+      expect(ask("/__borgo/dev/panels.json", DEV)!.status).toBe(403);
+      expect(ask("/__borgo/dev/panels.json", { ...DEV, "x-borgo-dev": "x".repeat(32) })!.status).toBe(403);
+      const answer = ask("/__borgo/dev/panels.json", { ...DEV, "x-borgo-dev": TOKEN })!;
+      expect(answer.status).toBe(200);
+      expect(answer.headers.get("cache-control")).toBe("no-store");
+      const key = panelKey("stats-views", TOKEN);
+      expect(await answer.json()).toEqual({ version: 1, panels: [{ id: "stats-views", title: "Views", package: "stats", src: `/__borgo/dev/panels/stats-views.js?k=${key}` }] });
+      expect(key).not.toContain(TOKEN);
+    });
+
+    test("a module is given by its key, and nothing else of the folder by any", async () => {
+      await buildDevPanels([pkg], true, dir);
+      const key = panelKey("stats-views", TOKEN);
+      const module = ask(`/__borgo/dev/panels/stats-views.js?k=${key}`, DEV)!;
+      expect(module.status).toBe(200);
+      expect(module.headers.get("content-type")).toContain("text/javascript");
+      expect(await module.text()).toContain("views");
+      expect(ask("/__borgo/dev/panels/stats-views.js", DEV)!.status).toBe(403);
+      expect(ask(`/__borgo/dev/panels/stats-views.js?k=${panelKey("stats-views", "other")}`, DEV)!.status).toBe(403);
+      expect(ask(`/__borgo/dev/panels/index.js?k=${panelKey("index", TOKEN)}`, DEV)!.status).toBe(404);
+      expect(ask(`/__borgo/dev/panels/..%2F..%2Fpackage.js?k=${key}`, DEV)!.status).toBe(404);
+    });
+
+    test("the bar is borgo's own script: it names no package, and asks for the list with the page's token", async () => {
+      const bar = await ask("/__borgo/dev/panels.js", DEV)!.text();
+      expect(bar).toBe(DEV_PANELS_CLIENT);
+      expect(bar).not.toContain("stats");
+      expect(bar).toContain('"X-Borgo-Dev": token');
+      expect(bar).toContain("view.attachShadow");
+    });
   });
 });
 

@@ -25,6 +25,14 @@ func devToolPath(cleaned string) bool {
 	switch cleaned {
 	case "/__borgo/dev/errors.json", "/__borgo/dev/error", "/__borgo/dev/open":
 		return true
+	// the bar of the dev tools and the list of the panels packages add to it
+	// (packages/borgo/src/dev-panels.ts)
+	case "/__borgo/dev/panels.js", "/__borgo/dev/panels.json":
+		return true
+	}
+	// a panel's module, by its id: one name under the folder, and no folder below
+	if id, ok := strings.CutPrefix(cleaned, "/__borgo/dev/panels/"); ok {
+		return id != "" && !strings.Contains(id, "/")
 	}
 	return false
 }
