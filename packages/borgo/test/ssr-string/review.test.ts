@@ -39,6 +39,12 @@ test("S2: a walk that was abandoned runs nothing more - no component, no onError
   expect(r.cases).toBe(6);
 }, 60_000);
 
+test("N6: a request that is over - rendered, streamed, cancelled, handed back or failed - does not hold the page it rendered", async () => {
+  const r = await program("review-engine", ["retired"]);
+  expect(r.different).toEqual([]);
+  expect(r.cases).toBe(6);
+}, 60_000);
+
 test("S4: cache() keys objects by identity and primitives by value, as React's; a request that ended holds no store; N5: the tables of names keep short names only", async () => {
   const r = await program("review-engine", ["cache"]);
   expect(r.different).toEqual([]);

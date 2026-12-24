@@ -2094,7 +2094,7 @@ function performWork(r) {
     r.pinged = [];
     for (let i = 0; i < tasks.length; i++) {
       runTask(r, tasks[i]);
-      if (r.fatal !== null) break;
+      if (r.fatal !== null || r.dead) break;
     }
   });
   r.onProgress();
@@ -2177,11 +2177,24 @@ function flushShell(r) {
  * order). Throws/rejects Unsupported for what must go to Fizz.
  */
 // a request that will render nothing more: finished, abandoned or cancelled. Its waiting parts do not run
-// (pingTask, performWork), and its cache() store is let go - see cache()
+// (pingTask, performWork), and its cache() store is let go - see cache().
+// So is what it rendered. With cache() in use the request is the AsyncLocalStorage store of its walk, and a timer
+// a component never clears, or a promise that never settles, holds it for as long as it lives: the request must
+// not hold the page in turn - its segments, its image preloads, the parts that completed, the caller's stream.
+// Every caller has written what it had to write by now. The collections are emptied, not dropped: should a walk
+// still on the stack reach one (a component that cancels its own response), it finds it empty and writes nothing.
 function retire(r) {
   r.dead = true;
   r.cache = null;
   r.pinged.length = 0;
+  r.root = null;
+  r.images.clear();
+  r.promotable.clear();
+  r.imgHigh.clear();
+  r.imgBulk.clear();
+  r.completedQueue.length = 0;
+  r.erroredQueue.length = 0;
+  r.onProgress = noop;
 }
 function renderToHtml(element, options) {
   const r = createRequest(options);
@@ -2255,6 +2268,7 @@ function renderToHtml(element, options) {
       },
       return() {
         retire(r);
+        queue.length = 0; // what was rendered and not read yet: nobody will read it
         finish();
         return Promise.resolve({ value: undefined, done: true });
       },

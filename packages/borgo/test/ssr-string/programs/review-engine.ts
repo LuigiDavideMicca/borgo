@@ -45,6 +45,41 @@ if (which === "abandoned") {
   }
 }
 
+if (which === "retired") {
+  // N6: with cache() in use, whatever a component leaves behind - a timer it never clears, a promise that never
+  // settles - holds its request (the AsyncLocalStorage store of the walk). A request that is over must not hold
+  // the page it rendered: 4 MB of text per page here, six pages each way, an interval left by each
+  const { heapStats } = await import("bun:jsc");
+  const live = () => { Bun.gc(true); const s = heapStats(); return s.heapSize + s.extraMemorySize; };
+  const MB = 1 << 20;
+  (engine as { cache: (f: () => number) => unknown }).cache(() => 0);
+  const timers: ReturnType<typeof setInterval>[] = [];
+  const Pin = () => { timers.push(setInterval(() => {}, 60_000)); return null; };
+  const Wait = ({ p }: { p: Promise<unknown> }) => h("i", null, React.use(p) as never);
+  const text = (i: number) => "y".repeat(4 * MB) + i;
+  const ways: Record<string, (i: number) => Promise<void>> = {
+    "rendered in one walk": async (i) => { renderToHtml(h("div", null, h(Pin), text(i)), { onError() {} }); },
+    "streamed to its end": async (i) => { await collect(renderToHtml(h("div", null, h(Pin), text(i), h(React.Suspense, { fallback: "f" }, h(Wait, { p: later(text(i), 3) }))), { onError() {} })); },
+    "whose stream the caller cancelled": async (i) => { const r = await renderToHtml(h("div", null, h(Pin), text(i), h(React.Suspense, { fallback: "f" }, h(Wait, { p: new Promise(() => {}) }))), { onError() {} }); await r.rest.return(); },
+    "handed back in the first walk, with a part waiting": async (i) => { try { renderToHtml(h("div", null, h(Pin), text(i), h(React.Suspense, { fallback: "f" }, h(Wait, { p: new Promise(() => {}) })), portal() as never), { onError() {} }); } catch { /* handed back */ } },
+    "that failed before its shell": async (i) => { await collect(renderToHtml(h("div", null, h(Pin), text(i), h(Wait, { p: later(0, 2).then(() => { throw new Error("late"); }) })), { onError() {} })).catch(() => {}); },
+  };
+  for (const [name, render] of Object.entries(ways)) {
+    await sleep(5);
+    const before = live();
+    for (let i = 0; i < 6; i++) await render(i);
+    await sleep(10);
+    const kept = Math.round((live() - before) / MB);
+    check(`N6 a request ${name} does not hold its page (24 MB rendered)`, "under 4 MB", kept < 4 ? "under 4 MB" : `${kept} MB`);
+  }
+  for (const t of timers) clearInterval(t);
+  // and what a caller reads of a request after its end is still there
+  const Late = ({ p }: { p: Promise<unknown> }) => { React.use(p); return portal() as never; };
+  const r = await renderToHtml(h("main", null, h(React.Suspense, { fallback: "f" }, h(Late, { p: later(0, 3) }))), { onError() {} });
+  for await (const _ of r.rest);
+  check("N6 what was refused can still be read when the stream has ended", "portal true", `${r.rest.refused} ${(await r.rest.next()).done}`);
+}
+
 if (which === "late") {
   // S3: something the engine hands back, met after the shell went out
   const Late = ({ p }: { p: Promise<unknown> }) => { React.use(p); return portal() as never; };
