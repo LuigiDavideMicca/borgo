@@ -292,7 +292,7 @@ A package is built for a range of borgo this one is outside of. The record's `bo
 
 ## BORGO_E8012
 
-A package adds to the content security policy and packages.ts has not accepted the addition. Every origin a package adds to the policy is written, by the app, in `packages.ts`: `accept(pkg(), { csp: { "script-src": ["https://stats.example.com"] } })`. The message prints the line to write. An update of the package that asks for one more origin stops the build the same way, until that origin is accepted too. [Packages](packages.md#the-content-security-policy).
+What the packages of the app add is not what packages.lock.json accepted. `packages.lock.json` holds what the app takes of each package it lists: the mount, the layout and every address of its pages, the app's layouts above them, its additions to the content security policy, its head tags as written, its settings, commands, collections, and the prefix, routes, tables, jobs, schedules and commands of its Go half. The build computes the same from the packages and compares; one difference in either direction - a package that adds what the file does not have, a file that takes what no package adds - stops the build with one line per difference. Read them, then run `borgo packages accept`, which writes the file; commit it with the change that caused it. [Packages](packages.md#what-the-app-accepts).
 
 ## BORGO_E8013
 
@@ -309,6 +309,18 @@ style.css imports Tailwind and packages.ts does not list the tailwind package. S
 ## BORGO_E8016
 
 `borgo <package> <command>` names a command the package does not have. The message lists the commands the package has. A command of its Go half is known once `borgo build` or `borgo dev` has written `.borgo/api-packages.json`. [Packages](packages.md#commands).
+
+## BORGO_E8017
+
+A package's record at boot is not the record the build checked. The build writes into the manifest what it checked of each record: mount, layout, policy, head tags, settings, commands. The server computes the same from `packages.ts` when it starts and refuses to serve when one differs - a package that answers one thing to the build and another to the server, or a `packages.ts` edited after the build. Build again; `borgo packages` says what a new build would ask the app to accept. [Packages](packages.md#what-the-app-accepts).
+
+## BORGO_E8018
+
+A layout of the app stands above a package's mount and cannot be put in front of the package's pages. A package's pages stand behind every layout of the app whose addresses hold the mount, route groups included. When those layouts are not one chain - two groups side by side, or a layout under `[param]` or `[lang]` whose guard reads what a package's page does not have - the build stops instead of leaving a guard out. Mount the package elsewhere, or say which folder's layouts frame it: `definePackages([...], { cms: { under: "(private)/admin" } })`. The layouts left out are recorded in `packages.lock.json` as `notBehind`. [Packages](packages.md#guards).
+
+## BORGO_E8019
+
+A page of a package would take an address a dynamic page of the app, or of another package, also answers. A static address wins over `[param]` and `[...rest]`: a package mounted at `/admin/cms` would answer in place of the app's `pages/[section]/[id].tsx`, and that page's guard would not run. Refused, naming both, unless the app lists its own page: `definePackages([...], { cms: { over: ["pages/[section]/[id].tsx"] } })`, recorded in `packages.lock.json`. Between two packages it is always refused. [Packages](packages.md#collisions).
 
 ## BORGO_E8040
 

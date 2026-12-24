@@ -469,7 +469,7 @@ export async function serve({
   // as a variable of env.ts does - and what they add to the site's files
   // (a file of sitemap.ts, feeds.ts or llms.ts the app has not written is made
   // of the packages' entries where an origin is known to write them under)
-  const packaged = packagesRuntime(packagesList, { dev, origin: sites ? null : runtimeOrigin(), canCreate: Boolean(sites || runtimeOrigin() || i18n?.origin) });
+  const packaged = packagesRuntime(packagesList, { dev, origin: sites ? null : runtimeOrigin(), canCreate: Boolean(sites || runtimeOrigin() || i18n?.origin), checked: (manifest as { packagesChecked?: Record<string, string> }).packagesChecked });
   const settingsRefusal = envRefusal(packaged.envMetas);
   if (settingsRefusal) throw new Error(`borgo: ${settingsRefusal}`);
   if (Object.keys(packaged.csp).length) {

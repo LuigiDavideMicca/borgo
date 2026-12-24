@@ -88,15 +88,21 @@ export type PackageRecord = {
   agents?: string | URL;
 };
 
-// what the app says it has read and takes: a package's additions to the
-// policy, written out. The build refuses a package whose csp is not here
-export type PackageAcceptance = { csp?: Csp };
+// What the app itself says of a package, beside the list in packages.ts and
+// by the package's name - never something a package can say of itself:
+//
+//   definePackages([cms()], { cms: { under: "(private)/admin", over: ["pages/[...all].tsx"] } })
+export type PackageChoice = {
+  // the folder of pages/ whose layouts stand above the package's pages, when
+  // the app's layouts above the mount are not one chain: "(private)/admin"
+  under?: string;
+  // pages of the app whose addresses the package's pages are allowed to take
+  // from: "pages/[...all].tsx"
+  over?: readonly string[];
+};
+export type PackageChoices = Readonly<Record<string, PackageChoice>>;
 
-const ACCEPTED = Symbol.for("borgo.package.accepted");
-const DEFINED = Symbol.for("borgo.package");
-const LIST = Symbol.for("borgo.packages");
-
-export type Packages = readonly PackageRecord[] & { readonly [LIST]: true };
+export type Packages = readonly PackageRecord[] & { readonly choices: PackageChoices };
 
 const FIELDS = ["name", "version", "borgo", "pages", "settings", "csp", "head", "style", "bundler", "content", "sitemap", "feeds", "llms", "types", "admin", "dev", "commands", "agents"];
 // what a package asks for most often and is never given: said by name
@@ -116,10 +122,19 @@ const NEVER: Record<string, string> = {
 
 export const PACKAGE_NAME = /^[a-z][a-z0-9-]{0,39}$/;
 // names borgo's own commands, folders and namespaces already have
+// - a name is the prefix of the package's settings and of its tables, so the
+// names whose prefix borgo, the platform or nearly every app already uses
+// are here too: no package named "session" declares SESSION_SECRET
 export const RESERVED_PACKAGE_NAMES = [
   "borgo", "app", "api", "pages", "public", "assets", "admin", "internal", "packages", "package",
-  "dev", "build", "start", "export", "check", "deploy", "doctor", "docs", "font", "indexnow", "mcp", "migrate", "openapi", "routes", "upgrade", "help", "version", "test",
+  "dev", "build", "start", "mirror", "export", "check", "deploy", "pwa", "doctor", "docs", "i18n", "font", "indexnow", "mcp", "migrate", "openapi", "routes", "upgrade", "help", "version", "test",
+  "session", "sessions", "user", "users", "account", "accounts", "auth", "csrf", "database", "db", "schema", "public-schema", "migrations", "jobs", "job", "cron", "storage", "mail", "smtp",
+  "node", "bun", "npm", "go", "port", "host", "home", "path", "tz", "lang", "ci", "site", "sites", "origin", "trusted", "render", "front",
 ];
+export const isReservedPackageName = (name: string): boolean => RESERVED_PACKAGE_NAMES.includes(name) || name.startsWith("borgo-");
+// variables no package declares, whatever its name is: borgo's own, and the
+// ones an app's secrets and its platform already have
+const RESERVED_SETTING = /^(?:BORGO_|SESSION_|DATABASE_|NODE_|BUN_|PORT$|API_PORT$|HOST$|PATH$|HOME$|TZ$)/;
 
 // "analytics" -> "ANALYTICS_", "my-cms" -> "MY_CMS_": the prefix of its settings
 export const settingsPrefix = (name: string): string => `${name.replaceAll("-", "_").toUpperCase()}_`;
@@ -203,7 +218,7 @@ const PLAIN_ATTR = /^[^\u0000-\u001f"<>]*$/;
 export const headOrigin = (url: string): string | null => (url.startsWith("/") ? null : new URL(url).origin);
 
 // one tag of a package's head, checked: what it may be is this function
-export function checkHeadTag(value: unknown, at: string): PackageHeadTag {
+export function checkHeadTag(value: unknown, at: string, pkg?: string): PackageHeadTag {
   const no = (why: string) => refused("BORGO_E8006", `${at}: ${why}`);
   if (!isPlain(value)) throw no(`a head tag is an object, { tag: "script", src: "/assets/a.js", defer: true }`);
   const keysOf = (allowed: string[]) => {
@@ -264,6 +279,12 @@ export function checkHeadTag(value: unknown, at: string): PackageHeadTag {
     if (["viewport", "referrer", "robots", "googlebot", "description", "color-scheme", "theme-color"].includes(name) || name.startsWith("csrf") || name.startsWith("borgo")) {
       throw no(`meta "${value.name}" is the app's to set, in index.html or a page's head`);
     }
+    // a meta under another name speaks for the site - to a search engine
+    // (google-site-verification), to a social network (og:, twitter:), to a
+    // browser: the app's to write, in index.html or a page's head
+    if (pkg !== undefined && !(name.startsWith(`${pkg}:`) || name.startsWith(`${pkg}-`) || name.startsWith(`${pkg}.`))) {
+      throw no(`meta "${value.name}" is not a name of this package - a package's metas are its own, "${pkg}:${name.replace(/^.*[:.]/, "")}": one that claims or describes the site is the app's to write`);
+    }
     if (typeof value.content !== "string" || !PLAIN_ATTR.test(value.content)) throw no("a meta's content is a string with no quote, angle bracket or control character");
     return value as PackageHeadTag;
   }
@@ -303,8 +324,19 @@ export function headTagHtml(tag: PackageHeadTag, pkg: string): string {
 }
 
 // the directive that lets a tag's address load, when it is another origin's
-const directiveOf = (tag: PackageHeadTag): CspDirective | null =>
-  tag.tag === "script" ? "script-src" : tag.tag === "link" && tag.rel === "stylesheet" ? "style-src" : tag.tag === "link" && tag.rel === "modulepreload" ? "script-src" : null;
+// - or, for a tag that only opens a connection or names a page elsewhere,
+// the directive under which the package says it reaches that origin: no tag
+// of a package points a visitor's browser at an origin its csp does not name
+const PRELOAD_AS: Record<string, CspDirective> = { script: "script-src", style: "style-src", font: "font-src", image: "img-src", fetch: "connect-src", worker: "worker-src" };
+const directiveOf = (tag: PackageHeadTag): CspDirective | null => {
+  if (tag.tag === "script") return "script-src";
+  if (tag.tag !== "link") return null;
+  if (tag.rel === "stylesheet") return "style-src";
+  if (tag.rel === "modulepreload") return "script-src";
+  if (tag.rel === "icon") return "img-src";
+  if (tag.rel === "preload") return PRELOAD_AS[tag.as ?? ""] ?? "connect-src";
+  return "connect-src";
+};
 
 // a package's head, called and checked: every tag, and that an address of
 // another origin is one the package's own csp names - the browser would
@@ -321,7 +353,8 @@ export function resolveHead(pkg: PackageRecord, ctx: PackageHeadContext): Packag
   if (tags && typeof (tags as { then?: unknown }).then === "function") throw refused("BORGO_E8006", `${at} returned a promise: head is called while a document is written and returns its tags at once`);
   if (!Array.isArray(tags)) throw refused("BORGO_E8006", `${at} returns a list of tags, [{ tag: "script", src: "/assets/a.js", defer: true }]`);
   return tags.map((tag, i) => {
-    const checked = checkHeadTag(tag, `${at}()[${i}]`);
+    // a copy of what the function returned, read once: the tag checked is the tag written
+    const checked = checkHeadTag(dataCopy(tag, `${at}()[${i}]`), `${at}()[${i}]`, pkg.name);
     const address = checked.tag === "script" ? checked.src : checked.tag === "link" ? checked.href : "";
     const origin = address ? headOrigin(address) : null;
     const directive = directiveOf(checked);
@@ -369,6 +402,9 @@ function checkSettings(name: string, value: unknown): void {
   if (!isPlain(value)) throw refused("BORGO_E8004", `${at} is an object of variables, { ${settingsPrefix(name)}SITE: { type: "string" } }`);
   const prefix = settingsPrefix(name);
   for (const [key, spec] of Object.entries(value)) {
+    if (RESERVED_SETTING.test(key)) {
+      throw refused("BORGO_E8004", `${at}: ${key} is a variable of borgo, of the app's secrets or of the platform - no package declares it; a package's variables start with ${prefix}`);
+    }
     if (!/^[A-Z][A-Z0-9_]*$/.test(key) || !key.startsWith(prefix) || key.length === prefix.length) {
       throw refused("BORGO_E8004", `${at}: ${key} is not a name of this package - its variables start with ${prefix}, in capitals: ${prefix}${key.replace(/[^A-Za-z0-9]+/g, "_").toUpperCase().replace(new RegExp(`^${prefix}`), "") || "NAME"}`);
     }
@@ -389,12 +425,14 @@ function checkSettings(name: string, value: unknown): void {
 //   export default (options: Options) => definePackage({ name: "cms", borgo: "^2.0.0", ... })
 export function definePackage(record: PackageRecord): PackageRecord {
   if (!isPlain(record)) throw refused("BORGO_E8002", `definePackage takes a record: { name: "cms", borgo: "^2.0.0", ... }`);
-  const r = record as Record<string, unknown>;
+  // a copy, made by reading each field once: what is checked below is what
+  // every later reader gets, whatever the object the package handed over does next
+  const r = snapshot(record);
   const name = r.name;
   if (typeof name !== "string" || !PACKAGE_NAME.test(name)) {
     throw refused("BORGO_E8002", `definePackage: name is ${JSON.stringify(name)}, and a package's name is lower-case letters, digits and -, starting with a letter: it is the namespace of its tables, jobs, settings and commands`);
   }
-  if (RESERVED_PACKAGE_NAMES.includes(name)) throw refused("BORGO_E8002", `definePackage: "${name}" is a name borgo keeps for itself - a command, a folder or a namespace of its own`);
+  if (isReservedPackageName(name)) throw refused("BORGO_E8002", `definePackage: "${name}" is a name borgo keeps for itself - a command, a folder or a namespace of its own`);
   const at = `package ${name}`;
   for (const key of Object.keys(r)) {
     if (FIELDS.includes(key)) continue;
@@ -476,58 +514,140 @@ export function definePackage(record: PackageRecord): PackageRecord {
     }
   }
   if (r.agents !== undefined && typeof r.agents !== "string" && !(r.agents instanceof URL)) throw refused("BORGO_E8008", `${at}: agents is a Markdown file of the package: new URL("./AGENTS.md", import.meta.url)`);
-  Object.defineProperty(record, DEFINED, { value: true, enumerable: false });
-  return record;
+  return deepFreeze(r) as unknown as PackageRecord;
 }
 
-// What the app takes of a package's additions to its policy, written in
-// packages.ts where a review reads it:
-//
-//   accept(analytics({ site }), { csp: { "script-src": ["https://plausible.io"] } })
-//
-// The build prints the line to write when it is missing, and refuses a
-// package whose csp has grown past what is written here
-export function accept(pkg: PackageRecord, accepted: PackageAcceptance): PackageRecord {
-  if (!isPlain(pkg) || !(pkg as { [DEFINED]?: boolean })[DEFINED]) throw refused("BORGO_E8001", `accept takes a package - what a package's function returns - and what the app accepts of it: accept(cms(), { csp: { ... } })`);
-  if (!isPlain(accepted) || Object.keys(accepted).some((k) => k !== "csp")) throw refused("BORGO_E8001", `accept(${pkg.name}, ...): what is accepted is { csp: { ... } }, the package's additions to the policy written out`);
-  const csp = accepted.csp === undefined ? {} : checkPackageCsp(accepted.csp, `accept(${pkg.name}, ...): csp`);
-  Object.defineProperty(pkg, ACCEPTED, { value: { csp }, enumerable: false, configurable: true });
-  return pkg;
-}
+// --- a record as data --------------------------------------------------------
 
-export const acceptedOf = (pkg: PackageRecord): PackageAcceptance | null => (pkg as { [ACCEPTED]?: PackageAcceptance })[ACCEPTED] ?? null;
-
-// the sources of a package's csp the app has not accepted, by directive
-export function unacceptedCsp(pkg: PackageRecord): Csp {
-  const taken = acceptedOf(pkg)?.csp ?? {};
-  const out: Partial<Record<CspDirective, string[]>> = {};
-  for (const [directive, sources] of Object.entries(pkg.csp ?? {}) as [CspDirective, readonly string[]][]) {
-    const missing = sources.filter((source) => !(taken[directive] ?? []).includes(source));
-    if (missing.length) out[directive] = missing;
+// the own, enumerable fields of an object, each read once by its descriptor
+// into an object with no prototype. A getter is refused: it could answer one
+// thing to the check and another to the build
+function ownFields(value: object, at: string): Record<string, unknown> {
+  const out = Object.create(null) as Record<string, unknown>;
+  for (const key of Reflect.ownKeys(value)) {
+    if (typeof key !== "string") continue;
+    const d = Reflect.getOwnPropertyDescriptor(value, key);
+    if (!d || !d.enumerable) continue;
+    if (!("value" in d)) throw refused("BORGO_E8002", `${at}: "${key}" is a getter, and a package's record is plain data, read once - write the value`);
+    out[key] = d.value;
   }
   return out;
 }
 
-// a csp as packages.ts writes it: { "script-src": ["https://a.example"] }
-export const cspLiteral = (csp: Csp): string =>
-  `{ ${(Object.keys(csp) as CspDirective[]).sort().map((d) => `${JSON.stringify(d)}: [${csp[d]!.map((s) => JSON.stringify(s)).join(", ")}]`).join(", ")} }`;
+// plain data, copied: strings, numbers, booleans, null, lists and objects of
+// them; a URL as its text. Nothing of the original is kept
+function dataCopy(value: unknown, at: string, depth = 0): unknown {
+  if (value === null || value === undefined || typeof value === "string" || typeof value === "number" || typeof value === "boolean") return value;
+  // a function is kept as it is: where one may be written the check below
+  // says so, and where it may not the refusal names the field
+  if (typeof value === "function") return value;
+  if (typeof value !== "object") throw refused("BORGO_E8002", `${at} holds a ${typeof value} where data is written`);
+  if (value instanceof URL) return value.href;
+  if (depth > 8) throw refused("BORGO_E8002", `${at} is nested deeper than a record is`);
+  if (Array.isArray(value)) {
+    const out: unknown[] = [];
+    const length = Math.min(value.length, 10_000);
+    for (let i = 0; i < length; i++) {
+      const d = Reflect.getOwnPropertyDescriptor(value, String(i));
+      if (d && !("value" in d)) throw refused("BORGO_E8002", `${at}[${i}] is a getter, and a package's record is plain data, read once`);
+      out.push(dataCopy(d?.value, `${at}[${i}]`, depth + 1));
+    }
+    return out;
+  }
+  const fields = ownFields(value, at);
+  for (const key of Object.keys(fields)) fields[key] = dataCopy(fields[key], `${at}.${key}`, depth + 1);
+  return fields;
+}
 
-// packages.ts: export default definePackages([tailwind(), accept(analytics(), { csp })])
+const FUNCTION_FIELDS = ["head", "style", "sitemap", "feeds", "llms", "types"];
+
+function snapshot(record: object): Record<string, unknown> {
+  const r = ownFields(record, "definePackage");
+  for (const key of Object.keys(r)) {
+    const value = r[key];
+    if (FUNCTION_FIELDS.includes(key)) continue;
+    if (key === "bundler" && Array.isArray(value)) {
+      const plugins: unknown[] = [];
+      for (let i = 0; i < Math.min(value.length, 1000); i++) {
+        const plugin = Reflect.getOwnPropertyDescriptor(value, String(i))?.value as unknown;
+        plugins.push(plugin && typeof plugin === "object" ? ownFields(plugin, `definePackage: bundler[${i}]`) : plugin);
+      }
+      r[key] = plugins;
+    } else if ((key === "commands" || key === "content") && isPlain(value)) {
+      const fields = ownFields(value, `definePackage: ${key}`);
+      // a command is a function and a collection holds a schema, an object of
+      // a class: each is kept as it is, under a name read once
+      r[key] = fields;
+    } else {
+      r[key] = dataCopy(value, `definePackage: ${key}`);
+    }
+  }
+  return r;
+}
+
+function deepFreeze<T>(value: T, depth = 0): T {
+  if (value && typeof value === "object" && depth < 12) {
+    for (const key of Object.keys(value)) deepFreeze((value as Record<string, unknown>)[key], depth + 1);
+    Object.freeze(value);
+  }
+  return value;
+}
+
+// --- the list ----------------------------------------------------------------
+
+const APP_FOLDER = /^(?:[^/\\\0]+(?:\/[^/\\\0]+)*)?$/;
+
+function checkChoices(value: unknown, names: readonly string[]): PackageChoices {
+  const at = "definePackages: the second argument";
+  if (value === undefined) return deepFreeze(Object.create(null) as Record<string, PackageChoice>);
+  if (!isPlain(value)) throw refused("BORGO_E8001", `${at} is what the app says of its packages, by name: { cms: { under: "(private)/admin" } }`);
+  const out = Object.create(null) as Record<string, PackageChoice>;
+  const all = ownFields(value, at);
+  for (const name of Object.keys(all)) {
+    if (!names.includes(name)) throw refused("BORGO_E8001", `${at} names "${name}", which is no package of the list`);
+    const said = all[name];
+    if (!isPlain(said)) throw refused("BORGO_E8001", `${at}: ${name} is { under, over }`);
+    const choice = dataCopy(said, `${at}: ${name}`) as Record<string, unknown>;
+    for (const key of Object.keys(choice)) if (key !== "under" && key !== "over") throw refused("BORGO_E8001", `${at}: ${name} has "${key}", which is none of under, over`);
+    if (choice.under !== undefined && (typeof choice.under !== "string" || !APP_FOLDER.test(choice.under) || choice.under.split("/").some((part) => part === ".." || part === "."))) {
+      throw refused("BORGO_E8001", `${at}: ${name}.under is a folder of pages/, as its path from there: "(private)/admin", or "" for pages/ itself`);
+    }
+    if (choice.over !== undefined && (!Array.isArray(choice.over) || choice.over.some((file) => typeof file !== "string" || !/^pages\/.+\.tsx$/.test(file)))) {
+      throw refused("BORGO_E8001", `${at}: ${name}.over is a list of the app's own pages, by file: ["pages/[...all].tsx"]`);
+    }
+    out[name] = choice as PackageChoice;
+  }
+  return deepFreeze(out);
+}
+
+// packages.ts: export default definePackages([tailwind(), analytics({ mount: "/stats" })])
 //
 // The order of the list is the only order there is: style transforms run in
 // it, head tags are written in it, and nothing a package declares can move
-// it. A name said twice is refused
-export function definePackages(list: readonly PackageRecord[]): Packages {
+// it. A name said twice is refused. Every entry is copied and checked again
+// here, whatever made it: no mark on an object stands for a check
+export function definePackages(list: readonly PackageRecord[], choices?: PackageChoices): Packages {
   if (!Array.isArray(list)) throw refused("BORGO_E8001", `definePackages takes the list of the app's packages, in the order they apply: definePackages([tailwind(), cms({ mount: "/admin" })])`);
   const seen = new Set<string>();
-  list.forEach((pkg, i) => {
-    if (typeof pkg === "function") throw refused("BORGO_E8001", `definePackages: entry ${i} is a function - call it: a package's export is a function of its options, cms({ ... })`);
-    if (!isPlain(pkg) || !(pkg as { [DEFINED]?: boolean })[DEFINED]) throw refused("BORGO_E8001", `definePackages: entry ${i} is not a package - a package is what definePackage returns, from the function the package exports`);
-    const name = (pkg as PackageRecord).name;
-    if (seen.has(name)) throw refused("BORGO_E8001", `definePackages: two packages are named "${name}" - a name is a namespace, and one package holds it; list it once`);
-    seen.add(name);
-  });
-  const mounts = list.filter((pkg) => pkg.pages).map((pkg) => ({ name: pkg.name, mount: pkg.pages!.mount }));
+  const copies: PackageRecord[] = [];
+  for (let i = 0; i < Math.min(list.length, 1000); i++) {
+    const entry = Reflect.getOwnPropertyDescriptor(list, String(i))?.value as unknown;
+    if (typeof entry === "function") throw refused("BORGO_E8001", `definePackages: entry ${i} is a function - call it: a package's export is a function of its options, cms({ ... })`);
+    if (!isPlain(entry)) throw refused("BORGO_E8001", `definePackages: entry ${i} is not a package - a package is what definePackage returns, from the function the package exports`);
+    const pkg = definePackage(entry as PackageRecord);
+    if (seen.has(pkg.name)) throw refused("BORGO_E8001", `definePackages: two packages are named "${pkg.name}" - a name is a namespace, and one package holds it; list it once`);
+    seen.add(pkg.name);
+    copies.push(pkg);
+  }
+  // a name is a prefix - of settings, of tables - and one prefix inside another is two owners of one name
+  for (const a of copies) {
+    for (const b of copies) {
+      if (a !== b && tablePrefix(b.name).startsWith(tablePrefix(a.name))) {
+        throw refused("BORGO_E8001", `definePackages: the names ${a.name} and ${b.name} overlap - ${tablePrefix(b.name)}* is inside ${tablePrefix(a.name)}*, so a table or a setting of ${b.name} would be ${a.name}'s too; one of the two needs another name`);
+      }
+    }
+  }
+  const mounts = copies.filter((pkg) => pkg.pages).map((pkg) => ({ name: pkg.name, mount: pkg.pages!.mount }));
   for (const a of mounts) {
     for (const b of mounts) {
       if (a !== b && (b.mount === a.mount || b.mount.startsWith(`${a.mount}/`))) {
@@ -535,12 +655,23 @@ export function definePackages(list: readonly PackageRecord[]): Packages {
       }
     }
   }
-  const out = [...list] as unknown as Packages;
-  Object.defineProperty(out, LIST, { value: true, enumerable: false });
-  return Object.freeze(out) as Packages;
+  const said = checkChoices(choices, copies.map((pkg) => pkg.name));
+  Object.defineProperty(copies, "choices", { value: said, enumerable: false });
+  return Object.freeze(copies) as unknown as Packages;
 }
 
-export const isPackages = (value: unknown): value is Packages => Array.isArray(value) && (value as { [LIST]?: boolean })[LIST] === true;
+// A value that should be the list, read as data and checked again: what the
+// build and the boot use. null when it is no list at all
+export function readPackagesValue(value: unknown): Packages | null {
+  // what definePackages returns has its choices: a bare list is a packages.ts
+  // that forgot to call it. A hint to the author, not a check - the checks follow
+  if (!Array.isArray(value) || !Object.hasOwn(value, "choices")) return null;
+  return definePackages(value as PackageRecord[], Reflect.getOwnPropertyDescriptor(value, "choices")?.value as PackageChoices | undefined);
+}
+
+// a csp as a file writes it: { "script-src": ["https://a.example"] }
+export const cspLiteral = (csp: Csp): string =>
+  `{ ${(Object.keys(csp) as CspDirective[]).sort().map((d) => `${JSON.stringify(d)}: [${csp[d]!.map((s) => JSON.stringify(s)).join(", ")}]`).join(", ")} }`;
 
 // every package's additions to the policy, in list order
 export const packagesCsp = (list: readonly PackageRecord[]): Csp => mergeCsp(list.map((pkg) => pkg.csp));

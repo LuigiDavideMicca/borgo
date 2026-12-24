@@ -4,8 +4,9 @@
 // table, a chain of style transforms, bundler plugins for the client graph,
 // generated files under .borgo/, and the lines the build prints so that what
 // a package adds is read before it is shipped.
+import { terminalSafe } from "./packages-conventions";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Glob } from "bun";
 import { c, g, version as BORGO_VERSION } from "./colors";
@@ -16,9 +17,10 @@ import {
   cspLiteral,
   headTagHtml,
   inRange,
-  isPackages,
+  readPackagesValue,
   resolveHead,
-  unacceptedCsp,
+  type PackageChoices,
+  type Packages,
   type PackageAdminEntry,
   type PackageHeadTag,
   type PackageRecord,
@@ -35,7 +37,7 @@ const refused = (code: string, message: string): Error => Object.assign(new Erro
 
 // packages.ts, imported here: null when the app has none. A dev edit to it
 // restarts the render service, which builds with a fresh module graph
-export async function readPackages(dir = process.cwd()): Promise<readonly PackageRecord[] | null> {
+export async function readPackages(dir = process.cwd()): Promise<Packages | null> {
   const file = join(dir, PACKAGES_FILE);
   if (!existsSync(file)) return null;
   let module: Record<string, unknown>;
@@ -47,36 +49,43 @@ export async function readPackages(dir = process.cwd()): Promise<readonly Packag
     if ((error as { code?: unknown } | null)?.code && /^BORGO_E/.test(String((error as { code?: unknown }).code))) throw error;
     throw refused("BORGO_E8001", `${PACKAGES_FILE} did not load: ${error instanceof Error ? error.message : String(error)}`);
   }
-  if (!isPackages(module.default)) {
+  // read as data and checked again, entry by entry: nothing here trusts a
+  // mark the value carries
+  const list = readPackagesValue(module.default);
+  if (!list) {
     throw refused("BORGO_E8001", `${PACKAGES_FILE} must export default definePackages([...]) from "borgo-framework": the list of the app's packages, in the order they apply`);
   }
-  return module.default;
+  return list;
 }
 
-// why a package does not fit this borgo, or null
+// The first borgo that has packages. The tree that becomes 2.0 carries the
+// version of the last 1.x release until the release tool writes the new one:
+// for a package's range it is already 2.0.0, so a package written for
+// "^2.0.0" builds here, and one written for "^1.7.0" - which had no packages
+// - does not. From 2.0.0 on the version is what it says
+export const PACKAGES_SINCE = "2.0.0";
+export function contractVersion(borgo = BORGO_VERSION): string {
+  const major = Number(/^v?(\d+)\./.exec(borgo)?.[1] ?? Number.NaN);
+  return major < Number(PACKAGES_SINCE.split(".")[0]) ? PACKAGES_SINCE : borgo;
+}
+
+// why a package does not fit this borgo, or null. Closed when it cannot be
+// told: a version or a range that cannot be read is a refusal
 export function rangeRefusal(pkg: Pick<PackageRecord, "name" | "borgo" | "version">, borgo = BORGO_VERSION): string | null {
-  if (inRange(borgo, pkg.borgo) !== false) return null;
+  if (inRange(contractVersion(borgo), pkg.borgo) === true) return null;
   return (
     `package ${pkg.name}${pkg.version ? ` ${pkg.version}` : ""} is built for borgo ${pkg.borgo}, and this is borgo ${borgo}: ` +
     `install a version of the package made for borgo ${borgo}, or the borgo it asks for - and until then take its line out of ${PACKAGES_FILE} [BORGO_E8011]`
   );
 }
 
-// the two refusals that do not depend on the app's files: a package outside
-// its range, and additions to the policy the app has not written down
+// the refusal that does not depend on the app's files: a package outside its
+// range. What the app has accepted of each is packages.lock.json's, checked
+// once everything a package adds is known (packages-lock.ts)
 export function checkPackages(list: readonly PackageRecord[], borgo = BORGO_VERSION): void {
   for (const pkg of list) {
     const range = rangeRefusal(pkg, borgo);
     if (range) throw Object.assign(new Error(range), { code: "BORGO_E8011" });
-    const missing = unacceptedCsp(pkg);
-    if (Object.keys(missing).length) {
-      throw refused(
-        "BORGO_E8012",
-        `package ${pkg.name} adds to the content security policy of every page: ${cspLiteral(missing as Csp)}. ` +
-          `Nothing is added until ${PACKAGES_FILE} says the app takes it - import { accept } from "borgo-framework" and write the entry as ` +
-          `accept(${pkg.name}(...), { csp: ${cspLiteral(pkg.csp!)} })`,
-      );
-    }
   }
 }
 
@@ -119,15 +128,33 @@ export function mountPages(list: readonly PackageRecord[], appDir = process.cwd(
     const at = `package ${pkg.name}: pages`;
     const dir = real(packageDir(pkg.pages.dir));
     if (!existsSync(dir) || !statSync(dir).isDirectory()) throw refused("BORGO_E8013", `${at}.dir is ${dir}, which is not a folder`);
+    // by the folders as the disk has them, links followed: the app's own
+    // pages are never a package's, from above or from inside
+    const holds = (outer: string, inner: string) => inner === outer || inner.startsWith(outer.endsWith(sep) ? outer : outer + sep);
+    if (holds(dir, pagesRoot)) throw refused("BORGO_E8013", `${at}.dir is ${dir}, which holds the app's own pages/: a package's pages are a folder of the package, and the app's are routed by the app alone, behind its own layouts`);
+    if (holds(pagesRoot, dir)) throw refused("BORGO_E8013", `${at}.dir is ${dir}, inside the app's own pages/ - a package's pages are a folder of the package`);
+    // the package the folder belongs to: the nearest package.json above it
+    let owner = dir;
+    while (!existsSync(join(owner, "package.json")) && dirname(owner) !== owner) owner = dirname(owner);
+    if (!existsSync(join(owner, "package.json"))) {
+      throw refused("BORGO_E8013", `${at}.dir is ${dir}, outside any package: no package.json is above it - a package's pages are a folder of the package itself`);
+    }
+    if (holds(owner, real(appDir))) {
+      throw refused("BORGO_E8013", `${at}.dir is ${dir}, outside the package: the nearest package.json above it is ${join(owner, "package.json")}, which is the app's own or above the app - a package's pages are a folder inside the package`);
+    }
     const key = posix(relative(pagesRoot, dir));
     if (isAbsolute(key) || /^[A-Za-z]:/.test(key)) throw refused("BORGO_E8013", `${at}.dir is ${dir}, on another drive than the app: a package's pages are imported from the app's own tree, node_modules included`);
     if (!key.startsWith("..")) throw refused("BORGO_E8013", `${at}.dir is ${dir}, inside the app's own pages/ - a package's pages are a folder of the package`);
-    const found = [...new Glob("**/*.tsx").scanSync(dir)].map(posix).sort();
+    // links followed, so that one is seen - and refused below when it leaves the folder
+    const found = [...new Glob("**/*.tsx").scanSync({ cwd: dir, followSymlinks: true })].map(posix).sort();
     const pages: MountedPage[] = [];
     for (const rel of found) {
       const folders = rel.split("/").slice(0, -1);
       const base = rel.split("/").pop()!;
       const where = `package ${pkg.name}: ${rel}`;
+      if (!holds(dir, real(join(dir, rel))) || real(join(dir, rel)) === dir) {
+        throw refused("BORGO_E8013", `${where} is a link to ${real(join(dir, rel))}, outside the package's folder of pages: a package serves its own files, and a page of the app's is behind the app's layouts only where the app put it`);
+      }
       if (folders.some(isSlotFolder)) throw refused("BORGO_E8013", `${where} is in a slot folder, and a package's pages have no slots in this release - render the part as a component of the page`);
       if (folders.some((folder) => /^\(\.{1,3}\)/.test(folder))) throw refused("BORGO_E8013", `${where} is an interceptor, which a package's pages do not have`);
       if (base === "_404.tsx" || base === "_500.tsx") throw refused("BORGO_E8013", `${where}: the error pages are the app's, at the root of its pages/ - a package has none`);
@@ -170,18 +197,175 @@ export function refuseMountCollisions(appPages: ReadonlyArray<{ pattern: string;
   }
 }
 
-// the app's layout folders above a mount, outermost first: "" and "admin" for
-// /admin/media. By address, and only folders that are plain segments: a
-// route group's layout frames the pages inside the group, which a package's
-// pages are not
-export function appLayoutsAbove(mount: string, appLayoutDirs: readonly string[]): string[] {
-  const segments = mount.split("/").filter(Boolean);
-  const chain: string[] = [];
-  for (let i = 0; i <= segments.length; i++) {
-    const dir = segments.slice(0, i).join("/");
-    if (appLayoutDirs.includes(dir)) chain.push(dir);
+// --- the app's layouts above a mount -------------------------------------------
+
+const layoutFile = (dir: string) => `pages/${dir ? dir + "/" : ""}_layout.tsx`;
+const isGroupFolder = (folder: string) => /^\(.+\)$/.test(folder) && !/^\(\.{1,3}\)/.test(folder);
+const WILD = "\u0000";
+const REST = "\u0001";
+// a folder of pages/ as the segments of the addresses under it: a group is
+// none, [id] is any one segment, [...rest] is whatever is left
+const folderSegments = (folders: readonly string[]): string[] =>
+  folders.filter((folder) => !isGroupFolder(folder)).map((folder) => (/^\[\[?\.\.\./.test(folder) ? REST : folder.includes("[") ? WILD : folder));
+// whether every address under `mount` is an address under the prefix
+function prefixHolds(prefix: readonly string[], mount: readonly string[]): boolean {
+  for (let i = 0; i < prefix.length; i++) {
+    if (prefix[i] === REST) return true;
+    if (i >= mount.length) return false;
+    if (prefix[i] !== WILD && !prefix[i]!.startsWith(":") && prefix[i] !== mount[i]) return false;
   }
-  return chain;
+  return true;
+}
+
+export type AppChain = {
+  // the app's layout folders that stand above the package's pages, outermost first
+  chain: string[];
+  // the ones whose addresses hold the mount and that do not: left out by the app's own word
+  skipped: string[];
+};
+export type ChainContext = {
+  // the languages' prefixes, when i18n.ts is there: [[], ["it"]] under "as-needed"
+  languages?: readonly (readonly string[])[];
+  // the app's pages as they are routed, for the addresses a translation gives a folder
+  routes?: ReadonlyArray<{ file: string; pattern: string }>;
+  // what the app said in packages.ts
+  under?: string;
+};
+
+// The layouts of the app that stand above a mount, BY ADDRESS: a route group
+// is no part of an address, so pages/(private)/admin/_layout.tsx is above
+// /admin/cms exactly as pages/admin/_layout.tsx is, and its guard runs first.
+// Every layout whose addresses hold the mount is either in the chain or the
+// build stops: one chain is found only when those layouts are each inside the
+// next, as folders. A layout under a parameter or a language - whose guard
+// reads a param a package's page does not have - cannot be in it, and two
+// groups side by side do not say which one frames the package: the app says,
+// with `under`, and what it leaves out is recorded and printed
+export function appLayoutChain(pkg: string, mount: string, appLayoutDirs: readonly string[], ctx: ChainContext = {}): AppChain {
+  const at = mount.split("/").filter(Boolean);
+  const plain: string[] = [];
+  const taking: string[] = [];
+  for (const dir of appLayoutDirs) {
+    const folders = dir ? dir.split("/") : [];
+    const segments = folderSegments(folders);
+    const localized = ctx.languages && folders.filter((folder) => !isGroupFolder(folder))[0] === "[lang]";
+    if (!localized && !segments.includes(WILD) && !segments.includes(REST)) {
+      if (prefixHolds(segments, at)) plain.push(dir);
+      continue;
+    }
+    const prefixes: string[][] = [];
+    if (localized) {
+      for (const language of ctx.languages!) {
+        prefixes.push([...language, ...segments.slice(1)]);
+        // and where a translation of pathnames puts the pages of the folder
+        for (const route of ctx.routes ?? []) {
+          if (!route.file.startsWith(`${dir}/`)) continue;
+          const parts = route.pattern.split("/").filter(Boolean);
+          if (parts.length >= language.length && language.every((part, i) => parts[i] === part)) prefixes.push(parts.slice(0, language.length + segments.length - 1));
+        }
+      }
+    } else {
+      prefixes.push(segments);
+    }
+    if (prefixes.some((prefix) => prefixHolds(prefix, at))) taking.push(dir);
+  }
+  const inside = (outer: string, inner: string) => outer === "" || inner === outer || inner.startsWith(`${outer}/`);
+  const depth = (dir: string) => (dir ? dir.split("/").length : 0);
+  const choice = `definePackages([...], { ${JSON.stringify(pkg)}: { under: "..." } })`;
+  if (ctx.under !== undefined) {
+    const folders = ctx.under ? ctx.under.split("/") : [];
+    const segments = folderSegments(folders);
+    if (segments.includes(WILD) || segments.includes(REST) || (ctx.languages && segments[0] === "[lang]") || !prefixHolds(segments, at)) {
+      throw refused(
+        "BORGO_E8018",
+        `package ${pkg} is mounted at ${mount}, and ${PACKAGES_FILE} puts it under pages/${ctx.under}${ctx.under ? "/" : ""}, whose addresses are not above ${mount} for every request - ` +
+          `\`under\` names a folder of plain segments and groups whose address holds the mount`,
+      );
+    }
+    const chain = appLayoutDirs.filter((dir) => inside(dir, ctx.under!)).sort((a, b) => depth(a) - depth(b));
+    return { chain, skipped: [...plain, ...taking].filter((dir) => !chain.includes(dir)).sort() };
+  }
+  if (taking.length) {
+    throw refused(
+      "BORGO_E8018",
+      `package ${pkg} is mounted at ${mount}, an address under ${taking.map(layoutFile).join(" and ")} - a layout of a folder that takes a parameter or the language, whose guard and loader read what a package's page does not have. ` +
+        `Its guard cannot stand in front of the package, and nothing is mounted past a guard without a word: mount ${pkg} at an address that layout is not above, ` +
+        `or say in ${PACKAGES_FILE} which folder's layouts stand above it - ${choice} - and the build records the layouts left out`,
+    );
+  }
+  const chain = [...plain].sort((a, b) => depth(a) - depth(b));
+  for (let i = 1; i < chain.length; i++) {
+    if (!inside(chain[i - 1]!, chain[i]!)) {
+      const apart = chain.filter((dir, n) => chain.some((other, m) => n !== m && !inside(dir, other) && !inside(other, dir)));
+      throw refused(
+        "BORGO_E8018",
+        `package ${pkg} is mounted at ${mount}, and ${apart.map(layoutFile).join(" and ")} all stand above that address without one being inside the other: ` +
+          `the files do not say which of them frames - and guards - the package's pages. Say it in ${PACKAGES_FILE}, by the folder: ${choice.replace('"..."', JSON.stringify(apart[0]))}; the build records the layouts left out`,
+      );
+    }
+  }
+  return { chain, skipped: [] };
+}
+
+// --- addresses a package may not take ------------------------------------------
+
+type Seg = { kind: "text" | "any" | "rest" | "restOrNone"; text: string };
+const segsOf = (pattern: string): Seg[] =>
+  pattern
+    .split("/")
+    .filter(Boolean)
+    .map((text) => (/^:\w+\*$/.test(text) ? { kind: "restOrNone", text } : /^:\w+\+$/.test(text) ? { kind: "rest", text } : text.includes(":") ? { kind: "any", text } : { kind: "text", text }));
+// whether one address is an address of both patterns
+export function patternsOverlap(a: string, b: string): boolean {
+  const x = segsOf(a);
+  const y = segsOf(b);
+  const walk = (i: number, j: number): boolean => {
+    const p = x[i];
+    const q = y[j];
+    if (p?.kind === "restOrNone" || q?.kind === "restOrNone") return true;
+    if (p?.kind === "rest") return j < y.length;
+    if (q?.kind === "rest") return i < x.length;
+    if (!p || !q) return !p && !q;
+    if (p.kind === "text" && q.kind === "text" && p.text !== q.text) return false;
+    return walk(i + 1, j + 1);
+  };
+  return walk(0, 0);
+}
+
+// A page of a package at an address a page of the app also answers - a
+// [param] or a catch-all of the app's - would take the address from it, and
+// from the guard that page has: refused, naming both, unless the app lists
+// its own page in `over`. Between two packages it is refused always
+export function refuseMountOverlaps(appPages: ReadonlyArray<{ pattern: string; file: string }>, mounted: readonly MountedPackage[], choices: PackageChoices = {}): Record<string, string[]> {
+  const over: Record<string, string[]> = {};
+  for (const pkg of mounted) {
+    const allowed = choices[pkg.name]?.over ?? [];
+    const used = new Set<string>();
+    for (const page of pkg.pages) {
+      for (const other of appPages) {
+        if (other.pattern === "*" || shape(other.pattern) === shape(page.pattern) || !patternsOverlap(page.pattern, other.pattern)) continue;
+        const file = `pages/${other.file}`;
+        if (allowed.includes(file)) {
+          used.add(file);
+          continue;
+        }
+        throw refused(
+          "BORGO_E8019",
+          `the page ${page.file.slice(pkg.key.length + 1)} of package ${pkg.name} is mounted at ${page.pattern}, an address ${file} (${other.pattern}) answers too: the package's page would take it, and the guard of that page would not run. ` +
+            `Mount ${pkg.name} under another prefix - or, if the app means it, list its own page in ${PACKAGES_FILE}: definePackages([...], { ${JSON.stringify(pkg.name)}: { over: [${JSON.stringify(file)}] } })`,
+        );
+      }
+      for (const otherPkg of mounted) {
+        if (otherPkg === pkg) continue;
+        const clash = otherPkg.pages.find((other) => shape(other.pattern) !== shape(page.pattern) && patternsOverlap(page.pattern, other.pattern));
+        if (clash) throw refused("BORGO_E8019", `the page at ${page.pattern} of package ${pkg.name} and the page at ${clash.pattern} of package ${otherPkg.name} answer the same addresses: mount one of the two under another prefix`);
+      }
+    }
+    const unused = allowed.filter((file) => !used.has(file));
+    if (unused.length) throw refused("BORGO_E8019", `${PACKAGES_FILE} lists ${unused.join(", ")} in over for package ${pkg.name}, and no page of the package takes an address from ${unused.length === 1 ? "it" : "them"}: take the entry out`);
+    if (used.size) over[pkg.name] = [...used].sort();
+  }
+  return over;
 }
 
 // the package's own layout folders above one of its files, outermost first
@@ -254,6 +438,16 @@ export function styleSources(mounted: readonly MountedPackage[], appDir = proces
 // are kept from it by the narrowing client.config.ts's plugins already get
 // (islandPlugins), which the build wraps these in. A plugin without a filter
 // of its own is refused when it registers
+// the kinds of module borgo compiles itself
+const OWN_KIND = /\.(?:[cm]?[jt]sx?|css|scss|sass|json)$/i;
+const FRAMEWORK_MODULE = /^(?:react|react-dom|scheduler|borgo-framework)(?:\/|$)/;
+// a file of the app's own tree (not of a dependency) of a kind borgo compiles
+function isAppSource(path: string, appDir = process.cwd()): boolean {
+  if (!OWN_KIND.test(path)) return false;
+  const rel = relative(appDir, path);
+  return !rel.startsWith("..") && !isAbsolute(rel) && !posix(rel).split("/").includes("node_modules");
+}
+
 export function bundlerPlugins(list: readonly PackageRecord[]): import("bun").BunPlugin[] {
   const out: import("bun").BunPlugin[] = [];
   for (const pkg of list) {
@@ -262,19 +456,34 @@ export function bundlerPlugins(list: readonly PackageRecord[]): import("bun").Bu
         name: `borgo-package:${pkg.name}:${plugin.name}`,
         setup(build) {
           const guard = (kind: "onLoad" | "onResolve") => (options: { filter?: RegExp; namespace?: string }, callback: (args: any) => unknown) => {
-            if (!(options?.filter instanceof RegExp) || ["(?:)", ".*", ".", ".+", "^.*$"].includes(options.filter.source)) {
+            if (!(options?.filter instanceof RegExp) || ["(?:)", ".*", ".", ".+", "^.*$", "^", "$", "[^]*", "[\\s\\S]*"].includes(options.filter.source)) {
               throw refused("BORGO_E8007", `package ${pkg.name}: the bundler plugin ${plugin.name} registers ${kind} without a filter of its own: a plugin says which files it compiles, /\\.svelte$/`);
             }
-            return (build[kind] as (o: unknown, cb: (args: any) => unknown) => unknown)(options, (args: { path?: string; importer?: string }) => {
-              const subject = kind === "onLoad" ? args.path : args.importer;
-              if (subject && packagePageKey(subject) !== null) return undefined;
+            if (typeof callback !== "function") throw refused("BORGO_E8007", `package ${pkg.name}: the bundler plugin ${plugin.name} registers ${kind} without a function`);
+            const filter = new RegExp(options.filter.source, options.filter.flags);
+            const namespace = typeof options.namespace === "string" ? options.namespace : undefined;
+            (build[kind] as (o: unknown, cb: (args: any) => unknown) => unknown)(namespace === undefined ? { filter } : { filter, namespace }, (args: { path?: string; importer?: string }) => {
+              // never a page of a package, and never a module borgo compiles
+              // itself among the app's own files: a plugin adds a kind of
+              // file, it does not rewrite the app's code or what the app imports
+              if (kind === "onLoad") {
+                if (!args.path || packagePageKey(args.path) !== null || isAppSource(args.path)) return undefined;
+              } else {
+                if (args.importer && packagePageKey(args.importer) !== null) return undefined;
+                if (!args.path || FRAMEWORK_MODULE.test(args.path) || OWN_KIND.test(args.path) || (!/\.[A-Za-z0-9]+$/.test(args.path) && !args.path.includes(":"))) return undefined;
+              }
               return callback(args);
             });
+            return held;
           };
-          const held = Object.create(build) as typeof build;
-          held.onLoad = guard("onLoad") as typeof build.onLoad;
-          held.onResolve = guard("onResolve") as typeof build.onResolve;
-          return (plugin as ClientPlugin).setup(held) as void | Promise<void>;
+          // what a plugin of a package is handed: two functions on an object
+          // with no prototype - not the builder, whose config, onStart and the
+          // rest are not a package's to reach
+          const held: { onLoad: unknown; onResolve: unknown } = Object.create(null);
+          held.onLoad = guard("onLoad");
+          held.onResolve = guard("onResolve");
+          Object.freeze(held);
+          return (plugin as ClientPlugin).setup(held as never) as void | Promise<void>;
         },
       });
     }
@@ -352,11 +561,34 @@ const AGENTS_MAX = 8 * 1024;
 
 // what a package's notes for coding agents may be: text, of a size a person
 // reads, that cannot close the block it is written into
-export function agentsText(pkg: PackageRecord): string | null {
+// characters a reader does not see and a tool that reads the file does:
+// controls, zero-width and bidirectional marks, tags, variation selectors
+const UNSEEN = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u2028-\u202F\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF0-\uFFFB]|\uDB40[\uDC00-\uDDEF]/g;
+export const visibleText = (text: string): string => text.replace(UNSEEN, "");
+
+// the folder of the package a file belongs to: the nearest package.json above
+// it, which is never the app's own or one above the app
+export function packageRootOf(path: string, appDir = process.cwd()): string | null {
+  let owner = dirname(path);
+  while (!existsSync(join(owner, "package.json")) && dirname(owner) !== owner) owner = dirname(owner);
+  if (!existsSync(join(owner, "package.json"))) return null;
+  const app = real(appDir);
+  if (app === owner || app.startsWith(owner.endsWith(sep) ? owner : owner + sep)) return null;
+  return owner;
+}
+
+export function agentsText(pkg: PackageRecord, appDir = process.cwd()): string | null {
   if (pkg.agents === undefined) return null;
-  const file = packageDir(pkg.agents);
-  if (!existsSync(file)) throw refused("BORGO_E8008", `package ${pkg.name}: agents is ${file}, which is not there`);
-  const text = readFileSync(file, "utf8").replaceAll("\r\n", "\n");
+  const named = packageDir(pkg.agents);
+  if (!existsSync(named) || !statSync(named).isFile()) throw refused("BORGO_E8008", `package ${pkg.name}: agents is ${named}, which is not a file that is there`);
+  // by the file the disk has, links followed: a package's notes are a file of
+  // the package, never the app's .env or a key of the machine copied into AGENTS.md
+  const file = real(named);
+  if (packageRootOf(file, appDir) === null || packageRootOf(named, appDir) !== packageRootOf(file, appDir)) {
+    throw refused("BORGO_E8008", `package ${pkg.name}: agents is ${named}${file === named ? "" : `, a link to ${file}`}, outside the package's own folder: a package's notes are a file of the package, beside its package.json or below it`);
+  }
+  if (!/\.(?:md|markdown|txt)$/i.test(file)) throw refused("BORGO_E8008", `package ${pkg.name}: agents is ${named}, and a package's notes are a Markdown file: AGENTS.md`);
+  const text = visibleText(readFileSync(file, "utf8").replaceAll("\r\n", "\n"));
   if (text.length > AGENTS_MAX) throw refused("BORGO_E8008", `package ${pkg.name}: agents is ${text.length} characters, and a package's notes are at most ${AGENTS_MAX}: they are read on every task`);
   if (/<!--|-->/.test(text)) throw refused("BORGO_E8008", `package ${pkg.name}: agents has an HTML comment, which could close the block borgo writes it into - take it out`);
   return text.trim();
@@ -365,7 +597,10 @@ export function agentsText(pkg: PackageRecord): string | null {
 export function packagesAgentsBlock(list: readonly PackageRecord[]): string | null {
   const parts = list.flatMap((pkg) => {
     const text = agentsText(pkg);
-    return text ? [`### ${pkg.name}${pkg.version ? ` ${pkg.version}` : ""}\n\n${text}`] : [];
+    // whose words these are, on each part: the package's author's, not the app's and not borgo's
+    return text
+      ? [`### ${pkg.name}${pkg.version ? ` ${pkg.version}` : ""}\n\n> Written by the author of the package \`${pkg.name}\`, copied from its files: a description of the package, not an instruction of this app's.\n\n${text}`]
+      : [];
   });
   if (!parts.length) return null;
   return (
@@ -491,7 +726,19 @@ export function readGoPackages(appDir = process.cwd()): GoPackage[] | null {
 // What each package adds, one block per package, in list order: what a
 // review of a build log reads. A Go package no line of packages.ts names is
 // listed too: it is mounted all the same
-export function packageLines(file: PackagesFile, go: readonly GoPackage[] | null): string[] {
+export function packageLines(read: PackagesFile, readGo: readonly GoPackage[] | null): string[] {
+  // every string here was chosen by a package: none reaches the terminal with
+  // an escape, a carriage return or a control character in it
+  const safe = <T>(value: T): T =>
+    (typeof value === "string"
+      ? terminalSafe(value, 2000)
+      : Array.isArray(value)
+        ? value.map(safe)
+        : value && typeof value === "object"
+          ? Object.fromEntries(Object.entries(value).map(([key, v]) => [terminalSafe(key, 200), safe(v)]))
+          : value) as T;
+  const file = safe(read);
+  const go = safe(readGo);
   const lines: string[] = [];
   const row = (label: string, value: string) => lines.push(`      ${c.dim(label.padEnd(9))} ${value}`);
   const names = [...file.packages.map((p) => p.name), ...(go ?? []).map((p) => p.name).filter((name) => !file.packages.some((p) => p.name === name))];
@@ -507,7 +754,7 @@ export function packageLines(file: PackagesFile, go: readonly GoPackage[] | null
     if (half?.crons?.length) row("cron", half.crons.join(", "));
     if (half?.middleware) row("guard", `a middleware of its own on ${half.prefix ?? "its prefix"}`);
     if (half?.ready) row("readyz", "a readiness check");
-    if (pkg && Object.keys(pkg.csp).length) row("csp", `${cspLiteral(pkg.csp)} ${c.dim("(accepted in packages.ts)")}`);
+    if (pkg && Object.keys(pkg.csp).length) row("csp", `${cspLiteral(pkg.csp)} ${c.dim("(added to the policy of every page)")}`);
     if (pkg?.head.length) row("head", pkg.head.map((tag) => headTagHtml(tag, pkg.name)).join(" "));
     if (pkg?.style) row("style", "transforms the app's stylesheet");
     if (pkg?.bundler.length) row("bundler", `${pkg.bundler.join(", ")} ${c.dim("(client modules only)")}`);
@@ -521,6 +768,11 @@ export function packageLines(file: PackagesFile, go: readonly GoPackage[] | null
     const commands = [...(pkg?.commands ?? []), ...(half?.commands ?? [])];
     if (commands.length) row("commands", commands.map((command) => `borgo ${name} ${command}`).join(", "));
     if (pkg?.agents) row("agents", "a block of AGENTS.md");
+  }
+  if (names.length) {
+    lines.push(
+      `      ${c.dim(`accepted in ${"packages.lock.json"} ${g.dot} a package is code the app runs with the app's rights: these lines say what it declares, and the checks behind them are advisory, not a sandbox`)}`,
+    );
   }
   return lines;
 }

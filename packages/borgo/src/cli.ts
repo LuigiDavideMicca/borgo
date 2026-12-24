@@ -509,6 +509,45 @@ switch (command) {
     process.exit(docsCommand(process.argv.slice(3)));
   }
 
+  // `borgo packages accept` writes packages.lock.json - what the app takes of
+  // each package it lists: addresses, layouts, policy, head tags, settings,
+  // commands, and the routes, tables and jobs of the Go half. `borgo packages`
+  // alone says what differs from the file, and changes nothing
+  case "packages": {
+    const sub = process.argv[3];
+    if (sub !== undefined && sub !== "accept") {
+      console.error(`\n  ${c.red(g.err)} usage: borgo packages [accept]\n`);
+      process.exit(1);
+    }
+    const { PACKAGES_LOCK, acceptPackages, lockMode, pendingDifferences } = await import("./packages-lock");
+    if (hasGo() && !(await runBorgogen())) process.exit(1);
+    try {
+      if (sub === "accept") {
+        const { readFileSync: read } = await import("node:fs");
+        const before = existsSync(PACKAGES_LOCK) ? read(PACKAGES_LOCK, "utf8") : null;
+        const lock = await acceptPackages();
+        const names = Object.keys(lock?.packages ?? {});
+        const after = existsSync(PACKAGES_LOCK) ? read(PACKAGES_LOCK, "utf8") : null;
+        console.log(
+          `\n  ${c.sage(g.ok)} ${PACKAGES_LOCK} ${before === after ? "already says" : "now says"} what the app takes of ${names.length ? names.join(", ") : "no package"}` +
+            `${before === after ? "" : ` ${g.dot} read its diff and commit it with the change that caused it`}\n`,
+        );
+        process.exit(0);
+      }
+      void lockMode;
+      const differences = await pendingDifferences();
+      if (!differences.length) {
+        console.log(`\n  ${c.sage(g.ok)} ${PACKAGES_LOCK} is what the packages of this app add\n`);
+        process.exit(0);
+      }
+      console.log(`\n  ${c.red(g.err)} what the packages add is not what ${PACKAGES_LOCK} accepted:\n${differences.map((line) => `      ${line}`).join("\n")}\n\n  \`borgo packages accept\` writes the file\n`);
+      process.exit(1);
+    } catch (error) {
+      console.error(`\n  ${c.red(g.err)} ${error instanceof Error ? error.message : String(error)}\n`);
+      process.exit(1);
+    }
+  }
+
   case "check": {
     const { check } = await import("./check");
     process.exit(await check(process.argv.slice(3)));
@@ -521,7 +560,7 @@ switch (command) {
       const code = await packageCommand(command, process.argv.slice(3));
       if (code !== null) process.exit(code);
     }
-    console.log(`\n  ${banner()}\n\n  usage: borgo <dev|build|start|mirror|export|deploy|pwa|doctor|i18n|font|indexnow|migrate|check|routes|openapi|docs|upgrade|mcp>\n`);
+    console.log(`\n  ${banner()}\n\n  usage: borgo <dev|build|start|mirror|export|deploy|pwa|doctor|i18n|font|indexnow|migrate|check|routes|packages|openapi|docs|upgrade|mcp>\n`);
     // the banner answers --help and --version, which must not exit 1
     process.exit(!command || /^(-h|--help|-v|--version)$/.test(command) ? 0 : 1);
   }

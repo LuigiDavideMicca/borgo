@@ -15,6 +15,7 @@ import { dirname, join } from "node:path";
 import { banner, c, g, version as BORGO_VERSION } from "./colors";
 import { patternToKey } from "./localized";
 import { inRange } from "./packages";
+import { contractVersion } from "./packages-build";
 import { filePathToPattern, isSlotFolder, routeGroups, SLOT_FOLDER } from "./router";
 
 // info: bad news worth printing that is not a broken environment; never counts
@@ -974,7 +975,8 @@ export async function checkPackages(d: DoctorEnv): Promise<Check | null> {
   }
   if (!list.length) return null;
   const borgo = d.borgoVersion ?? BORGO_VERSION;
-  const outside = list.filter((pkg) => inRange(borgo, pkg.borgo) === false);
+  // closed: a range or a version that cannot be read is outside
+  const outside = list.filter((pkg) => inRange(contractVersion(borgo), pkg.borgo) !== true);
   const said = list.map((pkg) => `${pkg.name}${pkg.version ? ` ${pkg.version}` : ""} (borgo ${pkg.borgo})`).join(", ");
   if (outside.length) {
     return {

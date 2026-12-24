@@ -1,16 +1,13 @@
 // The TypeScript half of borgo's example package: a record, and nothing that
 // runs because the package is installed. An app lists it in packages.ts -
 //
-//   import { accept, definePackages } from "borgo-framework";
+//   import { definePackages } from "borgo-framework";
 //   import analytics from "borgo-example-analytics";
 //
-//   export default definePackages([
-//     accept(analytics({ mount: "/analytics", script: "https://stats.example.com/s.js" }), {
-//       csp: { "script-src": ["https://stats.example.com"], "connect-src": ["https://stats.example.com"] },
-//     }),
-//   ]);
+//   export default definePackages([analytics({ mount: "/analytics", script: "https://stats.example.com/s.js" })]);
 //
-// - and mounts its Go half in main.go:
+// - takes what it adds with `borgo packages accept`, which writes it into
+// packages.lock.json, and mounts its Go half in main.go:
 //
 //   analytics.Mount(borgo.Under("/api/analytics"), analytics.Options{DB: db, Queue: queue})
 import { definePackage, type PackageRecord } from "borgo-framework";
@@ -19,7 +16,7 @@ export type AnalyticsOptions = {
   // where the page of the collected views is mounted; "/analytics" when absent
   mount?: string;
   // a hosted script to load on every page, by its https address. Its origin is
-  // added to the policy, which the app accepts in packages.ts
+  // added to the policy, which the app accepts in packages.lock.json
   script?: string;
   // "own": the package's page outside the app's layout, behind the app's guards all the same
   layout?: "own" | "app";
@@ -31,8 +28,8 @@ export default function analytics(options: AnalyticsOptions = {}): PackageRecord
   return definePackage({
     name: "analytics",
     version: "0.1.0",
-    // 1.7.0 is what borgo's own tree says until the commit that releases 2.0
-    borgo: "^2.0.0 || ~1.7.0",
+    // packages begin with borgo 2.0; the tree that becomes 2.0 counts as 2.0.0
+    borgo: "^2.0.0",
     pages: { dir: new URL("./pages", import.meta.url), mount, layout: options.layout ?? "app" },
     settings: {
       // the name the views are reported under

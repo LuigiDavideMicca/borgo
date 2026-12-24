@@ -1,4 +1,5 @@
 import { Glob } from "bun";
+import { PACKAGES_LOCK, checkLock, packageSurface, recordSurface, surfaceText, type PackageSurface } from "./packages-lock";
 import {
   existsSync,
   mkdirSync,
@@ -27,7 +28,7 @@ import { stampWorkerFile, writeBuiltPublic } from "./pwa";
 import { MANIFEST_PATH, planPwa, readPwa } from "./pwa-build";
 import { isReused, parentGone, processStart, readParent, selfStart, type StartToken } from "./parent-watch";
 import { matcherRefusal } from "./page-middleware";
-import { asNeededRedirects, defineI18n, type I18n } from "./i18n";
+import { asNeededRedirects, defineI18n, languagePrefix, type I18n } from "./i18n";
 import { checkTrailingSlash, compileHosts, compileRedirects, hostMatches, type CompiledHosts, type Redirect, type TrailingSlash } from "./redirects";
 import { compileSites, defineSites, type Sites, type SitesConfig } from "./sites";
 import { checkCsp } from "./csp";
@@ -48,7 +49,9 @@ import { exitOnSignals, type AssetNames } from "./util";
 import {
   PACKAGES_FILE,
   PACKAGES_SUMMARY,
-  appLayoutsAbove,
+  appLayoutChain,
+  refuseMountOverlaps,
+  type AppChain,
   bundlerPlugins,
   checkPackages,
   mountPages,
@@ -1267,6 +1270,9 @@ export function layoutFilesOf(pageFiles: readonly string[], layoutsFor: (file: s
   return chains;
 }
 
+// the record of each package as the last manifest checked it, by name
+let buildSurfaces: { dev: boolean; record: Record<string, string> } | null = null;
+
 export async function generateManifest(dev = false, imagesConfig?: Promise<ImagesConfig | null>) {
   if (!existsSync("pages")) {
     throw new Error("no pages/ directory here - run borgo from the app root (the folder holding pages/)");
@@ -1311,20 +1317,11 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     .map((f) => f.slice(0, -"_layout.tsx".length).replace(/\/$/, ""));
   // the app's first, so that a layout's number does not move when a package is listed
   const layoutDirs = [...appLayoutDirs, ...packageFiles.filter((f) => f.endsWith("/_layout.tsx")).map((f) => f.slice(0, -"/_layout.tsx".length))];
-  // a package's page: the app's layouts above its mount, by address, then its own
-  const aboveMount = (m: MountedPackage) => appLayoutsAbove(m.mount, appLayoutDirs);
-  for (const m of mounted) {
-    if (m.layout !== "app") continue;
-    for (const dir of aboveMount(m)) {
-      const slot = files.find((f) => (dir ? f.startsWith(`${dir}/`) : true) && isSlotFolder((dir ? f.slice(dir.length + 1) : f).split("/")[0]!));
-      if (slot) {
-        throw new Error(
-          `package ${m.name} is mounted at ${m.mount} inside the app's layout pages/${dir ? dir + "/" : ""}_layout.tsx, which has slots (pages/${slot}): a package's pages have no page for a slot - ` +
-            `mount it with pages.layout "own", where the app's guards above ${m.mount} still run [BORGO_E8013]`,
-        );
-      }
-    }
-  }
+  // a package's page: the app's layouts above its mount, by address, then its
+  // own. Known once the app's pages are routed (below): a translation of
+  // i18n.ts moves the addresses a folder of pages/[lang]/ is above
+  const chains = new Map<string, AppChain>();
+  const aboveMount = (m: MountedPackage) => chains.get(m.name)?.chain ?? [];
 
   const layoutsFor = (file: string) => {
     const pkg = mountedOf(file);
@@ -1362,6 +1359,62 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
   if (packagePages.length) {
     refuseUnroutable(packagePages);
     refuseMountCollisions(appPages, mounted);
+  }
+  // an address of the app's a package's page would answer first, and the
+  // layouts of the app that stand above each mount - or the build stops
+  const takenOver = refuseMountOverlaps(appPages, mounted, packages?.choices);
+  for (const m of mounted) {
+    chains.set(
+      m.name,
+      appLayoutChain(m.name, m.mount, appLayoutDirs, {
+        languages: i18n ? [...new Set(i18n.languages.map((lang) => languagePrefix(i18n, lang)))].map((prefix) => prefix.split("/").filter(Boolean)) : undefined,
+        routes: appPages,
+        under: packages?.choices[m.name]?.under,
+      }),
+    );
+  }
+  for (const m of mounted) {
+    if (m.layout !== "app") continue;
+    for (const dir of aboveMount(m)) {
+      const slot = files.find((f) => (dir ? f.startsWith(`${dir}/`) : true) && isSlotFolder((dir ? f.slice(dir.length + 1) : f).split("/")[0]!));
+      if (slot) {
+        throw new Error(
+          `package ${m.name} is mounted at ${m.mount} inside the app's layout pages/${dir ? dir + "/" : ""}_layout.tsx, which has slots (pages/${slot}): a package's pages have no page for a slot - ` +
+            `mount it with pages.layout "own", where the app's guards above ${m.mount} still run [BORGO_E8013]`,
+        );
+      }
+    }
+  }
+  // what each package adds, against what the app accepted of it: packages.lock.json
+  if (packages) {
+    const goHalf = readGoPackages() ?? [];
+    const surfaces: Record<string, PackageSurface> = {};
+    for (const pkg of packages) {
+      const m = mounted.find((one) => one.name === pkg.name);
+      const { name: _name, module: _module, ...go } = (goHalf.find((one) => one.name === pkg.name) ?? {}) as Record<string, unknown>;
+      surfaces[pkg.name] = packageSurface(pkg, {
+        pages: m?.pages.map((one) => one.pattern),
+        behind: m ? aboveMount(m).map((dir) => `pages/${dir ? dir + "/" : ""}_layout.tsx`) : undefined,
+        notBehind: m ? chains.get(m.name)!.skipped.map((dir) => `pages/${dir ? dir + "/" : ""}_layout.tsx`) : undefined,
+        over: takenOver[pkg.name],
+        go: Object.keys(go).length ? go : null,
+      });
+    }
+    // a package mounted in main.go that packages.ts does not list has a Go half alone
+    for (const one of goHalf) {
+      if (Object.hasOwn(surfaces, one.name)) continue;
+      const { name: _name, module: _module, ...go } = one as unknown as Record<string, unknown>;
+      surfaces[one.name] = { go };
+    }
+    checkLock(surfaces);
+    buildSurfaces = { dev, record: Object.fromEntries(packages.map((pkg) => [pkg.name, surfaceText(recordSurface(pkg, dev))])) };
+  } else if (existsSync(PACKAGES_LOCK) || (readGoPackages() ?? []).length) {
+    const surfaces: Record<string, PackageSurface> = {};
+    for (const one of readGoPackages() ?? []) {
+      const { name: _name, module: _module, ...go } = one as unknown as Record<string, unknown>;
+      surfaces[one.name] = { go };
+    }
+    checkLock(surfaces);
   }
   const pages: LocalizedRoute[] = packagePages.length ? [...appPages, ...packagePages].sort((a, b) => compareRoutes(a.pattern, b.pattern)) : appPages;
   const moduleOf = new Map<string, string>();
@@ -1534,6 +1587,8 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     ...(sites ? ["export const sites: unknown = sitesConfig;"] : []),
     // packages.ts: the list the render service reads its head tags, its policy and its settings from
     ...(packages ? ["export const packages: unknown = packagesConfig;"] : []),
+    // what the build checked of each record, for the boot to hold the record to
+    ...(packages ? [`export const packagesChecked: Record<string, string> = ${JSON.stringify(buildSurfaces?.record ?? {})};`] : []),
     // and which package each mounted page file is of, for `borgo routes`
     ...(mounted.length ? [`export const packageFiles: Record<string, { package: string; file: string }> = ${JSON.stringify(Object.fromEntries(mounted.flatMap((m) => m.files.map((f) => [f, { package: m.name, file: f.slice(m.key.length + 1) }]))))};`] : []),
     ...(theme ? [`export const theme: unknown = ${JSON.stringify(theme)};`] : []),

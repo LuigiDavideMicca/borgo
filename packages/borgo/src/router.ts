@@ -607,9 +607,20 @@ function dropped(running: Promise<unknown> | null) {
 // is rendered, and what its loader returns is dropped. In the browser, where
 // neither export exists, it is the frame that renders its children
 const passThrough = ({ children }: { children?: unknown }) => children ?? null;
-export function gateLayout(layout: LayoutModule, file: string): LayoutModule {
-  const gate = gateOf(layout, file);
-  return (gate ? { default: passThrough, guard: gate } : { default: passThrough }) as LayoutModule;
+export function gateLayout(layout: LayoutModule, _file?: string): LayoutModule {
+  // the guard as a guard and the loader as a loader, each where the router
+  // runs the app's own: every guard of the chain, outermost first, before
+  // any loader - an outer layout's loader never starts ahead of an inner guard
+  const gate: { default: typeof passThrough; guard?: unknown; loader?: (ctx: LoaderContext<RouteParamValues>) => Promise<Loaded> } = { default: passThrough };
+  if (layout.guard !== undefined && layout.guard !== null) gate.guard = layout.guard;
+  const loader = layout.loader as ((ctx: LoaderContext<RouteParamValues>) => unknown) | undefined;
+  if (loader) {
+    gate.loader = async (ctx) => {
+      const loaded = await loader(ctx);
+      return loaded instanceof Response ? loaded : {};
+    };
+  }
+  return gate as unknown as LayoutModule;
 }
 
 // The guards of a route, in the order they run: each layout's, outermost
