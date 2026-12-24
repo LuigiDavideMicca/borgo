@@ -61,8 +61,10 @@ React (`"` `'` `&` `<` `>` to `&quot;` `&#x27;` `&amp;` `&lt;` `&gt;`), by
 `Bun.escapeHTML` when Bun has it and by `escapeHtml` in `engine.js` otherwise.
 Two adjacent text nodes get React's `<!-- -->` between them. Text inside
 `<textarea>`, `<title>`, `<option>` is escaped the same way. Booleans, `null`,
-`undefined` write nothing; an object as a child is handed back to
-`react-dom/server` (which throws).
+`undefined` write nothing; an object as a child throws React's own error,
+in `react-dom/server`'s words (`Objects are not valid as a React child
+(found: object with keys {x}). …`) — a page error with either renderer, not a
+refusal: see "The second review" below.
 
 Held by: `escape-fuzz` (hostile strings as text in a dozen tags, compared with
 `react-dom/server` byte for byte, and one tree in ten parsed with a real HTML
@@ -147,7 +149,10 @@ behaviour cannot differ silently between paths. Neither changes a byte of a
 page that is rendered today.
 
 The table that remembers how each prop name is written is bounded, so that
-spreading unbounded visitor-chosen keys cannot grow the process.
+spreading unbounded visitor-chosen keys cannot grow the process: it stops at
+4,096 names and keeps only names of 64 characters or fewer — as do the table
+of `style` property names and the one of prop names of the layered mode. A
+longer name is worked out each time it is met, and written the same.
 
 Held by: `escape-fuzz` (15 % of prop names are hostile strings; `onclick`,
 `onMouseOver`, `ONLOAD`, `srcdoc`, `formaction` are in the pool of names, and
@@ -357,13 +362,21 @@ a wrong byte or a wrong value, and where the review found its three.
    retired: nothing of it runs when the promises it was waiting on settle.
    The route then goes straight to `react-dom/server` for a while and is
    tried again — 30 seconds after a first refusal, twice as long after each
-   that follows, an hour at most — because what was refused may have come
+   that follows it, an hour at most — because what was refused may have come
    from one request's data and must not pin a route until the next restart.
-   Every refusal is counted (`refusals` in `BORGO_SSR_STATS`) and logged once
-   per route and cause (`BORGO_E9002`). An error that is not `Unsupported`
-   propagates as the same error `react-dom/server` would have thrown for the
-   app's bug. An overflow of the stack is a refusal, not an error (see
-   "Depth" below).
+   The wait grows only with refusals **in a row** (`streak`): once the route
+   is tried again and the renderer renders a page of it to the end, the next
+   refusal waits 30 seconds as a first one. And the requests of one moment
+   are one refusal: a refusal that arrives while the route is already handed
+   back (a request that was on its way) changes nothing, so a burst is one
+   step of the wait and not the hour.
+   Every refusal that is counted is in `refusals` in `BORGO_SSR_STATS`, and
+   logged once per route and cause (`BORGO_E9002`). An error that is not
+   `Unsupported` propagates as the same error `react-dom/server` would have
+   thrown for the app's bug; an object as a child is one of these (React's
+   own error), since `react-dom/server` throws on it too and a refusal would
+   only add a route-wide state to an error page. An overflow of the stack is
+   a refusal, not an error (see "Depth" below).
 3. **The static-segment transform.** It turns host JSX into strings at load
    time, so its mistake would be a wrong byte on every request. Its rule is
    positional and conservative (see the head of the visitor in
@@ -373,7 +386,9 @@ a wrong byte or a wrong value, and where the review found its three.
    an argument, a prop, an object, a closure, returned by a helper — stays
    JSX. Static strings are produced by the renderer's own escaping functions
    at transform time; dynamic holes are escaped at render time by the same
-   code as an untransformed element. A file it cannot parse, or throws on, is
+   code as an untransformed element. An element that names an attribute
+   twice stays JSX: JSX keeps the last of the two, a browser the first of two
+   attributes in the HTML. A file it cannot parse, or throws on, is
    loaded as written. Off unless `BORGO_SSR_STATIC=1`.
 4. **The warm-up.** The renderer is loaded by the first request, behind it:
    that page and those arriving until the boot check has finished are
@@ -384,7 +399,9 @@ a wrong byte or a wrong value, and where the review found its three.
    boundary is left to the browser exactly as a boundary that threw
    (`$RX`), the page's `onError` hears it with `BORGO_E9003` (so a shared
    copy is not stored), and the route is `react-dom/server`'s for ten
-   minutes or more. On a page that exports `hydrate = false` nothing in the
+   minutes or more — from the moment of the refusal (the renderer's
+   `onRefused`), not from the end of that response, which other parts may
+   keep open for seconds. On a page that exports `hydrate = false` nothing in the
    browser could render the part, and the visitor would keep the fallback
    for good: such a page is **not streamed by the renderer at all**. If a
    part of it is still waiting when its shell is ready, the page is refused
@@ -404,8 +421,11 @@ a wrong byte or a wrong value, and where the review found its three.
    tasks. A task carries the node that threw and the context, id and format
    around it — taken again each time it is suspended, as React's task carries
    the last node it entered — and the state of the `use()` calls of the
-   component it was suspended in, which is dropped when the task is taken up
-   from a promise child rather than from that component.
+   component it was suspended in. That state is given to the node the task
+   is taken up from and to no other: it is dropped when the task is taken up
+   from a promise child, and when what suspended was a `use()` outside a
+   function component (a Consumer's function, a class's `render`), where the
+   next function component rendered is another one.
 9. **Context values beside `react-dom/server`.** Both renderers keep a
    context's value on the context object, in one process, and
    `react-dom/server` leaves its last task's providers written there between
@@ -415,6 +435,14 @@ a wrong byte or a wrong value, and where the review found its three.
    boot check asks that it does — and takes back what it wrote, before it
    yields, to the value it found at that moment.
 10. **`cache()`** is the renderer's own (above).
+11. **What a finished request holds.** With `cache()` in use a request is
+    the `AsyncLocalStorage` store of its walk, and whatever a component
+    leaves behind — an interval it never clears, a promise that never
+    settles — holds that request for as long as it lives. A request that is
+    over (rendered, streamed to its end, cancelled, handed back, failed) is
+    retired: its `cache()` store, the segments of the page it rendered, its
+    image preloads, its queues and the caller's stream are let go there, so
+    such a leak in an app holds a small object per request and not a page.
 
 ### Own and inherited props
 
@@ -489,6 +517,46 @@ with a stated right answer), red before its fix.
 | One refusal pinned a route until restart | a refusal that came from one request's data | `react-dom/server` for that route for the life of the process | tried again, later and later; counted | `programs/review-engine.ts late` |
 | Depth was stated, not measured | 1,000 to 20,000 levels | "at a different depth" | the table under "Depth" | `programs/review-engine.ts deep` (60 cases) |
 
+### The second review
+
+A second, independent review of the fixed branch found no injection and no
+leak between requests; the first review's fixes hold, one of them in part
+(the `use()` state, N2). Its six findings, each red before its fix:
+
+| Found | Input | Before | Now | Test |
+| --- | --- | --- | --- | --- |
+| N1 (medium). The wait of a route handed back never came down | `<div>hello {q}</div>` with `?q[x]=1` parsed to an object, about once an hour | each refusal doubled the wait for the life of the process, whatever the renderer rendered in between: after nine, one request an hour kept a healthy route with `react-dom/server` for every visitor | an object as a child is React's error, as in `react-dom/server` (the same message; inside `Suspense` the same bytes), and no refusal; for what is still refused, the wait counts refusals in a row and starts over once the renderer has rendered the route again | `programs/review-engine.ts backoff` (34 cases with N4) |
+| N4 (low). A refusal after the shell was recorded when the response ended, and every request in flight counted | a part refused after 5 ms in a response another part keeps open; fifty requests at once | the route stayed with the renderer while that response was open; fifty concurrent refusals were fifty steps: an hour's wait from one burst | the renderer says it at once (`onRefused`); a refusal of a route already handed back is not counted: one burst, one step | the same |
+| N2 (low). `use()` in a Consumer's function or a class's `render` handed its state to the next component | `<Ctx.Consumer>{() => [use(p1), <B />]}</Ctx.Consumer>`, `B` calls `use(p2)` | `B` read `p1`'s value | the state goes to the node the task stopped at, and to no other | `programs/review.ts async` (65 cases); `programs/async-fuzz.ts` draws the shape, in a Consumer and in a class |
+| N3 (low). The transform wrote an attribute named twice twice | `<a href={u} href="/safe">` under `BORGO_SSR_STATIC=1` | `<a href="…u…" href="/safe">`: a browser follows the first, React writes only the last | such an element is not precompiled | `programs/review-engine.ts transform` (31 cases); `programs/transform-fuzz.ts` draws repeated names |
+| N5 (low). The tables of names kept the first 4,096 names of any length | 4,096 distinct long keys spread onto an element or a `style` object | megabytes of key strings for the life of the process, and every later name worked out again on each use | only names of 64 characters or fewer are kept | `programs/review-engine.ts cache` (27 cases) |
+| N6 (low). A finished request still held the page it rendered | a component that leaves an interval behind, `cache()` in use | each such request pinned its segments — the whole HTML of the page | see 11 above | `programs/review-engine.ts retired` (6 cases: 24 MB rendered each way, under 4 MB kept) |
+
+Two things that review's inputs showed about `react-dom/server` itself, which
+shape how N2 is tested. `use()` outside a function component is outside
+React's rules, and `react-dom/server` 19.3.1 keeps the state of such a call in
+a variable of its module **from one render to the next**: for the tree above
+it writes `ONE<b>ONE</b>` in a fresh process, `ONE<b>TWO</b>` after some
+renders, and — after a render in which a component read another promise —
+the value of *that render's* promise in `<b>`. So the renderer is not
+compared with `react-dom/server` on that tree; it is compared with
+`react-dom/server`'s bytes for the tree that keeps the rules (the same render
+function as a function component), which is the answer the reviewer expected
+and the only stable one. An app that calls `use()` there has this leak under
+`react-dom/server` today, with or without borgo's renderer.
+
+**Still refused where `react-dom/server` throws too** (found while fixing N1,
+not changed): a portal (`Portals are not currently supported by the server
+renderer`), and an element whose type is not a component — `undefined`,
+`null`, a number, a boolean, an object or a symbol React does not know
+(`Element type is invalid`), which data can reach through
+`components[row.kind]`. Both end as the error page they would be without the
+renderer, after a second render by `react-dom/server`; the route is then
+handed back for 30 seconds, which the rules above keep from growing unless
+such requests follow one another with no page of the route rendered in
+between. Telling an invalid type from one the renderer merely does not
+implement (`SuspenseList`, `ViewTransition`) needs React's own list of types.
+
 ## What each test covers
 
 | Test | Compares | Count (`BORGO_SSR_FULL=1`) |
@@ -498,7 +566,7 @@ with a stated right answer), red before its fix.
 | `transform-fuzz.test.ts` | generated modules: components returning JSX among components that clone, filter, count, map and inspect their children and props, helpers, held elements, contexts — the module as written by `react-dom/server` against the transformed module by the renderer and by `react-dom/server` | 3 × 6,000 components |
 | `layers-fuzz.test.ts` | the layered mode's markers and prop codec | 2 × 3,000 trees |
 | `cache.test.ts` | `cache()` calls through without the renderer and through the renderer's once it is there | 3 tests |
-| `review.test.ts` | what the security review found, as above: inherited props and a polluted `Object.prototype` against `react-dom/server`; `use()`, retries and contexts with both renderers at once; the abandoned walk, the late refusal and its decay, `cache()` keys and retention, depth, the transform's keys and cache key, the codes of the log lines | 12 tests: 1,014 + 600 + 16 cases, 400 fuzzed trees (3,000), 6 + 23 + 23 + 60 + 16 cases |
+| `review.test.ts` | what the security review found, as above: inherited props and a polluted `Object.prototype` against `react-dom/server`; `use()`, retries and contexts with both renderers at once; the abandoned walk, the late refusal and its decay, `cache()` keys and retention, depth, the transform's keys and cache key, the codes of the log lines; and the second review's six (the wait of a route handed back, a burst of refusals, `use()` outside a function component, an attribute named twice, the tables of names, what a finished request holds) | 13 tests: 1,014 + 600 + 65 cases, 400 fuzzed trees (3,000), 6 + 23 + 34 + 6 + 27 + 60 + 31 cases |
 | `e2e/server-pages.e2e.ts` | `BORGO_ENGINE=2`: documents against `react-dom/server`'s, island ids in Chromium, `cache()`, async components | 9 tests |
 | `boot.test.ts` | pinned/unpinned React, a canary that differs, a missing parser, a file the transform throws on, the lazy boot, the transform's cache (hit, stale, missing, filled after the boot), the switches, the extracted scripts | 15 tests |
 | `libraries.test.ts` | sonner, Radix, react-aria-components, swr, react-hook-form, zustand, jotai rendered by both (when installed) | 6 |
@@ -563,6 +631,13 @@ with a stated right answer), red before its fix.
   them, chosen by reading both renderers for the names they read. A name
   neither list has would not be caught by it; the own-property loops are what
   holds there, and the table above is the audit.
+- **A route can still be kept with `react-dom/server` by requests that are
+  refused one after the other.** The wait starts over when the renderer has
+  rendered the route again; a visitor who sends what is refused at each new
+  try, before any other request of the route, still makes it grow. The page
+  is correct throughout, and what is refused for data is narrower than it
+  was (no object as a child), but the two cases under "Still refused where
+  `react-dom/server` throws too" remain. Not measured under real traffic.
 - **A page that hydrates and is refused after the shell** shows that boundary
   rendered by the browser, once per route and waiting period. It is correct
   and slower for that visitor; nothing measures how often it happens in an
