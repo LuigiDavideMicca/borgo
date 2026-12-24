@@ -4,7 +4,7 @@ A failure borgo names carries a code, `BORGO_E####`. The code is stable: it mean
 
 `bunx borgo docs BORGO_E1001` finds a section from a terminal. Where a code is printed: at the end of the message, in square brackets, or on the line under it; as `code` in what `borgo build --json`, `borgo doctor --json` and `borgo upgrade --json` print and in [`/__borgo/dev/errors.json`](dev-experience.md#the-errors-as-json); and in the overlay, beside the kind of error.
 
-The first digit says where a failure belongs: `1` what 2.0 removed or left without effect, `2` a boot refused for its environment, `3` a request the CSRF check refused, `4` a build refused or warned for what the app declares, `5` a command run where it cannot run, `6` a check of `borgo doctor`, `7` a `//borgo:route` directive borgogen cannot read, `8` a `borgo deploy push` that was refused or did not go through, `9` a Go handler that asked for its connection and was refused. A code is never given to another failure.
+The first digit says where a failure belongs: `1` what 2.0 removed or left without effect, `2` a boot refused for its environment, `3` what the front refused - from `3001` a request the CSRF check turned away, from `3101` the front's own network: a connection a Go handler asked for, TLS, the link between the two halves, an inherited socket, `4` a build refused or warned for what the app declares, `5` a command run where it cannot run, `6` a check of `borgo doctor`, `7` a `//borgo:route` directive borgogen cannot read, `8` a `borgo deploy push` that was refused or did not go through. A code is never given to another failure.
 
 ## BORGO_E1001
 
@@ -73,6 +73,22 @@ The `__borgo_csrf` field of a page's form does not match the `borgo_csrf` cookie
 ## BORGO_E3009
 
 A page's form was posted by a page of another origin, which a page's `action` never takes. Behind a proxy, the proxy is changing the `Host`. [Security](security.md).
+
+## BORGO_E3101
+
+A Go handler asked to take its connection - `w.(http.Hijacker).Hijack()`, `http.NewResponseController(w).Hijack()` or `borgo.Hijack(w)` - after the response had begun: a status was set, a byte of body written, the response flushed, or a `Set-Cookie` staged in the header. The call returns `borgo.ErrCommitted` and the response is as it was: it completes as if nobody had asked. In 1.x the same call through `ResponseController` succeeded and dropped the status, the cookie and the body without a word. Take the connection before anything is written, and delete a cookie that is not meant to be sent. [Taking the connection](realtime.md#taking-the-connection).
+
+## BORGO_E3102
+
+A Go handler asked to take the connection of a request that has a body it did not read to its end. The bytes still on the connection would be the first the handler's protocol reads - a body chosen by the client, read as a frame. The call returns `borgo.ErrBodyUnread` and the response can still be answered. Read `r.Body` until `io.EOF` first, or answer the request without taking it. [Taking the connection](realtime.md#taking-the-connection).
+
+## BORGO_E3103
+
+A Go handler asked to take its connection while the process already held `BORGO_MAX_HIJACKED` of them (1,000 unless set; `0` is no limit). A taken connection has left every deadline borgo owns, so their number is what bounds them. The call returns `borgo.ErrTooManyHijacked`; answer `503`. If the number is right for the app, raise the limit; if it is not, a handler is keeping connections it should have closed - `borgo_hijacked_connections` on `/metrics` says how many are held. [Taking the connection](realtime.md#taking-the-connection).
+
+## BORGO_E3104
+
+A Go handler asked to take its connection while its server was shutting down. The server closes what its handlers took as it stops, and a connection taken after that would be one nothing closes. The call returns an error that is `http.ErrServerClosed`; answer the request, or let it end. [Taking the connection](realtime.md#taking-the-connection).
 
 ## BORGO_E4001
 
@@ -377,19 +393,3 @@ The folder of the push already holds a deployment this command did not make - a 
 ## BORGO_E8018
 
 The lock of a running push was removed under it - an `--unlock` from elsewhere - and the push stopped at its next step without touching anything more: nothing was deleted or switched. `--list` shows what the box holds. [Deploy](deploy.md#a-push-step-by-step).
-
-## BORGO_E9001
-
-A Go handler asked to take its connection - `w.(http.Hijacker).Hijack()`, `http.NewResponseController(w).Hijack()` or `borgo.Hijack(w)` - after the response had begun: a status was set, a byte of body written, the response flushed, or a `Set-Cookie` staged in the header. The call returns `borgo.ErrCommitted` and the response is as it was: it completes as if nobody had asked. In 1.x the same call through `ResponseController` succeeded and dropped the status, the cookie and the body without a word. Take the connection before anything is written, and delete a cookie that is not meant to be sent. [Taking the connection](realtime.md#taking-the-connection).
-
-## BORGO_E9002
-
-A Go handler asked to take the connection of a request that has a body it did not read to its end. The bytes still on the connection would be the first the handler's protocol reads - a body chosen by the client, read as a frame. The call returns `borgo.ErrBodyUnread` and the response can still be answered. Read `r.Body` until `io.EOF` first, or answer the request without taking it. [Taking the connection](realtime.md#taking-the-connection).
-
-## BORGO_E9003
-
-A Go handler asked to take its connection while the process already held `BORGO_MAX_HIJACKED` of them (1,000 unless set; `0` is no limit). A taken connection has left every deadline borgo owns, so their number is what bounds them. The call returns `borgo.ErrTooManyHijacked`; answer `503`. If the number is right for the app, raise the limit; if it is not, a handler is keeping connections it should have closed - `borgo_hijacked_connections` on `/metrics` says how many are held. [Taking the connection](realtime.md#taking-the-connection).
-
-## BORGO_E9004
-
-A Go handler asked to take its connection while its server was shutting down. The server closes what its handlers took as it stops, and a connection taken after that would be one nothing closes. The call returns an error that is `http.ErrServerClosed`; answer the request, or let it end. [Taking the connection](realtime.md#taking-the-connection).

@@ -29,7 +29,7 @@ const step: Step = {
           manual: true,
           confirm: true,
           message:
-            "this handler takes the connection. Under borgo's writers the call now answers borgo.ErrCommitted [BORGO_E9001] once a status, a body byte or a flush came first, or a Set-Cookie is staged - in 1.x it succeeded and dropped them. " +
+            "this handler takes the connection. Under borgo's writers the call now answers borgo.ErrCommitted [BORGO_E3101] once a status, a body byte or a flush came first, or a Set-Cookie is staged - in 1.x it succeeded and dropped them. " +
             "Call Hijack before anything is written and handle its error; a request with a body is read to its end first (borgo.ErrBodyUnread). Then: borgo upgrade --confirm 2.0/hijack-after-write",
         });
       });

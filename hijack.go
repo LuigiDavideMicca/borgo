@@ -34,21 +34,21 @@ import (
 // ErrCommitted is what Hijack answers once the response has begun: a status,
 // a byte of body, a flush, or a Set-Cookie staged in the header. The response
 // is untouched and completes as it would have.
-var ErrCommitted = errors.New("borgo: the connection cannot be taken, the response has begun: a status, a body byte, a flush or a staged Set-Cookie came first. Call Hijack before anything is written, and delete a cookie that is not meant to be sent (w.Header().Del(\"Set-Cookie\")) [BORGO_E9001]")
+var ErrCommitted = errors.New("borgo: the connection cannot be taken, the response has begun: a status, a body byte, a flush or a staged Set-Cookie came first. Call Hijack before anything is written, and delete a cookie that is not meant to be sent (w.Header().Del(\"Set-Cookie\")) [BORGO_E3101]")
 
 // ErrBodyUnread is what Hijack answers for a request whose body was not read
 // to its end: the bytes still on the connection would be the first the new
 // protocol reads.
-var ErrBodyUnread = errors.New("borgo: the connection cannot be taken, the request has a body that was not read to its end. Read r.Body until io.EOF before Hijack, or answer the request without taking it [BORGO_E9002]")
+var ErrBodyUnread = errors.New("borgo: the connection cannot be taken, the request has a body that was not read to its end. Read r.Body until io.EOF before Hijack, or answer the request without taking it [BORGO_E3102]")
 
 // ErrTooManyHijacked is what Hijack answers when the process already holds
 // BORGO_MAX_HIJACKED taken connections.
-var ErrTooManyHijacked = errors.New("borgo: the connection cannot be taken, BORGO_MAX_HIJACKED connections are held already. Close the ones that are done, or raise the limit (0 is no limit) [BORGO_E9003]")
+var ErrTooManyHijacked = errors.New("borgo: the connection cannot be taken, BORGO_MAX_HIJACKED connections are held already. Close the ones that are done, or raise the limit (0 is no limit) [BORGO_E3103]")
 
 // errShuttingDown is what Hijack answers while the handler's server shuts
 // down: an error that is http.ErrServerClosed. A connection taken then would
 // be one nothing closes.
-var errShuttingDown = fmt.Errorf("borgo: the connection cannot be taken, the server is shutting down: answer the request, or let it end [BORGO_E9004]: %w", http.ErrServerClosed)
+var errShuttingDown = fmt.Errorf("borgo: the connection cannot be taken, the server is shutting down: answer the request, or let it end [BORGO_E3104]: %w", http.ErrServerClosed)
 
 // defaultMaxHijacked is BORGO_MAX_HIJACKED's default. A taken connection has
 // left every deadline borgo owns, so their number is what bounds them.

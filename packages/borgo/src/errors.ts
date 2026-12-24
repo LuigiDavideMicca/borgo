@@ -21,7 +21,7 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E2001: { where: "boot", meaning: "The app uses sessions and SESSION_SECRET is not set." },
   BORGO_E2002: { where: "boot", meaning: "A variable env.ts declares is missing or not valid." },
   BORGO_E2003: { where: "boot", meaning: "env.ts declares a variable in a way it cannot be declared." },
-  // 3xxx: a request the CSRF check refused, explained under borgo dev
+  // 3xxx: what the front refused. 30xx: a request the CSRF check refused, explained under borgo dev
   BORGO_E3001: { where: "dev", meaning: "A form was posted to an /api route by a page of another origin." },
   BORGO_E3002: { where: "dev", meaning: "A request with a session carries no borgo_csrf cookie." },
   BORGO_E3003: { where: "dev", meaning: "A request carries two borgo_csrf cookies that disagree." },
@@ -31,6 +31,11 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E3007: { where: "dev", meaning: "A page's form was posted with no CSRF field." },
   BORGO_E3008: { where: "dev", meaning: "The CSRF field of a page's form does not match the borgo_csrf cookie." },
   BORGO_E3009: { where: "dev", meaning: "A page's form was posted by a page of another origin." },
+  // 31xx: the front's own network. 3101 to 3104: a Go handler that asked for its connection and was refused
+  BORGO_E3101: { where: "handler", meaning: "A handler asked to take its connection after the response had begun." },
+  BORGO_E3102: { where: "handler", meaning: "A handler asked to take the connection of a request whose body it had not read to its end." },
+  BORGO_E3103: { where: "handler", meaning: "A handler asked to take its connection while the process held BORGO_MAX_HIJACKED of them." },
+  BORGO_E3104: { where: "handler", meaning: "A handler asked to take its connection while its server was shutting down." },
   // 4xxx: a build refused, or warned, for what the app declares
   BORGO_E4001: { where: "build", meaning: "client.config.ts is not what the build can read." },
   BORGO_E4002: { where: "build", meaning: "A page file has a catch-all segment that is not the last one." },
@@ -112,11 +117,6 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E8016: { where: "cli", meaning: "The compose file mounts a folder beside itself for writing, which a release folder would lose." },
   BORGO_E8017: { where: "cli", meaning: "The folder of a push already holds a deployment this command did not make." },
   BORGO_E8018: { where: "cli", meaning: "The lock of a running push was removed under it." },
-  // 9xxx: a Go handler that asked for its connection and was refused
-  BORGO_E9001: { where: "handler", meaning: "A handler asked to take its connection after the response had begun." },
-  BORGO_E9002: { where: "handler", meaning: "A handler asked to take the connection of a request whose body it had not read to its end." },
-  BORGO_E9003: { where: "handler", meaning: "A handler asked to take its connection while the process held BORGO_MAX_HIJACKED of them." },
-  BORGO_E9004: { where: "handler", meaning: "A handler asked to take its connection while its server was shutting down." },
 };
 
 export const ERROR_DOCS = "errors.md";

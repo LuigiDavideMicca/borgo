@@ -34,7 +34,7 @@ describe("2.0/hijack-after-write", () => {
         ["api/ws.go", 5, "confirm"],
       ]);
       expect(step.findings[0]!.message).toContain("borgo.ErrCommitted");
-      expect(step.findings[0]!.message).toContain("BORGO_E9001");
+      expect(step.findings[0]!.message).toContain("BORGO_E3101");
       expect(step.findings[0]!.message).toContain("borgo upgrade --confirm 2.0/hijack-after-write");
     } finally {
       rmSync(root, { recursive: true, force: true });

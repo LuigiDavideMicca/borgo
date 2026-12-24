@@ -300,10 +300,10 @@ What is left is a count and an end. The process holds `BORGO_MAX_HIJACKED` taken
 
 | The error | When | Code |
 | --- | --- | --- |
-| `borgo.ErrCommitted` | the response has begun: a status, a byte of body, a flush, or a `Set-Cookie` staged in the header. An early `103` does not count | [`BORGO_E9001`](errors.md#borgo_e9001) |
-| `borgo.ErrBodyUnread` | the request has a body the handler did not read to its end: those bytes would be the first frame the handler's protocol reads | [`BORGO_E9002`](errors.md#borgo_e9002) |
-| `borgo.ErrTooManyHijacked` | `BORGO_MAX_HIJACKED` connections are held | [`BORGO_E9003`](errors.md#borgo_e9003) |
-| an error that is `http.ErrServerClosed` | the server is shutting down | [`BORGO_E9004`](errors.md#borgo_e9004) |
+| `borgo.ErrCommitted` | the response has begun: a status, a byte of body, a flush, or a `Set-Cookie` staged in the header. An early `103` does not count | [`BORGO_E3101`](errors.md#borgo_e3101) |
+| `borgo.ErrBodyUnread` | the request has a body the handler did not read to its end: those bytes would be the first frame the handler's protocol reads | [`BORGO_E3102`](errors.md#borgo_e3102) |
+| `borgo.ErrTooManyHijacked` | `BORGO_MAX_HIJACKED` connections are held | [`BORGO_E3103`](errors.md#borgo_e3103) |
+| an error that is `http.ErrServerClosed` | the server is shutting down | [`BORGO_E3104`](errors.md#borgo_e3104) |
 | an error that is `http.ErrNotSupported` | the request came over HTTP/2: a stream has no connection to take | |
 
 `borgo_hijacks_total{result=...}` counts each ending: `ok`, `committed`, `body`, `cap`, `shutdown`, `unsupported`. After a hijack the old writer is inert: a `Write` or a `Flush` on it answers `http.ErrHijacked`, and nothing a writer had staged reaches the connection. Bytes the client sent behind the request - a pipelined second request, the first frame of its protocol - are in the `bufio.Reader` that comes back, as with `net/http`; borgo never serves them as a request.
