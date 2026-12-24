@@ -15,7 +15,7 @@ export interface Placed {
 
 declare module "borgo-framework" {
   interface ApiRoutes {
-    "POST /api/orders": { response: Placed; request: Order$Request };
+    "POST /api/orders": { response: Placed; request: Order$Request; errors: { 400: { error: string }; 413: { error: string }; 415: { error: string }; 422: { error: string; fields: Record<string, string> } } };
   }
 }
 

@@ -11,5 +11,6 @@ func init() {
 	borgo.Handle("GET /api/ping", PingHandler)
 	borgo.Handle("GET /api/tasks", ListTasks)
 	borgo.Handle("GET /api/tasks/{id}", GetTask)
+	borgo.Handle("POST /api/contact", borgo.Limit(5, 3600000000000 /* 1h0m0s */, nil)(SendContact))
 	borgo.Handle("POST /api/tasks", CreateTask)
 }

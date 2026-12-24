@@ -13,6 +13,16 @@ The command is `packages/borgo/src/upgrade.ts`, and each row below is one file o
 | `borgo.WriteJSON` is removed | A selector `X.WriteJSON` in any `.go` file of the app's module, where `X` is the name the file imports `github.com/LuigiDavideMicca/borgo` under (what `borgogen`'s `refuseRemoved` finds, syntax only) | Rename the selector to `X.JSON`; arguments unchanged. `gofmt` the file | Nothing: the bridge read both names alike, so `.borgo/api-types.d.ts` does not change |
 | Tailwind is decided by the first import of `style.css`; `--tailwind` does nothing | (a) `--tailwind` in a script of `package.json`, a `Dockerfile`, a CI file or a unit; (b) `style.scss` and a `style.css` that imports `tailwindcss` both in the app root; (c) a `style.css` with no `style.scss` beside it whose first import is not `tailwindcss` (the test is `importsTailwind` in `packages/borgo/src/build.ts`) | (a) remove the flag from `package.json` scripts. (c) when the file has `@import "tailwindcss"` further down: move that line above the other imports. (b) when a script of `package.json` had `--tailwind` before step (a): the app is Tailwind's, delete `style.scss` after showing it | (a) the flag in files other than `package.json`, by file and line. (b) with no script that had the flag: which of the two stylesheets to delete. (c) with no Tailwind import anywhere in the file: add the import, or rename to `style.scss` |
 
+## Typed bridge
+
+| Break | Detection rule | Rewrite, or manual step |
+| --- | --- | --- |
+| `ApiError` has a public `route: string` | a class that `extends ApiError` and declares a member named `route` (`tsc`: `TS2416` on the member) | manual: rename the subclass's member; listed with file and line |
+| A route typed `unknown` in 1.7 has a type in 2.0 (stored encoder, cross-package method, writer held in a struct, `any(v)`) | after regenerating: an `as <Type>` applied to the result of an `api("…")` call whose `ApiRoutes` entry changed from `response: unknown` between the committed and the regenerated `api-types.d.ts` (`tsc`: `TS2352` at the cast) | manual: delete the cast or correct the hand-written type; listed with file, line, the route and its new response type |
+| `.borgo/api-types.d.ts` gains `errors` per route | the committed file differs from what `go tool borgogen` writes | rewrite: run borgogen, leave the file staged for the commit |
+| `borgogen: note:` lines on standard error | a script in `package.json` or a CI workflow that greps borgogen's output for `borgogen:` | manual: match `borgogen: warning:` or the exit code; listed with file and line |
+| `borgo.Handle(pattern, borgo.Limit(n, d, nil)(h))` with constant `n` and `d` leaves `h` untyped (not a break: an offered rewrite) | a `borgo.Handle` call whose handler is `borgo.Limit(<int literal>, <constant duration>, nil)(<identifier>)` with `<identifier>` a function of `api` | rewrite on confirmation: delete the call, put `//borgo:route <pattern> limit=<n>/<d>` on the function; a `Limit` with a key function or kept in a variable shared by two routes is left, listed with file and line |
+
 ## Removed flags, floors and data
 
 | Break | Detection | Rewrite | Left for a person |

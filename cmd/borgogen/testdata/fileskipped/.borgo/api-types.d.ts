@@ -10,7 +10,7 @@ export interface Profile$Request {
 
 declare module "borgo-framework" {
   interface ApiRoutes {
-    "POST /api/profile": { response: string; request: Profile$Request };
+    "POST /api/profile": { response: string; request: Profile$Request; errors: { 400: { error: string }; 413: { error: string }; 415: { error: string } } };
   }
 }
 

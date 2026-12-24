@@ -35,40 +35,40 @@ export interface Named {
 
 declare module "borgo-framework" {
   interface ApiRoutes {
-    "GET /api/a-okreused": { response: Thing };
+    "GET /api/a-okreused": { response: Thing; errors: { 404: Refusal } };
     "GET /api/b-helperoptional": { response: Thing };
-    "GET /api/c-wrapped": { response: Me };
-    "GET /api/d-orsecond": { response: Me };
-    "GET /api/e-else": { response: Me };
+    "GET /api/c-wrapped": { response: Me; errors: { 401: Refusal } };
+    "GET /api/d-orsecond": { response: Me; errors: { 401: Refusal } };
+    "GET /api/e-else": { response: Me; errors: { 401: Refusal } };
     "GET /api/f-authedcalled": { response: Thing };
-    "GET /api/g-authedvar": { response: Thing };
+    "GET /api/g-authedvar": { response: Thing; errors: { 401: { error: string } } };
     "GET /api/h-guest200": { response: Me };
     "POST /api/i-errormethod": { response: Thing };
     "PUT /api/i2-draft": { response: Draft | Thing };
-    "POST /api/j-login": { response: unknown };
+    "POST /api/j-login": { response: unknown; errors: { 403: Refusal } };
     "POST /api/j2-login": { response: unknown };
-    "GET /api/j3-raw": { response: unknown };
+    "GET /api/j3-raw": { response: unknown; errors: { 404: Refusal } };
     "GET /api/k-defer": { response: unknown };
     "GET /api/k2-deferrefusal": { response: Thing };
     "GET /api/l-switch": { response: unknown };
-    "GET /api/m-promoted": { response: Thing };
+    "GET /api/m-promoted": { response: Thing; errors: { 404: Refusal } };
     "GET /api/n-branch": { response: Thing };
     "GET /api/o-explicit": { response: Refusal | Thing };
-    "GET /api/p-genmethod": { response: Thing };
-    "GET /api/p2-genmethod": { response: Thing };
+    "GET /api/p-genmethod": { response: Thing; errors: { 401: Refusal } };
+    "GET /api/p2-genmethod": { response: Thing; errors: { 401: Refusal } };
     "GET /api/q-methodexpr": { response: unknown };
     "GET /api/r-recursive": { response: unknown };
     "GET /api/s-flow": { response: unknown };
     "GET /api/t-queryset": { response: unknown };
     "POST /api/u-packed": { response: BoxU; request: Credentials$Request };
     "POST /api/u-pointed": { response: Named | Record<string, number> | null; request: Credentials$Request };
-    "GET /api/v-lookuperr": { response: Me };
-    "GET /api/v2-lookupptr": { response: Me };
+    "GET /api/v-lookuperr": { response: Me; errors: { 401: Refusal } };
+    "GET /api/v2-lookupptr": { response: Me; errors: { 401: undefined } };
     "GET /api/v3-lookupptr-optional": { response: Thing };
-    "GET /api/v4-after": { response: Me };
-    "GET /api/v5-helperrefuses": { response: Me };
-    "GET /api/v6-otherok": { response: Thing };
-    "GET /api/v7-recover": { response: Thing };
+    "GET /api/v4-after": { response: Me; errors: { 401: Refusal } };
+    "GET /api/v5-helperrefuses": { response: Me; errors: { 401: Refusal } };
+    "GET /api/v6-otherok": { response: Thing; errors: { 404: Refusal } };
+    "GET /api/v7-recover": { response: Thing; errors: { 500: Refusal } };
   }
 }
 

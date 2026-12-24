@@ -49,11 +49,11 @@ export interface Rename$Request {
 
 declare module "borgo-framework" {
   interface ApiRoutes {
-    "POST /api/attachments": { response: Attachment; request: AttachmentForm$Request; multipart: true };
-    "POST /api/big": { response: Attachment; request: AttachmentForm$Request; multipart: true };
+    "POST /api/attachments": { response: Attachment; request: AttachmentForm$Request; multipart: true; errors: { 400: { error: string }; 413: { error: string }; 415: { error: string }; 500: { error: string } } };
+    "POST /api/big": { response: Attachment; request: AttachmentForm$Request; multipart: true; errors: { 400: { error: string }; 413: { error: string }; 415: { error: string }; 500: { error: string } } };
     "GET /api/echo": { response: Echo };
-    "POST /api/files": { response: ApiFile; request: File$Request };
-    "POST /api/rename": { response: Attachment; request: Rename$Request };
+    "POST /api/files": { response: ApiFile; request: File$Request; errors: { 400: { error: string }; 413: { error: string }; 415: { error: string } } };
+    "POST /api/rename": { response: Attachment; request: Rename$Request; errors: { 400: { error: string }; 413: { error: string }; 415: { error: string } } };
   }
 }
 

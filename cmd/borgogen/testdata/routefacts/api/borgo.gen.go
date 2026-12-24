@@ -4,6 +4,7 @@ package api
 import "github.com/LuigiDavideMicca/borgo"
 
 func init() {
+	borgo.UsesSessions("api/api.go:27: borgo.Auth")
 	borgo.Handle("DELETE /api/messages/{id}", remove)
 	borgo.Handle("GET /api/files/{key}", download)
 	borgo.Handle("GET /api/go", goTo)

@@ -7,6 +7,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -61,6 +62,11 @@ type routeRecord struct {
 	Handler string `json:"handler"`
 	// the handler's doc comment, //borgo: lines left out
 	Doc string `json:"doc,omitempty"`
+	// where the handler is written: the file from the app's root, with
+	// forward slashes, and the line of its func. For a handler the app does
+	// not hold - one of borgo's own - where the route is mounted
+	File string `json:"file"`
+	Line int    `json:"line"`
 	// the TypeScript of api-types.d.ts's entry, as written there
 	Response  string   `json:"response"`
 	Request   string   `json:"request,omitempty"`
@@ -71,6 +77,15 @@ type routeRecord struct {
 	Auth      []string `json:"auth"`
 	// registered with borgo.HandleCrossSite; left out of every other route
 	CrossSite bool `json:"crossSite,omitempty"`
+	// what the route refuses with: the TypeScript of each body by its status,
+	// as the errors member of its entry in api-types.d.ts; left out of a
+	// route no refusal of which the code shows (refusals.go)
+	Errors map[string]string `json:"errors,omitempty"`
+	// the limit= of its //borgo:route; left out of a route that declares none
+	Limit *limitRecord `json:"limit,omitempty"`
+	// what the analysis could not follow in this route, one sentence each;
+	// left out of a route read whole
+	Notes []string `json:"notes,omitempty"`
 }
 
 // routeFile is api-routes.json: a version, so a reader can tell a shape it
@@ -81,6 +96,22 @@ type routeFile struct {
 }
 
 const routeFileVersion = 1
+
+// whereIs is the file and line a route's record points at: the func of its
+// handler where the generator read one, the registration where it did not
+func whereIs(root string, hpkg *packages.Package, body *ast.FuncDecl, registered token.Position) (string, int) {
+	pos := registered
+	if body != nil && body.Type != nil && body.Type.Func.IsValid() {
+		pos = hpkg.Fset.Position(body.Type.Func)
+	}
+	file := pos.Filename
+	if abs, err := filepath.Abs(root); err == nil {
+		if rel, err := filepath.Rel(abs, file); err == nil {
+			file = rel
+		}
+	}
+	return filepath.ToSlash(file), pos.Line
+}
 
 func (f routeFile) encode() string {
 	raw, err := json.MarshalIndent(f, "", "  ")
@@ -264,8 +295,12 @@ func (fw *factWalker) walk(pkg *packages.Package, decls map[*types.Func]*ast.Fun
 func (fw *factWalker) call(pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl, call *ast.CallExpr, b bindings, isQuery func(ast.Expr) bool, depth int) {
 	info := pkg.TypesInfo
 	if name, _ := borgoFunc(info, call); name != "" {
-		if name == "GetSession" {
+		switch name {
+		case "GetSession":
 			fw.f.readsSession = true
+		case "Paging":
+			// borgo.Paging(r, usual, most) reads the two itself
+			fw.f.query["limit"], fw.f.query["cursor"] = true, true
 		}
 		return
 	}
@@ -309,7 +344,7 @@ func (fw *factWalker) call(pkg *packages.Package, decls map[*types.Func]*ast.Fun
 		}
 		return
 	}
-	next, ok := followed(fw.loader, pkg, decls, fn, depth)
+	next, ok := followed(fw.loader, pkg, decls, fn, depth, call)
 	if !ok {
 		return
 	}
@@ -365,22 +400,21 @@ type followedFunc struct {
 // followed finds the body of a function of the app's, as far as bridgeTypes
 // follows it: the same package freely, another of the module when it is a
 // package-level function taking the writer or the request
-func followed(loader *helperLoader, pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl, fn *types.Func, depth int) (followedFunc, bool) {
+func followed(loader *helperLoader, pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl, fn *types.Func, depth int, call *ast.CallExpr) (followedFunc, bool) {
 	out := followedFunc{pkg: pkg, decls: decls, depth: depth}
 	switch {
 	case fn.Pkg() == pkg.Types:
 		out.decl = decls[fn]
-	case fn.Pkg() == nil || !loader.sameModule(fn.Pkg().Path()) || !takesHTTP(fn) || depth >= maxCrossPkgDepth:
+	case fn.Pkg() == nil || !loader.sameModule(fn.Pkg().Path()) || depth >= maxCrossPkgDepth:
+		return out, false
+	case !takesHTTP(fn) && !handsHTTP(pkg.TypesInfo, call):
 		return out, false
 	default:
-		if sig, ok := fn.Type().(*types.Signature); !ok || sig.Recv() != nil {
-			return out, false
-		}
 		hp := loader.load(fn.Pkg().Path(), "")
 		if hp == nil {
 			return out, false
 		}
-		out = followedFunc{pkg: hp.pkg, decls: hp.decls, decl: hp.byName[fn.Name()], depth: depth + 1}
+		out = followedFunc{pkg: hp.pkg, decls: hp.decls, decl: hp.declOf(fn), depth: depth + 1}
 	}
 	return out, out.decl != nil && out.decl.Body != nil
 }

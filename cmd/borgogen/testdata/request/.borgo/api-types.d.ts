@@ -42,8 +42,8 @@ export interface Create {
 
 declare module "borgo-framework" {
   interface ApiRoutes {
-    "POST /api/plain": { response: Plain; request: Plain$Request };
-    "POST /api/things": { response: Create; request: Create$Request };
+    "POST /api/plain": { response: Plain; request: Plain$Request; errors: { 400: { error: string }; 413: { error: string }; 415: { error: string } } };
+    "POST /api/things": { response: Create; request: Create$Request; errors: { 400: { error: string }; 413: { error: string }; 415: { error: string } } };
   }
 }
 

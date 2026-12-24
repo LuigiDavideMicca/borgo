@@ -470,6 +470,11 @@ switch (command) {
     process.exit(await migrateCommand(process.argv.slice(3)));
   }
 
+  case "openapi": {
+    const { openapiCommand } = await import("./openapi");
+    process.exit(openapiCommand(process.argv.slice(3)));
+  }
+
   case "routes": {
     const { routesCommand } = await framed(() => import("./routes"));
     process.exit(await routesCommand(process.argv.slice(3)));
@@ -491,7 +496,7 @@ switch (command) {
   }
 
   default: {
-    console.log(`\n  ${banner()}\n\n  usage: borgo <dev|build|start|mirror|export|deploy|pwa|doctor|i18n|font|indexnow|migrate|check|routes|docs|upgrade>\n`);
+    console.log(`\n  ${banner()}\n\n  usage: borgo <dev|build|start|mirror|export|deploy|pwa|doctor|i18n|font|indexnow|migrate|check|routes|openapi|docs|upgrade>\n`);
     // the banner answers --help and --version, which must not exit 1
     process.exit(!command || /^(-h|--help|-v|--version)$/.test(command) ? 0 : 1);
   }

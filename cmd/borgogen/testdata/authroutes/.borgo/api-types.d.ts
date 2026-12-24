@@ -51,7 +51,7 @@ declare module "borgo-framework" {
     "POST /api/local/login": { response: unknown; request: Credentials$Request };
     "POST /api/mapped/login": { response: Me; request: Credentials$Request };
     "POST /api/mapped/signup": { response: Me; request: Form$Request };
-    "POST /api/mapped/wrapped": { response: Me; request: Credentials$Request };
+    "POST /api/mapped/wrapped": { response: Me; request: Credentials$Request; errors: { 401: { error: string } } };
     "POST /api/opaque/login": { response: unknown; request: Credentials$Request };
     "POST /api/plain/login": { response: User; request: Credentials$Request };
     "POST /api/plain/logout": { response: unknown };

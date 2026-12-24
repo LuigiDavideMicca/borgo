@@ -17,6 +17,7 @@ import { createServer } from "node:net";
 import { join } from "node:path";
 import { banner, c, g } from "./colors";
 import { blocks, readLimited, unescapeXml } from "./indexnow";
+import { bridgeNotes } from "./openapi";
 import { startEnv } from "./util";
 
 export type Severity = "error" | "warning";
@@ -976,6 +977,8 @@ export async function check(argv: readonly string[]): Promise<number> {
     }
     if (report.browser === "skipped") console.log(`  ${c.dim("!")} ${of}${"browser".padEnd(14)} ${c.dim(`skipped: ${report.browserNote}`)}`);
   }
+  // what borgogen could not follow in the api of this folder: said, never counted
+  for (const { pattern, note } of bridgeNotes()) console.log(`  ${c.dim("!")} ${"typed bridge".padEnd(14)} ${pattern}  ${c.dim(note)}`);
   const pages = reports.reduce((n, r) => n + r.pages.length, 0);
   const summary = `${reports.length > 1 ? `${reports.length} sites, ` : ""}${pages} pages, ${errors} errors, ${warnings} warnings${reports.every((r) => r.browser === "ran") ? `, checked at ${parsed.widths.join(", ")}px` : ""}`;
   console.log(`\n  ${failed ? c.red(g.err) : c.sage(g.ok)} ${summary}\n`);

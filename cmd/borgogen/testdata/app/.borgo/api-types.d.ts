@@ -50,6 +50,10 @@ export interface WidgetCreate$Request {
   name?: string | null;
 }
 
+export interface ErrResp {
+  error: string;
+}
+
 declare module "borgo-framework" {
   interface ApiRoutes {
     "GET /api/categories": { response: Array<Category> | null };
@@ -58,12 +62,12 @@ declare module "borgo-framework" {
     "GET /api/health/full": { response: FullHealth };
     "GET /api/manual": { response: string };
     "GET /api/mixed": { response: Widget | Deleted };
-    "GET /api/secret": { response: Deleted };
+    "GET /api/secret": { response: Deleted; errors: { 401: { error: string } } };
     "GET /api/widgets": { response: WidgetList };
-    "POST /api/widgets": { response: Widget; request: WidgetCreate$Request };
+    "POST /api/widgets": { response: Widget; request: WidgetCreate$Request; errors: { 400: undefined } };
     "DELETE /api/widgets/{id}": { response: Deleted };
-    "GET /api/widgets/{id}": { response: Widget };
-    "PUT /api/widgets/{id}": { response: Widget; request: WidgetCreate$Request };
+    "GET /api/widgets/{id}": { response: Widget; errors: { 404: ErrResp; 502: ErrResp | Widget } };
+    "PUT /api/widgets/{id}": { response: Widget; request: WidgetCreate$Request; errors: { 400: { error: string }; 413: { error: string }; 415: { error: string } } };
   }
   interface WsEvents {
     "widgets/created": Widget;
