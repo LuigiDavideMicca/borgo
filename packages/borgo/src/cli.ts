@@ -485,6 +485,11 @@ switch (command) {
     process.exit(await upgradeCommand(process.argv.slice(3)));
   }
 
+  case "mcp": {
+    const { mcpCommand } = await import("./mcp");
+    process.exit(await mcpCommand(process.argv.slice(3)));
+  }
+
   case "docs": {
     const { docsCommand } = await import("./docs-cli");
     process.exit(docsCommand(process.argv.slice(3)));
@@ -496,7 +501,7 @@ switch (command) {
   }
 
   default: {
-    console.log(`\n  ${banner()}\n\n  usage: borgo <dev|build|start|mirror|export|deploy|pwa|doctor|i18n|font|indexnow|migrate|check|routes|openapi|docs|upgrade>\n`);
+    console.log(`\n  ${banner()}\n\n  usage: borgo <dev|build|start|mirror|export|deploy|pwa|doctor|i18n|font|indexnow|migrate|check|routes|openapi|docs|upgrade|mcp>\n`);
     // the banner answers --help and --version, which must not exit 1
     process.exit(!command || /^(-h|--help|-v|--version)$/.test(command) ? 0 : 1);
   }

@@ -322,6 +322,39 @@ Every step can run again on its own result: a second `--write` finds nothing and
 
 A step is one file of `src/upgrade/steps/` in the package: what finds the old form, and what rewrites it.
 
+## borgo mcp
+
+New in 2.0. `bunx borgo mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server over stdio: an editor or an agent starts it in the app's directory and asks the app about itself, instead of reading its files and guessing. It opens no port and writes nothing; it stops when its input closes.
+
+```json
+{
+  "mcpServers": {
+    "borgo": { "command": "bunx", "args": ["borgo", "mcp"] }
+  }
+}
+```
+
+That is the entry most clients take, in the file each of them names; the working directory is the app's root.
+
+| Tool | Arguments | What it answers |
+|---|---|---|
+| `routes` | none | [`borgo routes --json`](#the-json-report): every page and api route, with its file and line. |
+| `errors` | none | [The errors of the running `borgo dev`](#the-errors-as-json), each with its frames and its [code](errors.md). Says so when no dev session is running. |
+| `doctor` | none | [`borgo doctor --json`](#borgo-doctor). |
+| `check` | `url?`, `max_pages?`, `browser?` | [`borgo check --json`](testing.md) of an app that is running at `url`. The browser pass is off unless `browser` is `true`. |
+| `docs_search` | `query` | The headings of [the docs on disk](#the-docs-on-disk) that hold every word, each with its file, its line and the path to read. |
+| `upgrade_plan` | `to?` | [`borgo upgrade --json`](#borgo-upgrade): the plan. Nothing is written - `--write` is a person's to run. |
+
+Each tool is the command it names, run as a process of its own, and answers that command's JSON as text: what an agent reads is what the terminal prints, in the shapes this page documents, each with its `version`. A command that found something - a failing check, a pending step - has still answered, and its answer is not an error; `isError` is `true` when the command could not answer at all.
+
+What it does not do, on purpose:
+
+- **No tool changes the app.** There is no build, no `upgrade --write`, no migration, no deploy among them: those are commands, for whoever is asked to run them.
+- **No listener.** The protocol is the process's stdin and stdout. `errors` asks the dev server of this machine, at the address `borgo dev` wrote in `.borgo/dev.json`, and asks nothing of an address that is not this machine's.
+- **No arguments beyond the ones in the table**: an unknown one is refused, and `url` is an `http(s)` address or it is refused before any process starts.
+
+The server speaks `initialize`, `ping`, `tools/list` and `tools/call`, in JSON-RPC 2.0, one message a line, and answers the protocol revision the client asks for among `2025-06-18`, `2025-03-26` and `2024-11-05`. It is written by hand, with no dependency.
+
 ## CLI reference
 
 Run these through Bun (`bun run dev`) or directly (`bunx borgo dev`).
@@ -345,6 +378,7 @@ Run these through Bun (`bun run dev`) or directly (`bunx borgo dev`).
 | `borgo routes` | prints the pages, the Go routes and the client entries with how each is served, guarded and what it ships; `--json` for the report — see [borgo routes](#borgo-routes) |
 | `borgo openapi` | prints an OpenAPI 3.1 document of the Go routes, from what borgogen recorded; `--out <file>` to write it — see [borgo openapi](typed-bridge.md#an-openapi-document-borgo-openapi) |
 | `borgo upgrade` | prints what a release asks of this app, by file and line; `--write` makes the mechanical edits, `--check` exits 1 while anything is pending — see [borgo upgrade](#borgo-upgrade) |
+| `borgo mcp` | the app answering an editor or an agent over stdio: routes, the dev errors, doctor, check, the docs, the upgrade plan — see [borgo mcp](#borgo-mcp) |
 
 Flags:
 
