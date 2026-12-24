@@ -121,6 +121,21 @@ Nineteen checks, in three groups. A check that has nothing to say about your app
 
 Every failing check prints its one-line fix. The exit code is 1 when a *real* check fails, so you can gate a script on it; the informational ones print a note in blue and are deliberately kept out of it, because not having Docker on a laptop is not a broken environment. On Windows it reads `netstat` by row shape rather than by the English word `LISTENING`, so it still names the process holding a port on a localized system.
 
+`borgo doctor --json`, new in 2.0, prints the same checks as one JSON object on stdout, with the same exit code:
+
+```text
+{
+  version: 1,
+  ok: boolean,                // no check failed
+  failed: number,
+  notes: number,
+  checks: Array<{ name: string, status: "pass" | "note" | "fail", detail: string, fix?: string }>,
+  inApp: boolean,             // false outside a borgo app, where the project checks are skipped
+}
+```
+
+A `note` is an informational check with something to say; it never counts towards `failed`. The names of the checks are the ones in the table above, and a release may add one.
+
 ## borgo routes
 
 New in 2.0. `bunx borgo routes` prints every address the app answers and what answers it: the pages, the Go routes, and the entries of `client/`.
@@ -216,9 +231,33 @@ Flags:
 | `--tailwind` | any command (parsed globally); it matters to `dev`, `build`, `start` and `export`, the four that compile CSS | compile CSS with Tailwind instead of SCSS |
 | `--front-only` | `start` | retired in 0.30: the go binary is the front now, so this is refused with an explanation rather than starting a renderer nothing can reach |
 | `--sourcemap` | `build` | write a source map per chunk into `dist/sourcemaps/`; nothing served names one — see [source maps](deploy.md#source-maps) |
+| `--json` | `build`, `doctor`, `routes`, `check` | print the result as one JSON object on stdout - see [doctor](#borgo-doctor), [routes](#the-json-report), the build below and [check](testing.md) |
 | `--debug` | `dev`, `build`, `start`, `export`, `doctor` | print the stack and the cause chain behind a build failure instead of the one-line report |
 | `--force` | `deploy init`, `pwa init` | overwrite an existing generated file |
 | `-h`, `--help`, `-v`, `--version` | — | print the banner and exit 0 |
+
+`borgo build --json`, new in 2.0, prints one JSON object on stdout in place of the table; the banner, the table and every warning go to stderr, and the exit code is what it always was - `0` for a build that finished, `1` for one that did not:
+
+```text
+{
+  version: 1,
+  ok: true,
+  durationMs: number,
+  assets: Array<{
+    file: string,             // "public/assets/client-9f8e7d6c.js"
+    kind: "entry" | "chunk" | "client-entry" | "client-chunk" | "stylesheet" | "font",
+    bytes: number,
+    gzip: number,
+    preloaded?: true,         // a font the document preloads
+  }>,
+  binary: { file: string, bytes: number },   // the Go front, "dist/api"
+}
+
+// a build that failed, with exit 1
+{ version: 1, ok: false, step: "toolchain" | "codegen" | "bundle" | "go", error: string }
+```
+
+`step` is where it stopped: `toolchain` with no `go` on `PATH`, `codegen` in borgogen or the Go env package, `bundle` in anything `public/assets/` is made of, `go` in `go build`. `error` is one line; the full account - the compiler's output, the file and the line - is on stderr, as it is without the flag. All three reports - this one, `doctor`'s and [`routes`'](#the-json-report) - follow one rule: a key may be added, and a key that goes or changes meaning raises `version`.
 
 `borgo build` fails loudly rather than shipping something stale: if type generation fails, the build stops instead of leaving you with yesterday's types. And `borgo start` notices when `public/assets` was last written by `borgo dev` — a development bundle, unminified and uncompressed — and rebuilds it for production instead of serving it silently.
 

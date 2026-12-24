@@ -509,7 +509,7 @@ describe("argument refusals", () => {
       expect(unknownArg("build", ["--minify"])).toBe('unknown option "--minify"');
       expect(unknownArg("dev", ["--tailwnid"])).toBe('unknown option "--tailwnid"');
       expect(unknownArg("export", ["--out", "site"])).toBe('unknown option "--out"');
-      expect(unknownArg("doctor", ["--json"])).toBe('unknown option "--json"');
+      expect(unknownArg("doctor", ["--fix"])).toBe('unknown option "--fix"');
     });
 
     test("a stray positional is refused too", () => {

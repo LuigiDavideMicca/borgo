@@ -65,13 +65,14 @@ export const GLOBAL_FLAGS = ["--tailwind", "--debug"] as const;
 export const COMMAND_FLAGS: Record<string, readonly string[]> = {
   dev: [],
   // production source maps, kept out of what is served: build.ts
-  build: ["--sourcemap"],
+  // --json: the report in place of the table, build-report.ts
+  build: ["--sourcemap", "--json"],
   // still recognised so cli.ts can refuse it by name and say what replaced
   // it: as an unknown option the message would be "unknown option", which
   // tells someone upgrading from 0.2x nothing about the topology change
   start: ["--front-only"],
   export: [],
-  doctor: [],
+  doctor: ["--json"],
   mirror: [],
 };
 
