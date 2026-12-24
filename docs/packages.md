@@ -126,7 +126,7 @@ Each adds to a file the app may already have, after the app's own entries:
 | `feeds` | feeds, under names of the package's |
 | `llms` | a section of [`llms.txt`](sitemaps-and-feeds.md), titled with the package's name |
 | `admin` | `{ label, href, role? }` entries, written to `.borgo/admin.gen.ts` for the app to draw where it wants: `import { admin } from "../.borgo/admin.gen"` |
-| `types` | `.d.ts` files, written under `.borgo/packages/<name>/` |
+| `types` | `.d.ts` files, written under `.borgo/packages/<name>/`. The app's `tsconfig.json` names them, as it names the other generated types: `".borgo/packages/**/*.d.ts"` in `include` |
 | `agents` | a Markdown file, written into a block of the app's `AGENTS.md` between `<!-- borgo:packages:begin -->` and `<!-- borgo:packages:end -->` |
 
 The `sitemap`, `feeds` and `llms` entries are served when the app has the convention's file; a package adds to a sitemap, it does not create one.
