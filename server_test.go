@@ -135,6 +135,8 @@ func TestSSEOutlivesWriteTimeout(t *testing.T) {
 			events++
 		}
 	}
+	// how the stream ended is not what is asked here: the count is
+	_ = scanner.Err()
 	if events != 3 {
 		t.Fatalf("want 3 events through the write timeout, got %d", events)
 	}

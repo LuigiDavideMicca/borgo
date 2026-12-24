@@ -276,6 +276,9 @@ func TestRetryAndDiscardTouchOnlyDeadJobs(t *testing.T) {
 			rows.Scan(&id)
 			ids = append(ids, id)
 		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
 		rows.Close()
 		for _, id := range ids {
 			if ok, err := q.Retry(context.Background(), id); ok || err != nil {
@@ -604,6 +607,10 @@ func TestOldJobsAreSwept(t *testing.T) {
 				var k string
 				rows.Scan(&k)
 				keys = append(keys, k)
+			}
+			if rows.Err() != nil {
+				rows.Close()
+				return false
 			}
 			rows.Close()
 			sort.Strings(keys)
