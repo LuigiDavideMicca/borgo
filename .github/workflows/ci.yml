@@ -186,6 +186,19 @@ jobs:
       - name: bun tests
         run: bun run test
 
+      # `bun test` runs with NODE_ENV=test, where pages are react-dom/server's.
+      # The suites that ask a render service every door of a closed page, a
+      # slot and an intercepted page run again as `borgo start` renders:
+      # by borgo's renderer, by react-dom/server on request, and with server
+      # pages. One column is enough: no go is involved.
+      - name: the doors, slots and intercepted pages under each renderer
+        if: matrix.column == 'go-latest'
+        working-directory: packages/borgo
+        run: |
+          NODE_ENV=production bun test test/authz-doors.test.ts test/authz-doors-dev.test.ts test/intercept.test.ts test/slots.test.ts
+          NODE_ENV=production BORGO_SSR=react bun test test/authz-doors.test.ts test/authz-doors-dev.test.ts test/intercept.test.ts test/slots.test.ts
+          NODE_ENV=production BORGO_ENGINE=2 bun test test/authz-doors.test.ts test/authz-doors-dev.test.ts test/intercept.test.ts test/slots.test.ts
+
       - name: typed request bodies reject a wrong body
         working-directory: examples/tasks
         run: |
@@ -314,9 +327,15 @@ jobs:
       # build's. One column is enough: no go is involved.
       - name: e2e tests, pages by react-dom/server
         if: matrix.column == 'go-latest'
-        run: npx playwright test --project=app
+        run: npx playwright test --project=app --project=authz-doors --project=routes
         env:
           BORGO_SSR: react
+
+      - name: e2e tests, with server pages
+        if: matrix.column == 'go-latest'
+        run: npx playwright test --project=app --project=server-pages --project=authz-doors --project=routes
+        env:
+          BORGO_ENGINE: "2"
 
       - name: e2e tests, pages through the static-segment transform
         if: matrix.column == 'go-latest'
