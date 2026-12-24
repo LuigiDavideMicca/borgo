@@ -26,6 +26,10 @@ The move raised borgo's floors to **Bun 1.4** and **Go 1.27**, together, so ther
 
 Two details you would otherwise discover the hard way. Identical content does not trigger a rebuild: the watcher hashes what it reads, so an editor that touches a `.go`, `.tsx`/`.ts` or `.html` file without changing it costs nothing. Stylesheets are exempt — an unchanged save of `style.scss` still recompiles and reswaps. And the Go rebuild is deduplicated on its *output*, because Windows can deliver a change event while the file is still half-written — a torn read that fails to compile no longer queues a second pointless rebuild.
 
+## What a rebuild took
+
+New in 2.0. `borgo dev` prints `ready in`, counted from the command to an app that answers, with the steps it ran, and after every save a line that says what the rebuild took and where the time went - `api rebuilt in 2.1s (codegen 300ms, go build 1.3s, api restart 480ms)`. A rebuild that failed, or that a newer save replaced, has already said so and prints no such line. [Performance](performance.md#the-dev-loop) names each step and has the script that measures the loop from outside.
+
 ## Nothing outlives the session
 
 Every process borgo starts watches the one that started it and exits with it. Kill the task runner (`bun run dev`, `bunx`), kill `borgo dev` itself with a signal that runs no handlers — the render service and the Go front still go away, releasing their ports and the Go binary. Measured on Windows with `taskkill /F`, no `/T`: both ports free and `.borgo/api.exe` released within three seconds.

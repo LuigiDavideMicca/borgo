@@ -18,6 +18,7 @@ import {
   UNKNOWN_CHANGE,
 } from "./util";
 import { goBuildEnv } from "./go-build";
+import { BUNDLE_MS_HEADER, DEV_TIMED_ENV, createStepTimer, timingLine } from "./dev-timings";
 
 const serverEntry = fileURLToPath(new URL("serve-entry.ts", import.meta.url));
 
@@ -450,6 +451,15 @@ export function takeDevLock(path: string, contents: string, remove: (path: strin
 }
 
 export async function dev() {
+  // from the command to an app that answers: said once it does
+  const sessionStarted = performance.now();
+  const timer = createStepTimer();
+  // what the rebuild in hand came to: a line with its timings is for one that
+  // replaced something, and says nothing over a failure already told
+  let outcome: "done" | "unchanged" | "failed" = "done";
+  // "ready in" is said once, the first time the app answers: at the start,
+  // or after the save that fixed what refused it
+  let saidReady = false;
   // the launcher is a shell bun did not start, so bun's job object does not
   // reach this process: a force-killed terminal on windows delivers no signal
   // and this poll is the only thing that frees both ports. Windows never
@@ -651,9 +661,10 @@ export async function dev() {
     // a clean go build restarted the api with STALE types - the drift the
     // generator exists to make impossible. the api keeps serving; the types
     // wait for the fix, and the line says which of the two is stale
-    const generated = await runBorgogen({ fresh: true, signal });
+    const generated = await timer.time("codegen", () => runBorgogen({ fresh: true, signal }));
     if (signal?.aborted) return superseded();
     if (!generated) {
+      outcome = "failed";
       console.error(`  ${c.red(g.err)} code generation failed (api types or the go env package) - the api restarts, but generated code is stale until the next good save`);
     }
     const build = Bun.spawn(["go", "build", "-o", goNext, "."], {
@@ -663,10 +674,11 @@ export async function dev() {
     });
     const stopBuild = () => stopTree(build);
     signal?.addEventListener("abort", stopBuild, { once: true });
-    const built = await build.exited;
+    const built = await timer.time("go build", () => build.exited);
     signal?.removeEventListener("abort", stopBuild);
     if (signal?.aborted) return superseded();
     if (built !== 0) {
+      outcome = "failed";
       console.error(
         goProc
           ? `  ${c.red(g.err)} go build failed, the previous api keeps serving...`
@@ -681,9 +693,12 @@ export async function dev() {
     if (!force && nextHash === liveGoHash && goProc && goProc.exitCode === null) {
       // silence after "rebuilding api" read as a hang: say why nothing follows
       console.error(`  ${c.dim(`${g.dot} api binary unchanged - the running api keeps serving`)}`);
+      if (outcome === "done") outcome = "unchanged";
       return true;
     }
     liveGoHash = nextHash;
+    const apiStep = goProc ? "api restart" : "api start";
+    const apiFrom = performance.now();
     // dropping the reference before the kill marks this exit as ours
     const previous = goProc;
     goProc = null;
@@ -703,6 +718,7 @@ export async function dev() {
             `  ${c.red(g.err)} cannot replace ${goBin}: a stale api process still holds it.\n` +
               `  kill it (its name is "${goBinName().replace(/\.exe$/, "")}") and save again — the api is down until then.`,
           );
+          outcome = "failed";
           return false;
         }
         await Bun.sleep(100);
@@ -741,8 +757,10 @@ export async function dev() {
       );
     });
     const ready = await apiReady(proc);
+    timer.add(apiStep, performance.now() - apiFrom);
     booting = false;
     if (!ready) {
+      outcome = "failed";
       if (proc.exitCode !== null || proc.signalCode !== null) {
         await proc.exited;
         notRunning("api", proc.exitCode ?? proc.signalCode, apiFiles);
@@ -762,6 +780,8 @@ export async function dev() {
     // hot restart printed "exited on its own (143)" for a kill this very line
     // had just sent, training the reader to ignore the one message that
     // means the render service really died
+    const renderStep = frontProc ? "render restart" : "render start";
+    const renderFrom = performance.now();
     const previous = frontProc;
     frontProc = null;
     previous?.kill();
@@ -780,6 +800,8 @@ export async function dev() {
         ...(reload ? { BORGO_RELOAD: "1" } : {}),
         ...(changed?.length ? { BORGO_CHANGED: encodeChanged(changed) } : {}),
         BORGO_PARENT_PID: String(process.pid),
+        // the lines "ready in" and "rebuilt in" are this session's to print
+        [DEV_TIMED_ENV]: "1",
       },
     });
     frontProc = proc;
@@ -802,18 +824,26 @@ export async function dev() {
     let exited = false;
     let answered = false;
     let fallback = false;
+    let bundleMs = 0;
     proc.exited.then(() => (exited = true));
     while (Date.now() < deadline && !exited) {
       try {
         const res = await fetch(`${renderBase}/healthz`, { headers: renderHeaders, redirect: "manual", signal: AbortSignal.timeout(1_000) });
         answered = true;
         fallback = res.headers.has("x-borgo-fallback");
+        bundleMs = Number(res.headers.get(BUNDLE_MS_HEADER)) || 0;
         break;
       } catch {}
       await Bun.sleep(100);
     }
     booting = false;
+    // the build of the pages is the render service's own, and says its time:
+    // what is left of the wait is the process starting and loading the app
+    const waited = performance.now() - renderFrom;
+    if (bundleMs) timer.add("bundle", Math.min(bundleMs, waited));
+    timer.add(renderStep, waited - Math.min(bundleMs, waited));
     const retriedOn = ".env, env.ts, a page or a style";
+    if (!answered || fallback) outcome = "failed";
     if (!answered && exited) {
       await proc.exited;
       notRunning("render service", proc.exitCode ?? proc.signalCode, retriedOn);
@@ -835,9 +865,12 @@ export async function dev() {
   // a front server parked on a build error cannot hot-swap: restart it. A
   // swap that compiled is told to the browsers by the go front
   const swapCss = async (changed: string[]) => {
+    const from = performance.now();
     const res = await notifyFront("css");
     if (res?.headers.get("x-borgo-fallback")) return startFront(changed);
     if (res?.ok) await notifyGo("css");
+    else outcome = "failed";
+    timer.add("css", performance.now() - from);
   };
 
   // the render service prints "ready": it is started only once the go front
@@ -854,6 +887,11 @@ export async function dev() {
       }
     }
     if (await startGo()) await startFront();
+    if (outcome !== "failed" && goProc && frontProc) {
+      saidReady = true;
+      console.log(`  ${c.sage(g.ok)} ${timingLine("ready", performance.now() - sessionStarted, timer.take()).replace(/^ready in (\S+)/, (_, t) => `ready in ${c.bold(t)}`)}\n`);
+    }
+    timer.take();
   };
 
   let busy = 0;
@@ -911,7 +949,18 @@ export async function dev() {
     busy++;
     try {
       await started;
+      timer.take();
+      outcome = "done";
+      const from = performance.now();
       await rebuild[side](files, signal);
+      const steps = timer.take();
+      // a build given up for a newer save, or one that failed, has said so
+      const came: string = outcome;
+      if (!signal.aborted && came !== "failed" && steps.length && goProc && frontProc) {
+        const what = !saidReady ? "ready" : came === "unchanged" ? `${side} checked` : `${side} rebuilt`;
+        saidReady = true;
+        console.log(`  ${c.sage(g.ok)} ${timingLine(what, performance.now() - from, steps)}`);
+      }
     } finally {
       setTimeout(() => busy--, 1_000);
     }

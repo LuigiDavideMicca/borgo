@@ -65,7 +65,7 @@ describe("AGENTS.md", () => {
 
   test("the block can be rewritten in place, and what a person wrote around it stays", () => {
     const file = agentsFile("app") + "\n## Our own rules\n\nNever touch the billing module.\n";
-    const next = replaceManagedBlock(file, `${AGENTS_BEGIN}\nnew text\n${AGENTS_END}`);
+    const next = replaceManagedBlock(file, `${AGENTS_BEGIN}\nnew text\n${AGENTS_END}`) ?? "";
     expect(next).toContain("new text");
     expect(next).not.toContain("## What borgo is");
     expect(next).toContain("Never touch the billing module.");
