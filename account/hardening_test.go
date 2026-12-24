@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // a customer line is a whole /64: a client that sends each request from
@@ -102,5 +105,110 @@ func TestABookFullOfOtherAddressesDoesNotStopALetter(t *testing.T) {
 	}
 	if n := len(w.out.Sent()); n != 3 {
 		t.Fatalf("%d letters to one address", n)
+	}
+}
+
+// a store that sees the browser go away the moment the link is taken
+type goneAfterTake struct {
+	Store
+	gone context.CancelFunc
+}
+
+func (g goneAfterTake) Take(ctx context.Context, purpose, hash string) (Token, bool, error) {
+	t, ok, err := g.Store.Take(ctx, purpose, hash)
+	g.gone()
+	return t, ok, err
+}
+
+// the link is spent and the password is not yet stored: a browser that goes
+// away in between must not leave the one without the other
+func TestABrowserThatLeavesDoesNotBurnTheLink(t *testing.T) {
+	for _, through := range []string{"Complete", "CompleteHandler"} {
+		w := newWorld(t)
+		ctx := context.Background()
+		w.reset.Request(ctx, "ada@example.org")
+		letter, _ := w.out.Last()
+		token := tokenIn(t, letter, "https://app.example/reset")
+		reqCtx, gone := context.WithCancel(ctx)
+		w.reset.Store = goneAfterTake{w.store, gone}
+		var seen error
+		var deadline bool
+		called := false
+		w.reset.SetPassword = func(ctx context.Context, id, hash string) error {
+			called, seen = true, ctx.Err()
+			_, deadline = ctx.Deadline()
+			return ctx.Err()
+		}
+		if through == "Complete" {
+			if id, err := w.reset.Complete(reqCtx, token, "a new long password"); err != nil || id != "user-1" {
+				t.Fatalf("%s: %q %v", through, id, err)
+			}
+		} else {
+			r := httptest.NewRequest("POST", "/x", strings.NewReader(`{"token":"`+token+`","password":"a new long password"}`)).WithContext(reqCtx)
+			r.RemoteAddr = "203.0.113.9:1234"
+			rec := httptest.NewRecorder()
+			w.reset.CompleteHandler(rec, r)
+			if rec.Code != http.StatusNoContent {
+				t.Fatalf("%s: %d %s", through, rec.Code, rec.Body)
+			}
+		}
+		if !called || seen != nil || !deadline {
+			t.Fatalf("%s: SetPassword called %v, on a context that was %v, with a deadline %v", through, called, seen, deadline)
+		}
+		gone()
+	}
+	// a browser that left before the link was looked at spends nothing
+	w := newWorld(t)
+	w.reset.Request(context.Background(), "ada@example.org")
+	letter, _ := w.out.Last()
+	token := tokenIn(t, letter, "https://app.example/reset")
+	left, gone := context.WithCancel(context.Background())
+	gone()
+	if _, err := w.reset.Complete(left, token, "a new long password"); err == nil {
+		t.Fatal("a reset for nobody went through")
+	}
+	if _, err := w.reset.Complete(context.Background(), token, "a new long password"); err != nil {
+		t.Fatalf("the link was spent for a browser that had left: %v", err)
+	}
+}
+
+// the slots are for hashing: a database that is slow to store the password
+// holds none of them, or a few slow resets would be every sign-in refused
+func TestStoringThePasswordHoldsNoHashSlot(t *testing.T) {
+	w := newWorld(t)
+	n := 2*runtime.NumCPU() + 2
+	w.reset.Lookup = func(_ context.Context, email string) (string, string, bool, error) {
+		return "id-of-" + email, email, true, nil
+	}
+	var storing atomic.Int64
+	release := make(chan struct{})
+	w.reset.SetPassword = func(context.Context, string, string) error {
+		storing.Add(1)
+		<-release
+		return nil
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		email := fmt.Sprintf("u%d@example.org", i)
+		if err := w.reset.Request(context.Background(), email); err != nil {
+			t.Fatal(err)
+		}
+		letter, _ := w.out.Last()
+		token := tokenIn(t, letter, "https://app.example/reset")
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			postFrom(w.reset.CompleteHandler, fmt.Sprintf("198.51.100.%d:1", i+1), `{"token":"`+token+`","password":"a new long password"}`)
+		}(i)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for storing.Load() < int64(n) && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	got := storing.Load()
+	close(release)
+	wg.Wait()
+	if got != int64(n) {
+		t.Fatalf("%d of %d resets were storing at once: the others waited for a hash slot held by a database call", got, n)
 	}
 }

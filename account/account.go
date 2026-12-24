@@ -557,6 +557,12 @@ func spell(d time.Duration) string {
 // link is looked at, so a link that does nothing costs what a good one
 // costs; SetPassword failing is its error, and the link is spent: the person
 // asks for another.
+//
+// Once the link is taken the work no longer follows ctx: a browser that goes
+// away between the two must not leave a link spent and a password unchanged.
+// The store and SetPassword are given a context that is not cancelled with
+// the request, and thirty seconds. A ctx that is over before the link is
+// looked at spends nothing.
 func (x *Reset) Complete(ctx context.Context, token, password string) (string, error) {
 	if err := x.Usable(); err != nil {
 		return "", err
@@ -569,6 +575,14 @@ func (x *Reset) Complete(ctx context.Context, token, password string) (string, e
 	if err := x.policy(password); err != nil {
 		return "", err
 	}
+	hash, err := x.hash(password)
+	if err != nil {
+		return "", err
+	}
+	return x.finish(ctx, token, hash)
+}
+
+func (x *Reset) hash(password string) (string, error) {
 	hasher := x.Hasher
 	if hasher == nil {
 		hasher = borgo.DefaultHasher()
@@ -577,6 +591,20 @@ func (x *Reset) Complete(ctx context.Context, token, password string) (string, e
 	if err != nil {
 		return "", fmt.Errorf("account: hash: %w", err)
 	}
+	return hash, nil
+}
+
+// how long the store and SetPassword have, once the link is being taken
+const finishTimeout = 30 * time.Second
+
+// finish spends the link and stores the hash, as one thing that is not left
+// half done because the request ended
+func (x *Reset) finish(ctx context.Context, token, hash string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
+	defer cancel()
 	t, err := take(ctx, x.Store, purposeReset, token, x.clock())
 	if err != nil {
 		return "", err
@@ -641,12 +669,19 @@ func (x *Reset) CompleteHandler(w http.ResponseWriter, r *http.Request) {
 		refusePassword(w, err)
 		return
 	}
-	var id string
-	var err error
+	var id, hash string
+	err := x.Usable()
 	// in one of the slots sign-ins hash in: a flood of resets is no more a
-	// way to pin every core than a flood of sign-ins is
-	if !borgo.WithHashSlot(w, r, func() { id, err = x.Complete(r.Context(), body.Token, body.Password) }) {
-		return
+	// way to pin every core than a flood of sign-ins is. The slot is held
+	// for the hashing alone: the store and SetPassword are a database's
+	// time, and a slow one must not be what refuses every sign-in
+	if err == nil {
+		if !borgo.WithHashSlot(w, r, func() { hash, err = x.hash(body.Password) }) {
+			return
+		}
+	}
+	if err == nil {
+		id, err = x.finish(r.Context(), body.Token, hash)
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	switch {
