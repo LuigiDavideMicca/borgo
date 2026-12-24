@@ -40,10 +40,10 @@ func fakeRenderer(t *testing.T, seen *http.Header) *httptest.Server {
 func apiUnderTest() http.Handler {
 	api := http.NewServeMux()
 	api.HandleFunc("GET /api/hello", func(w http.ResponseWriter, _ *http.Request) {
-		WriteJSON(w, 200, map[string]string{"message": "hello"})
+		writeJSON(w, 200, map[string]string{"message": "hello"})
 	})
 	api.HandleFunc("POST /api/tasks", func(w http.ResponseWriter, _ *http.Request) {
-		WriteJSON(w, 201, map[string]string{"created": "yes"})
+		writeJSON(w, 201, map[string]string{"created": "yes"})
 	})
 	api.HandleFunc("GET /healthz", healthz)
 	return Middleware(api)
@@ -535,7 +535,7 @@ func TestFrontCountsThePublicBodyAgainstMaxBody(t *testing.T) {
 			BindError(w, err)
 			return
 		}
-		WriteJSON(w, 200, body)
+		writeJSON(w, 200, body)
 	})
 	u, _ := url.Parse(renderer.URL)
 	front := newFrontHandler(Middleware(api), frontOptions{maxBody: 64, trusted: trustAll}, u, testInternalKey, time.Second)

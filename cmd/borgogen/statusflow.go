@@ -622,7 +622,7 @@ func (f *fnWalk) call(call *ast.CallExpr, st written) written {
 	}
 	if name, _ := borgoFunc(info, call); name != "" {
 		switch name {
-		case "JSON", "WriteJSON":
+		case "JSON":
 			return f.body(call, st, code(1))
 		case "Error":
 			// borgo.Error, and not the Error of borgo.Invalid or *borgo.Refusal

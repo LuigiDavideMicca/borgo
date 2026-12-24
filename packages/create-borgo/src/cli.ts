@@ -111,8 +111,8 @@ ${TEMPLATES.map((t) => `    ${t.name.padEnd(8)} ${t.hint}`).join("\n")}
   options
     -t, --template <name>   template to scaffold (default: base)
     --linter <name>         ${LINTERS.map((l) => l.name).join(" | ")} (default: none)
-    --tailwind              wire tailwind v4: deps, style.css, the --tailwind
-                            flag in every script (default: off)
+    --tailwind              wire tailwind v4: the deps, and a style.css that
+                            begins with @import "tailwindcss" (default: off)
     --git                   git init plus an initial commit (default: on)
     --docker                keep the Dockerfile and docker-compose.yml (default: on)
     --vscode                write .vscode/extensions.json and settings.json (default: on)
@@ -440,11 +440,8 @@ if (template === "full") {
 if (tailwind) {
   rmSync(join(target, "style.scss"));
   renameSync(join(target, "tailwind.css"), join(target, "style.css"));
-  // `export` too: without the flag it looks for the deleted style.scss, and
-  // either leaves the last build's stylesheet with a warning or fails
-  for (const script of ["dev", "build", "start", "export"]) {
-    if (pkg.scripts?.[script]) pkg.scripts[script] += " --tailwind";
-  }
+  // nothing is added to the scripts: since borgo 2.0 the first import of
+  // style.css, `@import "tailwindcss";`, is what hands it to Tailwind
   addDevDeps({
     tailwindcss: "^4.3.0",
     "@tailwindcss/postcss": "^4.3.0",

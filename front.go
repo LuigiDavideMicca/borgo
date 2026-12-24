@@ -813,7 +813,7 @@ type renderPlaceKey struct{}
 // already wrapped by Middleware; renderer is where everything else goes.
 func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key string, timeout time.Duration) http.Handler {
 	if opts.csrf {
-		api = csrfMiddleware(api)
+		api = csrfMiddleware(api, opts.dev)
 	}
 	api = guardRequests(limitBody(opts.maxBody, api))
 	transport := http.DefaultTransport.(*http.Transport).Clone()

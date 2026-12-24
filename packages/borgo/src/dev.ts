@@ -731,7 +731,7 @@ export async function dev() {
         ...process.env,
         ...goFrontEnv(topology),
         // this is borgo dev: as the front, go lets the browser's fast-refresh
-        // channel through and keeps csrf off, like the front server always did
+        // channel through, and says why a csrf refusal was one
         BORGO_DEV: "1",
         ...(reload ? { BORGO_RELOAD: "1" } : {}),
         // the api watches this pid: a force-killed session leaves no stale process

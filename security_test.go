@@ -24,7 +24,7 @@ func TestSecurityHeadersByAuthorship(t *testing.T) {
 			w.Header().Set("Content-Type", "image/svg+xml")
 			w.Write([]byte("<svg/>"))
 		case "/json":
-			WriteJSON(w, 200, map[string]string{"ok": "yes"})
+			writeJSON(w, 200, map[string]string{"ok": "yes"})
 		case "/own":
 			// a handler that decided its own values keeps them
 			w.Header().Set("X-Frame-Options", "SAMEORIGIN")

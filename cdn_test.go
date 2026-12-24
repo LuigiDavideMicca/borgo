@@ -222,7 +222,7 @@ func TestCdnLeavesWhatAResponseSaidOfItself(t *testing.T) {
 	api := http.NewServeMux()
 	api.HandleFunc("GET /api/list", func(w http.ResponseWriter, _ *http.Request) {
 		Cache(w, time.Minute)
-		WriteJSON(w, 200, []int{1})
+		writeJSON(w, 200, []int{1})
 	})
 	u, _ := url.Parse(cdnRenderService(t).URL)
 	front := newFrontHandler(Middleware(api), frontOptions{cdn: true, trusted: trustAll,

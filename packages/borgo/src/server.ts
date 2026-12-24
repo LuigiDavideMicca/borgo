@@ -654,8 +654,8 @@ export async function serve({
 
   // csrf: one double-submit token, a cookie on rendered pages, echoed in a
   // hidden field by a page form action and in X-CSRF-Token by a proxied /api/*
-  // call; a cross-site post can read neither. on by default in production, off
-  // in dev, BORGO_CSRF decides either way
+  // call; a cross-site post can read neither. on by default, under borgo dev
+  // too since 2.0; BORGO_CSRF decides either way
   const csrfEnforced = switches.csrfEnforced;
   // from the resolved set, not read at its one use below the listen: refusing
   // a value it cannot read has to happen before a port is bound

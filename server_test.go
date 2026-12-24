@@ -155,7 +155,7 @@ func TestEarlyHintsReachTheClientBeforeTheBody(t *testing.T) {
 		case <-body:
 		case <-time.After(5 * time.Second): // never wedge the server's Close
 		}
-		WriteJSON(w, http.StatusTeapot, map[string]string{"ok": "yes"})
+		writeJSON(w, http.StatusTeapot, map[string]string{"ok": "yes"})
 	}))))
 	defer srv.Close()
 
@@ -750,7 +750,7 @@ func TestARefusedRunCanBeFixedAndRetried(t *testing.T) {
 		routesMu.Unlock()
 	}()
 	Handle(pattern, func(w http.ResponseWriter, r *http.Request) {
-		WriteJSON(w, http.StatusOK, map[string]string{"retried": "yes"})
+		writeJSON(w, http.StatusOK, map[string]string{"retried": "yes"})
 	})
 
 	port := freePort(t)

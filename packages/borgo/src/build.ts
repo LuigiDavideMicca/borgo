@@ -1309,19 +1309,13 @@ function resolveFromApp(specifier: string): string | null {
 }
 
 async function compileTailwind(dev: boolean) {
-  if (!existsSync("style.css")) {
-    throw new Error(
-      '--tailwind expects a style.css entry in the app root (start with `@import "tailwindcss";`)',
-    );
-  }
-
   const pluginPath = resolveFromApp("@tailwindcss/postcss");
   const postcssPath = resolveFromApp("postcss");
   // apps scaffolded before 0.21 only have the cli
   if (!pluginPath || !postcssPath) {
     if (!existsSync("node_modules/@tailwindcss/cli")) {
       throw new Error(
-        "--tailwind needs tailwind in the app: bun add -d tailwindcss @tailwindcss/postcss postcss",
+        'style.css imports "tailwindcss", which needs tailwind in the app: bun add -d tailwindcss @tailwindcss/postcss postcss',
       );
     }
     const args = ["x", "@tailwindcss/cli", "-i", "style.css", "-o", `${outDir}/style.css`];
@@ -1356,12 +1350,6 @@ export function cssSource(dir = "."): "scss" | "css" | null {
   return null;
 }
 
-function stylesheetOnDisk(dir = outDir): string | null {
-  const emitted = readAssetNames()["style.css"];
-  if (emitted && existsSync(`${dir}/${emitted}`)) return emitted;
-  return existsSync(`${dir}/style.css`) ? "style.css" : null;
-}
-
 // only names the build's own inventory claims: without a record the file is
 // not provably borgo's and stays (public/assets is gitignored, so it cannot be restored)
 function dropStylesheet(inventory: string[] | null = readBuildInventory()): string[] {
@@ -1377,19 +1365,82 @@ function dropStylesheet(inventory: string[] | null = readBuildInventory()): stri
   return removed;
 }
 
+// Whether a stylesheet hands itself to Tailwind: its first import is
+// "tailwindcss", or a file of that package ("tailwindcss/theme.css"). Read
+// past what may stand before an import - comments, @charset, a layer order -
+// and no further: the first import decides, so that the answer is one line a
+// person can see at the top of the file, and never a search through it.
+export function importsTailwind(css: string): boolean {
+  let rest = css.replace(/^\uFEFF/, "");
+  for (;;) {
+    rest = rest.replace(/^(?:\s+|\/\*[\s\S]*?\*\/)+/, "");
+    const before = /^@(?:charset\s+(?:"[^"]*"|'[^']*')|layer\s+[^{;]*)\s*;/i.exec(rest);
+    if (!before) break;
+    rest = rest.slice(before[0].length);
+  }
+  const first = /^@import\s+(?:url\(\s*)?(?:"([^"]*)"|'([^']*)')/i.exec(rest);
+  if (!first) return false;
+  const specifier = first[1] ?? first[2];
+  return specifier === "tailwindcss" || specifier.startsWith("tailwindcss/");
+}
+
+// What compiles the app's stylesheet, read from the stylesheet itself (2.0).
+// In 1.x Tailwind was the --tailwind flag, repeated on dev, build, start and
+// export: a command without it left the last build's stylesheet in place, or
+// failed on a clean clone. Now style.scss is Sass's, and a style.css whose
+// first import is "tailwindcss" is Tailwind's, on every command alike. The two
+// arrangements the flag used to settle, and nothing can settle now, are
+// refused with what to do - a stylesheet is never compiled by a guess.
+export type StylesheetPipeline = { kind: "sass" } | { kind: "tailwind" } | { kind: "none" } | { kind: "refused"; reason: string };
+
+export function stylesheetPipeline(dir = "."): StylesheetPipeline {
+  const scss = existsSync(join(dir, "style.scss"));
+  const cssPath = join(dir, "style.css");
+  if (!existsSync(cssPath)) return scss ? { kind: "sass" } : { kind: "none" };
+  const tailwind = importsTailwind(readFileSync(cssPath, "utf8"));
+  if (scss && tailwind) {
+    return {
+      kind: "refused",
+      reason:
+        'the app has both style.scss and a style.css that imports "tailwindcss". In 1.x the --tailwind flag chose between them; ' +
+        "since 2.0 the stylesheet decides, and two of them cannot - delete the one the app does not use: " +
+        "style.scss if this is a Tailwind app, style.css if it is a Sass one",
+    };
+  }
+  if (scss) return { kind: "sass" };
+  if (tailwind) return { kind: "tailwind" };
+  return {
+    kind: "refused",
+    reason:
+      'style.css is the app\'s stylesheet, and its first import is not `@import "tailwindcss";`. Since 2.0 that line is what hands ' +
+      "the stylesheet to Tailwind, where 1.x asked for the --tailwind flag: put it first in style.css, before any other import - " +
+      "or, if the app does not use Tailwind, rename the file to style.scss, where plain css is compiled as it is",
+  };
+}
+
+// --tailwind is still taken, on every command, so that the scripts of an app
+// written for 1.x keep running; it decides nothing. One line, once: cli.ts
+// marks the environment its children inherit.
+export function tailwindFlagNotice(argv: string[]): string | null {
+  if (!argv.includes("--tailwind")) return null;
+  return '--tailwind does nothing since 2.0: a style.css whose first import is `@import "tailwindcss";` is compiled by Tailwind on every command - remove it from the scripts of package.json';
+}
+
 // true only if this build compiled the stylesheet: what it did not write it must not rename or record
 export async function compileCss(dev = false): Promise<boolean> {
-  if (process.env.BORGO_TAILWIND === "1") {
+  const pipeline = stylesheetPipeline();
+  if (pipeline.kind === "refused") throw new Error(pipeline.reason);
+  if (pipeline.kind === "tailwind") {
     await compileTailwind(dev);
     return true;
   }
-  if (existsSync("style.scss")) {
-    // both present without --tailwind: scss wins, and the dev log naming a
-    // style.css edit while recompiling style.scss let the user's css edit
-    // vanish without a word - said here, where the choice is made
+  if (pipeline.kind === "sass") {
+    // both present, and the css is not Tailwind's: scss wins, and the dev log
+    // naming a style.css edit while recompiling style.scss let the user's css
+    // edit vanish without a word - said here, where the choice is made
     if (existsSync("style.css")) {
       console.warn(
-        `  ${c.terracotta(g.change)} both style.scss and style.css exist - style.scss wins without --tailwind, and style.css is ignored`,
+        `  ${c.terracotta(g.change)} both style.scss and style.css exist - style.scss is compiled, and style.css, which does not import tailwindcss, is ignored`,
       );
     }
     const sass = await import("sass-embedded");
@@ -1397,29 +1448,12 @@ export async function compileCss(dev = false): Promise<boolean> {
     await Bun.write(`${outDir}/style.css`, css.css);
     return true;
   }
-  // also the scss -> tailwind switch, whose first build runs without BORGO_TAILWIND
-  if (cssSource() === null) {
-    for (const name of dropStylesheet()) {
-      console.warn(
-        `  ${c.terracotta(g.change)} public/assets/${name} dropped ` +
-          `${c.dim(`${g.dot} the app has no style.scss or style.css left to compile`)}`,
-      );
-    }
-    return false;
-  }
-  // tailwind is opt-in by flag, never by detection: not compiled, not deleted, and said
-  const kept = stylesheetOnDisk();
-  if (!kept) {
-    // on a clean clone there is no last build to leave: nothing recovers without the flag
-    throw new Error(
-      "style.css is the app's stylesheet but this command ran without --tailwind, " +
-        "and public/assets holds no stylesheet from an earlier build - re-run with --tailwind",
+  for (const name of dropStylesheet()) {
+    console.warn(
+      `  ${c.terracotta(g.change)} public/assets/${name} dropped ` +
+        `${c.dim(`${g.dot} the app has no style.scss or style.css left to compile`)}`,
     );
   }
-  console.warn(
-    `  ${c.terracotta(g.change)} style.css is the app's stylesheet but this command ran without ` +
-      `${c.bold("--tailwind")} ${c.dim(`${g.dot} public/assets/${kept} left as the last build wrote it`)}`,
-  );
   return false;
 }
 

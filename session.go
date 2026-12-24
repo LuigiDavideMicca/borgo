@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -81,6 +82,46 @@ type sessionEnvelope struct {
 // ErrNoSessionSecret is returned by SetSession when SESSION_SECRET is unset
 // or shorter than sessionSecretMinLen.
 var ErrNoSessionSecret = errors.New("borgo: SESSION_SECRET must be set to at least 32 bytes to use sessions (openssl rand -base64 48)")
+
+// sessionsUsedAt is where the app was first seen to use sessions: the place
+// borgogen found in api/, or whatever the app passed to UsesSessions itself.
+// nil is an app that never said it has any.
+var sessionsUsedAt atomic.Pointer[string]
+
+// UsesSessions says this app signs or reads sessions, so that a boot without
+// SESSION_SECRET is refused in production instead of answering the first
+// sign-in with a 500 under a healthy /healthz. where names the place, and is
+// repeated in the refusal: "api/auth.go:12: borgo.SetSession".
+//
+// borgo build and borgo dev write the call into api/borgo.gen.go when api/
+// uses SetSession, GetSession, Authed, Auth, Signup, CheckSession or one of
+// the oidc, saml and ldap modules. Call it yourself, before Serve, only when
+// the sessions are written somewhere borgogen does not read: another package
+// of the app, or a program with no api/ at all. An app that never calls it
+// and has no such use boots without a key exactly as before.
+func UsesSessions(where string) {
+	sessionsUsedAt.CompareAndSwap(nil, &where)
+}
+
+// sessionsWithoutSecret is the boot's answer to an app that uses sessions
+// and has no key. Production is refused; borgo dev is warned, every start,
+// with the same words: the developer's machine is where to learn of it.
+func sessionsWithoutSecret() error {
+	where := sessionsUsedAt.Load()
+	if where == nil || os.Getenv("SESSION_SECRET") != "" {
+		return nil
+	}
+	at := ""
+	if *where != "" {
+		at = " (" + *where + ")"
+	}
+	if dev, _ := strconv.ParseBool(os.Getenv("BORGO_DEV")); dev {
+		log.Printf("borgo: this app uses sessions%s and SESSION_SECRET is not set: every sign-in answers 500 until it is, and outside borgo dev the app refuses to start. Add it to .env: SESSION_SECRET=$(openssl rand -base64 48)", at)
+		return nil
+	}
+	return fmt.Errorf("borgo: this app uses sessions%s and SESSION_SECRET is not set, so borgo refuses to start rather than answer the first sign-in with a 500. "+
+		"Set it in the environment or in .env.production to at least %d bytes (openssl rand -base64 48)", at, sessionSecretMinLen)
+}
 
 // The output size of the hash it keys. Below it one captured cookie is an
 // offline oracle on the key.

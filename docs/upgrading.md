@@ -20,6 +20,29 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 A major: it may break what it needs to, and [API stability](api-stability.md#what-a-major-may-do) says what it owes for each break - a line here with the edit that moves an app across, and a failure that names the fix.
 
+### Tightened defaults and conventions
+
+**An app that uses sessions does not start in production without `SESSION_SECRET`.** In 1.x it started, `/healthz` was green, and the first sign-in answered `500 {"error":"session write failed"}`. Now `borgo build` writes `borgo.UsesSessions("api/auth.go:12: borgo.SetSession")` into `api/borgo.gen.go` when `api/` uses `SetSession`, `GetSession`, `Authed`, `Auth`, `Signup`, `CheckSession` or the `oidc`, `saml` or `ldap` module, and the boot answers `borgo: this app uses sessions (api/auth.go:12: borgo.SetSession) and SESSION_SECRET is not set, so borgo refuses to start…`. Under `borgo dev` the same words are a warning and the app runs. An app with no sessions starts without a key as before.
+
+What to do: set `SESSION_SECRET` to at least 32 random bytes in the environment of every deployment, or in `.env.production` — `openssl rand -base64 48`. A test binary of yours that calls `borgo.ServeContext` on the app's routes needs it too: `t.Setenv("SESSION_SECRET", "…32 bytes or more…")`. If the sessions are written in a package other than `api/`, nothing changes for the app until it calls `borgo.UsesSessions("where")` before `Serve`, which is worth doing. Commit the regenerated `api/borgo.gen.go`.
+
+**The CSRF check is on under `borgo dev`.** In 1.x it was off there unless `BORGO_CSRF=1`, so a form without its `<CsrfField />`, or a `fetch` to `/api` that changes something, worked through all of development and answered `403 invalid csrf token` on the first deploy. Now it answers that on your machine, and under `borgo dev` the answer goes on to say which it is and what to write: `POST /tasks: the form was posted with no __borgo_csrf field: put <CsrfField /> inside the <form>…`, or `POST /api/tasks: this request has no X-CSRF-Token header: it was not sent through apiFetch…`. Production answers the three words it always did, and nothing about what it accepts has changed.
+
+What to do: put `<CsrfField />` (from `borgo-framework`) inside every `<form method="post">`, and replace `fetch` with `apiFetch` for every `POST`, `PUT`, `PATCH` and `DELETE` a page sends to `/api`. Both were already required in production. A script of yours that posts to a running `borgo dev` with a session cookie and no token — a seed script, a test with a cookie jar — is refused now as it would be in production: send the `X-CSRF-Token` header with the `borgo_csrf` cookie's value, or run that one with `BORGO_CSRF=0`. A `BORGO_CSRF=1` left in a dev script is harmless and can go.
+
+**`borgo.WriteJSON` is removed.** It was deprecated in 1.0 for `borgo.JSON`, which is the same call with the response's type visible to the typed bridge. An app that still calls it does not build: `borgo build` and `borgo dev` stop with `api/notes.go:81: borgo.WriteJSON was removed in 2.0: write borgo.JSON(w, status, v)…`, once per call, in every package of the app.
+
+What to do: rename each `borgo.WriteJSON(w, status, v)` to `borgo.JSON(w, status, v)` — the arguments do not change, and neither does what is written. Where the call answers a refusal that should stay out of the route's type, `borgo.Error(w, status, message)` is the one to use. In a shell: `grep -rl 'borgo\.WriteJSON(' --include='*.go' . | xargs sed -i 's/borgo\.WriteJSON(/borgo.JSON(/g'`. The generated types do not change: the bridge read both names alike.
+
+**Tailwind is decided by the stylesheet, not by `--tailwind`.** A `style.css` in the app root whose first import is `@import "tailwindcss";` is compiled by Tailwind, by `dev`, `build`, `start` and `export` alike. In 1.x the flag had to be on all four scripts, and a command without it left the last build's stylesheet in place, or failed on a clean clone; that case now just works. `--tailwind` is still accepted everywhere, does nothing, and prints one line: `--tailwind does nothing since 2.0: a style.css whose first import is @import "tailwindcss"; is compiled by Tailwind on every command - remove it from the scripts of package.json`.
+
+What to do: remove `--tailwind` from the scripts of `package.json`, when convenient. Two arrangements that the flag used to settle now stop the build, each with its way out in the message:
+
+- `style.scss` **and** a Tailwind `style.css` in the app root (`the app has both style.scss and a style.css that imports "tailwindcss"…`): delete the one the app does not use. With the flag 1.x compiled `style.css`, without it `style.scss`.
+- A `style.css` that was compiled under `--tailwind` and does not *begin* with the import — another `@import` stands first, or there is none (`style.css is the app's stylesheet, and its first import is not @import "tailwindcss";…`): move `@import "tailwindcss";` to the top of the file, above the other imports; or, if the app does not use Tailwind, rename the file to `style.scss`.
+
+An app scaffolded by `create-borgo --tailwind` is in neither case and needs no edit.
+
 ### Floors and dependencies
 
 Go and Bun stay where 1.7 left them: the `go` directive is `go 1.27.5` and `engines.bun` is `>=1.5.0`, the newest stable release of each. What moves:
@@ -49,6 +72,7 @@ Not breaks, and nothing to do for them:
 - **The npm package carries its docs**, `node_modules/borgo-framework/docs/`: the tarball goes from about 0.48 MB to about 0.97 MB.
 - **`create-borgo` writes an `AGENTS.md`**. An app made earlier has none; nothing reads the file but a coding agent.
 - **`.borgo/routes.gen.tsx` exports one more name**, `layoutFiles`: each page's layout files, outermost first. Generated, and read by `borgo routes`.
+
 
 ## 1.7
 
