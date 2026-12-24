@@ -146,14 +146,23 @@ describe("in a document", () => {
     fake({});
     expect(client.getTheme()).toBeNull();
   });
-
-  test("language and t read what the server wrote of the page", () => {
-    fake(
-      { lang: "it" },
-      { "borgo-i18n": JSON.stringify({ lang: "it", alternates: { en: "/en/tasks", it: "/it/tasks" }, messages: { tasks: { title: "Compiti", count: "{count} da fare" } } }) },
-    );
-    expect(client.language()).toEqual({ lang: "it", alternates: { en: "/en/tasks", it: "/it/tasks" } });
-    expect(client.t("tasks.title")).toBe("Compiti");
-    expect(client.t("tasks.count", { count: 3 })).toBe("3 da fare");
-  });
 });
+
+// what the page's language is read from is read once and kept by the module,
+// as a tab keeps it: a process of its own, so that no other test's document
+// is the one it kept
+test("language and t read what the server wrote of the page", () => {
+  const payload = { lang: "it", alternates: { en: "/en/tasks", it: "/it/tasks" }, messages: { tasks: { title: "Compiti", count: "{count} da fare" } } };
+  const script = `
+    globalThis.document = {
+      documentElement: { lang: "it" },
+      getElementById: (id) => (id === "borgo-i18n" ? { textContent: ${JSON.stringify(JSON.stringify(payload))} } : null),
+    };
+    const client = await import(${JSON.stringify(join(SRC, "client.ts"))});
+    console.log(JSON.stringify([client.language(), client.t("tasks.title"), client.t("tasks.count", { count: 3 })]));
+  `;
+  const run = Bun.spawnSync([process.execPath, "-e", script], { stdout: "pipe", stderr: "pipe" });
+  expect(run.stderr.toString()).toBe("");
+  expect(JSON.parse(run.stdout.toString())).toEqual([{ lang: "it", alternates: { en: "/en/tasks", it: "/it/tasks" } }, "Compiti", "3 da fare"]);
+});
+
