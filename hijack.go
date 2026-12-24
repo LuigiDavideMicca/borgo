@@ -100,6 +100,9 @@ type taking struct {
 	server *serverTaken
 	// the request, from the writer that knows it: whose client is counted
 	req *http.Request
+	// whoever asks writes the 101 with the Set-Cookie lines staged in the
+	// header: the relay, and a proxy passing on an upgrade
+	carriesCookies bool
 }
 
 // guardedWriter is one of borgo's writers: it refuses for what it holds,
@@ -274,6 +277,18 @@ func stagedCookie(h http.Header) bool {
 	return false
 }
 
+// stagedCookies is every Set-Cookie line waiting in the header, under any
+// spelling of the key, in the order of the map's canonical key first
+func stagedCookies(h http.Header) []string {
+	lines := append([]string(nil), h["Set-Cookie"]...)
+	for k, v := range h {
+		if k != "Set-Cookie" && sameField(k, "Set-Cookie") {
+			lines = append(lines, v...)
+		}
+	}
+	return lines
+}
+
 // hijackedConn is a connection a handler took: its Close gives the place
 // under BORGO_MAX_HIJACKED back, once.
 type hijackedConn struct {
@@ -429,7 +444,10 @@ func (b *watchedBody) Close() error { return b.body.Close() }
 func (w *recoverWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) { return w.take(&taking{}) }
 
 func (w *recoverWriter) take(t *taking) (net.Conn, *bufio.ReadWriter, error) {
-	if w.wrote || stagedCookie(w.Header()) {
+	// a staged cookie refuses a handler, whose 101 is its own and would lose
+	// it. The relay and a proxied upgrade write the staged cookies into the
+	// 101 themselves (stagedCookies), so for them it is not a loss
+	if w.wrote || (!t.carriesCookies && stagedCookie(w.Header())) {
 		return refuseCommitted()
 	}
 	if w.body != nil {

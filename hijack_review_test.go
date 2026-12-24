@@ -173,3 +173,47 @@ func TestOneClientCannotHoldEveryTakenConnection(t *testing.T) {
 		})
 	}
 }
+
+// an app's middleware that issues a cookie on everything it covers: a
+// sliding session, a visitor id
+func cookieSettingApp() *appMiddleware {
+	return &appMiddleware{wrap: func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.SetCookie(w, &http.Cookie{Name: "visitor", Value: "v1", Path: "/"})
+			next.ServeHTTP(w, r)
+		})
+	}}
+}
+
+// M3: the relay behind a middleware that staged a cookie opens its socket,
+// on the front and on an api served alone, and the cookie is on the 101
+func TestTheRelayOpensBehindAMiddlewareThatSetsACookie(t *testing.T) {
+	resetHijacks(t)
+	resetTopicChecks(t)
+	CanSubscribe(admitAll)
+	relay := newWSRelay(wsRelayOptions{})
+	withProcessRelay(t, relay)
+	app := cookieSettingApp()
+	renderer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(404) }))
+	defer renderer.Close()
+	u, _ := url.Parse(renderer.URL)
+	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, app: app, ws: relay}, u, testInternalKey, time.Second))
+	defer front.Close()
+	alone := httptest.NewServer(apiOnlyHandler(nil, 1<<20, app, http.NewServeMux(), relay))
+	defer alone.Close()
+	taken := hijacks.ok.Load()
+	for name, base := range map[string]string{"the front": front.URL, "an api served alone": alone.URL} {
+		p := dialWSRaw(t, base, wsHandshakeOn("/ws?topics=a"))
+		if p.res.StatusCode != http.StatusSwitchingProtocols {
+			t.Errorf("%s: the handshake was answered %d", name, p.res.StatusCode)
+			continue
+		}
+		if got := p.res.Header.Values("Set-Cookie"); len(got) != 1 || !strings.HasPrefix(got[0], "visitor=v1") {
+			t.Errorf("%s: the 101 carries the cookies %q", name, got)
+		}
+		p.conn.Close()
+	}
+	if hijacks.ok.Load() != taken || hijackedConns.held.Load() != 0 {
+		t.Error("the relay's sockets were counted as a handler's")
+	}
+}
