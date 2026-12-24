@@ -16,6 +16,28 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 `bun run build` regenerates `.borgo/api-types.d.ts`; commit it. A type error after an upgrade is usually the upgrade telling you something, and the sections below say what.
 
+## 2.0
+
+A major: it may break what it needs to, and [API stability](api-stability.md#what-a-major-may-do) says what it owes for each break - a line here with the edit that moves an app across, and a failure that names the fix.
+
+### CLI and tooling
+
+**`borgo start --front-only` is removed.** The flag ran the Bun front alone against an API on another host. Since 0.30 the Go binary is the front and the render service runs behind it on loopback, so the flag has been refused with an explanation ever since; 2.0 takes it out. Passing it stops `borgo start` before anything runs, exit `1`:
+
+```text
+--front-only was removed in borgo 2.0 - the go binary answers the public port and the render service runs behind it on loopback, so the two halves run together: start the app with `borgo start`, without the flag, on one host
+```
+
+What to do: `grep -rn -- "--front-only" Dockerfile docker-compose.yml package.json deploy/ *.service` and delete the flag where it is found. `borgo start` on one host is the whole command; [deploy](deploy.md) has the shapes it is run in.
+
+Not breaks, and nothing to do for them:
+
+- **`borgo dev` says what each rebuild took.** The line `ready in` now counts from the command to an app that answers, with its steps - `ready in 9.8s (codegen 410ms, go build 7.9s, api start 520ms, bundle 610ms, render start 380ms)` - where it was the render service's own start alone, and every save ends in a line of the same shape: `api rebuilt in 2.1s (codegen 300ms, go build 1.3s, api restart 480ms)`. A script that waits for `ready in` in the output of `borgo dev` still finds it, once, when the app answers.
+- **New commands**: [`borgo routes`](dev-experience.md#borgo-routes) and [`borgo docs`](dev-experience.md#the-docs-on-disk); **`--json`** on `borgo doctor`, `borgo build` and `borgo routes`, each a versioned shape.
+- **The npm package carries its docs**, `node_modules/borgo-framework/docs/`: the tarball goes from about 0.48 MB to about 0.97 MB.
+- **`create-borgo` writes an `AGENTS.md`**. An app made earlier has none; nothing reads the file but a coding agent.
+- **`.borgo/routes.gen.tsx` exports one more name**, `layoutFiles`: each page's layout files, outermost first. Generated, and read by `borgo routes`.
+
 ## 1.7
 
 New, and off unless asked for: [several render processes](deploy.md#more-than-one-core-for-the-pages) behind one front, and the configs of [Fly and Cloud Run](deploy.md#switched-off-when-idle-fly-cloud-run) from `borgo deploy init`.

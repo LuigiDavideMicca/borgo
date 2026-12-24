@@ -497,10 +497,19 @@ describe("argument refusals", () => {
         expect(unknownArg(command, [])).toBeNull();
         expect(unknownArg(command, ["--tailwind"])).toBeNull();
       }
-      // recognised, not honoured: cli.ts refuses it naming what replaced it,
-      // which is what someone upgrading from 0.2x needs to read
-      expect(unknownArg("start", ["--front-only"])).toBeNull();
-      expect(unknownArg("start", ["--front-only", "--tailwind"])).toBeNull();
+    });
+
+    // 2.0 removed the flag 0.30 had retired. What it is told is not "unknown
+    // option": the line says the flag is gone and what to run instead
+    test("--front-only is gone, and the refusal names what to use", () => {
+      expect(COMMAND_FLAGS.start).not.toContain("--front-only");
+      for (const argv of [["--front-only"], ["--front-only", "--tailwind"], ["--tailwind", "--front-only"]]) {
+        const refusal = unknownArg("start", argv)!;
+        expect(refusal).toContain("--front-only was removed in borgo 2.0");
+        expect(refusal).toContain("`borgo start`");
+        expect(refusal).toContain("one host");
+        expect(refusal).not.toContain("unknown option");
+      }
     });
 
     // a flag borgo does not know is a flag its user believes is doing something
@@ -517,10 +526,13 @@ describe("argument refusals", () => {
       expect(unknownArg("start", ["8080"])).toBe('unexpected argument "8080"');
     });
 
-    // --front-only is start's alone: on any other command it did nothing
+    // --sourcemap is build's alone: on any other command it would do nothing
     test("one command's flag is not another's", () => {
+      expect(unknownArg("build", ["--sourcemap"])).toBeNull();
+      expect(unknownArg("start", ["--sourcemap"])).toBe('unknown option "--sourcemap"');
+      expect(unknownArg("dev", ["--sourcemap"])).toBe('unknown option "--sourcemap"');
+      // the flag start once had never was any other command's
       expect(unknownArg("build", ["--front-only"])).toBe('unknown option "--front-only"');
-      expect(unknownArg("dev", ["--front-only"])).toBe('unknown option "--front-only"');
     });
 
     // deploy and pwa have their own parser, and an unrecognised command is the
