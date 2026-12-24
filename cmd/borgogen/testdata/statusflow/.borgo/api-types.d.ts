@@ -14,7 +14,7 @@ declare module "borgo-framework" {
     "GET /api/buffered": { response: unknown };
     "GET /api/closure": { response: unknown; errors: { 409: unknown } };
     "GET /api/early": { response: unknown };
-    "GET /api/encoder": { response: unknown };
+    "GET /api/encoder": { response: Thing };
     "GET /api/headeronly": { response: unknown };
     "POST /api/login": { response: unknown; errors: { 429: unknown; 500: undefined } };
     "POST /api/logout": { response: unknown };

@@ -68,9 +68,9 @@ export interface Loose {
 
 declare module "borgo-framework" {
   interface ApiRoutes {
-    "POST /api/every": { response: Every; request: Every$Request };
-    "POST /api/loose": { response: Loose; request: Loose$Request };
-    "POST /api/tags": { response: Array<string> | null; request: Array<string> | null };
+    "POST /api/every": { response: Every; request: Every$Request; errors: { 400: { error: string }; 413: { error: string }; 415: { error: string } } };
+    "POST /api/loose": { response: Loose; request: Loose$Request; errors: { 400: { error: string }; 413: { error: string }; 415: { error: string } } };
+    "POST /api/tags": { response: Array<string> | null; request: Array<string> | null; errors: { 400: { error: string }; 413: { error: string }; 415: { error: string } } };
   }
 }
 

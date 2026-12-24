@@ -26,11 +26,11 @@ declare module "borgo-framework" {
     "GET /api/hello": { response: unknown };
     "POST /api/login": { response: Me; request: Credentials$Request };
     "POST /api/logout": { response: unknown };
-    "GET /api/messages": { response: Array<Message> | null };
-    "POST /api/messages": { response: unknown };
+    "GET /api/messages": { response: Array<Message> | null; errors: { 401: Record<string, string> | null } };
+    "POST /api/messages": { response: unknown; errors: { 404: Record<string, string> | null } };
     "DELETE /api/messages/{id}": { response: unknown };
-    "GET /api/secret": { response: Message };
-    "GET /scim/v2/Users": { response: Array<Message> | null };
+    "GET /api/secret": { response: Message; errors: { 401: { error: string } } };
+    "GET /scim/v2/Users": { response: Array<Message> | null; errors: { 401: Record<string, string> | null } };
   }
 }
 
