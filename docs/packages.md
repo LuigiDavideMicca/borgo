@@ -74,7 +74,7 @@ The same record is in `.borgo/packages.json` (the TypeScript half) and `.borgo/a
       "head": ["<meta name=\"analytics:collect\" content=\"/api/analytics/collect\" data-borgo-package=\"analytics\">"],
       "settings": ["ANALYTICS_KEEP_DAYS", "ANALYTICS_SITE"],
       "commands": ["where"],
-      "go": { "prefix": "/api/analytics", "routes": ["POST /api/analytics/collect"], "tables": ["analytics_"], "jobs": ["analytics.rollup"] }
+      "go": { "prefix": "/api/analytics", "routes": ["GET /api/analytics/stats", "POST /api/analytics/collect"], "tables": ["analytics_views"], "migrations": 1, "jobs": ["analytics.rollup"], "crons": ["analytics.nightly"], "commands": ["prune"], "middleware": true, "ready": true }
     }
   }
 }

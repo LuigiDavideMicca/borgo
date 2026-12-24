@@ -66,7 +66,10 @@ test.beforeEach(async ({ page }) => {
 test("the build says what the package adds, by name", () => {
   expect(built).toContain("package analytics 0.1.0");
   expect(built).toMatch(/pages\s+\/analytics \(inside the app's layout\)/);
-  expect(built).toMatch(/csp\s+\{ "connect-src": \["https:\/\/stats\.example\.com"\], "script-src": \["https:\/\/stats\.example\.com"\] \} \(accepted in packages\.ts\)/);
+  expect(built).toMatch(/csp\s+\{ "connect-src": \["https:\/\/stats\.example\.com"\], "script-src": \["https:\/\/stats\.example\.com"\] \} \(added to the policy of every page\)/);
+  // what the app accepted of it is the lock beside packages.ts, and the block says what that is worth
+  expect(built).toContain("accepted in packages.lock.json");
+  expect(built).toContain("advisory, not a sandbox");
   expect(built).toContain('<script src="https://stats.example.com/s.js" defer data-site="example" data-borgo-package="analytics"></script>');
   expect(built).toMatch(/settings\s+ANALYTICS_SITE, ANALYTICS_KEEP_DAYS/);
   // and what its Go half mounted, read from main.go

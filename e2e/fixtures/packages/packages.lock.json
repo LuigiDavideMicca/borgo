@@ -1,0 +1,75 @@
+{
+  "version": 1,
+  "packages": {
+    "analytics": {
+      "adds": [
+        "style",
+        "sitemap",
+        "llms",
+        "types",
+        "agents"
+      ],
+      "admin": [
+        "/analytics Analytics (admin)"
+      ],
+      "behind": [
+        "pages/_layout.tsx"
+      ],
+      "commands": [
+        "where"
+      ],
+      "content": [
+        "analytics-notes"
+      ],
+      "csp": {
+        "connect-src": [
+          "https://stats.example.com"
+        ],
+        "script-src": [
+          "https://stats.example.com"
+        ]
+      },
+      "go": {
+        "commands": [
+          "prune"
+        ],
+        "crons": [
+          "analytics.nightly"
+        ],
+        "exports": [
+          "analytics.Total"
+        ],
+        "jobs": [
+          "analytics.rollup"
+        ],
+        "middleware": true,
+        "migrations": 1,
+        "prefix": "/api/analytics",
+        "ready": true,
+        "routes": [
+          "GET /api/analytics/stats",
+          "POST /api/analytics/collect"
+        ],
+        "tables": [
+          "analytics_views"
+        ]
+      },
+      "head": [
+        "<meta name=\"analytics:collect\" content=\"/api/analytics/collect\" data-borgo-package=\"analytics\">",
+        "<script src=\"https://stats.example.com/s.js\" defer data-site=\"example\" data-borgo-package=\"analytics\"></script>"
+      ],
+      "layout": "app",
+      "mount": "/analytics",
+      "pages": [
+        "/analytics"
+      ],
+      "panels": [
+        "analytics"
+      ],
+      "settings": [
+        "ANALYTICS_KEEP_DAYS",
+        "ANALYTICS_SITE"
+      ]
+    }
+  }
+}
