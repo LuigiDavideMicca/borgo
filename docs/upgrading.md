@@ -45,6 +45,8 @@ What to do: remove `--tailwind` from the scripts of `package.json`, when conveni
 
 An app scaffolded by `create-borgo --tailwind` is in neither case and needs no edit.
 
+**A `.gif` in `images/` is made into sizes.** 1.x read `.jpg`, `.jpeg`, `.png`, `.webp` and `.avif` there and left a `.gif` alone; 2.0 makes it like the others, [animated or still](images.md#an-image-that-moves), and publishes the files in `public/assets`. Nothing fails for it: a GIF the build cannot make - broken, or past the limits of an animation - is a warning and no more. A GIF that was kept in `images/` for something else, and should not be published, moves out of the folder; one the app shows by its address belongs in `public/`. An animated `.webp`, which stopped the build in 1.x, is made too. No edit of `borgo upgrade`: there is nothing to change in an app that builds.
+
 ### Routes
 
 `bunx borgo upgrade` lists all three for your app, by file and line, and rewrites none of them: which meaning a folder or an export has is yours to say. Each stays in the plan until you have: `bunx borgo upgrade --confirm 2.0/route-groups`, `2.0/slots`, `2.0/guard-export`. The refusals below carry codes: [`BORGO_E4004` to `BORGO_E4009`](errors.md#borgo_e4004).

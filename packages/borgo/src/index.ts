@@ -41,7 +41,7 @@ export type { HostRedirect, Hosts, Redirect, RedirectStatus, TrailingSlash } fro
 export { Image } from "./images";
 export type { ImageArt, ImageCandidate, ImageFocus, ImageProps, ImageSource, StaticImage } from "./images";
 export { defineImages } from "./images-config";
-export type { ImageSettings, ImagesConfig } from "./images-config";
+export type { ImageCrop, ImageSettings, ImagesConfig } from "./images-config";
 export { defineSitemap } from "./sitemap";
 export type { ChangeFrequency, Sitemap, SitemapConfig, SitemapContext, SitemapEntry, SitemapImage, SitemapNews, SitemapVideo, SitemapVideoPlatform, SitemapVideoRestriction } from "./sitemap";
 export { defineRobots } from "./robots";

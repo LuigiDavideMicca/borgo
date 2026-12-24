@@ -39,6 +39,8 @@ The import is not the file. It is what the build made of it, typed as `StaticIma
 | `priority` | The image the page is about, above the fold: preloaded, `fetchpriority="high"`, never lazy. One or two per page. | `false` |
 | `placeholder` | `"blur"` shows the image's colours, blurred, until it arrives. | `"empty"` |
 | `loading` | `"lazy"` or `"eager"`, for an image that is not `priority`. | `"lazy"` |
+| `art` | Other pictures for other screens, new in 2.0: a list of `{ media, src, width?, height?, sizes? }`, the first whose `media` matches shown in place of `src`. See [another picture for another screen](#another-picture-for-another-screen). | none |
+| `focus` | The point of the picture kept in a box of other proportions, new in 2.0: `"center"`, `"top"`, `"bottom left"`…, or `{ x, y }` from 0 to 1. See [a focal point](#a-focal-point). | none |
 
 Anything else - `className`, `style`, `id`, `onLoad`, a `data-` attribute - goes to the `<img>`.
 
@@ -78,7 +80,7 @@ export const Thumbnail = () => <Image src={harbour} alt="" width={320} />;
 
 `borgo build`, `borgo dev` and `borgo export` read every file of `images/` and its subfolders, and for each one:
 
-- **Check it.** A `.jpg`, `.jpeg`, `.png`, `.webp` or `.avif` whose bytes are that kind, still - one frame - at most 100 million pixels and 50 MiB. The size is read from the file's header and refused there, before a pixel is decoded: a few hundred bytes of PNG can claim 20000 × 20000 pixels and ask for gigabytes when decoded. Each refusal stops the build and names the file.
+- **Check it.** A `.jpg`, `.jpeg`, `.png`, `.webp`, `.avif` or, since 2.0, `.gif` whose bytes are that kind, at most 100 million pixels and 50 MiB; a GIF or a WebP may [move](#an-image-that-moves), the others are one frame. The size is read from the file's header and refused there, before a pixel is decoded: a few hundred bytes of PNG can claim 20000 × 20000 pixels and ask for gigabytes when decoded. Each refusal stops the build and names the file.
 - **Turn it.** A photo from a phone or a camera is often stored sideways with an EXIF tag saying how to hold it. The build turns the pixels and drops the tag, so `width` and `height` are the picture as it is seen.
 - **Strip it.** No output keeps the original's metadata: no EXIF, so no GPS position, camera or date; no XMP; no colour profile - the pixels are converted to sRGB. (Made [without sharp](#the-encoder), a file keeps its colour profile, and its colours with it.)
 - **Make the sizes.** The ladder of widths is 64, 128, 256, 384, 640, 828, 1080, 1280, 1920 and 2560, the steps below the image's own width and then that width itself; an image wider than 2560 stops there. Each width is written in AVIF (quality 50), WebP (quality 75) and the fallback: a JPEG (quality 75, mozjpeg) for a JPEG, a PNG for a PNG, and for an AVIF or a WebP source a JPEG, or a PNG if it has transparency. Those are the defaults; [`images.ts`](#the-widths-and-the-qualities) changes them.
@@ -130,6 +132,117 @@ The settings are part of the key each image is cached under, with the image's by
 
 The settings are the build's, for every image they reach. There is no setting per import and none per request: a page that needs one image at another quality puts it in a folder of its own.
 
+## Another picture for another screen
+
+A wide photograph shown across a desktop is a strip on a phone: the phone wants another picture, cut taller. `art`, new in 2.0, names the pictures and the screens they are for:
+
+```tsx
+import { Image } from "borgo-framework";
+import harbour from "@/images/harbour.jpg";
+import harbourTall from "@/images/harbour-tall.jpg";
+
+export const Hero = () => (
+  <Image
+    src={harbour}
+    alt="Hills over a harbour at dusk"
+    sizes="100vw"
+    priority
+    art={[{ media: "(max-width: 40rem)", src: harbourTall }]}
+  />
+);
+```
+
+Each entry is written as a `<source media>` for every format of its picture, ahead of the sources of `src`; a browser takes the first that matches, so list the narrowest screen first. `src` is the picture where none does, and the one a browser without `<picture>` shows.
+
+| Of an entry | What it is |
+| --- | --- |
+| `media` | A media condition in parentheses: `"(max-width: 40rem)"`, `"(orientation: portrait) and (max-width: 60rem)"`. One condition - no list with commas, no media type, no `not` outside the parentheses - because the preloads below have to say "and not this one". |
+| `src` | An image imported from `images/`, or a string naming [a picture at run time](#a-picture-named-at-run-time), which then needs `width` and `height`. |
+| `width`, `height` | The size it is laid out at, as on `<Image>`; its own when left out. |
+| `sizes` | How wide it is shown on its screens; the `<Image>`'s own `sizes` when left out. |
+
+**Each picture has its own box.** The pictures have other proportions, which is the point, so every `<source>` carries the `width` and `height` of its entry, and beside `art` the sources of `src` carry theirs: a browser reserves the box of the picture it picked. The `aspect-ratio` in the `<img>`'s style is `src`'s; a stylesheet that sets the image's size itself sets `aspect-ratio: auto` with it.
+
+**`priority` preloads one picture per screen.** Each entry is preloaded under its `media` and not the ones before it - `(not (max-width: 40rem)) and (max-width: 60rem)` for the second - and `src` where none matches, so a phone does not fetch the desktop's hero first. A browser that does not read `not` inside a media query (Safari before 16.4) skips the preloads that need it, and fetches the picture when it reaches the `<picture>`.
+
+At most 8 entries. An entry that is not `{ media, src }`, a `media` that is not one condition, and a `src` that is no image are refused where `<Image>` is rendered, by the entry's index.
+
+## A focal point
+
+When the box has other proportions than the picture - a square avatar from a portrait, a banner from a photograph - `focus`, new in 2.0, says which point of the picture stays in it:
+
+```tsx
+import { Image } from "borgo-framework";
+import ada from "@/images/team/ada.jpg";
+
+export const Avatar = () => <Image src={ada} alt="Ada" width={96} height={96} focus={{ x: 0.5, y: 0.2 }} />;
+```
+
+It is `object-fit: cover` and `object-position` in the `<img>`'s style, and costs no file: `"center"`, `"top"`, `"bottom"`, `"left"`, `"right"` and the four corners (`"top left"`), or a point `{ x, y }`, each from 0 to 1 across and down the picture. A `style` of your own with `objectFit` or `objectPosition` wins over it. For an imported image and for [a picture named at run time](#a-picture-named-at-run-time) alike. The browser still downloads the whole picture and hides what falls outside the box; [a crop](#a-crop) cuts the file.
+
+## A crop
+
+`crop` in [`images.ts`](#the-widths-and-the-qualities), new in 2.0, cuts every image it applies to before the sizes are made - for all of `images/`, or for a folder:
+
+```ts
+import { defineImages } from "borgo-framework";
+
+export const images = defineImages({
+  folders: {
+    // every portrait a square, around the face
+    "team/portraits": { crop: { aspect: [1, 1], focus: { x: 0.5, y: 0.3 } } },
+    banners: { crop: { aspect: [21, 9] } },
+  },
+});
+```
+
+| Setting | What it is | Accepted |
+| --- | --- | --- |
+| `crop.aspect` | The proportions kept, as `[width, height]`. | two numbers above 0, at most 100 to 1 either way |
+| `crop.focus` | The point of the image the cut is placed around; the centre when left out. | `{ x, y }`, each from 0 to 1 |
+| `crop: false` | In a folder: its images are left whole, whatever the top of the file says. | |
+
+The cut is the largest box of those proportions that fits in the image, placed around the focus and held inside it; it is taken from the image as it is seen, after its EXIF orientation. An image that already has the proportions is left as it is. The import's `width` and `height`, the ladder and the blur are those of the cut image, and nothing of what was cut off is published. The crop is part of the key the image is cached under: changing it makes the image again, and an image no crop applies to keeps the key it had.
+
+A crop is a setting of the build, by folder, like the widths: there is none per import and none per request, and `/_image` takes no crop - what it may be asked for stays a width and a format of the list. For a picture named at run time, [`focus`](#a-focal-point) places it in its box. A top-level `crop` also cuts the images beside [`content.ts`](content.md)'s Markdown, which take the top-level settings.
+
+A crop needs [sharp](#the-encoder). Bun's own encoder cuts no image, so a build without sharp whose `images.ts` sets a crop stops with [`BORGO_E4140`](errors.md#borgo_e4140) rather than publish the image whole in proportions the page did not reserve.
+
+## An image that moves
+
+An animated `.gif` or `.webp` in `images/` is made into sizes too, since 2.0 - in 1.x an animated WebP stopped the build and a `.gif` was not an image of the build at all. Import it and show it like any other:
+
+```tsx
+import { Image } from "borgo-framework";
+import spinner from "@/images/loading.gif";
+
+export const Loading = () => <Image src={spinner} alt="Loading" width={64} />;
+```
+
+For each width of the ladder the build writes the animation as an **animated WebP**, which every current browser plays and is a fraction of the GIF's size, and as a **GIF**, the fallback in the `<img>`. There is no animated AVIF: sharp writes the frames of one as a single still picture, so none is made. The frame times and the loop count are the original's.
+
+**Reduced motion.** The build also writes the first frame as a still image, in AVIF, WebP and a PNG or JPEG, and `<Image>` puts those first under `media="(prefers-reduced-motion: reduce)"`: a visitor who asked their system for less motion is shown the still frame, and downloads no animation. With `priority`, each of the two is preloaded for the visitor it is shown to. The import carries them as `still`, beside `sources`.
+
+```html
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" type="image/avif" srcset="/assets/loading-64-….avif 1x">
+  <source media="(prefers-reduced-motion: reduce)" type="image/webp" srcset="…">
+  <source media="(prefers-reduced-motion: reduce)" type="image/png" srcset="…">
+  <source type="image/webp" srcset="/assets/loading-64-….webp 1x">
+  <img alt="Loading" width="64" height="64" srcset="/assets/loading-64-….gif 1x" src="/assets/loading-64-….gif" …>
+</picture>
+```
+
+**What an animation may be.** At most 1000 frames, 100 million pixels over all its frames - width by height by frames, which is what decoding it holds in memory - and 300 seconds. The three are read from the file's own blocks before a frame is decoded, and so is the canvas a GIF or a WebP claims: a few kilobytes can claim 65535 × 65535 pixels and a thousand frames. Past a limit the refusal is [`BORGO_E4141`](errors.md#borgo_e4141) and names the file. An animation longer or larger than that is a video: serve it from `public/` in a `<video>`.
+
+A `.gif` of one frame is a still image, made in AVIF, WebP and PNG. A GIF gets no [blur](#what-it-renders), since it may have a colour that is see-through.
+
+**A `.gif` the build cannot make does not stop it.** An app written for 1.x may keep GIFs in `images/` that the build never read; one that is over a limit, broken or too large is said as a warning, no sizes are made of it, and importing it fails with the build's own words. An animated `.webp` over a limit stops the build, as it did in 1.x for moving at all.
+
+**Without sharp** the animation is not made: Bun's encoder writes none. The build says so with [`BORGO_E4142`](errors.md#borgo_e4142) and goes on, and importing the file fails; a still GIF is made, in WebP and PNG.
+
+Art direction, `focus` and a `crop` apply to an image that moves as to any other; a crop cuts every frame. [`/_image`](#a-picture-named-at-run-time) is unchanged: of a GIF named at run time it draws the first frame.
+
 ## The encoder
 
 The sizes are made by [sharp](https://sharp.pixelplumbing.com), which wraps libvips, as a dev dependency of the app. Every scaffold has it:
@@ -148,7 +261,7 @@ Why sharp: measured on the 3936 × 2216 JPEG, three widths in AVIF, WebP and JPE
 
 ## What may be imported
 
-Only a file of `images/`. An image imported from anywhere else - beside its page, from `public/`, from a package - stops the build, naming the file and where it goes, as does an `.svg`, a `.gif` or an icon: those are served as they are from `public/` and named by their URL, `<img src="/logo.svg" width={28} height={28} alt="">`. A hidden file in `images/` is skipped. A symbolic link there stops the build: whatever it points at would be published as one of the app's images.
+Only a file of `images/`. An image imported from anywhere else - beside its page, from `public/`, from a package - stops the build, naming the file and where it goes, as does an `.svg` or an icon: those are served as they are from `public/` and named by their URL, `<img src="/logo.svg" width={28} height={28} alt="">`. A hidden file in `images/` is skipped. A symbolic link there stops the build: whatever it points at would be published as one of the app's images.
 
 ## A picture named at run time
 
@@ -264,7 +377,7 @@ Behind a CDN, [`BORGO_ASSET_ORIGIN`](cdn.md#the-files-of-the-build) writes every
 
 - **Sizes for every image of the folder.** The build does not know which ones a page uses; an image nobody imports is still made and published. Keep in `images/` what the app shows.
 - **Settings by folder, not by image.** The ladder and the qualities are set for all of `images/` and for each folder of it in [`images.ts`](#the-widths-and-the-qualities); an image that needs its own goes in a folder of its own.
-- **Still images.** An animated GIF or WebP is refused: serve it from `public/`, or as a video.
-- **No art direction.** One image per `<Image>`; a different crop for a phone is a second image and a `<picture>` of your own.
-- **No crop, no focal point.** The files keep the image's proportions; `object-fit` and `object-position` in CSS crop the box.
+- **An animation is a GIF or a WebP, within limits.** At most 1000 frames, 100 million pixels over its frames and 300 seconds, and only with sharp; there is no animated AVIF and no animated PNG. Past that it is a video, served from `public/`.
+- **Art direction is by media condition.** One condition per entry, at most 8 entries; there is no choice by the container's width, which a `<picture>` cannot make.
+- **A crop is the build's, by folder.** There is none per import, and `/_image` cuts nothing: a picture named at run time is placed in its box by `focus`, and downloaded whole.
 - **The front holds up to 64 MiB of the build's hashed outputs in memory**: the chunks, stylesheets and fonts first, then the images in the order of their names. Past that, files are served from disk, still for a year, so an app with many large images serves some of them from disk - never its code.
