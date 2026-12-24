@@ -95,10 +95,13 @@ describe("render mode is wired where it must be", () => {
   // it may share, and this side renders it and drains it, so the
   // errored-render mark can travel as a header on a finished document
   test("a shared render is drained here, and no cache is left to answer from", () => {
-    const shared = server.indexOf('if (render && req.headers.get(SHARED_RENDER_HEADER) === "1") {');
-    expect(shared).toBeGreaterThan(-1);
-    const branch = server.slice(shared, shared + 900);
-    expect(branch).toContain("const html = await res.text();");
+    // (2.0) the branch is keptRender's, which borgo export's renders pass through too
+    expect(server).toContain('const shared = Boolean(render) && req.headers.get(SHARED_RENDER_HEADER) === "1";');
+    expect(server).toContain("if (keeps) return keptRender(req, matched.route, matched.params, 200, shared);");
+    const kept = server.indexOf("async function keptRender(");
+    expect(kept).toBeGreaterThan(-1);
+    const branch = server.slice(kept, kept + 900);
+    expect(branch).toContain("const body = await res.arrayBuffer();");
     expect(branch).toContain("RENDER_ERRORED_HEADER");
     expect(server).not.toContain("new Isr(");
     expect(server).not.toContain("isr.handle(");
