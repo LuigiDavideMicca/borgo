@@ -51,6 +51,12 @@ What says so: `borgo build` and `borgo dev` stop when the app's own code still n
 
 What to do: to take the new meaning, replace `/(shop)/…` with the address without the folder wherever the build names it. Old links from outside can follow: `{ from: "/(shop)/[...rest]", to: "/[...rest]", status: 308 }` in `redirects.ts` — the `from` of a redirect is the one place the build lets the old address stand. To keep the pages where 1.x had them, rename the folder so that its name is not in parentheses, and send the old addresses there in `redirects.ts`: `{ from: "/(shop)/[...rest]", to: "/shop/[...rest]", status: 308 }`. No folder name keeps the address `/(shop)/…` itself; a single page keeps one as a file, `pages/(shop).tsx`.
 
+**`guard` is a reserved export of a page and of a layout.** A file of `pages/` that exports `guard` has it run as a [guard](middleware-and-authorization.md#guards-export-const-guard): before the loaders and actions of the page, or of every page under the layout, with a loader's context as its one argument; a `Response` it returns answers the request, an object it returns is handed to the loaders. The export is also taken out of the browser's bundle, as `loader` is. In 1.x the name meant nothing and a page could use it for anything.
+
+What says so: a `guard` export that is not a function refuses the request with `the guard export of pages/x.tsx, or of a layout above it, must be a function`, and one that returns anything but a `Response`, an object or nothing with `a guard of pages/x.tsx returned a string…`. A function of that name written for another purpose cannot be told from a guard: `borgo doctor` lists every file of `pages/` that exports `guard`.
+
+What to do: rename the export in each file `borgo doctor` lists, unless a guard is what it is. `grep -rnE 'export (const|function|async function) guard\b' pages/` finds them without borgo.
+
 ### Floors and dependencies
 
 Go and Bun stay where 1.7 left them: the `go` directive is `go 1.27.5` and `engines.bun` is `>=1.5.0`, the newest stable release of each. What moves:

@@ -20,7 +20,7 @@ import { LANGUAGE_HEADER, type I18n } from "./i18n";
 import type { Robots } from "./robots";
 import type { Llms } from "./llms";
 import { indexNowKeyPath, type Sitemap, type SitemapContext } from "./sitemap";
-import { canonicalPath, matchRoute, type PrerenderParams, type Route } from "./router";
+import { canonicalPath, matchRoute, routeGuards, type PrerenderParams, type Route } from "./router";
 import { cardOf, cardPath, CARD_TYPE, isCard } from "./card";
 import { freePorts, frontTopology, goBinName, INTERNAL_KEY_HEADER, renderEnv, runBorgogen, withoutRenderEnv } from "./util";
 import { goBuildEnv, sweepAbandoned } from "./go-build";
@@ -135,6 +135,9 @@ export const GO_GUARDED_404 =
 // a _404 page exports as 404.html even when no regular page is exportable
 // guarded: what puts a page of the pattern behind middleware.ts, if anything;
 // guarded404: what puts a path no page answers behind it
+export const GUARD_EXPORT_REASON =
+  "has a `guard` export, its own or a layout's above it - a static host would serve the file without running it";
+
 export function planExport(
   routes: Route[],
   notFound: Route | null = null,
@@ -150,6 +153,11 @@ export function planExport(
     const guard = guarded(route.pattern);
     if (guard) {
       plan.skipped.push({ pattern: route.pattern, reason: guardedPageReason(guard) });
+      continue;
+    }
+    // (2.0) nor a guard export: the page's, or a layout's above it
+    if (routeGuards(route).length) {
+      plan.skipped.push({ pattern: route.pattern, reason: GUARD_EXPORT_REASON });
       continue;
     }
     // a page that asked to be re-rendered on a clock or on invalidation is
@@ -182,6 +190,8 @@ export function planExport(
   const notFoundModule = notFound?.module as ExportModule | undefined;
   if (notFoundModule && guarded404) {
     plan.skipped.push({ pattern: "404", reason: guarded404Reason(guarded404) });
+  } else if (notFoundModule && routeGuards(notFound!).length) {
+    plan.skipped.push({ pattern: "404", reason: GUARD_EXPORT_REASON });
   } else if (notFoundModule) {
     const loads = Boolean(notFoundModule.loader) || notFound!.layouts.some((layout) => layout.loader);
     plan.export404 = !loads || notFoundModule.prerender === true;

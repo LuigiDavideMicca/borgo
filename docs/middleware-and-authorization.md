@@ -11,7 +11,8 @@ A request on the public port meets them in this order:
 3. **`api/middleware.go`** runs, for the paths its `Matcher` covers: before the `/api/*` handlers, the public files, the page cache and the render service. A WebSocket handshake on `/ws` passes through it as well.
 4. The request is answered: by the api handler in the same process, a file, a line of [`redirects.ts`](pages-and-routing.md#redirects), a cached page, or the render service.
 5. In the render service, **`middleware.ts`** runs for the pages its `matcher` covers, before the page's action, its loader and its document - and before [`/sitemap.xml`, `/robots.txt` and the feeds](sitemaps-and-feeds.md#where-they-are-answered), which the render service answers ahead of the router.
-6. Every read of the session along the way â€” `borgo.GetSession`, `borgo.Authed`, the `session` handed to `middleware.ts` and to loaders â€” first passes **`borgo.CheckSession`**, when the app registered one.
+6. Still in the render service, the **`guard` exports** of the route run: each layout's above the page, outermost first, then the page's own, one after the other, before any loader or action of the route ([guards](#guards-export-const-guard), 2.0).
+7. Every read of the session along the way â€” `borgo.GetSession`, `borgo.Authed`, the `session` handed to `middleware.ts` and to loaders â€” first passes **`borgo.CheckSession`**, when the app registered one.
 
 Loaders reach the api on its internal listener, and `api/middleware.go` guards that listener too, so a loader meets the rule a browser meets. `//borgo:export` functions are the one deliberate exception, [explained below](#calling-go-borgoexport).
 
@@ -19,9 +20,10 @@ Loaders reach the api on its internal listener, and `api/middleware.go` guards t
 | --- | --- | --- | --- |
 | `api/middleware.go` | Go | api routes, public files, cached pages, pages, `/ws` handshakes, loaders' api calls | the request, `borgo.GetSession`, [`borgo.Country`](#the-visitors-country) |
 | `middleware.ts` | TypeScript | a page's document, the props a client navigation fetches, its form actions | `session`, `locals`, `params`, `url`, `country` |
+| a `guard` export | TypeScript | the pages under a layout, or one page: document, props, actions | what a loader is told, and what the guards above handed down |
 | `borgo.CheckSession` | Go | every read of the session | when the session was issued, and its data |
 
-Which one: a rule about the api, or about everything the app serves, belongs in `api/middleware.go`. A rule about pages that wants the page's URL parameters or a redirect to a login page belongs in `middleware.ts`. A rule that takes a session away belongs in `CheckSession`. They compose â€” the Go middleware can decide a role once and [forward it](#handing-a-decision-on-with-value-forward) to `middleware.ts`.
+Which one: a rule about the api, or about everything the app serves, belongs in `api/middleware.go`. A rule about pages that wants the page's URL parameters or a redirect to a login page belongs in `middleware.ts`, or — when it is a rule about a folder of pages, and wants to hand what it found to their loaders — in a [`guard`](#guards-export-const-guard) on that folder's layout. A rule that takes a session away belongs in `CheckSession`. They compose â€” the Go middleware can decide a role once and [forward it](#handing-a-decision-on-with-value-forward) to `middleware.ts`.
 
 ## `api/middleware.go`
 
@@ -110,6 +112,60 @@ export const middleware: PageMiddleware = (_request, { session, locals, params, 
 - **The matcher.** `/account` is that page. `:name` matches one segment and lands decoded in `params`; `:name*`, only as the last segment, matches the rest of the path â€” including nothing, so `/app/:path*` covers `/app` itself. Without a `matcher`, every page is covered. Static segments match the way the router matches them, as written or decoded, so `/cittÃ ` guards the page a browser requests as `/citt%C3%A0`; an entry written percent-encoded is refused. An entry ending in `/` is refused too, because the Go front redirects every other spelling of a page to one.
 - **Never on `/api`.** An entry naming `/api` or `/__borgo` refuses the build and the boot: the api is guarded in `api/middleware.go`, and asking the render service for permission on every api call would put back the hop the Go front removed. The other mistakes â€” no `middleware` function, a `matcher` that is not an array, an empty one, an entry the grammar does not allow â€” refuse the boot with the file's name.
 - **A page the matcher can reach is never shared from the cache.** A page that exports `revalidate` under the guard renders for each request instead: a cached copy is served before any middleware runs, so caching it would serve the guarded page to whoever asks. For the same reason `borgo export` skips every page the matcher can reach: a static host runs no middleware. The same holds for `api/middleware.go`, whose `Matcher` borgogen reads into `.borgo/middleware.json`: a page path it covers is not exported, a Go middleware with no `Matcher` covers every page, and one whose `Matcher` is not a list of string literals - computed, or changed in `init` - leaves export unable to tell, so it exports no page.
+
+## Guards: `export const guard`
+
+*New in 2.0.* `middleware.ts` is one file with one list of addresses. A rule that belongs to a folder of pages is written where the folder is, on its `_layout.tsx`, and covers whatever is put under it:
+
+```tsx
+// pages/(app)/_layout.tsx
+import { redirect, type Guard, type LayoutProps } from "borgo-framework";
+
+declare module "borgo-framework" {
+  interface GuardData {
+    user: { id: number; name: string };
+  }
+}
+
+export const guard: Guard = async ({ session, request }) => {
+  if (!session) return redirect(`/login?next=${encodeURIComponent(new URL(request.url).pathname)}`);
+  return { user: { id: Number(session.userId), name: String(session.name ?? "") } };
+};
+
+export default function App({ children }: LayoutProps) {
+  return <div className="app">{children}</div>;
+}
+```
+
+```tsx
+// pages/(app)/settings.tsx - under the layout, so behind its guard
+import type { ActionContext, LoaderContext } from "borgo-framework";
+
+export async function loader({ guarded }: LoaderContext) {
+  return { name: guarded.user.name };
+}
+
+export async function action({ guarded, request }: ActionContext) {
+  const form = await request.formData();
+  return { saved: `${guarded.user.id}:${form.get("name")}` };
+}
+
+export default function Settings({ name }: { name: string }) {
+  return <h1>{name}</h1>;
+}
+```
+
+- **Where.** On a `_layout.tsx`, for every page under it — with a [route group](pages-and-routing.md#route-groups), a set of pages that share no segment of their addresses — and on a page, for that page.
+- **The order is the nesting.** The guards of a route run one after the other: the outermost layout's first, then each layout's under it, then the page's. The next is not started until the one before has let the request through. They run after `middleware.ts` and `api/middleware.go`, and before anything of the route is loaded: no loader of the page or of any layout has started, and no action has run, when a guard answers. This is the difference from a [layout's loader that answers](pages-and-routing.md#a-layout-with-data), which decides what is shown while the page's loader has already asked the api.
+- **What it returns.** A `Response` — `redirect(to)`, `new Response("forbidden", { status: 403 })`, `notFound()` — answers in the route's place. Nothing lets the request through. An object lets it through and is handed down: every guard under it, every loader of the route and its actions read the sum as `guarded`, typed by the `GuardData` interface. A guard cannot change what another handed down. `GuardData` is one interface for the app, as `Session` is: a key that only the guards of one folder hand down is declared optional, or the pages outside that folder read a type that promises it. Anything else returned, and a `guard` that is not a function, is an error that names the page.
+- **Three doors, and the prefetch.** The guards run for the page's document, for the props a client navigation or a prefetch on hover fetches, and before a form action — the page's own guard included, and also where neither the page nor a layout has a loader. A redirect reaches a client navigation and an enhanced form as a navigation. There is no path on which a loader or an action of the route runs without its guards having passed.
+- **It is told what a loader is told**: `request`, `params`, `api`, `session`, `locals`, `once`, `lang`, `t`, `country`, `site`, and `guarded` so far. Before an action it reads a request of its own, with the visitor's headers and without the body, which stays the action's to read.
+- **Never shared, never exported.** A page behind a guard that exports `revalidate` is rendered for each request, and says so at boot; `borgo export` leaves it out, and says why. A kept copy and a file on a static host are both served without the guard having run.
+- **It stays on the server.** The export and what only it imports are taken out of the browser's bundle, as a loader is.
+- **`_404.tsx` and `_500.tsx`.** The 404 page is under `pages/_layout.tsx`, so a guard there runs for an address no page answers as well. The error page is drawn without its layouts when a guard above it answers or fails.
+- **`borgo routes`** lists them in the GUARDS column, in the order they run: `middleware.ts [/app/:path*], pages/(app)/_layout.tsx guard`.
+
+A guard is not a second place to load the page's data: it runs before everything and in sequence, so each one adds its time to every request of its subtree. Keep it to the question "may this request go on", and what answering it already fetched.
 
 ## Calling Go: `//borgo:export`
 

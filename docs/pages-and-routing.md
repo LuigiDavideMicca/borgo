@@ -318,6 +318,8 @@ export default function RootLayout({ children }: { children: ReactNode }) {
 
 `pages/_layout.tsx` wraps everything; `pages/admin/_layout.tsx` additionally wraps everything under `/admin`. Layouts live in the shared entry chunk rather than per-route chunks, which is why editing one triggers a full reload in dev instead of a hot update.
 
+A layout may also export a [`guard`](middleware-and-authorization.md#guards-export-const-guard) (2.0): it runs before the loaders and actions of every page under it, and decides whether the request goes on.
+
 ### A layout with data
 
 A frame is often data: which workspace this is, who is signed in, what is in the sidebar. A layout may export a `loader`, with the same context as a page's and the same return values:

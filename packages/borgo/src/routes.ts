@@ -31,11 +31,15 @@ export const ROUTES_VERSION = 1;
 
 export type RouteGuard = {
   // the file that decides: middleware.ts runs in the render service before a
-  // page's data, api/middleware.go in the Go front before anything
-  file: "middleware.ts" | "api/middleware.go";
+  // page's data, api/middleware.go in the Go front before anything; (2.0) or
+  // a file of pages/ with a guard export - a layout above the page, or the
+  // page - which runs after middleware.ts and before the route's loaders
+  file: string;
   // the matcher entry that covers the address; null when the file has no
   // matcher, and so covers every address
   matcher: string | null;
+  // "guard": the file is a layout's or a page's, and guards by its guard export
+  export?: "guard";
 };
 
 export type ShippedFile = { file: string; bytes: number; gzip: number };
@@ -208,6 +212,13 @@ export function routeTable(input: RoutesInput): RoutesReport {
     const guards: RouteGuard[] = [
       ...goGuardOf(goCover, route.pattern),
       ...(guard ? [{ file: "middleware.ts" as const, matcher: "entry" in guard ? guard.entry : null }] : []),
+      // the guard exports of the route, in the order they run: the layouts', outermost first, then the page's
+      ...route.layouts.flatMap((layout, at) =>
+        layout.guard !== undefined && layout.guard !== null
+          ? [{ file: layoutsOf(route.file)[at] ?? "pages/(a layout)", matcher: null, export: "guard" as const }]
+          : [],
+      ),
+      ...(route.module.guard !== undefined && route.module.guard !== null ? [{ file: pageFile(route.file), matcher: null, export: "guard" as const }] : []),
     ];
     const goGuarded = guards.some((gd) => gd.file === "api/middleware.go");
     const reason = skipped.get(route.pattern) ?? (goGuarded ? "guarded by api/middleware.go - a static host would serve the file without running it" : undefined);
@@ -281,7 +292,9 @@ function table(rows: string[][]): string[] {
 }
 
 const guardText = (guards: RouteGuard[]) =>
-  guards.length ? guards.map((gd) => `${gd.file} ${gd.matcher === null ? "[every address]" : `[${gd.matcher}]`}`).join(", ") : "-";
+  guards.length
+    ? guards.map((gd) => (gd.export ? `${gd.file} ${gd.export}` : `${gd.file} ${gd.matcher === null ? "[every address]" : `[${gd.matcher}]`}`)).join(", ")
+    : "-";
 
 export function pageMode(page: PageRow): string {
   const served = page.mode === "isr" ? `ISR ${page.revalidate === "manual" ? "manual" : `${page.revalidate}s`}` : "SSR";

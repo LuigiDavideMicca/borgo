@@ -5,6 +5,9 @@
 export type {
   ActionContext,
   Actions,
+  Guard,
+  GuardContext,
+  GuardData,
   Head,
   HeadContext,
   HydrateMode,

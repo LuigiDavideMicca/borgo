@@ -885,6 +885,29 @@ export function checkRouteGroups(d: DoctorEnv): Check | null {
   };
 }
 
+// 2.0 gave `export const guard` of a page and of a layout a meaning: it runs
+// before the route's loaders. A file that exported that name in 1.x for a
+// purpose of its own is called as a guard now, with nothing said by the
+// build: each file is listed here, as a note
+const GUARD_EXPORT = /\bexport\s+(?:const|let|var|function|async\s+function)\s+guard\b|\bexport\s*\{[^}]*\bguard\b[^}]*\}/;
+
+export function checkGuardExports(d: DoctorEnv): Check | null {
+  if (!d.exists("pages")) return null;
+  const files = d
+    .listTree("pages")
+    .map((p) => p.replaceAll("\\", "/"))
+    .filter((p) => p.endsWith(".tsx"))
+    .filter((p) => GUARD_EXPORT.test(withoutComments(d.readFile(`pages/${p}`) ?? "")))
+    .sort();
+  if (!files.length) return null;
+  return {
+    name: "guards",
+    ok: true,
+    info: true,
+    detail: `${files.map((p) => `pages/${p}`).join(", ")} ${files.length === 1 ? "exports" : "export"} guard: since 2.0 it runs before the loaders and actions of the page, or of every page under the layout, and is not sent to the browser`,
+  };
+}
+
 export async function runChecks(env: DoctorEnv): Promise<Check[]> {
   // four checks ask bun its version, each a process: one answer serves them
   const answers = new Map<string, { code: number; out: string }>();
@@ -919,6 +942,7 @@ export async function runChecks(env: DoctorEnv): Promise<Check[]> {
     checkImageEncoder(d),
     checkCardRenderer(d),
     checkRouteGroups(d),
+    checkGuardExports(d),
     checkWritable(d),
     checkPlaywright(d),
   ];

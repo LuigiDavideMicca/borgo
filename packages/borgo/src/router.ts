@@ -29,6 +29,16 @@ export interface Locals {
   [key: string]: unknown;
 }
 
+// what the guards of a route handed down (2.0): each `export const guard` of
+// a layout above the page, and the page's own, may return an object, and
+// every guard under it, every loader of the route and its actions read the
+// sum as `guarded`. Typed like Session:
+//
+//   declare module "borgo-framework" { interface GuardData { user: User } }
+export interface GuardData {
+  [key: string]: unknown;
+}
+
 type Segments<R extends string> = R extends `${infer A}/${infer B}` ? A | Segments<B> : R;
 type ParamName<S extends string> = S extends `[[...${infer N}]]` ? N : S extends `[...${infer N}]` ? N : S extends `[${infer N}]` ? N : never;
 
@@ -49,6 +59,8 @@ export type LoaderContext<P extends string | RouteParamValues = Record<string, s
   apiUrl: string;
   session: Session | null;
   locals: Locals;
+  // what the guards of the route handed down, {} when none did (2.0)
+  guarded: GuardData;
   // Asks once per request. The loaders of a route - every layout's and the
   // page's - run side by side and cannot hand each other anything, and they
   // often need the same thing: the workspace the frame shows is the one the
@@ -80,6 +92,8 @@ export type ActionContext<P extends string | RouteParamValues = Record<string, s
   apiUrl: string;
   session: Session | null;
   locals: Locals;
+  // what the guards of the route handed down before the action ran (2.0)
+  guarded: GuardData;
   lang?: string;
   t: Translate;
   country: string;
@@ -88,6 +102,22 @@ export type ActionContext<P extends string | RouteParamValues = Record<string, s
   // in an app with sites.ts: the site the request is for
   site?: Site;
 };
+
+// A guard (2.0): `export const guard` on a _layout.tsx, for every page under
+// it, or on a page. The guards of a route run before anything of the route
+// is loaded - outermost layout first, the page's last, one after the other -
+// on a document, on a client navigation's props, on a prefetch and before a
+// form action. It is told what a loader is told, and `guarded`: what the
+// guards above it handed down.
+//
+// It returns a Response to answer in the route's place - redirect("/login"),
+// a 403 - and then no loader and no action of the route runs; nothing, to
+// let the request through; or an object, which is let through and added to
+// `guarded` for whoever is under it.
+export type GuardContext<P extends string | RouteParamValues = Record<string, string>> = LoaderContext<P>;
+export type Guard<P extends string | RouteParamValues = Record<string, string>> = (
+  ctx: GuardContext<P>,
+) => Response | Partial<GuardData> | void | null | undefined | Promise<Response | Partial<GuardData> | void | null | undefined>;
 
 // a page's named actions: a post to the page's address with "?/name" runs the
 // one of that name, a post without one runs "default"
@@ -193,6 +223,8 @@ export type PrerenderParams = Record<string, string | number | Array<string | nu
 
 export type PageModule = {
   default: ComponentType<any>;
+  // runs before the page's loader and its actions, after the guards of the layouts above (2.0)
+  guard?: Guard<any>;
   loader?: (ctx: LoaderContext<any>) => Promise<Record<string, unknown> | Response>;
   action?: (ctx: ActionContext<any>) => Promise<Response | Record<string, unknown>>;
   // named actions, beside or in place of action: a post to "?/name" runs actions[name]
@@ -245,6 +277,8 @@ export type PageModule = {
 // children; a page never sees it.
 export type LayoutModule = {
   default: ComponentType<any>;
+  // runs before any loader or action of a page under the layout (2.0)
+  guard?: Guard<any>;
   loader?: (ctx: LoaderContext<any>) => Promise<Record<string, unknown> | Response>;
   // sources the documents of every page under it add to the policy
   csp?: Csp;
@@ -379,6 +413,43 @@ function dropped(running: Promise<unknown> | null) {
   );
 }
 
+// The guards of a route, in the order they run: each layout's, outermost
+// first, then the page's
+export function routeGuards(route: { module: { guard?: unknown }; layouts: ReadonlyArray<{ guard?: unknown }>; file?: string }): unknown[] {
+  return [...route.layouts.map((layout) => layout.guard), route.module.guard].filter((guard) => guard !== undefined && guard !== null);
+}
+
+const kindOf = (value: unknown) => (Array.isArray(value) ? "an array" : `a ${typeof value}`);
+
+// Runs them, one after the other: the next is not started until the one
+// before has let the request through. The first Response is the answer.
+// Otherwise the context the loaders are to be given: the caller's, with what
+// the guards handed down, which nobody under them can change
+async function passGuards(route: Route, ctx: LoaderContext<RouteParamValues>): Promise<Response | LoaderContext<RouteParamValues>> {
+  // cast, here and below: an app that names its keys in GuardData makes {} no GuardData
+  let handed = Object.freeze({ ...(ctx.guarded ?? {}) }) as GuardData;
+  const withHanded = () => {
+    const own = Object.defineProperties({}, Object.getOwnPropertyDescriptors(ctx)) as LoaderContext<RouteParamValues>;
+    own.guarded = handed;
+    return own;
+  };
+  for (const guard of routeGuards(route)) {
+    if (typeof guard !== "function") {
+      throw new Error(`the guard export of pages/${route.file}, or of a layout above it, must be a function`);
+    }
+    const said = await (guard as Guard<RouteParamValues>)(contextFor(withHanded()));
+    if (said instanceof Response) return said;
+    if (said === undefined || said === null) continue;
+    if (typeof said !== "object" || Array.isArray(said)) {
+      throw new Error(
+        `a guard of pages/${route.file} returned ${kindOf(said)}: a guard returns a Response to answer, nothing to let the request through, or an object to hand down`,
+      );
+    }
+    handed = Object.freeze({ ...handed, ...said }) as GuardData;
+  }
+  return withHanded();
+}
+
 // Runs the loaders of a route: its layouts' and its own, started together - a
 // layout level does not add a round trip. They are heard outermost first, and
 // the first that throws or answers with a Response decides without waiting
@@ -392,12 +463,30 @@ function dropped(running: Promise<unknown> | null) {
 // bare is for _500: the frame around the error page may be what failed, and
 // an error page that needs it is no error page. A layout loader that throws
 // or answers there leaves the page rendered without its layouts.
+//
+// (2.0) The guards come before all of it: none of the loaders is started
+// until every guard of the route has let the request through, so what a
+// guard refuses is not asked of the api at all.
 export async function loadRoute(
   route: Route,
-  ctx: LoaderContext<RouteParamValues>,
+  given: LoaderContext<RouteParamValues>,
   { bare = false }: { bare?: boolean } = {},
 ): Promise<Loaded> {
   const page = route.module.loader;
+  let passed: Response | LoaderContext<RouteParamValues> | null = null;
+  try {
+    passed = await passGuards(route, given);
+  } catch (error) {
+    if (!bare) throw error;
+  }
+  if (passed === null || passed instanceof Response) {
+    if (!bare) return passed as Response;
+    // the error page under a guard that answered, or failed: drawn without its layouts
+    void passed?.body?.cancel().catch(() => {});
+    const alone = ownProps(page ? await page(contextFor({ ...given, guarded: given.guarded ?? ({} as GuardData) })) : {});
+    return alone instanceof Response ? alone : { ...alone, [LAYOUT_DATA]: false };
+  }
+  const ctx = passed;
   if (!route.layouts.some((layout) => layout.loader)) return ownProps(page ? await page(ctx) : {});
   const frames = route.layouts.map((layout) => (layout.loader ? started(() => layout.loader!(contextFor(ctx))) : null));
   const own = started(() => (page ? page(contextFor(ctx)) : {}));
@@ -431,11 +520,29 @@ export async function loadRoute(
   return alone instanceof Response ? alone : { ...alone, [LAYOUT_DATA]: data };
 }
 
+// what the guards handed down for a request about to run an action: kept
+// beside the request, for the action's context
+const guardedByRequest = new WeakMap<Request, GuardData>();
+export const rememberGuarded = (req: Request, guarded: GuardData): void => void guardedByRequest.set(req, guarded);
+export const guardedOf = (req: Request): GuardData => guardedByRequest.get(req) ?? ({} as GuardData);
+
 // The layouts' loaders alone, for a request that is about to change
 // something: a form action runs before any loader, and a layout that turns
 // the signed-out away has to turn them away from the action too. Null when
 // every layout lets the request through.
-export async function guardRoute(route: Route, ctx: LoaderContext<RouteParamValues>): Promise<Response | null> {
+//
+// (2.0) And the guards before them, the page's included: an action runs
+// past every guard of its route or not at all. handed is told what they
+// handed down, for the action to read.
+export async function guardRoute(
+  route: Route,
+  given: LoaderContext<RouteParamValues>,
+  handed?: (guarded: GuardData) => void,
+): Promise<Response | null> {
+  const passed = await passGuards(route, given);
+  if (passed instanceof Response) return passed;
+  const ctx = passed;
+  handed?.(ctx.guarded);
   const frames = route.layouts.map((layout) => (layout.loader ? started(() => layout.loader!(contextFor(ctx))) : null));
   for (let i = 0; i < frames.length; i++) {
     let loaded: Loaded | null | undefined;

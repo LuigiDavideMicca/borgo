@@ -2864,7 +2864,9 @@ function appRoots(): string[] {
   }
 }
 
-const SERVER_EXPORTS = ["loader", "action", "actions", "prerender", "prerenderPaths", "card", "csp"];
+// what a file of pages/ keeps for the server: taken out of the browser's
+// bundle with whatever only it imports. guard since 2.0
+export const SERVER_EXPORTS = ["loader", "action", "actions", "guard", "prerender", "prerenderPaths", "card", "csp"];
 const PURE = "/* @__PURE__ */ ";
 const FIELD_KINDS = Object.keys(field).join("|");
 const exportScanner = new Bun.Transpiler({ loader: "js" });

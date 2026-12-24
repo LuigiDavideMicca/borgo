@@ -56,7 +56,7 @@ import { THEME_PATH, holdSettings, lookFromCookie, themeFromCookie, themeRules, 
 import { answerThemePost } from "./theme-server";
 import { overlayHtml } from "./overlay";
 import { answerForDoor, decidePage, resolvePageMiddleware } from "./page-middleware";
-import { NOT_FOUND_HEADER, canonicalPath, compileRoutes, makeRouteBoundary, safeDecode, trimTrailingSlashes, splitLayoutData, type Head, type Route, type RouteParamValues } from "./router";
+import { NOT_FOUND_HEADER, canonicalPath, compileRoutes, makeRouteBoundary, routeGuards, safeDecode, trimTrailingSlashes, splitLayoutData, type Head, type Route, type RouteParamValues } from "./router";
 import {
   answerNotFound,
   csrfRejects,
@@ -793,7 +793,7 @@ export async function serve({
   );
   // pages/_404.tsx that exports revalidate: its answer is kept by the front,
   // one copy per site, language and theme, for every address no route answers
-  const kept404 = notFoundPolicy(notFound?.module as never, themeSettings?.default ?? null, (line) => console.error(`  ${c.red(g.err)} ${line}`), Boolean(pageMw));
+  const kept404 = notFoundPolicy(notFound?.module as never, themeSettings?.default ?? null, (line) => console.error(`  ${c.red(g.err)} ${line}`), Boolean(pageMw), notFound ? routeGuards(notFound).length > 0 : false);
   if (kept404) policyTable.push(kept404);
   // site:<id> is every shared answer's tag in an app with sites.ts: a page's
   // own of that shape would be dropped with a site it is not of

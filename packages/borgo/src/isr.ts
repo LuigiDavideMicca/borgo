@@ -102,7 +102,16 @@ export const normalizeTag = (tag: string): string => tag.trim().normalize("NFC")
 
 // a page as this file needs to see it: its url pattern and the module it
 // was imported from
-type RouteLike = { pattern: string; module: { revalidate?: unknown; tags?: unknown; languages?: unknown; cacheQuery?: unknown }; anyHost?: boolean };
+type RouteLike = {
+  pattern: string;
+  module: { revalidate?: unknown; tags?: unknown; languages?: unknown; cacheQuery?: unknown; guard?: unknown };
+  // the layouts around it: one with a guard export guards the page
+  layouts?: ReadonlyArray<{ guard?: unknown }>;
+  anyHost?: boolean;
+};
+
+const hasGuardExport = (route: RouteLike) =>
+  (route.module.guard !== undefined && route.module.guard !== null) || (route.layouts ?? []).some((layout) => layout.guard !== undefined && layout.guard !== null);
 
 // what the render service declares to the go front, which owns the page
 // cache in the new topology: every route's policy, read once. an invalid
@@ -131,10 +140,16 @@ export function notFoundPolicy(
   // the app has a middleware.ts: the front would answer with the copy before
   // the middleware ran, so nothing is kept - as a page it guards is never shared
   guarded = false,
+  // (2.0) a layout around _404.tsx, or the page, has a guard export
+  guardExport = false,
 ): IsrPolicyEntry | null {
   if (!module) return null;
   const read = readIsrPolicy(module);
   if (read === null) return null;
+  if (guardExport) {
+    warn("_404.tsx exports revalidate, and a guard export guards it (its own, or a layout's above it) - rendered for each request, never kept");
+    return null;
+  }
   if (guarded) {
     warn("_404.tsx exports revalidate, and the app has a middleware.ts that decides before a page is drawn - rendered for each request, never kept");
     return null;
@@ -185,6 +200,14 @@ export function isrPolicyTable(
     if (guarded(route.pattern)) {
       warn(
         `${route.pattern}: exports revalidate but middleware.ts guards it - served fresh, never cached, because the go front's cache would serve a copy without running the guard (a guard in api/middleware.go runs before the cache)`,
+      );
+      return { pattern: route.pattern, seconds: null, tags: [] };
+    }
+    // (2.0) a guard export, the page's or a layout's above it, is a guard like
+    // middleware.ts's: a kept copy would be served without it having run
+    if (hasGuardExport(route)) {
+      warn(
+        `${route.pattern}: exports revalidate but a guard export guards it (the page's, or a layout's above it) - served fresh, never cached, because the go front's cache would serve a copy without running the guard (a guard in api/middleware.go runs before the cache)`,
       );
       return { pattern: route.pattern, seconds: null, tags: [] };
     }

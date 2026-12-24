@@ -20,8 +20,12 @@ import { vitalsTag, type VitalsSetting } from "./vitals";
 import {
   NOT_FOUND_HEADER,
   guardRoute,
+  guardedOf,
+  type GuardData,
   jsonLdTexts,
   loadRoute,
+  rememberGuarded,
+  routeGuards,
   resolveHead,
   safeHeadAttrs,
   safeHeadLink,
@@ -1752,6 +1756,7 @@ export function routeLoaders(wiring: {
   // it reads is "" for every visitor it is served to
   const warnedShared = new Set<string>();
   const framed = (route: Route) => route.layouts.some((layout) => layout.loader);
+  const guarded = (route: Route) => routeGuards(route).length > 0;
   const context = (
     req: Request,
     asked: Request,
@@ -1771,6 +1776,8 @@ export function routeLoaders(wiring: {
       apiUrl,
       session: sessionFor(req),
       locals: localsFor(req),
+      // filled by the route's guards before a loader reads it (loadRoute, guardRoute)
+      guarded: {} as GuardData,
       once: onceFor(),
       ...(lang ? { lang } : {}),
       t: lang && translatorFor ? translatorFor(lang) : createTranslator(lang ?? "en", {}),
@@ -1794,15 +1801,17 @@ export function routeLoaders(wiring: {
   };
   return {
     runLoader: (req, route, params, onSetCookie) =>
-      route.module.loader || framed(route)
+      route.module.loader || framed(route) || guarded(route)
         ? // _500 is rendered without its layouts when one of them is what failed
           loadRoute(route, context(req, req, route, params, onSetCookie), { bare: route === serverError })
         : Promise.resolve({}),
     // a layout's loader is heard before a form action runs, on a request of
     // its own: the action's body is the action's to read
+    // (2.0) and so are the route's guards, the page's own included; what they
+    // hand down is kept for the action
     runGuards: (req, route, params, onSetCookie) =>
-      framed(route)
-        ? guardRoute(route, context(req, new Request(req.url, { headers: req.headers }), route, params, onSetCookie))
+      framed(route) || guarded(route)
+        ? guardRoute(route, context(req, new Request(req.url, { headers: req.headers }), route, params, onSetCookie), (handed) => rememberGuarded(req, handed))
         : Promise.resolve(null),
   };
 }
@@ -1975,6 +1984,7 @@ export async function runAction(
         apiUrl,
         session: sessionFor(req),
         locals: localsFor(req),
+        guarded: guardedOf(req),
         ...actionLanguage(options, req, target.route),
         country: countryFor(req),
         action: actionName ?? "default",
