@@ -91,6 +91,8 @@ type wsMember struct {
 	// the reader a resume token of this socket is given to: resumeIdentity.
 	// Empty in an app that keeps no topic
 	who string
+	// the topics it asked to resume
+	asks []string
 }
 
 func newWSRelay(opts wsRelayOptions) *wsRelay {
@@ -436,7 +438,13 @@ func (h *wsRelay) joinIfJudged(c *wsConn, r *http.Request, topics []string, judg
 	if read, shared := sessionReadAt(r); now != judged || (shared && read != now) {
 		return false
 	}
-	h.members[c] = wsMember{session: session, topics: topics, who: who}
+	var asks []string
+	for i := range claims {
+		if claims[i].asked {
+			asks = append(asks, topics[i])
+		}
+	}
+	h.members[c] = wsMember{session: session, topics: topics, who: who, asks: asks}
 	for _, topic := range topics {
 		subs := h.topics[topic]
 		if subs == nil {

@@ -219,7 +219,11 @@ function dial(seats: Map<string, Seat>) {
       if (!seat) continue;
       if (seat.asks) {
         if (one.event === JOINED) {
-          if (seat.awaiting) said(seat, readJoined(one.data));
+          const word = readJoined(one.data);
+          if (seat.awaiting) said(seat, word);
+          // a word after the first: the topic had no history when this
+          // socket joined, and its first event has just made one
+          else if (!seat.at && !word.recovered) seat.at = word.position;
           continue;
         }
         // a server that says no word: a release before this one

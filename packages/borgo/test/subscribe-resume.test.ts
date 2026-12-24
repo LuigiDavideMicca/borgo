@@ -215,6 +215,26 @@ describe("subscribe with resume: true, on a socket of its own", () => {
     expect(sockets[1].resume).toBe("0");
   });
 
+  test("a topic with no history yet is told where it stands at its first event, and resumes from there", () => {
+    const room = join("room:new");
+    sockets[0].open();
+    sockets[0].joined("room:new", { recovered: false });
+    expect(room.heard).toEqual(["open:not"]);
+    // the relay's word when the first event makes the history, ahead of it
+    sockets[0].joined("room:new", word(0));
+    sockets[0].event("room:new", 1, "a");
+    sockets[0].event("room:new", 2, "b");
+    sockets[0].event("room:new", 2, "b");
+    expect(room.heard).toEqual(["open:not", 'message:"a"', 'message:"b"']);
+    sockets[0].drop();
+    runTimers();
+    expect(sockets[1].resume).toBe(`2.${word(0).resume}`);
+    sockets[1].open();
+    sockets[1].joined("room:new", word(3, true));
+    sockets[1].event("room:new", 3, "c");
+    expect(room.heard.slice(3)).toEqual(["reopen:recovered", 'message:"c"']);
+  });
+
   test("a server that says no word opens the subscription at its first event, not recovered", () => {
     const room = join("room");
     sockets[0].open();
@@ -382,6 +402,23 @@ describe("subscribe with resume: true, on the shared socket", () => {
     expect(room.heard).toEqual([]);
     sockets[0].event("room", undefined, 1, "__count");
     expect(room.heard).toEqual(["open:not", "__count:1"]);
+  });
+
+  test("a topic with no history yet is told where it stands at its first event", async () => {
+    const room = join("room:new", { shared: true, resume: true });
+    const other = join("other", { shared: true, resume: true });
+    await settled();
+    sockets[0].open();
+    sockets[0].joined("room:new", { recovered: false });
+    sockets[0].joined("other", word(5));
+    sockets[0].joined("room:new", word(0));
+    sockets[0].event("room:new", 1, "a");
+    sockets[0].event("room:new", 1, "a");
+    expect(room.heard).toEqual(["open:not", 'message:"a"']);
+    expect(other.heard).toEqual(["open:not"]);
+    sockets[0].drop();
+    runTimers();
+    expect(sockets[1].resume).toBe(`1.${word(0).resume},5.${word(5).resume}`);
   });
 
   test("the positions count in the room an address has", async () => {

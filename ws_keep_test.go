@@ -94,6 +94,17 @@ func pushN(t *testing.T, relay *wsRelay, topic string, n int) {
 	}
 }
 
+// born gives a topic its history before anything is written to it, which
+// is where a test wants to begin: a socket that joins is told at once where
+// the topic stands. Outside a test a history is made by the first event
+func born(relay *wsRelay, topics ...string) {
+	relay.mu.Lock()
+	defer relay.mu.Unlock()
+	for _, topic := range topics {
+		relay.historyOf(topic, keepRuleOf(topic), time.Now().UnixNano())
+	}
+}
+
 func historyOfTopic(relay *wsRelay, topic string) (seq uint64, n int, epoch string, ok bool) {
 	relay.mu.Lock()
 	defer relay.mu.Unlock()
@@ -226,6 +237,7 @@ func BenchmarkKeep(b *testing.B) {
 func TestConcurrentPushesAreNumberedWithoutAGapOrADuplicate(t *testing.T) {
 	keepWith(t, "room:*", KeepOptions{Events: 64, For: time.Minute})
 	relay, base := startRelay(t, nil)
+	born(relay, "room:1")
 	p := joinRelay(t, base, "topics=room:1&resume=0")
 	p.joined("room:1")
 	const writers, each = 8, 1000
@@ -269,6 +281,7 @@ func TestConcurrentPushesAreNumberedWithoutAGapOrADuplicate(t *testing.T) {
 func TestAResumeIsSentExactlyWhatWasMissedInOrderBeforeAnythingLive(t *testing.T) {
 	keepOnly(t, "room:*")
 	relay, base := startRelay(t, nil)
+	born(relay, "room:1")
 	p := joinRelay(t, base, "topics=room:1&resume=0")
 	first := p.joined("room:1")
 	if first.Recovered || first.Seq != 0 || len(first.Epoch) != 16 || first.Resume == "" {
@@ -306,6 +319,7 @@ func TestAResumeIsSentExactlyWhatWasMissedInOrderBeforeAnythingLive(t *testing.T
 func TestAGapLongerThanTheHistoryIsNotRecoveredAndNothingIsReplayed(t *testing.T) {
 	keepWith(t, "room:*", KeepOptions{Events: 4, For: time.Minute})
 	relay, base := startRelay(t, nil)
+	born(relay, "room:1")
 	p := joinRelay(t, base, "topics=room:1&resume=0")
 	first := p.joined("room:1")
 	p.conn.Close()
@@ -334,6 +348,7 @@ func TestAGapLongerThanTheHistoryIsNotRecoveredAndNothingIsReplayed(t *testing.T
 func TestAPublisherFloodingTheRingMakesAResumeFailNotLie(t *testing.T) {
 	keepWith(t, "room:*", KeepOptions{Events: 4, For: time.Minute})
 	relay, base := startRelay(t, nil)
+	born(relay, "room:1")
 	victim := joinRelay(t, base, "topics=room:1&resume=0")
 	first := victim.joined("room:1")
 	victim.conn.Close()
@@ -418,6 +433,7 @@ func TestATokenIsOfNoUseToAnotherSessionOrOnAnotherTopic(t *testing.T) {
 	keepOnly(t, "room:*")
 	CanSubscribe(func(r *http.Request, _ string) bool { _, ok := GetSession[testSession](r); return ok })
 	relay, base := startRelay(t, func(r *wsRelay) { r.opts.dev = false })
+	born(relay, "room:1")
 	pushN(t, relay, "room:2", 1)
 
 	ada := setAndExtract(t, testSession{User: "ada"}, time.Hour)
@@ -489,6 +505,7 @@ func TestAResumeIsJudgedByCanSubscribeAgain(t *testing.T) {
 	asked := 0
 	CanSubscribe(func(r *http.Request, _ string) bool { asked++; return !removed })
 	relay, base := startRelay(t, func(r *wsRelay) { r.opts.dev = false })
+	born(relay, "room:1")
 	p := sessionHandshake(t, base, "topics=room:1&resume=0", "ada")
 	first := p.joined("room:1")
 	p.conn.Close()
@@ -517,6 +534,7 @@ func TestATokenOfASessionIsNotHonouredWithoutOne(t *testing.T) {
 	keepOnly(t, "room:*")
 	CanSubscribe(admitAll)
 	relay, base := startRelay(t, func(r *wsRelay) { r.opts.dev = false })
+	born(relay, "room:1")
 	p := sessionHandshake(t, base, "topics=room:1&resume=0", "ada")
 	first := p.joined("room:1")
 	p.conn.Close()
@@ -563,6 +581,7 @@ func TestAnExpiredTokenIsNotHonoured(t *testing.T) {
 func TestEveryRefusedResumeIsAnsweredAlike(t *testing.T) {
 	keepWith(t, "room:*", KeepOptions{Events: 2, For: time.Minute})
 	relay, base := startRelay(t, nil)
+	born(relay, "room:1")
 	p := joinRelay(t, base, "topics=room:1&resume=0")
 	first := p.joined("room:1")
 	p.conn.Close()
@@ -656,6 +675,7 @@ func TestNoResumeCrossesADisconnect(t *testing.T) {
 	keepOnly(t, "room:*")
 	CanSubscribe(admitAll)
 	relay, base := startRelay(t, func(r *wsRelay) { r.opts.dev = false })
+	born(relay, "room:1")
 	prev := processRelay.Swap(relay)
 	t.Cleanup(func() { processRelay.Store(prev) })
 
@@ -724,6 +744,7 @@ func TestForgetCutsTheHistoryOfAMemberWhoseSocketWasDown(t *testing.T) {
 	keepOnly(t, "room:*")
 	CanSubscribe(admitAll)
 	relay, base := startRelay(t, func(r *wsRelay) { r.opts.dev = false })
+	born(relay, "room:1", "room:2")
 	prev := processRelay.Swap(relay)
 	t.Cleanup(func() { processRelay.Store(prev) })
 	eve := setAndExtract(t, testSession{User: "eve"}, time.Hour)
@@ -765,9 +786,9 @@ func TestForgetCutsTheHistoryOfAMemberWhoseSocketWasDown(t *testing.T) {
 }
 
 // attack 5, a third half: names nobody ever wrote to. A socket that asks to
-// resume gives each of its topics a history, since a token names one; when
-// the table is full those go first, before any topic that holds events
-// somebody may come back for
+// resume gives its topics no history - the first event of each does - so the
+// names a client makes up push out no topic that holds events somebody may
+// come back for
 func TestATopicThatNeverHadAnEventIsDroppedBeforeOneThatHas(t *testing.T) {
 	t.Setenv("BORGO_REALTIME_KEEP_TOPICS", "40")
 	keepOnly(t, "room:*")
@@ -805,6 +826,7 @@ func TestATopicThatNeverHadAnEventIsDroppedBeforeOneThatHas(t *testing.T) {
 func TestASlowSubscriberIsClosedAndResumesWhole(t *testing.T) {
 	keepWith(t, "room:*", KeepOptions{Events: 4096, For: time.Minute, Bytes: keepMostBytes})
 	relay, base := startRelay(t, nil)
+	born(relay, "room:1")
 	slow := joinRelay(t, base, "topics=room:1,other&resume=0,-")
 	first := slow.joined("room:1")
 	pushN(t, relay, "room:1", 3)
@@ -875,6 +897,7 @@ func TestASlowSubscriberIsClosedAndResumesWhole(t *testing.T) {
 func TestAPatternNeverJoinsTwoTopicsInOneHistory(t *testing.T) {
 	keepOnly(t, "room:*", "feed")
 	relay, base := startRelay(t, nil)
+	born(relay, "room:1")
 	topics := []string{"room:1", "room:10", "room:1:x", "room:1%", "room:\u00e9", "room:e\u0301", "room:", "feed"}
 	p := joinRelay(t, base, "topics=room:1&resume=0")
 	first := p.joined("room:1")
@@ -943,6 +966,7 @@ func TestAWordToOnePersonIsKeptOnlyWhenAskedAndThenForThatPerson(t *testing.T) {
 		t.Fatal("a per-person push was kept by a pattern for rooms")
 	}
 	keepOnly(t, "user:*")
+	born(relay, "user:1")
 	p := joinRelay(t, base, "topics=user:1&resume=0")
 	one := p.joined("user:1")
 	p.conn.Close()
@@ -980,6 +1004,7 @@ func TestAPositionOfBeforeARestartIsNotRecovered(t *testing.T) {
 	t.Setenv("SESSION_SECRET", checkSecret)
 	keepOnly(t, "room:*")
 	relay, base := startRelay(t, nil)
+	born(relay, "room:1")
 	p := joinRelay(t, base, "topics=room:1&resume=0")
 	first := p.joined("room:1")
 	pushN(t, relay, "room:1", 2)
@@ -1010,6 +1035,7 @@ func TestATopicAgedOutAndBornAgainIsAnotherHistory(t *testing.T) {
 	keepSweepEvery = 20 * time.Millisecond
 	t.Cleanup(func() { keepSweepEvery = prevSweep })
 	relay, base := startRelay(t, nil)
+	born(relay, "room:1")
 	p := joinRelay(t, base, "topics=room:1&resume=0")
 	first := p.joined("room:1")
 	pushN(t, relay, "room:1", 2)
@@ -1052,6 +1078,7 @@ func TestATopicAgedOutAndBornAgainIsAnotherHistory(t *testing.T) {
 func TestTheLastNumberBeginsANewHistory(t *testing.T) {
 	keepOnly(t, "room:*")
 	relay, base := startRelay(t, nil)
+	born(relay, "room:1")
 	p := joinRelay(t, base, "topics=room:1&resume=0")
 	first := p.joined("room:1")
 	relay.mu.Lock()
@@ -1105,6 +1132,7 @@ func TestTheNumberOfKeptTopicsIsBounded(t *testing.T) {
 	t.Setenv("BORGO_REALTIME_KEEP_TOPICS", "50")
 	keepOnly(t, "room:*")
 	relay, base := startRelay(t, nil)
+	born(relay, "room:held")
 	p := joinRelay(t, base, "topics=room:held&resume=0")
 	held := p.joined("room:held")
 	before := keepStats.evictedTopics.Load()
@@ -1138,6 +1166,7 @@ func TestTheNumberOfKeptTopicsIsBounded(t *testing.T) {
 func TestWhatIsKeptIsBoundedInBytes(t *testing.T) {
 	keepWith(t, "room:*", KeepOptions{Events: 100, For: time.Minute, Bytes: 4096})
 	relay, base := startRelay(t, nil)
+	born(relay, "room:a")
 	relay.keeper.mostBytes = 64 << 10
 	big := strings.Repeat("x", 900)
 	p := joinRelay(t, base, "topics=room:a&resume=0")
@@ -1206,6 +1235,7 @@ func TestTheReplaysOfOneHandshakeAreBoundedTogether(t *testing.T) {
 		topics = append(topics, fmt.Sprintf("room:%d", i))
 		first = append(first, "0")
 	}
+	born(relay, topics...)
 	p := joinRelay(t, base, "topics="+strings.Join(topics, ",")+"&resume="+strings.Join(first, ","))
 	var entries []string
 	for _, topic := range topics {
@@ -1295,6 +1325,7 @@ func TestTheReplaysOfOneHandshakeAreBoundedTogether(t *testing.T) {
 func TestAReaderThatKeepsDroppingReadsEveryEventOnceInOrder(t *testing.T) {
 	keepWith(t, "room:*", KeepOptions{Events: 4096, For: time.Minute})
 	relay, base := startRelay(t, nil)
+	born(relay, "room:1")
 	const total = 3000
 	stop := make(chan struct{})
 	done := make(chan struct{})
@@ -1532,6 +1563,7 @@ func TestTheEnvelopeOfAKeptEvent(t *testing.T) {
 func TestTheHistoriesAreOnMetrics(t *testing.T) {
 	keepOnly(t, "room:*")
 	relay, base := startRelay(t, nil)
+	born(relay, "room:1")
 	p := joinRelay(t, base, "topics=room:1&resume=0")
 	first := p.joined("room:1")
 	p.conn.Close()
@@ -1571,6 +1603,7 @@ func TestNoLogLineCarriesAToken(t *testing.T) {
 	refuse := false
 	CanSubscribe(func(*http.Request, string) bool { return !refuse })
 	relay, base := startRelay(t, func(r *wsRelay) { r.opts.dev = false })
+	born(relay, "room:1")
 	p := joinRelay(t, base, "topics=room:1&resume=0")
 	first := p.joined("room:1")
 	p.conn.Close()
@@ -1797,5 +1830,57 @@ func TestHeldTopicsAtTheBoundDoNotDropTheOnesNobodyHolds(t *testing.T) {
 	}
 	if _, _, _, ok := historyOfTopic(relay, "room:held0-0"); !ok {
 		t.Fatal("a history a socket holds was dropped")
+	}
+}
+
+// M2 of the security review, the other half: a handshake that asks to resume
+// names topics, and each name used to be given a history that its socket then
+// held - 32 a socket, for names nobody ever wrote to. A name gets its history
+// at its first event. A socket that asked before is told where the topic
+// stands then, ahead of that event, and resumes from there as it always did
+func TestANameNobodyWroteToHasNoHistoryUntilItsFirstEvent(t *testing.T) {
+	keepOnly(t, "room:*")
+	relay, base := startRelay(t, nil)
+	topics := keepStats.topics.Load()
+	p := joinRelay(t, base, "topics=room:new,room:other&resume=0,0")
+	if word := p.joined("room:new"); word.Recovered || word.Epoch != "" || word.Resume != "" {
+		t.Fatalf("a topic with no history was given a place in one: %+v", word)
+	}
+	p.joined("room:other")
+	if kept, _, _ := keptTotals(relay); kept != 0 || keepStats.topics.Load() != topics {
+		t.Fatalf("%d histories were made for names a handshake gave", kept)
+	}
+	// somebody who never asked to resume is told nothing, then or later
+	plain := joinRelay(t, base, "topics=room:new")
+	pushN(t, relay, "room:new", 3)
+	word := p.joined("room:new")
+	if word.Recovered || word.Epoch == "" || word.Seq != 0 || word.Resume == "" {
+		t.Fatalf("at the first event the socket was told %+v", word)
+	}
+	if got := seqs(t, "room:new", p.frames(quiet)); fmt.Sprint(got) != "[1 2 3]" {
+		t.Fatalf("got %v", got)
+	}
+	if got := seqs(t, "room:new", plain.frames(quiet)); fmt.Sprint(got) != "[1 2 3]" {
+		t.Fatalf("a socket that did not ask got %v", got)
+	}
+	if kept, _, _ := keptTotals(relay); kept != 1 {
+		t.Fatalf("%d histories after one topic was written to", kept)
+	}
+	p.conn.Close()
+	pushN(t, relay, "room:new", 2)
+	back := joinRelay(t, base, "topics=room:new&resume="+at(3, word))
+	if again := back.joined("room:new"); !again.Recovered || again.Seq != 5 {
+		t.Fatalf("the position of a socket that was there from the first event: %+v", again)
+	}
+	if got := seqs(t, "room:new", back.frames(quiet)); fmt.Sprint(got) != "[4 5]" {
+		t.Fatalf("got %v", got)
+	}
+	// a position given for a topic that has no history makes none either
+	gone := joinRelay(t, base, "topics=room:gone&resume="+at(3, word))
+	if said := gone.joined("room:gone"); said.Recovered || said.Epoch != "" {
+		t.Fatalf("said %+v", said)
+	}
+	if _, _, _, ok := historyOfTopic(relay, "room:gone"); ok {
+		t.Fatal("a claimed position made a history")
 	}
 }

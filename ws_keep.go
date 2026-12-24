@@ -423,8 +423,12 @@ func (h *wsRelay) expire(t *topicHistory, now int64) {
 // called with mu held, before the frame is queued to anybody
 func (h *wsRelay) keep(topic string, message *wsEventWriter) {
 	now := time.Now().UnixNano()
-	t := h.historyOf(topic, message.rule, now)
 	k := &h.keeper
+	t := k.kept[topic]
+	if t == nil {
+		t = h.historyOf(topic, message.rule, now)
+		h.sayBorn(topic, t)
+	}
 	if t.seq == keepLastSeq {
 		// the numbers are spent. The history is another from here: whoever
 		// holds the topic is sent back to dial again and learn so, and whoever
@@ -505,13 +509,7 @@ func (h *wsRelay) keptLetGo(topic string) {
 	}
 	if t := h.keeper.kept[topic]; t != nil && t.idle == nil {
 		t.last = time.Now().UnixNano()
-		if t.seq == 0 {
-			// never written to: a name a handshake gave. The first a full
-			// table drops, before any topic that holds what somebody missed
-			t.idle = h.keeper.idle.PushFront(t)
-		} else {
-			t.idle = h.keeper.idle.PushBack(t)
-		}
+		t.idle = h.keeper.idle.PushBack(t)
 		// a socket that lets go of 32 topics is 32 more nobody holds
 		h.roomAmongIdle(0)
 	}
@@ -907,7 +905,8 @@ func countResume(result string) {
 
 // joinKept answers the topics of a socket that asked to resume: for each,
 // "__joined" first - where the topic stands, the token to come back with,
-// and whether what was missed follows - and then what was missed, whole.
+// and whether what was missed follows - and then what was missed, whole. A
+// topic with no history is answered that it has none.
 // Called with mu held, after the socket joined and before it is served, so
 // nothing live is queued before these and nothing is queued twice
 func (h *wsRelay) joinKept(c *wsConn, topics []string, claims []resumeClaim, who string) {
@@ -920,14 +919,24 @@ func (h *wsRelay) joinKept(c *wsConn, topics []string, claims []resumeClaim, who
 		if !claim.asked {
 			continue
 		}
-		rule := keepRuleOf(topic)
-		if rule == nil {
-			// asked of a topic nothing keeps: told so, since a client waits
-			// for this word before it says it is open
+		t := h.keeper.kept[topic]
+		if t == nil {
+			// asked of a topic nothing keeps, or of one nothing was written
+			// to yet: told so, since a client waits for this word before it
+			// says it is open. A name is given no history by being asked
+			// for - 32 a socket, held for as long as the socket (M2 of the
+			// security review); sayBorn tells this socket where the topic
+			// stands when its first event makes one
+			if claim.claimed && keepRuleOf(topic) != nil {
+				if claim.epoch != "" {
+					countResume(resumeEpoch)
+				} else {
+					countResume(resumeRefused)
+				}
+			}
 			c.send(wsFrame(wsOpText, []byte(`{"topic":`+jsQuote(topic)+`,"event":"`+wsJoinedEvent+`","data":{"recovered":false}}`)))
 			continue
 		}
-		t := h.historyOf(topic, rule, now.UnixNano())
 		h.expire(t, now.UnixNano())
 		from, missed, recovered := t.seq, 0, false
 		if claim.claimed {
@@ -948,10 +957,32 @@ func (h *wsRelay) joinKept(c *wsConn, topics []string, claims []resumeClaim, who
 		// stopped when it recovered, so a replay cut short is asked for
 		// again; the present otherwise, so nothing from before is
 		token := resumeToken(key, "ws", topic, t.epoch, t.gen, from, now, who)
-		c.send(wsFrame(wsOpText, []byte(`{"topic":`+jsQuote(topic)+`,"event":"`+wsJoinedEvent+`","data":{"epoch":"`+t.epoch+`","seq":`+strconv.FormatUint(t.seq, 10)+
-			`,"resume":"`+token+`","recovered":`+strconv.FormatBool(recovered)+`}}`)))
+		c.send(joinedFrame(topic, t, token, recovered))
 		for i := t.n - missed; i < t.n; i++ {
 			c.send(t.at(i).frame)
+		}
+	}
+}
+
+// joinedFrame is the relay's word on a topic that has a history
+func joinedFrame(topic string, t *topicHistory, token string, recovered bool) []byte {
+	return wsFrame(wsOpText, []byte(`{"topic":`+jsQuote(topic)+`,"event":"`+wsJoinedEvent+`","data":{"epoch":"`+t.epoch+`","seq":`+strconv.FormatUint(t.seq, 10)+
+		`,"resume":"`+token+`","recovered":`+strconv.FormatBool(recovered)+`}}`))
+}
+
+// sayBorn tells the sockets that asked to resume a topic before it had a
+// history where it stands now that it has one: the word they would have been
+// given at the handshake, ahead of the event that made the history, so each
+// has a place to come back from. Called with mu held, by the first event
+func (h *wsRelay) sayBorn(topic string, t *topicHistory) {
+	subs := h.topics[topic]
+	if len(subs) == 0 {
+		return
+	}
+	now := h.issueNow()
+	for c := range subs {
+		if m := h.members[c]; slices.Contains(m.asks, topic) {
+			c.send(joinedFrame(topic, t, resumeToken(resumeKey(), "ws", topic, t.epoch, t.gen, t.seq, now, m.who), false))
 		}
 	}
 }
