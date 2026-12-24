@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { copyFileSync, cpSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -29,7 +29,7 @@ test.beforeAll(async () => {
   test.setTimeout(400_000);
   dir = mkdtempSync(join(repo, "examples", "tasks", "borgo-packages-"));
   cpSync(join(repo, "e2e", "fixtures", "packages"), dir, { recursive: true });
-  copyFileSync(join(repo, "go.sum"), join(dir, "go.sum"));
+  // the fixture has a go.sum of its own: it needs a driver the root module does not
   run(["go", "mod", "tidy"], dir);
   built = run(["bun", cli, "build"], dir).out;
   const log = openSync(join(tmpdir(), "borgo-packages-e2e.log"), "a");

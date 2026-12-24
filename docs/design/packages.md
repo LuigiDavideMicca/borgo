@@ -54,6 +54,7 @@ func (m *Mounter) Ready(check func(ctx context.Context) error)
 func MountedPackages() []MountedPackage
 func PackageMigrations() []migrate.Source
 func PackageCommand(ctx context.Context, args []string, out io.Writer) (code int, ran bool)
+func Export0[R any](fn func(ctx context.Context) (R, error)) ExportHandler // and Export1, Export2, Export3
 ```
 
 and `migrate.Migrator.Sources []migrate.Source{Name, FS}`.

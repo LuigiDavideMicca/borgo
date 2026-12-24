@@ -110,6 +110,7 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E8063: { where: "codegen", meaning: "The name a package says to its Mounter is not the name of its directive, or is never said." },
   BORGO_E8064: { where: "codegen", meaning: "A pattern a package gives m.Handle cannot be read." },
   BORGO_E8065: { where: "codegen", meaning: "A package is mounted twice in main.go." },
+  BORGO_E8066: { where: "codegen", meaning: "An exported function of the app and a mounted package would both be go.<name>." },
 };
 
 export const ERROR_DOCS = "errors.md";

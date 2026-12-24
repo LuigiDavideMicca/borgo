@@ -373,3 +373,7 @@ A pattern a package gives m.Handle cannot be read. A mounted route is typed and 
 ## BORGO_E8065
 
 A package is mounted twice in main.go. Call its `Mount` once. The same mistake at boot is [BORGO_E8043](#borgo_e8043). [Packages](packages.md#the-go-half).
+
+## BORGO_E8066
+
+An exported function of the app and a mounted package would both be `go.<name>` in `.borgo/go.ts`: the functions a package exports are called as `go.<package>.<name>`, and the app has an export of the package's name. Rename the app's export. [Packages](packages.md#the-go-half).

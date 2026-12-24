@@ -483,6 +483,7 @@ New in 2.0, provisional. See [packages](packages.md#the-go-half).
 | `(*Mounter).Package(name)` | The package says its name, first. | provisional |
 | `(*Mounter).Handle(pattern, h)` | A route under the prefix: `"GET /stats"`. Typed through the bridge and listed with the package's name. | provisional |
 | `(*Mounter).HandleExport(name, h)` | A Go function the package's own pages call, under `<package>.<name>`. | provisional |
+| `Export0(fn)`, `Export1(fn)`, `Export2(fn)`, `Export3(fn)` | An `ExportHandler` from a function of zero to three arguments, `func(ctx, ...) (R, error)`: handed to `HandleExport`, it is typed in `.borgo/go.ts` as `go.<package>.<name>`. | provisional |
 | `(*Mounter).Middleware(mw)` | Middleware in front of the package's own routes and nothing else. | provisional |
 | `(*Mounter).Migrations(fsys)` | The package's `.sql` files, handed to the app through `PackageMigrations`. | provisional |
 | `(*Mounter).Kind(kind) string`, `(*Mounter).Jobs(q, kinds...)` | Job kinds registered as `<package>.<kind>` on the queue the app gave. | provisional |
@@ -493,7 +494,7 @@ New in 2.0, provisional. See [packages](packages.md#the-go-half).
 | `PackageMigrations() []migrate.Source` | The migrations the mounted packages handed over, for `migrate.Migrator.Sources`. | provisional |
 | `PackageCommand(ctx, args, out) (code int, ran bool)` | Runs `package <name> <command>` when `args` ask for it; `main` calls it before `Serve`. | provisional |
 | `PackageCommandFunc`, `MountedPackage`, `Mounter` | The types of the above. | provisional |
-| `migrate.Source{Name, FS}`, `migrate.Migrator.Sources`, `migrate.ErrSource` | In package `migrate`: the migrations of mounted packages, run after the app's and recorded as `<name>/<file>`; a file that names a table or an index outside `<name>_` is refused. | provisional |
+| `migrate.Source{Name, FS}`, `migrate.Migrator.Sources`, `migrate.ErrSource`, `migrate.Removed`, `migrate.TablePrefix(name)`, `migrate.Tables(fsys, dialect)` | In package `migrate`: the migrations of mounted packages, run after the app's and recorded as `<name>/<file>`; a file that names a table or an index outside `<name>_` is refused. | provisional |
 
 ### Migrations: package `migrate`
 

@@ -172,7 +172,7 @@ borgo.Serve()
 |---|---|
 | `Package(name)` | its name, said first |
 | `Handle("GET /stats", h)` | a route under the prefix, typed through [the bridge](typed-bridge.md) and listed by `borgo routes` under the full pattern, with the package's name |
-| `HandleExport(name, h)` | a Go function its own pages call, under `<package>.<name>` |
+| `HandleExport(name, borgo.Export1(fn))` | a Go function its own pages call, typed in `.borgo/go.ts` as `go.<package>.<name>(...)` when written with `borgo.Export0` to `Export3`; a handler written by hand is listed, untyped |
 | `Middleware(mw)` | middleware in front of **its own routes and nothing else** |
 | `Migrations(fsys)` | `.sql` files, handed to the app through `borgo.PackageMigrations()` |
 | `Jobs(queue, kinds...)`, `Kind(name)` | job kinds, registered as `<package>.<kind>` on the queue the app gave it |
@@ -182,11 +182,13 @@ borgo.Serve()
 
 Importing a package mounts nothing; a `Mount` after `borgo.Serve` panics ([BORGO_E8045](errors.md#borgo_e8045)); two packages at prefixes one inside the other, or one package mounted twice, panic at boot. The app's own routes are never behind a package's middleware, and the app's `api/middleware.go` stands in front of a package's routes as in front of its own.
 
-borgogen reads the mounting from `main.go`: the call must be written as `pkg.Mount(borgo.Under("/api/name"), options)`, with a constant prefix ([BORGO_E8060](errors.md#borgo_e8060) to [BORGO_E8065](errors.md#borgo_e8065) say what cannot be read).
+borgogen reads the mounting from `main.go`: the call must be written as `pkg.Mount(borgo.Under("/api/name"), options)`, with a constant prefix ([BORGO_E8060](errors.md#borgo_e8060) to [BORGO_E8066](errors.md#borgo_e8066) say what cannot be read).
 
 ### Migrations
 
 The app runs a package's migrations, in its own `migrate` call, after its own files: `migrations.Sources = borgo.PackageMigrations()`. They are recorded in the app's table as `<package>/<file>`, and `borgo migrate status` shows them so. A package's file may create, alter and drop only tables and indexes whose names start with the package's prefix (`analytics_`); one that names anything else is refused before any of it runs ([BORGO_E8050](errors.md#borgo_e8050)). Postgres and SQLite files are told apart as the app's are.
+
+What the check reads is `CREATE`, `ALTER` and `DROP` of tables and indexes, with bare names; a quoted name is refused because it cannot be checked. It does not read the targets of `INSERT`, `UPDATE` or `DELETE`, views, triggers, function bodies or dynamic SQL: it catches a mistake, and is no barrier against a package that means harm. The records of a package the app no longer mounts are shown as `removed` by `borgo migrate status` and do not stop `Up`; its tables stay until the app drops them.
 
 ## What a package cannot do
 
