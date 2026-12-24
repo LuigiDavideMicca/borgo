@@ -395,15 +395,6 @@ function enterCtx(node) {
   c._currentValue = node.value;
   c[CTX_DEPTH] = (c[CTX_DEPTH] | 0) + 1;
 }
-// the same for the providers between `stop` (open now) and `node`: what switchTo(stop) closed, opened again
-function enterCtxFrom(node, stop) {
-  if (node === stop) return;
-  enterCtxFrom(node.parent, stop);
-  const c = node.context;
-  node.parentValue = c._currentValue;
-  c._currentValue = node.value;
-  c[CTX_DEPTH] = (c[CTX_DEPTH] | 0) + 1;
-}
 
 function pushText(text) {
   if (text === "") return;
@@ -1226,26 +1217,16 @@ function renderBoundary(type, props, id) {
 function renderSlot(sl) {
   // server content inside a client component: back to the server layer; context provided by client ancestors stays
   sl.r = true;
-  const pLayer = layer, pScope = idScope, pId = treeId, pOv = treeOverflow, pCtx = ctxTop;
+  const pLayer = layer, pScope = idScope, pId = treeId, pOv = treeOverflow;
   out += "<!--~s" + sl.k + (sl.t || "") + "-->";
   lastText = false;
   layer = 1; idScope = null;
-  // ...unless the boundary is a root of its own in the browser (layers.bound): a boundary inside these children is
-  // then another root, which no provider of this one reaches. So the children are rendered under the providers
-  // that were open where the boundary began, as the browser will have them, and not under the client component's
-  // (only where the slot is drawn below its own boundary, which is where its providers are still open)
-  let back = false;
-  if (sl.ctx !== undefined) {
-    let a = pCtx;
-    while (a !== null && a !== sl.ctx) a = a.parent;
-    back = a === sl.ctx;
-  }
-  if (back) switchTo(sl.ctx);
+  // (where the boundary is a root of its own in the browser, layers.bound, a boundary inside these children is
+  // another root, and the browser's runtime hands it the providers that are open here: one tree on both sides)
   try {
     renderNode(sl.node);
   } finally {
     layer = pLayer; idScope = pScope; treeId = pId; treeOverflow = pOv;
-    if (back) { switchTo(sl.ctx); enterCtxFrom(pCtx, sl.ctx); ctxTop = pCtx; }
   }
   out += "<!--~/-->";
   lastText = false;
@@ -1258,7 +1239,7 @@ function renderSlot(sl) {
 // comment. useId counts from the boundary as hydrateRoot will, under identifierPrefix "<n>": "_<n>R_<tree>_".
 let boundSlots = null;
 const boundSlot = (node) => {
-  const sl = { k: req.n++, node, r: false, ctx: ctxTop, t: req.tk };
+  const sl = { k: req.n++, node, r: false, t: req.tk };
   (boundSlots ??= []).push(sl);
   return [sl.k, React.createElement(SlotOut, { s: sl })];
 };

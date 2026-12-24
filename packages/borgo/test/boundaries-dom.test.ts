@@ -45,8 +45,16 @@ function Card({ title, children, footer }: { title: string; children?: React.Rea
 }
 const Theme = React.createContext("light");
 function Provider({ children }: { children?: React.ReactNode }) {
-  return h(Theme, { value: "dark" }, children);
+  const [theme, setTheme] = React.useState("dark");
+  return h(Theme, { value: theme }, h("button", { className: "flip", onClick: () => setTheme("sepia") }, "flip"), children);
 }
+// what it draws on the server is not what it draws in a browser
+let side = "browser";
+function Differs({ children, inside }: { children?: React.ReactNode; inside?: boolean }) {
+  const body = h("div", { className: "differs" }, h("span", null, side), children);
+  return inside ? h(React.Suspense, { fallback: null }, body) : body;
+}
+
 function Themed() {
   return h("i", { className: "theme" }, React.use(Theme));
 }
@@ -61,7 +69,7 @@ function Slow({ children }: { children?: React.ReactNode }) {
   const said = waited ? React.use(waited) : "now";
   return h("div", { className: "slow" }, h("u", null, said), children);
 }
-const table = [Disclosure, Like, Card, Provider, Themed, Later, Tabs, Slow];
+const table = [Disclosure, Like, Card, Provider, Themed, Later, Tabs, Slow, Differs];
 const refs = referenceTable(table);
 
 // ---- the server: a page of server components with those boundaries in it
@@ -99,6 +107,7 @@ function serve(page: () => unknown): { html: string; records: (string | Boundary
 
 let boot: (components: unknown[], wrap?: (el: unknown) => unknown) => void;
 const errors: unknown[] = [];
+const reported: string[] = [];
 let forget: () => void;
 const realError = console.error;
 
@@ -106,6 +115,8 @@ beforeAll(async () => {
   GlobalRegistrator.register({ url: "https://app.test/" });
   Object.assign(globalThis, native, { IS_REACT_ACT_ENVIRONMENT: true });
   console.error = (...args: unknown[]) => void errors.push(args.map(String).join(" "));
+  // where React reports an error it recovered from (it reads the function once, as it loads)
+  (globalThis as { reportError?: unknown }).reportError = (error: unknown) => void reported.push(String(error));
   // @ts-ignore javascript
   ({ boot, forget } = await import("../src/boundary-runtime.js"));
 });
@@ -119,6 +130,7 @@ afterAll(async () => {
 async function load(page: () => unknown) {
   const { html, records } = serve(page);
   errors.length = 0;
+  reported.length = 0;
   document.body.innerHTML = html;
   // through the escaping the document uses for it, and back as a script would read it
   (globalThis as { __b?: unknown }).__b = (0, eval)(`(${scriptJson(records)})`);
@@ -211,13 +223,26 @@ test("server children the component did not draw wait in a template and are put 
   expect(errors).toEqual([]);
 });
 
-test("a provider in a client component does not reach a boundary inside its server children, on the server or in the browser: each is a root", async () => {
-  const Page = () => h(Provider, null, h("p", null, h(Themed, null)), h(Themed, null));
+test("a provider in a client component reaches the client components among its server children: on the server, in the browser, when its value changes, through another boundary and in children shown later", async () => {
+  const Page = () => h("main", null, h(Provider, null, h("p", null, h(Themed, null)), h(Themed, null), h(Card, { title: "c" }, h("q", null, h(Themed, null))), h(Later, null, h(Themed, null))), h(Themed, null));
   const { html, before } = await load(Page);
-  // the server wrote what the browser's root will read: the default, not the provider's value
-  expect([...html.matchAll(/<i class="theme">(\w+)<\/i>/g)].map((m) => m[1])).toEqual(["light", "light"]);
+  // the server wrote what the browser's roots will read: the provider's value inside it, the default outside
+  expect([...html.matchAll(/<i class="theme">(\w+)<\/i>/g)].map((m) => m[1])).toEqual(["dark", "dark", "dark", "dark", "light"]);
   expect(errors).toEqual([]);
   expect(sameNodes(before)).toBe(true);
+  const themes = () => [...document.querySelectorAll(".theme")].map((el) => el.textContent);
+  expect(themes()).toEqual(["dark", "dark", "dark", "light"]);
+  // a new value is in every root below at once: no frame shows two themes
+  await React.act(async () => {
+    (document.querySelector(".flip") as HTMLElement).click();
+    await Promise.resolve();
+    expect(themes()).toEqual(["sepia", "sepia", "sepia", "light"]);
+  });
+  // children that were not in the document until now are under the same providers
+  await click(document.querySelector(".open"));
+  for (let i = 0; i < 3; i++) await React.act(async () => void (await Bun.sleep(1)));
+  expect(themes()).toEqual(["sepia", "sepia", "sepia", "sepia", "light"]);
+  expect(errors).toEqual([]);
   // ...and inside one boundary a provider works as it always did
   const Both = () => h(Provider, null, h(Themed, null));
   const inside = engine.renderToHtml(h(Both), { onError() {} });
@@ -412,4 +437,64 @@ test("server children of a client component that suspends at its root are render
   await click(like);
   expect(like.textContent).toBe("likes 5");
   waited = null;
+});
+
+test("a boundary that stands directly among the nodes of the root around it (a provider that draws its children and nothing else) answers events", async () => {
+  likes = 0;
+  const Page = () => h("main", null, h(Provider, null, h(Like, { start: 1 })));
+  await load(Page);
+  const like = document.querySelector("[data-like]")!;
+  await click(like);
+  expect(like.textContent).toBe("likes 2");
+  expect(likes).toBe(1);
+});
+
+for (const inside of [false, true]) {
+  test(`server children of a boundary whose hydration failed ${inside ? "inside a Suspense of its own" : "at its root"} are the server's nodes still, and the boundaries among them live`, async () => {
+    likes = 0;
+    const Page = () => h("main", null, h(Differs, { inside }, h("p", { className: "srv" }, "kept ", h("b", null, "whole")), h(Like, { start: 6 })), h(Like, { start: 1 }));
+    side = "server";
+    const { html, records } = serve(Page);
+    side = "browser";
+    expect(html).toContain("<span>server</span>");
+    errors.length = 0;
+    document.body.innerHTML = html;
+    (globalThis as { __b?: unknown }).__b = (0, eval)(`(${scriptJson(records)})`);
+    const srv = document.querySelector(".srv")!;
+    reported.length = 0;
+    forget();
+    await React.act(async () => boot(table));
+    for (let i = 0; i < 6; i++) await React.act(async () => void (await Bun.sleep(1)));
+    // React rendered the boundary again, as it does after a mismatch
+    expect(document.querySelector(".differs span")!.textContent).toBe("browser");
+    expect(document.querySelector(".differs .srv")).toBe(srv);
+    expect(srv.innerHTML).toBe("kept <b>whole</b>");
+    const [inner, outer] = [...document.querySelectorAll("[data-like]")];
+    expect(inner!.closest(".differs")).not.toBeNull();
+    await click(inner!);
+    await click(outer!);
+    expect([inner!.textContent, outer!.textContent]).toEqual(["likes 7", "likes 2"]);
+    // React said what it recovered from, once
+    expect(reported.length).toBe(1);
+    expect(reported[0]).toContain("Hydration failed");
+  });
+}
+
+test("a nested boundary that cannot be mounted costs that boundary, not the root around it", async () => {
+  const Page = () => h("main", null, h(Card, { title: "t" }, h(Like, { start: 1 }), h(Like, { start: 2 })));
+  const { html, records } = serve(Page);
+  errors.length = 0;
+  document.body.innerHTML = html;
+  const broken = JSON.parse(JSON.stringify(records));
+  broken[2] = [[77, "x"]];
+  (globalThis as { __b?: unknown }).__b = broken;
+  forget();
+  await React.act(async () => boot(table));
+  for (let i = 0; i < 4; i++) await React.act(async () => void (await Bun.sleep(1)));
+  const [, live] = [...document.querySelectorAll("[data-like]")];
+  await click(live!);
+  expect(live!.textContent).toBe("likes 3");
+  cardClicks = 0;
+  await click(document.querySelector("h2"));
+  expect(cardClicks).toBe(1);
 });
