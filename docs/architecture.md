@@ -178,6 +178,8 @@ When the client-side runtime navigates, it does not ask for a document. It asks 
 
 The same endpoint is what hover prefetching warms. See [client navigation](client-navigation.md#prefetching).
 
+Since 2.0 the request may say which page the browser is leaving, in `__borgo_from`. When that page has an [interceptor](pages-and-routing.md#a-page-shown-over-the-page-one-came-from) for the one asked - looked up in the render service's own table, from the two addresses - the answer is the interceptor's props and `intercept: { layout, slot }`, after the target's guards. The go front learns one thing: a request that names `__borgo_from` is never answered from the page cache and never stored in it (`interceptedQuery` in `isr.go`).
+
 ## What the build produces
 
 `borgo build` runs `borgogen`, then the asset build, then `go build`. It leaves this:

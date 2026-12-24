@@ -69,6 +69,9 @@ export type PageRow = {
   // (2.0) the slot pages the route shows, by layout: the layout's file, the
   // slot's name and the slot page's file. Absent in an app without slots
   slots?: Array<{ layout: string; name: string; file: string }>;
+  // (2.0) the interceptors above the page: a client navigation from it to the
+  // page of `target` is shown by `file` in the slot `slot` of `layout`
+  intercepts?: Array<{ layout: string; slot: string; file: string; target: string }>;
   guards: RouteGuard[];
   // whether `borgo export` writes the page as a file, and why not
   static: { exportable: boolean; reason?: string };
@@ -123,6 +126,8 @@ export type RoutesInput = {
   layoutFiles: Record<string, string[]> | undefined;
   // page file -> per layout of its chain, slot name -> slot file (2.0); absent without slots
   slotFiles?: Record<string, Array<Record<string, string>>>;
+  // page file -> the interceptors of the layouts above it (2.0); absent without one
+  interceptFiles?: Record<string, Array<{ layout: number; slot: string; file: string; target: string }>>;
   // i18n.ts with localePrefix "never": a page keeps a copy only per language
   localePrefixNever: boolean;
   // .borgo/api-routes.json, parsed, or null
@@ -242,6 +247,16 @@ export function routeTable(input: RoutesInput): RoutesReport {
             ),
           }
         : {}),
+      ...(input.interceptFiles?.[route.file]
+        ? {
+            intercepts: input.interceptFiles[route.file]!.map((one) => ({
+              layout: layoutsOf(route.file)[one.layout] ?? "",
+              slot: one.slot,
+              file: pageFile(one.file),
+              target: pageFile(one.target),
+            })),
+          }
+        : {}),
       guards,
       static: reason === undefined ? { exportable: true } : { exportable: false, reason },
       ...(typeof lang === "string" ? { lang } : {}),
@@ -313,7 +328,13 @@ function slotsText(page: PageRow, layout: string): string {
   const own = (page.slots ?? []).filter((slot) => slot.layout === layout);
   if (!own.length) return "";
   const folder = layout.slice(0, -"_layout.tsx".length);
-  return ` (${own.map((slot) => `@${slot.name}: ${slot.file.slice(`${folder}@${slot.name}/`.length)}`).join(", ")})`;
+  const inSlot = (name: string, file: string) => file.slice(`${folder}@${name}/`.length);
+  // and the pages shown over this one in the slot, by the interceptor's file
+  const over = (name: string) => {
+    const files = (page.intercepts ?? []).filter((one) => one.layout === layout && one.slot === name).map((one) => inSlot(name, one.file).replace(/^\(\.+\)+/, ""));
+    return files.length ? `, over it: ${files.join(" ")}` : "";
+  };
+  return ` (${own.map((slot) => `@${slot.name}: ${inSlot(slot.name, slot.file)}${over(slot.name)}`).join(", ")})`;
 }
 
 export function pageMode(page: PageRow): string {
@@ -423,6 +444,7 @@ export async function routesCommand(argv: readonly string[], dir = process.cwd()
     pageMiddleware?: unknown;
     layoutFiles?: Record<string, string[]>;
     slotFiles?: Record<string, Array<Record<string, string>>>;
+    interceptFiles?: Record<string, Array<{ layout: number; slot: string; file: string; target: string }>>;
     i18n?: { localePrefix?: string };
   };
   try {
@@ -465,6 +487,7 @@ export async function routesCommand(argv: readonly string[], dir = process.cwd()
       pageMiddleware: manifest.pageMiddleware ?? null,
       layoutFiles: manifest.layoutFiles,
       slotFiles: manifest.slotFiles,
+      interceptFiles: manifest.interceptFiles,
       localePrefixNever: manifest.i18n?.localePrefix === "never",
       apiRoutes,
       goCover: read(".borgo/middleware.json"),

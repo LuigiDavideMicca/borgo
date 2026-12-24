@@ -996,6 +996,28 @@ func propsQuery(pairs []string) []string {
 
 const heldMessagesParam = "__borgo_i18n"
 
+// interceptedFromParam is what a client navigation adds to its request for a
+// page's props when the page it is on has an interceptor for that page (2.0):
+// the address being left. The render service decides from it whether the
+// props are the page's or the interceptor's.
+const interceptedFromParam = "__borgo_from"
+
+// interceptedQuery reports whether a query names interceptedFromParam, in any
+// spelling the render service would read as that name.
+func interceptedQuery(raw string) bool {
+	// the common request names it nowhere, escaped or not
+	if raw == "" || (!strings.Contains(raw, interceptedFromParam) && !strings.Contains(raw, "%")) {
+		return false
+	}
+	for _, pair := range strings.Split(raw, "&") {
+		name, _, _ := strings.Cut(pair, "=")
+		if name, err := url.QueryUnescape(name); err == nil && name == interceptedFromParam {
+			return true
+		}
+	}
+	return false
+}
+
 // cacheKeyWith is cacheKey with the query given, which is keyQuery's
 func cacheKeyWith(r *http.Request, anyHost bool, query string) string {
 	// the scheme too: a page that builds its public url from it rendered once
@@ -1349,6 +1371,12 @@ const (
 func (i *isr) handle(w http.ResponseWriter, r *http.Request, policy *isrPolicy) isrOutcome {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		return isrNotMine
+	}
+	// a navigation shown over the page it comes from: what is answered depends
+	// on where the visitor was, so it is neither read from the page's copy nor
+	// kept as it - and it is the render service's to answer, whole
+	if interceptedQuery(r.URL.RawQuery) {
+		return isrBypass
 	}
 	// the host, then the cleaned path: the spelling the policy was looked up
 	// under and the one the render service normalises to, so an alias with dot

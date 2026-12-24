@@ -155,9 +155,17 @@ export function refuseUnroutable(pages: Array<{ pattern: string; file: string }>
 // route groups left out of both sides; else the slot's default.tsx; else the
 // build stops. `of` is the answer for a page file - one object per layout
 // of its chain, slot name -> slot file - and `check` refuses what cannot be.
+//
+// A file of a slot whose first name starts with (.) or (..) is an interceptor:
+// shown in the slot, over the page one is on, when a client navigation from
+// under the layout asks for the page it names - (.) at the layout's own level,
+// (..) one segment of the address up for each. `intercepts` is the list for a
+// page file: the layout's place in its chain, the slot, the interceptor's
+// file and the file of the page it stands in for.
 export type SlotPlan = {
   isSlotFile: (file: string) => boolean;
   of: (file: string) => Array<Record<string, string>>;
+  intercepts: (file: string) => Array<{ layout: number; slot: string; file: string; target: string }>;
   check: (pageFiles: readonly string[]) => void;
 };
 
@@ -180,6 +188,13 @@ export function planSlots(files: readonly string[]): SlotPlan {
   );
   // layout folder -> slot name -> the slot's files by their place in it, groups left out
   const slots = new Map<string, Map<string, Map<string, string>>>();
+  // layout folder -> its interceptors
+  const interceptors = new Map<string, Array<{ slot: string; file: string; target: string }>>();
+  // the pages by their place, route groups left out: what an interceptor names
+  const pageAt = new Map<string, string>();
+  for (const file of files) {
+    if (!isSlotFile(file) && !file.split("/").pop()!.startsWith("_")) pageAt.set(withoutGroups(file), file);
+  }
   const problems: string[] = [];
   for (const file of files.filter(isSlotFile).sort()) {
     const parts = file.split("/");
@@ -219,6 +234,49 @@ export function planSlots(files: readonly string[]): SlotPlan {
       continue;
     }
     const byPlace = slots.get(dir)?.get(name) ?? new Map<string, string>();
+    if (!slots.has(dir)) slots.set(dir, new Map());
+    slots.get(dir)!.set(name, byPlace);
+    // an interceptor: (.)x or (..)x as the first name in the slot
+    const lead = inside.findIndex((part) => !isRouteGroup(part));
+    const marker = /^((?:\(\.+\))+)(.*)$/.exec(inside[lead]!);
+    if (inside.some((part, i) => i !== lead && /^\(\.+\)/.test(part) && !isRouteGroup(part))) {
+      problems.push(`pages/${file}: (.) and (..) are the first thing in a slot - pages/${dir ? dir + "/" : ""}${folder}/(.)name`);
+      continue;
+    }
+    if (marker) {
+      const marks = marker[1]!.match(/\(\.+\)/g)!;
+      if (marks.some((mark) => mark.length > 4)) {
+        problems.push(`pages/${file}: (...) is not supported - write (..) once per segment of the address to go up`);
+        continue;
+      }
+      if (marks.includes("(.)") && marks.length > 1) {
+        problems.push(`pages/${file}: (.) is the layout's own level and stands alone - (..) once per segment to go up`);
+        continue;
+      }
+      const ups = marks[0] === "(.)" ? 0 : marks.length;
+      const base = routeSegments(dir);
+      if (ups > base.length) {
+        problems.push(`pages/${file}: (..) goes above pages/ - the layout is ${base.length} segment${base.length === 1 ? "" : "s"} of the address deep`);
+        continue;
+      }
+      const rest = withoutGroups([marker[2]!, ...inside.slice(lead + 1)].filter(Boolean).join("/"));
+      const targetPlace = [...base.slice(0, base.length - ups), rest].join("/");
+      const target = pageAt.get(targetPlace);
+      if (!target) {
+        const address = "/" + targetPlace.replace(/\.tsx$/, "").replace(/(^|\/)index$/, "");
+        problems.push(`pages/${file} intercepts ${address.length > 1 ? address.replace(/\/$/, "") : address}, and no page of the app has that address - an interceptor stands in for a page, pages/${targetPlace}`);
+        continue;
+      }
+      const held = interceptors.get(dir) ?? [];
+      const twin = held.find((one) => one.slot === name && one.target === target);
+      if (twin) {
+        problems.push(`pages/${twin.file} and pages/${file} are both shown in @${name} for pages/${target} - move or delete one of the two`);
+        continue;
+      }
+      held.push({ slot: name, file, target });
+      interceptors.set(dir, held);
+      continue;
+    }
     const place = withoutGroups(inside.join("/"));
     const other = byPlace.get(place);
     if (other) {
@@ -226,8 +284,6 @@ export function planSlots(files: readonly string[]): SlotPlan {
       continue;
     }
     byPlace.set(place, file);
-    if (!slots.has(dir)) slots.set(dir, new Map());
-    slots.get(dir)!.set(name, byPlace);
   }
   const chainOf = (file: string) => {
     const folders = foldersOf(file);
@@ -250,6 +306,7 @@ export function planSlots(files: readonly string[]): SlotPlan {
         }
         return shown;
       }),
+    intercepts: (file) => chainOf(file).flatMap((dir, layout) => (interceptors.get(dir) ?? []).map((one) => ({ layout, ...one }))),
     check: (pageFiles) => {
       if (problems.length) throw new Error(problems[0]);
       for (const file of pageFiles) {
@@ -1312,7 +1369,26 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     const shown = slotsOf.get(file)!;
     return shown.some((layer) => Object.keys(layer).length) ? shown : null;
   };
-  const slotModules = [...new Set([...pageFiles.map((p) => p.file), ...errorPages].flatMap((file) => (shownSlots(file) ?? []).flatMap((layer) => Object.values(layer))))].sort();
+  // the interceptors of the layouts above each page: asked for by a navigation
+  // from it, so the 404 page, which no navigation is from, has none
+  const interceptsOf = new Map<string, ReturnType<SlotPlan["intercepts"]>>();
+  for (const { file } of pageFiles) {
+    const found = slotPlan.intercepts(file);
+    for (const one of found) {
+      if (parseHydrate(sources.get(one.target)!) === "false") {
+        throw new Error(
+          `pages/${one.file} intercepts pages/${one.target}, which says hydrate = false: a page that ships no JavaScript is never reached by a client navigation, so nothing is ever shown in its place - delete the interceptor, or let the page hydrate`,
+        );
+      }
+    }
+    if (found.length) interceptsOf.set(file, found);
+  }
+  const slotModules = [
+    ...new Set([
+      ...[...pageFiles.map((p) => p.file), ...errorPages].flatMap((file) => (shownSlots(file) ?? []).flatMap((layer) => Object.values(layer))),
+      ...[...interceptsOf.values()].flatMap((found) => found.map((one) => one.file)),
+    ]),
+  ].sort();
   const slotName = (file: string) => `slot${slotModules.indexOf(file)}`;
   const slotImport = (file: string) => `import * as ${slotName(file)} from "../pages/${file.replace(/\.tsx$/, "")}";`;
   const slotsField = (file: string) => {
@@ -1322,7 +1398,12 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
       const entries = Object.entries(slots).map(([name, slot]) => `${JSON.stringify(name)}: ${slotName(slot)}`);
       return entries.length ? `{ ${entries.join(", ")} }` : "{}";
     };
-    return `, slots: [${shown.map(layer).join(", ")}]`;
+    return `, slots: [${shown.map(layer).join(", ")}]${interceptsField(file)}`;
+  };
+  const interceptsField = (file: string) => {
+    const found = interceptsOf.get(file);
+    if (!found) return "";
+    return `, intercepts: [${found.map((one) => `{ layout: ${one.layout}, slot: ${JSON.stringify(one.slot)}, target: ${JSON.stringify(one.target)}, module: ${slotName(one.file)} }`).join(", ")}]`;
   };
 
   const specialRoute = (file: string, name: string) =>
@@ -1384,6 +1465,14 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
           )};`,
         ]
       : []),
+    // and the interceptors a navigation from each page may be shown in
+    ...(interceptsOf.size
+      ? [
+          `export const interceptFiles: Record<string, Array<{ layout: number; slot: string; file: string; target: string }>> = ${JSON.stringify(
+            Object.fromEntries([...interceptsOf].sort(([a], [b]) => (a < b ? -1 : 1))),
+          )};`,
+        ]
+      : []),
     "",
   ].join("\n");
   await writeIfChanged(`${genDir}/routes.gen.tsx`, manifest);
@@ -1411,9 +1500,10 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
   const clientPages = pages.filter((p) => hydrateOf.get(p.file) !== "false");
   // the slot pages of the pages the browser renders: with the layouts, in the entry
   const clientSlotFiles = new Set(
-    [...clientPages.map((p) => p.file), ...(files.includes("_404.tsx") && hydrateOf.get("_404.tsx") !== "false" ? ["_404.tsx"] : [])].flatMap((file) =>
-      (shownSlots(file) ?? []).flatMap((layer) => Object.values(layer)),
-    ),
+    [...clientPages.map((p) => p.file), ...(files.includes("_404.tsx") && hydrateOf.get("_404.tsx") !== "false" ? ["_404.tsx"] : [])].flatMap((file) => [
+      ...(shownSlots(file) ?? []).flatMap((layer) => Object.values(layer)),
+      ...(interceptsOf.get(file) ?? []).map((one) => one.file),
+    ]),
   );
   const clientManifest = [
     "// generated by borgo - do not edit",

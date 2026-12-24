@@ -56,7 +56,7 @@ import { THEME_PATH, holdSettings, lookFromCookie, themeFromCookie, themeRules, 
 import { answerThemePost } from "./theme-server";
 import { overlayHtml } from "./overlay";
 import { answerForDoor, decidePage, resolvePageMiddleware } from "./page-middleware";
-import { NOT_FOUND_HEADER, canonicalPath, compileRoutes, makeRouteBoundary, routeGuards, safeDecode, slotProps, trimTrailingSlashes, splitLayoutData, type Head, type Route, type RouteParamValues } from "./router";
+import { NOT_FOUND_HEADER, canonicalPath, compileRoutes, interceptFor, interceptedRoute, makeRouteBoundary, routeGuards, safeDecode, slotProps, trimTrailingSlashes, splitLayoutData, type Head, type Route, type RouteParamValues } from "./router";
 import {
   answerNotFound,
   csrfRejects,
@@ -107,6 +107,16 @@ const { renderToReadableStream } = appRequire("react-dom/server") as typeof impo
 const { preload } = appRequire("react-dom") as typeof import("react-dom");
 
 const RouteBoundary = makeRouteBoundary(React.Component as never, React.createElement);
+
+// the path of the address a navigation says it comes from: a path of this app, or none
+function leftPath(from: string): string {
+  if (!from.startsWith("/") || from.startsWith("//")) return "";
+  try {
+    return new URL(from, "http://from.invalid").pathname;
+  } catch {
+    return "";
+  }
+}
 
 function composeElement(route: Route, props: Record<string, unknown>) {
   if (typeof route.module.default !== "function") {
@@ -1001,6 +1011,12 @@ export async function serve({
     }
 
     if (wantsProps) {
+      // (2.0) a navigation from a page that has an interceptor for this one:
+      // asked of this table, from the address the browser says it is leaving
+      const from = url.searchParams.get("__borgo_from");
+      const left = from ? matchPage(leftPath(from))?.route : undefined;
+      const hit = left ? interceptFor(left, matched.route) : null;
+      if (hit) return runPropsRequest(req, interceptedRoute(matched.route, hit, left), matched.params, propsOptions, { layout: hit.layout, slot: hit.slot });
       return runPropsRequest(req, matched.route, matched.params, propsOptions);
     }
 

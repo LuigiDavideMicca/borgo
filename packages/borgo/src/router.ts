@@ -426,13 +426,17 @@ export function slotProps(
   data: SlotData,
   resetOn: unknown,
   report?: (error: unknown, info: unknown) => void,
+  // an intercepted page, shown in one slot in place of the slot's own page
+  over?: { layout: number; slot: string; module: SlotModule; props: Record<string, unknown> } | null,
 ): Record<string, unknown> {
   const modules = route.slots?.[index];
   if (!modules) return {};
   const { createElement, Boundary, Suspense } = deps;
   const out: Record<string, unknown> = {};
-  for (const [name, module] of Object.entries(modules)) {
-    const own = data[index]?.[name];
+  for (const [name, slotPage] of Object.entries(modules)) {
+    const covered = over && over.layout === index && over.slot === name;
+    const module = covered ? over.module : slotPage;
+    const own = covered ? over.props : data[index]?.[name];
     const fallback = module.ErrorBoundary ?? slotNotice(createElement);
     let element =
       own && own[SLOT_ERROR] === true
@@ -443,6 +447,57 @@ export function slotProps(
     out[name] = element;
   }
   return out;
+}
+
+// An interceptor (2.0): a slot page shown in the slot `slot` of the layout at
+// `layout` of the chain, over the page on screen, when a client navigation
+// from under that layout asks for the page of the file `target`. A full load
+// of that address is the page itself.
+export type Intercept = { layout: number; slot: string; target: string; module: SlotModule };
+
+// The interceptor a navigation from `origin` to `target` is shown in, or null:
+// one of the layouts above the page being left, for that page, in the same
+// language. The browser asks this before it fetches and the render service
+// asks it again of the request, from its own table: neither takes the other's word
+export function interceptFor(
+  origin: { intercepts?: Intercept[]; fixed?: Record<string, string> } | null | undefined,
+  target: { file: string; fixed?: Record<string, string> },
+): Intercept | null {
+  if (!origin?.intercepts) return null;
+  if ((origin.fixed?.lang ?? null) !== (target.fixed?.lang ?? null)) return null;
+  return origin.intercepts.find((one) => one.target === target.file) ?? null;
+}
+
+// The route an intercepted request loads: a request for the target's address,
+// so the target's guards, every one; then one loader - the interceptor's own,
+// or the page's when it has none, whose props it is then given. The loaders
+// of the target's layouts and slots are not asked: none of them is shown.
+//
+// The interceptor is a file under the layouts of the page being left, down
+// to the one whose slot it is in, and its loader is code of that folder: the
+// guards of those layouts run as well - each once, the ones the two pages
+// share where they are, the others before the target's own. A request that
+// names a page it was never on does not get a loader without the guards
+// written above it
+export function interceptedRoute(target: Route, hit: Intercept, origin?: Route): Route {
+  const unloaded = ({ loader: _, ...rest }: LayoutModule) => rest as LayoutModule;
+  const above = origin?.layouts.slice(0, hit.layout + 1) ?? [];
+  let shared = 0;
+  while (shared < above.length && above[shared] === target.layouts[shared]) shared++;
+  return {
+    ...target,
+    module: hit.module.loader ? { ...target.module, loader: hit.module.loader as PageModule["loader"] } : target.module,
+    layouts: [
+      ...target.layouts.slice(0, shared).map(unloaded),
+      ...above
+        .slice(shared)
+        .filter((layout) => layout.guard)
+        .map((layout) => ({ default: layout.default, guard: layout.guard }) as LayoutModule),
+      ...target.layouts.slice(shared).map(unloaded),
+    ],
+    slots: undefined,
+    intercepts: undefined,
+  };
 }
 
 const reloadPage = () => {
@@ -701,6 +756,9 @@ export type Route = {
   // (2.0) the slot pages of each layout for this route, by slot name: one
   // entry per layout, absent when no layout of the route has a slot
   slots?: Array<Record<string, SlotModule>>;
+  // (2.0) the interceptors of the layouts above this page: what a client
+  // navigation from it shows in a slot, in place of loading the target
+  intercepts?: Intercept[];
   // a route of pages/[lang]/: its language and the key its address was made from
   i18n?: { lang: string; key: string };
   // params its address fixes rather than reads: the language, a pathnames key's

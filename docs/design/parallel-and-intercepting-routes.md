@@ -1,6 +1,6 @@
 # Design note: parallel and intercepting routes
 
-Status: **slots are built** (2.0) and documented in [pages and routing](../pages-and-routing.md#slots-a-layout-with-more-than-one-hole), which is the page to read for what borgo does; **interception is designed and not built**: `(.)segment` has no meaning in borgo yet. The note is the smallest design that fits borgo as it stands after 2.0's [route groups](../pages-and-routing.md#route-groups) and [guards](../middleware-and-authorization.md#guards-export-const-guard), written so that the build can follow it without a second round of questions. The questions it could not settle are at the end.
+Status: **built in 2.0**, both halves. What borgo does is documented in [pages and routing](../pages-and-routing.md#slots-a-layout-with-more-than-one-hole) - slots, then [interception](../pages-and-routing.md#a-page-shown-over-the-page-one-came-from) - and that page is the one to read. This note is the design it was built from, kept for its reasoning; where the build departed from it, the list under [What was built differently](#what-was-built-differently) says so. The note is the smallest design that fits borgo as it stands after 2.0's [route groups](../pages-and-routing.md#route-groups) and [guards](../middleware-and-authorization.md#guards-export-const-guard), written so that the build can follow it without a second round of questions. The questions it could not settle are at the end.
 
 ## The problem
 
@@ -124,6 +124,15 @@ pages/photos/
 - **i18n.** With `pages/[lang]/`, an interceptor under the language's layout targets the page of the same language; `(..)` counts address segments, so the language is one.
 - **`borgo export`.** A static host can answer `A?__borgo=props` only with the file the export wrote for the page, which has no interception. Under `borgo export`, interceptors are left out of the client table: every navigation to `A` is the full page. Said once in the export's summary.
 
+## What was built differently
+
+- **The interceptor is a file, not a folder entry of a table of its own.** `(.)x.tsx` or `(.)x/index.tsx` inside the slot; each route carries `intercepts: [{ layout, slot, target, module }]`, where `target` is the page's *file*, not a pattern - which is what makes `pages/[lang]/` need nothing more than "same language".
+- **`from` is the address, and it is matched by file.** The render service matches `__borgo_from` in its table and asks whether that route has an interceptor for the route the address matched.
+- **The guards of the interceptor's own layouts run too.** The note said only the target's. The interceptor's loader is code under the layouts of the page being left; a request that names a page it was never on must not reach that loader without their guards. They run each once, outermost first, the shared ones where they are.
+- **A `hydrate = false` target is refused at build, whatever the interceptor exports.** The note tied this to the target's component not being in the bundle, which was wrong - the interceptor never needs it. The real reason is simpler: a page that ships no JavaScript is not in the browser's table, so no client navigation reaches it and nothing would ever open.
+- **A form in the interceptor**: as the note says, and by reading the interceptor's props again after the action - its loader may not be the page's.
+- **Not built:** the warning for interceptors under a layout whose every page is `hydrate = false` (they are dead, silently); the line in `borgo export`'s summary (interception is simply off there, as every client navigation is); the title and head of the intercepted page (they stay the page's under it); view transitions for it.
+
 ## What is deliberately not supported
 
 - **A slot with its own address space** — Next's "conditional routes" and tabs inside a slot that navigate on their own. A slot's content is a function of the route; a region that navigates by itself is an island with state, or its own pages.
@@ -148,7 +157,7 @@ pages/photos/
 
 ## Open questions for the owner
 
-1. **Reserve the names in 2.0 even if the feature lands after it.** Giving `@name/` and `(.)x` a meaning changes route derivation, which only a major may do. If slots are not in 2.0.0, 2.0 should still refuse a folder of `pages/` whose name starts with `@`, `(.)` or `(..)`, with a message that says what is coming and how to keep the address (`/@luigi` as a page: `pages/[handle].tsx` reading the `@`, or a rename with a redirect). That is a break with nothing given in exchange yet, so it is a decision, not a detail.
+1. ~~Reserve the names in 2.0 even if the feature lands after it.~~ Settled by building both in 2.0: `@name/` is a break, written in [upgrading](../upgrading.md); `(.)x` has a meaning only inside a slot, which did not exist before, and breaks nothing.
 2. **`@` for profile addresses.** Next has the same collision and lives with it. The alternative spelling that collides with nothing plausible is `_@name/` or `(@name)/`; the cost is that nobody arrives knowing it.
 3. **A slot's loader that throws: the slot's error state, or the route's `_500`?** The note says the slot's, because independent failure is the point of the feature; it means an app can show a page with a broken corner and a 200. The error is reported either way.
 4. **Eager slot modules.** The note imports them with the layout. Loading them lazily with the page's chunk is possible and makes the first navigation into a layout wait on more than one chunk.

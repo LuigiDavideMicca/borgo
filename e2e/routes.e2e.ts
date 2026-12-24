@@ -210,3 +210,151 @@ test.describe("slots", () => {
     expect(table).not.toContain("/dashboard/@");
   });
 });
+
+test.describe("a page shown over the page one came from", () => {
+  const overGrid = async (page: Page) => {
+    await open(page, "/photos");
+    await page.locator("#grid-note").fill("grid kept");
+  };
+  // the grid is still the page on screen, as it was
+  const gridUnder = async (page: Page) => {
+    await expect(page.locator("h1")).toHaveText("Photos");
+    await expect(page.locator("#grid-note")).toHaveValue("grid kept");
+    await sameDocument(page);
+  };
+
+  test("a click under the layout opens it in the slot, at its own address; back closes it, forward opens it again", async ({ page }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(String(error)));
+    await overGrid(page);
+    await expect(page.locator("#modal")).toHaveCount(0);
+    await page.click("#photo-1");
+    await expect(page.locator("#modal h2")).toHaveText("Photo 1 in a modal");
+    await expect(page).toHaveURL(base + "/photos/1");
+    await expect(page.locator("#full-page")).toHaveCount(0);
+    await gridUnder(page);
+    await page.goBack();
+    await expect(page.locator("#modal")).toHaveCount(0);
+    await expect(page).toHaveURL(base + "/photos");
+    await gridUnder(page);
+    await page.goForward();
+    await expect(page.locator("#modal h2")).toHaveText("Photo 1 in a modal");
+    await expect(page).toHaveURL(base + "/photos/1");
+    await gridUnder(page);
+    expect(errors).toEqual([]);
+  });
+
+  test("a full load of that address is the page: a reload, a link opened elsewhere, the document", async ({ page, context }) => {
+    await overGrid(page);
+    await page.click("#photo-2");
+    await expect(page.locator("#modal h2")).toHaveText("Photo 2 in a modal");
+    await page.reload();
+    await expect(page.locator("h1")).toHaveText("Photo 2");
+    await expect(page.locator("#full-page")).toBeVisible();
+    await expect(page.locator("#modal")).toHaveCount(0);
+    const other = await context.newPage();
+    await other.goto(base + "/photos/2");
+    await expect(other.locator("h1")).toHaveText("Photo 2");
+    await expect(other.locator("#modal")).toHaveCount(0);
+    await other.close();
+    const html = await (await fetch(base + "/photos/2")).text();
+    expect(html).toContain("the whole page");
+    expect(html).not.toContain("in a modal");
+    // from the reloaded page, back is the grid and forward is the photo over it again
+    await page.waitForLoadState("networkidle");
+    await page.goBack();
+    await expect(page.locator("h1")).toHaveText("Photos");
+    await expect(page.locator("#modal")).toHaveCount(0);
+    await page.goForward();
+    await expect(page.locator("#modal h2")).toHaveText("Photo 2 in a modal");
+    await expect(page.locator("h1")).toHaveText("Photos");
+  });
+
+  test("a link in it to another such page replaces it; a link elsewhere is a navigation", async ({ page }) => {
+    await overGrid(page);
+    await page.click("#photo-1");
+    await expect(page.locator("#modal h2")).toHaveText("Photo 1 in a modal");
+    await page.click("#next");
+    await expect(page.locator("#modal h2")).toHaveText("Photo 2 in a modal");
+    await expect(page).toHaveURL(base + "/photos/2");
+    await gridUnder(page);
+    await page.goBack();
+    await expect(page.locator("#modal h2")).toHaveText("Photo 1 in a modal");
+    await gridUnder(page);
+    await page.click("#modal-home");
+    await expect(page.locator("h1")).toHaveText("Home");
+    await expect(page.locator("#modal")).toHaveCount(0);
+    await sameDocument(page);
+    // back to that address from a page it was not opened over: the photo's own page
+    await page.goBack();
+    await expect(page.locator("h1")).toHaveText("Photo 1");
+    await expect(page.locator("#full-page")).toBeVisible();
+    await expect(page.locator("#modal")).toHaveCount(0);
+    await sameDocument(page);
+  });
+
+  test("a form in it posts to the page's action, and the answer is shown in it", async ({ page }) => {
+    await overGrid(page);
+    await page.click("#photo-1");
+    await expect(page.locator("#modal h2")).toHaveText("Photo 1 in a modal");
+    await page.click("#modal #like");
+    await expect(page.locator("#modal #liked")).toHaveText("liked 1");
+    await expect(page).toHaveURL(base + "/photos/1");
+    await gridUnder(page);
+  });
+
+  test("the hover fetches what the click shows, once", async ({ page }) => {
+    const asked: string[] = [];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (url.pathname === "/photos/2" && url.searchParams.get("__borgo") === "props") asked.push(`${url.searchParams.get("__borgo_from")} ${request.headers()["x-borgo-prefetch"] ?? "-"}`);
+    });
+    await overGrid(page);
+    await page.hover("#photo-2");
+    await expect.poll(() => asked).toEqual(["/photos 1"]);
+    await page.click("#photo-2");
+    await expect(page.locator("#modal h2")).toHaveText("Photo 2 in a modal");
+    expect(asked).toEqual(["/photos 1"]);
+  });
+
+  test("the target's guards answer the intercepted request too", async ({ page, context }) => {
+    const [loads] = await counts();
+    await overGrid(page);
+    await page.click("#grid-account");
+    await expect(page.locator("h1")).toHaveText("Login");
+    await expect(page.locator("#modal")).toHaveCount(0);
+    expect((await counts())[0]).toBe(loads);
+    await context.addCookies([{ name: "user", value: "ada", url: base }]);
+    await overGrid(page);
+    await page.click("#grid-account");
+    await expect(page.locator("#modal h2")).toHaveText("Account of ada in a modal");
+    await expect(page).toHaveURL(base + "/account");
+    await gridUnder(page);
+    // the interceptor's own loader was asked, not the page's
+    expect((await counts())[0]).toBe(loads);
+  });
+
+  test("the render service decides from its own table, and the front keeps no intercepted answer", async () => {
+    const props = async (path: string) => (await fetch(base + path)).json() as Promise<{ props?: Record<string, unknown>; intercept?: unknown }>;
+    expect(await props("/photos/1?__borgo=props&__borgo_from=%2Fphotos")).toMatchObject({ props: { id: 1 }, intercept: { layout: 1, slot: "modal" } });
+    expect((await props("/photos/1?__borgo=props")).intercept).toBeUndefined();
+    // a page that has no such interceptor above it, and an address that is no page of the app
+    expect((await props("/photos/1?__borgo=props&__borgo_from=%2Fcart")).intercept).toBeUndefined();
+    expect((await props("/photos/1?__borgo=props&__borgo_from=%2F%2Fevil.example%2Fphotos")).intercept).toBeUndefined();
+    expect((await props("/photos/1?__borgo=props&__borgo_from=nowhere")).intercept).toBeUndefined();
+    // a kept page: its props are kept, and neither served to nor replaced by an intercepted request
+    expect(await props("/photos/about?__borgo=props")).toMatchObject({ props: { text: "about the photos" } });
+    expect(await props("/photos/about?__borgo=props")).toMatchObject({ props: { text: "about the photos" } });
+    expect(await props("/photos/about?__borgo=props&__borgo_from=%2Fphotos")).toMatchObject({ props: { text: "about, in short" }, intercept: { layout: 1, slot: "modal" } });
+    const after = await props("/photos/about?__borgo=props");
+    expect(after.props).toEqual({ text: "about the photos" });
+    expect(after.intercept).toBeUndefined();
+  });
+
+  test("borgo routes and the bundle: no address of its own", async () => {
+    expect((await fetch(base + "/photos/@modal/default")).status).toBe(404);
+    const table = run(["bun", cli, "routes"], dir);
+    expect(table).not.toContain("(.)");
+    expect(table).toMatch(/\/photos\/:id\s+pages\/photos\/\[id\]\.tsx/);
+  });
+});

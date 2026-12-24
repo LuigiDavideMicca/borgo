@@ -525,7 +525,9 @@ New in 1.4. See [scheduled jobs](cron.md).
 | `ApiRouteKey` | The union of registered route patterns, or `string` when none are. | internal |
 | `PageModule` | The shape of a `pages/*.tsx` module. | stable |
 | `LayoutModule` | The shape of a `_layout.tsx` module. | stable |
-| `LayoutProps<typeof loader>` | The props of a layout component: `children`, and what the layout's `loader` returns. | stable |
+| `LayoutProps<typeof loader>` | The props of a layout component: `children`, and what the layout's `loader` returns. Since 2.0 a second parameter names the layout's [slots](pages-and-routing.md#slots-a-layout-with-more-than-one-hole), each a `ReactNode` prop: `LayoutProps<typeof loader, "activity" \| "team">`. | stable |
+| `Guard`, `GuardContext`, `GuardData` | 2.0. The type of `export const guard` on a page or a layout, what it is told, and the interface an app augments with what its guards hand down - read as `guarded` in loaders and actions. See [guards](middleware-and-authorization.md#guards-export-const-guard). | stable |
+| `SlotModule` | 2.0. What a slot page exports: its component, and `loader`, `ErrorBoundary`, `Loading`. | stable |
 | `Route` | A manifest entry: pattern, file, module, layouts, islands flag. | internal |
 | `TopicEvents<T>` / `TopicEventName<T>` / `PublishArgs<T>` | Conditional-type machinery behind `subscribe`'s and `publish`'s typing. | internal |
 
@@ -882,6 +884,7 @@ Failing is the point: a directive that is well formed and still does nothing rea
 | `data-borgo-entry` | DOM | On the `<script>` of each [client entry](client-entries.md) a document loads, naming it. The runtime reads it to tell a document that loaded one. New in 1.4. | internal |
 | `data-borgo-native` | `<form>`, `<a>` | Opts a form out of enhanced submission; new in 1.6, a link out of client navigation and prefetching. | stable |
 | `?__borgo=props` | URL | Asks a page for its loader props as JSON. The answer names the build that made it, and a tab running another build loads the page whole. | internal |
+| `__borgo_from` | URL | Beside `?__borgo=props`: the address the browser is leaving, when a layout above that page has an interceptor for the page asked (2.0). The render service decides from its own table; the front never caches such a request. | internal |
 | `data-borgo-error` | DOM | On the `<main role="alert">` of the default notice shown for a page that threw. | internal |
 | `#borgo-announcer` | DOM | The visually hidden `aria-live` element the runtime writes the title into after a client navigation. | internal |
 | `X-Borgo-Action`, `X-Borgo` | HTTP | Action request marker, and the response discriminator (`action` / `raw`). | internal |

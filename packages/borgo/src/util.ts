@@ -2114,6 +2114,8 @@ export async function runPropsRequest(
   route: Route,
   params: RouteParamValues,
   { runLoader, sendJson, build, i18n }: PropsOptions,
+  // (2.0) an intercepted navigation: the slot of the page being left that these props are shown in
+  intercept?: { layout: number; slot: string },
 ): Promise<Response> {
   const apiCookies: string[] = [];
   const props = await runLoader(req, route, params, (c) => apiCookies.push(...c));
@@ -2134,7 +2136,7 @@ export async function runPropsRequest(
   return withCookies(
     // the page's additions to the policy: a document served under another
     // one cannot take this page in, and the runtime hands it to the browser
-    sendJson(req, { props, route: route.file, ...(build ? { build } : {}), ...(language ? { i18n: language } : {}), ...(policy ? { csp: policy } : {}) }, noStore),
+    sendJson(req, { props, route: route.file, ...(build ? { build } : {}), ...(language ? { i18n: language } : {}), ...(policy ? { csp: policy } : {}), ...(intercept ? { intercept } : {}) }, noStore),
     apiCookies,
   );
 }

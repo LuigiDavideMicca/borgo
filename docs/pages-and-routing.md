@@ -423,6 +423,42 @@ export default function Activity({ events }: { events: Array<{ id: number; text:
 
 The slot pages of a layout are in the shared entry chunk with the layout. One that is heavy and rarely seen belongs behind an [`<Island>`](#hydration-control) or an import of its own.
 
+### A page shown over the page one came from
+
+*New in 2.0.* A grid of photos: a click on one opens it in a modal over the grid, and the address is the photo's. Reloaded, or sent to somebody else, that address is the photo's own page. Back closes the modal. A file of a slot whose name starts with `(.)` is an **interceptor**: it stands in for a page when a client navigation from under the layout asks for it, and is shown in the slot while the page on screen stays.
+
+```
+pages/photos/
+  _layout.tsx           Layout({ children, modal })
+  index.tsx             /photos         the grid
+  [id].tsx              /photos/:id     the photo's own page
+  @modal/
+    default.tsx         export default () => null
+    (.)[id].tsx         /photos/:id, reached by a navigation from under this layout
+```
+
+```tsx
+// pages/photos/@modal/(.)[id].tsx
+export default function PhotoModal({ id, title }: { id: number; title: string }) {
+  return (
+    <dialog open aria-label={title}>
+      <img src={`/photos/${id}.jpg`} alt={title} />
+      <a href="/photos">Close</a>
+    </dialog>
+  );
+}
+```
+
+- **Which page it names.** `(.)x` is the page `x` at the layout's own level: `pages/photos/@modal/(.)[id].tsx` stands in for `pages/photos/[id].tsx`. `(..)x` is one segment of the address up, once for each: `pages/photos/@modal/(..)login.tsx` stands in for `pages/login.tsx`. Route groups are not levels, on either side. The rest of the name is the page's path as its file has it (`(.)album/[id].tsx`). The page must exist: the build stops on an interceptor of no page, and names the address it looked for. `(...)`, from the root, is not supported.
+- **A client navigation opens it; a full load is the page.** A click on a link, or `navigate()`, from a page under the layout: the interceptor is rendered in its slot, the address in the bar becomes the target's, a history entry is added, and the page on screen - its state, its scroll, its other slots - is left as it is. A reload, a link opened in a new tab, a shared link, a crawler: the request is for a document, and the document is the page. Nothing of the interceptor is in it.
+- **Back and forward.** Back from it shows the page it was opened over, with the slot back to what the route says. Forward to it opens it again, when the page on screen is the one it was opened over; reached from anywhere else, that entry is the page itself.
+- **Its props.** An interceptor without a `loader` is given the props of the page it stands in for: the page's loader runs, and nothing of the page's layouts or slots. With a `loader` of its own, that one runs in the page's place - a modal often needs less than the page.
+- **Guards.** An intercepted navigation is a request for the target's address: `middleware.ts` runs for it, and every [guard](middleware-and-authorization.md#guards-export-const-guard) of the target, before the loader. So do the guards of the layouts the interceptor's file is under, down to the layout of its slot: its loader is code of that folder, and is never run without them. A guard that answers - a redirect to `/login` - is followed as a navigation, and nothing is opened.
+- **The server decides.** The browser says which page it is leaving (`__borgo_from`, beside `?__borgo=props`); the render service looks both addresses up in its own table and answers the interceptor's props only if the page being left has that interceptor above it. Anything else is answered as an ordinary navigation, and the browser then does that. The go front never reads such a request from a kept copy and never keeps its answer.
+- **Links and forms inside it.** A link to another page the layout intercepts replaces what the slot shows, with a new history entry. Any other link is an ordinary navigation, and the slot is its route's again. A `<form method="post">` posts to the address in the bar, which is the target's: the page's `action` runs, behind its guards, and its answer is shown in the interceptor - `actionData` among its props - while the page under it stays. Without JavaScript the post is answered with the page, as any post is.
+- **What it does not do.** The title and the head stay those of the page under it. [View transitions](client-navigation.md#view-transitions) do not run for it. `revalidate()` while it is open reads the interceptor's props again, not the page's under it. A target that says `hydrate = false` is never reached by a client navigation, so an interceptor of it is refused at build; and under [`borgo export`](deploy.md) there is no props endpoint, so every navigation is a full load and shows the page.
+- **`borgo routes`** names the interceptors after the slot: `pages/photos/_layout.tsx (@modal: default.tsx, over it: [id].tsx)`.
+
 ### Asking once per request
 
 The loaders of a route run side by side and cannot hand each other anything, and they often need the same thing: the list the frame counts is the list the page shows. `once(key, load)` is on every loader's context. The first loader to ask under a key starts the work; whoever asks under the same key, while it runs or after, is given the same promise:
