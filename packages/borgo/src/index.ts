@@ -39,7 +39,7 @@ export type { I18n, I18nConfig, Pathnames } from "./i18n";
 export { defineHosts, defineRedirects } from "./redirects";
 export type { HostRedirect, Hosts, Redirect, RedirectStatus, TrailingSlash } from "./redirects";
 export { Image } from "./images";
-export type { ImageCandidate, ImageProps, ImageSource, StaticImage } from "./images";
+export type { ImageArt, ImageCandidate, ImageFocus, ImageProps, ImageSource, StaticImage } from "./images";
 export { defineImages } from "./images-config";
 export type { ImageSettings, ImagesConfig } from "./images-config";
 export { defineSitemap } from "./sitemap";
