@@ -1002,20 +1002,35 @@ const heldMessagesParam = "__borgo_i18n"
 // props are the page's or the interceptor's.
 const interceptedFromParam = "__borgo_from"
 
-// interceptedQuery reports whether a query names interceptedFromParam, in any
-// spelling the render service would read as that name.
+// interceptedQuery reports whether a query is an intercepted navigation's:
+// a request for props ("__borgo=props", the first __borgo as the render
+// service reads it) that names interceptedFromParam, each in any spelling the
+// render service would read as that name. The parameter alone, on a document,
+// means nothing to the render service and is a parameter like any other here:
+// a link that carried it is no way past the page cache.
 func interceptedQuery(raw string) bool {
 	// the common request names it nowhere, escaped or not
 	if raw == "" || (!strings.Contains(raw, interceptedFromParam) && !strings.Contains(raw, "%")) {
 		return false
 	}
+	from, door, doorSeen := false, "", false
 	for _, pair := range strings.Split(raw, "&") {
-		name, _, _ := strings.Cut(pair, "=")
-		if name, err := url.QueryUnescape(name); err == nil && name == interceptedFromParam {
-			return true
+		name, value, _ := strings.Cut(pair, "=")
+		name, err := url.QueryUnescape(name)
+		if err != nil {
+			continue
+		}
+		switch name {
+		case interceptedFromParam:
+			from = true
+		case "__borgo":
+			if !doorSeen {
+				doorSeen = true
+				door, _ = url.QueryUnescape(value)
+			}
 		}
 	}
-	return false
+	return from && door == "props"
 }
 
 // cacheKeyWith is cacheKey with the query given, which is keyQuery's

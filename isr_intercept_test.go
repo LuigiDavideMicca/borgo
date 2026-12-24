@@ -41,17 +41,44 @@ func TestIsrAnInterceptedNavigationIsNeverTheKeptCopy(t *testing.T) {
 	}
 }
 
+// The parameter means something on a request for props alone. On a document
+// it is a parameter like any other a visitor can add: a link that carried it
+// must not be a way past the page cache, one render per request
+func TestIsrADocumentThatNamesWhereItComesFromIsStillTheKeptCopy(t *testing.T) {
+	for name, policy := range map[string]*isrPolicy{
+		"a kept page":                      {seconds: 300},
+		"a kept page that names its query": {seconds: 300, queryDeclared: true, query: []string{"page"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			render, n := countingRenderer(plainPage("<html>photo</html>"))
+			i := newIsr(render, nil, func(string) {})
+			for k := 0; k < 3; k++ {
+				if _, outcome := serve(t, i, policy, "/photos/7?__borgo_from=%2Fphotos"); outcome != isrServed {
+					t.Fatalf("a document with __borgo_from: outcome %v, want it served by the cache", outcome)
+				}
+			}
+			if got := atomic.LoadInt32(n); got != 1 {
+				t.Errorf("%d renders for three requests of one document, want 1", got)
+			}
+		})
+	}
+}
+
 func TestInterceptedQuery(t *testing.T) {
 	for raw, want := range map[string]bool{
-		"":                                false,
-		"__borgo=props":                   false,
-		"__borgo=props&__borgo_from=%2Fa": true,
-		"__borgo_from":                    true,
-		"x=__borgo_from":                  false,
-		"__borgo_from_x=1":                false,
-		"%5F%5Fborgo_from=/a":             true,
-		"__borgo_fro%6D=/a":               true,
-		"q=50%25":                         false,
+		"":                                        false,
+		"__borgo=props":                           false,
+		"__borgo=props&__borgo_from=%2Fa":         true,
+		"__borgo_from=%2Fa&__borgo=props":         true,
+		"__borgo_from":                            false,
+		"__borgo_from=/a":                         false,
+		"__borgo=view&__borgo_from=/a":            false,
+		"__borgo=props&x=__borgo_from":            false,
+		"__borgo=props&__borgo_from_x=1":          false,
+		"%5F%5Fborgo_from=/a&__borgo=props":       true,
+		"__borgo_fro%6D=/a&%5F_borgo=props":       true,
+		"__borgo=x&__borgo=props&__borgo_from=/a": false,
+		"q=50%25": false,
 	} {
 		if got := interceptedQuery(raw); got != want {
 			t.Errorf("interceptedQuery(%q) = %v, want %v", raw, got, want)
