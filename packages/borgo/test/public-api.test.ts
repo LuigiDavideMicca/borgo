@@ -110,6 +110,9 @@ const ROOT_VALUES = [
   "openLink",
   "useInstall",
   "useLaunch",
+  // 2.0: a list walked a page at a time, as the api writes a borgo.Page
+  "pageItems",
+  "pages",
 ].sort();
 
 const INTERNAL_VALUES = [

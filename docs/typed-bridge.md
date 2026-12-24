@@ -17,6 +17,38 @@ func ListTasks(w http.ResponseWriter, r *http.Request) {
 
 Prefer explicitness? `borgo.Handle("GET /api/tasks", ListTasks)` in an `init()` works identically and feeds the same types. `main.go` stays five lines: import your `api` package, call `borgo.Serve()`.
 
+### A limit on the directive
+
+New in 2.0. The directive takes attributes after the path, and `limit=` is the one for [rate limiting a route](security.md#rate-limiting-a-route-borgolimit):
+
+```go
+// at most five in a minute from one client address
+//
+//borgo:route POST /api/contact limit=5/1m
+func SendContact(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusAccepted)
+}
+```
+
+borgogen mounts the handler inside `borgo.Limit(5, time.Minute, nil)` - the same function a registration by hand calls - and the route **keeps its types**, which `borgo.Handle("POST /api/contact", borgo.Limit(…)(SendContact))` does not: there the handler is the result of a call, and its request and response are `unknown`.
+
+| Attribute | Meaning |
+| --- | --- |
+| `limit=N/duration` | one key is answered at most `N` times in the duration, written as `time.ParseDuration` reads it: `5/1m`, `100/1h`, `3/30s`, `10/1h30m`. Past it the answer is `429` with `Retry-After` |
+| `by=name` | what a request is counted under: a `func(*http.Request) string` of the `api` package. Left out, the client's address (`borgo.ByClient`); a request it returns `""` for is not counted |
+| `store=name` | where the count is kept: a package-level variable of `api` that is a `borgo.LimitStore`, for [a count every instance shares](security.md#a-count-every-instance-shares-borgolimitwith). The limit's name in the store is the pattern in the letters a name takes: `POST.api.contact` |
+| `cross-site` | since 1.6: [a route other sites may post to](security.md#a-route-other-sites-may-post-to) |
+
+Attributes come in any order, each at most once: `//borgo:route POST /api/paid cross-site limit=100/1s`. The route's record in `api-routes.json` carries `limit`, its [errors](#typed-errors-what-a-route-refuses-with) gain `429` (and `503` with a store, which refuses when it fails), and [`borgo openapi`](#an-openapi-document-borgo-openapi) writes both.
+
+A word after the path that is not one of these stops the generator before it writes anything, with the directive's file and line and how the attribute is written:
+
+```
+api/contact.go:41:1: //borgo:route "POST /api/contact": limit=5/minute: "minute" is not a positive duration as Go writes one - 30s, 1m, 1h30m - as in limit=5/1m
+```
+
+A limit that is not a constant of the route - one read from the environment, one per plan - stays code: `borgo.Limit` in [`api/middleware.go`](middleware-and-authorization.md#rate-limiting), which keeps the types too.
+
 ## It is a normal Go module
 
 This is worth stating plainly, because the framework's own zero-dependency rule sometimes reads as a restriction on *your* code. It is not. Your `api/` package is ordinary Go: `go get` whatever you want and use it.
@@ -500,6 +532,61 @@ export async function action({ request, api }: ActionContext) {
 }
 ```
 
+### Typed errors: what a route refuses with
+
+New in 2.0. Until then an error crossing the bridge was a status and a string, and the cast above - `error.json() as { error?: string; field?: string }` - was the caller's word for what the handler writes. borgogen now reads that too: for every constant status of 400 or more it sees what the handler writes under it, and the route's entry carries the map.
+
+```ts no-check
+"POST /api/invites": {
+  response: Invited; request: Invite$Request;
+  errors: { 400: { error: string }; 404: Refusal; 413: { error: string }; 415: { error: string }; 422: { error: string; fields: Record<string, string> } }
+};
+```
+
+`ApiError.is(error, route, status)` asks whether an error is that route's refusal with that status, and narrows it: `status` is the literal, and `json()` is the body the handler wrote under it.
+
+```tsx
+import { ApiError, type ActionContext } from "borgo-framework";
+
+export async function action({ request, api }: ActionContext) {
+  const form = await request.formData();
+  try {
+    await api("POST /api/tasks", { body: { title: String(form.get("title") ?? "") } });
+  } catch (error) {
+    // CreateTask answers 400 through borgo.BindError: json() is { error: string } | undefined
+    if (ApiError.is(error, "POST /api/tasks", 400)) return { error: error.json()?.error ?? "not accepted" };
+    // and 500 through http.Error, which is text: json() is undefined, the text is the body
+    if (ApiError.is(error, "POST /api/tasks", 500)) return { error: error.body };
+    throw error;
+  }
+  return { error: "" };
+}
+```
+
+A status the route does not show is not offered: `ApiError.is(error, "POST /api/tasks", 418)` does not compile. With `BindValid` in the handler the same call takes `422`, and its `json()` is `{ error: string; fields: Record<string, string> } | undefined`.
+
+What is in the map is what the code proves, and nothing else:
+
+| The handler writes | The entry says |
+| --- | --- |
+| `borgo.JSON(w, 404, Refusal{…})`, `borgo.Error`, with a constant status - in the call, or handed to a helper as one: `fail(w, http.StatusNotFound, "…")` | `404: Refusal` |
+| two shapes under one status | `409: Conflict \| Refusal` |
+| `w.WriteHeader(403)` and then `json.NewEncoder(w).Encode(v)` | `403:` the type of `v` |
+| `http.Error(w, "…", 418)`, `http.NotFound` | `418: undefined` - text is not JSON, and `json()` answers `undefined`; the text is `error.body` |
+| `w.WriteHeader(502)` and a body written with `w.Write`, or no body | `502: unknown` |
+| `borgo.BindError(w, err)` | `400`, `413` and `415` as `{ error: string }`; `422` as `{ error: string; fields: Record<string, string> }` where the route binds with `BindValid`; `500` on a `BindMultipart` route |
+| the route is wrapped in `borgo.Authed` | `401: { error: string }` |
+| a [`limit=`](#a-limit-on-the-directive) on its directive | `429: { error: string }` |
+
+- **`json()` still admits `undefined`.** A proxy between the page and the api can answer the same status with a page of its own, and an error keeps the first 2 kB of its body. The type says what the handler writes, not that it was the handler that answered.
+- **Where the analysis cannot see, the error is the general `ApiError`.** A status that is not a constant - a variable, a field of an error - is in no entry. Neither is a refusal a middleware answers, nor one of the framework's own: the `403` of the csrf check, the `429` of a body limit, a `502` with the api down. `error instanceof ApiError && error.status === 403` reads those as it always did, and code that reads only `.status`, `.message`, `.body`, `json()` and `fields()` compiles unchanged.
+- **A `Validate` that returns `borgo.Refuse` takes `BindError` out of the map.** A `Refusal` carries any status and any body, decided at run time, so nothing `BindError` answers on that route can be promised; borgogen says so in a [note](#honest-limits).
+- **The statuses offered are the route's.** `ApiError.is(error, "POST /api/invites", 401)` does not compile when the handler shows no `401`: the type is saying that check is the general one's to make.
+- **The route is checked at run time too.** An `ApiError` carries the `route` it came from, so two calls in one `try` are told apart, and a `404` of the other one is not read with this one's body.
+- **`.borgo/api-routes.json` has the same map** under `errors`, as text, and [`borgo openapi`](#an-openapi-document-borgo-openapi) writes it as responses.
+
+The types are exported for a helper of your own: `ApiErrors<"POST /api/invites">` is the map, `ApiErrorStatus<…>` its statuses, and `ApiErrorOf<…, 422>` the narrowed error. `ApiErrorOf<…>` with no status is the union of them all, which narrows on `status` by itself - but no caught error is known to be one of them, which is why `is` takes the status.
+
 The client forwards the browser's cookies on every call, so Go sees the session during server rendering, and forwards `Set-Cookie` back — which is what makes a login action actually log the browser in. `apiUrl` is the escape hatch: the raw base URL, for anything the typed client does not model.
 
 Loader and action code is stripped from client bundles at build time, so server-only imports and secrets used there never reach the browser. CI greps the built assets for a sentinel string to keep that honest.
@@ -546,6 +633,8 @@ Since 1.5.0 borgogen also writes `.borgo/api-routes.json`: one record per route,
       "pattern": "GET /api/messages",
       "handler": "history",
       "doc": "history lists the messages before a point.",
+      "file": "api/messages.go",
+      "line": 41,
       "response": "Array<Message> | null",
       "query": ["before", "limit"],
       "status": [200],
@@ -556,10 +645,13 @@ Since 1.5.0 borgogen also writes `.borgo/api-routes.json`: one record per route,
 }
 ```
 
+- **`file`** and **`line`**: new in 2.0, where the handler is written - the file from the app's root, with forward slashes on every system, and the line of its `func`. It is what an editor, or anything that lists routes, jumps to from an `api()` key. A closure handed to `borgo.Handle` is the line of the closure; a handler of another package of the module is that package's file (`users/list.go`); and a route mounted on a handler the app does not hold, `auth.LoginHandler`, is the line that mounts it. Adding the two fields does not raise `version`, by the rule below.
 - **`query`**: the constant names the handler reads from the request's query - `r.URL.Query().Get("before")`, `.Has`, a `q := r.URL.Query()` read later as `q.Get("x")` or `q["x"]`, and `r.FormValue("x")` on a `GET`, `HEAD`, `DELETE` or `OPTIONS` route, where a form value is the query's. A helper that reads a name it is handed - `pageSize(r, "limit")` - is read with the name each call hands it, in the api package and in the module's other packages as far as the walk goes for types.
 - **`status`**: every constant status under 400 the route answers with when it does what was asked - `borgo.JSON`, `w.WriteHeader`, `http.Redirect`, borgo's own handlers, mounted or called from yours (`LoginHandler` 200, `RegisterHandler` and `Signup` 201, `LogoutHandler` 204, `oidc.Flow`'s doors) - and `200` for an answer Go writes without naming one: `w.Write`, a `json.Encoder` on the writer, a buffer's `WriteTo(w)`, `io.Copy`, `fmt.Fprint`, a template executed into it, `http.ServeContent` or `ServeFile`, `Uploads.Serve`, `borgo.SSE`. A write after a status was written is the body of that answer and adds none. A status a helper is handed as a constant - `answer(w, http.StatusCreated, v)` - is read at the call; one that is not constant is left out, so an empty list is a route whose status the code does not say.
 - **`session`**: `required` when the route is wrapped in `borgo.Authed`, or answers a request that has no session with an error, or with nothing: `if !ok { ...; return }` on the `ok` of `borgo.GetSession`, `!ok || !me.Admin`, the `else` of `if ok`, in the handler or in a helper it calls. A function of yours that only looks the user up, `currentUser(r) (User, bool)`, refuses nobody by itself: what the handler does with its answer counts. `optional` when it reads one and answers without; `none` when it never reads one. A session your `api/middleware.go` refuses without is not seen: that file decides by paths borgogen does not evaluate.
 - **`auth`**: how a caller is known - `session` for borgo's session (the `borgo_session` cookie, or what the middleware set with `WithSession`), and `authorization` for a route that reads the `Authorization` header itself.
+- **`errors`**: new in 2.0, [what the route refuses with](#typed-errors-what-a-route-refuses-with): the TypeScript of each body by its status, `"undefined"` for a text body and `"unknown"` for one the walk does not read. Left out of a route that shows none.
+- **`notes`**: new in 2.0, [what the analysis could not follow](#honest-limits) in this route, a sentence each. Left out of a route read whole.
 - **`crossSite`**: new in 1.6, `true` on a route [other sites may post to](security.md#a-route-other-sites-may-post-to), and left out of every other.
 
 The file is a record of the code, not a promise the code is checked against: what it cannot see is left out rather than guessed, as with the types. `version` changes when a field changes meaning; new fields may be added. It is under `.borgo/` with the rest and gitignored by the templates; `bun run build` and `borgo dev` write it.
@@ -576,21 +668,142 @@ One trap worth knowing: TypeScript skips dot-directories, so `.borgo/api-types.d
 
 Every template ships this. If your editor suddenly cannot find the route types, that line is the first thing to check.
 
+## A list a page at a time: borgo.Page
+
+New in 2.0. Every list longer than a screen needs the same three things - a limit with bounds, a position the client hands back, a response that says whether there is more - and every app spelled them its own way. `borgo.Page[T]`, `borgo.Cursor` and `borgo.Paging` are one spelling, so the TypeScript side walks any list the same way.
+
+```go
+type TaskRow struct {
+	ID    int    `json:"id"`
+	Title string `json:"title"`
+}
+
+// your database: the rows after an id, oldest first
+func taskRowsAfter(id, n int) []TaskRow { return nil }
+
+func ListTaskRows(w http.ResponseWriter, r *http.Request) {
+	// ?limit= between 1 and 100, 20 when left out, and ?cursor=
+	q, err := borgo.Paging(r, 20, 100)
+	if err != nil {
+		borgo.BindError(w, err) // 400, naming the bounds
+		return
+	}
+	var after int
+	if _, err := q.Cursor.Open(&after); err != nil {
+		borgo.BadCursor(w) // 400: not a cursor this api gave out
+		return
+	}
+	// one row more than the limit says whether there is a next page
+	page, err := borgo.PageOf(taskRowsAfter(after, q.Limit+1), q.Limit, func(last TaskRow) any { return last.ID })
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	borgo.JSON(w, http.StatusOK, page)
+}
+```
+
+```ts no-check
+"GET /api/task-rows": { response: { items: Array<TaskRow>; next?: string }; errors: { 400: { error: string }; 500: undefined } };
+
+// in a loader: every page, or every item
+import { pageItems, pages } from "borgo-framework";
+
+for await (const page of pages((cursor) => api("GET /api/task-rows", { query: { limit: 50, ...(cursor && { cursor }) } }))) {
+  rows.push(...page.items);
+}
+for await (const row of pageItems((cursor) => api("GET /api/task-rows", { query: cursor ? { cursor } : {} }))) {
+  if (row.id > 500) break; // no further page is asked for
+}
+```
+
+- **`Page[T]` is written `{"items": […], "next": "…"}`**: `items` is an array even when there are none - the one place [the nil slice trap](#the-nil-slice-trap) does not apply, because the type writes itself - and `next` is left out of the last page. borgogen types it exactly so, `{ items: Array<T>; next?: string }`.
+- **The limit is enforced, not clamped.** `?limit=1000` on a route whose most is 100 is a `400` that names the bounds, so a client that asked for a thousand rows learns it did not get them. `borgo.PageLimit(text, usual, most)` is the same check for a limit read from somewhere else.
+- **A cursor is opaque and sealed.** `borgo.NewCursor(position)` is the JSON of whatever the list is ordered by - an id, a struct of a timestamp and an id - with an HMAC-SHA256 over it; `Open` reads back only a cursor this api sealed, and answers `borgo.ErrCursor` for one that was changed, cut short, or made up. A client cannot turn one into a row it was never shown, or into an offset of a billion.
+- **Sealed is not secret.** The position is encoded, not encrypted: a client that decodes the base64 reads it. Put in a cursor nothing the client may not know.
+- **The key needs no sessions.** With a `SESSION_SECRET` the key is derived from it under a label of the cursor's own - a cursor is never a session's signature, nor the other way - so a cursor survives a restart, is read by every instance, and survives [a rotation](auth-and-sessions.md) through `SESSION_SECRET_PREVIOUS`. An app with no secret still pages: its key is made at the first cursor and lives as long as the process, which the log says once.
+- **A `Cursor` is a string on the wire**, so it sits in a body read with `Bind` as well - `Cursor borgo.Cursor` with a `json:"cursor"` tag in the form - and is typed `string` both ways.
+- **`pages` stops a list that never ends**: a cursor the api had already answered is an error, and so is a walk longer than `most` pages, 1000 unless given.
+- **The empty cursor is the first page.** `Open` reports `false` and no error for it, and leaves the position as it was.
+
+### Versioning an api: a prefix, not a mechanism
+
+borgo has no api versions, and 2.0 does not add them: no header negotiated, no `version=` on the directive, no second set of generated types. The reason is the same as for the bridge itself. The app's own pages are built and deployed with its handlers, so for them there is one version, the current one, and a mechanism would be weight carried for a case that cannot occur.
+
+A route somebody else calls - a mobile app in a store, a partner's integration - is a different contract, and the way to version it is the plainest one Go has: **a prefix in the path, and both handlers alive for as long as both are called.**
+
+```go no-check
+//borgo:route GET /api/v1/orders/{id}
+func GetOrderV1(w http.ResponseWriter, r *http.Request) { /* the shape the old app reads */ }
+
+//borgo:route GET /api/v2/orders/{id}
+func GetOrderV2(w http.ResponseWriter, r *http.Request) { /* the new one */ }
+```
+
+- **The types follow by themselves.** Two patterns are two keys of `ApiRoutes` with two response types; a struct that changes becomes two structs, `OrderV1` and `OrderV2`, and the compiler keeps them apart. The pages call whichever they were written for.
+- **Version what outsiders call, and nothing else.** `/api/v1/…` for the routes in the document you hand out, `/api/…` for the ones only the pages use. [`borgo openapi`](#an-openapi-document-borgo-openapi) writes every route; a consumer's document is that one filtered by prefix.
+- **A middleware matches a version by its prefix**: `Matcher = []string{"/api/v1/"}` in [`api/middleware.go`](middleware-and-authorization.md) puts a deprecation header, or a key check, on one version and not the other.
+- **Retire a version by its traffic**, not by a date: the [access log](deploy.md#request-ids-and-logs) says who still calls `/api/v1/`, and the day nobody does, the handlers and their types are deleted in one commit - and every `api()` call that still names them stops compiling.
+- **Inside one version, add; do not change.** A new optional field breaks no reader. A field renamed, removed or retyped is the next prefix.
+
+## An OpenAPI document: borgo openapi
+
+New in 2.0. A mobile client, a partner, a tool that draws a reference do not read `api-types.d.ts`. `borgo openapi` writes what borgogen knows as an OpenAPI 3.1 document, from `.borgo/api-routes.json` and `.borgo/api-types.d.ts` and nothing else: no handler runs, and the Go is not read again.
+
+```bash
+go tool borgogen              # or bun run build, or borgo dev: whatever last wrote .borgo/
+borgo openapi > openapi.json
+borgo openapi --out openapi.json --title "Tasks API" --version 2.1.0 --server https://tasks.example
+```
+
+`--title` and `--version` default to the `name` and `version` of `package.json`. What the document holds, and where each part comes from:
+
+| In the document | Read from |
+| --- | --- |
+| a path and a method per route | the pattern; `{name...}` is written `{name}` and described as the rest of the path, `{$}` is not written |
+| path parameters | the pattern, each a required string |
+| query parameters | `query`: the names the handler reads, each an optional string |
+| the request body | `request`, the `$Request` shape: no property required, every one nullable, as the decoder accepts. A `BindMultipart` route lists `multipart/form-data` beside `application/json`, a file as `format: binary` |
+| the responses | `status`, with the response type under each 2xx that carries a body; `errors`, [the refusals borgogen could prove](#typed-errors-what-a-route-refuses-with); `401` where the route answers nobody without a session; `429` for a [`limit=`](#a-limit-on-the-directive); `default` for a route whose status the code does not say |
+| `security` | `session` and `auth`: the `borgo_session` cookie, required or optional, and the `Authorization` header for a route that reads it itself |
+| `components.schemas` | every interface a route reaches, `TaskCreate$Request` spelled `TaskCreate.Request` because OpenAPI takes no `$` in a name |
+| `x-borgo-handler`, `x-borgo-source` | the handler and its `file:line` |
+
+- **The bytes are a function of the two files.** Keys are written in one order, so a document committed beside the code changes when the api does and at no other time; run it in CI after `go tool borgogen` and fail on a diff, as for the types.
+- **A number is a `number`.** TypeScript does not say integer, and the document is written from the TypeScript, so an `int` field is `type: number`.
+- **What it cannot read says so.** The text of a `//borgo:type` override is any TypeScript; where it is more than names, arrays, records, unions and literals, the schema is `{}` with a `description` that quotes it, never a guess.
+- **`unknown` is no body.** A route whose response borgogen could not type has its status and no content.
+
 ## Honest limits
 
-The bridge is static analysis, and it says `unknown` rather than guessing. What it cannot see:
+The bridge is static analysis, and it says `unknown` rather than guessing. From 2.0 it also says *where* it stopped: no blind spot is silent. Each place the walk does not follow is a **note** naming the route, the file and line, and the reason - printed as `borgogen: note: …` wherever the generator runs (`borgo dev`, `bun run build`, `go tool borgogen`), written to the route's `notes` in `.borgo/api-routes.json`, and listed by `borgo check` under `typed bridge`. A note is not a warning: it fails nothing, `--strict` included.
 
-- helper functions **outside your module** — a response written by a vendored or third-party package;
-- helper functions in another package of your module that are more than **three package hops** away, or that are methods, or that do not take an `http.ResponseWriter`/`*http.Request`. In-package helpers have none of these restrictions; the hop limit is warned about, the other two are not;
-- an encoder stored in a variable before use (`enc := json.NewEncoder(w)`) rather than the inline chain;
-- dynamically chosen types: `borgo.JSON(w, s, any(x))` types as the static type of the expression, which is `any`;
-- anything reached through reflection.
+What 2.0 follows that 1.x did not:
+
+- **an encoder kept in a variable**, `enc := json.NewEncoder(w)` and `enc.Encode(v)` later, where the variable is only ever encoded with;
+- **a method of another package** of your module - `things.List(w, r)` on a `*things.Service` - matched by its receiver's type and its name;
+- **a helper of another package that takes no `http.ResponseWriter` and no `*http.Request`** of its own, when the call hands it one inside something else: `reply.To(w).Thing(…)`, where `Reply` is a struct that holds the writer;
+- **a value converted to `any` in the call**: `borgo.JSON(w, 200, any(x))` is typed as `x`.
+
+What it still cannot see, and now says:
+
+| The walk meets | The note |
+| --- | --- |
+| a helper **outside your module** that is handed the writer - a vendored or third-party `render.JSON(w, v)` | `… is outside this module and is handed the response writer: its source is not read` |
+| a helper more than **three package hops** from the handler | `… is more than 3 package hops from the handler, so it was not followed` |
+| a call through an **interface** that is handed the writer | `the method … is called through an interface …: which implementation runs is decided at run time` |
+| a call of a **function value** - a field, a parameter, a package variable - that is handed the writer | `a function value is handed the response writer here …` |
+| a **dynamically chosen type**: a variable of type `any`, or of any other interface, handed to `borgo.JSON` or an encoder | `… is handed a value whose static type is an interface …, so this answer is typed unknown` |
+| a handler that is **not a function**, a closure or a conversion of one, or one declared outside the module - `borgo.Limit(…)(h)` mounted by hand is the usual one, and [`limit=`](#a-limit-on-the-directive) is its cure | `the handler of this route is not a function this generator reads …` |
+| a `Validate` that returns `borgo.Refuse`, or one in a package the generator does not read | `… what borgo.BindError answers for this route is left out of its errors` |
+
+A closure of the handler's own, `send := func(…) {…}` called in the same function, is read in place and says nothing. Anything reached through **reflection** is beyond both lists, and beyond a note: there is no call to hang it on.
 
 And three things it does not try to be:
 
-- **It is not an OpenAPI document.** The types are generated for the app's own pages, from the app's own handlers, and there is no export for other consumers. An api that outside parties call wants a contract written for them: keep those routes few and stable, and describe them by hand or with the tool your consumers already use.
-- **It has no opinion on pagination.** A list route takes whatever cursor its query takes and says in its response whether there is more; `borgo` gives neither a page type nor a helper, because the right shape is the database's.
-- **It does not version the api.** The pages and the handlers ship in one deploy and change together, which is what makes the bridge safe; [a tab opened before a deploy](deploy.md) is sent to load the new page whole. A route other software depends on is versioned the way any Go api is: a new path beside the old one.
+- **It is not a contract with anybody else.** The types are generated for the app's own pages, from the app's own handlers. From 2.0 [`borgo openapi`](#an-openapi-document-borgo-openapi) writes the same facts as an OpenAPI document for the readers who are not those pages; it describes what the code does today and promises nothing about tomorrow, so an api that outside parties call still wants its routes few, stable and [versioned by their path](#versioning-an-api-a-prefix-not-a-mechanism).
+- **It does not choose how a list is ordered.** [`borgo.Page`](#a-list-a-page-at-a-time-borgopage) is a shape and a sealed cursor; what the cursor holds and the query that reads it are the database's, and yours.
+- **It does not version the api.** The pages and the handlers ship in one deploy and change together, which is what makes the bridge safe; [a tab opened before a deploy](deploy.md) is sent to load the new page whole. A route other software depends on is [versioned by its path](#versioning-an-api-a-prefix-not-a-mechanism).
 
 The escape hatch is visible, not silent: you get `unknown`, and a compile error at the point of use, rather than a plausible-looking type that is wrong.
 

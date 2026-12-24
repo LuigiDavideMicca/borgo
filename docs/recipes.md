@@ -70,7 +70,7 @@ func main() {
 
 ## Password reset by mail
 
-borgo has no password reset and sends no mail. What it has are the pieces a reset is built from: the hashing, the form validation and the limiter. The parts that are yours: a table of reset requests, and a way to send a message.
+Since 2.0 this is [package `account`](account.md), with the letters sent by [package `mail`](mail.md): use those. What follows is the same reset built by hand from the core alone - the hashing, the form validation and the limiter - for an app that wants no package for it, or wants to see what one does. The parts that are yours: a table of reset requests, and a way to send a message.
 
 Three rules make a reset safe, and the code below keeps each:
 

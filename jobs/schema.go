@@ -1,5 +1,15 @@
 package jobs
 
+// SchemaUpgrade turns the borgo_jobs table of borgo 1.x into Schema, for a
+// migration of the app's own: one column, history, the runs that failed. On
+// Postgres 11 or later it rewrites nothing, and a 1.x process goes on working
+// on the table after it, so it is applied before the new version is deployed.
+const SchemaUpgrade = `alter table borgo_jobs add column history text not null default '';
+`
+
+// SchemaUpgradeSQLite is SchemaUpgrade for a table made by SchemaSQLite.
+const SchemaUpgradeSQLite = SchemaUpgrade
+
 // Schema is the borgo_jobs table, for a migration of the app's own: the app
 // owns its schema, and a change to this text in a later borgo comes with a
 // migration to write, in the upgrade notes. Postgres 13 or later.
@@ -14,6 +24,7 @@ const Schema = `create table borgo_jobs (
     claim        text,
     locked_until timestamptz,
     last_error   text not null default '',
+    history      text not null default '',
     created_at   timestamptz not null default now(),
     updated_at   timestamptz not null default now(),
     finished_at  timestamptz,
@@ -38,6 +49,7 @@ const SchemaSQLite = `create table borgo_jobs (
     claim        text,
     locked_until integer,
     last_error   text not null default '',
+    history      text not null default '',
     created_at   integer not null default (cast((julianday('now') - 2440587.5) * 86400000 as integer)),
     updated_at   integer not null default (cast((julianday('now') - 2440587.5) * 86400000 as integer)),
     finished_at  integer,

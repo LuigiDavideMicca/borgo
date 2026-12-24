@@ -152,11 +152,12 @@ New in 2.0. `bunx borgo routes` prints every address the app answers and what an
   /news       pages/news.tsx        ISR 60s                     pages/_layout.tsx                           -                         86.8 kB gzip, 4 files
   /tasks/:id  pages/tasks/[id].tsx  SSR                         pages/_layout.tsx > pages/tasks/_layout.tsx  -                         86.6 kB gzip, 4 files
 
-  API routes (2)
+  API routes (3)
 
-  METHOD  ADDRESS          HANDLER     SESSION           GUARDS
-  GET     /api/tasks       ListTasks   session none      -
-  DELETE  /api/tasks       ClearTasks  session required  -
+  METHOD  ADDRESS       HANDLER          SOURCE             SESSION           LIMIT  GUARDS
+  POST    /api/contact  api.SendContact  api/contact.go:93  session none      5/1h   -
+  GET     /api/tasks    api.ListTasks    api/tasks.go:48    session none      -      -
+  DELETE  /api/tasks    api.ClearTasks   api/tasks.go:91    session required  -      -
 ```
 
 What each column says:
@@ -164,6 +165,8 @@ What each column says:
 - **MODE** - `SSR`: rendered for each request. `ISR 60s` or `ISR manual`: the page exports [`revalidate`](pages-and-routing.md#cached-pages) and the front keeps a copy. `static`: [`borgo export`](deploy.md#static-export) writes the page as a file; under `borgo start` it is still served as the first word says. `hydrate=false` or `hydrate=visible`: the page's `hydrate` export.
 - **LAYOUTS** - the `_layout.tsx` files around the page, outermost first.
 - **GUARDS** - what runs before the page or the route and may refuse it: [`middleware.ts`](middleware-and-authorization.md) with the matcher entry that covers the address, `api/middleware.go` with the entry of its `Matcher`, and `[every address]` for either file when it has no matcher. A dynamic address is compared with a Go matcher as its pattern, `/tasks/:id`. The **SESSION** column of a Go route is what the handler itself does - `required`, `optional`, `none` - as `.borgo/api-routes.json` records it.
+- **SOURCE** - where the handler of a Go route is written, file and line from the app root: the place to open from an `api()` key.
+- **LIMIT** - the [`limit=`](typed-bridge.md#a-limit-on-the-directive) of the route's directive as it is written there, `5/1h`, with `by <func>` and `in <store>` when the directive names them; `-` for a route with none. A limit applied in code - `borgo.Limit` in `api/middleware.go` - is not on this line: the command reads the record, not the program.
 - **CLIENT JS** - what a first visit downloads to hydrate the page: the client entry, the chunks it imports and the page's own, gzipped. `none` for a `hydrate = false` page - one that draws an island also loads `islands-client.js`, which is not counted, because which pages draw one is known only when they render. `?` when no production build is on record.
 
 The command builds nothing. It reads what `borgo build`, or a `borgo dev` session, left in `.borgo/` - the route table, borgogen's record of the Go routes, the build's inventory - and imports the pages the way `borgo start` does, so what it prints is what the last build would serve. Without a route table it exits `1` and says to build.
@@ -193,6 +196,8 @@ The command builds nothing. It reads what `borgo build`, or a `borgo dev` sessio
   notFound: { file: string, hydrate: true | false | "visible", layouts: string[] } | null,
   api: Array<{
     method: string, path: string, handler: string, doc?: string,
+    source?: { file: string, line: number },   // where the handler is written
+    limit?: { most: number, per: string, by?: string, store?: string },  // per as Go prints it: "1h0m0s"
     session: "required" | "optional" | "none", auth: string[],
     query: string[], status: number[], crossSite?: true,
     guards: Array<{ file: "api/middleware.go", matcher: string | null }>,
@@ -244,6 +249,7 @@ Run these through Bun (`bun run dev`) or directly (`bunx borgo dev`).
 | `borgo doctor` | environment diagnosis, exit 1 on any failing check that is not informational |
 | `borgo docs [words]` | prints where the docs of the installed version are and lists the pages; with words, the headings that hold them, by file and line — see [the docs on disk](#the-docs-on-disk) |
 | `borgo routes` | prints the pages, the Go routes and the client entries with how each is served, guarded and what it ships; `--json` for the report — see [borgo routes](#borgo-routes) |
+| `borgo openapi` | prints an OpenAPI 3.1 document of the Go routes, from what borgogen recorded; `--out <file>` to write it — see [borgo openapi](typed-bridge.md#an-openapi-document-borgo-openapi) |
 
 Flags:
 

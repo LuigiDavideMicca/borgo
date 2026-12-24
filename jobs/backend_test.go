@@ -92,9 +92,12 @@ func TestBothBackendsNumberTheirArgumentsAlike(t *testing.T) {
 		"release": {postgresQueries.release, sqliteQueries.release}, "reap": {postgresQueries.reap, sqliteQueries.reap},
 		"sweep": {postgresQueries.sweep, sqliteQueries.sweep}, "dead": {postgresQueries.dead, sqliteQueries.dead},
 		"retry": {postgresQueries.retry, sqliteQueries.retry}, "discard": {postgresQueries.discard, sqliteQueries.discard},
+		"enqueueAt": {postgresQueries.enqueueAt, sqliteQueries.enqueueAt}, "enqueueIn": {postgresQueries.enqueueIn, sqliteQueries.enqueueIn},
+		"runNow": {postgresQueries.runNow, sqliteQueries.runNow}, "cancel": {postgresQueries.cancel, sqliteQueries.cancel},
+		"counts": {postgresQueries.counts, sqliteQueries.counts},
 	}
 	for name, p := range pairs {
-		for i := 1; i <= 4; i++ {
+		for i := 1; i <= 5; i++ {
 			pg, lite := strings.Count(p[0], "$"+string(rune('0'+i))), strings.Count(p[1], "?"+string(rune('0'+i)))
 			if pg != lite {
 				t.Errorf("%s: $%d %d times, ?%d %d times", name, i, pg, i, lite)

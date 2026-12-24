@@ -88,7 +88,12 @@ export type ApiRow = {
   path: string;
   // package.Name of the Go function, "" for a closure
   handler: string;
+  // where the handler is written, from the app root: what an editor opens
+  source?: { file: string; line: number };
   doc?: string;
+  // the limit=N/duration of the route's directive; per as Go prints a
+  // duration ("1h0m0s"), by and store the names the directive gives
+  limit?: { most: number; per: string; by?: string; store?: string };
   // "required", "optional" or "none": what the handler itself does with a session
   session: string;
   auth: string[];
@@ -182,6 +187,29 @@ function shipped(names: readonly string[], size: RoutesInput["size"]): Ships["js
 
 const pageFile = (file: string) => `pages/${file}`;
 
+// the limit of a route as .borgo/api-routes.json records it, when it is one
+const limitOf = (raw: unknown): { limit?: NonNullable<ApiRow["limit"]> } => {
+  if (!raw || typeof raw !== "object") return {};
+  const l = raw as Record<string, unknown>;
+  if (typeof l.most !== "number" || typeof l.per !== "string") return {};
+  return {
+    limit: {
+      most: l.most,
+      per: l.per,
+      ...(typeof l.by === "string" && l.by ? { by: l.by } : {}),
+      ...(typeof l.store === "string" && l.store ? { store: l.store } : {}),
+    },
+  };
+};
+
+// 5/1h as the directive writes it: Go prints an hour "1h0m0s", and the units
+// that are zero say nothing
+const limitText = (limit: ApiRow["limit"]): string => {
+  if (!limit) return "-";
+  const per = limit.per.replace(/(?<=[a-zµ])0(?:m|s)(?=\d|$)/g, "");
+  return `${limit.most}/${per || limit.per}${limit.by ? ` by ${limit.by}` : ""}${limit.store ? ` in ${limit.store}` : ""}`;
+};
+
 export function routeTable(input: RoutesInput): RoutesReport {
   const pageMw = resolvePageMiddleware(input.pageMiddleware ?? null);
   const goCover = readGoCover(input.goCover);
@@ -274,6 +302,8 @@ export function routeTable(input: RoutesInput): RoutesReport {
         method: String(r.method ?? ""),
         path,
         handler: String(r.handler ?? ""),
+        ...(typeof r.file === "string" && r.file && typeof r.line === "number" ? { source: { file: r.file, line: r.line } } : {}),
+        ...limitOf(r.limit),
         ...(typeof r.doc === "string" && r.doc ? { doc: r.doc } : {}),
         session: String(r.session ?? "none"),
         auth: Array.isArray(r.auth) ? r.auth.map(String) : [],
@@ -372,8 +402,16 @@ export function formatRoutes(report: RoutesReport, dim: (s: string) => string = 
     if (report.api.length) {
       lines.push(
         ...table([
-          ["METHOD", "ADDRESS", "HANDLER", "SESSION", "GUARDS"].map(dim),
-          ...report.api.map((r) => [r.method, r.path, r.handler || "(closure)", `session ${r.session}`, guardText(r.guards)]),
+          ["METHOD", "ADDRESS", "HANDLER", "SOURCE", "SESSION", "LIMIT", "GUARDS"].map(dim),
+          ...report.api.map((r) => [
+            r.method,
+            r.path,
+            r.handler || "(closure)",
+            r.source ? `${r.source.file}:${r.source.line}` : "-",
+            `session ${r.session}`,
+            limitText(r.limit),
+            guardText(r.guards),
+          ]),
         ]),
       );
     }
