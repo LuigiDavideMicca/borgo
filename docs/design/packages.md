@@ -81,6 +81,7 @@ Every collision is a refusal, never an override, in both directions:
 | two packages of one name | `definePackages`, E9001; in Go, E9043/E9065 |
 | a package's page and an app's or another package's, at one address (after i18n localisation) | the build, E9014 |
 | two mounts, one inside the other | E9003; in Go, E9041 |
+| two packages whose folders of pages are the same, or one inside the other | the build, E9013 |
 | a package's collection and one of `content.ts` | E9008 |
 | a setting outside the package's prefix | E9004 |
 | a table or index outside the package's prefix, a statement outside the allowed forms, or a call of a function outside the allowed list | `migrate`, E9050 (advisory) |
@@ -164,6 +165,8 @@ Residual risks, stated: a malicious package can exfiltrate through the app's own
 A second review, after the fixes of the first, found the checks sound and their joints not: a comparison that was never reached, a reader and a database that disagreed, an owner taken on the caller's word. What changed, by finding:
 
 - **The migration reader is held to the database** (N-4). A package's file is cut into statements the way its database cuts it, and sent as those statements, one at a time, each prepared alone - so the statements checked are the statements that run, and on Postgres a text that is one statement to the reader and two to the server is an error. Sent whole, as the app's files still are, the server's own lexer decided what ran: `b$a$; drop table users; ... b$a$` (a `$` inside a name is no dollar quote) and a `--` comment ended by a bare carriage return each ran a statement nobody read. Function calls are an allowed list: the stricter of the two choices, taken because the example package and every form of the documentation still pass. An app's own migrations are read and sent exactly as before.
+
+- **One folder of pages, one package** (N-6). A route's chain of layouts is found from its file, by the mounted folder that holds it; two packages of one vendor with `pages/` and `pages/cms/` put the second behind the layouts above the first one's mount, while the lock recorded the guard that was left out. Equal and nested folders are refused.
 
 ## Stated limits
 

@@ -550,6 +550,49 @@ describe("second review, N-2: a package's head is asked once, and what was compa
   });
 });
 
+// N-6: the chain of a route is found from its file, by the first mounted folder that holds it
+describe("second review, N-6: two packages do not share a folder of pages", () => {
+  const vendor = (statsDir: string, cmsDir: string) => {
+    write(
+      "vendor/index.ts",
+      `import { definePackage } from ${src("index.ts")};\n` +
+        `export const stats = () => definePackage({ name: "stats", borgo: "*", pages: { dir: new URL(${JSON.stringify(statsDir)}, import.meta.url), mount: "/stats" } });\n` +
+        `export const cms = () => definePackage({ name: "cms", borgo: "*", pages: { dir: new URL(${JSON.stringify(cmsDir)}, import.meta.url), mount: "/admin/cms" } });\n`,
+    );
+    write("vendor/package.json", `{"name":"vendor"}`);
+    write("vendor/pages/index.tsx", page("Stats"));
+    write("vendor/pages/cms/index.tsx", page("Cms"));
+    write("app/pages/admin/_layout.tsx", guarded);
+    write("app/pages/admin/index.tsx", page("Admin"));
+  };
+  const listed = (list: string) => write("app/packages.ts", `import { definePackages } from ${src("index.ts")};\nimport { stats, cms } from "../vendor/index";\nexport default definePackages([${list}]);\n`);
+
+  test.each([
+    ["one inside the other, the outer first", "./pages", "./pages/cms", "stats(), cms()"],
+    ["one inside the other, the inner first", "./pages", "./pages/cms", "cms(), stats()"],
+    ["the same folder", "./pages/cms", "./pages/cms", "stats(), cms()"],
+  ])("%s: refused, naming both - the inner one's pages would run behind the outer one's layouts", async (_, statsDir, cmsDir, list) => {
+    vendor(statsDir, cmsDir);
+    listed(list);
+    await expect(build()).rejects.toThrow(/package (cms|stats): pages\.dir[\s\S]*package (cms|stats)[\s\S]*BORGO_E9013/);
+  });
+
+  test("two folders side by side in one vendor's tree are two packages, each behind the layouts above its own mount", async () => {
+    vendor("./pages", "./pages/cms");
+    write("vendor/stats-pages/index.tsx", page("Stats"));
+    write(
+      "vendor/index.ts",
+      `import { definePackage } from ${src("index.ts")};\n` +
+        `export const stats = () => definePackage({ name: "stats", borgo: "*", pages: { dir: new URL("./stats-pages", import.meta.url), mount: "/stats" } });\n` +
+        `export const cms = () => definePackage({ name: "cms", borgo: "*", pages: { dir: new URL("./pages/cms", import.meta.url), mount: "/admin/cms" } });\n`,
+    );
+    listed("stats(), cms()");
+    await build();
+    expect(layoutsOf("../../vendor/pages/cms/index.tsx")).toEqual(["_layout.tsx", "admin/_layout.tsx"]);
+    expect(layoutsOf("../../vendor/stats-pages/index.tsx")).toEqual(["_layout.tsx"]);
+  });
+});
+
 describe("beside the other blocks of 2.0", () => {
   test("a package has no field for the app's images or fonts: no remote pattern, no font source comes from a record", () => {
     // images.ts and fonts.ts are files of the app, read from the app root alone; a record that names

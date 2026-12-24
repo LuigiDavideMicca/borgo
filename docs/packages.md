@@ -105,7 +105,7 @@ pages: { dir: new URL("./pages", import.meta.url), mount: "/analytics", layout: 
 ```
 
 - The folder is routed like `pages/`: `index.tsx`, `[id].tsx`, `_layout.tsx`, loaders, actions, `head`. A package's layouts frame the package's pages alone.
-- The folder is the package's own: inside a folder with a `package.json` that is not the app's or above the app, never the app's `pages/`, a folder that holds it or one inside it, and no file in it is a link that leaves it ([BORGO_E9013](errors.md#borgo_e9013)).
+- The folder is the package's own: inside a folder with a `package.json` that is not the app's or above the app, never the app's `pages/`, a folder that holds it or one inside it, never a folder another listed package mounts, holds or is inside of, and no file in it is a link that leaves it ([BORGO_E9013](errors.md#borgo_e9013)).
 - `layout: "app"` (the default) draws the package's pages inside the app's layouts above the mount. `layout: "own"` draws them outside the app's frame - a full-screen editor - and those layouts still run their guards and loaders; they render nothing.
 - `borgo routes` shows a mounted page with its package: `analytics: index.tsx`, with the chain of layouts and guards it runs behind.
 - The server exports of a package's page are taken out of the browser's bundle like an app page's.

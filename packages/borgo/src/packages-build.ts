@@ -133,6 +133,19 @@ export function mountPages(list: readonly PackageRecord[], appDir = process.cwd(
     const holds = (outer: string, inner: string) => inner === outer || inner.startsWith(outer.endsWith(sep) ? outer : outer + sep);
     if (holds(dir, pagesRoot)) throw refused("BORGO_E9013", `${at}.dir is ${dir}, which holds the app's own pages/: a package's pages are a folder of the package, and the app's are routed by the app alone, behind its own layouts`);
     if (holds(pagesRoot, dir)) throw refused("BORGO_E9013", `${at}.dir is ${dir}, inside the app's own pages/ - a package's pages are a folder of the package`);
+    // nor another package's: a file is routed, and its chain of layouts
+    // found, by the one mounted folder that holds it. Two folders that are
+    // the same, or one inside the other, would give the inner package's
+    // pages the layouts above the outer one's mount - an app guard above its
+    // own mount left out, while packages.lock.json said it stood there
+    const shared = out.find((other) => holds(other.dir, dir) || holds(dir, other.dir));
+    if (shared) {
+      throw refused(
+        "BORGO_E9013",
+        `${at}.dir is ${dir}, which ${shared.dir === dir ? "is" : holds(shared.dir, dir) ? "is inside" : "holds"} the folder of pages of package ${shared.name} (${shared.dir}): ` +
+          `each package mounts a folder of its own, neither inside another's - a page is behind the app's layouts above the mount of the one package it belongs to`,
+      );
+    }
     // the package the folder belongs to: the nearest package.json above it
     let owner = dir;
     while (!existsSync(join(owner, "package.json")) && dirname(owner) !== owner) owner = dirname(owner);
