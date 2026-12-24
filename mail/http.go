@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	netmail "net/mail"
 	"net/url"
 	"time"
 
@@ -118,7 +119,36 @@ func (p JSON) Request(ctx context.Context, m Message, _ Envelope) (*http.Request
 	if err != nil || u.Host == "" || (u.Scheme != "https" && !(u.Scheme == "http" && loopback(u.Hostname()))) {
 		return nil, errors.New("mail: the provider's URL is https, or http to this machine")
 	}
-	letter := jsonLetter{From: m.From, To: m.To, Cc: m.Cc, Bcc: m.Bcc, ReplyTo: m.ReplyTo, Subject: m.Subject, Text: m.Text, HTML: m.HTML, Headers: m.Headers}
+	letter := jsonLetter{Subject: m.Subject, Text: m.Text, HTML: m.HTML, Headers: m.Headers}
+	// every address is sent as it was parsed, written again - never the
+	// text it was parsed from, which the provider's parser may read as
+	// something else: a comment with a comma in it is two recipients to one
+	// that splits on commas
+	one := func(what, s string) string {
+		if s == "" || err != nil {
+			return ""
+		}
+		var a *netmail.Address
+		if a, err = address(what, s); err != nil {
+			return ""
+		}
+		if a.Name == "" {
+			return a.Address
+		}
+		return a.String()
+	}
+	list := func(what string, in []string) []string {
+		var out []string
+		for _, s := range in {
+			out = append(out, one(what, s))
+		}
+		return out
+	}
+	letter.From, letter.ReplyTo = one("From", m.From), one("Reply-To", m.ReplyTo)
+	letter.To, letter.Cc, letter.Bcc = list("To", m.To), list("Cc", m.Cc), list("Bcc", m.Bcc)
+	if err != nil {
+		return nil, err
+	}
 	for _, a := range m.Attachments {
 		letter.Attachments = append(letter.Attachments, jsonFile{Filename: a.Name, Content: base64.StdEncoding.EncodeToString(a.Data), ContentType: a.ContentType})
 	}
