@@ -66,7 +66,7 @@ The second thing they buy is that they are free. The usual bargain with API type
 
 **What it costs.** A version boundary the types cannot see: run a render service from one build against an api from another and TypeScript is perfectly happy while the wire disagrees. `borgo start` runs both halves from one build and will not run the render service alone, so that boundary opens only if you assemble the pair from different builds by hand.
 
-There is also a comfort cost. The client's type machinery — conditional types that make `params` required exactly when the pattern has placeholders, and `body` required exactly when the handler binds one — is genuinely useful and produces genuinely bad error messages when you get a call wrong. And `unknown` is a real answer, not a placeholder: when the analysis cannot see a response type you will cast, and a cast is a promise the compiler stops checking.
+There is also a comfort cost. The client's type machinery — conditional types that make `params` required exactly when the pattern has placeholders, and `body` required exactly when the handler binds one — is genuinely useful and produces genuinely bad error messages when you get a call wrong. The commonest of them is the call that leaves the second argument out: `tsc` says `Expected 2 arguments, but got 1`, and the line under it, and the editor's hint, name what is missing - `paramsOrBodyTheRouteNeeds`, then `optionsWithParams`, `optionsWithBody` or `optionsWithParamsAndBody`. A name is all `tsc` lets a library say there. And `unknown` is a real answer, not a placeholder: when the analysis cannot see a response type you will cast, and a cast is a promise the compiler stops checking.
 
 ## Why no React Server Components
 

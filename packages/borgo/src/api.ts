@@ -60,16 +60,23 @@ export type ApiOptions<K extends string> = {
     ? { params?: Record<string, string | number> }
     : { params: Record<ParamNames<K>, string | number> });
 
-type OptsRequired<K extends string> = [ParamNames<K>] extends [never]
+// The second argument, by what the route needs of it. tsc has one sentence
+// for a call that leaves it out, "Expected 2 arguments, but got 1", and the
+// only words of ours it adds are a name: the rest parameter's, in the line
+// under the error ("Arguments for the rest parameter
+// 'paramsOrBodyTheRouteNeeds' were not provided"), and each element's, in
+// what an editor shows of the call (optionsWithParams: ...). A name is no part
+// of a type, so no call changes its verdict - api-params-types.test.ts holds
+// both halves
+type ApiArgs<K extends string> = [ParamNames<K>] extends [never]
   ? [ApiRequest<K>] extends [never]
-    ? false
-    : true
-  : true;
+    ? [options?: ApiOptions<K>]
+    : [optionsWithBody: ApiOptions<K>]
+  : [ApiRequest<K>] extends [never]
+    ? [optionsWithParams: ApiOptions<K>]
+    : [optionsWithParamsAndBody: ApiOptions<K>];
 
-export type ApiClient = <K extends ApiRouteKey>(
-  route: K,
-  ...opts: OptsRequired<K> extends true ? [ApiOptions<K>] : [ApiOptions<K>?]
-) => Promise<ApiResponse<K>>;
+export type ApiClient = <K extends ApiRouteKey>(route: K, ...paramsOrBodyTheRouteNeeds: ApiArgs<K>) => Promise<ApiResponse<K>>;
 
 // the multipart form for a body, or null when the body is JSON's: a FormData
 // as given; an object whose values hold a Blob (a File is one) appended
