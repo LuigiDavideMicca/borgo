@@ -212,3 +212,24 @@ func TestStoringThePasswordHoldsNoHashSlot(t *testing.T) {
 		t.Fatalf("%d of %d resets were storing at once: the others waited for a hash slot held by a database call", got, n)
 	}
 }
+
+// three letters an hour is for the account, not for each way its address
+// can be spelled: a database that takes ada+1@ and ada+2@ - or Ada@ and
+// ada@ - for one account must not make its inbox a target
+func TestOneAccountIsWrittenToThreeTimesHoweverItIsSpelled(t *testing.T) {
+	w := newWorld(t)
+	w.reset.Lookup = func(_ context.Context, email string) (string, string, bool, error) {
+		if strings.HasPrefix(email, "ada") && strings.HasSuffix(email, "@example.org") {
+			return "user-1", "ada@example.org", true, nil
+		}
+		return "", "", false, nil
+	}
+	for i := 0; i < 40; i++ {
+		if err := w.reset.Request(context.Background(), fmt.Sprintf("ada+%d@example.org", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := len(w.out.Sent()); n != 3 {
+		t.Fatalf("%d letters to one account in an hour, by forty spellings of its address", n)
+	}
+}

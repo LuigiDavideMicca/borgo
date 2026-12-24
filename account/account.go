@@ -481,7 +481,8 @@ const (
 
 // Request sends the reset letter to the account the address belongs to,
 // and does nothing - without an error - when nobody has it, when it is not
-// an address, and when that address was written to three times this hour.
+// an address, and when that address, or the account it belongs to under any
+// spelling, was written to three times this hour.
 // An error is the app's own failing: the lookup, the store, the mailer.
 //
 // It takes as long as the letter takes. RequestHandler answers first and
@@ -511,6 +512,14 @@ func (x *Reset) Request(ctx context.Context, email string) error {
 		return errors.New("account: Lookup found an account and gave no address for it: the letter is not sent to the one that was typed")
 	}
 	email = onRecord
+	// and by the account, which is what the three letters are for: the
+	// count above is of what was typed, and one account may be found by
+	// many spellings
+	if ok, err := x.limits.letter(ctx, x.Limits, "borgo.account.reset.account:"+addressKey(id), x.clock()); err != nil {
+		return fmt.Errorf("account: the limit's store: %w", err)
+	} else if !ok {
+		return nil
+	}
 	token, hash, err := newToken()
 	if err != nil {
 		return err
