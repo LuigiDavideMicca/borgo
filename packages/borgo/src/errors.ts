@@ -133,6 +133,7 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E9017: { where: "boot", meaning: "A package's record at boot is not the record the build checked." },
   BORGO_E9018: { where: "build", meaning: "A layout of the app stands above a package's mount and cannot be put in front of the package's pages." },
   BORGO_E9019: { where: "build", meaning: "A page of a package would take an address a dynamic page of the app, or of another package, also answers." },
+  BORGO_E9020: { where: "build", meaning: "A page or a layout of a package exports a csp that adds what the package's record does not declare." },
   BORGO_E9040: { where: "boot", meaning: "borgo.Under was given a prefix that is not a place for a package." },
   BORGO_E9041: { where: "boot", meaning: "Two packages are mounted at prefixes one inside the other." },
   BORGO_E9042: { where: "boot", meaning: "The name a package gives its Mounter is not a package's name, or the Mounter already has one." },

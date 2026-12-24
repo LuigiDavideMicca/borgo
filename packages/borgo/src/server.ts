@@ -40,7 +40,7 @@ import { appEnvMetas, clientEnvDriftWarning, envRefusal } from "./env-app";
 import type { I18n, I18nPayload } from "./i18n";
 import type { CompiledHosts, CompiledRedirect, TrailingSlash } from "./redirects";
 import { routeCsp } from "./csp";
-import { packagesRuntime } from "./packages-runtime";
+import { checkPackagePageCsp, packagesRuntime } from "./packages-runtime";
 import { feedLinks, ORIGIN_ENV, policyRoutes, runtimeOrigin, siteFileRoutes, siteOrigin, weakOrigin } from "./metadata-routes";
 import type { Sitemap } from "./sitemap";
 import type { Robots } from "./robots";
@@ -435,7 +435,7 @@ export async function serve({
   // content.ts's entries, read from what the build wrote when a loader first asks
   installContent();
   const manifest = pathToFileURL(join(process.cwd(), ".borgo/routes.gen.tsx")).href;
-  const { routes, notFound, serverError, pageMiddleware, i18n, redirects, hosts, trailingSlash, sitemap: appSitemap, robots, feeds: appFeeds, llms: appLlms, theme: themeSettings, pwaHead, imagesRuntime, sites, packages: packagesList, packagesChecked, packageFiles } = (await import(manifest)) as {
+  const { routes, notFound, serverError, pageMiddleware, i18n, redirects, hosts, trailingSlash, sitemap: appSitemap, robots, feeds: appFeeds, llms: appLlms, theme: themeSettings, pwaHead, imagesRuntime, sites, packages: packagesList, packagesChecked, packageFiles, layoutFiles } = (await import(manifest)) as {
     routes: Route[];
     notFound: Route | null;
     serverError: Route | null;
@@ -469,6 +469,8 @@ export async function serve({
     packagesChecked?: Record<string, string>;
     // a page a package mounts: its package and its own file
     packageFiles?: Record<string, { package: string; file: string }>;
+    // each page's layout files, outermost first
+    layoutFiles?: Record<string, string[]>;
   };
   // packages.ts, read once: the tags its packages add to the head, their
   // additions to the policy, their settings - a missing one refuses the boot
@@ -591,6 +593,8 @@ export async function serve({
   if (cards.any && !rendererPaths(process.cwd())) throw new Error(`borgo: ${RENDERER_MISSING}`);
   // each page's additions to the policy, with its layouts': a mistake
   // refuses the boot naming the file, before a port is bound
+  // (packages) and a page of a package adds only what its record declares
+  checkPackagePageCsp(routes, { packageFiles, layoutFiles }, packaged.declared);
   for (const route of [...routes, notFound, serverError]) if (route) routeCsp(route, { dev, policy: switches.security?.policyFor?.("probe") });
   // what a head is told as its origin in an app without sites.ts: i18n.ts's,
   // else BORGO_ORIGIN's - the chain the alternates are written under

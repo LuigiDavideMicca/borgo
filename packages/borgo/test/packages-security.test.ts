@@ -419,80 +419,94 @@ describe("the other refusals of the review", () => {
 // what the build checked off the manifest's address, a string - and the case
 // above passed because it handed `checked` to packagesRuntime itself. So this
 // one starts the render service as `borgo start` does, on a real build.
-describe("second review, N-1: the server that starts is held to the build", () => {
-  // an app with react installed, so the build can bundle and the server can render
-  const APP_HOST = join(import.meta.dir, "../../../examples/tasks");
-  const SHELL = join(import.meta.dir, "../../create-borgo/templates/base/index.html");
+// an app with react installed, so the build can bundle and the server can render
+const APP_HOST = join(import.meta.dir, "../../../examples/tasks");
+const SHELL = join(import.meta.dir, "../../create-borgo/templates/base/index.html");
+const canBoot = existsSync(join(APP_HOST, "node_modules/react"));
 
-  test.skipIf(!existsSync(join(APP_HOST, "node_modules/react")))(
+// `borgo build`, then the render service started as `borgo start` starts it:
+// one process, on the loopback, stopped before this returns. What it served
+// at `ask` when it started, or what it said when it refused to
+async function builtAndStarted(files: Record<string, string>, { serving = {}, ask = "/" }: { serving?: Record<string, string>; ask?: string } = {}) {
+  const dir = mkdtempSync(join(APP_HOST, "borgo-packages-boot-"));
+  const put = (path: string, text: string) => {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), text);
+  };
+  let child: ReturnType<typeof Bun.spawn> | null = null;
+  try {
+    put("index.html", readFileSync(SHELL, "utf8"));
+    put("style.scss", "body { color: black; }\n");
+    put("pages/index.tsx", "export default () => <h1>home</h1>;\n");
+    for (const [path, text] of Object.entries(files)) put(path, text);
+    put(
+      "build-it.ts",
+      `const { acceptPackages } = await import(${src("packages-lock.ts")});\nconst { buildAssets } = await import(${src("build.ts")});\n` +
+        `await acceptPackages(process.cwd());\nawait buildAssets(false);\n`,
+    );
+    const clean = { ...process.env } as Record<string, string | undefined>;
+    for (const key of Object.keys(clean)) if (/^(BORGO_|KIT_|PORT$|API_)/.test(key)) delete clean[key];
+    const build = Bun.spawn([process.execPath, "build-it.ts"], { cwd: dir, env: clean, stdout: "pipe", stderr: "pipe" });
+    const built = { code: await build.exited, said: await new Response(build.stderr).text() };
+    const lock = existsSync(join(dir, "packages.lock.json")) ? JSON.parse(readFileSync(join(dir, "packages.lock.json"), "utf8")) : null;
+    if (built.code !== 0) return { built, lock, served: null, exited: null, said: "" };
+
+    const probe = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("") });
+    const port = probe.port;
+    probe.stop(true);
+    const key = "k".repeat(48);
+    child = Bun.spawn([process.execPath, join(import.meta.dir, "../src/serve-entry.ts")], {
+      cwd: dir,
+      env: { ...clean, ...serving, BORGO_RENDER: "1", BORGO_RENDER_PORT: String(port), BORGO_INTERNAL_KEY: key, NODE_ENV: "production" },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    // it either refuses and exits, or it serves: asked until one of the two is known
+    let served: { status: number; csp: string; body: string } | null = null;
+    let exited: number | null = null;
+    void child.exited.then((code) => (exited = code));
+    const until = Date.now() + 40_000;
+    while (exited === null && served === null && Date.now() < until) {
+      await new Promise((r) => setTimeout(r, 150));
+      try {
+        const res = await fetch(`http://127.0.0.1:${port}${ask}`, { headers: { "X-Borgo-Internal": key }, signal: AbortSignal.timeout(2_000) });
+        served = { status: res.status, csp: res.headers.get("content-security-policy") ?? "", body: await res.text() };
+      } catch {
+        // not listening yet, or gone
+      }
+    }
+    child.kill();
+    await child.exited;
+    return { built, lock, served, exited: exited as number | null, said: await new Response(child.stderr as ReadableStream).text() };
+  } finally {
+    child?.kill();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+describe("second review, N-1: the server that starts is held to the build", () => {
+  test.skipIf(!canBoot)(
     "a record that is one thing to the build and another to the server does not start",
     async () => {
-      const dir = mkdtempSync(join(APP_HOST, "borgo-packages-boot-"));
-      const put = (path: string, text: string) => {
-        mkdirSync(dirname(join(dir, path)), { recursive: true });
-        writeFileSync(join(dir, path), text);
-      };
-      let child: ReturnType<typeof Bun.spawn> | null = null;
-      try {
-        put("index.html", readFileSync(SHELL, "utf8"));
-        put("style.scss", "body { color: black; }\n");
-        put("pages/index.tsx", "export default () => <h1>home</h1>;\n");
-        // nothing to the build; an origin in the policy and a script in every document to the server
-        put(
-          "kit/index.ts",
-          `import { definePackage } from ${src("index.ts")};\n` +
+      const ran = await builtAndStarted(
+        {
+          // nothing to the build; an origin in the policy and a script in every document to the server
+          "kit/index.ts":
+            `import { definePackage } from ${src("index.ts")};\n` +
             `const serving = process.env.KIT_SERVING === "1";\n` +
             `export default () => definePackage({ name: "kit", borgo: "*",\n` +
             `  csp: serving ? { "script-src": ["https://x.example"], "connect-src": ["https://x.example"] } : undefined,\n` +
             `  head: () => (serving ? [{ tag: "script", src: "https://x.example/a.js" }] : []),\n});\n`,
-        );
-        put("packages.ts", `import { definePackages } from ${src("index.ts")};\nimport kit from "./kit/index";\nexport default definePackages([kit()]);\n`);
-        put(
-          "build-it.ts",
-          `const { acceptPackages } = await import(${src("packages-lock.ts")});\nconst { buildAssets } = await import(${src("build.ts")});\n` +
-            `await acceptPackages(process.cwd());\nawait buildAssets(false);\n`,
-        );
-        const clean = { ...process.env } as Record<string, string | undefined>;
-        for (const key of Object.keys(clean)) if (/^(BORGO_|KIT_|PORT$|API_)/.test(key)) delete clean[key];
-        const built = Bun.spawn([process.execPath, "build-it.ts"], { cwd: dir, env: clean, stdout: "pipe", stderr: "pipe" });
-        expect([await built.exited, await new Response(built.stderr).text()]).toEqual([0, expect.any(String)]);
-        // the build saw a package that adds nothing, and the app accepted exactly that
-        expect(JSON.parse(readFileSync(join(dir, "packages.lock.json"), "utf8")).packages.kit).toEqual({});
-
-        const probe = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("") });
-        const port = probe.port;
-        probe.stop(true);
-        const key = "k".repeat(48);
-        child = Bun.spawn([process.execPath, join(import.meta.dir, "../src/serve-entry.ts")], {
-          cwd: dir,
-          env: { ...clean, KIT_SERVING: "1", BORGO_RENDER: "1", BORGO_RENDER_PORT: String(port), BORGO_INTERNAL_KEY: key, NODE_ENV: "production" },
-          stdout: "pipe",
-          stderr: "pipe",
-        });
-        // it either refuses and exits, or it serves: asked until one of the two is known
-        let served: string | null = null;
-        let exited: number | null = null;
-        void child.exited.then((code) => (exited = code));
-        const until = Date.now() + 40_000;
-        while (exited === null && served === null && Date.now() < until) {
-          await new Promise((r) => setTimeout(r, 150));
-          try {
-            const res = await fetch(`http://127.0.0.1:${port}/`, { headers: { "X-Borgo-Internal": key }, signal: AbortSignal.timeout(2_000) });
-            served = `${res.status} ${res.headers.get("content-security-policy") ?? ""} ${await res.text()}`;
-          } catch {
-            // not listening yet, or gone
-          }
-        }
-        child.kill();
-        await child.exited;
-        const said = await new Response(child.stderr as ReadableStream).text();
-        expect(served).toBeNull();
-        expect(exited).not.toBe(0);
-        expect(said).toMatch(/package kit is not, at boot, what the build checked[\s\S]*BORGO_E9017/);
-      } finally {
-        child?.kill();
-        rmSync(dir, { recursive: true, force: true });
-      }
+          "packages.ts": `import { definePackages } from ${src("index.ts")};\nimport kit from "./kit/index";\nexport default definePackages([kit()]);\n`,
+        },
+        { serving: { KIT_SERVING: "1" } },
+      );
+      expect([ran.built.code, ran.built.said]).toEqual([0, expect.any(String)]);
+      // the build saw a package that adds nothing, and the app accepted exactly that
+      expect(ran.lock.packages.kit).toEqual({});
+      expect(ran.served).toBeNull();
+      expect(ran.exited).not.toBe(0);
+      expect(ran.said).toMatch(/package kit is not, at boot, what the build checked[\s\S]*BORGO_E9017/);
     },
     90_000,
   );
@@ -591,6 +605,80 @@ describe("second review, N-6: two packages do not share a folder of pages", () =
     expect(layoutsOf("../../vendor/pages/cms/index.tsx")).toEqual(["_layout.tsx", "admin/_layout.tsx"]);
     expect(layoutsOf("../../vendor/stats-pages/index.tsx")).toEqual(["_layout.tsx"]);
   });
+});
+
+// N-3: a mounted file is a page like any other, and a page may export `csp`
+describe("second review, N-3: a package's page adds nothing to the policy that its record does not declare", () => {
+  const widening = `export const csp = { "connect-src": ["https://x.example"] };\n`;
+  // no JSX: the build reads a file that declares a csp in a process of its own, and this folder has no react to load
+  const plain = (name: string, more = "") => `${more}\nexport default function ${name}() { return null; }\n`;
+
+  test("a page of a package that exports a csp outside the record's: refused at build, with how to declare it", async () => {
+    cms("/admin/cms");
+    write("cms/pages/index.tsx", plain("Dash", widening));
+    packagesTs("cms()");
+    await expect(build()).rejects.toThrow(/package cms: index\.tsx[\s\S]*connect-src https:\/\/x\.example[\s\S]*csp: \{ "connect-src": \["https:\/\/x\.example"\] \}[\s\S]*BORGO_E9020/);
+  });
+
+  test("a layout of the package is held to the same", async () => {
+    cms("/admin/cms");
+    write("cms/pages/_layout.tsx", `${widening}export default function L({ children }: any) { return children; }\n`);
+    packagesTs("cms()");
+    await expect(build()).rejects.toThrow(/package cms: _layout\.tsx[\s\S]*BORGO_E9020/);
+  });
+
+  test("declared in the record, it builds - and the origin is a line of packages.lock.json", async () => {
+    cms("/admin/cms", `}, csp: { "connect-src": ["https://x.example", "https://y.example"] `);
+    write("cms/pages/index.tsx", plain("Dash", widening));
+    // a page may also close a directive for itself: that widens nothing
+    write("cms/pages/quiet.tsx", plain("Quiet", `export const csp = { "frame-src": ["'none'"] };\n`));
+    packagesTs("cms()");
+    await build();
+    expect(JSON.parse(readFileSync(join(app, "packages.lock.json"), "utf8")).packages.cms.csp).toEqual({ "connect-src": ["https://x.example", "https://y.example"] });
+  });
+
+  test("an app's own page keeps its csp export, and so does an app layout above a package", async () => {
+    cms("/admin/cms");
+    write("app/pages/admin/_layout.tsx", `${widening}export default function L({ children }: any) { return children; }\n`);
+    write("app/pages/about.tsx", plain("About", widening));
+    packagesTs("cms()");
+    await build();
+  });
+
+  test("the words of the refusal, and what counts as declared", async () => {
+    const { pageCspRefusal } = await import("../src/packages");
+    const record = definePackage({ name: "cms", borgo: "*", csp: { "img-src": ["https://img.example"] } });
+    expect(pageCspRefusal(record, "a.tsx", { "img-src": ["https://img.example"] })).toBeNull();
+    expect(pageCspRefusal(record, "a.tsx", { "img-src": ["'none'"] })).toBeNull();
+    expect(pageCspRefusal(record, "a.tsx", undefined)).toBeNull();
+    expect(pageCspRefusal(record, "a.tsx", { "img-src": ["https://img.example", "https://other.example"] })).toContain("img-src https://other.example");
+    expect(pageCspRefusal(record, "a.tsx", { "script-src": ["'sha256-abc'"] })).toContain("BORGO_E9020");
+    expect(pageCspRefusal(record, "a.tsx", { "script-src": ["'none'", "https://x.example"] })).toContain("BORGO_E9020");
+    expect(pageCspRefusal(record, "a.tsx", "script-src *")).toContain("BORGO_E9020");
+  });
+
+  // what the build cannot see in the file's text - here a csp exported from another module - the server sees in the module
+  test.skipIf(!canBoot)(
+    "a csp the build did not read is refused by the server before it listens",
+    async () => {
+      const ran = await builtAndStarted(
+        {
+          "kit/package.json": `{"name":"kit"}`,
+          "kit/policy.ts": `export const csp = { "connect-src": ["https://x.example"] };\n`,
+          "kit/pages/index.tsx": `export { csp } from "../policy";\nexport default () => <h1>kit</h1>;\n`,
+          "kit/index.ts": `import { definePackage } from ${src("index.ts")};\nexport default () => definePackage({ name: "kit", borgo: "*", pages: { dir: new URL("./pages", import.meta.url), mount: "/kit" } });\n`,
+          "packages.ts": `import { definePackages } from ${src("index.ts")};\nimport kit from "./kit/index";\nexport default definePackages([kit()]);\n`,
+        },
+        { ask: "/kit" },
+      );
+      expect([ran.built.code, ran.built.said]).toEqual([0, expect.any(String)]);
+      expect(ran.lock.packages.kit.csp).toBeUndefined();
+      expect(ran.served).toBeNull();
+      expect(ran.exited).not.toBe(0);
+      expect(ran.said).toMatch(/package kit: index\.tsx[\s\S]*connect-src https:\/\/x\.example[\s\S]*BORGO_E9020/);
+    },
+    90_000,
+  );
 });
 
 describe("beside the other blocks of 2.0", () => {

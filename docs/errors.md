@@ -461,6 +461,10 @@ A layout of the app stands above a package's mount and cannot be put in front of
 
 A page of a package would take an address a dynamic page of the app, or of another package, also answers. A static address wins over `[param]` and `[...rest]`: a package mounted at `/admin/cms` would answer in place of the app's `pages/[section]/[id].tsx`, and that page's guard would not run. Refused, naming both, unless the app lists its own page: `definePackages([...], { cms: { over: ["pages/[section]/[id].tsx"] } })`, recorded in `packages.lock.json`. Between two packages it is always refused. [Packages](packages.md#collisions).
 
+## BORGO_E9020
+
+A page or a layout of a package exports a csp that adds what the package's record does not declare. A mounted file is a page, and a page may export `csp`; on a package's page that export adds to the policy of the package's addresses, outside `packages.lock.json`. So it may hold only what the record's own `csp` holds - origins the app accepted - or close a directive with `'none'`. Declare the origin in the record, `csp: { "connect-src": ["https://stats.example.com"] }`, and accept it with `borgo packages accept`. Raised by the build for a file it can read, and by the server before it listens for every page and layout as loaded. [Packages](packages.md#the-content-security-policy).
+
 ## BORGO_E9040
 
 borgo.Under was given a prefix that is not a place for a package. A package's place is a plain path under `/api`, with no trailing slash and no `{wildcard}`: `borgo.Under("/api/analytics")`. [Packages](packages.md#the-go-half).

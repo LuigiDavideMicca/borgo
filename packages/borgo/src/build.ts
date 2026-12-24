@@ -76,7 +76,7 @@ import {
 } from "./packages-build";
 import { readPackageContentFolders, withPackageCollections } from "./packages-content";
 import { buildDevPanels } from "./packages-panels";
-import type { PackageRecord } from "./packages";
+import { pageCspRefusal, type PackageRecord } from "./packages";
 import {
   ClientBundleFailed,
   buildClientEntries,
@@ -1193,7 +1193,14 @@ export function declaresCsp(source: string): boolean {
 // that does not load on its own - one that imports an image of images/,
 // which only the server's loader reads - is checked when the server boots
 // instead, before a port is bound, and the build says so
-export async function checkPageCsp(files: readonly string[], sources: ReadonlyMap<string, string>, dir = process.cwd(), dev = false): Promise<void> {
+export async function checkPageCsp(
+  files: readonly string[],
+  sources: ReadonlyMap<string, string>,
+  dir = process.cwd(),
+  dev = false,
+  // (packages) what a file of a package exports is held to the package's record
+  each?: (file: string, value: unknown) => void,
+): Promise<void> {
   const declaring = files.filter((f) => declaresCsp(sources.get(f) ?? ""));
   await Promise.all(
     declaring.map(async (file) => {
@@ -1204,7 +1211,10 @@ export async function checkPageCsp(files: readonly string[], sources: ReadonlyMa
         console.warn(`  ${c.terracotta(g.change)} pages/${file} declares a csp and does not load on its own ${g.dot} it is checked when the server boots`);
         return;
       }
-      if (read && read.value !== null) checkCsp(read.value, `pages/${file}: csp`, { dev });
+      if (read && read.value !== null) {
+        each?.(file, read.value);
+        checkCsp(read.value, `pages/${file}: csp`, { dev });
+      }
     }),
   );
 }
@@ -1428,7 +1438,16 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     (p.i18n ? `, i18n: ${JSON.stringify(p.i18n)}` : "") + (p.fixed ? `, fixed: ${JSON.stringify(p.fixed)}` : "");
 
   warnDeadRoutes(pages);
-  await checkPageCsp([...files, ...packageFiles], sources, process.cwd(), dev);
+  await checkPageCsp([...files, ...packageFiles], sources, process.cwd(), dev, (file, value) => {
+    // a page or a layout of a package: its csp is no wider than the record's,
+    // which is the one packages.lock.json pins. A file the build cannot load
+    // on its own, or whose export this reading of its text misses, is held to
+    // the same by the server before it listens (packages-runtime.ts)
+    const m = mountedOf(file);
+    const pkg = m && packages?.find((one) => one.name === m.name);
+    const why = m && pkg ? pageCspRefusal(pkg, file.slice(m.key.length + 1), value) : null;
+    if (why) throw Object.assign(new Error(why), { code: "BORGO_E9020" });
+  });
   const redirectsFile = await reads.redirects;
   // i18n.ts's "as-needed" sends /<default language>/... to the address without
   // it: entries of the same table, after the app's own, and not where the app

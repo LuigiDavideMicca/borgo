@@ -7,7 +7,7 @@ import { defineEnv, envMetaOf, type EnvMeta } from "./env";
 import type { Feeds } from "./feeds";
 import type { Llms, LlmsSection } from "./llms";
 import { recordSurface, surfaceText } from "./packages-lock";
-import { headTagHtml, readPackagesValue, packagesCsp, resolveHead, type PackageHeadTag, type PackageListContext, type PackageRecord } from "./packages";
+import { headTagHtml, pageCspRefusal, readPackagesValue, packagesCsp, resolveHead, type PackageHeadTag, type PackageListContext, type PackageRecord } from "./packages";
 import type { Sitemap, SitemapEntry } from "./sitemap";
 import { appName, createdFeeds, createdLlms, createdSitemap, packageFeedPath } from "./packages-conventions";
 
@@ -19,6 +19,8 @@ export type PackagesRuntime = {
   headHtml: string;
   head: Array<{ package: string; tags: PackageHeadTag[] }>;
   csp: Csp;
+  // each package's own additions, by name: what a csp exported by one of its pages may hold
+  declared: Record<string, Csp | undefined>;
   envMetas: EnvMeta[];
   sitemap: (own: Sitemap | undefined) => Sitemap | undefined;
   feeds: (own: Feeds | undefined) => Feeds | undefined;
@@ -31,6 +33,7 @@ const NONE: PackagesRuntime = {
   headHtml: "",
   head: [],
   csp: {},
+  declared: {},
   envMetas: [],
   sitemap: (own) => own,
   feeds: (own) => own,
@@ -70,6 +73,38 @@ const ownPath = (pkg: PackageRecord, field: string, path: unknown): string => {
   }
   return path;
 };
+
+// (N-3) Every page and layout of a package, as the server loaded it: the csp
+// it exports is no wider than its package's record. The build checks the
+// files it can read alone; this reads the modules themselves, re-exports and
+// all, before a port is bound. `layoutFiles` names each route's layouts,
+// outermost first, as `route.layouts` holds them
+export function checkPackagePageCsp(
+  routes: ReadonlyArray<{ file: string; module: unknown; layouts: readonly unknown[] } | null | undefined>,
+  manifest: { packageFiles?: Record<string, { package: string; file: string }>; layoutFiles?: Record<string, string[]> },
+  declared: Readonly<Record<string, Csp | undefined>>,
+): void {
+  const owned = manifest.packageFiles ?? {};
+  if (!Object.keys(owned).length) return;
+  const refuse = (key: string, value: unknown) => {
+    const of = owned[key];
+    if (!of) return;
+    const why = pageCspRefusal({ name: of.package, csp: declared[of.package] }, of.file, value);
+    if (why) throw Object.assign(new Error(why), { code: "BORGO_E9020" });
+  };
+  for (const route of routes) {
+    if (!route || !owned[route.file]) continue;
+    refuse(route.file, (route.module as { csp?: unknown } | null)?.csp);
+    const files = manifest.layoutFiles?.[route.file];
+    route.layouts.forEach((layout, at) => {
+      const value = (layout as { csp?: unknown } | null | undefined)?.csp;
+      if (value === undefined) return;
+      // a layout of the app above the mount is the app's own word; one whose
+      // file is unknown is taken as the package's, which fails closed
+      refuse(files?.[at] ?? route.file, value);
+    });
+  }
+}
 
 export function packagesRuntime(
   value: unknown,
@@ -136,6 +171,7 @@ export function packagesRuntime(
       // borgo dev alone: the script that lists the packages' panels (packages-build.ts)
       (dev && list.some((pkg) => pkg.dev?.panels?.length) ? '<script type="module" src="/__borgo/dev/panels.js" data-borgo-dev></script>' : ""),
     csp: packagesCsp(list),
+    declared: Object.fromEntries(list.map((pkg) => [pkg.name, pkg.csp])),
     envMetas: list.map((pkg) => settingsMeta(pkg)).filter((meta): meta is EnvMeta => meta !== null),
     sitemap(given) {
       if (!withSitemap.length) return given;

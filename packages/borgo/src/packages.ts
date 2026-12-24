@@ -397,6 +397,35 @@ export function checkPackageCsp(value: unknown, at: string): Csp {
   return csp;
 }
 
+// A page or a layout of a package may export `csp` as an app's page does, and
+// the router adds it to the policy of the package's addresses. What it may
+// add is what the record declares and the app accepted in packages.lock.json,
+// and nothing else: otherwise an update of the package widens the policy on
+// its own pages - an admin screen with the signed-in user's data in it - with
+// no line of the lock changing. Closing a directive ('none') widens nothing.
+// Returns the refusal, or null
+export function pageCspRefusal(pkg: Pick<PackageRecord, "name" | "csp">, file: string, value: unknown): string | null {
+  if (value === undefined || value === null) return null;
+  const at = `package ${pkg.name}: ${file} exports a csp`;
+  const how = `a page of a package adds to the policy only what the package's record declares, which is what the app accepts in packages.lock.json`;
+  if (!isPlain(value)) return `${at} that is not an object of directives: ${how} [BORGO_E9020]`;
+  const extra: Array<[string, string]> = [];
+  for (const [directive, sources] of Object.entries(value)) {
+    const list = Array.isArray(sources) ? sources.map(String) : [String(sources)];
+    if (list.length === 1 && list[0] === "'none'") continue;
+    const declared = (pkg.csp as Record<string, readonly string[]> | undefined)?.[directive] ?? [];
+    for (const source of list) if (!declared.includes(source)) extra.push([directive, source]);
+  }
+  if (!extra.length) return null;
+  const byDirective = new Map<string, string[]>();
+  for (const [directive, source] of extra) byDirective.set(directive, [...(byDirective.get(directive) ?? []), source]);
+  const literal = [...byDirective].map(([directive, sources]) => `${JSON.stringify(directive)}: [${sources.map((s) => JSON.stringify(s)).join(", ")}]`).join(", ");
+  return (
+    `${at} that adds ${extra.map(([directive, source]) => `${directive} ${source}`).join(", ")}, which the package's record does not declare: ${how}. ` +
+    `Declare it in the record - csp: { ${literal} } - where it is checked as a package's addition (origins only) and stops the build until the app runs \`borgo packages accept\` [BORGO_E9020]`
+  );
+}
+
 function checkSettings(name: string, value: unknown): void {
   const at = `package ${name}: settings`;
   if (!isPlain(value)) throw refused("BORGO_E9004", `${at} is an object of variables, { ${settingsPrefix(name)}SITE: { type: "string" } }`);

@@ -132,6 +132,7 @@ Chosen against: an `accept(pkg, { mount, layout, csp, ... })` call. It keeps the
 | middleware on the app's routes | `Mounter.Middleware` wraps handlers registered through the same Mounter |
 | widening anything silently - mount, layout, pages, policy, head, settings, commands, routes, tables, jobs | `packages.lock.json`, compared exactly at build (E9012) and, for the record, at boot (E9017) |
 | a wildcard, a scheme or a keyword in the policy | E9005 |
+| a page or a layout of a package widening the policy of its own addresses with a `csp` export | held to the record's `csp`, at build and at boot (E9020) |
 | a head tag pointing at an unaccepted origin, or a meta that speaks for the site | E9006 |
 | a bundler plugin reaching the builder, the app's own modules or the framework | a facade with two guarded functions (E9007) |
 | pages, or notes for `AGENTS.md`, that are not files of the package | real paths, E9013 and E9008 |
@@ -167,6 +168,8 @@ A second review, after the fixes of the first, found the checks sound and their 
 - **The migration reader is held to the database** (N-4). A package's file is cut into statements the way its database cuts it, and sent as those statements, one at a time, each prepared alone - so the statements checked are the statements that run, and on Postgres a text that is one statement to the reader and two to the server is an error. Sent whole, as the app's files still are, the server's own lexer decided what ran: `b$a$; drop table users; ... b$a$` (a `$` inside a name is no dollar quote) and a `--` comment ended by a bare carriage return each ran a statement nobody read. Function calls are an allowed list: the stricter of the two choices, taken because the example package and every form of the documentation still pass. An app's own migrations are read and sent exactly as before.
 
 - **One folder of pages, one package** (N-6). A route's chain of layouts is found from its file, by the mounted folder that holds it; two packages of one vendor with `pages/` and `pages/cms/` put the second behind the layouts above the first one's mount, while the lock recorded the guard that was left out. Equal and nested folders are refused.
+
+- **A package's page cannot widen the policy** (N-3). A mounted file is a page, pages export `csp`, and the lock pinned the record's `csp` alone. Chosen: refuse what the record does not declare, over a second `pagesCsp` key in the lock - one place to read. Enforced twice because the build reads a declaring file in a process of its own and some files do not load there: the server checks every loaded module before it binds.
 
 ## Stated limits
 
