@@ -6,8 +6,12 @@ import { Component, Suspense, createElement } from "react";
 import { renderToString } from "react-dom/server";
 import { generateManifest, planSlots } from "../src/build";
 import { interceptFor, interceptedRoute, loadRoute, makeRouteBoundary, slotProps, type Intercept, type LoaderContext, type Route } from "../src/router";
+import { goGuard } from "../src/export";
+import { leftOpen, next, resolvePageMiddleware, rewrite } from "../src/page-middleware";
 import { formatRoutes, routeTable } from "../src/routes";
 import { runPropsRequest } from "../src/util";
+
+const redirect = (to: string) => new Response(null, { status: 303, headers: { Location: to } });
 
 // 2.0: a file of a slot whose name starts with (.) or (..) is shown in the
 // slot, over the page one is on, when a client navigation from under the
@@ -74,38 +78,78 @@ describe("an intercepted request", () => {
     expect(interceptFor({ ...grid, fixed: { lang: "it" } }, { ...photo, fixed: { lang: "it" } })).toBe(hit);
   });
 
-  test("runs the target's guards, then one loader: the page's, and no layout's or slot's", async () => {
+  // docs/pages-and-routing.md, "A layout with data": a layout's loader that
+  // answers with a Response answers for every page under it. An intercepted
+  // request is a request for such a page
+  test("a layout's loader of the target is a gate: it runs after that layout's guard, answers when it answers, and its data goes nowhere", async () => {
     const ran: string[] = [];
     const photo: Route = {
       pattern: "/photos/:id",
       file: "photos/[id].tsx",
       module: { default: Page, guard: () => void ran.push("page guard"), loader: async (c) => (ran.push("page loader"), { title: `photo ${c.params.id} of ${c.guarded.user}` }) },
-      layouts: [{ default: Page, guard: () => (ran.push("layout guard"), { user: "ada" }), loader: async () => (ran.push("layout loader"), {}) }],
+      layouts: [{ default: Page, guard: () => (ran.push("layout guard"), { user: "ada" }), loader: async (c) => (ran.push(`layout loader for ${c.guarded.user}`), { frame: 1 }) }],
       slots: [{ modal: { default: Page, loader: async () => (ran.push("slot loader"), {}) } }],
     };
     expect(await loadRoute(interceptedRoute(photo, hit), ctx())).toEqual({ title: "photo 7 of ada" });
-    expect(ran).toEqual(["layout guard", "page guard", "page loader"]);
+    expect(ran).toEqual(["layout guard", "layout loader for ada", "page guard", "page loader"]);
   });
 
-  test("the guards of the layouts the interceptor is under run too, each once, outermost first", async () => {
+  test("a layout's loader that turns the visitor away turns the intercepted request away: no loader under it runs", async () => {
+    for (const where of ["target", "origin"] as const) {
+      const ran: string[] = [];
+      const gate = { default: Page, loader: async () => (ran.push("gate"), Response.redirect("http://app.test/login", 302)) };
+      const own: Intercept = { layout: 0, slot: "modal", target: "photos/[id].tsx", module: { ...Modal, loader: async () => (ran.push("interceptor loader"), { title: "secret" }) } };
+      const from: Route = { pattern: "/grid", file: "grid/index.tsx", module: { default: Page }, layouts: where === "origin" ? [gate] : [{ default: Page }], intercepts: [own] };
+      const photo: Route = {
+        pattern: "/photos/:id",
+        file: "photos/[id].tsx",
+        module: { default: Page, loader: async () => (ran.push("page loader"), { title: "secret" }) },
+        layouts: where === "target" ? [gate] : [],
+      };
+      for (const one of [hit, own]) {
+        ran.length = 0;
+        const answer = await loadRoute(interceptedRoute(photo, one, from), ctx());
+        expect(answer).toBeInstanceOf(Response);
+        expect((answer as Response).headers.get("Location")).toBe("http://app.test/login");
+        expect(ran).toEqual(["gate"]);
+      }
+    }
+  });
+
+  test("a layout's loader that throws fails the intercepted request", async () => {
+    const photo: Route = { pattern: "/photos/:id", file: "photos/[id].tsx", module: { default: Page, loader: async () => ({ title: "secret" }) }, layouts: [{ default: Page, loader: async () => { throw new Error("no session store"); } }] };
+    await expect(loadRoute(interceptedRoute(photo, hit), ctx())).rejects.toThrow("no session store");
+  });
+
+  test("the guards and the loaders of the layouts the interceptor is under run too, each once, outermost first, with the params of the address being left", async () => {
     const ran: string[] = [];
     const root = { default: Page, guard: () => void ran.push("root") };
-    const photos = { default: Page, guard: () => (ran.push("photos"), { member: true }), loader: async () => (ran.push("photos loader"), {}) };
+    const org = {
+      default: Page,
+      guard: (c: LoaderContext) => (ran.push(`org guard ${(c.params as { org?: string }).org} ${(c.params as { id?: string }).id}`), { member: true }),
+      loader: async (c: LoaderContext) => (ran.push(`org loader ${(c.params as { org?: string }).org} ${String((c.guarded as { member?: boolean }).member)}`), {}),
+    };
+    const plain = { default: Page, loader: async (c: LoaderContext) => (ran.push(`loader without a guard ${(c.params as { org?: string }).org}`), {}) };
     const inner = { default: Page, guard: () => void ran.push("deeper than the slot") };
-    const account = { default: Page, guard: () => void ran.push("account") };
-    const own: Intercept = { layout: 1, slot: "modal", target: "account/index.tsx", module: { ...Modal, loader: async (c) => ({ title: String((c.guarded as { member?: boolean }).member) }) } };
-    const from: Route = { pattern: "/photos/x", file: "photos/x/index.tsx", module: { default: Page, guard: () => void ran.push("the page being left") }, layouts: [root, photos, inner], intercepts: [own] };
-    const target: Route = { pattern: "/account", file: "account/index.tsx", module: { default: Page }, layouts: [root, account] };
-    expect(await loadRoute(interceptedRoute(target, own, from), ctx())).toEqual({ title: "true" });
-    expect(ran).toEqual(["root", "photos", "account"]);
+    const account = { default: Page, guard: (c: LoaderContext) => void ran.push(`account ${(c.params as { id?: string }).id} ${(c.params as { org?: string }).org}`) };
+    const own: Intercept = { layout: 2, slot: "modal", target: "account/[id].tsx", module: { ...Modal, loader: async (c) => ({ title: `${String((c.guarded as { member?: boolean }).member)} ${c.params.id} ${(c.params as { org?: string }).org}` }) } };
+    const from: Route = { pattern: "/orgs/:org", file: "orgs/[org]/index.tsx", module: { default: Page, guard: () => void ran.push("the page being left") }, layouts: [root, org, plain, inner], intercepts: [own] };
+    const target: Route = { pattern: "/account/:id", file: "account/[id].tsx", module: { default: Page }, layouts: [root, account] };
+    expect(await loadRoute(interceptedRoute(target, own, from, { org: "acme" }), ctx())).toEqual({ title: "true 7 undefined" });
+    expect(ran).toEqual(["root", "org guard acme undefined", "org loader acme true", "loader without a guard acme", "account 7 undefined"]);
   });
 
-  test("an interceptor with a loader of its own is asked in the page's place", async () => {
+  test("an interceptor with a loader of its own gives the props, and the page's loader is still a gate before it", async () => {
     const own: Intercept = { ...hit, module: { ...Modal, loader: async (c) => ({ title: `small ${c.params.id}` }) } };
     let asked = 0;
-    const photo: Route = { pattern: "/photos/:id", file: "photos/[id].tsx", module: { default: Page, loader: async () => (asked++, {}) }, layouts: [] };
+    const photo: Route = { pattern: "/photos/:id", file: "photos/[id].tsx", module: { default: Page, loader: async () => (asked++, { title: "the page's", more: 1 }) }, layouts: [] };
     expect(await loadRoute(interceptedRoute(photo, own), ctx())).toEqual({ title: "small 7" });
-    expect(asked).toBe(0);
+    expect(asked).toBe(1);
+    let reached = 0;
+    const closed: Route = { ...photo, module: { default: Page, loader: async () => Response.redirect("http://app.test/login", 302) } };
+    const answer = await loadRoute(interceptedRoute(closed, { ...hit, module: { ...Modal, loader: async () => (reached++, { title: "secret" }) } }), ctx());
+    expect(answer).toBeInstanceOf(Response);
+    expect(reached).toBe(0);
   });
 
   test("a guard of the target that answers leaves the loader unasked", async () => {
@@ -209,5 +253,48 @@ describe("borgo routes", () => {
     });
     expect(report.pages[0]!.intercepts).toEqual([{ layout: "pages/photos/_layout.tsx", slot: "modal", file: "pages/photos/@modal/(.)[id].tsx", target: "pages/photos/[id].tsx" }]);
     expect(formatRoutes(report, (s) => s).find((l) => l.includes("pages/photos/index.tsx"))).toContain("pages/photos/_layout.tsx (@modal: default.tsx, over it: [id].tsx)");
+  });
+});
+
+// The interceptor's loader is code of the folder of the page being left.
+// What middleware.ts and api/middleware.go put in front of that folder is in
+// front of it: a request that only names the folder in __borgo_from has not
+// been through either
+describe("the page being left is behind middleware.ts and api/middleware.go too", () => {
+  const facts = { session: null, locals: {}, country: "" };
+  const request = new Request("http://app.test/photos/1?__borgo=props&__borgo_from=%2Fdashboard");
+  const url = new URL(request.url);
+  const open = (left: string, module: unknown, go: string | null = null) =>
+    leftOpen(left, { mw: resolvePageMiddleware(module), goCovers: goGuard(go), request, url, facts });
+
+  test("a matcher that covers it and turns the visitor away: no interception", async () => {
+    let asked: string[] = [];
+    const mw = { matcher: ["/dashboard/:path*"], middleware: (_: Request, { url, session }: { url: URL; session: unknown }) => (asked.push(url.pathname), session ? next() : redirect("/login")) };
+    expect(await open("/dashboard", mw)).toBe(false);
+    expect(await open("/dashboard/reports", mw)).toBe(false);
+    expect(asked).toEqual(["/dashboard", "/dashboard/reports"]);
+    // an address it does not cover is not its business
+    asked = [];
+    expect(await open("/photos", mw)).toBe(true);
+    expect(asked).toEqual([]);
+  });
+
+  test("one that lets the request through leaves it open; a rewrite of the address being left does not", async () => {
+    expect(await open("/dashboard", { middleware: () => next() })).toBe(true);
+    expect(await open("/dashboard", { middleware: () => rewrite("/other") })).toBe(false);
+    expect(await open("/dashboard", { middleware: () => new Response("no", { status: 403 }) })).toBe(false);
+    expect(await open("/dashboard", null)).toBe(true);
+  });
+
+  test("an address api/middleware.go covers: no interception, whatever it would have said", async () => {
+    expect(await open("/dashboard", null, JSON.stringify({ covers: ["/dashboard/*"] }))).toBe(false);
+    expect(await open("/dashboard/x", null, JSON.stringify({ covers: ["/dashboard/*"] }))).toBe(false);
+    expect(await open("/photos", null, JSON.stringify({ covers: ["/dashboard/*"] }))).toBe(true);
+    // a middleware borgo cannot read the matcher of may cover every page
+    expect(await open("/photos", null, "{}")).toBe(false);
+  });
+
+  test("no address, no interception", async () => {
+    expect(await open("", null)).toBe(false);
   });
 });

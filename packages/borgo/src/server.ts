@@ -55,7 +55,7 @@ import { NOT_FOUND_SHARED_PATH, RENDER_ERRORED_HEADER, isrPolicyTable, notFoundP
 import { THEME_PATH, holdSettings, lookFromCookie, themeFromCookie, themeRules, themeScript, type ThemeSettings } from "./theme";
 import { answerThemePost } from "./theme-server";
 import { overlayHtml } from "./overlay";
-import { answerForDoor, decidePage, resolvePageMiddleware } from "./page-middleware";
+import { answerForDoor, decidePage, leftOpen, resolvePageMiddleware } from "./page-middleware";
 import { NOT_FOUND_HEADER, canonicalPath, compileRoutes, interceptFor, interceptedRoute, makeRouteBoundary, routeGuards, safeDecode, slotProps, trimTrailingSlashes, splitLayoutData, type Head, type Route, type RouteParamValues } from "./router";
 import {
   answerNotFound,
@@ -1014,9 +1014,27 @@ export async function serve({
       // (2.0) a navigation from a page that has an interceptor for this one:
       // asked of this table, from the address the browser says it is leaving
       const from = url.searchParams.get("__borgo_from");
-      const left = from ? matchPage(leftPath(from))?.route : undefined;
-      const hit = left ? interceptFor(left, matched.route) : null;
-      if (hit) return runPropsRequest(req, interceptedRoute(matched.route, hit, left), matched.params, propsOptions, { layout: hit.layout, slot: hit.slot });
+      const leftAt = from ? leftPath(from) : "";
+      const left = leftAt ? matchPage(leftAt) : null;
+      let hit = left ? interceptFor(left.route, matched.route) : null;
+      // the interceptor is code of the page being left: behind what
+      // middleware.ts and api/middleware.go put in front of that address, which
+      // this request - for another address - has not been through
+      if (
+        hit &&
+        !(await leftOpen(leftAt, {
+          mw: pageMw,
+          goCovers,
+          request: req,
+          url,
+          facts: { session: sessionFrom(req, render), locals: localsFrom(req, render), country: countryFrom(req, render), site: siteFor(req) },
+        }))
+      ) {
+        hit = null;
+      }
+      if (hit) {
+        return runPropsRequest(req, interceptedRoute(matched.route, hit, left!.route, left!.params), matched.params, propsOptions, { layout: hit.layout, slot: hit.slot });
+      }
       return runPropsRequest(req, matched.route, matched.params, propsOptions);
     }
 
