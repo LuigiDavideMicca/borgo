@@ -1234,10 +1234,16 @@ func CheckEnv() error {
 	secret := os.Getenv("SESSION_SECRET")
 	switch {
 	case secret == "":
-		// said at the first session USE instead (sessionSecret): an app
-		// with no sessions was warned at every boot about routes it does
-		// not have. the short-key case below stays a boot refusal - a weak
-		// key is a mistake, not an omission
+		// an app with no sessions is not told of routes it does not have.
+		// One that has them - borgogen saw the use in api/, or the app said
+		// so with UsesSessions - is refused here in production since 2.0,
+		// and warned under borgo dev. Anything neither saw still learns at
+		// the first session use (sessionSecret). the short-key case below
+		// is a boot refusal for everybody - a weak key is a mistake, not an
+		// omission
+		if err := sessionsWithoutSecret(); err != nil {
+			return err
+		}
 	case len(secret) < sessionSecretMinLen:
 		return fmt.Errorf(
 			"borgo: SESSION_SECRET is %d bytes; it must be at least %d (openssl rand -base64 48). "+

@@ -4,6 +4,7 @@ package api
 import "github.com/LuigiDavideMicca/borgo"
 
 func init() {
+	borgo.UsesSessions("api/widgets.go:112: borgo.Authed")
 	borgo.Handle("DELETE /api/widgets/{id}", DeleteWidget)
 	borgo.Handle("GET /api/categories", Categories)
 	borgo.Handle("GET /api/export", ExportWidgets)

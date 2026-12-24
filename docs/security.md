@@ -295,11 +295,11 @@ Set `SESSION_SECURE=1` in production. Unset, it follows the origin the app decla
 
 `SESSION_SECRET` is treated differently depending on how it is wrong, because the two cases fail in opposite directions.
 
-**Absent is reported, not enforced.** borgo boots, and logs `borgo: SESSION_SECRET not set (or under 32 bytes): sessions and auth refuse until it is` once, at the first request that carries a session cookie or tries to set one: an app with no sessions is a legitimate app, and nothing at boot can tell one from the other. The failure is per request and it is closed — `SetSession` returns `ErrNoSessionSecret`, and borgo refuses to *verify* a session too, so a deployment that loses the variable logs everyone out rather than letting anyone in.
+**Absent refuses the start of an app that uses sessions.** Since 2.0, where `api/` uses a session — `SetSession`, `GetSession`, `Authed`, `Auth`, `Signup`, `CheckSession`, or the `oidc`, `saml` and `ldap` modules — the generated mounting declares it (`borgo.UsesSessions`) and a production boot with no key is an error that names the variable and the place; `borgo dev` warns with the same words and runs. An app with no sessions is a legitimate app and boots without a key. Whatever the boot could not see fails per request and closed — `SetSession` returns `ErrNoSessionSecret`, and borgo refuses to *verify* a session too, so a deployment that loses the variable logs everyone out rather than letting anyone in.
 
 **Shorter than 32 bytes refuses to boot.** A short key is not a weaker secret, it is a searchable one: the security of the cookie rests on nobody being able to produce its HMAC, and a handful of bytes can be exhausted offline from a single captured cookie. Setting one is a deliberate act with a wrong value, so borgo treats it like any other malformed environment variable and stops, naming the length it got and the length it needs. Everywhere else in the framework a secret under the floor is indistinguishable from no secret at all.
 
-The *absent* case is the one whose failure mode is per request, and you should know its shape: `/healthz` stays green, every page that does not touch a session keeps working, and `SetSession` returns `ErrNoSessionSecret`, which `LoginHandler` and `RegisterHandler` answer as a `500` with `{"error":"session write failed"}`. **Nothing is logged at startup: sign in once after a deploy, or have your deploy script do it and assert on the answer** — the line at that first session request is the only warning you get. Making it fatal is on the table for a future major ([api stability](api-stability.md#what-counts-as-a-breaking-change) lists it as breaking), because tightening it would stop apps that boot fine today.
+What the boot cannot see is a session written outside `api/`, in another package of the app: borgogen reads `api/` only. There the *absent* case keeps the shape it had in 1.x, and you should know it: `/healthz` stays green, every page that does not touch a session keeps working, and `SetSession` returns `ErrNoSessionSecret`, which `LoginHandler` and `RegisterHandler` answer as a `500` with `{"error":"session write failed"}`, with one line logged at that first session request. One call before `Serve` closes it: `borgo.UsesSessions("auth/login.go: SetSession")`.
 
 Generate one properly:
 
@@ -521,7 +521,7 @@ Deliberate omissions. Each is a policy decision that belongs to your app or your
 
 ## Before you go live
 
-- `SESSION_SECRET` set, 32+ random bytes, out of version control — confirmed by a sign-in that works after the deploy, since nothing stops a secretless boot and nothing is logged until a request uses a session.
+- `SESSION_SECRET` set, 32+ random bytes, out of version control. An app whose `api/` uses sessions does not start without it; one that writes them elsewhere calls `borgo.UsesSessions` or confirms with a sign-in that works after the deploy.
 - `SESSION_SECURE=1`, and TLS terminating in front of the app.
 - `borgo.CanSubscribe` registered in `api/` if the app uses WebSocket topics — without one every subscription is refused — and deciding by the session, never by how hard a topic name is to guess.
 - CSRF left on (`BORGO_CSRF` unset in production), `<CsrfField />` in every `<form method="post">`, and `apiFetch` — not bare `fetch` — behind every browser `POST`/`PUT`/`PATCH`/`DELETE` to `/api/*`.
