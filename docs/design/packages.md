@@ -13,9 +13,11 @@ The line drawn: **a package adds, and never changes.** There are no hooks around
 TypeScript, `borgo-framework`:
 
 ```ts
-definePackage(record: PackageRecord): PackageRecord      // validates every field, freezes
-definePackages(list: PackageRecord[]): Packages          // the default export of packages.ts
-accept(pkg: PackageRecord, said: { csp: Csp }): PackageRecord
+definePackage(record: PackageRecord): PackageRecord      // a frozen copy, each field read once and checked
+definePackages(list: PackageRecord[], choices?: PackageChoices): Packages   // the default export of packages.ts
+
+// what the app says of a package, by name: never a field of the record
+type PackageChoices = Record<string, { under?: string; over?: string[] }>;
 
 type PackageRecord = {
   name: string;                       // lower case, digits, -
@@ -36,6 +38,8 @@ type PackageRecord = {
   agents?: string | URL;
 };
 ```
+
+and one file, `packages.lock.json`, written by `borgo packages accept` and compared by every build: per package `mount`, `layout`, `pages`, `behind`, `notBehind`, `over`, `csp`, `head`, `headDev`, `settings`, `commands`, `content`, `admin`, `panels`, `adds`, `go`.
 
 Go, package `borgo`:
 
@@ -75,15 +79,39 @@ Every collision is a refusal, never an override, in both directions:
 | a package's collection and one of `content.ts` | E8008 |
 | a setting outside the package's prefix | E8004 |
 | a table or index outside the package's prefix | `migrate`, E8050 |
-| a package named like a command of borgo's | E8002 |
+| a package's page and a dynamic page of the app (or of another package) that answers the same address | the build, E8019, unless the app lists its page in `over` |
+| two package names of which one starts the other | `definePackages`, E8001 |
+| a package named like a command of borgo's, or like a namespace borgo, the platform or most apps use | E8002 |
+| a setting of borgo's or of the platform's, under any package name | E8004 |
 
 Job kinds, cron names, exports and readiness checks cannot collide: the Mounter puts the package's name before each.
 
 ## Guards
 
-The rule that needed the most care: a package's page must run behind the app's guards, and the app must not have to trust the package for that to hold. A package's page is routed as if its files were in the app's `pages/` at the mount address, so the chain of app layouts above that address is computed by the same code that computes it for an app page; their guards and loaders run first. Under `layout: "own"` those layouts are replaced by gates that run the guard and the loader and render their children only. A package's layouts are added below, and apply to the package's files alone. A package has no way to name a layout chain, skip one or add a guard to an app page; where it is mounted is the app's line.
+The rule that needed the most care: a package's page must run behind the app's guards, and the app must not have to trust the package for that to hold.
 
-Refused rather than guessed: a mount with `layout: "app"` under an app layout that has slots (the slot would have no page for the package's addresses), and slots, interceptors and error pages inside a package.
+The first build of this computed the chain by folder name, as if the package's files were in `pages/<mount>/`, and a review showed what that misses: a layout in a route group (`pages/(private)/admin/_layout.tsx`) and one under `[lang]` are above the address and not above that folder. The chain is now computed **by address**: every layout of the app is turned into the prefix of addresses it frames (groups dropped, `[param]` as any segment, `[lang]` as each language's prefix in the app's `localePrefix` mode, plus the prefixes its pages have after a translation of pathnames), and each one whose prefix holds the mount is a candidate.
+
+- Candidates that are plain folders and groups, each inside the next: that is the chain.
+- Candidates not nested (two groups), or a candidate with a parameter or the language: **refused**, E8018. A guard is never left out by inference. The app pins a folder with `under`, the chain is the layouts from `pages/` to that folder, and every candidate left out is written to `packages.lock.json` (`notBehind`).
+
+Every layout counts, not only those that export `guard` or `loader`: reading exports would make the rule depend on a re-export the reader misses.
+
+Under `layout: "own"` those layouts are replaced by gates: the layout's `guard` as a guard and its loader as a loader that answers a `Response` or nothing, so the router runs them exactly where it runs an app page's - every guard of the chain, outermost first, before any loader. (The first build ran each gate's guard and loader together, which started an outer layout's loader before an inner guard.)
+
+`test/authz-doors*.test.ts` and `e2e/authz-doors.e2e.ts` mount a package under each way of closing a subtree, in both layouts, and ask every door.
+
+Refused rather than guessed: a mount with `layout: "app"` under an app layout that has slots, and slots, interceptors and error pages inside a package.
+
+## The record is data, and the acceptance is a file
+
+Three decisions, each from a finding of the review:
+
+1. **No marks.** The first build marked a checked record and an accepted one with `Symbol.for` properties, which any module can set. There is now no registry and no mark that stands for a check: `definePackage` returns a null-prototype, deep-frozen copy made by reading each own field once through its descriptor (a getter is refused); `definePackages`, `readPackages` (build) and `packagesRuntime` (boot) each copy and validate every entry again. Functions (`head`, `style`, commands...) are kept by reference - they are code, and code is not what this constrains.
+2. **The acceptance is `packages.lock.json`, generated, exact.** `accept(pkg, { csp })` in `packages.ts` was the app's hand on one thing; the review asked for all of what a visitor can reach, and a hand-written literal of all of it would be copied from the build's refusal without being read. A generated file moves the reading to where reading happens, the diff of a commit, and a package cannot write into it from a record. The comparison is exact in both directions.
+3. **The boot is held to the build.** The manifest carries the canonical text of what was checked of each record; the server recomputes it and refuses to start on a difference (E8017). `head()` returning one thing at build and another at boot is this case.
+
+Chosen against: an `accept(pkg, { mount, layout, csp, ... })` call. It keeps the acceptance in a file a package's function could be asked to help produce, grows with every field, and for the Go half has to be written twice.
 
 ## What is forbidden, and how it is enforced
 
@@ -94,29 +122,35 @@ Refused rather than guessed: a mount with `layout: "app"` under an app layout th
 | touching the app's pages, loaders, handlers, HTML | no field exists for it; unknown fields are refused, the tempting ones (`middleware`, `setup`, `hooks`, `transformHtml`, `routes`) with the reason (E8002) |
 | a fourth transform | the three are fields; head tags are data, validated and escaped by borgo |
 | middleware on the app's routes | `Mounter.Middleware` wraps handlers registered through the same Mounter |
-| widening the policy silently | `accept` in `packages.ts`, compared origin by origin at build (E8012); wildcards, schemes and keywords refused (E8005) |
-| a head tag loading an unaccepted origin | a tag's origin must be in the package's own `csp` (E8006), which must be accepted |
+| widening anything silently - mount, layout, pages, policy, head, settings, commands, routes, tables, jobs | `packages.lock.json`, compared exactly at build (E8012) and, for the record, at boot (E8017) |
+| a wildcard, a scheme or a keyword in the policy | E8005 |
+| a head tag pointing at an unaccepted origin, or a meta that speaks for the site | E8006 |
+| a bundler plugin reaching the builder, the app's own modules or the framework | a facade with two guarded functions (E8007) |
+| pages, or notes for `AGENTS.md`, that are not files of the package | real paths, E8013 and E8008 |
 
 ## Threat model
 
 A package is third-party code. What it can reach:
 
-- **At build**: everything the build can. `packages.ts` is imported in the build's process; `style`, `content`, `types`, `bundler` plugins and TypeScript commands are the package's functions, run there. No sandbox is claimed.
+- **At build**: everything the build can. `packages.ts` is imported in the build's process; the package's module body, `style`, `head`, `content`, `types`, `bundler` setups and TypeScript commands run there. No sandbox is claimed. Code that runs there can rewrite `packages.lock.json`, the app's files or the checker itself.
 - **At render**: everything the render service can - the environment, the app's API through the loader context, the file system.
-- **In Go**: everything the binary can, plus what `Options` hands it. The table-prefix check reads `.sql` files; Go code holding `*sql.DB` is not constrained by it.
+- **In Go**: everything the binary can, plus what `Options` hands it. The checks on `.sql` files are advisory; Go code holding `*sql.DB` is not constrained.
 - **In the browser**: the app's origin - its cookies that are not `HttpOnly`, its DOM, its `fetch` to the app's API with the user's session.
 
-So the contract does not make an untrusted package safe, and the documentation says so in those words. What it does:
+So the contract does not make an untrusted package safe, and the documentation says so in those words. The gate constrains **declarations**; it does not constrain **code**. What it does:
 
-1. **No ambient authority from installation.** A package in `node_modules` that the app does not list has no effect. A transitive dependency cannot become a package.
-2. **Framework-level effects are declared and printed.** Addresses, policy additions, head tags, tables, job kinds, cron entries and commands appear in the build's block and in two JSON files, so a review of an update is a diff.
-3. **The policy cannot widen without the app's hand.** An update that asks for a new origin stops the build. This is the one place where the browser enforces the contract for us: a package script that tries to send data to an origin nobody accepted is blocked by the policy the app already had.
-4. **The guard chain is not the package's to arrange.**
-5. **Blast radius of mistakes** (as opposed to malice) is bounded by names: a package's migration cannot drop the app's table by accident, its job kinds cannot shadow the app's.
+1. **No ambient authority from installation.** A package in `node_modules` that the app does not list has no effect on the TypeScript half.
+2. **Framework-level effects are declared, accepted and diffable.** An honest package that changes its mount, asks for an origin, adds a page, a tag, a route or a table in an update cannot do so without a line of `packages.lock.json` changing. This is the main value: most supply-chain harm through a framework's extension point is an update that widens quietly.
+3. **The policy cannot widen without the app's hand**, and no head tag can point a browser at an origin outside it. This is the one place where the browser enforces the contract: a package script that sends data to an origin nobody accepted is blocked by the policy.
+4. **The guard chain is not the package's to arrange**, and is never shortened by inference.
+5. **A package's declaration cannot be two things** - one to the check, another to the build or the boot.
+6. **Blast radius of mistakes** (as opposed to malice) is bounded by names.
 
-Supply-chain statements: borgo adds no registry, no install step and no postinstall of its own; packages arrive through npm and Go modules, pinned by `bun.lock` and `go.sum`, with those ecosystems' guarantees and no more. `borgo doctor` fails on a version range the running borgo is outside of. A package's `agents` file is written into `AGENTS.md` inside a marked block that says who wrote it, since that text is read by tools that act on it.
+Which commands execute package code is listed in the guide, because "I only ran `borgo routes`" is a reasonable thing to believe is safe and is not. The CLI imports `packages.ts` for an unknown word only when `.borgo/packages.json` - data - lists a package of that name.
 
-Residual risks, stated: a malicious package can exfiltrate through the app's own origin (a loader that posts to the app's API, a Go handler that writes anywhere); a build-time function can read the build machine's secrets; `commands` run with the developer's shell privileges. None of these is new with this surface - any dependency has them - and none is mitigated by it.
+Supply-chain statements: borgo adds no registry, no install step and no postinstall of its own; packages arrive through npm and Go modules, pinned by `bun.lock` and `go.sum`, with those ecosystems' guarantees and no more. A package's `agents` file is copied into `AGENTS.md` inside a marked block that says who wrote it, read from inside the package only, with invisible and bidirectional characters removed; it remains third-party text that tools may act on.
+
+Residual risks, stated: a malicious package can exfiltrate through the app's own origin (a loader that posts to the app's API, a Go handler that writes anywhere); a build-time function can read the build machine's secrets and rewrite any file, the lock included; `commands` run with the developer's shell privileges; a bundler plugin's `setup` is arbitrary code even though the object it is handed is narrow. None of these is new with this surface - any dependency has them - and none is mitigated by it.
 
 ## What is left to other blocks
 
@@ -128,5 +162,8 @@ Residual risks, stated: a malicious package can exfiltrate through the app's own
 - Go mounts are under `/api` only; pages are mounted in TypeScript. One package name spans both halves, but the two mounts are separate lines in two files.
 - `layout: "app"` is the default.
 - Head tags are static per boot: no per-request head from a package.
-- Panels are a corner of the page of their own under `borgo dev`, not tabs inside the error overlay.
-- Package collections are data collections (no Markdown rendering from a package).
+- The acceptance is a generated lock rather than a call in `packages.ts`; an app in CI must commit `packages.lock.json`.
+- Every app layout above a mount counts, whether or not it exports a guard; an app with all its pages under `pages/[lang]/` mounts packages with `under: ""`.
+- A package's metas must carry its name; a package cannot write `og:` or verification metas at all.
+- A bundler plugin of a package is never shown the app's own `.ts`/`.tsx`/`.css` modules.
+- In the repository before the 2.0 release commit, the tree counts as `2.0.0` for package ranges.

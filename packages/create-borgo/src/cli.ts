@@ -452,6 +452,19 @@ import tailwind from "borgo-framework/tailwind";
 export default definePackages([tailwind()]);
 `,
   );
+  // what the app accepts of its packages, as `borgo packages accept` writes it:
+  // the build compares this file with what the packages add
+  writeFileSync(join(target, "packages.lock.json"), `{
+  "version": 1,
+  "packages": {
+    "tailwind": {
+      "adds": [
+        "style"
+      ]
+    }
+  }
+}
+`);
   addDevDeps({
     tailwindcss: "^4.3.0",
     "@tailwindcss/postcss": "^4.3.0",

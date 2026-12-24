@@ -387,4 +387,11 @@ describe("the other refusals of the review", () => {
     expect(plain).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f]/);
     expect(plain).toContain("advisory, not a sandbox");
   });
+
+  test("the lock the Tailwind upgrade step and create-borgo write is the one `borgo packages accept` writes", async () => {
+    const { default: tailwind } = await import("../src/tailwind");
+    const { lockText, packageSurface } = await import("../src/packages-lock");
+    const { PACKAGES_LOCK_JSON } = await import("../src/upgrade/steps/2.0-35-tailwind-package");
+    expect(lockText({ tailwind: packageSurface(tailwind()) })).toBe(PACKAGES_LOCK_JSON);
+  });
 });
