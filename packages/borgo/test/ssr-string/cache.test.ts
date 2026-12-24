@@ -14,9 +14,9 @@ afterEach(() => {
 
 test("without the renderer a cached function calls through, each time, with its arguments and its this", () => {
   let calls = 0;
-  const twice = cache(function (this: { k: number } | undefined, n: number) {
+  const twice = cache(function (this: { k: number } | void, n: number) {
     calls++;
-    return { n: n * 2, k: this?.k };
+    return { n: n * 2, k: this ? this.k : undefined };
   });
   expect(twice(2)).toEqual({ n: 4, k: undefined });
   expect(twice(2)).not.toBe(twice(2));
