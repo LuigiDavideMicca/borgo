@@ -310,8 +310,10 @@ func ForgetFor[T any](match func(session T) bool) int {
 	forgetFors.mu.Lock()
 	// a new list each time: a handshake reads the one it took without the lock
 	calls := make([]forgetFor, 0, len(forgetFors.calls)+1)
+	// by the wall clock, which is the one a token ends by: mark may be ahead
+	spent := min(mark, time.Now().UnixMilli()) - resumeTokenLife.Milliseconds()
 	for _, call := range forgetFors.calls {
-		if call.at > mark-resumeTokenLife.Milliseconds() {
+		if call.at > spent {
 			calls = append(calls, call)
 		}
 	}

@@ -647,8 +647,12 @@ func (h *wsRelay) revoke(who string, topics []string) (cut bool) {
 		return false
 	}
 	now := h.markNow()
-	// a reader whose last token has ended needs no mark
-	spent := now - resumeTokenLife.Milliseconds()
+	// a reader whose last token has ended needs no mark. A token ends by the
+	// wall clock, and now is the relay's own, which a wall clock that ran
+	// ahead once leaves ahead: by it alone a mark of an hour ago was let go
+	// of as a day old, with the tokens it ended still alive (N9 of the
+	// second security review)
+	spent := min(now, time.Now().UnixMilli()) - resumeTokenLife.Milliseconds()
 	for len(k.revocations) > 0 && k.revocations[0].at <= spent {
 		old := k.revocations[0]
 		k.revocations = k.revocations[1:]
@@ -1190,10 +1194,10 @@ func countResume(result string) {
 // Called with mu held, after the socket joined and before it is served, so
 // nothing live is queued before these and nothing is queued twice
 func (h *wsRelay) joinKept(c *wsConn, topics []string, claims []resumeClaim, who, payer string) (owed []tokenOwed) {
-	now := h.issueNow()
+	now, wall := h.issueNow(), time.Now().UnixNano()
 	k := &h.keeper
 	// what the reader has left of the minute bounds the handshake too
-	if minute := now.Unix() / 60; minute != k.replayMinute {
+	if minute := wall / int64(time.Minute); minute != k.replayMinute {
 		k.replayMinute = minute
 		clear(k.replays)
 	}
@@ -1224,7 +1228,9 @@ func (h *wsRelay) joinKept(c *wsConn, topics []string, claims []resumeClaim, who
 			c.send(wsFrame(wsOpText, []byte(`{"topic":`+jsQuote(topic)+`,"event":"`+wsJoinedEvent+`","relay":1,"data":{"recovered":false}}`)))
 			continue
 		}
-		h.expire(t, now.UnixNano())
+		// by the wall clock: the moment of a token is the relay's own, which
+		// a clock that ran ahead once leaves ahead
+		h.expire(t, wall)
 		from, missed, recovered := t.seq, 0, false
 		if claim.claimed {
 			claim.revoked = claim.revoked || (revoked && claim.issued <= revokedAt)

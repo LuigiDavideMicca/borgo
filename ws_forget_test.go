@@ -297,3 +297,52 @@ func resetForgetFors(t *testing.T) {
 	clearForgetFors()
 	t.Cleanup(clearForgetFors)
 }
+
+// N9 of the second security review: the relay's clock for tokens and marks
+// only goes forward, and a wall clock that jumped ahead for a moment - a VM
+// resumed with a wrong time - leaves it ahead. Marks were let go of by that
+// clock while tokens end by the wall's: a mark of an hour ago was dropped as
+// a day old, and the tokens it ended were honoured again
+func TestAMarkIsNotLetGoOfByAClockThatRanAhead(t *testing.T) {
+	resetTopicChecks(t)
+	resetForgetFors(t)
+	t.Setenv("SESSION_SECRET", checkSecret)
+	keepOnly(t, "feed")
+	CanSubscribe(admitAll)
+	relay, base := startRelay(t, func(r *wsRelay) { r.opts.dev = false })
+	withProcessRelay(t, relay)
+	as := func(cookie *http.Cookie, query string) *wsPeer {
+		return dialWSRaw(t, base, relayRequest(query, "http://app.test", "Sec-WebSocket-Version: 13\r\nCookie: "+cookie.Name+"="+cookie.Value+"\r\n"))
+	}
+	pushN(t, relay, "feed", 1)
+	word := map[string]joinedWord{}
+	cookie := map[string]*http.Cookie{}
+	for _, name := range []string{"ada", "eve", "bob", "cy"} {
+		cookie[name] = setAndExtract(t, testSession{User: name}, time.Hour)
+		p := as(cookie[name], "topics=feed&resume=0")
+		word[name] = p.joined("feed")
+		if name == "eve" {
+			p.conn.Close()
+		}
+	}
+	waitFor(t, func() bool { relay.mu.Lock(); defer relay.mu.Unlock(); return len(relay.members) == 3 }, "eve's socket to leave")
+	is := func(name string) func(testSession, []string) bool {
+		return func(s testSession, _ []string) bool { return s.User == name }
+	}
+	Disconnect(is("ada"))
+	ForgetFor(func(s testSession) bool { return s.User == "eve" })
+	// the wall clock jumps two days ahead, one mark is taken, and it is set right
+	relay.mu.Lock()
+	relay.keeper.marked = time.Now().Add(48 * time.Hour).UnixMilli()
+	relay.mu.Unlock()
+	Disconnect(is("bob"))
+	ForgetFor(func(s testSession) bool { return s.User == "cy" })
+	pushN(t, relay, "feed", 1)
+	for _, name := range []string{"ada", "eve"} {
+		back := as(cookie[name], "topics=feed&resume="+at(1, word[name]))
+		if got := back.joined("feed"); got.Recovered {
+			t.Fatalf("%s's mark was let go of while the token it ended lives: %+v", name, got)
+		}
+		back.conn.Close()
+	}
+}
