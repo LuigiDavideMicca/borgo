@@ -37,6 +37,7 @@ func TestTheExamplePackageMountedInAnApp(t *testing.T) {
 	want := []borgo.MountedPackage{{
 		Name: "analytics", Prefix: "/api/analytics",
 		Routes:     []string{"GET /api/analytics/stats", "POST /api/analytics/collect"},
+		Exports:    []string{"analytics.Total"},
 		Jobs:       []string{"analytics.rollup"},
 		Crons:      []string{"analytics.nightly"},
 		Commands:   []string{"prune"},
