@@ -107,6 +107,8 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E8047: { where: "cli", meaning: "`./app package <name> <command>` names a package that is not mounted, or a command it does not have." },
   BORGO_E8050: { where: "boot", meaning: "A migration of a package touches a table or an index that is not the package's." },
   BORGO_E8051: { where: "boot", meaning: "The migration sources of a package are not named, or are handed over twice." },
+  BORGO_E8052: { where: "cli", meaning: "Two sources of migrations have table prefixes one inside the other." },
+  BORGO_E8053: { where: "cli", meaning: "A source of migrations has a name that is not a package's to take." },
   BORGO_E8060: { where: "codegen", meaning: "borgo.Under is given a prefix borgogen cannot read." },
   BORGO_E8061: { where: "codegen", meaning: "borgo.Under is not handed straight to a package's Mount function." },
   BORGO_E8062: { where: "codegen", meaning: "The function a package is mounted by has no //borgo:package directive, or one with a bad name." },
@@ -114,6 +116,14 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E8064: { where: "codegen", meaning: "A pattern a package gives m.Handle cannot be read." },
   BORGO_E8065: { where: "codegen", meaning: "A package is mounted twice in main.go." },
   BORGO_E8066: { where: "codegen", meaning: "An exported function of the app and a mounted package would both be go.<name>." },
+  BORGO_E8067: { where: "boot", meaning: "A route, a middleware, an export, a schedule or a readiness check was registered by a Go package that is not the app's and is not a mounted package." },
+  BORGO_E8068: { where: "boot", meaning: "What a mounted package registered is not what the build read of it." },
+  BORGO_E8069: { where: "boot", meaning: "`borgo.Under`, `borgo.AllowRegistrations` or `borgo.ExpectMounted` was called by code that is not the app's." },
+  BORGO_E8070: { where: "boot", meaning: "A route of a package and a route of the app, or of another package, answer the same requests." },
+  BORGO_E8071: { where: "boot", meaning: "A mounted package has a name that is not a package's to take." },
+  BORGO_E8072: { where: "boot", meaning: "Two mounted packages have table prefixes one inside the other." },
+  BORGO_E8073: { where: "codegen", meaning: "A name a package registers is computed, or is not in its shape." },
+  BORGO_E8074: { where: "codegen", meaning: "Two packages mounted in main.go have table prefixes one inside the other." },
 };
 
 export const ERROR_DOCS = "errors.md";

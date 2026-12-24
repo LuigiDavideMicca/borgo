@@ -229,29 +229,48 @@ if code, ran := borgo.PackageCommand(ctx, os.Args[1:], os.Stdout); ran {
 borgo.Serve()
 ```
 
-`borgo.Under(prefix)` is the place the app gives the package: a plain path under `/api`. Through the `*borgo.Mounter` it returns, the package registers:
+`borgo.Under(prefix, options...)` is the place the app gives the package: a plain path under `/api`. The options are the app's word on two things: `borgo.Over("GET /api/{section}/stats")` lets a route of the package answer requests a pattern of the app's also matches (without it the boot refuses, [BORGO_E8070](errors.md#borgo_e8070)), and `borgo.ReadyAdvisory()` keeps the package's readiness check from deciding the app's. Through the `*borgo.Mounter` it returns, the package registers:
 
 | Method | What |
 |---|---|
 | `Package(name)` | its name, said first |
-| `Handle("GET /stats", h)` | a route under the prefix, typed through [the bridge](typed-bridge.md) and listed by `borgo routes` under the full pattern, with the package's name |
+| `Handle("GET /stats", h)` | a route under the prefix - plain segments, `{name}`, `{name...}`, `{$}` -, typed through [the bridge](typed-bridge.md) and listed by `borgo routes` under the full pattern, with the package's name |
 | `HandleExport(name, borgo.Export1(fn))` | a Go function its own pages call, typed in `.borgo/go.ts` as `go.<package>.<name>(...)` when written with `borgo.Export0` to `Export3`; a handler written by hand is listed, untyped |
 | `Middleware(mw)` | middleware in front of **its own routes and nothing else** |
 | `Migrations(fsys)` | `.sql` files, handed to the app through `borgo.PackageMigrations()` |
 | `Jobs(queue, kinds...)`, `Kind(name)` | job kinds, registered as `<package>.<kind>` on the queue the app gave it |
 | `Cron(spec, name, run)` | a scheduled job named `<package>.<name>` |
 | `Command(name, run)` | a command: [`borgo <package> <name>`](#commands) |
-| `Ready(check)` | a readiness check, under the package's name in `/readyz` |
+| `Ready(check)` | a readiness check. A failing one takes the app out of rotation and is named: `/readyz` answers with `"packages": ["analytics"]`, the log says which, and `/metrics` has `borgo_package_ready{package="analytics",advisory="false"} 0`. Under `borgo.ReadyAdvisory()` the failure is reported the same way (`"advisory": [...]`) and the answer stays 200 |
 
-Importing a package mounts nothing; a `Mount` after `borgo.Serve` panics ([BORGO_E8045](errors.md#borgo_e8045)); two packages at prefixes one inside the other, or one package mounted twice, panic at boot. The app's own routes are never behind a package's middleware, and the app's `api/middleware.go` stands in front of a package's routes as in front of its own.
+A `Mount` after `borgo.Serve` panics ([BORGO_E8045](errors.md#borgo_e8045)); two packages at prefixes one inside the other, one package mounted twice, a reserved name ([BORGO_E8071](errors.md#borgo_e8071)) or two names whose table prefixes overlap ([BORGO_E8072](errors.md#borgo_e8072)) panic at boot. The app's own routes are never behind a package's middleware, and the app's `api/middleware.go` stands in front of a package's routes as in front of its own.
 
-borgogen reads the mounting from `main.go`: the call must be written as `pkg.Mount(borgo.Under("/api/name"), options)`, with a constant prefix ([BORGO_E8060](errors.md#borgo_e8060) to [BORGO_E8066](errors.md#borgo_e8066) say what cannot be read).
+borgogen reads the mounting from `main.go`: the call must be written as `pkg.Mount(borgo.Under("/api/name"), options)`, with a constant prefix and options written in place ([BORGO_E8060](errors.md#borgo_e8060) to [BORGO_E8066](errors.md#borgo_e8066) say what cannot be read). Every name a package registers - an export, a schedule, a command, a job kind - is a constant of a plain shape: borgogen writes those names into generated TypeScript, Go, JSON and Markdown, and one that is computed or malformed stops the build ([BORGO_E8073](errors.md#borgo_e8073)).
+
+### Who registered what
+
+Importing a Go package runs its `init()`, and an `init()` can call `borgo.Handle`. So "importing mounts nothing" is not something the language gives; borgo checks it at boot:
+
+- **Every registration has an owner.** `Handle`, `HandleCrossSite`, `UseMiddleware`, `Export`, `Cron` and `Ready` record the Go package of their caller, from the call stack.
+- **Three owners are allowed:** the app's own module; a mounted package, registering through the `Mounter` the app handed it; and a dependency the app names in `main`: `borgo.AllowRegistrations("example.com/dep")`. Anything else stops `Serve` before it listens, naming the package and the file and line ([BORGO_E8067](errors.md#borgo_e8067)).
+- **A mounted package registers what the build read, no more and no less.** borgogen writes what it read of each `Mount` into `api/borgo.gen.go` as a `borgo.ExpectMounted(...)` call; at `Serve` the routes, exports, job kinds, schedules and commands a package did register are compared with it ([BORGO_E8068](errors.md#borgo_e8068)). This is what makes the `go` block of `packages.lock.json` true of the binary, not only of the source borgogen could follow: a registration through a method value, a local interface or a helper is caught at boot when the build missed it. It also means a package registers the same things whatever its options are.
+- **Only the app mounts and allows.** `Under`, `AllowRegistrations` and `ExpectMounted` called from outside the app's module are refused ([BORGO_E8069](errors.md#borgo_e8069)).
+- `borgo routes` shows the owner of every Go route: `app`, or the import path of the package.
+
+What this does not cover: a package that registers job kinds straight on the queue it was handed instead of through `m.Jobs`; a registration made through a helper inside borgo's own module (it counts as borgo's); and a test binary with neither the generated file nor build information, where the owner check is skipped. And it is a check on *registrations*: Go code of a dependency can still do anything a Go program can.
 
 ### Migrations
 
-The app runs a package's migrations, in its own `migrate` call, after its own files: `migrations.Sources = borgo.PackageMigrations()`. They are recorded in the app's table as `<package>/<file>`, and `borgo migrate status` shows them so. A package's file may create, alter and drop only tables and indexes whose names start with the package's prefix (`analytics_`); one that names anything else is refused before any of it runs ([BORGO_E8050](errors.md#borgo_e8050)). Postgres and SQLite files are told apart as the app's are.
+The app runs a package's migrations, in its own `migrate` call, after its own files: `migrations.Sources = borgo.PackageMigrations()`. They are recorded in the app's table as `<package>/<file>`, and `borgo migrate status` shows them so. Postgres and SQLite files are told apart as the app's are.
 
-What the check reads is `CREATE`, `ALTER` and `DROP` of tables and indexes, with bare names; a quoted name is refused because it cannot be checked. It does not read the targets of `INSERT`, `UPDATE` or `DELETE`, views, triggers, function bodies or dynamic SQL: it catches a mistake, and is no barrier against a package that means harm. The records of a package the app no longer mounts are shown as `removed` by `borgo migrate status` and do not stop `Up`; its tables stay until the app drops them.
+A package's file is read statement by statement against a list of allowed forms, and refused before any of it runs when one statement is not on the list ([BORGO_E8050](errors.md#borgo_e8050)):
+
+- **Allowed**, on tables and indexes whose bare names start with the package's prefix (`analytics_`): `CREATE TABLE`, `CREATE INDEX`, `ALTER TABLE` (a rename stays inside the prefix), `ALTER INDEX ... RENAME`, `DROP TABLE` and `DROP INDEX` without `CASCADE` and with every target in the prefix, and `INSERT`, `UPDATE`, `DELETE` on its own tables without subqueries.
+- **Refused**: everything else - views, triggers, functions, `TRUNCATE`, `DROP SCHEMA`, `GRANT`, quoted or schema-qualified names, anything the reader does not recognise.
+
+Two package names whose prefixes overlap (`my_` and `my_cms_`) are refused ([BORGO_E8052](errors.md#borgo_e8052)), and so are reserved names ([BORGO_E8053](errors.md#borgo_e8053)).
+
+**This check is advisory, not a sandbox**, and `borgo migrate status` and the build's block say so. It reads `.sql` files. It makes a mistake - and a lazy attack - fail before it runs; it is no barrier against a package that means harm, whose Go code holds the database handle the app gave it and can run any statement. The records of a package the app no longer mounts are shown as `removed` by `borgo migrate status` and do not stop `Up`; its tables stay until the app drops them.
 
 ## What a package cannot do
 

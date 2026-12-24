@@ -16,6 +16,7 @@
 // --json prints the report below and nothing else on stdout. Its shape is
 // documented in docs/dev-experience.md and carries a version: keys are added
 // without moving it, and a key that changes meaning or goes moves it.
+import { terminalSafe } from "./packages-conventions";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -93,6 +94,10 @@ export type ApiRow = {
   handler: string;
   // (packages) the package whose Mount registered the route, for one that is not the app's own
   package?: string;
+  // the import path of the Go package whose code registers the route, as
+  // borgogen read it: the app's own api package, or a mounted package. The
+  // boot refuses a registration by anything else (BORGO_E8067)
+  owner?: string;
   // where the handler is written, from the app root: what an editor opens
   source?: { file: string; line: number };
   doc?: string;
@@ -315,6 +320,7 @@ export function routeTable(input: RoutesInput): RoutesReport {
         path,
         handler: String(r.handler ?? ""),
         ...(typeof r.package === "string" && r.package ? { package: r.package } : {}),
+        ...(typeof r.owner === "string" && r.owner ? { owner: r.owner } : {}),
         ...(typeof r.file === "string" && r.file && typeof r.line === "number" ? { source: { file: r.file, line: r.line } } : {}),
         ...limitOf(r.limit),
         ...(typeof r.doc === "string" && r.doc ? { doc: r.doc } : {}),
@@ -415,11 +421,13 @@ export function formatRoutes(report: RoutesReport, dim: (s: string) => string = 
     if (report.api.length) {
       lines.push(
         ...table([
-          ["METHOD", "ADDRESS", "HANDLER", "SOURCE", "SESSION", "LIMIT", "GUARDS"].map(dim),
+          ["METHOD", "ADDRESS", "HANDLER", "OWNER", "SOURCE", "SESSION", "LIMIT", "GUARDS"].map(dim),
           ...report.api.map((r) => [
             r.method,
             r.path,
             (r.package ? `${r.package}: ` : "") + (r.handler || "(closure)"),
+            // who registers it: the app, or the Go package of a mounted package by its import path
+            r.package ? terminalSafe(r.owner ?? `package ${r.package}`, 120) : "app",
             r.source ? `${r.source.file}:${r.source.line}` : "-",
             `session ${r.session}`,
             limitText(r.limit),

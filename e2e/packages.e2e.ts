@@ -140,13 +140,15 @@ test("llms.txt has the package's section after the app's", async ({ request }) =
 test("borgo routes names the package of a mounted page and of a mounted route", () => {
   const report = JSON.parse(run(["bun", cli, "routes", "--json"], dir).out) as {
     pages: Array<{ path: string; file: string; package?: string; guards: Array<{ file: string }> }>;
-    api: Array<{ method: string; path: string; package?: string }>;
+    api: Array<{ method: string; path: string; package?: string; owner?: string }>;
   };
   const views = report.pages.find((p) => p.path === "/analytics")!;
   expect(views).toMatchObject({ file: "index.tsx", package: "analytics" });
   expect(views.guards.map((g) => g.file)).toEqual(["pages/_layout.tsx"]);
   expect(report.pages.find((p) => p.path === "/")!.package).toBeUndefined();
   expect(report.api.find((r) => r.path === "/api/analytics/stats")).toMatchObject({ method: "GET", package: "analytics" });
+  // and who registers each: the Go package of the mounted package, by its import path
+  expect(report.api.find((r) => r.path === "/api/analytics/stats")!.owner).toMatch(/examples\/analytics$/);
   expect(report.api.find((r) => r.path === "/api/hello")!.package).toBeUndefined();
 });
 

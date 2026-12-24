@@ -44,7 +44,12 @@ and one file, `packages.lock.json`, written by `borgo packages accept` and compa
 Go, package `borgo`:
 
 ```go
-func Under(prefix string) *Mounter
+func Under(prefix string, options ...MountOption) *Mounter
+func Over(patterns ...string) MountOption   // the app's routes a package's may answer in place of
+func ReadyAdvisory() MountOption             // a failing check is reported, and does not decide /readyz
+func AllowRegistrations(importPaths ...string) // dependencies that may register with borgo by themselves
+func ExpectMounted(appModule string, packages ...MountedPackage) // written by borgogen into api/borgo.gen.go
+func RouteOwner(pattern string) string
 func (m *Mounter) Package(name string) *Mounter
 func (m *Mounter) Handle(pattern string, h http.HandlerFunc)
 func (m *Mounter) HandleExport(name string, h ExportHandler)
@@ -78,7 +83,8 @@ Every collision is a refusal, never an override, in both directions:
 | two mounts, one inside the other | E8003; in Go, E8041 |
 | a package's collection and one of `content.ts` | E8008 |
 | a setting outside the package's prefix | E8004 |
-| a table or index outside the package's prefix | `migrate`, E8050 |
+| a table or index outside the package's prefix, or a statement outside the allowed forms | `migrate`, E8050 (advisory) |
+| a package's route and an app route that match one request | the boot, E8070, unless `borgo.Over(pattern)` |
 | a package's page and a dynamic page of the app (or of another package) that answers the same address | the build, E8019, unless the app lists its page in `over` |
 | two package names of which one starts the other | `definePackages`, E8001 |
 | a package named like a command of borgo's, or like a namespace borgo, the platform or most apps use | E8002 |
@@ -118,6 +124,7 @@ Chosen against: an `accept(pkg, { mount, layout, csp, ... })` call. It keeps the
 | Forbidden | Enforced by |
 |---|---|
 | auto-discovery | nothing reads `node_modules` or `package.json` for packages; the only inputs are `packages.ts` and the `Under` calls of `main.go` |
+| auto-discovery in Go, where importing runs `init()` | every registration records its caller's package from the stack; at `Serve` one that is not the app's module, a mounted package or an allowed import path is refused (E8067), and a mounted package's registrations must equal what borgogen read (E8068) |
 | runtime loading | the list is frozen at build; `Under` and every Mounter method panic after `Serve` (E8045) |
 | touching the app's pages, loaders, handlers, HTML | no field exists for it; unknown fields are refused, the tempting ones (`middleware`, `setup`, `hooks`, `transformHtml`, `routes`) with the reason (E8002) |
 | a fourth transform | the three are fields; head tags are data, validated and escaped by borgo |

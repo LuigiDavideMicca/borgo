@@ -362,6 +362,14 @@ A migration of a package touches a table or an index that is not the package's. 
 
 The migration sources of a package are not named, or are handed over twice. `migrate.Source{Name, FS}`: the package's name, once. [Packages](packages.md#migrations).
 
+## BORGO_E8052
+
+Two sources of migrations have table prefixes one inside the other. A package's migrations own the tables that start with its name (`my_`); `my` and `my-cms` would both own `my_cms_*`. One of the two takes another name. Raised by `migrate status` and before `Up` runs anything. [Packages](packages.md#migrations).
+
+## BORGO_E8053
+
+A source of migrations has a name that is not a package's to take. Names borgo, the database or nearly every app already uses - `borgo`, `schema`, `public`, `pg`, `sqlite`, `user`, `session`... - are reserved: a package under one would own tables that are not its own. [Packages](packages.md#migrations).
+
 ## BORGO_E8060
 
 borgo.Under is given a prefix borgogen cannot read. The prefix is one constant string, so that the package's routes are typed and listed: `borgo.Under("/api/name")`. [Packages](packages.md#the-go-half).
@@ -389,3 +397,35 @@ A package is mounted twice in main.go. Call its `Mount` once. The same mistake a
 ## BORGO_E8066
 
 An exported function of the app and a mounted package would both be `go.<name>` in `.borgo/go.ts`: the functions a package exports are called as `go.<package>.<name>`, and the app has an export of the package's name. Rename the app's export. [Packages](packages.md#the-go-half).
+
+## BORGO_E8067
+
+A route, a middleware, an export, a schedule or a readiness check was registered by a Go package that is not the app's and is not a mounted package. At `Serve`, borgo reads who registered each thing from the call stack. Code of the app's own module may register anything; a mounted package registers through its `Mounter`; anything else - a dependency whose `init()` calls `borgo.Handle` - stops the boot, naming the package and the file and line. Mount it with `pkg.Mount(borgo.Under(...))`, or, for a dependency the app trusts to register by itself, say so in `main`: `borgo.AllowRegistrations("example.com/dep")`. [Packages](packages.md#who-registered-what).
+
+## BORGO_E8068
+
+What a mounted package registered is not what the build read of it. borgogen reads a package's `Mount` and writes what it registers into `api/borgo.gen.go` (`borgo.ExpectMounted`); at `Serve` the same is compared with what the package did register - routes, exports, job kinds, schedules, commands. A package that registers through a helper the build cannot read, or only when an option is set, differs. Register in `Mount` itself, under constant names; then build again. [Packages](packages.md#who-registered-what).
+
+## BORGO_E8069
+
+`borgo.Under`, `borgo.AllowRegistrations` or `borgo.ExpectMounted` was called by code that is not the app's. Where a package is mounted, and which dependency may register by itself, are the app's lines in `main.go`: a dependency cannot mount itself or allow itself. Also raised when `ExpectMounted` is called twice. [Packages](packages.md#who-registered-what).
+
+## BORGO_E8070
+
+A route of a package and a route of the app, or of another package, answer the same requests. `GET /api/analytics/stats` and the app's `GET /api/{section}/stats` both match one request, and Go's mux would hand it to the more specific one - the package's. Move the package's prefix, or say the app means it: `borgo.Under("/api/analytics", borgo.Over("GET /api/{section}/stats"))`. [Packages](packages.md#the-go-half).
+
+## BORGO_E8071
+
+A mounted package has a name that is not a package's to take. `m.Package(name)` refuses the reserved names - borgo's own, the commands', and those whose tables or settings would be the app's (`session`, `user`, `schema`...). [Packages](packages.md#packagests).
+
+## BORGO_E8072
+
+Two mounted packages have table prefixes one inside the other. `my` and `my-cms` would both own `my_cms_*`: one of the two takes another name. [Packages](packages.md#migrations).
+
+## BORGO_E8073
+
+A name a package registers is computed, or is not in its shape. An export, a schedule, a command or a job kind of a package is written as a constant string in `Mount`: borgogen writes it into generated TypeScript, Go and JSON, and the boot compares what it read with what was registered. A name built at run time, or with characters outside its shape, stops the build. [Packages](packages.md#the-go-half).
+
+## BORGO_E8074
+
+Two packages mounted in main.go have table prefixes one inside the other. The build's reading of [BORGO_E8072](#borgo_e8072): one of the two takes another name. [Packages](packages.md#migrations).
