@@ -1,6 +1,6 @@
 # Images
 
-What this covers: the photographs and pictures an app shows. You put them in `images/` at the app root and import them where they are shown; the build makes each one at a ladder of widths in AVIF, WebP and its own kind, under content-hashed names, and `<Image>` renders them as one `<picture>` the browser picks from - with the box reserved so nothing moves when the bytes arrive, lazy below the fold, and fetched first when it is the page's main image. Rendered, zero-JS and `borgo export` pages alike. New in 1.3: the job `next/image` does in Next.js, done when the app is built rather than when a visitor asks - and, from 1.4, for a picture known only at run time, by the go front when it is first asked for.
+What this covers: the photographs and pictures an app shows. You put them in `images/` at the app root and import them where they are shown; the build makes each one at a ladder of widths in AVIF, WebP and its own kind, under content-hashed names, and `<Image>` renders them as one `<picture>` the browser picks from - with the box reserved so nothing moves when the bytes arrive, lazy below the fold, and fetched first when it is the page's main image. Rendered, zero-JS and `borgo export` pages alike. New in 1.3: the job `next/image` does in Next.js, done when the app is built rather than when a visitor asks - and, from 1.4, for a picture known only at run time, by the go front when it is first asked for; from 2.0 that includes [a picture of another site](#a-picture-from-another-site) the app lists.
 
 ## Showing an image
 
@@ -284,15 +284,16 @@ export const Avatar = ({ userKey }: { userKey: string }) => (
 export const Pier = () => <Image src="/photos/pier.jpg" alt="The pier at low tide" width={1200} height={800} sizes="100vw" />;
 ```
 
-`src` is a string of one of three shapes, and nothing else:
+`src` is a string of one of four shapes, and nothing else:
 
 | `src` | The picture |
 | --- | --- |
 | `"/photos/pier.jpg"` | a file of `public/`, by its address, that the front serves as itself |
 | `"images/team/ada.jpg"` | a file of the app's `images/` folder, by its path from the app root |
 | `"store:avatars/0f3a"` | a key of the store the Go side hands to [`borgo.ServeImagesFrom`](storage.md#pictures-of-the-store) |
+| `"https://media.example.com/uploads/pier.jpg"` | new in 2.0: [a picture from another site](#a-picture-from-another-site), at an address `runtime.remote` lists |
 
-An address of another site is refused where `<Image>` is written, and by `/_image`: the endpoint fetches nothing from anywhere, so it is no proxy and reaches nothing the app did not put there.
+An address of another site that `images.ts` does not list is refused where `<Image>` is written, and by `/_image`: the endpoint fetches from the addresses the app listed and from nowhere else, so it is no proxy. An app that lists none fetches nothing from anywhere, as in 1.x.
 
 `width` and `height` are required: the build never saw the picture, and the box is reserved from them. The picture keeps its proportions; one whose proportions differ fills the box as `object-fit: cover` does, which a `style` of your own changes. `placeholder="blur"` is for an image of `images/`, which the build made a blur of. Everything else - `sizes`, `priority`, `loading`, the attributes that go to the `<img>` - is as above.
 
@@ -318,6 +319,7 @@ It renders a `<picture>` of `/_image` addresses, a `<source>` for each format of
 | `maxPixels` | The most pixels a picture may have to be decoded. | 40 000 000 | 1 000 000 to 100 000 000 |
 | `cacheSize` | Bytes of disk the made pictures are kept in. | 512 MiB | 1 MiB to 1 TiB |
 | `maxAge` | Seconds a browser keeps a picture. | 3600 | 0 to 31 536 000 |
+| `remote` | New in 2.0. The other sites pictures may be fetched from: see [a picture from another site](#a-picture-from-another-site). | none: nothing is fetched | 1 to 64 addresses or patterns, or `{ patterns, maxBytes, timeout, revalidate }` |
 
 The build writes them to `.borgo/images.json`, which the front reads at boot, and into the pages' bundle, so the server and the browser write the same addresses. Changing them is a build and a restart, in `borgo dev` too.
 
@@ -353,7 +355,76 @@ A format of `formats` with no encoder in the binary refuses the boot, naming the
 
 ### A picture from another site
 
-`/_image` never fetches one. A picture of another site is an `<img>` with its own `width` and `height`, which is enough for it not to move the page:
+New in 2.0. The media of a CMS, the product photos of a shop's own storage, the avatars of an identity provider: pictures the app shows and does not hold. `images.ts` lists where they may come from, and `/_image` fetches, resizes and answers them like every other picture named at run time:
+
+```ts no-check
+// images.ts
+import { defineImages } from "borgo-framework";
+
+export const images = defineImages({
+  runtime: {
+    remote: ["https://media.example.com/uploads/", { hostname: "*.cdn.example.org", query: true }],
+  },
+});
+```
+
+```tsx
+import { Image } from "borgo-framework";
+
+export const Cover = ({ url }: { url: string }) => <Image src={url} alt="" width={1200} height={630} sizes="100vw" />;
+// url is "https://media.example.com/uploads/2026/cover.jpg"
+```
+
+The page names no address of the other site: every `srcset` entry is `/_image?src=https%3A%2F%2Fmedia.example.com%2F…&w=640&f=avif`, on the app's own origin, under the `img-src 'self'` of the default policy. The visitor's browser never talks to the other site, which learns nothing of the visitor - no address, no cookie, no `Referer`.
+
+A line of the list is an address or a pattern:
+
+| Line | What it allows |
+| --- | --- |
+| `"https://media.example.com"` | every picture of that origin |
+| `"https://media.example.com/uploads/"` | the pictures under that path, and no other path of the site |
+| `"https://*.example.org"` | every name under `example.org`, at any depth; never `example.org` itself |
+| `{ hostname, protocol?, port?, pathname?, query? }` | the same, a part at a time: `protocol` is `"https"` unless it says `"http"`; `port` the protocol's own unless given; `pathname` `"/"`; `query: true` lets an address carry a query, which a signed address needs and which is otherwise refused |
+
+`"/uploads"` without the slash is `/uploads` and what lies under it, not `/uploads-private`. A wildcard is for the names of one site: `"*.com"`, a bare `"*"` and a wildcard in the middle of a name stop the build ([`BORGO_E4100`](errors.md#borgo_e4100)). Keep the list as narrow as the pictures: anybody can ask `/_image` for any address the list allows, so a line that allows a whole site lets a visitor have the server fetch any picture of that site.
+
+`remote` as an object takes the list as `patterns` and three limits:
+
+| Setting | What it is | Default | Accepted |
+| --- | --- | --- | --- |
+| `maxBytes` | The most bytes a picture of another site may be. | 10 MiB | 1024 to 50 MiB |
+| `timeout` | Seconds one fetch may take, redirects included. | 10 | 1 to 60 |
+| `revalidate` | Seconds a fetched picture is taken as current before its site is asked again. | 3600 | 0 to 31 536 000 |
+
+**What the address may be.** `/_image` takes the address of a picture in one spelling, the one a URL is written in: `https://` or `http://` in lower case, the host in lower case (an international name in its `xn--` form), no user or password, no fragment, the port only when it is not the scheme's own, a path percent-encoded with upper-case hex and with no `.` or `..` segment, and a query only where the pattern allows one. Anything else is a `400` before a name is resolved - and fails the render where `<Image>` is written, by [`BORGO_E4101`](errors.md#borgo_e4101), so that a picture off the list is found on the developer's machine and not as a broken image in production. One spelling is also one copy: a cache in front never holds the same picture under two addresses, and nobody fills the disk with spellings of one picture. A host that some resolvers read as an address - `127.1`, `0x7f.0.0.1`, `2130706433` - is no name.
+
+**What is fetched from.** The list says which names; the addresses those names resolve to are checked as well, because a name on the list can be pointed anywhere by whoever holds its DNS. The front resolves the name itself, refuses it if any address it answers with is not a public one, and connects to the address it checked, by its number: the resolver is not asked a second time, so a name that answers `93.184.216.34` to the check and `127.0.0.1` a moment later ([DNS rebinding](https://en.wikipedia.org/wiki/DNS_rebinding)) is connected to the first or not at all. Never fetched from, whatever the list says: this machine (`127.0.0.0/8`, `::1`), private networks (`10/8`, `172.16/12`, `192.168/16`, `fc00::/7`), link-local addresses - the metadata service of a cloud, `169.254.169.254`, among them - carrier-grade NAT (`100.64/10`), the unspecified, multicast, documentation and reserved ranges, and the IPv6 forms that carry an IPv4 address inside (IPv4-mapped, NAT64, 6to4, Teredo). No proxy of the environment is used (`HTTP_PROXY` is not read): a proxy would be handed the name, and the check would be of the proxy's address.
+
+A **redirect** is a new address and goes through all of it again: it is followed only to an address the list allows, in the one spelling, resolved and checked the same way, three times at most. An `https` address that redirects to `http` is followed only if the list has that `http` line. A certificate is verified as every client verifies one, and there is no setting that turns it off.
+
+**What is sent.** A `GET` with `Accept`, `Accept-Encoding: identity` and `User-Agent: borgo-image/<version>`, and nothing of the visitor who asked: no cookie, no `Authorization`, no forwarded address. A picture behind a sign-in is not reachable this way; give it a signed address and `query: true`.
+
+**What is taken.** An answer of status `200`, as it is - one with a `Content-Encoding` is refused, since a compressed body is a size nobody stated - read up to `maxBytes` (an answer that states more is refused before a byte of it; one that states nothing is cut there) within `timeout`. Then it is a picture or nothing: the bytes must begin as a JPEG, PNG, GIF, WebP or AVIF does, whatever `Content-Type` the site states, and the size is read from the header and refused past `maxPixels` before a pixel is decoded, as for every other picture. An SVG is never fetched into a picture, never rasterised and never answered. What the visitor receives is the front's own encoding of the pixels, with the front's own headers - `Content-Type` from the encoder, `nosniff`, `Content-Security-Policy: default-src 'none'; sandbox` - and no header and no byte of the other site's answer: no `Set-Cookie`, no metadata of the original.
+
+| The other site | `/_image` answers |
+| --- | --- |
+| is not on the list, or the address is in another spelling | `400`, nothing resolved or fetched |
+| resolves to an address pictures are not fetched from; redirects off the list or more than three times; answers a status other than `200`, `404` or `410`; a certificate that does not verify; a compressed body | `502` |
+| answers `404` or `410` | `404` |
+| sends more than `maxBytes`, or a picture of more pixels than `maxPixels` | `413` |
+| sends bytes that are no picture | `415` |
+| does not answer within `timeout` | `504` |
+| has four fetches running and sixteen waiting | `503` with `Retry-After: 2` |
+
+The refusals say which of these it was and nothing of the other site's words or addresses; the reason is in the server's log, with the address without its query - a query may be a signature.
+
+**How often.** A picture is fetched once, kept on the disk with the sizes made of it - inside `cacheSize`, least recently used first out - and believed for `revalidate` seconds; every width and format asked in that time is made from the kept bytes with no request to the other site. After that the next request asks again, with `If-None-Match` when the site gave an `ETag`: an unchanged picture keeps its files and its own `ETag`, a changed one is new files. A site that stops answering does not take its pictures with it: one already had is kept current a minute at a time until the site is back. A fetch that failed is not tried again for 30 seconds, so a missing picture in a busy page is one request to the other site and not one per visitor. `borgo.RevalidateImage("https://media.example.com/uploads/2026/cover.jpg")` forgets a picture at once - call it from the webhook a CMS sends when a file is replaced. At most four fetches run at once per host and sixteen in all; several visitors asking for one new picture are one fetch.
+
+Like every picture named at run time it is `Cache-Control: public, max-age=<maxAge>, stale-while-revalidate=<maxAge>` with its tag, and behind a CDN `s-maxage=<maxAge>`: the other site can change the picture without telling anybody. `/metrics` counts the fetches by how they ended and the bytes they brought ([deploy](deploy.md#health-and-metrics)).
+
+**Under `borgo dev`**, and only there, a line that names this machine - `"http://localhost:1337"`, `127.0.0.1`, `[::1]` - is honoured, for a CMS running beside the app. A production server does not fetch from itself: the line is left out, with a line in the log at boot saying so, and a name that merely resolves to this machine is refused in both.
+
+A picture of a site the app does not list is still an `<img>` with its own `width` and `height`, which is enough for it not to move the page; the page's [Content-Security-Policy](security.md#a-pages-own-sources) has to allow its origin:
 
 ```tsx
 export const Avatar = ({ url }: { url: string }) => <img src={url} width={48} height={48} alt="" loading="lazy" decoding="async" />;
@@ -379,5 +450,6 @@ Behind a CDN, [`BORGO_ASSET_ORIGIN`](cdn.md#the-files-of-the-build) writes every
 - **Settings by folder, not by image.** The ladder and the qualities are set for all of `images/` and for each folder of it in [`images.ts`](#the-widths-and-the-qualities); an image that needs its own goes in a folder of its own.
 - **An animation is a GIF or a WebP, within limits.** At most 1000 frames, 100 million pixels over its frames and 300 seconds, and only with sharp; there is no animated AVIF and no animated PNG. Past that it is a video, served from `public/`.
 - **Art direction is by media condition.** One condition per entry, at most 8 entries; there is no choice by the container's width, which a `<picture>` cannot make.
+- **A picture of another site is fetched by the list, not by a signature.** Whoever can reach `/_image` can ask for any address `runtime.remote` allows; there is no per-address signature, so the list is the whole of the permission. Nothing is fetched with the visitor's credentials or the app's, through a proxy, or from a private network - a CMS on the same private network as the app is not reachable by `/_image`; serve its pictures from a [store](storage.md#pictures-of-the-store). An animated picture of another site is its first frame.
 - **A crop is the build's, by folder.** There is none per import, and `/_image` cuts nothing: a picture named at run time is placed in its box by `focus`, and downloaded whole.
 - **The front holds up to 64 MiB of the build's hashed outputs in memory**: the chunks, stylesheets and fonts first, then the images in the order of their names. Past that, files are served from disk, still for a year, so an app with many large images serves some of them from disk - never its code.

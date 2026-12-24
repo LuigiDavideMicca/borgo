@@ -436,6 +436,7 @@ Since 1.1 the page also says how close the process is to its limits, which is wh
 - `borgo_ws_handshake_refusals_total` — counter: websocket handshakes answered `429` past `BORGO_WS_HANDSHAKES_PER_CLIENT` or `BORGO_WS_HANDSHAKES_PER_SESSION` (1.5.0)
 - `borgo_ws_refusals_unlogged_total` — counter: refused `/ws` handshakes whose log line was not written - one line a client in ten seconds, ten a second in all (1.5.0)
 - `borgo_go_goroutines`, `borgo_go_heap_bytes` — gauges from the Go runtime
+- `borgo_image_remote_fetches_total{result}`, `borgo_image_remote_bytes_total` — counters, since 2.0 and only once a [picture of another site](images.md#a-picture-from-another-site) was fetched: the fetches `/_image` made by how they ended (`ok`, `not_modified`, `refused`, `not_found`, `failed`, `too_large`, `not_image`, `timeout`, `busy`) and the bytes they brought. `refused` rising is a name on the list that resolves where pictures are not fetched from, or a redirect off the list: worth an alert
 
 Since 1.4, an app with [scheduled jobs](cron.md#metrics) has `borgo_cron_runs_total`, `borgo_cron_skipped_total`, `borgo_cron_running`, `borgo_cron_last_success_timestamp_seconds`, `borgo_cron_last_duration_seconds` and `borgo_cron_next_run_timestamp_seconds` too, labelled by the job's `name`.
 

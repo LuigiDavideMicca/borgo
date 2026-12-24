@@ -131,6 +131,12 @@ Four packages beside the core, each to import or not: the root package imports n
 - **[Package `passkey`](passkey.md)**: WebAuthn, the relying party's half.
 - **A job for later**, in [package `jobs`](jobs.md#a-job-for-later): `EnqueueAt` and `EnqueueIn`. And [what a jobs page asks](jobs.md#an-admin-page) - `List`, `Get`, `RunNow`, `Cancel`, and `jobs.Admin`, the same as handlers behind a check of yours. Provisional.
 
+### Assets and content
+
+Nothing here breaks an app of 1.7; these are what the limits pages of 1.x said was not there.
+
+- **[A picture from another site](images.md#a-picture-from-another-site)**: `runtime.remote` of `images.ts` lists the sites `/_image` may fetch a picture from, and `<Image src="https://…">` shows one resized. An app that lists none fetches nothing, as before; the message of an `<Image>` given an address of another site now names the setting.
+
 ### The typed bridge
 
 Regenerate and commit first: `go tool borgogen` (or `bun run build`) rewrites `.borgo/api-types.d.ts`, and a CI step that diffs it against the committed copy fails until the new one is committed. What changed in it, and what each change asks of an app:
