@@ -9,6 +9,7 @@ import {
   checkCardRenderer,
   checkDeps,
   checkImageEncoder,
+  checkPageRenderer,
   checkEnginesBun,
   declaredFloor,
   checkDisk,
@@ -1294,6 +1295,45 @@ describe("the app's optional encoders", () => {
       readFile: (p) => files[p] ?? null,
       resolve: (spec) => (installed.some((name) => spec === `${name}/package.json`) ? `/app/node_modules/${spec}` : null),
     });
+
+  describe("the page renderer", () => {
+    const on = { BORGO_SSR: "string", BORGO_SSR_STATIC: "1" };
+    const withReact = (version: string, installed: string[], env: Record<string, string> = on) => ({
+      ...app({ "/app/node_modules/react/package.json": JSON.stringify({ version }), "/app/node_modules/oxc-parser/package.json": JSON.stringify({ version: "0.164.0" }) }, ["react", ...installed]),
+      env,
+    });
+
+    test("names the parser and the binding of this platform when both are there", () => {
+      const r = checkPageRenderer(withReact("19.3.1", ["oxc-parser", "@oxc-parser/binding-linux-x64-musl"]), "x64");
+      expect(r).toEqual({ name: "page renderer", ok: true, detail: "borgo's renderer, react 19.3.1; oxc-parser 0.164.0 (linux-x64-musl)" });
+    });
+
+    test("no binding for this platform is a note that names the packages, never a failure", () => {
+      const r = checkPageRenderer(withReact("19.3.1", ["oxc-parser", "@oxc-parser/binding-win32-x64-msvc"]), "x64")!;
+      expect(r.ok).toBe(false);
+      expect(r.info).toBe(true);
+      expect(r.detail).toBe(
+        "oxc-parser has no binding installed for linux x64 (@oxc-parser/binding-linux-x64-gnu or @oxc-parser/binding-linux-x64-musl): the static-segment transform is off and pages load as written",
+      );
+      expect(r.fix).toContain("optional dependencies");
+      expect(checkPageRenderer(withReact("19.3.1", []), "arm64")!.detail).toStartWith("oxc-parser is not installed");
+    });
+
+    test("a react the renderer was not compared on is a note that says what renders the pages", () => {
+      const r = checkPageRenderer(withReact("19.99.0", ["oxc-parser", "@oxc-parser/binding-linux-x64-gnu"]), "x64")!;
+      expect(r.info).toBe(true);
+      expect(r.detail).toBe("react 19.99.0 is not one of the versions it was checked against (19.3.1): pages render with react-dom/server");
+    });
+
+    test("says nothing where the renderer is not asked for, or nothing is installed", () => {
+      expect(checkPageRenderer(withReact("19.3.1", [], { BORGO_SSR: "react" }), "x64")).toBeNull();
+      expect(checkPageRenderer(fakeEnv({ env: on }), "x64")).toBeNull();
+    });
+
+    test("without the transform it names the renderer alone", () => {
+      expect(checkPageRenderer(withReact("19.3.1", [], { BORGO_SSR: "string" }), "x64")!.detail).toBe("borgo's renderer, react 19.3.1");
+    });
+  });
 
   test("images/ with an image and no sharp is a note, with what sharp adds", () => {
     const r = checkImageEncoder(app({ "images/hero.JPG": "" }, []));

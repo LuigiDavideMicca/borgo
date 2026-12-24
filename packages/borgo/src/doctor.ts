@@ -13,6 +13,9 @@ import {
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { banner, c, g } from "./colors";
+// @ts-ignore javascript
+import { PINNED_REACT, pinReason } from "./ssr-string/pinned.js";
+import { rendererSwitches } from "./ssr-string/switches";
 
 // info: bad news worth printing that is not a broken environment; never counts
 // towards the exit code, never renders red
@@ -860,6 +863,46 @@ export function checkCardRenderer(d: DoctorEnv): Check | null {
   return { name, ok: true, detail: "satori and @resvg/resvg-wasm installed" };
 }
 
+// The page renderer's static-segment transform parses the app's pages with a
+// native module, oxc-parser: one optional package per platform and C library
+// (@oxc-parser/binding-linux-x64-musl on alpine, -gnu on debian). An install
+// that left optional dependencies out, or node_modules copied from another
+// platform, has none that loads: pages then load as written - correct, and
+// without the transform's speed. `borgo start` says so once; this says it first.
+const PARSER_BINDINGS: Record<string, string[]> = {
+  linux: ["linux-x64-gnu", "linux-x64-musl", "linux-arm64-gnu", "linux-arm64-musl", "linux-arm-gnueabihf", "linux-arm-musleabihf", "linux-riscv64-gnu", "linux-s390x-gnu"],
+  darwin: ["darwin-arm64", "darwin-x64"],
+  win32: ["win32-x64-msvc", "win32-arm64-msvc"],
+  freebsd: ["freebsd-x64"],
+};
+export function checkPageRenderer(d: DoctorEnv, arch: string = process.arch): Check | null {
+  if (!d.exists("node_modules")) return null;
+  // what `borgo start` would decide: there NODE_ENV is production
+  const switches = rendererSwitches({ ...d.env, NODE_ENV: "production" });
+  if (switches.renderer !== "string") return null;
+  const name = "page renderer";
+  const react = pkgVersion(d, d.resolve("react/package.json"));
+  if (!react) return null;
+  const unpinned = pinReason(react) as string | null;
+  if (unpinned) {
+    return { name, ok: false, info: true, detail: `${unpinned}: pages render with react-dom/server`, fix: `nothing is wrong; for borgo's renderer, a react of ${(PINNED_REACT as string[]).join(" or ")}` };
+  }
+  if (!switches.staticSegments) return { name, ok: true, detail: `borgo's renderer, react ${react}` };
+  const parser = d.resolve("oxc-parser/package.json");
+  const wanted = (PARSER_BINDINGS[d.platform] ?? []).filter((b) => b.split("-")[1] === arch);
+  const found = wanted.filter((b) => d.resolve(`@oxc-parser/binding-${b}/package.json`));
+  if (!parser || !found.length) {
+    return {
+      name,
+      ok: false,
+      info: true,
+      detail: `${parser ? `oxc-parser has no binding installed for ${d.platform} ${arch} (${wanted.map((b) => `@oxc-parser/binding-${b}`).join(" or ") || "none is published"})` : "oxc-parser is not installed"}: the static-segment transform is off and pages load as written`,
+      fix: "bun install, on this platform and with optional dependencies",
+    };
+  }
+  return { name, ok: true, detail: `borgo's renderer, react ${react}; oxc-parser ${pkgVersion(d, parser) ?? "installed"} (${found.join(", ")})` };
+}
+
 export async function runChecks(env: DoctorEnv): Promise<Check[]> {
   // four checks ask bun its version, each a process: one answer serves them
   const answers = new Map<string, { code: number; out: string }>();
@@ -893,6 +936,7 @@ export async function runChecks(env: DoctorEnv): Promise<Check[]> {
     checkDeps(d),
     checkImageEncoder(d),
     checkCardRenderer(d),
+    checkPageRenderer(d),
     checkWritable(d),
     checkPlaywright(d),
   ];

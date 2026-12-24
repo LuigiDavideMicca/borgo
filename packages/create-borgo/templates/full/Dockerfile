@@ -39,6 +39,12 @@ RUN mkdir /out \
         | grep -qvF "node_modules/$p/" || rm -rf "node_modules/$p"; \
     done
 
+# node_modules, as installed above for this image's platform, holds oxc-parser
+# and one binding of it (@oxc-parser/binding-linux-<arch>-gnu on this debian
+# base; -musl on an alpine one): the native parser the page renderer reads
+# pages with. It is an optional dependency: an install that leaves those out,
+# or node_modules copied in from another platform, has none, and pages then
+# load as written - correct, without that speed. `borgo doctor` names it.
 FROM oven/bun:1.5-slim
 WORKDIR /app
 # the database lives on /data, which the image owns: docker run works as it

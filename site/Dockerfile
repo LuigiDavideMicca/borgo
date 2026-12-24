@@ -53,6 +53,12 @@ RUN mkdir /out \
         | grep -qvF "node_modules/$p/" || rm -rf "node_modules/$p"; \
     done
 
+# node_modules, as installed above for this image's platform, holds oxc-parser
+# and one binding of it (@oxc-parser/binding-linux-<arch>-gnu on this debian
+# base; -musl on an alpine one): the native parser the page renderer reads
+# pages with. It is an optional dependency: an install that leaves those out,
+# or node_modules copied in from another platform, has none, and pages then
+# load as written - correct, without that speed. `borgo doctor` names it.
 FROM oven/bun:1.5-slim@sha256:87bb0c95059d336a4f0eeb75385e4035a6027e7323ac0d91587c2fa83e44123d
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="borgo-site" \

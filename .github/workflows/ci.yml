@@ -447,6 +447,36 @@ jobs:
       - name: bun tests
         run: bun run test
 
+  # The parser of the page renderer's transform (oxc-parser) is a native
+  # module, one build per platform and C library. The other jobs load its
+  # glibc build; an image on alpine loads @oxc-parser/binding-linux-x64-musl,
+  # and this job is that image: the binding must be installed by a plain
+  # `bun install`, load, and the transform's own tests must pass on it.
+  renderer-musl:
+    runs-on: ubuntu-latest
+    container: oven/bun:1.5.0-alpine
+    steps:
+      - uses: actions/checkout@v7
+
+      - run: bun install --frozen-lockfile
+
+      - name: the musl binding is the one installed, and it loads
+        working-directory: packages/borgo
+        run: |
+          bun -e '
+            const { createRequire } = require("node:module");
+            const from = createRequire(require.resolve("oxc-parser/package.json"));
+            console.log("binding:", from.resolve("@oxc-parser/binding-linux-x64-musl/package.json"));
+            const { parseSync } = require("oxc-parser");
+            const r = parseSync("probe.tsx", "export const P = () => <p>ok</p>;");
+            if (r.errors.length || r.program.body.length !== 1) throw new Error("the parser did not parse");
+            console.log("parsed on", process.platform, process.arch, process.report?.getReport?.().header?.glibcVersionRuntime ? "glibc" : "musl");
+          '
+
+      - name: the transform and the boot checks, on musl
+        working-directory: packages/borgo
+        run: bun test test/ssr-string/boot.test.ts test/ssr-string/transform-fuzz.test.ts test/ssr-string/engine-diff.test.ts
+
   # borgo's page renderer (packages/borgo/src/ssr-string) writes what
   # react-dom/server writes, and is pinned to the react versions it was
   # compared on: on any other it turns itself off and pages render with

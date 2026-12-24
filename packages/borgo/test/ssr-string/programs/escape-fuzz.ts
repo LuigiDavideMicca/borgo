@@ -1,6 +1,7 @@
 // Program of escape-fuzz.test.ts. Random hostile inputs in every context the renderer writes: (1) the output must
 // equal react-dom/server's byte for byte, (2) parsed by a real HTML parser (HTMLRewriter) no injected element or
-// attribute may exist. Run twice: with the JavaScript escape and with Bun.escapeHTML.
+// attribute may exist, and no attribute whose name begins with "on" outside a custom element (where React writes
+// every valid name, and so does the renderer). Run twice: with the JavaScript escape and with Bun.escapeHTML.
 import * as React from "react";
 import { renderToString } from "react-dom/server";
 import { escapeHtml, FULL, renderToHtml, report, setNativeEscape } from "../engine";
@@ -9,7 +10,7 @@ let seed = 0x9e3779b9;
 const rnd = () => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) / 4294967296; };
 const atoms = ["<", ">", '"', "'", "&", "/", "=", " ", "\n", "\t", "\0", "\u2028", "\u2029", "\ud83d", "\ude00", "é", "-->", "<!--", "</script>", "</SCRIPT >", "<script>", "</style>", "</sTyle>", "<style>", "</textarea>", "</title>", "</option>", "<x-pwn>", '" x-pwn="1', "' x-pwn='1", " x-pwn=1 ", "><x-pwn>", "javascript:", "JaVa\tScRiPt:alert(1)", "\u0001javascript:x", "&lt;", "&#x27;", "&amp;quot;", "\\", "`", "${", "}}", "{{", "\r", "]]>", "<![CDATA[", "<?", "url(", ")", ";", ":", "x", "a", "1", "onload", "expression("];
 const str = () => { let s = ""; const n = 1 + Math.floor(rnd() * 8); for (let i = 0; i < n; i++) s += atoms[Math.floor(rnd() * atoms.length)]; return s; };
-const names = () => { const pool = ["title", "className", "id", "href", "src", "data-x", "aria-label", "alt", "value", "placeholder", "name", "lang", "role", "action", "formAction", "xlinkHref", "download", "content", "style2", "srcSet", "poster", "cite", "data", "is", "slot", "itemProp"]; return rnd() < 0.15 ? str().slice(0, 12) : pool[Math.floor(rnd() * pool.length)]; };
+const names = () => { const pool = ["title", "className", "id", "href", "src", "data-x", "aria-label", "alt", "value", "placeholder", "name", "lang", "role", "action", "formAction", "xlinkHref", "download", "content", "style2", "srcSet", "poster", "cite", "data", "is", "slot", "itemProp", "onclick", "onMouseOver", "ONLOAD", "srcdoc", "formaction"]; return rnd() < 0.15 ? str().slice(0, 12) : pool[Math.floor(rnd() * pool.length)]; };
 const h = React.createElement;
 function tree() {
   const p: any = {}; const k = 1 + Math.floor(rnd() * 4);
@@ -23,7 +24,7 @@ function tree() {
 }
 async function parsed(html: string) {
   let bad = 0;
-  await new HTMLRewriter().on("x-pwn", { element() { bad++; } }).on("*", { element(e) { for (const [n] of e.attributes) if (n === "x-pwn") bad++; if (e.tagName === "script" && e.getAttribute("type") == null && e.hasAttribute("src")) bad++; } }).transform(new Response(html)).text();
+  await new HTMLRewriter().on("x-pwn", { element() { bad++; } }).on("*", { element(e) { for (const [n] of e.attributes) if (n === "x-pwn" || (/^on/i.test(n) && !e.tagName.includes("-"))) bad++; if (e.tagName === "script" && e.getAttribute("type") == null && e.hasAttribute("src")) bad++; } }).transform(new Response(html)).text();
   return bad;
 }
 let same = 0, diff = 0, bothThrew = 0, injected = 0, escSame = 0; const firstDiffs: string[] = [];
