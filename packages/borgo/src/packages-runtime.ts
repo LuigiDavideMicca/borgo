@@ -52,9 +52,21 @@ const listed = async <T>(pkg: PackageRecord, field: "sitemap" | "feeds" | "llms"
 };
 
 // an address a package adds: one of the app's own, never another site's
+// - and one of the package's own: at its mount or under it. The entries are
+// computed while the app runs, so they are in no file the app accepted; what
+// was accepted is the mount, and a package cannot put another address - a
+// page of the app's, a page that does not exist - into the app's sitemap,
+// feeds or llms.txt
 const ownPath = (pkg: PackageRecord, field: string, path: unknown): string => {
   if (typeof path !== "string" || !path.startsWith("/") || path.startsWith("//") || /[\s<>"\\]/.test(path)) {
     throw new Error(`package ${pkg.name}: ${field} names ${JSON.stringify(path)}, and a package adds addresses of the app alone: a path, "/docs/start" [BORGO_E8008]`);
+  }
+  const mount = pkg.pages?.mount;
+  const plain = path.split(/[?#]/)[0]!;
+  if (mount === undefined || plain.split("/").includes("..") || !(mount === "/" || plain === mount || plain.startsWith(`${mount}/`))) {
+    throw new Error(
+      `package ${pkg.name}: ${field} names ${JSON.stringify(path)}, ${mount === undefined ? "and the package mounts no pages" : `outside its mount ${mount}`}: a package adds the addresses of its own pages to the app's ${field}, and no others [BORGO_E8008]`,
+    );
   }
   return path;
 };

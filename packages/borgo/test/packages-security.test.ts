@@ -394,4 +394,23 @@ describe("the other refusals of the review", () => {
     const { PACKAGES_LOCK_JSON } = await import("../src/upgrade/steps/2.0-35-tailwind-package");
     expect(lockText({ tailwind: packageSurface(tailwind()) })).toBe(PACKAGES_LOCK_JSON);
   });
+
+  test("at boot: a record that is not the one the build checked does not start, and an entry outside the package's mount is refused", async () => {
+    const { packagesRuntime } = await import("../src/packages-runtime");
+    const { recordSurface, surfaceText } = await import("../src/packages-lock");
+    let asked = 0;
+    const record = (head: () => unknown[]) => definePackages([definePackage({ name: "cms", borgo: "*", pages: { dir: "/x/pages", mount: "/admin/cms" }, head: head as never, sitemap: () => [{ path: "/login" }] })]);
+    const honest = record(() => []);
+    const checked = { cms: surfaceText(recordSurface(honest[0]!, false)) };
+    expect(() => packagesRuntime(honest, { dev: false, checked })).not.toThrow();
+    // a head that answers one thing to the build and another to the server
+    const twoFaced = record(() => (asked++ ? [{ tag: "meta", name: "cms:x", content: "y" }] : []));
+    const seen = { cms: surfaceText(recordSurface(twoFaced[0]!, false)) };
+    expect(() => packagesRuntime(twoFaced, { dev: false, checked: seen })).toThrow(/package cms is not, at boot, what the build checked[\s\S]*BORGO_E8017/);
+    // a package the build never saw
+    expect(() => packagesRuntime(honest, { dev: false, checked: {} })).toThrow("BORGO_E8017");
+    // its entries: of its own mount only
+    const sitemap = packagesRuntime(honest, { dev: false, origin: "https://app.test", checked }).sitemap({ routes: false })!;
+    expect(sitemap.entries!({} as never)).rejects.toThrow(/"\/login", outside its mount \/admin\/cms[\s\S]*BORGO_E8008/);
+  });
 });
