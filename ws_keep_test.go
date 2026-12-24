@@ -2139,3 +2139,101 @@ func TestForgetSendsBackOnlyTheHandshakesOfTheTopicsItNames(t *testing.T) {
 	close(release)
 	await(late).closed(wsCloseTryAgainLater, "dial again", time.Second)
 }
+
+// L8 of the security review: a handshake's replays are bounded, and a token
+// is good for a day - so one reader asked for the bound again at every
+// handshake it was allowed, each one queued under the relay's lock. What one
+// reader is replayed in a minute is bounded too, over every handshake and
+// every token it holds; past it a resume is told it did not recover, which
+// is what a page handles already
+func TestAReaderIsReplayedSoMuchAMinute(t *testing.T) {
+	resetTopicChecks(t)
+	t.Setenv("SESSION_SECRET", checkSecret)
+	keepWith(t, "room:*", KeepOptions{Events: 64, For: time.Minute, Bytes: keepMostBytes})
+	CanSubscribe(admitAll)
+	relay, base := startRelay(t, func(r *wsRelay) { r.opts.dev = false })
+	as := func(cookie *http.Cookie, query string) *wsPeer {
+		return dialWSRaw(t, base, relayRequest(query, "http://app.test", "Sec-WebSocket-Version: 13\r\nCookie: "+cookie.Name+"="+cookie.Value+"\r\n"))
+	}
+	born(relay, "room:1")
+	ada, bob := setAndExtract(t, testSession{User: "ada"}, time.Hour), setAndExtract(t, testSession{User: "bob"}, time.Hour)
+	a := as(ada, "topics=room:1&resume=0")
+	adas := at(0, a.joined("room:1"))
+	a.conn.Close()
+	b := as(bob, "topics=room:1&resume=0")
+	bobs := at(0, b.joined("room:1"))
+	b.conn.Close()
+	// 400 KiB to replay, each time
+	big := strings.Repeat("x", 100<<10)
+	for j := 0; j < 4; j++ {
+		if err := relay.publishEvent("room:1", "message", big); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resume := func(cookie *http.Cookie, entry string) bool {
+		p := as(cookie, "topics=room:1&resume="+entry)
+		defer p.conn.Close()
+		return p.joined("room:1").Recovered
+	}
+	replayed, large := keepStats.replayedBytes.Load(), keepStats.large.Load()
+	const asked = 60
+	recovered := 0
+	for i := 0; i < asked; i++ {
+		if resume(ada, adas) {
+			recovered++
+		} else if resume(ada, adas) {
+			t.Fatal("past what a minute gives, a resume recovered again")
+		}
+	}
+	got := keepStats.replayedBytes.Load() - replayed
+	if recovered == 0 || recovered == asked || got > replayAMinuteBytes || got < replayAMinuteBytes/2 {
+		t.Fatalf("one reader was replayed %d bytes in %d of %d resumes of one token (a minute gives %d)", got, recovered, asked, replayAMinuteBytes)
+	}
+	if keepStats.large.Load() == large {
+		t.Fatal("the resumes past the minute are not counted as too large")
+	}
+	// it is the reader's, not the topic's: another reads on
+	if !resume(bob, bobs) {
+		t.Fatal("another reader pays for what this one was replayed")
+	}
+	// and of the minute: in the next, the same token recovers
+	relay.mu.Lock()
+	relay.keeper.replayMinute--
+	relay.mu.Unlock()
+	if !resume(ada, adas) {
+		t.Fatal("a minute later the reader still does not recover")
+	}
+}
+
+// and the bytes of a gap are read, not counted event by event under the
+// relay's lock: 32 topics of 8192 events were walked for a handshake that
+// was then refused for its frames
+func TestTheBytesOfAGapAreReadNotCounted(t *testing.T) {
+	keepWith(t, "room:*", KeepOptions{Events: 8, For: time.Minute})
+	relay, _ := startRelay(t, nil)
+	for i := 0; i < 30; i++ {
+		if err := relay.publishEvent("room:1", "message", strings.Repeat("y", i*7)); err != nil {
+			t.Fatal(err)
+		}
+		relay.mu.Lock()
+		h := relay.keeper.kept["room:1"]
+		for missed := 0; missed <= h.n; missed++ {
+			want := 0
+			for j := h.n - missed; j < h.n; j++ {
+				want += len(h.at(j).frame)
+			}
+			if got := h.bytesOfLast(missed); got != want {
+				relay.mu.Unlock()
+				t.Fatalf("after %d events the last %d are %d bytes, read as %d", i+1, missed, want, got)
+			}
+		}
+		// more frames than the handshake has left: refused before its bytes
+		// are asked for
+		claim := resumeClaim{asked: true, claimed: true, signed: true, epoch: h.epoch, seq: h.seq - uint64(h.n), gen: h.gen}
+		if result, _, _ := judgeResume(h, &claim, h.n-1, 1<<30); result != resumeTooLarge {
+			relay.mu.Unlock()
+			t.Fatalf("a gap of %d frames with %d left: %s", h.n, h.n-1, result)
+		}
+		relay.mu.Unlock()
+	}
+}

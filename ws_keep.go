@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"log"
 	"math/bits"
+	"net/http"
 	"os"
 	"slices"
 	"strconv"
@@ -52,6 +53,15 @@ const (
 	// socket it was asked by
 	replayMostBytes  = wsQueueBytes / 2
 	replayMostFrames = wsQueueFrames / 2
+	// what one reader is replayed in a minute, over all its handshakes: a
+	// token is good for a day, and without this one reader asked for the
+	// bound of a handshake at every handshake it was allowed (L8 of the
+	// security review). Four full replays: tabs that come back together
+	replayAMinuteBytes  = 4 * replayMostBytes
+	replayAMinuteFrames = 4 * replayMostFrames
+	// how many readers a minute's replays are counted for; past it the
+	// others are bounded by the handshake alone, as all were
+	replayReadersMost = 1 << 16
 
 	// BORGO_REALTIME_KEEP_BYTES and BORGO_REALTIME_KEEP_TOPICS unset
 	defaultKeepBytes  = 64 << 20
@@ -244,12 +254,14 @@ var keepStats struct {
 type keptEvent struct {
 	frame []byte
 	at    int64
+	// the bytes of every frame this history kept before this one
+	before uint64
 }
 
 // what a kept event takes beside its frame: its place in the ring. Counted
 // with the frame in a topic's bytes and the process's - for small events it
 // is a third of what is held - and pinned to the struct by a test
-const keptSlotBytes = 32
+const keptSlotBytes = 40
 
 // topicHistory is one kept topic. All of it under the relay's mu
 type topicHistory struct {
@@ -269,6 +281,8 @@ type topicHistory struct {
 	head  int
 	n     int
 	bytes int
+	// the bytes of every frame it ever kept
+	written uint64
 	// the last event, or the last socket leaving
 	last int64
 	// among the histories nobody holds, and among those of its size that
@@ -278,6 +292,16 @@ type topicHistory struct {
 }
 
 func (t *topicHistory) at(i int) *keptEvent { return &t.ring[(t.head+i)%len(t.ring)] }
+
+// bytesOfLast is what the frames of the latest events weigh together, read
+// from two sums: a handshake of 32 topics counted 8192 frames for each under
+// the relay's lock, to be refused (L8 of the security review)
+func (t *topicHistory) bytesOfLast(missed int) int {
+	if missed == 0 {
+		return 0
+	}
+	return int(t.written - t.at(t.n-missed).before)
+}
 
 // keepMetrics is what /metrics says of the histories
 func keepMetrics(gauge, counter func(name, help string, value int64), labelled func(name, help, label string, values map[string]int64)) {
@@ -321,6 +345,9 @@ type keeper struct {
 	// the sockets that asked to resume, the first to be given a fresh token
 	// first
 	renewals list.List
+	// what each reader was replayed in this minute
+	replayMinute int64
+	replays      map[string]replayed
 	// a token is always of after every mark there is, and a mark of after
 	// every token, whatever the clock does between two of them
 	issued, marked int64
@@ -334,7 +361,7 @@ type revocation struct {
 func newKeeper() keeper {
 	bytes, _ := keepBoundFromEnv("BORGO_REALTIME_KEEP_BYTES", defaultKeepBytes)
 	topics, _ := keepBoundFromEnv("BORGO_REALTIME_KEEP_TOPICS", defaultKeepTopics)
-	return keeper{idle: list.New(), mostBytes: bytes, mostTopic: topics, mostRevoked: defaultMostRevoked}
+	return keeper{idle: list.New(), mostBytes: bytes, mostTopic: topics, mostRevoked: defaultMostRevoked, replays: map[string]replayed{}}
 }
 
 // a history of 2 MiB is of the largest size there is
@@ -523,7 +550,8 @@ func (h *wsRelay) keep(topic string, message *wsEventWriter) {
 		}
 		t.ring, t.head = grown, 0
 	}
-	*t.at(t.n) = keptEvent{frame: frame, at: now}
+	*t.at(t.n) = keptEvent{frame: frame, at: now, before: t.written}
+	t.written += uint64(len(frame))
 	t.n++
 	t.bytes += size
 	k.bytes += int64(size)
@@ -698,8 +726,8 @@ func Forget(topics ...string) error {
 var resumeRenewAfter = resumeTokenLife / 2
 
 // how many sockets are given a fresh token in one look at the histories: the
-// sockets of a deploy all come due together, and each topic of each is an
-// HMAC under the relay's lock
+// sockets of a deploy all come due together, and each topic of each is a
+// frame queued under the relay's lock
 const renewAtOnce = 256
 
 type renewal struct {
@@ -714,16 +742,25 @@ func (h *wsRelay) renewLater(c *wsConn) *list.Element {
 	return h.keeper.renewals.PushBack(renewal{c, time.Now().Add(resumeRenewAfter).UnixMilli()})
 }
 
-// renew says the relay's word again to the sockets whose token is half
-// spent, for each topic they asked to resume that has a history: where the
-// topic stands now, which is where such a socket has read to when the word
-// reaches it, and a token given now. Called with mu held
-func (h *wsRelay) renew(now time.Time) {
+// a token to be said again to a socket: where its topic stood when the
+// socket came due
+type renewalOwed struct {
+	c             *wsConn
+	who           string
+	topic, epoch  string
+	gen, admitted uint64
+	issued        time.Time
+}
+
+// renewalsDue is the tokens owed to the sockets whose own is half spent, for
+// each topic they asked to resume that has a history. Called with mu held;
+// the HMACs are made by renew, without it
+func (h *wsRelay) renewalsDue(now time.Time) (owed []renewalOwed) {
 	k := &h.keeper
 	for n := 0; n < renewAtOnce; n++ {
 		front := k.renewals.Front()
 		if front == nil || front.Value.(renewal).due > now.UnixMilli() {
-			return
+			break
 		}
 		c := k.renewals.Remove(front).(renewal).c
 		m, joined := h.members[c]
@@ -733,11 +770,36 @@ func (h *wsRelay) renew(now time.Time) {
 		issued := h.issueNow()
 		for _, topic := range m.asks {
 			if t := k.kept[topic]; t != nil && slices.Contains(m.topics, topic) {
-				c.send(joinedFrame(topic, t, resumeToken(resumeKey(), "ws", topic, t.epoch, t.gen, t.seq, issued, m.who), false))
+				owed = append(owed, renewalOwed{c, m.who, topic, t.epoch, t.gen, t.seq, issued})
 			}
 		}
 		m.renew = h.renewLater(c)
 		h.members[c] = m
+	}
+	return owed
+}
+
+// renew says the relay's word again to the sockets renewalsDue named: where
+// the topic stands when the word is queued, which is where such a socket has
+// read to when it reaches it, and a token of where the topic stood when the
+// socket came due - it held the topic then, and has since. A socket that
+// left, a topic it let go of, and a history cut or made again in between
+// are passed over. Called without mu: the HMACs are made before it is taken
+func (h *wsRelay) renew(owed []renewalOwed) {
+	key := resumeKey()
+	tokens := make([]string, len(owed))
+	for i, o := range owed {
+		tokens[i] = resumeToken(key, "ws", o.topic, o.epoch, o.gen, o.admitted, o.issued, o.who)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for i, o := range owed {
+		m, joined := h.members[o.c]
+		t := h.keeper.kept[o.topic]
+		if !joined || t == nil || t.epoch != o.epoch || t.gen != o.gen || !slices.Contains(m.topics, o.topic) {
+			continue
+		}
+		o.c.send(joinedFrame(o.topic, t, tokens[i], false))
 	}
 }
 
@@ -756,7 +818,6 @@ func (h *wsRelay) sweepSoon() {
 // that have been quiet for as long as their rule keeps an event
 func (h *wsRelay) sweep() {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	h.keeper.sweeping = false
 	now := time.Now().UnixNano()
 	for _, t := range h.keeper.kept {
@@ -765,8 +826,12 @@ func (h *wsRelay) sweep() {
 			h.dropHistory(t)
 		}
 	}
-	h.renew(time.Now())
+	owed := h.renewalsDue(time.Now())
 	h.sweepSoon()
+	h.mu.Unlock()
+	if len(owed) > 0 {
+		h.renew(owed)
+	}
 }
 
 // --- the resume token ---
@@ -836,7 +901,12 @@ func resumeMAC(key []byte, purpose, topic, epoch string, gen, admitted uint64, e
 func resumeToken(key []byte, purpose, topic, epoch string, gen, admitted uint64, now time.Time, identity string) string {
 	expires := now.Add(resumeTokenLife).UnixMilli()
 	mac := resumeMAC(key, purpose, topic, epoch, gen, admitted, expires, identity)
-	return resumeTokenVersion + "." + epoch + "." + strconv.FormatUint(gen, 10) + "." + strconv.FormatUint(admitted, 10) + "." + strconv.FormatInt(expires, 10) + "." + base64.RawURLEncoding.EncodeToString(mac[:])
+	return resumeTokenUnsigned(epoch, gen, admitted, expires) + base64.RawURLEncoding.EncodeToString(mac[:])
+}
+
+// resumeTokenUnsigned is a token up to where its HMAC goes
+func resumeTokenUnsigned(epoch string, gen, admitted uint64, expires int64) string {
+	return resumeTokenVersion + "." + epoch + "." + strconv.FormatUint(gen, 10) + "." + strconv.FormatUint(admitted, 10) + "." + strconv.FormatInt(expires, 10) + "."
 }
 
 // resumeClaim is a position as a client gave it back, read and checked
@@ -1007,13 +1077,53 @@ func judgeResume(t *topicHistory, claim *resumeClaim, frames, bytes int) (result
 		return resumeTooOld, 0, 0
 	}
 	missed = int(behind)
-	for i := t.n - missed; i < t.n; i++ {
-		size += len(t.at(i).frame)
+	if missed > frames {
+		return resumeTooLarge, 0, 0
 	}
-	if missed > frames || size > bytes {
+	if size = t.bytesOfLast(missed); size > bytes {
 		return resumeTooLarge, 0, 0
 	}
 	return resumeRecovered, missed, size
+}
+
+// what a reader was replayed in the minute
+type replayed struct{ frames, bytes int }
+
+// replayPayer is who a replay is counted for: the reader, or the address of
+// a socket whose reader is nobody
+func replayPayer(who string, r *http.Request) string {
+	if strings.HasPrefix(who, readerPrefix) {
+		return who
+	}
+	return "client:" + ByClient(r)
+}
+
+// tokenOwed is a token given in a frame that is queued already, with its
+// HMAC still to be made: the places for it are in the frame. Made by
+// signOwed once the relay's lock is let go of, and before the socket's
+// writer starts
+type tokenOwed struct {
+	mac           []byte
+	topic, epoch  string
+	gen, admitted uint64
+	expires       int64
+}
+
+var resumeMACPlaces = base64.RawURLEncoding.EncodedLen(16)
+
+// signOwed makes the HMACs joinKept left to be made. A handshake of 32
+// topics made 32 under the relay's lock (L8 of the security review). The
+// frames are in the socket's queue and nowhere else: nothing reads the queue
+// before the socket is served, which is after this
+func signOwed(owed []tokenOwed, who string) {
+	if len(owed) == 0 {
+		return
+	}
+	key := resumeKey()
+	for _, o := range owed {
+		mac := resumeMAC(key, "ws", o.topic, o.epoch, o.gen, o.admitted, o.expires, who)
+		base64.RawURLEncoding.Encode(o.mac, mac[:])
+	}
 }
 
 func countResume(result string) {
@@ -1039,11 +1149,18 @@ func countResume(result string) {
 // topic with no history is answered that it has none.
 // Called with mu held, after the socket joined and before it is served, so
 // nothing live is queued before these and nothing is queued twice
-func (h *wsRelay) joinKept(c *wsConn, topics []string, claims []resumeClaim, who string) {
-	frames, bytes := replayMostFrames, replayMostBytes
+func (h *wsRelay) joinKept(c *wsConn, topics []string, claims []resumeClaim, who, payer string) (owed []tokenOwed) {
 	now := h.issueNow()
-	revokedAt, revoked := h.keeper.revoked[who]
-	var key []byte
+	k := &h.keeper
+	// what the reader has left of the minute bounds the handshake too
+	if minute := now.Unix() / 60; minute != k.replayMinute {
+		k.replayMinute = minute
+		clear(k.replays)
+	}
+	spent, counted := k.replays[payer]
+	frames, bytes := min(replayMostFrames, replayAMinuteFrames-spent.frames), min(replayMostBytes, replayAMinuteBytes-spent.bytes)
+	expires := now.Add(resumeTokenLife).UnixMilli()
+	revokedAt, revoked := k.revoked[who]
 	for i, topic := range topics {
 		claim := &claims[i]
 		if !claim.asked {
@@ -1076,22 +1193,28 @@ func (h *wsRelay) joinKept(c *wsConn, topics []string, claims []resumeClaim, who
 			if result == resumeRecovered {
 				from, missed, recovered = claim.seq, n, true
 				frames, bytes = frames-n, bytes-size
+				spent.frames, spent.bytes = spent.frames+n, spent.bytes+size
 				keepStats.replayedEvents.Add(int64(n))
 				keepStats.replayedBytes.Add(int64(size))
 			}
 		}
-		if key == nil {
-			key = resumeKey()
-		}
 		// the token names where this reader may come back from: where it
 		// stopped when it recovered, so a replay cut short is asked for
-		// again; the present otherwise, so nothing from before is
-		token := resumeToken(key, "ws", topic, t.epoch, t.gen, from, now, who)
-		c.send(joinedFrame(topic, t, token, recovered))
+		// again; the present otherwise, so nothing from before is. Its HMAC
+		// is made by signOwed, when the lock is let go of: the frame is
+		// queued here, in its place among the events, with room for it
+		frame := joinedFrame(topic, t, resumeTokenUnsigned(t.epoch, t.gen, from, expires)+strings.Repeat("A", resumeMACPlaces), recovered)
+		end := len(frame) - len(joinedFrameEnd(recovered))
+		owed = append(owed, tokenOwed{mac: frame[end-resumeMACPlaces : end], topic: topic, epoch: t.epoch, gen: t.gen, admitted: from, expires: expires})
+		c.send(frame)
 		for i := t.n - missed; i < t.n; i++ {
 			c.send(t.at(i).frame)
 		}
 	}
+	if spent.frames > 0 && (counted || len(k.replays) < replayReadersMost) {
+		k.replays[payer] = spent
+	}
+	return owed
 }
 
 // joinedFrame is the relay's word on a topic that has a history. "relay":1,
@@ -1102,7 +1225,12 @@ func (h *wsRelay) joinKept(c *wsConn, topics []string, claims []resumeClaim, who
 // client during an upgrade (L3 of the security review)
 func joinedFrame(topic string, t *topicHistory, token string, recovered bool) []byte {
 	return wsFrame(wsOpText, []byte(`{"topic":`+jsQuote(topic)+`,"event":"`+wsJoinedEvent+`","relay":1,"data":{"epoch":"`+t.epoch+`","seq":`+strconv.FormatUint(t.seq, 10)+
-		`,"resume":"`+token+`","recovered":`+strconv.FormatBool(recovered)+`}}`))
+		`,"resume":"`+token+joinedFrameEnd(recovered)))
+}
+
+// joinedFrameEnd is what a word's frame says after its token
+func joinedFrameEnd(recovered bool) string {
+	return `","recovered":` + strconv.FormatBool(recovered) + `}}`
 }
 
 // sayBorn tells the sockets that asked to resume a topic before it had a

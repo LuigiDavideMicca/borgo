@@ -400,11 +400,14 @@ func (h *wsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// began: its checks may have read the side of a change that call was
 	// made to revoke, so it is sent back to dial again and be judged afresh.
 	// One pass of checks per handshake, however many Disconnects there are
-	if !h.joinIfJudged(c, r, topics, judged, forgets, claims, who) {
+	owed, judgedStill := h.joinIfJudged(c, r, topics, judged, forgets, claims, who)
+	if !judgedStill {
 		c.close(wsCloseTryAgainLater, wsDialAgain)
 		c.serve(nil, nil)
 		return
 	}
+	// the tokens of the words queued for it, before anything is written
+	signOwed(owed, who)
 	// a refused publish is said once for the socket: a page publishing where
 	// it may only read is a bug in the page, and must not flood the log
 	var refusedOnce atomic.Bool
@@ -441,16 +444,20 @@ func (h *wsRelay) upgrade(w http.ResponseWriter, r *http.Request) *wsConn {
 // read, or since the session was: the answer may be one a middleware in
 // front of the relay took before the handshake began. Or unless a Forget
 // since named one of its topics
-func (h *wsRelay) joinIfJudged(c *wsConn, r *http.Request, topics []string, judged, forgets uint64, claims []resumeClaim, who string) bool {
+func (h *wsRelay) joinIfJudged(c *wsConn, r *http.Request, topics []string, judged, forgets uint64, claims []resumeClaim, who string) (owed []tokenOwed, joined bool) {
 	session, _ := sessionData(r)
+	payer := ""
+	if claims != nil {
+		payer = replayPayer(who, r)
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	now := wsJudged.Load()
 	if read, shared := sessionReadAt(r); now != judged || (shared && read != now) {
-		return false
+		return nil, false
 	}
 	if h.forgets.Load() != forgets && h.forgottenSince(forgets, topics) {
-		return false
+		return nil, false
 	}
 	var asks []string
 	for i := range claims {
@@ -474,10 +481,10 @@ func (h *wsRelay) joinIfJudged(c *wsConn, r *http.Request, topics []string, judg
 		h.keptHeld(topic)
 	}
 	if claims != nil {
-		h.joinKept(c, topics, claims, who)
+		owed = h.joinKept(c, topics, claims, who, payer)
 	}
 	h.countSoon()
-	return true
+	return owed, true
 }
 
 // sessionsOn is the session of every socket holding the topic, as each
