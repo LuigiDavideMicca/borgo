@@ -509,13 +509,24 @@ A country is a fact about the visitor that the visitor must not be able to choos
 - **A cached copy carries no country.** The request a shared render is made from is built from four chosen headers, and neither name is among them.
 - **It is a hint, not a control.** A visitor behind a VPN or Tor is in the country of the exit, and a GeoIP file is wrong for some fraction of addresses. A decision with legal weight — who may buy, who may sign up — does not rest on it alone.
 
+## TLS at the front
+
+With [`BORGO_TLS_CERT` and `BORGO_TLS_KEY`](deploy.md#tls-and-http2-at-the-front) set the front terminates TLS itself. What that means for this page:
+
+- **The protocol.** TLS 1.2 is the floor, 1.3 is preferred; the cipher suites and curves are Go's defaults for the release in `go.mod`, with no list of borgo's to fall behind. No renegotiation (Go's server has none), no client certificates, no session-ticket key of borgo's own.
+- **The scheme is the connection's.** `https` is decided by the TLS connection, never by a header: the CSRF origin rule, the websocket origin check, the page cache key and the `Secure` attribute all read it there. `X-Forwarded-Proto` is believed only from a peer in `BORGO_TRUSTED_PROXIES`; with the front on the internet set it to `none`, so no peer is.
+- **Cookies are `Secure` and HSTS is sent** unless `BORGO_HSTS=0`; `SESSION_SECURE=0` is refused, because a cookie without `Secure` is sent by the browser to `http://` the same name, where the port is not borgo's.
+- **The key** is a file only the service's user reads (refused otherwise, except on Windows), read into memory at startup and at each renewal. A broken renewal keeps the certificate in memory and is logged; it never takes the port down and never serves half a pair.
+- **HTTP/2** brings its own attacks - stream floods and rapid reset, header-compression bombs, endless `CONTINUATION` frames, windows held at zero. They are met by `net/http`'s limits with borgo's numbers set explicitly (100 streams, 16 KiB frames, a 4 KiB header table, pings, a write-progress timeout) and by borgo's own caps, which count per stream. Headers HTTP/1.1 means by a connection (`Connection`, `Transfer-Encoding`, `Upgrade`) are refused on an HTTP/2 request by `net/http` before borgo sees it, so nothing of them is forwarded to the render service, and the internal headers (`X-Borgo-Internal`, `X-Borgo-Session`, `X-Borgo-Peer`) are stripped in either protocol.
+- **What a handshake costs.** A client that connects and stalls is cut by the header timeout (5 s); failures are counted by reason and logged at most once a second. There is no per-client limit on handshakes: a flood of them is CPU the box pays, and a provider's network filter or a proxy is the answer to that, as it is for any TLS server.
+
 ## What borgo does not do
 
 Deliberate omissions. Each is a policy decision that belongs to your app or your infrastructure, and pretending otherwise would be worse than the gap:
 
 - **No lockout, and no rate limit you did not ask for beyond sign-in.** The login handler caps concurrent password hashing and sheds excess with `503` plus `Retry-After`, which stops a flood from starving the rest of the API, and it stops listening to an address after ten failed sign-ins in a minute (`BORGO_LOGIN_ATTEMPTS`), answering `429`. That covers one address guessing; a guesser spread over many, per-account lockout, and the choice of which other routes are limited are yours — in the reverse proxy, with [`borgo.Limit`](#rate-limiting-a-route-borgolimit) on a route, or in [`api/middleware.go`](middleware-and-authorization.md#rate-limiting).
 - **No WAF, no bot detection, no captcha.**
-- **No TLS.** Terminate it at Caddy, nginx, or your load balancer. `borgo deploy init caddy` writes a config that runs as written on a certificate from Caddy's own local CA, and gets a public one after two edits: your domain, and the `tls internal` line deleted.
+- **No certificates of its own.** The front can [serve TLS](#tls-at-the-front) from files since 2.0, but it obtains none, renews none and redirects no port 80. Or terminate TLS at Caddy, nginx, or your load balancer: `borgo deploy init caddy` writes a config that runs as written on a certificate from Caddy's own local CA, and gets a public one after two edits: your domain, and the `tls internal` line deleted.
 - **No policy about accounts.** `borgo.Auth` gives you the mechanics — hashing, session issuance, guards — over *your* user store, and the packages beside it give the rest as mechanics too: sign-in through a provider ([`oidc`](auth-and-sessions.md#signing-in-through-a-provider-borgooidc), [`saml`](auth-and-sessions.md#signing-in-through-a-saml-provider-borgosaml), [`ldap`](auth-and-sessions.md#signing-in-against-a-directory-borgoldap)) and, since 2.0, [a password reset and a confirmed address](account.md), [codes from an authenticator app](totp.md) and [passkeys](passkey.md). Which of them an account must have, and what each may bypass, is yours. See [auth and sessions](auth-and-sessions.md).
 - **No secret management.** `SESSION_SECRET` and friends come from the environment; use your platform's secret store.
 - **No audit log of its own.** `/metrics` counts requests by route and status; it is not an audit trail. [`Auth.OnEvent`](#an-audit-trail-authonevent) tells your code of every sign-in, and where that is written is yours.
@@ -524,7 +535,7 @@ Deliberate omissions. Each is a policy decision that belongs to your app or your
 ## Before you go live
 
 - `SESSION_SECRET` set, 32+ random bytes, out of version control. An app whose `api/` uses sessions does not start without it; one that writes them elsewhere calls `borgo.UsesSessions` or confirms with a sign-in that works after the deploy.
-- `SESSION_SECURE=1`, and TLS terminating in front of the app.
+- `SESSION_SECURE=1`, and TLS terminating in front of the app - or [at the front itself](#tls-at-the-front), where the cookies are `Secure` without being told.
 - `borgo.CanSubscribe` registered in `api/` if the app uses WebSocket topics — without one every subscription is refused — and deciding by the session, never by how hard a topic name is to guess.
 - CSRF left on (`BORGO_CSRF` unset in production), `<CsrfField />` in every `<form method="post">`, and `apiFetch` — not bare `fetch` — behind every browser `POST`/`PUT`/`PATCH`/`DELETE` to `/api/*`.
 - The default CSP kept, or a custom one that still nonces or allows your own scripts — load a page and check the browser console for violations.
