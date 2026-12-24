@@ -56,7 +56,7 @@ import { NOT_FOUND_SHARED_PATH, RENDER_ERRORED_HEADER, isrPolicyTable, notFoundP
 import { THEME_PATH, holdSettings, lookFromCookie, themeFromCookie, themeRules, themeScript, type ThemeSettings } from "./theme";
 import { pageRenderer } from "./ssr-string/index";
 import { rendererSwitches } from "./ssr-string/switches";
-import { boundaryRecord, boundaryToken, crossProps, referenceTable, type BoundaryRecord, type BoundaryRef } from "./boundaries";
+import { boundaryRecord, boundaryToken, crossProps, onceLoaded, referenceTable, type BoundaryRecord, type BoundaryRef } from "./boundaries";
 import { readBoundaryIndex } from "./boundaries-build";
 import { answerThemePost } from "./theme-server";
 import { overlayHtml } from "./overlay";
@@ -638,11 +638,10 @@ export async function serve({
       for (const [file, one] of Object.entries(index)) {
         const load = boundaries[file];
         if (!load) continue;
-        let table: Promise<WeakMap<object, BoundaryRef>> | undefined;
         boundaryPages.set(file, {
           entry: `${switches.assetOrigin}/assets/${one.entry}`,
           preload: one.preload.map((name) => `${switches.assetOrigin}/assets/${name}`),
-          table: () => (table ??= load().then(referenceTable)),
+          table: onceLoaded(() => load().then(referenceTable)),
         });
       }
     }

@@ -349,6 +349,17 @@ export function referenceTable(values: readonly unknown[]): WeakMap<object, Boun
   return table;
 }
 
+// What is loaded once for the life of a process, and asked for by every request: the promise is kept, except one
+// that was rejected - the request that met it has its error, and the next one tries again
+export function onceLoaded<T>(load: () => Promise<T>): () => Promise<T> {
+  let kept: Promise<T> | undefined;
+  return () =>
+    (kept ??= load().catch((error) => {
+      kept = undefined;
+      throw error;
+    }));
+}
+
 export class BoundaryPropError extends BorgoError {
   readonly path: string;
   constructor(what: string, path: string, component: string) {

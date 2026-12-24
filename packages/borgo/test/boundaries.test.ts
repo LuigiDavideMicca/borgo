@@ -13,6 +13,7 @@ import {
   boundaryTable,
   boundaryToken,
   classifyPages,
+  onceLoaded,
   crossProps,
   moduleFacts,
   referenceTable,
@@ -327,6 +328,21 @@ describe("what crosses a boundary", () => {
     expect(script).not.toContain("\u2029");
     const back = (0, eval)(`(${script})`);
     expect(back[0][1]).toEqual(hostile);
+  });
+});
+
+describe("a page's table", () => {
+  test("is loaded once, and a load that failed is tried again by the next request, not remembered until a restart", async () => {
+    let calls = 0;
+    const table = onceLoaded(async () => {
+      if (++calls === 1) throw new Error("a module of the page threw as it was imported");
+      return [calls];
+    });
+    await expect(table()).rejects.toThrow("as it was imported");
+    expect(await table()).toEqual([2]);
+    expect(await table()).toEqual([2]);
+    expect(table()).toBe(table());
+    expect(calls).toBe(2);
   });
 });
 
