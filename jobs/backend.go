@@ -42,6 +42,16 @@ const sqliteNow = `cast((julianday('now') - 2440587.5) * 86400000 as integer)`
 type queries struct {
 	enqueue, probe, claim, giveBack, finish, die, later, release, reap, sweep string
 	counts, dead, retry, discard                                              string
+	// a job for a time, and for a wait from now on the database's clock
+	enqueueAt, enqueueIn string
+	// what 2.0 added to the table, read alone: a 1.x table fails it
+	probe2 string
+	runNow, cancel string
+	// the time now, and the n-th argument, as the backend spells them
+	now  string
+	mark func(n int) string
+	// a time as the table takes it
+	when func(time.Time) any
 	// which of n kinds, given as arguments, have a job due
 	due func(n int) string
 	// a duration as the statements take it: seconds on postgres, as
@@ -69,7 +79,27 @@ func dueQuery(n int, mark, cast, now string) string {
 	return b.String()
 }
 
+// shownState is the state a job is shown in: the table's own, but for a job
+// that waits for its time - scheduled when it never ran, retrying when it did
+func shownState(now string) string {
+	return `case when state = 'ready' and run_at > ` + now + ` then
+	        (case when attempts > 0 then 'retrying' else 'scheduled' end) else state end`
+}
+
+// the columns of a job as an admin reads it, in the order scanInfo takes them
+func infoColumns(now string) string {
+	return `id, kind, key, ` + shownState(now) + `, attempts, last_error, run_at, created_at, updated_at, finished_at`
+}
+
 var postgresQueries = queries{
+	enqueueAt: `insert into borgo_jobs (kind, key, payload, run_at) values ($1, $2, $3, $4) on conflict (kind, key) do nothing`,
+	enqueueIn: `insert into borgo_jobs (kind, key, payload, run_at) values ($1, $2, $3, now() + make_interval(secs => $4)) on conflict (kind, key) do nothing`,
+	probe2:    `select history from borgo_jobs limit 0`,
+	runNow:    `update borgo_jobs set run_at = now(), updated_at = now() where id = $1 and state = 'ready' and run_at > now()`,
+	cancel:    `delete from borgo_jobs where id = $1 and state = 'ready'`,
+	now:       "now()",
+	mark:      func(n int) string { return "$" + strconv.Itoa(n) },
+	when:      func(t time.Time) any { return t.UTC() },
 	enqueue: `insert into borgo_jobs (kind, key, payload) values ($1, $2, $3) on conflict (kind, key) do nothing`,
 	probe: `select id, kind, key, payload, state, attempts, run_at, claim, locked_until,
 	        last_error, created_at, updated_at, finished_at from borgo_jobs limit 0`,
@@ -88,19 +118,20 @@ var postgresQueries = queries{
 	finish: `update borgo_jobs set state = 'done', payload = '', claim = null, locked_until = null, last_error = '',
 	                finished_at = now(), updated_at = now() where id = $1 and claim = $2`,
 	die: `update borgo_jobs set state = 'dead', claim = null, locked_until = null, last_error = $3,
-	                finished_at = now(), updated_at = now() where id = $1 and claim = $2`,
+	                history = history || $4, finished_at = now(), updated_at = now() where id = $1 and claim = $2`,
 	later: `update borgo_jobs set state = 'ready', claim = null, locked_until = null, last_error = $3,
-	                run_at = now() + make_interval(secs => $4), updated_at = now() where id = $1 and claim = $2`,
+	                history = history || $5, run_at = now() + make_interval(secs => $4), updated_at = now() where id = $1 and claim = $2`,
 	release: `update borgo_jobs set state = 'ready', attempts = greatest(attempts - 1, 0), claim = null, locked_until = null,
 	                run_at = now(), updated_at = now() where id = $1 and claim = $2`,
 	reap: `update borgo_jobs set state = case when attempts >= $2 then 'dead' else 'ready' end,
 	        finished_at = case when attempts >= $2 then now() end,
-	        last_error = 'the process running it stopped before it finished',
+	        last_error = '` + diedMidRun + `',
+	        history = history || $3 || cast(attempts as text) || $4,
 	        claim = null, locked_until = null, run_at = now(), updated_at = now()
 	  where kind = $1 and state = 'running' and locked_until < now()`,
 	sweep: `delete from borgo_jobs where (state = 'done' and finished_at < now() - make_interval(secs => $1))
 	                           or (state = 'dead' and finished_at < now() - make_interval(secs => $2))`,
-	counts: `select kind, state, count(*) from borgo_jobs group by kind, state order by kind, state`,
+	counts: `select kind, ` + shownState("now()") + ` as shown, count(*) from borgo_jobs group by 1, 2 order by 1, 2`,
 	dead: `select id, kind, key, attempts, last_error, created_at, coalesce(finished_at, updated_at)
 	   from borgo_jobs where state = 'dead' order by finished_at desc nulls last, id desc limit $1`,
 	retry: `update borgo_jobs set state = 'ready', attempts = 0, run_at = now(), finished_at = null, updated_at = now()
@@ -117,6 +148,15 @@ var postgresQueries = queries{
 // none: a statement that writes holds the file's write lock from its first
 // row to its last, so two claims are one after the other
 var sqliteQueries = queries{
+	enqueueAt: `insert into borgo_jobs (kind, key, payload, run_at) values (?1, ?2, ?3, ?4) on conflict (kind, key) do nothing`,
+	enqueueIn: `insert into borgo_jobs (kind, key, payload, run_at) values (?1, ?2, ?3, ` + sqliteNow + ` + ?4) on conflict (kind, key) do nothing`,
+	probe2:    postgresQueries.probe2,
+	runNow: `update borgo_jobs set run_at = ` + sqliteNow + `, updated_at = ` + sqliteNow + `
+	  where id = ?1 and state = 'ready' and run_at > ` + sqliteNow,
+	cancel: `delete from borgo_jobs where id = ?1 and state = 'ready'`,
+	now:    sqliteNow,
+	mark:   func(n int) string { return "?" + strconv.Itoa(n) },
+	when:   func(t time.Time) any { return t.UnixMilli() },
 	enqueue: `insert into borgo_jobs (kind, key, payload) values (?1, ?2, ?3) on conflict (kind, key) do nothing`,
 	probe:   postgresQueries.probe,
 	due:     func(n int) string { return dueQuery(n, "?", "", sqliteNow) },
@@ -130,19 +170,20 @@ var sqliteQueries = queries{
 	finish: `update borgo_jobs set state = 'done', payload = '', claim = null, locked_until = null, last_error = '',
 	                finished_at = ` + sqliteNow + `, updated_at = ` + sqliteNow + ` where id = ?1 and claim = ?2`,
 	die: `update borgo_jobs set state = 'dead', claim = null, locked_until = null, last_error = ?3,
-	                finished_at = ` + sqliteNow + `, updated_at = ` + sqliteNow + ` where id = ?1 and claim = ?2`,
+	                history = history || ?4, finished_at = ` + sqliteNow + `, updated_at = ` + sqliteNow + ` where id = ?1 and claim = ?2`,
 	later: `update borgo_jobs set state = 'ready', claim = null, locked_until = null, last_error = ?3,
-	                run_at = ` + sqliteNow + ` + ?4, updated_at = ` + sqliteNow + ` where id = ?1 and claim = ?2`,
+	                history = history || ?5, run_at = ` + sqliteNow + ` + ?4, updated_at = ` + sqliteNow + ` where id = ?1 and claim = ?2`,
 	release: `update borgo_jobs set state = 'ready', attempts = max(attempts - 1, 0), claim = null, locked_until = null,
 	                run_at = ` + sqliteNow + `, updated_at = ` + sqliteNow + ` where id = ?1 and claim = ?2`,
 	reap: `update borgo_jobs set state = case when attempts >= ?2 then 'dead' else 'ready' end,
 	        finished_at = case when attempts >= ?2 then ` + sqliteNow + ` end,
-	        last_error = 'the process running it stopped before it finished',
+	        last_error = '` + diedMidRun + `',
+	        history = history || ?3 || cast(attempts as text) || ?4,
 	        claim = null, locked_until = null, run_at = ` + sqliteNow + `, updated_at = ` + sqliteNow + `
 	  where kind = ?1 and state = 'running' and locked_until < ` + sqliteNow,
 	sweep: `delete from borgo_jobs where (state = 'done' and finished_at < ` + sqliteNow + ` - ?1)
 	                           or (state = 'dead' and finished_at < ` + sqliteNow + ` - ?2)`,
-	counts: postgresQueries.counts,
+	counts: `select kind, ` + shownState(sqliteNow) + ` as shown, count(*) from borgo_jobs group by 1, 2 order by 1, 2`,
 	dead: `select id, kind, key, attempts, last_error, created_at, coalesce(finished_at, updated_at)
 	   from borgo_jobs where state = 'dead' order by finished_at desc nulls last, id desc limit ?1`,
 	retry: `update borgo_jobs set state = 'ready', attempts = 0, run_at = ` + sqliteNow + `, finished_at = null, updated_at = ` + sqliteNow + `

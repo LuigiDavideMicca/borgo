@@ -9,7 +9,7 @@ The rules those markers will mean once 1.0 ships are in [api stability](api-stab
 | Marker | Meaning |
 | --- | --- |
 | **stable** | We intend to keep it, with this name and this shape, through all of 1.x. |
-| **provisional** | Shipped and usable, but the name or the signature may still change in a minor. Use it; expect a migration note. No entry is provisional since 1.4, which made stable everything earlier minors and 1.4 itself had marked so; the marker stays defined for what a later minor may ship with it. |
+| **provisional** | Shipped and usable, but the name or the signature may still change in a minor. Use it; expect a migration note. 1.4 made stable everything earlier minors and 1.4 itself had marked so; 2.0 marks its new packages - `mail`, `account`, `totp`, `passkey` - and its additions to `jobs`. |
 | **deprecated** | Still works exactly as before, with a named replacement. Removed only in a major, after at least two minors carrying the warning: see [api stability](api-stability.md#deprecation-policy). |
 | **internal** | Exported for mechanical reasons — the generated code imports it, or a sibling module needs it. Not for application use, not covered by the stability promise, may change in any release. |
 
@@ -263,7 +263,7 @@ Module `github.com/LuigiDavideMicca/borgo/imagecodec` - a module of its own, so 
 
 ### Background jobs: package `jobs`
 
-`github.com/LuigiDavideMicca/borgo/jobs`, new in 1.3: a queue on Postgres or, since 1.4, SQLite, through `database/sql` with whatever driver the app opened. See [background jobs](jobs.md). Provisional in 1.3, stable since 1.4, the shapes of `borgo_jobs` included: a change to `Schema` or `SchemaSQLite` waits for a major.
+`github.com/LuigiDavideMicca/borgo/jobs`, new in 1.3: a queue on Postgres or, since 1.4, SQLite, through `database/sql` with whatever driver the app opened. See [background jobs](jobs.md). Provisional in 1.3, stable since 1.4, the shapes of `borgo_jobs` included: a change to `Schema` or `SchemaSQLite` waits for a major. 2.0 is one: the table has one more column, and [a table made by 1.x](jobs.md#a-table-made-by-1x) is upgraded by `SchemaUpgrade`. What 2.0 added to the API is provisional and marked so.
 
 | Symbol | What it is for | Stability |
 | --- | --- | --- |
@@ -284,10 +284,19 @@ Module `github.com/LuigiDavideMicca/borgo/imagecodec` - a module of its own, so 
 | `(*Queue).Stop(ctx)` | Claims nothing more, waits for the runs until `ctx` is done, then cancels them and, two seconds later, gives back what has not finished, uncounted. Safe to call twice. | stable |
 | `Permanent(err) error`, `IsPermanent(err) bool` | Marks a run's error as one a retry would repeat: the job is dead at once. | stable |
 | `Backoff(base, max time.Duration, attempt int) time.Duration` | The wait after a failed attempt: `base` doubled per attempt after the first, at most `max`, then from half of that to all of it at random. | stable |
-| `(*Queue).Counts(ctx) ([]Count, error)`, `Count{Kind, State, N}` | How many jobs each kind has in each state. | stable |
+| `(*Queue).Counts(ctx) ([]Count, error)`, `Count{Kind, State, N}` | How many jobs each kind has in each state. Since 2.0 a job that waits for its time is counted as `scheduled` or `retrying`, not `ready`. | stable |
 | `(*Queue).Dead(ctx, limit int) ([]Dead, error)`, `Dead{ID, Kind, Key, Attempts, LastError, CreatedAt, DiedAt}` | The dead jobs, the latest first, without their payload. | stable |
 | `(*Queue).Retry(ctx, id int64) (bool, error)` | A dead job's attempts again, from now; `false` for an id that is not a dead job. | stable |
 | `(*Queue).Discard(ctx, id int64) (bool, error)` | Deletes a dead job and frees its key; `false` for an id that is not a dead job. | stable |
+| `SchemaUpgrade`, `SchemaUpgradeSQLite` | New in 2.0. The statement that turns 1.x's `borgo_jobs` into 2.0's: `alter table borgo_jobs add column history text not null default ''`. `Start` names it when the table lacks the column. | stable |
+| `(*Queue).EnqueueAt(ctx, ex Executor, kind, key, payload string, at time.Time) (bool, error)` | New in 2.0. `Enqueue` for a job no process runs before `at`, compared with the database's clock; a time already past is now, the zero time is refused. Wakes nobody. | provisional |
+| `(*Queue).EnqueueIn(ctx, ex Executor, kind, key, payload string, wait time.Duration) (bool, error)` | New in 2.0. `Enqueue` for a job that waits `wait`, counted on the database's clock from when the row is written. | provisional |
+| `StateReady`, `StateScheduled`, `StateRetrying`, `StateRunning`, `StateDone`, `StateDead` | New in 2.0. The six states a job is shown in: `scheduled` and `retrying` are a `ready` row whose `run_at` is in the future, never run and run before. `Counts` reports them apart since 2.0; until then both were `ready`. | provisional |
+| `(*Queue).List(ctx, ListOptions) (Page, error)`, `ListOptions{State, Kind, Limit, Before}`, `Page{Jobs, Next}`, `Info{ID, Kind, Key, State, Attempts, LastError, RunAt, CreatedAt, UpdatedAt, FinishedAt}`, `ErrUnknownState` | New in 2.0. One page of jobs, the newest first, by state and kind, without their payload; `Limit` 50, at most 500; `Next` is the following page's `Before`. | provisional |
+| `(*Queue).Get(ctx, id int64) (Detail, bool, error)`, `Detail{Info, MaxAttempts, History}`, `Attempt{Attempt, At, Error}` | New in 2.0. One job and its failed runs, oldest first, the latest hundred; `false` when no job has the id. | provisional |
+| `(*Queue).RunNow(ctx, id int64) (bool, error)` | New in 2.0. Makes a scheduled or retrying job due at once; `false` for any other. | provisional |
+| `(*Queue).Cancel(ctx, id int64) (bool, error)` | New in 2.0. Deletes a job that is ready, scheduled or retrying, and frees its key; `false` for one that is running, done or dead. | provisional |
+| `Admin{Queue, Allow}`, `(*Admin).Counts`, `List`, `Job`, `Retry`, `Discard`, `Cancel`, `RunNow` | New in 2.0. The functions above as handlers that answer JSON, each behind `Allow(r) bool`; nobody is let in when `Allow` is nil or panics (`403`). The four that change something take `POST` only. See [an admin page](jobs.md#an-admin-page). | provisional |
 | `Scrub(s string) string` | What of an error is written: addresses cut to scheme and host, mailboxes to their domain, runs of 24 letters and digits taken out, whitespace folded, 500 characters. | stable |
 
 ### Sign-in through a provider: package `oidc`
@@ -361,6 +370,88 @@ Module `github.com/LuigiDavideMicca/borgo/ldap`, new in 1.6 - a module of its ow
 | `(*Store).Take(ctx, key string, most int, per time.Duration) (time.Duration, error)` | `LimitStore`'s. Never counts past `most`+1, so a client knocking past the limit neither moves the end of its window nor grows its count; sweeps the rows that are over in the background, at most once per `SweepEvery`. | stable |
 | `(*Store).Forgive(ctx, key string) error` | `LimitForgiver`'s: one count of the key given back in its current window, never below zero. | stable |
 | `(*Store).Sweep(ctx) (int64, error)` | Deletes the rows whose window is over; says how many. | stable |
+
+### Mail: package `mail`
+
+`github.com/LuigiDavideMicca/borgo/mail`, new in 2.0: letters through a mail server or a provider's API, sent after the request through package `jobs`. Standard library only; the root package does not import it. See [mail](mail.md).
+
+| Symbol | What it is for | Stability |
+| --- | --- | --- |
+| `Mailer` | `Send(ctx, m Message) error`: what every transport, `Queued` and `mailtest.Recorder` are. | provisional |
+| `Message{From, To, Cc, Bcc, ReplyTo, Subject, Text, HTML, Headers, Attachments}`, `Attachment{Name, ContentType, Data}` | One letter: one address per entry, a body in text, HTML or both, more headers, files. JSON-tagged: it is what a queued letter's job carries. | provisional |
+| `Compose(m Message) (Envelope, error)`, `Envelope{From, To, Data}` | Checks a message and writes it as it is sent: headers folded and encoded, bodies quoted-printable, attachments base64, lines ended CRLF, no `Bcc` in it. Refuses a line break or a control character in anything that becomes a header, an address `net/mail` does not read as one mailbox, a header of `Headers` the message already has. Every transport begins with it. | provisional |
+| `ErrInvalid`, `ErrRejected` | A message that cannot be sent as it is; a server's or a provider's refusal for good. Neither is worth another try. | provisional |
+| `SMTP{Addr, Security, Username, Password, From, Timeout, TLSConfig, LocalName}`, `(*SMTP).Usable() error`, `(*SMTP).Send` | A mail server. TLS by STARTTLS and required unless `Security` says `TLS` or `Plain`; `AUTH PLAIN`; thirty seconds for a send. A `5xx` answer is `ErrRejected`. | provisional |
+| `Security`, `StartTLS`, `TLS`, `Plain` | How an SMTP connection is kept private; the zero value is `StartTLS`. | provisional |
+| `HTTP{Provider, From, Client}`, `(*HTTP).Send`, `Provider` | A provider's API: `Provider.Request(ctx, m, e) (*http.Request, error)` makes the call, and the answer is read the same for all - `2xx` sent, `408`/`425`/`429`/`5xx` to try again, anything else `ErrRejected`. No redirect is followed; fifteen seconds. | provisional |
+| `JSON{URL, Token}` | A `Provider` that posts the letter as one JSON object with a bearer token, each address written again from what was parsed. | provisional |
+| `Dir{Path, From}` | The transport of a developer's machine: each letter an `.eml` file, mode 0600. | provisional |
+| `Queue(q *jobs.Queue, db jobs.Executor, transport Mailer, o QueueOptions) *Queued`, `QueueOptions{Kind, Attempts, Backoff, MaxBackoff, Timeout, Concurrency}` | Registers the kind (`mail`) that sends letters through `transport`; before `q.Start`. Eight sends, a minute then doubled up to an hour, two at once. Panics without a queue, a database or a transport. | provisional |
+| `(*Queued).Send(ctx, m) error`, `SendKeyed(ctx, ex jobs.Executor, key string, m) (bool, error)`, `SendAt(ctx, ex, key, m, at time.Time) (bool, error)`, `(*Queued).Sealed() bool` | Enqueues a letter: under a key of its own; in a transaction under the caller's key; for later. Refuses with `ErrInvalid` what no transport could send. `ErrRejected` and `ErrInvalid` from the transport make the job dead at once. `Sealed` says whether the queue has `Seal` and `Open`; one that has not warns once, at its first letter. | provisional |
+| `Renderer`, `Rendered{Subject, Text, HTML}`, `SendTemplate(ctx, mailer, r, template string, props any, m Message) error` | The hook for letters written as components. Nothing in borgo implements `Renderer` in 2.0. | provisional |
+| Package `mail/mailtest` | A `Mailer` for tests: `Recorder{From, Fail}` with `Send`, `Sent`, `To`, `Last`, `Reset`; `Links(m) []string`. | provisional |
+
+### Password reset and confirming an address: package `account`
+
+`github.com/LuigiDavideMicca/borgo/account`, new in 2.0, over `mail` and borgo's sessions. See [password reset and confirming an address](account.md).
+
+| Symbol | What it is for | Stability |
+| --- | --- | --- |
+| `Reset{Mailer, AllowPlaintextQueue, Store, URL, Lookup, SetPassword, SignIn, SecondFactor, MaxAge, Letter, TTL, Policy, Hasher, Limits}`, `(*Reset).Usable() error` | A reset by mail. A `Mailer` that is a `mail.Queue` with no `Seal` is refused unless `AllowPlaintextQueue`; `SecondFactor(ctx, id) (bool, error)`, optional, says which accounts a reset must not sign in. `Lookup(ctx, email) (id, address, found, err)` returns the address on record, which is where the letter goes; `SetPassword(ctx, id, hash)` stores the hash and ends the account's sessions; `SignIn(ctx, id) (any, error)`, optional, is the principal of the session a reset ends in. `TTL` an hour; `Policy` eight characters. | provisional |
+| `(*Reset).Request(ctx, email string) error` | Sends the letter; nothing, and no error, for an address nobody has, one that is no address, and one written to three times this hour - the address as typed, or its account under any spelling. | provisional |
+| `(*Reset).Complete(ctx, token, password string) (id string, err error)` | The token's shape, policy, hash, then the link taken and `SetPassword` on a context that outlives the request (thirty seconds), then the account's other reset links revoked. `ErrPassword` does not spend the link; `ErrToken` for a link that does nothing, before any hashing when it is not a token's shape. | provisional |
+| `(*Reset).Revoke(ctx, id string) error`, `(*Verify).Revoke(ctx, id string) error` | Ends the account's outstanding reset or confirmation link: for a password or an address the app changes itself. | provisional |
+| `(*Reset).RequestHandler` | `POST {"email"}`: `202 {"ok":true}` whatever the address, answered before the work; `400`, `405`, `429` after ten in a quarter of an hour from one client (`borgo.ByClient`: an IPv6 /64 is one), `503` when the limits' store fails. | provisional |
+| `(*Reset).CompleteHandler` | `POST {"token","password"}`: `204` with the browser's session replaced - by the account's when `SignIn` is set and `SecondFactor` does not say otherwise, by none otherwise; `400 {"error":"invalid_token"}`; `422` with `fields.password`; `429`; `500`; `503`. | provisional |
+| `(*Reset).Wait()`, `(*Verify).Wait()` | Returns when the letters the handlers answered for are sent or given up. | provisional |
+| `Verify{Mailer, AllowPlaintextQueue, Store, URL, Confirmed, Who, Letter, TTL, Limits}`, `(*Verify).Usable() error` | The confirmation of an address. `Confirmed(ctx, id, email)` marks it; `Who(r) (id, email, ok)` says who is signed in, for `ResendHandler`. `TTL` a day. | provisional |
+| `(*Verify).Send(ctx, id, email string) error`, `(*Verify).Confirm(ctx, token string) (id, email string, err error)` | Sends the letter, ending the link sent before; spends a link, calls `Confirmed`, and ends the account's reset link in the same store. | provisional |
+| `(*Verify).ConfirmHandler`, `(*Verify).ResendHandler` | `POST {"token"}`: `204` or `400 {"error":"invalid_token"}`, `429` after twenty in a quarter of an hour. `POST`: `202`, `401` signed out, `404` without `Who`, `429` after three in an hour for one account. | provisional |
+| `Store`, `Token{Purpose, Account, Email, Hash, Expires}`, `NewMemoryStore() *MemoryStore` | Where links are kept, by the SHA-256 of their token: `Put` replaces the link of the same purpose and account, `Take` deletes and returns in one statement, `Revoke(ctx, purpose, account)` deletes an account's. | provisional |
+| `ErrToken`, `ErrPassword` | A link that does nothing, whichever way; a password the rule refuses. | provisional |
+
+### Codes from an authenticator app: package `totp`
+
+`github.com/LuigiDavideMicca/borgo/totp`, new in 2.0: RFC 6238 codes, each taken once, and recovery codes. Standard library only. See [codes from an authenticator app](totp.md).
+
+| Symbol | What it is for | Stability |
+| --- | --- | --- |
+| `Options{Algorithm, Digits, Period, Skew}` | How the codes are made; the zero value is SHA-1, six digits, thirty seconds, one step either side. `Digits` 6 to 8, `Period` whole seconds, `Skew` 1 to `MaxSkew`, or `-1` for the step of now alone. | provisional |
+| `Algorithm`, `SHA1`, `SHA256`, `SHA512`, `MaxSkew` | The hash, spelled as the address spells it; the widest window, two steps. | provisional |
+| `NewSecret() (string, error)` | Twenty random bytes in base32 without padding: how a secret is kept and how every function takes it. | provisional |
+| `ParseSecret(s string) ([]byte, error)` | A secret's bytes; lower case, spaces, hyphens and trailing padding read; 10 to 128 bytes, else `ErrSecret`. | provisional |
+| `Code(secret string, at time.Time, o Options) (string, error)` | The code of a moment: the phone, in a test. | provisional |
+| `Match(secret, code string, now time.Time, o Options) (int64, error)` | The step of the window the code belongs to, or `ErrInvalid`; anything but the right number of digits refused before it is compared; every step compared in constant time. Remembers nothing. | provisional |
+| `Verifier{Options, Store}`, `(*Verifier).Verify(ctx, user, secret, code string, now time.Time) error` | `Match`, then the step written through `Store`: a code is taken once, and none of an earlier step after it. `ErrInvalid`, `ErrReplayed`, `ErrUnavailable` (no store, or one that failed: the code is not taken), `ErrSecret`, `ErrOptions`. | provisional |
+| `Store` | `Advance(ctx, user string, step int64) (bool, error)`: set the last step if `step` is greater, and say whether it did. One `update … where totp_step < $2`. | provisional |
+| `NewMemoryStore() *MemoryStore`, `(*MemoryStore).Advance`, `(*MemoryStore).Forget(user string)` | A `Store` in the process's memory: tests, and one instance. | provisional |
+| `URI(issuer, account, secret string, o Options) (string, error)` | The `otpauth://totp/Issuer:account?secret=…&issuer=…&algorithm=…&digits=…&period=…` address for a QR code; `ErrLabel` for an issuer or account that is empty, holds a colon or a control character, is not UTF-8, or is longer than 256 bytes. | provisional |
+| `NewRecoveryCodes(n int) (codes, hashes []string, err error)`, `MaxRecoveryCodes` | `n` codes of 80 random bits (`abcd-efgh-ijkl-mnop`; ten for 0, at most 100) to show once, and their SHA-256 hashes to store. | provisional |
+| `HashRecoveryCode(code string) string` | The stored hash of a code however it is typed; `""` for what is not one. | provisional |
+| `UseRecoveryCode(code string, hashes []string) (index int, ok bool)` | Which stored hash is the typed code's, every hash compared in constant time; `-1, false` for none. Deleting it is the app's, and what makes it single use. | provisional |
+| `ErrInvalid`, `ErrReplayed`, `ErrSecret`, `ErrOptions`, `ErrLabel`, `ErrUnavailable` | A code that is not the one; a right one used before; a secret that cannot be read; options that cannot be; an issuer or account the address cannot hold; the last step not read or written. | provisional |
+
+### Passkeys: package `passkey`
+
+`github.com/LuigiDavideMicca/borgo/passkey`, new in 2.0: WebAuthn, the relying party's half. Standard library only. See [passkeys](passkey.md).
+
+| Symbol | What it is for | Stability |
+| --- | --- | --- |
+| `Config{RPID, RPName, Origins, UserVerification, ResidentKey, Timeout, CrossOrigin, UsernamelessWithoutVerification}` | The relying party. A sign-in with no username requires the person verified unless the last is set. `RPID` a domain, no scheme or port; `Origins` compared exactly; `UserVerification` and `ResidentKey` default to `preferred`; `Timeout` five minutes; `CrossOrigin` takes an answer from another site's frame. | provisional |
+| `(*Config).Usable() error` | What is wrong with the settings, or nil: origins https, or http on localhost, each on `RPID` or under it. Never an `ErrInvalid`. | provisional |
+| `VerificationRequired`, `VerificationPreferred`, `VerificationDiscouraged` | The values of `UserVerification`; with `required`, an answer without the UV flag is refused. | provisional |
+| `AlgES256` (-7), `AlgRS256` (-257) | The two algorithms offered and read. | provisional |
+| `User{ID, Name, DisplayName}` | Who a credential is made for; `ID` 1 to 64 opaque bytes, not the email. | provisional |
+| `Ceremony{Kind, Challenge, UserID, Expires, Allowed}` | What the server keeps between Begin and Finish, JSON-taggable; kept server-side or signed, spent once. | provisional |
+| `(*Config).BeginRegistration(u User, exclude []Credential) (json.RawMessage, Ceremony, error)` | The options for `navigator.credentials.create`, as `parseCreationOptionsFromJSON` reads them: 32-byte challenge, ES256 then RS256, attestation `none`. | provisional |
+| `(*Config).FinishRegistration(cer Ceremony, response []byte) (Credential, error)` | Checks `toJSON`'s answer (64 KB at most): type, challenge in constant time, expiry, origin, cross-origin, RP id hash, UP, UV when required, AT, BS only with BE, id 1 to 1023 bytes and the one named, key kind. The attestation statement is not verified, whatever its format. | provisional |
+| `Credential{ID, PublicKey, Alg, SignCount, Transports, BackupEligible, BackedUp, UserVerified, AAGUID}` | A passkey as the app stores it; `PublicKey` is PKIX DER. | provisional |
+| `(*Config).BeginLogin(allow []Credential) (json.RawMessage, Ceremony, error)` | The options for `navigator.credentials.get`; no `allow` is a sign-in with no username, asked with `userVerification: "required"`. With `allow`, the `Ceremony` keeps a hash of each id. | provisional |
+| `ParseLogin(response []byte) (credentialID, userHandle []byte, err error)` | Which credential an answer names and the `User.ID` the authenticator kept, nothing checked: for finding the stored credential. | provisional |
+| `(*Config).FinishLogin(cer Ceremony, stored Credential, response []byte) (Login, error)` | Checks an assertion against the stored credential: as a registration for `webauthn.get`, the id is the stored one and one of those the sign-in was begun for, UV when there was no username, BE unchanged, no attested credential, signature over authenticator data and the client data's hash (ECDSA ASN.1 or RSA PKCS #1 v1.5, SHA-256), counter. | provisional |
+| `Login{CredentialID, UserHandle, SignCount, BackedUp, UserVerified}` | A believed sign-in; write `SignCount` and `BackedUp` back to the row. | provisional |
+| `ErrInvalid`, `ErrChallenge`, `ErrUnsupported`, `ErrCloned` | Every refusal of a browser's answer is `ErrInvalid`; the other three are also `ErrInvalid`: no such ceremony, a key kind not read, a counter that did not move on (returned with the `Login` filled). | provisional |
+| Package `passkey/passkeytest` | An authenticator and browser for tests: `Authenticator{Origin, Alg, UserVerified, BackupEligible, BackedUp, Counts, AAGUID, COSEKey, Before, After, Keys}` with `Create`, `Get`, `CreateResponse`, `GetResponse`; `Parts`, `Response.JSON()`, `Key`; builders `ClientData`, `AuthData`, `Attested`, `AttestationObject`, `COSEKey`, `Sign`, and CBOR `Int`, `Bytes`, `Text`, `Array`, `Map`; `Flag*` constants. | experimental |
 
 ### Scheduled jobs: `Cron` and package `cron`
 

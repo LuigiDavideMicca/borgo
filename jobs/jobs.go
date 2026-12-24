@@ -29,6 +29,7 @@ import (
 	"math"
 	mrand "math/rand/v2"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -216,6 +217,33 @@ var ErrUnknownKind = errors.New("jobs: no kind of that name is registered")
 // the job not existing until the commit: call Wake after it, or the job waits
 // for the next Poll.
 func (q *Queue) Enqueue(ctx context.Context, ex Executor, kind, key, payload string) (bool, error) {
+	return q.enqueue(ctx, ex, kind, key, payload, func(sq *queries) (string, []any) { return sq.enqueue, nil })
+}
+
+// EnqueueAt writes a job that no process runs before at: a reminder the day
+// before, a trial's last day. Everything else is Enqueue's - the transaction,
+// the key, the refusals - and a time already past is now. The time is compared
+// with the database's clock, the one every instance agrees on; the job is run
+// at the first look at the table after it, so up to a Poll late. The zero
+// time is refused: it is a time nobody set.
+func (q *Queue) EnqueueAt(ctx context.Context, ex Executor, kind, key, payload string, at time.Time) (bool, error) {
+	if at.IsZero() {
+		return false, errors.New("jobs: EnqueueAt was given the zero time: a job for now is Enqueue's")
+	}
+	return q.enqueue(ctx, ex, kind, key, payload, func(sq *queries) (string, []any) { return sq.enqueueAt, []any{sq.when(at)} })
+}
+
+// EnqueueIn writes a job that no process runs before wait has passed, counted
+// from now on the database's clock: this machine's is not asked. A wait of
+// nothing or less is Enqueue.
+func (q *Queue) EnqueueIn(ctx context.Context, ex Executor, kind, key, payload string, wait time.Duration) (bool, error) {
+	if wait < 0 {
+		wait = 0
+	}
+	return q.enqueue(ctx, ex, kind, key, payload, func(sq *queries) (string, []any) { return sq.enqueueIn, []any{sq.dur(wait)} })
+}
+
+func (q *Queue) enqueue(ctx context.Context, ex Executor, kind, key, payload string, how func(*queries) (string, []any)) (bool, error) {
 	q.mu.Lock()
 	_, known := q.kinds[kind]
 	q.mu.Unlock()
@@ -236,7 +264,8 @@ func (q *Queue) Enqueue(ctx context.Context, ex Executor, kind, key, payload str
 		}
 		payload = sealed
 	}
-	res, err := ex.ExecContext(ctx, sq.enqueue, kind, key, payload)
+	query, more := how(sq)
+	res, err := ex.ExecContext(ctx, query, append([]any{kind, key, payload}, more...)...)
 	if err != nil {
 		return false, err
 	}
@@ -244,7 +273,8 @@ func (q *Queue) Enqueue(ctx context.Context, ex Executor, kind, key, payload str
 	if err != nil {
 		return false, err
 	}
-	if _, plain := ex.(*sql.DB); plain && n == 1 {
+	// a job for later wakes nobody: there is nothing to run yet
+	if _, plain := ex.(*sql.DB); plain && n == 1 && more == nil {
 		q.Wake()
 	}
 	return n == 1, nil
@@ -293,6 +323,12 @@ func (q *Queue) Start(ctx context.Context) error {
 	}
 	if _, err := q.db.ExecContext(ctx, sq.probe); err != nil {
 		return fmt.Errorf("jobs: the borgo_jobs table cannot be read - apply %s in a migration first: %w", schema, err)
+	}
+	// the table is there and is 1.x's: every failed run would fail to be
+	// written, so this is said before the first job is claimed
+	if _, err := q.db.ExecContext(ctx, sq.probe2); err != nil {
+		upgrade := strings.Replace(schema, "Schema", "SchemaUpgrade", 1)
+		return fmt.Errorf("jobs: the borgo_jobs table is borgo 1.x's, without the history column - apply %s in a migration first, then start this version: %w", upgrade, err)
 	}
 	if q.Backend == SQLite {
 		// without a wait, a write that meets another process's - or another
@@ -583,11 +619,11 @@ func (q *Queue) failed(w *worker, j Job, claim string, err error) {
 	said := Scrub(err.Error())
 	if j.Final || IsPermanent(err) {
 		q.Logf("borgo jobs: %s %d given up at attempt %d: %s", j.Kind, j.ID, j.Attempt, said)
-		q.write(q.sq.die, j.ID, claim, said)
+		q.write(q.sq.die, j.ID, claim, said, attemptLine(j.Attempt, time.Now(), said))
 		return
 	}
 	wait := Backoff(w.Backoff, w.MaxBackoff, j.Attempt)
-	q.write(q.sq.later, j.ID, claim, said, q.sq.dur(wait))
+	q.write(q.sq.later, j.ID, claim, said, q.sq.dur(wait), attemptLine(j.Attempt, time.Now(), said))
 }
 
 func (q *Queue) release(id int64, claim string) {
@@ -604,7 +640,7 @@ func (q *Queue) reap(ctx context.Context) {
 	}
 	q.mu.Unlock()
 	for _, k := range kinds {
-		if _, err := q.db.ExecContext(ctx, q.sq.reap, k.Name, k.Attempts); err != nil && ctx.Err() == nil {
+		if _, err := q.db.ExecContext(ctx, q.sq.reap, k.Name, k.Attempts, reapPrefix(time.Now()), reapSuffix); err != nil && ctx.Err() == nil {
 			q.Logf("borgo jobs: reap %s: %v", k.Name, err)
 		}
 	}

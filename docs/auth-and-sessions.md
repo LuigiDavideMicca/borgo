@@ -678,14 +678,25 @@ func init() {
 - **Nothing here counts wrong passwords.** Put `borgo.Limit` on the route, as above; the directory's own lockout is per account, and somebody guessing at one locks its owner out.
 - **Groups** come from the person's `GroupAttr`, from a search (`GroupBase` with `GroupFilter`, `(member={dn})`), or both; `Nested` counts Active Directory's groups within groups. `Person.Groups` names them by common name, or by DN with `GroupName: "dn"` - the one to use where people may make groups of their own, since two groups can share a common name.
 
+## Password reset and confirming an address
+
+New in 2.0, [package `account`](account.md): a reset by mail and the confirmation of an address, as functions and as the handlers an app mounts - tokens hashed at rest, good once and for a limited time, an answer that says nothing about who has an account, limits, and a new session after a reset. The letters go through [package `mail`](mail.md). Provisional.
+
+## A second step, and passkeys
+
+New in 2.0, and provisional, two packages that hold no handlers and keep nothing: the arithmetic and the checks, with the order to do things in on their pages.
+
+- [Package `totp`](totp.md): the six digits of an authenticator app as a second step after the password, each code taken once, and recovery codes. With a provider, [`Flow.Then`](#a-second-step-of-the-apps-own) is where the step goes.
+- [Package `passkey`](passkey.md): WebAuthn, the relying party's half - registering a passkey and signing in with one, with or without a username.
+
 ## What the framework protects, and what you still owe
 
 borgo gives you the mechanics. These remain your decisions, and none of them are hard — but nothing here will do them for you:
 
 - **Password policy.** Nothing enforces a minimum length or checks a breach list. `DefaultHasher()` makes a weak password expensive to crack, not safe.
 - **Lockout, and limits on anything but sign-in.** `LoginHandler` counts failures by address — ten a minute, `BORGO_LOGIN_ATTEMPTS` — and answers `429` past them, which slows one address guessing at any account. It does not count per account, on purpose: that is a way for anybody to lock somebody else out. With more than one instance, `Auth.LimitStore` keeps that count where every instance reads it ([a count every instance shares](security.md#a-count-every-instance-shares-borgolimitwith)). A guesser with many addresses is a matter for your proxy or your own store — `OnEvent` is where such a store hears of each failure — and every other route is limited only if you say so: [`borgo.Limit`](security.md#rate-limiting-a-route-borgolimit) on the route, or the recipe in [rate limiting](middleware-and-authorization.md#rate-limiting).
-- **Registration abuse.** No email verification, no captcha, no duplicate-signup throttling. `RegisterHandler` answers `409` on a taken username, which is an existence oracle you accept in exchange for a usable signup form — mask it if your threat model cannot.
-- **Password reset, email change, 2FA.** Absent by design. They are product decisions with wildly different answers per app, and each needs a channel (email, TOTP) that borgo has no business owning. [Recipes](recipes.md#password-reset-by-mail) has a reset built from the pieces that are here. Signing in through an identity provider is [`borgo/oidc`](#signing-in-through-a-provider-borgooidc) or [`borgo/saml`](#signing-in-through-a-saml-provider-borgosaml), against a directory [`borgo/ldap`](#signing-in-against-a-directory-borgoldap); who the person is in your app, and whether they may have an account, stays yours.
+- **Registration abuse.** No captcha and no duplicate-signup throttling; confirming an address is [package `account`](account.md#confirming-an-address), and what an unconfirmed account may do is your rule. `RegisterHandler` answers `409` on a taken username, which is an existence oracle you accept in exchange for a usable signup form — mask it if your threat model cannot.
+- **Whether to have a password reset, a confirmed address, a second factor, passkeys.** None of them is in `borgo.Auth`, and since 2.0 each is a package beside it, to import or not: [below](#password-reset-and-confirming-an-address). Which of them an account needs, what a reset may bypass and what an unconfirmed account may do are product decisions, and stay yours. A change of address is a flow of your own over the same pieces. Signing in through an identity provider is [`borgo/oidc`](#signing-in-through-a-provider-borgooidc) or [`borgo/saml`](#signing-in-through-a-saml-provider-borgosaml), against a directory [`borgo/ldap`](#signing-in-against-a-directory-borgoldap); who the person is in your app, and whether they may have an account, stays yours.
 - **Session revocation is a check you write.** Sessions are self-contained signed cookies, so borgo keeps no list to delete from: without [`CheckSession`](#revoking-sessions) a stolen cookie is valid until it expires, and a sign-out ends it only in the browser that signed out unless [`OnLogout`](#ending-a-session-on-the-server-onlogout) writes it down. The check is where you choose what revocation costs — a map, a cache, a query. Replacing `SESSION_SECRET` still logs everyone out at once, unless the old key is listed in `SESSION_SECRET_PREVIOUS`, which is how a key is [rotated](deploy.md#rotating-the-session-key) without signing anyone out.
 
 The trade that buys: no session store, no lookup per request, and a server that can be restarted or replicated without anybody being logged out.

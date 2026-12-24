@@ -73,6 +73,32 @@ Not breaks, and nothing to do for them:
 - **`create-borgo` writes an `AGENTS.md`**. An app made earlier has none; nothing reads the file but a coding agent.
 - **`.borgo/routes.gen.tsx` exports one more name**, `layoutFiles`: each page's layout files, outermost first. Generated, and read by `borgo routes`.
 
+### Data to migrate
+
+**The `borgo_jobs` table gains a column.** An app that uses [package `jobs`](jobs.md) runs one statement, in a migration of its own, **before** it deploys 2.0:
+
+```sql
+alter table borgo_jobs add column history text not null default '';
+```
+
+It is `jobs.SchemaUpgrade` on Postgres and `jobs.SchemaUpgradeSQLite` on SQLite, the same text. Why: the runs of a job that failed are kept in it, one line each, for [a jobs page](jobs.md#an-admin-page) to show; 1.x kept the last error alone.
+
+- **The order is the migration first, the deploy after.** A 1.x process works on the upgraded table as it did - it never names the column, and the default fills it - so the two versions can share the table for as long as a rolling deploy takes. The reverse order does not work: 2.0's `Start` refuses a table without the column, naming the statement, and runs nothing.
+- **Nothing in the table is lost or run twice for it.** The jobs waiting, the ones 1.x had begun and the dead ones are run, retried and swept as they would have been; a test of borgo's builds a 1.x table, fills it as 1.7 does, and holds 2.0 to this. On Postgres 11 or later, and on SQLite, the statement rewrites no row.
+- **A new app** copies `jobs.Schema` or `jobs.SchemaSQLite` as before: they have the column.
+
+**`Counts` tells a job that waits from one that is due.** A job whose `run_at` is in the future was counted as `ready`; it is now `scheduled`, if it never ran, or `retrying`, if a run of it failed and the next one waits. A dashboard or an alert that reads `ready` as "everything not yet run" adds the two; one that reads it as "the backlog a worker could take now" has become right. The rows did not change: both are `state = 'ready'` in the table, and a query of yours on `state` reads what it read.
+
+### New packages
+
+Four packages beside the core, each to import or not: the root package imports none of them, and an app that uses none carries none. All are provisional - usable, and still free to change in a minor with a note here - and all are the standard library alone.
+
+- **[Package `mail`](mail.md)**: a `Mailer`, a mail server or a provider's API as transports, letters sent through the queue, `.eml` files in development, a recorder for tests. An app that sends mail with a library of its own changes nothing.
+- **[Package `account`](account.md)**: a password reset by mail and the confirmation of an address, as functions and handlers. The [recipe](recipes.md#password-reset-by-mail) that builds a reset by hand still works.
+- **[Package `totp`](totp.md)**: codes from an authenticator app, and recovery codes.
+- **[Package `passkey`](passkey.md)**: WebAuthn, the relying party's half.
+- **A job for later**, in [package `jobs`](jobs.md#a-job-for-later): `EnqueueAt` and `EnqueueIn`. And [what a jobs page asks](jobs.md#an-admin-page) - `List`, `Get`, `RunNow`, `Cancel`, and `jobs.Admin`, the same as handlers behind a check of yours. Provisional.
+
 
 ## 1.7
 
