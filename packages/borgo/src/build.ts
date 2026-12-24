@@ -2537,7 +2537,10 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   // BORGO_ENGINE=2: the "use client" modules of the server pages, an entry per page that has one. A build
   // without the switch has no such entry and no such file: its bundles are what they were
   let boundaries: BoundaryPlan | null = null;
-  if (boundariesBuild()) boundaries = await planBoundaries(process.cwd(), genDir, serverPages, { theme: themeClient });
+  if (boundariesBuild()) {
+    boundaries = await planBoundaries(process.cwd(), genDir, serverPages, { theme: themeClient });
+    for (const warning of boundaries.classified.warnings) console.warn(`  ${c.terracotta(g.change)} ${warning}`);
+  }
   else forgetBoundaries(genDir);
   const lastNames = readAssetNames();
   // sass starts a process and loads itself: beside the fonts, the images and

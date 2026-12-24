@@ -211,6 +211,23 @@ describe("the graph of a server page", () => {
     expect(() => classifyPages([{ file: "o.tsx", roots: ["/app/pages/o.tsx"] }], cjs)).toThrow(BoundaryBuildError);
     expect(() => classifyPages([{ file: "o.tsx", roots: ["/app/pages/o.tsx"] }], cjs)).toThrow(/old-kit\/index\.js.*CommonJS/);
   });
+  test("a component that is a boundary only because a client module exports it again, and that a server module of the page imports from where it is written, is named", () => {
+    const more: Record<string, string> = {
+      "/app/pages/rows.tsx": `import { UserRow, Badge } from "../components/client";\nimport { UserRow as Row } from "../components/UserRow";\nexport const hydrate = false;\nexport default function Page() { return <><UserRow /><Row user={{}} /><Badge /></>; }`,
+      "/app/pages/fine.tsx": `import { UserRow } from "../components/client";\nimport { helper } from "../components/UserRow";\nexport const hydrate = false;\nexport default function Page() { return <UserRow />; }`,
+      "/app/components/client.tsx": `"use client";\nexport { UserRow } from "./UserRow";\nexport * from "./Badge";`,
+      "/app/components/UserRow.tsx": `export function UserRow() { return null; }\nexport const helper = 1;`,
+      "/app/components/Badge.tsx": `export function Badge() { return null; }`,
+    };
+    const withMore: GraphIo = { ...io, read: (f) => more[f] ?? io.read(f), resolve: (r, from) => { const base = posix.join(dirname(from).replaceAll("\\", "/"), r); return r.startsWith(".") ? ([base, base + ".tsx"].find((f) => f in more) ?? io.resolve(r, from)) : io.resolve(r, from); } };
+    const one = (name: string) => classifyPages([{ file: `${name}.tsx`, roots: [`/app/pages/${name}.tsx`] }], withMore, (f) => f.slice(5));
+    expect(one("rows").warnings).toEqual([
+      `pages/rows.tsx: UserRow of components/UserRow.tsx is a client component of this page because components/client.tsx ("use client") exports it again, and pages/rows.tsx imports it from components/UserRow.tsx as well: it is one value, so there too it is rendered as a boundary and its props are sent to the browser - import it from the client module everywhere, or write "use client" in components/UserRow.tsx [BORGO_E4155]`,
+    ]);
+    // another name of that module, or no import of it at all: nothing to say
+    expect(one("fine").warnings).toEqual([]);
+    expect(found.warnings).toEqual([]);
+  });
   test("an entry's name is its page's, and no two pages share one", () => {
     const taken = new Set<string>();
     expect(["index.tsx", "blog/[slug].tsx", "blog-slug.tsx", "(shop)/cart.tsx", "[...all].tsx"].map((f) => boundaryEntryName(f, taken))).toEqual(["b-index", "b-blog-slug", "b-blog-slug-2", "b-shop-cart", "b-all"]);

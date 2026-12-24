@@ -125,6 +125,8 @@ export type Classified = {
   // because of these pages
   server: string[];
   client: string[];
+  // what the build says and does not refuse (BORGO_E4155)
+  warnings: string[];
 };
 
 export class BoundaryBuildError extends BorgoError {
@@ -185,6 +187,7 @@ export function classifyPages(pages: readonly { file: string; roots: readonly st
 
   const server = new Set<string>();
   const client = new Set<string>();
+  const warnings = new Set<string>();
   const out: Record<string, PageBoundaries> = {};
   for (const page of pages) {
     const taken = new Map<string, Set<string> | "*">();
@@ -254,8 +257,33 @@ export function classifyPages(pages: readonly { file: string; roots: readonly st
       if (usesBorgo(file)) borgo = true;
     }
     if (modules.length) out[page.file] = { modules, borgo };
+    // A client module that exports again what a module WITHOUT the directive wrote makes that value a client
+    // component of the page - and it is one value: where a server module of the page imports it from the module
+    // that wrote it, it is a boundary too, and what it is passed there is sent. Said, since nothing in that
+    // server module's own imports shows it
+    for (const [file, names] of [...taken].sort(([a], [b]) => (a < b ? -1 : 1))) {
+      for (const edge of factsOf(file).edges) {
+        if (edge.as === undefined) continue;
+        const from = target(edge.request, file);
+        if (!from || factsOf(from).client || !asked.has(from)) continue;
+        // the names of `from` this edge hands on that the page takes: [its name there, the name it is taken by]
+        const handed: [string, string][] =
+          edge.as === "*" && edge.names === "*"
+            ? namesOf(from).filter((name) => name !== "default" && (names === "*" || names.has(name))).map((name) => [name, name])
+            : edge.names !== "*" && (names === "*" || names.has(edge.as))
+              ? edge.names.map((name): [string, string] => [name, edge.as!])
+              : [];
+        for (const [name] of handed) {
+          const by = [...asked.keys()].sort().find((importer) => factsOf(importer).edges.some((e) => (e.names === "*" || e.names.includes(name)) && !(e.as === "*" && e.names === "*") && target(e.request, importer) === from));
+          if (!by) continue;
+          warnings.add(
+            `${where(page.roots[0] ?? page.file)}: ${name} of ${where(from)} is a client component of this page because ${where(file)} ("use client") exports it again, and ${where(by)} imports it from ${where(from)} as well: it is one value, so there too it is rendered as a boundary and its props are sent to the browser - import it from the client module everywhere, or write "use client" in ${where(from)} [BORGO_E4155]`,
+          );
+        }
+      }
+    }
   }
-  return { pages: out, server: [...server].sort(), client: [...client].sort() };
+  return { pages: out, server: [...server].sort(), client: [...client].sort(), warnings: [...warnings] };
 }
 
 // ---------------------------------------------------------------- the two generated files
