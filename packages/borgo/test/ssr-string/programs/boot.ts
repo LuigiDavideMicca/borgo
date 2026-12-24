@@ -57,7 +57,7 @@ if (mode === "no-parser") {
     throw new Error("Cannot find native binding. npm has a bug related to optional dependencies");
   };
   // nothing is loaded, so nothing is known, until a file needs the parser
-  const before = installStaticSegments(React, ReactDOM, { log: (l) => lines.push(l), load, root: GEN, cache: false });
+  const before = installStaticSegments(React, ReactDOM, { log: (l) => lines.push(l), load, root: GEN, cache: false, miss: "now" });
   mkdirSync(GEN, { recursive: true });
   writeFileSync(GEN + "no-parser.tsx", "export const El = () => <p>as written</p>;\n");
   writeFileSync(GEN + "no-parser-2.tsx", "export const El = () => <p>as written too</p>;\n");
@@ -83,7 +83,7 @@ if (mode === "bad-file") {
       };
     },
   });
-  const off = installStaticSegments(React, ReactDOM, { log: (l) => lines.push(l), load, root: GEN, cache: false });
+  const off = installStaticSegments(React, ReactDOM, { log: (l) => lines.push(l), load, root: GEN, cache: false, miss: "now" });
   mkdirSync(GEN, { recursive: true });
   writeFileSync(GEN + "bad-file-a.tsx", "export const El = () => <p>TRIPWIRE</p>;\n");
   writeFileSync(GEN + "bad-file-b.tsx", "export const El = () => <p>fine</p>;\n");
@@ -136,15 +136,18 @@ if (mode === "cache-write" || mode === "cache-read") {
   // @ts-ignore javascript
   const real = await import("../../../src/ssr-string/transform.js");
   const load = () => (loads++, real);
-  const off = installStaticSegments(React, ReactDOM, { log: (l) => lines.push(l), load, root: dir, cache: process.argv[3] });
+  const off = installStaticSegments(React, ReactDOM, { log: (l) => lines.push(l), load, root: dir, cache: process.argv[3], miss: process.argv[4] === "later" ? "later" : "now", laterMs: 30 });
   const kept = await import(dir + "kept.tsx");
   const loadsAfterKept = loads;
   const edited = await import(dir + "edited.tsx");
   const ssr = createStringSsr(React, ReactDOM, fizz, { log: (l) => lines.push(l) });
   await ssr.state();
+  const loadsAtRender = loads;
+  const keptAtRender = typeof kept.El({ n: 3 }).type;
+  await (globalThis as any)[Symbol.for("borgo.ssr.static-segments")].filled(); // "later": the files loaded as written are transformed now
   await new Promise((r) => setTimeout(r, 150)); // the cache is written a moment after the last file
   const totals = (globalThis as any)[Symbol.for("borgo.ssr.static-segments")].totals;
-  report({ off, lines, loadsAfterKept, loads, totals, kept: await text(ssr(h(kept.El, { n: 3 }), silent)), edited: await text(ssr(h(edited.El), silent)), keptIsSegment: typeof kept.El({ n: 3 }).type === "function" });
+  report({ off, lines, loadsAfterKept, loadsAtRender, keptAtRender, loads, totals, kept: await text(ssr(h(kept.El, { n: 3 }), silent)), edited: await text(ssr(h(edited.El), silent)), keptIsSegment: typeof kept.El({ n: 3 }).type === "function" });
 }
 if (mode === "prewarm") {
   // what `borgo build` does: the cache is full before any boot, and the boot after it parses nothing

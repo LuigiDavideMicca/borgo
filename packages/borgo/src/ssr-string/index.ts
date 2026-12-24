@@ -230,7 +230,8 @@ export function pageRenderer(React: typeof import("react"), ReactDOM: unknown, r
   return createStringSsr(React, ReactDOM, renderToReadableStream, { statsPrefix: switches.statsPrefix });
 }
 
-type Segments = { files: number; changed: number; cached: number; failed: number; ms: number; hostElements: number; staticElements: number; templatedElements: number };
+// later: files loaded as written because their transform was not in the cache yet
+type Segments = { files: number; changed: number; cached: number; later: number; failed: number; ms: number; hostElements: number; staticElements: number; templatedElements: number };
 type Transformed = { code: string; changed: boolean; stats: { hostElements: number; staticElements: number; templatedElements: number } };
 type Transform = (source: string, path: string, runtime: string) => Transformed;
 const INSTALLED = Symbol.for("borgo.ssr.static-segments");
@@ -304,7 +305,7 @@ async function makeTransform(React: unknown, ReactDOM: unknown, load?: () => { c
 
 // `borgo build` leaves the cache full, so that the first boot of what it built - in an image, where no boot
 // before it has written one - parses nothing either. The files are the ones a boot would be asked for: the
-// .tsx/.jsx under the app's root, outside node_modules, dot directories and dist. Never fails a build.
+// .tsx/.jsx under the app's root, outside node_modules, dist and dot directories other than .borgo. Never fails a build.
 export async function prewarmStaticSegments(appRequire: (id: string) => any, root = process.cwd(), env: Record<string, string | undefined> = process.env): Promise<{ files: number; parsed: number; ms: number } | null> {
   if (!rendererSwitches(env).prewarm) return null;
   const t0 = performance.now();
@@ -317,7 +318,8 @@ export async function prewarmStaticSegments(appRequire: (id: string) => any, roo
     const files: string[] = [];
     const walk = (dir: string) => {
       for (const e of readdirSync(dir, { withFileTypes: true })) {
-        if (e.name === "node_modules" || e.name === "dist" || e.name.startsWith(".")) continue;
+        // .borgo holds the route manifest, a .tsx a boot loads; no other dot directory is the app's
+        if (e.name === "node_modules" || e.name === "dist" || (e.name.startsWith(".") && e.name !== ".borgo") || (dir.endsWith(".borgo") && e.name === "cache")) continue;
         const path = join(dir, e.name);
         if (e.isDirectory()) walk(path);
         else if (/\.(tsx|jsx)$/.test(e.name)) files.push(path);
@@ -351,18 +353,32 @@ export async function prewarmStaticSegments(appRequire: (id: string) => any, roo
 // becomes a string, partially static JSX a template; the original JSX stays in
 // the module as what react-dom/server renders on a fallback. It must run before
 // any page is imported: a module is loaded once. Returns why it is off, or null.
-// The parser is loaded by the first file that is not in the cache: when it
-// cannot be, that is said then, once, and files load as written.
+// A boot pays for none of it. A file whose transform is in the cache
+// (.borgo/ssr-segments.json, which `borgo build` leaves full) is loaded from
+// there; one that is not is loaded AS WRITTEN - the renderer renders it all the
+// same, without the segments - and transformed a moment after the boot, so that
+// the next boot finds it. The parser is loaded by that first transform: when it
+// cannot be, that is said then, once, and files keep loading as written.
 export function installStaticSegments(
   React: typeof import("react"),
   ReactDOM: unknown,
-  options: { root?: string; log?: (line: string) => void; load?: () => { createTransform: (react: unknown, engine: unknown) => any }; cache?: string | false } = {},
+  options: {
+    root?: string;
+    log?: (line: string) => void;
+    load?: () => { createTransform: (react: unknown, engine: unknown) => any };
+    cache?: string | false;
+    // a file that is not in the cache: "later" (borgo start) loads it as written and transforms it after the
+    // boot, for the next one; "now" transforms it in the load, which is what a boot must not pay for
+    miss?: "later" | "now";
+    // how long after the first such file the transform runs; the boot is over by then
+    laterMs?: number;
+  } = {},
 ): string | null {
   const g = globalThis as any;
   if (g[INSTALLED]) return g[INSTALLED].off as string | null;
   const log = options.log ?? ((line: string) => console.error(line));
-  const totals: Segments = { files: 0, changed: 0, cached: 0, failed: 0, ms: 0, hostElements: 0, staticElements: 0, templatedElements: 0 };
-  const state = (g[INSTALLED] = { totals, off: null as string | null });
+  const totals: Segments = { files: 0, changed: 0, cached: 0, later: 0, failed: 0, ms: 0, hostElements: 0, staticElements: 0, templatedElements: 0 };
+  const state = (g[INSTALLED] = { totals, off: null as string | null, filled: () => Promise.resolve() });
   const giveUp = (why: string) => {
     state.off = why;
     if (!quiet) log(`borgo: the static-segment transform is off for this process (${why}); pages load as written`);
@@ -388,6 +404,26 @@ export function installStaticSegments(
       return giveUp("its parser could not be loaded: " + ((e as Error)?.message ?? String(e)).split("\n")[0]), null;
     }
   };
+  const later = (options.miss ?? "later") === "later";
+  const missed: { file: string; path: string; source: string; hash: string }[] = [];
+  let filling: ReturnType<typeof setTimeout> | null = null;
+  // after the boot: the files that were loaded as written, into the cache, a few at a time
+  const fill = async () => {
+    const t = await (transform ??= loadTransform());
+    while (t !== null && missed.length) {
+      for (const m of missed.splice(0, 8)) {
+        try {
+          cache.set(m.path, m.hash, t(m.source, m.file, runtime));
+        } catch {
+          totals.failed++;
+        }
+      }
+      await breathe();
+    }
+    missed.length = 0;
+    filling = null;
+  };
+  state.filled = () => (filling === null ? Promise.resolve() : new Promise<void>((resolve) => { const again = () => (filling === null && missed.length === 0 ? resolve() : setTimeout(again, 20)); again(); }));
   Bun.plugin({
     name: "borgo-static-segments",
     setup(build) {
@@ -411,6 +447,13 @@ export function installStaticSegments(
           totals.cached++;
           add(hit[1], hit[2], hit[3], hit[4]);
           return { contents: hit[5], loader };
+        }
+        if (later) {
+          totals.files++;
+          totals.later++;
+          missed.push({ file: args.path, path, source, hash });
+          if (filling === null) (filling = setTimeout(fill, options.laterMs ?? 1500)).unref?.();
+          return { contents: source, loader };
         }
         const t = await (transform ??= loadTransform());
         if (t === null) return { contents: source, loader };

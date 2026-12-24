@@ -1297,7 +1297,8 @@ describe("the app's optional encoders", () => {
     });
 
   describe("the page renderer", () => {
-    const on = { BORGO_SSR: "string", BORGO_SSR_STATIC: "1" };
+    // the renderer is the default of `borgo start`; its transform is asked for
+    const on = { BORGO_SSR_STATIC: "1" };
     const withReact = (version: string, installed: string[], env: Record<string, string> = on) => ({
       ...app({ "/app/node_modules/react/package.json": JSON.stringify({ version }), "/app/node_modules/oxc-parser/package.json": JSON.stringify({ version: "0.164.0" }) }, ["react", ...installed]),
       env,
@@ -1331,7 +1332,7 @@ describe("the app's optional encoders", () => {
     });
 
     test("without the transform it names the renderer alone", () => {
-      expect(checkPageRenderer(withReact("19.3.1", [], { BORGO_SSR: "string" }), "x64")!.detail).toBe("borgo's renderer, react 19.3.1");
+      expect(checkPageRenderer(withReact("19.3.1", [], {}), "x64")!.detail).toBe("borgo's renderer, react 19.3.1");
     });
   });
 

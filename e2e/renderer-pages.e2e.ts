@@ -1,9 +1,10 @@
 import { expect, test } from "@playwright/test";
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 // The example app served once per renderer - react-dom/server, borgo's own
 // (packages/borgo/src/ssr-string), and borgo's own with the static-segment
@@ -90,7 +91,7 @@ const get = async (base: string, path: string) => {
   return { status: r.status, body: norm(await r.text()), location: r.headers.get("location") };
 };
 
-type Stats = { off: string | null; denied: Record<string, string>; segments: { files: number; changed: number; failed: number } | null; routes: Record<string, { string: number; react: number }> };
+type Stats = { off: string | null; denied: Record<string, string>; segments: { files: number; changed: number; cached: number; failed: number } | null; routes: Record<string, { string: number; react: number }> };
 const stats = (app: App): Stats[] =>
   readdirSync(app.dir)
     .filter((f) => /^renderer\.\d+\.json$/.test(f))
@@ -110,6 +111,15 @@ test.describe.configure({ mode: "serial" });
 test.beforeAll(async () => {
   test.setTimeout(240_000);
   react = await start({ BORGO_SSR: "react", BORGO_SSR_STATIC: "0" });
+  // what a `borgo build` with BORGO_SSR_STATIC=1 leaves beside its output: the transform of every file, so that
+  // the boot below loads them from there. (Without it a boot loads the files as written, and transforms them
+  // afterwards for the next one: packages/borgo/test/ssr-string/boot.test.ts.)
+  const warmed = spawnSync(
+    "bun",
+    ["-e", `const { createRequire } = require("node:module"); const m = await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "packages/borgo/src/ssr-string/index.ts")).href)}); const r = await m.prewarmStaticSegments(createRequire(process.cwd() + "/package.json")); if (!r || r.files < 20) throw new Error("not warmed: " + JSON.stringify(r));`],
+    { cwd: appDir, encoding: "utf8", env: { ...process.env, BORGO_SSR: "string", BORGO_SSR_STATIC: "1" } },
+  );
+  if (warmed.status !== 0) throw new Error(`the transform's cache was not filled:\n${warmed.stdout}\n${warmed.stderr}`);
   for (const [name, env] of Object.entries(MODES)) others[name] = await start(env);
   // /slow suspends once per process, on a promise of the module (1.5 s): settled everywhere before anything is compared
   await Promise.all([react, ...Object.values(others)].map((app) => get(app.base, "/slow")));
@@ -180,6 +190,8 @@ test("static: the transform rewrote the app's modules, and gave up on none", asy
     expect(s.segments!.files).toBeGreaterThan(20);
     expect(s.segments!.changed).toBeGreaterThan(20);
     expect(s.segments!.failed).toBe(0);
+    // from the cache, every one: this boot parsed nothing
+    expect(s.segments!.cached).toBe(s.segments!.files);
   }
   expect(others.static!.log()).not.toContain("transform is off");
   // without the switch no module is touched

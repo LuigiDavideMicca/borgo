@@ -101,6 +101,30 @@ describe("the static-segment transform", () => {
     expect(r.lines.concat(w.lines, t.lines)).toEqual([]);
   });
 
+  test("a boot without a cache loads the files as written, and transforms them afterwards for the next one", async () => {
+    const { rmSync } = await import("node:fs");
+    const { GEN } = await import("./engine");
+    const cache = GEN + "cache/later/ssr-segments.json";
+    rmSync(GEN + "cache", { recursive: true, force: true });
+    const first = await program("boot", ["cache-write", cache, "later"]);
+    // as written while the boot lasted: no parser loaded, an element where a segment would be; the same page
+    expect(first.loadsAtRender).toBe(0);
+    expect(first.keptAtRender).toBe("string");
+    expect(first.kept).toBe('<p class="k">kept <!-- -->3<b>static</b></p>');
+    expect(first.totals).toMatchObject({ files: 2, later: 2, cached: 0, changed: 0, failed: 0 });
+    // and then transformed, once the boot was over
+    expect(first.loads).toBe(1);
+    const second = await program("boot", ["cache-read", cache, "later"]);
+    expect(second.totals).toMatchObject({ files: 2, cached: 1, later: 1 });
+    expect(second.keptIsSegment).toBe(true);
+    expect(second.kept).toBe(first.kept);
+    expect(second.edited).toBe("<p>after the edit</p>");
+    const third = await program("boot", ["cache-read", cache, "later"]);
+    expect(third.totals).toMatchObject({ files: 2, cached: 2, later: 0 });
+    expect(third.loads).toBe(0);
+    expect(first.lines.concat(second.lines, third.lines)).toEqual([]);
+  });
+
   test("a build leaves the cache full: the boot after it parses nothing", async () => {
     const { rmSync } = await import("node:fs");
     const { GEN } = await import("./engine");
@@ -133,18 +157,30 @@ test("the instruction scripts are the installed react-dom's own", () => {
 });
 
 describe("the switches", () => {
-  test("the renderer is react-dom/server unless asked for, and only beside react's production build", () => {
-    expect(rendererSwitches({}).renderer).toBe("react");
-    expect(rendererSwitches({ NODE_ENV: "production" }).renderer).toBe("react");
+  test("the renderer is borgo's own beside react's production build, and react-dom/server when asked for or anywhere else", () => {
+    expect(rendererSwitches({ NODE_ENV: "production" }).renderer).toBe("string");
     expect(rendererSwitches({ NODE_ENV: "production", BORGO_SSR: "string" }).renderer).toBe("string");
+    expect(rendererSwitches({ NODE_ENV: "production", BORGO_SSR: "react" }).renderer).toBe("react");
+    // borgo dev, a test runner, a start without NODE_ENV: react's development build, which the renderer is not compared with
+    expect(rendererSwitches({}).renderer).toBe("react");
+    expect(rendererSwitches({ NODE_ENV: "development" }).renderer).toBe("react");
     expect(rendererSwitches({ NODE_ENV: "development", BORGO_SSR: "string" }).renderer).toBe("react");
-    expect(rendererSwitches({ BORGO_SSR: "string" }).renderer).toBe("react");
+    expect(rendererSwitches({ NODE_ENV: "test" }).renderer).toBe("react");
   });
 
-  test("the transform is on only with the renderer", () => {
-    expect(rendererSwitches({ NODE_ENV: "production", BORGO_SSR: "string", BORGO_SSR_STATIC: "1" }).staticSegments).toBe(true);
-    expect(rendererSwitches({ NODE_ENV: "production", BORGO_SSR_STATIC: "1" }).staticSegments).toBe(false);
-    expect(rendererSwitches({ NODE_ENV: "production", BORGO_SSR: "string" }).staticSegments).toBe(false);
+  test("the transform is asked for, and is on only with the renderer", () => {
+    expect(rendererSwitches({ NODE_ENV: "production" }).staticSegments).toBe(false);
+    expect(rendererSwitches({ NODE_ENV: "production", BORGO_SSR_STATIC: "1" }).staticSegments).toBe(true);
+    expect(rendererSwitches({ NODE_ENV: "production", BORGO_SSR_STATIC: "0" }).staticSegments).toBe(false);
+    expect(rendererSwitches({ NODE_ENV: "production", BORGO_SSR: "react", BORGO_SSR_STATIC: "1" }).staticSegments).toBe(false);
+    expect(rendererSwitches({ NODE_ENV: "development", BORGO_SSR_STATIC: "1" }).staticSegments).toBe(false);
+  });
+
+  test("a build fills the transform's cache when the transform is asked for, whatever its NODE_ENV", () => {
+    expect(rendererSwitches({}).prewarm).toBe(false);
+    expect(rendererSwitches({ BORGO_SSR_STATIC: "1" }).prewarm).toBe(true);
+    expect(rendererSwitches({ NODE_ENV: "development", BORGO_SSR_STATIC: "1" }).prewarm).toBe(true);
+    expect(rendererSwitches({ BORGO_SSR: "react", BORGO_SSR_STATIC: "1" }).prewarm).toBe(false);
   });
 
   test("the stats file is named by BORGO_SSR_STATS", () => {

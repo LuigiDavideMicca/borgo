@@ -46,7 +46,7 @@ const viaEngine = async (C: React.ComponentType) => {
 // the modules as written first, then again through the transform: a query on the specifier is a module of its own
 const plain: Record<string, React.ComponentType> = {};
 for (const f of FILES) plain[f] = (await import(pathToFileURL(f).href)).default;
-const off = installStaticSegments(React, ReactDOM, { root: repo, cache: false });
+const off = installStaticSegments(React, ReactDOM, { root: repo, cache: false, miss: "now" });
 if (off) throw new Error("the transform is off: " + off);
 const pages: Page[] = [];
 const left: string[] = [];

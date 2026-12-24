@@ -1,10 +1,15 @@
 // Every switch of the renderer is read here and nowhere else, so that a config
 // key can take the place of the environment without a second place to change.
 //
-//   BORGO_SSR=string        pages are rendered by borgo's own renderer (./engine.js);
-//                           react-dom/server renders what it does not take
+//   BORGO_SSR=react         pages are rendered by react-dom/server, as in 1.x.
+//                           Unset (or anything else): by borgo's own renderer
+//                           (./engine.js), and by react-dom/server only what
+//                           that does not take
 //   BORGO_SSR_STATIC=1      `borgo start` loads the app's .tsx/.jsx through the
-//                           static-segment transform (./transform.js)
+//                           static-segment transform (./transform.js), from the
+//                           cache a `borgo build` with the same variable left.
+//                           Not the default: its loader costs a boot some
+//                           milliseconds per module (docs/performance.md)
 //   BORGO_SSR_STATS=<path>  one JSON file per render process, <path>.<pid>.json:
 //                           how many renders each route got from which renderer,
 //                           and the routes handed back to react-dom/server, with why
@@ -24,11 +29,11 @@ export type RendererSwitches = {
 // bytes (the message of a failed boundary) - there pages render with
 // react-dom/server whatever BORGO_SSR says.
 export function rendererSwitches(env: Record<string, string | undefined> = process.env): RendererSwitches {
-  const renderer = env.BORGO_SSR === "string" && env.NODE_ENV === "production" ? "string" : "react";
+  const renderer = env.BORGO_SSR !== "react" && env.NODE_ENV === "production" ? "string" : "react";
   return {
     renderer,
     staticSegments: renderer === "string" && env.BORGO_SSR_STATIC === "1",
     statsPrefix: env.BORGO_SSR_STATS || undefined,
-    prewarm: env.BORGO_SSR === "string" && env.BORGO_SSR_STATIC === "1",
+    prewarm: env.BORGO_SSR !== "react" && env.BORGO_SSR_STATIC === "1",
   };
 }

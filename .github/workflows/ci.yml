@@ -307,14 +307,21 @@ jobs:
       - name: e2e tests
         run: npx playwright test
 
-      # the example once more, its pages rendered by the other renderer: the
-      # default above, and here the one behind the switch (ssr-string and its
-      # static-segment transform). One column is enough: no go is involved.
-      - name: e2e tests, pages by the other renderer
+      # the example twice more: the run above is the default, borgo's own
+      # renderer; here react-dom/server for every page, which is the way back
+      # an app has and must keep working, and then the renderer with its
+      # static-segment transform, built with it so that the cache is the
+      # build's. One column is enough: no go is involved.
+      - name: e2e tests, pages by react-dom/server
         if: matrix.column == 'go-latest'
         run: npx playwright test --project=app
         env:
-          BORGO_SSR: string
+          BORGO_SSR: react
+
+      - name: e2e tests, pages through the static-segment transform
+        if: matrix.column == 'go-latest'
+        run: npx playwright test --project=app
+        env:
           BORGO_SSR_STATIC: "1"
 
       - name: scaffold test
