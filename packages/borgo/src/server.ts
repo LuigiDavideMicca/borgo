@@ -811,12 +811,11 @@ export async function serve({
               },
             }
           : {}),
-        renderToStream: async (element, init) =>
-          pageStream(
-            await renderPageStream(element, islandLayers && route.module.hydrate === false ? ({ ...init, layers: islandLayers } as typeof init) : init, route.file),
-            pathNeedles,
-            rendered(route.file),
-          ),
+        renderToStream: async (element, init) => {
+          // a page that is never hydrated, with BORGO_ENGINE=2: server components, its islands roots of their own
+          if (islandLayers && route.module.hydrate === false) init = { ...init, layers: islandLayers } as typeof init;
+          return pageStream(await renderPageStream(element, init, route.file), pathNeedles, rendered(route.file));
+        },
         redactText: (text) => redactLocalPathText(text, pathNeedles, rendered(route.file)),
       },
       extraProps,
