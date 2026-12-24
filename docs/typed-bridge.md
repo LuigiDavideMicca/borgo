@@ -546,6 +546,8 @@ Since 1.5.0 borgogen also writes `.borgo/api-routes.json`: one record per route,
       "pattern": "GET /api/messages",
       "handler": "history",
       "doc": "history lists the messages before a point.",
+      "file": "api/messages.go",
+      "line": 41,
       "response": "Array<Message> | null",
       "query": ["before", "limit"],
       "status": [200],
@@ -556,6 +558,7 @@ Since 1.5.0 borgogen also writes `.borgo/api-routes.json`: one record per route,
 }
 ```
 
+- **`file`** and **`line`**: new in 2.0, where the handler is written - the file from the app's root, with forward slashes on every system, and the line of its `func`. It is what an editor, or anything that lists routes, jumps to from an `api()` key. A closure handed to `borgo.Handle` is the line of the closure; a handler of another package of the module is that package's file (`users/list.go`); and a route mounted on a handler the app does not hold, `auth.LoginHandler`, is the line that mounts it. Adding the two fields does not raise `version`, by the rule below.
 - **`query`**: the constant names the handler reads from the request's query - `r.URL.Query().Get("before")`, `.Has`, a `q := r.URL.Query()` read later as `q.Get("x")` or `q["x"]`, and `r.FormValue("x")` on a `GET`, `HEAD`, `DELETE` or `OPTIONS` route, where a form value is the query's. A helper that reads a name it is handed - `pageSize(r, "limit")` - is read with the name each call hands it, in the api package and in the module's other packages as far as the walk goes for types.
 - **`status`**: every constant status under 400 the route answers with when it does what was asked - `borgo.JSON`, `borgo.WriteJSON`, `w.WriteHeader`, `http.Redirect`, borgo's own handlers, mounted or called from yours (`LoginHandler` 200, `RegisterHandler` and `Signup` 201, `LogoutHandler` 204, `oidc.Flow`'s doors) - and `200` for an answer Go writes without naming one: `w.Write`, a `json.Encoder` on the writer, a buffer's `WriteTo(w)`, `io.Copy`, `fmt.Fprint`, a template executed into it, `http.ServeContent` or `ServeFile`, `Uploads.Serve`, `borgo.SSE`. A write after a status was written is the body of that answer and adds none. A status a helper is handed as a constant - `answer(w, http.StatusCreated, v)` - is read at the call; one that is not constant is left out, so an empty list is a route whose status the code does not say.
 - **`session`**: `required` when the route is wrapped in `borgo.Authed`, or answers a request that has no session with an error, or with nothing: `if !ok { ...; return }` on the `ok` of `borgo.GetSession`, `!ok || !me.Admin`, the `else` of `if ok`, in the handler or in a helper it calls. A function of yours that only looks the user up, `currentUser(r) (User, bool)`, refuses nobody by itself: what the handler does with its answer counts. `optional` when it reads one and answers without; `none` when it never reads one. A session your `api/middleware.go` refuses without is not seen: that file decides by paths borgogen does not evaluate.

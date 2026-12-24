@@ -259,8 +259,10 @@ func run(root string) (err error) {
 				handler = hp.Name() + "." + handler
 			}
 		}
+		file, line := whereIs(root, hpkg, body, r.pos)
 		records = append(records, routeRecord{
 			Method: method, Path: path, Pattern: r.pattern, Handler: handler, Doc: docOf(body),
+			File: file, Line: line,
 			Response: resp, Request: req, Multipart: gen.multipart,
 			Query: query, Status: status, Session: session, Auth: auth, CrossSite: r.crossSite,
 		})

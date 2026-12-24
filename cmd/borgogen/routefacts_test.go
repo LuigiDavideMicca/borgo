@@ -208,3 +208,35 @@ func TestACrossSiteRouteIsMountedAndRecordedAsOne(t *testing.T) {
 		t.Errorf("the types of the route:\n%s", types)
 	}
 }
+
+// where each handler is written: the file, from the app's root with forward
+// slashes, and the line of its func - what an editor or `borgo routes` jumps
+// to from an api() key
+func TestEveryRouteSaysWhereItsHandlerIs(t *testing.T) {
+	got := routesOf(t, "routefacts")
+	for pattern, line := range map[string]int{
+		// a directive: the func under it, not the comment
+		"GET /api/messages": 56,
+		// through borgo.Authed
+		"GET /api/secret": 121,
+		// a closure: the func literal
+		"GET /api/closure": 129,
+		// borgo's own handler has no line in the app: where it is mounted
+		"POST /api/login": 127,
+	} {
+		r := got[pattern]
+		if r.File != "api/api.go" || r.Line != line {
+			t.Errorf("%s: %s:%d, want api/api.go:%d", pattern, r.File, r.Line, line)
+		}
+	}
+	// a handler of another package of the module is where that package is
+	other := routesOf(t, "pkghandler")
+	for pattern, r := range other {
+		if r.File == "" || r.Line == 0 || strings.Contains(r.File, `\`) || filepath.IsAbs(r.File) {
+			t.Errorf("%s: %q:%d", pattern, r.File, r.Line)
+		}
+	}
+	if r := other["GET /api/users"]; r.File != "users/users.go" {
+		t.Errorf("a handler in users/: %q", r.File)
+	}
+}

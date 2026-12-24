@@ -7,6 +7,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -61,6 +62,11 @@ type routeRecord struct {
 	Handler string `json:"handler"`
 	// the handler's doc comment, //borgo: lines left out
 	Doc string `json:"doc,omitempty"`
+	// where the handler is written: the file from the app's root, with
+	// forward slashes, and the line of its func. For a handler the app does
+	// not hold - one of borgo's own - where the route is mounted
+	File string `json:"file"`
+	Line int    `json:"line"`
 	// the TypeScript of api-types.d.ts's entry, as written there
 	Response  string   `json:"response"`
 	Request   string   `json:"request,omitempty"`
@@ -81,6 +87,22 @@ type routeFile struct {
 }
 
 const routeFileVersion = 1
+
+// whereIs is the file and line a route's record points at: the func of its
+// handler where the generator read one, the registration where it did not
+func whereIs(root string, hpkg *packages.Package, body *ast.FuncDecl, registered token.Position) (string, int) {
+	pos := registered
+	if body != nil && body.Type != nil && body.Type.Func.IsValid() {
+		pos = hpkg.Fset.Position(body.Type.Func)
+	}
+	file := pos.Filename
+	if abs, err := filepath.Abs(root); err == nil {
+		if rel, err := filepath.Rel(abs, file); err == nil {
+			file = rel
+		}
+	}
+	return filepath.ToSlash(file), pos.Line
+}
 
 func (f routeFile) encode() string {
 	raw, err := json.MarshalIndent(f, "", "  ")
