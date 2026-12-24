@@ -1,0 +1,34 @@
+{
+  "bun": "1.5.0",
+  "tolerance": {
+    "bytes": 24,
+    "gzip": 12
+  },
+  "recorded": {
+    "page": {
+      "bytes": 25964,
+      "gzip": 10343
+    },
+    "islands": {
+      "bytes": 3755,
+      "gzip": 1740
+    },
+    "slotted": {
+      "bytes": 29082,
+      "gzip": 11387
+    }
+  },
+  "reference": {
+    "version": "1.7.0",
+    "entries": {
+      "page": {
+        "bytes": 26364,
+        "gzip": 10488
+      },
+      "islands": {
+        "bytes": 4079,
+        "gzip": 1882
+      }
+    }
+  }
+}
