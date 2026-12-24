@@ -76,10 +76,11 @@ const (
 
 	// how long a resume token is honoured after it was given
 	resumeTokenLife = 24 * time.Hour
-	// how many readers a Disconnect closed are remembered at once, each for as
-	// long as a token it held can live. Past it a Disconnect cuts the topics
-	// of the socket it closes, which is wider and never narrower
-	defaultMostRevoked = 16384
+	// BORGO_REALTIME_KEEP_READERS unset: how many readers whose tokens were
+	// ended are remembered at once, each for as long as a token it held can
+	// live. Past it a revocation cuts the topics of the sockets it closes,
+	// which is wider and never narrower
+	defaultMostRevoked = 65536
 	// the longest position a handshake may carry for one topic
 	resumeEntryMost = 128
 )
@@ -247,7 +248,10 @@ func keepEnvRefusal() error {
 	if _, err := keepBoundFromEnv("BORGO_REALTIME_KEEP_BYTES", defaultKeepBytes); err != nil {
 		return err
 	}
-	_, err := keepBoundFromEnv("BORGO_REALTIME_KEEP_TOPICS", defaultKeepTopics)
+	if _, err := keepBoundFromEnv("BORGO_REALTIME_KEEP_TOPICS", defaultKeepTopics); err != nil {
+		return err
+	}
+	_, err := keepBoundFromEnv("BORGO_REALTIME_KEEP_READERS", defaultMostRevoked)
 	return err
 }
 
@@ -352,7 +356,7 @@ type keeper struct {
 	// let go of when no token of before its mark can still be alive
 	revoked     map[string]int64
 	revocations []revocation
-	mostRevoked int
+	mostRevoked int64
 	// the moment of the latest token and of the latest mark, in milliseconds:
 	// the sockets that asked to resume, the first to be given a fresh token
 	// first
@@ -373,7 +377,8 @@ type revocation struct {
 func newKeeper() keeper {
 	bytes, _ := keepBoundFromEnv("BORGO_REALTIME_KEEP_BYTES", defaultKeepBytes)
 	topics, _ := keepBoundFromEnv("BORGO_REALTIME_KEEP_TOPICS", defaultKeepTopics)
-	return keeper{idle: list.New(), mostBytes: bytes, mostTopic: topics, mostRevoked: defaultMostRevoked, replays: map[string]replayed{}}
+	readers, _ := keepBoundFromEnv("BORGO_REALTIME_KEEP_READERS", defaultMostRevoked)
+	return keeper{idle: list.New(), mostBytes: bytes, mostTopic: topics, mostRevoked: readers, replays: map[string]replayed{}}
 }
 
 // a history of 2 MiB is of the largest size there is
@@ -651,7 +656,17 @@ func (h *wsRelay) revoke(who string, topics []string) (cut bool) {
 			delete(k.revoked, old.who)
 		}
 	}
-	if _, marked := k.revoked[who]; who == "" || who == readerNobody || (!marked && len(k.revoked) >= k.mostRevoked) || len(k.revocations) >= 4*k.mostRevoked {
+	at, marked := k.revoked[who]
+	if marked && at == now {
+		// marked at this very moment, with no token given since: one reader
+		// is one mark, however many of its sockets a Disconnect closes
+		return false
+	}
+	// the bound is on readers. It was also on entries, one for each socket
+	// closed: one account with a few tabs, taken out of a room again and
+	// again, filled it, and every Disconnect of anybody was a cut of its
+	// topics from then on (N1 of the second security review)
+	if who == "" || who == readerNobody || (!marked && k.mostRevoked > 0 && int64(len(k.revoked)) >= k.mostRevoked) {
 		if who != "" && who != readerNobody {
 			keepStats.widened.Add(1)
 		}
@@ -670,6 +685,18 @@ func (h *wsRelay) revoke(who string, topics []string) (cut bool) {
 	}
 	k.revoked[who] = now
 	k.revocations = append(k.revocations, revocation{who, now})
+	if len(k.revocations) > 2*len(k.revoked)+64 {
+		// a reader marked again left its entry of before behind: let go of
+		// the ones that are no longer the reader's mark
+		live := k.revocations[:0]
+		for _, r := range k.revocations {
+			if k.revoked[r.who] == r.at {
+				live = append(live, r)
+			}
+		}
+		clear(k.revocations[len(live):])
+		k.revocations = live
+	}
 	return false
 }
 

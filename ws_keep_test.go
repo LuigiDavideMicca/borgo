@@ -1349,6 +1349,12 @@ func TestAReaderThatKeepsDroppingReadsEveryEventOnceInOrder(t *testing.T) {
 	var word joinedWord
 	reconnects := 0
 	for last < total {
+		// this reader takes forty events of each replay and asks for the
+		// rest again, sixty times in a second: what a minute gives one
+		// reader is another test's, and is set aside here
+		relay.mu.Lock()
+		clear(relay.keeper.replays)
+		relay.mu.Unlock()
 		p := joinRelay(t, base, "topics=room:1&resume="+entry)
 		word = p.joined("room:1")
 		if reconnects > 0 && !word.Recovered {
@@ -1433,7 +1439,15 @@ func TestTheBoundsOfTheProcessAreReadAndRefused(t *testing.T) {
 	if err := keepEnvRefusal(); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"BORGO_REALTIME_KEEP_BYTES", "BORGO_REALTIME_KEEP_TOPICS"} {
+	t.Setenv("BORGO_REALTIME_KEEP_READERS", "9")
+	if k := newKeeper(); k.mostRevoked != 9 {
+		t.Fatalf("read %d readers", k.mostRevoked)
+	}
+	t.Setenv("BORGO_REALTIME_KEEP_READERS", "")
+	if k := newKeeper(); k.mostRevoked != defaultMostRevoked {
+		t.Fatalf("unset reads %d readers", k.mostRevoked)
+	}
+	for _, name := range []string{"BORGO_REALTIME_KEEP_BYTES", "BORGO_REALTIME_KEEP_TOPICS", "BORGO_REALTIME_KEEP_READERS"} {
 		t.Setenv(name, "64MiB")
 		err := keepEnvRefusal()
 		if err == nil || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), "[BORGO_E2104]") {
@@ -2235,5 +2249,81 @@ func TestTheBytesOfAGapAreReadNotCounted(t *testing.T) {
 			t.Fatalf("a gap of %d frames with %d left: %s", h.n, h.n-1, result)
 		}
 		relay.mu.Unlock()
+	}
+}
+
+// N1 of the second security review: the table of marks counted the sockets
+// a Disconnect closed, not the readers - an entry was written for each, and
+// left a day later. One account with a few tabs, removed again and again,
+// filled it, and from then on every Disconnect of anybody cut its topics for
+// everybody: M1, by another road. A reader is one entry however many of its
+// sockets are closed, however often
+func TestTheBoundOfMarksCountsReadersNotSockets(t *testing.T) {
+	resetTopicChecks(t)
+	t.Setenv("SESSION_SECRET", checkSecret)
+	keepOnly(t, "feed", "room:*")
+	CanSubscribe(admitAll)
+	relay, base := startRelay(t, func(r *wsRelay) { r.opts.dev = false })
+	withProcessRelay(t, relay)
+	relay.keeper.mostRevoked = 8
+	var told []forgetMessage
+	FanOutForget(func(cut json.RawMessage) error {
+		var m forgetMessage
+		json.Unmarshal(cut, &m)
+		told = append(told, m)
+		return nil
+	})
+	t.Cleanup(func() { FanOutForget(nil) })
+	as := func(cookie *http.Cookie, query string) *wsPeer {
+		return dialWSRaw(t, base, relayRequest(query, "http://app.test", "Sec-WebSocket-Version: 13\r\nCookie: "+cookie.Name+"="+cookie.Value+"\r\n"))
+	}
+	pushN(t, relay, "feed", 1)
+	pushN(t, relay, "room:1", 1)
+	var words []joinedWord
+	var readers []*http.Cookie
+	for _, name := range []string{"ada", "bob", "cy"} {
+		cookie := setAndExtract(t, testSession{User: name}, time.Hour)
+		p := as(cookie, "topics=feed&resume=0")
+		words, readers = append(words, p.joined("feed")), append(readers, cookie)
+		p.conn.Close()
+	}
+	// mallory has five tabs, and is taken out of a room seven times
+	mallory := setAndExtract(t, testSession{User: "mallory"}, time.Hour)
+	for round := 0; round < 7; round++ {
+		for tab := 0; tab < 5; tab++ {
+			as(mallory, "topics=room:1&resume=0").joined("room:1")
+		}
+		if n := Disconnect(func(s testSession, _ []string) bool { return s.User == "mallory" }); n != 5 {
+			t.Fatalf("round %d closed %d sockets", round, n)
+		}
+	}
+	relay.mu.Lock()
+	marked, entries := len(relay.keeper.revoked), len(relay.keeper.revocations)
+	relay.mu.Unlock()
+	if marked != 1 || entries > 2*marked+64 {
+		t.Fatalf("one reader, closed 35 times, is %d marks and %d entries", marked, entries)
+	}
+	for i, m := range told {
+		if len(m.Readers) != 1 || len(m.Topics) != 0 {
+			t.Fatalf("message %d names %d readers and cuts %v: one reader was closed", i, len(m.Readers), m.Topics)
+		}
+	}
+	// and then somebody else is
+	eve := setAndExtract(t, testSession{User: "eve"}, time.Hour)
+	as(eve, "topics=feed&resume=0").joined("feed")
+	cut, widened := keepStats.cut.Load(), keepStats.widened.Load()
+	pushN(t, relay, "feed", 2)
+	if n := Disconnect(func(s testSession, _ []string) bool { return s.User == "eve" }); n != 1 {
+		t.Fatalf("closed %d", n)
+	}
+	for i, cookie := range readers {
+		back := as(cookie, "topics=feed&resume="+at(1, words[i]))
+		if word := back.joined("feed"); !word.Recovered {
+			t.Fatalf("bystander %d was told %+v", i, word)
+		}
+		back.conn.Close()
+	}
+	if c, w := keepStats.cut.Load()-cut, keepStats.widened.Load()-widened; c != 0 || w != 0 {
+		t.Fatalf("%d resumes cut, %d revocations widened", c, w)
 	}
 }

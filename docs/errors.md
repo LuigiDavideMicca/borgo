@@ -52,7 +52,7 @@ A variable that `env.ts` declares is missing or not valid; the message lists eac
 
 ## BORGO_E2104
 
-`BORGO_REALTIME_KEEP_BYTES` or `BORGO_REALTIME_KEEP_TOPICS` is not a whole number, zero or more. They bound what every kept topic of the process holds together - 64 MiB and 10,000 topics unset, `0` for no bound - and the boot refuses a value it cannot read rather than run with a bound nobody chose. [Realtime](realtime.md#what-bounds-a-history).
+`BORGO_REALTIME_KEEP_BYTES`, `BORGO_REALTIME_KEEP_TOPICS` or `BORGO_REALTIME_KEEP_READERS` is not a whole number, zero or more. They bound what every kept topic of the process holds together, and the readers whose tokens were ended that it remembers - 64 MiB, 10,000 topics and 65,536 readers unset, `0` for no bound - and the boot refuses a value it cannot read rather than run with a bound nobody chose. [Realtime](realtime.md#what-bounds-a-history).
 
 ## BORGO_E3001
 

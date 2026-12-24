@@ -522,27 +522,38 @@ func (h *wsRelay) disconnect(match func(session json.RawMessage, topics []string
 	}
 	h.mu.Unlock()
 	n := 0
-	var told revoked
+	// the readers of the sockets closed, each once, with the topics its
+	// sockets held
+	closed := map[string][]string{}
+	var order []string
 	for c, m := range members {
 		if match(m.session, m.topics) {
 			c.close(wsCloseTryAgainLater, wsDialAgain)
-			// and its reader resumes across this moment on no topic: whoever
-			// is let back in starts from the present. The others on its topics
-			// are not touched
-			h.mu.Lock()
-			if h.revoke(m.who, m.topics) {
-				told.topics = append(told.topics, m.topics...)
-			} else if m.who != "" {
-				told.readers = append(told.readers, m.who)
-			}
-			h.mu.Unlock()
 			// out of the relay now, not when the peer answers the close: a
 			// peer that never answers used to hold its topics, and its place
 			// in Subscribers, for the whole grace of a close
 			h.leave(c)
+			if _, seen := closed[m.who]; !seen {
+				order = append(order, m.who)
+			}
+			closed[m.who] = append(closed[m.who], m.topics...)
 			n++
 		}
 	}
+	// and each reader resumes across this moment on no topic: whoever is let
+	// back in starts from the present. The others on its topics are not
+	// touched. One mark for a reader, whatever it had open: after its
+	// sockets are out, so that none is given a token of after the mark
+	var told revoked
+	h.mu.Lock()
+	for _, who := range order {
+		if h.revoke(who, closed[who]) {
+			told.topics = append(told.topics, closed[who]...)
+		} else if who != "" {
+			told.readers = append(told.readers, who)
+		}
+	}
+	h.mu.Unlock()
 	// the other instances revoke what this one did, when there is a bus
 	slices.Sort(told.topics)
 	told.topics = slices.Compact(told.topics)
