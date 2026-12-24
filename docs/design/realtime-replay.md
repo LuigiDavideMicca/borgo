@@ -1,0 +1,153 @@
+# Design note: realtime that can be resumed — order, replay, and how durable
+
+Status: **a proposal, not built.** It covers row X1 of the 2.0 gap list. The decision asked is at the end.
+
+## What 1.x does, and why
+
+"The relay is not a message broker. There is no durability, no replay, no delivery guarantee and no ordering guarantee across topics. A subscriber that was offline missed what happened. If a client must not miss an event, give it a way to re-fetch state on reconnect" (`docs/realtime.md:270`).
+
+In the code:
+
+- **An event exists for the length of one loop.** `Push` encodes the event and hands it to `publish`, which takes the relay's mutex and offers the one shared frame to the send queue of every socket that holds the topic (`push.go:29-46`, `ws_relay.go:523-549`). Nothing is kept afterwards: a topic nobody holds "is delivered to nobody" (`push.go:22`).
+- **The envelope has no position.** It is `{"topic":…,"event":…,"data":…}` (`ws_relay.go:121-129`), so a browser cannot tell that it missed one, or received one twice.
+- **A slow subscriber is dropped, by design.** A socket with more than 4 MiB or 16,384 frames unread is closed with "reconnect" (`websocket_conn.go:50-51`, `:199-213`). It dials again and joins the present; what it had not read is gone.
+- **The client is told when to distrust the gap, and nothing more.** `onOpen({ reconnected: true })` "is the moment to ask for what was missed" (`docs/realtime.md:274`, `packages/borgo/src/client-api.ts:22-31`).
+- **An event stream is the same.** `sseFrame` writes `event:` and `data:` and no `id:` (`sse.go:404-417`), so the browser's own resume mechanism has nothing to resume from.
+- **Everything is per process.** With several instances an app brings a bus through `FanOut` and `Deliver` (`fanout.go`), and each instance still knows only its own sockets.
+
+Why: a relay that keeps nothing cannot grow, cannot leak yesterday's message to today's member, and has nothing to configure. "Refetch on reconnect" is always correct, and the database is the truth anyway. Phoenix says the same of its channels ("Phoenix uses an at-most-once strategy when sending messages to clients… If our application needs stronger guarantees around message delivery, we'll need to write that code ourselves", https://phoenix.hexdocs.pm/channels.html, read 24 December 2026).
+
+What it costs an app: every reconnect — a phone leaving a tunnel, a laptop lid — is a full refetch of whatever the page shows, and every app writes the same three things by hand: a sequence number in its own events, a "since" endpoint, and the de-duplication between the refetch and the live events that arrive during it. Within one process and one topic the order is in fact already total (one mutex, one queue per socket); it is just not stated, numbered, or checkable.
+
+## What would change for an app author
+
+In Go, one declaration; `Push` is unchanged:
+
+```go no-check
+func init() {
+	// the last 256 events of each room, for ten minutes after the last one
+	borgo.Keep("room:*", borgo.KeepOptions{Events: 256, For: 10 * time.Minute})
+}
+
+func send(w http.ResponseWriter, r *http.Request) {
+	// ...store the message...
+	borgo.Push("room:"+room, "message", msg) // as today
+}
+```
+
+In the browser, one option; the callback is unchanged:
+
+```ts no-check
+subscribe("room:42", (event, data) => append(data), {
+  resume: true,
+  onOpen({ reconnected, recovered }) {
+    // recovered: every event since the last one seen was just delivered, in order.
+    // not recovered: too long ago, or the server restarted - ask for the state, as today.
+    if (reconnected && !recovered) refetch();
+  },
+});
+```
+
+For an event stream, nothing in the browser at all — `EventSource` resumes by itself:
+
+```go no-check
+var feed = borgo.NewSSEHub()
+
+func init() { feed.Keep(borgo.KeepOptions{Events: 256, For: 10 * time.Minute}) }
+```
+
+What the app is promised on a kept topic, in one sentence: **between two `onOpen`s, every event arrives once, in the order `Push` was called; at each `onOpen`, `recovered` says whether that also holds across the gap.**
+
+## Options
+
+### A (recommended): a numbered, bounded history per kept topic, in the process; resume by position
+
+This is the model Centrifugo documents as history and recovery — a stream position made of an `offset` ("an incremental `uint64` stamped on each publication") and an `epoch` identifying this particular stream; the client "sends back the last seen `epoch` and `offset`"; recovery is whole or not at all ("never delivers a *partial* recovery"); and history is "a bounded cache of the most recent messages", with the app told to "load full state from its own database" when recovery fails (https://centrifugal.dev/docs/server/history_and_recovery, read 24 December 2026).
+
+**How it works.**
+
+- *Order.* A kept topic has a counter. `publish` already holds the relay's mutex when it queues the frame; the counter is incremented there, so the number is the order. The envelope of a kept topic gains it: `{"topic":"room:42","event":"message","seq":1841,"data":…}`.
+- *History.* The same frame — the bytes every subscriber is sent, already shared — is also put in the topic's ring. The ring is bounded three ways: `Events`, bytes per topic (1 MiB unless set), and `BORGO_REALTIME_KEEP_BYTES` for the process (64 MiB unless set). A topic whose last event is older than `For` is dropped, counter included.
+- *Epoch.* Each topic history has a random epoch, made when the history is made. A restart, or a topic dropped and born again, is a new epoch: an old position can never be mistaken for a new one.
+- *Join.* On a kept topic the relay's first word to a socket names where it stands: `{"topic":"room:42","event":"__joined","data":{"epoch":"k3…","seq":1841,"resume":"<token>"}}`.
+- *Resume.* A `resume: true` subscription that dials again adds its position and token to the handshake. The topic is judged by `CanSubscribe` with the session of that moment, as every handshake is. Then, under the mutex: if the epoch matches, the token is valid, and every event after the position is still in the ring, they are queued in order ahead of anything live, and `__joined` says `"recovered":true`; otherwise nothing is replayed and it says `false`. Never part of the gap.
+- *The client* keeps the last `seq` per topic, drops an event at or below it, and treats a jump as a gap: it closes that subscription and dials with its position, which either recovers or says it cannot. The shared socket (`shared-socket.ts`) carries a position per topic.
+- *A slow subscriber* is still closed at 4 MiB unread — and now comes back with a position and loses nothing that is still in the ring.
+- *Event streams.* A kept `SSEHub` writes `id: <epoch>.<seq>` on each frame. The browser sends the last one back by itself: the standard has the `id` field "set the last event ID buffer" and reports it on reconnection in `Last-Event-ID` (https://html.spec.whatwg.org/multipage/server-sent-events.html §9.2, read 24 December 2026). The hub replays from it, or sends one `borgo-reset` event when it cannot.
+
+**The resume token, and why there is one.** A position is the client's claim. Without a check, somebody admitted to a room a second ago could claim position 0 and be sent the 256 events from before they were let in. The token is an HMAC, under a key the process makes at boot, of the topic, the epoch, the first position this session was given, and the session's identity; a resume is honoured only from a position at or after the one the token names. And a revocation cuts history: `borgo.Disconnect` marks the present position of every topic the closed sockets held, and no resume crosses a mark — whoever is let back in later starts from the present, and everyone else on that topic recovers by refetching once.
+
+**Cost.** About 450 lines of Go (the ring, the bounds and their janitor, the join and resume protocol, the token, the hub's ids), 200 of TypeScript (positions in `client-api.ts` and `shared-socket.ts`, the two new fields of `onOpen`), tests about the same again; a week and a half. No dependency. `borgogen` learns `Keep` so that `WsEvents` can mark which topics have `recovered`.
+
+**Performance, and what stays equal.** A topic that is not kept takes today's path and sends today's bytes: its envelope has no `seq`, its handshake no position, and the only new work is one nil check on the topic's entry. Measured for this note: numbering an event costs 30 ns and keeping its frame in a ring 31 ns, with no allocation; a `Push` today costs 12.5 µs (`BenchmarkPush/held`, `ws_push_bench_test.go`, same machine). So a kept topic pays about half a percent, and an app that calls `Keep` nowhere pays nothing. The gate is `BenchmarkPush` and `BenchmarkBroadcast` before and after, the unkept cases against their 1.7 numbers. Memory is the configured bound and no more; the frame in the ring is the one already allocated for the fan-out. A replay is a burst to one socket, inside its existing queue limits.
+
+**Security surface, and how it is closed.**
+
+- *History is data at rest, in memory.* Bounded by count, bytes and age, never written to disk, gone at exit.
+- *Reading back in time.* Closed by the token and the revocation marks, above. A topic is still public to everyone `CanSubscribe` admits (`docs/realtime.md:271`); what the token adds is "from when they were admitted".
+- *The position as an input.* It is parsed as two short strings and a number and compared; a malformed one is "not recovered", never an error the client can probe.
+- *Replay as amplification.* A client that reconnects in a loop asking for a full ring each time is bounded by the handshake rate limit that exists (`ws_handshake_rate.go`) and by its own send queue; the bytes of a replay are counted in `borgo_ws_replayed_bytes_total`.
+- *Memory.* The three bounds; a publish that would exceed the process bound evicts the oldest topics first and counts it.
+
+**Operations.** New series: `borgo_ws_kept_topics`, `borgo_ws_kept_bytes`, `borgo_ws_resumes_total{result="recovered|too_old|epoch|token|cut"}`, `borgo_ws_replayed_events_total`. The `result` label is the measure of whether the bounds fit the app: a high `too_old` means a larger ring or a longer `For`. A restart makes every resume `epoch` once, and every client refetches once — the behaviour of today, as the worst case rather than the only one.
+
+**More than one instance.** Each instance numbers and keeps what it delivers, under its own epoch. A client that reconnects to the instance it left recovers; one that lands on another gets `recovered: false` and refetches. Correct everywhere, useful where reconnects come back to the same instance. Option B is what makes it hold across instances.
+
+**What breaks from 1.x.** Nothing: no topic is kept unless `Keep` names it. `onOpen` gains a field. Upgrading line: *"`borgo.Keep` gives a topic a numbered history; a subscription with `resume: true` is told at each reconnect whether it recovered what it missed. Topics that are not kept, and subscriptions that do not ask, are byte for byte as before."*
+
+### B: A, with the history in a store — durable across restarts, one order across instances
+
+The ring becomes an interface, as limits did with `LimitStore` and `limitpg`: `KeepOptions{Store: realtimepg.New(db)}`. The store assigns the number (a per-topic sequence in the database), so every instance agrees on order; an instance learns of an event from the bus, reads it from the store, and delivers it; a restart loses nothing, and the epoch changes only when the table is emptied. `borgo.PushTx(tx, topic, event, data)` writes the event in the app's own transaction — the event exists if and only if the change it reports committed — which is the one meaning of "durable" that an in-memory relay cannot approach.
+
+It costs a database write per event (milliseconds where a `Push` is 12.5 µs), a table to prune, a second delivery path to keep correct, and a package to maintain per store. The protocol in the browser is A's, unchanged: B can follow A without breaking it. **Unknown that decides how it is built:** whether Postgres `LISTEN`/`NOTIFY` delivers notifications to every listener in commit order under concurrent publishers on one topic — if not, the store must be read by position rather than trusted by arrival. The experiment: 8 writers, 2 listeners, 100,000 events on one topic, comparing arrival order with sequence order.
+
+### C: numbers without history
+
+Only the `seq` in the envelope and the client's gap detection: an app learns *that* it missed something the moment the next event arrives, and refetches. A third of A's code, no memory, no token. It answers "ordering" and "did I miss anything", and none of "replay".
+
+### D: stay as 1.x
+
+Refetch on every reconnect; each app writes its own cursor.
+
+## What the recommended option does not do
+
+- **It does not survive a restart, and it does not span instances.** History is in the process. Durability here means "across a disconnect", not "across a deploy". That is option B.
+- No acknowledgement from the browser, no delivery guarantee to a client that never comes back, no exactly-once across a refetch: the app's database is the truth, and events should carry an id the app can de-duplicate by.
+- No order across topics.
+- No history for a client that was never subscribed: a first join starts at the present.
+- No per-user history, no presence history; `__count` is not kept.
+- Events a browser publishes to a kept topic are numbered and kept like any other; there is no separate guarantee for them.
+- Nothing for topics published under `Coalesce`: a window that merges events has no single position. `Keep` on a coalesced topic is refused at boot.
+
+## Test plan
+
+- Order: 8 goroutines pushing 10,000 events to one topic, a subscriber checks `seq` is 1…80,000 without a gap.
+- Resume: disconnect, push N, reconnect with the position — exactly N arrive, in order, before any live event, with `recovered: true`; N+1 beyond the ring gives `recovered: false` and none.
+- Epoch: relay restarted between; a topic aged out and born again.
+- Token: absent, forged, of another topic, of another session, from before the first join.
+- Revocation: `Disconnect`, push, re-admit — nothing from before the mark, for that socket or any other.
+- The slow subscriber: closed at the queue limit, resumes whole.
+- Bounds: per topic count and bytes, the process bound with eviction, `For`.
+- Shared socket: 32 topics, positions of each, one dropped topic.
+- SSE: `Last-Event-ID` replay in Chromium, Firefox and WebKit (Playwright), and `borgo-reset`.
+- Unkept topics: the wire bytes compared with a recording made on 1.7.
+- The bench gate above.
+
+## Attack list for the security round
+
+1. A new member asking for position 0, 1, and every epoch seen in another tab.
+2. A token replayed after sign-out, after `Disconnect`, from another session, on another topic that matches the same `Keep` pattern.
+3. Resume loops: 1,000 handshakes each asking for a full ring; the handshake limiter, the bytes sent, the mutex hold time while a replay is queued.
+4. Positions that are not numbers, are negative, are 2^64-1, are longer than the address limit; 32 topics each with a maximal position in one address.
+5. Memory: a million distinct topics matching `room:*`, each with one event; one topic with 1 MiB events.
+6. A browser publishing to a kept topic to push somebody else's events out of the ring before they reconnect.
+7. `Last-Event-ID` with a newline, a NUL, another hub's epoch.
+8. Timing: does a wrong token answer differently from a position that is too old?
+
+## Size and dependencies
+
+**Medium** for A; **large** for B. No dependency on the new renderer or on packages. B would be a package beside `limitpg` and needs a database in CI.
+
+## The decision
+
+Which of these does 2.0 build: **A** (numbered history in the process — order and replay across a disconnect, not across a restart), **B** (A, plus a store that makes it durable and one order across instances, as a package), **C** (numbers only: order and gap detection, no replay), or **D** (nothing)? And if A: is B wanted for 2.0 as well, or after it?
