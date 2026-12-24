@@ -3,6 +3,7 @@ package borgo
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -1473,7 +1474,7 @@ func TestAKeptTopicIsNeverCoalesced(t *testing.T) {
 		"PushEach": PushEach([]string{"plain", "room:1"}, "typing", 1),
 		"Deliver":  Deliver("room:1", "typing", json.RawMessage(`1`)),
 	} {
-		if err == nil || !strings.Contains(err.Error(), "[BORGO_E2105]") || !strings.Contains(err.Error(), "room:1") {
+		if err == nil || !strings.Contains(err.Error(), "is kept by borgo.Keep") || !strings.Contains(err.Error(), "room:1") {
 			t.Fatalf("%s of a coalesced event to a kept topic: %v", what, err)
 		}
 	}
@@ -1560,3 +1561,67 @@ func TestTheHistoriesAreOnMetrics(t *testing.T) {
 		t.Fatal("/metrics names an epoch or a token")
 	}
 }
+
+// A token travels in the address of the handshake. Nothing the relay writes
+// to the log carries it: not when the socket is joined, not when the app
+// refuses the topic, not when the handshake itself is refused
+func TestNoLogLineCarriesAToken(t *testing.T) {
+	resetTopicChecks(t)
+	t.Setenv("SESSION_SECRET", checkSecret)
+	keepOnly(t, "room:*")
+	refuse := false
+	CanSubscribe(func(*http.Request, string) bool { return !refuse })
+	relay, base := startRelay(t, func(r *wsRelay) { r.opts.dev = false })
+	p := joinRelay(t, base, "topics=room:1&resume=0")
+	first := p.joined("room:1")
+	p.conn.Close()
+	pushN(t, relay, "room:1", 1)
+
+	var said strings.Builder
+	var mu sync.Mutex
+	prev := log.Writer()
+	log.SetOutput(writerFunc(func(b []byte) (int, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return said.Write(b)
+	}))
+	t.Cleanup(func() { log.SetOutput(prev) })
+
+	entry := at(0, first)
+	q := joinRelay(t, base, "topics=room:1&resume="+entry)
+	if !q.joined("room:1").Recovered {
+		t.Fatal("the resume was not honoured: the test proves nothing")
+	}
+	q.conn.Close()
+	refuse = true
+	dialWSRaw(t, base, relayRequest("topics=room:1&resume="+entry, "http://app.test", "Sec-WebSocket-Version: 13\r\n"))
+	refuse = false
+	// refused before any topic is judged: a topic no handshake may name, too
+	// many of them, another origin, a position where a topic belongs
+	for _, query := range []string{
+		"topics=room:1,&resume=" + entry + ",0",
+		"topics=" + strings.Repeat("a,", 40) + "b&resume=" + entry,
+		"topics=" + strings.Repeat("x", 300) + "&resume=" + entry,
+		"topics=" + entry + "&resume=" + entry,
+	} {
+		dialWSRaw(t, base, relayRequest(query, "http://app.test", "Sec-WebSocket-Version: 13\r\n"))
+	}
+	dialWSRaw(t, base, relayRequest("topics=room:1&resume="+entry, "http://evil.test", "Sec-WebSocket-Version: 13\r\n"))
+	time.Sleep(100 * time.Millisecond)
+	mu.Lock()
+	lines := said.String()
+	mu.Unlock()
+	if !strings.Contains(lines, "/ws refused") {
+		t.Fatalf("no refusal was logged, so nothing was looked at: %q", lines)
+	}
+	mac := first.Resume[strings.LastIndex(first.Resume, ".")+1:]
+	for what, secret := range map[string]string{"the token": first.Resume, "its signature": mac, "the entry": "resume="} {
+		if strings.Contains(lines, secret) {
+			t.Fatalf("the log carries %s:\n%s", what, lines)
+		}
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(b []byte) (int, error) { return f(b) }

@@ -603,6 +603,10 @@ Since 1.1 the page also says how close the process is to its limits, which is wh
 - `borgo_login_refusals_total` — counter: sign-ins answered `429` by the attempt limit
 - `borgo_ws_handshake_refusals_total` — counter: websocket handshakes answered `429` past `BORGO_WS_HANDSHAKES_PER_CLIENT` or `BORGO_WS_HANDSHAKES_PER_SESSION` (1.5.0)
 - `borgo_ws_refusals_unlogged_total` — counter: refused `/ws` handshakes whose log line was not written - one line a client in ten seconds, ten a second in all (1.5.0)
+- `borgo_ws_kept_topics`, `borgo_ws_kept_bytes` — gauges, since 2.0: the topics [`borgo.Keep`](realtime.md#a-topic-that-can-be-resumed) holds a history for, and the bytes of their events, against `BORGO_REALTIME_KEEP_TOPICS` and `BORGO_REALTIME_KEEP_BYTES`
+- `borgo_ws_resumes_total{result}` — counter, since 2.0: subscriptions that came back with a position, by how it ended - `recovered`, `too_old`, `epoch`, `token`, `cut`, `too_large`. Many `too_old` say the history is too short for the app's reconnects; `epoch` after a deploy is every client refetching once
+- `borgo_ws_replayed_events_total`, `borgo_ws_replayed_bytes_total`, `borgo_ws_kept_evicted_topics_total`, `borgo_ws_kept_evicted_bytes_total` — counters, since 2.0: what resumes were sent again, and what was let go of to stay within the bounds of the process
+- `borgo_sse_resumes_total{result}` — counter, since 2.0: streams of a kept `SSEHub` that came back with a `Last-Event-ID`, `recovered` or `reset`
 - `borgo_go_goroutines`, `borgo_go_heap_bytes` — gauges from the Go runtime
 - `borgo_image_remote_fetches_total{result}`, `borgo_image_remote_bytes_total` — counters, since 2.0 and only once a [picture of another site](images.md#a-picture-from-another-site) was fetched: the fetches `/_image` made by how they ended (`ok`, `not_modified`, `refused`, `not_found`, `denied` for a `401`, `403` or `451`, `failed`, `too_large`, `not_image`, `timeout`, `busy`, and `limited` for a visitor past the fetches one visitor gets) and the bytes they brought. `refused` rising is a name on the list that resolves where pictures are not fetched from, or a redirect off the list: worth an alert
 
@@ -929,6 +933,8 @@ These are borgo's own variables. Your application's variables get the same disci
 | `BORGO_MAX_CONNECTIONS_PER_CLIENT` | `1000` | event streams and websockets one client address holds; the next is answered `429`. `0` is no limit. 200 before 1.5.0 |
 | `BORGO_WS_HANDSHAKES_PER_CLIENT` | `1200` | websocket handshakes one client address opens in a minute; the next is answered `429` with `Retry-After`. `0` is no limit |
 | `BORGO_WS_HANDSHAKES_PER_SESSION` | `120` | websocket handshakes one session opens in a minute, from any address; past it `429`. `0` is no limit |
+| `BORGO_REALTIME_KEEP_BYTES` | `67108864` | bytes of events the topics kept by `borgo.Keep` hold together; past it the longest quiet are emptied. `0` is no bound |
+| `BORGO_REALTIME_KEEP_TOPICS` | `10000` | topics the process holds a history for; past it the ones nobody holds are dropped. `0` is no bound |
 | `BORGO_RENDER_PROCESSES` | `1` | how many [render services](#more-than-one-core-for-the-pages) `borgo start` runs, 1 to 64 |
 | `BORGO_RENDER_DOWN_EXIT` | never | a duration, `90s`: the front exits when the render service has not answered for that long, for the restart policy to start both again |
 | `BORGO_MAX_INFLIGHT` | 1024 | api requests served at once; the next is answered `503` with `Retry-After`. `0` is no limit. A value that is not a whole number is refused at startup: `invalid value "many" (want a whole number of requests; 0 means no limit, unset is 1024)` |

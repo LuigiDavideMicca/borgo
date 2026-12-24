@@ -240,6 +240,100 @@ What waits goes to the sockets that hold the topic when it is sent: one that `Di
 
 **`borgo.SubscriberCount(topic)`** is `__count` for the server to read, when the work behind an event is worth skipping if nobody is there. It is the count of this process: behind several instances, zero does not mean that nobody is listening.
 
+## A topic that can be resumed
+
+A subscriber that was offline missed what happened, and through 1.x the only answer was to ask for the state again at every reconnect. Since 2.0 a topic can keep the last of its events, numbered, so that a subscriber that comes back says the last number it read and is sent what it missed - whole, in order, before anything new - or is told plainly that it cannot be, and asks for the state as before.
+
+In Go, one declaration; `Push` is unchanged:
+
+```go no-check
+func init() {
+	// the last 256 events of each room, for ten minutes
+	borgo.Keep("room:*", borgo.KeepOptions{Events: 256, For: 10 * time.Minute})
+}
+```
+
+In the browser, one option:
+
+```ts no-check
+subscribe("room:42", (event, data) => append(data), {
+  resume: true,
+  onOpen({ reconnected, recovered }) {
+    // recovered: every event since the last one read has just been delivered, in order.
+    // not recovered: too long ago, the server restarted, the first open - ask for the state.
+    if (reconnected && !recovered) refetch();
+  },
+});
+```
+
+What a subscription with `resume: true` is promised on a kept topic: **between two `onOpen`s every event arrives once, in the order `Push` was called; at each `onOpen`, `recovered` says whether that also holds across the gap.** A resume is whole or not at all: when one event of the gap is gone, none of it is replayed and `recovered` is `false`.
+
+**How it works.** A pattern is a topic, or the start of one followed by a star (`"feed"`, `"room:*"`; `"*"` alone is refused, since it would take in the topics written for one person). Every topic the pattern names has a history of its own and a counter of its own; where two patterns name a topic, the longer decides. The envelope of a kept topic carries the number - `{"topic":"room:42","event":"message","seq":1841,"data":…}` - which is the order the relay queued the event to every socket in. A socket that asks to resume is first told where the topic stands, in an event named `__joined` that `subscribe` reads and never hands to the page: the history's *epoch* (a random name made with the history, so that a position of before a restart is never mistaken for one of after), the latest number, a token, and whether what was missed follows. When it dials again the client gives back the last number it read and the token. An event numbered at or below the last one read is dropped, and a number that skips is a gap: the subscription leaves that socket and dials with its position. `onOpen` of a subscription that resumes comes with the relay's word, not with the connection.
+
+`__joined` is the relay's own name, as `__count` is: `borgo.Push` of it returns an error and a browser's publish of it is dropped. A kept topic cannot be given a window by [`borgo.Coalesce`](#a-busy-topic) - events that go out together have no position each - and a `Push` of such an event returns an error that says so. Events a browser publishes to a kept topic are numbered and kept like any other.
+
+### Who is sent what
+
+A history holds events from before some of its readers were let in, and a position is the client's own claim. Three things stand between a claim and the history:
+
+- **Every handshake is judged by `CanSubscribe`, a resuming one too**, with the session of that moment. The token admits nobody.
+- **The token bounds how far back.** It is an HMAC, under a key the process makes when it starts and holds nowhere else, of the topic, the history's epoch, the first position this reader may resume from, an expiry a day ahead, and the session the handshake carried. A resume is honoured only from a position at or after the one the token names: a member admitted a second ago who claims position 0 is sent nothing from before. A token is of no use under another session, with no session, on another topic - one of the same pattern included - or after the session cookie was written again (a sign-in, a refresh of a sliding session: one refetch).
+- **A revocation cuts the history.** [`borgo.Disconnect`](#who-may-hold-a-topic) lets go of what is kept for every topic the sockets it closes held, and no token given before is honoured on them: whoever is let back in starts from the present, and everybody else on the topic refetches once. `Disconnect` sees the sockets that are open. For a member taken out while their socket was down, cut by name where the change is stored:
+
+```go no-check
+removeMember(room, user)
+borgo.Disconnect(func(me Me, _ []string) bool { return me.UserID == user })
+borgo.Forget("room:" + room)
+```
+
+An app whose `CanSubscribe` reads something else than borgo's session - a header, a token of its own - has one reader as far as a token can tell, "nobody": there, a position is bounded by when its token was given and by `Forget`, and not by who presents it.
+
+Whatever is wrong with a resume - a token that is not this reader's, a position too old, another epoch, a cut, something that does not read as a position at all - the answer is the same word, `recovered: false`, and nothing after it. A client is never told why; `/metrics` is.
+
+### What bounds a history
+
+Everything kept is in memory, in the process, and gone when it exits.
+
+| Bound | Default | Set by |
+|---|---|---|
+| Events of one topic | — | `KeepOptions.Events`, 1 to 8192 |
+| Age of an event, and of the numbering of a topic nobody holds | — | `KeepOptions.For` |
+| Bytes of one topic | 1 MiB | `KeepOptions.Bytes`, 2 MiB at most |
+| Bytes of every kept topic of the process | 64 MiB | `BORGO_REALTIME_KEEP_BYTES` (`0` for no bound) |
+| Kept topics of the process | 10,000 | `BORGO_REALTIME_KEEP_TOPICS` (`0` for no bound) |
+| What the replays of one handshake carry, whatever its topics | 2 MiB and 8192 events | half of what a socket may have unread |
+
+An event larger than its topic may keep is delivered and numbered, and empties the history: the next resume is told it did not recover. Past the bytes of the process, the topics longest without an event are emptied first. Past the number of topics, the ones nobody holds go first - those that never had an event before any other, then the longest quiet; a topic a socket holds is never dropped, since its numbers would start again under it, so the sockets bound those. A resume that would carry more than one handshake may is not recovered. A subscriber too slow for its queue is closed as before, and now comes back with its position.
+
+On `/metrics`: `borgo_ws_kept_topics` and `borgo_ws_kept_bytes`; `borgo_ws_resumes_total{result}`, by how each resume ended - `recovered`, `too_old`, `epoch`, `token`, `cut`, `too_large` - which is the measure of whether the bounds fit the app (many `too_old`: a larger `Events` or a longer `For`); `borgo_ws_replayed_events_total` and `borgo_ws_replayed_bytes_total`; `borgo_ws_kept_evicted_topics_total` and `borgo_ws_kept_evicted_bytes_total`.
+
+### What it does not do
+
+- **It does not survive a restart and does not span instances.** Each process numbers what it delivers, under epochs of its own: after a deploy, or for a client that lands on another instance, every resume is `recovered: false` once and the page refetches - the behaviour of 1.x, as the worst case and no longer the only one.
+- No acknowledgement from the browser and no delivery guarantee to a client that never comes back. The database is the truth; an event should carry an id the app can de-duplicate by, since a refetch and a live event can report the same change.
+- No order across topics, no history for a subscriber that was never there - a first join starts at the present - and `__count` is not kept.
+- The position lives in the page's memory: a reload is a first join.
+- A busy room whose members come and go by `Disconnect` is cut at each: resumes there mostly end in `cut`, and the page refetches as in 1.x.
+
+### A hub that can be resumed
+
+An `SSEHub` is kept the same way, and the browser needs nothing: `EventSource` resumes by itself.
+
+```go no-check
+var feed = borgo.NewSSEHub()
+
+func init() { feed.Keep(borgo.KeepOptions{Events: 256, For: 10 * time.Minute}) }
+```
+
+Every event of a kept hub carries an `id`, and the stream says one before its first event, so a browser that drops at any moment comes back with `Last-Event-ID`. It is then sent what it missed, in order - or one event named `borgo-reset`, with `{}` as data, which is the moment to ask for the state:
+
+```ts no-check
+const source = new EventSource("/api/events");
+source.addEventListener("borgo-reset", () => refetch());
+```
+
+The id is the position and the hub's token together, made for the session the request carried: a new reader that writes an earlier number into `Last-Event-ID`, or sends another reader's id, is reset and sent nothing of the history. `feed.Forget()` is the cut of a hub, for the moment somebody stops being allowed the stream. A stream of a kept hub that does not keep up is no longer skipped past in silence: it reads late, from the history, or is sent `borgo-reset` when the hub no longer holds what it missed. `Bytes` bounds a hub as it bounds a topic, except that the latest event is always held; a hub is the app's own and is not counted in the bounds of the process. `borgo_sse_resumes_total{result}` counts `recovered` and `reset`.
+
 ## One socket for a page
 
 New in 1.6. Each `subscribe` opens a socket of its own. A page made of parts that each subscribe - a sidebar, a room, a bell - can hold one instead:
@@ -267,11 +361,11 @@ It is asked for, not the default, because it can be seen: the page counts once i
 
 - **One process.** `Push`, the hubs and the relay reach the sockets of the process that holds them. Behind several instances, a subscriber connected to another one never sees the event, unless the instances share a bus: since 1.1 `borgo.FanOut` hands every `Push` to a function of yours in place of the local sockets, and `borgo.Deliver` is what each instance calls with what the bus brought. borgo does not choose the bus. [More than one instance](more-than-one-instance.md#websocket-topics-fanout-and-deliver) has the recipe, built on Postgres `LISTEN`/`NOTIFY`. `Subscribers`, `Disconnect`, the `__count` event and an `SSEHub` stay per process either way.
 - **Open connections are counted.** A request is bounded by its timeouts; a socket and an event stream are held for as long as the other side likes, each with goroutines and a send queue of its own. The process holds 10,000 of each at once — `BORGO_MAX_SOCKETS`, `BORGO_MAX_STREAMS`, `0` for no limit — and answers the next one `503` with `Retry-After`, which `subscribe` and `EventSource` both come back from by themselves. For a socket that answer comes before `CanSubscribe` is asked, so a flood of handshakes at the limit costs your store nothing. `borgo.SSE` returns `ErrTooManyStreams` beside it.
-- **The relay is not a message broker.** There is no durability, no replay, no delivery guarantee and no ordering guarantee across topics. A subscriber that was offline missed what happened. If a client must not miss an event, give it a way to re-fetch state on reconnect — which is what the SSE example above does by refetching rather than applying a delta.
+- **The relay is not a message broker.** Unless a topic is [kept](#a-topic-that-can-be-resumed), a subscriber that was offline missed what happened: nothing is held, nothing is replayed. A kept topic replays a bounded, recent history across a disconnect - not across a restart, and not from one instance to another. Either way there is no delivery guarantee and no order across topics: a client that must not miss an event needs a way to re-fetch state, which is what the SSE example above does by refetching rather than applying a delta, and what `recovered: false` asks for.
 - **Authorization is per topic and yours.** `CanSubscribe` is the whole rule: a topic it admits is public to everyone it admits, and a name is not a secret — scope by the session, not by an unguessable id. The check is made once, at the handshake, so a revocation reaches a socket at its next handshake and not before; `borgo.Disconnect` is how the handler that revoked something makes that handshake happen now.
 - **Limits are enforced**: 32 topics per client, 128 characters per topic name, 1 MB per message, and a same-origin check on the upgrade — scheme *and* host, and an absent `Origin` is a refusal, not a pass. That changed in 0.21: skipping the check for a request with no `Origin` meant the one header an attacker can simply omit turned the check off. Browsers always send one, so this costs them nothing; a non-browser client — including bun's own `WebSocket` — is now refused, and `BORGO_WS_ALLOW_NO_ORIGIN=1` is how you take that back, along with every other originless caller (Go reads it since 0.30, with the grammar of every other boolean: `yes` refuses the boot). Behind a proxy that terminates TLS, `X-Forwarded-Proto` supplies the scheme from a peer in `BORGO_TRUSTED_PROXIES`; the nginx config `borgo deploy init` writes already sets it. See [security](security.md#realtime-surface).
 - **A topic containing a comma is refused**, on subscribe and on publish alike. The comma separates topics in the relay protocol, so one embedded in a name used to connect, report its subscriber counts, and deliver nothing — the worst shape a defect can take, because everything looks like it is working. `subscribe()` now refuses it before opening a socket, throwing with the topic in the message, so the mistake is a stack trace at the call site rather than a connection that closes. It also refuses an empty topic, one padded with whitespace — which fail the same silent way: the relay trims the name, the client filters on the untrimmed one, and nothing is ever delivered — and one over 128 characters, which the relay would answer `400` to and the client would otherwise redial forever. The server refuses the comma too, and logs it, for anything that reaches `/ws` without going through `subscribe()`; a `borgo.Push` to such a topic returns an error naming it.
-- **Reconnection is exponential and capped** at 30 seconds. After a long outage a client can be up to half a minute behind before it even tries; a page that must feel live should refetch on reconnect rather than trusting the gap was empty: `subscribe(topic, onEvent, { onOpen })` is told each time the socket joins, and `onOpen({ reconnected: true })` is the moment to ask for what was missed.
+- **Reconnection is exponential and capped** at 30 seconds. After a long outage a client can be up to half a minute behind before it even tries; a page that must feel live should refetch on reconnect rather than trusting the gap was empty: `subscribe(topic, onEvent, { onOpen })` is told each time the socket joins, and `onOpen({ reconnected: true })` is the moment to ask for what was missed - unless the subscription [resumes](#a-topic-that-can-be-resumed) and `recovered` is `true`, when it has just been delivered.
 - **SSE holds a connection per subscriber.** That is cheap in Go, but it is not free at the proxy in front of you: make sure it does not buffer, and does not cut idle connections shorter than your ping interval. [`borgo deploy init nginx`](deploy.md#borgo-deploy-init) writes a config that gets both right.
 - **borgo's own front is not one of those proxies.** An `/api` event stream is written by the process that answers the public port, so nothing between your handler and the socket buffers it or holds a slot for it.
 

@@ -857,7 +857,7 @@ func (h *wsRelay) joinKept(c *wsConn, topics []string, claims []resumeClaim, who
 var keepCoalesceSaid atomic.Bool
 
 func keepCoalesceRefusal(topic, event string) string {
-	return fmt.Sprintf("the topic %s is kept by borgo.Keep and borgo.Coalesce gives its event %s a window: events that go out together have no position each - answer 0 for the topics Keep names, or do not keep this one [BORGO_E2105]", shownTopic(topic, 40), jsQuote(event))
+	return fmt.Sprintf("the topic %s is kept by borgo.Keep and borgo.Coalesce gives its event %s a window: events that go out together have no position each - answer 0 for the topics Keep names, or do not keep this one", shownTopic(topic, 40), jsQuote(event))
 }
 
 func sayKeepCoalesce(topic, event string) {
