@@ -193,7 +193,7 @@ New in 1.5.0. See [a pool that runs dry](database.md#a-pool-that-runs-dry).
 | `NewSSEHub() *SSEHub` | Constructor. | stable |
 | `(*SSEHub).Publish(event string, data any)` | Sends to every subscriber; slow clients skip rather than block the publisher - or, on a hub that is kept, read late from its history. | stable |
 | `(*SSEHub).Keep(opts KeepOptions)` | New in 2.0. Gives the hub a numbered history: every event carries an `id`, a browser that reconnects with `Last-Event-ID` is sent what it missed, or one `borgo-reset` event. Once, before the hub publishes or serves. See [a hub that can be resumed](realtime.md#a-hub-that-can-be-resumed). | stable |
-| `(*SSEHub).Forget()` | New in 2.0. Cuts a kept hub's history: what it holds is let go of and no id given before is honoured. | stable |
+| `(*SSEHub).Forget()` | New in 2.0. Cuts a kept hub's history and ends its open streams: what it holds is let go of, no id given before is honoured, and every reader's `EventSource` comes back through the route's guard and is reset once. Of this process; not handed to `FanOutForget`. | stable |
 | `(*SSEHub).ServeHTTP(w, r)` | Streams hub events to one client. Register it as a route handler. | stable |
 | `(*SSEHub).Subscribers() int` | How many clients are connected right now. | stable |
 | `(*SSEHub).Close()` | Ends every stream on the hub and drops its subscribers. Idempotent. | stable |

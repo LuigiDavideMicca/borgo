@@ -109,10 +109,15 @@ func (h *SSEHub) Keep(opts KeepOptions) {
 	h.kept = &hubHistory{opts: opts, epoch: newEpoch(), streams: map[chan struct{}]struct{}{}}
 }
 
-// Forget cuts the hub's history: what it holds is let go of, and no id given
-// so far is honoured - every stream that reconnects is reset once. For the
-// moment somebody stops being allowed the stream: an id is a reader's place
-// in the history, and this is how a place given before stops being one.
+// Forget cuts the hub's history and ends the streams that are open: what it
+// holds is let go of, and no id given so far is honoured. Every reader's
+// EventSource comes back by itself, through the route that serves the hub and
+// whatever guards it, and is reset once - so the guard decides, now, who
+// reads on. For the moment somebody stops being allowed the stream: store the
+// change, then call it. A hub has no way to end one reader's stream, so all
+// of them come back.
+//
+// The cut is of this process: with more than one instance, call it on each.
 // On a hub that is not kept it does nothing.
 func (h *SSEHub) Forget() {
 	h.mu.Lock()
@@ -300,15 +305,19 @@ func (h *SSEHub) serveKept(stream *SSEStream, r *http.Request) {
 			n, size, lost := 0, 0, false
 			h.mu.Lock()
 			k.expire(time.Now().UnixNano())
-			if k.epoch != epoch {
-				// the numbers were spent: ended, and told so when it is back
+			if k.epoch != epoch || k.gen != gen {
+				// the numbers were spent, or Forget cut the hub: ended, and
+				// told so when it is back. After a Forget that is through the
+				// route again and whatever guards it - a stream that stayed
+				// open was read to its end by whoever held it, allowed or not
+				// (L5 of the security review)
 				h.mu.Unlock()
 				return
 			}
-			if behind := k.seq - cursor; k.gen != gen || behind > uint64(k.n) {
+			if behind := k.seq - cursor; behind > uint64(k.n) {
 				// what it has not read is no longer held: told once, and on
 				// from the present, with a word of now
-				lost, cursor, gen = true, k.seq, k.gen
+				lost, cursor = true, k.seq
 			} else {
 				for i := k.n - int(behind); i < k.n && n < len(burst) && size < wsBurstBytes; i++ {
 					cursor++

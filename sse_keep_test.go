@@ -548,3 +548,41 @@ func TestAKeptHubCountsAndCloses(t *testing.T) {
 		t.Fatal("a closed hub keeps what is published")
 	}
 }
+
+// L5 of the security review: Forget left the streams that were open as they
+// were - told to reset, given a word of now, and sent every later event - so
+// a reader who "stops being allowed the stream" went on reading it. Forget
+// ends the open streams. An EventSource comes back by itself, through the
+// route and whatever guards it, and is reset: the guard decides who reads on
+func TestForgetEndsTheStreamsThatAreOpen(t *testing.T) {
+	hub := keptHub(KeepOptions{Events: 16, For: time.Minute})
+	a, b := openHub(t, hub, "", nil), openHub(t, hub, "", nil)
+	hub.Publish("tick", 1)
+	last := a.blocks(2)[1].id
+	b.blocks(2)
+	hub.Forget()
+	for _, r := range []*hubReader{a, b} {
+		select {
+		case <-r.served:
+		case <-time.After(streamDeadline):
+			t.Fatal("a stream open at the Forget was not ended")
+		}
+	}
+	if n := hub.Subscribers(); n != 0 {
+		t.Fatalf("%d streams are still counted", n)
+	}
+	hub.Publish("tick", 2)
+	if got := a.settled(); len(got) != 2 {
+		t.Fatalf("a stream that was open at the Forget was sent what came after: %+v", got)
+	}
+	// the browser comes back with the id it last read: reset, once, and on
+	// from the present
+	back := openHub(t, hub, last, nil)
+	if got := back.settled(); resets(got) != 1 || len(eventSeqs(t, got)) != 0 {
+		t.Fatalf("back after the Forget: %+v", got)
+	}
+	hub.Publish("tick", 3)
+	if got := back.blocks(2); fmt.Sprint(eventSeqs(t, got)) != "[3]" {
+		t.Fatalf("got %+v", got)
+	}
+}
