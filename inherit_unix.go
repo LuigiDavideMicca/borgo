@@ -6,41 +6,10 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"strconv"
-	"strings"
 	"syscall"
 )
 
 const inheritSupported = true
-
-// startedBy reports whether pid is an ancestor of this process, by the
-// parent each process names in /proc. Where there is no /proc there is no
-// systemd either, and the answer is no.
-func startedBy(pid int) bool {
-	at := os.Getppid()
-	for hops := 0; hops < 8 && at > 1; hops++ {
-		if at == pid {
-			return true
-		}
-		stat, err := os.ReadFile("/proc/" + strconv.Itoa(at) + "/stat")
-		if err != nil {
-			return false
-		}
-		// "pid (comm) state ppid ...": comm may hold spaces and parentheses
-		rest := string(stat)
-		if i := strings.LastIndexByte(rest, ')'); i >= 0 {
-			rest = rest[i+1:]
-		}
-		fields := strings.Fields(rest)
-		if len(fields) < 2 {
-			return false
-		}
-		if at, err = strconv.Atoi(fields[1]); err != nil {
-			return false
-		}
-	}
-	return at == pid && pid > 1
-}
 
 // handedSocket makes a listener of descriptor fd after looking at what it
 // is. The variables only say a socket was handed over; a descriptor is used

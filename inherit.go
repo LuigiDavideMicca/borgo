@@ -36,10 +36,12 @@ var inheritedLeaveWait = 100 * time.Millisecond
 // anything else. A descriptor that was handed to another process is never
 // used: LISTEN_FDS left in the environment of a shell, or inherited by a
 // process systemd did not start, names a descriptor that is something else
-// here. One exception is not an exception: the process named is the
-// supervisor that started this one (borgo start, which passes the
-// descriptor on), checked by walking this process's ancestors.
-func handedSocketAsked(fds, pid string, me int, ancestor func(int) bool) (bool, error) {
+// here. The socket is this process's when LISTEN_PID is its own pid, or when
+// it is the pid of its parent and that parent says, in BORGO_PARENT_PID,
+// that it is the supervisor handing the socket on: borgo start, which was
+// handed it by systemd, rewrites LISTEN_PID to itself for the front it
+// starts and for nothing else it starts. No further ancestor counts.
+func handedSocketAsked(fds, pid string, me, parent int, supervisor string) (bool, error) {
 	if fds == "" {
 		return false, nil
 	}
@@ -57,15 +59,16 @@ func handedSocketAsked(fds, pid string, me int, ancestor func(int) bool) (bool, 
 	if err != nil {
 		return false, fmt.Errorf("borgo: LISTEN_FDS is set and LISTEN_PID is %q, not a process: the socket cannot be told to be this process's, and is not used. Unset both to open the port here [BORGO_E3131]", pid)
 	}
-	if named != me && !ancestor(named) {
-		return false, fmt.Errorf("borgo: LISTEN_FDS is set for process %d, and this is process %d, which that one did not start: descriptor %d here may be anything, and is not used. Unset LISTEN_FDS and LISTEN_PID to open the port here [BORGO_E3131]", named, me, inheritedFD)
+	handedOn := named == parent && supervisor == strconv.Itoa(named)
+	if named != me && !handedOn {
+		return false, fmt.Errorf("borgo: LISTEN_FDS is set for process %d, and this is process %d, which that one did not start as its front: descriptor %d here may be anything, and is not used. Unset LISTEN_FDS and LISTEN_PID to open the port here [BORGO_E3131]", named, me, inheritedFD)
 	}
 	return true, nil
 }
 
 // inheritEnvRefusal is what CheckEnv says of the two variables
 func inheritEnvRefusal() error {
-	asked, err := handedSocketAsked(os.Getenv("LISTEN_FDS"), os.Getenv("LISTEN_PID"), os.Getpid(), startedBy)
+	asked, err := handedSocketAsked(os.Getenv("LISTEN_FDS"), os.Getenv("LISTEN_PID"), os.Getpid(), os.Getppid(), os.Getenv("BORGO_PARENT_PID"))
 	if err != nil {
 		return err
 	}
@@ -89,7 +92,7 @@ func listenPublic(addr string) (net.Listener, error) {
 	if err := inheritEnvRefusal(); err != nil {
 		return nil, err
 	}
-	asked, _ := handedSocketAsked(os.Getenv("LISTEN_FDS"), os.Getenv("LISTEN_PID"), os.Getpid(), startedBy)
+	asked, _ := handedSocketAsked(os.Getenv("LISTEN_FDS"), os.Getenv("LISTEN_PID"), os.Getpid(), os.Getppid(), os.Getenv("BORGO_PARENT_PID"))
 	handedOnce.Lock()
 	defer handedOnce.Unlock()
 	if !asked || handedTaken {

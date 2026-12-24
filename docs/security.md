@@ -515,7 +515,9 @@ The front and the render service trust each other completely: the front states t
 
 ## A socket handed over by systemd
 
-With a `.socket` unit the front [serves on a descriptor it did not open](deploy.md#a-restart-that-refuses-nobody). `LISTEN_FDS` and `LISTEN_PID` are only environment, so they are not believed on their own: the process named must be this one or the `borgo start` that started it, and descriptor 3 must be a listening tcp socket - by `fstat`, `SO_TYPE`, the address family and `SO_ACCEPTCONN` - or the startup is refused. The descriptor is marked close-on-exec, so nothing the app starts inherits the public port.
+With a `.socket` unit the front [serves on a descriptor it did not open](deploy.md#a-restart-that-refuses-nobody). `LISTEN_FDS` and `LISTEN_PID` are only environment, so they are not believed on their own: the process named must be this one, or its parent when that parent is the `borgo start` handing the socket on (it names itself in `BORGO_PARENT_PID`; no further ancestor counts), and descriptor 3 must be a listening tcp socket - by `fstat`, `SO_TYPE`, the address family and `SO_ACCEPTCONN` - or the startup is refused.
+
+Who else holds the public socket: nobody that borgo starts. The Go front marks its copy close-on-exec, so nothing the api starts inherits it. `borgo start` passes the descriptor to the front (or the mirror) alone, rewrites `LISTEN_PID` for it, then closes its own copy and deletes `LISTEN_FDS`, `LISTEN_PID` and `LISTEN_FDNAMES` from its environment; the render processes it starts before that get the environment without the three names and their descriptor 3 pointed at nothing. What this rests on is Bun's `spawn` giving a child only the descriptors named in `stdio`, which Bun does not state as a guarantee: it is checked by a run on Linux, not promised here. A program you start yourself from an `ExecStartPre` or a wrapper script before `borgo start` inherits what systemd handed over, like any child of the unit.
 
 ## TLS at the front
 

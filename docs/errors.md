@@ -144,7 +144,7 @@ The front dialled the render service's socket and the process that answered runs
 
 ## BORGO_E3131
 
-`LISTEN_FDS` is set, and `LISTEN_PID` does not name this process or one that started it. systemd sets the two for the service it starts; anywhere else they are leftovers - exported in a shell, inherited by a process started by hand - and descriptor 3 here is whatever this process happens to have open, never served on. Under systemd the unit's `ExecStart` is `borgo start` or the binary itself, with no wrapper that daemonises in between. Otherwise unset both.
+`LISTEN_FDS` is set, and `LISTEN_PID` names neither this process nor the `borgo start` that started it as its front (its parent, which says so in `BORGO_PARENT_PID`; no other ancestor is accepted). systemd sets the two for the service it starts; anywhere else they are leftovers - exported in a shell, inherited by a process started by hand - and descriptor 3 here is whatever this process happens to have open, never served on. Under systemd the unit's `ExecStart` is `borgo start` or the binary itself, with no wrapper in between: a shell script that starts borgo must `exec` it. Otherwise unset both.
 
 ## BORGO_E3132
 

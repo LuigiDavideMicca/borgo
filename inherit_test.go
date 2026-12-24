@@ -17,26 +17,32 @@ import (
 // what LISTEN_FDS and LISTEN_PID say, read apart from any descriptor: the
 // refusals are the same on every system
 func TestAHandedSocketIsAskedForByItsTwoVariables(t *testing.T) {
-	me := 4242
-	ancestors := func(pid int) bool { return pid == 4000 } // the supervisor that started this process
+	const me, parent = 4242, 4000
 	for _, c := range []struct {
-		name, fds, pid string
-		want           bool
-		code           string
+		name, fds, pid, supervisor string
+		want                       bool
+		code                       string
 	}{
-		{"nothing set", "", "", false, ""},
-		{"a pid alone", "", "4242", false, ""},
-		{"zero descriptors", "0", "4242", false, ""},
-		{"one descriptor, for this process", "1", "4242", true, ""},
-		{"one descriptor, for the supervisor that started this process", "1", "4000", true, ""},
-		{"one descriptor and no pid", "1", "", false, "BORGO_E3131"},
-		{"one descriptor, for another process", "1", "999", false, "BORGO_E3131"},
-		{"a pid that is not a number", "1", "systemd", false, "BORGO_E3131"},
-		{"two descriptors", "2", "4242", false, "BORGO_E3130"},
-		{"not a number", "many", "4242", false, "BORGO_E3130"},
-		{"a negative number", "-1", "4242", false, "BORGO_E3130"},
+		{"nothing set", "", "", "", false, ""},
+		{"a pid alone", "", "4242", "", false, ""},
+		{"zero descriptors", "0", "4242", "", false, ""},
+		{"one descriptor, for this process", "1", "4242", "", true, ""},
+		// borgo start was handed the socket and hands it on: it names itself
+		// in LISTEN_PID and in BORGO_PARENT_PID, and it is this process's parent
+		{"one descriptor, for the supervisor that started this process", "1", "4000", "4000", true, ""},
+		// N5: an ancestor further up, or a parent that did not say it is the
+		// supervisor, is a leftover in the environment
+		{"for the parent, which did not name itself the supervisor", "1", "4000", "", false, "BORGO_E3131"},
+		{"for the parent, with another supervisor named", "1", "4000", "3999", false, "BORGO_E3131"},
+		{"for a supervisor that is not the parent", "1", "3000", "3000", false, "BORGO_E3131"},
+		{"one descriptor and no pid", "1", "", "", false, "BORGO_E3131"},
+		{"one descriptor, for another process", "1", "999", "", false, "BORGO_E3131"},
+		{"a pid that is not a number", "1", "systemd", "", false, "BORGO_E3131"},
+		{"two descriptors", "2", "4242", "", false, "BORGO_E3130"},
+		{"not a number", "many", "4242", "", false, "BORGO_E3130"},
+		{"a negative number", "-1", "4242", "", false, "BORGO_E3130"},
 	} {
-		got, err := handedSocketAsked(c.fds, c.pid, me, ancestors)
+		got, err := handedSocketAsked(c.fds, c.pid, me, parent, c.supervisor)
 		if got != c.want || (err != nil) != (c.code != "") || (err != nil && !strings.Contains(err.Error(), c.code)) {
 			t.Errorf("%s: %v, %v - want %v and the code %q", c.name, got, err, c.want, c.code)
 		}

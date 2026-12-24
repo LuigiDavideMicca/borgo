@@ -4,7 +4,7 @@
 // <dir>/api.sock the front's - so the halves can be two containers and
 // nothing listens on a routable address. link.go is the front's side of
 // every rule here, with the same codes.
-import { chmodSync, lstatSync, readFileSync, statSync, unlinkSync } from "node:fs";
+import { chmodSync, closeSync, lstatSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { isAbsolute, join, normalize } from "node:path";
 
 export const LINK_RENDER_SOCKET = "render.sock";
@@ -206,14 +206,52 @@ export function linkStartMode(args: readonly string[], env: Env, platform: Platf
 }
 
 // systemd's socket activation hands the public socket to the service as
-// descriptor 3 (LISTEN_FDS). The service is `borgo start`, and the front is
-// its child: the child is given the descriptor at the same number, or it
-// would be told of a socket it does not have. The front checks for itself
-// that the process LISTEN_PID names started it, and what the descriptor is
-// (inherit.go). stdin is the spawn's own, as it was.
-export function handedSocketStdio(env: Env, stdin: "inherit" | "ignore" = "ignore", platform = process.platform): { stdio?: ["inherit" | "ignore", "inherit", "inherit", number] } {
-  if (platform === "win32" || !(Number(env.LISTEN_FDS) > 0)) return {};
-  return { stdio: [stdin, "inherit", "inherit", 3] };
+// descriptor 3 (LISTEN_FDS=1, LISTEN_PID the service's pid). The service is
+// `borgo start`, and the front is its child, so the socket is handed on -
+// to the front, and to nothing else this command starts.
+type Who = { pid?: number; ppid?: number; platform?: NodeJS.Platform };
+const HANDED = ["LISTEN_FDS", "LISTEN_PID", "LISTEN_FDNAMES"] as const;
+
+// whether the socket is this command's: LISTEN_PID names it, or names its
+// parent and that parent is the `borgo start` that re-ran it (it says so in
+// BORGO_SUPERVISOR_PID). Anything else is a leftover in the environment.
+export function handedSocket(env: Env, who: Who = {}): boolean {
+  const { pid = process.pid, ppid = process.ppid, platform = process.platform } = who;
+  if (platform === "win32" || !(Number(env.LISTEN_FDS) > 0)) return false;
+  const named = Number(env.LISTEN_PID);
+  return named === pid || (named === ppid && Number(env.BORGO_SUPERVISOR_PID) === ppid);
+}
+
+// for the child that serves on the socket - the front, or the same command
+// re-run: the descriptor at its number, and LISTEN_PID rewritten to this
+// command's pid, which is the only name the child accepts beside its own
+// (inherit.go; the child is told who its supervisor is in BORGO_PARENT_PID or
+// BORGO_SUPERVISOR_PID). When the socket is not this command's nothing is
+// passed and the variables are left as they are, for the front to refuse aloud.
+export function handOn(env: Env, stdin: "inherit" | "ignore" = "ignore", who: Who = {}): { stdio?: ["inherit" | "ignore", "inherit", "inherit", number]; env: Record<string, string> } {
+  if (!handedSocket(env, who)) return { env: {} };
+  return { stdio: [stdin, "inherit", "inherit", 3], env: { LISTEN_FDS: "1", LISTEN_PID: String(who.pid ?? process.pid) } };
+}
+
+// for every other child - a render process, anything that is not the front:
+// the environment without the three names, and descriptor 3 of the child
+// pointed at nothing, so that the public socket is not open in a process
+// that renders pages
+export function keptFromOthers<E extends Env>(env: E, stdin: "inherit" | "ignore" = "ignore", who: Who = {}): { stdio?: ["inherit" | "ignore", "inherit", "inherit", "ignore"]; env: Env } {
+  const rest: Env = { ...env };
+  for (const name of HANDED) delete rest[name];
+  return handedSocket(env, who) ? { stdio: [stdin, "inherit", "inherit", "ignore"], env: rest } : { env: rest };
+}
+
+// once the socket is handed on, this command has no use for it: its copy is
+// closed and the names are gone from its environment, so nothing started
+// later - by a loader, a job, the app - can inherit either
+export function letGoOfHandedSocket(env: Env = process.env, who: Who = {}): void {
+  if (!handedSocket(env, who)) return;
+  try {
+    closeSync(3);
+  } catch {}
+  for (const name of HANDED) delete env[name];
 }
 
 // BORGO_FRONT_DOWN_EXIT, in the front's own grammar for BORGO_RENDER_DOWN_EXIT:

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LINK_API_ORIGIN, linkOwnerAllowed, claimSocket, frontDownExit, handedSocketStdio, watchFront, internalKeyFromEnv, keyFingerprint, linkFetch, linkFromEnv, linkStartMode } from "../src/link";
+import { LINK_API_ORIGIN, linkOwnerAllowed, claimSocket, frontDownExit, handOn, handedSocket, keptFromOthers, watchFront, internalKeyFromEnv, keyFingerprint, linkFetch, linkFromEnv, linkStartMode } from "../src/link";
 
 const KEY = "0123456789abcdef0123456789abcdef";
 const made: string[] = [];
@@ -131,13 +131,37 @@ describe("borgo start --front and --render", () => {
 });
 
 describe("a socket systemd handed to borgo start", () => {
-  test("is passed on to the front at the number it came with, and only when there is one", () => {
-    expect(handedSocketStdio({}, "ignore", "linux")).toEqual({});
-    expect(handedSocketStdio({ LISTEN_FDS: "0" }, "ignore", "linux")).toEqual({});
-    expect(handedSocketStdio({ LISTEN_FDS: "many" }, "ignore", "linux")).toEqual({});
-    expect(handedSocketStdio({ LISTEN_FDS: "1" }, "ignore", "linux")).toEqual({ stdio: ["ignore", "inherit", "inherit", 3] });
-    expect(handedSocketStdio({ LISTEN_FDS: "1" }, "inherit", "linux")).toEqual({ stdio: ["inherit", "inherit", "inherit", 3] });
-    expect(handedSocketStdio({ LISTEN_FDS: "1" }, "ignore", "win32")).toEqual({});
+  const who = { pid: 500, ppid: 400, platform: "linux" as NodeJS.Platform };
+  test("is this command's when LISTEN_PID names it, or names the borgo start that re-ran it", () => {
+    expect(handedSocket({}, who)).toBe(false);
+    expect(handedSocket({ LISTEN_FDS: "0", LISTEN_PID: "500" }, who)).toBe(false);
+    expect(handedSocket({ LISTEN_FDS: "1", LISTEN_PID: "500" }, who)).toBe(true);
+    expect(handedSocket({ LISTEN_FDS: "1", LISTEN_PID: "400", BORGO_SUPERVISOR_PID: "400" }, who)).toBe(true);
+    // a parent that is not borgo's own supervisor, an ancestor further up, another process
+    expect(handedSocket({ LISTEN_FDS: "1", LISTEN_PID: "400" }, who)).toBe(false);
+    expect(handedSocket({ LISTEN_FDS: "1", LISTEN_PID: "300", BORGO_SUPERVISOR_PID: "300" }, who)).toBe(false);
+    expect(handedSocket({ LISTEN_FDS: "1", LISTEN_PID: "999" }, who)).toBe(false);
+    expect(handedSocket({ LISTEN_FDS: "1", LISTEN_PID: "500" }, { ...who, platform: "win32" })).toBe(false);
+  });
+
+  test("goes to the child that serves on it, under this command's own pid", () => {
+    const env = { LISTEN_FDS: "1", LISTEN_PID: "500", LISTEN_FDNAMES: "borgo.socket", PATH: "/bin" };
+    expect(handOn(env, "ignore", who)).toEqual({ stdio: ["ignore", "inherit", "inherit", 3], env: { LISTEN_FDS: "1", LISTEN_PID: "500" } });
+    // re-run by the first borgo start: the name on it becomes this command's
+    expect(handOn({ LISTEN_FDS: "1", LISTEN_PID: "400", BORGO_SUPERVISOR_PID: "400" }, "inherit", who)).toEqual({
+      stdio: ["inherit", "inherit", "inherit", 3],
+      env: { LISTEN_FDS: "1", LISTEN_PID: "500" },
+    });
+    // not this command's: nothing is passed, and the variables are left for the front to refuse aloud
+    expect(handOn({ LISTEN_FDS: "1", LISTEN_PID: "999" }, "ignore", who)).toEqual({ env: {} });
+    expect(handOn({}, "ignore", who)).toEqual({ env: {} });
+  });
+
+  test("and to no other child: neither the variables nor the descriptor", () => {
+    const env = { LISTEN_FDS: "1", LISTEN_PID: "500", LISTEN_FDNAMES: "borgo.socket", PATH: "/bin" };
+    expect(keptFromOthers(env, "ignore", who)).toEqual({ stdio: ["ignore", "inherit", "inherit", "ignore"], env: { PATH: "/bin" } });
+    // nothing handed over: the spawn is what it was, and the environment loses the three names all the same
+    expect(keptFromOthers({ LISTEN_PID: "999", PATH: "/bin" }, "ignore", who)).toEqual({ env: { PATH: "/bin" } });
   });
 });
 

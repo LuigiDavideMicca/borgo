@@ -115,21 +115,6 @@ func TestADescriptorThatIsNoListeningSocketIsRefused(t *testing.T) {
 	}
 }
 
-func TestThisProcessWasStartedByItsParent(t *testing.T) {
-	if _, err := os.Stat("/proc/self/stat"); err != nil {
-		t.Skip("no /proc on this system")
-	}
-	if !startedBy(os.Getppid()) {
-		t.Error("the parent of this process is not one of its ancestors")
-	}
-	if startedBy(os.Getpid()) {
-		t.Error("this process is its own ancestor")
-	}
-	if startedBy(0) || startedBy(-1) {
-		t.Error("no process is started by pid 0")
-	}
-}
-
 // the probe of the design note as a test: one socket that outlives two
 // servers, clients opening a connection per request throughout, the first
 // server leaving as a front on a handed socket leaves and its successor
