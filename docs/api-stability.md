@@ -2,7 +2,7 @@
 
 What borgo's version number promises, what counts as breaking it, and what happens when something has to change anyway.
 
-This is the policy borgo commits to from 1.0. The 0.x releases were already run by it in spirit: breaking changes were avoided, announced, and given a migration path. From 1.0 they are forbidden outside a major.
+This is the policy borgo commits to. It was written for 1.0 and rewritten for 2.0, the first major, because a rule of the first version could not be kept: it let a major remove only what two minors had already warned about, which left 2.0 able to remove one function. A major that cannot change anything is not a major. The rule now is the one under [what a major may do](#what-a-major-may-do): inside a major nothing stable breaks; a major breaks what it needs to, and pays for each break with a migration.
 
 The catalogue of what is covered — every symbol, with a stable, deprecated or internal marker (provisional, the fourth, marks nothing since 1.4) — is [the API reference](api-reference.md).
 
@@ -23,13 +23,11 @@ The practical consequence: **a breaking change to any one of the four is a major
 
 ## Semantic versioning, as applied here
 
-Once 1.0 ships:
+- **Major (`3.0.0`)** — any breaking change to any covered surface, as defined below.
+- **Minor (`2.4.0`)** — new APIs, new conventions, new CLI commands and flags, new environment variables, new deprecation warnings. Anything additive.
+- **Patch (`2.4.1`)** — bug fixes, performance work, documentation, and behaviour changes that bring the implementation into line with documented intent.
 
-- **Major (`2.0.0`)** — any breaking change to any covered surface, as defined below.
-- **Minor (`1.4.0`)** — new APIs, new conventions, new CLI commands and flags, new environment variables, new deprecation warnings. Anything additive.
-- **Patch (`1.4.1`)** — bug fixes, performance work, documentation, and behaviour changes that bring the implementation into line with documented intent.
-
-The commit types map onto that directly: `feat:` produces a minor, `fix:` and `perf:` produce a patch, and a `!` or a `BREAKING CHANGE:` trailer produces a major. During 0.x, `bump-minor-pre-major` is set, so a breaking change lands as a minor — which is exactly why 0.x is not the stability promise.
+The commit types map onto that directly: `feat:` produces a minor, `fix:` and `perf:` produce a patch, and a `!` or a `BREAKING CHANGE:` trailer produces a major. During 0.x, `bump-minor-pre-major` was set, so a breaking change landed as a minor — which is exactly why 0.x was not the stability promise.
 
 ## What counts as a breaking change
 
@@ -61,14 +59,23 @@ Breaking:
 - Changing the shape of `LoaderContext`, `ActionContext` or `PrerenderContext` in a way that invalidates existing loaders.
 - Narrowing an accepted type, or widening a returned one, such that a previously compiling app stops compiling. **A change that turns green `tsc` red is breaking, even if the runtime behaviour is identical.**
 - Removing an entry from `exports` in `package.json`.
-- Raising the minimum Bun or React version to a new major, or the Go module's `go` directive to a new Go minor. `engines.bun`, `peerDependencies` and the `go` directive are part of the contract.
+- Raising the minimum Bun or React version to a new major. `engines.bun`, `peerDependencies` and the `go` directive are part of the contract. The `go` directive is held to the rule under [floors](#floors), which is not the rule 1.x had.
 
 Not breaking:
 
 - Adding an export, an optional property, or a new overload that accepts strictly more — `subscribe` gaining an optional third argument (`{ onRefused }`) is the model: every existing call still compiles.
 - Changing anything reachable only through `borgo-framework/internal`, `/router`, `/runtime`, `/refresh-runtime` or `/package.json`, all of which are internal. `/internal` most of all: it exists because generated code has to import `registerCsrf`, `registerIslands` and `withCsrf` from somewhere, and its name is the whole disclaimer.
 - Making an inferred type *more* precise, where the extra precision only rejects code that was already wrong. (This one is a judgement call. If it turns real apps red, it is breaking regardless of who was right.)
-- Raising a floor inside the major: Bun within 1.x, React within 19, Go within its current minor. The new floor is a release the CI floor column runs, [upgrading](upgrading.md) names it with what to do, and `borgo doctor` names a machine that is short of it. 1.3 is the first minor to do this: Bun 1.5.0, React 19.3, Go 1.27.4.
+- Raising a floor as [floors](#floors) allows.
+
+### Floors
+
+A floor is the oldest Bun, React and Go an app may run borgo on. Raising one locks somebody out, so it is done for a reason that is written down, and never silently.
+
+- **Bun and React:** a minor may raise the floor inside their major (Bun within its major, React within 19). A new major of either is a major of borgo.
+- **Go:** a minor may raise the `go` directive to a newer Go minor **when the Go team no longer supports the one it names**. Go keeps two minors alive; under the 1.x rule, which forbade a new Go minor outside a major, a borgo major that lived longer than a year would have left every app on a Go without security fixes. A minor does not raise it earlier than that, and a patch never does.
+- In every case the new floor is a release the CI floor column runs, [upgrading](upgrading.md) names it with what to do, and `borgo doctor` names a machine that is short of it.
+- **Security is the one reason a patch may raise a floor:** when the release an app is allowed to run has a published advisory in something borgo uses, and a fixed release exists, the floor moves to the fixed one.
 
 ### The CLI
 
@@ -136,13 +143,28 @@ Deliberately outside the guarantee, in any release:
 
 Stable since 1.4, from their first release or promoted to it: package [`jobs`](jobs.md), new in 1.3 and provisional then, with its new `Backend` and `Visibility`; [scheduled jobs](cron.md) - `borgo.Cron`, package `cron` and the series it writes on `/metrics`; and package [`migrate`](migrate.md) with `borgo migrate`. The shapes of their tables are covered too: `jobs.Schema`, `jobs.SchemaSQLite`, `cron.SchemaPostgres` and `cron.SchemaSQLite` change only in a major, and `migrate`'s `schema_migrations` - its columns, and the tables of older runners it reads - with them. What they write to the log is not covered, like every log line; the error values they compare with `errors.Is` are. `limitpg`'s `borgo_limits` table is held to the same rule.
 
+## What a major may do
+
+A major breaks what it needs to. It may remove or rename a stable API, change what a convention means, tighten a default, change route derivation, a directive, a generated name, a wire format or a reserved name, and raise any floor. It does not need the thing to have been deprecated first: waiting two minors to announce a removal that the next release is built around helps nobody.
+
+What a major owes in exchange, for **every** break, with no exception:
+
+1. **A line in [upgrading](upgrading.md)**, under the major's heading: what changed, why, and the exact edit that moves an app across. The list is complete: a break that is not on it is a bug, and is fixed as one.
+2. **A failure that names the fix.** An app that still uses the old form fails at `borgo build`, at boot or in `tsc` with a message that says what to write instead. A break never shows up as different behaviour in production with nothing said. Where a silent change of meaning cannot be turned into an error, `borgo doctor` reports each place it applies.
+3. **`borgo upgrade`** makes the edit itself wherever it is mechanical, and lists what it left for a person, by file and line.
+4. **The previous major gets the warning where it can.** If the last minor of the old major can name the replacement without changing behaviour, it does. This is a courtesy, not a gate: a major is not held back for it.
+
+What a major does not do: break something for tidiness. Each break on the list carries its reason, and "the old name was ugly" is not one.
+
+Data at rest is held to a stricter rule than code: a session cookie, a password hash, a row of `jobs`, `cron`, `schema_migrations` or `borgo_limits` written by the last release of the old major is read by the new one, or is migrated by a step the upgrade guide names. An upgrade does not sign every visitor out or lose a queue unless the guide says so in its first lines.
+
 ## Deprecation policy
 
-Nothing stable disappears without warning. The sequence:
+Inside a major, nothing stable disappears. The sequence there:
 
 1. **Deprecated.** The API is documented as deprecated, with a named replacement and a concrete migration, in the release notes and in [the reference](api-reference.md). It keeps working exactly as before.
-2. **Warned, in a minor.** The next minor emits a warning that names the replacement — a `//` `Deprecated:` doc comment on the Go side (which `go vet` and every editor surface) and a one-time runtime log line where a comment is not enough; a `@deprecated` JSDoc tag on the TypeScript side, which turns the symbol strikethrough in an editor and is reported by `tsc` under `--noUnusedLocals`-style linting. Behaviour is unchanged.
-3. **Removed, only in a major**, and only after **at least two minor releases** have carried the warning. If 1.4 deprecates something, the earliest removal is 2.0, and 2.0 must be preceded by 1.5 and 1.6 shipping the warning.
+2. **Warned.** The release that deprecates it, or the next minor, emits a warning that names the replacement — a `//` `Deprecated:` doc comment on the Go side (which `go vet` and every editor surface) and a one-time runtime log line where a comment is not enough; a `@deprecated` JSDoc tag on the TypeScript side, which turns the symbol strikethrough in an editor. Behaviour is unchanged.
+3. **Removed in a major**, under [what a major may do](#what-a-major-may-do).
 
 The warning must always name the replacement and must be actionable without reading the source. A deprecation with no replacement is not a deprecation; it is a removal, and it waits for the major.
 
@@ -152,8 +174,9 @@ Security fixes are the one exception, and a narrow one: if an API cannot be made
 
 What the sections above add up to, said once:
 
-- **A 1.x release keeps the documented API of the one before it.** What [the reference](api-reference.md) marks stable does not break before 2.0, so the upgrade from any 1.x to a later 1.x is the upgrade this page describes: additions, and deprecation warnings.
-- **Fixes land on the latest minor.** A bug fix or a security fix is a patch release of the current 1.x. Earlier minors are not patched separately, and do not need to be: moving to the latest minor is the non-breaking upgrade the first point promises, and [upgrading](upgrading.md) lists what each one can change.
+- **A release keeps the documented API of the one before it in the same major.** What [the reference](api-reference.md) marks stable does not break before the next major, so the upgrade from any 2.x to a later 2.x is the upgrade this page describes: additions, and deprecation warnings.
+- **Fixes land on the latest minor of the current major.** A bug fix or a security fix is a patch release of it. Earlier minors are not patched separately, and do not need to be: moving to the latest minor is the non-breaking upgrade the first point promises, and [upgrading](upgrading.md) lists what each one can change.
+- **The previous major is not patched once the new one is out**, except for a security fix during the time the upgrade guide gives for moving, which it states in its first lines. The way forward from 1.x is 2.0, by [its guide](upgrading.md).
 - **The four artifacts are supported at one version**, as [above](#one-version-number-four-artifacts): a mix of versions is not a configuration that fixes are made for.
 - **Versions before 0.30 are not supported**; an app on one reaches a supported version through [0.30's guide](migration-0.30.md).
 
