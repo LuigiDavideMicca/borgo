@@ -298,6 +298,9 @@ func (fw *factWalker) call(pkg *packages.Package, decls map[*types.Func]*ast.Fun
 		switch name {
 		case "GetSession":
 			fw.f.readsSession = true
+		case "Paging":
+			// borgo.Paging(r, usual, most) reads the two itself
+			fw.f.query["limit"], fw.f.query["cursor"] = true, true
 		}
 		return
 	}

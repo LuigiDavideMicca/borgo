@@ -67,6 +67,8 @@ type statusWalker struct {
 	// borgo.BindError answers on some path, and the forms BindValid asks
 	bindErrors bool
 	validated  []types.Type
+	// a body is bound on some path, and borgo.Paging read on some
+	bound, paged bool
 	// the value a json.Encoder kept in a variable encodes, by the call
 	encoded map[*ast.CallExpr]types.Type
 }
@@ -693,12 +695,24 @@ func (f *fnWalk) call(call *ast.CallExpr, st written) written {
 			f.bindErrors = true
 			return written{sent: true, failed: true}
 		case "BindValid":
+			f.bound = true
 			if _, sel := borgoFunc(info, call); sel != nil {
 				if inst, ok := info.Instances[sel]; ok && inst.TypeArgs.Len() == 1 {
 					f.validated = append(f.validated, inst.TypeArgs.At(0))
 				}
 			}
 			return st
+		case "Bind", "BindMax", "BindMultipart", "BindMultipartMax":
+			f.bound = true
+			return st
+		case "Paging":
+			f.paged = true
+			return st
+		case "BadCursor":
+			if !st.sent {
+				f.refused(400).shape(errorShape)
+			}
+			return f.answer(st, 400)
 		case "SSE":
 			return f.answer(st, 200)
 		case "Serve", "ServePreview":

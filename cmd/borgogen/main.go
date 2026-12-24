@@ -2522,6 +2522,21 @@ func (g *tsGen) tsType(t types.Type, s site) tsRef {
 			// take its place for every file field (found by hunt 3)
 			return tsRef{ts: "globalThis.Blob"}
 		}
+		// borgo.Page[T] writes itself: items always an array, next left out
+		// of the last page (page.go). Its elements sit in a slice, so they
+		// are addressable. And a Cursor is the string it travels as
+		if obj.Pkg() != nil && obj.Pkg().Path() == borgoPath {
+			switch {
+			case obj.Name() == "Page" && t.TypeArgs().Len() == 1:
+				elem := g.tsType(t.TypeArgs().At(0), s.at(true)).String()
+				if s.w == in {
+					return tsRef{ts: "{ items?: Array<" + elem + "> | null; next?: string | null }"}
+				}
+				return tsRef{ts: "{ items: Array<" + elem + ">; next?: string }"}
+			case obj.Name() == "Cursor":
+				return tsRef{ts: "string"}
+			}
+		}
 		// time.Time and json.Number cross the same way in both directions, so
 		// neither of these two needs to know which one it is on
 		if obj.Pkg() != nil && obj.Pkg().Path() == "time" && obj.Name() == "Time" {

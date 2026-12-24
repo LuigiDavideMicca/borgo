@@ -668,7 +668,65 @@ One trap worth knowing: TypeScript skips dot-directories, so `.borgo/api-types.d
 
 Every template ships this. If your editor suddenly cannot find the route types, that line is the first thing to check.
 
-## Versioning an api: a prefix, not a mechanism
+## A list a page at a time: borgo.Page
+
+New in 2.0. Every list longer than a screen needs the same three things - a limit with bounds, a position the client hands back, a response that says whether there is more - and every app spelled them its own way. `borgo.Page[T]`, `borgo.Cursor` and `borgo.Paging` are one spelling, so the TypeScript side walks any list the same way.
+
+```go
+type TaskRow struct {
+	ID    int    `json:"id"`
+	Title string `json:"title"`
+}
+
+// your database: the rows after an id, oldest first
+func taskRowsAfter(id, n int) []TaskRow { return nil }
+
+func ListTaskRows(w http.ResponseWriter, r *http.Request) {
+	// ?limit= between 1 and 100, 20 when left out, and ?cursor=
+	q, err := borgo.Paging(r, 20, 100)
+	if err != nil {
+		borgo.BindError(w, err) // 400, naming the bounds
+		return
+	}
+	var after int
+	if _, err := q.Cursor.Open(&after); err != nil {
+		borgo.BadCursor(w) // 400: not a cursor this api gave out
+		return
+	}
+	// one row more than the limit says whether there is a next page
+	page, err := borgo.PageOf(taskRowsAfter(after, q.Limit+1), q.Limit, func(last TaskRow) any { return last.ID })
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	borgo.JSON(w, http.StatusOK, page)
+}
+```
+
+```ts no-check
+"GET /api/task-rows": { response: { items: Array<TaskRow>; next?: string }; errors: { 400: { error: string }; 500: undefined } };
+
+// in a loader: every page, or every item
+import { pageItems, pages } from "borgo-framework";
+
+for await (const page of pages((cursor) => api("GET /api/task-rows", { query: { limit: 50, ...(cursor && { cursor }) } }))) {
+  rows.push(...page.items);
+}
+for await (const row of pageItems((cursor) => api("GET /api/task-rows", { query: cursor ? { cursor } : {} }))) {
+  if (row.id > 500) break; // no further page is asked for
+}
+```
+
+- **`Page[T]` is written `{"items": […], "next": "…"}`**: `items` is an array even when there are none - the one place [the nil slice trap](#the-nil-slice-trap) does not apply, because the type writes itself - and `next` is left out of the last page. borgogen types it exactly so, `{ items: Array<T>; next?: string }`.
+- **The limit is enforced, not clamped.** `?limit=1000` on a route whose most is 100 is a `400` that names the bounds, so a client that asked for a thousand rows learns it did not get them. `borgo.PageLimit(text, usual, most)` is the same check for a limit read from somewhere else.
+- **A cursor is opaque and sealed.** `borgo.NewCursor(position)` is the JSON of whatever the list is ordered by - an id, a struct of a timestamp and an id - with an HMAC-SHA256 over it; `Open` reads back only a cursor this api sealed, and answers `borgo.ErrCursor` for one that was changed, cut short, or made up. A client cannot turn one into a row it was never shown, or into an offset of a billion.
+- **Sealed is not secret.** The position is encoded, not encrypted: a client that decodes the base64 reads it. Put in a cursor nothing the client may not know.
+- **The key needs no sessions.** With a `SESSION_SECRET` the key is derived from it under a label of the cursor's own - a cursor is never a session's signature, nor the other way - so a cursor survives a restart, is read by every instance, and survives [a rotation](auth-and-sessions.md) through `SESSION_SECRET_PREVIOUS`. An app with no secret still pages: its key is made at the first cursor and lives as long as the process, which the log says once.
+- **A `Cursor` is a string on the wire**, so it sits in a body read with `Bind` as well - `Cursor borgo.Cursor` with a `json:"cursor"` tag in the form - and is typed `string` both ways.
+- **`pages` stops a list that never ends**: a cursor the api had already answered is an error, and so is a walk longer than `most` pages, 1000 unless given.
+- **The empty cursor is the first page.** `Open` reports `false` and no error for it, and leaves the position as it was.
+
+### Versioning an api: a prefix, not a mechanism
 
 borgo has no api versions, and 2.0 does not add them: no header negotiated, no `version=` on the directive, no second set of generated types. The reason is the same as for the bridge itself. The app's own pages are built and deployed with its handlers, so for them there is one version, the current one, and a mechanism would be weight carried for a case that cannot occur.
 
@@ -744,7 +802,7 @@ A closure of the handler's own, `send := func(…) {…}` called in the same fun
 And three things it does not try to be:
 
 - **It is not a contract with anybody else.** The types are generated for the app's own pages, from the app's own handlers. From 2.0 [`borgo openapi`](#an-openapi-document-borgo-openapi) writes the same facts as an OpenAPI document for the readers who are not those pages; it describes what the code does today and promises nothing about tomorrow, so an api that outside parties call still wants its routes few, stable and [versioned by their path](#versioning-an-api-a-prefix-not-a-mechanism).
-- **It has no opinion on pagination.** A list route takes whatever cursor its query takes and says in its response whether there is more; `borgo` gives neither a page type nor a helper, because the right shape is the database's.
+- **It does not choose how a list is ordered.** [`borgo.Page`](#a-list-a-page-at-a-time-borgopage) is a shape and a sealed cursor; what the cursor holds and the query that reads it are the database's, and yours.
 - **It does not version the api.** The pages and the handlers ship in one deploy and change together, which is what makes the bridge safe; [a tab opened before a deploy](deploy.md) is sent to load the new page whole. A route other software depends on is [versioned by its path](#versioning-an-api-a-prefix-not-a-mechanism).
 
 The escape hatch is visible, not silent: you get `unknown`, and a compile error at the point of use, rather than a plausible-looking type that is wrong.

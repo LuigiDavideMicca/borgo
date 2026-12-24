@@ -431,3 +431,28 @@ func TestTheDirectiveIsSplitIntoItsPatternAndItsAttributes(t *testing.T) {
 		}
 	}
 }
+
+// D-8: a list a page at a time. borgo.Page[T] is typed as it writes itself,
+// borgo.Paging is the query the route reads, and a cursor is a string
+func TestAPagedRouteIsTypedAsItsPageAndItsQuery(t *testing.T) {
+	got := routesOf(t, "paged")
+	said := "{ error: string }"
+	list := got["GET /api/tasks"]
+	if list.Response != "{ items: Array<Task>; next?: string }" {
+		t.Errorf("response %s", list.Response)
+	}
+	if !reflect.DeepEqual(list.Query, []string{"cursor", "limit"}) {
+		t.Errorf("query %v", list.Query)
+	}
+	// Paging's refusal and BadCursor are 400s; nothing is bound, so no 413 or 415
+	if !reflect.DeepEqual(list.Errors, map[string]string{"400": said, "500": "undefined"}) {
+		t.Errorf("errors %v", list.Errors)
+	}
+	search := got["POST /api/search"]
+	if search.Response != "{ items: Array<Task | null>; next?: string }" || search.Request != "Search$Request" {
+		t.Errorf("search: %s, %s", search.Response, search.Request)
+	}
+	types := read(t, filepath.Join("testdata", "paged", ".borgo", "api-types.d.ts"))
+	wants(t, types, "export interface Search$Request {\n  text?: string | null;\n  cursor?: string | null;\n}")
+	typechecks(t, types)
+}

@@ -332,3 +332,48 @@ export function makeApiClient(
     }
   }) as ApiClient;
 }
+
+/**
+ * One page of a list, as the api writes a `borgo.Page[T]`: its items, and
+ * the cursor of the page after it, absent on the last.
+ */
+export type Page<T> = { items: T[]; next?: string };
+
+/**
+ * Walks a list a page at a time. `fetchPage` is handed the cursor of the page
+ * to ask for - `undefined` for the first - and what it answers is yielded,
+ * until a page comes without a `next`:
+ *
+ *     for await (const page of pages((cursor) => api("GET /api/tasks", { query: { limit: 50, ...(cursor && { cursor }) } }))) {
+ *       for (const task of page.items) console.log(task.title);
+ *     }
+ *
+ * The cursor is opaque: it goes back as it came. `most` bounds the pages one
+ * walk asks for - 1000 unless given - and a `next` that was already asked
+ * for is refused, so an api that hands the same cursor back does not hold a
+ * render in a loop. Stop early with `break`.
+ */
+export async function* pages<P extends { next?: string | null }>(
+  fetchPage: (cursor: string | undefined) => Promise<P>,
+  { most = 1000 }: { most?: number } = {},
+): AsyncGenerator<P, void, undefined> {
+  const asked = new Set<string>();
+  let cursor: string | undefined;
+  for (let n = 0; n < most; n++) {
+    const page = await fetchPage(cursor);
+    yield page;
+    if (!page.next) return;
+    if (asked.has(page.next)) throw new Error("pages: the api answered a cursor it had already answered; the list would never end");
+    asked.add(page.next);
+    cursor = page.next;
+  }
+  throw new Error(`pages: the list is longer than ${most} pages; pass { most } to walk further`);
+}
+
+/** Every item of a list, in order, across its pages: `pages`, flattened. */
+export async function* pageItems<T>(
+  fetchPage: (cursor: string | undefined) => Promise<{ items: T[]; next?: string | null }>,
+  options: { most?: number } = {},
+): AsyncGenerator<T, void, undefined> {
+  for await (const page of pages(fetchPage, options)) yield* page.items;
+}

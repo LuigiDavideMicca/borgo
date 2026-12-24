@@ -27,7 +27,9 @@ import (
 //   - http.Error and http.NotFound: a text body, which is no JSON - undefined;
 //   - borgo.BindError: 400, 413 and 415 as {error}, and 422 with the fields
 //     of a borgo.Invalid where the route binds with BindValid; 500 for a
-//     multipart form the server cannot read;
+//     multipart form the server cannot read; 400 alone where all it is
+//     handed is the error of borgo.Paging;
+//   - borgo.BadCursor: 400 as {error};
 //   - borgo.Authed around the handler: 401 as {error};
 //   - a limit= on the directive: 429 as {error}.
 //
@@ -120,8 +122,12 @@ func (sw *statusWalker) frameworkRefusals(pkg *packages.Package, loader *helperL
 			return []string{"Validate of " + types.TypeString(form, types.RelativeTo(pkg.Types)) + " is not in a package this generator reads, so whether it answers with a borgo.Refuse is not known: what borgo.BindError answers for this route is left out of its errors"}
 		}
 	}
-	for _, code := range []int{400, 413, 415} {
-		sw.refused(code).shape(errorShape)
+	sw.refused(400).shape(errorShape)
+	if sw.bound || !sw.paged {
+		// a body: too large, or not JSON. A route that only reads its page
+		// from the query answers neither
+		sw.refused(413).shape(errorShape)
+		sw.refused(415).shape(errorShape)
 	}
 	if multipart {
 		sw.refused(500).shape(errorShape)
