@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/LuigiDavideMicca/borgo/jobs"
@@ -38,6 +40,24 @@ type Queued struct {
 	db        jobs.Executor
 	kind      string
 	transport Mailer
+	warned    sync.Once
+}
+
+// Sealed says whether what a letter says is kept sealed in the jobs table:
+// whether the queue has a Seal and an Open. Package account asks, before it
+// queues a letter that carries a link.
+func (s *Queued) Sealed() bool { return s.queue.Seal != nil && s.queue.Open != nil }
+
+// plain warns, once for a Queued, that its letters are kept as they are. It
+// is said the first time a letter is enqueued or run and not when Queue is
+// called: Seal is a field of the queue, and may be set after
+func (s *Queued) plain() {
+	if s.Sealed() {
+		return
+	}
+	s.warned.Do(func() {
+		slog.Warn("borgo mail: the letters of this queue are kept in the borgo_jobs table as they are, readable by whoever can read the table, until they are sent - set the queue's Seal and Open before a letter that carries a link or a code is queued", "kind", s.kind)
+	})
 }
 
 // Queue registers the kind that sends letters through transport on q, and
@@ -46,7 +66,9 @@ type Queued struct {
 //
 // What a letter says is in the borgo_jobs table until it is sent - and a
 // reset link is a key to an account. Set q.Seal and q.Open, as the jobs
-// page says, before such a letter is queued.
+// page says, before such a letter is queued: a queue without them warns in
+// the log the first time it is used, and package account refuses to send
+// its letters through one.
 func Queue(q *jobs.Queue, db jobs.Executor, transport Mailer, o QueueOptions) *Queued {
 	if q == nil || db == nil || transport == nil {
 		panic("mail: Queue needs a queue, its database and a transport")
@@ -75,6 +97,7 @@ func Queue(q *jobs.Queue, db jobs.Executor, transport Mailer, o QueueOptions) *Q
 }
 
 func (s *Queued) run(ctx context.Context, j jobs.Job) error {
+	s.plain()
 	var m Message
 	if err := json.Unmarshal([]byte(j.Payload), &m); err != nil {
 		// it will read no better next time
@@ -124,6 +147,7 @@ func (s *Queued) SendAt(ctx context.Context, ex jobs.Executor, key string, m Mes
 }
 
 func (s *Queued) payload(m Message) (string, error) {
+	s.plain()
 	check := m
 	if check.From == "" {
 		// the transport's own sender is not known here: any address stands

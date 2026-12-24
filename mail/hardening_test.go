@@ -1,15 +1,19 @@
 package mail
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/LuigiDavideMicca/borgo/jobs"
 )
 
 // a server that refuses a letter names who it was to, and what a transport
@@ -102,5 +106,53 @@ func TestCancellingEndsASendOverImplicitTLS(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("the send outlived its context")
+	}
+}
+
+// a queued letter is in the jobs table, whole, until it is sent: a queue
+// that keeps it as it is says so, once, the first time it is given one
+func TestAQueueThatIsNotSealedSaysSo(t *testing.T) {
+	var log bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	defer slog.SetDefault(old)
+	m := Message{To: []string{"bob@example.com"}, Subject: "s", Text: "t"}
+
+	q := jobs.New(nil)
+	open := Queue(q, &written{n: 1}, &sent{}, QueueOptions{})
+	if open.Sealed() {
+		t.Fatal("a queue with no Seal says it is sealed")
+	}
+	for i := 0; i < 3; i++ {
+		if err := open.Send(context.Background(), m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := strings.Count(log.String(), "level=WARN"); n != 1 || !strings.Contains(log.String(), "Seal") || !strings.Contains(log.String(), "kind=mail") {
+		t.Fatalf("%d warnings: %s", n, log.String())
+	}
+	// a worker that only runs letters says it too
+	log.Reset()
+	worker := Queue(jobs.New(nil), &written{n: 1}, &sent{}, QueueOptions{Kind: "letters"})
+	raw, _ := json.Marshal(m)
+	worker.run(context.Background(), jobs.Job{Payload: string(raw)})
+	worker.run(context.Background(), jobs.Job{Payload: string(raw)})
+	if n := strings.Count(log.String(), "level=WARN"); n != 1 || !strings.Contains(log.String(), "kind=letters") {
+		t.Fatalf("%d warnings from a worker: %s", n, log.String())
+	}
+
+	log.Reset()
+	q = jobs.New(nil)
+	q.Seal = func(_, _, p string) (string, error) { return "sealed:" + p, nil }
+	q.Open = func(_, _, p string) (string, error) { return strings.TrimPrefix(p, "sealed:"), nil }
+	sealed := Queue(q, &written{n: 1}, &sent{}, QueueOptions{})
+	if !sealed.Sealed() {
+		t.Fatal("a queue with Seal and Open says it is not sealed")
+	}
+	if err := sealed.Send(context.Background(), m); err != nil {
+		t.Fatal(err)
+	}
+	if log.Len() != 0 {
+		t.Fatalf("a sealed queue warned: %s", log.String())
 	}
 }
