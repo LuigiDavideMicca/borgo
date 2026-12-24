@@ -44,7 +44,7 @@ The default pipeline compiles the single root `style.scss` into `public/assets/s
 
 ### Tailwind, opt-in
 
-Tailwind v4 rides behind a CLI flag, never autodetection: your CSS pipeline should not change because a package appeared in `node_modules`.
+Tailwind v4 is the app's choice, written where the app's styles are: a `style.css` in the app root whose first import is `@import "tailwindcss";` is compiled by Tailwind. Nothing is detected from `node_modules`, and your CSS pipeline does not change because a package appeared there: the stylesheet says what it is, in its first line.
 
 New projects get it wired by the scaffolder:
 
@@ -52,34 +52,32 @@ New projects get it wired by the scaffolder:
 bunx create-borgo@latest my-app --tailwind
 ```
 
-For an existing app, three steps. Install it:
+For an existing app, two steps. Install it:
 
 ```bash
-bun add tailwindcss @tailwindcss/postcss postcss
+bun add -d tailwindcss @tailwindcss/postcss postcss
 ```
 
-Create `style.css` in the app root:
+And make `style.css` the app's stylesheet, in the app root, in place of `style.scss`:
 
 ```css
 @import "tailwindcss";
 ```
 
-And pass the flag in `package.json`:
+That is all: `dev`, `build`, `start` and `export` read the same file and compile it the same way, with nothing in `package.json` to remember.
 
-```json
-{
-  "scripts": {
-    "dev": "borgo dev --tailwind",
-    "build": "borgo build --tailwind",
-    "start": "borgo start --tailwind",
-    "export": "borgo export --tailwind"
-  }
-}
-```
+What counts as the first import: the first `@import` of the file, after any comments, a `@charset` and a `@layer a, b;` order. It names `tailwindcss`, or a file of that package, as in the split form `@import "tailwindcss/theme.css" layer(theme);`. An import of your own goes after it.
 
-`export` is on that list for a reason, and leaving it off is not cosmetic: `borgo export` compiles CSS too, so without the flag it finds `style.css` and does not compile it: it warns and leaves in `public/assets` whatever stylesheet the last build wrote, current or not, and on a clean clone, where no earlier build left one, the export fails and asks for `--tailwind`. `create-borgo --tailwind` appends the flag to all four scripts.
+Two arrangements are refused by every command that compiles CSS, with the way out in the message, because either would mean guessing which stylesheet the app means:
 
-With the flag, Tailwind owns the stylesheet: it scans your pages and islands for class names and rewrites `public/assets/style.css`, minified in production builds. Editing a page hot-applies new utilities through the normal refresh cycle, and editing `style.css` swaps the stylesheet in place. Without the flag, the SCSS pipeline stays in charge and `style.css` is ignored.
+- **`style.scss` beside a Tailwind `style.css`.** Delete the one the app does not use.
+- **A `style.css` whose first import is not Tailwind's**, with no `style.scss`. Put `@import "tailwindcss";` first, or rename the file to `style.scss`, where plain CSS is compiled as it is.
+
+A `style.css` that imports no Tailwind beside a `style.scss` is ignored, with a warning, as it always was.
+
+Before 2.0 this was a flag, `--tailwind`, repeated on four scripts, and a command without it left the last build's stylesheet in `public/assets`, current or not. The flag is still accepted on every command, so the scripts of a 1.x app run; it does nothing, and says so in one line. [Upgrading](upgrading.md#20) has the edit.
+
+Tailwind owns the stylesheet it compiles: it scans your pages and islands for class names and rewrites `public/assets/style.css`, minified in production builds. Editing a page hot-applies new utilities through the normal refresh cycle, and editing `style.css` swaps the stylesheet in place.
 
 borgo drives Tailwind through its PostCSS plugin rather than its CLI, and the reason is worth knowing if you are wiring this by hand: the CLI is a process spawned per rebuild, while the plugin stays in the one borgo already runs — a warm rebuild goes from roughly 300 ms to under 20. It also drops the CLI's native file-watcher dependency, whose install script Bun blocks by default. An app still on `@tailwindcss/cli` keeps working: borgo falls back to it when the plugin is not installed.
 
@@ -141,7 +139,7 @@ Flags:
 
 | Flag | Applies to | Meaning |
 | --- | --- | --- |
-| `--tailwind` | any command (parsed globally); it matters to `dev`, `build`, `start` and `export`, the four that compile CSS | compile CSS with Tailwind instead of SCSS |
+| `--tailwind` | any command (parsed globally) | nothing, since 2.0: accepted so that 1.x scripts run, with one line saying so. [The stylesheet's first import](#tailwind-opt-in) decides |
 | `--front-only` | `start` | retired in 0.30: the go binary is the front now, so this is refused with an explanation rather than starting a renderer nothing can reach |
 | `--sourcemap` | `build` | write a source map per chunk into `dist/sourcemaps/`; nothing served names one — see [source maps](deploy.md#source-maps) |
 | `--debug` | `dev`, `build`, `start`, `export`, `doctor` | print the stack and the cause chain behind a build failure instead of the one-line report |

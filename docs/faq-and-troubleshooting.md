@@ -23,7 +23,7 @@ Any — the API is plain Go, so every Go driver works. The `full` template and t
 No — borgo is self-hosted by design: any VPS, container host or bare-metal box. That is the point: no platform lock-in. See [deploy](deploy.md).
 
 **Can I use Tailwind?**
-Yes, opt-in via the `--tailwind` CLI flag — never autodetected. New projects: `bunx create-borgo@latest my-app --tailwind` scaffolds it wired. See [styling](dev-experience.md#styling).
+Yes, opt-in by the stylesheet itself: a `style.css` in the app root whose first import is `@import "tailwindcss";` — never detected from `node_modules`, and since 2.0 with no CLI flag. New projects: `bunx create-borgo@latest my-app --tailwind` scaffolds it wired. See [styling](dev-experience.md#styling).
 
 **How do I add users and login?**
 `borgo.Auth[U]` gives you login/logout/register handlers, PBKDF2 hashing and signed-cookie sessions on the stdlib only; borgo adds CSRF for form actions and for browser mutations of `/api/*`. See [auth and sessions](auth-and-sessions.md).

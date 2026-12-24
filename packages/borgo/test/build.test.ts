@@ -30,6 +30,9 @@ import {
   caseOnlyMismatches,
   collectAssetRefs,
   compileCss,
+  importsTailwind,
+  stylesheetPipeline,
+  tailwindFlagNotice,
   cssSource,
   emittedStylesheet,
   entryOutputNames,
@@ -1936,63 +1939,110 @@ describe("compileCss", () => {
     }
   });
 
-  // `create-borgo --tailwind` deletes style.scss and makes style.css the
-  // entry, but only wired --tailwind into dev/build/start - so `borgo export`
-  // (and a bare `borgo build`) ran with BORGO_TAILWIND unset, found no
-  // style.scss, and deleted public/assets/style.css, its .gz and its .br. The
-  // exported pages still linked it, public/assets is gitignored by all three
-  // templates, and the app's only stylesheet was gone for good. Exit 0.
-  test("a tailwind app's stylesheet survives a build that forgot the flag", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "borgo-css-tailwind-"));
+  // 2.0: the stylesheet decides. In 1.x Tailwind was a flag, --tailwind, that
+  // had to be repeated on dev, build, start and export: a command without it
+  // left the last build's stylesheet in place with a warning, or failed on a
+  // clean clone. The app's style.css says what it is in its first import, and
+  // that is what every command reads.
+  const inApp = async (files: Record<string, string>, run: () => Promise<void>) => {
+    const dir = mkdtempSync(join(tmpdir(), "borgo-css-decides-"));
     process.chdir(dir);
     const hadFlag = process.env.BORGO_TAILWIND;
     delete process.env.BORGO_TAILWIND;
     try {
-      // exactly what the tailwind scaffold leaves behind: a style.css entry in
-      // the app root, no style.scss anywhere
-      writeFileSync(join(dir, "style.css"), '@import "tailwindcss";\n');
+      for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
       mkdirSync(join(dir, "public/assets"), { recursive: true });
-      for (const f of ["style.css", "style.css.gz", "style.css.br"]) {
-        writeFileSync(join(dir, "public/assets", f), "body{color:red}");
-      }
-
-      await compileCss(false);
-
-      for (const f of ["style.css", "style.css.gz", "style.css.br"]) {
-        expect(existsSync(join(dir, "public/assets", f))).toBe(true);
-      }
-      expect(readFileSync(join(dir, "public/assets/style.css"), "utf8")).toBe("body{color:red}");
+      await run();
     } finally {
       if (hadFlag === undefined) delete process.env.BORGO_TAILWIND;
       else process.env.BORGO_TAILWIND = hadFlag;
       process.chdir(originalCwd);
       rmSync(dir, { recursive: true, force: true });
     }
+  };
+
+  test("a style.css whose first import is tailwindcss is compiled by Tailwind, with no flag", async () => {
+    await inApp({ "style.css": '@import "tailwindcss";\n' }, async () => {
+      // nothing is installed in this folder, so the Tailwind path is known to
+      // have been taken by what it asks for - and not by "re-run with --tailwind"
+      await expect(compileCss(false)).rejects.toThrow("@tailwindcss/postcss");
+      await expect(compileCss(false)).rejects.toThrow('style.css imports "tailwindcss"');
+      await expect(compileCss(false)).rejects.not.toThrow("--tailwind");
+    });
   });
 
-  // the same forgotten flag on a clone that has never been built. There is no
-  // "last build" to leave the stylesheet as, and public/assets is gitignored by
-  // every template, so what the message described did not exist: the build
-  // exited 0 having produced an app whose every page links a stylesheet that is
-  // not there, and said so in words that read like everything was fine.
-  test("a tailwind app with nothing to keep fails instead of exiting 0 with no stylesheet", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "borgo-css-clean-clone-"));
-    process.chdir(dir);
-    const hadFlag = process.env.BORGO_TAILWIND;
-    delete process.env.BORGO_TAILWIND;
-    try {
-      writeFileSync(join(dir, "style.css"), '@import "tailwindcss";\n');
-      mkdirSync(join(dir, "public/assets"), { recursive: true });
+  test("the first import is read past comments, @charset and a layer order", () => {
+    const first = (css: string) => importsTailwind(css);
+    expect(first('@import "tailwindcss";')).toBe(true);
+    expect(first("@import 'tailwindcss';")).toBe(true);
+    expect(first('/* the look */\n@charset "utf-8";\n@layer theme, base, components, utilities;\n@import "tailwindcss" source(none);')).toBe(true);
+    expect(first('@import "tailwindcss/theme.css" layer(theme);\n@import "tailwindcss/utilities.css" layer(utilities);')).toBe(true);
+    expect(first('@import url("tailwindcss");')).toBe(true);
+    expect(first("\ufeff@import 'tailwindcss' prefix(tw);")).toBe(true);
+    // not Tailwind: another import first, a package with a longer name, no import at all
+    expect(first('@import "./fonts.css";\n@import "tailwindcss";')).toBe(false);
+    expect(first('@import "tailwindcss-animate";')).toBe(false);
+    expect(first("body { color: red }")).toBe(false);
+    expect(first('/* @import "tailwindcss"; */ body { color: red }')).toBe(false);
+    expect(first('body::after { content: \'@import "tailwindcss"\' }')).toBe(false);
+    expect(first("")).toBe(false);
+  });
 
-      await expect(compileCss(false)).rejects.toThrow("re-run with --tailwind");
-      // and it says so before anything is written, not after
-      expect(existsSync(join(dir, "public/assets/style.css"))).toBe(false);
-    } finally {
-      if (hadFlag === undefined) delete process.env.BORGO_TAILWIND;
-      else process.env.BORGO_TAILWIND = hadFlag;
-      process.chdir(originalCwd);
-      rmSync(dir, { recursive: true, force: true });
-    }
+  test("the pipeline is the stylesheet's: sass, tailwind, or none", async () => {
+    await inApp({ "style.scss": "body{color:red}" }, async () => {
+      expect(stylesheetPipeline()).toEqual({ kind: "sass" });
+    });
+    await inApp({ "style.css": '@import "tailwindcss";' }, async () => {
+      expect(stylesheetPipeline()).toEqual({ kind: "tailwind" });
+    });
+    await inApp({}, async () => {
+      expect(stylesheetPipeline()).toEqual({ kind: "none" });
+    });
+    // a plain style.css beside a style.scss: sass, as in 1.x, and said by compileCss
+    await inApp({ "style.scss": "body{color:red}", "style.css": "body{color:blue}" }, async () => {
+      expect(stylesheetPipeline()).toEqual({ kind: "sass" });
+    });
+  });
+
+  // in 1.x the flag chose between them; now nothing can, and guessing would
+  // change the look of an app without a word
+  test("a style.scss beside a Tailwind style.css is refused, naming both", async () => {
+    await inApp({ "style.scss": "body{color:red}", "style.css": '@import "tailwindcss";' }, async () => {
+      const refusal = stylesheetPipeline();
+      expect(refusal.kind).toBe("refused");
+      await expect(compileCss(false)).rejects.toThrow("style.scss");
+      await expect(compileCss(false)).rejects.toThrow("style.css");
+      await expect(compileCss(false)).rejects.toThrow("delete the one");
+      expect(existsSync("public/assets/style.css")).toBe(false);
+    });
+  });
+
+  // with --tailwind, 1.x ran any style.css through Tailwind's postcss plugin.
+  // One that does not begin with the import is no longer Tailwind's, and a
+  // stylesheet that silently stopped being compiled is what this rule ends
+  test("a style.css that does not begin with the tailwindcss import is refused, with the two ways out", async () => {
+    await inApp({ "style.css": '@import "./fonts.css";\n@import "tailwindcss";\n' }, async () => {
+      await expect(compileCss(false)).rejects.toThrow('@import "tailwindcss";');
+      await expect(compileCss(false)).rejects.toThrow("first import");
+      await expect(compileCss(false)).rejects.toThrow("style.scss");
+    });
+  });
+
+  test("BORGO_TAILWIND no longer decides anything", async () => {
+    await inApp({ "style.scss": "body{color:red}" }, async () => {
+      process.env.BORGO_TAILWIND = "1";
+      // 1.x: "--tailwind expects a style.css entry"
+      expect(await compileCss(false)).toBe(true);
+      expect(readFileSync("public/assets/style.css", "utf8")).toContain("color:red");
+    });
+  });
+
+  test("--tailwind is still taken, and says once that it does nothing", () => {
+    expect(tailwindFlagNotice(["bun", "borgo", "build", "--tailwind"])).toContain("--tailwind");
+    expect(tailwindFlagNotice(["bun", "borgo", "build", "--tailwind"])).toContain('@import "tailwindcss"');
+    expect(tailwindFlagNotice(["bun", "borgo", "build", "--tailwind"])).toContain("remove it");
+    expect(tailwindFlagNotice(["bun", "borgo", "build", "--tailwind"])!.split("\n")).toHaveLength(1);
+    expect(tailwindFlagNotice(["bun", "borgo", "build"])).toBeNull();
   });
 
   test("cssSource names the entry the app actually has", () => {
@@ -2163,9 +2213,12 @@ describe("a failed bundle leaves the last good build alone", () => {
     // a page that cannot be bundled: the failure has to come from the bundler,
     // not from a missing directory the manifest step would have caught first
     writeFileSync(join(dir, "pages/index.tsx"), "export default function Home() { return ( }\n");
-    // the app keeps its stylesheet entry: with none, compileCss drops the
-    // emitted style.css as an orphan, which is its job and not what is under test
-    writeFileSync(join(dir, "style.css"), "body{color:red}");
+    // no stylesheet entry in the app root: the style.css of public/assets is
+    // not in the inventory below, so compileCss leaves it as a file that is
+    // not the build's to drop. (Until 2.0 a plain style.css sat here and was
+    // left uncompiled for want of --tailwind; one that imports no tailwindcss
+    // is now refused before the bundler is asked anything, and a style.scss
+    // would be compiled and renamed, which is not what is under test)
 
     for (const [name, body] of Object.entries(PREVIOUS)) {
       writeFileSync(join(dir, "public/assets", name), body);

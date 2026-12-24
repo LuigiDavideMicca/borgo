@@ -8,6 +8,7 @@ import {
   readBuildImages,
   rebuildBeforeServing,
   reportBuildFailure,
+  tailwindFlagNotice,
   warnDeadRoutes,
   type BuildResult,
 } from "./build";
@@ -19,8 +20,14 @@ import { GO_MISSING, goBuildBeside, goBuildWasRefused, hasGo } from "./go-build"
 
 const command = process.argv[2];
 
-// tailwind is opt-in by flag, never by detection; the env carries it to children
-if (process.argv.includes("--tailwind")) process.env.BORGO_TAILWIND = "1";
+// the stylesheet's first import decides whether Tailwind compiles it (2.0).
+// The flag is still taken, so that a script written for 1.x runs, and says
+// once that it does nothing: a child that inherits the mark stays quiet
+const tailwindNotice = tailwindFlagNotice(process.argv);
+if (tailwindNotice && process.env.BORGO_TAILWIND !== "1") {
+  process.env.BORGO_TAILWIND = "1";
+  console.warn(`  ${c.terracotta(g.change)} ${tailwindNotice}`);
+}
 
 const debug = debugEnabled(process.argv);
 

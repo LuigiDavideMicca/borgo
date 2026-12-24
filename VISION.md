@@ -90,7 +90,7 @@ The following will not be added to borgo's core:
 - **Cloud provider SDKs.**
 - **A CMS.**
 - **A large plugin system.** The framework is small enough that the extension mechanism is reading the source and changing it. A plugin API is a second public API surface with all the stability obligations of the first and none of the test coverage.
-- **Magic configuration.** No config file that changes framework behaviour, no auto-detection of tooling (Tailwind is opt-in via an explicit flag, never sniffed), no implicit middleware ordering.
+- **Magic configuration.** No config file that changes framework behaviour, no auto-detection of tooling (Tailwind is opt-in in the app's own stylesheet, whose first import says so, never sniffed from `node_modules`), no implicit middleware ordering.
 
 ### The rule behind the list
 

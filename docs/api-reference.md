@@ -695,7 +695,7 @@ The five `BORGO_*_TIMEOUT` entries of 1.0, and `BORGO_HANDLER_TIMEOUT` and `BORG
 
 | Variable | What it does | Stability |
 | --- | --- | --- |
-| `BORGO_TAILWIND` | Set to `1` by `--tailwind` for child processes. Use the flag, not the variable. | internal |
+| `BORGO_TAILWIND` | Set to `1` by `--tailwind` for child processes, so that the flag's one line is printed once. Decides nothing since 2.0. | internal |
 | `BORGO_SOURCEMAP` | `1`, and only `1`, makes a production build write a source map per chunk into `dist/sourcemaps/`, named `<chunk as served>.map`, as `borgo build --sourcemap` does. Nothing served names or contains one. A build that asks for none empties that directory. Read by the build alone; not in dev. | stable |
 | `BORGO_PARENT_PID` | How the CLI tells a child process whose death to exit with. The Go server refuses a value that is not a positive integer, and refuses to start at all if that process is already gone — silently running unwatched is the orphaned api this variable exists to prevent. | internal |
 | `BORGO_SUPERVISOR_PID` | Set by `borgo start` on the copy of itself it re-execs to raise `BUN_CONFIG_MAX_HTTP_REQUESTS` or set `NODE_ENV`; the child polls it and exits when the supervisor does. | internal |
@@ -739,7 +739,7 @@ Run from an app root — the directory holding `pages/`.
 
 | Flag | Applies to | What it does | Stability |
 | --- | --- | --- | --- |
-| `--tailwind` | any command (parsed globally) | Hands the CSS pipeline to Tailwind (the `@tailwindcss/postcss` plugin); sets `BORGO_TAILWIND=1` for children. | stable |
+| `--tailwind` | any command (parsed globally) | **Deprecated in 2.0**, and does nothing: a `style.css` whose first import is `@import "tailwindcss";` is compiled by Tailwind (the `@tailwindcss/postcss` plugin) on every command — see [styling](dev-experience.md#tailwind-opt-in). Still accepted, with one line saying so; remove it from your scripts. | deprecated |
 | `--front-only` | `start` | Retired in 0.30 and refused with an explanation: the Go binary is the front now, so running the Bun half alone would bind loopback with nothing in front of it. A two-host split is not wired yet. | removed |
 | `--force` | `pwa init`, `deploy init` | Overwrites existing files. | stable |
 | `--sourcemap` | `build` | Writes a source map per chunk into `dist/sourcemaps/`, as `BORGO_SOURCEMAP=1` does; nothing served names one. | stable |
@@ -813,7 +813,7 @@ These are as much a public API as any function: an app depends on them, and chan
 | `public/` | Served as-is. `public/assets/` is build output. | stable |
 | `index.html` | The SSR shell. | stable |
 | `style.scss` | Compiled to `public/assets/style.css` when present. | stable |
-| `style.css` | Tailwind entry, used only with `--tailwind`. | stable |
+| `style.css` | Tailwind entry: compiled by Tailwind when its first import is `@import "tailwindcss";` (2.0; before, only with `--tailwind`). Beside a `style.scss`, or without that import, the build refuses it and says what to do. | stable |
 | `.borgo/` | Generated (`build-output.json` records, since 1.4, the files each client entry needs): `api-types.d.ts`, `routes.gen.tsx`, `client-routes.gen.ts`, `islands.gen.ts`, `client.tsx`, `islands-client.tsx`, `refresh.ts` (dev only), `build-mode`, `build-incomplete` (present only while a build is running, or after one that died), `build-output.json`, `middleware.json`, since 1.5.0 `api-routes.json` (borgogen's record of each route, [what each route reads and answers](typed-bridge.md#what-each-route-reads-and-answers-api-routesjson)), the `build.lock` and `dev.lock` files, the dev api binary, and since 1.3 `cache/images`, the sizes the build made of `images/`; since 1.4 `indexnow.json`, what `borgo indexnow` sent. Everything but `api-types.d.ts` and, since 1.4, `page-routes.d.ts` is gitignored by the templates. | internal |
 | `.borgo/page-routes.d.ts` | New in 1.4. Written by `borgo dev`, `borgo build` and `borgo export` from `pages/`: `PageRoutes` augmented with one key per routed address, in the brackets a page file names it by, a page of `pages/[lang]/` once per language at its translated address. Types alone; named in the templates' `tsconfig.json` ([links to pages](pages-and-routing.md#links-to-pages)). | stable |
 | `dist/` | `borgo build` output (the Go binary), `borgo export` output (`dist/site/`), and the source maps of a build that asked for them (`dist/sourcemaps/`). | stable |
