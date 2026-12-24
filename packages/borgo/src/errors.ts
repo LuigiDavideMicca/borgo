@@ -40,6 +40,9 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E4007: { where: "build", meaning: "The app still names the address a route group had in 1.x." },
   BORGO_E4008: { where: "render", meaning: "The guard export of a page or a layout is not a function." },
   BORGO_E4009: { where: "render", meaning: "A layout's loader returned a key that is the name of one of its slots." },
+  BORGO_E4110: { where: "render", meaning: "The images of a sitemap entry are not what the image extension takes." },
+  BORGO_E4111: { where: "render", meaning: "A video of a sitemap entry is not what the video extension takes." },
+  BORGO_E4112: { where: "render", meaning: "The news of a sitemap entry is not what the news extension takes." },
   // 5xxx: a command that cannot run where it was run
   BORGO_E5001: { where: "cli", meaning: "`borgo upgrade` was run outside the root of a borgo app." },
   // 6xxx: the checks of borgo doctor: a failing check carries its own
