@@ -10,16 +10,16 @@ import * as root from "../src/index";
 
 const SRC = join(import.meta.dir, "..", "src");
 
-const NAMES = ["apiFetch", "csrfToken", "getTheme", "href", "language", "navigate", "onTheme", "setTheme", "subscribe", "t"];
+const NAMES = ["apiFetch", "csrfToken", "getTheme", "href", "language", "navigate", "onTheme", "resubscribe", "setTheme", "subscribe", "t"];
 
-test("the entry is these ten names, and the package exports it", async () => {
+test("the entry is these eleven names, and the package exports it", async () => {
   expect(Object.keys(client).sort()).toEqual(NAMES);
   const pkg = await Bun.file(join(import.meta.dir, "..", "package.json")).json();
   expect(pkg.exports["./client"]).toBe("./src/client.ts");
 });
 
 test("what the root entry also has is the same function, not a copy", () => {
-  for (const name of ["apiFetch", "href", "navigate", "setTheme", "subscribe"] as const) {
+  for (const name of ["apiFetch", "href", "navigate", "resubscribe", "setTheme", "subscribe"] as const) {
     expect(client[name]).toBe(root[name] as never);
   }
 });

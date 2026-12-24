@@ -165,7 +165,7 @@ import {
 // what runs in the browser with no React at all is in client-api.ts, which
 // "borgo-framework/client" is made of: here it is the same code under the
 // same names
-export { CSRF_FIELD, CSRF_HEADER, apiFetch, csrfCookieValue, navigate, setTheme, subscribe } from "./client-api";
+export { CSRF_FIELD, CSRF_HEADER, apiFetch, csrfCookieValue, navigate, resubscribe, setTheme, subscribe } from "./client-api";
 export type { Channel, SubscribeOptions } from "./client-api";
 import { CSRF_FIELD, apiFetch, browserCsrfToken, navigate, setTheme } from "./client-api";
 

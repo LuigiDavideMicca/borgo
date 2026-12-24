@@ -525,6 +525,7 @@ New in 1.4. See [scheduled jobs](cron.md).
 | `revalidate(): Promise<void>` | Browser only. Runs the current page's loader again and renders what it returns in place, keeping scroll and the state of what stays mounted; reloads the page where nothing is hydrated. | stable |
 | `next(init?)` | What `middleware.ts` returns to let the page through; `init.headers` are added to its response. | stable |
 | `rewrite(path, init?)` | What `middleware.ts` returns to render another page of this app for the request, once, without changing the URL. Refused for the page itself, `/api`, `/__borgo`, or a path with a query. | stable |
+| `resubscribe()` | New in 2.0. Browser only. Makes every subscription of the page forget its position and dial again: each is judged by `CanSubscribe` with the session the browser holds now and told `onOpen({ reconnected: true, recovered: false })`. For a page that changes who is signed in without a reload; needed for safety only where `CanSubscribe` does not read borgo's session. See [who is sent what](realtime.md#who-is-sent-what). | stable |
 | `subscribe(topic, onEvent, options?)` | Opens a WebSocket channel on a topic, with reconnect and backoff. Returns a `Channel`. `options.onRefused(reason)` fires once when the relay refuses the socket — its origin, or a topic `CanSubscribe` said no to: the one close that will not change on a redial — and the channel is over. `options.onOpen({ reconnected, recovered })` fires each time the socket joins the topic, with `reconnected` true on every join after the first: where a page refetches what it missed. `options.resume`, new in 2.0, asks the relay for what was missed on a topic the app keeps with `borgo.Keep`, and `recovered` is true when it has just been delivered, whole and in order; it is false without `resume`, on a first join, and whenever the gap could not be replayed: see [a topic that can be resumed](realtime.md#a-topic-that-can-be-resumed). `options.shared`, new in 1.6, puts the subscription on one socket with the page's other shared ones: see [one socket for a page](realtime.md#one-socket-for-a-page). | stable |
 | `Island({ name, props, client })` | Renders a hydration marker for a component in `islands/`. `client` is `"load"` or `"visible"`. | stable |
 | `CsrfField()` | Renders the hidden CSRF input a `<form method="post">` needs. | stable |
@@ -644,7 +645,7 @@ The calls behind the hooks, with no React: for a custom element, an entry of `cl
 
 | Export | What it is | Status |
 |---|---|---|
-| `apiFetch`, `subscribe`, `navigate`, `setTheme`, `href` | The functions of the root entry, the same objects. | stable |
+| `apiFetch`, `subscribe`, `resubscribe`, `navigate`, `setTheme`, `href` | The functions of the root entry, the same objects. | stable |
 | `csrfToken()` | The CSRF token of this browser, issued when the page had none. | stable |
 | `t(key, values?)` | A message of the page's language, as `useT()` returns one; no `t.rich`. | stable |
 | `language()` | `{ lang, alternates }`, as `useLanguage()`. | stable |

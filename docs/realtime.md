@@ -288,7 +288,17 @@ borgo.Forget("room:" + room)
 
 Both are of the process they run in. Behind several instances a revocation has to reach the one that gave the token: [`borgo.FanOutForget` and `borgo.DeliverForget`](more-than-one-instance.md#revocations-fanoutforget-and-deliverforget) carry it over the app's bus, and without a bus it does not get there.
 
-An app whose `CanSubscribe` reads something else than borgo's session - a header, a token of its own - has one reader as far as a token can tell, "nobody": there, a position is bounded by when its token was given and by `Forget`, and not by who presents it.
+An app whose `CanSubscribe` reads something else than borgo's session - a header, a token of its own - has one reader as far as a token can tell, "nobody": there, a position is bounded by when its token was given and by `Forget`, and not by who presents it. Two things follow for such an app, and for no other:
+
+- A token that leaks - the query of `/ws` in the log of a proxy - is of use to any reader `CanSubscribe` admits to its topic: it moves that reader's bound back to the token's own. Keep the query out of that log.
+- A page that changes who is signed in without a reload still holds the positions of the reader before, and would give them at the next reader's first dial. Call `resubscribe()` where the page signs in and where it signs out: every subscription of the page, on a socket of its own or on the shared one, forgets where it stood and dials again - judged with what the browser holds now, and told `onOpen({ reconnected: true, recovered: false })`. With borgo's session the relay refuses the last reader's token by itself, and the call costs one refetch and nothing else.
+
+```ts no-check
+import { resubscribe } from "borgo-framework";
+
+await signOut();
+resubscribe();
+```
 
 Whatever is wrong with a resume - a token that is not this reader's, a position too old, another epoch, a cut, something that does not read as a position at all - the answer is the same word, `recovered: false`, and nothing after it. A client is never told why; `/metrics` is.
 
@@ -333,7 +343,7 @@ const source = new EventSource("/api/events");
 source.addEventListener("borgo-reset", () => refetch());
 ```
 
-The id is the position and the hub's token together, made for the session the request carried: a new reader that writes an earlier number into `Last-Event-ID`, or sends another reader's id, is reset and sent nothing of the history. `feed.Forget()` is the cut of a hub, for the moment somebody stops being allowed the stream. A stream of a kept hub that does not keep up is no longer skipped past in silence: it reads late, from the history, or is sent `borgo-reset` when the hub no longer holds what it missed. `Bytes` bounds a hub as it bounds a topic, except that the latest event is always held; a hub is the app's own and is not counted in the bounds of the process. `borgo_sse_resumes_total{result}` counts `recovered` and `reset`.
+The id is the position and the hub's token together, made for the session the request carried: a new reader that writes an earlier number into `Last-Event-ID`, or sends another reader's id, is reset and sent nothing of the history. `Last-Event-ID` is the browser's to send, and no script can take it back from an `EventSource`: a page that changes who is signed in without a reload closes its `EventSource` and makes a new one, which starts with no id. With borgo's session an id of the reader before is reset anyway; where the route's guard reads something else, every reader is "nobody" to an id, as [above](#who-is-sent-what), and the new `EventSource` is what keeps one reader's place from the next. `feed.Forget()` is the cut of a hub, for the moment somebody stops being allowed the stream. A stream of a kept hub that does not keep up is no longer skipped past in silence: it reads late, from the history, or is sent `borgo-reset` when the hub no longer holds what it missed. `Bytes` bounds a hub as it bounds a topic, except that the latest event is always held; a hub is the app's own and is not counted in the bounds of the process. `borgo_sse_resumes_total{result}` counts `recovered` and `reset`.
 
 ## One socket for a page
 

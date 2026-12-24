@@ -279,6 +279,26 @@ function dial(seats: Map<string, Seat>) {
   };
 }
 
+// resubscribeShared is resubscribe() for the sockets shared here: every
+// topic's position is forgotten - it was said to the reader before - and the
+// subscriptions dial again now, as one
+export function resubscribeShared() {
+  for (const link of [...links]) {
+    links.delete(link);
+    for (const seat of link.seats.values()) for (const handle of seat.handles) waiting.add(handle);
+    // what the socket still says is nobody's
+    link.seats.clear();
+    link.ws.close();
+  }
+  for (const handle of waiting) {
+    handle.link = null;
+    handle.at = undefined;
+    handle.floor = undefined;
+    handle.attempts = 0;
+  }
+  if (waiting.size) settle(true);
+}
+
 // later puts the subscriptions back in line to dial, after a wait
 function later(handles: Handle[]) {
   if (!handles.length) return;

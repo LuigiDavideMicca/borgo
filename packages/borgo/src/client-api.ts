@@ -225,6 +225,7 @@ export function subscribe(
       // reported once; a page with no handler still sees it
       if (event.code === CLOSE_ORIGIN_REFUSED) {
         closed = true;
+        live.delete(again);
         const reason = event.reason || "the relay refused this page's origin";
         if (options.onRefused) options.onRefused(reason);
         else console.error(`subscribe(${JSON.stringify(topic)}): ${reason}`);
@@ -234,6 +235,18 @@ export function subscribe(
     };
   };
   connect();
+  // resubscribe(): where it stood was said to the reader before
+  const again = () => {
+    position = null;
+    awaiting = false;
+    attempts = 0;
+    clearTimeout(retry);
+    const before = ws;
+    ws = null;
+    before?.close();
+    connect();
+  };
+  live.add(again);
 
   return {
     publish(event, data) {
@@ -250,10 +263,30 @@ export function subscribe(
     },
     close() {
       closed = true;
+      live.delete(again);
       clearTimeout(retry);
       ws?.close();
     },
   };
+}
+
+// the subscriptions on a socket of their own, each by how it dials again
+const live = new Set<() => void>();
+
+/**
+ * Makes every subscription of the page forget where it stood and dial again:
+ * each is judged by `CanSubscribe` with the session the browser holds now,
+ * and is told `onOpen({ reconnected: true, recovered: false })`. For a page
+ * that changes who is signed in without a reload. A position and its token
+ * are the relay's word to one reader; with borgo's session the relay refuses
+ * them from another, and an app whose `CanSubscribe` reads something else -
+ * a header, a token of its own - has to call this at its sign-in and
+ * sign-out, since there a token cannot tell one reader from the next.
+ * Browser-only.
+ */
+export function resubscribe(): void {
+  for (const again of [...live]) again();
+  shared?.resubscribeShared();
 }
 
 // loaded by the first subscription that asks to share: a page that never does

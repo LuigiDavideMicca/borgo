@@ -63,7 +63,7 @@ class FakeWS {
 
 (globalThis as { location: unknown }).location = at;
 (globalThis as { WebSocket: unknown }).WebSocket = FakeWS;
-const { subscribe } = await import("../src/index");
+const { subscribe, resubscribe } = await import("../src/index");
 await import("../src/shared-socket");
 subscribe("warm", () => {}, { shared: true }).close();
 await new Promise((done) => setTimeout(done, 20));
@@ -488,6 +488,81 @@ describe("subscribe with resume: true, on the shared socket", () => {
       expect(ws.url.length).toBeLessThan(4_200);
       expect(ws.resume!.split(",").length).toBe(ws.query.get("topics")!.split(",").length);
     }
+  });
+});
+
+// L4 of the security review: a position and its token are the relay's word to
+// one reader, and they live in the page. A page that changes who is signed in
+// without a reload carried them to the next reader's first dial. With borgo's
+// session the relay refuses them; where the app's CanSubscribe reads
+// something else, every reader is "nobody" to a token, and the next one was
+// replayed what the last had missed
+describe("resubscribe(), for a page whose reader changed without a reload", () => {
+  test("a socket of its own forgets where it stood and dials again, judged anew", () => {
+    const room = join("room");
+    const plain = join("plain", {});
+    sockets[0].open();
+    sockets[1].open();
+    sockets[0].joined("room", word(5));
+    sockets[0].event("room", 6, "a");
+    expect(room.heard).toEqual(["open:not", 'message:"a"']);
+    resubscribe();
+    expect(sockets.length).toBe(4);
+    expect(sockets[0].readyState).toBe(FakeWS.CLOSING);
+    expect(sockets[1].readyState).toBe(FakeWS.CLOSING);
+    // no position and no token of the reader before
+    expect(sockets[2].url).toBe("ws://app.test/ws?topics=room&resume=0");
+    expect(sockets[3].url).toBe("ws://app.test/ws?topics=plain");
+    // what the socket of before still says is nobody's
+    sockets[0].event("room", 7, "late");
+    sockets[0].drop();
+    expect(timers.length).toBe(0);
+    sockets[2].open();
+    sockets[2].joined("room", word(9));
+    sockets[3].open();
+    expect(room.heard.slice(2)).toEqual(["reopen:not"]);
+    expect(plain.heard).toEqual(["open:not", "reopen:not"]);
+  });
+
+  test("one that was waiting to dial again dials now, with nothing", () => {
+    const room = join("room");
+    sockets[0].open();
+    sockets[0].joined("room", word(5));
+    sockets[0].drop();
+    expect(timers.length).toBe(1);
+    resubscribe();
+    expect(timers.length).toBe(0);
+    expect(sockets[1].resume).toBe("0");
+    room.close();
+    resubscribe();
+    expect(sockets.length).toBe(2);
+  });
+
+  test("the shared socket forgets every topic's position and dials again as one", async () => {
+    const room = join("room", { shared: true, resume: true });
+    const feed = join("feed", { shared: true, resume: true });
+    await settled();
+    sockets[0].open();
+    sockets[0].joined("room", word(5));
+    sockets[0].joined("feed", word(40, false, "FEEDfeedFEEDfeed"));
+    sockets[0].event("room", 6, "a");
+    resubscribe();
+    expect(sockets.length).toBe(2);
+    expect(sockets[0].readyState).toBe(FakeWS.CLOSING);
+    expect(sockets[1].query.get("topics")).toBe("room,feed");
+    expect(sockets[1].resume).toBe("0,0");
+    sockets[0].event("room", 7, "late");
+    sockets[0].drop();
+    expect(timers.length).toBe(0);
+    sockets[1].open();
+    sockets[1].joined("room", word(9));
+    sockets[1].joined("feed", word(41, false, "FEEDfeedFEEDfeed"));
+    expect(room.heard).toEqual(["open:not", 'message:"a"', "reopen:not"]);
+    expect(feed.heard).toEqual(["open:not", "reopen:not"]);
+    // and what waits to dial again is dialled now, with nothing
+    sockets[1].drop();
+    resubscribe();
+    expect(sockets[2].resume).toBe("0,0");
   });
 });
 
