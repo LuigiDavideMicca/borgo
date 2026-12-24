@@ -6,8 +6,15 @@ if [ "$*" = "compose version --short" ]; then
   if [ -n "${FAKE_NO_COMPOSE:-}" ]; then echo "docker: unknown command: docker compose" >&2; exit 1; fi
   echo "${FAKE_COMPOSE_VERSION:-2.29.1}"; exit 0
 fi
+if [ "$1" = "ps" ]; then n=0; while [ "$n" -lt "${FAKE_PS:-0}" ]; do echo "c$n"; n=$((n+1)); done; exit 0; fi
+# FAKE_VOLUMES holds "project volume" lines: the volumes each project made
+if [ "$1 $2" = "volume ls" ]; then
+  for a in "$@"; do case "$a" in label=com.docker.compose.project=*) grep "^${a#label=com.docker.compose.project=} " "$FAKE_VOLUMES" | cut -d" " -f2 ;; esac; done
+  exit 0
+fi
+if [ "$1 $2" = "volume rm" ]; then exit 0; fi
 case " $* " in
-  *" build "*) if [ -f ./FAIL_BUILD ]; then echo "failed to solve: boom" >&2; exit 17; fi; exit 0 ;;
+  *" build "*) if [ -n "${FAKE_BUILD_SLEEP:-}" ]; then sleep "$FAKE_BUILD_SLEEP"; fi; if [ -f ./FAIL_BUILD ]; then echo "failed to solve: boom" >&2; exit 17; fi; exit 0 ;;
   *" up "*) if [ -f ./FAIL_UP ]; then echo "container app-1 is unhealthy" >&2; exit 1; fi; basename "$PWD" > "$FAKE_RUNNING"; exit 0 ;;
   *" down "*) : > "$FAKE_RUNNING"; exit 0 ;;
 esac

@@ -44,28 +44,48 @@ It wraps what was already documented and puts nothing new on the server: the box
 | `--project <name>` | The compose project. | the last segment of `--path`, which is the name a `docker compose up` run by hand in that folder gave it - so a push takes over the containers and keeps the volumes of a deployment made by hand |
 | `--dry-run` | Reads the box and prints what a push would change; changes nothing. | off |
 | `--allow-dirty` | Pushes a tree with uncommitted changes, in a release marked `-dirty`. | refused |
+| `--include-untracked` | Uploads the files git neither tracks nor ignores as well, each printed by name; the release is marked `-dirty`, so `--allow-dirty` is needed with it. | they stay here |
+| `--allow-secrets-in-tree` | Pushes although a tracked file's bytes [read as a secret](#what-is-uploaded). | refused |
+| `--adopt` | Takes over [a deployment the folder already holds](#a-folder-that-already-holds-a-deployment) and this command did not make. | refused |
 | `--rollback`, `--to <release>` | Starts the release before the one that runs, or the one named. | |
 | `--list` | The releases the box keeps, the current and the previous marked. | |
 | `--keep <n>` | Releases kept on the box; the one that runs and the one before it always are. | 5 |
 | `--wait <seconds>` | How long a release has to come up healthy before it is given up on. | 120 |
-| `--preview <name> --preview-port <port>` | A [copy beside the site](#a-preview-copy), on a port of its own. `--remove` takes one away. | |
+| `--preview <name> --preview-port <port>` | A [copy beside the site](#a-preview-copy), on a port of its own. `--preview-env <file on the box>` names its environment file; `--remove` takes the copy away. | |
 | `--port <n>`, `--identity <file>` | ssh's port and key file, when `~/.ssh/config` does not say. | ssh's |
 | `--accept-new-host-key` | Takes the key a box presents for the first time. See [the key of the box](#the-key-of-the-box). | off |
-| `--unlock` | Removes the lock a push that died left behind. | |
+| `--unlock` | Removes the lock of a push that [ended without finishing](#when-the-connection-dies), whoever left it. | |
 
-The exit code is `0` when the box runs the release, and `1` for every refusal and failure, each with a [code](errors.md#borgo_e8001) from `BORGO_E8001` to `BORGO_E8012`.
+The exit code is `0` when the box runs the release, and `1` for every refusal and failure, each with a [code](errors.md#borgo_e8001) from `BORGO_E8001` to `BORGO_E8018`.
 
 ### What is uploaded
 
-The files git lists in the app's folder - tracked ones, and new ones it does not ignore - as they are on disk. So `.gitignore` is the list of what stays: `node_modules`, `.borgo`, `dist`, `public/assets`, a local database. The build happens on the box, in the image, as the `Dockerfile` says.
+The files git **tracks** in the app's folder, as they are on disk. What git ignores stays - `node_modules`, `.borgo`, `dist`, `public/assets`, a local database - and so does a file git neither tracks nor ignores: a note, a scratch script, a key dropped in the folder an hour ago are not part of the app until they are added, and a push names each one it left (`not uploaded, git does not track it: …`). `--include-untracked` sends them too, each printed by name, in a release marked `-dirty`. git is asked for each list by its own flags, so a `status.showUntrackedFiles=no` of the machine changes nothing. The build happens on the box, in the image, as the `Dockerfile` says.
 
 A tree with uncommitted changes is refused before a connection is made ([`BORGO_E8002`](errors.md#borgo_e8002)), with the changes listed: what runs on the box is then a commit, and the release is named by it - `20261224101500-3f2a9c1e07`, the time and the commit. `--allow-dirty` pushes the files as they are and marks the release `-dirty`.
 
-**Never uploaded**, whatever git says of them: `.env` and `.env.*` (except `.env.example`, `.sample`, `.template`, `.dist`), private keys by their usual names (`id_ed25519`, `id_rsa`…), and `*.pem`, `*.key`, `*.p12`, `*.pfx`. One that is committed is named in the output as left out. A folder that is not in a git repository is not pushed at all ([`BORGO_E8001`](errors.md#borgo_e8001)): without git's list there would be nothing to say what stays.
+**Never uploaded**, whatever git says of them, each named in the output with the reason:
+
+- environment files: `.env`, `.env.*` (except `.env.example`, `.sample`, `.template`, `.dist`), `*.env`, `.envrc`;
+- where tools keep sign-ins: `.npmrc`, `.yarnrc`, `.netrc`, `.git-credentials`, `.pgpass`, `.my.cnf`, `.htpasswd`, `.pypirc`, `.docker/config.json`, and anything under a folder named `.aws`, `.ssh`, `.gnupg`, `.azure` or `.kube`;
+- keys: a file named `id_…` without an extension (`id_ed25519`, `id_ecdsa_sk`), and `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.keystore`, `*.jks`, `*.ppk`, `*.kdbx`;
+- credentials by name: `credentials.json`, `*-credentials.json`, `service-account*.json`, `client_secret*.json`, `secret.json`/`secrets.yml` and the like, `*.tfstate`, `*.tfvars`;
+- data: `*.sqlite`, `*.sqlite3`, `*.db`, with their `-wal`, `-shm` and `-journal`;
+- `.git/` and `.borgo/` anywhere, the second being the build's and the dev server's own.
+
+`borgo-upgrade.json` does travel: it is a file the app commits, and holds no secret.
+
+**Refused, by what a file holds.** The first megabyte of every file that would travel is read for the few things that are a secret almost every time: a private key block (`-----BEGIN … PRIVATE KEY-----`), an AWS access key id, a GitHub, Slack or Stripe live token, a service account's key file. One found ends the push before a connection, naming the file and the line and never the bytes ([`BORGO_E8014`](errors.md#borgo_e8014)). A fixture or a page of docs that only looks like one is named in `.borgodeployignore`, or the check is passed over with `--allow-secrets-in-tree`. It is a net with wide holes: a password in a config file has no shape to find, and the rule stays that secrets live in the box's `.env`.
+
+**`.borgodeployignore`**, in the app's folder, names more that stays: one pattern a line as `.gitignore` writes them - `#` a comment, `notes/` a folder, `/scripts/local.sh` from the root, `*.psd`, `docs/**/draft-*.md`. A line beginning with `!` does the opposite for one of the names above: `!data/seed.sqlite` ships a database the app is built with.
 
 **The secrets stay where the manual deploy put them**: one file, `<path>/.env` on the box, copied there by hand once (`scp .env deploy@box.example.com:/srv/my-app/.env`) and never by a push. `docker compose` is run with `--env-file <path>/.env`, so the `${SESSION_SECRET:?…}` of the compose file is filled from it, and the file is in no release folder - so in no build context and no image, whatever `.dockerignore` says. A compose file that names `env_file: .env` on a service means the release's own folder, where there is none: write it `env_file: ../../.env`, or use the interpolation the scaffold uses. A push that finds no `.env` on the box says so and goes on; a compose file that requires a secret then stops at the build, before anything running is touched.
 
-Volumes belong to the compose project, not to a release: a named volume (`data:/data`) is the same one for every push. A bind mount written relative to the compose file (`./data:/data`) is a folder of one release and is empty in the next - give it an absolute path.
+Volumes belong to the compose project, not to a release: a named volume (`data:/data`) is the same one for every push. A mount written relative to the compose file (`./data:/data`) would be a folder of one release - empty at the next push, deleted when the release is pruned - so a compose file that has one for the app to write in is **refused before a connection** ([`BORGO_E8016`](errors.md#borgo_e8016)): give the data a named volume, or an absolute path of the box (`/srv/my-app/data:/data`, which is where a deployment made by hand kept its `./data`). A relative mount that is read only (`./Caddyfile:/etc/caddy/Caddyfile:ro`) is a file of the release and stays as written. The compose file is read as YAML; one that uses `include:` or `extends:` is read as far as the file itself goes.
+
+### A folder that already holds a deployment
+
+A box deployed by hand has the tree in `/srv/my-app` itself and containers under the project `my-app`. A first push there would replace those containers with its own. It does not do that unasked: when the folder has no release of this command and holds a compose file, a `Dockerfile` or a `package.json` of its own - or the project already has running containers, which is also what another app under the same project name looks like - the push stops with [`BORGO_E8017`](errors.md#borgo_e8017) and says what it found. `--dry-run` shows the same. `--adopt` takes it over: the containers are replaced by the release's, the project's named volumes are kept because the project is the same, and the old files stay where they are, to be deleted by hand once the new layout runs.
 
 ### A push, step by step
 
@@ -79,15 +99,36 @@ On the box the app's folder looks like this:
   releases/
     20261223174200-9b1d04aa7c/
     20261224101500-3f2a9c1e07/
+  .deploy-lock/             # while a push runs: its owner's token, and since when
+  starting                  # only during a switch: the release being started
 ```
 
-1. **Read and lock.** The box is asked what it runs and keeps, and a lock is taken: a second push to the same folder meanwhile is refused and changes nothing ([`BORGO_E8008`](errors.md#borgo_e8008)).
+1. **Read and lock.** The box is asked what it runs and keeps, and a lock is taken: a folder holding a token this push made and the time. A second push to the same folder meanwhile is refused and changes nothing ([`BORGO_E8008`](errors.md#borgo_e8008)). Every later step carries the token and does nothing when the lock is not its own ([`BORGO_E8018`](errors.md#borgo_e8018)); the lock is removed by its owner alone, so a push that is refused or fails never takes away another's. A lock is never taken over or timed out by itself: one left behind is removed with `--unlock`, by a person who has looked.
 2. **Upload.** The files travel as one archive over the ssh connection and are unpacked into `releases/<id>.part`, which is renamed to `releases/<id>` when whole. A release folder is complete or is not there.
 3. **Build.** `docker compose build` in the new release. The site still runs the old one; a build that fails removes the new release and ends the push with nothing changed ([`BORGO_E8012`](errors.md#borgo_e8012)).
-4. **Start.** `docker compose up -d --remove-orphans --wait`: compose replaces the container and waits until its healthcheck passes - the one `borgo deploy init compose` writes asks `/healthz` for `"status":"ok"`. Only then is `current` rewritten, by a rename, so it never names a release that did not come up.
-5. **Tidy.** Releases past `--keep` are removed, oldest first, and the lock is released.
+4. **Start.** `starting` is written with the release's name, then `docker compose up -d --remove-orphans --wait`: compose replaces the container and waits until its healthcheck passes - the one `borgo deploy init compose` writes asks `/healthz` for `"status":"ok"`. Only then are `previous` and `current` rewritten, each by a rename, and `starting` removed: `current` never names a release that did not come up, and a switch that was cut short is seen for what it is.
+5. **Tidy.** Releases past `--keep` are removed, oldest first, and the lock is released. Whatever list the command sends, the box deletes a release only after reading `current`, `previous` and `starting` at that moment, and leaves alone one that any of them names.
 
 Every step is printed, docker's own output included. The switch at step 4 is compose's: the old container is stopped and the new one started, so there are a few seconds in which the port does not answer - the same as the manual deploy. For none at all, run two instances and switch the proxy, [as below](#shutdown-and-zero-downtime-redeploys).
+
+### When the connection dies
+
+Every script the box runs ends by saying how it ended, in a line of its own, and the command acts on those lines alone. An answer without one - ssh exit 255, or the step stopped at its 45-minute limit - is a connection that ended, and **nothing is concluded from it**: no release is deleted, nothing is stopped, the lock is left, and the push ends with [`BORGO_E8013`](errors.md#borgo_e8013). What the box holds then depends on where it happened:
+
+| The connection ends, or the client is killed… | The box holds | `--list` | The next push | `--rollback` |
+| --- | --- | --- | --- | --- |
+| before ssh signs in | nothing new | as before | goes | as before |
+| after the lock, before the upload | the lock | as before, and the lock with its time | refused, `BORGO_E8008`, until `--unlock`; then goes | refused until `--unlock`; then as before |
+| in the middle of the upload | the lock; `releases/<id>.part`, half a release | does not show the half | after `--unlock`: removes the half, then goes | cannot name the half |
+| after the upload | the lock; a whole release nothing names | shows it, unmarked | after `--unlock`: goes; the extra release is pruned in its turn | `--to <id>` can start it |
+| during the build | the same; the site runs what it ran | the same | the same | the same |
+| after `up`, before a pointer is written | the lock; containers of the new release; `current` still the old; `starting` = the new | the new release marked "a switch to it was cut short" | after `--unlock`: starts its own release, writes every pointer, removes `starting` | after `--unlock`: starts the release `current` names again, removes `starting` |
+| between `previous` and `current` | the same, and `previous` = the old | the same | the same | the same |
+| after `current` is written | the lock; the new release runs and is current; nothing pruned | the new release as current | after `--unlock`: goes, and prunes | after `--unlock`: goes back to the one before |
+| during the tidying | the lock, perhaps; old releases not yet removed | all of them | after `--unlock`: goes, and prunes | as usual |
+| during a `--rollback`, at any of the points above | as for a push at that point | the same | the same | the same |
+
+In every row the release that runs, the one `current` names, the one `previous` names and one a cut-short switch was starting are still on the box: a delete asked of the box is checked there against all three. The steps are short scripts in a shell that the dropped connection takes down with it; whether `docker compose` finishes what it had begun is docker's, which is why the row for "after `up`" says *may*. `packages/borgo/test/deploy-push-states.test.ts` has a test for each row.
 
 ### When a release does not come up
 
@@ -101,7 +142,7 @@ What this does not undo: a database migration the new release applied at boot be
 
 ### A dry run
 
-`--dry-run` connects once, reads, and prints exactly what a push would do: the release's name, every file that is new (`+`), changed (`~`) or gone (`-`) against the release that runs - compared by the hash of each file, from the manifest every release carries - the files left out as secrets, the commands the box would run in order, the releases that would be removed, and what it would warn about (no `.env` on the box, a lock held). It writes nothing, takes no lock and runs no docker command.
+`--dry-run` connects once, reads, and prints exactly what a push would do: the release's name, every file that is new (`+`), changed (`~`) or gone (`-`) against the release that runs - compared by the hash of each file, from the manifest every release carries - the files left out as secrets, the commands the box would run in order, the releases that would be removed, and what it would warn about (no `.env` on the box, a lock held). It also prints each file git does not track, each file left here by name, each file that reads as a secret, and whether the push would be refused - for a lock, a secret, or a folder to adopt. It writes nothing, takes no lock and runs no docker command but `docker ps`, to count the project's containers on a box that has no release yet.
 
 ### A preview copy
 
@@ -116,9 +157,15 @@ It is a push like any other - releases, health, rollback, `--dry-run` - into `<p
 
 - **Its port** is `127.0.0.1:<preview-port>` in place of the app's own: on loopback, for the proxy in front to give a name and a password to. The [staging recipe](recipes.md#a-staging-copy-of-the-app) has the Caddy lines.
 - **`BORGO_NOINDEX=1`**, so no search engine lists it, and **`BORGO_HOSTS=off`**, so the hosts of `redirects.ts` do not send its visitors to the live site.
-- **Its own `SESSION_SECRET`**, made on the box the first time, in `previews/pr-42/.env`: a session of the site is not a session of the copy. It is generated there and never crosses the connection; add what else the copy needs to that file by hand.
+- **Its own `SESSION_SECRET`**, made on the box the first time, in `previews/pr-42/.env`: a session of the site is not a session of the copy. It is generated there and never crosses the connection.
 
-`--remove` stops the copy, deletes its volumes and removes its folder. A preview needs compose 2.24 or later for the port. `BORGO_PUBLIC_*` values are the build's, so a preview that needs other ones needs them in its tree. Nothing makes previews by itself: a CI job that runs these two lines on a pull request opening and closing is the "preview deployment".
+**What the copy must not share.** A second project of the same compose file has its own volumes only when the file lets compose name them. Before a preview is started the file is read, and the push is refused ([`BORGO_E8015`](errors.md#borgo_e8015)), naming each line, when it has: a volume with `external:` or a fixed `name:`, or a `driver_opts.device`; a folder of the box mounted for writing (`/srv/my-app/data:/data`), or a mount whose source has a `$`, a `~` or a `..` in it; a `container_name:`; `volumes_from:`; an `env_file:` by an absolute path; or `include:`/`extends:`, which this reading cannot follow. The site itself is pushed with such a file as before.
+
+**Its environment** is `previews/pr-42/.env` and nothing else: the site's `.env` is not given to the copy, so a `DATABASE_URL` in it does not point the copy at the site's database - that is the accident this is for. What the copy needs is written into its own file by hand, or kept in a file of the box named with `--preview-env /srv/my-app/preview.env`, which must exist ([`BORGO_E8015`](errors.md#borgo_e8015)) and is then the only environment file compose is given. Naming the site's own `.env` there is allowed, and is said aloud in the output.
+
+**Its project name** is the site's with `-preview-<name>` after it, whole: a name past compose's 63 characters is refused, never cut - cut, two previews, or a preview and the site, could be one project.
+
+`--remove` stops the copy with `docker compose -p <project> down`, removes the volumes that carry that project's label - the ones compose made for it - and removes its folder. It never runs `down -v`. A preview needs compose 2.24 or later for the port. `BORGO_PUBLIC_*` values are the build's, so a preview that needs other ones needs them in its tree. Nothing makes previews by itself: a CI job that runs these two lines on a pull request opening and closing is the "preview deployment".
 
 ### The key of the box
 
@@ -141,7 +188,8 @@ The user that signs in needs to write the app's folder and run `docker`. Members
 - **One box per push.** Several boxes are several pushes; there is no fleet, no balancer and no order between them.
 - **A few seconds without an answer at each switch**, as with the manual deploy; none needs two instances and a proxy.
 - **Built on the box.** The build uses the box's CPU and memory while the site runs; a small box that cannot afford it builds the image elsewhere and pulls it, by hand.
-- **A dropped connection during the start** leaves the step to finish or not on the box; `--list` says what runs, and `--unlock` then a new push, or `--rollback`, puts it right.
+- **A dropped connection** leaves the lock and whatever the step had done, on purpose: [the table](#when-the-connection-dies) says what, for each point, and `--list`, `--unlock` and a new push or `--rollback` put the box in a known state.
+- **The compose file is read here, not on the box.** `docker compose config` there would also resolve `include:`, `extends:` and variables; this command reads the file as written and refuses a preview it cannot read through.
 - **Database migrations are not rolled back**, and secrets are not managed: `.env` on the box is yours.
 - **Not for `systemd`, Fly or Cloud Run**: those have their own deploy, in the sections below.
 

@@ -34,131 +34,9 @@ import {
   type PushOptions,
 } from "../src/deploy-push";
 import { ERRORS } from "../src/errors";
+import { boxed, edit, git, hasGit, makeBox, posix, roots, SECRET, sh, snapshot, sweep } from "./fixtures-deploy/box";
 
-const SECRET = "s3cr3t-VALUE-that-must-never-leave-0123456789abcdef";
-const sh = Bun.which("sh");
-const hasGit = Bun.which("git") !== null;
-// the "box" runs sh scripts: where there is no sh (a bare Windows) these are skipped, and said so
-const boxed = sh !== null && hasGit;
-
-const roots: string[] = [];
-afterAll(() => {
-  for (const r of roots) rmSync(r, { recursive: true, force: true });
-});
-
-// a path sh and the patterns of the command both take: /c/Users/... on Windows
-const posix = (p: string) => (process.platform === "win32" ? `/${p[0]!.toLowerCase()}${p.slice(2).replace(/\\/g, "/")}` : p);
-
-const git = (dir: string, ...args: string[]) => {
-  const r = Bun.spawnSync(["git", "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "core.autocrlf=false", "-c", "commit.gpgsign=false", ...args], { cwd: dir, stdout: "pipe", stderr: "pipe" });
-  if (r.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr.toString()}`);
-  return r.stdout.toString();
-};
-
-type Box = {
-  app: string;
-  box: string;
-  path: string;
-  options: (extra?: Partial<PushOptions>) => PushOptions;
-  push: (extra?: Partial<PushOptions>, env?: Record<string, string>) => Promise<{ code: number; out: string; error?: PushError }>;
-  sshLog: () => string[][];
-  dockerLog: () => string[];
-  running: () => string;
-  read: (rel: string) => string;
-};
-
-function makeBox(): Box {
-  const root = mkdtempSync(join(tmpdir(), "borgo-push-"));
-  roots.push(root);
-  const app = join(root, "app");
-  const box = join(root, "box");
-  const bin = join(root, "bin");
-  for (const d of [app, box, bin, join(app, "pages"), join(app, "node_modules", "x")]) mkdirSync(d, { recursive: true });
-  // written with unix line ends whatever the checkout made of it: sh reads it
-  writeFileSync(join(bin, "docker"), readFileSync(join(import.meta.dir, "fixtures-deploy", "docker"), "utf8").replace(/\r\n/g, "\n"));
-  chmodSync(join(bin, "docker"), 0o755);
-  writeFileSync(join(app, "package.json"), JSON.stringify({ name: "my-app", scripts: { start: "borgo start" } }));
-  writeFileSync(join(app, "Dockerfile"), "FROM scratch\nCOPY . .\n");
-  writeFileSync(join(app, "docker-compose.yml"), composeYml({ name: "my-app", port: "3000", apiPort: "3501", secret: "x".repeat(40), database: true, background: false }));
-  writeFileSync(join(app, "pages", "index.tsx"), "export default () => <h1>one</h1>;\n");
-  writeFileSync(join(app, ".gitignore"), "node_modules\n.env\ndist\n");
-  writeFileSync(join(app, ".env"), `SESSION_SECRET=${SECRET}\n`);
-  writeFileSync(join(app, "node_modules", "x", "index.js"), "module.exports = 1;\n");
-  git(app, "init", "-q");
-  git(app, "add", "-A");
-  git(app, "commit", "-q", "-m", "one");
-  const path = `${posix(box)}/srv/my-app`;
-  const env = {
-    FAKE_SSH_LOG: join(root, "ssh.log"),
-    FAKE_DOCKER_LOG: posix(join(root, "docker.log")),
-    FAKE_RUNNING: posix(join(root, "running")),
-    FAKE_BIN: bin,
-  };
-  writeFileSync(env.FAKE_SSH_LOG, "");
-  writeFileSync(join(root, "docker.log"), "");
-  writeFileSync(join(root, "running"), "");
-  const options = (extra: Partial<PushOptions> = {}): PushOptions => ({
-    host: "deploy@box.test",
-    path,
-    remove: false,
-    dryRun: false,
-    allowDirty: false,
-    acceptNewHostKey: false,
-    rollback: false,
-    list: false,
-    unlock: false,
-    keep: 5,
-    wait: 30,
-    ...extra,
-  });
-  let tick = 0;
-  return {
-    app,
-    box,
-    path,
-    options,
-    async push(extra = {}, more = {}) {
-      const o = options(extra);
-      const lines: string[] = [];
-      try {
-        // every push a second later than the one before: the ids are in order
-        const now = new Date(Date.UTC(2026, 11, 24, 10, 0, tick++));
-        const code = await deployPush(o, { dir: app, log: (l) => lines.push(l), now: () => now, transport: sshTransport(o, ["bun", join(import.meta.dir, "fixtures-deploy", "fake-ssh.ts")], 60_000, { ...process.env, ...env, ...more }) });
-        return { code, out: lines.join("\n") };
-      } catch (error) {
-        if (!(error instanceof PushError)) throw error;
-        return { code: 1, out: lines.join("\n"), error };
-      }
-    },
-    sshLog: () =>
-      readFileSync(env.FAKE_SSH_LOG, "utf8")
-        .split("\n")
-        .filter(Boolean)
-        .map((l) => JSON.parse(l) as string[]),
-    dockerLog: () => readFileSync(join(root, "docker.log"), "utf8").split("\n").filter(Boolean),
-    running: () => readFileSync(join(root, "running"), "utf8").trim(),
-    read: (rel) => readFileSync(join(box, "srv", "my-app", rel), "utf8").trim(),
-  };
-}
-
-const edit = (b: Box, text: string, message: string) => {
-  writeFileSync(join(b.app, "pages", "index.tsx"), `export default () => <h1>${text}</h1>;\n`);
-  git(b.app, "commit", "-q", "-am", message);
-};
-
-// every file under dir, with its size: what a run that changes nothing leaves as it was
-const snapshot = (dir: string): string[] => {
-  const out: string[] = [];
-  const walk = (d: string) => {
-    for (const e of readdirSync(d, { withFileTypes: true })) {
-      const p = join(d, e.name);
-      if (e.isDirectory()) walk(p);
-      else out.push(`${p} ${statSync(p).size}`);
-    }
-  };
-  if (existsSync(dir)) walk(dir);
-  return out.sort();
-};
+afterAll(sweep);
 
 describe("what reaches a remote command line", () => {
   test("ssh is started with the host's key verified, no password asked and nothing forwarded", () => {
@@ -206,7 +84,12 @@ describe("what reaches a remote command line", () => {
   test("the scripts have no single quote, so the one argument they travel in cannot be closed", () => {
     const t = { path: "/srv/my-app", project: "my-app", composeFiles: ["docker-compose.yml"] };
     const id = "20261224100000-0123456789";
-    for (const script of [scripts.state(t), scripts.prepare(t), scripts.upload(t, id), scripts.previewEnv(t), scripts.build(t, id), scripts.switchTo(t, id, 120, false), scripts.switchTo(t, id, 120, true), scripts.finish(t, [id]), scripts.unlock(t), scripts.removePreview(t)]) {
+    const k = "0123456789abcdef0123456789abcdef";
+    const all = [
+      scripts.state(t), scripts.prepare(t, k), scripts.upload(t, k, id), scripts.previewEnv(t, k), scripts.previewEnv({ ...t, envFile: "/srv/my-app/preview.env" }, k), scripts.build(t, k, id),
+      scripts.switchTo(t, k, id, 120, false), scripts.switchTo(t, k, id, 120, true), scripts.finish(t, k, [id]), scripts.release(t, k), scripts.unlock(t), scripts.removePreview(t),
+    ];
+    for (const script of all) {
       expect(script).not.toContain("'");
       expect(remoteCommand(script).startsWith("sh -c '")).toBe(true);
     }
@@ -248,7 +131,7 @@ describe("what reaches a remote command line", () => {
     const state = readState("borgo:release=20261224090000-aaaaaaaaaa\nborgo:release=x; rm -rf /\n");
     const gone = prunable(state, ["20261224100000-0123456789"], 1);
     for (const id of gone) expect(RELEASE_ID.test(id)).toBe(true);
-    expect(scripts.finish({ path: "/srv/a/b", project: "b", composeFiles: ["docker-compose.yml"] }, gone)).not.toContain("rm -rf /\n");
+    expect(scripts.finish({ path: "/srv/a/b", project: "b", composeFiles: ["docker-compose.yml"] }, "0123456789abcdef0123456789abcdef", gone)).not.toContain("rm -rf /\n");
   });
 });
 
@@ -275,24 +158,24 @@ describe("what a push uploads", () => {
     for (const p of [".env", ".env.production", ".env.local", "config/.env", ".ENV", "deploy/id_ed25519", "id_rsa", "certs/site.pem", "tls.key", "store.p12"]) expect(isSecretFile(p), p).toBe(true);
     for (const p of [".env.example", ".env.sample", "env.ts", "pages/env.tsx", "id_rsa.pub", "keys.ts", "public/key.svg"]) expect(isSecretFile(p), p).toBe(false);
   });
-  test.skipIf(!hasGit)("the files git lists, as they are: nothing it ignores, and no .env even when it is committed", () => {
+  test.skipIf(!hasGit)("the files git tracks, as they are: nothing it ignores, nothing it does not track, and no .env even when it is committed", () => {
     const b = makeBox();
     let tree = readTree(b.app);
-    const paths = tree.files.map((f) => f.path);
-    expect(paths).toEqual([".gitignore", "Dockerfile", "docker-compose.yml", "package.json", "pages/index.tsx"]);
+    expect(tree.files.map((f) => f.path)).toEqual([".gitignore", "Dockerfile", "docker-compose.yml", "package.json", "pages/index.tsx"]);
     expect(tree.dirty).toBe(false);
-    // a new file git does not ignore is part of the tree, and makes it dirty
+    // a new file git does not track stays here, is named, and the tree is still the commit
     writeFileSync(join(b.app, "pages", "about.tsx"), "export default () => null;\n");
     tree = readTree(b.app);
-    expect(tree.files.map((f) => f.path)).toContain("pages/about.tsx");
-    expect(tree.dirty).toBe(true);
+    expect(tree.files.map((f) => f.path)).not.toContain("pages/about.tsx");
+    expect(tree.untracked).toEqual(["pages/about.tsx"]);
+    expect(tree.dirty).toBe(false);
     // a .env somebody committed is still not uploaded, and is named
     git(b.app, "add", "-f", ".env");
     git(b.app, "add", "-A");
     git(b.app, "commit", "-q", "-m", "oops");
     tree = readTree(b.app);
     expect(tree.files.map((f) => f.path)).not.toContain(".env");
-    expect(tree.skipped).toEqual([".env"]);
+    expect(tree.skipped.map((x) => x.path)).toEqual([".env"]);
     for (const f of tree.files) expect(new TextDecoder().decode(f.bytes)).not.toContain(SECRET);
     expect(Buffer.from(Bun.gunzipSync(new Uint8Array(packRelease(tree.files, new Date())))).toString("latin1")).not.toContain(SECRET);
   });
@@ -399,7 +282,7 @@ describe("ssh that will not connect", () => {
     expect(sshFailure("box.test", { code: 1, stdout: "", stderr: "x" })).toBeNull();
   });
   test("every code is in the registry", () => {
-    for (const n of ["8001", "8002", "8003", "8004", "8005", "8006", "8007", "8008", "8009", "8010", "8011", "8012"]) expect(ERRORS[`BORGO_E${n}`], n).toBeDefined();
+    for (const n of ["8001", "8002", "8003", "8004", "8005", "8006", "8007", "8008", "8009", "8010", "8011", "8012", "8013", "8014", "8015", "8016", "8017", "8018"]) expect(ERRORS[`BORGO_E${n}`], n).toBeDefined();
   });
 });
 
@@ -675,7 +558,9 @@ describe.skipIf(!boxed)("a push, end to end, against a box that is a folder", ()
     const gone = await b.push({ preview: "pr-42", remove: true });
     expect(gone.code).toBe(0);
     expect(existsSync(dir)).toBe(false);
-    expect(b.dockerLog().at(-1)).toContain("-p my-app-preview-pr-42 -f docker-compose.yml -f .borgo-deploy/preview.yml down -v --remove-orphans");
+    expect(b.dockerLog().some((l) => l.includes("docker compose -p my-app-preview-pr-42 down --remove-orphans"))).toBe(true);
+    // never -v: only the volumes that carry the preview project's own label are removed
+    expect(b.dockerAll().some((l) => / down .*-v\b/.test(l))).toBe(false);
     expect(b.read("current")).toBe(live);
   });
 });

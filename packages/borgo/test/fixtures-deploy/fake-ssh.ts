@@ -22,10 +22,35 @@ if (process.env.FAKE_SSH_FAIL === "auth") {
   console.error("deploy@box.test: Permission denied (publickey).");
   process.exit(255);
 }
-const proc = Bun.spawn(["sh", "-c", argv[at + 2]!], {
+// FAKE_SSH_DIE names a piece of a script: the session ends just before the
+// first line that has it - the shell stops there and runs nothing after, as
+// when a connection drops and sshd takes the session down - and ssh answers
+// 255. (The shell is made to stop by an exit of its own rather than a signal:
+// what a killed process reports differs between systems.) Every script without the piece runs whole.
+let command = argv[at + 2]!;
+const die = process.env.FAKE_SSH_DIE;
+if (die && command.includes(die)) {
+  const lines = command.split("\n");
+  const i = lines.findIndex((l) => l.includes(die));
+  lines.splice(i, 0, "exit 199");
+  command = lines.join("\n");
+}
+// FAKE_SSH_UNLOCK_BEFORE: the lock is taken away, as an --unlock from
+// elsewhere would, before the script that has this piece starts
+const steal = process.env.FAKE_SSH_UNLOCK_BEFORE;
+if (steal && command.includes(steal)) {
+  const lock = /^L=(.*)$/m.exec(command.replace(/^P=(.*)$/m, (_, p) => `P=${p}\nL=${p}/.deploy-lock`));
+  if (lock) command = `rm -rf "${lock[1]}"\n${command}`;
+}
+const proc = Bun.spawn(["sh", "-c", command], {
   stdin: "inherit",
   stdout: "inherit",
   stderr: "inherit",
   env: { ...process.env, PATH: `${process.env.FAKE_BIN}${process.platform === "win32" ? ";" : ":"}${process.env.PATH}` },
 });
-process.exit(await proc.exited);
+const code = await proc.exited;
+if (proc.signalCode !== null || code === 199) {
+  console.error("client_loop: send disconnect: Broken pipe");
+  process.exit(255);
+}
+process.exit(code);

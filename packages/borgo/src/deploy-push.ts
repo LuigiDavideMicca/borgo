@@ -10,21 +10,34 @@
 //   - the host's key is verified, always: StrictHostKeyChecking=yes is given
 //     on the command line, over whatever a config file says, and the one
 //     looser setting, accept-new, is a flag that is printed when it is used;
-//   - it uploads the files git lists in the app's folder - never one git
-//     ignores, never a .env - and refuses a tree with uncommitted changes
-//     unless told, so what is on the box is a commit;
+//   - it uploads the files git tracks in the app's folder - never one git
+//     ignores or does not know unless told, never a file that holds secrets
+//     by its name, and not at all when one holds them by its bytes - and
+//     refuses a tree with uncommitted changes unless told, so what is on the
+//     box is a commit;
+//   - a step is acted on only when the box said how it ended: a connection
+//     that drops concludes nothing, deletes nothing and leaves the lock;
+//   - the lock is its owner's, and a release that current, previous or a
+//     switch in progress names is never deleted, checked on the box;
 //   - every value that reaches a remote command line is held to a pattern
 //     with no character a shell reads, checked before a connection is made;
 //   - the new release is built before anything running is touched, started
 //     with docker's own wait for health, and named current only once it is
 //     up; one that does not come up is stopped and the one before it started
 //     again.
+import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, readlinkSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, join, resolve, sep } from "node:path";
+import { composeFacts } from "./deploy-compose";
+import { ignoreVerdict, parseIgnore, secretFileReason, sniffSecret, type SecretHit } from "./deploy-secrets";
+
+export { composeService } from "./deploy-compose";
+export { isSecretFile } from "./deploy-secrets";
 
 export const PUSH_USAGE =
-  "borgo deploy push <host> [--path /srv/<app>] [--dry-run] [--allow-dirty] [--rollback [--to <release>]] [--list]\n" +
-  "         [--preview <name> --preview-port <port> [--remove]] [--keep <n>] [--wait <seconds>] [--project <name>]\n" +
+  "borgo deploy push <host> [--path /srv/<app>] [--dry-run] [--allow-dirty] [--include-untracked] [--allow-secrets-in-tree]\n" +
+  "         [--rollback [--to <release>]] [--list] [--adopt] [--keep <n>] [--wait <seconds>] [--project <name>]\n" +
+  "         [--preview <name> --preview-port <port> [--preview-env <file on the box>] [--remove]]\n" +
   "         [--port <ssh port>] [--identity <key file>] [--accept-new-host-key] [--unlock]";
 
 export class PushError extends Error {
@@ -47,6 +60,14 @@ export type PushOptions = {
   identity?: string;
   preview?: string;
   previewPort?: number;
+  // a file of the box a preview reads its environment from, in place of one of its own
+  previewEnv?: string;
+  // files git does not track travel too, each printed by name
+  includeUntracked?: boolean;
+  // a tracked file whose bytes read as a secret does not stop the push
+  allowSecretsInTree?: boolean;
+  // take over a deployment the folder already holds and this command did not make
+  adopt?: boolean;
   remove: boolean;
   dryRun: boolean;
   allowDirty: boolean;
@@ -111,8 +132,11 @@ export function parsePushArgv(argv: readonly string[]): Parsed {
     "--list": "list",
     "--remove": "remove",
     "--unlock": "unlock",
+    "--include-untracked": "includeUntracked",
+    "--allow-secrets-in-tree": "allowSecretsInTree",
+    "--adopt": "adopt",
   };
-  const valued = ["--path", "--project", "--port", "--identity", "--preview", "--preview-port", "--to", "--keep", "--wait"];
+  const valued = ["--path", "--project", "--port", "--identity", "--preview", "--preview-port", "--preview-env", "--to", "--keep", "--wait"];
   const seen = new Set<string>();
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
@@ -143,6 +167,9 @@ export function parsePushArgv(argv: readonly string[]): Parsed {
           break;
         case "--to":
           o.to = value;
+          break;
+        case "--preview-env":
+          o.previewEnv = value;
           break;
         case "--port":
         case "--preview-port": {
@@ -178,12 +205,14 @@ export function parsePushArgv(argv: readonly string[]): Parsed {
   if (o.to !== undefined && !o.rollback) return { ok: false, reason: "--to names the release --rollback goes back to" };
   if (o.remove && o.preview === undefined) return { ok: false, reason: "--remove takes a preview away: name it with --preview" };
   if (o.previewPort !== undefined && o.preview === undefined) return { ok: false, reason: "--preview-port is the port of a --preview" };
+  if (o.previewEnv !== undefined && o.preview === undefined) return { ok: false, reason: "--preview-env is the environment file of a --preview" };
   return { ok: true, options: o };
 }
 
 // ---- ssh ---------------------------------------------------------------
 
-export type RemoteResult = { code: number; stdout: string; stderr: string };
+// killed: this process stopped ssh at its time limit, and the code says nothing
+export type RemoteResult = { code: number; stdout: string; stderr: string; killed?: boolean };
 // runs one script on the box, with bytes on its standard input when given
 export type Transport = (script: string, stdin?: Uint8Array, onLine?: (line: string) => void) => Promise<RemoteResult>;
 
@@ -234,7 +263,11 @@ export function sshTransport(
       stderr: "pipe",
       env,
     });
-    const timer = setTimeout(() => proc.kill(), timeoutMs);
+    let killed = false;
+    const timer = setTimeout(() => {
+      killed = true;
+      proc.kill();
+    }, timeoutMs);
     const read = async (stream: ReadableStream<Uint8Array>, live: boolean): Promise<string> => {
       let text = "";
       let pending = "";
@@ -253,7 +286,7 @@ export function sshTransport(
     };
     try {
       const [stdout, stderr, code] = await Promise.all([read(proc.stdout, true), read(proc.stderr, true), proc.exited]);
-      return { code, stdout, stderr };
+      return { code: killed ? 255 : code, stdout, stderr, killed };
     } finally {
       clearTimeout(timer);
     }
@@ -292,51 +325,79 @@ export function sshFailure(host: string, result: RemoteResult): PushError | null
 export type PackedFile = { path: string; mode: number; bytes: Uint8Array; link?: string };
 export type Manifest = { version: 1; id: string; commit: string; dirty: boolean; created: string; files: Record<string, string> };
 
-// a file that holds secrets by its name: never uploaded, whatever git says of it
-export const isSecretFile = (path: string): boolean => {
-  const name = path.split("/").pop()!.toLowerCase();
-  if (/^\.env(\..+)?$/.test(name)) return !/^\.env\.(example|sample|template|dist)$/.test(name);
-  return /^id_(rsa|dsa|ecdsa|ed25519)$/.test(name) || /\.(pem|key|p12|pfx)$/.test(name);
-};
-
 function git(dir: string, args: string[]): { ok: boolean; out: string } {
   const run = Bun.spawnSync(["git", ...args], { cwd: dir, stdout: "pipe", stderr: "pipe", timeout: 60_000 });
   return { ok: run.exitCode === 0, out: run.stdout.toString() };
 }
 
-export type Tree = { commit: string; dirty: boolean; changed: string[]; files: PackedFile[]; skipped: string[] };
+export type Tree = {
+  commit: string;
+  // a tracked file differs from the commit, or an untracked one travels
+  dirty: boolean;
+  changed: string[];
+  files: PackedFile[];
+  // left on this machine, and why: a secret by its name, or .borgodeployignore
+  skipped: { path: string; why: string }[];
+  // files git neither tracks nor ignores: they stay here unless asked for
+  untracked: string[];
+  shippedUntracked: string[];
+  // files that travel whose bytes read as a secret
+  secrets: SecretHit[];
+};
 
-// the app's tree as git lists it: tracked files and new ones it does not
-// ignore, as they are on disk now
-export function readTree(dir: string): Tree {
+export const IGNORE_FILE = ".borgodeployignore";
+
+// The app's tree as a push sends it: the files git tracks, as they are on
+// disk now. A file git does not track stays here unless includeUntracked,
+// whatever a status.showUntrackedFiles of the machine says: git is asked for
+// each list by its own flag, never through a setting.
+export function readTree(dir: string, options: { includeUntracked?: boolean } = {}): Tree {
   if (!git(dir, ["rev-parse", "--is-inside-work-tree"]).out.trim().startsWith("true")) {
     throw new PushError(
       "BORGO_E8001",
-      "this folder is not in a git repository. borgo deploy push uploads the files git lists, so that what runs on the box is a commit and what git ignores - node_modules, .env, the build - stays here: git init, commit, and push again",
+      "this folder is not in a git repository. borgo deploy push uploads the files git tracks, so that what runs on the box is a commit and what git ignores - node_modules, .env, the build - stays here: git init, commit, and push again",
     );
   }
   const head = git(dir, ["rev-parse", "HEAD"]);
   if (!head.ok) throw new PushError("BORGO_E8001", "the repository has no commit yet: commit the app, and push again");
   const commit = head.out.trim();
-  const changed = git(dir, ["status", "--porcelain", "--", "."])
+  const status = git(dir, ["status", "--porcelain", "--untracked-files=all", "--", "."])
     .out.split("\n")
     .filter((line) => line.trim() !== "");
-  const listed = git(dir, ["ls-files", "-z", "-c", "-o", "--exclude-standard", "--", "."]);
-  if (!listed.ok) throw new PushError("BORGO_E8001", "git could not list the files of this folder");
+  const changed = status.filter((line) => !line.startsWith("??"));
+  const tracked = git(dir, ["ls-files", "-z", "-c", "--", "."]);
+  const others = git(dir, ["ls-files", "-z", "-o", "--exclude-standard", "--", "."]);
+  if (!tracked.ok || !others.ok) throw new PushError("BORGO_E8001", "git could not list the files of this folder");
+  const trackedPaths = [...new Set(tracked.out.split("\0"))].filter(Boolean).sort();
+  const untracked = [...new Set(others.out.split("\0"))].filter(Boolean).sort();
   const modes = new Map<string, string>();
   for (const line of git(dir, ["ls-files", "-z", "-s", "--", "."]).out.split("\0")) {
     const m = /^(\d{6}) [0-9a-f]+ \d\t(.*)$/s.exec(line);
     if (m) modes.set(m[2]!, m[1]!);
   }
+  let rules: ReturnType<typeof parseIgnore> = [];
+  try {
+    rules = parseIgnore(readFileSync(join(dir, IGNORE_FILE), "utf8"));
+  } catch {}
+  const root = resolve(dir);
   const files: PackedFile[] = [];
-  const skipped: string[] = [];
+  const skipped: Tree["skipped"] = [];
+  const shippedUntracked: string[] = [];
+  const secrets: SecretHit[] = [];
   let total = 0;
-  for (const path of [...new Set(listed.out.split("\0"))].filter(Boolean).sort()) {
+  const isTracked = new Set(trackedPaths);
+  for (const path of [...trackedPaths, ...(options.includeUntracked ? untracked.filter((p) => !isTracked.has(p)) : [])].sort()) {
     if (path.startsWith("/") || path.includes("\\") || /[\u0000-\u001f\u007f]/.test(path) || path.split("/").some((s) => s === "" || s === "." || s === "..")) {
       throw new PushError("BORGO_E8010", `${JSON.stringify(path)} is not a path this push uploads: no backslash, no control character, no . or .. segment - rename the file`);
     }
-    if (isSecretFile(path)) {
-      skipped.push(path);
+    const verdict = ignoreVerdict(rules, path);
+    if (verdict === "ignore") {
+      skipped.push({ path, why: IGNORE_FILE });
+      continue;
+    }
+    const why = secretFileReason(path);
+    if (why !== null && verdict !== "ship") {
+      skipped.push({ path, why });
       continue;
     }
     const full = join(dir, path);
@@ -348,23 +409,61 @@ export function readTree(dir: string): Tree {
     }
     if (stat.isSymbolicLink() || modes.get(path) === "120000") {
       const target = stat.isSymbolicLink() ? readlinkSync(full) : readFileSync(full, "utf8");
-      const lands = resolve(dir, path, "..", target);
-      if (target.startsWith("/") || /^[A-Za-z]:/.test(target) || target.includes("\\") || /[\u0000-\u001f]/.test(target) || target.length > 100 || !lands.startsWith(resolve(dir))) {
-        throw new PushError("BORGO_E8010", `${path} is a link that leads out of the app (${target.slice(0, 80)}): on the box it would name a file of the box's - replace it with the file`);
-      }
+      checkLink(root, path, target);
       files.push({ path, mode: 0o777, bytes: new Uint8Array(), link: target });
+      if (!isTracked.has(path)) shippedUntracked.push(path);
       continue;
     }
     if (!stat.isFile()) continue;
     const bytes = new Uint8Array(readFileSync(full));
     total += bytes.length;
     if (total > MAX_UPLOAD) {
-      throw new PushError("BORGO_E8010", `the files git lists here are more than ${MAX_UPLOAD >> 20} MiB: something large is not in .gitignore - git ls-files -co --exclude-standard shows what a push uploads`);
+      throw new PushError("BORGO_E8010", `the files of this tree are more than ${MAX_UPLOAD >> 20} MiB: something large is tracked that the box does not need - name it in ${IGNORE_FILE}, or take it out of the repository`);
     }
+    const hit = sniffSecret(path, bytes);
+    if (hit) secrets.push(hit);
     const executable = modes.has(path) ? modes.get(path) === "100755" : process.platform !== "win32" && (stat.mode & 0o111) !== 0;
     files.push({ path, mode: executable ? 0o755 : 0o644, bytes });
+    if (!isTracked.has(path)) shippedUntracked.push(path);
   }
-  return { commit, dirty: changed.length > 0, changed, files, skipped };
+  return { commit, dirty: changed.length > 0 || shippedUntracked.length > 0, changed: [...changed, ...shippedUntracked.map((p) => `?? ${p}`)], files, skipped, untracked, shippedUntracked, secrets };
+}
+
+// A link travels as a link, so on the box it names whatever its text names
+// there. It is taken only when that is a file of this same tree: a relative
+// target that stays under the app's folder - the folder itself, with its
+// separator, not one beside it that begins with the same letters - and that
+// reaches its file through no other link, which could lead anywhere later.
+export function checkLink(root: string, path: string, target: string): void {
+  const out = (): never => {
+    throw new PushError("BORGO_E8010", `${path} is a link that leads out of the app, or through another link (${target.slice(0, 80)}): on the box it would name a file of the box's - replace it with the file`);
+  };
+  if (target === "" || target.startsWith("/") || /^[A-Za-z]:/.test(target) || target.includes("\\") || /[\u0000-\u001f]/.test(target) || target.length > 100) out();
+  const lands = resolve(root, path, "..", target);
+  if (lands !== root && !lands.startsWith(root + sep)) out();
+  // every folder on the way from the link, and the target itself: none a link
+  const from = resolve(root, path, "..");
+  let at = from;
+  for (const segment of target.split("/")) {
+    if (segment === "" || segment === ".") continue;
+    at = resolve(at, segment);
+    if (segment === "..") continue;
+    try {
+      if (lstatSync(at).isSymbolicLink()) out();
+    } catch {
+      break; // nothing there: a link to nothing names nothing on the box either
+    }
+  }
+  // and the folders the link itself sits in, from the root down
+  let dirAt = root;
+  for (const segment of path.split("/").slice(0, -1)) {
+    dirAt = join(dirAt, segment);
+    try {
+      if (lstatSync(dirAt).isSymbolicLink()) out();
+    } catch {
+      break;
+    }
+  }
 }
 
 export const MAX_UPLOAD = 512 * 1024 * 1024;
@@ -483,6 +582,8 @@ export type Target = {
   // the compose files of a release, from its own folder
   composeFiles: string[];
   preview?: { name: string; port: number; containerPort: number; service: string };
+  // the file compose reads its variables from: <path>/.env unless a preview names another
+  envFile?: string;
 };
 
 const COMPOSE_NAMES = ["docker-compose.yml", "compose.yml", "docker-compose.yaml", "compose.yaml"];
@@ -506,36 +607,11 @@ export function previewOverride(service: string, port: number, containerPort: nu
   ].join("\n");
 }
 
-// the service of the compose file that is the app, and the port it listens
-// on in its container: the one with `build:`, read without a yaml parser
-// from the file `borgo deploy init compose` writes and files shaped like it
-export function composeService(text: string): { service: string; containerPort: number } | null {
-  const lines = text.replace(/\r/g, "").split("\n");
-  const start = lines.findIndex((l) => /^services:\s*$/.test(l));
-  if (start < 0) return null;
-  let service: string | null = null;
-  let found: { service: string; containerPort: number | null } | null = null;
-  for (const line of lines.slice(start + 1)) {
-    if (/^\S/.test(line) && !line.startsWith("#")) break;
-    const head = /^ {2}([A-Za-z0-9][A-Za-z0-9_.-]*):\s*$/.exec(line);
-    if (head) {
-      if (found) break;
-      service = head[1]!;
-      continue;
-    }
-    if (!service) continue;
-    if (/^ {4}build:/.test(line)) found = { service, containerPort: null };
-    const port = /^\s+-\s*["']?(?:[0-9.]+:)?(?:[0-9]+:)?([0-9]{1,5})(?:\/tcp)?["']?\s*$/.exec(line);
-    if (port && found && found.containerPort === null) found.containerPort = Number(port[1]);
-  }
-  return found && found.containerPort ? { service: found.service, containerPort: found.containerPort } : null;
-}
-
 export function resolveTarget(o: PushOptions, dir: string, appName: string): Target {
   checkHost(o.host);
   const base = checkRemotePath(o.path ?? `/srv/${projectOf(appName)}`);
   const project = o.project ?? projectOf(basename(base));
-  if (!PROJECT.test(project)) refuse(`--project "${project.slice(0, 80)}" is not a compose project name: lower-case letters, digits, dashes and underscores, a letter or a digit first`);
+  if (!PROJECT.test(project)) refuse(`--project "${project.slice(0, 80)}" is not a compose project name: lower-case letters, digits, dashes and underscores, a letter or a digit first, 63 at most`);
   const compose = COMPOSE_NAMES.find((name) => existsSync(join(dir, name)));
   if (!compose || !existsSync(join(dir, "Dockerfile"))) {
     throw new PushError(
@@ -544,27 +620,59 @@ export function resolveTarget(o: PushOptions, dir: string, appName: string): Tar
         "bunx borgo deploy init compose writes the compose file; the Dockerfile is the scaffold's - commit both, and push again",
     );
   }
-  if (o.preview === undefined) return { path: base, project, composeFiles: [compose] };
+  const facts = composeFacts(readFileSync(join(dir, compose), "utf8"));
+  // a mount beside the compose file is a folder of one release: what the app
+  // writes there is gone at the next push, and deleted when the release is
+  if (facts.relativeBinds.length > 0 && !o.list && !o.unlock && !o.remove && !o.rollback) {
+    throw new PushError(
+      "BORGO_E8016",
+      `${compose} mounts a folder beside itself for the app to write in, and a push would start every release with that folder empty and delete it with the release:\n` +
+        facts.relativeBinds.map((l) => `    ${l}`).join("\n") +
+        `\n  give the data a named volume (data:/data, and data: under volumes:) or an absolute path of the box (${base}/data:/data) - a deployment made by hand kept ./data in ${base}/data, which is that path. ` +
+        "A mount that is read only (./Caddyfile:/etc/caddy/Caddyfile:ro) is a file of the release and stays as it is",
+    );
+  }
+  if (o.preview === undefined) {
+    if (o.previewEnv !== undefined) refuse("--preview-env is the environment file of a --preview");
+    return { path: base, project, composeFiles: [compose] };
+  }
   if (!PREVIEW.test(o.preview)) refuse(`--preview "${o.preview.slice(0, 80)}" is not a name: lower-case letters, digits and dashes, 31 at most, as pr-42`);
-  const found = composeService(readFileSync(join(dir, compose), "utf8"));
-  if (!found) {
+  // the copy's project is the site's with the name after it, whole: cut to
+  // fit, two previews - or a preview and the site - could be one project
+  const previewProject = `${project}-preview-${o.preview}`;
+  if (previewProject.length > 63) {
+    refuse(`the compose project of this preview, ${previewProject}, is ${previewProject.length} characters and a project name has 63: give the site a shorter --project, or the preview a shorter name`);
+  }
+  const path = `${base}/previews/${o.preview}`;
+  if (o.remove) return { path, project: previewProject, composeFiles: [compose, PREVIEW_OVERRIDE], preview: { name: o.preview, port: 0, containerPort: 0, service: "" } };
+  if (!facts.app) {
     throw new PushError(
       "BORGO_E8004",
       `${compose} has no service with build: and a published port that this command can read, and a preview needs both to give the copy a port of its own: ` +
         "write the service as borgo deploy init compose does, or run the copy by hand as the staging recipe shows",
     );
   }
-  if (o.remove) return { path: `${base}/previews/${o.preview}`, project: `${project}-preview-${o.preview}`.slice(0, 63), composeFiles: [compose, PREVIEW_OVERRIDE], preview: { name: o.preview, port: 0, ...found } };
+  const shared = [...facts.opaque, ...facts.shared];
+  if (shared.length > 0 && !o.list && !o.unlock && !o.rollback) {
+    throw new PushError(
+      "BORGO_E8015",
+      `a preview is a second copy of ${compose} under another project, and this file names things two copies would have in common - the copy would read and write the site's own:\n` +
+        shared.map((l) => `    ${l}`).join("\n") +
+        "\n  a volume without name: or external:, and no folder of the box mounted for writing, belong to the project and so to the copy alone. Until the file says that, run the copy by hand as the staging recipe shows",
+    );
+  }
   if (o.previewPort === undefined) {
     throw new PushError("BORGO_E8003", "a preview listens on a port of its own on the box's loopback, for the proxy in front: name it with --preview-port, as --preview-port 3101");
   }
-  if (o.previewPort === found.containerPort) refuse(`--preview-port ${o.previewPort} is the app's own port: the copy needs another`);
-  return {
-    path: `${base}/previews/${o.preview}`,
-    project: `${project}-preview-${o.preview}`.slice(0, 63),
-    composeFiles: [compose, PREVIEW_OVERRIDE],
-    preview: { name: o.preview, port: o.previewPort, ...found },
-  };
+  if (o.previewPort === facts.app.containerPort) refuse(`--preview-port ${o.previewPort} is the app's own port: the copy needs another`);
+  let envFile: string | undefined;
+  if (o.previewEnv !== undefined) {
+    if (!REMOTE_PATH.test(o.previewEnv) || o.previewEnv.split("/").some((s) => s === "." || s === "..") || o.previewEnv.includes("//") || o.previewEnv.endsWith("/")) {
+      refuse(`--preview-env "${o.previewEnv.slice(0, 120)}" is not a file of the box: an absolute path of letters, digits, dots, dashes and underscores, as /srv/my-app/preview.env`);
+    }
+    envFile = o.previewEnv;
+  }
+  return { path, project: previewProject, composeFiles: [compose, PREVIEW_OVERRIDE], preview: { name: o.preview, port: o.previewPort, ...facts.app }, envFile };
 }
 
 export function releaseId(now: Date, commit: string, dirty: boolean): string {
@@ -574,97 +682,172 @@ export function releaseId(now: Date, commit: string, dirty: boolean): string {
 
 // ---- the scripts the box runs -----------------------------------------------
 // Each is plain sh, with no single quote, and with nothing in it but values
-// the patterns above let through.
+// the patterns above let through. Each says how it ended in a line of its
+// own - borgo:<word> - and the command acts on those lines alone: an answer
+// without one is a connection that ended, and nothing is concluded from it.
+//
+// Three rules hold on the box, whatever the command on the other side asks:
+//   - the lock is a folder with its owner's token in it, and only a script
+//     that carries the token works under it or removes it;
+//   - a release is deleted through drop(), which reads current, previous and
+//     starting at that moment and leaves alone a release any of them names;
+//   - `starting` names a release from before `up` until the pointers are
+//     written, so a switch that was cut short is seen, not guessed.
+
+export const LOCK_TOKEN = /^[0-9a-f]{32}$/;
 
 const compose = (t: Target) => `docker compose $E -p ${t.project} ${t.composeFiles.map((f) => `-f ${f}`).join(" ")}`;
-const head = (t: Target) => [`P=${t.path}`, `R=$P/releases`, `E=""`, `if [ -f "$P/.env" ]; then E="--env-file $P/.env"; fi`].join("\n");
+const head = (t: Target, token = "") =>
+  [
+    `P=${t.path}`,
+    `R=$P/releases`,
+    `L=$P/.deploy-lock`,
+    `T=${token}`,
+    `F=${t.envFile ?? "$P/.env"}`,
+    `E=""`,
+    `if [ -f "$F" ]; then E="--env-file $F"; fi`,
+    `mine() { [ -n "$T" ] && [ "$(cat "$L/owner" 2>/dev/null || true)" = "$T" ]; }`,
+    `unlock() { if mine; then rm -rf "$L"; fi; }`,
+    `named() { cat "$P/$1" 2>/dev/null || true; }`,
+    `drop() { if [ "$1" = "$(named current)" ] || [ "$1" = "$(named previous)" ] || [ "$1" = "$(named starting)" ]; then echo "borgo:kept=$1"; else rm -rf "$R/$1"; fi; }`,
+  ].join("\n");
+// a script that works under the lock stops when the lock is not its own
+const HELD = `if ! mine; then echo "borgo:lock-lost"; exit 49; fi`;
 
-const STATE = [
-  `echo "borgo:current=$(cat "$P/current" 2>/dev/null || true)"`,
-  `echo "borgo:previous=$(cat "$P/previous" 2>/dev/null || true)"`,
-  `if [ -f "$P/.env" ]; then echo "borgo:env=yes"; else echo "borgo:env=no"; fi`,
-  `if [ -f "$P/docker-compose.yml" ] || [ -f "$P/package.json" ]; then echo "borgo:legacy=yes"; fi`,
-  `if [ -d "$P/.deploy-lock" ]; then echo "borgo:lock=yes"; fi`,
-  `for d in "$R"/*/; do if [ -d "$d" ]; then echo "borgo:release=$(basename "$d")"; fi; done`,
-  `C=$(cat "$P/current" 2>/dev/null || true)`,
-  `if [ -n "$C" ] && [ -f "$R/$C/.borgo-release.json" ]; then echo "borgo:manifest-begin"; cat "$R/$C/.borgo-release.json"; echo; echo "borgo:manifest-end"; fi`,
-].join("\n");
+const STATE = (t: Target) =>
+  [
+    `echo "borgo:current=$(named current)"`,
+    `echo "borgo:previous=$(named previous)"`,
+    `echo "borgo:starting=$(named starting)"`,
+    `if [ -f "$F" ]; then echo "borgo:env=yes"; else echo "borgo:env=no"; fi`,
+    `for f in docker-compose.yml compose.yml docker-compose.yaml compose.yaml Dockerfile package.json; do if [ -f "$P/$f" ]; then echo "borgo:legacy=$f"; fi; done`,
+    `if [ -d "$L" ] && ! mine; then echo "borgo:lock=yes"; echo "borgo:lock-since=$(cat "$L/since" 2>/dev/null || true)"; fi`,
+    `for d in "$R"/*/; do if [ -d "$d" ]; then echo "borgo:release=$(basename "$d")"; fi; done`,
+    // containers of this project that no release of this folder started
+    `if [ ! -f "$P/current" ] && command -v docker >/dev/null 2>&1; then echo "borgo:running=$(docker ps -q --filter label=com.docker.compose.project=${t.project} 2>/dev/null | wc -l | tr -d " ")"; fi`,
+    `C=$(named current)`,
+    `if [ -n "$C" ] && [ -f "$R/$C/.borgo-release.json" ]; then echo "borgo:manifest-begin"; cat "$R/$C/.borgo-release.json"; echo; echo "borgo:manifest-end"; fi`,
+    `echo "borgo:state-read"`,
+  ].join("\n");
 
 export const scripts = {
   // reads, and changes nothing: what a dry run and --list ask
-  state: (t: Target) => [`set -u`, head(t), STATE].join("\n"),
+  state: (t: Target) => [`set -u`, head(t), STATE(t)].join("\n"),
   // the same, after checking the box can do the rest and taking the lock
-  prepare: (t: Target) =>
+  prepare: (t: Target, token: string) =>
     [
       `set -u`,
-      head(t),
+      head(t, token),
       `if ! command -v docker >/dev/null 2>&1; then echo "borgo:no-docker"; exit 41; fi`,
       `V=$(docker compose version --short 2>/dev/null || true)`,
       `if [ -z "$V" ]; then echo "borgo:no-compose"; exit 42; fi`,
       `echo "borgo:compose=$V"`,
-      `mkdir -p "$R" || exit 47`,
-      `if ! mkdir "$P/.deploy-lock" 2>/dev/null; then echo "borgo:locked"; exit 43; fi`,
-      STATE,
+      `if ! mkdir -p "$R"; then echo "borgo:no-folder"; exit 47; fi`,
+      `if ! mkdir "$L" 2>/dev/null; then echo "borgo:locked"; echo "borgo:lock-since=$(cat "$L/since" 2>/dev/null || true)"; exit 43; fi`,
+      `printf "%s\\n" "$T" > "$L/owner"`,
+      `date -u +%Y-%m-%dT%H:%M:%SZ > "$L/since"`,
+      // an upload that was cut short left its half here: no other upload runs under the lock
+      `for d in "$R"/*.part; do if [ -d "$d" ]; then rm -rf "$d"; fi; done`,
+      STATE(t),
+      `echo "borgo:prepared"`,
     ].join("\n"),
   // the archive on standard input, unpacked beside the releases and moved
   // among them whole: a release folder is complete or is not there
-  upload: (t: Target, id: string) =>
-    [`set -eu`, head(t), `rm -rf "$R/${id}.part"`, `mkdir -p "$R/${id}.part"`, `tar -xzf - -C "$R/${id}.part"`, `mv "$R/${id}.part" "$R/${id}"`, `echo "borgo:uploaded"`].join("\n"),
-  // a preview's own secret, made on the box the first time and never sent
-  previewEnv: (t: Target) =>
-    [
-      `set -eu`,
-      head(t),
-      `if [ ! -f "$P/.env" ]; then ( umask 077; printf "SESSION_SECRET=%s\\n" "$(head -c 48 /dev/urandom | base64 | tr -d "\\n")" > "$P/.env" ); echo "borgo:env-made"; fi`,
-    ].join("\n"),
-  build: (t: Target, id: string) => [`set -eu`, head(t), `cd "$R/${id}"`, `${compose(t)} build`, `echo "borgo:built"`].join("\n"),
-  // start `id`; name it current once it is up; if it does not come up, stop
-  // it and start the release that was current again
-  switchTo: (t: Target, id: string, wait: number, rebuild: boolean) =>
+  upload: (t: Target, token: string, id: string) =>
     [
       `set -u`,
-      head(t),
-      `OLD=$(cat "$P/current" 2>/dev/null || true)`,
+      head(t, token),
+      HELD,
+      `rm -rf "$R/${id}.part"`,
+      `if ! mkdir -p "$R/${id}.part" || ! tar -xzf - -C "$R/${id}.part"; then rm -rf "$R/${id}.part"; echo "borgo:upload-failed"; exit 51; fi`,
+      `if ! mv "$R/${id}.part" "$R/${id}"; then rm -rf "$R/${id}.part"; echo "borgo:upload-failed"; exit 51; fi`,
+      `echo "borgo:uploaded"`,
+    ].join("\n"),
+  // a preview's environment: the file it was told, which must be there, or a
+  // secret of its own made on the box the first time and never sent
+  previewEnv: (t: Target, token: string) =>
+    [
+      `set -u`,
+      head(t, token),
+      HELD,
+      t.envFile !== undefined
+        ? `if [ ! -f "$F" ]; then echo "borgo:no-preview-env"; exit 52; fi`
+        : `if [ ! -f "$F" ]; then ( umask 077; printf "SESSION_SECRET=%s\\n" "$(head -c 48 /dev/urandom | base64 | tr -d "\\n")" > "$F" ) || { echo "borgo:env-failed"; exit 53; }; echo "borgo:env-made"; fi`,
+      `echo "borgo:env-ready"`,
+    ].join("\n"),
+  build: (t: Target, token: string, id: string) =>
+    [`set -u`, head(t, token), HELD, `if ! cd "$R/${id}" || ! ${compose(t)} build; then echo "borgo:build-failed"; exit 50; fi`, `echo "borgo:built"`].join("\n"),
+  // start `id`; name it current once it is up; if it does not come up, stop
+  // it and start the release that was current again
+  switchTo: (t: Target, token: string, id: string, wait: number, rebuild: boolean) =>
+    [
+      `set -u`,
+      head(t, token),
+      HELD,
+      `OLD=$(named current)`,
       `up() { cd "$R/$1" && ${compose(t)} up -d --remove-orphans --wait --wait-timeout ${wait} $2; }`,
       `point() { printf "%s\\n" "$2" > "$P/$1.tmp" && mv -f "$P/$1.tmp" "$P/$1"; }`,
+      `point starting ${id}`,
       `if up ${id} "${rebuild ? "--build" : ""}"; then`,
       `  if [ -n "$OLD" ] && [ "$OLD" != "${id}" ]; then point previous "$OLD"; fi`,
       `  point current ${id}`,
+      `  rm -f "$P/starting"`,
       `  echo "borgo:switched"`,
       `  exit 0`,
       `fi`,
       `echo "borgo:not-up"`,
       `if [ -n "$OLD" ] && [ "$OLD" != "${id}" ] && [ -d "$R/$OLD" ]; then`,
-      `  if up "$OLD" "--build"; then echo "borgo:rolled-back=$OLD"; exit 44; fi`,
+      `  if up "$OLD" "--build"; then rm -f "$P/starting"; echo "borgo:rolled-back=$OLD"; exit 44; fi`,
       `  echo "borgo:rollback-failed=$OLD"`,
       `  exit 45`,
       `fi`,
+      `if [ -n "$OLD" ]; then echo "borgo:left-as-it-is"; exit 45; fi`,
       `cd "$R/${id}" && ${compose(t)} down --remove-orphans || true`,
+      `rm -f "$P/starting"`,
       `echo "borgo:nothing-before"`,
       `exit 46`,
     ].join("\n"),
-  // what is no longer kept, and the lock
-  finish: (t: Target, remove: readonly string[]) =>
-    [`set -u`, head(t), ...remove.map((id) => `rm -rf "$R/${id}"`), `rmdir "$P/.deploy-lock" 2>/dev/null || true`, `echo "borgo:done"`].join("\n"),
-  unlock: (t: Target) => [`set -u`, head(t), `rmdir "$P/.deploy-lock" 2>/dev/null || true`, `echo "borgo:done"`].join("\n"),
-  // a preview taken away: its containers, its volumes, its folder
+  // what is no longer kept - each only if nothing names it - and the lock
+  finish: (t: Target, token: string, remove: readonly string[]) => [`set -u`, head(t, token), HELD, ...remove.map((id) => `drop ${id}`), `unlock`, `echo "borgo:done"`].join("\n"),
+  // the lock given back by the push that holds it, and by no other
+  release: (t: Target, token: string) => [`set -u`, head(t, token), `unlock`, `echo "borgo:done"`].join("\n"),
+  // --unlock: a person takes away a lock whoever left it
+  unlock: (t: Target) => [`set -u`, head(t), `if [ -d "$L" ]; then echo "borgo:lock-since=$(cat "$L/since" 2>/dev/null || true)"; rm -rf "$L"; echo "borgo:unlocked"; else echo "borgo:no-lock"; fi`].join("\n"),
+  // a preview taken away: its containers, the volumes its project made, its
+  // folder. Never `down -v`, which removes what the compose file names
+  // whoever made it: only the volumes that carry this project's label
   removePreview: (t: Target) =>
     [
       `set -u`,
       head(t),
-      `C=$(cat "$P/current" 2>/dev/null || true)`,
-      `if [ -n "$C" ] && [ -d "$R/$C" ]; then cd "$R/$C" && ${compose(t)} down -v --remove-orphans || exit 48; fi`,
+      `if ! docker compose -p ${t.project} down --remove-orphans; then echo "borgo:down-failed"; exit 48; fi`,
+      `for v in $(docker volume ls -q --filter label=com.docker.compose.project=${t.project}); do docker volume rm "$v" || echo "borgo:volume-kept=$v"; done`,
       `cd / && rm -rf "$P"`,
       `echo "borgo:removed"`,
     ].join("\n"),
 };
 
-export type RemoteState = { current: string; previous: string; env: boolean; legacy: boolean; locked: boolean; releases: string[]; manifest: Manifest | null; composeVersion: string };
+export type RemoteState = {
+  current: string;
+  previous: string;
+  // a switch to this release began and its end was never written
+  starting: string;
+  env: boolean;
+  // files of a tree copied by hand, in the folder itself
+  legacy: string[];
+  // containers of the project, counted only where no release is current
+  running: number;
+  locked: boolean;
+  lockSince: string;
+  releases: string[];
+  manifest: Manifest | null;
+  composeVersion: string;
+};
 
 // what the box said of itself: every value is text from another machine,
 // and is taken only if it has the shape this command writes
 export function readState(stdout: string): RemoteState {
-  const s: RemoteState = { current: "", previous: "", env: false, legacy: false, locked: false, releases: [], manifest: null, composeVersion: "" };
+  const s: RemoteState = { current: "", previous: "", starting: "", env: false, legacy: [], running: 0, locked: false, lockSince: "", releases: [], manifest: null, composeVersion: "" };
   const lines = stdout.replace(/\r/g, "").split("\n");
   const begin = lines.indexOf("borgo:manifest-begin");
   const end = lines.indexOf("borgo:manifest-end");
@@ -676,9 +859,12 @@ export function readState(stdout: string): RemoteState {
     const [, key, value] = m as unknown as [string, string, string];
     if (key === "current" && RELEASE_ID.test(value)) s.current = value;
     if (key === "previous" && RELEASE_ID.test(value)) s.previous = value;
+    if (key === "starting" && RELEASE_ID.test(value)) s.starting = value;
     if (key === "env") s.env = value === "yes";
-    if (key === "legacy") s.legacy = value === "yes";
+    if (key === "legacy" && /^[A-Za-z.-]{1,30}$/.test(value)) s.legacy.push(value);
+    if (key === "running" && /^[0-9]{1,6}$/.test(value)) s.running = Number(value);
     if (key === "lock") s.locked = value === "yes";
+    if (key === "lock-since" && /^[0-9TZ:-]{1,24}$/.test(value)) s.lockSince = value;
     if (key === "release" && RELEASE_ID.test(value)) s.releases.push(value);
     if (key === "compose") s.composeVersion = /^v?([0-9]{1,4}\.[0-9]{1,4}(?:\.[0-9]{1,4})?)/.exec(value)?.[1] ?? "";
   }
@@ -687,7 +873,8 @@ export function readState(stdout: string): RemoteState {
 }
 
 // the releases a push takes away after it: the oldest past keep, and never
-// the one that runs or the one it would go back to
+// the one that runs or the one it would go back to. The box checks each
+// again when it deletes
 export function prunable(state: Pick<RemoteState, "releases">, keepIds: readonly string[], keep: number): string[] {
   const kept = new Set(keepIds.filter(Boolean));
   const others = state.releases.filter((id) => !kept.has(id));
@@ -708,31 +895,61 @@ export type PushDeps = {
   log?: (line: string) => void;
   now?: () => Date;
   appName?: string;
+  // the lock's owner: 32 hex digits, made here for each run
+  token?: string;
 };
 
-function remoteFailed(step: string, host: string, r: RemoteResult): never {
-  const ssh = sshFailure(host, r);
-  if (ssh) throw ssh;
-  const out = r.stdout + r.stderr;
-  if (out.includes("borgo:no-docker") || out.includes("borgo:no-compose")) {
-    throw new PushError("BORGO_E8007", `${host} has no ${out.includes("borgo:no-docker") ? "docker" : "docker compose"}: a push builds and starts the app with it. Install Docker Engine with the compose plugin on the box, and push again`);
+const tailOf = (r: RemoteResult): string =>
+  (r.stderr.trim() || r.stdout.trim())
+    .split("\n")
+    .filter((l) => !l.startsWith("borgo:"))
+    .slice(-6)
+    .join("\n")
+    .slice(0, 1200) || "it said nothing";
+
+const said = (r: RemoteResult, word: string): boolean => r.stdout.replace(/\r/g, "").split("\n").some((l) => l === `borgo:${word}` || l.startsWith(`borgo:${word}=`));
+
+// The answer of a script that ended without saying how: the connection
+// dropped, ssh was killed, or the box cut the session. What the step left is
+// not known, so nothing is concluded and nothing is undone: no release is
+// deleted, and the lock stays for a person to take away.
+function cutShort(step: string, host: string, r: RemoteResult): PushError {
+  return new PushError(
+    "BORGO_E8013",
+    `the connection to ${host} ended during ${step} (${r.killed ? "the step was stopped here after its time limit" : `ssh exit ${r.code}`}), and what the step left on the box is not known. ` +
+      `Nothing was deleted or undone for it, and the lock is left in place so no other push builds on a state nobody has looked at. ` +
+      `borgo deploy push ${host} --list shows the releases, which is current and whether a switch was cut short; when no push is running, --unlock removes the lock, ` +
+      `and a new push or --rollback then puts the box in a state that is known.\n${tailOf(r)}`,
+  );
+}
+
+function refusedByBox(step: string, host: string, r: RemoteResult): PushError {
+  if (said(r, "no-docker") || said(r, "no-compose")) {
+    return new PushError("BORGO_E8007", `${host} has no ${said(r, "no-docker") ? "docker" : "docker compose"}: a push builds and starts the app with it. Install Docker Engine with the compose plugin on the box, and push again`);
   }
-  if (out.includes("borgo:locked")) {
-    throw new PushError(
+  if (said(r, "locked")) {
+    const since = readState(r.stdout).lockSince;
+    return new PushError(
       "BORGO_E8008",
-      `another push to ${host} is running, or one ended without finishing: its lock is still there and nothing was changed. If nobody else is pushing, borgo deploy push ${host} --unlock removes it`,
+      `another push to ${host} is running, or one ended without finishing: its lock${since ? `, taken ${since},` : ""} is still there and nothing was changed. ` +
+        `A lock is never taken over by itself. If nobody else is pushing, borgo deploy push ${host} --list shows what the box holds and --unlock removes the lock`,
     );
   }
-  throw new PushError(
-    "BORGO_E8012",
-    `${step} failed on ${host} (exit ${r.code}), and nothing that runs there was changed: ${(r.stderr.trim() || r.stdout.trim()).split("\n").filter((l) => !l.startsWith("borgo:")).slice(-6).join("\n").slice(0, 1200) || "it said nothing"}`,
-  );
+  if (said(r, "lock-lost")) {
+    return new PushError(
+      "BORGO_E8018",
+      `the lock of this push on ${host} was removed while it ran - an --unlock from elsewhere - and it stopped at ${step} without touching anything more. Nothing was deleted. borgo deploy push ${host} --list shows what the box holds`,
+    );
+  }
+  return new PushError("BORGO_E8012", `${step} failed on ${host} (exit ${r.code}), and nothing that runs there was changed: ${tailOf(r)}`);
 }
 
 export async function deployPush(o: PushOptions, deps: PushDeps = {}): Promise<number> {
   const dir = deps.dir ?? ".";
   const log = deps.log ?? ((line: string) => console.log(line));
   const now = (deps.now ?? (() => new Date()))();
+  const token = deps.token ?? randomBytes(16).toString("hex");
+  if (!LOCK_TOKEN.test(token)) throw new Error("a lock token is 32 hex digits");
   let appName = deps.appName ?? "borgo-app";
   if (deps.appName === undefined) {
     try {
@@ -742,67 +959,101 @@ export async function deployPush(o: PushOptions, deps: PushDeps = {}): Promise<n
   const target = resolveTarget(o, dir, appName);
   const run = deps.transport ?? sshTransport(o);
   const where = `${o.host}:${target.path}`;
+  const relay = (line: string) => !line.startsWith("borgo:") && log(`    ${line}`);
   if (o.acceptNewHostKey) log(`  ! --accept-new-host-key: a key ${o.host} presents for the first time is taken on trust, and kept`);
 
-  const state = async (script: string): Promise<RemoteState> => {
-    const r = await run(script);
-    if (r.code !== 0) remoteFailed("reading the box", o.host, r);
-    return readState(r.stdout);
+  // a script that only reads, or that is the first to speak to the box: ssh
+  // that never got there is a refusal of its own, and nothing was touched
+  const first = async (step: string, script: string, done: string, onLine?: (line: string) => void): Promise<RemoteResult> => {
+    const r = await run(script, undefined, onLine);
+    if (r.code === 0 && said(r, done)) return r;
+    if (!r.stdout.includes("borgo:")) {
+      const ssh = sshFailure(o.host, r);
+      if (ssh) throw ssh;
+    }
+    if (said(r, "no-docker") || said(r, "no-compose") || said(r, "locked") || said(r, "no-folder") || said(r, "down-failed")) throw refusedByBox(step, o.host, r);
+    if (r.code === 255 || r.killed) throw cutShort(step, o.host, r);
+    throw refusedByBox(step, o.host, r);
+  };
+  // the lock given back: by its owner's token, so never another push's
+  const release = async (): Promise<void> => {
+    await run(scripts.release(target, token)).catch(() => {});
+  };
+  const noteState = (s: RemoteState) => {
+    if (s.starting && s.starting !== s.current) {
+      log(`  ! a switch to ${s.starting} was cut short: the containers may be that release's, while current says ${s.current || "nothing"}. A push or --rollback starts one release and writes the pointers again`);
+    }
+    if (s.locked) log(`  ! a push holds the lock${s.lockSince ? `, since ${s.lockSince}` : ""}: if none is running, --unlock removes it`);
   };
 
   if (o.unlock) {
-    const r = await run(scripts.unlock(target));
-    if (r.code !== 0) remoteFailed("removing the lock", o.host, r);
-    log(`  the lock of ${where} is removed`);
+    const r = await first("removing the lock", scripts.unlock(target), "unlocked").catch((error) => {
+      if (error instanceof PushError && error.code === "BORGO_E8012") return null;
+      throw error;
+    });
+    log(r ? `  the lock of ${where}${readState(r.stdout).lockSince ? `, taken ${readState(r.stdout).lockSince},` : ""} is removed` : `  ${where} has no lock`);
     return 0;
   }
 
   if (o.list) {
-    const s = await state(scripts.state(target));
+    const s = readState((await first("reading the box", scripts.state(target), "state-read")).stdout);
     log(`  ${where}${target.preview ? `  (preview ${target.preview.name})` : ""}`);
     if (s.releases.length === 0) log("  no release yet");
-    for (const id of s.releases) log(`  ${id === s.current ? "*" : " "} ${id}${id === s.current ? "  current" : id === s.previous ? "  previous" : ""}`);
-    if (s.locked) log("  a push holds the lock");
+    for (const id of s.releases) {
+      const notes = [id === s.current ? "current" : "", id === s.previous ? "previous" : "", id === s.starting && id !== s.current ? "a switch to it was cut short" : ""].filter(Boolean);
+      log(`  ${id === s.current ? "*" : " "} ${id}${notes.length ? `  ${notes.join(", ")}` : ""}`);
+    }
+    noteState(s);
     return 0;
   }
 
   if (o.remove) {
     if (o.dryRun) {
-      log(`  would stop preview ${target.preview!.name} on ${o.host}, delete its volumes and remove ${target.path}`);
+      log(`  would stop preview ${target.preview!.name} on ${o.host}, remove the volumes its project ${target.project} made, and remove ${target.path}`);
       return 0;
     }
-    const r = await run(scripts.removePreview(target), undefined, (line) => !line.startsWith("borgo:") && log(`    ${line}`));
-    if (r.code !== 0) remoteFailed("removing the preview", o.host, r);
-    log(`  preview ${target.preview!.name} is gone from ${o.host}: its containers, its volumes and ${target.path}`);
+    const r = await first("removing the preview", scripts.removePreview(target), "removed", relay);
+    for (const line of r.stdout.split("\n")) {
+      const kept = /^borgo:volume-kept=([A-Za-z0-9_.-]{1,200})$/.exec(line.trim());
+      if (kept) log(`  ! volume ${kept[1]} could not be removed`);
+    }
+    log(`  preview ${target.preview!.name} is gone from ${o.host}: its containers, the volumes of project ${target.project} and ${target.path}`);
     return 0;
   }
 
   if (o.rollback) {
-    const s = await state(scripts.state(target));
-    const to = o.to ?? s.previous;
+    const s = readState((await first("reading the box", scripts.state(target), "state-read")).stdout);
     if (o.to !== undefined && !RELEASE_ID.test(o.to)) refuse(`--to "${o.to.slice(0, 80)}" is not a release: --list shows them`);
-    if (!to || !s.releases.includes(to) || to === s.current) {
+    // after a switch that was cut short, going back is starting again the
+    // release the pointer still names
+    const interrupted = s.starting !== "" && s.starting !== s.current && s.current !== "";
+    const to = o.to ?? (interrupted ? s.current : s.previous);
+    if (!to || !s.releases.includes(to) || (to === s.current && !interrupted)) {
       throw new PushError("BORGO_E8011", `${where} has no ${o.to ? `release ${o.to} other than the one that runs` : "release before the one that runs"} to go back to: borgo deploy push ${o.host} --list shows what is kept`);
     }
+    noteState(s);
     if (o.dryRun) {
-      log(`  would go back on ${where}: ${s.current || "nothing"} -> ${to}`);
+      log(`  would go back on ${where}: ${interrupted ? s.starting : s.current || "nothing"} -> ${to}`);
       log(`  would run, in ${target.path}/releases/${to}: docker compose -p ${target.project} up -d --build --remove-orphans --wait`);
       return 0;
     }
-    const lock = await run(scripts.prepare(target));
-    if (lock.code !== 0) remoteFailed("preparing the box", o.host, lock);
-    try {
-      const r = await run(scripts.switchTo(target, to, o.wait, true), undefined, (line) => !line.startsWith("borgo:") && log(`    ${line}`));
-      if (r.code !== 0) throw startFailure(o.host, to, r);
-    } finally {
-      await run(scripts.unlock(target));
+    await first("preparing the box", scripts.prepare(target, token), "prepared");
+    const r = await run(scripts.switchTo(target, token, to, o.wait, true), undefined, relay);
+    if (r.code === 0 && said(r, "switched")) {
+      await release();
+      log(`  ${where} runs ${to} again${s.current && s.current !== to ? `; ${s.current} is kept, and is what --rollback goes to next` : ""}`);
+      return 0;
     }
-    log(`  ${where} runs ${to} again; ${s.current} is kept, and is what --rollback goes to next`);
-    return 0;
+    if (said(r, "lock-lost")) throw refusedByBox("the switch", o.host, r);
+    if (r.code !== 255 && !r.killed && (said(r, "rolled-back") || said(r, "rollback-failed") || said(r, "left-as-it-is") || said(r, "nothing-before"))) {
+      await release();
+      throw startFailure(o.host, to, r);
+    }
+    throw cutShort(`the switch to ${to}`, o.host, r);
   }
 
   // a push
-  const tree = readTree(dir);
+  const tree = readTree(dir, { includeUntracked: o.includeUntracked });
   if (tree.dirty && !o.allowDirty) {
     throw new PushError(
       "BORGO_E8002",
@@ -810,6 +1061,13 @@ export async function deployPush(o: PushOptions, deps: PushDeps = {}): Promise<n
         "  commit or stash them, so that what runs on the box is a commit - or pass --allow-dirty to push the files as they are now, marked -dirty",
     );
   }
+  const secretsFound = () =>
+    new PushError(
+      "BORGO_E8014",
+      `files of the tree hold what reads as a secret, and nothing was pushed:\n${tree.secrets.slice(0, 12).map((h) => `    ${h.path}:${h.line}  ${h.kind}`).join("\n")}${tree.secrets.length > 12 ? `\n    and ${tree.secrets.length - 12} more` : ""}\n` +
+        "  a secret in the tree would be in every release folder and in the image's build context. Take it out of the file and into the box's .env; a file that only looks like one (a test fixture, a page of docs) is named in .borgodeployignore to stay here, or the whole check is passed over with --allow-secrets-in-tree",
+    );
+  if (tree.secrets.length > 0 && !o.allowSecretsInTree && !o.dryRun) throw secretsFound();
   const id = releaseId(now, tree.commit, tree.dirty);
   const files: PackedFile[] = [...tree.files];
   if (target.preview) {
@@ -827,89 +1085,148 @@ export async function deployPush(o: PushOptions, deps: PushDeps = {}): Promise<n
     log(`  ${files.length} files, ${(bytes / 1024).toFixed(0)} KiB: ${d.added.length} new, ${d.changed.length} changed, ${d.removed.length} gone, ${d.same} as they were`);
     return d;
   };
+  // what does not travel, and what travels that git does not know, by name
+  const describeTree = () => {
+    for (const { path, why } of tree.skipped) log(`  never uploaded: ${path}  (${why})`);
+    for (const path of tree.shippedUntracked) log(`  ! uploaded though git does not track it (--include-untracked): ${path}`);
+    if (tree.untracked.length > 0 && !o.includeUntracked) {
+      for (const path of tree.untracked.slice(0, 20)) log(`  not uploaded, git does not track it: ${path}`);
+      if (tree.untracked.length > 20) log(`  and ${tree.untracked.length - 20} more that git does not track`);
+      log(`  a push uploads tracked files: git add what the app needs, or pass --include-untracked`);
+    }
+    if (tree.dirty) log(`  ! pushed with uncommitted changes: ${tree.changed.length} path${tree.changed.length === 1 ? "" : "s"}`);
+  };
+  // a folder that already holds a deployment nobody pushed: taken over only when told
+  const adoption = (s: RemoteState): string | null => {
+    if (s.current || s.releases.length > 0 || (s.legacy.length === 0 && s.running === 0)) return null;
+    return (
+      `${where} already holds a deployment this command did not make: ` +
+      [s.legacy.length > 0 ? `${s.legacy.join(", ")} in the folder itself` : "", s.running > 0 ? `${s.running} running container${s.running === 1 ? "" : "s"} of compose project ${target.project}` : ""].filter(Boolean).join(", and ") +
+      `. A push under this project replaces those containers with its own and keeps the project's named volumes; what the old tree kept in folders beside its compose file stays in ${target.path}, where an absolute path in the compose file reaches it`
+    );
+  };
+  const describeEnv = (s: RemoteState) => {
+    if (target.preview) {
+      if (target.envFile) {
+        log(`  the copy's environment is ${target.envFile} on the box, as --preview-env says${target.envFile === `${target.path.replace(/\/previews\/[^/]+$/, "")}/.env` ? " - ! that is the site's own file: the copy has the site's secrets, and its database if the file names one" : ""}`);
+      } else {
+        log(`  the copy's environment is ${target.path}/.env alone - a SESSION_SECRET of its own, made on the box - and nothing of the site's .env: what else it needs is written there, or given with --preview-env <file on the box>`);
+      }
+    } else if (!s.env) {
+      log(`  ! ${target.path}/.env is not on the box: a compose file that requires a secret from it stops at the build. Copy it once: scp .env ${o.host}:${target.path}/.env`);
+    }
+  };
 
   if (o.dryRun) {
-    const s = await state(scripts.state(target));
+    const s = readState((await first("reading the box", scripts.state(target), "state-read")).stdout);
     const d = describe(s);
     for (const path of d.added) log(`    + ${path}`);
     for (const path of d.changed) log(`    ~ ${path}`);
     for (const path of d.removed) log(`    - ${path}`);
-    for (const path of tree.skipped) log(`    never uploaded: ${path}`);
+    describeTree();
+    for (const hit of tree.secrets) log(`  ! reads as a secret: ${hit.path}:${hit.line}  ${hit.kind}`);
+    if (tree.secrets.length > 0 && !o.allowSecretsInTree) log(`  ! a push would be refused for ${tree.secrets.length === 1 ? "it" : "them"} [BORGO_E8014]`);
     log(`  on the box, in order:`);
     log(`    unpack into ${target.path}/releases/${id}`);
-    if (target.preview && !s.env) log(`    make ${target.path}/.env with a SESSION_SECRET of the copy's own`);
-    log(`    docker compose -p ${target.project} ${target.composeFiles.map((f) => `-f ${f}`).join(" ")}${s.env || target.preview ? ` --env-file ${target.path}/.env` : ""} build`);
-    log(`    docker compose -p ${target.project} up -d --remove-orphans --wait --wait-timeout ${o.wait}`);
+    const env = target.envFile ?? `${target.path}/.env`;
+    if (target.preview && !target.envFile && !s.env) log(`    make ${env} with a SESSION_SECRET of the copy's own`);
+    const withEnv = s.env || target.preview ? ` --env-file ${env}` : "";
+    log(`    docker compose${withEnv} -p ${target.project} ${target.composeFiles.map((f) => `-f ${f}`).join(" ")} build`);
+    log(`    docker compose${withEnv} -p ${target.project} ${target.composeFiles.map((f) => `-f ${f}`).join(" ")} up -d --remove-orphans --wait --wait-timeout ${o.wait}`);
     log(`    ${target.path}/current: ${s.current || "(none)"} -> ${id}${s.current ? `; previous: ${s.current}` : ""}`);
     const gone = prunable(s, [id, s.current], o.keep);
     for (const old of gone) log(`    remove release ${old}`);
-    if (!s.env && !target.preview) log(`  ! ${target.path}/.env is not on the box: a compose file that requires a secret from it stops at the build. Copy it once: scp .env ${o.host}:${target.path}/.env`);
-    if (s.legacy && s.releases.length === 0) log(`  ! ${target.path} holds a tree copied by hand: its containers are replaced by this project's, its volumes kept; the old files can be deleted after`);
-    if (s.locked) log(`  ! a push holds the lock: this one would be refused until it ends`);
+    describeEnv(s);
+    const adopt = adoption(s);
+    if (adopt) log(`  ! ${adopt}. ${o.adopt ? "--adopt: this push would take it over" : "A push would be refused without --adopt [BORGO_E8017]"}`);
+    noteState(s);
+    if (s.locked) log(`  ! this push would be refused until the lock is gone [BORGO_E8008]`);
     log(`  nothing was changed: this was a dry run`);
     return 0;
   }
 
-  const prepared = await run(scripts.prepare(target));
-  if (prepared.code !== 0) remoteFailed("preparing the box", o.host, prepared);
-  const s = readState(prepared.stdout);
-  let uploaded = false;
+  const s = readState((await first("preparing the box", scripts.prepare(target, token), "prepared")).stdout);
+  // from here the lock is this push's. A step that ends by its own word is
+  // acted on; one that ends without a word (cutShort) leaves everything
   try {
     if (target.preview && olderThan(s.composeVersion || "0.0", 2, 24)) {
       throw new PushError("BORGO_E8007", `docker compose on ${o.host} is ${s.composeVersion || "of a version it does not say"}, and a preview needs 2.24 or later to give the copy its own port: update the compose plugin`);
     }
+    const adopt = adoption(s);
+    if (adopt && !o.adopt) {
+      throw new PushError("BORGO_E8017", `${adopt}. Nothing was pushed. Look at it - docker compose -p ${target.project} ps on the box, and --dry-run here - and push again with --adopt to take it over`);
+    }
+    if (adopt) log(`  ! --adopt: ${adopt}`);
     describe(s);
-    for (const path of tree.skipped) log(`  never uploaded: ${path}`);
-    if (tree.dirty) log(`  ! pushed with uncommitted changes: ${tree.changed.length} path${tree.changed.length === 1 ? "" : "s"}`);
-    const up = await run(scripts.upload(target, id), packRelease(files, now));
-    if (up.code !== 0) remoteFailed("the upload", o.host, up);
-    uploaded = true;
-    if (target.preview) {
-      const env = await run(scripts.previewEnv(target));
-      if (env.code !== 0) remoteFailed("making the preview's .env", o.host, env);
-      if (env.stdout.includes("borgo:env-made")) log(`  the copy has a SESSION_SECRET of its own, made on the box in ${target.path}/.env`);
-    } else if (!s.env) {
-      log(`  ! ${target.path}/.env is not on the box: copy it once with scp .env ${o.host}:${target.path}/.env if the app needs one`);
-    }
-    log(`  building on ${o.host}`);
-    const built = await run(scripts.build(target, id), undefined, (line) => !line.startsWith("borgo:") && log(`    ${line}`));
-    if (built.code !== 0) {
-      // nothing that runs was touched: the release is taken away again
-      await run(scripts.finish(target, [id]));
-      uploaded = false;
-      remoteFailed("the build", o.host, built);
-    }
-    log(`  starting ${id}`);
-    const started = await run(scripts.switchTo(target, id, o.wait, false), undefined, (line) => !line.startsWith("borgo:") && log(`    ${line}`));
-    if (started.code !== 0) {
-      await run(scripts.finish(target, [id]));
-      uploaded = false;
-      throw startFailure(o.host, id, started);
-    }
-    const gone = prunable({ releases: [...s.releases, id].sort() }, [id, s.current], o.keep);
-    const done = await run(scripts.finish(target, gone));
-    uploaded = false;
-    if (done.code !== 0) log(`  ! the old releases could not be removed: ${done.stderr.trim().slice(0, 200)}`);
-    log(`  ${where} runs ${id}${s.current ? `; ${s.current} is kept for --rollback` : ""}`);
-    return 0;
+    describeTree();
+    noteState(s);
   } catch (error) {
-    await run(uploaded ? scripts.finish(target, [id]) : scripts.unlock(target)).catch(() => {});
+    await release();
     throw error;
   }
+  const step = async (name: string, script: string, done: string, failed: string[], stdin?: Uint8Array, onLine?: (line: string) => void): Promise<RemoteResult | { failure: RemoteResult }> => {
+    const r = await run(script, stdin, onLine);
+    if (r.code === 0 && said(r, done)) return r;
+    if (said(r, "lock-lost")) throw refusedByBox(name, o.host, r);
+    if (r.code !== 255 && !r.killed && failed.some((word) => said(r, word))) return { failure: r };
+    throw cutShort(name, o.host, r);
+  };
+  // the new release taken away again after a step said it failed - the box
+  // keeps it all the same if a pointer names it - and the lock given back
+  const undo = async (): Promise<void> => {
+    await run(scripts.finish(target, token, [id])).catch(() => {});
+  };
+
+  const up = await step("the upload", scripts.upload(target, token, id), "uploaded", ["upload-failed"], packRelease(files, now));
+  if ("failure" in up) {
+    await release();
+    throw refusedByBox("the upload", o.host, up.failure);
+  }
+  if (target.preview) {
+    const env = await step("the preview's environment", scripts.previewEnv(target, token), "env-ready", ["no-preview-env", "env-failed"]);
+    if ("failure" in env) {
+      await undo();
+      if (said(env.failure, "no-preview-env")) {
+        throw new PushError("BORGO_E8015", `--preview-env ${target.envFile} is not a file on ${o.host}, and nothing was started: write the copy's environment there first - its own database, its own keys`);
+      }
+      throw refusedByBox("making the preview's .env", o.host, env.failure);
+    }
+    if (said(env, "env-made")) log(`  the copy has a SESSION_SECRET of its own, made on the box in ${target.path}/.env`);
+  }
+  describeEnv(s);
+  log(`  building on ${o.host}`);
+  const built = await step("the build", scripts.build(target, token, id), "built", ["build-failed"], undefined, relay);
+  if ("failure" in built) {
+    // nothing that runs was touched: the release is taken away again
+    await undo();
+    throw refusedByBox("the build", o.host, built.failure);
+  }
+  log(`  starting ${id}`);
+  const started = await step(`the start of ${id}`, scripts.switchTo(target, token, id, o.wait, false), "switched", ["rolled-back", "rollback-failed", "left-as-it-is", "nothing-before"], undefined, relay);
+  if ("failure" in started) {
+    await undo();
+    throw startFailure(o.host, id, started.failure);
+  }
+  const gone = prunable({ releases: [...s.releases, id].sort() }, [id, s.current], o.keep);
+  const done = await run(scripts.finish(target, token, gone));
+  if (done.code !== 0 || !said(done, "done")) {
+    log(`  ! ${id} runs, but the tidying after it did not finish (${tailOf(done).split("\n").pop()}): old releases or the lock may be left - --list shows, --unlock removes the lock`);
+  }
+  log(`  ${where} runs ${id}${s.current ? `; ${s.current} is kept for --rollback` : ""}`);
+  return 0;
 }
 
 function startFailure(host: string, id: string, r: RemoteResult): PushError {
-  const ssh = sshFailure(host, r);
-  if (ssh) return ssh;
-  const tail = (r.stderr.trim() || r.stdout.trim()).split("\n").filter((l) => !l.startsWith("borgo:")).slice(-6).join("\n").slice(0, 1200);
-  const back = /^borgo:rolled-back=(.+)$/m.exec(r.stdout)?.[1];
+  const tail = tailOf(r);
+  const back = /^borgo:rolled-back=(.+)$/m.exec(r.stdout.replace(/\r/g, ""))?.[1];
   if (back && RELEASE_ID.test(back)) {
     return new PushError("BORGO_E8009", `${id} did not come up healthy on ${host}, so it was stopped and ${back} started again: the site runs what it ran before.\n${tail}`);
   }
-  if (r.stdout.includes("borgo:rollback-failed")) {
+  if (said(r, "rollback-failed") || said(r, "left-as-it-is")) {
     return new PushError(
       "BORGO_E8009",
-      `${id} did not come up healthy on ${host}, and the release before it did not start again either: the site may be down. On the box: docker compose ps and docker compose logs in the release folder say why.\n${tail}`,
+      `${id} did not come up healthy on ${host}, and the release before it did not start again either: the site may be down. On the box: docker compose ps and docker compose logs in the release folder say why; ` +
+        `borgo deploy push ${host} --rollback tries the release current names once more.\n${tail}`,
     );
   }
   return new PushError("BORGO_E8009", `${id} did not come up healthy on ${host}, and there was no release before it to start again: it was stopped.\n${tail}`);

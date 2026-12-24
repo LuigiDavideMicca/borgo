@@ -308,11 +308,11 @@ A `cross-site` route is guarded by a session, and a route open to other sites is
 
 ## BORGO_E8001
 
-`borgo deploy push` was run in a folder that is not in a git repository, or in one with no commit. A push uploads the files git lists, so that what runs on the box is a commit and what git ignores stays on this machine: `git init`, commit, and push again. [Deploy](deploy.md#borgo-deploy-push).
+`borgo deploy push` was run in a folder that is not in a git repository, or in one with no commit. A push uploads the files git tracks, so that what runs on the box is a commit and what git ignores stays on this machine: `git init`, commit, and push again. [Deploy](deploy.md#borgo-deploy-push).
 
 ## BORGO_E8002
 
-`borgo deploy push` was run on a tree with changes that are not committed; the message lists them, and no connection was made. Commit or stash them, or pass `--allow-dirty` to push the files as they are, in a release marked `-dirty`. [Deploy](deploy.md#borgo-deploy-push).
+`borgo deploy push` was run on a tree with changes that are not committed; the message lists them, and no connection was made. Commit or stash them, or pass `--allow-dirty` to push the files as they are, in a release marked `-dirty`. Files git does not track are not changes and do not travel; with `--include-untracked` they do, and count as changes. [Deploy](deploy.md#borgo-deploy-push).
 
 ## BORGO_E8003
 
@@ -336,7 +336,7 @@ The host has no `docker`, no `docker compose`, or - for a preview - a compose pl
 
 ## BORGO_E8008
 
-Another push to the same folder of the host is running, or one ended without finishing: its lock is still there, and this push changed nothing. If nobody else is pushing, `borgo deploy push <host> --unlock` removes it. [Deploy](deploy.md#a-push-step-by-step).
+Another push to the same folder of the host is running, or one ended without finishing: its lock is still there, and this push changed nothing. The message says since when. A lock is never taken over by itself: if nobody else is pushing, `--list` shows what the box holds and `borgo deploy push <host> --unlock` removes the lock. [Deploy](deploy.md#a-push-step-by-step).
 
 ## BORGO_E8009
 
@@ -344,7 +344,7 @@ The release was built and started, and did not come up healthy within `--wait` s
 
 ## BORGO_E8010
 
-A file of the app cannot be put into the archive a push sends: a path longer than the archive takes, one with a backslash or a control character, a link that leads out of the app, or more than 512 MiB in all - which is something large missing from `.gitignore`. [Deploy](deploy.md#what-is-uploaded).
+A file of the app cannot be put into the archive a push sends: a path longer than the archive takes, one with a backslash or a control character, a link that leads out of the app, a link whose way to its file passes through another link, or more than 512 MiB in all - something large that is tracked and the box does not need, to name in `.borgodeployignore`. [Deploy](deploy.md#what-is-uploaded).
 
 ## BORGO_E8011
 
@@ -353,3 +353,27 @@ A file of the app cannot be put into the archive a push sends: a path longer tha
 ## BORGO_E8012
 
 A step of a push - preparing the folder, the upload, the build - failed on the host before anything running was changed; the release it was making is removed and the message carries the last lines of what the box said. Fix what it names and push again. [Deploy](deploy.md#a-push-step-by-step).
+
+## BORGO_E8013
+
+The connection to the host ended in the middle of a step of a push - ssh exit 255, or the step stopped at its time limit - and the box never said how the step ended. Nothing is concluded from that: no release was deleted, nothing was stopped, and the lock is left so that no other push builds on a state nobody has looked at. `borgo deploy push <host> --list` shows the releases, which is current and whether a switch was cut short; `--unlock` removes the lock, and a new push or `--rollback` then puts the box in a known state. [Deploy](deploy.md#when-the-connection-dies) has a table of what each point leaves.
+
+## BORGO_E8014
+
+A file that would travel holds what reads as a secret - a private key block, an AWS access key id, a token of GitHub, Slack or Stripe, a service account's key file - and nothing was pushed. The message names the file and the line, never the bytes. Move the secret to the box's `.env`; name a file that only looks like one in `.borgodeployignore`; or pass `--allow-secrets-in-tree`. [Deploy](deploy.md#what-is-uploaded).
+
+## BORGO_E8015
+
+A preview was asked for and the compose file names something two copies of it would have in common - a volume with `external:` or `name:`, a folder of the box mounted for writing, a `container_name:`, an `env_file:` by an absolute path, or parts this command cannot read through - so the copy would read and write the site's own; or `--preview-env` names a file that is not on the box. Nothing was started. [Deploy](deploy.md#a-preview-copy).
+
+## BORGO_E8016
+
+The compose file mounts a folder beside itself for the app to write in (`./data:/data`). On the box that folder would be inside one release: empty at the next push, deleted when the release is pruned. Refused before a connection; give the data a named volume or an absolute path of the box. A relative mount marked `:ro` is a file of the release and is taken. [Deploy](deploy.md#what-is-uploaded).
+
+## BORGO_E8017
+
+The folder of the push already holds a deployment this command did not make - a compose file, a `Dockerfile` or a `package.json` in the folder itself, or running containers of the same compose project - and it has no release yet. A push would replace those containers. Nothing was pushed: look at what is there, and push again with `--adopt` to take it over, or with another `--path` and `--project` if it is another app. [Deploy](deploy.md#a-folder-that-already-holds-a-deployment).
+
+## BORGO_E8018
+
+The lock of a running push was removed under it - an `--unlock` from elsewhere - and the push stopped at its next step without touching anything more: nothing was deleted or switched. `--list` shows what the box holds. [Deploy](deploy.md#a-push-step-by-step).

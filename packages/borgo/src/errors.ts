@@ -105,6 +105,12 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E8010: { where: "cli", meaning: "A file of the app cannot be put into the archive a push sends." },
   BORGO_E8011: { where: "cli", meaning: "`borgo deploy push --rollback` found no release to go back to." },
   BORGO_E8012: { where: "cli", meaning: "A step of a push failed on the host before anything running was changed." },
+  BORGO_E8013: { where: "cli", meaning: "The connection to the host ended during a step of a push, and what the step left is not known." },
+  BORGO_E8014: { where: "cli", meaning: "A file a push would upload holds what reads as a secret." },
+  BORGO_E8015: { where: "cli", meaning: "A preview would share a volume, a folder, a name or a file of secrets with the site, or its environment file is missing." },
+  BORGO_E8016: { where: "cli", meaning: "The compose file mounts a folder beside itself for writing, which a release folder would lose." },
+  BORGO_E8017: { where: "cli", meaning: "The folder of a push already holds a deployment this command did not make." },
+  BORGO_E8018: { where: "cli", meaning: "The lock of a running push was removed under it." },
 };
 
 export const ERROR_DOCS = "errors.md";
