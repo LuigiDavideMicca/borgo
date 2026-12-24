@@ -316,10 +316,18 @@ func checkRegistrations(app string) error {
 		}
 	}
 
+	actual := MountedPackages()
 	if expected == nil {
+		// no generated list at all, and packages mounted: they were mounted
+		// from somewhere borgogen does not read, or the binary was built
+		// without it - they are in no lock, no report and no list of routes.
+		// A test's binary has no generated file to hold, and one that does
+		// not say what it was built from cannot be told from a test's
+		if module, test := buildMain(); module != "" && !test && len(actual) > 0 {
+			return fmt.Errorf("borgo: the package %s is mounted under %s and the build did not read it - this binary has no list of what it mounts (borgo.ExpectMounted, which borgogen writes into api/borgo.gen.go): what a package adds is read by borgogen from the app's main package and api/ before it runs - write its mounting as pkg.Mount(borgo.Under(%q), options) there, import the app's api package, and build again [BORGO_E9068]", actual[0].Name, actual[0].Prefix, actual[0].Prefix)
+		}
 		return nil
 	}
-	actual := MountedPackages()
 	want := map[string]MountedPackage{}
 	for _, p := range expected.packages {
 		want[p.Name] = p

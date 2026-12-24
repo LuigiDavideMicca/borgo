@@ -177,6 +177,8 @@ A second review, after the fixes of the first, found the checks sound and their 
 
 - **A bundler plugin is shown its own package and the app's own files of another kind** (N-7). `onLoad` was called for every file under `node_modules` and every file outside the app's folder - `react-dom`, a workspace package, borgo's client modules for the entries of `client/` - and a test asserted it. The facade now answers `undefined` for all of them, in `onLoad` and for imports made from them in `onResolve`, and the plugins are narrowed for the entries of `client/` as for the pages' bundle. The cost, taken knowingly: a package's plugin does not compile a file of a third library.
 
+- **A mount the build did not read stops the boot, and a package's migration files are pinned** (N-9). A package mounted from `internal/boot` was in no lock and no report; a binary that mounts and carries no generated list now refuses to serve (E9068; a test binary is exempt, it has no generated file). `m.Migrations` with files the build cannot find stops borgogen (E9075) where it used to say nothing, and the `go` block of the lock carries `migrationsHash` beside the count.
+
 ## Stated limits
 
 What the checks do not do, said here so that nobody reads them as doing it:

@@ -44,6 +44,7 @@
         ],
         "middleware": true,
         "migrations": 1,
+        "migrationsHash": "sha256:1166bb38407546ed6878d67d8db965b0d322b69e8e33ef9c8a25623ced1905c2",
         "prefix": "/api/analytics",
         "ready": true,
         "routes": [

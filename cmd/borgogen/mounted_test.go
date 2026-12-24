@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"go/format"
 	"os"
@@ -55,6 +57,8 @@ func TestAMountedPackagesRoutesAreTypedUnderTheirFullPatterns(t *testing.T) {
 		Exports:    []string{"cms.Count", "cms.Latest", "cms.Raw"},
 		Tables:     []string{"cms_entries", "cms_drafts"},
 		Migrations: 2,
+		// the files themselves, so that one changed or added is a difference the app accepts
+		MigrationsHash: digestOf(t, filepath.Join(root, "cms", "migrations"), "0001_entries.sql", "0002_drafts.sql"),
 		Jobs:       []string{"cms.publish"},
 		Crons:      []string{"cms.sweep"},
 		Commands:   []string{"reindex"},
@@ -131,6 +135,8 @@ func TestAMountingThatCannotBeReadStopsTheRun(t *testing.T) {
 		{"mountcomputedkind", "BORGO_E9073", []string{"pkg.go:", "the name of a job kind is computed", "jobs.Kind{Name:"}},
 		// a package's words that would be written into TypeScript and onto a terminal
 		{"mounthostileexport", "BORGO_E9073", []string{"pkg.go:", `is not the name of an export`, `\"]);alert(1);//`}},
+		// migrations handed over from somewhere the build cannot read: the lock would say nothing of them
+		{"mountmigrationsunread", "BORGO_E9075", []string{"pkg.go:12:", "m.Migrations", "//go:embed migrations/*.sql"}},
 		{"mounthostilecommand", "BORGO_E9073", []string{"pkg.go:", `"prune\x1b[2J" is not the name of a command`}},
 		{"mounthostilepattern", "BORGO_E9064", []string{"pkg.go:", `\x1b[2J`, "is not a pattern of m.Handle"}},
 	}
@@ -239,4 +245,21 @@ func TestTheGeneratedMountingNamesTheAppInEveryApp(t *testing.T) {
 	if formatted, err := format.Source([]byte(gen)); err != nil || string(formatted) != gen {
 		t.Errorf("gofmt would rewrite it (%v):\n%s", err, gen)
 	}
+}
+
+// what the record's migrationsHash is, worked out here from the files: each
+// name, a line feed, the file with its line ends as git stores them, a NUL
+func digestOf(t *testing.T, dir string, names ...string) string {
+	t.Helper()
+	h := sha256.New()
+	for _, name := range names {
+		body, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.Write([]byte(name + "\n"))
+		h.Write([]byte(strings.ReplaceAll(string(body), "\r\n", "\n")))
+		h.Write([]byte{0})
+	}
+	return "sha256:" + hex.EncodeToString(h.Sum(nil))
 }

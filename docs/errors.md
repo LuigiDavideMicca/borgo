@@ -547,7 +547,7 @@ A route, a middleware, an export, a schedule or a readiness check was registered
 
 ## BORGO_E9068
 
-What a mounted package registered is not what the build read of it. borgogen reads a package's `Mount` and writes what it registers into `api/borgo.gen.go` (`borgo.ExpectMounted`); at `Serve` the same is compared with what the package did register - routes, exports, job kinds, schedules, commands. A package that registers through a helper the build cannot read, or only when an option is set, differs. Register in `Mount` itself, under constant names; then build again. [Packages](packages.md#who-registered-what).
+What a mounted package registered is not what the build read of it - or the binary mounts a package and has no list from the build at all: the mounting is written somewhere borgogen does not read (it reads the app's main package and `api/`), or the generated `api/borgo.gen.go` is not linked in. borgogen reads a package's `Mount` and writes what it registers into `api/borgo.gen.go` (`borgo.ExpectMounted`); at `Serve` the same is compared with what the package did register - routes, exports, job kinds, schedules, commands. A package that registers through a helper the build cannot read, or only when an option is set, differs. Register in `Mount` itself, under constant names; then build again. [Packages](packages.md#who-registered-what).
 
 ## BORGO_E9069
 
@@ -572,3 +572,7 @@ A name a package registers is computed, or is not in its shape. An export, a sch
 ## BORGO_E9074
 
 Two packages mounted in main.go have table prefixes one inside the other. The build's reading of [BORGO_E9072](#borgo_e9072): one of the two takes another name. [Packages](packages.md#migrations).
+
+## BORGO_E9075
+
+A mounted package hands its Mounter migrations the build cannot read. borgogen reads a package's migrations from the one directory of `.sql` files it embeds (`//go:embed migrations/*.sql`) and writes their number, their tables and a hash of the files into `packages.lock.json`. A package that calls `m.Migrations` with files from anywhere else - two embedded directories, a directory read at run time, a file system built in code - would create tables no lock mentions, so the run stops. Embed the migrations from one directory and hand that to `m.Migrations`. [Packages](packages.md#migrations).

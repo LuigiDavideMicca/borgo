@@ -219,3 +219,27 @@ func init() {
 		t.Errorf("a dependency that says it is the app: the binary said\n%s\nwant BORGO_E9069", out)
 	}
 }
+
+// a package mounted from somewhere borgogen does not read - internal/boot -
+// is in no lock and no report: a binary that has no generated list at all,
+// and mounts, does not start
+func TestAMountTheBuildNeverReadStopsTheBoot(t *testing.T) {
+	freshOwners(t)
+	prefix, name := freshMount(t)
+	m := Under(prefix)
+	m.Package(name)
+	builtFrom(t, "example.com/shop", false)
+	mounts.mu.Lock()
+	m.underBy = "example.com/shop/internal/boot"
+	m.owner = "github.com/acme/" + name
+	mounts.mu.Unlock()
+	err := checkPackagesAtBoot()
+	if err == nil || !strings.Contains(err.Error(), "[BORGO_E9068]") || !strings.Contains(err.Error(), name) {
+		t.Fatalf("err = %v, want the refusal of a mount the build did not read", err)
+	}
+	// a test binary has no generated file to hold: a package's own tests mount it
+	builtFrom(t, "example.com/shop", true)
+	if err := checkPackagesAtBoot(); err != nil {
+		t.Fatalf("in a test binary: %v", err)
+	}
+}

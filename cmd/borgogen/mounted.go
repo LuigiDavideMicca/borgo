@@ -1,12 +1,16 @@
 package main
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/constant"
 	"go/token"
 	"go/types"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -60,6 +64,11 @@ type packageRecord struct {
 	// from is found; left out otherwise
 	Tables     []string `json:"tables,omitempty"`
 	Migrations int      `json:"migrations"`
+	// the files themselves: sha256 over each one's name and text, in the
+	// order they are applied. In packages.lock.json with the rest, so that a
+	// migration added or rewritten by an update of the package is a
+	// difference the app accepts, not a number that went from 6 to 7
+	MigrationsHash string `json:"migrationsHash,omitempty"`
 	Jobs       []string `json:"jobs"`
 	Crons      []string `json:"crons"`
 	Commands   []string `json:"commands"`
@@ -82,7 +91,8 @@ type mountedPackage struct {
 	// the exports whose function is read through borgo.Export0..3
 	exports []mountedExport
 	// it hands migrations to its Mounter, wherever they are embedded from
-	migrates bool
+	migrates   bool
+	migratesAt token.Position
 }
 
 // mountedExport is m.HandleExport("Name", borgo.ExportN(fn)): the function's
@@ -461,6 +471,7 @@ func (mp *mountedPackage) read(mountAt token.Position) {
 				rec.Middleware = true
 			case "Migrations":
 				mp.migrates = true
+				mp.migratesAt = pos
 			case "Ready":
 				rec.Ready = true
 			case "Cron":
@@ -525,8 +536,11 @@ var embedRe = regexp.MustCompile(`^//go:embed\s+(.+)$`)
 
 // readMigrations finds the directory the package embeds its .sql files from
 // - //go:embed migrations/*.sql, or //go:embed migrations - and reads how
-// many there are and the tables they create. More than one such directory,
-// or none, and nothing is said of them.
+// many there are, the tables they create and what they say. A package that
+// hands migrations to its Mounter and embeds them from more than one such
+// directory, or from none the build finds, stops the run: its tables and its
+// files would be in no lock [BORGO_E9075]. One that embeds .sql files and
+// never calls m.Migrations is not asked.
 func (mp *mountedPackage) readMigrations() {
 	p := mp.pkg
 	if len(p.GoFiles) == 0 {
@@ -564,6 +578,13 @@ func (mp *mountedPackage) readMigrations() {
 		}
 	}
 	if len(dirs) != 1 {
+		if mp.migrates {
+			found := "none"
+			if len(dirs) > 1 {
+				found = fmt.Sprintf("%d", len(dirs))
+			}
+			fail("%s: package %s: m.Migrations is handed files the build cannot read - it looks for the one directory of .sql files the package embeds, and found %s: what a package's migrations create is printed and accepted before they run - embed them from one directory, //go:embed migrations/*.sql, and hand that to m.Migrations [BORGO_E9075]", mp.migratesAt, mp.record.Name, found)
+		}
 		return
 	}
 	for dir := range dirs {
@@ -571,13 +592,34 @@ func (mp *mountedPackage) readMigrations() {
 		// the names are read the same by either dialect's reader
 		names, err := migrate.Names(fsys, migrate.SQLite)
 		if err != nil {
+			if mp.migrates {
+				fail("%s: package %s: the migrations in %s cannot be read: %v [BORGO_E9075]", mp.migratesAt, mp.record.Name, filepath.ToSlash(dir), err)
+			}
 			return
 		}
 		mp.record.Migrations = len(names)
 		if tables, err := migrate.Tables(fsys, migrate.SQLite); err == nil {
 			mp.record.Tables = tables
 		}
+		mp.record.MigrationsHash = migrationsDigest(fsys, names)
 	}
+}
+
+// migrationsDigest is sha256 over each file's name, a line feed, its text
+// and a NUL, in the order the files are applied. Line ends are read as git
+// stores them, so that a checkout on Windows and one on Linux say the same.
+func migrationsDigest(fsys fs.FS, names []string) string {
+	h := sha256.New()
+	for _, name := range names {
+		body, err := fs.ReadFile(fsys, name)
+		if err != nil {
+			return ""
+		}
+		h.Write([]byte(name + "\n"))
+		h.Write(bytes.ReplaceAll(body, []byte("\r\n"), []byte("\n")))
+		h.Write([]byte{0})
+	}
+	return "sha256:" + hex.EncodeToString(h.Sum(nil))
 }
 
 func encodePackages(mounted []*mountedPackage) string {

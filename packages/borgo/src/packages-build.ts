@@ -774,6 +774,8 @@ export type GoPackage = {
   exports?: string[];
   tables?: string[];
   migrations?: number;
+  // sha256 over the migration files, as borgogen read them
+  migrationsHash?: string;
   jobs?: string[];
   crons?: string[];
   commands?: string[];
