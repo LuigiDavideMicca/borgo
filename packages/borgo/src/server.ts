@@ -845,7 +845,7 @@ export async function serve({
     // the boundaries of this document, in the order the renderer met them, after the token its markers carry:
     // the n-th is <!--~b<n>.<token>-->, from 1
     const bounded = route.module.hydrate === false ? boundaryPages.get(route.file) : undefined;
-    const records: (string | BoundaryRecord)[] = [];
+    const records: (string | BoundaryRecord | 0)[] = [];
     return renderDocument(
       req,
       route,
@@ -882,6 +882,11 @@ export async function serve({
               layers = {
                 ...layers,
                 token,
+                // a Suspense that failed took these boundaries' markup with it: their props are not written
+                // either. The place is kept, so that the ones after them keep their numbers
+                unbound: (numbers: number[]) => {
+                  for (const n of numbers) records[n] = 0;
+                },
                 bound: (type: unknown, props: unknown, slot: (node: unknown) => [number, unknown]) => {
                   if (type === null || (typeof type !== "function" && typeof type !== "object")) return null;
                   const ref = table.get(type);

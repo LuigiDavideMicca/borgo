@@ -321,3 +321,45 @@ test("data nested deeper than a prop may be is the request's own error (BORGO_E4
   expect(thrown).not.toBeInstanceOf(engine.Unsupported);
   expect((thrown as { code?: string }).code).toBe("BORGO_E4151");
 });
+
+// ---- what is written of a boundary whose markup was thrown away
+function Throws(): never {
+  throw new Error("no access");
+}
+test("the props of a boundary inside a Suspense that failed are not in the document: its record is blank, and the ones after it keep their numbers", async () => {
+  const errs: unknown[] = [];
+  const records: (string | BoundaryRecord | 0)[] = ["tok00000"];
+  const bound = (type: unknown, props: unknown, slot: (node: unknown) => [number, unknown]) => {
+    const ref = typeof type === "function" ? refs.get(type) : undefined;
+    if (ref === undefined) return null;
+    const crossed = crossProps(props, slot, (type as { name?: string }).name);
+    return { n: records.push(boundaryRecord(ref, crossed)) - 1, props: crossed.local };
+  };
+  const unbound = (ns: number[]) => { for (const n of ns) records[n] = 0; };
+  const Page = () =>
+    h("main", null,
+      h(Like, { start: 1 }),
+      h(React.Suspense, { fallback: h("i", null, "unavailable") },
+        h(Card, { title: "IT60X0542811101000000123456" }, h(Like, { start: 41 })),
+        h(React.Suspense, { fallback: null }, h(Card, { title: "inner-secret" })),
+        h(Throws)),
+      h(Like, { start: 3 }));
+  const html = engine.renderToHtml(h(Page), { onError(e: unknown) { errs.push(e); }, noClient: true, layers: { plain: true, bound, unbound, token: "tok00000" } });
+  expect(errs.length).toBe(1);
+  expect(html).toContain("unavailable");
+  const script = scriptJson(records);
+  expect(script).not.toContain("IT60X0542811101000000123456");
+  expect(script).not.toContain("inner-secret");
+  expect(script).not.toContain("41");
+  expect(records).toEqual(["tok00000", [1, { start: 1 }], 0, 0, 0, [1, { start: 3 }]]);
+  // and the browser hydrates what is there under the numbers the markers carry
+  errors.length = 0;
+  document.body.innerHTML = html as string;
+  (globalThis as { __b?: unknown }).__b = (0, eval)(`(${script})`);
+  forget();
+  await React.act(async () => boot(table));
+  const [a, b] = [...document.querySelectorAll("[data-like]")];
+  await click(b!);
+  expect([a!.textContent, b!.textContent]).toEqual(["likes 1", "likes 4"]);
+  expect(b!.getAttribute("data-like")).toMatch(/^_5R_/);
+});

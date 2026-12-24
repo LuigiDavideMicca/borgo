@@ -1280,6 +1280,9 @@ function renderComponent(node, type, props) {
     boundSlots = null;
     const r = req.bound(type, props, boundSlot);
     if (r != null) {
+      // what is written of it elsewhere (its props, in the document's script) is taken back with its markup, should
+      // a Suspense around it fail: each one it stands in remembers its number
+      for (let b = curBoundary; b !== null; b = b.up) (b.bn ??= []).push(r.n);
       renderBound(type, r, boundSlots);
       return;
     }
@@ -1401,7 +1404,7 @@ function logError(error) {
 }
 function renderSuspense(props) {
   const pSeg = seg, pFmt = fmt, pCtx = ctxTop, pId = treeId, pOv = treeOverflow, pBoundary = curBoundary;
-  const b = { b: true, status: B_PENDING, pending: 0, content: null, fallback: null, id: -1, digest: undefined, mode: pFmt.mode, flushed: false, blocking: false, req: null, nav: req.nav };
+  const b = { b: true, status: B_PENDING, pending: 0, content: null, fallback: null, id: -1, digest: undefined, mode: pFmt.mode, flushed: false, blocking: false, req: null, nav: req.nav, up: pBoundary, bn: null };
   const content = newSeg(false, false);
   pSeg.chunks.push(out, b);
   seg = content;
@@ -1423,6 +1426,7 @@ function renderSuspense(props) {
     out = "";
     b.digest = logError(x);
     errored = true;
+    if (b.bn !== null && req.unbound !== null) req.unbound(b.bn);
   }
   b.content = content;
   seg = pSeg; curBoundary = pBoundary; fmt = pFmt; treeId = pId; treeOverflow = pOv;
@@ -2075,6 +2079,7 @@ function failBoundary(r, b, error) {
   b.status = B_ERRORED;
   if (b.blocking) { b.blocking = false; r.blockers--; }
   b.digest = logError(error);
+  if (b.bn !== null && r.unbound !== null) r.unbound(b.bn);
   if (b.flushed) {
     r.flushedPending--;
     r.erroredQueue.push(b);
@@ -2201,6 +2206,8 @@ function createRequest(options) {
     // layers: { ref(type) -> client module id | undefined, usesId(id) -> boolean, nav: boolean }
     // layers.bound(type, props, slot) -> null | { n, props }: a client boundary that is a root of its own (renderBound)
     bound: (options && options.layers && options.layers.bound) || null,
+    // layers.unbound(numbers): the boundaries of those numbers were inside a Suspense that failed; their markup is gone
+    unbound: (options && options.layers && options.layers.unbound) || null,
     // layers.token: what this document's markers carry after their number, so that a comment the app's own HTML
     // holds is not one of them
     tk: options && options.layers && typeof options.layers.token === "string" && options.layers.token ? "." + options.layers.token : "",
