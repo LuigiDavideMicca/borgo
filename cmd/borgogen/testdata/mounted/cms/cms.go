@@ -4,6 +4,7 @@ package cms
 import (
 	"context"
 	"embed"
+	"encoding/json"
 	"io"
 	"io/fs"
 	"net/http"
@@ -49,7 +50,21 @@ func Mount(m *borgo.Mounter, o Options) {
 	m.Cron("0 3 * * *", "sweep", func(context.Context) error { return nil })
 	m.Command(reindex, func(context.Context, []string, io.Writer) int { return 0 })
 	m.Ready(func(context.Context) error { return nil })
+	m.HandleExport("Count", borgo.Export1(s.count))
+	m.HandleExport("Latest", borgo.Export0(latest))
+	m.HandleExport("Raw", func(context.Context, []json.RawMessage) (any, error) { return nil, nil })
 }
+
+type Counted struct {
+	Status string `json:"status"`
+	Total  int64  `json:"total"`
+}
+
+func (s store) count(ctx context.Context, status string) (Counted, error) {
+	return Counted{Status: status}, nil
+}
+
+func latest(ctx context.Context) (*Entry, error) { return nil, nil }
 
 // a helper of the package registers through the same Mounter
 func routes(m *borgo.Mounter) {

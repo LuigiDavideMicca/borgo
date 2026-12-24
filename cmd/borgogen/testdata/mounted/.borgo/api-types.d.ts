@@ -17,6 +17,11 @@ export interface Hello {
   greeting: string;
 }
 
+export interface Counted {
+  status: string;
+  total: number;
+}
+
 declare module "borgo-framework" {
   interface ApiRoutes {
     "GET /api/cms": { response: Array<Entry> | null };
