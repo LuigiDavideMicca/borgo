@@ -17,8 +17,13 @@
     "./package.json": "./package.json"
   },
   "files": [
-    "src"
+    "src",
+    "docs"
   ],
+  "scripts": {
+    "prepack": "bun scripts/copy-docs.ts",
+    "postpack": "bun scripts/copy-docs.ts --clean"
+  },
   "engines": {
     "bun": ">=1.5.0"
   },

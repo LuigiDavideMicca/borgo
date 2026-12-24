@@ -207,6 +207,20 @@ A `matcher` of `null` is a file with no matcher, which covers every address. `sh
 
 `ships` is where the report says what a route sends where. Today it has one key, `js`. Keys are added to it as the build learns to say more, and to every other object of the report: a reader ignores a key it does not know. Adding a key does not move `version`; removing one, or changing what one means, does - the same rule as [`.borgo/api-routes.json`](api-stability.md#generated-output).
 
+## The docs on disk
+
+New in 2.0. `borgo-framework` carries these pages inside the npm package, as Markdown: `node_modules/borgo-framework/docs/`, one file per page, `README.md` the index. They are the docs of the version that is installed, which is what a person offline and a coding agent both need - the pages on the web describe the newest release.
+
+```bash
+bunx borgo docs                 # the folder, and every page with its title
+bunx borgo docs csrf            # the headings that hold the word, with file and line
+bunx borgo docs cached pages    # every word must be there; the page's name counts
+```
+
+A search reads headings only, outside code blocks, whatever the case, and exits `1` when none matches. What it prints is a path and a line: open the file there. Links between pages work as they do here; a link that leaves `docs/` - to the README, the changelog, an example - points at a file the package does not carry.
+
+An app made by `create-borgo` has an `AGENTS.md` that says the same to a coding agent, with the conventions it would otherwise get wrong.
+
 ## CLI reference
 
 Run these through Bun (`bun run dev`) or directly (`bunx borgo dev`).
@@ -226,6 +240,7 @@ Run these through Bun (`bun run dev`) or directly (`bunx borgo dev`).
 | `borgo migrate status`, `borgo migrate up` | asks the app's own binary about its migrations, and applies them — see [migrations](migrate.md) |
 | `borgo check` | reads a production build as a crawler and a phone read it; exit 1 on what a release should not ship — see [testing](testing.md) |
 | `borgo doctor` | environment diagnosis, exit 1 on any failing check that is not informational |
+| `borgo docs [words]` | prints where the docs of the installed version are and lists the pages; with words, the headings that hold them, by file and line — see [the docs on disk](#the-docs-on-disk) |
 | `borgo routes` | prints the pages, the Go routes and the client entries with how each is served, guarded and what it ships; `--json` for the report — see [borgo routes](#borgo-routes) |
 
 Flags:
@@ -233,7 +248,6 @@ Flags:
 | Flag | Applies to | Meaning |
 | --- | --- | --- |
 | `--tailwind` | any command (parsed globally); it matters to `dev`, `build`, `start` and `export`, the four that compile CSS | compile CSS with Tailwind instead of SCSS |
-| `--front-only` | `start` | retired in 0.30: the go binary is the front now, so this is refused with an explanation rather than starting a renderer nothing can reach |
 | `--sourcemap` | `build` | write a source map per chunk into `dist/sourcemaps/`; nothing served names one — see [source maps](deploy.md#source-maps) |
 | `--json` | `build`, `doctor`, `routes`, `check` | print the result as one JSON object on stdout - see [doctor](#borgo-doctor), [routes](#the-json-report), the build below and [check](testing.md) |
 | `--debug` | `dev`, `build`, `start`, `export`, `doctor` | print the stack and the cause chain behind a build failure instead of the one-line report |
