@@ -300,10 +300,10 @@ Everything kept is in memory, in the process, and gone when it exits.
 | Age of an event, and of the numbering of a topic nobody holds | — | `KeepOptions.For` |
 | Bytes of one topic | 1 MiB | `KeepOptions.Bytes`, 2 MiB at most |
 | Bytes of every kept topic of the process | 64 MiB | `BORGO_REALTIME_KEEP_BYTES` (`0` for no bound) |
-| Kept topics of the process | 10,000 | `BORGO_REALTIME_KEEP_TOPICS` (`0` for no bound) |
+| Kept topics nobody holds, of the process | 10,000 | `BORGO_REALTIME_KEEP_TOPICS` (`0` for no bound) |
 | What the replays of one handshake carry, whatever its topics | 2 MiB and 8192 events | half of what a socket may have unread |
 
-An event larger than its topic may keep is delivered and numbered, and empties the history: the next resume is told it did not recover. Past the bytes of the process, the topics longest without an event are emptied first. Past the number of topics, the ones nobody holds go first - those that never had an event before any other, then the longest quiet; a topic a socket holds is never dropped, since its numbers would start again under it, so the sockets bound those. A resume that would carry more than one handshake may is not recovered. A subscriber too slow for its queue is closed as before, and now comes back with its position.
+An event larger than its topic may keep is delivered and numbered, and empties the history: the next resume is told it did not recover. Past the bytes of the process, the topics longest without an event are emptied first. The number of topics bounds the histories nobody holds - the ones a reader that lost its connection is about to come back for: past it the longest quiet goes. A topic a socket holds is never dropped, since its numbers would start again under it, and is not counted: the sockets bound those. A resume that would carry more than one handshake may is not recovered. A subscriber too slow for its queue is closed as before, and now comes back with its position.
 
 On `/metrics`: `borgo_ws_kept_topics` and `borgo_ws_kept_bytes`; `borgo_ws_resumes_total{result}`, by how each resume ended - `recovered`, `too_old`, `epoch`, `token`, `cut`, `too_large` - which is the measure of whether the bounds fit the app (many `too_old`: a larger `Events` or a longer `For`); `borgo_ws_replayed_events_total` and `borgo_ws_replayed_bytes_total`; `borgo_ws_kept_evicted_topics_total` and `borgo_ws_kept_evicted_bytes_total`; `borgo_ws_revocations_widened_total`, the revocations that cut a whole topic because they could not be kept for one reader.
 

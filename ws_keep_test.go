@@ -1098,9 +1098,9 @@ func keptTotals(relay *wsRelay) (topics int, bytes int64, sum int64) {
 }
 
 // attack 5, the first half: a million names is what an attacker writes; the
-// table holds BORGO_REALTIME_KEEP_TOPICS of them, and the one quiet the
-// longest that nobody holds goes first. A topic a socket holds is never
-// dropped under it
+// table holds BORGO_REALTIME_KEEP_TOPICS that nobody holds, and the one quiet
+// the longest goes first. A topic a socket holds is never dropped under it,
+// and is not counted
 func TestTheNumberOfKeptTopicsIsBounded(t *testing.T) {
 	t.Setenv("BORGO_REALTIME_KEEP_TOPICS", "50")
 	keepOnly(t, "room:*")
@@ -1111,11 +1111,12 @@ func TestTheNumberOfKeptTopicsIsBounded(t *testing.T) {
 	for i := 0; i < 2000; i++ {
 		pushN(t, relay, fmt.Sprintf("room:%d", i), 1)
 	}
+	// the 50 nobody holds, and the one a socket does
 	topics, bytes, sum := keptTotals(relay)
-	if topics != 50 || bytes != sum {
+	if topics != 51 || bytes != sum {
 		t.Fatalf("%d topics kept, %d bytes counted for %d held", topics, bytes, sum)
 	}
-	if got := keepStats.evictedTopics.Load() - before; got != 2000-49 {
+	if got := keepStats.evictedTopics.Load() - before; got != 2000-50 {
 		t.Fatalf("%d evictions counted", got)
 	}
 	if _, _, epoch, ok := historyOfTopic(relay, "room:held"); !ok || epoch != held.Epoch {
@@ -1746,5 +1747,55 @@ func TestPastTheBoundOfMarksADisconnectCutsTheTopic(t *testing.T) {
 	back := dial(ada, "topics=feed&resume="+at(1, word))
 	if got := back.joined("feed"); got.Recovered {
 		t.Fatal("past the bound of marks the topic was not cut")
+	}
+}
+
+// M2 of the security review: the bound counted the histories sockets hold,
+// which are never dropped, so with as many held as the bound every history
+// nobody held was dropped at each new one - the very ones a reader that just
+// lost its connection is about to come back for. The bound is of the
+// histories nobody holds; the held ones are bounded by the sockets
+func TestHeldTopicsAtTheBoundDoNotDropTheOnesNobodyHolds(t *testing.T) {
+	t.Setenv("BORGO_REALTIME_KEEP_TOPICS", "50")
+	keepOnly(t, "room:*")
+	relay, base := startRelay(t, nil)
+	pushN(t, relay, "room:real", 3)
+	_, _, epoch, _ := historyOfTopic(relay, "room:real")
+	// 50 names held, by two sockets, each written to once
+	for s := 0; s < 2; s++ {
+		var topics, asks []string
+		for i := 0; i < 25; i++ {
+			topics = append(topics, fmt.Sprintf("room:held%d-%d", s, i))
+			asks = append(asks, "0")
+		}
+		p := joinRelay(t, base, "topics="+strings.Join(topics, ",")+"&resume="+strings.Join(asks, ","))
+		p.joined(topics[0])
+		for _, topic := range topics {
+			pushN(t, relay, topic, 1)
+		}
+	}
+	before := keepStats.evictedTopics.Load()
+	pushN(t, relay, "room:other", 1)
+	if _, n, now, ok := historyOfTopic(relay, "room:real"); !ok || now != epoch || n != 3 {
+		t.Fatalf("a history nobody holds was dropped because 50 others are held: kept %v, %d events", ok, n)
+	}
+	if got := keepStats.evictedTopics.Load() - before; got != 0 {
+		t.Fatalf("%d histories evicted with two nobody holds", got)
+	}
+	// and the ones nobody holds are still bounded, the longest quiet first
+	for i := 0; i < 200; i++ {
+		pushN(t, relay, fmt.Sprintf("room:%d", i), 1)
+	}
+	relay.mu.Lock()
+	idle, kept := relay.keeper.idle.Len(), len(relay.keeper.kept)
+	relay.mu.Unlock()
+	if idle != 50 || kept != 100 {
+		t.Fatalf("%d histories nobody holds and %d in all, want 50 and 100", idle, kept)
+	}
+	if _, _, _, ok := historyOfTopic(relay, "room:real"); ok {
+		t.Fatal("the longest quiet was not the one dropped")
+	}
+	if _, _, _, ok := historyOfTopic(relay, "room:held0-0"); !ok {
+		t.Fatal("a history a socket holds was dropped")
 	}
 }

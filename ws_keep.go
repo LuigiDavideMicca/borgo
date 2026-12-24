@@ -281,7 +281,7 @@ func keepMetrics(gauge, counter func(name, help string, value int64), labelled f
 	})
 	counter("borgo_ws_replayed_events_total", "kept events sent again to subscriptions that recovered", keepStats.replayedEvents.Load())
 	counter("borgo_ws_replayed_bytes_total", "and their bytes", keepStats.replayedBytes.Load())
-	counter("borgo_ws_kept_evicted_topics_total", "histories nobody held that were dropped to stay within BORGO_REALTIME_KEEP_TOPICS", keepStats.evictedTopics.Load())
+	counter("borgo_ws_kept_evicted_topics_total", "histories nobody held that were dropped to keep those within BORGO_REALTIME_KEEP_TOPICS", keepStats.evictedTopics.Load())
 	counter("borgo_ws_kept_evicted_bytes_total", "bytes of kept events let go of to stay within BORGO_REALTIME_KEEP_BYTES", keepStats.evictedBytes.Load())
 	counter("borgo_ws_revocations_widened_total", "revocations that could not be kept for one reader - a socket with no session, or more readers revoked in a day than are remembered - and cut the history for every reader instead", keepStats.widened.Load())
 	labelled("borgo_sse_resumes_total", "event streams of a kept hub that came back with a Last-Event-ID, by how it ended", "result", map[string]int64{
@@ -345,21 +345,29 @@ func (h *wsRelay) historyOf(topic string, rule *keepRule, now int64) *topicHisto
 	if k.kept == nil {
 		k.kept = map[string]*topicHistory{}
 	}
-	// a table that is full lets go of the topic nobody holds that has been
-	// quiet the longest. One that sockets hold is never dropped: its numbers
-	// would start again under them. They are bounded by the sockets
-	for k.mostTopic > 0 && int64(len(k.kept)) >= k.mostTopic && k.idle.Len() > 0 {
-		h.dropHistory(k.idle.Front().Value.(*topicHistory))
-		keepStats.evictedTopics.Add(1)
-	}
 	t := &topicHistory{topic: topic, rule: rule, epoch: newEpoch(), last: now}
 	k.kept[topic] = t
 	if len(h.topics[topic]) == 0 {
+		h.roomAmongIdle(1)
 		t.idle = k.idle.PushBack(t)
 	}
 	keepStats.topics.Add(1)
 	h.sweepSoon()
 	return t
+}
+
+// roomAmongIdle makes room for so many more histories nobody holds: past
+// BORGO_REALTIME_KEEP_TOPICS the one quiet the longest goes. The bound is of
+// those alone. A history sockets hold is never dropped - its numbers would
+// start again under them - and is bounded by the sockets; counted against
+// the bound, as many held as the bound dropped every other history at each
+// new one (M2 of the security review). Called with mu held
+func (h *wsRelay) roomAmongIdle(more int) {
+	k := &h.keeper
+	for k.mostTopic > 0 && int64(k.idle.Len()+more) > k.mostTopic && k.idle.Len() > 0 {
+		h.dropHistory(k.idle.Front().Value.(*topicHistory))
+		keepStats.evictedTopics.Add(1)
+	}
 }
 
 // dropHistory forgets a topic, numbering included; called with mu held
@@ -504,6 +512,8 @@ func (h *wsRelay) keptLetGo(topic string) {
 		} else {
 			t.idle = h.keeper.idle.PushBack(t)
 		}
+		// a socket that lets go of 32 topics is 32 more nobody holds
+		h.roomAmongIdle(0)
 	}
 }
 
