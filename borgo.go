@@ -265,7 +265,7 @@ func recoverMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rw := &recoverWriter{ResponseWriter: w, req: r}
 		// watched for one question: was it read before the connection is taken
-		if r.Body != nil && r.Body != http.NoBody && r.ContentLength != 0 {
+		if hasBody(r) {
 			rw.body = r.Body
 			r.Body = (*watchedBody)(rw)
 			defer func() { r.Body = rw.body }()

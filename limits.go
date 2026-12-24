@@ -291,7 +291,7 @@ func sendingCap(gate *renderGate) *clientCap {
 // last byte. False when the request has been answered; the function gives the
 // client's place back, if the body's end has not.
 func (f *front) receiveBody(w http.ResponseWriter, r *http.Request) (func(), bool) {
-	if f.sending == nil || r.Body == nil || r.Body == http.NoBody {
+	if f.sending == nil || !hasBody(r) {
 		return func() {}, true
 	}
 	body := struct {

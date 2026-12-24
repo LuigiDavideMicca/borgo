@@ -1331,3 +1331,90 @@ func TestTheRelayOpensOverTLSOnHTTP1(t *testing.T) {
 		t.Error("the relay's socket over TLS was counted as a handler's")
 	}
 }
+
+// N1: an HTTP/2 request always has a body object - net/http never hands the
+// handler http.NoBody there - so "has a body" is asked of its length too. A
+// GET is not one of the client's BORGO_MAX_BODIES_PER_CLIENT; an upload with
+// no Content-Length still is.
+func TestAnHTTP2RequestWithoutABodyTakesNoPlaceAmongTheBodies(t *testing.T) {
+	quietLog(t)
+	pair := goodPair(t, "one")
+	tlsEnv(t, pair)
+	entered := make(chan struct{}, 128)
+	release := make(chan struct{})
+	renderer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		entered <- struct{}{}
+		<-release
+		io.WriteString(w, "<html>rendered</html>")
+	}))
+	defer renderer.Close()
+	u, _ := url.Parse(renderer.URL)
+	front := newFrontHandler(apiUnderTest(), frontOptions{maxRenders: 200}, u, testInternalKey, 10*time.Second)
+	// the chain the public port has: the bodies are counted in progressDeadlines
+	base, _ := serveHTTPS(t, progressDeadlines(front), nil)
+	client := tlsClient(poolOf(pair), true)
+	const streams = 70
+	statuses := make(chan int, streams)
+	for i := range streams {
+		go func() {
+			res, err := client.Get(base + "/page-" + strconv.Itoa(i))
+			if err != nil {
+				statuses <- -1
+				return
+			}
+			io.Copy(io.Discard, res.Body)
+			res.Body.Close()
+			if res.ProtoMajor != 2 {
+				statuses <- -2
+				return
+			}
+			statuses <- res.StatusCode
+		}()
+	}
+	held := 0
+	for deadline := time.After(10 * time.Second); held < streams; {
+		select {
+		case <-entered:
+			held++
+		case <-deadline:
+			close(release)
+			t.Fatalf("%d of %d GETs of one address reached the render service: the rest were refused as bodies", held, streams)
+		}
+	}
+	close(release)
+	for range streams {
+		if got := <-statuses; got != 200 {
+			t.Errorf("a GET over HTTP/2 was answered %d", got)
+		}
+	}
+
+	// what the rule reads, of real requests
+	seen := make(chan bool, 4)
+	probe, _ := serveHTTPS(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen <- hasBody(r)
+		io.Copy(io.Discard, r.Body)
+	}), nil)
+	for _, c := range []struct {
+		name string
+		body io.Reader
+		want bool
+	}{
+		{"a GET", nil, false},
+		{"an upload with no Content-Length", io.MultiReader(strings.NewReader("streamed")), true},
+		{"an upload with one", strings.NewReader("sized"), true},
+	} {
+		method := "POST"
+		if c.body == nil {
+			method = "GET"
+		}
+		req, _ := http.NewRequest(method, probe+"/", c.body)
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if got := <-seen; got != c.want || res.ProtoMajor != 2 {
+			t.Errorf("%s over HTTP/%d: hasBody is %v, want %v", c.name, res.ProtoMajor, got, c.want)
+		}
+	}
+}

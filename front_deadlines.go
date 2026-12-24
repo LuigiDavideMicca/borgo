@@ -33,7 +33,7 @@ func progressDeadlines(next http.Handler) http.Handler {
 		// client address has BORGO_MAX_BODIES_PER_CLIENT of them at once,
 		// with the timeouts or without. The next is refused before a byte of
 		// it is read, and its connection closed rather than drained
-		if r.Body != nil && r.Body != http.NoBody {
+		if hasBody(r) {
 			release, ok := clientBodies.take(r)
 			if !ok {
 				w.Header().Set("Retry-After", "1")
@@ -49,7 +49,7 @@ func progressDeadlines(next http.Handler) http.Handler {
 			return
 		}
 		rc := http.NewResponseController(w)
-		if srv.ReadTimeout > 0 && r.Body != nil && r.Body != http.NoBody {
+		if srv.ReadTimeout > 0 && hasBody(r) {
 			r.Body = &progressBody{ReadCloser: r.Body, rc: rc, timeout: srv.ReadTimeout}
 		}
 		if srv.WriteTimeout > 0 {
@@ -163,3 +163,12 @@ var clientBodies = func() *clientCap {
 // seconds was never cut; now one that sends less than this in a read
 // timeout is cut at it, as one that sends nothing is.
 const minBodyProgress = 1024
+
+// hasBody reports a request that has a body to send. Over HTTP/1.1 a request
+// without one has http.NoBody; over HTTP/2 net/http hands every handler a
+// body object, GET included, and what tells them apart is the length: 0 for
+// a stream that ended with its headers, the declared length for one that
+// declared it, -1 for one still open that declared none.
+func hasBody(r *http.Request) bool {
+	return r.Body != nil && r.Body != http.NoBody && r.ContentLength != 0
+}
