@@ -454,16 +454,59 @@ export function styleSources(mounted: readonly MountedPackage[], appDir = proces
 // the kinds of module borgo compiles itself
 const OWN_KIND = /\.(?:[cm]?[jt]sx?|css|scss|sass|json)$/i;
 const FRAMEWORK_MODULE = /^(?:react|react-dom|scheduler|borgo-framework)(?:\/|$)/;
-// a file of the app's own tree (not of a dependency) of a kind borgo compiles
-function isAppSource(path: string, appDir = process.cwd()): boolean {
-  if (!OWN_KIND.test(path)) return false;
-  const rel = relative(appDir, path);
-  return !rel.startsWith("..") && !isAbsolute(rel) && !posix(rel).split("/").includes("node_modules");
+const inside = (dir: string, path: string): boolean => {
+  const rel = relative(dir, path);
+  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+};
+// a file of the app's own tree, not of a dependency installed in it
+function isOfApp(path: string, appDir: string): boolean {
+  return inside(appDir, path) && !posix(relative(appDir, path)).split("/").includes("node_modules");
+}
+// the folders that are a package's own: the one its package.json is in, found
+// from what the record names of its files - its pages, its notes. A record
+// that names neither has no folder a plugin of it is shown
+function ownRoots(pkg: PackageRecord, appDir: string): string[] {
+  const roots = new Set<string>();
+  for (const named of [pkg.pages?.dir, pkg.agents]) {
+    if (named === undefined) continue;
+    let at: string;
+    try {
+      at = real(packageDir(named));
+    } catch {
+      continue;
+    }
+    const root = packageRootOf(at, appDir);
+    if (root) roots.add(real(root));
+  }
+  return [...roots];
+}
+// What a plugin of a package is shown (the second review, N-7): a file of its
+// own package, and a file of the app's own tree of a kind borgo does not
+// compile itself. Not react, not another dependency, not a workspace package
+// beside the app, not borgo's own modules: a plugin adds a kind of file to
+// the app, and a module of somebody else comes out as it was written
+function shownTo(roots: readonly string[], path: string, appDir: string): boolean {
+  const at = real(path);
+  if (roots.some((root) => inside(root, at))) return true;
+  return isOfApp(at, real(appDir)) && !OWN_KIND.test(at);
 }
 
-export function bundlerPlugins(list: readonly PackageRecord[]): import("bun").BunPlugin[] {
+export function bundlerPlugins(list: readonly PackageRecord[], appDir = process.cwd()): import("bun").BunPlugin[] {
   const out: import("bun").BunPlugin[] = [];
+  // every package's folder of pages, from the list itself: not only what a
+  // build has mounted by the time a callback runs
+  const pageDirs: string[] = [];
   for (const pkg of list) {
+    if (pkg.pages?.dir === undefined) continue;
+    try {
+      pageDirs.push(real(packageDir(pkg.pages.dir)));
+    } catch {
+      // a dir that is no path is refused where pages are mounted
+    }
+  }
+  const isPage = (path: string): boolean => packagePageKey(path) !== null || pageDirs.some((dir) => inside(dir, real(path)));
+  for (const pkg of list) {
+    const roots = pkg.bundler?.length ? ownRoots(pkg, appDir) : [];
     for (const plugin of pkg.bundler ?? []) {
       out.push({
         name: `borgo-package:${pkg.name}:${plugin.name}`,
@@ -476,13 +519,17 @@ export function bundlerPlugins(list: readonly PackageRecord[]): import("bun").Bu
             const filter = new RegExp(options.filter.source, options.filter.flags);
             const namespace = typeof options.namespace === "string" ? options.namespace : undefined;
             (build[kind] as (o: unknown, cb: (args: any) => unknown) => unknown)(namespace === undefined ? { filter } : { filter, namespace }, (args: { path?: string; importer?: string }) => {
-              // never a page of a package, and never a module borgo compiles
-              // itself among the app's own files: a plugin adds a kind of
-              // file, it does not rewrite the app's code or what the app imports
+              // never a page of a package, never a module borgo compiles
+              // itself among the app's own files, and never a file that is
+              // neither the app's nor the plugin's own package's: a plugin
+              // adds a kind of file, it does not rewrite the app's code, what
+              // the app imports or what the app depends on
               if (kind === "onLoad") {
-                if (!args.path || packagePageKey(args.path) !== null || isAppSource(args.path)) return undefined;
+                if (!args.path || isPage(args.path) || !shownTo(roots, args.path, appDir)) return undefined;
               } else {
-                if (args.importer && packagePageKey(args.importer) !== null) return undefined;
+                if (args.importer && isPage(args.importer)) return undefined;
+                // an import made by a module of somebody else is not its to answer
+                if (args.importer && !roots.some((root) => inside(root, real(args.importer!))) && !isOfApp(real(args.importer), real(appDir))) return undefined;
                 if (!args.path || FRAMEWORK_MODULE.test(args.path) || OWN_KIND.test(args.path) || (!/\.[A-Za-z0-9]+$/.test(args.path) && !args.path.includes(":"))) return undefined;
               }
               return callback(args);

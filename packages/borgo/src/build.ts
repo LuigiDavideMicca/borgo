@@ -2756,7 +2756,9 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   // every page - the app's and the packages' - by the same narrowing
   const packagePlugins = bundlerPlugins((await packagesOfBuild()).list ?? []);
   const forPackages = islandPlugins(packagePlugins);
-  const entriesConfig = packagePlugins.length ? { ...(clientConfig ?? {}), plugins: [...(clientConfig?.plugins ?? []), ...packagePlugins] } : clientConfig;
+  // for the entries of client/ too: unwrapped, a package's plugin was shown
+  // what those import of borgo itself
+  const entriesConfig = packagePlugins.length ? { ...(clientConfig ?? {}), plugins: [...(clientConfig?.plugins ?? []), ...forPackages] } : clientConfig;
   const result = await Bun.build({
     entrypoints: [
       `${genDir}/client.tsx`,

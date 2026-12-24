@@ -175,6 +175,8 @@ A second review, after the fixes of the first, found the checks sound and their 
 
 - **The hooks a process has one of are owned** (N-8). `OnPublish`, `OnPanic`, `OnPurge`, `ServeImagesFrom` and the image codec registrations record their caller and fall under the rule of routes: a dependency's `init()` that takes the publish stamp or the panic hook stops `Serve`.
 
+- **A bundler plugin is shown its own package and the app's own files of another kind** (N-7). `onLoad` was called for every file under `node_modules` and every file outside the app's folder - `react-dom`, a workspace package, borgo's client modules for the entries of `client/` - and a test asserted it. The facade now answers `undefined` for all of them, in `onLoad` and for imports made from them in `onResolve`, and the plugins are narrowed for the entries of `client/` as for the pages' bundle. The cost, taken knowingly: a package's plugin does not compile a file of a third library.
+
 ## Stated limits
 
 What the checks do not do, said here so that nobody reads them as doing it:
@@ -195,5 +197,5 @@ What the checks do not do, said here so that nobody reads them as doing it:
 - The acceptance is a generated lock rather than a call in `packages.ts`; an app in CI must commit `packages.lock.json`.
 - Every app layout above a mount counts, whether or not it exports a guard; an app with all its pages under `pages/[lang]/` mounts packages with `under: ""`.
 - A package's metas must carry its name; a package cannot write `og:` or verification metas at all.
-- A bundler plugin of a package is never shown the app's own `.ts`/`.tsx`/`.css` modules.
+- A bundler plugin of a package is never shown the app's own `.ts`/`.tsx`/`.css` modules, nor any file that is neither the app's own nor its own package's.
 - In the repository before the 2.0 release commit, the tree counts as `2.0.0` for package ranges.

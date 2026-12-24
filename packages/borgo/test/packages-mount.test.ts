@@ -240,8 +240,10 @@ describe("a package's bundler plugins", () => {
     let loader: ((args: { path: string }) => unknown) | null = null;
     bundlerPlugins([narrow])[0]!.setup({ onLoad: (_: unknown, cb: any) => (loader = cb), onResolve() {} } as never);
     expect(loader!({ path: join(root, "cms/pages/index.tsx") })).toBeUndefined();
-    expect(loader!({ path: join(root, "cms/widget.tsx") })).toBeDefined();
-    expect(seen).toEqual([join(root, "cms/widget.tsx")]);
+    // a module of another package is not a plugin's to compile either (the second review, N-7)
+    expect(loader!({ path: join(root, "cms/widget.tsx") })).toBeUndefined();
+    expect(loader!({ path: join(app, "components/widget.tsx") })).toBeUndefined();
+    expect(seen).toEqual([]);
   });
 });
 
