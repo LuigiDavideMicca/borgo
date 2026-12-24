@@ -442,6 +442,10 @@ type SSEHub struct {
 	subs   map[chan []byte]struct{}
 	closed chan struct{}
 	shut   bool
+	// it published or served: Keep comes before either
+	began bool
+	// the history of a hub Keep was called on, and its streams: sse_keep.go
+	kept *hubHistory
 }
 
 func NewSSEHub() *SSEHub {
@@ -478,6 +482,11 @@ func (h *SSEHub) Publish(event string, data any) {
 	if h.shut {
 		return
 	}
+	if h.kept != nil {
+		h.publishKept(frame)
+		return
+	}
+	h.began = true
 	for ch := range h.subs {
 		select {
 		case ch <- frame:
@@ -500,6 +509,9 @@ func (h *SSEHub) Publish(event string, data any) {
 func (h *SSEHub) Subscribers() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.kept != nil {
+		return len(h.kept.streams)
+	}
 	return len(h.subs)
 }
 
@@ -520,6 +532,10 @@ func (h *SSEHub) Close() {
 	close(h.closedChan())
 	// here and not in each handler, so Subscribers is 0 the moment Close returns
 	clear(h.subs)
+	if h.kept != nil {
+		clear(h.kept.streams)
+		h.kept.empty()
+	}
 }
 
 // ServeHTTP streams hub events to one client until it disconnects, the server
@@ -538,11 +554,20 @@ func (h *SSEHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	closed := func() chan struct{} {
 		h.mu.Lock()
 		defer h.mu.Unlock()
+		if h.kept != nil {
+			return nil
+		}
+		h.began = true
 		if !h.shut {
 			h.subsSet()[ch] = struct{}{}
 		}
 		return h.closedChan()
 	}()
+	if closed == nil {
+		// a kept hub: the stream reads from the history, and has no queue
+		h.serveKept(stream, r)
+		return
+	}
 	defer func() {
 		h.mu.Lock()
 		defer h.mu.Unlock()

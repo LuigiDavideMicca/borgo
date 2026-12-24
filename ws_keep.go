@@ -229,7 +229,7 @@ var keepStats struct {
 	topics, bytes                               atomic.Int64
 	recovered, tooOld, epoch, token, cut, large atomic.Int64
 	// the same of the event streams of a kept hub: sse_keep.go
-	sseRecovered, sseReset atomic.Int64
+	sseRecovered, sseReset                      atomic.Int64
 	replayedEvents, replayedBytes               atomic.Int64
 	evictedTopics, evictedBytes, broken, reborn atomic.Int64
 }
