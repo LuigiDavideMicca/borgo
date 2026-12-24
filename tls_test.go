@@ -1268,3 +1268,66 @@ func TestThePlainPortSpeaksNoHTTP2(t *testing.T) {
 		t.Errorf("an h2c upgrade was answered %s %d %q", res.Proto, res.StatusCode, body)
 	}
 }
+
+// the relay on the https port: a browser opens wss:// over HTTP/1.1 on a
+// connection of its own, where the socket is taken as on a plain port - with
+// the origin compared as https, and behind a middleware that staged a cookie
+func TestTheRelayOpensOverTLSOnHTTP1(t *testing.T) {
+	quietLog(t)
+	resetHijacks(t)
+	resetTopicChecks(t)
+	CanSubscribe(admitAll)
+	pair := goodPair(t, "one")
+	tlsEnv(t, pair)
+	relay := newWSRelay(wsRelayOptions{})
+	withProcessRelay(t, relay)
+	renderer := fakeRenderer(t, nil)
+	defer renderer.Close()
+	u, _ := url.Parse(renderer.URL)
+	front := newFrontHandler(apiUnderTest(), frontOptions{app: cookieSettingApp(), ws: relay}, u, testInternalKey, time.Second)
+	base, _ := serveHTTPS(t, front, nil)
+	handshake := func(origin string) (*http.Response, *bufio.Reader) {
+		conn, err := tls.Dial("tcp", strings.TrimPrefix(base, "https://"), &tls.Config{RootCAs: poolOf(pair), NextProtos: []string{"http/1.1"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		io.WriteString(conn, "GET /ws?topics=a HTTP/1.1\r\nHost: app.test\r\nOrigin: "+origin+"\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"+
+			"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")
+		conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		br := bufio.NewReader(conn)
+		res, err := http.ReadResponse(br, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res, br
+	}
+	res, open := handshake("https://app.test")
+	if res.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("wss on the https port was answered %d", res.StatusCode)
+	}
+	held := func() bool { return relay.holds("a") == 1 }
+	for deadline := time.Now().Add(3 * time.Second); !held() && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !held() {
+		t.Errorf("%d sockets hold the topic after an https page opened one", relay.holds("a"))
+	}
+	_ = open
+	if got := res.Header.Values("Set-Cookie"); len(got) != 1 || !strings.HasPrefix(got[0], "visitor=v1") {
+		t.Errorf("the 101 carries the cookies %q", got)
+	}
+	// the page that opens it is an https page: the same name over http is
+	// another origin
+	// another origin. The relay completes such a handshake and closes it
+	// with 4403, the one refusal a page can read
+	res, br := handshake("http://app.test")
+	frame := make([]byte, 4)
+	if _, err := io.ReadFull(br, frame); res.StatusCode != http.StatusSwitchingProtocols || err != nil ||
+		frame[0] != 0x88 || int(frame[2])<<8|int(frame[3]) != 4403 {
+		t.Errorf("an http origin on the https port was answered %d and the frame % x (%v), want a close with 4403", res.StatusCode, frame, err)
+	}
+	if hijackedConns.held.Load() != 0 {
+		t.Error("the relay's socket over TLS was counted as a handler's")
+	}
+}
