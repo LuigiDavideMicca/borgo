@@ -1,6 +1,6 @@
 # Design note: parallel and intercepting routes
 
-Status: designed, not built. Nothing on this page is in borgo yet: no folder name below has its meaning, and no code on the branch that carries this note implements any of it. The note is the smallest design that fits borgo as it stands after 2.0's [route groups](../pages-and-routing.md#route-groups) and [guards](../middleware-and-authorization.md#guards-export-const-guard), written so that the build can follow it without a second round of questions. The questions it could not settle are at the end.
+Status: **slots are built** (2.0) and documented in [pages and routing](../pages-and-routing.md#slots-a-layout-with-more-than-one-hole), which is the page to read for what borgo does; **interception is designed and not built**: `(.)segment` has no meaning in borgo yet. The note is the smallest design that fits borgo as it stands after 2.0's [route groups](../pages-and-routing.md#route-groups) and [guards](../middleware-and-authorization.md#guards-export-const-guard), written so that the build can follow it without a second round of questions. The questions it could not settle are at the end.
 
 ## The problem
 

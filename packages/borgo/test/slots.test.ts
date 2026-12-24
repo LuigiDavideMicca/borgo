@@ -1,0 +1,305 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Component, Suspense, createElement, type ReactNode } from "react";
+import { renderToString } from "react-dom/server";
+import { generateManifest, planSlots } from "../src/build";
+import { checkSlots, isFailure, type DoctorEnv } from "../src/doctor";
+import { planExport } from "../src/export";
+import { LAYOUT_DATA, SLOT_DATA, SLOT_ERROR, loadRoute, makeRouteBoundary, resolveHead, slotProps, splitLayoutData, type LoaderContext, type Route, type SlotModule } from "../src/router";
+import { formatRoutes, routeTable } from "../src/routes";
+import { routeLoaders } from "../src/util";
+
+// 2.0: a folder @name/ beside a _layout.tsx is a slot of that layout: a prop
+// of it, beside children, holding the slot page chosen for the route at build
+
+describe("which slot page a route shows: chosen at build, by one rule", () => {
+  const files = [
+    "_layout.tsx",
+    "index.tsx",
+    "@notice/default.tsx",
+    "dashboard/_layout.tsx",
+    "dashboard/index.tsx",
+    "dashboard/reports.tsx",
+    "dashboard/(wide)/board/[id].tsx",
+    "dashboard/@activity/index.tsx",
+    "dashboard/@activity/default.tsx",
+    "dashboard/@activity/board/[id].tsx",
+    "dashboard/@team/default.tsx",
+    "dashboard/@team/(any)/reports.tsx",
+    "_404.tsx",
+  ];
+  const plan = planSlots(files);
+
+  test("the file at the page's own place under the layout, route groups left out of both sides", () => {
+    expect(plan.of("dashboard/index.tsx")).toEqual([{ notice: "@notice/default.tsx" }, { activity: "dashboard/@activity/index.tsx", team: "dashboard/@team/default.tsx" }]);
+    expect(plan.of("dashboard/(wide)/board/[id].tsx")[1]).toEqual({ activity: "dashboard/@activity/board/[id].tsx", team: "dashboard/@team/default.tsx" });
+    expect(plan.of("dashboard/reports.tsx")[1]).toEqual({ activity: "dashboard/@activity/default.tsx", team: "dashboard/@team/(any)/reports.tsx" });
+  });
+
+  test("else default.tsx; a route of a layout without slots has none; the 404 page shows the defaults", () => {
+    expect(plan.of("index.tsx")).toEqual([{ notice: "@notice/default.tsx" }]);
+    expect(plan.of("_404.tsx")).toEqual([{ notice: "@notice/default.tsx" }]);
+    expect(planSlots(["_layout.tsx", "index.tsx"]).of("index.tsx")).toEqual([{}]);
+    expect(planSlots(["index.tsx"]).of("index.tsx")).toEqual([]);
+  });
+
+  test("the files of a slot are no pages", () => {
+    expect(plan.isSlotFile("dashboard/@activity/index.tsx")).toBe(true);
+    expect(plan.isSlotFile("dashboard/index.tsx")).toBe(false);
+    // a file is a page, whatever its name: only a folder is a slot
+    expect(plan.isSlotFile("@me.tsx")).toBe(false);
+  });
+
+  const refused: Array<[string, string[], string]> = [
+    ["no page for the route and no default.tsx", ["_layout.tsx", "index.tsx", "about.tsx", "@side/index.tsx"], "pages/@side/ has no page for pages/about.tsx and no default.tsx - add one of the two"],
+    ["a slot beside no layout", ["index.tsx", "x/@side/default.tsx"], "pages/x/@side/ is a slot of pages/x/_layout.tsx, and there is no such file"],
+    ["a slot named children", ["_layout.tsx", "index.tsx", "@children/default.tsx"], "pages/@children/: a slot is a prop of its layout, and children is the page"],
+    ["a name that is no prop", ["_layout.tsx", "index.tsx", "@my-slot/default.tsx"], "pages/@my-slot/: a slot is a prop of its layout, named by the folder - letters, digits and _"],
+    ["a layout inside a slot", ["_layout.tsx", "index.tsx", "@side/default.tsx", "@side/_layout.tsx"], "pages/@side/_layout.tsx: a slot holds no layout"],
+    ["a slot inside a slot", ["_layout.tsx", "index.tsx", "@side/default.tsx", "@side/@deep/default.tsx"], "pages/@side/@deep/default.tsx: a slot holds no slot of its own"],
+    ["two files of one place", ["_layout.tsx", "index.tsx", "@side/default.tsx", "@side/(a)/index.tsx", "@side/(b)/index.tsx"], "pages/@side/(a)/index.tsx and pages/@side/(b)/index.tsx are both the @side of one page"],
+  ];
+  for (const [name, given, message] of refused) {
+    test(`refused: ${name}`, () => expect(() => planSlots(given).check(given.filter((f) => !f.includes("@") && !f.split("/").pop()!.startsWith("_layout")))).toThrow(message));
+  }
+
+  test("a 1.x folder that starts with @ is told what changed and how to keep its address", () => {
+    let message = "";
+    try {
+      planSlots(["@luigi/index.tsx", "index.tsx"]).check(["index.tsx"]);
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toContain("since 2.0 a folder of pages/ whose name starts with @ is a slot");
+    expect(message).toContain("rename the folder");
+  });
+});
+
+const Page = () => null;
+const ctx = () => ({ params: {}, request: new Request("http://app.test/dashboard") }) as unknown as LoaderContext;
+const slotted = (page: Route["module"], layouts: Route["layouts"], slots: Route["slots"]): Route => ({ pattern: "/dashboard", file: "dashboard/index.tsx", module: page, layouts, slots });
+
+describe("a slot's data", () => {
+  test("its loader runs with the route's, and what it returns rides beside the page's props, per layout", async () => {
+    const route = slotted(
+      { default: Page, loader: async () => ({ title: "t" }) },
+      [{ default: Page }, { default: Page, loader: async () => ({ frame: 1 }) }],
+      [{ notice: { default: Page } }, { activity: { default: Page, loader: async (c) => ({ items: [c.guarded.user ?? "nobody"] }) }, team: { default: Page } }],
+    );
+    const loaded = (await loadRoute(route, ctx())) as Record<string, unknown>;
+    expect(loaded).toEqual({ title: "t", [LAYOUT_DATA]: [null, { frame: 1 }], [SLOT_DATA]: [{}, { activity: { items: ["nobody"] } }] });
+    const split = splitLayoutData(loaded);
+    expect(split.page).toEqual({ title: "t" });
+    expect(split.slots).toEqual([{}, { activity: { items: ["nobody"] } }]);
+    // the page's head is told the page's props, not the slots'
+    let seen: unknown;
+    resolveHead({ default: Page, head: (props: unknown) => ((seen = props), {}) }, loaded);
+    expect(seen).toEqual({ title: "t" });
+  });
+
+  test("a route whose slots have no loader carries nothing more than it did", async () => {
+    const route = slotted({ default: Page, loader: async () => ({ title: "t" }) }, [{ default: Page }], [{ notice: { default: Page } }]);
+    expect(await loadRoute(route, ctx())).toEqual({ title: "t" });
+  });
+
+  test("after the guards, like every loader: a guard that answers leaves the slot unasked", async () => {
+    let asked = 0;
+    const route = slotted({ default: Page }, [{ default: Page, guard: () => new Response(null, { status: 403 }) }], [{ side: { default: Page, loader: async () => (asked++, {}) } }]);
+    expect(await loadRoute(route, ctx())).toBeInstanceOf(Response);
+    expect(asked).toBe(0);
+    const open = slotted({ default: Page }, [{ default: Page, guard: () => ({ user: "ada" }) }], [{ side: { default: Page, loader: async (c) => ({ who: c.guarded.user }) } }]);
+    expect(await loadRoute(open, ctx())).toEqual({ [LAYOUT_DATA]: [null], [SLOT_DATA]: [{ side: { who: "ada" } }] });
+  });
+
+  test("a slot that fails is the slot's failure: the page and the other slots are loaded, and the error is told", async () => {
+    const told: Array<[string, string]> = [];
+    const route = slotted(
+      { default: Page, loader: async () => ({ title: "t" }) },
+      [{ default: Page }],
+      [{ feed: { default: Page, loader: async () => { throw new Error("feed down"); } }, team: { default: Page, loader: async () => ({ n: 3 }) } }],
+    );
+    const loaded = await loadRoute(route, ctx(), { onSlotError: (error, slot) => told.push([(error as Error).message, slot]) });
+    expect(loaded).toEqual({ title: "t", [LAYOUT_DATA]: [null], [SLOT_DATA]: [{ feed: { [SLOT_ERROR]: true }, team: { n: 3 } }] });
+    expect(told).toEqual([["feed down", "@feed"]]);
+  });
+
+  test("a slot does not answer for the page: a Response from its loader is its failure, said", async () => {
+    const told: string[] = [];
+    const route = slotted({ default: Page }, [{ default: Page }], [{ side: { default: Page, loader: (async () => Response.redirect("http://x/away", 302)) as never } }]);
+    const loaded = await loadRoute(route, ctx(), { onSlotError: (error) => told.push((error as Error).message) });
+    expect(loaded).toEqual({ [LAYOUT_DATA]: [null], [SLOT_DATA]: [{ side: { [SLOT_ERROR]: true } }] });
+    expect(told[0]).toContain("the loader of the slot @side of pages/dashboard/index.tsx returned a Response: a slot's loader returns props");
+  });
+
+  test("a layout's loader that returns a key named as one of its slots is refused", async () => {
+    const route = slotted({ default: Page }, [{ default: Page, loader: async () => ({ side: "mine" }) }], [{ side: { default: Page } }]);
+    await expect(loadRoute(route, ctx())).rejects.toThrow('a layout\'s loader of pages/dashboard/index.tsx returned "side", which is the name of its slot @side');
+  });
+
+  test("the error page drawn bare has no slots", async () => {
+    const route = slotted({ default: Page }, [{ default: Page, loader: async () => { throw new Error("frame down"); } }], [{ side: { default: Page, loader: async () => ({ a: 1 }) } }]);
+    expect(await loadRoute(route, ctx(), { bare: true })).toEqual({ [LAYOUT_DATA]: false });
+  });
+
+  test("the wiring runs loadRoute for a route whose only loader is a slot's, and reports its failure", async () => {
+    const warned: string[] = [];
+    const wired = routeLoaders({ apiUrl: "", serverError: null, apiFor: () => ({}) as never, sessionFor: () => null, localsFor: () => ({}), warn: (line) => warned.push(line) });
+    const route = slotted({ default: Page }, [{ default: Page }], [{ side: { default: Page, loader: async () => ({ n: 1 }) } }]);
+    expect(await wired.runLoader(new Request("http://app.test/dashboard"), route, {})).toEqual({ [LAYOUT_DATA]: [null], [SLOT_DATA]: [{ side: { n: 1 } }] });
+    const failing = slotted({ default: Page }, [{ default: Page }], [{ side: { default: Page, loader: async () => { throw new Error("boom"); } } }]);
+    await wired.runLoader(new Request("http://app.test/dashboard"), failing, {});
+    expect(warned.join("\n")).toContain("the slot @side of pages/dashboard/index.tsx failed to load: boom");
+  });
+
+  test("borgo export freezes a page with a slot loader only when the page says prerender", () => {
+    const route = slotted({ default: Page }, [{ default: Page }], [{ side: { default: Page, loader: async () => ({}) } }]);
+    expect(planExport([route]).skipped[0]!.reason).toContain("a slot with a loader");
+    expect(planExport([{ ...route, module: { default: Page, prerender: true } }]).plans).toHaveLength(1);
+  });
+});
+
+describe("what the layout is given", () => {
+  const Boundary = makeRouteBoundary(Component as never, createElement as never);
+  const deps = { createElement: createElement as never, Boundary: Boundary as never, Suspense };
+  const Layout = ({ children, side, top }: { children: ReactNode; side: ReactNode; top?: ReactNode }) =>
+    createElement("div", null, createElement("header", null, top), createElement("main", null, children), createElement("aside", null, side));
+  const Side: SlotModule = { default: ({ n }: { n: number }) => createElement("p", null, `side ${n}`) };
+  const html = (route: Route, props: Record<string, unknown>) => {
+    const { page, layouts, slots } = splitLayoutData(props);
+    let element: ReactNode = createElement(route.module.default, page);
+    for (let i = route.layouts.length - 1; i >= 0; i--) {
+      element = createElement(route.layouts[i]!.default, { ...(layouts[i] ?? {}), ...slotProps(deps, route, i, slots, 0) }, element);
+    }
+    return renderToString(element);
+  };
+  const page = { default: () => createElement("h1", null, "page") };
+
+  test("each slot is a prop of its layout, named as its folder, rendered with its data", () => {
+    const route = slotted(page, [{ default: Layout as never }], [{ side: Side, top: { default: () => createElement("b", null, "top") } }]);
+    const out = html(route, { [LAYOUT_DATA]: [null], [SLOT_DATA]: [{ side: { n: 7 } }] });
+    expect(out).toContain("<b>top</b>");
+    expect(out).toContain("<main><h1>page</h1></main>");
+    expect(out).toContain("<p>side 7</p>");
+  });
+
+  test("a slot that failed to load shows its ErrorBoundary export, or a plain notice, and the page stands", () => {
+    const withOwn = slotted(page, [{ default: Layout as never }], [{ side: { ...Side, ErrorBoundary: () => createElement("p", null, "the feed is resting") } }]);
+    const failed = { [LAYOUT_DATA]: [null], [SLOT_DATA]: [{ side: { [SLOT_ERROR]: true } }] };
+    expect(html(withOwn, failed)).toContain("<p>the feed is resting</p>");
+    expect(html(withOwn, failed)).toContain("<h1>page</h1>");
+    const plain = html(slotted(page, [{ default: Layout as never }], [{ side: Side }]), failed);
+    expect(plain).toContain("data-borgo-slot-error");
+    expect(plain).toContain("<h1>page</h1>");
+  });
+
+  test("a layout without slots is given nothing more", () => {
+    expect(slotProps(deps, slotted(page, [{ default: Layout as never }], undefined), 0, [], 0)).toEqual({});
+  });
+});
+
+describe("borgo build with slots", () => {
+  const cwd = process.cwd();
+  let dir: string;
+  const write = (path: string, content: string) => {
+    mkdirSync(join(dir, path, ".."), { recursive: true });
+    return Bun.write(join(dir, path), content);
+  };
+  const page = "export default function P() { return null; }";
+  const layout = "export default function L({ children }) { return children; }";
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), "borgo-slots-"));
+    await write("pages/index.tsx", page);
+    await write("pages/dashboard/_layout.tsx", layout);
+    await write("pages/dashboard/index.tsx", page);
+    await write("pages/dashboard/reports.tsx", page);
+    await write("pages/dashboard/static.tsx", `export const hydrate = false;\n${page}`);
+    await write("pages/dashboard/@activity/index.tsx", `export const loader = async () => ({});\n${page}`);
+    await write("pages/dashboard/@activity/default.tsx", page);
+    process.chdir(dir);
+    await generateManifest();
+  }, 30_000);
+
+  afterAll(() => {
+    process.chdir(cwd);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const text = (path: string) => Bun.file(join(dir, path)).text();
+
+  test("no address is added, and each route names the slot page it shows", async () => {
+    const manifest = await text(".borgo/routes.gen.tsx");
+    expect(manifest).toContain('import * as slot0 from "../pages/dashboard/@activity/default";');
+    expect(manifest).toContain('import * as slot1 from "../pages/dashboard/@activity/index";');
+    expect(manifest).toMatch(/\{ pattern: "\/dashboard", file: "dashboard\/index\.tsx", module: page\d+, layouts: \[layout0\], slots: \[\{ "activity": slot1 \}\] \}/);
+    expect(manifest).toMatch(/\{ pattern: "\/dashboard\/reports", file: "dashboard\/reports\.tsx", module: page\d+, layouts: \[layout0\], slots: \[\{ "activity": slot0 \}\] \}/);
+    // a route with no slot is written as it always was
+    expect(manifest).toMatch(/\{ pattern: "\/", file: "index\.tsx", module: page\d+, layouts: \[\] \},/);
+    expect(manifest).not.toContain("@activity\"");
+    expect(manifest).not.toContain('pattern: "/dashboard/@');
+    expect(manifest).toContain('export const slotFiles: Record<string, Array<Record<string, string>>> = {"dashboard/index.tsx":[{"activity":"dashboard/@activity/index.tsx"}],"dashboard/reports.tsx":[{"activity":"dashboard/@activity/default.tsx"}],"dashboard/static.tsx":[{"activity":"dashboard/@activity/default.tsx"}]};');
+    const types = await text(".borgo/page-routes.d.ts");
+    expect(types).not.toContain("@");
+  });
+
+  test("the browser's table has them for the pages it hydrates", async () => {
+    const client = await text(".borgo/client-routes.gen.ts");
+    expect(client).toContain('import * as slot1 from "../pages/dashboard/@activity/index";');
+    expect(client).toMatch(/pattern: "\/dashboard", file: "dashboard\/index\.tsx", hydrate: true, load: \(\) => import\("\.\.\/pages\/dashboard\/index"\), layouts: \[layout0\], slots: \[\{ "activity": slot1 \}\] \}/);
+    expect(client).not.toContain("dashboard/static");
+  });
+
+  test("an export that belongs to a page is refused in a slot page, by name", async () => {
+    await write("pages/dashboard/@activity/default.tsx", `export const revalidate = 60;\n${page}`);
+    await expect(generateManifest()).rejects.toThrow("pages/dashboard/@activity/default.tsx exports revalidate: a slot is part of the page it is shown with");
+    await write("pages/dashboard/@activity/default.tsx", page);
+  }, 30_000);
+
+  test("a route the slot has no page for, with no default.tsx, stops the build", async () => {
+    rmSync(join(dir, "pages/dashboard/@activity/default.tsx"));
+    await expect(generateManifest()).rejects.toThrow("pages/dashboard/@activity/ has no page for pages/dashboard/reports.tsx and no default.tsx");
+    await write("pages/dashboard/@activity/default.tsx", page);
+    await generateManifest();
+  }, 30_000);
+});
+
+describe("borgo routes", () => {
+  test("names the slots of each layout beside it", () => {
+    const report = routeTable({
+      routes: [slotted({ default: Page }, [{ default: Page }], [{ activity: { default: Page } }])],
+      notFound: null,
+      pageMiddleware: null,
+      layoutFiles: { "dashboard/index.tsx": ["dashboard/_layout.tsx"] },
+      slotFiles: { "dashboard/index.tsx": [{ activity: "dashboard/@activity/index.tsx" }] },
+      localePrefixNever: false,
+      apiRoutes: null,
+      goCover: null,
+      preloads: { entry: [], pages: {} },
+      assetNames: {},
+      clientEntries: {},
+      buildMode: null,
+      size: () => null,
+    });
+    expect(report.pages[0]!.slots).toEqual([{ layout: "pages/dashboard/_layout.tsx", name: "activity", file: "pages/dashboard/@activity/index.tsx" }]);
+    expect(formatRoutes(report, (s) => s).find((l) => l.includes("pages/dashboard/index.tsx"))).toContain("pages/dashboard/_layout.tsx (@activity: index.tsx)");
+  });
+});
+
+describe("borgo doctor", () => {
+  const env = (files: string[]) => ({ exists: (path: string) => path === "pages", listTree: () => files }) as unknown as DoctorEnv;
+
+  test("names the folders that are slots since 2.0, as a note", () => {
+    const check = checkSlots(env(["_layout.tsx", "index.tsx", "@luigi/index.tsx", "dashboard/@activity/default.tsx"]))!;
+    expect(check.name).toBe("slots");
+    expect(isFailure(check)).toBe(false);
+    expect(check.detail).toBe(
+      "pages/@luigi/ and pages/dashboard/@activity/ are slots: since 2.0 a folder of pages/ whose name starts with @ is a prop of the layout beside it and no part of an address - /@luigi is no page",
+    );
+  });
+
+  test("says nothing in an app without one", () => {
+    expect(checkSlots(env(["index.tsx", "@me.tsx"]))).toBeNull();
+  });
+});

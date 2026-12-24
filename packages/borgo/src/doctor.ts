@@ -885,6 +885,29 @@ export function checkRouteGroups(d: DoctorEnv): Check | null {
   };
 }
 
+// 2.0 gave a folder of pages/ whose name starts with @ a meaning: a slot of
+// the layout beside it. The build refuses one beside no layout, and one that
+// has no page for a route; an app whose 1.x folder happens to pass both builds
+// with the address gone, so the folders are named here, as a note
+export function checkSlots(d: DoctorEnv): Check | null {
+  if (!d.exists("pages")) return null;
+  const folders = new Set<string>();
+  for (const file of d.listTree("pages").map((p) => p.replaceAll("\\", "/"))) {
+    const parts = file.split("/");
+    const at = parts.findIndex((part, i) => i < parts.length - 1 && part.startsWith("@"));
+    if (at >= 0 && file.endsWith(".tsx")) folders.add(parts.slice(0, at + 1).join("/"));
+  }
+  if (!folders.size) return null;
+  const all = [...folders].sort();
+  const old = "/" + all[0]!.split("/").filter((folder) => !/^\([^()]+\)$/.test(folder)).join("/");
+  return {
+    name: "slots",
+    ok: true,
+    info: true,
+    detail: `${all.map((folder) => `pages/${folder}/`).join(" and ")} ${all.length === 1 ? "is a slot" : "are slots"}: since 2.0 a folder of pages/ whose name starts with @ is a prop of the layout beside it and no part of an address - ${old} is no page`,
+  };
+}
+
 // 2.0 gave `export const guard` of a page and of a layout a meaning: it runs
 // before the route's loaders. A file that exported that name in 1.x for a
 // purpose of its own is called as a guard now, with nothing said by the
@@ -942,6 +965,7 @@ export async function runChecks(env: DoctorEnv): Promise<Check[]> {
     checkImageEncoder(d),
     checkCardRenderer(d),
     checkRouteGroups(d),
+    checkSlots(d),
     checkGuardExports(d),
     checkWritable(d),
     checkPlaywright(d),

@@ -39,7 +39,7 @@ export default defineConfig({
     {
       name: "app",
       dependencies: ["served-app"],
-      testIgnore: /fastrefresh|export|clear-all|isr|borgo-check|i18n-never|i18n-detect|sites|site-template|client-polish|(?:pwa|theme)\.e2e\.ts$/,
+      testIgnore: /fastrefresh|export|clear-all|isr|borgo-check|i18n-never|i18n-detect|sites|site-template|client-polish|(?:pwa|theme|routes)\.e2e\.ts$/,
       use: { baseURL: appURL },
     },
     // an app of its own, built from e2e/fixtures/i18n-never and served on
@@ -72,6 +72,12 @@ export default defineConfig({
     {
       name: "client-polish",
       testMatch: /client-polish.e2e.ts$/,
+    },
+    // e2e/fixtures/routes, an app of its own: 2.0's route groups, guards,
+    // slots and intercepted pages in a browser
+    {
+      name: "routes",
+      testMatch: /routes\.e2e\.ts$/,
     },
     // e2e/fixtures/pwa, an app with a pwa.ts, on a server of its own: the
     // manifest and the head as the browser reads them, on a desk and on a phone

@@ -56,7 +56,7 @@ import { THEME_PATH, holdSettings, lookFromCookie, themeFromCookie, themeRules, 
 import { answerThemePost } from "./theme-server";
 import { overlayHtml } from "./overlay";
 import { answerForDoor, decidePage, resolvePageMiddleware } from "./page-middleware";
-import { NOT_FOUND_HEADER, canonicalPath, compileRoutes, makeRouteBoundary, routeGuards, safeDecode, trimTrailingSlashes, splitLayoutData, type Head, type Route, type RouteParamValues } from "./router";
+import { NOT_FOUND_HEADER, canonicalPath, compileRoutes, makeRouteBoundary, routeGuards, safeDecode, slotProps, trimTrailingSlashes, splitLayoutData, type Head, type Route, type RouteParamValues } from "./router";
 import {
   answerNotFound,
   csrfRejects,
@@ -112,7 +112,7 @@ function composeElement(route: Route, props: Record<string, unknown>) {
   if (typeof route.module.default !== "function") {
     throw new Error(`pages/${route.file} must default-export a react component`);
   }
-  const { page, layouts, bare } = splitLayoutData(props);
+  const { page, layouts, slots, bare } = splitLayoutData(props);
   // the boundary the browser renders the page in, here too: one tree shape
   // on both sides. On the server it catches nothing - a page that throws
   // here is _500.tsx's
@@ -122,7 +122,9 @@ function composeElement(route: Route, props: Record<string, unknown>) {
     if (typeof layout.default !== "function") {
       throw new Error("every _layout.tsx must default-export a component taking { children }");
     }
-    element = React.createElement(layout.default, layouts[i] ?? null, element);
+    // (2.0) the layout's slots, each an element under its name, beside its own data
+    const shown = slotProps({ createElement: React.createElement, Boundary: RouteBoundary, Suspense: React.Suspense }, route, i, slots, 0);
+    element = React.createElement(layout.default, route.slots?.[i] ? { ...(layouts[i] ?? {}), ...shown } : (layouts[i] ?? null), element);
   }
   return element;
 }

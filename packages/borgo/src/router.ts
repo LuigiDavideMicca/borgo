@@ -292,9 +292,31 @@ export type LayoutModule = {
 // the props of a layout whose loader is L:
 //
 //   export default function Frame({ children, rooms }: LayoutProps<typeof loader>)
-export type LayoutProps<L extends (...args: any[]) => unknown = () => {}> = {
+//
+// and, for a layout with slots (2.0), their names: each is a prop beside children
+//
+//   export default function Frame({ children, activity }: LayoutProps<typeof loader, "activity">)
+export type LayoutProps<L extends (...args: any[]) => unknown = () => {}, S extends string = never> = {
   children: ReactNode;
-} & Exclude<Awaited<ReturnType<L>>, Response>;
+} & { [K in S]: ReactNode } & Exclude<Awaited<ReturnType<L>>, Response>;
+
+// A slot page (2.0): a file of a folder @name/ beside a _layout.tsx. The
+// layout is given it as the prop `name`, beside children: the file at the
+// page's own place under the layout, else the slot's default.tsx - chosen
+// for each route at build. It is part of the page it is shown with, not a
+// route: no address, no head, no action, no guard, nothing kept on its own.
+//
+// loader returns the props of the slot's component, and is started with the
+// route's other loaders, after its guards. One that throws is the slot's
+// failure and nobody else's: ErrorBoundary is shown in its place, or a
+// plain notice. Loading is the fallback of the <Suspense> the slot is
+// rendered in, for a component that suspends on a promise among its props.
+export type SlotModule = {
+  default: ComponentType<any>;
+  loader?: (ctx: LoaderContext<any>) => Promise<Record<string, unknown>>;
+  ErrorBoundary?: ComponentType<{ error: unknown; reset: () => void }>;
+  Loading?: ComponentType<{}>;
+};
 
 // ---------------------------------------------------------------------------
 // A page that throws while rendering in the browser took the whole tree with
@@ -361,16 +383,82 @@ export function makeRouteBoundary(
 // who could choose one of its keys would be choosing the props of every layout.
 export const LAYOUT_DATA = "borgo:layouts";
 
+// Where the slots' data rides (2.0), by the same reasoning: one entry per
+// layout of the route, each the props of its slots by name. Only the slots
+// with a loader have an entry; one whose loader failed has { [SLOT_ERROR]:
+// true } in place of props. Absent when no slot of the route has a loader.
+export const SLOT_DATA = "borgo:slots";
+export const SLOT_ERROR = "borgo:slot-error";
+
+export type SlotData = Array<Record<string, Record<string, unknown>>>;
+
+const plainObject = (one: unknown): one is Record<string, unknown> => one !== null && typeof one === "object" && !Array.isArray(one);
+
 export function splitLayoutData(props: Record<string, unknown>): {
   page: Record<string, unknown>;
   layouts: Array<Record<string, unknown> | null>;
+  slots: SlotData;
   bare: boolean;
 } {
-  if (!Object.hasOwn(props, LAYOUT_DATA)) return { page: props, layouts: [], bare: false };
-  const { [LAYOUT_DATA]: carried, ...page } = props;
-  if (!Array.isArray(carried)) return { page, layouts: [], bare: carried === false };
-  const layouts = carried.map((one) => (one !== null && typeof one === "object" && !Array.isArray(one) ? one : null));
-  return { page, layouts: layouts as Array<Record<string, unknown> | null>, bare: false };
+  const framed = Object.hasOwn(props, LAYOUT_DATA);
+  if (!framed && !Object.hasOwn(props, SLOT_DATA)) return { page: props, layouts: [], slots: [], bare: false };
+  const { [LAYOUT_DATA]: carried, [SLOT_DATA]: held, ...page } = props;
+  const slots = (Array.isArray(held) ? held.map((one) => (plainObject(one) ? one : {})) : []) as SlotData;
+  if (!Array.isArray(carried)) return { page, layouts: [], slots, bare: framed && carried === false };
+  const layouts = carried.map((one) => (plainObject(one) ? one : null));
+  return { page, layouts: layouts as Array<Record<string, unknown> | null>, slots, bare: false };
+}
+
+// What a layout is given beside children and its own data: each of its slots
+// as an element, under the slot's name. One function for the server and the
+// browser, so the two trees have one shape. A slot is rendered inside a
+// boundary and a <Suspense> of its own: what it throws, and what it waits
+// for, stay its own.
+export function slotProps(
+  deps: {
+    createElement: (type: any, props?: any, ...children: any[]) => any;
+    // makeRouteBoundary's; null where react's Component was not handed over
+    Boundary: ComponentType<any> | null;
+    Suspense: unknown;
+  },
+  route: { slots?: Array<Record<string, SlotModule>> },
+  index: number,
+  data: SlotData,
+  resetOn: unknown,
+  report?: (error: unknown, info: unknown) => void,
+): Record<string, unknown> {
+  const modules = route.slots?.[index];
+  if (!modules) return {};
+  const { createElement, Boundary, Suspense } = deps;
+  const out: Record<string, unknown> = {};
+  for (const [name, module] of Object.entries(modules)) {
+    const own = data[index]?.[name];
+    const fallback = module.ErrorBoundary ?? slotNotice(createElement);
+    let element =
+      own && own[SLOT_ERROR] === true
+        ? createElement(fallback, { error: new Error(`the slot @${name} could not be loaded`), reset: reloadPage })
+        : createElement(module.default, own ?? null);
+    if (Suspense) element = createElement(Suspense, { fallback: module.Loading ? createElement(module.Loading) : null }, element);
+    if (Boundary) element = createElement(Boundary, { fallback, resetOn, report }, element);
+    out[name] = element;
+  }
+  return out;
+}
+
+const reloadPage = () => {
+  if (typeof location !== "undefined") location.reload();
+};
+
+// what a slot shows when it failed and its page has no ErrorBoundary: one
+// component per createElement, so that react sees the same type on every render
+const notices = new WeakMap<object, ComponentType<any>>();
+function slotNotice(createElement: (type: any, props?: any, ...children: any[]) => any): ComponentType<any> {
+  let notice = notices.get(createElement);
+  if (!notice) {
+    notice = () => createElement("div", { role: "alert", "data-borgo-slot-error": "" }, "This part of the page could not be loaded.");
+    notices.set(createElement, notice);
+  }
+  return notice;
 }
 
 type Loaded = Record<string, unknown> | Response;
@@ -380,11 +468,11 @@ type Loaded = Record<string, unknown> | Response;
 // never leaves the process.
 export const NOT_FOUND_HEADER = "X-Borgo-Not-Found";
 
-// a page's own answer, without a key of the layouts' name
+// a page's own answer, without a key of the layouts' name or of the slots'
 function ownProps(loaded: Loaded | null | undefined): Loaded {
   if (loaded instanceof Response) return loaded;
-  if (!loaded || !Object.hasOwn(loaded, LAYOUT_DATA)) return loaded ?? {};
-  const { [LAYOUT_DATA]: _, ...own } = loaded;
+  if (!loaded || (!Object.hasOwn(loaded, LAYOUT_DATA) && !Object.hasOwn(loaded, SLOT_DATA))) return loaded ?? {};
+  const { [LAYOUT_DATA]: _, [SLOT_DATA]: __, ...own } = loaded;
   return own;
 }
 
@@ -470,7 +558,7 @@ async function passGuards(route: Route, ctx: LoaderContext<RouteParamValues>): P
 export async function loadRoute(
   route: Route,
   given: LoaderContext<RouteParamValues>,
-  { bare = false }: { bare?: boolean } = {},
+  { bare = false, onSlotError }: { bare?: boolean; onSlotError?: (error: unknown, slot: string) => void } = {},
 ): Promise<Loaded> {
   const page = route.module.loader;
   let passed: Response | LoaderContext<RouteParamValues> | null = null;
@@ -487,9 +575,19 @@ export async function loadRoute(
     return alone instanceof Response ? alone : { ...alone, [LAYOUT_DATA]: false };
   }
   const ctx = passed;
-  if (!route.layouts.some((layout) => layout.loader)) return ownProps(page ? await page(ctx) : {});
+  const slotted = (route.slots ?? []).some((slots) => Object.values(slots).some((slot) => slot.loader));
+  if (!slotted && !route.layouts.some((layout) => layout.loader)) return ownProps(page ? await page(ctx) : {});
   const frames = route.layouts.map((layout) => (layout.loader ? started(() => layout.loader!(contextFor(ctx))) : null));
   const own = started(() => (page ? page(contextFor(ctx)) : {}));
+  // (2.0) the slots' loaders with them: a slot's answer, or its failure, is its own
+  const asked = slotted
+    ? (route.slots ?? []).map((slots) =>
+        Object.entries(slots)
+          .filter(([, slot]) => slot.loader)
+          .map(([name, slot]) => ({ name, running: started(() => slot.loader!(contextFor(ctx))) })),
+      )
+    : [];
+  const dropSlots = () => asked.forEach((slots) => slots.forEach((slot) => dropped(slot.running)));
   const data: Array<Record<string, unknown> | null> = [];
   for (let i = 0; i < frames.length; i++) {
     let loaded: Loaded | null | undefined = null;
@@ -500,12 +598,14 @@ export async function loadRoute(
       if (!bare) {
         frames.slice(i + 1).forEach(dropped);
         dropped(own);
+        dropSlots();
         throw error;
       }
       failed = true;
     }
     if (failed || loaded instanceof Response) {
       frames.slice(i + 1).forEach(dropped);
+      dropSlots();
       if (!bare) {
         dropped(own);
         return loaded as Response;
@@ -514,10 +614,43 @@ export async function loadRoute(
       const alone = ownProps(await own);
       return alone instanceof Response ? alone : { ...alone, [LAYOUT_DATA]: false };
     }
+    // a slot is a prop of its layout: a key of the layout's data under the same name would be one of the two
+    const taken = frames[i] && loaded ? Object.keys(route.slots?.[i] ?? {}).find((name) => Object.hasOwn(loaded as object, name)) : undefined;
+    if (taken !== undefined) {
+      frames.slice(i + 1).forEach(dropped);
+      dropped(own);
+      dropSlots();
+      throw new Error(`a layout's loader of pages/${route.file} returned "${taken}", which is the name of its slot @${taken}: rename one of the two`);
+    }
     data.push(frames[i] ? (loaded ?? {}) : null);
   }
   const alone = ownProps(await own);
-  return alone instanceof Response ? alone : { ...alone, [LAYOUT_DATA]: data };
+  if (alone instanceof Response) {
+    dropSlots();
+    return alone;
+  }
+  if (!slotted) return { ...alone, [LAYOUT_DATA]: data };
+  const slots: SlotData = [];
+  for (const layer of asked) {
+    const held: Record<string, Record<string, unknown>> = {};
+    for (const { name, running } of layer) {
+      try {
+        const loaded: unknown = await running;
+        if (loaded instanceof Response) {
+          void loaded.body?.cancel().catch(() => {});
+          throw new Error(
+            `the loader of the slot @${name} of pages/${route.file} returned a Response: a slot's loader returns props - what answers for the page is its guard, or its own loader`,
+          );
+        }
+        held[name] = plainObject(loaded) ? loaded : {};
+      } catch (error) {
+        held[name] = { [SLOT_ERROR]: true };
+        onSlotError?.(error, `@${name}`);
+      }
+    }
+    slots.push(held);
+  }
+  return { ...alone, [LAYOUT_DATA]: data, [SLOT_DATA]: slots };
 }
 
 // what the guards handed down for a request about to run an action: kept
@@ -565,6 +698,9 @@ export type Route = {
   file: string;
   module: PageModule;
   layouts: LayoutModule[];
+  // (2.0) the slot pages of each layout for this route, by slot name: one
+  // entry per layout, absent when no layout of the route has a slot
+  slots?: Array<Record<string, SlotModule>>;
   // a route of pages/[lang]/: its language and the key its address was made from
   i18n?: { lang: string; key: string };
   // params its address fixes rather than reads: the language, a pathnames key's
@@ -802,7 +938,7 @@ export function compileRoutes<R extends { pattern: string; fixed?: Record<string
     const segments = path.split("/");
     let at = statics.get(path);
     if (at === undefined && path.includes("%")) {
-      // /citt%C3%A0 is /città's address too. A segment that decodes to one
+      // /citt%C3%A0 is /cittÃ 's address too. A segment that decodes to one
       // with a slash in it makes a longer address, which the count refuses
       at = statics.get(segments.map((segment) => (segment.includes("%") ? safeDecode(segment) : segment)).join("/"));
       if (at !== undefined && shapesOf[at]!.fixed.length !== segments.length) at = undefined;

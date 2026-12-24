@@ -318,7 +318,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
 
 `pages/_layout.tsx` wraps everything; `pages/admin/_layout.tsx` additionally wraps everything under `/admin`. Layouts live in the shared entry chunk rather than per-route chunks, which is why editing one triggers a full reload in dev instead of a hot update.
 
-A layout may also export a [`guard`](middleware-and-authorization.md#guards-export-const-guard) (2.0): it runs before the loaders and actions of every page under it, and decides whether the request goes on.
+A layout may also export a [`guard`](middleware-and-authorization.md#guards-export-const-guard) (2.0): it runs before the loaders and actions of every page under it, and decides whether the request goes on. And it may have [slots](#slots-a-layout-with-more-than-one-hole) (2.0): more holes than `children`, each a folder beside it.
 
 ### A layout with data
 
@@ -354,6 +354,74 @@ What the loader returns is the layout's props, beside `children`. The page under
 - **Shared copies.** A page with `revalidate` is rendered once for everyone, layouts included: what a layout's loader reads from `session` there is what a page's loader would, which is nothing.
 
 The data travels with the page's props under the key `borgo:layouts`, which is why it is there in the document, in a client navigation and after a form action with nothing else to keep in step. Only the framework writes that key: a key of that name returned by a page's loader is dropped, and neither the page's component nor its `head` receives it. Each loader gets its own `params` object.
+
+### Slots: a layout with more than one hole
+
+*New in 2.0.* A layout has one hole, `children`. A dashboard whose frame shows the page and, beside it, a feed of activity and who is online has three, each with its own data and its own way to fail. A folder whose name starts with `@`, beside a `_layout.tsx`, is a **slot** of that layout: a prop of it, named as the folder.
+
+```
+pages/dashboard/
+  _layout.tsx           Layout({ children, activity, team })
+  index.tsx             /dashboard
+  reports.tsx           /dashboard/reports
+  @activity/
+    index.tsx           what `activity` is at /dashboard
+    default.tsx         what `activity` is at every other address under the layout
+  @team/
+    default.tsx         what `team` is everywhere under the layout
+```
+
+```tsx
+// pages/dashboard/_layout.tsx
+import type { LayoutProps } from "borgo-framework";
+
+export default function Layout({ children, activity, team }: LayoutProps<() => {}, "activity" | "team">) {
+  return (
+    <div className="dashboard">
+      <main>{children}</main>
+      <aside>
+        {activity}
+        {team}
+      </aside>
+    </div>
+  );
+}
+```
+
+```tsx
+// pages/dashboard/@activity/index.tsx - a slot page
+import type { LoaderContext } from "borgo-framework";
+
+export async function loader({ request }: LoaderContext) {
+  const answer = await fetch("https://events.example/feed", { signal: request.signal });
+  if (!answer.ok) throw new Error(`the feed answered ${answer.status}`);
+  return { events: (await answer.json()) as Array<{ id: number; text: string }> };
+}
+
+export function ErrorBoundary() {
+  return <p>The feed is resting.</p>;
+}
+
+export default function Activity({ events }: { events: Array<{ id: number; text: string }> }) {
+  return <ul>{events.map((event) => <li key={event.id}>{event.text}</li>)}</ul>;
+}
+```
+
+- **No address.** Like a [route group](#route-groups), a slot folder is no segment of anything: `/dashboard/@activity` is no page. `LayoutProps` takes the slots' names as its second parameter.
+- **Which slot page a route shows: one rule, at build.** The file of the slot at the page's own place under the layout (`pages/dashboard/reports.tsx` ↔ `pages/dashboard/@activity/reports.tsx`, route groups left out of both sides, a `[param]` file matching the file of the same name); else the slot's `default.tsx`; else the build stops and names the slot and the page. The choice is written into the route tables, so a full load and a client navigation show the same thing. A slot that shows nothing somewhere says so: a `default.tsx` whose component returns `null`.
+- **A slot page is part of the page it is shown with**, not a route. It exports its component, and `loader`, `ErrorBoundary` and `Loading` when it has them. `head`, `action`, `guard`, `hydrate`, `revalidate`, `prerender`, `csp` and the other exports of a page are refused by the build, by name.
+- **Its loader** is told what a page's loader is told, `guarded` included, and runs with the route's other loaders, after the route's [guards](middleware-and-authorization.md#guards-export-const-guard). It returns props for the slot's component. It does not answer for the page: a `Response` from it is the slot's failure.
+- **Its failure is its own.** A slot's loader that throws does not fail the route: the page and the other slots are rendered, the answer is the page's (a `200`), and the slot shows its `ErrorBoundary` export, or a plain notice. The error goes to the server's log and to [`onServerError`](#reporting-errors); nothing of it reaches the browser. What the slot's component throws while rendering in the browser is caught by the same boundary, which is reset by the next navigation.
+- **Its loading is its own.** Each slot is rendered in a `<Suspense>` whose fallback is the slot page's `Loading` export: a slot whose loader returns a promise among its props and reads it with `use()` [streams in](#streaming-ssr) while the page is already there. A loader that is awaited holds the document, as a page's does.
+- **On a client navigation** the slots are the target route's. Two routes that show the same slot page keep it mounted, with new props; the layout stays mounted as it always did.
+- **Where the data rides.** With the page's props, under the key `borgo:slots`, beside `borgo:layouts`: in the document, in what a navigation fetches, after a form action. A key of a layout loader's answer named as one of the layout's slots is refused when the loader answers.
+- **Kept and exported with the page.** A slot is in the page's document: one kept copy, the page's `revalidate` and `tags`. `borgo export` writes a page shown with a slot that has a loader only if the page says `prerender = true`, the rule of a layout with a loader.
+- **`hydrate = false`.** The slots are rendered on the server with the page and ship no JavaScript, like it.
+- **`_404.tsx`** is under `pages/_layout.tsx`: the root layout's slots show their `default.tsx` there. `_500.tsx` drawn without its layouts has none.
+- **Slots nest as layouts nest**: a slot belongs to the layout of its folder, and a route has the slots of every layout above it. A slot folder may hold route groups; it holds no `_layout.tsx`, no slot of its own and no error page - the build refuses each, naming the file.
+- **`borgo routes`** names them after the layout: `pages/dashboard/_layout.tsx (@activity: index.tsx, @team: default.tsx)`.
+
+The slot pages of a layout are in the shared entry chunk with the layout. One that is heavy and rarely seen belongs behind an [`<Island>`](#hydration-control) or an import of its own.
 
 ### Asking once per request
 

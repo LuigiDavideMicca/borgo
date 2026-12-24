@@ -21,6 +21,7 @@ export type {
   PrerenderContext,
   Route,
   RouteParams,
+  SlotModule,
 } from "./router";
 export { ApiError } from "./api";
 import { NOT_FOUND_HEADER } from "./router";

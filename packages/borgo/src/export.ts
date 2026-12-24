@@ -169,6 +169,8 @@ export function planExport(
     // a layout's loader is data in the page's document as much as the
     // page's own: frozen only when the page says it may be
     const framed = route.layouts.some((layout) => layout.loader);
+    // (2.0) and so is a slot's
+    const slotted = (route.slots ?? []).some((slots) => Object.values(slots).some((slot) => slot.loader));
     if (module.loader && module.prerender !== true) {
       plan.skipped.push({ pattern: route.pattern, reason: "has a loader without `export const prerender = true`" });
       continue;
@@ -180,11 +182,15 @@ export function planExport(
       });
       continue;
     }
+    if (slotted && module.prerender !== true) {
+      plan.skipped.push({ pattern: route.pattern, reason: "is shown with a slot with a loader, without `export const prerender = true` in the page" });
+      continue;
+    }
     if (dynamic && typeof module.prerenderPaths !== "function") {
       plan.skipped.push({ pattern: route.pattern, reason: "dynamic params without `export const prerenderPaths`" });
       continue;
     }
-    if (module.loader || framed || module.prerenderPaths) plan.needApi = true;
+    if (module.loader || framed || slotted || module.prerenderPaths) plan.needApi = true;
     plan.plans.push({ route, dynamic });
   }
   const notFoundModule = notFound?.module as ExportModule | undefined;
@@ -193,7 +199,10 @@ export function planExport(
   } else if (notFoundModule && routeGuards(notFound!).length) {
     plan.skipped.push({ pattern: "404", reason: GUARD_EXPORT_REASON });
   } else if (notFoundModule) {
-    const loads = Boolean(notFoundModule.loader) || notFound!.layouts.some((layout) => layout.loader);
+    const loads =
+      Boolean(notFoundModule.loader) ||
+      notFound!.layouts.some((layout) => layout.loader) ||
+      (notFound!.slots ?? []).some((slots) => Object.values(slots).some((slot) => slot.loader));
     plan.export404 = !loads || notFoundModule.prerender === true;
     if (!plan.export404) {
       plan.skipped.push({

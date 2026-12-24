@@ -66,6 +66,9 @@ export type PageRow = {
   hydrate: HydrateMode;
   // outermost first, from the app's root
   layouts: string[];
+  // (2.0) the slot pages the route shows, by layout: the layout's file, the
+  // slot's name and the slot page's file. Absent in an app without slots
+  slots?: Array<{ layout: string; name: string; file: string }>;
   guards: RouteGuard[];
   // whether `borgo export` writes the page as a file, and why not
   static: { exportable: boolean; reason?: string };
@@ -118,6 +121,8 @@ export type RoutesInput = {
   pageMiddleware: unknown;
   // page file -> its layout files, outermost first, as the build chained them
   layoutFiles: Record<string, string[]> | undefined;
+  // page file -> per layout of its chain, slot name -> slot file (2.0); absent without slots
+  slotFiles?: Record<string, Array<Record<string, string>>>;
   // i18n.ts with localePrefix "never": a page keeps a copy only per language
   localePrefixNever: boolean;
   // .borgo/api-routes.json, parsed, or null
@@ -230,6 +235,13 @@ export function routeTable(input: RoutesInput): RoutesReport {
       ...(policy.seconds !== null ? { revalidate: policy.seconds, tags: policy.tags } : {}),
       hydrate: route.module.hydrate ?? true,
       layouts: layoutsOf(route.file),
+      ...(input.slotFiles?.[route.file]
+        ? {
+            slots: input.slotFiles[route.file]!.flatMap((layer, at) =>
+              Object.entries(layer).map(([name, file]) => ({ layout: layoutsOf(route.file)[at] ?? "", name, file: pageFile(file) })),
+            ),
+          }
+        : {}),
       guards,
       static: reason === undefined ? { exportable: true } : { exportable: false, reason },
       ...(typeof lang === "string" ? { lang } : {}),
@@ -296,6 +308,14 @@ const guardText = (guards: RouteGuard[]) =>
     ? guards.map((gd) => (gd.export ? `${gd.file} ${gd.export}` : `${gd.file} ${gd.matcher === null ? "[every address]" : `[${gd.matcher}]`}`)).join(", ")
     : "-";
 
+// the slots of a layout for a page, after the layout's file: (@activity: default.tsx)
+function slotsText(page: PageRow, layout: string): string {
+  const own = (page.slots ?? []).filter((slot) => slot.layout === layout);
+  if (!own.length) return "";
+  const folder = layout.slice(0, -"_layout.tsx".length);
+  return ` (${own.map((slot) => `@${slot.name}: ${slot.file.slice(`${folder}@${slot.name}/`.length)}`).join(", ")})`;
+}
+
 export function pageMode(page: PageRow): string {
   const served = page.mode === "isr" ? `ISR ${page.revalidate === "manual" ? "manual" : `${page.revalidate}s`}` : "SSR";
   return [served, ...(page.static.exportable ? ["static"] : []), ...(page.hydrate === true ? [] : [`hydrate=${page.hydrate}`])].join(", ");
@@ -313,7 +333,7 @@ export function formatRoutes(report: RoutesReport, dim: (s: string) => string = 
           p.path,
           p.file,
           pageMode(p),
-          p.layouts.join(" > ") || "-",
+          p.layouts.map((layout) => layout + slotsText(p, layout)).join(" > ") || "-",
           guardText(p.guards),
           p.ships.js ? (p.ships.js.files.length ? `${kb(p.ships.js.gzip)} gzip, ${p.ships.js.files.length} files` : "none") : "?",
         ]),
@@ -402,6 +422,7 @@ export async function routesCommand(argv: readonly string[], dir = process.cwd()
     notFound: Route | null;
     pageMiddleware?: unknown;
     layoutFiles?: Record<string, string[]>;
+    slotFiles?: Record<string, Array<Record<string, string>>>;
     i18n?: { localePrefix?: string };
   };
   try {
@@ -443,6 +464,7 @@ export async function routesCommand(argv: readonly string[], dir = process.cwd()
       notFound: manifest.notFound ?? null,
       pageMiddleware: manifest.pageMiddleware ?? null,
       layoutFiles: manifest.layoutFiles,
+      slotFiles: manifest.slotFiles,
       localePrefixNever: manifest.i18n?.localePrefix === "never",
       apiRoutes,
       goCover: read(".borgo/middleware.json"),

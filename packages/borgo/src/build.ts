@@ -42,7 +42,7 @@ import { checkImagesConfig, resolveRuntimeImages, type ImagesConfig } from "./im
 import { buildContent, contentImages, readContentFolders } from "./content-run";
 import { localizeRoutes, patternToKey, type LocalizedRoute } from "./localized";
 import { field } from "./forms";
-import { compareRoutes, filePathToPattern, isRouteGroup, patternRefusal, routeGroups } from "./router";
+import { compareRoutes, filePathToPattern, isRouteGroup, patternRefusal, routeGroups, withoutGroups } from "./router";
 import { exitOnSignals, type AssetNames } from "./util";
 import {
   ClientBundleFailed,
@@ -147,6 +147,128 @@ export function refuseUnroutable(pages: Array<{ pattern: string; file: string }>
     else seen.set(shape, file);
   }
 }
+
+// (2.0) The slots of the layouts, read from the files of pages/: a folder
+// @name/ beside a _layout.tsx is a slot of that layout, and its files are
+// slot pages, not pages. Which slot page a route shows is decided here, at
+// build, by one rule: the file at the page's own place under the layout,
+// route groups left out of both sides; else the slot's default.tsx; else the
+// build stops. `of` is the answer for a page file - one object per layout
+// of its chain, slot name -> slot file - and `check` refuses what cannot be.
+export type SlotPlan = {
+  isSlotFile: (file: string) => boolean;
+  of: (file: string) => Array<Record<string, string>>;
+  check: (pageFiles: readonly string[]) => void;
+};
+
+// what belongs to a page and means nothing on a slot page
+const PAGE_ONLY_EXPORTS = ["head", "action", "actions", "guard", "hydrate", "revalidate", "tags", "languages", "cacheQuery", "prerender", "prerenderPaths", "csp", "scripts", "card", "messages", "viewTransition"];
+
+export function slotPageRefusal(file: string, exports: readonly string[]): string | null {
+  const found = PAGE_ONLY_EXPORTS.find((name) => exports.includes(name));
+  return found
+    ? `pages/${file} exports ${found}: a slot is part of the page it is shown with, and is kept, exported and guarded with it - a slot page exports its component, and loader, ErrorBoundary and Loading if it has them`
+    : null;
+}
+
+export function planSlots(files: readonly string[]): SlotPlan {
+  const isSlotFolder = (folder: string) => folder.startsWith("@");
+  const foldersOf = (file: string) => file.split("/").slice(0, -1);
+  const isSlotFile = (file: string) => foldersOf(file).some(isSlotFolder);
+  const layoutDirs = new Set(
+    files.filter((f) => !isSlotFile(f) && (f === "_layout.tsx" || f.endsWith("/_layout.tsx"))).map((f) => f.slice(0, -"_layout.tsx".length).replace(/\/$/, "")),
+  );
+  // layout folder -> slot name -> the slot's files by their place in it, groups left out
+  const slots = new Map<string, Map<string, Map<string, string>>>();
+  const problems: string[] = [];
+  for (const file of files.filter(isSlotFile).sort()) {
+    const parts = file.split("/");
+    const at = parts.findIndex((part, i) => i < parts.length - 1 && isSlotFolder(part));
+    const dir = parts.slice(0, at).join("/");
+    const folder = parts[at]!;
+    const name = folder.slice(1);
+    const inside = parts.slice(at + 1);
+    const base = inside[inside.length - 1]!;
+    const where = `pages/${dir ? dir + "/" : ""}${folder}/`;
+    if (inside.slice(0, -1).some(isSlotFolder)) {
+      problems.push(`pages/${file}: a slot holds no slot of its own - a second slot is a second folder beside the layout`);
+      continue;
+    }
+    if (base === "_layout.tsx") {
+      problems.push(`pages/${file}: a slot holds no layout - the frame of a slot page is a component it renders`);
+      continue;
+    }
+    if (base === "_404.tsx" || base === "_500.tsx") {
+      problems.push(`pages/${file}: a slot holds no error page - _404.tsx and _500.tsx are the app's, at the root of pages/`);
+      continue;
+    }
+    // any other _file is no page anywhere: a helper beside the slot pages
+    if (base.startsWith("_")) continue;
+    if (name === "children") {
+      problems.push(`${where}: a slot is a prop of its layout, and children is the page - name the folder for what it shows`);
+      continue;
+    }
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
+      problems.push(`${where}: a slot is a prop of its layout, named by the folder - letters, digits and _, not starting with a digit`);
+      continue;
+    }
+    if (!layoutDirs.has(dir)) {
+      problems.push(
+        `${where} is a slot of pages/${dir ? dir + "/" : ""}_layout.tsx, and there is no such file - since 2.0 a folder of pages/ whose name starts with @ is a slot of the layout beside it, and no part of an address. For a slot, add the layout. For pages at /${[...routeSegments(dir), folder].join("/")}/... as 1.x routed them, rename the folder so that its name does not start with @ and send the old addresses there from redirects.ts; one page keeps the address as a file, pages/${dir ? dir + "/" : ""}${folder}.tsx`,
+      );
+      continue;
+    }
+    const byPlace = slots.get(dir)?.get(name) ?? new Map<string, string>();
+    const place = withoutGroups(inside.join("/"));
+    const other = byPlace.get(place);
+    if (other) {
+      problems.push(`pages/${other} and pages/${file} are both the @${name} of one page: a route group is no part of a place - move or delete one of the two`);
+      continue;
+    }
+    byPlace.set(place, file);
+    if (!slots.has(dir)) slots.set(dir, new Map());
+    slots.get(dir)!.set(name, byPlace);
+  }
+  const chainOf = (file: string) => {
+    const folders = foldersOf(file);
+    const chain: string[] = [];
+    for (let i = 0; i <= folders.length; i++) {
+      const dir = folders.slice(0, i).join("/");
+      if (layoutDirs.has(dir)) chain.push(dir);
+    }
+    return chain;
+  };
+  const placeIn = (dir: string, file: string) => withoutGroups(dir ? file.slice(dir.length + 1) : file);
+  return {
+    isSlotFile,
+    of: (file) =>
+      chainOf(file).map((dir) => {
+        const shown: Record<string, string> = {};
+        for (const [name, byPlace] of [...(slots.get(dir) ?? [])].sort(([a], [b]) => a.localeCompare(b))) {
+          const found = byPlace.get(placeIn(dir, file)) ?? byPlace.get("default.tsx");
+          if (found) shown[name] = found;
+        }
+        return shown;
+      }),
+    check: (pageFiles) => {
+      if (problems.length) throw new Error(problems[0]);
+      for (const file of pageFiles) {
+        for (const dir of chainOf(file)) {
+          for (const [name, byPlace] of slots.get(dir) ?? []) {
+            if (byPlace.has(placeIn(dir, file)) || byPlace.has("default.tsx")) continue;
+            const where = `pages/${dir ? dir + "/" : ""}@${name}/`;
+            throw new Error(
+              `${where} has no page for pages/${file} and no default.tsx - add one of the two: ${where}default.tsx is what the slot shows wherever it has no page of its own, and \`export default () => null\` is a slot that shows nothing. (Since 2.0 a folder of pages/ whose name starts with @ is a slot of the layout beside it and no part of an address: for pages at /@${name}/... as 1.x routed them, rename the folder and send the old addresses there from redirects.ts.)`,
+            );
+          }
+        }
+      }
+    },
+  };
+}
+
+// the segments a folder of pages/ adds to an address: its route groups left out
+const routeSegments = (dir: string) => (dir ? dir.split("/").filter((folder) => !isRouteGroup(folder)) : []);
 
 export type GroupAddressRef = { file: string; line: number; found: string; group: string; write: string };
 
@@ -1086,8 +1208,10 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
 
   // a full basename: `endsWith("_layout.tsx")` made pages/post_layout.tsx a
   // phantom layout importing "../pages/post/_layout"
+  // (2.0) the folders @name/ are the layouts' slots: their files are no pages
+  const slotPlan = planSlots(files);
   const layoutDirs = files
-    .filter((f) => f === "_layout.tsx" || f.endsWith("/_layout.tsx"))
+    .filter((f) => !slotPlan.isSlotFile(f) && (f === "_layout.tsx" || f.endsWith("/_layout.tsx")))
     .map((f) => f.slice(0, -"_layout.tsx".length).replace(/\/$/, ""));
 
   const layoutsFor = (file: string) => {
@@ -1100,8 +1224,15 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     return chain;
   };
 
+  const errorPages = ["_404.tsx", "_500.tsx"].filter((f) => files.includes(f));
+  slotPlan.check([...files.filter((f) => !special(f) && !slotPlan.isSlotFile(f)), ...errorPages]);
+  for (const f of files) {
+    if (!slotPlan.isSlotFile(f) || special(f)) continue;
+    const refusal = slotPageRefusal(f, exportScannerTsx.scan(sources.get(f)!).exports);
+    if (refusal) throw new Error(refusal);
+  }
   const pageFiles = files
-    .filter((f) => !special(f))
+    .filter((f) => !special(f) && !slotPlan.isSlotFile(f))
     .map((file) => ({ file, pattern: filePathToPattern(file) }))
     .sort((a, b) => compareRoutes(a.pattern, b.pattern));
   refuseUnroutable(pageFiles);
@@ -1172,9 +1303,31 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     (dir) => `import * as ${layoutName(dir)} from "../pages/${dir ? dir + "/" : ""}_layout";`,
   );
 
+  // the slot pages each route shows, one object per layout of its chain;
+  // nothing for a route none of whose layouts has a slot, which is then
+  // written as it always was
+  const slotsOf = new Map<string, Array<Record<string, string>>>();
+  const shownSlots = (file: string) => {
+    if (!slotsOf.has(file)) slotsOf.set(file, slotPlan.of(file));
+    const shown = slotsOf.get(file)!;
+    return shown.some((layer) => Object.keys(layer).length) ? shown : null;
+  };
+  const slotModules = [...new Set([...pageFiles.map((p) => p.file), ...errorPages].flatMap((file) => (shownSlots(file) ?? []).flatMap((layer) => Object.values(layer))))].sort();
+  const slotName = (file: string) => `slot${slotModules.indexOf(file)}`;
+  const slotImport = (file: string) => `import * as ${slotName(file)} from "../pages/${file.replace(/\.tsx$/, "")}";`;
+  const slotsField = (file: string) => {
+    const shown = shownSlots(file);
+    if (!shown) return "";
+    const layer = (slots: Record<string, string>) => {
+      const entries = Object.entries(slots).map(([name, slot]) => `${JSON.stringify(name)}: ${slotName(slot)}`);
+      return entries.length ? `{ ${entries.join(", ")} }` : "{}";
+    };
+    return `, slots: [${shown.map(layer).join(", ")}]`;
+  };
+
   const specialRoute = (file: string, name: string) =>
     files.includes(file)
-      ? `export const ${name}: Route | null = { pattern: "*", file: ${JSON.stringify(file)}, module: ${name}Page, layouts: [${chainFor(file)}] };`
+      ? `export const ${name}: Route | null = { pattern: "*", file: ${JSON.stringify(file)}, module: ${name}Page, layouts: [${chainFor(file)}]${slotsField(file)} };`
       : `export const ${name}: Route | null = null;`;
 
   // middleware.ts at the root of the app: imported by this server manifest
@@ -1186,6 +1339,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     "// generated by borgo - do not edit",
     'import type { Route } from "borgo-framework/router";',
     ...layoutImports,
+    ...slotModules.map(slotImport),
     ...[...moduleOf].map(([file, name]) => `import * as ${name} from "../pages/${file.replace(/\.tsx$/, "")}";`),
     ...(files.includes("_404.tsx") ? ['import * as notFoundPage from "../pages/_404";'] : []),
     ...(files.includes("_500.tsx") ? ['import * as serverErrorPage from "../pages/_500";'] : []),
@@ -1200,7 +1354,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     "export const routes: Route[] = [",
     ...pages.map(
       (p) =>
-        `  { pattern: ${JSON.stringify(p.pattern)}, file: ${JSON.stringify(p.file)}, module: ${moduleOf.get(p.file)}, layouts: [${chainFor(p.file)}]${localizedFields(p)} },`,
+        `  { pattern: ${JSON.stringify(p.pattern)}, file: ${JSON.stringify(p.file)}, module: ${moduleOf.get(p.file)}, layouts: [${chainFor(p.file)}]${slotsField(p.file)}${localizedFields(p)} },`,
     ),
     "];",
     specialRoute("_404.tsx", "notFound"),
@@ -1222,6 +1376,14 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     ...(imagesForPages ? [`export const imagesRuntime: unknown = ${JSON.stringify(imagesForPages)};`] : []),
     // each page's layout files, outermost first: what `borgo routes` prints
     `export const layoutFiles: Record<string, string[]> = ${JSON.stringify(layoutFilesOf([...moduleOf.keys(), ...["_404.tsx", "_500.tsx"].filter((f) => files.includes(f))], layoutsFor))};`,
+    // and each page's slot files, per layout of its chain - in an app that has slots
+    ...(slotModules.length
+      ? [
+          `export const slotFiles: Record<string, Array<Record<string, string>>> = ${JSON.stringify(
+            Object.fromEntries([...moduleOf.keys(), ...errorPages].sort().flatMap((file) => (shownSlots(file) ? [[file, shownSlots(file)!]] : []))),
+          )};`,
+        ]
+      : []),
     "",
   ].join("\n");
   await writeIfChanged(`${genDir}/routes.gen.tsx`, manifest);
@@ -1243,14 +1405,21 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
   const clientEntry = (pattern: string, file: string, fixed?: Record<string, string>) => {
     const importPath = `../pages/${file.replace(/\.tsx$/, "")}`;
     const fixes = fixed ? `, fixed: ${JSON.stringify(fixed)}` : "";
-    return `{ pattern: ${JSON.stringify(pattern)}, file: ${JSON.stringify(file)}, hydrate: ${hydrateOf.get(file)}, load: () => import(${JSON.stringify(importPath)}), layouts: [${chainFor(file)}]${fixes} }`;
+    return `{ pattern: ${JSON.stringify(pattern)}, file: ${JSON.stringify(file)}, hydrate: ${hydrateOf.get(file)}, load: () => import(${JSON.stringify(importPath)}), layouts: [${chainFor(file)}]${slotsField(file)}${fixes} }`;
   };
 
   const clientPages = pages.filter((p) => hydrateOf.get(p.file) !== "false");
+  // the slot pages of the pages the browser renders: with the layouts, in the entry
+  const clientSlotFiles = new Set(
+    [...clientPages.map((p) => p.file), ...(files.includes("_404.tsx") && hydrateOf.get("_404.tsx") !== "false" ? ["_404.tsx"] : [])].flatMap((file) =>
+      (shownSlots(file) ?? []).flatMap((layer) => Object.values(layer)),
+    ),
+  );
   const clientManifest = [
     "// generated by borgo - do not edit",
     'import type { ClientRoute } from "borgo-framework/runtime";',
     ...layoutImports,
+    ...slotModules.filter((file) => clientSlotFiles.has(file)).map(slotImport),
     "",
     "export const routes: ClientRoute[] = [",
     ...clientPages.map((p) => `  ${clientEntry(p.pattern, p.file, p.fixed)},`),
@@ -1312,7 +1481,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
   const entry = [
     "// generated by borgo - do not edit",
     ...(dev ? ['import "./refresh";'] : []),
-    'import { Component, Fragment, createContext, createElement, useContext, useSyncExternalStore } from "react";',
+    'import { Component, Fragment, Suspense, createContext, createElement, useContext, useSyncExternalStore } from "react";',
     'import { flushSync, preload } from "react-dom";',
     'import { hydrateRoot } from "react-dom/client";',
     'import { registerCsrf, registerImageRuntime, registerIslands } from "borgo-framework/internal";',
@@ -1326,7 +1495,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     "registerIslands(islands, createElement);",
     "registerCsrf({ createElement, createContext, useContext, useSyncExternalStore, Fragment, preload });",
     ...themeLines,
-    `mount({ createElement, hydrateRoot, Component, routes, notFound, flushSync${trailingSlash === "always" ? ", trailingSlash: true" : ""} });`,
+    `mount({ createElement, hydrateRoot, Component, Suspense, routes, notFound, flushSync${trailingSlash === "always" ? ", trailingSlash: true" : ""} });`,
     "",
   ].join("\n");
   await writeIfChanged(`${genDir}/client.tsx`, entry);
@@ -2870,6 +3039,8 @@ export const SERVER_EXPORTS = ["loader", "action", "actions", "guard", "prerende
 const PURE = "/* @__PURE__ */ ";
 const FIELD_KINDS = Object.keys(field).join("|");
 const exportScanner = new Bun.Transpiler({ loader: "js" });
+// a file of pages/ as it is written, for the names it exports
+const exportScannerTsx = new Bun.Transpiler({ loader: "tsx" });
 
 // What the transpiler could not take out of a page. refused: a server export
 // still there, which `export const { loader } = make()` leaves whole. left: a

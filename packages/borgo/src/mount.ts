@@ -30,11 +30,13 @@ import {
   shownRelOf,
   shownRels,
   safeLang,
+  slotProps,
   splitLayoutData,
   type Head,
   type LayoutModule,
   type PageModule,
   type RouteParamValues,
+  type SlotModule,
 } from "./router";
 import { commitInTransition, transitionsAvailable, viewTransitionOf, type TransitionDirection } from "./view-transition";
 import { attachDevChannel, attachDevOverlay } from "./dev-client";
@@ -66,6 +68,8 @@ export type ClientRoute = {
   hydrate: true | "visible";
   load: () => Promise<ClientPageModule>;
   layouts: LayoutModule[];
+  // (2.0) the slot pages of each layout for this route, as in Route
+  slots?: Array<Record<string, SlotModule>>;
   // a route of pages/[lang]/: the params its address fixes
   fixed?: Record<string, string>;
 };
@@ -179,6 +183,8 @@ export type MountOptions = {
   hydrateRoot: typeof HydrateRoot;
   // react's Component, for the boundary every page is rendered in
   Component?: unknown;
+  // react's Suspense, which each slot of a layout is rendered in (2.0)
+  Suspense?: unknown;
   routes: ClientRoute[];
   notFound: ClientRoute | null;
   // redirects.ts says trailingSlash = "always": a page's address ends in a slash
@@ -190,6 +196,8 @@ export type MountOptions = {
 
 // set by mount, once it knows react's Component: the boundary of server.ts
 let Boundary: ReturnType<typeof makeRouteBoundary> | null = null;
+// react's Suspense, for the slots: set by mount
+let SuspenseOf: unknown = null;
 // one more with each navigation: what a failed page is reset on
 let shown = 0;
 
@@ -199,19 +207,22 @@ function compose(
   module: ClientPageModule,
   props: Record<string, unknown>,
 ) {
-  const { page, layouts, bare } = splitLayoutData(props);
+  const { page, layouts, slots, bare } = splitLayoutData(props);
   let element = createElement(module.default, page);
   if (Boundary) {
     element = createElement(Boundary, { fallback: module.ErrorBoundary, resetOn: shown, report: reportClientError }, element);
   }
   for (let i = bare ? -1 : route.layouts.length - 1; i >= 0; i--) {
-    element = createElement(route.layouts[i].default, layouts[i] ?? null, element);
+    // the same props the server gave the layout: its data, and its slots as elements
+    const given = slotProps({ createElement: createElement as never, Boundary: Boundary as never, Suspense: SuspenseOf }, route, i, slots, shown, reportClientError);
+    element = createElement(route.layouts[i].default, route.slots?.[i] ? { ...(layouts[i] ?? {}), ...given } : (layouts[i] ?? null), element);
   }
   return withCsrf(withSite(withI18n(element, pageLanguage()), pageSite()), csrfToken());
 }
 
-export function mount({ createElement, hydrateRoot, Component, routes, notFound, trailingSlash = false, flushSync }: MountOptions) {
+export function mount({ createElement, hydrateRoot, Component, Suspense, routes, notFound, trailingSlash = false, flushSync }: MountOptions) {
   Boundary = Component ? makeRouteBoundary(Component as never, createElement as never) : null;
+  SuspenseOf = Suspense ?? null;
   if (process.env.NODE_ENV !== "production" && window.__BORGO_DEV__) attachDevOverlay();
 
   // the page that a document or a props answer says it is, named by its

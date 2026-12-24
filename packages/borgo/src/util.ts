@@ -13,7 +13,7 @@ import { CSRF_COOKIE } from "./internal";
 import { ASSET_ORIGIN_META } from "./asset-origin";
 import { LANGUAGE_HEADER, localizeHead, type I18nPayload } from "./i18n";
 import { createTranslator, type Translate } from "./messages";
-import { actionNameOf, withCsrf, withI18n, withIslandWatch, withSite, withTheme } from "./internal";
+import { actionNameOf, reportServerError, withCsrf, withI18n, withIslandWatch, withSite, withTheme } from "./internal";
 import { SITE_HEADER, type Site } from "./sites";
 import { lookAttributes, themeAttributes, type Theme } from "./theme";
 import { vitalsTag, type VitalsSetting } from "./vitals";
@@ -1755,7 +1755,9 @@ export function routeLoaders(wiring: {
   // said once per page: a shared copy is rendered for nobody, so the country
   // it reads is "" for every visitor it is served to
   const warnedShared = new Set<string>();
-  const framed = (route: Route) => route.layouts.some((layout) => layout.loader);
+  // (2.0) a slot's loader is one of the route's, as a layout's is
+  const framed = (route: Route) =>
+    route.layouts.some((layout) => layout.loader) || (route.slots ?? []).some((slots) => Object.values(slots).some((slot) => slot.loader));
   const guarded = (route: Route) => routeGuards(route).length > 0;
   const context = (
     req: Request,
@@ -1803,7 +1805,14 @@ export function routeLoaders(wiring: {
     runLoader: (req, route, params, onSetCookie) =>
       route.module.loader || framed(route) || guarded(route)
         ? // _500 is rendered without its layouts when one of them is what failed
-          loadRoute(route, context(req, req, route, params, onSetCookie), { bare: route === serverError })
+          loadRoute(route, context(req, req, route, params, onSetCookie), {
+            bare: route === serverError,
+            // a slot that failed to load is shown as failed, and said here: nothing else would
+            onSlotError: (error, slot) => {
+              warn(`the slot ${slot} of pages/${route.file} failed to load: ${error instanceof Error ? error.message : String(error)}`);
+              reportServerError(error, { request: req });
+            },
+          })
         : Promise.resolve({}),
     // a layout's loader is heard before a form action runs, on a request of
     // its own: the action's body is the action's to read
