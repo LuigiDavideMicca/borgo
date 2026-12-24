@@ -93,7 +93,7 @@ func wantPanic(t *testing.T, code, word string, f func()) {
 func TestUnderTakesAPlainPathUnderApi(t *testing.T) {
 	freshMount(t)
 	for _, prefix := range []string{"", "/", "/api", "/api/", "api/x", "/admin", "/apix/y", "/api/x/", "/api/{id}", "/api/x/*", "/api//x", "/api/x y", "/api/x/../y", "/api/.."} {
-		wantPanic(t, "BORGO_E8040", "borgo.Under", func() { Under(prefix) })
+		wantPanic(t, "BORGO_E9040", "borgo.Under", func() { Under(prefix) })
 	}
 	mounts.mu.Lock()
 	n := len(mounts.list)
@@ -109,11 +109,11 @@ func TestUnderTakesAPlainPathUnderApi(t *testing.T) {
 func TestTwoPackagesNeverShareAPrefix(t *testing.T) {
 	prefix, name := freshMount(t)
 	Under(prefix).Package(name)
-	wantPanic(t, "BORGO_E8041", name, func() { Under(prefix) })
-	wantPanic(t, "BORGO_E8041", name, func() { Under(prefix + "/inner") })
+	wantPanic(t, "BORGO_E9041", name, func() { Under(prefix) })
+	wantPanic(t, "BORGO_E9041", name, func() { Under(prefix + "/inner") })
 	outer, _ := freshMount(t)
 	Under(outer + "/deep/er")
-	wantPanic(t, "BORGO_E8041", "has not said its name", func() { Under(outer + "/deep") })
+	wantPanic(t, "BORGO_E9041", "has not said its name", func() { Under(outer + "/deep") })
 	// a sibling whose name only starts the same is no overlap
 	Under(prefix + "-two")
 }
@@ -135,20 +135,20 @@ func TestAPackageSaysItsNameOnceFirst(t *testing.T) {
 		"Ready":      func() { m.Ready(func(context.Context) error { return nil }) },
 		"Kind":       func() { m.Kind("x") },
 	} {
-		wantPanic(t, "BORGO_E8042", `m.Package("name") first`, call)
+		wantPanic(t, "BORGO_E9042", `m.Package("name") first`, call)
 		if msg := panicOf(call); !strings.Contains(msg, "Mounter."+method) {
 			t.Errorf("%s: %q does not name the method", method, msg)
 		}
 	}
 	for _, bad := range []string{"", "Cms", "1cms", "c_ms", "c.ms", "cms/x", "cms "} {
-		wantPanic(t, "BORGO_E8042", "not the name of a package", func() { m.Package(bad) })
+		wantPanic(t, "BORGO_E9042", "not the name of a package", func() { m.Package(bad) })
 	}
 	if m.Package(name) != m {
 		t.Fatal("Package does not return its Mounter")
 	}
-	wantPanic(t, "BORGO_E8042", "names its package once", func() { m.Package(name + "x") })
+	wantPanic(t, "BORGO_E9042", "names its package once", func() { m.Package(name + "x") })
 	other, _ := freshMount(t)
-	wantPanic(t, "BORGO_E8043", "mounted twice", func() { Under(other).Package(name) })
+	wantPanic(t, "BORGO_E9043", "mounted twice", func() { Under(other).Package(name) })
 }
 
 func serveMounted(t *testing.T) http.Handler {
@@ -176,9 +176,9 @@ func TestAPackagesRoutesAreUnderItsPrefix(t *testing.T) {
 		if bad == "GET "+prefix {
 			continue
 		}
-		wantPanic(t, "BORGO_E8044", name, func() { m.Handle(bad, say("")) })
+		wantPanic(t, "BORGO_E9044", name, func() { m.Handle(bad, say("")) })
 	}
-	wantPanic(t, "BORGO_E8044", "nil handler", func() { m.Handle("GET /nil", nil) })
+	wantPanic(t, "BORGO_E9044", "nil handler", func() { m.Handle("GET /nil", nil) })
 	// the same pattern twice, by the package and then by the app
 	if msg := panicOf(func() { m.Handle("GET /", say("again")) }); !strings.Contains(msg, "registered twice") || !strings.Contains(msg, "package "+name) {
 		t.Errorf("a package's own duplicate: %q", msg)
@@ -238,7 +238,7 @@ func TestAPackagesMiddlewareStandsBeforeItsRoutesOnly(t *testing.T) {
 	other := Under(otherPrefix).Package(otherName)
 	other.Handle("GET /b", ok)
 	other.Middleware(mark("X-Other", "1"))
-	wantPanic(t, "BORGO_E8046", "nil middleware", func() { m.Middleware(nil) })
+	wantPanic(t, "BORGO_E9046", "nil middleware", func() { m.Middleware(nil) })
 
 	mux := serveMounted(t)
 	get := func(path string) http.Header {
@@ -299,18 +299,18 @@ func TestWhatAPackageAddsCarriesItsName(t *testing.T) {
 		t.Errorf("the queue does not hold %s.rollup: %q", name, msg)
 	}
 	for _, bad := range []string{"", "a.b", name + ".x", "Rollup", "a b"} {
-		wantPanic(t, "BORGO_E8046", "job kind", func() { m.Jobs(q, jobs.Kind{Name: bad, Run: run}) })
+		wantPanic(t, "BORGO_E9046", "job kind", func() { m.Jobs(q, jobs.Kind{Name: bad, Run: run}) })
 	}
-	wantPanic(t, "BORGO_E8046", "no queue", func() { m.Jobs(nil, jobs.Kind{Name: "x", Run: run}) })
+	wantPanic(t, "BORGO_E9046", "no queue", func() { m.Jobs(nil, jobs.Kind{Name: "x", Run: run}) })
 
 	job := m.Cron("0 3 * * *", "nightly", func(context.Context) error { return nil })
 	if job.Name != name+".nightly" {
 		t.Errorf("cron job = %q", job.Name)
 	}
-	wantPanic(t, "BORGO_E8046", "scheduled job", func() { m.Cron("0 3 * * *", "a.b", func(context.Context) error { return nil }) })
+	wantPanic(t, "BORGO_E9046", "scheduled job", func() { m.Cron("0 3 * * *", "a.b", func(context.Context) error { return nil }) })
 
 	m.Ready(func(context.Context) error { return nil })
-	wantPanic(t, "BORGO_E8046", "one per package", func() { m.Ready(func(context.Context) error { return nil }) })
+	wantPanic(t, "BORGO_E9046", "one per package", func() { m.Ready(func(context.Context) error { return nil }) })
 	readiness.mu.Lock()
 	found := false
 	for _, c := range readiness.checks {
@@ -322,10 +322,10 @@ func TestWhatAPackageAddsCarriesItsName(t *testing.T) {
 	}
 
 	m.HandleExport("Total", func(context.Context, []json.RawMessage) (any, error) { return 3, nil })
-	wantPanic(t, "BORGO_E8046", "registered twice", func() {
+	wantPanic(t, "BORGO_E9046", "registered twice", func() {
 		m.HandleExport("Total", func(context.Context, []json.RawMessage) (any, error) { return 3, nil })
 	})
-	wantPanic(t, "BORGO_E8046", "exported Go function", func() {
+	wantPanic(t, "BORGO_E9046", "exported Go function", func() {
 		m.HandleExport("total", func(context.Context, []json.RawMessage) (any, error) { return 3, nil })
 	})
 	routesMu.Lock()
@@ -337,7 +337,7 @@ func TestWhatAPackageAddsCarriesItsName(t *testing.T) {
 	}
 
 	m.Migrations(fstest.MapFS{"0001_x.sql": {Data: []byte("select 1;")}})
-	wantPanic(t, "BORGO_E8046", "twice", func() { m.Migrations(fstest.MapFS{}) })
+	wantPanic(t, "BORGO_E9046", "twice", func() { m.Migrations(fstest.MapFS{}) })
 	var mine []string
 	for _, s := range PackageMigrations() {
 		if s.Name == name {
@@ -368,9 +368,9 @@ func TestPackageCommandRunsACommandOfAMountedPackage(t *testing.T) {
 		fmt.Fprintf(out, "pruned %v", args)
 		return 7
 	})
-	wantPanic(t, "BORGO_E8046", "registered twice", func() { m.Command("prune", func(context.Context, []string, io.Writer) int { return 0 }) })
-	wantPanic(t, "BORGO_E8046", "a command", func() { m.Command("Prune All", func(context.Context, []string, io.Writer) int { return 0 }) })
-	wantPanic(t, "BORGO_E8046", "nil function", func() { m.Command("nil", nil) })
+	wantPanic(t, "BORGO_E9046", "registered twice", func() { m.Command("prune", func(context.Context, []string, io.Writer) int { return 0 }) })
+	wantPanic(t, "BORGO_E9046", "a command", func() { m.Command("Prune All", func(context.Context, []string, io.Writer) int { return 0 }) })
+	wantPanic(t, "BORGO_E9046", "nil function", func() { m.Command("nil", nil) })
 	ctx := context.Background()
 	for _, args := range [][]string{nil, {}, {"migrate", "up"}, {"serve"}, {name, "prune"}} {
 		var out bytes.Buffer
@@ -391,7 +391,7 @@ func TestPackageCommandRunsACommandOfAMountedPackage(t *testing.T) {
 	}
 	out.Reset()
 	PackageCommand(ctx, []string{"package", "nobody", "prune"}, &out)
-	if !strings.Contains(out.String(), "[BORGO_E8047]") {
+	if !strings.Contains(out.String(), "[BORGO_E9047]") {
 		t.Errorf("out = %q", out.String())
 	}
 	for _, p := range MountedPackages() {
@@ -431,7 +431,7 @@ func TestNothingIsMountedAfterServe(t *testing.T) {
 		"Command": func() { m.Command("late", func(context.Context, []string, io.Writer) int { return 0 }) },
 		"Ready":   func() { m.Ready(func(context.Context) error { return nil }) },
 	} {
-		if msg := panicOf(call); !strings.Contains(msg, "[BORGO_E8045]") || !strings.Contains(msg, "before Serve") {
+		if msg := panicOf(call); !strings.Contains(msg, "[BORGO_E9045]") || !strings.Contains(msg, "before Serve") {
 			t.Errorf("%s after Serve: %q", what, msg)
 		}
 	}

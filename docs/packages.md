@@ -21,7 +21,7 @@ export default definePackages([tailwind(), analytics({ mount: "/analytics", scri
 
 Each entry is a record a package's function returns. The order is the order of the array and nothing else decides it: style transforms run first to last, each on what the one before returned; head tags are written first to last; bundler plugins are handed to the bundler first to last, after the app's own of `client.config.ts`; entries added to the sitemap, the feeds and `llms.txt` come after the app's, in the list's order. There is no priority field and no "before"/"after".
 
-A name is listed once, and a name is a namespace: it prefixes the package's settings (`ANALYTICS_`), its tables (`analytics_`), its job kinds and its commands. Two names of which one is the start of the other (`my` and `my-cms`) cannot be listed together, and the names borgo, the platform or nearly every app already uses - `session`, `database`, `user`, `schema`, `jobs`, every built-in command, anything starting with `borgo-` - are not a package's to take ([BORGO_E8002](errors.md#borgo_e8002)).
+A name is listed once, and a name is a namespace: it prefixes the package's settings (`ANALYTICS_`), its tables (`analytics_`), its job kinds and its commands. Two names of which one is the start of the other (`my` and `my-cms`) cannot be listed together, and the names borgo, the platform or nearly every app already uses - `session`, `database`, `user`, `schema`, `jobs`, every built-in command, anything starting with `borgo-` - are not a package's to take ([BORGO_E9002](errors.md#borgo_e9002)).
 
 The second argument is what **the app** says of its packages, by name - the two choices no package can make for itself:
 
@@ -81,9 +81,9 @@ The same record is in `.borgo/packages.json` (the TypeScript half) and `.borgo/a
 ```
 
 - **`borgo packages accept` writes it**, from what the packages declare now. `borgo packages` alone prints what differs and changes nothing. Nobody writes the file by hand, and no value a package returns stands for it: the build reads it from the disk.
-- **`borgo build` and `borgo dev` compare, exactly.** A package that adds what the file does not have - one more page, another mount, `layout: "own"` where `"app"` was accepted, an origin, a head tag, a route, a table, a job, a command - stops the build with one line per difference ([BORGO_E8012](errors.md#borgo_e8012)). A file that takes what no package adds is refused the same way, so the file never claims more than is in force.
+- **`borgo build` and `borgo dev` compare, exactly.** A package that adds what the file does not have - one more page, another mount, `layout: "own"` where `"app"` was accepted, an origin, a head tag, a route, a table, a job, a command - stops the build with one line per difference ([BORGO_E9012](errors.md#borgo_e9012)). A file that takes what no package adds is refused the same way, so the file never claims more than is in force.
 - **An update is a diff.** Bump a package, run `borgo packages accept`, and the change in what it adds is in the commit, beside the lockfile of the package manager, for whoever reviews it.
-- **The server holds the record to it.** The build writes what it checked of each record into the manifest; the server computes the same from `packages.ts` as it starts and refuses to serve when one differs ([BORGO_E8017](errors.md#borgo_e8017)).
+- **The server holds the record to it.** The build writes what it checked of each record into the manifest; the server computes the same from `packages.ts` as it starts and refuses to serve when one differs ([BORGO_E9017](errors.md#borgo_e9017)).
 
 What is pinned: `mount`, `layout`, `pages` (every address), `behind` (the app's layouts that guard them) and `notBehind` (the ones the app's `under` left out), `over`, `csp`, `head` (each tag as written; `headDev` when `borgo dev`'s differ), `settings`, `commands`, `content`, `admin`, `panels`, `adds` (the style transform, each bundler plugin by name, sitemap, feeds, llms, types, agents) and `go` (what borgogen read of the package's mount in `main.go`). What is **not**: what a package's code does when it runs - see [what a package can reach](#what-a-package-can-reach).
 
@@ -91,7 +91,7 @@ A record is plain data, read once. `definePackage` copies the record it is given
 
 ## Versions
 
-A record says which borgo it was written for: `borgo: "^2.0.0"`. A package whose range this borgo is outside of stops `borgo build` ([BORGO_E8011](errors.md#borgo_e8011)) and fails `borgo doctor` ([BORGO_E6024](errors.md#borgo_e6024)), by name. Ranges are the comparators of semver that packages use: `^`, `~`, `>=`, `<`, `x`, spaces for "and", `||` for "or", and `*`. A range or a version that cannot be read is outside: the check fails closed.
+A record says which borgo it was written for: `borgo: "^2.0.0"`. A package whose range this borgo is outside of stops `borgo build` ([BORGO_E9011](errors.md#borgo_e9011)) and fails `borgo doctor` ([BORGO_E6024](errors.md#borgo_e6024)), by name. Ranges are the comparators of semver that packages use: `^`, `~`, `>=`, `<`, `x`, spaces for "and", `||` for "or", and `*`. A range or a version that cannot be read is outside: the check fails closed.
 
 Packages begin with borgo 2.0. In borgo's own repository, before the commit that releases 2.0, the tree still carries the version of the last 1.x release; for a package's range that tree counts as `2.0.0`, so a package written for `^2.0.0` builds there and one written for `^1.7.0` does not.
 
@@ -104,7 +104,7 @@ pages: { dir: new URL("./pages", import.meta.url), mount: "/analytics", layout: 
 ```
 
 - The folder is routed like `pages/`: `index.tsx`, `[id].tsx`, `_layout.tsx`, loaders, actions, `head`. A package's layouts frame the package's pages alone.
-- The folder is the package's own: inside a folder with a `package.json` that is not the app's or above the app, never the app's `pages/`, a folder that holds it or one inside it, and no file in it is a link that leaves it ([BORGO_E8013](errors.md#borgo_e8013)).
+- The folder is the package's own: inside a folder with a `package.json` that is not the app's or above the app, never the app's `pages/`, a folder that holds it or one inside it, and no file in it is a link that leaves it ([BORGO_E9013](errors.md#borgo_e9013)).
 - `layout: "app"` (the default) draws the package's pages inside the app's layouts above the mount. `layout: "own"` draws them outside the app's frame - a full-screen editor - and those layouts still run their guards and loaders; they render nothing.
 - `borgo routes` shows a mounted page with its package: `analytics: index.tsx`, with the chain of layouts and guards it runs behind.
 - The server exports of a package's page are taken out of the browser's bundle like an app page's.
@@ -113,7 +113,7 @@ pages: { dir: new URL("./pages", import.meta.url), mount: "/analytics", layout: 
 
 **Every layout of the app whose addresses hold the mount stands in front of the package's pages.** By address, not by folder: a route group is no part of an address, so `pages/(private)/admin/_layout.tsx` is above a mount at `/admin/cms` exactly as `pages/admin/_layout.tsx` is. Their guards run outermost first, all of them before any loader, then their loaders - the order of an app page at that address, with `layout: "own"` as with `"app"`.
 
-The build never leaves one out silently. It stops ([BORGO_E8018](errors.md#borgo_e8018)) when the layouts above the mount are not one chain:
+The build never leaves one out silently. It stops ([BORGO_E9018](errors.md#borgo_e9018)) when the layouts above the mount are not one chain:
 
 - two groups side by side - `pages/(private)/_layout.tsx` and `pages/(public)/_layout.tsx` both hold `/admin/cms`, and the files do not say which frames the package;
 - a layout under a parameter or under the language - `pages/[tenant]/cms/_layout.tsx`, `pages/[lang]/admin/_layout.tsx` in any `localePrefix` mode, translated pathnames included - whose guard reads a param a package's page does not have.
@@ -122,13 +122,13 @@ Then the app says which folder's layouts stand above the package: `definePackage
 
 `middleware.ts` and `api/middleware.go` close addresses, whatever answers them: a matcher that covers the mount covers the package's pages. [The door suite](security.md) asks every door of a package mounted under each way of closing a subtree.
 
-What the folder cannot hold: slots (`@name`), interceptors, `_404.tsx` and `_error.tsx` - those are the app's ([BORGO_E8013](errors.md#borgo_e8013)).
+What the folder cannot hold: slots (`@name`), interceptors, `_404.tsx` and `_error.tsx` - those are the app's ([BORGO_E9013](errors.md#borgo_e9013)).
 
 ### Collisions
 
-Two pages at one address stop the build, naming both files ([BORGO_E8014](errors.md#borgo_e8014)) - a package's page and the app's, or two packages'. Two packages cannot be mounted one inside the other.
+Two pages at one address stop the build, naming both files ([BORGO_E9014](errors.md#borgo_e9014)) - a package's page and the app's, or two packages'. Two packages cannot be mounted one inside the other.
 
-A static address wins over a `[param]` and a catch-all, so a package's page at `/admin/cms` would answer in place of the app's `pages/[section]/[id].tsx` or `pages/[...all].tsx` - and that page's guard would not run. The build stops there too ([BORGO_E8019](errors.md#borgo_e8019)), naming both, unless the app lists its own page: `{ cms: { over: ["pages/[...all].tsx"] } }`, which `packages.lock.json` records. An entry of `over` nothing uses is refused. Between two packages an overlap is always refused.
+A static address wins over a `[param]` and a catch-all, so a package's page at `/admin/cms` would answer in place of the app's `pages/[section]/[id].tsx` or `pages/[...all].tsx` - and that page's guard would not run. The build stops there too ([BORGO_E9019](errors.md#borgo_e9019)), naming both, unless the app lists its own page: `{ cms: { over: ["pages/[...all].tsx"] } }`, which `packages.lock.json` records. An entry of `over` nothing uses is refused. Between two packages an overlap is always refused.
 
 ## Settings
 
@@ -136,7 +136,7 @@ A static address wins over a `[param]` and a catch-all, so a package's page at `
 settings: { ANALYTICS_SITE: { type: "string", default: "example" }, ANALYTICS_KEEP_DAYS: { type: "number", default: 90 } }
 ```
 
-Server variables in the shape of [`env.ts`](environment.md), each named with the package's name as a prefix. They are checked at boot with the app's own - a missing one refuses the boot by name - and are in the Go `env` package the build writes. A package cannot declare a variable that is sent to the browser, nor one outside its prefix, nor one of borgo's or of the platform's whatever its name is (`BORGO_*`, `SESSION_*`, `DATABASE_*`, `NODE_*`, `PORT`...) ([BORGO_E8004](errors.md#borgo_e8004)).
+Server variables in the shape of [`env.ts`](environment.md), each named with the package's name as a prefix. They are checked at boot with the app's own - a missing one refuses the boot by name - and are in the Go `env` package the build writes. A package cannot declare a variable that is sent to the browser, nor one outside its prefix, nor one of borgo's or of the platform's whatever its name is (`BORGO_*`, `SESSION_*`, `DATABASE_*`, `NODE_*`, `PORT`...) ([BORGO_E9004](errors.md#borgo_e9004)).
 
 ## The content security policy
 
@@ -146,7 +146,7 @@ A package that loads something from another origin says so:
 csp: { "script-src": ["https://stats.example.com"], "connect-src": ["https://stats.example.com"] }
 ```
 
-Only origins. A wildcard, a scheme (`https:`, `data:`), a keyword (`'unsafe-inline'`, `'unsafe-eval'`) and `'none'` are refused ([BORGO_E8005](errors.md#borgo_e8005)); those belong to the app's own [`csp.ts`](security.md).
+Only origins. A wildcard, a scheme (`https:`, `data:`), a keyword (`'unsafe-inline'`, `'unsafe-eval'`) and `'none'` are refused ([BORGO_E9005](errors.md#borgo_e9005)); those belong to the app's own [`csp.ts`](security.md).
 
 **The app accepts every origin, in writing.** The origins are in [`packages.lock.json`](#what-the-app-accepts), written by `borgo packages accept`. When an update of the package asks for one more origin, the build stops: a policy never widens because a dependency was bumped.
 
@@ -159,7 +159,7 @@ head: ({ dev }) => [
 ]
 ```
 
-Data, never markup: a `script` with a `src` and no body, a `link`, a `meta`. borgo writes the tags - escaped, with the request's nonce on a script, marked `data-borgo-package="name"` - into every document, after the app's own head. They are computed once at boot, not per request. Every tag is in `packages.lock.json` as it is written, so a new tag or a changed one is a line of the diff. Two more rules ([BORGO_E8006](errors.md#borgo_e8006)):
+Data, never markup: a `script` with a `src` and no body, a `link`, a `meta`. borgo writes the tags - escaped, with the request's nonce on a script, marked `data-borgo-package="name"` - into every document, after the app's own head. They are computed once at boot, not per request. Every tag is in `packages.lock.json` as it is written, so a new tag or a changed one is a line of the diff. Two more rules ([BORGO_E9006](errors.md#borgo_e9006)):
 
 - **A tag that points at another origin needs that origin in the package's `csp`**, whatever the tag is: `script-src` for a script and a `modulepreload`, `style-src` for a stylesheet, `img-src` for an icon, `connect-src` for `preconnect`, `dns-prefetch` and any other `link`. A head tag never makes a visitor's browser contact an origin the app has not accepted.
 - **A `meta` is named for the package**: `analytics:collect`, `analytics-site`. A meta under another name speaks for the site - `google-site-verification` claims it for an account, `og:title` describes it to a network - and is the app's to write.
@@ -176,7 +176,7 @@ A package can transform exactly three things, and each is a function with a narr
 
 There is no fourth. A package cannot transform a page's HTML, a response, a loader's data, a server module or a route.
 
-A bundler plugin of a package is handed an object with two functions, `onLoad` and `onResolve`, and no way to the builder behind them: no `config`, no `onStart`, no prototype. A plugin without a `filter` of its own is refused ([BORGO_E8007](errors.md#borgo_e8007)). Its callbacks are not called for the pages of any package, for a module of the app's own tree of a kind borgo compiles (`.ts`, `.tsx`, `.js`, `.css`, `.json`...), nor for an import of `react`, `react-dom` or `borgo-framework` or of a module of those kinds: a plugin adds a kind of file - `.svelte`, `.vue`, `.mdx` - and does not rewrite the app's code or what the app imports. This is a guard on the contract, not a sandbox: `setup` is code that runs in the build's process ([what a package can reach](#what-a-package-can-reach)).
+A bundler plugin of a package is handed an object with two functions, `onLoad` and `onResolve`, and no way to the builder behind them: no `config`, no `onStart`, no prototype. A plugin without a `filter` of its own is refused ([BORGO_E9007](errors.md#borgo_e9007)). Its callbacks are not called for the pages of any package, for a module of the app's own tree of a kind borgo compiles (`.ts`, `.tsx`, `.js`, `.css`, `.json`...), nor for an import of `react`, `react-dom` or `borgo-framework` or of a module of those kinds: a plugin adds a kind of file - `.svelte`, `.vue`, `.mdx` - and does not rewrite the app's code or what the app imports. This is a guard on the contract, not a sandbox: `setup` is code that runs in the build's process ([what a package can reach](#what-a-package-can-reach)).
 
 ## Entries in the app's conventions
 
@@ -211,7 +211,7 @@ bunx borgo analytics where     # a TypeScript command, from the record's `comman
 bunx borgo analytics prune     # a Go command, registered with m.Command
 ```
 
-A TypeScript command is `(args) => number | void`, run in the CLI's process. A Go command runs in the app's own binary, built and started as `./app package analytics prune`, which `main.go` hands to `borgo.PackageCommand`. A name borgo uses for a command of its own is not a package's name. The word after `borgo` is looked up in `.borgo/packages.json`, the record of the last build: a package's command needs a build on record, and `packages.ts` is imported only for a word that names a listed package. An unknown command lists the ones there are ([BORGO_E8016](errors.md#borgo_e8016)).
+A TypeScript command is `(args) => number | void`, run in the CLI's process. A Go command runs in the app's own binary, built and started as `./app package analytics prune`, which `main.go` hands to `borgo.PackageCommand`. A name borgo uses for a command of its own is not a package's name. The word after `borgo` is looked up in `.borgo/packages.json`, the record of the last build: a package's command needs a build on record, and `packages.ts` is imported only for a word that names a listed package. An unknown command lists the ones there are ([BORGO_E9016](errors.md#borgo_e9016)).
 
 ## The Go half
 
@@ -229,7 +229,7 @@ if code, ran := borgo.PackageCommand(ctx, os.Args[1:], os.Stdout); ran {
 borgo.Serve()
 ```
 
-`borgo.Under(prefix, options...)` is the place the app gives the package: a plain path under `/api`. The options are the app's word on two things: `borgo.Over("GET /api/{section}/stats")` lets a route of the package answer requests a pattern of the app's also matches (without it the boot refuses, [BORGO_E8070](errors.md#borgo_e8070)), and `borgo.ReadyAdvisory()` keeps the package's readiness check from deciding the app's. Through the `*borgo.Mounter` it returns, the package registers:
+`borgo.Under(prefix, options...)` is the place the app gives the package: a plain path under `/api`. The options are the app's word on two things: `borgo.Over("GET /api/{section}/stats")` lets a route of the package answer requests a pattern of the app's also matches (without it the boot refuses, [BORGO_E9070](errors.md#borgo_e9070)), and `borgo.ReadyAdvisory()` keeps the package's readiness check from deciding the app's. Through the `*borgo.Mounter` it returns, the package registers:
 
 | Method | What |
 |---|---|
@@ -243,18 +243,18 @@ borgo.Serve()
 | `Command(name, run)` | a command: [`borgo <package> <name>`](#commands) |
 | `Ready(check)` | a readiness check. A failing one takes the app out of rotation and is named: `/readyz` answers with `"packages": ["analytics"]`, the log says which, and `/metrics` has `borgo_package_ready{package="analytics",advisory="false"} 0`. Under `borgo.ReadyAdvisory()` the failure is reported the same way (`"advisory": [...]`) and the answer stays 200 |
 
-A `Mount` after `borgo.Serve` panics ([BORGO_E8045](errors.md#borgo_e8045)); two packages at prefixes one inside the other, one package mounted twice, a reserved name ([BORGO_E8071](errors.md#borgo_e8071)) or two names whose table prefixes overlap ([BORGO_E8072](errors.md#borgo_e8072)) panic at boot. The app's own routes are never behind a package's middleware, and the app's `api/middleware.go` stands in front of a package's routes as in front of its own.
+A `Mount` after `borgo.Serve` panics ([BORGO_E9045](errors.md#borgo_e9045)); two packages at prefixes one inside the other, one package mounted twice, a reserved name ([BORGO_E9071](errors.md#borgo_e9071)) or two names whose table prefixes overlap ([BORGO_E9072](errors.md#borgo_e9072)) panic at boot. The app's own routes are never behind a package's middleware, and the app's `api/middleware.go` stands in front of a package's routes as in front of its own.
 
-borgogen reads the mounting from `main.go`: the call must be written as `pkg.Mount(borgo.Under("/api/name"), options)`, with a constant prefix and options written in place ([BORGO_E8060](errors.md#borgo_e8060) to [BORGO_E8066](errors.md#borgo_e8066) say what cannot be read). Every name a package registers - an export, a schedule, a command, a job kind - is a constant of a plain shape: borgogen writes those names into generated TypeScript, Go, JSON and Markdown, and one that is computed or malformed stops the build ([BORGO_E8073](errors.md#borgo_e8073)).
+borgogen reads the mounting from `main.go`: the call must be written as `pkg.Mount(borgo.Under("/api/name"), options)`, with a constant prefix and options written in place ([BORGO_E9060](errors.md#borgo_e9060) to [BORGO_E9066](errors.md#borgo_e9066) say what cannot be read). Every name a package registers - an export, a schedule, a command, a job kind - is a constant of a plain shape: borgogen writes those names into generated TypeScript, Go, JSON and Markdown, and one that is computed or malformed stops the build ([BORGO_E9073](errors.md#borgo_e9073)).
 
 ### Who registered what
 
 Importing a Go package runs its `init()`, and an `init()` can call `borgo.Handle`. So "importing mounts nothing" is not something the language gives; borgo checks it at boot:
 
 - **Every registration has an owner.** `Handle`, `HandleCrossSite`, `UseMiddleware`, `Export`, `Cron` and `Ready` record the Go package of their caller, from the call stack.
-- **Three owners are allowed:** the app's own module; a mounted package, registering through the `Mounter` the app handed it; and a dependency the app names in `main`: `borgo.AllowRegistrations("example.com/dep")`. Anything else stops `Serve` before it listens, naming the package and the file and line ([BORGO_E8067](errors.md#borgo_e8067)).
-- **A mounted package registers what the build read, no more and no less.** borgogen writes what it read of each `Mount` into `api/borgo.gen.go` as a `borgo.ExpectMounted(...)` call; at `Serve` the routes, exports, job kinds, schedules and commands a package did register are compared with it ([BORGO_E8068](errors.md#borgo_e8068)). This is what makes the `go` block of `packages.lock.json` true of the binary, not only of the source borgogen could follow: a registration through a method value, a local interface or a helper is caught at boot when the build missed it. It also means a package registers the same things whatever its options are.
-- **Only the app mounts and allows.** `Under`, `AllowRegistrations` and `ExpectMounted` called from outside the app's module are refused ([BORGO_E8069](errors.md#borgo_e8069)).
+- **Three owners are allowed:** the app's own module; a mounted package, registering through the `Mounter` the app handed it; and a dependency the app names in `main`: `borgo.AllowRegistrations("example.com/dep")`. Anything else stops `Serve` before it listens, naming the package and the file and line ([BORGO_E9067](errors.md#borgo_e9067)).
+- **A mounted package registers what the build read, no more and no less.** borgogen writes what it read of each `Mount` into `api/borgo.gen.go` as a `borgo.ExpectMounted(...)` call; at `Serve` the routes, exports, job kinds, schedules and commands a package did register are compared with it ([BORGO_E9068](errors.md#borgo_e9068)). This is what makes the `go` block of `packages.lock.json` true of the binary, not only of the source borgogen could follow: a registration through a method value, a local interface or a helper is caught at boot when the build missed it. It also means a package registers the same things whatever its options are.
+- **Only the app mounts and allows.** `Under`, `AllowRegistrations` and `ExpectMounted` called from outside the app's module are refused ([BORGO_E9069](errors.md#borgo_e9069)).
 - `borgo routes` shows the owner of every Go route: `app`, or the import path of the package.
 
 What this does not cover: a package that registers job kinds straight on the queue it was handed instead of through `m.Jobs`; a registration made through a helper inside borgo's own module (it counts as borgo's); and a test binary with neither the generated file nor build information, where the owner check is skipped. And it is a check on *registrations*: Go code of a dependency can still do anything a Go program can.
@@ -263,12 +263,12 @@ What this does not cover: a package that registers job kinds straight on the que
 
 The app runs a package's migrations, in its own `migrate` call, after its own files: `migrations.Sources = borgo.PackageMigrations()`. They are recorded in the app's table as `<package>/<file>`, and `borgo migrate status` shows them so. Postgres and SQLite files are told apart as the app's are.
 
-A package's file is read statement by statement against a list of allowed forms, and refused before any of it runs when one statement is not on the list ([BORGO_E8050](errors.md#borgo_e8050)):
+A package's file is read statement by statement against a list of allowed forms, and refused before any of it runs when one statement is not on the list ([BORGO_E9050](errors.md#borgo_e9050)):
 
 - **Allowed**, on tables and indexes whose bare names start with the package's prefix (`analytics_`): `CREATE TABLE`, `CREATE INDEX`, `ALTER TABLE` (a rename stays inside the prefix), `ALTER INDEX ... RENAME`, `DROP TABLE` and `DROP INDEX` without `CASCADE` and with every target in the prefix, and `INSERT`, `UPDATE`, `DELETE` on its own tables without subqueries.
 - **Refused**: everything else - views, triggers, functions, `TRUNCATE`, `DROP SCHEMA`, `GRANT`, quoted or schema-qualified names, anything the reader does not recognise.
 
-Two package names whose prefixes overlap (`my_` and `my_cms_`) are refused ([BORGO_E8052](errors.md#borgo_e8052)), and so are reserved names ([BORGO_E8053](errors.md#borgo_e8053)).
+Two package names whose prefixes overlap (`my_` and `my_cms_`) are refused ([BORGO_E9052](errors.md#borgo_e9052)), and so are reserved names ([BORGO_E9053](errors.md#borgo_e9053)).
 
 **This check is advisory, not a sandbox**, and `borgo migrate status` and the build's block say so. It reads `.sql` files. It makes a mistake - and a lazy attack - fail before it runs; it is no barrier against a package that means harm, whose Go code holds the database handle the app gave it and can run any statement. The records of a package the app no longer mounts are shown as `removed` by `borgo migrate status` and do not stop `Up`; its tables stay until the app drops them.
 
@@ -278,7 +278,7 @@ By contract, and each refused where it would be written:
 
 - **Be found.** No scan of `node_modules`, no `borgo` field of a `package.json`. Two lines the app writes, or nothing.
 - **Be loaded while the app runs.** No plugin folder, no upload, no registry. What runs is what the build compiled.
-- **Touch what the app has, through borgo.** Not its pages, loaders, actions, handlers, layouts, middleware or HTML. There is no hook to wrap, reorder or rewrite them, and a record field that names one is refused ([BORGO_E8002](errors.md#borgo_e8002)).
+- **Touch what the app has, through borgo.** Not its pages, loaders, actions, handlers, layouts, middleware or HTML. There is no hook to wrap, reorder or rewrite them, and a record field that names one is refused ([BORGO_E9002](errors.md#borgo_e9002)).
 - **Stand outside the app's guards** without the app's word in `packages.ts`, recorded in `packages.lock.json`; or take an address from a page of the app's.
 - **Change what it adds without a diff.** Mount, layout, pages, policy, head tags, settings, commands, routes, tables, jobs: each is in `packages.lock.json`, and a difference stops the build.
 - **Use a setting, a job kind or a command outside its own name.**
@@ -299,7 +299,7 @@ So: install a package as you would any dependency that runs with the app's privi
 
 ## Tailwind
 
-Tailwind v4 is the first package, and ships with borgo: `borgo-framework/tailwind`. Its record has one field that matters, `style`, which runs the app's `style.css` through `@tailwindcss/postcss` - the app's own installed copy. `tailwind({ sources: [...] })` adds folders outside the app to what Tailwind scans. A `style.css` that imports `"tailwindcss"` in an app that does not list the package stops the build ([BORGO_E8015](errors.md#borgo_e8015)); `bunx create-borgo --tailwind` writes the file, and `borgo upgrade --write` writes it for an app of 1.x.
+Tailwind v4 is the first package, and ships with borgo: `borgo-framework/tailwind`. Its record has one field that matters, `style`, which runs the app's `style.css` through `@tailwindcss/postcss` - the app's own installed copy. `tailwind({ sources: [...] })` adds folders outside the app to what Tailwind scans. A `style.css` that imports `"tailwindcss"` in an app that does not list the package stops the build ([BORGO_E9015](errors.md#borgo_e9015)); `bunx create-borgo --tailwind` writes the file, and `borgo upgrade --write` writes it for an app of 1.x.
 
 ## Writing a package
 

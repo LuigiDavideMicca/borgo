@@ -316,7 +316,7 @@ describe("2.0/registration-owners", () => {
     expect(found).toHaveLength(1);
     expect(found[0]).toStartWith("confirm main.go:5 example.com/metrics/auto is imported for what its init() does");
     expect(found[0]).toContain('borgo.AllowRegistrations("example.com/metrics/auto")');
-    expect(found[0]).toContain("BORGO_E8067");
+    expect(found[0]).toContain("BORGO_E9067");
   }, 180_000);
 
   test("an app that already allows one, and an app with no such import, are asked nothing", async () => {

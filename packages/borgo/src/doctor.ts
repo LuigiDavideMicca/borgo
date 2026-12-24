@@ -972,7 +972,7 @@ export async function checkPackages(d: DoctorEnv): Promise<Check | null> {
       ok: false,
       detail: `packages.ts cannot be read${unread ? `: ${unread}` : ""}`,
       fix: "run `borgo build`, which names what is wrong in it",
-      code: "BORGO_E8001",
+      code: "BORGO_E9001",
     };
   }
   if (!list.length) return null;
@@ -986,7 +986,7 @@ export async function checkPackages(d: DoctorEnv): Promise<Check | null> {
       ok: false,
       detail: `${outside.map((pkg) => `${pkg.name}${pkg.version ? ` ${pkg.version}` : ""} is built for borgo ${pkg.borgo}`).join(", ")}, and this is borgo ${borgo}`,
       fix: `install a version of ${outside.map((pkg) => pkg.name).join(", ")} made for borgo ${borgo}, or take the line out of packages.ts until there is one`,
-      code: "BORGO_E8011",
+      code: "BORGO_E9011",
     };
   }
   return { name: "packages", ok: true, detail: `${said} ${g.dot} \`borgo build\` prints what each one adds` };

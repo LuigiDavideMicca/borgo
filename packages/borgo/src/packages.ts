@@ -219,7 +219,7 @@ export const headOrigin = (url: string): string | null => (url.startsWith("/") ?
 
 // one tag of a package's head, checked: what it may be is this function
 export function checkHeadTag(value: unknown, at: string, pkg?: string): PackageHeadTag {
-  const no = (why: string) => refused("BORGO_E8006", `${at}: ${why}`);
+  const no = (why: string) => refused("BORGO_E9006", `${at}: ${why}`);
   if (!isPlain(value)) throw no(`a head tag is an object, { tag: "script", src: "/assets/a.js", defer: true }`);
   const keysOf = (allowed: string[]) => {
     for (const key of Object.keys(value)) {
@@ -348,10 +348,10 @@ export function resolveHead(pkg: PackageRecord, ctx: PackageHeadContext): Packag
   try {
     tags = pkg.head({ dev: ctx.dev });
   } catch (error) {
-    throw refused("BORGO_E8006", `${at} threw: ${error instanceof Error ? error.message : String(error)}`);
+    throw refused("BORGO_E9006", `${at} threw: ${error instanceof Error ? error.message : String(error)}`);
   }
-  if (tags && typeof (tags as { then?: unknown }).then === "function") throw refused("BORGO_E8006", `${at} returned a promise: head is called while a document is written and returns its tags at once`);
-  if (!Array.isArray(tags)) throw refused("BORGO_E8006", `${at} returns a list of tags, [{ tag: "script", src: "/assets/a.js", defer: true }]`);
+  if (tags && typeof (tags as { then?: unknown }).then === "function") throw refused("BORGO_E9006", `${at} returned a promise: head is called while a document is written and returns its tags at once`);
+  if (!Array.isArray(tags)) throw refused("BORGO_E9006", `${at} returns a list of tags, [{ tag: "script", src: "/assets/a.js", defer: true }]`);
   return tags.map((tag, i) => {
     // a copy of what the function returned, read once: the tag checked is the tag written
     const checked = checkHeadTag(dataCopy(tag, `${at}()[${i}]`), `${at}()[${i}]`, pkg.name);
@@ -360,7 +360,7 @@ export function resolveHead(pkg: PackageRecord, ctx: PackageHeadContext): Packag
     const directive = directiveOf(checked);
     if (origin && directive && !(pkg.csp?.[directive] ?? []).includes(origin)) {
       throw refused(
-        "BORGO_E8006",
+        "BORGO_E9006",
         `${at}()[${i}] loads ${address}, and the package's csp does not name its origin: the browser would refuse it on every page - add csp: { "${directive}": ["${origin}"] } to the package's record`,
       );
     }
@@ -376,21 +376,21 @@ export function checkPackageCsp(value: unknown, at: string): Csp {
     // dev: false - a loopback source names the visitor's own machine
     csp = checkCsp(value, at, { dev: false });
   } catch (error) {
-    throw refused("BORGO_E8005", (error as Error).message);
+    throw refused("BORGO_E9005", (error as Error).message);
   }
   for (const [directive, sources] of Object.entries(csp) as [CspDirective, readonly string[]][]) {
     for (const source of sources) {
-      if (source === "'none'") throw refused("BORGO_E8005", `${at}: ${directive}: 'none' closes a directive for the whole app, which is the app's to say`);
+      if (source === "'none'") throw refused("BORGO_E9005", `${at}: ${directive}: 'none' closes a directive for the whole app, which is the app's to say`);
       if (source === "'self'") continue;
-      if (source.startsWith("'")) throw refused("BORGO_E8005", `${at}: ${directive}: ${source} is a keyword or a hash, and a package adds origins - "https://cdn.example.com"`);
+      if (source.startsWith("'")) throw refused("BORGO_E9005", `${at}: ${directive}: ${source} is a keyword or a hash, and a package adds origins - "https://cdn.example.com"`);
       if (source.includes("*") && (directive === "script-src" || directive === "style-src" || directive === "connect-src" || directive === "form-action" || directive === "worker-src")) {
-        throw refused("BORGO_E8005", `${at}: ${directive}: ${JSON.stringify(source)} is a wildcard, and a package names each origin it loads from or sends to - write them out`);
+        throw refused("BORGO_E9005", `${at}: ${directive}: ${JSON.stringify(source)} is a wildcard, and a package names each origin it loads from or sends to - write them out`);
       }
       if (/^[a-z][a-z0-9+.-]*:$/i.test(source) && !(source === "blob:" || source === "data:") ) {
-        throw refused("BORGO_E8005", `${at}: ${directive}: ${JSON.stringify(source)} is a whole scheme, and a package names each origin - write them out`);
+        throw refused("BORGO_E9005", `${at}: ${directive}: ${JSON.stringify(source)} is a whole scheme, and a package names each origin - write them out`);
       }
       if ((source === "blob:" || source === "data:") && (directive === "script-src" || directive === "worker-src" || directive === "form-action" || directive === "connect-src")) {
-        throw refused("BORGO_E8005", `${at}: ${directive}: ${source} would let a document run or reach what it builds itself - a package loads code from an origin it names`);
+        throw refused("BORGO_E9005", `${at}: ${directive}: ${source} would let a document run or reach what it builds itself - a package loads code from an origin it names`);
       }
     }
   }
@@ -399,22 +399,22 @@ export function checkPackageCsp(value: unknown, at: string): Csp {
 
 function checkSettings(name: string, value: unknown): void {
   const at = `package ${name}: settings`;
-  if (!isPlain(value)) throw refused("BORGO_E8004", `${at} is an object of variables, { ${settingsPrefix(name)}SITE: { type: "string" } }`);
+  if (!isPlain(value)) throw refused("BORGO_E9004", `${at} is an object of variables, { ${settingsPrefix(name)}SITE: { type: "string" } }`);
   const prefix = settingsPrefix(name);
   for (const [key, spec] of Object.entries(value)) {
     if (RESERVED_SETTING.test(key)) {
-      throw refused("BORGO_E8004", `${at}: ${key} is a variable of borgo, of the app's secrets or of the platform - no package declares it; a package's variables start with ${prefix}`);
+      throw refused("BORGO_E9004", `${at}: ${key} is a variable of borgo, of the app's secrets or of the platform - no package declares it; a package's variables start with ${prefix}`);
     }
     if (!/^[A-Z][A-Z0-9_]*$/.test(key) || !key.startsWith(prefix) || key.length === prefix.length) {
-      throw refused("BORGO_E8004", `${at}: ${key} is not a name of this package - its variables start with ${prefix}, in capitals: ${prefix}${key.replace(/[^A-Za-z0-9]+/g, "_").toUpperCase().replace(new RegExp(`^${prefix}`), "") || "NAME"}`);
+      throw refused("BORGO_E9004", `${at}: ${key} is not a name of this package - its variables start with ${prefix}, in capitals: ${prefix}${key.replace(/[^A-Za-z0-9]+/g, "_").toUpperCase().replace(new RegExp(`^${prefix}`), "") || "NAME"}`);
     }
-    if (!isPlain(spec)) throw refused("BORGO_E8004", `${at}.${key} is a declaration as env.ts writes one: { type: "string", optional: true }`);
+    if (!isPlain(spec)) throw refused("BORGO_E9004", `${at}.${key} is a declaration as env.ts writes one: { type: "string", optional: true }`);
     for (const field of Object.keys(spec)) {
-      if (field === "validate") throw refused("BORGO_E8004", `${at}.${key}.validate is a function, and a setting is read by the Go half too: use a type ("string", "number", "boolean", "url", "port") and check the rest where the package reads it`);
-      if (!["type", "optional", "default"].includes(field)) throw refused("BORGO_E8004", `${at}.${key} has "${field}", which is none of type, optional, default`);
+      if (field === "validate") throw refused("BORGO_E9004", `${at}.${key}.validate is a function, and a setting is read by the Go half too: use a type ("string", "number", "boolean", "url", "port") and check the rest where the package reads it`);
+      if (!["type", "optional", "default"].includes(field)) throw refused("BORGO_E9004", `${at}.${key} has "${field}", which is none of type, optional, default`);
     }
     if (spec.type !== undefined && !["string", "number", "boolean", "url", "port"].includes(spec.type as string)) {
-      throw refused("BORGO_E8004", `${at}.${key}.type is "string", "number", "boolean", "url" or "port"`);
+      throw refused("BORGO_E9004", `${at}.${key}.type is "string", "number", "boolean", "url" or "port"`);
     }
   }
 }
@@ -424,96 +424,96 @@ function checkSettings(name: string, value: unknown): void {
 //
 //   export default (options: Options) => definePackage({ name: "cms", borgo: "^2.0.0", ... })
 export function definePackage(record: PackageRecord): PackageRecord {
-  if (!isPlain(record)) throw refused("BORGO_E8002", `definePackage takes a record: { name: "cms", borgo: "^2.0.0", ... }`);
+  if (!isPlain(record)) throw refused("BORGO_E9002", `definePackage takes a record: { name: "cms", borgo: "^2.0.0", ... }`);
   // a copy, made by reading each field once: what is checked below is what
   // every later reader gets, whatever the object the package handed over does next
   const r = snapshot(record);
   const name = r.name;
   if (typeof name !== "string" || !PACKAGE_NAME.test(name)) {
-    throw refused("BORGO_E8002", `definePackage: name is ${JSON.stringify(name)}, and a package's name is lower-case letters, digits and -, starting with a letter: it is the namespace of its tables, jobs, settings and commands`);
+    throw refused("BORGO_E9002", `definePackage: name is ${JSON.stringify(name)}, and a package's name is lower-case letters, digits and -, starting with a letter: it is the namespace of its tables, jobs, settings and commands`);
   }
-  if (isReservedPackageName(name)) throw refused("BORGO_E8002", `definePackage: "${name}" is a name borgo keeps for itself - a command, a folder or a namespace of its own`);
+  if (isReservedPackageName(name)) throw refused("BORGO_E9002", `definePackage: "${name}" is a name borgo keeps for itself - a command, a folder or a namespace of its own`);
   const at = `package ${name}`;
   for (const key of Object.keys(r)) {
     if (FIELDS.includes(key)) continue;
-    throw refused("BORGO_E8002", `${at}: "${key}" is not a field of a package - ${NEVER[key] ?? `the fields are ${FIELDS.join(", ")}`}`);
+    throw refused("BORGO_E9002", `${at}: "${key}" is not a field of a package - ${NEVER[key] ?? `the fields are ${FIELDS.join(", ")}`}`);
   }
   if (typeof r.borgo !== "string" || inRange("2.0.0", r.borgo) === null) {
-    throw refused("BORGO_E8002", `${at}: borgo is the range of borgo versions the package is built for, as npm writes one: "^2.0.0" - not ${JSON.stringify(r.borgo)}`);
+    throw refused("BORGO_E9002", `${at}: borgo is the range of borgo versions the package is built for, as npm writes one: "^2.0.0" - not ${JSON.stringify(r.borgo)}`);
   }
-  if (r.version !== undefined && (typeof r.version !== "string" || !parse(r.version))) throw refused("BORGO_E8002", `${at}: version is the package's own version, "1.2.3"`);
+  if (r.version !== undefined && (typeof r.version !== "string" || !parse(r.version))) throw refused("BORGO_E9002", `${at}: version is the package's own version, "1.2.3"`);
   if (r.pages !== undefined) {
     const p = r.pages;
-    if (!isPlain(p) && !(p instanceof Object)) throw refused("BORGO_E8003", `${at}: pages is { dir, mount, layout }`);
+    if (!isPlain(p) && !(p instanceof Object)) throw refused("BORGO_E9003", `${at}: pages is { dir, mount, layout }`);
     const pages = p as Record<string, unknown>;
-    for (const key of Object.keys(pages)) if (!["dir", "mount", "layout"].includes(key)) throw refused("BORGO_E8003", `${at}: pages has "${key}", which is none of dir, mount, layout`);
-    if (typeof pages.dir !== "string" && !(pages.dir instanceof URL)) throw refused("BORGO_E8003", `${at}: pages.dir is the package's own folder of pages: new URL("./pages", import.meta.url)`);
+    for (const key of Object.keys(pages)) if (!["dir", "mount", "layout"].includes(key)) throw refused("BORGO_E9003", `${at}: pages has "${key}", which is none of dir, mount, layout`);
+    if (typeof pages.dir !== "string" && !(pages.dir instanceof URL)) throw refused("BORGO_E9003", `${at}: pages.dir is the package's own folder of pages: new URL("./pages", import.meta.url)`);
     if (typeof pages.mount !== "string" || !STATIC_PATH.test(pages.mount) || pages.mount === "/") {
       throw refused(
-        "BORGO_E8003",
+        "BORGO_E9003",
         `${at}: pages.mount is ${JSON.stringify(pages.mount)}, and a package is mounted under a prefix of its own: an absolute path of plain segments, "/admin" - no parameter, no trailing slash, and never "/", which is the app's`,
       );
     }
     const first = pages.mount.split("/")[1]!;
-    if (["api", "assets", "_borgo"].includes(first) || first.startsWith("_")) throw refused("BORGO_E8003", `${at}: pages.mount ${pages.mount} is under /${first}, which no page is ever served from`);
-    if (pages.layout !== undefined && pages.layout !== "own" && pages.layout !== "app") throw refused("BORGO_E8003", `${at}: pages.layout is "own" or "app"`);
+    if (["api", "assets", "_borgo"].includes(first) || first.startsWith("_")) throw refused("BORGO_E9003", `${at}: pages.mount ${pages.mount} is under /${first}, which no page is ever served from`);
+    if (pages.layout !== undefined && pages.layout !== "own" && pages.layout !== "app") throw refused("BORGO_E9003", `${at}: pages.layout is "own" or "app"`);
   }
   if (r.settings !== undefined) checkSettings(name, r.settings);
   if (r.csp !== undefined) checkPackageCsp(r.csp, `${at}: csp`);
   for (const key of ["head", "style", "sitemap", "feeds", "llms", "types"] as const) {
-    if (r[key] !== undefined && !fn(r[key])) throw refused("BORGO_E8002", `${at}: ${key} is a function`);
+    if (r[key] !== undefined && !fn(r[key])) throw refused("BORGO_E9002", `${at}: ${key} is a function`);
   }
   if (r.bundler !== undefined) {
-    if (!Array.isArray(r.bundler)) throw refused("BORGO_E8007", `${at}: bundler is a list of bun plugins`);
+    if (!Array.isArray(r.bundler)) throw refused("BORGO_E9007", `${at}: bundler is a list of bun plugins`);
     r.bundler.forEach((plugin, i) => {
       const p = plugin as Partial<ClientPlugin> | null;
       if (!p || typeof p !== "object" || typeof p.name !== "string" || typeof p.setup !== "function") {
-        throw refused("BORGO_E8007", `${at}: bundler[${i}] is not a bun plugin: an object with a name and a setup(build) function`);
+        throw refused("BORGO_E9007", `${at}: bundler[${i}] is not a bun plugin: an object with a name and a setup(build) function`);
       }
     });
   }
   if (r.content !== undefined) {
-    if (!isPlain(r.content)) throw refused("BORGO_E8008", `${at}: content is an object of collections by name, as content.ts writes them: { "${name}-notes": { dir: new URL("./content/notes", import.meta.url) } }`);
+    if (!isPlain(r.content)) throw refused("BORGO_E9008", `${at}: content is an object of collections by name, as content.ts writes them: { "${name}-notes": { dir: new URL("./content/notes", import.meta.url) } }`);
     for (const [collection, loader] of Object.entries(r.content)) {
       const col = loader as { dir?: unknown; file?: unknown } | null;
       const where = (value: unknown) => value instanceof URL || (typeof value === "string" && value !== "");
       if (!/^[a-z][a-z0-9-]*$/.test(collection) || !isPlain(col) || (col.dir === undefined) === (col.file === undefined) || !where(col.dir ?? col.file)) {
-        throw refused("BORGO_E8008", `${at}: content.${collection} is a collection as content.ts writes one, named in lower-case letters, digits and -, with its folder (or its one file) inside the package: { dir: new URL("./content/notes", import.meta.url) }`);
+        throw refused("BORGO_E9008", `${at}: content.${collection} is a collection as content.ts writes one, named in lower-case letters, digits and -, with its folder (or its one file) inside the package: { dir: new URL("./content/notes", import.meta.url) }`);
       }
-      if (collection !== name && !collection.startsWith(`${name}-`)) throw refused("BORGO_E8008", `${at}: content.${collection} is not a name of this package - its collections are "${name}" or start with "${name}-": "${name}-${collection}"`);
+      if (collection !== name && !collection.startsWith(`${name}-`)) throw refused("BORGO_E9008", `${at}: content.${collection} is not a name of this package - its collections are "${name}" or start with "${name}-": "${name}-${collection}"`);
     }
   }
   if (r.admin !== undefined) {
-    if (!Array.isArray(r.admin)) throw refused("BORGO_E8008", `${at}: admin is a list of entries, [{ label: "Content", href: "/admin" }]`);
+    if (!Array.isArray(r.admin)) throw refused("BORGO_E9008", `${at}: admin is a list of entries, [{ label: "Content", href: "/admin" }]`);
     r.admin.forEach((entry, i) => {
       const e = entry as Record<string, unknown> | null;
       if (!isPlain(e) || typeof e.label !== "string" || !e.label.trim() || typeof e.href !== "string" || !STATIC_PATH.test(e.href) || (e.role !== undefined && typeof e.role !== "string")) {
-        throw refused("BORGO_E8008", `${at}: admin[${i}] is { label, href, role }: a label, an address of the app ("/admin") and, when it has one, the role it is for`);
+        throw refused("BORGO_E9008", `${at}: admin[${i}] is { label, href, role }: a label, an address of the app ("/admin") and, when it has one, the role it is for`);
       }
-      for (const key of Object.keys(e)) if (!["label", "href", "role"].includes(key)) throw refused("BORGO_E8008", `${at}: admin[${i}] has "${key}", which is none of label, href, role`);
+      for (const key of Object.keys(e)) if (!["label", "href", "role"].includes(key)) throw refused("BORGO_E9008", `${at}: admin[${i}] has "${key}", which is none of label, href, role`);
     });
   }
   if (r.dev !== undefined) {
-    if (!isPlain(r.dev) || Object.keys(r.dev).some((k) => k !== "panels")) throw refused("BORGO_E8009", `${at}: dev is { panels: [{ id, title, entry }] }`);
+    if (!isPlain(r.dev) || Object.keys(r.dev).some((k) => k !== "panels")) throw refused("BORGO_E9009", `${at}: dev is { panels: [{ id, title, entry }] }`);
     const panels = (r.dev as { panels?: unknown }).panels;
     if (panels !== undefined) {
-      if (!Array.isArray(panels)) throw refused("BORGO_E8009", `${at}: dev.panels is a list of panels`);
+      if (!Array.isArray(panels)) throw refused("BORGO_E9009", `${at}: dev.panels is a list of panels`);
       panels.forEach((panel, i) => {
         const p = panel as Record<string, unknown> | null;
         if (!isPlain(p) || typeof p.id !== "string" || !/^[a-z][a-z0-9-]*$/.test(p.id) || typeof p.title !== "string" || !p.title.trim() || (typeof p.entry !== "string" && !(p.entry instanceof URL))) {
-          throw refused("BORGO_E8009", `${at}: dev.panels[${i}] is { id, title, entry }: an id of lower-case letters, digits and -, a title, and the module the panel is - new URL("./panel.ts", import.meta.url)`);
+          throw refused("BORGO_E9009", `${at}: dev.panels[${i}] is { id, title, entry }: an id of lower-case letters, digits and -, a title, and the module the panel is - new URL("./panel.ts", import.meta.url)`);
         }
-        if (p.id !== name && !p.id.startsWith(`${name}-`)) throw refused("BORGO_E8009", `${at}: dev.panels[${i}].id is "${p.id}", and a panel's id is the package's name or starts with it: "${name}" or "${name}-${p.id}"`);
+        if (p.id !== name && !p.id.startsWith(`${name}-`)) throw refused("BORGO_E9009", `${at}: dev.panels[${i}].id is "${p.id}", and a panel's id is the package's name or starts with it: "${name}" or "${name}-${p.id}"`);
       });
     }
   }
   if (r.commands !== undefined) {
-    if (!isPlain(r.commands)) throw refused("BORGO_E8010", `${at}: commands is an object of functions by name, { reindex: (argv) => ... }`);
+    if (!isPlain(r.commands)) throw refused("BORGO_E9010", `${at}: commands is an object of functions by name, { reindex: (argv) => ... }`);
     for (const [command, run] of Object.entries(r.commands)) {
-      if (!/^[a-z][a-z0-9-]*$/.test(command) || !fn(run)) throw refused("BORGO_E8010", `${at}: commands.${command} is a function, under a name of lower-case letters, digits and -: it is run as \`borgo ${name} ${command}\``);
+      if (!/^[a-z][a-z0-9-]*$/.test(command) || !fn(run)) throw refused("BORGO_E9010", `${at}: commands.${command} is a function, under a name of lower-case letters, digits and -: it is run as \`borgo ${name} ${command}\``);
     }
   }
-  if (r.agents !== undefined && typeof r.agents !== "string" && !(r.agents instanceof URL)) throw refused("BORGO_E8008", `${at}: agents is a Markdown file of the package: new URL("./AGENTS.md", import.meta.url)`);
+  if (r.agents !== undefined && typeof r.agents !== "string" && !(r.agents instanceof URL)) throw refused("BORGO_E9008", `${at}: agents is a Markdown file of the package: new URL("./AGENTS.md", import.meta.url)`);
   return deepFreeze(r) as unknown as PackageRecord;
 }
 
@@ -528,7 +528,7 @@ function ownFields(value: object, at: string): Record<string, unknown> {
     if (typeof key !== "string") continue;
     const d = Reflect.getOwnPropertyDescriptor(value, key);
     if (!d || !d.enumerable) continue;
-    if (!("value" in d)) throw refused("BORGO_E8002", `${at}: "${key}" is a getter, and a package's record is plain data, read once - write the value`);
+    if (!("value" in d)) throw refused("BORGO_E9002", `${at}: "${key}" is a getter, and a package's record is plain data, read once - write the value`);
     out[key] = d.value;
   }
   return out;
@@ -541,15 +541,15 @@ function dataCopy(value: unknown, at: string, depth = 0): unknown {
   // a function is kept as it is: where one may be written the check below
   // says so, and where it may not the refusal names the field
   if (typeof value === "function") return value;
-  if (typeof value !== "object") throw refused("BORGO_E8002", `${at} holds a ${typeof value} where data is written`);
+  if (typeof value !== "object") throw refused("BORGO_E9002", `${at} holds a ${typeof value} where data is written`);
   if (value instanceof URL) return value.href;
-  if (depth > 8) throw refused("BORGO_E8002", `${at} is nested deeper than a record is`);
+  if (depth > 8) throw refused("BORGO_E9002", `${at} is nested deeper than a record is`);
   if (Array.isArray(value)) {
     const out: unknown[] = [];
     const length = Math.min(value.length, 10_000);
     for (let i = 0; i < length; i++) {
       const d = Reflect.getOwnPropertyDescriptor(value, String(i));
-      if (d && !("value" in d)) throw refused("BORGO_E8002", `${at}[${i}] is a getter, and a package's record is plain data, read once`);
+      if (d && !("value" in d)) throw refused("BORGO_E9002", `${at}[${i}] is a getter, and a package's record is plain data, read once`);
       out.push(dataCopy(d?.value, `${at}[${i}]`, depth + 1));
     }
     return out;
@@ -600,20 +600,20 @@ const APP_FOLDER = /^(?:[^/\\\0]+(?:\/[^/\\\0]+)*)?$/;
 function checkChoices(value: unknown, names: readonly string[]): PackageChoices {
   const at = "definePackages: the second argument";
   if (value === undefined) return deepFreeze(Object.create(null) as Record<string, PackageChoice>);
-  if (!isPlain(value)) throw refused("BORGO_E8001", `${at} is what the app says of its packages, by name: { cms: { under: "(private)/admin" } }`);
+  if (!isPlain(value)) throw refused("BORGO_E9001", `${at} is what the app says of its packages, by name: { cms: { under: "(private)/admin" } }`);
   const out = Object.create(null) as Record<string, PackageChoice>;
   const all = ownFields(value, at);
   for (const name of Object.keys(all)) {
-    if (!names.includes(name)) throw refused("BORGO_E8001", `${at} names "${name}", which is no package of the list`);
+    if (!names.includes(name)) throw refused("BORGO_E9001", `${at} names "${name}", which is no package of the list`);
     const said = all[name];
-    if (!isPlain(said)) throw refused("BORGO_E8001", `${at}: ${name} is { under, over }`);
+    if (!isPlain(said)) throw refused("BORGO_E9001", `${at}: ${name} is { under, over }`);
     const choice = dataCopy(said, `${at}: ${name}`) as Record<string, unknown>;
-    for (const key of Object.keys(choice)) if (key !== "under" && key !== "over") throw refused("BORGO_E8001", `${at}: ${name} has "${key}", which is none of under, over`);
+    for (const key of Object.keys(choice)) if (key !== "under" && key !== "over") throw refused("BORGO_E9001", `${at}: ${name} has "${key}", which is none of under, over`);
     if (choice.under !== undefined && (typeof choice.under !== "string" || !APP_FOLDER.test(choice.under) || choice.under.split("/").some((part) => part === ".." || part === "."))) {
-      throw refused("BORGO_E8001", `${at}: ${name}.under is a folder of pages/, as its path from there: "(private)/admin", or "" for pages/ itself`);
+      throw refused("BORGO_E9001", `${at}: ${name}.under is a folder of pages/, as its path from there: "(private)/admin", or "" for pages/ itself`);
     }
     if (choice.over !== undefined && (!Array.isArray(choice.over) || choice.over.some((file) => typeof file !== "string" || !/^pages\/.+\.tsx$/.test(file)))) {
-      throw refused("BORGO_E8001", `${at}: ${name}.over is a list of the app's own pages, by file: ["pages/[...all].tsx"]`);
+      throw refused("BORGO_E9001", `${at}: ${name}.over is a list of the app's own pages, by file: ["pages/[...all].tsx"]`);
     }
     out[name] = choice as PackageChoice;
   }
@@ -627,15 +627,15 @@ function checkChoices(value: unknown, names: readonly string[]): PackageChoices 
 // it. A name said twice is refused. Every entry is copied and checked again
 // here, whatever made it: no mark on an object stands for a check
 export function definePackages(list: readonly PackageRecord[], choices?: PackageChoices): Packages {
-  if (!Array.isArray(list)) throw refused("BORGO_E8001", `definePackages takes the list of the app's packages, in the order they apply: definePackages([tailwind(), cms({ mount: "/admin" })])`);
+  if (!Array.isArray(list)) throw refused("BORGO_E9001", `definePackages takes the list of the app's packages, in the order they apply: definePackages([tailwind(), cms({ mount: "/admin" })])`);
   const seen = new Set<string>();
   const copies: PackageRecord[] = [];
   for (let i = 0; i < Math.min(list.length, 1000); i++) {
     const entry = Reflect.getOwnPropertyDescriptor(list, String(i))?.value as unknown;
-    if (typeof entry === "function") throw refused("BORGO_E8001", `definePackages: entry ${i} is a function - call it: a package's export is a function of its options, cms({ ... })`);
-    if (!isPlain(entry)) throw refused("BORGO_E8001", `definePackages: entry ${i} is not a package - a package is what definePackage returns, from the function the package exports`);
+    if (typeof entry === "function") throw refused("BORGO_E9001", `definePackages: entry ${i} is a function - call it: a package's export is a function of its options, cms({ ... })`);
+    if (!isPlain(entry)) throw refused("BORGO_E9001", `definePackages: entry ${i} is not a package - a package is what definePackage returns, from the function the package exports`);
     const pkg = definePackage(entry as PackageRecord);
-    if (seen.has(pkg.name)) throw refused("BORGO_E8001", `definePackages: two packages are named "${pkg.name}" - a name is a namespace, and one package holds it; list it once`);
+    if (seen.has(pkg.name)) throw refused("BORGO_E9001", `definePackages: two packages are named "${pkg.name}" - a name is a namespace, and one package holds it; list it once`);
     seen.add(pkg.name);
     copies.push(pkg);
   }
@@ -643,7 +643,7 @@ export function definePackages(list: readonly PackageRecord[], choices?: Package
   for (const a of copies) {
     for (const b of copies) {
       if (a !== b && tablePrefix(b.name).startsWith(tablePrefix(a.name))) {
-        throw refused("BORGO_E8001", `definePackages: the names ${a.name} and ${b.name} overlap - ${tablePrefix(b.name)}* is inside ${tablePrefix(a.name)}*, so a table or a setting of ${b.name} would be ${a.name}'s too; one of the two needs another name`);
+        throw refused("BORGO_E9001", `definePackages: the names ${a.name} and ${b.name} overlap - ${tablePrefix(b.name)}* is inside ${tablePrefix(a.name)}*, so a table or a setting of ${b.name} would be ${a.name}'s too; one of the two needs another name`);
       }
     }
   }
@@ -651,7 +651,7 @@ export function definePackages(list: readonly PackageRecord[], choices?: Package
   for (const a of mounts) {
     for (const b of mounts) {
       if (a !== b && (b.mount === a.mount || b.mount.startsWith(`${a.mount}/`))) {
-        throw refused("BORGO_E8003", `definePackages: ${b.name} mounts its pages at ${b.mount}, inside ${a.name}'s ${a.mount} - each package has a prefix of its own, and none is inside another's`);
+        throw refused("BORGO_E9003", `definePackages: ${b.name} mounts its pages at ${b.mount}, inside ${a.name}'s ${a.mount} - each package has a prefix of its own, and none is inside another's`);
       }
     }
   }

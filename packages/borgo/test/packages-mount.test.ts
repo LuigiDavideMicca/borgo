@@ -98,7 +98,7 @@ describe("a package's pages in the route table", () => {
     pkg("cms", `pages: { dir: new URL("./pages", import.meta.url), mount: "/admin" }`);
     write("cms/pages/index.tsx", page("Dash"));
     packagesTs(["cms"], "cms()");
-    await expect(build()).rejects.toThrow(/the page index\.tsx of package cms and pages\/admin\/index\.tsx are both the page of \/admin.*BORGO_E8014/);
+    await expect(build()).rejects.toThrow(/the page index\.tsx of package cms and pages\/admin\/index\.tsx are both the page of \/admin.*BORGO_E9014/);
   });
 
   test("a parameter under another name is the same address", async () => {
@@ -106,7 +106,7 @@ describe("a package's pages in the route table", () => {
     pkg("cms", `pages: { dir: new URL("./pages", import.meta.url), mount: "/admin" }`);
     write("cms/pages/[id].tsx", page("Entry"));
     packagesTs(["cms"], "cms()");
-    await expect(build()).rejects.toThrow("BORGO_E8014");
+    await expect(build()).rejects.toThrow("BORGO_E9014");
   });
 
   test("the app's pages beside a package's, under one prefix, are both kept", async () => {
@@ -124,13 +124,13 @@ describe("a package's pages in the route table", () => {
     packagesTs(["cms"], "cms()");
     write("cms/pages/_404.tsx", page("Mine"));
     write("cms/pages/index.tsx", page("Dash"));
-    await expect(build()).rejects.toThrow(/the error pages are the app's.*BORGO_E8013/);
+    await expect(build()).rejects.toThrow(/the error pages are the app's.*BORGO_E9013/);
     rmSync(join(root, "cms/pages/_404.tsx"));
     write("cms/pages/@side/index.tsx", page("Side"));
-    await expect(build()).rejects.toThrow(/slot folder.*BORGO_E8013/);
+    await expect(build()).rejects.toThrow(/slot folder.*BORGO_E9013/);
     rmSync(join(root, "cms/pages/@side"), { recursive: true });
     rmSync(join(root, "cms/pages/index.tsx"));
-    await expect(build()).rejects.toThrow(/holds no page.*BORGO_E8013/);
+    await expect(build()).rejects.toThrow(/holds no page.*BORGO_E9013/);
   });
 
   test("an app layout with slots above an \"app\" mount is refused, and \"own\" is the way", async () => {
@@ -138,7 +138,7 @@ describe("a package's pages in the route table", () => {
     pkg("cms", `pages: { dir: new URL("./pages", import.meta.url), mount: "/admin", layout: o.layout }`);
     write("cms/pages/index.tsx", page("Dash"));
     packagesTs(["cms"], "cms()");
-    await expect(build()).rejects.toThrow(/has slots.*pages\.layout "own".*BORGO_E8013/);
+    await expect(build()).rejects.toThrow(/has slots.*pages\.layout "own".*BORGO_E9013/);
   });
 });
 
@@ -147,15 +147,15 @@ describe("what stops a build before anything is mounted", () => {
     const old = definePackage({ name: "old", version: "1.2.0", borgo: "^1.5.0" });
     expect(rangeRefusal(old, "2.0.0")).toContain("package old 1.2.0 is built for borgo ^1.5.0, and this is borgo 2.0.0");
     // the tree before the 2.0 release counts as 2.0.0: ^1.5.0 never had packages
-    expect(rangeRefusal(old, "1.7.0")).toContain("BORGO_E8011");
+    expect(rangeRefusal(old, "1.7.0")).toContain("BORGO_E9011");
     expect(rangeRefusal(definePackage({ name: "new", borgo: "^2.0.0" }), "1.7.0")).toBeNull();
-    expect(() => checkPackages([old], "2.0.0")).toThrow("BORGO_E8011");
+    expect(() => checkPackages([old], "2.0.0")).toThrow("BORGO_E9011");
   });
 
   test("additions to the policy the app has not accepted: the lock says what, and the command", () => {
     const tracker = definePackage({ name: "tracker", borgo: "*", csp: { "script-src": ["https://t.example"], "connect-src": ["https://t.example"] } });
     const surfaces = { tracker: packageSurface(tracker) };
-    expect(() => checkLock(surfaces, app)).toThrow(/package tracker: not accepted yet[\s\S]*https:\/\/t\.example[\s\S]*borgo packages accept[\s\S]*BORGO_E8012/);
+    expect(() => checkLock(surfaces, app)).toThrow(/package tracker: not accepted yet[\s\S]*https:\/\/t\.example[\s\S]*borgo packages accept[\s\S]*BORGO_E9012/);
     const partly = { version: 1, packages: { tracker: { csp: { "script-src": ["https://t.example"] } } } };
     expect(lockDifferences(partly, surfaces)).toEqual(['package tracker: csp: accepted {"script-src":["https://t.example"]}, now {"connect-src":["https://t.example"],"script-src":["https://t.example"]}']);
     expect(lockDifferences({ version: 1, packages: { tracker: surfaces.tracker } }, surfaces)).toEqual([]);
@@ -163,7 +163,7 @@ describe("what stops a build before anything is mounted", () => {
 
   test("a packages.ts that exports something else", async () => {
     write("app/packages.ts", "export default [];\n");
-    await expect(build()).rejects.toThrow("BORGO_E8001");
+    await expect(build()).rejects.toThrow("BORGO_E9001");
   });
 });
 
@@ -231,7 +231,7 @@ describe("a package's bundler plugins", () => {
       ],
     });
     const fake = { onLoad() {}, onResolve() {} };
-    expect(() => bundlerPlugins([record])[0]!.setup(fake as never)).toThrow("BORGO_E8007");
+    expect(() => bundlerPlugins([record])[0]!.setup(fake as never)).toThrow("BORGO_E9007");
     const narrow = definePackage({
       name: "kit2",
       borgo: "*",
@@ -249,7 +249,7 @@ test("the app's layouts above a mount are read by address", () => {
   expect(appLayoutChain("cms", "/admin/media", ["", "admin", "admin/media", "other"]).chain).toEqual(["", "admin", "admin/media"]);
   expect(appLayoutChain("cms", "/admin/media", ["", "(shop)/admin"]).chain).toEqual(["", "(shop)/admin"]);
   expect(appLayoutChain("cms", "/admin", ["blog"])).toEqual({ chain: [], skipped: [] });
-  expect(() => appLayoutChain("cms", "/admin/media", ["", "admin", "(shop)/admin"])).toThrow("BORGO_E8018");
+  expect(() => appLayoutChain("cms", "/admin/media", ["", "admin", "(shop)/admin"])).toThrow("BORGO_E9018");
   expect(appLayoutChain("cms", "/admin/media", ["", "admin", "(shop)/admin"], { under: "admin" })).toEqual({ chain: ["", "admin"], skipped: ["(shop)/admin"] });
-  expect(() => appLayoutChain("cms", "/admin/media", [""], { under: "blog" })).toThrow("BORGO_E8018");
+  expect(() => appLayoutChain("cms", "/admin/media", [""], { under: "blog" })).toThrow("BORGO_E9018");
 });

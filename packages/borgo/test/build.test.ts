@@ -1974,18 +1974,18 @@ describe("compileCss", () => {
       // have been taken by what it asks for - and not by "re-run with --tailwind"
       await expect(compileCss(false)).rejects.toThrow("@tailwindcss/postcss");
       await expect(compileCss(false)).rejects.toThrow("package tailwind: style failed on style.css");
-      await expect(compileCss(false)).rejects.toThrow("BORGO_E8007");
+      await expect(compileCss(false)).rejects.toThrow("BORGO_E9007");
       await expect(compileCss(false)).rejects.not.toThrow("--tailwind");
     });
   });
 
   test("a Tailwind stylesheet with no tailwind package in packages.ts is refused, with the file to write", async () => {
     await inApp({ "style.css": '@import "tailwindcss";\n' }, async () => {
-      await expect(compileCss(false)).rejects.toThrow("BORGO_E8015");
+      await expect(compileCss(false)).rejects.toThrow("BORGO_E9015");
       await expect(compileCss(false)).rejects.toThrow('import tailwind from "borgo-framework/tailwind"');
     });
     await inApp({ "style.css": '@import "tailwindcss";\n', "packages.ts": packagesTs("") }, async () => {
-      await expect(compileCss(false)).rejects.toThrow("BORGO_E8015");
+      await expect(compileCss(false)).rejects.toThrow("BORGO_E9015");
     });
   });
 

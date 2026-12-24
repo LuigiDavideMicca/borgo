@@ -1,7 +1,7 @@
 // 2.0 reads who registered each route, middleware, export, schedule and
 // readiness check, and refuses to start when one was registered by a Go
 // package that is not the app's own module and not a mounted package
-// (BORGO_E8067): a dependency whose init() calls borgo.Handle. No file shows
+// (BORGO_E9067): a dependency whose init() calls borgo.Handle. No file shows
 // whether a dependency does that; what a file shows is the idiom for it, an
 // import for its side effects alone. This step names those imports and is
 // closed by a person, once the app starts or the dependency is allowed.
@@ -38,7 +38,7 @@ const step: Step = {
           manual: true,
           confirm: true,
           message:
-            `${path} is imported for what its init() does. If that registers a route, a middleware, an export, a schedule or a readiness check with borgo, 2.0 refuses to start (BORGO_E8067, naming the package): ` +
+            `${path} is imported for what its init() does. If that registers a route, a middleware, an export, a schedule or a readiness check with borgo, 2.0 refuses to start (BORGO_E9067, naming the package): ` +
             `mount it as a package, or allow it in main() with borgo.AllowRegistrations(${JSON.stringify(path)}). Start the app once on 2.0, then close this with --confirm`,
         });
       }

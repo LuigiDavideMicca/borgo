@@ -54,14 +54,14 @@ afterEach(() => {
 test("as-needed: a package on the unprefixed address of a page of pages/[lang]/ is refused", async () => {
   i18n("as-needed");
   cms("/about");
-  await expect(build()).rejects.toThrow(/the page index\.tsx of package cms and pages\/\[lang\]\/about\.tsx are both the page of \/about:[\s\S]*BORGO_E8014/);
+  await expect(build()).rejects.toThrow(/the page index\.tsx of package cms and pages\/\[lang\]\/about\.tsx are both the page of \/about:[\s\S]*BORGO_E9014/);
 });
 
 test("a package on the prefixed address of a page of pages/[lang]/ is refused, under either prefix rule", async () => {
   for (const localePrefix of ["as-needed", "always"]) {
     i18n(localePrefix);
     cms("/it/about");
-    await expect(build()).rejects.toThrow(/the page index\.tsx of package cms and pages\/\[lang\]\/about\.tsx are both the page of \/it\/about:[\s\S]*BORGO_E8014/);
+    await expect(build()).rejects.toThrow(/the page index\.tsx of package cms and pages\/\[lang\]\/about\.tsx are both the page of \/it\/about:[\s\S]*BORGO_E9014/);
   }
 });
 

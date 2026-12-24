@@ -1,6 +1,6 @@
 // Tailwind is a package of packages.ts in 2.0: a style.css that imports
 // "tailwindcss" stops the build until the app lists it (stylesheetPipeline in
-// build.ts, BORGO_E8015). The file is written when the app has none; the
+// build.ts, BORGO_E9015). The file is written when the app has none; the
 // postcss plugin the package compiles with is an install a person runs, and
 // a packages.ts that was the app's own file is a rename a person makes.
 import { eolOf, type Finding, type Step } from "../../upgrade";

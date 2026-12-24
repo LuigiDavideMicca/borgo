@@ -72,7 +72,7 @@ type MountOption func(*Mounter)
 // another pattern - the app's own, or another package's - answer some of
 // the same requests, and takes what the mux does with the two: the more
 // specific pattern wins. Without it such a pair stops the boot
-// [BORGO_E8070]. The patterns are the other routes', as they were
+// [BORGO_E9070]. The patterns are the other routes', as they were
 // registered: "GET /api/{section}/stats".
 func Over(patterns ...string) MountOption {
 	return func(m *Mounter) { m.over = append(m.over, patterns...) }
@@ -137,14 +137,14 @@ var (
 // another package: two packages never answer for one address.
 func Under(prefix string, options ...MountOption) *Mounter {
 	if !mountPrefixRe.MatchString(prefix) || strings.Contains(prefix, "/../") || strings.HasSuffix(prefix, "/..") {
-		panic(fmt.Sprintf(`borgo.Under: %q is not a place for a package: write a plain path under /api with no trailing slash and no {wildcard}, borgo.Under("/api/analytics") [BORGO_E8040]`, prefix))
+		panic(fmt.Sprintf(`borgo.Under: %q is not a place for a package: write a plain path under /api with no trailing slash and no {wildcard}, borgo.Under("/api/analytics") [BORGO_E9040]`, prefix))
 	}
 	mounts.mu.Lock()
 	defer mounts.mu.Unlock()
 	refuseLate("borgo.Under(" + prefix + ")")
 	for _, other := range mounts.list {
 		if other.prefix == prefix || strings.HasPrefix(prefix, other.prefix+"/") || strings.HasPrefix(other.prefix, prefix+"/") {
-			panic(fmt.Sprintf("borgo.Under: %s is, holds or is inside %s, the prefix of %s: give each package a prefix of its own [BORGO_E8041]", prefix, other.prefix, other.said()))
+			panic(fmt.Sprintf("borgo.Under: %s is, holds or is inside %s, the prefix of %s: give each package a prefix of its own [BORGO_E9041]", prefix, other.prefix, other.said()))
 		}
 	}
 	m := &Mounter{prefix: prefix}
@@ -164,7 +164,7 @@ func refuseLate(what string) {
 	late := served
 	routesMu.Unlock()
 	if late {
-		panic(what + ": called after borgo.Serve: what a package adds is mounted when serving starts - call its Mount in main, before Serve [BORGO_E8045]")
+		panic(what + ": called after borgo.Serve: what a package adds is mounted when serving starts - call its Mount in main, before Serve [BORGO_E9045]")
 	}
 }
 
@@ -180,23 +180,23 @@ func (m *Mounter) said() string {
 // by the package's Mount. It returns m.
 func (m *Mounter) Package(name string) *Mounter {
 	if !packageNameRe.MatchString(name) {
-		panic(fmt.Sprintf("borgo.Mounter.Package: %q is not the name of a package: lower case letters, digits and -, a letter first [BORGO_E8042]", name))
+		panic(fmt.Sprintf("borgo.Mounter.Package: %q is not the name of a package: lower case letters, digits and -, a letter first [BORGO_E9042]", name))
 	}
 	mounts.mu.Lock()
 	defer mounts.mu.Unlock()
 	refuseLate("borgo.Mounter.Package(" + name + ")")
 	if m.name != "" {
-		panic(fmt.Sprintf("borgo.Mounter.Package: the place %s is already the package %s's: a Mount names its package once [BORGO_E8042]", m.prefix, m.name))
+		panic(fmt.Sprintf("borgo.Mounter.Package: the place %s is already the package %s's: a Mount names its package once [BORGO_E9042]", m.prefix, m.name))
 	}
 	if why := migrate.ReservedName(name); why != "" {
-		panic(fmt.Sprintf("borgo.Mounter.Package: %q cannot be the name of a package: %s [BORGO_E8071]", name, why))
+		panic(fmt.Sprintf("borgo.Mounter.Package: %q cannot be the name of a package: %s [BORGO_E9071]", name, why))
 	}
 	for _, other := range mounts.list {
 		if other.name == name {
-			panic(fmt.Sprintf("borgo.Mounter.Package: the package %s is mounted twice, under %s and under %s: its tables, jobs and commands have one owner - call its Mount once [BORGO_E8043]", name, other.prefix, m.prefix))
+			panic(fmt.Sprintf("borgo.Mounter.Package: the package %s is mounted twice, under %s and under %s: its tables, jobs and commands have one owner - call its Mount once [BORGO_E9043]", name, other.prefix, m.prefix))
 		}
 		if a, b := migrate.TablePrefix(name), migrate.TablePrefix(other.name); other.name != "" && (strings.HasPrefix(a, b) || strings.HasPrefix(b, a)) {
-			panic(fmt.Sprintf("borgo.Mounter.Package: the tables of the package %s begin with %s and those of the package %s with %s: one could write the other's - one of the two takes another name [BORGO_E8072]", name, a, other.name, b))
+			panic(fmt.Sprintf("borgo.Mounter.Package: the tables of the package %s begin with %s and those of the package %s with %s: one could write the other's - one of the two takes another name [BORGO_E9072]", name, a, other.name, b))
 		}
 	}
 	m.name = name
@@ -210,7 +210,7 @@ func (m *Mounter) named(method string) string {
 	mounts.mu.Lock()
 	defer mounts.mu.Unlock()
 	if m.name == "" {
-		panic(fmt.Sprintf(`borgo.Mounter.%s: the package under %s has not said its name: call m.Package("name") first in its Mount [BORGO_E8042]`, method, m.prefix))
+		panic(fmt.Sprintf(`borgo.Mounter.%s: the package under %s has not said its name: call m.Package("name") first in its Mount [BORGO_E9042]`, method, m.prefix))
 	}
 	refuseLate("borgo.Mounter." + method + " of the package " + m.name)
 	return m.name
@@ -219,7 +219,7 @@ func (m *Mounter) named(method string) string {
 // word refuses a name a package gives one of its own things
 func (m *Mounter) word(method, what, pkg, name string) {
 	if !packageWordRe.MatchString(name) {
-		panic(fmt.Sprintf("borgo.Mounter.%s: %q is not a name for %s of the package %s: lower case letters, digits and -, a letter first - the package's name is put before it [BORGO_E8046]", method, name, what, pkg))
+		panic(fmt.Sprintf("borgo.Mounter.%s: %q is not a name for %s of the package %s: lower case letters, digits and -, a letter first - the package's name is put before it [BORGO_E9046]", method, name, what, pkg))
 	}
 }
 
@@ -233,10 +233,10 @@ func (m *Mounter) Handle(pattern string, h http.HandlerFunc) {
 	name := m.named("Handle")
 	match := mountPatternRe.FindStringSubmatch(pattern)
 	if match == nil {
-		panic(fmt.Sprintf(`borgo.Mounter.Handle: the pattern of the package %s must be "METHOD /path", the path starting at its prefix: "GET /" or "POST /collect"; got %q [BORGO_E8044]`, name, pattern))
+		panic(fmt.Sprintf(`borgo.Mounter.Handle: the pattern of the package %s must be "METHOD /path", the path starting at its prefix: "GET /" or "POST /collect"; got %q [BORGO_E9044]`, name, pattern))
 	}
 	if h == nil {
-		panic(fmt.Sprintf("borgo.Mounter.Handle: nil handler for %q of the package %s [BORGO_E8044]", pattern, name))
+		panic(fmt.Sprintf("borgo.Mounter.Handle: nil handler for %q of the package %s [BORGO_E9044]", pattern, name))
 	}
 	full := match[1] + " " + m.prefix
 	if match[2] != "/" {
@@ -292,7 +292,7 @@ func routeOwner(pattern string) string {
 func (m *Mounter) Middleware(mw func(http.Handler) http.Handler) {
 	name := m.named("Middleware")
 	if mw == nil {
-		panic("borgo.Mounter.Middleware: nil middleware of the package " + name + " [BORGO_E8046]")
+		panic("borgo.Mounter.Middleware: nil middleware of the package " + name + " [BORGO_E9046]")
 	}
 	mounts.mu.Lock()
 	m.middleware = append(m.middleware, mw)
@@ -308,16 +308,16 @@ func (m *Mounter) Middleware(mw func(http.Handler) http.Handler) {
 func (m *Mounter) HandleExport(name string, h ExportHandler) {
 	pkg := m.named("HandleExport")
 	if !exportNameRe.MatchString(name) {
-		panic(fmt.Sprintf("borgo.Mounter.HandleExport: %q is not the name of an exported Go function (package %s) [BORGO_E8046]", name, pkg))
+		panic(fmt.Sprintf("borgo.Mounter.HandleExport: %q is not the name of an exported Go function (package %s) [BORGO_E9046]", name, pkg))
 	}
 	if h == nil {
-		panic("borgo.Mounter.HandleExport: nil handler for " + name + " of the package " + pkg + " [BORGO_E8046]")
+		panic("borgo.Mounter.HandleExport: nil handler for " + name + " of the package " + pkg + " [BORGO_E9046]")
 	}
 	full := pkg + "." + name
 	routesMu.Lock()
 	if _, dup := exports[full]; dup {
 		routesMu.Unlock()
-		panic("borgo.Mounter.HandleExport: " + full + " registered twice [BORGO_E8046]")
+		panic("borgo.Mounter.HandleExport: " + full + " registered twice [BORGO_E9046]")
 	}
 	exports[full] = h
 	routesMu.Unlock()
@@ -337,12 +337,12 @@ func (m *Mounter) HandleExport(name string, h ExportHandler) {
 func (m *Mounter) Migrations(fsys fs.FS) {
 	name := m.named("Migrations")
 	if fsys == nil {
-		panic("borgo.Mounter.Migrations: nil fs.FS of the package " + name + " [BORGO_E8046]")
+		panic("borgo.Mounter.Migrations: nil fs.FS of the package " + name + " [BORGO_E9046]")
 	}
 	mounts.mu.Lock()
 	defer mounts.mu.Unlock()
 	if m.migrations != nil {
-		panic("borgo.Mounter.Migrations: the package " + name + " handed its migrations over twice [BORGO_E8046]")
+		panic("borgo.Mounter.Migrations: the package " + name + " handed its migrations over twice [BORGO_E9046]")
 	}
 	m.migrations = fsys
 }
@@ -353,7 +353,7 @@ func (m *Mounter) Kind(kind string) string {
 	mounts.mu.Lock()
 	defer mounts.mu.Unlock()
 	if m.name == "" {
-		panic(fmt.Sprintf(`borgo.Mounter.Kind: the package under %s has not said its name: call m.Package("name") first in its Mount [BORGO_E8042]`, m.prefix))
+		panic(fmt.Sprintf(`borgo.Mounter.Kind: the package under %s has not said its name: call m.Package("name") first in its Mount [BORGO_E9042]`, m.prefix))
 	}
 	return m.name + "." + kind
 }
@@ -363,7 +363,7 @@ func (m *Mounter) Kind(kind string) string {
 func (m *Mounter) Jobs(q *jobs.Queue, kinds ...jobs.Kind) {
 	name := m.named("Jobs")
 	if q == nil {
-		panic("borgo.Mounter.Jobs: the package " + name + " was given no queue: pass the app's *jobs.Queue in its options [BORGO_E8046]")
+		panic("borgo.Mounter.Jobs: the package " + name + " was given no queue: pass the app's *jobs.Queue in its options [BORGO_E9046]")
 	}
 	for _, k := range kinds {
 		m.word("Jobs", "a job kind", name, k.Name)
@@ -396,12 +396,12 @@ func (m *Mounter) Command(name string, run PackageCommandFunc) {
 	pkg := m.named("Command")
 	m.word("Command", "a command", pkg, name)
 	if run == nil {
-		panic("borgo.Mounter.Command: nil function for " + name + " of the package " + pkg + " [BORGO_E8046]")
+		panic("borgo.Mounter.Command: nil function for " + name + " of the package " + pkg + " [BORGO_E9046]")
 	}
 	mounts.mu.Lock()
 	if _, dup := m.commands[name]; dup {
 		mounts.mu.Unlock()
-		panic("borgo.Mounter.Command: the command " + name + " of the package " + pkg + " is registered twice [BORGO_E8046]")
+		panic("borgo.Mounter.Command: the command " + name + " of the package " + pkg + " is registered twice [BORGO_E9046]")
 	}
 	if m.commands == nil {
 		m.commands = map[string]PackageCommandFunc{}
@@ -419,7 +419,7 @@ func (m *Mounter) Command(name string, run PackageCommandFunc) {
 func (m *Mounter) Ready(check func(ctx context.Context) error) {
 	name := m.named("Ready")
 	if check == nil {
-		panic("borgo.Mounter.Ready: nil check of the package " + name + " [BORGO_E8046]")
+		panic("borgo.Mounter.Ready: nil check of the package " + name + " [BORGO_E9046]")
 	}
 	mounts.mu.Lock()
 	taken := m.ready
@@ -427,7 +427,7 @@ func (m *Mounter) Ready(check func(ctx context.Context) error) {
 	advisory := m.readyAdvisory
 	mounts.mu.Unlock()
 	if taken {
-		panic("borgo.Mounter.Ready: the package " + name + " has a readiness check already: one per package [BORGO_E8046]")
+		panic("borgo.Mounter.Ready: the package " + name + " has a readiness check already: one per package [BORGO_E9046]")
 	}
 	addReady(readyCheck{name: name, check: check, pkg: true, advisory: advisory})
 	recordOwner("readiness check", name, m.prefix)
@@ -529,13 +529,13 @@ func PackageCommand(ctx context.Context, args []string, out io.Writer) (code int
 	}
 	commands, mounted := known[args[1]]
 	if !mounted {
-		fmt.Fprintf(out, "no package named %s is mounted in this app's main.go [BORGO_E8047]\n", args[1])
+		fmt.Fprintf(out, "no package named %s is mounted in this app's main.go [BORGO_E9047]\n", args[1])
 		list()
 		return 2, true
 	}
 	run, ok := commands[args[2]]
 	if !ok {
-		fmt.Fprintf(out, "the package %s has no command named %s [BORGO_E8047]\n", args[1], args[2])
+		fmt.Fprintf(out, "the package %s has no command named %s [BORGO_E9047]\n", args[1], args[2])
 		list()
 		return 2, true
 	}

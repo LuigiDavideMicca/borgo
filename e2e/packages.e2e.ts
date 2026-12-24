@@ -159,7 +159,7 @@ test("borgo <package> <command> runs a command of either half, and names the one
   expect(prune.code).toBe(0);
   const none = run(["bun", cli, "analytics", "nope"], dir, false);
   expect(none.code).toBe(2);
-  expect(none.out).toContain("BORGO_E8016");
+  expect(none.out).toContain("BORGO_E9016");
   expect(none.out).toContain("borgo analytics where");
   expect(none.out).toContain("borgo analytics prune");
 });

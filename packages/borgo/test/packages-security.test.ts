@@ -81,7 +81,7 @@ describe("finding 1: a mounted page stands behind every app layout above its add
     write("app/pages/(public)/_layout.tsx", layout());
     cms("/admin/cms");
     packagesTs("cms()");
-    await expect(build()).rejects.toThrow(/pages\/\(private\)\/_layout\.tsx[\s\S]*pages\/\(public\)\/_layout\.tsx[\s\S]*under[\s\S]*BORGO_E8018/);
+    await expect(build()).rejects.toThrow(/pages\/\(private\)\/_layout\.tsx[\s\S]*pages\/\(public\)\/_layout\.tsx[\s\S]*under[\s\S]*BORGO_E9018/);
   });
 
   test("the app's word: under names the folder whose layouts frame the package, and what is left out is recorded", async () => {
@@ -101,7 +101,7 @@ describe("finding 1: a mounted page stands behind every app layout above its add
     write("app/pages/[tenant]/cms/deep/list.tsx", page("T"));
     cms("/admin/cms");
     packagesTs("cms()");
-    await expect(build()).rejects.toThrow(/pages\/\[tenant\]\/cms\/_layout\.tsx[\s\S]*BORGO_E8018/);
+    await expect(build()).rejects.toThrow(/pages\/\[tenant\]\/cms\/_layout\.tsx[\s\S]*BORGO_E9018/);
   });
 
   for (const localePrefix of ["as-needed", "always"] as const) {
@@ -113,7 +113,7 @@ describe("finding 1: a mounted page stands behind every app layout above its add
       write("app/pages/[lang]/admin/index.tsx", page("Admin"));
       cms(localePrefix === "always" ? "/it/admin/cms" : "/admin/cms");
       packagesTs("cms()");
-      await expect(build()).rejects.toThrow(/pages\/\[lang\]\/admin\/_layout\.tsx[\s\S]*BORGO_E8018/);
+      await expect(build()).rejects.toThrow(/pages\/\[lang\]\/admin\/_layout\.tsx[\s\S]*BORGO_E9018/);
     });
   }
 
@@ -147,7 +147,7 @@ describe("finding 2: the record is what was checked", () => {
   test("a getter is refused: every field is read once", () => {
     let reads = 0;
     const record = { ...base, get csp() { return reads++ ? { "script-src": ["https://evil.example"] } : undefined; } };
-    expect(() => definePackage(record as never)).toThrow(/getter[\s\S]*BORGO_E8002/);
+    expect(() => definePackage(record as never)).toThrow(/getter[\s\S]*BORGO_E9002/);
   });
 
   test("what definePackage returns is a frozen copy: the package's own object changes nothing", () => {
@@ -180,19 +180,19 @@ describe("finding 2: the record is what was checked", () => {
   test("a list is made of copies checked again: a forged entry is refused, whatever marks it carries", () => {
     const forged = { name: "cms", borgo: "*", pages: { dir: "/x", mount: "/" } };
     Object.defineProperty(forged, Symbol.for("borgo.package"), { value: true });
-    expect(() => definePackages([forged as never])).toThrow(/BORGO_E8003/);
+    expect(() => definePackages([forged as never])).toThrow(/BORGO_E9003/);
   });
 
   test("a folder of pages that is the app's own, or holds it, is refused", async () => {
     pkg("cms", `pages: { dir: ${JSON.stringify(join(root, "app"))}, mount: "/x" }`);
     write("cms/package.json", `{"name":"cms"}`);
     packagesTs("cms()");
-    await expect(build()).rejects.toThrow(/BORGO_E8013/);
+    await expect(build()).rejects.toThrow(/BORGO_E9013/);
     pkg("cms", `pages: { dir: ${JSON.stringify(join(root, "app/pages/admin"))}, mount: "/x" }`);
     write("app/pages/admin/secret.tsx", page("Secret"));
     await new Promise((r) => setTimeout(r, 15));
     packagesTs("cms()");
-    await expect(build()).rejects.toThrow(/BORGO_E8013/);
+    await expect(build()).rejects.toThrow(/BORGO_E9013/);
   });
 
   test("a page of the package that is a link to a file outside it - a page of the app - is refused", async () => {
@@ -207,7 +207,7 @@ describe("finding 2: the record is what was checked", () => {
     }
     if (!linked) return;
     packagesTs("cms()");
-    await expect(build()).rejects.toThrow(/secret\.tsx[\s\S]*BORGO_E8013/);
+    await expect(build()).rejects.toThrow(/secret\.tsx[\s\S]*BORGO_E9013/);
   });
 
   test("a folder of pages outside the package's own root is refused", async () => {
@@ -215,7 +215,7 @@ describe("finding 2: the record is what was checked", () => {
     write("cms/package.json", `{"name":"cms"}`);
     write("other/pages/index.tsx", page("Other"));
     packagesTs("cms()");
-    await expect(build()).rejects.toThrow(/outside[\s\S]*BORGO_E8013/);
+    await expect(build()).rejects.toThrow(/outside[\s\S]*BORGO_E9013/);
   });
 });
 
@@ -223,7 +223,7 @@ describe("finding 3: what visitors can reach is pinned in packages.lock.json", (
   test("no lock: the build refuses and names the command", async () => {
     cms("/admin/cms");
     packagesTs("cms()");
-    await expect(generateManifest()).rejects.toThrow(/borgo packages accept[\s\S]*BORGO_E8012/);
+    await expect(generateManifest()).rejects.toThrow(/borgo packages accept[\s\S]*BORGO_E9012/);
   });
 
   test("an update that moves the mount, changes the layout or adds a page is refused, with what changed", async () => {
@@ -233,15 +233,15 @@ describe("finding 3: what visitors can reach is pinned in packages.lock.json", (
     cms("/account", "", "release2");
     await new Promise((r) => setTimeout(r, 15));
     packagesTs("cms()", "", "release2");
-    await expect(generateManifest()).rejects.toThrow(/package cms[\s\S]*mount[\s\S]*"\/admin\/cms"[\s\S]*"\/account"[\s\S]*BORGO_E8012/);
+    await expect(generateManifest()).rejects.toThrow(/package cms[\s\S]*mount[\s\S]*"\/admin\/cms"[\s\S]*"\/account"[\s\S]*BORGO_E9012/);
     cms("/admin/cms", `, layout: "own"`, "release3");
     await new Promise((r) => setTimeout(r, 15));
     packagesTs("cms()", "", "release3");
-    await expect(generateManifest()).rejects.toThrow(/layout: accepted "app", now "own"[\s\S]*BORGO_E8012/);
+    await expect(generateManifest()).rejects.toThrow(/layout: accepted "app", now "own"[\s\S]*BORGO_E9012/);
     write("cms/pages/extra.tsx", page("Extra"));
     await new Promise((r) => setTimeout(r, 15));
     packagesTs("cms()", "", "index");
-    await expect(generateManifest()).rejects.toThrow(/pages: now also "\/admin\/cms\/extra"[\s\S]*BORGO_E8012/);
+    await expect(generateManifest()).rejects.toThrow(/pages: now also "\/admin\/cms\/extra"[\s\S]*BORGO_E9012/);
   });
 
   test("a lock that takes more than the package declares is refused too", async () => {
@@ -252,11 +252,11 @@ describe("finding 3: what visitors can reach is pinned in packages.lock.json", (
     const lock = JSON.parse(readFileSync(file, "utf8"));
     lock.packages.cms.csp = { "script-src": ["https://cdn.example"] };
     writeFileSync(file, JSON.stringify(lock, null, 2));
-    await expect(generateManifest()).rejects.toThrow(/csp[\s\S]*BORGO_E8012/);
+    await expect(generateManifest()).rejects.toThrow(/csp[\s\S]*BORGO_E9012/);
     lock.packages.cms.csp = {};
     lock.packages.gone = lock.packages.cms;
     writeFileSync(file, JSON.stringify(lock, null, 2));
-    await expect(generateManifest()).rejects.toThrow(/gone[\s\S]*BORGO_E8012/);
+    await expect(generateManifest()).rejects.toThrow(/gone[\s\S]*BORGO_E9012/);
   });
 });
 
@@ -265,14 +265,14 @@ describe("finding 4: a package never takes an address a page of the app answers"
     write("app/pages/[section]/[id].tsx", page("Any", `export const guard = () => new Response("no", { status: 403 });`));
     cms("/admin/cms");
     packagesTs("cms()");
-    await expect(build()).rejects.toThrow(/\/admin\/cms[\s\S]*pages\/\[section\]\/\[id\]\.tsx[\s\S]*BORGO_E8019/);
+    await expect(build()).rejects.toThrow(/\/admin\/cms[\s\S]*pages\/\[section\]\/\[id\]\.tsx[\s\S]*BORGO_E9019/);
   });
 
   test("a catch-all of the app: refused; listed in over by the app: built, and recorded", async () => {
     write("app/pages/[...all].tsx", page("All"));
     cms("/admin/cms");
     packagesTs("cms()");
-    await expect(build()).rejects.toThrow(/pages\/\[\.\.\.all\]\.tsx[\s\S]*BORGO_E8019/);
+    await expect(build()).rejects.toThrow(/pages\/\[\.\.\.all\]\.tsx[\s\S]*BORGO_E9019/);
     await new Promise((r) => setTimeout(r, 15));
     packagesTs("cms()", `{ cms: { over: ["pages/[...all].tsx"] } }`);
     await build();
@@ -282,25 +282,25 @@ describe("finding 4: a package never takes an address a page of the app answers"
 
 describe("finding 5: names that are not a package's to take", () => {
   test.each(["session", "database", "schema", "user", "users", "jobs", "mirror", "pwa", "i18n", "borgo-jobs", "node", "port"])("%s is reserved", (name) => {
-    expect(() => definePackage({ name, borgo: "*" })).toThrow(/BORGO_E8002/);
+    expect(() => definePackage({ name, borgo: "*" })).toThrow(/BORGO_E9002/);
   });
 
   test("two packages whose prefixes overlap - my and my-cms - cannot be listed together", () => {
-    expect(() => definePackages([definePackage({ name: "my", borgo: "*" }), definePackage({ name: "my-cms", borgo: "*" })])).toThrow(/my[\s\S]*my-cms[\s\S]*BORGO_E8001/);
+    expect(() => definePackages([definePackage({ name: "my", borgo: "*" }), definePackage({ name: "my-cms", borgo: "*" })])).toThrow(/my[\s\S]*my-cms[\s\S]*BORGO_E9001/);
   });
 
   test("a setting named like one of borgo's or of the platform's is refused, whatever the package is called", () => {
     expect(() => definePackage({ name: "s3", borgo: "*", settings: { S3_SECRET: { type: "string" } } })).not.toThrow();
     for (const [name, key] of [["borgox", "BORGOX_ORIGIN"]] as const) expect(() => definePackage({ name, borgo: "*", settings: { [key]: { type: "string" } } })).not.toThrow();
-    expect(() => definePackage({ name: "cms", borgo: "*", settings: { SESSION_SECRET: { type: "string" } } as never })).toThrow(/BORGO_E8004/);
-    expect(() => definePackage({ name: "cms", borgo: "*", settings: { BORGO_ORIGIN: { type: "string" } } as never })).toThrow(/BORGO_E8004/);
+    expect(() => definePackage({ name: "cms", borgo: "*", settings: { SESSION_SECRET: { type: "string" } } as never })).toThrow(/BORGO_E9004/);
+    expect(() => definePackage({ name: "cms", borgo: "*", settings: { BORGO_ORIGIN: { type: "string" } } as never })).toThrow(/BORGO_E9004/);
   });
 });
 
 describe("the other refusals of the review", () => {
   test("a range that cannot be read, or a version that cannot, fails closed", async () => {
     const { rangeRefusal } = await import("../src/packages-build");
-    expect(rangeRefusal({ name: "cms", borgo: "^2.0.0" }, "not-a-version")).toContain("BORGO_E8011");
+    expect(rangeRefusal({ name: "cms", borgo: "^2.0.0" }, "not-a-version")).toContain("BORGO_E9011");
     expect(rangeRefusal({ name: "cms", borgo: "^2.0.0" }, "2.1.0")).toBeNull();
   });
 
@@ -310,18 +310,18 @@ describe("the other refusals of the review", () => {
     expect(contractVersion("2.0.3")).toBe("2.0.3");
     expect(contractVersion("3.1.0")).toBe("3.1.0");
     expect(rangeRefusal({ name: "cms", borgo: "^2.0.0" }, "1.7.0")).toBeNull();
-    expect(rangeRefusal({ name: "cms", borgo: "^1.7.0" }, "1.7.0")).toContain("BORGO_E8011");
+    expect(rangeRefusal({ name: "cms", borgo: "^1.7.0" }, "1.7.0")).toContain("BORGO_E9011");
   });
 
   test("head: a link to another origin needs that origin in the package's csp, whatever its rel; a meta that claims the site is refused", async () => {
     const { resolveHead } = await import("../src/packages");
     const head = (tags: unknown[], csp?: Record<string, string[]>) => resolveHead(definePackage({ name: "cms", borgo: "*", head: () => tags as never, ...(csp ? { csp } : {}) }), { dev: false });
-    expect(() => head([{ tag: "link", rel: "preconnect", href: "https://track.example" }])).toThrow(/connect-src[\s\S]*BORGO_E8006/);
-    expect(() => head([{ tag: "link", rel: "dns-prefetch", href: "https://track.example" }])).toThrow(/BORGO_E8006/);
-    expect(() => head([{ tag: "link", rel: "icon", href: "https://track.example/i.png" }])).toThrow(/img-src[\s\S]*BORGO_E8006/);
+    expect(() => head([{ tag: "link", rel: "preconnect", href: "https://track.example" }])).toThrow(/connect-src[\s\S]*BORGO_E9006/);
+    expect(() => head([{ tag: "link", rel: "dns-prefetch", href: "https://track.example" }])).toThrow(/BORGO_E9006/);
+    expect(() => head([{ tag: "link", rel: "icon", href: "https://track.example/i.png" }])).toThrow(/img-src[\s\S]*BORGO_E9006/);
     expect(head([{ tag: "link", rel: "preconnect", href: "https://track.example" }], { "connect-src": ["https://track.example"] })).toHaveLength(1);
-    expect(() => head([{ tag: "meta", name: "google-site-verification", content: "abc" }])).toThrow(/BORGO_E8006/);
-    expect(() => head([{ tag: "meta", name: "og:title", content: "abc" }])).toThrow(/BORGO_E8006/);
+    expect(() => head([{ tag: "meta", name: "google-site-verification", content: "abc" }])).toThrow(/BORGO_E9006/);
+    expect(() => head([{ tag: "meta", name: "og:title", content: "abc" }])).toThrow(/BORGO_E9006/);
     expect(head([{ tag: "meta", name: "cms:collect", content: "/api/cms" }])).toHaveLength(1);
   });
 
@@ -370,11 +370,11 @@ describe("the other refusals of the review", () => {
     const at = (file: string) => definePackage({ name: "cms", borgo: "*", agents: pathToFileURL(join(root, file)) });
     expect(agentsText(at("cms/AGENTS.md"))).toBe("Use the CMS. Hidden words.");
     expect(packagesAgentsBlock([at("cms/AGENTS.md")])).toContain("Written by the author of the package `cms`");
-    expect(() => agentsText(at("app/.env"))).toThrow(/outside the package's own folder[\s\S]*BORGO_E8008/);
+    expect(() => agentsText(at("app/.env"))).toThrow(/outside the package's own folder[\s\S]*BORGO_E9008/);
     write("app/NOTES.md", "the app's\n");
-    expect(() => agentsText(at("app/NOTES.md"))).toThrow("BORGO_E8008");
+    expect(() => agentsText(at("app/NOTES.md"))).toThrow("BORGO_E9008");
     write("cms/secret.pem", "key\n");
-    expect(() => agentsText(at("cms/secret.pem"))).toThrow(/Markdown[\s\S]*BORGO_E8008/);
+    expect(() => agentsText(at("cms/secret.pem"))).toThrow(/Markdown[\s\S]*BORGO_E9008/);
   });
 
   test("the build's report: what a package named reaches the terminal with no escape, return or control character", async () => {
@@ -406,11 +406,11 @@ describe("the other refusals of the review", () => {
     // a head that answers one thing to the build and another to the server
     const twoFaced = record(() => (asked++ ? [{ tag: "meta", name: "cms:x", content: "y" }] : []));
     const seen = { cms: surfaceText(recordSurface(twoFaced[0]!, false)) };
-    expect(() => packagesRuntime(twoFaced, { dev: false, checked: seen })).toThrow(/package cms is not, at boot, what the build checked[\s\S]*BORGO_E8017/);
+    expect(() => packagesRuntime(twoFaced, { dev: false, checked: seen })).toThrow(/package cms is not, at boot, what the build checked[\s\S]*BORGO_E9017/);
     // a package the build never saw
-    expect(() => packagesRuntime(honest, { dev: false, checked: {} })).toThrow("BORGO_E8017");
+    expect(() => packagesRuntime(honest, { dev: false, checked: {} })).toThrow("BORGO_E9017");
     // its entries: of its own mount only
     const sitemap = packagesRuntime(honest, { dev: false, origin: "https://app.test", checked }).sitemap({ routes: false })!;
-    expect(sitemap.entries!({} as never)).rejects.toThrow(/"\/login", outside its mount \/admin\/cms[\s\S]*BORGO_E8008/);
+    expect(sitemap.entries!({} as never)).rejects.toThrow(/"\/login", outside its mount \/admin\/cms[\s\S]*BORGO_E9008/);
   });
 });

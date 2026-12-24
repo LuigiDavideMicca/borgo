@@ -55,7 +55,7 @@ func TestAPackagesFileIsReadByStatementNotByItsFirstWords(t *testing.T) {
 	}
 	for _, sql := range refused {
 		_, err := sourced(nil, "analytics", map[string]string{"0001_x.sql": sql}).files()
-		if !errors.Is(err, ErrSource) || !strings.Contains(err.Error(), "analytics/0001_x.sql") || !strings.Contains(err.Error(), "[BORGO_E8050]") {
+		if !errors.Is(err, ErrSource) || !strings.Contains(err.Error(), "analytics/0001_x.sql") || !strings.Contains(err.Error(), "[BORGO_E9050]") {
 			t.Errorf("%q: err = %v, want a refusal naming the file", sql, err)
 		}
 	}
@@ -84,11 +84,11 @@ func TestAPackagesFileIsReadByStatementNotByItsFirstWords(t *testing.T) {
 // other's tables
 func TestTwoPackagesWhoseTablePrefixesOverlapAreRefused(t *testing.T) {
 	m := &Migrator{FS: files(nil), Dialect: SQLite, Sources: []Source{{Name: "my", FS: files(nil)}, {Name: "my-cms", FS: files(nil)}}}
-	if _, err := m.files(); !errors.Is(err, ErrSource) || !strings.Contains(err.Error(), "my_cms_") || !strings.Contains(err.Error(), "[BORGO_E8052]") {
+	if _, err := m.files(); !errors.Is(err, ErrSource) || !strings.Contains(err.Error(), "my_cms_") || !strings.Contains(err.Error(), "[BORGO_E9052]") {
 		t.Errorf("err = %v", err)
 	}
 	m = &Migrator{FS: files(nil), Dialect: SQLite, Sources: []Source{{Name: "a-b", FS: files(nil)}, {Name: "a_b"[:1] + "-b-c", FS: files(nil)}}}
-	if _, err := m.files(); !errors.Is(err, ErrSource) || !strings.Contains(err.Error(), "[BORGO_E8052]") {
+	if _, err := m.files(); !errors.Is(err, ErrSource) || !strings.Contains(err.Error(), "[BORGO_E9052]") {
 		t.Errorf("err = %v", err)
 	}
 }
@@ -97,7 +97,7 @@ func TestTwoPackagesWhoseTablePrefixesOverlapAreRefused(t *testing.T) {
 func TestASourceCannotTakeAReservedName(t *testing.T) {
 	for _, name := range []string{"schema", "borgo", "borgo-jobs", "user", "users", "session", "sessions", "jobs", "migrations", "migrate", "build", "mirror", "pwa", "i18n", "help", "package", "packages"} {
 		m := &Migrator{FS: files(nil), Dialect: SQLite, Sources: []Source{{Name: name, FS: files(nil)}}}
-		if _, err := m.files(); !errors.Is(err, ErrSource) || !strings.Contains(err.Error(), "[BORGO_E8053]") {
+		if _, err := m.files(); !errors.Is(err, ErrSource) || !strings.Contains(err.Error(), "[BORGO_E9053]") {
 			t.Errorf("%q: err = %v", name, err)
 		}
 		if ReservedName(name) == "" {

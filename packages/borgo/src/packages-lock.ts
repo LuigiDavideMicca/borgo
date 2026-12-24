@@ -109,11 +109,11 @@ export function readLock(dir = process.cwd()): PackagesLock | null {
   try {
     lock = JSON.parse(readFileSync(file, "utf8"));
   } catch (error) {
-    throw refused("BORGO_E8012", `${PACKAGES_LOCK} is not JSON (${error instanceof Error ? error.message : String(error)}): write it again with \`borgo packages accept\``);
+    throw refused("BORGO_E9012", `${PACKAGES_LOCK} is not JSON (${error instanceof Error ? error.message : String(error)}): write it again with \`borgo packages accept\``);
   }
   const l = lock as Partial<PackagesLock> | null;
   if (!l || typeof l !== "object" || l.version !== PACKAGES_LOCK_VERSION || !l.packages || typeof l.packages !== "object" || Array.isArray(l.packages)) {
-    throw refused("BORGO_E8012", `${PACKAGES_LOCK} is not a lock this borgo wrote ({ "version": ${PACKAGES_LOCK_VERSION}, "packages": { ... } }): write it again with \`borgo packages accept\``);
+    throw refused("BORGO_E9012", `${PACKAGES_LOCK} is not a lock this borgo wrote ({ "version": ${PACKAGES_LOCK_VERSION}, "packages": { ... } }): write it again with \`borgo packages accept\``);
   }
   return l as PackagesLock;
 }
@@ -185,7 +185,7 @@ export function checkLock(surfaces: Record<string, PackageSurface>, dir = proces
   }
   if (!differences.length) return;
   throw refused(
-    "BORGO_E8012",
+    "BORGO_E9012",
     `${lock ? `what the packages of this app add is not what ${PACKAGES_LOCK} accepted` : `the app lists packages and has no ${PACKAGES_LOCK}: nothing a package adds is taken until the app accepts it`}:\n` +
       differences.map((line) => `    ${line}`).join("\n") +
       `\n  read it, then run \`borgo packages accept\`, which writes ${PACKAGES_LOCK} - a file of the app's repository, reviewed like its code. Nothing was built`,

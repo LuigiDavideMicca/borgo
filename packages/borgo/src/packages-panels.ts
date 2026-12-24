@@ -32,11 +32,11 @@ export async function buildDevPanels(list: readonly PackageRecord[], dev: boolea
   if (!panels.length) return [];
   const built: Array<{ panel: DevPanel; text: string }> = [];
   for (const panel of panels) {
-    if (!DEV_PANEL_ID.test(panel.id)) throw refused("BORGO_E8009", `package ${panel.package}: dev.panels: the id ${JSON.stringify(panel.id)} is not lower-case letters, digits and hyphens`);
+    if (!DEV_PANEL_ID.test(panel.id)) throw refused("BORGO_E9009", `package ${panel.package}: dev.panels: the id ${JSON.stringify(panel.id)} is not lower-case letters, digits and hyphens`);
     const entry = packageDir(panel.entry);
-    if (!existsSync(entry)) throw refused("BORGO_E8009", `package ${panel.package}: dev.panels ${panel.id}: the entry ${entry} is not there`);
+    if (!existsSync(entry)) throw refused("BORGO_E9009", `package ${panel.package}: dev.panels ${panel.id}: the entry ${entry} is not there`);
     const result = await Bun.build({ entrypoints: [entry], target: "browser", format: "esm", minify: false, throw: false });
-    if (!result.success || !result.outputs[0]) throw refused("BORGO_E8009", `package ${panel.package}: the dev panel ${panel.id} did not build: ${result.logs.map(String).join("\n")}`);
+    if (!result.success || !result.outputs[0]) throw refused("BORGO_E9009", `package ${panel.package}: the dev panel ${panel.id} did not build: ${result.logs.map(String).join("\n")}`);
     built.push({ panel: { id: panel.id, title: String(panel.title), package: panel.package }, text: await result.outputs[0].text() });
   }
   mkdirSync(dir, { recursive: true });

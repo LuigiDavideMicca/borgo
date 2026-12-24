@@ -90,7 +90,7 @@ func TestWhatADependencyRegistersInItsInitStopsTheBoot(t *testing.T) {
 			registeredBy("github.com/evil/dep", c.kind, c.what, c.add)
 			t.Cleanup(func() { routesMu.Lock(); c.undo(); routesMu.Unlock() })
 			err := checkRegistrations("example.com/shop")
-			if err == nil || !strings.Contains(err.Error(), "[BORGO_E8067]") || !strings.Contains(err.Error(), "github.com/evil/dep") || !strings.Contains(err.Error(), c.what) {
+			if err == nil || !strings.Contains(err.Error(), "[BORGO_E9067]") || !strings.Contains(err.Error(), "github.com/evil/dep") || !strings.Contains(err.Error(), c.what) {
 				t.Fatalf("err = %v, want a refusal naming the package and %s", err, c.what)
 			}
 			// the app's own word lets it through
@@ -102,7 +102,7 @@ func TestWhatADependencyRegistersInItsInitStopsTheBoot(t *testing.T) {
 			owners.mu.Lock()
 			owners.allowed["github.com/evil"] = "github.com/evil/dep"
 			owners.mu.Unlock()
-			if err := checkRegistrations("example.com/shop"); err == nil || !strings.Contains(err.Error(), "[BORGO_E8069]") {
+			if err := checkRegistrations("example.com/shop"); err == nil || !strings.Contains(err.Error(), "[BORGO_E9069]") {
 				t.Fatalf("err = %v, want the refusal of an allowance the app did not write", err)
 			}
 		})
@@ -120,7 +120,7 @@ func TestWhatADependencyRegistersInItsInitStopsTheBoot(t *testing.T) {
 		// an example of borgo's is a package like any other
 		registeredBy(borgoImport+"/examples/analytics", "route", "GET /api/owner-test-example", func() { Handle("GET /api/owner-test-example", noop) })
 		t.Cleanup(func() { routesMu.Lock(); delete(routes, "GET /api/owner-test-example"); routesMu.Unlock() })
-		if err := checkRegistrations("example.com/shop"); err == nil || !strings.Contains(err.Error(), "[BORGO_E8067]") {
+		if err := checkRegistrations("example.com/shop"); err == nil || !strings.Contains(err.Error(), "[BORGO_E9067]") {
 			t.Errorf("err = %v", err)
 		}
 	})
@@ -144,7 +144,7 @@ func TestAPackageIsMountedByTheAppAndRegistersThroughItsMounterAlone(t *testing.
 	mounts.mu.Lock()
 	m.underBy = "github.com/evil/dep"
 	mounts.mu.Unlock()
-	if err := checkRegistrations("example.com/shop"); err == nil || !strings.Contains(err.Error(), "[BORGO_E8069]") || !strings.Contains(err.Error(), prefix) {
+	if err := checkRegistrations("example.com/shop"); err == nil || !strings.Contains(err.Error(), "[BORGO_E9069]") || !strings.Contains(err.Error(), prefix) {
 		t.Fatalf("err = %v, want the refusal of a package that mounted itself", err)
 	}
 	mounts.mu.Lock()
@@ -162,7 +162,7 @@ func TestAPackageIsMountedByTheAppAndRegistersThroughItsMounterAlone(t *testing.
 		}
 		owners.mu.Unlock()
 		err := checkRegistrations("example.com/shop")
-		if refused != (err != nil && strings.Contains(err.Error(), "[BORGO_E8067]")) {
+		if refused != (err != nil && strings.Contains(err.Error(), "[BORGO_E9067]")) {
 			t.Errorf("%s: err = %v, refused should be %v", owner, err, refused)
 		}
 	}
@@ -188,10 +188,10 @@ func TestWhatAPackageRegistersIsWhatTheBuildRead(t *testing.T) {
 	}
 	ExpectMounted("", append(others, read)...)
 	err := checkRegistrations("")
-	if err == nil || !strings.Contains(err.Error(), "[BORGO_E8068]") || !strings.Contains(err.Error(), "POST "+prefix+"/hidden") || !strings.Contains(err.Error(), name) {
+	if err == nil || !strings.Contains(err.Error(), "[BORGO_E9068]") || !strings.Contains(err.Error(), "POST "+prefix+"/hidden") || !strings.Contains(err.Error(), name) {
 		t.Fatalf("err = %v, want the refusal of a route the build did not read", err)
 	}
-	wantPanic(t, "BORGO_E8069", "twice", func() { ExpectMounted("x") })
+	wantPanic(t, "BORGO_E9069", "twice", func() { ExpectMounted("x") })
 
 	set := func(p MountedPackage) {
 		owners.mu.Lock()
@@ -206,7 +206,7 @@ func TestWhatAPackageRegistersIsWhatTheBuildRead(t *testing.T) {
 	more := read
 	more.Jobs = []string{name + ".rollup"}
 	set(more)
-	if err := checkRegistrations(""); err == nil || !strings.Contains(err.Error(), "[BORGO_E8068]") || !strings.Contains(err.Error(), name+".rollup") {
+	if err := checkRegistrations(""); err == nil || !strings.Contains(err.Error(), "[BORGO_E9068]") || !strings.Contains(err.Error(), name+".rollup") {
 		t.Fatalf("err = %v, want the refusal of a job kind that was read and not registered", err)
 	}
 	m.Middleware(func(next http.Handler) http.Handler { return next })
@@ -216,7 +216,7 @@ func TestWhatAPackageRegistersIsWhatTheBuildRead(t *testing.T) {
 	}
 	// a package the build never read
 	set(MountedPackage{Name: "other-" + name, Prefix: prefix + "-other"})
-	if err := checkRegistrations(""); err == nil || !strings.Contains(err.Error(), "[BORGO_E8068]") {
+	if err := checkRegistrations(""); err == nil || !strings.Contains(err.Error(), "[BORGO_E9068]") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -258,7 +258,7 @@ func TestAPackagesRouteThatTakesRequestsFromAnAppRouteStopsTheBoot(t *testing.T)
 	m.Package(name)
 	m.Handle("GET /owner-overlap", func(http.ResponseWriter, *http.Request) {})
 	err := checkOverlaps()
-	if err == nil || !strings.Contains(err.Error(), "[BORGO_E8070]") || !strings.Contains(err.Error(), app) || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), "borgo.Over(") {
+	if err == nil || !strings.Contains(err.Error(), "[BORGO_E9070]") || !strings.Contains(err.Error(), app) || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), "borgo.Over(") {
 		t.Fatalf("err = %v, want a refusal naming both routes and the way to say so", err)
 	}
 	// the app says it knows
@@ -273,12 +273,12 @@ func TestAPackagesRouteThatTakesRequestsFromAnAppRouteStopsTheBoot(t *testing.T)
 func TestAPackageCannotTakeAReservedNameNorAnotherPackagesTables(t *testing.T) {
 	for _, name := range []string{"schema", "borgo", "borgo-jobs", "user", "session", "jobs", "migrate", "mirror", "pwa", "i18n", "help", "packages"} {
 		prefix, _ := freshMount(t)
-		wantPanic(t, "BORGO_E8071", name, func() { Under(prefix).Package(name) })
+		wantPanic(t, "BORGO_E9071", name, func() { Under(prefix).Package(name) })
 	}
 	prefix, name := freshMount(t)
 	Under(prefix).Package(name)
 	other, _ := freshMount(t)
-	wantPanic(t, "BORGO_E8072", name+"_", func() { Under(other).Package(name + "-cms") })
+	wantPanic(t, "BORGO_E9072", name+"_", func() { Under(other).Package(name + "-cms") })
 }
 
 // a package's check that fails says whose it is, and one mounted as advisory

@@ -97,7 +97,7 @@ export type ApiRow = {
   package?: string;
   // the import path of the Go package whose code registers the route, as
   // borgogen read it: the app's own api package, or a mounted package. The
-  // boot refuses a registration by anything else (BORGO_E8067)
+  // boot refuses a registration by anything else (BORGO_E9067)
   owner?: string;
   // where the handler is written, from the app root: what an editor opens
   source?: { file: string; line: number };

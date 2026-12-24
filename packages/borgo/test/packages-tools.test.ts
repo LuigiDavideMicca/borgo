@@ -42,7 +42,7 @@ describe("borgo doctor and the packages", () => {
 
   test("a range this borgo is outside of fails, with the code of the build's refusal", async () => {
     const check = await checkPackages(doctorEnv({ packages: async () => [{ name: "cms", borgo: "^3.0.0" }, { name: "ok", borgo: "*" }] }));
-    expect(check).toMatchObject({ ok: false, code: "BORGO_E8011" });
+    expect(check).toMatchObject({ ok: false, code: "BORGO_E9011" });
     expect(check!.detail).toBe("cms is built for borgo ^3.0.0, and this is borgo 2.0.0");
     expect(check!.fix).toContain("install a version of cms made for borgo 2.0.0");
   });
@@ -54,8 +54,8 @@ describe("borgo doctor and the packages", () => {
     const recorded = await checkPackages(
       doctorEnv({ packages: broken, readFile: (path) => (path === ".borgo/packages.json" ? JSON.stringify({ packages: [{ name: "cms", borgo: "^1.0.0" }] }) : null) }),
     );
-    expect(recorded).toMatchObject({ ok: false, code: "BORGO_E8011" });
-    expect(await checkPackages(doctorEnv({ packages: broken }))).toMatchObject({ ok: false, code: "BORGO_E8001" });
+    expect(recorded).toMatchObject({ ok: false, code: "BORGO_E9011" });
+    expect(await checkPackages(doctorEnv({ packages: broken }))).toMatchObject({ ok: false, code: "BORGO_E9001" });
   });
 });
 
@@ -105,18 +105,18 @@ describe("the collections of a package", () => {
     await buildContent({}, "public/assets", app);
     const built = JSON.parse(readFileSync(join(app, ".borgo/content.json"), "utf8")) as { collections: Record<string, unknown> };
     expect(Object.keys(built.collections).sort()).toEqual(["cms-notes", "posts"]);
-    expect(() => withPackageCollections({ collections: { "cms-notes": { dir: "content/posts" } } }, { "cms-notes": { dir: "../cms/content/notes" } })).toThrow(/never merged into another[\s\S]*BORGO_E8008/);
+    expect(() => withPackageCollections({ collections: { "cms-notes": { dir: "content/posts" } } }, { "cms-notes": { dir: "../cms/content/notes" } })).toThrow(/never merged into another[\s\S]*BORGO_E9008/);
   }, 60_000);
 
   test("a name that is not the package's, a relative folder and a folder of the app are refused", () => {
     const { app, pkg } = world();
     const dir = pathToFileURL(join(pkg, "content", "notes"));
-    expect(() => packageCollections([{ name: "cms", content: { posts: { dir } } }], app)).toThrow(/not a name of this package[\s\S]*BORGO_E8008/);
-    expect(() => packageCollections([{ name: "cms", content: { cms: { dir: "content/notes" } } }], app)).toThrow(/an absolute path or a file: URL[\s\S]*BORGO_E8008/);
+    expect(() => packageCollections([{ name: "cms", content: { posts: { dir } } }], app)).toThrow(/not a name of this package[\s\S]*BORGO_E9008/);
+    expect(() => packageCollections([{ name: "cms", content: { cms: { dir: "content/notes" } } }], app)).toThrow(/an absolute path or a file: URL[\s\S]*BORGO_E9008/);
     mkdirSync(join(app, "content"), { recursive: true });
-    expect(() => packageCollections([{ name: "cms", content: { cms: { dir: pathToFileURL(join(app, "content")) } } }], app)).toThrow(/a folder of the app itself[\s\S]*BORGO_E8008/);
-    expect(() => definePackage({ name: "cms", borgo: "*", content: { posts: { dir } } })).toThrow(/BORGO_E8008/);
-    expect(() => definePackage({ name: "cms", borgo: "*", content: { cms: (() => []) as never } })).toThrow(/as content\.ts writes one[\s\S]*BORGO_E8008/);
+    expect(() => packageCollections([{ name: "cms", content: { cms: { dir: pathToFileURL(join(app, "content")) } } }], app)).toThrow(/a folder of the app itself[\s\S]*BORGO_E9008/);
+    expect(() => definePackage({ name: "cms", borgo: "*", content: { posts: { dir } } })).toThrow(/BORGO_E9008/);
+    expect(() => definePackage({ name: "cms", borgo: "*", content: { cms: (() => []) as never } })).toThrow(/as content\.ts writes one[\s\S]*BORGO_E9008/);
   });
 
   test("a folder that is a link out of the package is refused", () => {
@@ -129,10 +129,10 @@ describe("the collections of a package", () => {
     } catch {
       return; // a machine that cannot make links
     }
-    expect(() => packageCollections([{ name: "cms", content: { cms: { dir: pathToFileURL(join(pkg, "content", "linked")) } } }], app)).toThrow(/BORGO_E8008/);
+    expect(() => packageCollections([{ name: "cms", content: { cms: { dir: pathToFileURL(join(pkg, "content", "linked")) } } }], app)).toThrow(/BORGO_E9008/);
     // and a path that climbs out of the package by itself
     writeFileSync(join(root, "package.json"), "{}");
-    expect(() => packageCollections([{ name: "cms", content: { cms: { dir: join(pkg, "..", "secrets") } } }], app)).toThrow(/a folder of the app itself|outside the package[\s\S]*BORGO_E8008/);
+    expect(() => packageCollections([{ name: "cms", content: { cms: { dir: join(pkg, "..", "secrets") } } }], app)).toThrow(/a folder of the app itself|outside the package[\s\S]*BORGO_E9008/);
   });
 });
 
@@ -160,7 +160,7 @@ describe("dev panels", () => {
 
   test("an entry that is not there is refused by package and panel", async () => {
     const gone = definePackage({ name: "stats", borgo: "*", dev: { panels: [{ id: "stats-views", title: "Views", entry: pathToFileURL(join(dir, "nope.ts")) }] } });
-    expect(buildDevPanels([gone], true, tmp())).rejects.toThrow(/package stats: dev\.panels stats-views[\s\S]*BORGO_E8009/);
+    expect(buildDevPanels([gone], true, tmp())).rejects.toThrow(/package stats: dev\.panels stats-views[\s\S]*BORGO_E9009/);
   });
 
   describe("who is served them", () => {

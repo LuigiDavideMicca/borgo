@@ -183,7 +183,7 @@ func collectMounted(root string, cfg *packages.Config, api *packages.Package) []
 					return true
 				}
 				if name, _ := borgoFunc(src.TypesInfo, call); name == "Under" && !handed[call] {
-					fail("%s: borgo.Under is not handed straight to a package's Mount, so what is mounted there cannot be read: write the call as pkg.Mount(borgo.Under(\"/api/name\"), options) [BORGO_E8061]", src.Fset.Position(call.Pos()))
+					fail("%s: borgo.Under is not handed straight to a package's Mount, so what is mounted there cannot be read: write the call as pkg.Mount(borgo.Under(\"/api/name\"), options) [BORGO_E9061]", src.Fset.Position(call.Pos()))
 				}
 				return true
 			})
@@ -197,7 +197,7 @@ func collectMounted(root string, cfg *packages.Config, api *packages.Package) []
 	for i := range found {
 		m := &found[i]
 		if len(m.under.Args) == 0 {
-			fail("%s: borgo.Under takes a prefix [BORGO_E8060]", m.pos)
+			fail("%s: borgo.Under takes a prefix [BORGO_E9060]", m.pos)
 		}
 		// what the app says of the package after the prefix is read where
 		// it is written, as the prefix is
@@ -214,22 +214,22 @@ func collectMounted(root string, cfg *packages.Config, api *packages.Package) []
 				for i := range option.Args {
 					pattern, ok := constArg(m.info, option, i)
 					if !ok || option.Ellipsis.IsValid() {
-						fail("%s: a pattern given to borgo.Over is computed: which routes a package may share requests with is read where it is written - write each as a constant, borgo.Over(\"GET /api/{section}/stats\") [BORGO_E8060]", m.pos)
+						fail("%s: a pattern given to borgo.Over is computed: which routes a package may share requests with is read where it is written - write each as a constant, borgo.Over(\"GET /api/{section}/stats\") [BORGO_E9060]", m.pos)
 					}
 					m.over = append(m.over, pattern)
 				}
 			default:
-				fail("%s: what follows the prefix of borgo.Under is not borgo.Over(...) or borgo.ReadyAdvisory() written there: what the app says of a package is read where it is written [BORGO_E8060]", m.pos)
+				fail("%s: what follows the prefix of borgo.Under is not borgo.Over(...) or borgo.ReadyAdvisory() written there: what the app says of a package is read where it is written [BORGO_E9060]", m.pos)
 			}
 		}
 		tv := m.info.Types[m.under.Args[0]]
 		if tv.Value == nil || tv.Value.Kind() != constant.String {
-			fail("%s: the prefix given to borgo.Under is computed: a package's place is read where it is written, so that its routes are typed and listed - write it as a constant, borgo.Under(\"/api/name\") [BORGO_E8060]", m.pos)
+			fail("%s: the prefix given to borgo.Under is computed: a package's place is read where it is written, so that its routes are typed and listed - write it as a constant, borgo.Under(\"/api/name\") [BORGO_E9060]", m.pos)
 		}
 		m.prefix = constant.StringVal(tv.Value)
 		m.callee = callee(m.info, m.call)
 		if m.callee == nil || m.callee.Pkg() == nil || m.callee.Signature().Recv() != nil {
-			fail("%s: borgo.Under is handed to something that is not a package-level function, so what is mounted there cannot be read: write the call as pkg.Mount(borgo.Under(%q), options) [BORGO_E8061]", m.pos, m.prefix)
+			fail("%s: borgo.Under is handed to something that is not a package-level function, so what is mounted there cannot be read: write the call as pkg.Mount(borgo.Under(%q), options) [BORGO_E9061]", m.pos, m.prefix)
 		}
 		if path := m.callee.Pkg().Path(); !seenPath[path] {
 			seenPath[path] = true
@@ -302,22 +302,22 @@ func collectMounted(root string, cfg *packages.Config, api *packages.Package) []
 			name, has = packageDirective(decl)
 		}
 		if !has {
-			fail("%s: %s.%s is handed borgo.Under(%q) and has no //borgo:package directive: the function a package is mounted by says the package's name in its doc comment - //borgo:package name, on the line above func %s [BORGO_E8062]", m.pos, m.callee.Pkg().Name(), m.callee.Name(), m.prefix, m.callee.Name())
+			fail("%s: %s.%s is handed borgo.Under(%q) and has no //borgo:package directive: the function a package is mounted by says the package's name in its doc comment - //borgo:package name, on the line above func %s [BORGO_E9062]", m.pos, m.callee.Pkg().Name(), m.callee.Name(), m.prefix, m.callee.Name())
 		}
 		where := p.Fset.Position(decl.Pos())
 		if !packageNameRe.MatchString(name) {
-			fail("%s: //borgo:package %q: the name of a package is lower case letters, digits and -, a letter first [BORGO_E8062]", where, name)
+			fail("%s: //borgo:package %q: the name of a package is lower case letters, digits and -, a letter first [BORGO_E9062]", where, name)
 		}
 		if why := migrate.ReservedName(name); why != "" {
-			fail("%s: //borgo:package %s: %s - the package takes another name [BORGO_E8062]", where, name, why)
+			fail("%s: //borgo:package %s: %s - the package takes another name [BORGO_E9062]", where, name, why)
 		}
 		for other, at := range names {
 			if a, b := migrate.TablePrefix(name), migrate.TablePrefix(other); other != name && (strings.HasPrefix(a, b) || strings.HasPrefix(b, a)) {
-				fail("%s: the tables of the package %s begin with %s and those of the package %s, mounted at %s, with %s: one could write the other's - one of the two takes another name [BORGO_E8074]", m.pos, name, a, other, at, b)
+				fail("%s: the tables of the package %s begin with %s and those of the package %s, mounted at %s, with %s: one could write the other's - one of the two takes another name [BORGO_E9074]", m.pos, name, a, other, at, b)
 			}
 		}
 		if first, twice := names[name]; twice {
-			fail("%s: the package %s is mounted twice, here and at %s: its tables, jobs and commands have one owner - call its Mount once [BORGO_E8065]", m.pos, name, first)
+			fail("%s: the package %s is mounted twice, here and at %s: its tables, jobs and commands have one owner - call its Mount once [BORGO_E9065]", m.pos, name, first)
 		}
 		names[name] = m.pos
 		mp := &mountedPackage{pkg: p, decls: funcDecls(p), loader: newHelperLoader(root, p)}
@@ -395,11 +395,11 @@ func (mp *mountedPackage) read(mountAt token.Position) {
 	// what runs when the app starts: a name that cannot be read here would
 	// stop the boot, so it stops the build
 	computed := func(pos token.Pos, what, write string) {
-		fail("%s: package %s: %s is computed: what a package registers is read by the build, printed, and held against what runs - write it as a constant, %s [BORGO_E8073]", p.Fset.Position(pos), rec.Name, what, write)
+		fail("%s: package %s: %s is computed: what a package registers is read by the build, printed, and held against what runs - write it as a constant, %s [BORGO_E9073]", p.Fset.Position(pos), rec.Name, what, write)
 	}
 	word := func(pos token.Pos, what, name string, re *regexp.Regexp, shape string) {
 		if !re.MatchString(name) {
-			fail("%s: package %s: %q is not the name of %s: %s [BORGO_E8073]", p.Fset.Position(pos), rec.Name, name, what, shape)
+			fail("%s: package %s: %q is not the name of %s: %s [BORGO_E9073]", p.Fset.Position(pos), rec.Name, name, what, shape)
 		}
 	}
 	const wordShape = "lower case letters, digits and -, a letter first"
@@ -422,17 +422,17 @@ func (mp *mountedPackage) read(mountAt token.Position) {
 					if ok {
 						got = fmt.Sprintf("%q", name)
 					}
-					fail("%s: m.Package says %s and the //borgo:package directive at %s says %s: the two are one name - write m.Package(%q) [BORGO_E8063]", pos, got, mountAt, rec.Name, rec.Name)
+					fail("%s: m.Package says %s and the //borgo:package directive at %s says %s: the two are one name - write m.Package(%q) [BORGO_E9063]", pos, got, mountAt, rec.Name, rec.Name)
 				}
 				said = true
 			case "Handle":
 				pattern, ok := constArg(info, call, 0)
 				if !ok {
-					fail("%s: package %s: the pattern given to m.Handle is computed: a mounted route is typed and listed by its pattern - write it as a constant, m.Handle(\"GET /path\", handler) [BORGO_E8064]", pos, rec.Name)
+					fail("%s: package %s: the pattern given to m.Handle is computed: a mounted route is typed and listed by its pattern - write it as a constant, m.Handle(\"GET /path\", handler) [BORGO_E9064]", pos, rec.Name)
 				}
 				match := mountedPatternRe.FindStringSubmatch(pattern)
 				if match == nil || len(call.Args) != 2 {
-					fail("%s: package %s: %q is not a pattern of m.Handle: \"METHOD /path\", the path starting at the package's prefix and made of plain segments, {wildcards} and {$} [BORGO_E8064]", pos, rec.Name, pattern)
+					fail("%s: package %s: %q is not a pattern of m.Handle: \"METHOD /path\", the path starting at the package's prefix and made of plain segments, {wildcards} and {$} [BORGO_E9064]", pos, rec.Name, pattern)
 				}
 				full := match[1] + " " + rec.Prefix
 				if match[2] != "/" {
@@ -491,7 +491,7 @@ func (mp *mountedPackage) read(mountAt token.Position) {
 		})
 	}
 	if !said {
-		fail("%s: the package %s never says its name to its Mounter: the first line of its Mount is m.Package(%q) [BORGO_E8063]", mountAt, rec.Name, rec.Name)
+		fail("%s: the package %s never says its name to its Mounter: the first line of its Mount is m.Package(%q) [BORGO_E9063]", mountAt, rec.Name, rec.Name)
 	}
 	sort.Strings(rec.Routes)
 	sort.Strings(rec.Exports)
@@ -637,7 +637,7 @@ func (g *tsGen) packageStubs(mounted []*mountedPackage, taken map[string]token.P
 		}
 		name := mp.record.Name
 		if at, hidden := taken[name]; hidden {
-			fail("%s: the app's export %s and the package %s would both be go.%s in .borgo/go.ts: rename the export [BORGO_E8066]", at, name, name, name)
+			fail("%s: the app's export %s and the package %s would both be go.%s in .borgo/go.ts: rename the export [BORGO_E9066]", at, name, name, name)
 		}
 		key := name
 		if strings.Contains(key, "-") || tsKeywords[key] {

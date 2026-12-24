@@ -70,7 +70,7 @@ func TestAPackageThatReachesForAnAppsTableChangesNothing(t *testing.T) {
 		m.Sources = []migrate.Source{{Name: "analytics", FS: files(map[string]string{
 			"0001_x.sql": "create table analytics_views (id integer);\ndrop table a;",
 		})}}
-		if _, err := m.Up(context.Background()); !errors.Is(err, migrate.ErrSource) || !strings.Contains(err.Error(), "BORGO_E8050") {
+		if _, err := m.Up(context.Background()); !errors.Is(err, migrate.ErrSource) || !strings.Contains(err.Error(), "BORGO_E9050") {
 			t.Fatalf("err = %v", err)
 		}
 		// refused before anything ran: not even the app's own

@@ -47,7 +47,7 @@ const listed = async <T>(pkg: PackageRecord, field: "sitemap" | "feeds" | "llms"
   const run = pkg[field] as ((ctx: PackageListContext) => unknown) | undefined;
   if (!run) return [];
   const got = await run(ctx);
-  if (!Array.isArray(got)) throw new Error(`package ${pkg.name}: ${field} returns a list [BORGO_E8008]`);
+  if (!Array.isArray(got)) throw new Error(`package ${pkg.name}: ${field} returns a list [BORGO_E9008]`);
   return got as T[];
 };
 
@@ -59,13 +59,13 @@ const listed = async <T>(pkg: PackageRecord, field: "sitemap" | "feeds" | "llms"
 // feeds or llms.txt
 const ownPath = (pkg: PackageRecord, field: string, path: unknown): string => {
   if (typeof path !== "string" || !path.startsWith("/") || path.startsWith("//") || /[\s<>"\\]/.test(path)) {
-    throw new Error(`package ${pkg.name}: ${field} names ${JSON.stringify(path)}, and a package adds addresses of the app alone: a path, "/docs/start" [BORGO_E8008]`);
+    throw new Error(`package ${pkg.name}: ${field} names ${JSON.stringify(path)}, and a package adds addresses of the app alone: a path, "/docs/start" [BORGO_E9008]`);
   }
   const mount = pkg.pages?.mount;
   const plain = path.split(/[?#]/)[0]!;
   if (mount === undefined || plain.split("/").includes("..") || !(mount === "/" || plain === mount || plain.startsWith(`${mount}/`))) {
     throw new Error(
-      `package ${pkg.name}: ${field} names ${JSON.stringify(path)}, ${mount === undefined ? "and the package mounts no pages" : `outside its mount ${mount}`}: a package adds the addresses of its own pages to the app's ${field}, and no others [BORGO_E8008]`,
+      `package ${pkg.name}: ${field} names ${JSON.stringify(path)}, ${mount === undefined ? "and the package mounts no pages" : `outside its mount ${mount}`}: a package adds the addresses of its own pages to the app's ${field}, and no others [BORGO_E9008]`,
     );
   }
   return path;
@@ -80,7 +80,7 @@ export function packagesRuntime(
   // imported is not the object the build checked
   const list = readPackagesValue(value);
   if (!list) {
-    throw new Error(`packages.ts must export default definePackages([...]) from "borgo-framework" [BORGO_E8001]`);
+    throw new Error(`packages.ts must export default definePackages([...]) from "borgo-framework" [BORGO_E9001]`);
   }
   // and held to what the build checked and the app accepted: the mount, the
   // policy, the tags of the head, the settings, the commands. A record that
@@ -95,7 +95,7 @@ export function packagesRuntime(
     if (differs !== undefined) {
       throw new Error(
         `package ${differs} is not, at boot, what the build checked: what it declares - its mount, its additions to the policy, its head tags, its settings or its commands - changed between \`borgo build\` and this start. ` +
-          `Nothing is served from a record nobody accepted: build again, and read what \`borgo packages accept\` would write [BORGO_E8017]`,
+          `Nothing is served from a record nobody accepted: build again, and read what \`borgo packages accept\` would write [BORGO_E9017]`,
       );
     }
   }

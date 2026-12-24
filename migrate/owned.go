@@ -117,7 +117,7 @@ func owned(pkg string, f file, dialect Dialect) error {
 	prefix := strings.ToUpper(TablePrefix(pkg))
 	for _, s := range split(f.body, dialect == Postgres) {
 		if why := ownedStatement(tokens(s.words), prefix); why != "" {
-			return fmt.Errorf("%w: %s/%s: %q %s - a file of the package %s creates, alters, drops and writes only tables and indexes named %s..., written bare, with no query in the statement; this check is advisory, not a sandbox [BORGO_E8050]", ErrSource, pkg, f.name, firstWords(s.words), why, pkg, strings.ToLower(prefix))
+			return fmt.Errorf("%w: %s/%s: %q %s - a file of the package %s creates, alters, drops and writes only tables and indexes named %s..., written bare, with no query in the statement; this check is advisory, not a sandbox [BORGO_E9050]", ErrSource, pkg, f.name, firstWords(s.words), why, pkg, strings.ToLower(prefix))
 		}
 	}
 	return nil

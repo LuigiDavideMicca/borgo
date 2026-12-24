@@ -44,7 +44,7 @@ export async function packageCommand(name: string, argv: readonly string[], cwd 
       `  ${c.red(g.err)} ${sub ? `package ${name} has no command "${sub}"` : `which command of package ${name}?`} ${g.dot} ` +
         (known.length ? `it has ${known.map((k) => `borgo ${name} ${k}`).join(", ")}` : "it has none") +
         (found.go.length || found.ts.length ? "" : ` ${g.dot} a command of its Go half is known once \`borgo build\` or \`borgo dev\` has run`) +
-        " [BORGO_E8016]\n",
+        " [BORGO_E9016]\n",
     );
     return 2;
   }

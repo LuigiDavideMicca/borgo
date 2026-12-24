@@ -352,7 +352,7 @@ describe.skipIf(!able)("no door of the render service opens for a visitor who ma
 // subtree's own pages are behind.
 //
 // Under pages/[lang] there is no door to ask: a mount an app's [lang] layout
-// stands above does not build (BORGO_E8018, test/packages-security.test.ts).
+// stands above does not build (BORGO_E9018, test/packages-security.test.ts).
 
 describe.skipIf(!able)("a package mounted inside a closed subtree is behind the same door", () => {
   let app: Launched | null = null;

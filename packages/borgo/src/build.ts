@@ -1380,7 +1380,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
       if (slot) {
         throw new Error(
           `package ${m.name} is mounted at ${m.mount} inside the app's layout pages/${dir ? dir + "/" : ""}_layout.tsx, which has slots (pages/${slot}): a package's pages have no page for a slot - ` +
-            `mount it with pages.layout "own", where the app's guards above ${m.mount} still run [BORGO_E8013]`,
+            `mount it with pages.layout "own", where the app's guards above ${m.mount} still run [BORGO_E9013]`,
         );
       }
     }
@@ -1887,7 +1887,7 @@ export function stylesheetPipeline(dir = ".", styled?: readonly string[] | null)
       reason:
         `style.css imports "tailwindcss", and since 2.0 Tailwind is a package the app lists: nothing compiles the stylesheet until ${PACKAGES_FILE} names it. ` +
         `Write ${PACKAGES_FILE} at the app root - import { definePackages } from "borgo-framework"; import tailwind from "borgo-framework/tailwind"; ` +
-        `export default definePackages([tailwind()]); - or add tailwind() to the list it has. \`borgo upgrade\` writes the file [BORGO_E8015]`,
+        `export default definePackages([tailwind()]); - or add tailwind() to the list it has. \`borgo upgrade\` writes the file [BORGO_E9015]`,
     };
   }
   if (tailwind) return { kind: "tailwind" };

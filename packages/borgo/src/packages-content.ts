@@ -48,18 +48,18 @@ export function packageCollections(list: DeclaredCollections, appDir = process.c
     for (const [collection, declared] of Object.entries(pkg.content ?? {})) {
       const at = `package ${pkg.name}: content.${collection}`;
       if (!/^[a-z][a-z0-9-]*$/.test(collection) || (collection !== pkg.name && !collection.startsWith(`${pkg.name}-`))) {
-        throw refused("BORGO_E8008", `${at} is not a name of this package - its collections are "${pkg.name}" or start with "${pkg.name}-"`);
+        throw refused("BORGO_E9008", `${at} is not a name of this package - its collections are "${pkg.name}" or start with "${pkg.name}-"`);
       }
-      if (!declared || typeof declared !== "object" || Array.isArray(declared)) throw refused("BORGO_E8008", `${at} is a collection as content.ts writes one, { dir: new URL("./content/notes", import.meta.url) }`);
+      if (!declared || typeof declared !== "object" || Array.isArray(declared)) throw refused("BORGO_E9008", `${at} is a collection as content.ts writes one, { dir: new URL("./content/notes", import.meta.url) }`);
       const col = declared as Record<string, unknown>;
       const key = col.file !== undefined ? "file" : "dir";
-      if (col.dir !== undefined && col.file !== undefined) throw refused("BORGO_E8008", `${at} has a dir and a file - a collection is a folder or one file`);
+      if (col.dir !== undefined && col.file !== undefined) throw refused("BORGO_E9008", `${at} has a dir and a file - a collection is a folder or one file`);
       const written = pathOf(col[key]);
-      if (!written) throw refused("BORGO_E8008", `${at}.${key} is a folder of the package, as an absolute path or a file: URL - new URL("./content/notes", import.meta.url)`);
+      if (!written) throw refused("BORGO_E9008", `${at}.${key} is a folder of the package, as an absolute path or a file: URL - new URL("./content/notes", import.meta.url)`);
       const said = resolve(written);
-      if (!existsSync(said)) throw refused("BORGO_E8008", `${at}.${key} is ${said}, which is not there`);
-      if (lstatSync(said).isSymbolicLink()) throw refused("BORGO_E8008", `${at}.${key} is ${said}, a link: what it points at would be published under the package's name - name the folder itself`);
-      if (key === "dir" ? !statSync(said).isDirectory() : !statSync(said).isFile()) throw refused("BORGO_E8008", `${at}.${key} is ${said}, which is not a ${key === "dir" ? "folder" : "file"}`);
+      if (!existsSync(said)) throw refused("BORGO_E9008", `${at}.${key} is ${said}, which is not there`);
+      if (lstatSync(said).isSymbolicLink()) throw refused("BORGO_E9008", `${at}.${key} is ${said}, a link: what it points at would be published under the package's name - name the folder itself`);
+      if (key === "dir" ? !statSync(said).isDirectory() : !statSync(said).isFile()) throw refused("BORGO_E9008", `${at}.${key} is ${said}, which is not a ${key === "dir" ? "folder" : "file"}`);
       const real = realpathSync.native(said);
       const root = packageRootOf(key === "dir" ? real : dirname(real));
       // the folder the package's own package.json is in holds it, links
@@ -67,11 +67,11 @@ export function packageCollections(list: DeclaredCollections, appDir = process.c
       // through a link, names files that are not the package's
       const declaredRoot = packageRootOf(key === "dir" ? said : dirname(said));
       if (!root || !declaredRoot || !within(realpathSync.native(declaredRoot), real)) {
-        throw refused("BORGO_E8008", `${at}.${key} is ${said}, which is outside the package's own folder${declaredRoot ? ` ${declaredRoot}` : ""}: a package publishes its own files alone`);
+        throw refused("BORGO_E9008", `${at}.${key} is ${said}, which is outside the package's own folder${declaredRoot ? ` ${declaredRoot}` : ""}: a package publishes its own files alone`);
       }
-      if (root === app || within(root, app)) throw refused("BORGO_E8008", `${at}.${key} is ${said}, a folder of the app itself: a package's collection is made of the package's files`);
+      if (root === app || within(root, app)) throw refused("BORGO_E9008", `${at}.${key} is ${said}, a folder of the app itself: a package's collection is made of the package's files`);
       const fromApp = posix(relative(app, real));
-      if (isAbsolute(fromApp) || /^[A-Za-z]:/.test(fromApp)) throw refused("BORGO_E8008", `${at}.${key} is ${said}, on another drive than the app`);
+      if (isAbsolute(fromApp) || /^[A-Za-z]:/.test(fromApp)) throw refused("BORGO_E9008", `${at}.${key} is ${said}, on another drive than the app`);
       out[collection] = { ...(col as CollectionConfig), dir: undefined, file: undefined, [key]: fromApp } as CollectionConfig;
       if (out[collection]!.dir === undefined) delete (out[collection] as Record<string, unknown>).dir;
       if (out[collection]!.file === undefined) delete (out[collection] as Record<string, unknown>).file;
@@ -87,7 +87,7 @@ export function withPackageCollections(app: ContentConfig | null, packages: Reco
   if (!names.length) return app;
   for (const name of names) {
     if (app && Object.hasOwn(app.collections, name)) {
-      throw refused("BORGO_E8008", `the collection ${name} is content.ts's and a package's: a package's collection is its own, and never merged into another - rename the app's`);
+      throw refused("BORGO_E9008", `the collection ${name} is content.ts's and a package's: a package's collection is its own, and never merged into another - rename the app's`);
     }
   }
   return { collections: { ...(app?.collections ?? {}), ...packages } };

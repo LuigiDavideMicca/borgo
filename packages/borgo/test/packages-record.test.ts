@@ -40,13 +40,13 @@ describe("definePackage", () => {
     expect(definePackage({ ...base }).name).toBe("cms");
   });
   test("a name is a namespace", () => {
-    expect(code(() => definePackage({ name: "CMS", borgo: "^2.0.0" }))).toStartWith("BORGO_E8002");
+    expect(code(() => definePackage({ name: "CMS", borgo: "^2.0.0" }))).toStartWith("BORGO_E9002");
     expect(code(() => definePackage({ name: "migrate", borgo: "^2.0.0" }))).toContain("keeps for itself");
     expect(settingsPrefix("my-cms")).toBe("MY_CMS_");
     expect(tablePrefix("my-cms")).toBe("my_cms_");
   });
   test("a range that cannot be read is refused where it is written", () => {
-    expect(code(() => definePackage({ name: "cms", borgo: "latest" }))).toStartWith("BORGO_E8002");
+    expect(code(() => definePackage({ name: "cms", borgo: "latest" }))).toStartWith("BORGO_E9002");
   });
   test("a field that is not a package's is refused by name, with why", () => {
     expect(code(() => definePackage({ ...base, middleware: () => {} } as never))).toContain("adds no middleware");
@@ -58,22 +58,22 @@ describe("definePackage", () => {
     const dir = new URL("./pages", import.meta.url);
     expect(definePackage({ ...base, pages: { dir, mount: "/admin" } }).pages!.mount).toBe("/admin");
     for (const mount of ["/", "admin", "/admin/", "/[id]", "/a/../b", "/api/x", "/assets", "/_x"]) {
-      expect(code(() => definePackage({ ...base, pages: { dir, mount } }))).toStartWith("BORGO_E8003");
+      expect(code(() => definePackage({ ...base, pages: { dir, mount } }))).toStartWith("BORGO_E9003");
     }
-    expect(code(() => definePackage({ ...base, pages: { dir, mount: "/admin", layout: "none" as never } }))).toStartWith("BORGO_E8003");
+    expect(code(() => definePackage({ ...base, pages: { dir, mount: "/admin", layout: "none" as never } }))).toStartWith("BORGO_E9003");
   });
   test("settings carry the package's prefix and no function", () => {
     expect(definePackage({ ...base, settings: { CMS_MEDIA_DIR: { default: "media" } } }).settings).toBeDefined();
-    expect(code(() => definePackage({ ...base, settings: { MEDIA_DIR: {} } }))).toStartWith("BORGO_E8004");
-    expect(code(() => definePackage({ ...base, settings: { SESSION_SECRET: {} } }))).toStartWith("BORGO_E8004");
+    expect(code(() => definePackage({ ...base, settings: { MEDIA_DIR: {} } }))).toStartWith("BORGO_E9004");
+    expect(code(() => definePackage({ ...base, settings: { SESSION_SECRET: {} } }))).toStartWith("BORGO_E9004");
     expect(code(() => definePackage({ ...base, settings: { CMS_X: { validate: (raw: string) => raw } } }))).toContain("read by the Go half");
   });
   test("commands, panels, admin, content", () => {
-    expect(code(() => definePackage({ ...base, commands: { Reindex: () => {} } }))).toStartWith("BORGO_E8010");
-    expect(code(() => definePackage({ ...base, dev: { panels: [{ id: "other", title: "x", entry: "x.ts" }] } }))).toStartWith("BORGO_E8009");
+    expect(code(() => definePackage({ ...base, commands: { Reindex: () => {} } }))).toStartWith("BORGO_E9010");
+    expect(code(() => definePackage({ ...base, dev: { panels: [{ id: "other", title: "x", entry: "x.ts" }] } }))).toStartWith("BORGO_E9009");
     expect(definePackage({ ...base, dev: { panels: [{ id: "cms-drafts", title: "Drafts", entry: "x.ts" }] } })).toBeDefined();
-    expect(code(() => definePackage({ ...base, admin: [{ label: "x", href: "https://evil.example" }] }))).toStartWith("BORGO_E8008");
-    expect(code(() => definePackage({ ...base, content: { Posts: { dir: "/x" } } }))).toStartWith("BORGO_E8008");
+    expect(code(() => definePackage({ ...base, admin: [{ label: "x", href: "https://evil.example" }] }))).toStartWith("BORGO_E9008");
+    expect(code(() => definePackage({ ...base, content: { Posts: { dir: "/x" } } }))).toStartWith("BORGO_E9008");
   });
 });
 
@@ -92,7 +92,7 @@ describe("a package's csp", () => {
       { "default-src": ["https://a.example"] },
       { "script-src": ["http://localhost:3000"] },
     ]) {
-      expect(code(() => checkPackageCsp(bad, "csp"))).toStartWith("BORGO_E8005");
+      expect(code(() => checkPackageCsp(bad, "csp"))).toStartWith("BORGO_E9005");
     }
   });
   test("a csp as a file writes it", () => {
@@ -130,7 +130,7 @@ describe("a package's head", () => {
       { tag: "iframe", src: "/x" },
       "<script>alert(1)</script>",
     ]) {
-      expect(code(() => checkHeadTag(bad, "head"))).toStartWith("BORGO_E8006");
+      expect(code(() => checkHeadTag(bad, "head"))).toStartWith("BORGO_E9006");
     }
   });
   test("an address of another origin is one the package's csp names", () => {
@@ -138,7 +138,7 @@ describe("a package's head", () => {
     expect(code(() => resolveHead(definePackage({ ...base, head: tags }), { dev: false }))).toContain('csp: { "script-src": ["https://plausible.io"] }');
     expect(resolveHead(definePackage({ ...base, head: tags, csp: { "script-src": ["https://plausible.io"] } }), { dev: false })).toHaveLength(1);
     expect(code(() => resolveHead(definePackage({ ...base, head: (async () => []) as never }), { dev: false }))).toContain("returned a promise");
-    expect(code(() => resolveHead(definePackage({ ...base, head: () => "<script>" as never }), { dev: false }))).toStartWith("BORGO_E8006");
+    expect(code(() => resolveHead(definePackage({ ...base, head: () => "<script>" as never }), { dev: false }))).toStartWith("BORGO_E9006");
   });
 });
 
@@ -150,8 +150,8 @@ describe("definePackages", () => {
     expect(code(() => definePackages([a, definePackage({ name: "a", borgo: "*" })]))).toContain('two packages are named "a"');
     // no mark stands for a check: every entry is copied and checked here, whatever made it
     expect(definePackages([{ name: "raw", borgo: "*" }])[0]!.name).toBe("raw");
-    expect(code(() => definePackages([{ name: "Raw", borgo: "*" }]))).toStartWith("BORGO_E8002");
-    expect(code(() => definePackages(["raw" as never]))).toStartWith("BORGO_E8001");
+    expect(code(() => definePackages([{ name: "Raw", borgo: "*" }]))).toStartWith("BORGO_E9002");
+    expect(code(() => definePackages(["raw" as never]))).toStartWith("BORGO_E9001");
     expect(code(() => definePackages([(() => a) as never]))).toContain("call it");
   });
   test("no mount inside another's", () => {
@@ -159,7 +159,7 @@ describe("definePackages", () => {
     const a = definePackage({ name: "a", borgo: "*", pages: { dir, mount: "/admin" } });
     const b = definePackage({ name: "b", borgo: "*", pages: { dir, mount: "/admin/media" } });
     const c = definePackage({ name: "c", borgo: "*", pages: { dir, mount: "/administration" } });
-    expect(code(() => definePackages([a, b]))).toStartWith("BORGO_E8003");
+    expect(code(() => definePackages([a, b]))).toStartWith("BORGO_E9003");
     expect(definePackages([a, c])).toHaveLength(2);
   });
 });

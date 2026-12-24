@@ -111,28 +111,28 @@ func TestAMountingThatCannotBeReadStopsTheRun(t *testing.T) {
 		dir, code string
 		words     []string
 	}{
-		{"mountcomputed", "BORGO_E8060", []string{"main.go:12:", "is computed", `borgo.Under("/api/name")`}},
-		{"mountloose", "BORGO_E8061", []string{"main.go:10:", "not handed straight to a package's Mount"}},
-		{"mountnodirective", "BORGO_E8062", []string{"main.go:10:", "pkg.Mount", "//borgo:package name"}},
-		{"mountbaddirective", "BORGO_E8062", []string{"pkg.go:10:", `//borgo:package "Pkg"`, "lower case"}},
-		{"mountname", "BORGO_E8063", []string{"pkg.go:11:", `m.Package says "other"`, `m.Package("pkg")`}},
-		{"mountunnamed", "BORGO_E8063", []string{"never says its name", `m.Package("pkg")`}},
-		{"mountpattern", "BORGO_E8064", []string{"pkg.go:14:", "is computed", `m.Handle("GET /path", handler)`}},
-		{"mountrelative", "BORGO_E8064", []string{"pkg.go:12:", `"GET x" is not a pattern`}},
-		{"mounttwice", "BORGO_E8065", []string{"main.go:11:", "mounted twice", "main.go:10:"}},
-		{"mountexportclash", "BORGO_E8066", []string{"api.go:7:", "go.pkg", "rename the export"}},
+		{"mountcomputed", "BORGO_E9060", []string{"main.go:12:", "is computed", `borgo.Under("/api/name")`}},
+		{"mountloose", "BORGO_E9061", []string{"main.go:10:", "not handed straight to a package's Mount"}},
+		{"mountnodirective", "BORGO_E9062", []string{"main.go:10:", "pkg.Mount", "//borgo:package name"}},
+		{"mountbaddirective", "BORGO_E9062", []string{"pkg.go:10:", `//borgo:package "Pkg"`, "lower case"}},
+		{"mountname", "BORGO_E9063", []string{"pkg.go:11:", `m.Package says "other"`, `m.Package("pkg")`}},
+		{"mountunnamed", "BORGO_E9063", []string{"never says its name", `m.Package("pkg")`}},
+		{"mountpattern", "BORGO_E9064", []string{"pkg.go:14:", "is computed", `m.Handle("GET /path", handler)`}},
+		{"mountrelative", "BORGO_E9064", []string{"pkg.go:12:", `"GET x" is not a pattern`}},
+		{"mounttwice", "BORGO_E9065", []string{"main.go:11:", "mounted twice", "main.go:10:"}},
+		{"mountexportclash", "BORGO_E9066", []string{"api.go:7:", "go.pkg", "rename the export"}},
 		// the app's options are read where they are written
-		{"mountoption", "BORGO_E8060", []string{"main.go:10:", "borgo.Over(...) or borgo.ReadyAdvisory()"}},
+		{"mountoption", "BORGO_E9060", []string{"main.go:10:", "borgo.Over(...) or borgo.ReadyAdvisory()"}},
 		// a name the migrations, the CLI or borgo's own tables have
-		{"mountreserved", "BORGO_E8062", []string{"//borgo:package migrate", "takes another name"}},
+		{"mountreserved", "BORGO_E9062", []string{"//borgo:package migrate", "takes another name"}},
 		// my_ and my_cms_: one package could write the other's tables
-		{"mountoverlap", "BORGO_E8074", []string{"main.go:", "my_", "my_cms_"}},
+		{"mountoverlap", "BORGO_E9074", []string{"main.go:", "my_", "my_cms_"}},
 		// what the boot would refuse, the build refuses: a name it cannot read
-		{"mountcomputedkind", "BORGO_E8073", []string{"pkg.go:", "the name of a job kind is computed", "jobs.Kind{Name:"}},
+		{"mountcomputedkind", "BORGO_E9073", []string{"pkg.go:", "the name of a job kind is computed", "jobs.Kind{Name:"}},
 		// a package's words that would be written into TypeScript and onto a terminal
-		{"mounthostileexport", "BORGO_E8073", []string{"pkg.go:", `is not the name of an export`, `\"]);alert(1);//`}},
-		{"mounthostilecommand", "BORGO_E8073", []string{"pkg.go:", `"prune\x1b[2J" is not the name of a command`}},
-		{"mounthostilepattern", "BORGO_E8064", []string{"pkg.go:", `\x1b[2J`, "is not a pattern of m.Handle"}},
+		{"mounthostileexport", "BORGO_E9073", []string{"pkg.go:", `is not the name of an export`, `\"]);alert(1);//`}},
+		{"mounthostilecommand", "BORGO_E9073", []string{"pkg.go:", `"prune\x1b[2J" is not the name of a command`}},
+		{"mounthostilepattern", "BORGO_E9064", []string{"pkg.go:", `\x1b[2J`, "is not a pattern of m.Handle"}},
 	}
 	for _, c := range cases {
 		t.Run(c.dir, func(t *testing.T) {

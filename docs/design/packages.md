@@ -78,17 +78,17 @@ Every collision is a refusal, never an override, in both directions:
 
 | Between | Refused by |
 |---|---|
-| two packages of one name | `definePackages`, E8001; in Go, E8043/E8065 |
-| a package's page and an app's or another package's, at one address (after i18n localisation) | the build, E8014 |
-| two mounts, one inside the other | E8003; in Go, E8041 |
-| a package's collection and one of `content.ts` | E8008 |
-| a setting outside the package's prefix | E8004 |
-| a table or index outside the package's prefix, or a statement outside the allowed forms | `migrate`, E8050 (advisory) |
-| a package's route and an app route that match one request | the boot, E8070, unless `borgo.Over(pattern)` |
-| a package's page and a dynamic page of the app (or of another package) that answers the same address | the build, E8019, unless the app lists its page in `over` |
-| two package names of which one starts the other | `definePackages`, E8001 |
-| a package named like a command of borgo's, or like a namespace borgo, the platform or most apps use | E8002 |
-| a setting of borgo's or of the platform's, under any package name | E8004 |
+| two packages of one name | `definePackages`, E9001; in Go, E9043/E9065 |
+| a package's page and an app's or another package's, at one address (after i18n localisation) | the build, E9014 |
+| two mounts, one inside the other | E9003; in Go, E9041 |
+| a package's collection and one of `content.ts` | E9008 |
+| a setting outside the package's prefix | E9004 |
+| a table or index outside the package's prefix, or a statement outside the allowed forms | `migrate`, E9050 (advisory) |
+| a package's route and an app route that match one request | the boot, E9070, unless `borgo.Over(pattern)` |
+| a package's page and a dynamic page of the app (or of another package) that answers the same address | the build, E9019, unless the app lists its page in `over` |
+| two package names of which one starts the other | `definePackages`, E9001 |
+| a package named like a command of borgo's, or like a namespace borgo, the platform or most apps use | E9002 |
+| a setting of borgo's or of the platform's, under any package name | E9004 |
 
 Job kinds, cron names, exports and readiness checks cannot collide: the Mounter puts the package's name before each.
 
@@ -99,7 +99,7 @@ The rule that needed the most care: a package's page must run behind the app's g
 The first build of this computed the chain by folder name, as if the package's files were in `pages/<mount>/`, and a review showed what that misses: a layout in a route group (`pages/(private)/admin/_layout.tsx`) and one under `[lang]` are above the address and not above that folder. The chain is now computed **by address**: every layout of the app is turned into the prefix of addresses it frames (groups dropped, `[param]` as any segment, `[lang]` as each language's prefix in the app's `localePrefix` mode, plus the prefixes its pages have after a translation of pathnames), and each one whose prefix holds the mount is a candidate.
 
 - Candidates that are plain folders and groups, each inside the next: that is the chain.
-- Candidates not nested (two groups), or a candidate with a parameter or the language: **refused**, E8018. A guard is never left out by inference. The app pins a folder with `under`, the chain is the layouts from `pages/` to that folder, and every candidate left out is written to `packages.lock.json` (`notBehind`).
+- Candidates not nested (two groups), or a candidate with a parameter or the language: **refused**, E9018. A guard is never left out by inference. The app pins a folder with `under`, the chain is the layouts from `pages/` to that folder, and every candidate left out is written to `packages.lock.json` (`notBehind`).
 
 Every layout counts, not only those that export `guard` or `loader`: reading exports would make the rule depend on a re-export the reader misses.
 
@@ -115,7 +115,7 @@ Three decisions, each from a finding of the review:
 
 1. **No marks.** The first build marked a checked record and an accepted one with `Symbol.for` properties, which any module can set. There is now no registry and no mark that stands for a check: `definePackage` returns a null-prototype, deep-frozen copy made by reading each own field once through its descriptor (a getter is refused); `definePackages`, `readPackages` (build) and `packagesRuntime` (boot) each copy and validate every entry again. Functions (`head`, `style`, commands...) are kept by reference - they are code, and code is not what this constrains.
 2. **The acceptance is `packages.lock.json`, generated, exact.** `accept(pkg, { csp })` in `packages.ts` was the app's hand on one thing; the review asked for all of what a visitor can reach, and a hand-written literal of all of it would be copied from the build's refusal without being read. A generated file moves the reading to where reading happens, the diff of a commit, and a package cannot write into it from a record. The comparison is exact in both directions.
-3. **The boot is held to the build.** The manifest carries the canonical text of what was checked of each record; the server recomputes it and refuses to start on a difference (E8017). `head()` returning one thing at build and another at boot is this case.
+3. **The boot is held to the build.** The manifest carries the canonical text of what was checked of each record; the server recomputes it and refuses to start on a difference (E9017). `head()` returning one thing at build and another at boot is this case.
 
 Chosen against: an `accept(pkg, { mount, layout, csp, ... })` call. It keeps the acceptance in a file a package's function could be asked to help produce, grows with every field, and for the Go half has to be written twice.
 
@@ -124,16 +124,16 @@ Chosen against: an `accept(pkg, { mount, layout, csp, ... })` call. It keeps the
 | Forbidden | Enforced by |
 |---|---|
 | auto-discovery | nothing reads `node_modules` or `package.json` for packages; the only inputs are `packages.ts` and the `Under` calls of `main.go` |
-| auto-discovery in Go, where importing runs `init()` | every registration records its caller's package from the stack; at `Serve` one that is not the app's module, a mounted package or an allowed import path is refused (E8067), and a mounted package's registrations must equal what borgogen read (E8068) |
-| runtime loading | the list is frozen at build; `Under` and every Mounter method panic after `Serve` (E8045) |
-| touching the app's pages, loaders, handlers, HTML | no field exists for it; unknown fields are refused, the tempting ones (`middleware`, `setup`, `hooks`, `transformHtml`, `routes`) with the reason (E8002) |
+| auto-discovery in Go, where importing runs `init()` | every registration records its caller's package from the stack; at `Serve` one that is not the app's module, a mounted package or an allowed import path is refused (E9067), and a mounted package's registrations must equal what borgogen read (E9068) |
+| runtime loading | the list is frozen at build; `Under` and every Mounter method panic after `Serve` (E9045) |
+| touching the app's pages, loaders, handlers, HTML | no field exists for it; unknown fields are refused, the tempting ones (`middleware`, `setup`, `hooks`, `transformHtml`, `routes`) with the reason (E9002) |
 | a fourth transform | the three are fields; head tags are data, validated and escaped by borgo |
 | middleware on the app's routes | `Mounter.Middleware` wraps handlers registered through the same Mounter |
-| widening anything silently - mount, layout, pages, policy, head, settings, commands, routes, tables, jobs | `packages.lock.json`, compared exactly at build (E8012) and, for the record, at boot (E8017) |
-| a wildcard, a scheme or a keyword in the policy | E8005 |
-| a head tag pointing at an unaccepted origin, or a meta that speaks for the site | E8006 |
-| a bundler plugin reaching the builder, the app's own modules or the framework | a facade with two guarded functions (E8007) |
-| pages, or notes for `AGENTS.md`, that are not files of the package | real paths, E8013 and E8008 |
+| widening anything silently - mount, layout, pages, policy, head, settings, commands, routes, tables, jobs | `packages.lock.json`, compared exactly at build (E9012) and, for the record, at boot (E9017) |
+| a wildcard, a scheme or a keyword in the policy | E9005 |
+| a head tag pointing at an unaccepted origin, or a meta that speaks for the site | E9006 |
+| a bundler plugin reaching the builder, the app's own modules or the framework | a facade with two guarded functions (E9007) |
+| pages, or notes for `AGENTS.md`, that are not files of the package | real paths, E9013 and E9008 |
 
 ## Threat model
 

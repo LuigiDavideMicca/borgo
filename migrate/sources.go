@@ -57,22 +57,22 @@ func (m *Migrator) files() ([]file, error) {
 	seen := map[string]bool{}
 	for _, s := range m.Sources {
 		if !sourceName.MatchString(s.Name) {
-			return nil, fmt.Errorf("%w: %q is not the name of a package - lower case letters, digits and -, a letter first [BORGO_E8051]", ErrSource, s.Name)
+			return nil, fmt.Errorf("%w: %q is not the name of a package - lower case letters, digits and -, a letter first [BORGO_E9051]", ErrSource, s.Name)
 		}
 		if seen[s.Name] {
-			return nil, fmt.Errorf("%w: the package %s is among the sources twice - hand its migrations over once [BORGO_E8051]", ErrSource, s.Name)
+			return nil, fmt.Errorf("%w: the package %s is among the sources twice - hand its migrations over once [BORGO_E9051]", ErrSource, s.Name)
 		}
 		seen[s.Name] = true
 		if why := ReservedName(s.Name); why != "" {
-			return nil, fmt.Errorf("%w: %q cannot be the name of a package: %s [BORGO_E8053]", ErrSource, s.Name, why)
+			return nil, fmt.Errorf("%w: %q cannot be the name of a package: %s [BORGO_E9053]", ErrSource, s.Name, why)
 		}
 		for _, other := range m.Sources {
 			if other.Name != s.Name && strings.HasPrefix(TablePrefix(other.Name), TablePrefix(s.Name)) {
-				return nil, fmt.Errorf("%w: the tables of the package %s begin with %s, and so do those of the package %s (%s): one could write the other's - rename one of the two [BORGO_E8052]", ErrSource, s.Name, TablePrefix(s.Name), other.Name, TablePrefix(other.Name))
+				return nil, fmt.Errorf("%w: the tables of the package %s begin with %s, and so do those of the package %s (%s): one could write the other's - rename one of the two [BORGO_E9052]", ErrSource, s.Name, TablePrefix(s.Name), other.Name, TablePrefix(other.Name))
 			}
 		}
 		if s.FS == nil {
-			return nil, fmt.Errorf("%w: the package %s has no FS [BORGO_E8051]", ErrSource, s.Name)
+			return nil, fmt.Errorf("%w: the package %s has no FS [BORGO_E9051]", ErrSource, s.Name)
 		}
 		own, err := readFiles(s.FS, m.Dialect)
 		if err != nil {

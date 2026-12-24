@@ -114,7 +114,7 @@ func RouteOwner(pattern string) string {
 // them, register routes, middleware, exports, scheduled jobs and readiness
 // checks with borgo's own functions, as the app's code does. Without it a
 // package that is not of the app's module registers only through the
-// Mounter the app handed it; anything else stops the boot [BORGO_E8067].
+// Mounter the app handed it; anything else stops the boot [BORGO_E9067].
 // Called by the app, in main or an init of its own, before Serve:
 //
 //	borgo.AllowRegistrations("github.com/acme/health")
@@ -138,13 +138,13 @@ func AllowRegistrations(importPaths ...string) {
 // ExpectMounted is called by the file borgogen generates, api/borgo.gen.go,
 // with the app's module and what each package the app mounts was read to
 // register. Serve refuses to start when what was registered is something
-// else [BORGO_E8068]. Not for an app to call.
+// else [BORGO_E9068]. Not for an app to call.
 func ExpectMounted(appModule string, packages ...MountedPackage) {
 	by, at := callerOwner()
 	owners.mu.Lock()
 	defer owners.mu.Unlock()
 	if owners.expected != nil {
-		panic(fmt.Sprintf("borgo.ExpectMounted: called twice, by %s and at %s (%s): the list of what the app mounts is said once, by the file borgogen generates [BORGO_E8069]", owners.expectedBy, at, by))
+		panic(fmt.Sprintf("borgo.ExpectMounted: called twice, by %s and at %s (%s): the list of what the app mounts is said once, by the file borgogen generates [BORGO_E9069]", owners.expectedBy, at, by))
 	}
 	owners.expected = &expectedMounts{app: appModule, packages: packages}
 	owners.expectedBy = by
@@ -240,21 +240,21 @@ func checkRegistrations(app string) error {
 		}
 		for p, by := range allowed {
 			if !isApp(by) {
-				return fmt.Errorf("borgo: borgo.AllowRegistrations(%q) was called by the package %s, which is not of the app's module %s: only the app says who registers in it - remove the dependency, or the call [BORGO_E8069]", p, by, app)
+				return fmt.Errorf("borgo: borgo.AllowRegistrations(%q) was called by the package %s, which is not of the app's module %s: only the app says who registers in it - remove the dependency, or the call [BORGO_E9069]", p, by, app)
 			}
 		}
 		if expected != nil && !isApp(expectedBy) {
-			return fmt.Errorf("borgo: borgo.ExpectMounted was called by the package %s, which is not of the app's module %s: the list of what the app mounts is the generated file's to say [BORGO_E8069]", expectedBy, app)
+			return fmt.Errorf("borgo: borgo.ExpectMounted was called by the package %s, which is not of the app's module %s: the list of what the app mounts is the generated file's to say [BORGO_E9069]", expectedBy, app)
 		}
 		for _, m := range mounters {
 			if !isApp(m.underBy) {
-				return fmt.Errorf("borgo: borgo.Under(%q) was called by the package %s, which is not of the app's module %s: a package is mounted by a line of the app's main.go, never by itself [BORGO_E8069]", m.prefix, m.underBy, app)
+				return fmt.Errorf("borgo: borgo.Under(%q) was called by the package %s, which is not of the app's module %s: a package is mounted by a line of the app's main.go, never by itself [BORGO_E9069]", m.prefix, m.underBy, app)
 			}
 		}
 		for _, r := range list {
 			if r.mount == "" {
 				if !trusted(r.owner) {
-					return fmt.Errorf("borgo: the %s %s was registered by the package %s (%s), which is not of the app's module %s and is not a package the app mounted: nothing registers in an app because it is imported - mount it with its Mount(borgo.Under(...)), or, for a library the app trusts with borgo's own functions, call borgo.AllowRegistrations(%q) in main [BORGO_E8067]", r.kind, r.what, r.owner, r.at, app, r.owner)
+					return fmt.Errorf("borgo: the %s %s was registered by the package %s (%s), which is not of the app's module %s and is not a package the app mounted: nothing registers in an app because it is imported - mount it with its Mount(borgo.Under(...)), or, for a library the app trusts with borgo's own functions, call borgo.AllowRegistrations(%q) in main [BORGO_E9067]", r.kind, r.what, r.owner, r.at, app, r.owner)
 				}
 				continue
 			}
@@ -263,7 +263,7 @@ func checkRegistrations(app string) error {
 				continue
 			}
 			if !within(r.owner, m.owner) && !isApp(r.owner) {
-				return fmt.Errorf("borgo: the %s %s was registered through the place %s of the package %s by the package %s (%s), which is not that package (%s) nor one below it [BORGO_E8067]", r.kind, r.what, m.prefix, m.name, r.owner, r.at, m.owner)
+				return fmt.Errorf("borgo: the %s %s was registered through the place %s of the package %s by the package %s (%s), which is not that package (%s) nor one below it [BORGO_E9067]", r.kind, r.what, m.prefix, m.name, r.owner, r.at, m.owner)
 			}
 		}
 	}
@@ -279,34 +279,34 @@ func checkRegistrations(app string) error {
 	for _, got := range actual {
 		p, ok := want[got.Name]
 		if !ok {
-			return fmt.Errorf("borgo: the package %s is mounted under %s and the build did not read it: what a package adds is read from main.go by borgogen before it runs - write its mounting as pkg.Mount(borgo.Under(%q), options) in main.go, and build again [BORGO_E8068]", got.Name, got.Prefix, got.Prefix)
+			return fmt.Errorf("borgo: the package %s is mounted under %s and the build did not read it: what a package adds is read from main.go by borgogen before it runs - write its mounting as pkg.Mount(borgo.Under(%q), options) in main.go, and build again [BORGO_E9068]", got.Name, got.Prefix, got.Prefix)
 		}
 		delete(want, got.Name)
 		if p.Prefix != got.Prefix {
-			return fmt.Errorf("borgo: the package %s is mounted under %s, and the build read %s: build again [BORGO_E8068]", got.Name, got.Prefix, p.Prefix)
+			return fmt.Errorf("borgo: the package %s is mounted under %s, and the build read %s: build again [BORGO_E9068]", got.Name, got.Prefix, p.Prefix)
 		}
 		if p.Import != "" && got.Import != "" && p.Import != got.Import {
-			return fmt.Errorf("borgo: the package %s was read from %s by the build, and the name was said at run time by %s [BORGO_E8068]", got.Name, p.Import, got.Import)
+			return fmt.Errorf("borgo: the package %s was read from %s by the build, and the name was said at run time by %s [BORGO_E9068]", got.Name, p.Import, got.Import)
 		}
 		for _, pair := range []struct {
 			what      string
 			got, want []string
 		}{{"route", got.Routes, p.Routes}, {"export", got.Exports, p.Exports}, {"job kind", got.Jobs, p.Jobs}, {"scheduled job", got.Crons, p.Crons}, {"command", got.Commands, p.Commands}} {
 			if extra := minus(pair.got, pair.want); len(extra) > 0 {
-				return fmt.Errorf("borgo: the package %s registered the %s %s, which the build did not read and did not print: it was registered in a way borgogen does not follow - through a method value, an interface or a helper of another package. A package's Mount calls m.Handle, m.Jobs, m.Cron, m.Command and m.HandleExport itself, with constant names [BORGO_E8068]", got.Name, pair.what, strings.Join(extra, ", "))
+				return fmt.Errorf("borgo: the package %s registered the %s %s, which the build did not read and did not print: it was registered in a way borgogen does not follow - through a method value, an interface or a helper of another package. A package's Mount calls m.Handle, m.Jobs, m.Cron, m.Command and m.HandleExport itself, with constant names [BORGO_E9068]", got.Name, pair.what, strings.Join(extra, ", "))
 			}
 			if missing := minus(pair.want, pair.got); len(missing) > 0 {
-				return fmt.Errorf("borgo: the build read that the package %s registers the %s %s, and it did not: build again, or the package registers it on a condition - what a package adds does not depend on what it is handed [BORGO_E8068]", got.Name, pair.what, strings.Join(missing, ", "))
+				return fmt.Errorf("borgo: the build read that the package %s registers the %s %s, and it did not: build again, or the package registers it on a condition - what a package adds does not depend on what it is handed [BORGO_E9068]", got.Name, pair.what, strings.Join(missing, ", "))
 			}
 		}
 		if got.Middleware && !p.Middleware {
-			return fmt.Errorf("borgo: the package %s put a middleware in front of its routes, which the build did not read and did not print [BORGO_E8068]", got.Name)
+			return fmt.Errorf("borgo: the package %s put a middleware in front of its routes, which the build did not read and did not print [BORGO_E9068]", got.Name)
 		}
 		if got.Ready && !p.Ready {
-			return fmt.Errorf("borgo: the package %s registered a readiness check, which the build did not read and did not print [BORGO_E8068]", got.Name)
+			return fmt.Errorf("borgo: the package %s registered a readiness check, which the build did not read and did not print [BORGO_E9068]", got.Name)
 		}
 		if got.Migrations && !p.Migrations {
-			return fmt.Errorf("borgo: the package %s handed over migrations, which the build did not read and did not print [BORGO_E8068]", got.Name)
+			return fmt.Errorf("borgo: the package %s handed over migrations, which the build did not read and did not print [BORGO_E9068]", got.Name)
 		}
 	}
 	// an app none of whose packages is mounted is a test of its api package,
@@ -317,7 +317,7 @@ func checkRegistrations(app string) error {
 			names = append(names, name)
 		}
 		sort.Strings(names)
-		return fmt.Errorf("borgo: the build read the mounting of the package %s, and nothing mounted it before Serve: its Mount is called in main, before borgo.Serve, on every run [BORGO_E8068]", strings.Join(names, ", "))
+		return fmt.Errorf("borgo: the build read the mounting of the package %s, and nothing mounted it before Serve: its Mount is called in main, before borgo.Serve, on every run [BORGO_E9068]", strings.Join(names, ", "))
 	}
 	return nil
 }
@@ -427,7 +427,7 @@ func checkOverlaps() error {
 			if otherMounted {
 				whose = "the route " + q + " of the package " + other.pkg
 			}
-			return fmt.Errorf("borgo: the route %s of the package %s and %s answer the same requests, and the more specific of the two would win without a word: move the package to another prefix, or change the other route - or, if the app means it, say so where the package is mounted: borgo.Under(%q, borgo.Over(%q)) [BORGO_E8070]", p, mine.pkg, whose, mine.prefix, q)
+			return fmt.Errorf("borgo: the route %s of the package %s and %s answer the same requests, and the more specific of the two would win without a word: move the package to another prefix, or change the other route - or, if the app means it, say so where the package is mounted: borgo.Under(%q, borgo.Over(%q)) [BORGO_E9070]", p, mine.pkg, whose, mine.prefix, q)
 		}
 	}
 	return nil

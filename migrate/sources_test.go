@@ -43,7 +43,7 @@ func TestAPackageTouchesOnlyItsOwnNames(t *testing.T) {
 	}
 	for sql, word := range refused {
 		_, err := sourced(nil, "analytics", map[string]string{"0001_x.sql": sql}).files()
-		if !errors.Is(err, ErrSource) || !strings.Contains(err.Error(), word) || !strings.Contains(err.Error(), "analytics/0001_x.sql") || !strings.Contains(err.Error(), "[BORGO_E8050]") {
+		if !errors.Is(err, ErrSource) || !strings.Contains(err.Error(), word) || !strings.Contains(err.Error(), "analytics/0001_x.sql") || !strings.Contains(err.Error(), "[BORGO_E9050]") {
 			t.Errorf("%q: err = %v, want a refusal naming %s and the file", sql, err, word)
 		}
 	}
@@ -67,7 +67,7 @@ func TestAPackageTouchesOnlyItsOwnNames(t *testing.T) {
 
 func TestASourceIsNamedOnceAsAPackageIs(t *testing.T) {
 	for _, name := range []string{"", "Analytics", "a/b", "1a", "a_b"} {
-		if _, err := sourced(nil, name, nil).files(); !errors.Is(err, ErrSource) || !strings.Contains(err.Error(), "[BORGO_E8051]") {
+		if _, err := sourced(nil, name, nil).files(); !errors.Is(err, ErrSource) || !strings.Contains(err.Error(), "[BORGO_E9051]") {
 			t.Errorf("%q: err = %v", name, err)
 		}
 	}
