@@ -26,6 +26,24 @@ describe("the boot check", () => {
     }
   });
 
+  test("a boot does not wait for it: the pages asked for while it loads are react-dom/server's, the next ones its own", async () => {
+    const r = await program("boot", ["warming"]);
+    // and nothing of it is loaded until then
+    const l = await program("light", []);
+    expect(l).toEqual({ made: 0, afterFirstRender: 0, afterBoot: 1, html: "<p>x</p>" });
+    expect(r.same).toBe(true);
+    // the first two went to react-dom/server; then its canary page; the third did not
+    expect(r.callsAfterFirst).toBe(1);
+    expect(r.callsWhileWarming).toBe(2);
+    expect(r.callsAfterBoot).toBe(3);
+    expect(r.callsAfterThird).toBe(3);
+    expect(r.stats.warming).toBe(2);
+    expect(r.stats.off).toBeNull();
+    expect(r.stats.ready.ms).toBeGreaterThan(0);
+    expect(r.stats.routes["a.tsx"]).toEqual({ string: 1, react: 0 });
+    expect(r.lines).toEqual([]);
+  });
+
   test("a react outside the pinned versions leaves it off, and the log says so once", async () => {
     const r = await program("boot", ["unpinned"]);
     expect(r.state.off).toContain("react 19.99.0 is not one of the versions it was checked against");
@@ -46,13 +64,54 @@ describe("the boot check", () => {
 describe("the static-segment transform", () => {
   test("without its parser it is off, says so once, and pages load as written", async () => {
     const r = await program("boot", ["no-parser"]);
+    expect(r.before).toBeNull();
     expect(r.first).toStartWith("its parser could not be loaded: Cannot find native binding");
     expect(r.second).toBe(r.first);
+    expect(r.html2).toBe("<p>as written too</p>");
     expect(r.lines.length).toBe(1);
     expect(r.lines[0]).toStartWith("borgo: the static-segment transform is off for this process (its parser could not be loaded");
     expect(r.html).toBe("<p>as written</p>");
     // the renderer itself does not need the parser
     expect(r.state.off).toBeNull();
+  });
+
+  test("what it made of a file is kept: a second boot parses only the file that changed", async () => {
+    const { rmSync } = await import("node:fs");
+    const { GEN } = await import("./engine");
+    const cache = GEN + "cache/kept/ssr-segments.json";
+    rmSync(GEN + "cache", { recursive: true, force: true });
+    const w = await program("boot", ["cache-write", cache]);
+    expect(w.off).toBeNull();
+    expect(w.totals).toMatchObject({ files: 2, changed: 2, cached: 0, failed: 0 });
+    expect(w.kept).toBe('<p class="k">kept <!-- -->3<b>static</b></p>');
+    expect(w.edited).toBe("<p>before the edit</p>");
+    const r = await program("boot", ["cache-read", cache]);
+    // the kept file came from the cache and loaded no parser; the edited one was parsed again
+    expect(r.loadsAfterKept).toBe(0);
+    expect(r.loads).toBe(1);
+    expect(r.totals).toMatchObject({ files: 2, changed: 2, cached: 1, failed: 0 });
+    expect(r.keptIsSegment).toBe(true);
+    expect(r.kept).toBe(w.kept);
+    expect(r.edited).toBe("<p>after the edit</p>");
+    // and a third, with nothing edited, loads none at all
+    const t = await program("boot", ["cache-read", cache]);
+    expect(t.loads).toBe(0);
+    expect(t.totals).toMatchObject({ files: 2, cached: 2 });
+    expect(t.edited).toBe("<p>after the edit</p>");
+    expect(r.lines.concat(w.lines, t.lines)).toEqual([]);
+  });
+
+  test("a build leaves the cache full: the boot after it parses nothing", async () => {
+    const { rmSync } = await import("node:fs");
+    const { GEN } = await import("./engine");
+    rmSync(GEN + "prewarm", { recursive: true, force: true });
+    const r = await program("boot", ["prewarm"]);
+    expect(r.off).toBeNull();
+    expect(r.first).toEqual({ files: 2, parsed: 2 });
+    expect(r.again).toEqual({ files: 2, parsed: 0 });
+    expect(r.loads).toBe(0);
+    expect(r.totals).toMatchObject({ files: 1, cached: 1, changed: 1 });
+    expect(r.isSegment).toBe(true);
   });
 
   test("a file it throws on is loaded as written, the next one is transformed", async () => {

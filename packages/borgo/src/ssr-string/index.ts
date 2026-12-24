@@ -13,20 +13,38 @@
 //    be loaded, or it throws on a file, that file is loaded as written.
 //
 // Nothing here can make a page fail that react-dom/server would have rendered.
-import { writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import { join } from "node:path";
-// @ts-ignore javascript, checked by test/ssr-string
-import { createEngine } from "./engine.js";
-// @ts-ignore javascript, written by scripts/extract-ssr-instructions.ts
-import { RC_FN, RX_FN } from "./instructions.generated.js";
+//
+// And nothing here is paid by a boot: this module is small, and the renderer
+// (./engine.js), its boot check and the transform's parser are loaded when they
+// are first needed. The server listens and answers at once; the first pages are
+// rendered by react-dom/server - the same bytes, which is what the boot check
+// is there to establish - while the renderer loads behind them, in steps that
+// let requests through. What the transform made of a file is kept in
+// .borgo/ssr-segments.json, so that a restart parses nothing.
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+// @ts-ignore javascript
+import { pinReason } from "./pinned.js";
 import { rendererSwitches } from "./switches";
+
+// the renderer, when somebody needs it: ./engine.js is the one large module here
+type Engine = any;
+const loadEngine = async (React: unknown, ReactDOM: unknown): Promise<Engine> => {
+  // @ts-ignore javascript, checked by test/ssr-string
+  const { createEngine } = await import("./engine.js");
+  // @ts-ignore javascript, written by scripts/extract-ssr-instructions.ts
+  const { RC_FN, RX_FN } = await import("./instructions.generated.js");
+  return createEngine(React, ReactDOM, RC_FN, RX_FN);
+};
+// lets what is waiting (a request, a response being written) go first
+const breathe = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 type Init = { nonce?: string; onError: (error: unknown) => void };
 export type Rendered = ReadableStream<Uint8Array> & { allReady?: Promise<unknown> };
 type Render = (element: unknown, init: Init) => Promise<Rendered>;
 export type StringSsr = ((element: unknown, init: Init, routeKey?: string) => Promise<Rendered>) & {
-  // why the renderer is off for this process, null when it is on; decided by the first render
+  // why the renderer is off for this process, null when it is on. Loads the renderer and runs its boot check
+  // when the first render has not started them yet, and waits for both
   state(): Promise<{ off: string | null; denied: Record<string, string> }>;
 };
 
@@ -49,8 +67,13 @@ export function createStringSsr(
   const denied = new Map<string, string>();
   const routes = new Map<string, { string: number; react: number }>();
   let off: string | null = null;
-  let engine: any = null;
+  let engine: Engine = null;
   let booted: Promise<void> | null = null;
+  // the boot check is done, and `off` says what it found
+  let decided = false;
+  // pages react-dom/server rendered while the renderer was loading
+  let warming = 0;
+  let ready: { at: number; ms: number } | null = null;
   // one file per render process
   const statsFile = options.statsPrefix ? `${options.statsPrefix}.${process.pid}.json` : undefined;
   const writeStats = () => {
@@ -58,7 +81,7 @@ export function createStringSsr(
     try {
       writeFileSync(
         statsFile,
-        JSON.stringify({ off, denied: Object.fromEntries(denied), segments: segmentTotals(), routes: Object.fromEntries(routes) }, null, 1),
+        JSON.stringify({ off, ready, warming, denied: Object.fromEntries(denied), segments: segmentTotals(), routes: Object.fromEntries(routes) }, null, 1),
       );
     } catch {}
   };
@@ -73,12 +96,17 @@ export function createStringSsr(
     if (fresh || which === "react" || (r[which] & (r[which] - 1)) === 0) writeStats();
   };
   const boot = async () => {
-    let why: string | null = null;
-    try {
-      engine = createEngine(React, ReactDOM, RC_FN, RX_FN);
-      why = engine.internalsShapeOk();
-    } catch (e) {
-      why = "the renderer could not start: " + ((e as Error)?.message ?? String(e));
+    const t0 = performance.now();
+    // the cheap "no" first: a react it was not compared on does not load the renderer at all
+    let why: string | null = pinReason(React.version);
+    if (!why) {
+      try {
+        engine = await loadEngine(React, ReactDOM);
+        await breathe();
+        why = engine.internalsShapeOk();
+      } catch (e) {
+        why = "the renderer could not start: " + ((e as Error)?.message ?? String(e));
+      }
     }
     if (!why) {
       try {
@@ -122,13 +150,23 @@ export function createStringSsr(
       }
     }
     off = why;
+    decided = true;
+    ready = { at: Date.now(), ms: Math.round((performance.now() - t0) * 10) / 10 };
     if (why && !quiet) log(`borgo: the string renderer is off for this process (${why}); pages render with react-dom/server`);
     writeStats();
   };
-  const ready = () => (booted ??= boot());
+  // The first render starts the boot and does not wait for it: that page, and the ones that arrive while the
+  // renderer loads, are react-dom/server's. A timer, so that the page being answered goes out first.
+  const warm = () => {
+    booted ??= new Promise<void>((resolve) => setTimeout(() => void boot().then(resolve), 1));
+  };
 
   async function render(element: unknown, init: Init, routeKey?: string): Promise<Rendered> {
-    await ready();
+    if (!decided) {
+      warm();
+      warming++;
+      return renderToReadableStream(element, init);
+    }
     if (off === null && !(routeKey !== undefined && denied.has(routeKey))) {
       try {
         const r = engine.renderToHtml(element, init);
@@ -178,7 +216,7 @@ export function createStringSsr(
   }
   return Object.assign(render, {
     state: async () => {
-      await ready();
+      await (booted ??= boot());
       return { off, denied: Object.fromEntries(denied) };
     },
   });
@@ -192,9 +230,120 @@ export function pageRenderer(React: typeof import("react"), ReactDOM: unknown, r
   return createStringSsr(React, ReactDOM, renderToReadableStream, { statsPrefix: switches.statsPrefix });
 }
 
-type Segments = { files: number; changed: number; failed: number; ms: number; hostElements: number; staticElements: number; templatedElements: number };
+type Segments = { files: number; changed: number; cached: number; failed: number; ms: number; hostElements: number; staticElements: number; templatedElements: number };
+type Transformed = { code: string; changed: boolean; stats: { hostElements: number; staticElements: number; templatedElements: number } };
+type Transform = (source: string, path: string, runtime: string) => Transformed;
 const INSTALLED = Symbol.for("borgo.ssr.static-segments");
 const segmentTotals = (): Segments | null => ((globalThis as any)[INSTALLED]?.totals as Segments | undefined) ?? null;
+
+// What the transform made of each file, kept from one boot to the next: <root>/.borgo/ssr-segments.json. An entry is
+// used when the file's content has the hash it was made from, and the whole file when it was written by this
+// transform, this renderer (the strings in it are the renderer's), this react and this install path - anything else
+// and the file is parsed again. It is code the render process runs, in the directory that already holds the code
+// the render process runs (the build's output).
+type SegmentCache = { key: string; files: Record<string, [hash: string, changed: 0 | 1, host: number, st: number, tp: number, code: string]> };
+const here = import.meta.dir;
+function segmentCacheKey(React: { version: string }, runtime: string): string {
+  let made = "";
+  for (const file of ["transform.js", "engine.js", "static-runtime.js"]) made += Bun.hash(readFileSync(join(here, file))).toString(36) + ".";
+  return `1.${made}${React.version}.${Bun.version}.${runtime}`;
+}
+
+const segmentCachePath = (root: string) => join(root, ".borgo", "ssr-segments.json");
+type Entry = SegmentCache["files"][string];
+function openSegmentCache(React: { version: string }, runtime: string, file: string | null) {
+  let cache: SegmentCache = { key: "", files: {} };
+  if (file) {
+    try {
+      cache.key = segmentCacheKey(React, runtime);
+      const read = JSON.parse(readFileSync(file, "utf8")) as SegmentCache;
+      if (read.key === cache.key && read.files && typeof read.files === "object") cache = read;
+    } catch {}
+  }
+  // windows names a file in more than one case
+  const name = (path: string) => (process.platform === "win32" ? path.toLowerCase() : path);
+  let writing: ReturnType<typeof setTimeout> | null = null;
+  const write = () => {
+    if (writing !== null) clearTimeout(writing);
+    writing = null;
+    if (!file) return;
+    try {
+      mkdirSync(dirname(file), { recursive: true });
+      const tmp = `${file}.${process.pid}.tmp`;
+      writeFileSync(tmp, JSON.stringify(cache));
+      renameSync(tmp, file);
+    } catch {
+      // a directory that cannot be written (a read-only image): the next boot parses again
+    }
+  };
+  return {
+    get(path: string, hash: string): Entry | null {
+      const hit = cache.files[name(path)];
+      return hit && hit[0] === hash ? hit : null;
+    },
+    set(path: string, hash: string, r: Transformed) {
+      if (!file) return;
+      cache.files[name(path)] = [hash, r.changed ? 1 : 0, r.stats.hostElements, r.stats.staticElements, r.stats.templatedElements, r.code];
+      // a moment after the last file of a burst, and never what keeps a process alive
+      if (writing === null) (writing = setTimeout(write, 50)).unref?.();
+    },
+    write,
+  };
+}
+// the transform over the app's react, or why there is none; throws when the parser cannot be loaded
+async function makeTransform(React: unknown, ReactDOM: unknown, load?: () => { createTransform: (react: unknown, engine: unknown) => any }): Promise<Transform | string> {
+  const engine = await loadEngine(React, ReactDOM);
+  const why = engine.internalsShapeOk() as string | null;
+  if (why) return why;
+  // @ts-ignore javascript, checked by test/ssr-string
+  const mod = load ? load() : await import("./transform.js");
+  const t = mod.createTransform(React, engine) as Transform;
+  t("export const probe = () => <p>ok</p>;", "probe.tsx", "probe");
+  return t;
+}
+
+// `borgo build` leaves the cache full, so that the first boot of what it built - in an image, where no boot
+// before it has written one - parses nothing either. The files are the ones a boot would be asked for: the
+// .tsx/.jsx under the app's root, outside node_modules, dot directories and dist. Never fails a build.
+export async function prewarmStaticSegments(appRequire: (id: string) => any, root = process.cwd(), env: Record<string, string | undefined> = process.env): Promise<{ files: number; parsed: number; ms: number } | null> {
+  if (!rendererSwitches(env).prewarm) return null;
+  const t0 = performance.now();
+  try {
+    const React = appRequire("react");
+    if (pinReason(React.version)) return null;
+    const runtime = join(here, "static-runtime.js").replace(/\\/g, "/");
+    const cache = openSegmentCache(React, runtime, segmentCachePath(root));
+    const { readdirSync } = await import("node:fs");
+    const files: string[] = [];
+    const walk = (dir: string) => {
+      for (const e of readdirSync(dir, { withFileTypes: true })) {
+        if (e.name === "node_modules" || e.name === "dist" || e.name.startsWith(".")) continue;
+        const path = join(dir, e.name);
+        if (e.isDirectory()) walk(path);
+        else if (/\.(tsx|jsx)$/.test(e.name)) files.push(path);
+      }
+    };
+    walk(root);
+    let transform: Transform | string | null = null;
+    let parsed = 0;
+    for (const file of files) {
+      const source = readFileSync(file, "utf8");
+      const hash = Bun.hash(source).toString(36);
+      const path = file.replace(/\\/g, "/");
+      if (cache.get(path, hash)) continue;
+      transform ??= await makeTransform(React, appRequire("react-dom"));
+      if (typeof transform === "string") return null;
+      try {
+        cache.set(path, hash, transform(source, file, runtime));
+        parsed++;
+      } catch {}
+    }
+    cache.write();
+    return { files: files.length, parsed, ms: Math.round(performance.now() - t0) };
+  } catch {
+    return null;
+  }
+}
 
 // The app's own .tsx/.jsx are loaded through the static-segment transform IN
 // THE RENDER PROCESS ONLY: it imports pages from source, and the browser
@@ -202,36 +351,43 @@ const segmentTotals = (): Segments | null => ((globalThis as any)[INSTALLED]?.to
 // becomes a string, partially static JSX a template; the original JSX stays in
 // the module as what react-dom/server renders on a fallback. It must run before
 // any page is imported: a module is loaded once. Returns why it is off, or null.
+// The parser is loaded by the first file that is not in the cache: when it
+// cannot be, that is said then, once, and files load as written.
 export function installStaticSegments(
   React: typeof import("react"),
   ReactDOM: unknown,
-  options: { root?: string; log?: (line: string) => void; load?: () => { createTransform: (react: unknown, engine: unknown) => any } } = {},
+  options: { root?: string; log?: (line: string) => void; load?: () => { createTransform: (react: unknown, engine: unknown) => any }; cache?: string | false } = {},
 ): string | null {
   const g = globalThis as any;
   if (g[INSTALLED]) return g[INSTALLED].off as string | null;
   const log = options.log ?? ((line: string) => console.error(line));
-  const totals: Segments = { files: 0, changed: 0, failed: 0, ms: 0, hostElements: 0, staticElements: 0, templatedElements: 0 };
+  const totals: Segments = { files: 0, changed: 0, cached: 0, failed: 0, ms: 0, hostElements: 0, staticElements: 0, templatedElements: 0 };
   const state = (g[INSTALLED] = { totals, off: null as string | null });
   const giveUp = (why: string) => {
     state.off = why;
     if (!quiet) log(`borgo: the static-segment transform is off for this process (${why}); pages load as written`);
     return why;
   };
-  let transform: (source: string, path: string, runtime: string) => { code: string; changed: boolean; stats: Segments };
-  try {
-    const engine = createEngine(React, ReactDOM, RC_FN, RX_FN);
-    const why = engine.internalsShapeOk() as string | null;
-    if (why) return giveUp(why);
-    // the parser is a native module (oxc-parser): a platform it has no build
-    // for, or an install without optional dependencies, must not stop the server
-    const load = options.load ?? (() => createRequire(import.meta.url)("./transform.js"));
-    transform = load().createTransform(React, engine);
-    transform("export const probe = () => <p>ok</p>;", "probe.tsx", "probe");
-  } catch (e) {
-    return giveUp("its parser could not be loaded: " + ((e as Error)?.message ?? String(e)).split("\n")[0]);
-  }
-  const runtime = join(import.meta.dir, "static-runtime.js").replace(/\\/g, "/");
-  const root = (options.root ?? process.cwd()).replace(/\\/g, "/").toLowerCase().replace(/\/?$/, "/");
+  // a react the renderer was not compared on: its pages are react-dom/server's, which has no use for segments
+  const unpinned = pinReason(React.version) as string | null;
+  if (unpinned) return giveUp(unpinned);
+  const runtime = join(here, "static-runtime.js").replace(/\\/g, "/");
+  const rootDir = options.root ?? process.cwd();
+  const root = rootDir.replace(/\\/g, "/").toLowerCase().replace(/\/?$/, "/");
+
+  const cache = openSegmentCache(React, runtime, options.cache === false ? null : (options.cache ?? segmentCachePath(rootDir)));
+
+  // the parser is a native module (oxc-parser): a platform it has no build
+  // for, or an install without optional dependencies, must not stop the server
+  let transform: Promise<Transform | null> | null = null;
+  const loadTransform = async (): Promise<Transform | null> => {
+    try {
+      const made = await makeTransform(React, ReactDOM, options.load);
+      return typeof made === "string" ? (giveUp(made), null) : made;
+    } catch (e) {
+      return giveUp("its parser could not be loaded: " + ((e as Error)?.message ?? String(e)).split("\n")[0]), null;
+    }
+  };
   Bun.plugin({
     name: "borgo-static-segments",
     setup(build) {
@@ -239,19 +395,33 @@ export function installStaticSegments(
         const source = await Bun.file(args.path).text();
         const loader = args.path.endsWith(".tsx") ? "tsx" : "jsx";
         const path = args.path.replace(/\\/g, "/");
-        if (!path.toLowerCase().startsWith(root) || path.includes("/node_modules/")) return { contents: source, loader };
+        if (state.off !== null || !path.toLowerCase().startsWith(root) || path.includes("/node_modules/")) return { contents: source, loader };
         const t0 = performance.now();
-        totals.files++;
-        try {
-          const r = transform(source, args.path, runtime);
-          if (r.changed) totals.changed++;
-          totals.hostElements += r.stats.hostElements;
-          totals.staticElements += r.stats.staticElements;
-          totals.templatedElements += r.stats.templatedElements;
+        const hash = Bun.hash(source).toString(36);
+        const add = (changed: unknown, host: number, st: number, tp: number) => {
+          totals.files++;
+          if (changed) totals.changed++;
+          totals.hostElements += host;
+          totals.staticElements += st;
+          totals.templatedElements += tp;
           totals.ms += performance.now() - t0;
+        };
+        const hit = cache.get(path, hash);
+        if (hit) {
+          totals.cached++;
+          add(hit[1], hit[2], hit[3], hit[4]);
+          return { contents: hit[5], loader };
+        }
+        const t = await (transform ??= loadTransform());
+        if (t === null) return { contents: source, loader };
+        try {
+          const r = t(source, args.path, runtime);
+          add(r.changed, r.stats.hostElements, r.stats.staticElements, r.stats.templatedElements);
+          cache.set(path, hash, r);
           return { contents: r.code, loader };
         } catch {
           // a file the transform cannot take is a file loaded as written
+          totals.files++;
           totals.failed++;
           return { contents: source, loader };
         }

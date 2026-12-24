@@ -120,6 +120,8 @@ switch (command) {
       reportBuildFailure(error, debug);
       built = failed("bundle", error);
     }
+    // what the page renderer's transform makes of the app's files, kept for the first boot
+    await (await import("./ssr-string/index")).prewarmStaticSegments(createRequire(join(process.cwd(), "package.json")));
     const { assets, names, fonts, preloaded, clientAssets } = built;
     const sizes = new Map<string, { bytes: number; gzip: number } | null>();
     const size = (file: string) => {

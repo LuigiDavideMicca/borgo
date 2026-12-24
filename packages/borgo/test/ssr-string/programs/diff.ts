@@ -47,6 +47,7 @@ const out: any = { cases: cases.length, expectedFallbacks: cases.filter((c) => c
   const tally = { identical: 0, fallback: 0, stream: 0 };
   const wrong: string[] = [];
   const ssr = createStringSsr(React, ReactDOM, renderToReadableStream as never, { log: () => {} });
+  await ssr.state();
   for (const c of cases) {
     for (const nonce of [undefined, "n0nce"]) {
       const errsF: string[] = [];

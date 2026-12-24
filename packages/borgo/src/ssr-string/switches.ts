@@ -12,6 +12,9 @@ export type RendererSwitches = {
   renderer: "string" | "react";
   staticSegments: boolean;
   statsPrefix: string | undefined;
+  // `borgo build` runs the transform over the app and leaves what it made in .borgo/ssr-segments.json. A build
+  // does not have to run with NODE_ENV=production to be the build of a production server, so this one does not ask
+  prewarm: boolean;
 };
 
 //
@@ -26,5 +29,6 @@ export function rendererSwitches(env: Record<string, string | undefined> = proce
     renderer,
     staticSegments: renderer === "string" && env.BORGO_SSR_STATIC === "1",
     statsPrefix: env.BORGO_SSR_STATS || undefined,
+    prewarm: env.BORGO_SSR === "string" && env.BORGO_SSR_STATIC === "1",
   };
 }

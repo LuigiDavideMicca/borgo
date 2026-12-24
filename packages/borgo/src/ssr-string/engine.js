@@ -3,16 +3,14 @@
 // Unsupported for what it does not implement, so the caller can hand that page to react-dom/server.
 // A factory over the APP's react and react-dom: borgo resolves both from the app.
 // test/ssr-string compares it with react-dom/server byte for byte; a react version that is not listed in
-// PINNED_REACT below leaves it off (index.ts).
+// PINNED_REACT (pinned.js) leaves it off (index.ts).
+import { PINNED_REACT, pinReason } from "./pinned.js";
 export function createEngine(React, ReactDOM, RC_FN, RX_FN) {
 // String-building server renderer for React 19.3.1 client components.
 // Output contract: accepted by an unmodified hydrateRoot with zero mismatches,
 // byte-identical to Fizz (react-dom/server) wherever Fizz renders in place.
 // Anything not implemented throws UNSUPPORTED and the caller falls back to Fizz.
 
-// the react versions this renderer was compared with react-dom/server on (test/ssr-string, and the scheduled
-// react-release job of .github/workflows/ci.yml): one line per version, added when that job is green
-const PINNED_REACT = ["19.3.1"];
 const Internals = React.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
 const DOMInternals = ReactDOM.__DOM_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
 
@@ -2103,7 +2101,8 @@ function renderToHtml(element, options) {
 
 // ---------------------------------------------------------------- boot self-check (fail closed)
 function internalsShapeOk() {
-  if (!PINNED_REACT.includes(React.version)) return "react " + React.version + " is not one of the versions it was checked against (" + PINNED_REACT.join(", ") + ")";
+  const unpinned = pinReason(React.version);
+  if (unpinned) return unpinned;
   if (!Internals || typeof Internals !== "object" || !("H" in Internals)) return "client internals without H";
   if (!DOMInternals || typeof DOMInternals !== "object" || !("d" in DOMInternals)) return "dom internals without d";
   const el = React.createElement("i", null);

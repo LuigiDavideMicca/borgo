@@ -27,6 +27,7 @@ const build = await Bun.build({
 if (!build.success) throw new Error("the browser bundle did not build: " + build.logs.join("\n"));
 const bundle = await build.outputs[0]!.text();
 const ssr = createStringSsr(React, ReactDOM, renderToReadableStream as never);
+await ssr.state();
 const enc = new TextEncoder();
 const server = Bun.serve({
   hostname: "127.0.0.1",
