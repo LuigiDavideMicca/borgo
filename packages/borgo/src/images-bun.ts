@@ -77,6 +77,13 @@ const open: Sharp = (input, options) => {
     avif: () => {
       throw new Error("bun writes no avif");
     },
+    // bun's Image cuts nothing and writes no animation: the build refuses both before it asks
+    extract: () => {
+      throw new Error("bun cuts no image");
+    },
+    gif: () => {
+      throw new Error("bun writes no gif");
+    },
     webp: as("webp"),
     jpeg: as("jpeg"),
     png: as("png"),
@@ -85,7 +92,7 @@ const open: Sharp = (input, options) => {
       const { width, height, format } = await image().metadata();
       const { hasAlpha, moves, orientation } = headerFacts(input);
       const [w, h] = orientation >= 5 ? [height, width] : [width, height];
-      return { width: w, height: h, format, hasAlpha, pages: moves ? 2 : 1 };
+      return { width: w, height: h, format, hasAlpha: hasAlpha || format === "gif", pages: moves ? 2 : 1 };
     },
     toBuffer: async () => {
       let img = image();
@@ -113,4 +120,4 @@ const open: Sharp = (input, options) => {
   return pipeline;
 };
 
-export const bunEncoder = (): Encoder => ({ sharp: open, version: `bun ${Bun.version}`, avif: false });
+export const bunEncoder = (): Encoder => ({ sharp: open, version: `bun ${Bun.version}`, avif: false, whole: true });

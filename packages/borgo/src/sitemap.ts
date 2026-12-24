@@ -8,6 +8,58 @@ import { readIsrPolicy } from "./isr";
 
 export type ChangeFrequency = "always" | "hourly" | "daily" | "weekly" | "monthly" | "yearly" | "never";
 
+// an image of the page, for the image extension of the protocol: its
+// address, a path of the site or an http(s) address
+export type SitemapImage = string | { url: string };
+
+// who may, or may not, be shown a video
+export type SitemapVideoRestriction = { relationship: "allow" | "deny"; countries: readonly string[] };
+export type SitemapVideoPlatform = { relationship: "allow" | "deny"; platforms: ReadonlyArray<"web" | "mobile" | "tv"> };
+
+// a video of the page, for the video extension: the three texts a result is
+// shown with, and where the file or its player is
+export type SitemapVideo = {
+  // the picture a result shows: a path of the site or an http(s) address
+  thumbnail: string;
+  // at most 100 characters
+  title: string;
+  // at most 2048 characters
+  description: string;
+  // the media file itself, and a player of it: one of the two at least
+  content?: string;
+  player?: string;
+  // seconds, 1 to 28800
+  duration?: number;
+  // the day it stops being available
+  expires?: Date | string;
+  // 0.0 to 5.0
+  rating?: number;
+  views?: number;
+  published?: Date | string;
+  // at most 32
+  tags?: readonly string[];
+  // false for a video only shown with safe search off
+  familyFriendly?: boolean;
+  // ISO 3166 codes: the countries it may, or may not, be shown in
+  restriction?: SitemapVideoRestriction;
+  requiresSubscription?: boolean;
+  // a name, or a name and the page about them
+  uploader?: string | { name: string; info?: string };
+  platform?: SitemapVideoPlatform;
+  live?: boolean;
+};
+
+// the page as a news article, for the news extension
+export type SitemapNews = {
+  // the publication as its site names it, and the language of the article:
+  // two or three letters, zh-cn or zh-tw. A page of pages/[lang]/ may leave
+  // the language out, and is written in the language of each address
+  publication: { name: string; language?: string };
+  // when the article was first published
+  date: Date | string;
+  title: string;
+};
+
 export type SitemapEntry = {
   // a path of the site: /blog/hello. Under i18n.ts a page of pages/[lang]/ is
   // named without its language, as i18n.href names it, and listed once per language
@@ -19,6 +71,11 @@ export type SitemapEntry = {
   lastModified?: Date | string;
   changeFrequency?: ChangeFrequency;
   priority?: number;
+  // new in 2.0, the extensions of the protocol: the images and the videos of
+  // the page, 1000 images at most, and the page as a news article
+  images?: readonly SitemapImage[];
+  videos?: readonly SitemapVideo[];
+  news?: SitemapNews;
 };
 
 export type SitemapContext = {

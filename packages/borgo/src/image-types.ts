@@ -3,7 +3,8 @@
 export type ImageCandidate = readonly [url: string, width: number];
 
 export type ImageSource = {
-  readonly type: "image/avif" | "image/webp" | "image/jpeg" | "image/png";
+  // image/gif: the fallback of an image that moves
+  readonly type: "image/avif" | "image/webp" | "image/jpeg" | "image/png" | "image/gif";
   readonly candidates: readonly ImageCandidate[];
 };
 
@@ -17,4 +18,7 @@ export type StaticImage = {
   readonly sources: readonly ImageSource[];
   // a few pixels of the image, for placeholder="blur"; absent where the image has transparency
   readonly blurDataURL?: string;
+  // of an image that moves: its first frame, still, in the formats of a still
+  // image - shown to a visitor who asked for reduced motion
+  readonly still?: readonly ImageSource[];
 };

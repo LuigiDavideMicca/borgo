@@ -22,6 +22,9 @@ const NAME =
 // where they went; the second test holds them to being really gone
 const RETIRED = new Set(["BORGO_API_TIMEOUT", "BORGO_FRONT_READ_TIMEOUT"]);
 
+// the first line of a design note that proposes something not built yet
+const PROPOSAL = /^<!-- proposal: not built -->\r?\n/;
+
 // a prefix the templates document as a convention, not a variable
 const NOT_A_VARIABLE = new Set(["BORGO_PUBLIC_", "BORGO_"]);
 
@@ -76,8 +79,13 @@ describe("the docs name only variables something reads", () => {
   for (const doc of walk(join(repoRoot, "docs"), (f) => f.endsWith(".md"))) {
     const page = doc.slice(repoRoot.length + 1).replaceAll("\\", "/");
     test(page, () => {
+      const text = readFileSync(doc, "utf8");
+      // a proposal names the variables it would add. Nothing reads them until
+      // it is built, and the mark comes off the page with the first commit
+      // that builds it, which puts the page back under this test
+      if (PROPOSAL.test(text)) return;
       const unread = new Set<string>();
-      for (const [name] of readFileSync(doc, "utf8").matchAll(NAME)) {
+      for (const [name] of text.matchAll(NAME)) {
         if (NOT_A_VARIABLE.has(name) || RETIRED.has(name)) continue;
         if (!anywhereText.includes(name)) unread.add(name);
       }

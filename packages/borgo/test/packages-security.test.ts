@@ -414,3 +414,32 @@ describe("the other refusals of the review", () => {
     expect(sitemap.entries!({} as never)).rejects.toThrow(/"\/login", outside its mount \/admin\/cms[\s\S]*BORGO_E9008/);
   });
 });
+
+describe("beside the other blocks of 2.0", () => {
+  test("a package has no field for the app's images or fonts: no remote pattern, no font source comes from a record", () => {
+    // images.ts and fonts.ts are files of the app, read from the app root alone; a record that names
+    // either is refused like any field outside the contract, so nothing reaches /_image or fonts.lock.json
+    for (const field of ["images", "remote", "runtime", "fonts", "font", "remotePatterns"]) {
+      expect(() => definePackage({ name: "cms", borgo: "*", [field]: { remote: [{ hostname: "evil.example" }] } } as never)).toThrow("BORGO_E9002");
+    }
+    // and a font or an image of another origin in the head is an origin of the policy, in the lock
+    expect(() => definePackage({ name: "cms", borgo: "*", head: () => [{ tag: "link", rel: "preload", as: "font", href: "https://fonts.example/a.woff2" }] as never }).head!({ dev: false })).not.toThrow();
+  });
+
+  test("borgo deploy push takes packages.ts and packages.lock.json with the tree, and the lock does not read as a secret", async () => {
+    const { secretFileReason, sniffSecret } = await import("../src/deploy-secrets");
+    const { lockText, packageSurface } = await import("../src/packages-lock");
+    for (const file of ["packages.ts", "packages.lock.json"]) expect([file, secretFileReason(file)]).toEqual([file, null]);
+    const fixture = readFileSync(join(import.meta.dir, "../../../e2e/fixtures/packages/packages.lock.json"));
+    expect(sniffSecret("packages.lock.json", fixture)).toBeNull();
+    // a lock whose package has settings named like secrets, an origin with a key-like path and a long head tag
+    const pkg = definePackage({
+      name: "pay",
+      borgo: "*",
+      settings: { PAY_SECRET_KEY: { type: "string" }, PAY_API_TOKEN: { type: "string" }, PAY_PRIVATE_KEY: { type: "string" } } as never,
+      csp: { "script-src": ["https://js.pay.example"], "connect-src": ["https://api.pay.example"] },
+      head: () => [{ tag: "script", src: "https://js.pay.example/v3/sk_loader.js", defer: true, data: { key: "publishable" } }] as never,
+    });
+    expect(sniffSecret("packages.lock.json", Buffer.from(lockText({ pay: packageSurface(pkg) })))).toBeNull();
+  });
+});

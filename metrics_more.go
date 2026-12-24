@@ -149,6 +149,8 @@ func renderGauges() string {
 	for _, h := range histograms {
 		h.write(&b)
 	}
+	// the fetches of pictures of other sites, once /_image made one
+	renderRemoteImageMetrics(&b)
 	// the cron jobs' series, when the app has any
 	exposition.Write(&b)
 	return b.String()

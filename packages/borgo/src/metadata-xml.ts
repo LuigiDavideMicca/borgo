@@ -62,14 +62,60 @@ export type SitemapUrl = {
   priority?: number;
   // hreflang -> absolute address
   alternates?: Array<[string, string]>;
+  // the extensions: every address absolute, every value checked
+  images?: string[];
+  videos?: SitemapVideoXml[];
+  news?: SitemapNewsXml;
 };
+
+export type SitemapVideoXml = {
+  thumbnail: string;
+  title: string;
+  description: string;
+  content?: string;
+  player?: string;
+  duration?: number;
+  expires?: string;
+  rating?: number;
+  views?: number;
+  published?: string;
+  tags?: string[];
+  familyFriendly?: boolean;
+  restriction?: { relationship: string; countries: string[] };
+  requiresSubscription?: boolean;
+  uploader?: { name: string; info?: string };
+  platform?: { relationship: string; platforms: string[] };
+  live?: boolean;
+};
+
+export type SitemapNewsXml = { name: string; language: string; date: string; title: string };
 
 // the protocol's own limits, per file: sitemaps.org
 export const SITEMAP_LIMITS = { urls: 50_000, bytes: 50 * 1024 * 1024 };
 
-const URLSET_OPEN =
-  '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">\n';
+// the extensions' namespaces, declared by a file whose entries use them and by no other
+const EXTENSIONS = {
+  image: ' xmlns:image="http://www.google.com/schemas/sitemap-image/1.1"',
+  video: ' xmlns:video="http://www.google.com/schemas/sitemap-video/1.1"',
+  news: ' xmlns:news="http://www.google.com/schemas/sitemap-news/0.9"',
+} as const;
+type Extension = keyof typeof EXTENSIONS;
+const EXTENSION_NAMES = Object.keys(EXTENSIONS) as Extension[];
+
+const urlsetOpen = (used: ReadonlySet<Extension>) =>
+  '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml"' +
+  EXTENSION_NAMES.filter((name) => used.has(name))
+    .map((name) => EXTENSIONS[name])
+    .join("") +
+  ">\n";
+const URLSET_OPEN = urlsetOpen(new Set());
 const URLSET_CLOSE = "</urlset>\n";
+
+const extensionsOf = (u: SitemapUrl): Extension[] => [
+  ...(u.images?.length ? (["image"] as const) : []),
+  ...(u.videos?.length ? (["video"] as const) : []),
+  ...(u.news ? (["news"] as const) : []),
+];
 
 // 0.5, 1.0, 0.85: a plain decimal, never 1e-7
 const decimal = (n: number) => {
@@ -85,7 +131,37 @@ function urlXml(u: SitemapUrl): string {
   for (const [lang, href] of u.alternates ?? []) {
     x += `<xhtml:link rel="alternate" hreflang="${xmlEscape(lang)}" href="${xmlEscape(href)}"/>`;
   }
+  for (const image of u.images ?? []) x += `<image:image><image:loc>${xmlEscape(image)}</image:loc></image:image>`;
+  for (const video of u.videos ?? []) x += videoXml(video);
+  if (u.news) {
+    x +=
+      `<news:news><news:publication><news:name>${xmlEscape(u.news.name)}</news:name><news:language>${xmlEscape(u.news.language)}</news:language></news:publication>` +
+      `<news:publication_date>${xmlEscape(u.news.date)}</news:publication_date><news:title>${xmlEscape(u.news.title)}</news:title></news:news>`;
+  }
   return x + "</url>\n";
+}
+
+const yesNo = (b: boolean) => (b ? "yes" : "no");
+
+// the elements in the order the extension's schema lists them
+function videoXml(v: SitemapVideoXml): string {
+  const el = (name: string, text: string, attrs = "") => `<video:${name}${attrs}>${xmlEscape(text)}</video:${name}>`;
+  let x = "<video:video>" + el("thumbnail_loc", v.thumbnail) + el("title", v.title) + el("description", v.description);
+  if (v.content !== undefined) x += el("content_loc", v.content);
+  if (v.player !== undefined) x += el("player_loc", v.player);
+  if (v.duration !== undefined) x += el("duration", String(v.duration));
+  if (v.expires !== undefined) x += el("expiration_date", v.expires);
+  if (v.rating !== undefined) x += el("rating", decimal(v.rating));
+  if (v.views !== undefined) x += el("view_count", String(v.views));
+  if (v.published !== undefined) x += el("publication_date", v.published);
+  for (const tag of v.tags ?? []) x += el("tag", tag);
+  if (v.familyFriendly !== undefined) x += el("family_friendly", yesNo(v.familyFriendly));
+  if (v.restriction) x += el("restriction", v.restriction.countries.join(" "), ` relationship="${xmlEscape(v.restriction.relationship)}"`);
+  if (v.requiresSubscription !== undefined) x += el("requires_subscription", yesNo(v.requiresSubscription));
+  if (v.uploader) x += el("uploader", v.uploader.name, v.uploader.info ? ` info="${xmlEscape(v.uploader.info)}"` : "");
+  if (v.platform) x += el("platform", v.platform.platforms.join(" "), ` relationship="${xmlEscape(v.platform.relationship)}"`);
+  if (v.live !== undefined) x += el("live", yesNo(v.live));
+  return x + "</video:video>";
 }
 
 const bytes = (s: string) => Buffer.byteLength(s, "utf8");
@@ -99,22 +175,28 @@ export function sitemapFiles(
   limits: { urls: number; bytes: number } = SITEMAP_LIMITS,
 ): { index: string | null; parts: string[] } {
   const frame = bytes(URLSET_OPEN) + bytes(URLSET_CLOSE);
-  const parts: Array<{ body: string[]; size: number; lastmod?: string }> = [];
-  let current = { body: [] as string[], size: frame, lastmod: undefined as string | undefined };
+  type Part = { body: string[]; size: number; lastmod?: string; used: Set<Extension> };
+  const parts: Part[] = [];
+  const empty = (): Part => ({ body: [], size: frame, lastmod: undefined, used: new Set() });
+  // what the namespaces an entry needs add to a file that does not declare them yet
+  const declared = (names: readonly Extension[], used: ReadonlySet<Extension>) => names.reduce((n, name) => n + (used.has(name) ? 0 : bytes(EXTENSIONS[name])), 0);
+  let current = empty();
   for (const u of urls) {
     const x = urlXml(u);
+    const needs = extensionsOf(u);
     const size = bytes(x);
-    if (frame + size > limits.bytes) throw new Error(`sitemap: the entry for ${u.loc} alone is over the ${limits.bytes} bytes a sitemap file may be`);
-    if (current.body.length >= limits.urls || current.size + size > limits.bytes) {
+    if (frame + declared(needs, new Set()) + size > limits.bytes) throw new Error(`sitemap: the entry for ${u.loc} alone is over the ${limits.bytes} bytes a sitemap file may be`);
+    if (current.body.length >= limits.urls || current.size + declared(needs, current.used) + size > limits.bytes) {
       parts.push(current);
-      current = { body: [], size: frame, lastmod: undefined };
+      current = empty();
     }
+    current.size += declared(needs, current.used) + size;
+    for (const name of needs) current.used.add(name);
     current.body.push(x);
-    current.size += size;
     if (u.lastmod && (!current.lastmod || Date.parse(u.lastmod) > Date.parse(current.lastmod))) current.lastmod = u.lastmod;
   }
   parts.push(current);
-  const files = parts.map((p) => URLSET_OPEN + p.body.join("") + URLSET_CLOSE);
+  const files = parts.map((p) => urlsetOpen(p.used) + p.body.join("") + URLSET_CLOSE);
   if (parts.length === 1) return { index: null, parts: files };
   if (parts.length > limits.urls) throw new Error(`sitemap: ${parts.length} files are more than one index may name`);
   const index =
@@ -155,7 +237,7 @@ export function robotsText(config: RobotsConfig, ownSitemap: string | null): str
 // --- feeds -----------------------------------------------------------------------
 
 export type FeedChannel = {
-  format: "rss" | "atom";
+  format: "rss" | "atom" | "json";
   title: string;
   description?: string;
   // absolute: the page the feed is of, and the feed itself
@@ -250,4 +332,35 @@ export function atomXml(channel: FeedChannel, items: readonly ResolvedItem[], no
       "</entry>\n";
   }
   return x + "</feed>\n";
+}
+
+// JSON Feed 1.1, https://www.jsonfeed.org/version/1.1/: the same channel and
+// items as an object. Every string an app hands over is a JSON string, written
+// by JSON.stringify, which escapes the quotes, the controls and a lone
+// surrogate; nothing is put into the text by hand
+const jsonAuthor = (a: FeedAuthor): { name: string; url?: string } => (typeof a === "string" ? { name: a } : { name: a.name, ...(a.url ? { url: a.url } : {}) });
+
+export function jsonFeed(channel: FeedChannel, items: readonly ResolvedItem[]): string {
+  const feed = {
+    version: "https://jsonfeed.org/version/1.1",
+    title: channel.title,
+    home_page_url: channel.link,
+    feed_url: channel.self,
+    ...(channel.description !== undefined ? { description: channel.description } : {}),
+    ...(channel.lang ? { language: channel.lang } : {}),
+    ...(channel.author ? { authors: [jsonAuthor(channel.author)] } : {}),
+    items: items.map((item) => ({
+      id: item.id,
+      url: item.url,
+      title: item.title,
+      // the format wants one of the two contents in every item: one with no
+      // html is written with its summary, or its title, as its text
+      ...(item.content !== undefined ? { content_html: item.content } : { content_text: item.summary ?? item.title }),
+      ...(item.summary !== undefined ? { summary: item.summary } : {}),
+      date_published: item.date.toISOString(),
+      ...(item.updated ? { date_modified: item.updated.toISOString() } : {}),
+      ...(item.author ? { authors: [jsonAuthor(item.author)] } : {}),
+    })),
+  };
+  return JSON.stringify(feed, null, 2) + "\n";
 }

@@ -82,6 +82,7 @@ The same record is in `.borgo/packages.json` (the TypeScript half) and `.borgo/a
 
 - **`borgo packages accept` writes it**, from what the packages declare now. `borgo packages` alone prints what differs and changes nothing. Nobody writes the file by hand, and no value a package returns stands for it: the build reads it from the disk.
 - **`borgo build` and `borgo dev` compare, exactly.** A package that adds what the file does not have - one more page, another mount, `layout: "own"` where `"app"` was accepted, an origin, a head tag, a route, a table, a job, a command - stops the build with one line per difference ([BORGO_E9012](errors.md#borgo_e9012)). A file that takes what no package adds is refused the same way, so the file never claims more than is in force.
+- **It is a file of the repository.** Commit it: CI builds from it, and [`borgo deploy push`](deploy.md) sends it with the tree, so the box builds what was accepted.
 - **An update is a diff.** Bump a package, run `borgo packages accept`, and the change in what it adds is in the commit, beside the lockfile of the package manager, for whoever reviews it.
 - **The server holds the record to it.** The build writes what it checked of each record into the manifest; the server computes the same from `packages.ts` as it starts and refuses to serve when one differs ([BORGO_E9017](errors.md#borgo_e9017)).
 
@@ -282,6 +283,7 @@ By contract, and each refused where it would be written:
 - **Stand outside the app's guards** without the app's word in `packages.ts`, recorded in `packages.lock.json`; or take an address from a page of the app's.
 - **Change what it adds without a diff.** Mount, layout, pages, policy, head tags, settings, commands, routes, tables, jobs: each is in `packages.lock.json`, and a difference stops the build.
 - **Use a setting, a job kind or a command outside its own name.**
+- **Decide what the app fetches for its images or its fonts.** The sites `/_image` may fetch from (`runtime.remote` of [`images.ts`](images.md)) and the sources of [`fonts.ts`](fonts.md) and `fonts.lock.json` are files of the app; a record has no field for either, and one that names them is refused. A font or an image a package's head tag loads from another origin is an origin of its `csp`, in `packages.lock.json`.
 
 ## What a package can reach
 

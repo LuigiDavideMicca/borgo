@@ -183,12 +183,15 @@ describe("planFonts", () => {
       expect(plan.built.stylesheet).toMatch(/^fonts-[a-z0-9]{8}\.css$/);
       const lit = plan.files.find((f) => f.name.startsWith("lit-italic-"))!;
       const o = fallbackOverrides(readFontMetrics(INTER_WOFF2), "Arial");
+      const b = fallbackOverrides(readFontMetrics(INTER_WOFF2), "Arial", "bold");
       const t = fallbackOverrides(readFontMetrics(LITERATA_ITALIC), "Times New Roman");
       const pct = (n: number) => `${(n * 100).toFixed(2)}%`;
       expect(plan.css.trim().split("\n")).toEqual([
         `@font-face{font-family:'Inter';font-style:normal;font-weight:400;font-display:swap;src:url(/assets/${inter.name}) format('woff2');unicode-range:U+0000-00FF,U+0131}`,
         `@font-face{font-family:'Inter';font-style:normal;font-weight:700;font-display:swap;src:url(/assets/${inter.name}) format('woff2')}`,
-        `@font-face{font-family:'Inter Fallback';src:local('Arial'),local('ArialMT'),local('Liberation Sans'),local('Arimo');ascent-override:${pct(o.ascent)};descent-override:${pct(o.descent)};line-gap-override:${pct(o.lineGap)};size-adjust:${pct(o.sizeAdjust)}}`,
+        // two weights declared: a fallback face for each, the 700 drawn in the system face's bold (2.0)
+        `@font-face{font-family:'Inter Fallback';font-style:normal;font-weight:400;src:local('Arial'),local('ArialMT'),local('Liberation Sans'),local('Arimo');ascent-override:${pct(o.ascent)};descent-override:${pct(o.descent)};line-gap-override:${pct(o.lineGap)};size-adjust:${pct(o.sizeAdjust)}}`,
+        `@font-face{font-family:'Inter Fallback';font-style:normal;font-weight:700;src:local('Arial Bold'),local('Arial-BoldMT'),local('Liberation Sans Bold'),local('Arimo Bold');ascent-override:${pct(b.ascent)};descent-override:${pct(b.descent)};line-gap-override:${pct(b.lineGap)};size-adjust:${pct(b.sizeAdjust)}}`,
         `:root{--font-sans:'Inter', 'Inter Fallback', system-ui, sans-serif}`,
         `.font-sans{font-family:var(--font-sans)}`,
         `@font-face{font-family:'Literata';font-style:italic;font-weight:200 900;font-display:optional;src:url(/assets/${lit.name}) format('woff2')}`,
@@ -208,16 +211,20 @@ describe("planFonts", () => {
     }
   });
 
-  test("the fallback is fitted on the upright nearest 400", async () => {
+  test("a family of several faces has a fallback fitted to each, and a file kept as it is with convert: false", async () => {
     const dir = scratchApp({ "a.woff2": LITERATA_ITALIC, "b.woff2": LITERATA_ITALIC, "c.woff": INTER_WOFF });
     try {
       const plan = await planFonts(
-        [{ family: "Mixed", src: [{ path: "a.woff2", weight: 400, style: "italic" }, { path: "b.woff2", weight: 900 }, { path: "c.woff", weight: "500 600" }] }],
+        [{ family: "Mixed", src: [{ path: "a.woff2", weight: 400, style: "italic" }, { path: "b.woff2", weight: 900 }, { path: "c.woff", weight: "500 600", convert: false }] }],
         dir,
       );
       const inter = fallbackOverrides(readFontMetrics(INTER_WOFF), "Arial");
       expect(plan.css).toContain(`size-adjust:${(inter.sizeAdjust * 100).toFixed(2)}%`);
       expect(plan.css).toContain("format('woff')");
+      const italic = fallbackOverrides(readFontMetrics(LITERATA_ITALIC), "Arial", "italic");
+      expect(plan.css).toContain(`font-style:italic;font-weight:400;src:local('Arial Italic')`);
+      expect(plan.css).toContain(`size-adjust:${(italic.sizeAdjust * 100).toFixed(2)}%`);
+      expect(plan.css).toContain(`font-style:normal;font-weight:900;src:local('Arial Bold')`);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

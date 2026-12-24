@@ -2,13 +2,14 @@
 // them: the addresses they live at, what each says to the go front's cache,
 // and the bytes. Absolute addresses are written under an origin the app
 // declared, never under the Host a request carried.
-import type { FeedAuthor, FeedDeclaration, FeedItem, Feeds } from "./feeds";
+import { BorgoError } from "./errors";
+import type { FeedAuthor, FeedDeclaration, FeedFormat, FeedItem, Feeds } from "./feeds";
 import { checkFeedAuthor, LANG_SEGMENT, ROBOTS_PATH, SITEMAP_PATH } from "./feeds";
 import { languagePrefix, localizedPath, xDefault, type I18n, type RouteI18n } from "./i18n";
 import { checkSections, LLMS_FULL_PATH, LLMS_PATH, llmsFullText, llmsText, resolveLlmsHead, type Llms, type ResolvedSection } from "./llms";
 import type { Site } from "./sites";
 import { keyToPattern } from "./localized";
-import { atomXml, encodePath, robotsText, rssXml, sitemapFiles, SITEMAP_LIMITS, xmlEscape, type ResolvedItem, type SitemapUrl } from "./metadata-xml";
+import { atomXml, encodePath, jsonFeed, robotsText, rssXml, sitemapFiles, SITEMAP_LIMITS, xmlEscape, type ResolvedItem, type SitemapNewsXml, type SitemapUrl, type SitemapVideoXml } from "./metadata-xml";
 import { patternsIntersect, slashed, type CompiledRedirect, type TrailingSlash } from "./redirects";
 import type { Robots } from "./robots";
 import { canonicalPath, compareRoutes, matchRoute, safeLang } from "./router";
@@ -24,7 +25,7 @@ export const SITEMAP_TYPE = "application/xml; charset=utf-8";
 export const ROBOTS_TYPE = "text/plain; charset=utf-8";
 // llmstxt.org's files are markdown; text/plain is what a browser and a crawler both show as text
 export const LLMS_TYPE = "text/plain; charset=utf-8";
-const FEED_TYPE = { rss: "application/rss+xml", atom: "application/atom+xml" } as const;
+const FEED_TYPE = { rss: "application/rss+xml", atom: "application/atom+xml", json: "application/feed+json" } as const;
 
 type RouteInfo = { pattern: string; i18n?: RouteI18n; fixed?: Record<string, string> };
 
@@ -104,7 +105,9 @@ const absolute = (origin: string, path: string) => origin + canonicalPath(encode
 // --- the sitemap -------------------------------------------------------------
 
 type Meta = Pick<SitemapUrl, "lastmod" | "changefreq" | "priority">;
-type Listed = { meta: Meta } & ({ langs: Map<string, string> } | { path: string; alternates?: Array<[string, string]> });
+// an entry's extensions, checked: a news article may still wait for the language of the address it is written at
+type Media = { images?: string[]; videos?: SitemapVideoXml[]; news?: Omit<SitemapNewsXml, "language"> & { language?: string } };
+type Listed = { meta: Meta; media?: Media } & ({ langs: Map<string, string> } | { path: string; alternates?: Array<[string, string]> });
 
 const hasControl = (s: string) => [...s].some((ch) => ch.charCodeAt(0) < 0x20 || ch.charCodeAt(0) === 0x7f);
 
@@ -127,12 +130,14 @@ function checkedDate(value: unknown): Date | null {
   return d;
 }
 
-// a lastmod in the W3C datetime the protocol reads: a date as written, anything else as UTC
-function lastmodOf(value: unknown, at: string): string {
+// a date in the W3C datetime the protocol reads: a day as written, anything else as UTC
+function w3cDate(value: unknown, at: string, name: string, refuse: (message: string) => Error = (m) => new Error(m)): string {
   const d = checkedDate(value);
-  if (!d) throw new Error(`${at}: lastModified ${value instanceof Date ? "is an invalid Date" : `${JSON.stringify(value)} is not a date`} - a Date, 2026-12-07 or an ISO time with its zone, 2026-12-07T10:00:00Z, years 1 to 9999`);
+  if (!d) throw refuse(`${at}: ${name} ${value instanceof Date ? "is an invalid Date" : `${JSON.stringify(value)} is not a date`} - a Date, 2026-12-07 or an ISO time with its zone, 2026-12-07T10:00:00Z, years 1 to 9999`);
   return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : d.toISOString();
 }
+
+const lastmodOf = (value: unknown, at: string): string => w3cDate(value, at, "lastModified");
 
 function metaOf(entry: SitemapEntry, at: string): Meta {
   const meta: Meta = {};
@@ -239,13 +244,25 @@ export function sitemapUrls(files: SiteFiles, entries: unknown): SitemapUrl[] {
     }
     if (seen.has(id)) throw new Error(`${at}: ${entry.path} is listed twice`);
     seen.add(id);
+    const media = mediaOf(entry, origin, at);
+    if (media) {
+      const languages = "langs" in record ? record.langs.size : 0;
+      if (media.news && languages > 1 && media.news.language !== undefined) {
+        throw coded(NEWS, `${at}: news.publication.language is ${JSON.stringify(media.news.language)} and the page is listed in ${languages} languages - leave it out, and each address is written in its own language, or list one with languages: [${JSON.stringify(media.news.language)}]`);
+      }
+      if (media.news && languages === 0 && media.news.language === undefined) {
+        throw coded(NEWS, `${at}: news.publication.language is required - ${NEWS_LANGUAGE}; only a page of pages/[lang]/ may leave it out`);
+      }
+      record.media = media;
+    }
     listed.set(id, record);
   });
 
   const urls: SitemapUrl[] = [];
   for (const record of listed.values()) {
+    const { news, ...shown } = record.media ?? {};
     if ("path" in record) {
-      urls.push({ loc: page(record.path), ...record.meta, ...(record.alternates ? { alternates: record.alternates } : {}) });
+      urls.push({ loc: page(record.path), ...record.meta, ...(record.alternates ? { alternates: record.alternates } : {}), ...shown, ...(news ? { news: { ...news, language: news.language! } } : {}) });
       continue;
     }
     const langs = i18n!.languages.filter((lang) => record.langs.has(lang));
@@ -255,9 +272,196 @@ export function sitemapUrls(files: SiteFiles, entries: unknown): SitemapUrl[] {
       alternates = langs.map((lang) => [lang, page(record.langs.get(lang)!)]);
       if (record.langs.has(i18n!.defaultLanguage)) alternates.push(["x-default", page(xDefault(i18n!, record.langs.get(i18n!.defaultLanguage)!))]);
     }
-    for (const lang of langs) urls.push({ loc: page(record.langs.get(lang)!), ...record.meta, ...(alternates ? { alternates } : {}) });
+    for (const lang of langs) {
+      urls.push({
+        loc: page(record.langs.get(lang)!),
+        ...record.meta,
+        ...(alternates ? { alternates } : {}),
+        ...shown,
+        ...(news ? { news: { ...news, language: news.language ?? newsLanguage(lang) } } : {}),
+      });
+    }
+  }
+  // the news extension's own limit, and what a news sitemap is: the articles of the last two days
+  const articles = urls.filter((u) => u.news).length;
+  if (articles > NEWS_LIMIT) {
+    throw coded(NEWS, `sitemap.ts: entries() names ${articles} news articles, and a sitemap may hold ${NEWS_LIMIT} - give news to the articles of the last two days only, which is what a news crawler reads`);
   }
   return urls;
+}
+
+// --- the extensions: images, videos, news ------------------------------------
+
+const IMAGES = "BORGO_E4110";
+const VIDEO = "BORGO_E4111";
+const NEWS = "BORGO_E4112";
+const IMAGE_LIMIT = 1000;
+const NEWS_LIMIT = 1000;
+const VIDEO_TAGS = 32;
+const NEWS_LANGUAGE = "the article's language as two or three letters (en, it), or zh-cn or zh-tw";
+
+const coded = (code: string, message: string) => new BorgoError(code, `${message} [${code}]`);
+
+const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+
+function onlyKeys(value: Record<string, unknown>, keys: readonly string[], code: string, at: string): void {
+  for (const key of Object.keys(value)) {
+    if (!keys.includes(key)) throw coded(code, `${at} has "${key}", which is none of ${keys.join(", ")}`);
+  }
+}
+
+// a path of the site or an http(s) address, refused under the extension's code
+function mediaHref(value: unknown, origin: string, code: string, at: string): string {
+  if (typeof value !== "string") throw coded(code, `${at} is a path of the site or an http(s) address`);
+  try {
+    return hrefOf(value, origin, at);
+  } catch (error) {
+    throw coded(code, (error as Error).message);
+  }
+}
+
+// the language of an address as the news extension spells one: the first
+// subtag, but for the two Chinese it tells apart
+function newsLanguage(lang: string): string {
+  const lower = lang.toLowerCase();
+  if (lower === "zh-cn" || lower === "zh-hans" || lower.startsWith("zh-hans-")) return "zh-cn";
+  if (lower === "zh-tw" || lower === "zh-hant" || lower.startsWith("zh-hant-")) return "zh-tw";
+  return lower.split("-")[0]!;
+}
+
+function mediaOf(entry: SitemapEntry, origin: string, at: string): Media | null {
+  const media: Media = {};
+  if (entry.images !== undefined) {
+    const images: unknown = entry.images;
+    if (!Array.isArray(images) || images.length === 0 || images.length > IMAGE_LIMIT) {
+      throw coded(IMAGES, `${at}: images is a list of 1 to ${IMAGE_LIMIT} addresses, each a path of the site or an http(s) address${Array.isArray(images) && images.length > IMAGE_LIMIT ? ` - it has ${images.length}` : ""}`);
+    }
+    media.images = images.map((image: unknown, i) => {
+      const here = `${at}: images[${i}]`;
+      if (isObject(image)) {
+        onlyKeys(image, ["url"], IMAGES, here);
+        return mediaHref(image.url, origin, IMAGES, `${here}.url`);
+      }
+      return mediaHref(image, origin, IMAGES, here);
+    });
+  }
+  if (entry.videos !== undefined) {
+    const videos: unknown = entry.videos;
+    if (!Array.isArray(videos) || videos.length === 0) throw coded(VIDEO, `${at}: videos is a list of at least one { thumbnail, title, description, content or player }`);
+    media.videos = videos.map((video: unknown, i) => videoOf(video, origin, `${at}: videos[${i}]`));
+  }
+  if (entry.news !== undefined) media.news = newsOf(entry.news, at);
+  return media.images || media.videos || media.news ? media : null;
+}
+
+const VIDEO_KEYS = ["thumbnail", "title", "description", "content", "player", "duration", "expires", "rating", "views", "published", "tags", "familyFriendly", "restriction", "requiresSubscription", "uploader", "platform", "live"];
+const VIDEO_PLATFORMS = ["web", "mobile", "tv"];
+
+function videoOf(value: unknown, origin: string, at: string): SitemapVideoXml {
+  const refuse = (message: string) => coded(VIDEO, message);
+  if (!isObject(value)) throw refuse(`${at} is not an object { thumbnail, title, description, content or player }`);
+  onlyKeys(value, VIDEO_KEYS, VIDEO, at);
+  const text = (name: string, max: number): string => {
+    const v = value[name];
+    if (typeof v !== "string" || v.trim() === "" || [...v].length > max) throw refuse(`${at}: ${name} is a text of 1 to ${max} characters`);
+    return v;
+  };
+  const flag = (name: string): boolean | undefined => {
+    const v = value[name];
+    if (v !== undefined && typeof v !== "boolean") throw refuse(`${at}: ${name} is true or false`);
+    return v as boolean | undefined;
+  };
+  const relationship = (v: Record<string, unknown>, name: string): string => {
+    if (v.relationship !== "allow" && v.relationship !== "deny") throw refuse(`${at}: ${name}.relationship is "allow" or "deny"`);
+    return v.relationship;
+  };
+  const out: SitemapVideoXml = {
+    thumbnail: mediaHref(value.thumbnail, origin, VIDEO, `${at}: thumbnail`),
+    title: text("title", 100),
+    description: text("description", 2048),
+  };
+  if (value.content === undefined && value.player === undefined) throw refuse(`${at}: content or player is required - the address of the media file, or of a player of it`);
+  if (value.content !== undefined) out.content = mediaHref(value.content, origin, VIDEO, `${at}: content`);
+  if (value.player !== undefined) out.player = mediaHref(value.player, origin, VIDEO, `${at}: player`);
+  if (value.duration !== undefined) {
+    const n = value.duration;
+    if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > 28800) throw refuse(`${at}: duration is a whole number of seconds from 1 to 28800`);
+    out.duration = n;
+  }
+  if (value.expires !== undefined) out.expires = w3cDate(value.expires, at, "expires", refuse);
+  if (value.rating !== undefined) {
+    const n = value.rating;
+    if (typeof n !== "number" || !(n >= 0 && n <= 5)) throw refuse(`${at}: rating is a number from 0.0 to 5.0`);
+    out.rating = n;
+  }
+  if (value.views !== undefined) {
+    const n = value.views;
+    if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0) throw refuse(`${at}: views is a whole number, 0 or more`);
+    out.views = n;
+  }
+  if (value.published !== undefined) out.published = w3cDate(value.published, at, "published", refuse);
+  if (value.tags !== undefined) {
+    const tags = value.tags;
+    if (!Array.isArray(tags) || tags.length > VIDEO_TAGS || tags.some((t) => typeof t !== "string" || t.trim() === "")) {
+      throw refuse(`${at}: tags is a list of at most ${VIDEO_TAGS} texts, none empty`);
+    }
+    out.tags = [...(tags as string[])];
+  }
+  const familyFriendly = flag("familyFriendly");
+  if (familyFriendly !== undefined) out.familyFriendly = familyFriendly;
+  if (value.restriction !== undefined) {
+    const r = value.restriction;
+    if (!isObject(r)) throw refuse(`${at}: restriction is { relationship, countries }`);
+    onlyKeys(r, ["relationship", "countries"], VIDEO, `${at}: restriction`);
+    const rel = relationship(r, "restriction");
+    if (!Array.isArray(r.countries) || r.countries.length === 0 || r.countries.some((c) => typeof c !== "string" || !/^[A-Z]{2}$/.test(c))) {
+      throw refuse(`${at}: restriction.countries is a list of at least one ISO 3166 code, two capital letters each: ["IT", "FR"]`);
+    }
+    out.restriction = { relationship: rel, countries: [...(r.countries as string[])] };
+  }
+  const requiresSubscription = flag("requiresSubscription");
+  if (requiresSubscription !== undefined) out.requiresSubscription = requiresSubscription;
+  if (value.uploader !== undefined) {
+    const u = value.uploader;
+    const name = typeof u === "string" ? u : isObject(u) ? u.name : undefined;
+    if (typeof name !== "string" || name.trim() === "" || [...name].length > 255) throw refuse(`${at}: uploader is a name of 1 to 255 characters, or { name, info? }`);
+    if (isObject(u)) onlyKeys(u, ["name", "info"], VIDEO, `${at}: uploader`);
+    out.uploader = { name, ...(isObject(u) && u.info !== undefined ? { info: mediaHref(u.info, origin, VIDEO, `${at}: uploader.info`) } : {}) };
+  }
+  if (value.platform !== undefined) {
+    const p = value.platform;
+    if (!isObject(p)) throw refuse(`${at}: platform is { relationship, platforms }`);
+    onlyKeys(p, ["relationship", "platforms"], VIDEO, `${at}: platform`);
+    const rel = relationship(p, "platform");
+    if (!Array.isArray(p.platforms) || p.platforms.length === 0 || p.platforms.some((x) => !VIDEO_PLATFORMS.includes(x as string)) || new Set(p.platforms).size !== p.platforms.length) {
+      throw refuse(`${at}: platform.platforms is a list of "web", "mobile" and "tv", each once`);
+    }
+    out.platform = { relationship: rel, platforms: [...(p.platforms as string[])] };
+  }
+  const live = flag("live");
+  if (live !== undefined) out.live = live;
+  return out;
+}
+
+function newsOf(value: unknown, at: string): NonNullable<Media["news"]> {
+  const refuse = (message: string) => coded(NEWS, message);
+  if (!isObject(value)) throw refuse(`${at}: news is { publication: { name, language }, date, title }`);
+  onlyKeys(value, ["publication", "date", "title"], NEWS, `${at}: news`);
+  const publication = value.publication;
+  if (!isObject(publication)) throw refuse(`${at}: news.publication is { name, language }`);
+  onlyKeys(publication, ["name", "language"], NEWS, `${at}: news.publication`);
+  if (typeof publication.name !== "string" || publication.name.trim() === "") throw refuse(`${at}: news.publication.name is the publication's name, as its own site writes it`);
+  const language = publication.language;
+  if (language !== undefined && (typeof language !== "string" || !/^([a-z]{2,3}|zh-cn|zh-tw)$/.test(language))) {
+    throw refuse(`${at}: news.publication.language ${JSON.stringify(language)} is not ${NEWS_LANGUAGE}`);
+  }
+  if (typeof value.title !== "string" || value.title.trim() === "") throw refuse(`${at}: news.title is the article's title`);
+  return {
+    name: publication.name,
+    ...(language !== undefined ? { language: language as string } : {}),
+    date: w3cDate(value.date, at, "news.date", refuse),
+    title: value.title,
+  };
 }
 
 function alternatesOf(value: unknown, origin: string, at: string): Array<[string, string]> {
@@ -311,7 +515,7 @@ function dateOf(value: unknown, at: string): Date {
   return d;
 }
 
-export function resolveItems(raw: unknown, origin: string, format: "rss" | "atom", at: string): ResolvedItem[] {
+export function resolveItems(raw: unknown, origin: string, format: FeedFormat, at: string): ResolvedItem[] {
   if (!Array.isArray(raw)) throw new Error(`${at}: items() must return a list of { title, url, date }`);
   return raw.map((value, i) => {
     const item = value as FeedItem;
@@ -361,6 +565,7 @@ export async function feedBody(address: FeedAddress, origin: string, context: Si
     ...(lang ? { lang } : {}),
     ...(feed.author ? { author: feed.author } : {}),
   };
+  if (format === "json") return jsonFeed(channel, items);
   return format === "atom" ? atomXml(channel, items, now) : rssXml(channel, items, now);
 }
 

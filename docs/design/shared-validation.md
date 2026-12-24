@@ -1,3 +1,4 @@
+<!-- proposal: not built -->
 # Design note: validation written once, and a bridge that knows which build it is talking to
 
 Status: **a proposal, not built.** It covers rows D-6 and D-7 of the 2.0 gap list — two limits of the same thing, the typed bridge: its types say what a value *should* be, and neither checks it nor knows which build produced it. The decision asked is at the end, one question in two parts.
