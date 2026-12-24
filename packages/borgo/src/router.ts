@@ -668,10 +668,11 @@ export async function loadRoute(
   }
   if (passed === null || passed instanceof Response) {
     if (!bare) return passed as Response;
-    // the error page under a guard that answered, or failed: drawn without its layouts
+    // the error page under a guard that answered, or failed: drawn without
+    // its layouts, and from no data - its own loader is a loader of the
+    // route, and no loader of a route runs past a guard that refused
     void passed?.body?.cancel().catch(() => {});
-    const alone = ownProps(page ? await page(contextFor({ ...given, guarded: given.guarded ?? ({} as GuardData) })) : {});
-    return alone instanceof Response ? alone : { ...alone, [LAYOUT_DATA]: false };
+    return { [LAYOUT_DATA]: false };
   }
   const ctx = passed;
   const slotted = (route.slots ?? []).some((slots) => Object.values(slots).some((slot) => slot.loader));

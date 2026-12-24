@@ -163,7 +163,7 @@ export default function Settings({ name }: { name: string }) {
 - **It is told what a loader is told**: `request`, `params`, `api`, `session`, `locals`, `once`, `lang`, `t`, `country`, `site`, and `guarded` so far. Before an action it reads a request of its own, with the visitor's headers and without the body, which stays the action's to read.
 - **Never shared, never exported.** A page behind a guard that exports `revalidate` is rendered for each request, and says so at boot; `borgo export` leaves it out, and says why. A kept copy and a file on a static host are both served without the guard having run.
 - **It stays on the server.** The export and what only it imports are taken out of the browser's bundle, as a loader is.
-- **`_404.tsx` and `_500.tsx`.** The 404 page is under `pages/_layout.tsx`, so a guard there runs for an address no page answers as well. The error page is drawn without its layouts when a guard above it answers or fails.
+- **`_404.tsx` and `_500.tsx`.** The 404 page is under `pages/_layout.tsx`, so a guard there runs for an address no page answers as well. The error page is drawn without its layouts, and without running its own `loader`, when a guard above it — or its own — answers or fails: it is a guard in front of every loader of the route, that one included.
 - **`borgo routes`** lists them in the GUARDS column, in the order they run: `middleware.ts [/app/:path*], pages/(app)/_layout.tsx guard`.
 
 A guard is not a second place to load the page's data: it runs before everything and in sequence, so each one adds its time to every request of its subtree. Keep it to the question "may this request go on", and what answering it already fetched.

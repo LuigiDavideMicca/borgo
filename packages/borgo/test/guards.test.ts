@@ -116,10 +116,25 @@ describe("the guards of a route", () => {
     expect(await loadRoute(route({ loader: async (c) => ({ g: c.guarded }) }), baseCtx())).toEqual({ g: {} });
   });
 
-  test("the error page is drawn without its layouts when a guard above it answers or fails", async () => {
-    const page = { loader: async () => ({ message: "broken" }) };
-    expect(await loadRoute(route(page, { guard: login }), baseCtx(), { bare: true })).toEqual({ message: "broken", [LAYOUT_DATA]: false });
-    expect(await loadRoute(route(page, { guard: () => { throw new Error("down"); } }), baseCtx(), { bare: true })).toEqual({ message: "broken", [LAYOUT_DATA]: false });
+  // a guard that did not let the request through is in front of every loader
+  // of the route, and _500.tsx's own is one: the error page is drawn alone,
+  // from no data
+  test("the error page under a guard that answers or fails is drawn without its layouts, and its loader is not run", async () => {
+    let ran = 0;
+    const page = { loader: async () => (ran++, { message: "broken" }) };
+    const refusing: Array<[string, Route]> = [
+      ["a layout's guard answers", route(page, { guard: login })],
+      ["a layout's guard throws", route(page, { guard: () => { throw new Error("down"); } })],
+      ["the page's own guard answers", route({ ...page, guard: login })],
+      ["the page's own guard throws", route({ ...page, guard: () => { throw new Error("down"); } })],
+    ];
+    for (const [what, one] of refusing) {
+      expect([what, await loadRoute(one, baseCtx(), { bare: true })]).toEqual([what, { [LAYOUT_DATA]: false }]);
+    }
+    expect(ran).toBe(0);
+    // guards that let the request through leave the error page its loader
+    expect(await loadRoute(route(page, { guard: () => ({ user: { id: "u1" } }) }), baseCtx(), { bare: true })).toEqual({ message: "broken" });
+    expect(ran).toBe(1);
   });
 });
 
