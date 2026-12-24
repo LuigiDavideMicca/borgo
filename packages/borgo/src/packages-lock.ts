@@ -37,7 +37,9 @@ export type PackageSurface = {
   settings?: string[];
   commands?: string[];
   content?: string[];
-  admin?: string[];
+  // each entry with its role as a word of its own: "Users (admin)" for
+  // everybody and "Users" for the role admin are two entries
+  admin?: { href: string; label: string; role?: string }[];
   panels?: string[];
   // what else it does at build or to a convention: "style", "bundler: <plugin>", "sitemap", "feeds", "llms", "types", "agents"
   adds?: string[];
@@ -70,7 +72,7 @@ export function recordSurface(pkg: PackageRecord, dev: boolean, tags: readonly P
   if (pkg.settings && Object.keys(pkg.settings).length) out.settings = Object.keys(pkg.settings).sort();
   if (pkg.commands && Object.keys(pkg.commands).length) out.commands = Object.keys(pkg.commands).sort();
   if (pkg.content && Object.keys(pkg.content).length) out.content = Object.keys(pkg.content).sort();
-  if (pkg.admin?.length) out.admin = pkg.admin.map((entry) => `${entry.href} ${entry.label}${entry.role ? ` (${entry.role})` : ""}`);
+  if (pkg.admin?.length) out.admin = pkg.admin.map((entry) => ({ href: entry.href, label: entry.label, ...(entry.role ? { role: entry.role } : {}) }));
   if (pkg.dev?.panels?.length) out.panels = pkg.dev.panels.map((panel) => panel.id).sort();
   const adds = [
     ...(pkg.style ? ["style"] : []),

@@ -10,7 +10,11 @@
         "agents"
       ],
       "admin": [
-        "/analytics Analytics (admin)"
+        {
+          "href": "/analytics",
+          "label": "Analytics",
+          "role": "admin"
+        }
       ],
       "behind": [
         "pages/_layout.tsx"

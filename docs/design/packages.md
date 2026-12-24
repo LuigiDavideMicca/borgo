@@ -179,6 +179,8 @@ A second review, after the fixes of the first, found the checks sound and their 
 
 - **A mount the build did not read stops the boot, and a package's migration files are pinned** (N-9). A package mounted from `internal/boot` was in no lock and no report; a binary that mounts and carries no generated list now refuses to serve (E9068; a test binary is exempt, it has no generated file). `m.Migrations` with files the build cannot find stops borgogen (E9075) where it used to say nothing, and the `go` block of the lock carries `migrationsHash` beside the count.
 
+- **An admin entry is an object in the lock** (N-10): `{ href, label, role }`, where it was one string in which `Users` for the role `admin` and `Users (admin)` for everybody read the same.
+
 ## Stated limits
 
 What the checks do not do, said here so that nobody reads them as doing it:

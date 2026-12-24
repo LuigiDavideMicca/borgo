@@ -774,6 +774,29 @@ describe("second review, N-7: a bundler plugin of a package is shown its own pac
   });
 });
 
+describe("second review, N-10: the role of an admin entry is its own word in the lock", () => {
+  test("an entry for a role and one whose label ends in the same words are two entries", async () => {
+    const { recordSurface, surfaceText } = await import("../src/packages-lock");
+    const forAdmins = definePackage({ name: "cms", borgo: "*", admin: [{ label: "Users", href: "/admin/users", role: "admin" }] });
+    const forAll = definePackage({ name: "cms", borgo: "*", admin: [{ label: "Users (admin)", href: "/admin/users" }] });
+    expect(surfaceText(recordSurface(forAdmins, false))).not.toBe(surfaceText(recordSurface(forAll, false)));
+    expect(recordSurface(forAdmins, false).admin).toEqual([{ href: "/admin/users", label: "Users", role: "admin" }]);
+    expect(recordSurface(forAll, false).admin).toEqual([{ href: "/admin/users", label: "Users (admin)" }]);
+  });
+
+  test("an update that drops the role and keeps the words is a difference the build stops at", async () => {
+    write("cms/package.json", `{"name":"cms"}`);
+    pkg("cms", `admin: [{ label: "Users", href: "/admin/users", role: "admin" }]`);
+    packagesTs("cms()");
+    await build();
+    expect(JSON.parse(readFileSync(join(app, "packages.lock.json"), "utf8")).packages.cms.admin).toEqual([{ href: "/admin/users", label: "Users", role: "admin" }]);
+    pkg("cms", `admin: [{ label: "Users (admin)", href: "/admin/users" }]`, "release2");
+    await new Promise((r) => setTimeout(r, 15));
+    packagesTs("cms()", "", "release2");
+    await expect(generateManifest()).rejects.toThrow(/package cms: admin[\s\S]*BORGO_E9012/);
+  });
+});
+
 describe("beside the other blocks of 2.0", () => {
   test("a package has no field for the app's images or fonts: no remote pattern, no font source comes from a record", () => {
     // images.ts and fonts.ts are files of the app, read from the app root alone; a record that names
