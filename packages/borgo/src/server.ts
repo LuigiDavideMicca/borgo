@@ -53,6 +53,7 @@ import { detectedAddress, detectLanguage, i18nRuntime, pageLanguage, pagePayload
 import { analyticsTag, compileSites, SITE_HEADER, SITE_TAG_PREFIX, sitePayload, type Site, type SiteEntry, type Sites } from "./sites";
 import { NOT_FOUND_SHARED_PATH, RENDER_ERRORED_HEADER, isrPolicyTable, notFoundPolicy, themedPolicies } from "./isr";
 import { THEME_PATH, holdSettings, lookFromCookie, themeFromCookie, themeRules, themeScript, type ThemeSettings } from "./theme";
+import { pageRenderer } from "./ssr-string/index";
 import { answerThemePost } from "./theme-server";
 import { overlayHtml } from "./overlay";
 import { answerForDoor, decidePage, resolvePageMiddleware } from "./page-middleware";
@@ -105,6 +106,15 @@ const appRequire = createRequire(join(process.cwd(), "package.json"));
 const React = appRequire("react") as typeof import("react");
 const { renderToReadableStream } = appRequire("react-dom/server") as typeof import("react-dom/server");
 const { preload } = appRequire("react-dom") as typeof import("react-dom");
+// what a page is rendered with: react-dom/server, or borgo's own renderer in
+// front of it where the switches ask for it (ssr-string/switches.ts). The
+// route's file is the key under which a page that renderer cannot take is
+// remembered, and rendered by react-dom/server from then on
+const renderPageStream = pageRenderer(React, appRequire("react-dom"), renderToReadableStream as never) as (
+  element: React.ReactNode,
+  init: Parameters<typeof renderToReadableStream>[1],
+  routeFile?: string,
+) => ReturnType<typeof renderToReadableStream>;
 
 const RouteBoundary = makeRouteBoundary(React.Component as never, React.createElement);
 
@@ -722,7 +732,7 @@ export async function serve({
       : {}),
     // replaced per render below, the only place the page being rendered is known
     renderToStream: (element, init) =>
-      renderToReadableStream(element, init) as unknown as Promise<AsyncIterable<Uint8Array>>,
+      renderPageStream(element, init) as unknown as Promise<AsyncIterable<Uint8Array>>,
   };
   const renderPage = (
     req: Request,
@@ -754,7 +764,7 @@ export async function serve({
             }
           : {}),
         renderToStream: async (element, init) =>
-          pageStream(await renderToReadableStream(element, init), pathNeedles, rendered(route.file)),
+          pageStream(await renderPageStream(element, init, route.file), pathNeedles, rendered(route.file)),
         redactText: (text) => redactLocalPathText(text, pathNeedles, rendered(route.file)),
       },
       extraProps,
