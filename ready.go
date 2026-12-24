@@ -3,6 +3,7 @@ package borgo
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"sort"
@@ -24,6 +25,10 @@ import (
 type readyCheck struct {
 	name  string
 	check func(ctx context.Context) error
+	// a mounted package's, registered through its Mounter
+	pkg bool
+	// reports and does not decide: the app mounted the package with ReadyAdvisory
+	advisory bool
 }
 
 var readiness struct {
@@ -32,6 +37,8 @@ var readiness struct {
 	// what failed at the last look, so a failure is logged when it begins
 	// and when it ends, not once per probe
 	failing map[string]bool
+	// the packages' checks at the last look: true for one that passed
+	packages map[string]bool
 }
 
 // draining is set when the process has been told to stop: /readyz answers
@@ -56,14 +63,19 @@ func Ready(name string, check func(ctx context.Context) error) {
 	if name == "" || check == nil {
 		panic("borgo.Ready: a check needs a name and a function")
 	}
+	addReady(readyCheck{name: name, check: check})
+	recordOwner("readiness check", name, "")
+}
+
+func addReady(check readyCheck) {
 	readiness.mu.Lock()
 	defer readiness.mu.Unlock()
 	for _, c := range readiness.checks {
-		if c.name == name {
-			panic("borgo.Ready: " + name + " is registered twice")
+		if c.name == check.name {
+			panic("borgo.Ready: " + check.name + " is registered twice")
 		}
 	}
-	readiness.checks = append(readiness.checks, readyCheck{name, check})
+	readiness.checks = append(readiness.checks, check)
 }
 
 // One run of a check at a time, shared by every probe that arrives while
@@ -114,11 +126,19 @@ func flyCheck(c readyCheck) *readyFlight {
 // failedChecks runs every registered check side by side and names the ones
 // that failed, sorted
 func failedChecks(ctx context.Context) []string {
+	failed, _, _ := readyChecks(ctx)
+	return failed
+}
+
+// readyChecks is failedChecks with whose each failure is: packages are the
+// failed checks that are a mounted package's, advisory the packages' that
+// failed and were mounted to report only - those are not among failed
+func readyChecks(ctx context.Context) (failed, packages, advisory []string) {
 	readiness.mu.Lock()
 	checks := append([]readyCheck(nil), readiness.checks...)
 	readiness.mu.Unlock()
 	if len(checks) == 0 {
-		return nil
+		return nil, nil, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, readyCheckTimeout)
 	defer cancel()
@@ -146,24 +166,71 @@ func failedChecks(ctx context.Context) []string {
 	}
 	wg.Wait()
 
-	var failed []string
 	now := map[string]bool{}
+	states := map[string]bool{}
 	readiness.mu.Lock()
 	for i, c := range checks {
+		said := c.name
+		if c.pkg {
+			said = "the package " + c.name
+			states[c.name] = errs[i] == nil
+		}
 		if errs[i] != nil {
-			failed = append(failed, c.name)
 			now[c.name] = true
-			if !readiness.failing[c.name] {
-				log.Printf("borgo: not ready: %s: %v", c.name, errs[i])
+			switch {
+			case c.advisory:
+				advisory = append(advisory, c.name)
+				if !readiness.failing[c.name] {
+					log.Printf("borgo: the readiness check of %s fails, and the app mounted it as advisory - still ready: %v", said, errs[i])
+				}
+			default:
+				failed = append(failed, c.name)
+				if c.pkg {
+					packages = append(packages, c.name)
+				}
+				if !readiness.failing[c.name] {
+					log.Printf("borgo: not ready: %s: %v", said, errs[i])
+				}
 			}
 		} else if readiness.failing[c.name] {
-			log.Printf("borgo: ready again: %s", c.name)
+			log.Printf("borgo: ready again: %s", said)
 		}
 	}
 	readiness.failing = now
+	readiness.packages = states
 	readiness.mu.Unlock()
 	sort.Strings(failed)
-	return failed
+	sort.Strings(packages)
+	sort.Strings(advisory)
+	return failed, packages, advisory
+}
+
+// renderPackageReady is borgo_package_ready of /metrics: 1 or 0 for each
+// mounted package with a readiness check, as the last probe found it
+func renderPackageReady() string {
+	readiness.mu.Lock()
+	defer readiness.mu.Unlock()
+	if len(readiness.packages) == 0 {
+		return ""
+	}
+	advisory := map[string]bool{}
+	for _, c := range readiness.checks {
+		advisory[c.name] = c.advisory
+	}
+	names := make([]string, 0, len(readiness.packages))
+	for name := range readiness.packages {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := "# HELP borgo_package_ready Whether the readiness check of a mounted package passed at the last probe of /readyz.\n# TYPE borgo_package_ready gauge\n"
+	for _, name := range names {
+		v := 0
+		if readiness.packages[name] {
+			v = 1
+		}
+		out += fmt.Sprintf("borgo_package_ready{package=%q,advisory=\"%t\"} %d\n", name, advisory[name], v)
+	}
+	return out
 }
 
 // readyz answers the balancer. render is nil for an api served alone, which
@@ -171,12 +238,12 @@ func failedChecks(ctx context.Context) []string {
 func readyz(render func() string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		status, code := "ready", http.StatusOK
-		var failed []string
+		var failed, packages, advisory []string
 		switch {
 		case draining.Load():
 			status, code = "draining", http.StatusServiceUnavailable
 		default:
-			failed = failedChecks(r.Context())
+			failed, packages, advisory = readyChecks(r.Context())
 			if render != nil && render() != "reachable" {
 				failed = append(failed, "render")
 			}
@@ -187,6 +254,14 @@ func readyz(render func() string) http.Handler {
 		body := map[string]any{"status": status}
 		if len(failed) > 0 {
 			body["failed"] = failed
+		}
+		// which of the failed are a mounted package's, and the packages whose
+		// check fails without deciding
+		if len(packages) > 0 {
+			body["packages"] = packages
+		}
+		if len(advisory) > 0 {
+			body["advisory"] = advisory
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")

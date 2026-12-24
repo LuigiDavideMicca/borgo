@@ -1,0 +1,440 @@
+package borgo
+
+import (
+	"fmt"
+	"runtime"
+	"runtime/debug"
+	"sort"
+	"strings"
+	"sync"
+)
+
+// Who registered what. Every route, middleware, export, scheduled job and
+// readiness check is recorded with the Go package whose code called the
+// registering function, read from the stack. When serving starts the record
+// is held against three things: the app's own module, the packages the app
+// mounted with Under, and - when borgogen wrote one - the list of what each
+// mounted package was read to register. A dependency whose init() calls
+// borgo.Handle, and a package that registers more than the build printed,
+// stop the boot by name.
+//
+// This is a check of borgo's own registries. It is not a sandbox: Go code
+// linked into the binary can do anything the binary can, and a package that
+// means harm does not need borgo.Handle to do it.
+
+const borgoImport = "github.com/LuigiDavideMicca/borgo"
+
+// registration is one thing somebody registered
+type registration struct {
+	// "route", "cross-site route", "middleware", "export", "cron", "readiness check", "job kind", "command"
+	kind string
+	what string
+	// the import path of the package whose code registered it; "main" for
+	// the binary's own main package
+	owner string
+	// file:line of the call
+	at string
+	// the mounted package it was registered through, by prefix; "" for one
+	// registered with borgo's own functions
+	mount string
+}
+
+var owners struct {
+	mu   sync.Mutex
+	list []registration
+	// the import paths the app allowed, and who said so
+	allowed map[string]string
+	// what borgogen read, when its generated file said it
+	expected   *expectedMounts
+	expectedBy string
+}
+
+type expectedMounts struct {
+	app      string
+	packages []MountedPackage
+}
+
+// funcPackage is the import path of the package a function of the stack
+// belongs to: "a/b.(*T).M" and "a/b.f.func1" are of a/b
+func funcPackage(fn string) string {
+	slash := strings.LastIndexByte(fn, '/')
+	dot := strings.IndexByte(fn[slash+1:], '.')
+	if dot < 0 {
+		return fn
+	}
+	return strings.ReplaceAll(fn[:slash+1+dot], "%2e", ".")
+}
+
+// callerOwner is the package that called into borgo: the first frame of the
+// stack that is not borgo's own code. A test of borgo's is its own caller.
+func callerOwner() (owner, at string) {
+	pcs := make([]uintptr, 48)
+	n := runtime.Callers(2, pcs)
+	frames := runtime.CallersFrames(pcs[:n])
+	for {
+		f, more := frames.Next()
+		pkg := funcPackage(f.Function)
+		if pkg != borgoImport || strings.HasSuffix(f.File, "_test.go") {
+			return pkg, fmt.Sprintf("%s:%d", f.File, f.Line)
+		}
+		if !more {
+			return "", ""
+		}
+	}
+}
+
+func recordOwner(kind, what, mount string) {
+	owner, at := callerOwner()
+	owners.mu.Lock()
+	defer owners.mu.Unlock()
+	for i, r := range owners.list {
+		if r.kind == kind && r.what == what {
+			owners.list[i] = registration{kind, what, owner, at, mount}
+			return
+		}
+	}
+	owners.list = append(owners.list, registration{kind, what, owner, at, mount})
+}
+
+// RouteOwner is the import path of the Go package whose code registered the
+// route of a pattern, "main" for the binary's main package, "" for a pattern
+// nobody registered.
+func RouteOwner(pattern string) string {
+	owners.mu.Lock()
+	defer owners.mu.Unlock()
+	for _, r := range owners.list {
+		if (r.kind == "route" || r.kind == "cross-site route") && r.what == pattern {
+			return r.owner
+		}
+	}
+	return ""
+}
+
+// AllowRegistrations lets the Go packages named, and the packages below
+// them, register routes, middleware, exports, scheduled jobs and readiness
+// checks with borgo's own functions, as the app's code does. Without it a
+// package that is not of the app's module registers only through the
+// Mounter the app handed it; anything else stops the boot [BORGO_E8067].
+// Called by the app, in main or an init of its own, before Serve:
+//
+//	borgo.AllowRegistrations("github.com/acme/health")
+//
+// A call from a package that is not the app's is itself refused at boot.
+func AllowRegistrations(importPaths ...string) {
+	by, _ := callerOwner()
+	owners.mu.Lock()
+	defer owners.mu.Unlock()
+	if owners.allowed == nil {
+		owners.allowed = map[string]string{}
+	}
+	for _, p := range importPaths {
+		if p == "" {
+			panic("borgo.AllowRegistrations: an empty import path")
+		}
+		owners.allowed[p] = by
+	}
+}
+
+// ExpectMounted is called by the file borgogen generates, api/borgo.gen.go,
+// with the app's module and what each package the app mounts was read to
+// register. Serve refuses to start when what was registered is something
+// else [BORGO_E8068]. Not for an app to call.
+func ExpectMounted(appModule string, packages ...MountedPackage) {
+	by, at := callerOwner()
+	owners.mu.Lock()
+	defer owners.mu.Unlock()
+	if owners.expected != nil {
+		panic(fmt.Sprintf("borgo.ExpectMounted: called twice, by %s and at %s (%s): the list of what the app mounts is said once, by the file borgogen generates [BORGO_E8069]", owners.expectedBy, at, by))
+	}
+	owners.expected = &expectedMounts{app: appModule, packages: packages}
+	owners.expectedBy = by
+}
+
+func within(pkg, root string) bool {
+	return root != "" && (pkg == root || strings.HasPrefix(pkg, root+"/"))
+}
+
+// borgo's own packages: the module's, the examples left out - an example is
+// a package like any other, mounted or refused
+func borgoOwn(pkg string) bool {
+	if pkg == borgoImport || pkg == borgoImport+"_test" {
+		return true
+	}
+	return within(pkg, borgoImport) && !within(pkg, borgoImport+"/examples")
+}
+
+// appModule is the module of the app: what the generated file said, or the
+// main module the binary was built from. "" in a binary that says neither -
+// a test's - where nothing can be held against it.
+func appModule() string {
+	owners.mu.Lock()
+	expected := owners.expected
+	owners.mu.Unlock()
+	if expected != nil && expected.app != "" {
+		return expected.app
+	}
+	if info, ok := debug.ReadBuildInfo(); ok {
+		return info.Main.Path
+	}
+	return ""
+}
+
+// checkRegistrations is the refusal of a boot whose registries hold what
+// the app did not put there. app is the app's module.
+func checkRegistrations(app string) error {
+	owners.mu.Lock()
+	list := append([]registration(nil), owners.list...)
+	allowed := map[string]string{}
+	for p, by := range owners.allowed {
+		allowed[p] = by
+	}
+	expected := owners.expected
+	expectedBy := owners.expectedBy
+	owners.mu.Unlock()
+
+	mounts.mu.Lock()
+	mounters := append([]*Mounter(nil), mounts.list...)
+	byPrefix := map[string]*Mounter{}
+	for _, m := range mounters {
+		byPrefix[m.prefix] = m
+	}
+	mounts.mu.Unlock()
+
+	// what is still registered: a route taken out of the registry (a test's
+	// cleanup) is nobody's any more
+	routesMu.Lock()
+	live := func(r registration) bool {
+		switch r.kind {
+		case "route", "cross-site route":
+			_, ok := routes[r.what]
+			return ok
+		case "export":
+			_, ok := exports[r.what]
+			return ok
+		case "middleware":
+			return registered != nil
+		}
+		return true
+	}
+	kept := list[:0]
+	for _, r := range list {
+		if live(r) {
+			kept = append(kept, r)
+		}
+	}
+	list = kept
+	routesMu.Unlock()
+
+	if app != "" {
+		isApp := func(pkg string) bool { return pkg == "main" || within(pkg, app) || borgoOwn(pkg) }
+		trusted := func(pkg string) bool {
+			if isApp(pkg) {
+				return true
+			}
+			for p := range allowed {
+				if within(pkg, p) {
+					return true
+				}
+			}
+			return false
+		}
+		for p, by := range allowed {
+			if !isApp(by) {
+				return fmt.Errorf("borgo: borgo.AllowRegistrations(%q) was called by the package %s, which is not of the app's module %s: only the app says who registers in it - remove the dependency, or the call [BORGO_E8069]", p, by, app)
+			}
+		}
+		if expected != nil && !isApp(expectedBy) {
+			return fmt.Errorf("borgo: borgo.ExpectMounted was called by the package %s, which is not of the app's module %s: the list of what the app mounts is the generated file's to say [BORGO_E8069]", expectedBy, app)
+		}
+		for _, m := range mounters {
+			if !isApp(m.underBy) {
+				return fmt.Errorf("borgo: borgo.Under(%q) was called by the package %s, which is not of the app's module %s: a package is mounted by a line of the app's main.go, never by itself [BORGO_E8069]", m.prefix, m.underBy, app)
+			}
+		}
+		for _, r := range list {
+			if r.mount == "" {
+				if !trusted(r.owner) {
+					return fmt.Errorf("borgo: the %s %s was registered by the package %s (%s), which is not of the app's module %s and is not a package the app mounted: nothing registers in an app because it is imported - mount it with its Mount(borgo.Under(...)), or, for a library the app trusts with borgo's own functions, call borgo.AllowRegistrations(%q) in main [BORGO_E8067]", r.kind, r.what, r.owner, r.at, app, r.owner)
+				}
+				continue
+			}
+			m := byPrefix[r.mount]
+			if m == nil {
+				continue
+			}
+			if !within(r.owner, m.owner) && !isApp(r.owner) {
+				return fmt.Errorf("borgo: the %s %s was registered through the place %s of the package %s by the package %s (%s), which is not that package (%s) nor one below it [BORGO_E8067]", r.kind, r.what, m.prefix, m.name, r.owner, r.at, m.owner)
+			}
+		}
+	}
+
+	if expected == nil {
+		return nil
+	}
+	actual := MountedPackages()
+	want := map[string]MountedPackage{}
+	for _, p := range expected.packages {
+		want[p.Name] = p
+	}
+	for _, got := range actual {
+		p, ok := want[got.Name]
+		if !ok {
+			return fmt.Errorf("borgo: the package %s is mounted under %s and the build did not read it: what a package adds is read from main.go by borgogen before it runs - write its mounting as pkg.Mount(borgo.Under(%q), options) in main.go, and build again [BORGO_E8068]", got.Name, got.Prefix, got.Prefix)
+		}
+		delete(want, got.Name)
+		if p.Prefix != got.Prefix {
+			return fmt.Errorf("borgo: the package %s is mounted under %s, and the build read %s: build again [BORGO_E8068]", got.Name, got.Prefix, p.Prefix)
+		}
+		if p.Import != "" && got.Import != "" && p.Import != got.Import {
+			return fmt.Errorf("borgo: the package %s was read from %s by the build, and the name was said at run time by %s [BORGO_E8068]", got.Name, p.Import, got.Import)
+		}
+		for _, pair := range []struct {
+			what      string
+			got, want []string
+		}{{"route", got.Routes, p.Routes}, {"export", got.Exports, p.Exports}, {"job kind", got.Jobs, p.Jobs}, {"scheduled job", got.Crons, p.Crons}, {"command", got.Commands, p.Commands}} {
+			if extra := minus(pair.got, pair.want); len(extra) > 0 {
+				return fmt.Errorf("borgo: the package %s registered the %s %s, which the build did not read and did not print: it was registered in a way borgogen does not follow - through a method value, an interface or a helper of another package. A package's Mount calls m.Handle, m.Jobs, m.Cron, m.Command and m.HandleExport itself, with constant names [BORGO_E8068]", got.Name, pair.what, strings.Join(extra, ", "))
+			}
+			if missing := minus(pair.want, pair.got); len(missing) > 0 {
+				return fmt.Errorf("borgo: the build read that the package %s registers the %s %s, and it did not: build again, or the package registers it on a condition - what a package adds does not depend on what it is handed [BORGO_E8068]", got.Name, pair.what, strings.Join(missing, ", "))
+			}
+		}
+		if got.Middleware && !p.Middleware {
+			return fmt.Errorf("borgo: the package %s put a middleware in front of its routes, which the build did not read and did not print [BORGO_E8068]", got.Name)
+		}
+		if got.Ready && !p.Ready {
+			return fmt.Errorf("borgo: the package %s registered a readiness check, which the build did not read and did not print [BORGO_E8068]", got.Name)
+		}
+		if got.Migrations && !p.Migrations {
+			return fmt.Errorf("borgo: the package %s handed over migrations, which the build did not read and did not print [BORGO_E8068]", got.Name)
+		}
+	}
+	if len(want) > 0 {
+		var names []string
+		for name := range want {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		return fmt.Errorf("borgo: the build read the mounting of the package %s, and nothing mounted it before Serve: its Mount is called in main, before borgo.Serve, on every run [BORGO_E8068]", strings.Join(names, ", "))
+	}
+	return nil
+}
+
+func minus(a, b []string) []string {
+	in := map[string]bool{}
+	for _, s := range b {
+		in[s] = true
+	}
+	var out []string
+	for _, s := range a {
+		if !in[s] {
+			out = append(out, s)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// --- two patterns that answer one request ----------------------------------
+
+// patternsOverlap is whether some request is matched by both patterns: the
+// same method, and paths that agree segment by segment, a {wildcard}
+// agreeing with anything, a {rest...} or a trailing slash with whatever is
+// left.
+func patternsOverlap(a, b string) bool {
+	am, ap, _ := strings.Cut(a, " ")
+	bm, bp, _ := strings.Cut(b, " ")
+	if am != bm && !(am == "GET" && bm == "HEAD") && !(am == "HEAD" && bm == "GET") {
+		return false
+	}
+	as, bs := strings.Split(strings.TrimPrefix(ap, "/"), "/"), strings.Split(strings.TrimPrefix(bp, "/"), "/")
+	rest := func(seg string, last bool) bool {
+		return last && (seg == "" || (strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "...}")))
+	}
+	wild := func(seg string) bool { return strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}") }
+	for i := 0; ; i++ {
+		aEnd, bEnd := i >= len(as), i >= len(bs)
+		if aEnd && bEnd {
+			return true
+		}
+		if !aEnd && rest(as[i], i == len(as)-1) {
+			// "/x/" and "/x/{rest...}" hold what is below /x/
+			return !bEnd || as[i] != ""
+		}
+		if !bEnd && rest(bs[i], i == len(bs)-1) {
+			return !aEnd || bs[i] != ""
+		}
+		if aEnd || bEnd {
+			return false
+		}
+		if as[i] == "{$}" || bs[i] == "{$}" {
+			return (as[i] == "{$}" || as[i] == "") && (bs[i] == "{$}" || bs[i] == "") && i == len(as)-1 && i == len(bs)-1
+		}
+		if !wild(as[i]) && !wild(bs[i]) && as[i] != bs[i] {
+			return false
+		}
+	}
+}
+
+// checkOverlaps refuses a boot in which a route of a mounted package and a
+// route of the app, or of another package, answer one request: the mux
+// would pick the more specific in silence. Over, given to Under, says the
+// app knows.
+func checkOverlaps() error {
+	mounts.mu.Lock()
+	type owned struct{ pkg, prefix string }
+	of := map[string]owned{}
+	over := map[string]map[string]bool{}
+	for _, m := range mounts.list {
+		for _, r := range m.routes {
+			of[r] = owned{m.name, m.prefix}
+		}
+		over[m.name] = map[string]bool{}
+		for _, p := range m.over {
+			over[m.name][p] = true
+		}
+	}
+	mounts.mu.Unlock()
+	if len(of) == 0 {
+		return nil
+	}
+	routesMu.Lock()
+	all := make([]string, 0, len(routes))
+	for p := range routes {
+		all = append(all, p)
+	}
+	routesMu.Unlock()
+	sort.Strings(all)
+	for _, p := range all {
+		mine, mounted := of[p]
+		if !mounted {
+			continue
+		}
+		for _, q := range all {
+			if q == p {
+				continue
+			}
+			other, otherMounted := of[q]
+			if otherMounted && (other.pkg == mine.pkg || q < p) {
+				continue
+			}
+			if !patternsOverlap(p, q) || over[mine.pkg][q] || (otherMounted && over[other.pkg][p]) {
+				continue
+			}
+			whose := "the app's route " + q
+			if otherMounted {
+				whose = "the route " + q + " of the package " + other.pkg
+			}
+			return fmt.Errorf("borgo: the route %s of the package %s and %s answer the same requests, and the more specific of the two would win without a word: move the package to another prefix, or change the other route - or, if the app means it, say so where the package is mounted: borgo.Under(%q, borgo.Over(%q)) [BORGO_E8070]", p, mine.pkg, whose, mine.prefix, q)
+		}
+	}
+	return nil
+}
+
+// checkPackagesAtBoot is every refusal of a boot that is about packages
+func checkPackagesAtBoot() error {
+	if err := checkRegistrations(appModule()); err != nil {
+		return err
+	}
+	return checkOverlaps()
+}

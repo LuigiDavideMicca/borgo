@@ -51,6 +51,7 @@ func Cron(spec, name string, run func(ctx context.Context) error) *cron.Job {
 		}
 	}
 	crons.jobs = append(crons.jobs, j)
+	recordOwner("scheduled job", name, "")
 	return j
 }
 

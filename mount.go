@@ -54,6 +54,36 @@ type Mounter struct {
 	middleware []func(http.Handler) http.Handler
 	migrations fs.FS
 	ready      bool
+	// the Go package whose code called Under, and the one that said the
+	// name: its import path, as the stack had it
+	underBy string
+	owner   string
+	// the patterns of others the app said this package's routes may share
+	// requests with, and whether its readiness check only reports
+	over          []string
+	readyAdvisory bool
+}
+
+// MountOption is something the app says of a package where it mounts it,
+// after the prefix: borgo.Under("/api/x", borgo.ReadyAdvisory()).
+type MountOption func(*Mounter)
+
+// Over says the app knows that a route of this package and the route of
+// another pattern - the app's own, or another package's - answer some of
+// the same requests, and takes what the mux does with the two: the more
+// specific pattern wins. Without it such a pair stops the boot
+// [BORGO_E8070]. The patterns are the other routes', as they were
+// registered: "GET /api/{section}/stats".
+func Over(patterns ...string) MountOption {
+	return func(m *Mounter) { m.over = append(m.over, patterns...) }
+}
+
+// ReadyAdvisory makes the package's readiness check one that reports and
+// does not decide: while it fails /readyz names the package under
+// "advisory", the log and the metric say so, and the answer stays 200 - a
+// package cannot take the app out of rotation.
+func ReadyAdvisory() MountOption {
+	return func(m *Mounter) { m.readyAdvisory = true }
 }
 
 // PackageCommandFunc is a command of a package: `borgo <package> <command>`
@@ -64,6 +94,8 @@ type PackageCommandFunc func(ctx context.Context, args []string, out io.Writer) 
 type MountedPackage struct {
 	Name   string
 	Prefix string
+	// the import path of the Go package that said the name
+	Import string
 	// the full patterns: "POST /api/analytics/collect"
 	Routes []string
 	// "<name>.<Export>", "<name>.<kind>", "<name>.<job>"
@@ -101,7 +133,7 @@ var (
 // It panics on a prefix that is not a plain path under /api - no trailing
 // slash, no {wildcard} - and on one that is, holds or is inside the prefix of
 // another package: two packages never answer for one address.
-func Under(prefix string) *Mounter {
+func Under(prefix string, options ...MountOption) *Mounter {
 	if !mountPrefixRe.MatchString(prefix) || strings.Contains(prefix, "/../") || strings.HasSuffix(prefix, "/..") {
 		panic(fmt.Sprintf(`borgo.Under: %q is not a place for a package: write a plain path under /api with no trailing slash and no {wildcard}, borgo.Under("/api/analytics") [BORGO_E8040]`, prefix))
 	}
@@ -114,6 +146,12 @@ func Under(prefix string) *Mounter {
 		}
 	}
 	m := &Mounter{prefix: prefix}
+	m.underBy, _ = callerOwner()
+	for _, option := range options {
+		if option != nil {
+			option(m)
+		}
+	}
 	mounts.list = append(mounts.list, m)
 	return m
 }
@@ -148,12 +186,19 @@ func (m *Mounter) Package(name string) *Mounter {
 	if m.name != "" {
 		panic(fmt.Sprintf("borgo.Mounter.Package: the place %s is already the package %s's: a Mount names its package once [BORGO_E8042]", m.prefix, m.name))
 	}
+	if why := migrate.ReservedName(name); why != "" {
+		panic(fmt.Sprintf("borgo.Mounter.Package: %q cannot be the name of a package: %s [BORGO_E8071]", name, why))
+	}
 	for _, other := range mounts.list {
 		if other.name == name {
 			panic(fmt.Sprintf("borgo.Mounter.Package: the package %s is mounted twice, under %s and under %s: its tables, jobs and commands have one owner - call its Mount once [BORGO_E8043]", name, other.prefix, m.prefix))
 		}
+		if a, b := migrate.TablePrefix(name), migrate.TablePrefix(other.name); other.name != "" && (strings.HasPrefix(a, b) || strings.HasPrefix(b, a)) {
+			panic(fmt.Sprintf("borgo.Mounter.Package: the tables of the package %s begin with %s and those of the package %s with %s: one could write the other's - one of the two takes another name [BORGO_E8072]", name, a, other.name, b))
+		}
 	}
 	m.name = name
+	m.owner, _ = callerOwner()
 	return m
 }
 
@@ -213,6 +258,7 @@ func (m *Mounter) Handle(pattern string, h http.HandlerFunc) {
 	}
 	mounts.owner[full] = name
 	mounts.ownerMu.Unlock()
+	recordOwner("route", full, m.prefix)
 }
 
 // around is h inside the package's middleware, the first registered outermost
@@ -247,8 +293,10 @@ func (m *Mounter) Middleware(mw func(http.Handler) http.Handler) {
 		panic("borgo.Mounter.Middleware: nil middleware of the package " + name + " [BORGO_E8046]")
 	}
 	mounts.mu.Lock()
-	defer mounts.mu.Unlock()
 	m.middleware = append(m.middleware, mw)
+	n := len(m.middleware)
+	mounts.mu.Unlock()
+	recordOwner("middleware of a package", fmt.Sprintf("%s #%d", name, n), m.prefix)
 }
 
 // HandleExport registers a Go function the package's own pages call, under
@@ -274,6 +322,7 @@ func (m *Mounter) HandleExport(name string, h ExportHandler) {
 	mounts.mu.Lock()
 	m.exports = append(m.exports, full)
 	mounts.mu.Unlock()
+	recordOwner("export", full, m.prefix)
 }
 
 // Migrations hands over the package's migrations, the .sql files at the root
@@ -323,6 +372,7 @@ func (m *Mounter) Jobs(q *jobs.Queue, kinds ...jobs.Kind) {
 		mounts.mu.Lock()
 		m.jobs = append(m.jobs, k.Name)
 		mounts.mu.Unlock()
+		recordOwner("job kind", k.Name, m.prefix)
 	}
 }
 
@@ -334,6 +384,7 @@ func (m *Mounter) Cron(spec, name string, run func(ctx context.Context) error) *
 	mounts.mu.Lock()
 	m.crons = append(m.crons, pkg+"."+name)
 	mounts.mu.Unlock()
+	recordOwner("scheduled job", pkg+"."+name, m.prefix)
 	return job
 }
 
@@ -346,18 +397,23 @@ func (m *Mounter) Command(name string, run PackageCommandFunc) {
 		panic("borgo.Mounter.Command: nil function for " + name + " of the package " + pkg + " [BORGO_E8046]")
 	}
 	mounts.mu.Lock()
-	defer mounts.mu.Unlock()
 	if _, dup := m.commands[name]; dup {
+		mounts.mu.Unlock()
 		panic("borgo.Mounter.Command: the command " + name + " of the package " + pkg + " is registered twice [BORGO_E8046]")
 	}
 	if m.commands == nil {
 		m.commands = map[string]PackageCommandFunc{}
 	}
 	m.commands[name] = run
+	mounts.mu.Unlock()
+	recordOwner("command", pkg+" "+name, m.prefix)
 }
 
 // Ready is borgo.Ready for a package, under the package's name: /readyz
-// answers 503 while check fails. One per package.
+// answers 503 while check fails, and says it is the package's - in its
+// answer, under "packages", in the log and in borgo_package_ready of
+// /metrics. An app that will not be taken out of rotation by a package
+// mounts it with ReadyAdvisory. One per package.
 func (m *Mounter) Ready(check func(ctx context.Context) error) {
 	name := m.named("Ready")
 	if check == nil {
@@ -366,11 +422,13 @@ func (m *Mounter) Ready(check func(ctx context.Context) error) {
 	mounts.mu.Lock()
 	taken := m.ready
 	m.ready = true
+	advisory := m.readyAdvisory
 	mounts.mu.Unlock()
 	if taken {
 		panic("borgo.Mounter.Ready: the package " + name + " has a readiness check already: one per package [BORGO_E8046]")
 	}
-	Ready(name, check)
+	addReady(readyCheck{name: name, check: check, pkg: true, advisory: advisory})
+	recordOwner("readiness check", name, m.prefix)
 }
 
 // MountedPackages is every package the app mounted and what each added, in
@@ -384,7 +442,7 @@ func MountedPackages() []MountedPackage {
 			continue
 		}
 		p := MountedPackage{
-			Name: m.name, Prefix: m.prefix,
+			Name: m.name, Prefix: m.prefix, Import: m.owner,
 			Routes:     append([]string(nil), m.routes...),
 			Exports:    append([]string(nil), m.exports...),
 			Jobs:       append([]string(nil), m.jobs...),

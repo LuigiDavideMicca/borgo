@@ -57,6 +57,7 @@ var (
 func Handle(pattern string, h http.HandlerFunc) {
 	_, file, line, _ := runtime.Caller(1)
 	register("borgo.Handle", pattern, h, false, file, line)
+	recordOwner("route", pattern, "")
 }
 
 // register is Handle and HandleCrossSite, named by who called
@@ -539,6 +540,11 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 		return err
 	}
 	if err := CheckEnv(); err != nil {
+		return err
+	}
+	// what was registered, and by whom: a route a dependency slipped in, or
+	// a package that registers more than the build read, stops the boot
+	if err := checkPackagesAtBoot(); err != nil {
 		return err
 	}
 	srv, err := newServer(port, nil)

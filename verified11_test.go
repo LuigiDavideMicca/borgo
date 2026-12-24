@@ -183,7 +183,7 @@ func TestVerifierP5HungCheckLeaksAGoroutinePerProbe(t *testing.T) {
 	savedTimeout := readyCheckTimeout
 	readyCheckTimeout = 5 * time.Millisecond
 	hang := make(chan struct{})
-	readiness.checks = []readyCheck{{"database", func(context.Context) error { <-hang; return nil }}}
+	readiness.checks = []readyCheck{{name: "database", check: func(context.Context) error { <-hang; return nil }}}
 	t.Cleanup(func() {
 		close(hang)
 		readiness.checks = saved
