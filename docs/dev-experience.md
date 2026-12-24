@@ -121,6 +121,77 @@ Nineteen checks, in three groups. A check that has nothing to say about your app
 
 Every failing check prints its one-line fix. The exit code is 1 when a *real* check fails, so you can gate a script on it; the informational ones print a note in blue and are deliberately kept out of it, because not having Docker on a laptop is not a broken environment. On Windows it reads `netstat` by row shape rather than by the English word `LISTENING`, so it still names the process holding a port on a localized system.
 
+## borgo routes
+
+New in 2.0. `bunx borgo routes` prints every address the app answers and what answers it: the pages, the Go routes, and the entries of `client/`.
+
+```text
+  Pages (4)
+
+  ADDRESS     FILE                  MODE                        LAYOUTS                                     GUARDS                    CLIENT JS
+  /           pages/index.tsx       SSR                         pages/_layout.tsx                           -                         88.0 kB gzip, 4 files
+  /about      pages/about.tsx       SSR, static, hydrate=false  pages/_layout.tsx                           -                         none
+  /account    pages/account.tsx     SSR                         pages/_layout.tsx                           middleware.ts [/account]  86.7 kB gzip, 4 files
+  /news       pages/news.tsx        ISR 60s                     pages/_layout.tsx                           -                         86.8 kB gzip, 4 files
+  /tasks/:id  pages/tasks/[id].tsx  SSR                         pages/_layout.tsx > pages/tasks/_layout.tsx  -                         86.6 kB gzip, 4 files
+
+  API routes (2)
+
+  METHOD  ADDRESS          HANDLER     SESSION           GUARDS
+  GET     /api/tasks       ListTasks   session none      -
+  DELETE  /api/tasks       ClearTasks  session required  -
+```
+
+What each column says:
+
+- **MODE** - `SSR`: rendered for each request. `ISR 60s` or `ISR manual`: the page exports [`revalidate`](pages-and-routing.md#cached-pages) and the front keeps a copy. `static`: [`borgo export`](deploy.md#static-export) writes the page as a file; under `borgo start` it is still served as the first word says. `hydrate=false` or `hydrate=visible`: the page's `hydrate` export.
+- **LAYOUTS** - the `_layout.tsx` files around the page, outermost first.
+- **GUARDS** - what runs before the page or the route and may refuse it: [`middleware.ts`](middleware-and-authorization.md) with the matcher entry that covers the address, `api/middleware.go` with the entry of its `Matcher`, and `[every address]` for either file when it has no matcher. A dynamic address is compared with a Go matcher as its pattern, `/tasks/:id`. The **SESSION** column of a Go route is what the handler itself does - `required`, `optional`, `none` - as `.borgo/api-routes.json` records it.
+- **CLIENT JS** - what a first visit downloads to hydrate the page: the client entry, the chunks it imports and the page's own, gzipped. `none` for a `hydrate = false` page - one that draws an island also loads `islands-client.js`, which is not counted, because which pages draw one is known only when they render. `?` when no production build is on record.
+
+The command builds nothing. It reads what `borgo build`, or a `borgo dev` session, left in `.borgo/` - the route table, borgogen's record of the Go routes, the build's inventory - and imports the pages the way `borgo start` does, so what it prints is what the last build would serve. Without a route table it exits `1` and says to build.
+
+### The JSON report
+
+`borgo routes --json` prints one JSON object on stdout and nothing else; a refusal goes to stderr with exit `1`. The shape, version `1`:
+
+```text
+{
+  version: 1,
+  build: { mode: "production" | "dev" | "export" | null },   // null: no build on record
+  pages: Array<{
+    path: string,                      // "/tasks/:id"
+    file: string,                      // "pages/tasks/[id].tsx"
+    mode: "ssr" | "isr",
+    revalidate?: number | "manual",    // isr only
+    tags?: string[],                   // isr only
+    hydrate: true | false | "visible",
+    layouts: string[],                 // outermost first
+    guards: Array<{ file: "middleware.ts" | "api/middleware.go", matcher: string | null }>,
+    static: { exportable: boolean, reason?: string },
+    lang?: string,                     // a route of pages/[lang]/
+    ships: { js: { bytes: number, gzip: number, files: Array<{ file, bytes, gzip }> } | null },
+    notes: string[],                   // an opt-in the page does not get, in words
+  }>,
+  notFound: { file: string, hydrate: true | false | "visible", layouts: string[] } | null,
+  api: Array<{
+    method: string, path: string, handler: string, doc?: string,
+    session: "required" | "optional" | "none", auth: string[],
+    query: string[], status: number[], crossSite?: true,
+    guards: Array<{ file: "api/middleware.go", matcher: string | null }>,
+  }> | null,                           // null: no .borgo/api-routes.json
+  clientEntries: Array<{ name: string, js: string, preload: string[], css: string[], ships: { js: ... | null } }>,
+  middleware: {
+    pages: { file: "middleware.ts", matcher: string[] | null } | null,
+    api: { file: "api/middleware.go", matcher: string[] | null, unread?: true } | null,
+  },
+}
+```
+
+A `matcher` of `null` is a file with no matcher, which covers every address. `ships.js` is `null` when the bytes are not known - no production build on record - and never a guess.
+
+`ships` is where the report says what a route sends where. Today it has one key, `js`. Keys are added to it as the build learns to say more, and to every other object of the report: a reader ignores a key it does not know. Adding a key does not move `version`; removing one, or changing what one means, does - the same rule as [`.borgo/api-routes.json`](api-stability.md#generated-output).
+
 ## CLI reference
 
 Run these through Bun (`bun run dev`) or directly (`bunx borgo dev`).
@@ -136,6 +207,7 @@ Run these through Bun (`bun run dev`) or directly (`bunx borgo dev`).
 | `borgo i18n check` | compares every language's `messages/<lang>.json` with the default language's, exit 1 on any difference — see [checking the files](i18n.md#checking-the-files) |
 | `borgo font add <family>` | downloads a font from Fontsource into `fonts/`, with its licence, and declares it in `fonts.ts`; `borgo font search`, `list` and `remove` beside it — see [fonts](fonts.md#downloading-a-font) |
 | `borgo doctor` | environment diagnosis, exit 1 on any failing check that is not informational |
+| `borgo routes` | prints the pages, the Go routes and the client entries with how each is served, guarded and what it ships; `--json` for the report — see [borgo routes](#borgo-routes) |
 
 Flags:
 

@@ -976,6 +976,14 @@ function themeTypes(theme: ThemeSettings | null): string[] {
   ];
 }
 
+// page file -> the files of the layouts around it, outermost first, from the
+// same chain the manifest imports them by
+export function layoutFilesOf(pageFiles: readonly string[], layoutsFor: (file: string) => string[]): Record<string, string[]> {
+  const chains: Record<string, string[]> = {};
+  for (const file of [...pageFiles].sort()) chains[file] = layoutsFor(file).map((dir) => `${dir ? dir + "/" : ""}_layout.tsx`);
+  return chains;
+}
+
 export async function generateManifest(dev = false, imagesConfig?: Promise<ImagesConfig | null>) {
   if (!existsSync("pages")) {
     throw new Error("no pages/ directory here - run borgo from the app root (the folder holding pages/)");
@@ -1128,6 +1136,8 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     ...(theme ? [`export const theme: unknown = ${JSON.stringify(theme)};`] : []),
     ...(pwa ? [`export const pwaHead: unknown = ${JSON.stringify(pwa.head)};`] : []),
     ...(imagesForPages ? [`export const imagesRuntime: unknown = ${JSON.stringify(imagesForPages)};`] : []),
+    // each page's layout files, outermost first: what `borgo routes` prints
+    `export const layoutFiles: Record<string, string[]> = ${JSON.stringify(layoutFilesOf([...moduleOf.keys(), ...["_404.tsx", "_500.tsx"].filter((f) => files.includes(f))], layoutsFor))};`,
     "",
   ].join("\n");
   await writeIfChanged(`${genDir}/routes.gen.tsx`, manifest);
