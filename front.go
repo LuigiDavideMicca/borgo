@@ -1025,7 +1025,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 		// label the counters of requests use, so the two series join on it:
 		// never the path, which may hold a token
 		f.vitals = vitalsHandler(opts.vitals, opts.trusted, func(r *http.Request, p string) (string, string) {
-			if route := policies.resolve(p); route.found {
+			if route := policies.resolveWritten(p); route.found {
 				return route.pattern, Site(r)
 			}
 			return "other", Site(r)

@@ -185,7 +185,7 @@ func loggedPath(requested string, label *routeLabel, names *pathNames) string {
 	if names != nil {
 		if pages := names.pages; pages != nil {
 			if t := pages(); t != nil {
-				if i, ok := t.match(cleaned); ok {
+				if i, ok := t.matchDecoded(cleaned); ok {
 					return pageNamed(t.entries[i].pattern)
 				}
 			} else if !inProcess(cleaned) {

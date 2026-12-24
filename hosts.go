@@ -345,7 +345,7 @@ func (f *front) slashedPage(t *routeTable, cleaned string) bool {
 	if cleaned == "/" || cleaned == themePath || !pageLike(cleaned) {
 		return false
 	}
-	i, ok := t.match(cleaned)
+	i, ok := t.matchDecoded(cleaned)
 	if !ok {
 		return false
 	}

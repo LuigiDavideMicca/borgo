@@ -417,8 +417,21 @@ func compileRoutes(boot string, entries []policyEntry) *routeTable {
 const routeDepth = 16
 
 // match is the first entry whose pattern the path matches, as an index into
-// entries. Trailing slashes are not part of a page's name.
+// entries. Trailing slashes are not part of a page's name. The path is one
+// as it was written - r.URL.EscapedPath(), an address out of a file: a
+// segment is held against a page's name as it is, then decoded, once.
 func (t *routeTable) match(pathname string) (int, bool) {
+	return t.matchPath(pathname, false)
+}
+
+// matchDecoded is match for a path that has been decoded already, which
+// r.URL.Path is. Decoding it again read /%256Eews - the address "/%6Eews" -
+// as /news, which the render service, decoding once, does not.
+func (t *routeTable) matchDecoded(pathname string) (int, bool) {
+	return t.matchPath(pathname, true)
+}
+
+func (t *routeTable) matchPath(pathname string, plain bool) (int, bool) {
 	p := strings.TrimRight(pathname, "/")
 	if p == "" {
 		p = "/"
@@ -445,7 +458,7 @@ func (t *routeTable) match(pathname string) (int, bool) {
 	var tried [routeDepth]uint8
 	found, best := false, 0
 	for _, index := range candidates {
-		if prefixMatches(&t.routes[index], path, &decoded, &tried) {
+		if prefixMatches(&t.routes[index], path, &decoded, &tried, plain) {
 			found, best = true, index
 			break
 		}
@@ -465,7 +478,7 @@ func (t *routeTable) match(pathname string) (int, bool) {
 		if len(tail) == 0 && route.rest == '+' {
 			continue
 		}
-		if prefixMatches(route, path, &decoded, &tried) && !restSegmentRefused(tail) {
+		if prefixMatches(route, path, &decoded, &tried, plain) && !restSegmentRefused(tail, plain) {
 			return index, true
 		}
 	}
@@ -475,10 +488,12 @@ func (t *routeTable) match(pathname string) (int, bool) {
 // restSegmentRefused is router.ts's unsafeRestSegment over a catch-all's
 // segments: an empty one, a dot segment, or one whose decoding holds a
 // slash, a backslash or a NUL makes the address no page's
-func restSegmentRefused(tail []string) bool {
+func restSegmentRefused(tail []string, plain bool) bool {
 	for _, s := range tail {
-		if d, err := url.PathUnescape(s); err == nil {
-			s = d
+		if !plain {
+			if d, err := url.PathUnescape(s); err == nil {
+				s = d
+			}
 		}
 		if s == "" || s == "." || s == ".." || strings.IndexFunc(s, func(r rune) bool { return r == '/' || r == 0 || r == 92 }) >= 0 {
 			return true
@@ -489,7 +504,7 @@ func restSegmentRefused(tail []string) bool {
 
 // prefixMatches holds a pattern's segments against the first segments of
 // the path; the caller has seen that the path has as many
-func prefixMatches(route *routePattern, path []string, decoded *[routeDepth]string, tried *[routeDepth]uint8) bool {
+func prefixMatches(route *routePattern, path []string, decoded *[routeDepth]string, tried *[routeDepth]uint8, plain bool) bool {
 	for i, segment := range route.segments {
 		if route.param[i] {
 			if path[i] == "" {
@@ -501,8 +516,8 @@ func prefixMatches(route *routePattern, path []string, decoded *[routeDepth]stri
 			continue
 		}
 		// without a percent sign the decoded spelling is the plain one,
-		// which has just been compared
-		if strings.IndexByte(path[i], '%') < 0 {
+		// which has just been compared - as it has in a path decoded already
+		if plain || strings.IndexByte(path[i], '%') < 0 {
 			return false
 		}
 		var plain string
