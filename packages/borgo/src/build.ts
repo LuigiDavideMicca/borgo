@@ -46,6 +46,33 @@ import { field } from "./forms";
 import { compareRoutes, filePathToPattern, isRouteGroup, isSlotFolder, patternRefusal, SLOT_FOLDER, routeGroups, slotFolder, slotFolderName, withoutGroups } from "./router";
 import { exitOnSignals, type AssetNames } from "./util";
 import {
+  PACKAGES_FILE,
+  PACKAGES_SUMMARY,
+  appLayoutsAbove,
+  bundlerPlugins,
+  checkPackages,
+  mountPages,
+  packageEntryKey,
+  packageLayoutsOf,
+  packageLines,
+  packagePageKey,
+  packagesAgentsBlock,
+  readGoPackages,
+  readPackages,
+  readPackagesFile,
+  refuseMountCollisions,
+  registerPackagePages,
+  runStyle,
+  stylePackages,
+  styleSources,
+  summarize,
+  withPackagesAgents,
+  writeAdmin,
+  writePackageTypes,
+  type MountedPackage,
+} from "./packages-build";
+import type { PackageRecord } from "./packages";
+import {
   ClientBundleFailed,
   buildClientEntries,
   buildSharedModules,
@@ -1260,18 +1287,46 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
 
   const special = (f: string) => f.split("/").pop()!.startsWith("_");
 
+  // packages.ts: the pages each package mounts join the route table under the
+  // names a file of pages/ would have from there ("../node_modules/cms/pages/a.tsx")
+  const packages = await readPackages();
+  if (packages) checkPackages(packages);
+  const mounted = packages ? mountPages(packages) : [];
+  registerPackagePages(mounted);
+  buildPackages = { dir: process.cwd(), list: packages, mounted };
+  const packageFiles = mounted.flatMap((m) => m.files);
+  const mountedOf = (file: string) => (mounted.length ? (mounted.find((m) => file.startsWith(`${m.key}/`)) ?? null) : null);
+
   const sources = new Map<string, string>();
-  for (const f of files) sources.set(f, await Bun.file(`pages/${f}`).text());
+  for (const f of [...files, ...packageFiles]) sources.set(f, await Bun.file(`pages/${f}`).text());
 
   // a full basename: `endsWith("_layout.tsx")` made pages/post_layout.tsx a
   // phantom layout importing "../pages/post/_layout"
   // (2.0) the folders @name/ are the layouts' slots: their files are no pages
   const slotPlan = planSlots(files);
-  const layoutDirs = files
+  const appLayoutDirs = files
     .filter((f) => !slotPlan.isSlotFile(f) && (f === "_layout.tsx" || f.endsWith("/_layout.tsx")))
     .map((f) => f.slice(0, -"_layout.tsx".length).replace(/\/$/, ""));
+  // the app's first, so that a layout's number does not move when a package is listed
+  const layoutDirs = [...appLayoutDirs, ...packageFiles.filter((f) => f.endsWith("/_layout.tsx")).map((f) => f.slice(0, -"/_layout.tsx".length))];
+  // a package's page: the app's layouts above its mount, by address, then its own
+  const aboveMount = (m: MountedPackage) => appLayoutsAbove(m.mount, appLayoutDirs);
+  for (const m of mounted) {
+    if (m.layout !== "app") continue;
+    for (const dir of aboveMount(m)) {
+      const slot = files.find((f) => (dir ? f.startsWith(`${dir}/`) : true) && isSlotFolder((dir ? f.slice(dir.length + 1) : f).split("/")[0]!));
+      if (slot) {
+        throw new Error(
+          `package ${m.name} is mounted at ${m.mount} inside the app's layout pages/${dir ? dir + "/" : ""}_layout.tsx, which has slots (pages/${slot}): a package's pages have no page for a slot - ` +
+            `mount it with pages.layout "own", where the app's guards above ${m.mount} still run [BORGO_E8013]`,
+        );
+      }
+    }
+  }
 
   const layoutsFor = (file: string) => {
+    const pkg = mountedOf(file);
+    if (pkg) return [...aboveMount(pkg), ...packageLayoutsOf(pkg, file, layoutDirs)];
     const parts = file.split("/").slice(0, -1);
     const chain: string[] = [];
     for (let i = 0; i <= parts.length; i++) {
@@ -1298,14 +1353,22 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
   // i18n.ts names the languages: every page under pages/[lang]/ becomes one
   // route per language, at its translated address
   const i18n = await reads.i18n;
-  const pages: LocalizedRoute[] = i18n ? localizeRoutes(pageFiles, i18n) : pageFiles;
+  const appPages: LocalizedRoute[] = i18n ? localizeRoutes(pageFiles, i18n) : pageFiles;
+  // a package's pages after the app's are known, at the addresses the app's
+  // really have: an address two files claim is refused, whoever they are
+  const packagePages = mounted.flatMap((m) => m.pages.map((page) => ({ file: page.file, pattern: page.pattern })));
+  if (packagePages.length) {
+    refuseUnroutable(packagePages);
+    refuseMountCollisions(appPages, mounted);
+  }
+  const pages: LocalizedRoute[] = packagePages.length ? [...appPages, ...packagePages].sort((a, b) => compareRoutes(a.pattern, b.pattern)) : appPages;
   const moduleOf = new Map<string, string>();
   for (const p of pages) if (!moduleOf.has(p.file)) moduleOf.set(p.file, `page${moduleOf.size}`);
   const localizedFields = (p: LocalizedRoute) =>
     (p.i18n ? `, i18n: ${JSON.stringify(p.i18n)}` : "") + (p.fixed ? `, fixed: ${JSON.stringify(p.fixed)}` : "");
 
   warnDeadRoutes(pages);
-  await checkPageCsp(files, sources, process.cwd(), dev);
+  await checkPageCsp([...files, ...packageFiles], sources, process.cwd(), dev);
   const redirectsFile = await reads.redirects;
   // i18n.ts's "as-needed" sends /<default language>/... to the address without
   // it: entries of the same table, after the app's own, and not where the app
@@ -1355,16 +1418,30 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
   }
 
   const layoutName = (dir: string) => `layout${layoutDirs.indexOf(dir)}`;
-  const chainFor = (file: string) => layoutsFor(file).map(layoutName).join(", ");
-  const layoutImports = layoutDirs.map(
-    (dir) => `import * as ${layoutName(dir)} from "../pages/${dir ? dir + "/" : ""}_layout";`,
-  );
+  // (packages) a package mounted with its own layout is not framed by the
+  // app's layouts above its mount, and is still behind them: each is there as
+  // a gate - its guard, then its loader - that renders nothing of its own
+  const gateDirs = [...new Set(mounted.filter((m) => m.layout === "own").flatMap(aboveMount))];
+  const gateName = (dir: string) => `gate${layoutDirs.indexOf(dir)}`;
+  const chainFor = (file: string) => {
+    const pkg = mountedOf(file);
+    if (!pkg || pkg.layout !== "own") return layoutsFor(file).map(layoutName).join(", ");
+    const above = aboveMount(pkg);
+    return layoutsFor(file).map((dir, at) => (at < above.length ? gateName(dir) : layoutName(dir))).join(", ");
+  };
+  const layoutImports = [
+    ...(gateDirs.length ? ['import { gateLayout } from "borgo-framework/router";'] : []),
+    ...layoutDirs.map((dir) => `import * as ${layoutName(dir)} from "../pages/${dir ? dir + "/" : ""}_layout";`),
+    ...gateDirs.map((dir) => `const ${gateName(dir)} = gateLayout(${layoutName(dir)}, ${JSON.stringify(`${dir ? dir + "/" : ""}_layout.tsx`)});`),
+  ];
 
   // the slot pages each route shows, one object per layout of its chain;
   // nothing for a route none of whose layouts has a slot, which is then
   // written as it always was
   const slotsOf = new Map<string, Array<Record<string, string>>>();
   const shownSlots = (file: string) => {
+    // a package's page is in no slot plan: refused above where a layout around it has slots
+    if (mountedOf(file)) return null;
     if (!slotsOf.has(file)) slotsOf.set(file, slotPlan.of(file));
     const shown = slotsOf.get(file)!;
     return shown.some((layer) => Object.keys(layer).length) ? shown : null;
@@ -1431,6 +1508,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     ...(site.feeds ? ['import { feeds as feedsConfig } from "../feeds";'] : []),
     ...(site.llms ? ['import { llms as llmsConfig } from "../llms";'] : []),
     ...(sites ? ['import { sites as sitesConfig } from "../sites";'] : []),
+    ...(packages ? ['import packagesConfig from "../packages";'] : []),
     "",
     "export const routes: Route[] = [",
     ...pages.map(
@@ -1452,6 +1530,10 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     ...(site.feeds ? ["export const feeds: unknown = feedsConfig;"] : []),
     ...(site.llms ? ["export const llms: unknown = llmsConfig;"] : []),
     ...(sites ? ["export const sites: unknown = sitesConfig;"] : []),
+    // packages.ts: the list the render service reads its head tags, its policy and its settings from
+    ...(packages ? ["export const packages: unknown = packagesConfig;"] : []),
+    // and which package each mounted page file is of, for `borgo routes`
+    ...(mounted.length ? [`export const packageFiles: Record<string, { package: string; file: string }> = ${JSON.stringify(Object.fromEntries(mounted.flatMap((m) => m.files.map((f) => [f, { package: m.name, file: f.slice(m.key.length + 1) }]))))};`] : []),
     ...(theme ? [`export const theme: unknown = ${JSON.stringify(theme)};`] : []),
     ...(pwa ? [`export const pwaHead: unknown = ${JSON.stringify(pwa.head)};`] : []),
     ...(imagesForPages ? [`export const imagesRuntime: unknown = ${JSON.stringify(imagesForPages)};`] : []),
@@ -1611,7 +1693,42 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
   ].join("\n");
   await writeIfChanged(`${genDir}/islands-client.tsx`, islandsEntry);
 
+  // what packages.ts adds beside the route table: each package's .d.ts files,
+  // the admin entries, and the record `borgo doctor`, `borgo routes` and the
+  // build's own report read
+  const packageTypes = packages ? await writePackageTypes(packages, dev) : {};
+  if (packages || existsSync(".borgo/admin.gen.ts")) await writeAdmin(packages ?? []);
+  if (packages) await writeIfChanged(PACKAGES_SUMMARY, `${JSON.stringify(summarize(packages, mounted, packageTypes, dev), null, 2)}\n`);
+  else rmSync(PACKAGES_SUMMARY, { force: true });
+  if (packages && existsSync("AGENTS.md")) {
+    const agents = withPackagesAgents(readFileSync("AGENTS.md", "utf8"), packagesAgentsBlock(packages));
+    if (agents !== null) {
+      writeFileSync("AGENTS.md", agents);
+      console.log(`  ${c.terracotta(g.change)} AGENTS.md ${c.dim(`${g.dot} the packages' block was written again from ${PACKAGES_FILE}`)}`);
+    }
+  }
+
   return { hasIslands: islandFiles.length > 0, pwa, theme };
+}
+
+// packages.ts as the last generateManifest of this process read it: what the
+// stylesheet and the bundles are built with. undefined before the first
+let buildPackages: { dir: string; list: readonly PackageRecord[] | null; mounted: MountedPackage[] } | undefined;
+async function packagesOfBuild(): Promise<{ list: readonly PackageRecord[] | null; mounted: MountedPackage[] }> {
+  if (!buildPackages || buildPackages.dir !== process.cwd()) {
+    const list = await readPackages();
+    if (list) checkPackages(list);
+    buildPackages = { dir: process.cwd(), list, mounted: list ? mountPages(list) : [] };
+  }
+  return buildPackages;
+}
+
+// what each package adds, as `borgo build` prints it after the routes
+export function packagesReport(dir = process.cwd()): string[] {
+  const file = readPackagesFile(dir);
+  const go = readGoPackages(dir);
+  if (!file && !go?.length) return [];
+  return packageLines(file ?? { version: 1, borgo: "", packages: [] }, go);
 }
 
 export type Asset = { path: string; kind: "entry-point" | "chunk" | string; size: number };
@@ -1635,55 +1752,6 @@ export async function precacheStamp(dir: string, files: string[]): Promise<strin
     payload += `${file}:${Bun.hash(bytes)}|`;
   }
   return String(Bun.hash(payload));
-}
-
-// the postcss plugin, not @tailwindcss/cli (which drags @parcel/watcher and its
-// blocked postinstall): in-process, a rebuild goes from ~300ms to ~15ms.
-// Loaded from the app, so the app's tailwind version runs
-type Processor = { process: (css: string, opts: { from: string; to: string }) => Promise<{ css: string }> };
-let tailwindPostcss: { dev: boolean; processor: Processor } | null = null;
-
-function resolveFromApp(specifier: string): string | null {
-  try {
-    return Bun.resolveSync(specifier, process.cwd());
-  } catch {
-    return null;
-  }
-}
-
-async function compileTailwind(dev: boolean) {
-  const pluginPath = resolveFromApp("@tailwindcss/postcss");
-  const postcssPath = resolveFromApp("postcss");
-  // apps scaffolded before 0.21 only have the cli
-  if (!pluginPath || !postcssPath) {
-    if (!existsSync("node_modules/@tailwindcss/cli")) {
-      throw new Error(
-        'style.css imports "tailwindcss", which needs tailwind in the app: bun add -d tailwindcss @tailwindcss/postcss postcss',
-      );
-    }
-    const args = ["x", "@tailwindcss/cli", "-i", "style.css", "-o", `${outDir}/style.css`];
-    if (!dev) args.push("--minify");
-    // tailwind logs its banner to stderr even on success: only the exit code decides
-    // the bun that runs this build, not the first one PATH names: they can differ
-    const proc = Bun.spawn([process.execPath, ...args], { stdout: "ignore", stderr: "pipe" });
-    const stderr = await new Response(proc.stderr).text();
-    if ((await proc.exited) !== 0) throw new Error(`tailwind failed:\n${stderr.trim()}`);
-    return;
-  }
-
-  // the processor is where the speedup lives; `optimize` is fixed at
-  // construction, so a mode flip rebuilds it
-  if (tailwindPostcss?.dev !== dev) {
-    const plugin = (await import(pluginPath)).default as (opts: { optimize: boolean }) => unknown;
-    const postcss = (await import(postcssPath)).default as (plugins: unknown[]) => Processor;
-    tailwindPostcss = { dev, processor: postcss([plugin({ optimize: !dev })]) };
-  }
-  const source = await Bun.file("style.css").text();
-  const result = await tailwindPostcss.processor.process(source, {
-    from: "style.css",
-    to: `${outDir}/style.css`,
-  });
-  await Bun.write(`${outDir}/style.css`, result.css);
 }
 
 // null, and only null, means the emitted stylesheet has no source left and is an orphan
@@ -1734,9 +1802,12 @@ export function importsTailwind(css: string): boolean {
 // first import is "tailwindcss" is Tailwind's, on every command alike. The two
 // arrangements the flag used to settle, and nothing can settle now, are
 // refused with what to do - a stylesheet is never compiled by a guess.
-export type StylesheetPipeline = { kind: "sass" } | { kind: "tailwind" } | { kind: "none" } | { kind: "refused"; reason: string };
+export type StylesheetPipeline = { kind: "sass" } | { kind: "tailwind" } | { kind: "css" } | { kind: "none" } | { kind: "refused"; reason: string };
 
-export function stylesheetPipeline(dir = "."): StylesheetPipeline {
+// styled: the packages of packages.ts that have a `style`, by name - what the
+// build passes. Left out, the question is the file's alone, as borgo upgrade
+// and borgo doctor ask it before there is a packages.ts to read
+export function stylesheetPipeline(dir = ".", styled?: readonly string[] | null): StylesheetPipeline {
   const scss = existsSync(join(dir, "style.scss"));
   const cssPath = join(dir, "style.css");
   if (!existsSync(cssPath)) return scss ? { kind: "sass" } : { kind: "none" };
@@ -1746,18 +1817,31 @@ export function stylesheetPipeline(dir = "."): StylesheetPipeline {
       kind: "refused",
       reason:
         'the app has both style.scss and a style.css that imports "tailwindcss". In 1.x the --tailwind flag chose between them; ' +
-        "since 2.0 the stylesheet decides, and two of them cannot - delete the one the app does not use: " +
+        "since 2.0 the files alone decide, and these two do not say which one is the stylesheet - delete the one the app does not use: " +
         "style.scss if this is a Tailwind app, style.css if it is a Sass one [BORGO_E1003]",
     };
   }
   if (scss) return { kind: "sass" };
+  // (packages) Tailwind is the first package: the import says the stylesheet
+  // is written for it, and the line of packages.ts is what runs it
+  if (tailwind && styled && !styled.includes("tailwind")) {
+    return {
+      kind: "refused",
+      reason:
+        `style.css imports "tailwindcss", and since 2.0 Tailwind is a package the app lists: nothing compiles the stylesheet until ${PACKAGES_FILE} names it. ` +
+        `Write ${PACKAGES_FILE} at the app root - import { definePackages } from "borgo-framework"; import tailwind from "borgo-framework/tailwind"; ` +
+        `export default definePackages([tailwind()]); - or add tailwind() to the list it has. \`borgo upgrade\` writes the file [BORGO_E8015]`,
+    };
+  }
   if (tailwind) return { kind: "tailwind" };
+  // a stylesheet for another package's transform: handed to the list as it is
+  if (styled?.length) return { kind: "css" };
   return {
     kind: "refused",
     reason:
-      'style.css is the app\'s stylesheet, and its first import is not `@import "tailwindcss";`. Since 2.0 that line is what hands ' +
-      "the stylesheet to Tailwind, where 1.x asked for the --tailwind flag: put it first in style.css, before any other import - " +
-      "or, if the app does not use Tailwind, rename the file to style.scss, where plain css is compiled as it is [BORGO_E1004]",
+      'style.css is the app\'s stylesheet, and its first import is not `@import "tailwindcss";`. Since 2.0 that line is what says the ' +
+      "stylesheet is Tailwind's, where 1.x asked for the --tailwind flag: put it first in style.css, before any other import - " +
+      `or, if the app does not use Tailwind, rename the file to style.scss, where plain css is compiled as it is; a style.css for another package's transform needs that package in ${PACKAGES_FILE} [BORGO_E1004]`,
   };
 }
 
@@ -1771,12 +1855,21 @@ export function tailwindFlagNotice(argv: string[]): string | null {
 
 // true only if this build compiled the stylesheet: what it did not write it must not rename or record
 export async function compileCss(dev = false): Promise<boolean> {
-  const pipeline = stylesheetPipeline();
+  const { list, mounted } = await packagesOfBuild();
+  const styled = stylePackages(list);
+  const pipeline = stylesheetPipeline(".", styled);
   if (pipeline.kind === "refused") throw new Error(pipeline.reason);
-  if (pipeline.kind === "tailwind") {
-    await compileTailwind(dev);
-    return true;
+  if (pipeline.kind === "none") {
+    for (const name of dropStylesheet()) {
+      console.warn(
+        `  ${c.terracotta(g.change)} public/assets/${name} dropped ` +
+          `${c.dim(`${g.dot} the app has no style.scss or style.css left to compile`)}`,
+      );
+    }
+    return false;
   }
+  let css: string;
+  let file = "style.css";
   if (pipeline.kind === "sass") {
     // both present, and the css is not Tailwind's: scss wins, and the dev log
     // naming a style.css edit while recompiling style.scss let the user's css
@@ -1787,17 +1880,15 @@ export async function compileCss(dev = false): Promise<boolean> {
       );
     }
     const sass = await import("sass-embedded");
-    const css = await sass.compileAsync("style.scss", { style: dev ? "expanded" : "compressed" });
-    await Bun.write(`${outDir}/style.css`, css.css);
-    return true;
+    css = (await sass.compileAsync("style.scss", { style: dev ? "expanded" : "compressed" })).css;
+    file = "style.scss";
+  } else {
+    css = await Bun.file("style.css").text();
   }
-  for (const name of dropStylesheet()) {
-    console.warn(
-      `  ${c.terracotta(g.change)} public/assets/${name} dropped ` +
-        `${c.dim(`${g.dot} the app has no style.scss or style.css left to compile`)}`,
-    );
-  }
-  return false;
+  // packages.ts: every package's style, in list order - Tailwind's is one of them
+  if (styled.length) css = await runStyle(list!, css, { file, dev, sources: styleSources(mounted) });
+  await Bun.write(`${outDir}/style.css`, css);
+  return true;
 }
 
 // fonts.ts as the last build linked it, or null
@@ -2054,11 +2145,13 @@ export function modulePreloads(metafile: unknown, renamed: (name: string) => str
   if (client) entry.delete(client);
   const pages: Record<string, string[]> = {};
   for (const [name, output] of graph) {
-    if (!output.entryPoint.startsWith("pages/") || name === client) continue;
+    // a page of the app, or one a package mounts: named as the route table names it
+    const page = output.entryPoint.startsWith("pages/") ? output.entryPoint.slice("pages/".length) : packageEntryKey(output.entryPoint);
+    if (page === null || name === client) continue;
     const own = new Set<string>();
     reach(name, own);
     for (const shared of loaded) own.delete(shared);
-    pages[output.entryPoint.slice("pages/".length)] = named(own);
+    pages[page] = named(own);
   }
   return { entry: named(entry), pages };
 }
@@ -2570,6 +2663,11 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   // client.config.ts's `islands: true`: its plugins compile what the islands
   // import too, narrowed so that none of them is ever shown a page
   const forIslands = clientConfig?.islands ? islandPlugins((clientConfig.plugins ?? []) as import("bun").BunPlugin[]) : [];
+  // packages.ts's bundler plugins: loaders for client modules, held away from
+  // every page - the app's and the packages' - by the same narrowing
+  const packagePlugins = bundlerPlugins((await packagesOfBuild()).list ?? []);
+  const forPackages = islandPlugins(packagePlugins);
+  const entriesConfig = packagePlugins.length ? { ...(clientConfig ?? {}), plugins: [...(clientConfig?.plugins ?? []), ...packagePlugins] } : clientConfig;
   const result = await Bun.build({
     entrypoints: [
       `${genDir}/client.tsx`,
@@ -2593,7 +2691,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     // dev keeps the entry name fixed: the shell is resolved once at boot
     naming: { entry: dev ? "[name].[ext]" : "[name]-[hash].[ext]", chunk: "[name]-[hash].[ext]" },
     define,
-    plugins: [...(shared ? [shared.plugin] : []), ...forIslands, appTranspile(define, dev, envSwap), imageImportPlugin(imagePlan?.images ?? null)],
+    plugins: [...(shared ? [shared.plugin] : []), ...forIslands, ...forPackages, appTranspile(define, dev, envSwap), imageImportPlugin(imagePlan?.images ?? null)],
     // bun's own fast-refresh transform, in place of the babel plugin this
     // codebase carried for it. A test pins what it emits
     reactFastRefresh: dev,
@@ -2626,7 +2724,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   let clientBuild: ClientBuild | null;
   try {
     clientBuild = await buildClientEntries(
-      { dev, outDir, define, envSwap, sourceMaps, rename: renameUnsafeChunks, previous, entries: clientEntries, config: clientConfig, shared },
+      { dev, outDir, define, envSwap, sourceMaps, rename: renameUnsafeChunks, previous, entries: clientEntries, config: entriesConfig, shared },
       formatBuildLog,
     );
   } catch (error) {
@@ -3237,7 +3335,10 @@ function appTranspile(
         if (envSwap && /[\\/]env\.ts$/.test(args.path) && sameFile(args.path, envSwap.path)) {
           return { contents: envSwap.contents, loader: "ts" };
         }
-        const rel = appRelative(args.path, roots);
+        // a page a package mounts is a page wherever it is on the disk: its
+        // loader, action and guard leave the browser's bundle as the app's do
+        const mountedKey = packagePageKey(args.path);
+        const rel = mountedKey !== null ? `pages/${mountedKey}` : appRelative(args.path, roots);
         if (rel === null || rel.startsWith(".borgo/")) return undefined;
         const isPage = rel.startsWith("pages/");
         // a directory of that name inside the app, and not the words anywhere

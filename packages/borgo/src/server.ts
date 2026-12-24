@@ -40,6 +40,7 @@ import { appEnvMetas, clientEnvDriftWarning, envRefusal } from "./env-app";
 import type { I18n, I18nPayload } from "./i18n";
 import type { CompiledHosts, CompiledRedirect, TrailingSlash } from "./redirects";
 import { routeCsp } from "./csp";
+import { packagesRuntime } from "./packages-runtime";
 import { feedLinks, ORIGIN_ENV, policyRoutes, runtimeOrigin, siteFileRoutes, siteOrigin, weakOrigin } from "./metadata-routes";
 import type { Sitemap } from "./sitemap";
 import type { Robots } from "./robots";
@@ -68,6 +69,7 @@ import {
   prepareShell,
   escapeHtml,
   renderPage as renderDocument,
+  createSecurity,
   resolveSwitches,
   apiHopHeaders,
   internalKeyRejects,
@@ -433,7 +435,7 @@ export async function serve({
   // content.ts's entries, read from what the build wrote when a loader first asks
   installContent();
   const manifest = pathToFileURL(join(process.cwd(), ".borgo/routes.gen.tsx")).href;
-  const { routes, notFound, serverError, pageMiddleware, i18n, redirects, hosts, trailingSlash, sitemap, robots, feeds, llms, theme: themeSettings, pwaHead, imagesRuntime, sites } = (await import(manifest)) as {
+  const { routes, notFound, serverError, pageMiddleware, i18n, redirects, hosts, trailingSlash, sitemap: appSitemap, robots, feeds: appFeeds, llms: appLlms, theme: themeSettings, pwaHead, imagesRuntime, sites, packages: packagesList } = (await import(manifest)) as {
     routes: Route[];
     notFound: Route | null;
     serverError: Route | null;
@@ -459,7 +461,21 @@ export async function serve({
     imagesRuntime?: unknown;
     // sites.ts: the sites this process serves, each under its own origin
     sites?: Sites;
+    // packages.ts: the app's packages, in list order
+    packages?: unknown;
   };
+  // packages.ts, read once: the tags its packages add to the head, their
+  // additions to the policy, their settings - a missing one refuses the boot
+  // as a variable of env.ts does - and what they add to the site's files
+  const packaged = packagesRuntime(packagesList, { dev, origin: sites ? null : runtimeOrigin() });
+  const settingsRefusal = envRefusal(packaged.envMetas);
+  if (settingsRefusal) throw new Error(`borgo: ${settingsRefusal}`);
+  if (Object.keys(packaged.csp).length) {
+    switches = { ...switches, security: createSecurity(dev, { headers: process.env.BORGO_SECURITY_HEADERS, csp: process.env.BORGO_CSP, assetOrigin: switches.assetOrigin, additions: packaged.csp }) };
+  }
+  const sitemap = packaged.sitemap(appSitemap);
+  const feeds = packaged.feeds(appFeeds);
+  const llms = packaged.llms(appLlms);
   registerImageRuntime(imagesRuntime ?? null);
   // BORGO_ORIGIN: the origin of last resort for the sitemap, the feeds, the
   // cards, the alternates and llms.txt, for an app whose address is known only
@@ -596,7 +612,7 @@ export async function serve({
   // one shell per site: its feeds and its analytics script in the head, which
   // the shell's own scripts' nonce reaches like every other
   const shellOf = (entry: SiteEntry | null, devMark = "1") => {
-    const withFonts = withFontHead(source, fontHead + (pwaHead ?? "") + feedHeadBy.get(entry?.id ?? "")!.shell + analyticsTag(entry?.analytics, escapeHtml));
+    const withFonts = withFontHead(source, fontHead + (pwaHead ?? "") + feedHeadBy.get(entry?.id ?? "")!.shell + analyticsTag(entry?.analytics, escapeHtml) + packaged.headHtml);
     return { withFonts, shell: prepareShell(withFonts ?? source, dev, assetNames, switches.assetOrigin, devMark) };
   };
   const first = shellOf(siteEntries[0] ?? null);

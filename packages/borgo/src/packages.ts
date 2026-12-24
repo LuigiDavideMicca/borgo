@@ -1,0 +1,539 @@
+// packages.ts at the app root: the packages an app installs, named one by
+// one, in the order they apply. Provisional in 2.0 (docs/packages.md).
+//
+// A package is a record of data and of a few functions the build and the
+// render service call at fixed places: it is not handed the app, a request or
+// a response. What it cannot do is not left to good manners: a field that is
+// not on the list below refuses the build, and so does every value that would
+// reach further than the field says.
+//
+// Browser-safe like every module index.ts re-exports: no node, no bun.
+import { CSP_DIRECTIVES, checkCsp, cspKey, mergeCsp, type Csp, type CspDirective } from "./csp";
+import type { ClientPlugin } from "./client-config";
+import type { EnvSpec } from "./env";
+
+// a refusal carries its code (errors.ts, docs/errors.md). Written out here,
+// not imported: this module is one the browser reaches
+const refused = (code: string, message: string): Error => Object.assign(new Error(`${message} [${code}]`), { code });
+
+// one tag a package adds to the head of every document. Data, never markup:
+// no text content, no inline handler, and borgo writes the tag itself, with
+// the nonce of the document on a script
+export type PackageHeadTag =
+  | { tag: "script"; src: string; defer?: boolean; async?: boolean; type?: "module"; crossorigin?: "anonymous" | "use-credentials"; integrity?: string; data?: Record<string, string> }
+  | { tag: "link"; rel: "preconnect" | "dns-prefetch" | "preload" | "modulepreload" | "stylesheet" | "icon" | "alternate" | "me"; href: string; as?: string; type?: string; crossorigin?: "anonymous" | "use-credentials"; integrity?: string; media?: string; title?: string }
+  | { tag: "meta"; name: string; content: string };
+
+export type PackageHeadContext = { dev: boolean };
+export type PackageStyleContext = {
+  // the stylesheet's file from the app root: style.css, or style.scss already compiled
+  file: string;
+  // the folders of the app whose files name classes: pages, islands, lib, client and each package's pages
+  sources: readonly string[];
+  dev: boolean;
+};
+
+// an entry of a content collection a package supplies
+export type PackageContentEntry = { slug: string; data?: Record<string, unknown>; body?: string };
+export type PackageContentLoader = (ctx: { dev: boolean }) => PackageContentEntry[] | Promise<PackageContentEntry[]>;
+
+export type PackageSitemapEntry = { path: string; lastModified?: string | Date };
+export type PackageFeedItem = { feed: string; title: string; path: string; date: string | Date; summary?: string };
+export type PackageLlmsEntry = { title: string; path: string; description?: string };
+export type PackageListContext = { dev: boolean; origin: string | null };
+
+export type PackageAdminEntry = { label: string; href: string; role?: string };
+export type PackageDevPanel = { id: string; title: string; entry: string | URL };
+export type PackageCommand = (argv: string[]) => number | void | Promise<number | void>;
+
+export type PackagePages = {
+  // the package's own folder of pages: new URL("./pages", import.meta.url)
+  dir: string | URL;
+  // where they are mounted: "/admin". Static segments only
+  mount: string;
+  // "app": inside the app's layouts above the mount; "own": the package's own
+  // layouts alone - the app's guards above the mount run all the same
+  layout?: "own" | "app";
+};
+
+export type PackageRecord = {
+  // the namespace of everything the package owns: [a-z][a-z0-9-]*
+  name: string;
+  // the package's own version, printed by the build
+  version?: string;
+  // the borgo versions it is built for: "^2.0.0". The build refuses another
+  borgo: string;
+  pages?: PackagePages;
+  // server variables, named <NAME>_*, declared as env.ts declares them
+  settings?: Record<string, EnvSpec>;
+  // sources added to the policy of every document of the app
+  csp?: Csp;
+  head?: (ctx: PackageHeadContext) => readonly PackageHeadTag[];
+  style?: (css: string, ctx: PackageStyleContext) => string | Promise<string>;
+  // bun plugins for the client graph only, each with a filter of its own
+  bundler?: readonly ClientPlugin[];
+  content?: Record<string, PackageContentLoader>;
+  sitemap?: (ctx: PackageListContext) => PackageSitemapEntry[] | Promise<PackageSitemapEntry[]>;
+  feeds?: (ctx: PackageListContext) => PackageFeedItem[] | Promise<PackageFeedItem[]>;
+  llms?: (ctx: PackageListContext) => PackageLlmsEntry[] | Promise<PackageLlmsEntry[]>;
+  // .d.ts files written under .borgo/packages/<name>/
+  types?: (ctx: { dev: boolean }) => Record<string, string>;
+  admin?: readonly PackageAdminEntry[];
+  dev?: { panels?: readonly PackageDevPanel[] };
+  commands?: Record<string, PackageCommand>;
+  // a Markdown file of the package, appended to the app's AGENTS.md block
+  agents?: string | URL;
+};
+
+// what the app says it has read and takes: a package's additions to the
+// policy, written out. The build refuses a package whose csp is not here
+export type PackageAcceptance = { csp?: Csp };
+
+const ACCEPTED = Symbol.for("borgo.package.accepted");
+const DEFINED = Symbol.for("borgo.package");
+const LIST = Symbol.for("borgo.packages");
+
+export type Packages = readonly PackageRecord[] & { readonly [LIST]: true };
+
+const FIELDS = ["name", "version", "borgo", "pages", "settings", "csp", "head", "style", "bundler", "content", "sitemap", "feeds", "llms", "types", "admin", "dev", "commands", "agents"];
+// what a package asks for most often and is never given: said by name
+const NEVER: Record<string, string> = {
+  middleware: "a package adds no middleware to the app's pages: the app's middleware.ts and guards are the app's alone",
+  transformHtml: "a package never sees or changes a response: head tags are data it returns from `head`",
+  html: "a package never sees or changes a response: head tags are data it returns from `head`",
+  hooks: "there is no hook bus: a package fills the fields of the record and nothing else",
+  setup: "there is no setup function: a package is a record, read at build time",
+  routes: "a package adds pages with `pages: { dir, mount }` and api routes in Go with Mount(borgo.Under(prefix))",
+  loaders: "a package cannot wrap or replace the app's loaders",
+  layout: "a package cannot wrap the app's pages: its layouts stand above its own pages only",
+  plugins: "bundler plugins go in `bundler`, and run on client modules alone",
+  adapter: "UI-framework adapters are not part of the package record in this release: compile the framework's files with `bundler`",
+  client: "a package's client code is imported by its own pages; entries of client/ are the app's",
+};
+
+export const PACKAGE_NAME = /^[a-z][a-z0-9-]{0,39}$/;
+// names borgo's own commands, folders and namespaces already have
+export const RESERVED_PACKAGE_NAMES = [
+  "borgo", "app", "api", "pages", "public", "assets", "admin", "internal", "packages", "package",
+  "dev", "build", "start", "export", "check", "deploy", "doctor", "docs", "font", "indexnow", "mcp", "migrate", "openapi", "routes", "upgrade", "help", "version", "test",
+];
+
+// "analytics" -> "ANALYTICS_", "my-cms" -> "MY_CMS_": the prefix of its settings
+export const settingsPrefix = (name: string): string => `${name.replaceAll("-", "_").toUpperCase()}_`;
+// "my-cms" -> "my_cms_": the prefix of its tables
+export const tablePrefix = (name: string): string => `${name.replaceAll("-", "_")}_`;
+
+// --- versions ---------------------------------------------------------------
+
+const VERSION = /^v?(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+type V = [number, number, number];
+const parse = (text: string): V | null => {
+  const m = VERSION.exec(text.trim());
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+};
+const cmp = (a: V, b: V): number => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+
+// one comparator of a range: ^1.2.3, ~1.2.3, >=1.2.3, <2.0.0, 1.2.3, 2.x, *
+function comparator(text: string): ((v: V) => boolean) | null {
+  if (text === "*" || text === "x") return () => true;
+  const wild = /^(\d+)(?:\.(\d+))?(?:\.[x*])?$/.exec(text) ?? /^(\d+)\.[x*](?:\.[x*])?$/.exec(text);
+  if (wild && !VERSION.test(text)) {
+    const major = Number(wild[1]);
+    const minor = wild[2] === undefined ? null : Number(wild[2]);
+    return (v) => v[0] === major && (minor === null || v[1] === minor);
+  }
+  const m = /^(\^|~|>=|<=|>|<|=)?\s*(.+)$/.exec(text);
+  const at = m ? parse(m[2]!) : null;
+  if (!m || !at) return null;
+  switch (m[1] ?? "=") {
+    case "^": {
+      const upper: V = at[0] > 0 ? [at[0] + 1, 0, 0] : at[1] > 0 ? [0, at[1] + 1, 0] : [0, 0, at[2] + 1];
+      return (v) => cmp(v, at) >= 0 && cmp(v, upper) < 0;
+    }
+    case "~":
+      return (v) => cmp(v, at) >= 0 && cmp(v, [at[0], at[1] + 1, 0]) < 0;
+    case ">=":
+      return (v) => cmp(v, at) >= 0;
+    case "<=":
+      return (v) => cmp(v, at) <= 0;
+    case ">":
+      return (v) => cmp(v, at) > 0;
+    case "<":
+      return (v) => cmp(v, at) < 0;
+    default:
+      return (v) => cmp(v, at) === 0;
+  }
+}
+
+// whether a version is inside a range as npm writes one: comparators joined
+// by spaces (all of them) and by || (any of them). null: the range, or the
+// version, cannot be read. A prerelease is compared by its three numbers
+export function inRange(version: string, range: string): boolean | null {
+  const v = parse(version);
+  if (!v || typeof range !== "string" || !range.trim()) return null;
+  let any = false;
+  for (const alternative of range.split("||")) {
+    const tests = alternative.trim().replace(/(>=|<=|>|<|=|\^|~)\s+/g, "$1").split(/\s+/).filter(Boolean).map(comparator);
+    if (!tests.length || tests.some((t) => t === null)) return null;
+    if (tests.every((t) => t!(v))) any = true;
+  }
+  return any;
+}
+
+// --- the record -------------------------------------------------------------
+
+const isPlain = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
+const fn = (value: unknown): boolean => typeof value === "function";
+
+// a path of the app as a package may name one: absolute, static, no dots
+const STATIC_PATH = /^\/(?:[A-Za-z0-9_~-][A-Za-z0-9._~-]*(?:\/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)*)?$/;
+const HEAD_URL = /^(?:https:\/\/[^\s"'<>\\]+|\/(?!\/)[^\s"'<>\\]*)$/;
+const DATA_NAME = /^[a-z][a-z0-9-]*$/;
+const SCRIPT_KEYS = ["tag", "src", "defer", "async", "type", "crossorigin", "integrity", "data"];
+const LINK_KEYS = ["tag", "rel", "href", "as", "type", "crossorigin", "integrity", "media", "title"];
+const LINK_RELS = ["preconnect", "dns-prefetch", "preload", "modulepreload", "stylesheet", "icon", "alternate", "me"];
+const META_KEYS = ["tag", "name", "content"];
+const INTEGRITY = /^sha(256|384|512)-[A-Za-z0-9+/]+={0,2}$/;
+const PLAIN_ATTR = /^[^\u0000-\u001f"<>]*$/;
+
+// the origin a url of a tag is loaded from, or null for one of the app's own
+export const headOrigin = (url: string): string | null => (url.startsWith("/") ? null : new URL(url).origin);
+
+// one tag of a package's head, checked: what it may be is this function
+export function checkHeadTag(value: unknown, at: string): PackageHeadTag {
+  const no = (why: string) => refused("BORGO_E8006", `${at}: ${why}`);
+  if (!isPlain(value)) throw no(`a head tag is an object, { tag: "script", src: "/assets/a.js", defer: true }`);
+  const keysOf = (allowed: string[]) => {
+    for (const key of Object.keys(value)) {
+      if (/^on/i.test(key)) throw no(`"${key}" is an inline handler, and a package adds no code to a document - load a script by its src`);
+      if (key === "children" || key === "innerHTML" || key === "dangerouslySetInnerHTML" || key === "text") {
+        throw no(`"${key}" is inline content, and a package adds no inline code or markup to a document - a script is loaded by its src, a value is a meta or a data- attribute`);
+      }
+      if (!allowed.includes(key)) throw no(`a ${String(value.tag)} tag has no "${key}" here - ${allowed.filter((k) => k !== "tag").join(", ")}`);
+    }
+  };
+  const url = (name: string, text: unknown): string => {
+    if (typeof text !== "string" || !HEAD_URL.test(text)) {
+      throw no(`${name} is an address of the app ("/assets/a.js") or an https url - not ${JSON.stringify(text)}: no javascript:, data: or http: address, no protocol-relative one`);
+    }
+    return text;
+  };
+  const plain = (name: string, text: unknown): void => {
+    if (text !== undefined && (typeof text !== "string" || !PLAIN_ATTR.test(text))) throw no(`${name} is a string with no quote, angle bracket or control character`);
+  };
+  const cross = (text: unknown): void => {
+    if (text !== undefined && text !== "anonymous" && text !== "use-credentials") throw no(`crossorigin is "anonymous" or "use-credentials"`);
+  };
+  const integrity = (text: unknown): void => {
+    if (text !== undefined && (typeof text !== "string" || !text.split(/\s+/).every((part) => INTEGRITY.test(part)))) throw no(`integrity is a sha256-, sha384- or sha512- hash`);
+  };
+  if (value.tag === "script") {
+    keysOf(SCRIPT_KEYS);
+    url("src", value.src);
+    if (value.type !== undefined && value.type !== "module") throw no(`a script's type is "module" or left out`);
+    for (const flag of ["defer", "async"] as const) if (value[flag] !== undefined && typeof value[flag] !== "boolean") throw no(`${flag} is true or false`);
+    cross(value.crossorigin);
+    integrity(value.integrity);
+    if (value.data !== undefined) {
+      if (!isPlain(value.data)) throw no(`data is an object of data- attributes, { domain: "example.com" }`);
+      for (const [name, text] of Object.entries(value.data)) {
+        if (!DATA_NAME.test(name)) throw no(`data.${name} is not a name a data- attribute has - lower-case letters, digits and -`);
+        if (/^borgo(-|$)/.test(name)) throw no(`data-${name} is borgo's own`);
+        if (typeof text !== "string" || !PLAIN_ATTR.test(text)) throw no(`data.${name} is a string with no quote, angle bracket or control character`);
+      }
+    }
+    return value as PackageHeadTag;
+  }
+  if (value.tag === "link") {
+    keysOf(LINK_KEYS);
+    if (typeof value.rel !== "string" || !LINK_RELS.includes(value.rel)) throw no(`a link's rel is one of ${LINK_RELS.join(", ")}`);
+    url("href", value.href);
+    for (const name of ["as", "type", "media", "title"] as const) plain(name, value[name]);
+    cross(value.crossorigin);
+    integrity(value.integrity);
+    return value as PackageHeadTag;
+  }
+  if (value.tag === "meta") {
+    keysOf(META_KEYS);
+    if ("http-equiv" in value || "httpEquiv" in value) throw no("a package sets no http-equiv: a policy or a refresh written in a meta would change the app's own responses");
+    if (typeof value.name !== "string" || !/^[A-Za-z][A-Za-z0-9:._-]*$/.test(value.name)) throw no("a meta has a name of letters, digits, :, ., _ and -");
+    const name = value.name.toLowerCase();
+    if (["viewport", "referrer", "robots", "googlebot", "description", "color-scheme", "theme-color"].includes(name) || name.startsWith("csrf") || name.startsWith("borgo")) {
+      throw no(`meta "${value.name}" is the app's to set, in index.html or a page's head`);
+    }
+    if (typeof value.content !== "string" || !PLAIN_ATTR.test(value.content)) throw no("a meta's content is a string with no quote, angle bracket or control character");
+    return value as PackageHeadTag;
+  }
+  throw no(`a head tag is a script with a src, a link or a meta - not ${JSON.stringify(value.tag)}`);
+}
+
+const escapeAttr = (text: string): string => text.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+
+// a checked tag as the shell carries it. The nonce is not written here: the
+// shell gives every script of the head the document's own
+export function headTagHtml(tag: PackageHeadTag, pkg: string): string {
+  const attrs: string[] = [];
+  const add = (name: string, value: string | boolean | undefined) => {
+    if (value === undefined || value === false) return;
+    attrs.push(value === true ? name : `${name}="${escapeAttr(value)}"`);
+  };
+  if (tag.tag === "script") {
+    add("src", tag.src);
+    add("type", tag.type);
+    add("defer", tag.defer);
+    add("async", tag.async);
+    add("crossorigin", tag.crossorigin);
+    add("integrity", tag.integrity);
+    for (const [name, value] of Object.entries(tag.data ?? {})) add(`data-${name}`, value);
+    add("data-borgo-package", pkg);
+    return `<script ${attrs.join(" ")}></script>`;
+  }
+  if (tag.tag === "link") {
+    for (const name of ["rel", "href", "as", "type", "crossorigin", "integrity", "media", "title"] as const) add(name, tag[name]);
+    add("data-borgo-package", pkg);
+    return `<link ${attrs.join(" ")}>`;
+  }
+  add("name", tag.name);
+  add("content", tag.content);
+  add("data-borgo-package", pkg);
+  return `<meta ${attrs.join(" ")}>`;
+}
+
+// the directive that lets a tag's address load, when it is another origin's
+const directiveOf = (tag: PackageHeadTag): CspDirective | null =>
+  tag.tag === "script" ? "script-src" : tag.tag === "link" && tag.rel === "stylesheet" ? "style-src" : tag.tag === "link" && tag.rel === "modulepreload" ? "script-src" : null;
+
+// a package's head, called and checked: every tag, and that an address of
+// another origin is one the package's own csp names - the browser would
+// refuse it otherwise, on every page, with nothing said at build
+export function resolveHead(pkg: PackageRecord, ctx: PackageHeadContext): PackageHeadTag[] {
+  if (!pkg.head) return [];
+  const at = `package ${pkg.name}: head`;
+  let tags: unknown;
+  try {
+    tags = pkg.head({ dev: ctx.dev });
+  } catch (error) {
+    throw refused("BORGO_E8006", `${at} threw: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (tags && typeof (tags as { then?: unknown }).then === "function") throw refused("BORGO_E8006", `${at} returned a promise: head is called while a document is written and returns its tags at once`);
+  if (!Array.isArray(tags)) throw refused("BORGO_E8006", `${at} returns a list of tags, [{ tag: "script", src: "/assets/a.js", defer: true }]`);
+  return tags.map((tag, i) => {
+    const checked = checkHeadTag(tag, `${at}()[${i}]`);
+    const address = checked.tag === "script" ? checked.src : checked.tag === "link" ? checked.href : "";
+    const origin = address ? headOrigin(address) : null;
+    const directive = directiveOf(checked);
+    if (origin && directive && !(pkg.csp?.[directive] ?? []).includes(origin)) {
+      throw refused(
+        "BORGO_E8006",
+        `${at}()[${i}] loads ${address}, and the package's csp does not name its origin: the browser would refuse it on every page - add csp: { "${directive}": ["${origin}"] } to the package's record`,
+      );
+    }
+    return checked;
+  });
+}
+
+// what a package may add to the policy: a page's additions, minus the ones
+// that would open the policy for everything else on the page
+export function checkPackageCsp(value: unknown, at: string): Csp {
+  let csp: Csp;
+  try {
+    // dev: false - a loopback source names the visitor's own machine
+    csp = checkCsp(value, at, { dev: false });
+  } catch (error) {
+    throw refused("BORGO_E8005", (error as Error).message);
+  }
+  for (const [directive, sources] of Object.entries(csp) as [CspDirective, readonly string[]][]) {
+    for (const source of sources) {
+      if (source === "'none'") throw refused("BORGO_E8005", `${at}: ${directive}: 'none' closes a directive for the whole app, which is the app's to say`);
+      if (source === "'self'") continue;
+      if (source.startsWith("'")) throw refused("BORGO_E8005", `${at}: ${directive}: ${source} is a keyword or a hash, and a package adds origins - "https://cdn.example.com"`);
+      if (source.includes("*") && (directive === "script-src" || directive === "style-src" || directive === "connect-src" || directive === "form-action" || directive === "worker-src")) {
+        throw refused("BORGO_E8005", `${at}: ${directive}: ${JSON.stringify(source)} is a wildcard, and a package names each origin it loads from or sends to - write them out`);
+      }
+      if (/^[a-z][a-z0-9+.-]*:$/i.test(source) && !(source === "blob:" || source === "data:") ) {
+        throw refused("BORGO_E8005", `${at}: ${directive}: ${JSON.stringify(source)} is a whole scheme, and a package names each origin - write them out`);
+      }
+      if ((source === "blob:" || source === "data:") && (directive === "script-src" || directive === "worker-src" || directive === "form-action" || directive === "connect-src")) {
+        throw refused("BORGO_E8005", `${at}: ${directive}: ${source} would let a document run or reach what it builds itself - a package loads code from an origin it names`);
+      }
+    }
+  }
+  return csp;
+}
+
+function checkSettings(name: string, value: unknown): void {
+  const at = `package ${name}: settings`;
+  if (!isPlain(value)) throw refused("BORGO_E8004", `${at} is an object of variables, { ${settingsPrefix(name)}SITE: { type: "string" } }`);
+  const prefix = settingsPrefix(name);
+  for (const [key, spec] of Object.entries(value)) {
+    if (!/^[A-Z][A-Z0-9_]*$/.test(key) || !key.startsWith(prefix) || key.length === prefix.length) {
+      throw refused("BORGO_E8004", `${at}: ${key} is not a name of this package - its variables start with ${prefix}, in capitals: ${prefix}${key.replace(/[^A-Za-z0-9]+/g, "_").toUpperCase().replace(new RegExp(`^${prefix}`), "") || "NAME"}`);
+    }
+    if (!isPlain(spec)) throw refused("BORGO_E8004", `${at}.${key} is a declaration as env.ts writes one: { type: "string", optional: true }`);
+    for (const field of Object.keys(spec)) {
+      if (field === "validate") throw refused("BORGO_E8004", `${at}.${key}.validate is a function, and a setting is read by the Go half too: use a type ("string", "number", "boolean", "url", "port") and check the rest where the package reads it`);
+      if (!["type", "optional", "default"].includes(field)) throw refused("BORGO_E8004", `${at}.${key} has "${field}", which is none of type, optional, default`);
+    }
+    if (spec.type !== undefined && !["string", "number", "boolean", "url", "port"].includes(spec.type as string)) {
+      throw refused("BORGO_E8004", `${at}.${key}.type is "string", "number", "boolean", "url" or "port"`);
+    }
+  }
+}
+
+// One package: its record, checked field by field. A package's default
+// export is a function of its options that returns this
+//
+//   export default (options: Options) => definePackage({ name: "cms", borgo: "^2.0.0", ... })
+export function definePackage(record: PackageRecord): PackageRecord {
+  if (!isPlain(record)) throw refused("BORGO_E8002", `definePackage takes a record: { name: "cms", borgo: "^2.0.0", ... }`);
+  const r = record as Record<string, unknown>;
+  const name = r.name;
+  if (typeof name !== "string" || !PACKAGE_NAME.test(name)) {
+    throw refused("BORGO_E8002", `definePackage: name is ${JSON.stringify(name)}, and a package's name is lower-case letters, digits and -, starting with a letter: it is the namespace of its tables, jobs, settings and commands`);
+  }
+  if (RESERVED_PACKAGE_NAMES.includes(name)) throw refused("BORGO_E8002", `definePackage: "${name}" is a name borgo keeps for itself - a command, a folder or a namespace of its own`);
+  const at = `package ${name}`;
+  for (const key of Object.keys(r)) {
+    if (FIELDS.includes(key)) continue;
+    throw refused("BORGO_E8002", `${at}: "${key}" is not a field of a package - ${NEVER[key] ?? `the fields are ${FIELDS.join(", ")}`}`);
+  }
+  if (typeof r.borgo !== "string" || inRange("2.0.0", r.borgo) === null) {
+    throw refused("BORGO_E8002", `${at}: borgo is the range of borgo versions the package is built for, as npm writes one: "^2.0.0" - not ${JSON.stringify(r.borgo)}`);
+  }
+  if (r.version !== undefined && (typeof r.version !== "string" || !parse(r.version))) throw refused("BORGO_E8002", `${at}: version is the package's own version, "1.2.3"`);
+  if (r.pages !== undefined) {
+    const p = r.pages;
+    if (!isPlain(p) && !(p instanceof Object)) throw refused("BORGO_E8003", `${at}: pages is { dir, mount, layout }`);
+    const pages = p as Record<string, unknown>;
+    for (const key of Object.keys(pages)) if (!["dir", "mount", "layout"].includes(key)) throw refused("BORGO_E8003", `${at}: pages has "${key}", which is none of dir, mount, layout`);
+    if (typeof pages.dir !== "string" && !(pages.dir instanceof URL)) throw refused("BORGO_E8003", `${at}: pages.dir is the package's own folder of pages: new URL("./pages", import.meta.url)`);
+    if (typeof pages.mount !== "string" || !STATIC_PATH.test(pages.mount) || pages.mount === "/") {
+      throw refused(
+        "BORGO_E8003",
+        `${at}: pages.mount is ${JSON.stringify(pages.mount)}, and a package is mounted under a prefix of its own: an absolute path of plain segments, "/admin" - no parameter, no trailing slash, and never "/", which is the app's`,
+      );
+    }
+    const first = pages.mount.split("/")[1]!;
+    if (["api", "assets", "_borgo"].includes(first) || first.startsWith("_")) throw refused("BORGO_E8003", `${at}: pages.mount ${pages.mount} is under /${first}, which no page is ever served from`);
+    if (pages.layout !== undefined && pages.layout !== "own" && pages.layout !== "app") throw refused("BORGO_E8003", `${at}: pages.layout is "own" or "app"`);
+  }
+  if (r.settings !== undefined) checkSettings(name, r.settings);
+  if (r.csp !== undefined) checkPackageCsp(r.csp, `${at}: csp`);
+  for (const key of ["head", "style", "sitemap", "feeds", "llms", "types"] as const) {
+    if (r[key] !== undefined && !fn(r[key])) throw refused("BORGO_E8002", `${at}: ${key} is a function`);
+  }
+  if (r.bundler !== undefined) {
+    if (!Array.isArray(r.bundler)) throw refused("BORGO_E8007", `${at}: bundler is a list of bun plugins`);
+    r.bundler.forEach((plugin, i) => {
+      const p = plugin as Partial<ClientPlugin> | null;
+      if (!p || typeof p !== "object" || typeof p.name !== "string" || typeof p.setup !== "function") {
+        throw refused("BORGO_E8007", `${at}: bundler[${i}] is not a bun plugin: an object with a name and a setup(build) function`);
+      }
+    });
+  }
+  if (r.content !== undefined) {
+    if (!isPlain(r.content)) throw refused("BORGO_E8008", `${at}: content is an object of loaders by collection, { posts: (ctx) => entries }`);
+    for (const [collection, loader] of Object.entries(r.content)) {
+      if (!/^[a-z][a-z0-9-]*$/.test(collection) || !fn(loader)) throw refused("BORGO_E8008", `${at}: content.${collection} is a function that returns the entries of a collection named in lower-case letters, digits and -`);
+    }
+  }
+  if (r.admin !== undefined) {
+    if (!Array.isArray(r.admin)) throw refused("BORGO_E8008", `${at}: admin is a list of entries, [{ label: "Content", href: "/admin" }]`);
+    r.admin.forEach((entry, i) => {
+      const e = entry as Record<string, unknown> | null;
+      if (!isPlain(e) || typeof e.label !== "string" || !e.label.trim() || typeof e.href !== "string" || !STATIC_PATH.test(e.href) || (e.role !== undefined && typeof e.role !== "string")) {
+        throw refused("BORGO_E8008", `${at}: admin[${i}] is { label, href, role }: a label, an address of the app ("/admin") and, when it has one, the role it is for`);
+      }
+      for (const key of Object.keys(e)) if (!["label", "href", "role"].includes(key)) throw refused("BORGO_E8008", `${at}: admin[${i}] has "${key}", which is none of label, href, role`);
+    });
+  }
+  if (r.dev !== undefined) {
+    if (!isPlain(r.dev) || Object.keys(r.dev).some((k) => k !== "panels")) throw refused("BORGO_E8009", `${at}: dev is { panels: [{ id, title, entry }] }`);
+    const panels = (r.dev as { panels?: unknown }).panels;
+    if (panels !== undefined) {
+      if (!Array.isArray(panels)) throw refused("BORGO_E8009", `${at}: dev.panels is a list of panels`);
+      panels.forEach((panel, i) => {
+        const p = panel as Record<string, unknown> | null;
+        if (!isPlain(p) || typeof p.id !== "string" || !/^[a-z][a-z0-9-]*$/.test(p.id) || typeof p.title !== "string" || !p.title.trim() || (typeof p.entry !== "string" && !(p.entry instanceof URL))) {
+          throw refused("BORGO_E8009", `${at}: dev.panels[${i}] is { id, title, entry }: an id of lower-case letters, digits and -, a title, and the module the panel is - new URL("./panel.ts", import.meta.url)`);
+        }
+        if (p.id !== name && !p.id.startsWith(`${name}-`)) throw refused("BORGO_E8009", `${at}: dev.panels[${i}].id is "${p.id}", and a panel's id is the package's name or starts with it: "${name}" or "${name}-${p.id}"`);
+      });
+    }
+  }
+  if (r.commands !== undefined) {
+    if (!isPlain(r.commands)) throw refused("BORGO_E8010", `${at}: commands is an object of functions by name, { reindex: (argv) => ... }`);
+    for (const [command, run] of Object.entries(r.commands)) {
+      if (!/^[a-z][a-z0-9-]*$/.test(command) || !fn(run)) throw refused("BORGO_E8010", `${at}: commands.${command} is a function, under a name of lower-case letters, digits and -: it is run as \`borgo ${name} ${command}\``);
+    }
+  }
+  if (r.agents !== undefined && typeof r.agents !== "string" && !(r.agents instanceof URL)) throw refused("BORGO_E8008", `${at}: agents is a Markdown file of the package: new URL("./AGENTS.md", import.meta.url)`);
+  Object.defineProperty(record, DEFINED, { value: true, enumerable: false });
+  return record;
+}
+
+// What the app takes of a package's additions to its policy, written in
+// packages.ts where a review reads it:
+//
+//   accept(analytics({ site }), { csp: { "script-src": ["https://plausible.io"] } })
+//
+// The build prints the line to write when it is missing, and refuses a
+// package whose csp has grown past what is written here
+export function accept(pkg: PackageRecord, accepted: PackageAcceptance): PackageRecord {
+  if (!isPlain(pkg) || !(pkg as { [DEFINED]?: boolean })[DEFINED]) throw refused("BORGO_E8001", `accept takes a package - what a package's function returns - and what the app accepts of it: accept(cms(), { csp: { ... } })`);
+  if (!isPlain(accepted) || Object.keys(accepted).some((k) => k !== "csp")) throw refused("BORGO_E8001", `accept(${pkg.name}, ...): what is accepted is { csp: { ... } }, the package's additions to the policy written out`);
+  const csp = accepted.csp === undefined ? {} : checkPackageCsp(accepted.csp, `accept(${pkg.name}, ...): csp`);
+  Object.defineProperty(pkg, ACCEPTED, { value: { csp }, enumerable: false, configurable: true });
+  return pkg;
+}
+
+export const acceptedOf = (pkg: PackageRecord): PackageAcceptance | null => (pkg as { [ACCEPTED]?: PackageAcceptance })[ACCEPTED] ?? null;
+
+// the sources of a package's csp the app has not accepted, by directive
+export function unacceptedCsp(pkg: PackageRecord): Csp {
+  const taken = acceptedOf(pkg)?.csp ?? {};
+  const out: Partial<Record<CspDirective, string[]>> = {};
+  for (const [directive, sources] of Object.entries(pkg.csp ?? {}) as [CspDirective, readonly string[]][]) {
+    const missing = sources.filter((source) => !(taken[directive] ?? []).includes(source));
+    if (missing.length) out[directive] = missing;
+  }
+  return out;
+}
+
+// a csp as packages.ts writes it: { "script-src": ["https://a.example"] }
+export const cspLiteral = (csp: Csp): string =>
+  `{ ${(Object.keys(csp) as CspDirective[]).sort().map((d) => `${JSON.stringify(d)}: [${csp[d]!.map((s) => JSON.stringify(s)).join(", ")}]`).join(", ")} }`;
+
+// packages.ts: export default definePackages([tailwind(), accept(analytics(), { csp })])
+//
+// The order of the list is the only order there is: style transforms run in
+// it, head tags are written in it, and nothing a package declares can move
+// it. A name said twice is refused
+export function definePackages(list: readonly PackageRecord[]): Packages {
+  if (!Array.isArray(list)) throw refused("BORGO_E8001", `definePackages takes the list of the app's packages, in the order they apply: definePackages([tailwind(), cms({ mount: "/admin" })])`);
+  const seen = new Set<string>();
+  list.forEach((pkg, i) => {
+    if (typeof pkg === "function") throw refused("BORGO_E8001", `definePackages: entry ${i} is a function - call it: a package's export is a function of its options, cms({ ... })`);
+    if (!isPlain(pkg) || !(pkg as { [DEFINED]?: boolean })[DEFINED]) throw refused("BORGO_E8001", `definePackages: entry ${i} is not a package - a package is what definePackage returns, from the function the package exports`);
+    const name = (pkg as PackageRecord).name;
+    if (seen.has(name)) throw refused("BORGO_E8001", `definePackages: two packages are named "${name}" - a name is a namespace, and one package holds it; list it once`);
+    seen.add(name);
+  });
+  const mounts = list.filter((pkg) => pkg.pages).map((pkg) => ({ name: pkg.name, mount: pkg.pages!.mount }));
+  for (const a of mounts) {
+    for (const b of mounts) {
+      if (a !== b && (b.mount === a.mount || b.mount.startsWith(`${a.mount}/`))) {
+        throw refused("BORGO_E8003", `definePackages: ${b.name} mounts its pages at ${b.mount}, inside ${a.name}'s ${a.mount} - each package has a prefix of its own, and none is inside another's`);
+      }
+    }
+  }
+  const out = [...list] as unknown as Packages;
+  Object.defineProperty(out, LIST, { value: true, enumerable: false });
+  return Object.freeze(out) as Packages;
+}
+
+export const isPackages = (value: unknown): value is Packages => Array.isArray(value) && (value as { [LIST]?: boolean })[LIST] === true;
+
+// every package's additions to the policy, in list order
+export const packagesCsp = (list: readonly PackageRecord[]): Csp => mergeCsp(list.map((pkg) => pkg.csp));
+export { cspKey, CSP_DIRECTIVES };

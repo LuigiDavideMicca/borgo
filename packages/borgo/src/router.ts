@@ -600,6 +600,18 @@ function dropped(running: Promise<unknown> | null) {
   );
 }
 
+// (packages) A layout as a gate alone: what a page a package mounts with its
+// own layout has in place of each layout of the app above its mount. The
+// layout's guard and loader run before the page's, and can answer for it, as
+// they do for the app's own pages under that layout; nothing of the layout
+// is rendered, and what its loader returns is dropped. In the browser, where
+// neither export exists, it is the frame that renders its children
+const passThrough = ({ children }: { children?: unknown }) => children ?? null;
+export function gateLayout(layout: LayoutModule, file: string): LayoutModule {
+  const gate = gateOf(layout, file);
+  return (gate ? { default: passThrough, guard: gate } : { default: passThrough }) as LayoutModule;
+}
+
 // The guards of a route, in the order they run: each layout's, outermost
 // first, then the page's
 export function routeGuards(route: { module: { guard?: unknown }; layouts: ReadonlyArray<{ guard?: unknown }>; file?: string }): unknown[] {

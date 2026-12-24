@@ -73,6 +73,26 @@ export type { FallbackFont, Font, FontCardSource, FontDeclaration, FontDisplay, 
 export { defineCsp } from "./csp";
 export type { Csp, CspDirective } from "./csp";
 export { defineCard } from "./card";
+// (2.0, provisional) packages.ts: the packages an app lists, and what each may add
+export { accept, definePackage, definePackages } from "./packages";
+export type {
+  PackageAcceptance,
+  PackageAdminEntry,
+  PackageCommand,
+  PackageContentEntry,
+  PackageContentLoader,
+  PackageDevPanel,
+  PackageFeedItem,
+  PackageHeadContext,
+  PackageHeadTag,
+  PackageListContext,
+  PackageLlmsEntry,
+  PackagePages,
+  PackageRecord,
+  PackageSitemapEntry,
+  PackageStyleContext,
+  Packages,
+} from "./packages";
 export { defineClient } from "./client-config";
 export type { ClientConfig, ClientPlugin } from "./client-config";
 export { defineTheme } from "./theme";
