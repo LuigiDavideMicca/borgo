@@ -1107,9 +1107,10 @@ func TestTheHTTP2SettingsAreTheOnesWrittenDown(t *testing.T) {
 	if v, said := got[headerTable]; said && v != 4096 {
 		t.Errorf("SETTINGS_HEADER_TABLE_SIZE = %d", v)
 	}
-	// the header list a request may carry is the cap HTTP/1.1 has on the
-	// same port, not a larger one: net/http's 1 MiB and its allowance
-	if got[headerList] == 0 || got[headerList] > http.DefaultMaxHeaderBytes+64<<10 {
+	// N10: the header list a request may carry on the TLS port is 64 KiB
+	// and net/http's allowance, not its default of 1 MiB: a hundred streams
+	// a connection each hold theirs for as long as they live
+	if h2HeaderList != 64<<10 || got[headerList] < h2HeaderList || got[headerList] > h2HeaderList+1024 {
 		t.Errorf("SETTINGS_MAX_HEADER_LIST_SIZE = %d", got[headerList])
 	}
 	// no websocket over HTTP/2: extended CONNECT is not offered
@@ -1686,5 +1687,41 @@ func TestRequestsForNoPathAreRefusedAtTheFront(t *testing.T) {
 	conn.Close()
 	if !strings.HasPrefix(string(answer), "HTTP/1.1 200") {
 		t.Errorf("OPTIONS *: answered %q", strings.SplitN(string(answer), "\r\n", 2)[0])
+	}
+}
+
+// N10, by its effect: a request with 100 KiB of headers is refused on the
+// TLS port over either protocol, and one with 32 KiB is served
+func TestTheHeadersOfARequestOnTheTLSPortAreBounded(t *testing.T) {
+	quietLog(t)
+	pair := goodPair(t, "one")
+	tlsEnv(t, pair)
+	var reached atomic.Int64
+	base, _ := serveHTTPS(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached.Add(1)
+		io.WriteString(w, "served")
+	}), nil)
+	for _, h2 := range []bool{true, false} {
+		client := tlsClient(poolOf(pair), h2)
+		ask := func(bytes int) int {
+			req, _ := http.NewRequest("GET", base+"/page", nil)
+			for i := 0; i < bytes/1024; i++ {
+				req.Header.Set("X-Fill-"+strconv.Itoa(i), strings.Repeat("a", 1000))
+			}
+			res, err := client.Do(req)
+			if err != nil {
+				return 0
+			}
+			io.Copy(io.Discard, res.Body)
+			res.Body.Close()
+			return res.StatusCode
+		}
+		before := reached.Load()
+		if got := ask(100 << 10); got == http.StatusOK || reached.Load() != before {
+			t.Errorf("h2=%v: 100 KiB of headers answered %d and reached the handler", h2, got)
+		}
+		if got := ask(32 << 10); got != http.StatusOK {
+			t.Errorf("h2=%v: 32 KiB of headers answered %d", h2, got)
+		}
 	}
 }

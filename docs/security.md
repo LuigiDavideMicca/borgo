@@ -326,7 +326,7 @@ This defends against **cookie tossing**. A cookie on a sibling subdomain (`blog.
 | Idle keep-alive connection | 2 m | `BORGO_IDLE_TIMEOUT` (duration; malformed is refused before the port binds — `borgo.Serve` exits naming the variable, `ServeContext` returns the error) |
 | A request body without progress (less than a KiB), a response without a write | 60 s on the public port | `BORGO_READ_TIMEOUT`, `BORGO_WRITE_TIMEOUT` (duration, `0` disables) |
 | The request target - the path and the query, as sent | 8 KiB | `BORGO_MAX_URL` (bytes, `0` for no limit; past it the answer is `414`, before anything is keyed, logged or rendered) |
-| A request's headers, all of them | 1 MiB on the public port (Go's own `431`); 16 KiB for a request that goes on to the render service (borgo's `431`) | not configurable |
+| A request's headers, all of them | 1 MiB on a plain public port, 64 KiB on a port where the front serves TLS itself, HTTP/1.1 and HTTP/2's header list alike (Go's own `431`); 16 KiB for a request that goes on to the render service (borgo's `431`) | not configurable |
 | Requests the render service is asked at once | 64, and as many again waiting at most a second | `BORGO_MAX_RENDERS` (a whole number, `0` for no limit; past it and its queue the answer is `503` with `Retry-After`) |
 | Places among those that one client's unfinished bodies over 64 KiB hold | a quarter, at least 1 | follows `BORGO_MAX_RENDERS` (the next waits a second, then `429` with `Retry-After`) |
 | What the page cache keeps in memory | 64 MiB and 512 copies, 16 copies of one page's queries | `BORGO_CACHE_BYTES` (bytes, `0` for no limit on the bytes) |

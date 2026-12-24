@@ -56,6 +56,12 @@ const (
 	// the header compression table a client may make this side keep, the
 	// protocol's default
 	h2HeaderTable = 4096
+	// the headers of one request on the TLS port, both protocols: 64 KiB,
+	// where net/http's default is 1 MiB. A browser sends a few KiB; the
+	// proxies in common use refuse past 8 to 32. With 100 streams a
+	// connection this is 6.4 MiB of headers one connection can make the
+	// front hold, not 100
+	h2HeaderList = 64 << 10
 	// how often the files are looked at, and how often a pair that does not
 	// load is said
 	tlsLookEvery   = time.Second
@@ -299,6 +305,9 @@ func (t *frontTLS) apply(srv *http.Server) {
 	// not SetUnencryptedHTTP2: h2c is a second parser on a clear-text port
 	// for no browser's benefit
 	srv.Protocols = protocols
+	// the headers of one request, for HTTP/2's header list and for HTTP/1.1
+	// on this port alike: net/http has one number for both
+	srv.MaxHeaderBytes = h2HeaderList
 	srv.HTTP2 = &http.HTTP2Config{
 		MaxConcurrentStreams:      h2MaxStreams,
 		MaxDecoderHeaderTableSize: h2HeaderTable,
