@@ -1,3 +1,4 @@
+<!-- proposal: not built -->
 # Design note: API routes and server functions written in TypeScript
 
 Status: **a proposal, not built.** It covers rows D-4 and G2 of the 2.0 gap list. The decision asked is at the end.
