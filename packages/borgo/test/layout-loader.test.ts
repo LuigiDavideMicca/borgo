@@ -250,8 +250,8 @@ describe("splitLayoutData", () => {
   });
 
   test("the key is never a prop of the page's, whatever is under it", () => {
-    expect(splitLayoutData({ a: 1, [LAYOUT_DATA]: "mine" })).toEqual({ page: { a: 1 }, layouts: [], bare: false });
-    expect(splitLayoutData({ a: 1, [LAYOUT_DATA]: false })).toEqual({ page: { a: 1 }, layouts: [], bare: true });
+    expect(splitLayoutData({ a: 1, [LAYOUT_DATA]: "mine" })).toEqual({ page: { a: 1 }, layouts: [], slots: [], bare: false });
+    expect(splitLayoutData({ a: 1, [LAYOUT_DATA]: false })).toEqual({ page: { a: 1 }, layouts: [], slots: [], bare: true });
   });
 
   test("an entry that is not an object is no props for a layout", () => {

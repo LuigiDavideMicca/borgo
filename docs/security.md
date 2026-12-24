@@ -408,7 +408,7 @@ func init() {
 - **The window is fixed.** It opens at a key's first request and lasts `per`; the `most`-th request in it is the last one answered.
 - **Each call to `Limit` is its own count.** Two routes wrapped by one value share it; two calls do not.
 - **It is this process's count.** With more than one instance behind a balancer each keeps its own, and the limit a client meets is the sum — see [more than one instance](more-than-one-instance.md#limits-counted-in-memory). A key is forgotten once its window is over, and a book holds at most 50,000 keys at a time. [A count every instance shares](#a-count-every-instance-shares-borgolimitwith) is `LimitWith` with a store.
-- **borgogen does not read through it.** `borgo.Authed(h)` keeps `h`'s generated types; a route mounted as `borgo.Limit(...)(h)` serves, and borgogen warns that its request and response types stay `unknown`. Where the types matter, apply the limit in [`api/middleware.go`](middleware-and-authorization.md#rate-limiting) and mount the handler bare.
+- **borgogen does not read through it.** `borgo.Authed(h)` keeps `h`'s generated types; a route mounted as `borgo.Limit(...)(h)` serves, and borgogen says that its request and response types stay `unknown`. Where the types matter, declare the limit on the directive - new in 2.0, [`//borgo:route POST /api/contact limit=5/1m`](typed-bridge.md#a-limit-on-the-directive), which mounts the handler inside the same `borgo.Limit` and keeps its types - or apply it in [`api/middleware.go`](middleware-and-authorization.md#rate-limiting) and mount the handler bare.
 
 `Limit` panics when built with a count or a duration that is not positive, which happens at startup.
 

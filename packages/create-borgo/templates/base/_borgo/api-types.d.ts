@@ -16,7 +16,7 @@ declare module "borgo-framework" {
   interface ApiRoutes {
     "GET /api/events": { response: unknown };
     "GET /api/hello": { response: Greeting };
-    "POST /api/hello": { response: Greeting; request: GreetRequest$Request };
+    "POST /api/hello": { response: Greeting; request: GreetRequest$Request; errors: { 400: { error: string }; 413: { error: string }; 415: { error: string } } };
     "GET /api/hello/{name}": { response: Greeting };
   }
 }

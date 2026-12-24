@@ -24,18 +24,22 @@ import type { ClientEntryIndex } from "./client-entries";
 import { goGuard, planExport } from "./export";
 import { isrPolicyTable } from "./isr";
 import { resolvePageMiddleware } from "./page-middleware";
-import type { HydrateMode, Route } from "./router";
+import { slotFolder, type HydrateMode, type Route } from "./router";
 import type { AssetNames } from "./util";
 
 export const ROUTES_VERSION = 1;
 
 export type RouteGuard = {
   // the file that decides: middleware.ts runs in the render service before a
-  // page's data, api/middleware.go in the Go front before anything
-  file: "middleware.ts" | "api/middleware.go";
+  // page's data, api/middleware.go in the Go front before anything; (2.0) or
+  // a file of pages/ with a guard export - a layout above the page, or the
+  // page - which runs after middleware.ts and before the route's loaders
+  file: string;
   // the matcher entry that covers the address; null when the file has no
   // matcher, and so covers every address
   matcher: string | null;
+  // "guard": the file is a layout's or a page's, and guards by its guard export
+  export?: "guard";
 };
 
 export type ShippedFile = { file: string; bytes: number; gzip: number };
@@ -62,6 +66,12 @@ export type PageRow = {
   hydrate: HydrateMode;
   // outermost first, from the app's root
   layouts: string[];
+  // (2.0) the slot pages the route shows, by layout: the layout's file, the
+  // slot's name and the slot page's file. Absent in an app without slots
+  slots?: Array<{ layout: string; name: string; file: string }>;
+  // (2.0) the interceptors above the page: a client navigation from it to the
+  // page of `target` is shown by `file` in the slot `slot` of `layout`
+  intercepts?: Array<{ layout: string; slot: string; file: string; target: string }>;
   guards: RouteGuard[];
   // whether `borgo export` writes the page as a file, and why not
   static: { exportable: boolean; reason?: string };
@@ -78,7 +88,12 @@ export type ApiRow = {
   path: string;
   // package.Name of the Go function, "" for a closure
   handler: string;
+  // where the handler is written, from the app root: what an editor opens
+  source?: { file: string; line: number };
   doc?: string;
+  // the limit=N/duration of the route's directive; per as Go prints a
+  // duration ("1h0m0s"), by and store the names the directive gives
+  limit?: { most: number; per: string; by?: string; store?: string };
   // "required", "optional" or "none": what the handler itself does with a session
   session: string;
   auth: string[];
@@ -114,6 +129,10 @@ export type RoutesInput = {
   pageMiddleware: unknown;
   // page file -> its layout files, outermost first, as the build chained them
   layoutFiles: Record<string, string[]> | undefined;
+  // page file -> per layout of its chain, slot name -> slot file (2.0); absent without slots
+  slotFiles?: Record<string, Array<Record<string, string>>>;
+  // page file -> the interceptors of the layouts above it (2.0); absent without one
+  interceptFiles?: Record<string, Array<{ layout: number; slot: string; file: string; target: string }>>;
   // i18n.ts with localePrefix "never": a page keeps a copy only per language
   localePrefixNever: boolean;
   // .borgo/api-routes.json, parsed, or null
@@ -168,6 +187,29 @@ function shipped(names: readonly string[], size: RoutesInput["size"]): Ships["js
 
 const pageFile = (file: string) => `pages/${file}`;
 
+// the limit of a route as .borgo/api-routes.json records it, when it is one
+const limitOf = (raw: unknown): { limit?: NonNullable<ApiRow["limit"]> } => {
+  if (!raw || typeof raw !== "object") return {};
+  const l = raw as Record<string, unknown>;
+  if (typeof l.most !== "number" || typeof l.per !== "string") return {};
+  return {
+    limit: {
+      most: l.most,
+      per: l.per,
+      ...(typeof l.by === "string" && l.by ? { by: l.by } : {}),
+      ...(typeof l.store === "string" && l.store ? { store: l.store } : {}),
+    },
+  };
+};
+
+// 5/1h as the directive writes it: Go prints an hour "1h0m0s", and the units
+// that are zero say nothing
+const limitText = (limit: ApiRow["limit"]): string => {
+  if (!limit) return "-";
+  const per = limit.per.replace(/(?<=[a-zµ])0(?:m|s)(?=\d|$)/g, "");
+  return `${limit.most}/${per || limit.per}${limit.by ? ` by ${limit.by}` : ""}${limit.store ? ` in ${limit.store}` : ""}`;
+};
+
 export function routeTable(input: RoutesInput): RoutesReport {
   const pageMw = resolvePageMiddleware(input.pageMiddleware ?? null);
   const goCover = readGoCover(input.goCover);
@@ -208,6 +250,13 @@ export function routeTable(input: RoutesInput): RoutesReport {
     const guards: RouteGuard[] = [
       ...goGuardOf(goCover, route.pattern),
       ...(guard ? [{ file: "middleware.ts" as const, matcher: "entry" in guard ? guard.entry : null }] : []),
+      // the guard exports of the route, in the order they run: the layouts', outermost first, then the page's
+      ...route.layouts.flatMap((layout, at) =>
+        layout.guard !== undefined && layout.guard !== null
+          ? [{ file: layoutsOf(route.file)[at] ?? "pages/(a layout)", matcher: null, export: "guard" as const }]
+          : [],
+      ),
+      ...(route.module.guard !== undefined && route.module.guard !== null ? [{ file: pageFile(route.file), matcher: null, export: "guard" as const }] : []),
     ];
     const goGuarded = guards.some((gd) => gd.file === "api/middleware.go");
     const reason = skipped.get(route.pattern) ?? (goGuarded ? "guarded by api/middleware.go - a static host would serve the file without running it" : undefined);
@@ -219,6 +268,23 @@ export function routeTable(input: RoutesInput): RoutesReport {
       ...(policy.seconds !== null ? { revalidate: policy.seconds, tags: policy.tags } : {}),
       hydrate: route.module.hydrate ?? true,
       layouts: layoutsOf(route.file),
+      ...(input.slotFiles?.[route.file]
+        ? {
+            slots: input.slotFiles[route.file]!.flatMap((layer, at) =>
+              Object.entries(layer).map(([name, file]) => ({ layout: layoutsOf(route.file)[at] ?? "", name, file: pageFile(file) })),
+            ),
+          }
+        : {}),
+      ...(input.interceptFiles?.[route.file]
+        ? {
+            intercepts: input.interceptFiles[route.file]!.map((one) => ({
+              layout: layoutsOf(route.file)[one.layout] ?? "",
+              slot: one.slot,
+              file: pageFile(one.file),
+              target: pageFile(one.target),
+            })),
+          }
+        : {}),
       guards,
       static: reason === undefined ? { exportable: true } : { exportable: false, reason },
       ...(typeof lang === "string" ? { lang } : {}),
@@ -236,6 +302,8 @@ export function routeTable(input: RoutesInput): RoutesReport {
         method: String(r.method ?? ""),
         path,
         handler: String(r.handler ?? ""),
+        ...(typeof r.file === "string" && r.file && typeof r.line === "number" ? { source: { file: r.file, line: r.line } } : {}),
+        ...limitOf(r.limit),
         ...(typeof r.doc === "string" && r.doc ? { doc: r.doc } : {}),
         session: String(r.session ?? "none"),
         auth: Array.isArray(r.auth) ? r.auth.map(String) : [],
@@ -281,7 +349,23 @@ function table(rows: string[][]): string[] {
 }
 
 const guardText = (guards: RouteGuard[]) =>
-  guards.length ? guards.map((gd) => `${gd.file} ${gd.matcher === null ? "[every address]" : `[${gd.matcher}]`}`).join(", ") : "-";
+  guards.length
+    ? guards.map((gd) => (gd.export ? `${gd.file} ${gd.export}` : `${gd.file} ${gd.matcher === null ? "[every address]" : `[${gd.matcher}]`}`)).join(", ")
+    : "-";
+
+// the slots of a layout for a page, after the layout's file: (@activity: default.tsx)
+function slotsText(page: PageRow, layout: string): string {
+  const own = (page.slots ?? []).filter((slot) => slot.layout === layout);
+  if (!own.length) return "";
+  const folder = layout.slice(0, -"_layout.tsx".length);
+  const inSlot = (name: string, file: string) => file.slice(`${folder}${slotFolder(name)}/`.length);
+  // and the pages shown over this one in the slot, by the interceptor's file
+  const over = (name: string) => {
+    const files = (page.intercepts ?? []).filter((one) => one.layout === layout && one.slot === name).map((one) => inSlot(name, one.file).replace(/^\(\.+\)+/, ""));
+    return files.length ? `, over it: ${files.join(" ")}` : "";
+  };
+  return ` (${own.map((slot) => `${slotFolder(slot.name)}: ${inSlot(slot.name, slot.file)}${over(slot.name)}`).join(", ")})`;
+}
 
 export function pageMode(page: PageRow): string {
   const served = page.mode === "isr" ? `ISR ${page.revalidate === "manual" ? "manual" : `${page.revalidate}s`}` : "SSR";
@@ -300,7 +384,7 @@ export function formatRoutes(report: RoutesReport, dim: (s: string) => string = 
           p.path,
           p.file,
           pageMode(p),
-          p.layouts.join(" > ") || "-",
+          p.layouts.map((layout) => layout + slotsText(p, layout)).join(" > ") || "-",
           guardText(p.guards),
           p.ships.js ? (p.ships.js.files.length ? `${kb(p.ships.js.gzip)} gzip, ${p.ships.js.files.length} files` : "none") : "?",
         ]),
@@ -318,8 +402,16 @@ export function formatRoutes(report: RoutesReport, dim: (s: string) => string = 
     if (report.api.length) {
       lines.push(
         ...table([
-          ["METHOD", "ADDRESS", "HANDLER", "SESSION", "GUARDS"].map(dim),
-          ...report.api.map((r) => [r.method, r.path, r.handler || "(closure)", `session ${r.session}`, guardText(r.guards)]),
+          ["METHOD", "ADDRESS", "HANDLER", "SOURCE", "SESSION", "LIMIT", "GUARDS"].map(dim),
+          ...report.api.map((r) => [
+            r.method,
+            r.path,
+            r.handler || "(closure)",
+            r.source ? `${r.source.file}:${r.source.line}` : "-",
+            `session ${r.session}`,
+            limitText(r.limit),
+            guardText(r.guards),
+          ]),
         ]),
       );
     }
@@ -389,6 +481,8 @@ export async function routesCommand(argv: readonly string[], dir = process.cwd()
     notFound: Route | null;
     pageMiddleware?: unknown;
     layoutFiles?: Record<string, string[]>;
+    slotFiles?: Record<string, Array<Record<string, string>>>;
+    interceptFiles?: Record<string, Array<{ layout: number; slot: string; file: string; target: string }>>;
     i18n?: { localePrefix?: string };
   };
   try {
@@ -430,6 +524,8 @@ export async function routesCommand(argv: readonly string[], dir = process.cwd()
       notFound: manifest.notFound ?? null,
       pageMiddleware: manifest.pageMiddleware ?? null,
       layoutFiles: manifest.layoutFiles,
+      slotFiles: manifest.slotFiles,
+      interceptFiles: manifest.interceptFiles,
       localePrefixNever: manifest.i18n?.localePrefix === "never",
       apiRoutes,
       goCover: read(".borgo/middleware.json"),

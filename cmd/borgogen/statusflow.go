@@ -28,6 +28,9 @@ import (
 // that status is an error's. dead is a point nothing reaches.
 type written struct {
 	dead, sent, failed bool
+	// the status every path wrote, 0 where they differ or the code does not
+	// say: a body written after w.WriteHeader(404) is the body of a 404
+	code int
 }
 
 func (a written) or(b written) written {
@@ -37,7 +40,11 @@ func (a written) or(b written) written {
 	case b.dead:
 		return a
 	}
-	return written{sent: a.sent && b.sent, failed: a.failed && b.failed}
+	out := written{sent: a.sent && b.sent, failed: a.failed && b.failed}
+	if out.sent && a.code == b.code {
+		out.code = a.code
+	}
+	return out
 }
 
 type statusWalker struct {
@@ -55,6 +62,15 @@ type statusWalker struct {
 	// the calls being read are deferred ones: what they write of an error is
 	// a refusal, whatever the function had written by its end
 	deferring bool
+	// what the route refuses with, by status (refusals.go)
+	refusals map[int]*refusal
+	// borgo.BindError answers on some path, and the forms BindValid asks
+	bindErrors bool
+	validated  []types.Type
+	// a body is bound on some path, and borgo.Paging read on some
+	bound, paged bool
+	// the value a json.Encoder kept in a variable encodes, by the call
+	encoded map[*ast.CallExpr]types.Type
 }
 
 func newStatusWalker(loader *helperLoader) *statusWalker {
@@ -62,6 +78,7 @@ func newStatusWalker(loader *helperLoader) *statusWalker {
 		loader: loader, status: map[int]bool{}, seen: map[string]written{}, open: map[string]bool{},
 		success: map[*ast.CallExpr]bool{}, refusal: map[*ast.CallExpr]bool{},
 		skipped: map[*ast.CallExpr]bool{}, run: map[*ast.CallExpr]bool{},
+		refusals: map[int]*refusal{}, encoded: map[*ast.CallExpr]types.Type{},
 	}
 }
 
@@ -121,7 +138,7 @@ type breakTarget struct {
 }
 
 func (sw *statusWalker) function(pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl, typ *ast.FuncType, body *ast.BlockStmt, b bindings, depth int, st written, outer *fnWalk) written {
-	key := fmt.Sprintf("%p|%s|%t%t", body, b.key(), st.sent, st.failed)
+	key := fmt.Sprintf("%p|%s|%t%t%d", body, b.key(), st.sent, st.failed, st.code)
 	if out, ok := sw.seen[key]; ok {
 		if _, walking := sw.open[key]; walking {
 			sw.open[key] = true
@@ -590,15 +607,44 @@ func (f *fnWalk) answer(st written, code int) written {
 	if code >= 100 && code < 200 && code != 101 {
 		return st // informational: the answer is still to come
 	}
-	return written{sent: true, failed: code >= 300}
+	if code >= 400 {
+		f.refused(code)
+	}
+	return written{sent: true, failed: code >= 300, code: code}
 }
 
-// body is answer for a call whose body the route's type is read from
-func (f *fnWalk) body(call *ast.CallExpr, st written, code int) written {
+// body is answer for a call whose body the route's type is read from: t is
+// what it writes, nil where the walk does not say
+func (f *fnWalk) body(call *ast.CallExpr, st written, code int, t types.Type) written {
 	if st.sent && st.failed || (!st.sent || f.deferring) && code >= 300 {
 		f.refusal[call] = true
 	} else {
 		f.success[call] = true
+	}
+	switch {
+	case !st.sent && code >= 400:
+		f.refused(code).json(t)
+	case st.sent && st.failed && st.code >= 400:
+		// w.WriteHeader(404), then the body
+		f.refused(st.code).json(t)
+	}
+	return f.answer(st, code)
+}
+
+// unread is answer for a write the walk reads no shape from - w.Write, a
+// template, io.Copy: under an error status already written it is that
+// refusal's body, and nothing is known of it
+func (f *fnWalk) unread(st written, code int) written {
+	if st.sent && st.failed && st.code >= 400 {
+		f.refused(st.code).opaque = true
+	}
+	return f.answer(st, code)
+}
+
+// text is answer for http.Error and http.NotFound: a text body, not JSON
+func (f *fnWalk) text(st written, code int) written {
+	if !st.sent && code >= 400 {
+		f.refused(code).text = true
 	}
 	return f.answer(st, code)
 }
@@ -623,13 +669,48 @@ func (f *fnWalk) call(call *ast.CallExpr, st written) written {
 	if name, _ := borgoFunc(info, call); name != "" {
 		switch name {
 		case "JSON":
-			return f.body(call, st, code(1))
+			t, _ := jsonType(info, call)
+			return f.body(call, st, code(1), t)
 		case "Error":
 			// borgo.Error, and not the Error of borgo.Invalid or *borgo.Refusal
 			if sig, ok := callee(info, call).Type().(*types.Signature); ok && sig.Recv() == nil {
-				return written{sent: true, failed: !st.sent || st.failed}
+				if st.sent {
+					return written{sent: true, failed: st.failed, code: st.code}
+				}
+				c := code(1)
+				if c >= 400 {
+					f.refused(c).json(argType(info, call, 2))
+				}
+				return written{sent: true, failed: true, code: c}
 			}
 			return st
+		case "BindError":
+			// 400, 413 or 415 as {error}, 422 with the fields of an Invalid:
+			// which, the error decides at run time (refusals.go)
+			if st.sent {
+				return st
+			}
+			f.bindErrors = true
+			return written{sent: true, failed: true}
+		case "BindValid":
+			f.bound = true
+			if _, sel := borgoFunc(info, call); sel != nil {
+				if inst, ok := info.Instances[sel]; ok && inst.TypeArgs.Len() == 1 {
+					f.validated = append(f.validated, inst.TypeArgs.At(0))
+				}
+			}
+			return st
+		case "Bind", "BindMax", "BindMultipart", "BindMultipartMax":
+			f.bound = true
+			return st
+		case "Paging":
+			f.paged = true
+			return st
+		case "BadCursor":
+			if !st.sent {
+				f.refused(400).shape(errorShape)
+			}
+			return f.answer(st, 400)
 		case "SSE":
 			return f.answer(st, 200)
 		case "Serve", "ServePreview":
@@ -643,8 +724,8 @@ func (f *fnWalk) call(call *ast.CallExpr, st written) written {
 		}
 		return st
 	}
-	if encodedType(info, call) != nil {
-		return f.body(call, st, 200)
+	if t := encodedType(info, call); t != nil {
+		return f.body(call, st, 200, t)
 	}
 	if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
 		switch sel.Sel.Name {
@@ -654,16 +735,22 @@ func (f *fnWalk) call(call *ast.CallExpr, st written) written {
 			}
 		case "Write":
 			if isWriter(info, sel.X) || ofWriter(info, sel) {
-				return f.answer(st, 200)
+				return f.unread(st, 200)
 			}
 		case "WriteTo":
 			// a bytes.Buffer, a bytes.Reader, a strings.Reader into the writer
 			if len(call.Args) == 1 && isWriter(info, call.Args[0]) {
-				return f.answer(st, 200)
+				return f.unread(st, 200)
 			}
 		case "Encode":
 			if id, ok := sel.X.(*ast.Ident); ok && f.encoders[info.Uses[id]] {
-				return f.answer(st, 200)
+				// enc := json.NewEncoder(w), encoded later: the same body as
+				// the inline chain's
+				if t := argType(info, call, 0); t != nil && len(call.Args) == 1 {
+					f.encoded[call] = t
+					return f.body(call, st, 200, t)
+				}
+				return f.unread(st, 200)
 			}
 		}
 	}
@@ -686,17 +773,17 @@ func (f *fnWalk) call(call *ast.CallExpr, st written) written {
 		case path == "net/http" && name == "Redirect" && len(call.Args) == 4:
 			return f.answer(st, code(3))
 		case path == "net/http" && name == "Error" && len(call.Args) == 3:
-			return f.answer(st, code(2))
+			return f.text(st, code(2))
 		case path == "net/http" && name == "NotFound":
-			return f.answer(st, 404)
+			return f.text(st, 404)
 		case path == "net/http" && (name == "ServeContent" || name == "ServeFile" || name == "ServeFileFS"),
 			path == "io" && (name == "Copy" || name == "CopyN" || name == "WriteString") && first,
 			path == "fmt" && strings.HasPrefix(name, "Fprint") && first,
 			(path == "html/template" || path == "text/template") && (name == "Execute" || name == "ExecuteTemplate") && first:
-			return f.answer(st, 200)
+			return f.unread(st, 200)
 		}
 	}
-	next, ok := followed(f.loader, f.pkg, f.decls, fn, f.depth)
+	next, ok := followed(f.loader, f.pkg, f.decls, fn, f.depth, call)
 	if !ok {
 		return st
 	}

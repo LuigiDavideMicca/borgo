@@ -43,6 +43,26 @@ What to do: remove `--tailwind` from the scripts of `package.json`, when conveni
 
 An app scaffolded by `create-borgo --tailwind` is in neither case and needs no edit.
 
+### Routes
+
+**A folder of `pages/` whose name is in parentheses is a route group, and no longer a segment of the address.** `pages/(shop)/cart.tsx` was the page of `/(shop)/cart` in 1.x; in 2.0 it is the page of `/cart`, and `pages/(shop)/_layout.tsx` is a layout for the pages of that folder alone. This is what [route groups](pages-and-routing.md#route-groups) are: a second frame for a set of pages without a segment in their addresses, which 1.x could not express. Only a folder whose *whole* name is in parentheses changes: `pages/(x).tsx` and `pages/a(b)/c.tsx` route as before.
+
+What says so: `borgo build` and `borgo dev` stop when the app's own code still names the old address in a string — `pages/(shop)/ is a route group since 2.0… pages/index.tsx:14: /(shop)/cart · write /cart` — once per place, by file and line; `tsc` refuses `href("/(shop)/cart")`, the route no longer being one; two files that become one address stop the build, naming both; and `borgo doctor` lists every folder that is a group, with one page and its address, for the app that had such a folder and no link to it.
+
+What to do: to take the new meaning, replace `/(shop)/…` with the address without the folder wherever the build names it. Old links from outside can follow: `{ from: "/(shop)/[...rest]", to: "/[...rest]", status: 308 }` in `redirects.ts` — the `from` of a redirect is the one place the build lets the old address stand. To keep the pages where 1.x had them, rename the folder so that its name is not in parentheses, and send the old addresses there in `redirects.ts`: `{ from: "/(shop)/[...rest]", to: "/shop/[...rest]", status: 308 }`. No folder name keeps the address `/(shop)/…` itself; a single page keeps one as a file, `pages/(shop).tsx`.
+
+**A folder of `pages/` whose name starts with `@` is a slot of the layout beside it, and no longer a segment of the address.** `pages/@luigi/index.tsx` was the page of `/@luigi` in 1.x; in 2.0 `@luigi/` is a [slot](pages-and-routing.md#slots-a-layout-with-more-than-one-hole) - a prop of `pages/_layout.tsx` named `luigi` - and its files are slot pages with no address. Only a folder changes: `pages/@luigi.tsx` is the page of `/@luigi` as before, and so is `pages/[handle].tsx` answering it.
+
+What says so: `borgo build` and `borgo dev` stop on a slot beside no `_layout.tsx` (`pages/@luigi/ is a slot of pages/_layout.tsx, and there is no such file - since 2.0…`), on a slot that has no page for one of the layout's routes and no `default.tsx`, and on a slot page that exports what only a page has (`head`, `action`, `revalidate`…); each message says what changed and how to keep the address. An app whose folder passes all three builds with the address gone: `borgo doctor` lists every folder that is a slot.
+
+What to do: for pages at `/@name/…`, rename the folder so that its name does not start with `@` and send the old addresses there in `redirects.ts` (`{ from: "/@name/[...rest]", to: "/name/[...rest]", status: 308 }`); addresses that must stay as they are - profile pages at `/@handle` - are one page, `pages/[handle].tsx`, that reads the `@` from its param and answers `notFound()` for the rest.
+
+**`guard` is a reserved export of a page and of a layout.** A file of `pages/` that exports `guard` has it run as a [guard](middleware-and-authorization.md#guards-export-const-guard): before the loaders and actions of the page, or of every page under the layout, with a loader's context as its one argument; a `Response` it returns answers the request, an object it returns is handed to the loaders. The export is also taken out of the browser's bundle, as `loader` is. In 1.x the name meant nothing and a page could use it for anything.
+
+What says so: a `guard` export that is not a function refuses the request with `the guard export of pages/x.tsx, or of a layout above it, must be a function`, and one that returns anything but a `Response`, an object or nothing with `a guard of pages/x.tsx returned a string…`. A function of that name written for another purpose cannot be told from a guard: `borgo doctor` lists every file of `pages/` that exports `guard`.
+
+What to do: rename the export in each file `borgo doctor` lists, unless a guard is what it is. `grep -rnE 'export (const|function|async function) guard\b' pages/` finds them without borgo.
+
 ### Floors and dependencies
 
 Go and Bun stay where 1.7 left them: the `go` directive is `go 1.27.5` and `engines.bun` is `>=1.5.0`, the newest stable release of each. What moves:
@@ -112,6 +132,18 @@ Four packages beside the core, each to import or not: the root package imports n
 - **[Package `passkey`](passkey.md)**: WebAuthn, the relying party's half.
 - **A job for later**, in [package `jobs`](jobs.md#a-job-for-later): `EnqueueAt` and `EnqueueIn`. And [what a jobs page asks](jobs.md#an-admin-page) - `List`, `Get`, `RunNow`, `Cancel`, and `jobs.Admin`, the same as handlers behind a check of yours. Provisional.
 
+### The typed bridge
+
+Regenerate and commit first: `go tool borgogen` (or `bun run build`) rewrites `.borgo/api-types.d.ts`, and a CI step that diffs it against the committed copy fails until the new one is committed. What changed in it, and what each change asks of an app:
+
+- **Every route says what it refuses with.** An entry of `ApiRoutes` gains `errors: { 404: Refusal; … }`, [the bodies borgogen could read by status](typed-bridge.md#typed-errors-what-a-route-refuses-with), and `ApiError.is(error, route, status)` narrows a caught error to one of them. Nothing to edit: code that reads `.status`, `.message`, `.body`, `json()` and `fields()` off an `ApiError` compiles as it did. `ApiError` gains a public `route`; a subclass of yours that declares its own `route` of another type fails `tsc` with `TS2416`, and the edit is to rename the subclass's field.
+
+- **A route that was `unknown` may now have a type.** borgogen follows [four things it used to stop at](typed-bridge.md#honest-limits): an encoder kept in a variable, a method of another package of the module, a helper that is handed the writer inside a struct, and `borgo.JSON(w, status, any(v))`. A call whose result was cast to a type of your own - `(await api("GET /api/report")) as Report` - compiled against `unknown` whatever `Report` was, and now fails with `TS2352` when `Report` is not what the handler writes. The edit: delete the cast and use the generated type, or correct the hand-written one; the handler was always writing what the error now shows.
+- **borgogen says what it could not follow.** Lines beginning `borgogen: note:` are new in the output of `borgo dev` and `bun run build`; they fail nothing. A script that treated any output of borgogen on standard error as a failure should match `borgogen: warning:` or the exit code instead.
+- **`//borgo:route` takes attributes after the path.** A word after the path that is not `cross-site`, `limit=`, `by=` or `store=` was refused before 2.0 as a malformed pattern and is refused now as an unknown attribute, with the same file and line; no directive that generated in 1.7 reads differently in 2.0. New: [`limit=5/1m`](typed-bridge.md#a-limit-on-the-directive), which replaces `borgo.Handle(pattern, borgo.Limit(…)(h))` where the types of `h` matter. The route mounted by hand keeps working.
+- **New, with nothing to change:** [`borgo openapi`](typed-bridge.md#an-openapi-document-borgo-openapi), and [`borgo.Page`, `borgo.Cursor` and `borgo.Paging`](typed-bridge.md#a-list-a-page-at-a-time-borgopage) with `pages()` on the TypeScript side. An `api` package that declares its own type named `Page` or `Cursor` is untouched: the generator's special reading is of `borgo.Page` and `borgo.Cursor` alone.
+
+`.borgo/api-routes.json` gains `file`, `line`, `errors`, `limit` and `notes` per route. They are additions, so `version` stays `1` and a reader written for 1.5 reads the file as before.
 
 ## 1.7
 

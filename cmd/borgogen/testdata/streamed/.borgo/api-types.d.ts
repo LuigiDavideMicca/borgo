@@ -31,7 +31,7 @@ export interface Asked$Request {
 declare module "borgo-framework" {
   interface ApiRoutes {
     "GET /streamed": { response: Streamed };
-    "POST /streamed": { response: number; request: Asked$Request };
+    "POST /streamed": { response: number; request: Asked$Request; errors: { 400: { error: string }; 413: { error: string }; 415: { error: string } } };
   }
 }
 

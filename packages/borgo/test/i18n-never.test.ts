@@ -29,7 +29,7 @@ describe("defineI18n, localePrefix never", () => {
     [{ languages: ["en"], localePrefix: "never", cookie: "a b" }, "is not a cookie name"],
     [{ languages: ["en"], localePrefix: "never", cookie: "x;Path=/" }, "is not a cookie name"],
     [{ languages: ["en"], cookie: "lang" }, "with a prefix, the address is the choice"],
-    [{ languages: ["en"], localePrefix: "sometimes" }, 'localePrefix is "always" or "never"'],
+    [{ languages: ["en"], localePrefix: "sometimes" }, 'localePrefix is "always", "as-needed" or "never"'],
   ])("%o is refused: %s", (config, message) => {
     expect(() => defineI18n(config as never)).toThrow(message);
   });

@@ -216,7 +216,7 @@ describe("borgo routes: what is printed", () => {
       routes: [route("/", "index.tsx", { revalidate: 60 }), route("/account", "account.tsx", { hydrate: false, loader: async () => ({}) }), route("/about", "about.tsx")],
       layoutFiles: { "index.tsx": ["_layout.tsx"], "account.tsx": ["_layout.tsx"] },
       pageMiddleware: { middleware: () => undefined, matcher: ["/account"] },
-      apiRoutes: { version: 1, routes: [{ method: "POST", path: "/api/tasks", pattern: "POST /api/tasks", handler: "api.CreateTask", response: "Task", query: [], status: [201], session: "required", auth: ["session"] }] },
+      apiRoutes: { version: 1, routes: [{ method: "POST", path: "/api/tasks", pattern: "POST /api/tasks", handler: "api.CreateTask", file: "api/tasks.go", line: 60, limit: { most: 5, per: "1h0m0s", by: "byAccount" }, response: "Task", query: [], status: [201], session: "required", auth: ["session"] }] },
     }),
   );
   const text = formatRoutes(report, (s) => s).join("\n");
@@ -240,6 +240,14 @@ describe("borgo routes: what is printed", () => {
     expect(line).toContain("POST");
     expect(line).toContain("api.CreateTask");
     expect(line).toContain("session required");
+  });
+
+  test("an api route says where its handler is written and the limit its directive declares", () => {
+    expect(report.api![0]).toMatchObject({ source: { file: "api/tasks.go", line: 60 }, limit: { most: 5, per: "1h0m0s", by: "byAccount" } });
+    const line = text.split("\n").find((l) => l.includes("/api/tasks"))!;
+    expect(line).toContain("api/tasks.go:60");
+    // the window as the directive writes it, and what the count is kept by
+    expect(line).toContain("5/1h by byAccount");
   });
 
   test("the json is the report, and nothing else is on stdout with it", () => {

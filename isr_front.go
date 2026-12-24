@@ -168,12 +168,24 @@ type pageRoute struct {
 // resolve reads the table once and matches the path once. The front asks
 // three things of a page request - does a route own it, what is it counted
 // as, may it be cached - and all three are this one answer.
+//
+// The path is r.URL.Path's, decoded: it is not decoded again.
 func (p *policySource) resolve(pathname string) pageRoute {
+	return p.resolvePath(pathname, true)
+}
+
+// resolveWritten is resolve for a path as it was written, percent-encoding
+// and all: the one a browser reports its web vitals under
+func (p *policySource) resolveWritten(pathname string) pageRoute {
+	return p.resolvePath(pathname, false)
+}
+
+func (p *policySource) resolvePath(pathname string, plain bool) pageRoute {
 	t, ok := p.routes()
 	if !ok {
 		return pageRoute{}
 	}
-	i, ok := t.match(pathname)
+	i, ok := t.matchPath(pathname, plain)
 	if !ok {
 		return pageRoute{loaded: true, notFound: t.notFound}
 	}

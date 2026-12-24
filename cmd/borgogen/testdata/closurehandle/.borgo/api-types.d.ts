@@ -10,7 +10,7 @@ export interface Inline {
 
 declare module "borgo-framework" {
   interface ApiRoutes {
-    "GET /api/authedinline": { response: Wrapped };
+    "GET /api/authedinline": { response: Wrapped; errors: { 401: { error: string } } };
     "GET /api/inline": { response: Inline };
     "GET /api/opaque": { response: unknown };
     "GET /api/wrapped": { response: Wrapped };

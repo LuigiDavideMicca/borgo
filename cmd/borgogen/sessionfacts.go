@@ -72,7 +72,7 @@ func (s *sessionScope) saysSession(call *ast.CallExpr) bool {
 	if fn == nil {
 		return false
 	}
-	next, ok := followed(s.fw.loader, s.pkg, s.decls, fn, s.depth)
+	next, ok := followed(s.fw.loader, s.pkg, s.decls, fn, s.depth, call)
 	if !ok {
 		return false
 	}

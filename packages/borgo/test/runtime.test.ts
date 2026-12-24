@@ -64,6 +64,13 @@ describe("devUpdatePlan", () => {
     expect(devUpdatePlan(["pages/about.tsx", "pages/contact.tsx"], "index.tsx")).toBe("skip");
   });
 
+  test("a slot page is in the entry with its layout, and may be under any page: its edit reloads", () => {
+    expect(devUpdatePlan(["pages/dashboard/@activity/index.tsx"], "dashboard/index.tsx")).toBe("reload");
+    expect(devUpdatePlan(["pages/photos/@modal/(.)[id].tsx"], "index.tsx")).toBe("reload");
+    // a file is a page, whatever its name
+    expect(devUpdatePlan(["pages/@me.tsx"], "index.tsx")).toBe("skip");
+  });
+
   // a document that loaded client/'s entries: nothing refreshes them, and
   // anything may be what they import
   test("a page with client entries reloads on every change", () => {

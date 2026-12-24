@@ -13,6 +13,8 @@ import {
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { banner, c, g } from "./colors";
+import { patternToKey } from "./localized";
+import { filePathToPattern, isSlotFolder, routeGroups, SLOT_FOLDER } from "./router";
 // @ts-ignore javascript
 import { PINNED_REACT, pinReason } from "./ssr-string/pinned.js";
 import { rendererSwitches } from "./ssr-string/switches";
@@ -903,6 +905,75 @@ export function checkPageRenderer(d: DoctorEnv, arch: string = process.arch): Ch
   return { name, ok: true, detail: `borgo's renderer, react ${react}; oxc-parser ${pkgVersion(d, parser) ?? "installed"} (${found.join(", ")})` };
 }
 
+// 2.0 gave a folder in parentheses a meaning, and an app that had one in 1.x
+// builds without a word unless its own code links to the old address: said
+// here, as a note, for each folder it applies to
+export function checkRouteGroups(d: DoctorEnv): Check | null {
+  if (!d.exists("pages")) return null;
+  const pages = d
+    .listTree("pages")
+    .map((p) => p.replaceAll("\\", "/"))
+    .filter((p) => p.endsWith(".tsx") && !p.split("/").pop()!.startsWith("_"))
+    .sort();
+  const groups = [...new Set(pages.flatMap(routeGroups))].sort();
+  if (!groups.length) return null;
+  const example = pages.find((p) => routeGroups(p).length)!;
+  const key = (file: string) => patternToKey(filePathToPattern(file));
+  const old = "/" + example.replace(/\.tsx$/, "").replace(/(^|\/)index$/, "");
+  return {
+    name: "route groups",
+    ok: true,
+    info: true,
+    detail: `${groups.map((group) => `pages/${group}/`).join(" and ")} ${groups.length === 1 ? "is a route group" : "are route groups"}: since 2.0 a folder in parentheses is no part of an address - pages/${example} is ${key(example)}, not ${old}`,
+  };
+}
+
+// 2.0 gave a folder of pages/ whose name starts with @ a meaning: a slot of
+// the layout beside it. The build refuses one beside no layout, and one that
+// has no page for a route; an app whose 1.x folder happens to pass both builds
+// with the address gone, so the folders are named here, as a note
+export function checkSlots(d: DoctorEnv): Check | null {
+  if (!d.exists("pages")) return null;
+  const folders = new Set<string>();
+  for (const file of d.listTree("pages").map((p) => p.replaceAll("\\", "/"))) {
+    const parts = file.split("/");
+    const at = parts.findIndex((part, i) => i < parts.length - 1 && isSlotFolder(part));
+    if (at >= 0 && file.endsWith(".tsx")) folders.add(parts.slice(0, at + 1).join("/"));
+  }
+  if (!folders.size) return null;
+  const all = [...folders].sort();
+  const old = "/" + all[0]!.split("/").filter((folder) => !/^\([^()]+\)$/.test(folder)).join("/");
+  return {
+    name: "slots",
+    ok: true,
+    info: true,
+    detail: `${all.map((folder) => `pages/${folder}/`).join(" and ")} ${all.length === 1 ? "is a slot" : "are slots"}: since 2.0 a folder of pages/ whose name starts with ${SLOT_FOLDER.before} is a prop of the layout beside it and no part of an address - ${old} is no page`,
+  };
+}
+
+// 2.0 gave `export const guard` of a page and of a layout a meaning: it runs
+// before the route's loaders. A file that exported that name in 1.x for a
+// purpose of its own is called as a guard now, with nothing said by the
+// build: each file is listed here, as a note
+const GUARD_EXPORT = /\bexport\s+(?:const|let|var|function|async\s+function)\s+guard\b|\bexport\s*\{[^}]*\bguard\b[^}]*\}/;
+
+export function checkGuardExports(d: DoctorEnv): Check | null {
+  if (!d.exists("pages")) return null;
+  const files = d
+    .listTree("pages")
+    .map((p) => p.replaceAll("\\", "/"))
+    .filter((p) => p.endsWith(".tsx"))
+    .filter((p) => GUARD_EXPORT.test(withoutComments(d.readFile(`pages/${p}`) ?? "")))
+    .sort();
+  if (!files.length) return null;
+  return {
+    name: "guards",
+    ok: true,
+    info: true,
+    detail: `${files.map((p) => `pages/${p}`).join(", ")} ${files.length === 1 ? "exports" : "export"} guard: since 2.0 it runs before the loaders and actions of the page, or of every page under the layout, and is not sent to the browser`,
+  };
+}
+
 export async function runChecks(env: DoctorEnv): Promise<Check[]> {
   // four checks ask bun its version, each a process: one answer serves them
   const answers = new Map<string, { code: number; out: string }>();
@@ -937,6 +1008,9 @@ export async function runChecks(env: DoctorEnv): Promise<Check[]> {
     checkImageEncoder(d),
     checkCardRenderer(d),
     checkPageRenderer(d),
+    checkRouteGroups(d),
+    checkSlots(d),
+    checkGuardExports(d),
     checkWritable(d),
     checkPlaywright(d),
   ];

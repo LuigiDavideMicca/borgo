@@ -29,6 +29,8 @@ A link to the page you are already on refreshes it and replaces the current hist
 
 Nothing is ever taken over that the user asked for explicitly: a middle click, `Ctrl`/`Cmd`-click, `target`, `download`, and any anchor whose click handler called `preventDefault` all behave natively.
 
+**A page shown over the one on screen.** New in 2.0: when a layout above the page has an [interceptor](pages-and-routing.md#a-page-shown-over-the-page-one-came-from) for the link's destination, the navigation does not replace the page. The props are asked for with the address being left (`?__borgo=props&__borgo_from=/photos`), the server answers the interceptor's, and it is rendered in its slot while the page stays; the address and the history entry are the destination's. A hover prefetches the same request, so the click shows what was fetched.
+
 ## What a navigation tells the keyboard and the screen reader
 
 A full page load moves keyboard focus to the top of the new document, and a screen reader reads its title. A client navigation used to replace the page and do neither: focus stayed on the link that was clicked, in a page that was gone, and nothing was announced. Since 1.1 the runtime does both once it has rendered the new page:

@@ -13,15 +13,20 @@ import { CSRF_COOKIE } from "./internal";
 import { ASSET_ORIGIN_META } from "./asset-origin";
 import { LANGUAGE_HEADER, localizeHead, type I18nPayload } from "./i18n";
 import { createTranslator, type Translate } from "./messages";
-import { actionNameOf, withCsrf, withI18n, withIslandWatch, withSite, withTheme } from "./internal";
+import { actionNameOf, reportServerError, withCsrf, withI18n, withIslandWatch, withSite, withTheme } from "./internal";
 import { SITE_HEADER, type Site } from "./sites";
 import { lookAttributes, themeAttributes, type Theme } from "./theme";
 import { vitalsTag, type VitalsSetting } from "./vitals";
 import {
   NOT_FOUND_HEADER,
   guardRoute,
+  guardedOf,
+  noteSlotFailure,
+  type GuardData,
   jsonLdTexts,
   loadRoute,
+  rememberGuarded,
+  routeGuards,
   resolveHead,
   safeHeadAttrs,
   safeHeadLink,
@@ -695,6 +700,10 @@ export function sessionFrom(req: Request, render: boolean): import("./router").S
 // request arrives anonymised, the render mints no csrf token, and the
 // response is drained here so the errored-render mark can travel as a header
 export const SHARED_RENDER_HEADER = "X-Borgo-Shared";
+// (2.0) a document asked for by something that keeps it and is no cache of the
+// front - borgo export: rendered for the one who asks, as any document, and
+// marked when a slot of it failed to load
+export const STRICT_RENDER_HEADER = "X-Borgo-Strict";
 // on every response in render mode: the go front reloads the page policy
 // table when the stamp changes, i.e. when this process was restarted
 export const BOOT_HEADER = "X-Borgo-Boot";
@@ -1751,7 +1760,10 @@ export function routeLoaders(wiring: {
   // said once per page: a shared copy is rendered for nobody, so the country
   // it reads is "" for every visitor it is served to
   const warnedShared = new Set<string>();
-  const framed = (route: Route) => route.layouts.some((layout) => layout.loader);
+  // (2.0) a slot's loader is one of the route's, as a layout's is
+  const framed = (route: Route) =>
+    route.layouts.some((layout) => layout.loader) || (route.slots ?? []).some((slots) => Object.values(slots).some((slot) => slot.loader));
+  const guarded = (route: Route) => routeGuards(route).length > 0;
   const context = (
     req: Request,
     asked: Request,
@@ -1771,6 +1783,8 @@ export function routeLoaders(wiring: {
       apiUrl,
       session: sessionFor(req),
       locals: localsFor(req),
+      // filled by the route's guards before a loader reads it (loadRoute, guardRoute)
+      guarded: {} as GuardData,
       once: onceFor(),
       ...(lang ? { lang } : {}),
       t: lang && translatorFor ? translatorFor(lang) : createTranslator(lang ?? "en", {}),
@@ -1794,15 +1808,25 @@ export function routeLoaders(wiring: {
   };
   return {
     runLoader: (req, route, params, onSetCookie) =>
-      route.module.loader || framed(route)
+      route.module.loader || framed(route) || guarded(route)
         ? // _500 is rendered without its layouts when one of them is what failed
-          loadRoute(route, context(req, req, route, params, onSetCookie), { bare: route === serverError })
+          loadRoute(route, context(req, req, route, params, onSetCookie), {
+            bare: route === serverError,
+            // a slot that failed to load is shown as failed, and said here: nothing else would
+            onSlotError: (error, slot) => {
+              noteSlotFailure(req, slot);
+              warn(`the slot ${slot} of pages/${route.file} failed to load: ${error instanceof Error ? error.message : String(error)}`);
+              reportServerError(error, { request: req });
+            },
+          })
         : Promise.resolve({}),
     // a layout's loader is heard before a form action runs, on a request of
     // its own: the action's body is the action's to read
+    // (2.0) and so are the route's guards, the page's own included; what they
+    // hand down is kept for the action
     runGuards: (req, route, params, onSetCookie) =>
-      framed(route)
-        ? guardRoute(route, context(req, new Request(req.url, { headers: req.headers }), route, params, onSetCookie))
+      framed(route) || guarded(route)
+        ? guardRoute(route, context(req, new Request(req.url, { headers: req.headers }), route, params, onSetCookie), (handed) => rememberGuarded(req, handed))
         : Promise.resolve(null),
   };
 }
@@ -1975,6 +1999,7 @@ export async function runAction(
         apiUrl,
         session: sessionFor(req),
         locals: localsFor(req),
+        guarded: guardedOf(req),
         ...actionLanguage(options, req, target.route),
         country: countryFor(req),
         action: actionName ?? "default",
@@ -2095,6 +2120,8 @@ export async function runPropsRequest(
   route: Route,
   params: RouteParamValues,
   { runLoader, sendJson, build, i18n }: PropsOptions,
+  // (2.0) an intercepted navigation: the slot of the page being left that these props are shown in
+  intercept?: { layout: number; slot: string },
 ): Promise<Response> {
   const apiCookies: string[] = [];
   const props = await runLoader(req, route, params, (c) => apiCookies.push(...c));
@@ -2115,7 +2142,7 @@ export async function runPropsRequest(
   return withCookies(
     // the page's additions to the policy: a document served under another
     // one cannot take this page in, and the runtime hands it to the browser
-    sendJson(req, { props, route: route.file, ...(build ? { build } : {}), ...(language ? { i18n: language } : {}), ...(policy ? { csp: policy } : {}) }, noStore),
+    sendJson(req, { props, route: route.file, ...(build ? { build } : {}), ...(language ? { i18n: language } : {}), ...(policy ? { csp: policy } : {}), ...(intercept ? { intercept } : {}) }, noStore),
     apiCookies,
   );
 }

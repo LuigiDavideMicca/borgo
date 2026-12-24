@@ -172,6 +172,30 @@ describe("cardRoutes", () => {
     expect(w.lines).toEqual([expect.stringContaining("pages/account.tsx has a card and middleware.ts guards it")]);
   });
 
+  // (2.0) a guard is a guard: the card is drawn from an anonymous run and kept
+  // for everybody, so a page behind `export const guard` has none either
+  test("a page behind a guard export - its own, or a layout's - has no card", () => {
+    const guard = () => new Response(null, { status: 303, headers: { Location: "/login" } });
+    const own = route("account.tsx", { card: card({ origin }), guard });
+    const under = route("team/index.tsx", { card: card({ origin }) }, { layouts: [{ default: () => null, guard }] as never });
+    const open = route("about.tsx", { card: card({ origin }) });
+    const w = wiring([own, under, open]);
+    const cards = cardRoutes(w);
+    for (const [one, path] of [[own, "/account"], [under, "/team"]] as const) {
+      expect(cards.head(one, path, {}, {}, ctx, {})).toEqual({});
+      expect(cards.resolve(`/og${path}.png`, "")).toEqual({ missing: "the page here has no card" });
+    }
+    expect(cards.head(open, "/about", {}, {}, ctx, {}).meta).toHaveLength(8);
+    expect(w.lines).toEqual([
+      expect.stringContaining("pages/account.tsx has a card and a guard export covers it"),
+      expect.stringContaining("pages/team/index.tsx has a card and a guard export covers it"),
+    ]);
+    // a layout's card is a default: the guarded pages under it have none, and nothing is said
+    const quiet = wiring([route("in/index.tsx", {}, { layouts: [{ default: () => null, guard, card: card({ origin }) }] as never })]);
+    expect(cardRoutes(quiet).any).toBe(false);
+    expect(quiet.lines).toEqual([]);
+  });
+
   test("a page path api/middleware.go covers has no card, while its siblings do", () => {
     const post = route("blog/[slug].tsx", { card: card({ origin }) });
     const cards = cardRoutes(wiring([post], { pathGuard: (p) => p === "/blog/private" }));

@@ -43,6 +43,8 @@ export type ContextInit = {
   // who is signed in; nobody when absent
   session?: Record<string, unknown> | null;
   locals?: Record<string, unknown>;
+  // what the guards above the page handed down (2.0); {} when absent
+  guarded?: Record<string, unknown>;
   // the visitor's country, "IT"; "" when absent
   country?: string;
   // the answers of the api routes the loader calls, by route. A route that
@@ -80,6 +82,7 @@ export function loaderContext<P extends string | RouteParamValues = Record<strin
     apiUrl: "http://localhost",
     session: (init.session ?? null) as LoaderContext["session"],
     locals: (init.locals ?? {}) as LoaderContext["locals"],
+    guarded: (init.guarded ?? {}) as LoaderContext["guarded"],
     once: onceFor(),
     ...(init.lang ? { lang: init.lang } : {}),
     t: createTranslator(init.lang ?? "en", init.messages ?? {}),
