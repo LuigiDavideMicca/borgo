@@ -36,6 +36,12 @@ It is `jobs.SchemaUpgrade` on Postgres and `jobs.SchemaUpgradeSQLite` on SQLite,
 
 ### New packages
 
+Four packages beside the core, each to import or not: the root package imports none of them, and an app that uses none carries none. All are provisional - usable, and still free to change in a minor with a note here - and all are the standard library alone.
+
+- **[Package `mail`](mail.md)**: a `Mailer`, a mail server or a provider's API as transports, letters sent through the queue, `.eml` files in development, a recorder for tests. An app that sends mail with a library of its own changes nothing.
+- **[Package `account`](account.md)**: a password reset by mail and the confirmation of an address, as functions and handlers. The [recipe](recipes.md#password-reset-by-mail) that builds a reset by hand still works.
+- **[Package `totp`](totp.md)**: codes from an authenticator app, and recovery codes.
+- **[Package `passkey`](passkey.md)**: WebAuthn, the relying party's half.
 - **A job for later**, in [package `jobs`](jobs.md#a-job-for-later): `EnqueueAt` and `EnqueueIn`. And [what a jobs page asks](jobs.md#an-admin-page) - `List`, `Get`, `RunNow`, `Cancel`, and `jobs.Admin`, the same as handlers behind a check of yours. Provisional.
 
 ## 1.7

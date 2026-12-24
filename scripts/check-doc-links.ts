@@ -274,6 +274,7 @@ const GO_IMPORTS = `import (
 	"unicode/utf8"
 
 	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/account"
 	"github.com/LuigiDavideMicca/borgo/cron"
 	"github.com/LuigiDavideMicca/borgo/jobs"
 	"github.com/LuigiDavideMicca/borgo/limitpg"
@@ -313,6 +314,7 @@ var (
 	_ = sync.Mutex{}
 	_ = time.Now
 	_ = borgo.Serve
+	_ = account.NewMemoryStore
 	_ = cron.New
 	_ = jobs.New
 	_ = limitpg.New

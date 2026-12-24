@@ -1,0 +1,773 @@
+// Package account is the two letters an account needs: the one that lets
+// somebody who forgot a password set a new one, and the one that confirms an
+// address is theirs. Each carries a link with a token in it, and the rules
+// that make such a link safe are kept here once: the token is random and
+// long, only its hash is stored, it works one time and for a limited time,
+// and asking for a reset says nothing about who has an account.
+//
+// Reset and Verify are each a struct of the app's own pieces - how an
+// account is found, how its password is stored, where the letters go - with
+// the functions that do the work and the handlers an app mounts, in the
+// manner of borgo.Auth's. The letters go through a mail.Mailer; the session
+// that follows a reset is borgo's.
+package account
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	netmail "net/mail"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/mail"
+)
+
+var (
+	// ErrToken is a link that does nothing: never made, used already, past
+	// its time, made for something else. One error for all of them - which
+	// it was is nobody's to learn.
+	ErrToken = errors.New("account: the link is not valid, or no longer")
+	// ErrPassword is a new password the rule refuses. The link is not spent.
+	ErrPassword = errors.New("account: the password does not pass the rule")
+)
+
+// Token is a link as it is kept: never the token itself, which is in the
+// letter and nowhere else.
+type Token struct {
+	// what it is for: "reset" or "confirm". A link made for one does
+	// nothing for the other
+	Purpose string
+	// whose it is: the account's id, as the app spells it
+	Account string
+	// the address it was sent to: what a confirmation confirms
+	Email string
+	// the hex SHA-256 of the token: 64 characters
+	Hash string
+	// when it stops working
+	Expires time.Time
+}
+
+// Store keeps the links that were sent and not used yet. It is a table of
+// the app's - the docs give it - or, for one instance and for tests, a
+// MemoryStore.
+type Store interface {
+	// Put keeps a token, in place of any other of the same purpose and
+	// account: asking again ends the link asked for before.
+	Put(ctx context.Context, t Token) error
+	// Take deletes the token with this purpose and hash and returns it;
+	// false when there is none, or it is past its time. One statement -
+	// delete ... returning - so that of two requests with one link, one
+	// takes it.
+	Take(ctx context.Context, purpose, hash string) (Token, bool, error)
+}
+
+// MemoryStore is a Store in this process's memory.
+type MemoryStore struct {
+	mu     sync.Mutex
+	tokens map[string]Token // purpose + NUL + hash
+	now    func() time.Time
+}
+
+// NewMemoryStore is an empty MemoryStore.
+func NewMemoryStore() *MemoryStore {
+	return &MemoryStore{tokens: map[string]Token{}, now: time.Now}
+}
+
+// Put is Store's.
+func (s *MemoryStore) Put(_ context.Context, t Token) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for key, old := range s.tokens {
+		// the ones past their time go too: nothing else sweeps this map
+		if old.Purpose == t.Purpose && old.Account == t.Account || !old.Expires.After(s.now()) {
+			delete(s.tokens, key)
+		}
+	}
+	s.tokens[t.Purpose+"\x00"+t.Hash] = t
+	return nil
+}
+
+// Take is Store's.
+func (s *MemoryStore) Take(_ context.Context, purpose, hash string) (Token, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, ok := s.tokens[purpose+"\x00"+hash]
+	if !ok {
+		return Token{}, false, nil
+	}
+	delete(s.tokens, purpose+"\x00"+hash)
+	if !t.Expires.After(s.now()) {
+		return Token{}, false, nil
+	}
+	return t, true, nil
+}
+
+func (s *MemoryStore) all() []Token {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]Token, 0, len(s.tokens))
+	for _, t := range s.tokens {
+		out = append(out, t)
+	}
+	return out
+}
+
+const (
+	purposeReset   = "reset"
+	purposeConfirm = "confirm"
+	// 32 random bytes, in base64url without padding
+	tokenBytes = 32
+	tokenChars = 43
+)
+
+func newToken() (token, hash string, err error) {
+	raw := make([]byte, tokenBytes)
+	if _, err := rand.Read(raw); err != nil {
+		return "", "", err
+	}
+	token = base64.RawURLEncoding.EncodeToString(raw)
+	return token, hashToken(token), nil
+}
+
+// hashToken is what a token is looked up by: the SHA-256 of its 32 bytes,
+// or "" for anything that is not a token's shape - which is then not
+// looked up at all. The lookup is by a hash of what was typed, so how long
+// it takes says nothing about the tokens that exist.
+func hashToken(token string) string {
+	if len(token) != tokenChars {
+		return ""
+	}
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(token)
+	if err != nil || len(raw) != tokenBytes {
+		return ""
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func take(ctx context.Context, store Store, purpose, token string, now time.Time) (Token, error) {
+	hash := hashToken(token)
+	if hash == "" {
+		return Token{}, ErrToken
+	}
+	t, ok, err := store.Take(ctx, purpose, hash)
+	if err != nil {
+		return Token{}, fmt.Errorf("account: the store of links: %w", err)
+	}
+	// the store is not taken at its word on the time, nor on the purpose
+	if !ok || t.Purpose != purpose || !t.Expires.After(now) {
+		return Token{}, ErrToken
+	}
+	return t, nil
+}
+
+func linkTo(base, token string) string {
+	sep := "?"
+	if strings.Contains(base, "?") {
+		sep = "&"
+	}
+	return base + sep + "token=" + token
+}
+
+func usableURL(what, raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.Fragment != "" {
+		return fmt.Errorf("account: %s needs a URL, the address of the page the link opens", what)
+	}
+	local := u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1"
+	if u.Scheme != "https" && !(u.Scheme == "http" && local) {
+		return fmt.Errorf("account: the URL of %s is https, or http on this machine: a link that opens an account does not travel in the clear", what)
+	}
+	return nil
+}
+
+// oneAddress is what was typed, as an address to look up and write to:
+// trimmed, and nothing but a mailbox. False for anything else
+func oneAddress(s string) (string, bool) {
+	s = strings.TrimSpace(s)
+	a, err := netmail.ParseAddress(s)
+	if err != nil || a.Name != "" || a.Address != s || len(s) > 254 {
+		return "", false
+	}
+	return s, true
+}
+
+// limits is the count kept for one of the structs: the app's store, or one
+// in this process's memory made the first time it is needed
+type limits struct {
+	once   sync.Once
+	memory borgo.LimitStore
+}
+
+func (l *limits) take(ctx context.Context, store borgo.LimitStore, key string, most int, per time.Duration) (time.Duration, error) {
+	if store == nil {
+		l.once.Do(func() { l.memory = borgo.NewMemoryLimitStore() })
+		store = l.memory
+	}
+	return store.Take(ctx, key, most, per)
+}
+
+// the key of an address in the limits' store: its hash, so that the store
+// is not a list of the addresses somebody asked about
+func addressKey(email string) string {
+	sum := sha256.Sum256([]byte(strings.ToLower(email)))
+	return hex.EncodeToString(sum[:16])
+}
+
+// after runs work once the answer is written: what a request for a letter
+// costs - a lookup, a write, a mail server - is then no part of how long its
+// answer took
+type after struct {
+	wg    sync.WaitGroup
+	once  sync.Once
+	slots chan struct{}
+}
+
+func (a *after) run(r *http.Request, what string, work func(ctx context.Context) error) {
+	a.once.Do(func() { a.slots = make(chan struct{}, 32) })
+	logger := borgo.Log(r)
+	select {
+	case a.slots <- struct{}{}:
+	default:
+		// thirty-two letters under way, and the limits let this one in all
+		// the same: it is dropped, and said, rather than queued without end
+		logger.Error("borgo account: too many letters under way; this one is not sent", "what", what)
+		return
+	}
+	a.wg.Add(1)
+	go func() {
+		defer a.wg.Done()
+		defer func() { <-a.slots }()
+		defer func() {
+			if p := recover(); p != nil {
+				logger.Error("borgo account: panic", "what", what, "panic", fmt.Sprint(p))
+			}
+		}()
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), time.Minute)
+		defer cancel()
+		if err := work(ctx); err != nil {
+			logger.Error("borgo account: "+what, "err", err)
+		}
+	}()
+}
+
+func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		borgo.Error(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+		return false
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4096))
+	if err != nil || json.Unmarshal(raw, v) != nil {
+		borgo.Error(w, http.StatusBadRequest, map[string]string{"error": "bad_request"})
+		return false
+	}
+	return true
+}
+
+// limited answers 429 or 503 itself, and says whether it did
+func limited(w http.ResponseWriter, r *http.Request, l *limits, store borgo.LimitStore, key string, most int, per time.Duration) bool {
+	wait, err := l.take(r.Context(), store, key, most, per)
+	if err != nil {
+		// a store that fails is not a reason to let everybody in
+		borgo.Log(r).Error("borgo account: the limit's store failed; the request is refused", "err", err)
+		w.Header().Set("Retry-After", "1")
+		borgo.Error(w, http.StatusServiceUnavailable, map[string]string{"error": "unavailable"})
+		return true
+	}
+	if wait > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(int(wait/time.Second)+1))
+		borgo.Error(w, http.StatusTooManyRequests, map[string]string{"error": "too_many_requests"})
+		return true
+	}
+	return false
+}
+
+func accepted(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store")
+	borgo.JSON(w, http.StatusAccepted, map[string]bool{"ok": true})
+}
+
+// Reset is a password reset by mail.
+type Reset struct {
+	// where the letter goes: a transport, or mail.Queue - with the queue's
+	// Seal set, since the letter is a key to the account. Required
+	Mailer mail.Mailer
+	// where the links are kept, hashed. Required
+	Store Store
+	// the page of the app the link opens, which asks for the new password
+	// and posts it with the token to CompleteHandler: the link is this
+	// address with ?token= added. https, or http on this machine. Required
+	URL string
+	// Lookup finds the account an address belongs to: its id, the address
+	// the account has on record, and false when nobody has that address -
+	// which is not an error. What it is given is trimmed, and otherwise as
+	// it was typed: compare it as the app stores addresses. The letter goes
+	// to the address on record and never to the one typed: two spellings a
+	// database takes for equal are not always one mailbox, and the link
+	// must not go to whoever found the other spelling. Required
+	Lookup func(ctx context.Context, email string) (id, address string, found bool, err error)
+	// SetPassword stores the new hash for the account AND ends every
+	// session it has: whoever knew the old password - the reason for many a
+	// reset - is signed out with it. With borgo's sessions that is a cutoff
+	// written here and compared in CheckSession. In one transaction, when
+	// the two are in one database. Required
+	SetPassword func(ctx context.Context, id, hash string) error
+	// SignIn says what the session of the account holds, as Auth.Principal
+	// does: when set, CompleteHandler ends with a new session of the
+	// account's. Nil, the browser is left signed out, and the person signs
+	// in with the new password
+	SignIn func(ctx context.Context, id string) (any, error)
+	// the session's life when SignIn is set: seven days
+	MaxAge time.Duration
+	// Letter writes the letter, for an app that wants its own words: it is
+	// given the address and the link. The From is the transport's. Nil, a
+	// short letter in English
+	Letter func(email, link string) mail.Message
+	// how long a link works: an hour
+	TTL time.Duration
+	// Policy refuses a new password by returning what is wrong with it, for
+	// the person to read. Nil: eight characters at least, and no more than
+	// 1024 bytes
+	Policy func(password string) error
+	// borgo.DefaultHasher when nil: the one the app's Auth uses
+	Hasher borgo.PasswordHasher
+	// where the limits are counted: limitpg's store, for instances that
+	// share one. Nil, this process's memory
+	Limits borgo.LimitStore
+
+	limits limits
+	after  after
+	now    func() time.Time
+}
+
+func (x *Reset) clock() time.Time {
+	if x.now != nil {
+		return x.now()
+	}
+	return time.Now()
+}
+
+// Usable says what is missing, or nil: at boot.
+func (x *Reset) Usable() error {
+	switch {
+	case x.Mailer == nil:
+		return errors.New("account: a Reset needs a Mailer")
+	case x.Store == nil:
+		return errors.New("account: a Reset needs a Store")
+	case x.Lookup == nil:
+		return errors.New("account: a Reset needs a Lookup")
+	case x.SetPassword == nil:
+		return errors.New("account: a Reset needs a SetPassword, which stores the hash and ends the account's sessions")
+	}
+	return usableURL("a Reset", x.URL)
+}
+
+func (x *Reset) ttl() time.Duration {
+	if x.TTL > 0 {
+		return x.TTL
+	}
+	return time.Hour
+}
+
+func (x *Reset) policy(password string) error {
+	if x.Policy != nil {
+		if err := x.Policy(password); err != nil {
+			return fmt.Errorf("%w: %s", ErrPassword, err.Error())
+		}
+		return nil
+	}
+	if len([]rune(password)) < 8 {
+		return fmt.Errorf("%w: at least eight characters", ErrPassword)
+	}
+	if len(password) > 1024 {
+		return fmt.Errorf("%w: at most 1024 bytes", ErrPassword)
+	}
+	return nil
+}
+
+// how many reset letters one address is sent in an hour, whoever asks: a
+// form that anybody can fill must not be a way to fill somebody's inbox
+const (
+	lettersPerAddress = 3
+	lettersWindow     = time.Hour
+)
+
+// Request sends the reset letter to the account the address belongs to,
+// and does nothing - without an error - when nobody has it, when it is not
+// an address, and when that address was written to three times this hour.
+// An error is the app's own failing: the lookup, the store, the mailer.
+//
+// It takes as long as the letter takes. RequestHandler answers first and
+// calls this after; a handler of the app's own that calls it before it
+// answers tells, by how long it took, whether there was an account.
+func (x *Reset) Request(ctx context.Context, email string) error {
+	if err := x.Usable(); err != nil {
+		return err
+	}
+	email, ok := oneAddress(email)
+	if !ok {
+		return nil
+	}
+	if wait, err := x.limits.take(ctx, x.Limits, "borgo.account.reset.to:"+addressKey(email), lettersPerAddress, lettersWindow); err != nil {
+		return fmt.Errorf("account: the limit's store: %w", err)
+	} else if wait > 0 {
+		return nil
+	}
+	id, onRecord, found, err := x.Lookup(ctx, email)
+	if err != nil {
+		return fmt.Errorf("account: lookup: %w", err)
+	}
+	if !found {
+		return nil
+	}
+	if onRecord == "" {
+		return errors.New("account: Lookup found an account and gave no address for it: the letter is not sent to the one that was typed")
+	}
+	email = onRecord
+	token, hash, err := newToken()
+	if err != nil {
+		return err
+	}
+	if err := x.Store.Put(ctx, Token{Purpose: purposeReset, Account: id, Email: email, Hash: hash, Expires: x.clock().Add(x.ttl())}); err != nil {
+		return fmt.Errorf("account: the store of links: %w", err)
+	}
+	link := linkTo(x.URL, token)
+	var m mail.Message
+	if x.Letter != nil {
+		m = x.Letter(email, link)
+	} else {
+		m = mail.Message{
+			Subject: "Reset your password",
+			Text: "Somebody - you, we hope - asked to set a new password for the account with this address.\n\n" +
+				"Open this link to choose one:\n\n" + link + "\n\n" +
+				"It works once, for " + spell(x.ttl()) + ". If it was not you, do nothing: the password stays as it is.\n",
+		}
+	}
+	if len(m.To) == 0 {
+		m.To = []string{email}
+	}
+	if err := x.Mailer.Send(ctx, m); err != nil {
+		// a link nobody was sent is not left to work
+		x.Store.Take(context.WithoutCancel(ctx), purposeReset, hash)
+		return err
+	}
+	return nil
+}
+
+func spell(d time.Duration) string {
+	switch {
+	case d%time.Hour == 0 && d == time.Hour:
+		return "one hour"
+	case d%time.Hour == 0:
+		return strconv.Itoa(int(d/time.Hour)) + " hours"
+	}
+	return strconv.Itoa(int(d/time.Minute)) + " minutes"
+}
+
+// Complete sets a new password with the token of a link: the account's id,
+// ErrPassword for a password the rule refuses - the link is not spent - and
+// ErrToken for a link that does nothing. The password is hashed before the
+// link is looked at, so a link that does nothing costs what a good one
+// costs; SetPassword failing is its error, and the link is spent: the person
+// asks for another.
+func (x *Reset) Complete(ctx context.Context, token, password string) (string, error) {
+	if err := x.Usable(); err != nil {
+		return "", err
+	}
+	if err := x.policy(password); err != nil {
+		return "", err
+	}
+	hasher := x.Hasher
+	if hasher == nil {
+		hasher = borgo.DefaultHasher()
+	}
+	hash, err := hasher.Hash(password)
+	if err != nil {
+		return "", fmt.Errorf("account: hash: %w", err)
+	}
+	t, err := take(ctx, x.Store, purposeReset, token, x.clock())
+	if err != nil {
+		return "", err
+	}
+	if err := x.SetPassword(ctx, t.Account, hash); err != nil {
+		return "", fmt.Errorf("account: set the password: %w", err)
+	}
+	return t.Account, nil
+}
+
+// RequestHandler asks for a reset: POST {"email": "..."}. It answers 202
+// {"ok":true} whatever the address - one with an account, one without, not
+// an address at all - and before anything is looked up or sent, so that
+// neither the answer nor the time it takes says who has an account; what
+// fails after is logged. 400 for a body that is not that JSON, 405 for
+// anything but a POST, 429 with Retry-After for a client that asked ten
+// times in a quarter of an hour, 503 when the limits' store fails. One
+// address is written to three times an hour at most, silently.
+func (x *Reset) RequestHandler(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Email string `json:"email"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	if limited(w, r, &x.limits, x.Limits, "borgo.account.reset.ip:"+borgo.ClientIP(r), 10, 15*time.Minute) {
+		return
+	}
+	accepted(w)
+	x.after.run(r, "reset letter", func(ctx context.Context) error { return x.Request(ctx, body.Email) })
+}
+
+// Wait returns when every letter RequestHandler answered for is sent or
+// given up: for a test, and for a shutdown that would rather not cut one.
+func (x *Reset) Wait() { x.after.wg.Wait() }
+
+// CompleteHandler sets the new password: POST {"token": "...", "password":
+// "..."}. 204 when it is set: the account's other sessions are ended by
+// SetPassword, and this browser's is replaced - by the account's own when
+// SignIn is set, by none otherwise. 400 {"error":"invalid_token"} for a link
+// that does nothing, 422 {"error":"invalid","fields":{"password":"..."}}
+// for a password the rule refuses, 429 for a client that tried ten times in
+// a quarter of an hour, 503 when the hashing is saturated or the limits'
+// store fails, 500 when the password could not be stored.
+func (x *Reset) CompleteHandler(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token    string `json:"token"`
+		Password string `json:"password"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	if limited(w, r, &x.limits, x.Limits, "borgo.account.complete.ip:"+borgo.ClientIP(r), 10, 15*time.Minute) {
+		return
+	}
+	if err := x.policy(body.Password); err != nil {
+		refusePassword(w, err)
+		return
+	}
+	var id string
+	var err error
+	// in one of the slots sign-ins hash in: a flood of resets is no more a
+	// way to pin every core than a flood of sign-ins is
+	if !borgo.WithHashSlot(w, r, func() { id, err = x.Complete(r.Context(), body.Token, body.Password) }) {
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	switch {
+	case errors.Is(err, ErrToken):
+		borgo.Error(w, http.StatusBadRequest, map[string]string{"error": "invalid_token"})
+		return
+	case errors.Is(err, ErrPassword):
+		refusePassword(w, err)
+		return
+	case err != nil:
+		borgo.Log(r).Error("borgo account: reset", "err", err)
+		borgo.Error(w, http.StatusInternalServerError, map[string]string{"error": "unavailable"})
+		return
+	}
+	// whatever session this browser carried is not kept past a reset: it
+	// may be another account's, or this one's from before
+	signedIn := false
+	if x.SignIn != nil {
+		principal, err := x.SignIn(r.Context(), id)
+		if err == nil {
+			maxAge := x.MaxAge
+			if maxAge <= 0 {
+				maxAge = 7 * 24 * time.Hour
+			}
+			err = borgo.SetSession(w, principal, maxAge)
+		}
+		if err != nil {
+			// the password is set: the person signs in with it
+			borgo.Log(r).Error("borgo account: the session after a reset", "err", err)
+		}
+		signedIn = err == nil
+	}
+	if !signedIn {
+		borgo.ClearSession(w)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func refusePassword(w http.ResponseWriter, err error) {
+	why := strings.TrimPrefix(err.Error(), ErrPassword.Error()+": ")
+	borgo.Error(w, http.StatusUnprocessableEntity, map[string]any{"error": "invalid", "fields": map[string]string{"password": why}})
+}
+
+// Verify confirms that an address is its account's.
+type Verify struct {
+	// as Reset's. Required
+	Mailer mail.Mailer
+	Store  Store
+	// the page of the app the link opens, which posts the token to
+	// ConfirmHandler. Required
+	URL string
+	// Confirmed marks the address as confirmed for the account. It is given
+	// the address the link was sent to: an account whose address changed
+	// since is not confirmed by an old letter, if this compares them.
+	// Required
+	Confirmed func(ctx context.Context, id, email string) error
+	// Who says whose request it is, for ResendHandler: the account's id,
+	// the address to confirm, and false when nobody is signed in. Nil,
+	// ResendHandler answers 404
+	Who func(r *http.Request) (id, email string, ok bool)
+	// Letter writes the letter, given the address and the link. Nil, a
+	// short letter in English
+	Letter func(email, link string) mail.Message
+	// how long a link works: a day
+	TTL time.Duration
+	// as Reset's
+	Limits borgo.LimitStore
+
+	limits limits
+	after  after
+	now    func() time.Time
+}
+
+func (v *Verify) clock() time.Time {
+	if v.now != nil {
+		return v.now()
+	}
+	return time.Now()
+}
+
+// Usable says what is missing, or nil: at boot.
+func (v *Verify) Usable() error {
+	switch {
+	case v.Mailer == nil:
+		return errors.New("account: a Verify needs a Mailer")
+	case v.Store == nil:
+		return errors.New("account: a Verify needs a Store")
+	case v.Confirmed == nil:
+		return errors.New("account: a Verify needs a Confirmed")
+	}
+	return usableURL("a Verify", v.URL)
+}
+
+// Send sends the letter that confirms email is the account's: after a
+// sign-up, after a change of address. The app knows the account, so there is
+// nothing to hide: an error says the letter did not go, and mail.ErrInvalid
+// that the address cannot be written to. A link sent before for the account
+// stops working.
+func (v *Verify) Send(ctx context.Context, id, email string) error {
+	if err := v.Usable(); err != nil {
+		return err
+	}
+	email = strings.TrimSpace(email)
+	token, hash, err := newToken()
+	if err != nil {
+		return err
+	}
+	ttl := v.TTL
+	if ttl <= 0 {
+		ttl = 24 * time.Hour
+	}
+	link := linkTo(v.URL, token)
+	var m mail.Message
+	if v.Letter != nil {
+		m = v.Letter(email, link)
+	} else {
+		m = mail.Message{
+			Subject: "Confirm your address",
+			Text: "Open this link to confirm that this address is yours:\n\n" + link + "\n\n" +
+				"It works once, for " + spell(ttl) + ". If you did not ask for it, do nothing.\n",
+		}
+	}
+	if len(m.To) == 0 {
+		m.To = []string{email}
+	}
+	if err := v.Store.Put(ctx, Token{Purpose: purposeConfirm, Account: id, Email: email, Hash: hash, Expires: v.clock().Add(ttl)}); err != nil {
+		return fmt.Errorf("account: the store of links: %w", err)
+	}
+	if err := v.Mailer.Send(ctx, m); err != nil {
+		v.Store.Take(context.WithoutCancel(ctx), purposeConfirm, hash)
+		return err
+	}
+	return nil
+}
+
+// Confirm spends the token of a link and calls Confirmed: the account's id
+// and the address the link was sent to, or ErrToken.
+func (v *Verify) Confirm(ctx context.Context, token string) (id, email string, err error) {
+	if err := v.Usable(); err != nil {
+		return "", "", err
+	}
+	t, err := take(ctx, v.Store, purposeConfirm, token, v.clock())
+	if err != nil {
+		return "", "", err
+	}
+	if err := v.Confirmed(ctx, t.Account, t.Email); err != nil {
+		return "", "", fmt.Errorf("account: confirm: %w", err)
+	}
+	return t.Account, t.Email, nil
+}
+
+// ConfirmHandler confirms an address: POST {"token": "..."}, from the page
+// the link opens. A POST and not the link itself: a mail program that opens
+// every link of a letter to look at it would spend the link before its
+// reader does. 204, 400 {"error":"invalid_token"}, 429 for a client that
+// tried twenty times in a quarter of an hour, 500 when Confirmed failed.
+func (v *Verify) ConfirmHandler(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token string `json:"token"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	if limited(w, r, &v.limits, v.Limits, "borgo.account.confirm.ip:"+borgo.ClientIP(r), 20, 15*time.Minute) {
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	_, _, err := v.Confirm(r.Context(), body.Token)
+	switch {
+	case errors.Is(err, ErrToken):
+		borgo.Error(w, http.StatusBadRequest, map[string]string{"error": "invalid_token"})
+	case err != nil:
+		borgo.Log(r).Error("borgo account: confirm", "err", err)
+		borgo.Error(w, http.StatusInternalServerError, map[string]string{"error": "unavailable"})
+	default:
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+// ResendHandler sends the confirmation again to whoever is signed in, as
+// Who says: POST, no body. 202 {"ok":true}, answered before the letter is
+// sent; 401 when nobody is signed in; 404 without a Who; 429 for an account
+// that asked three times this hour.
+func (v *Verify) ResendHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		borgo.Error(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+		return
+	}
+	if v.Who == nil {
+		borgo.Error(w, http.StatusNotFound, map[string]string{"error": "not_found"})
+		return
+	}
+	id, email, ok := v.Who(r)
+	if !ok {
+		borgo.Error(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	if limited(w, r, &v.limits, v.Limits, "borgo.account.confirm.to:"+addressKey(id), lettersPerAddress, lettersWindow) {
+		return
+	}
+	accepted(w)
+	v.after.run(r, "confirmation letter", func(ctx context.Context) error { return v.Send(ctx, id, email) })
+}
+
+// Wait returns when every letter ResendHandler answered for is sent or
+// given up.
+func (v *Verify) Wait() { v.after.wg.Wait() }
