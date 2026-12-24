@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -607,5 +608,42 @@ func TestAnOpenStreamIsGivenAFreshWordBeforeItsOwnEnds(t *testing.T) {
 	back := openHub(t, hub, fresh.id, nil)
 	if got := back.settled(); resets(got) != 0 || fmt.Sprint(eventSeqs(t, got)) != "[2]" {
 		t.Fatalf("back with the fresh word: %+v", got)
+	}
+}
+
+// N5 of the second security review: Forget ends every stream of the hub at
+// one instant, and every EventSource came back after the browser's one
+// fixed delay - N requests through the route's guard, and N refetches, in
+// the same moment, for one call. Each stream is told a delay of its own
+// before it is ended, so they come back spread over seconds
+func TestStreamsEndedTogetherAreToldToComeBackApart(t *testing.T) {
+	hub := keptHub(KeepOptions{Events: 16, For: time.Minute})
+	var readers []*hubReader
+	for i := 0; i < 12; i++ {
+		r := openHub(t, hub, "", nil)
+		r.blocks(1)
+		readers = append(readers, r)
+	}
+	hub.Forget()
+	delays := map[int]bool{}
+	for _, r := range readers {
+		select {
+		case <-r.served:
+		case <-time.After(streamDeadline):
+			t.Fatal("a stream was not ended")
+		}
+		said := string(r.client.received())
+		at := strings.LastIndex(said, "retry: ")
+		if at < 0 || !strings.HasSuffix(said, "\n\n") {
+			t.Fatalf("a stream ended by Forget was told no delay: %q", said)
+		}
+		ms, err := strconv.Atoi(strings.TrimSpace(said[at+len("retry: "):]))
+		if err != nil || ms < sseRetryLeast || ms >= sseRetryMost {
+			t.Fatalf("told to come back in %q", said[at:])
+		}
+		delays[ms] = true
+	}
+	if len(delays) < 6 {
+		t.Fatalf("12 streams were told %d different delays", len(delays))
 	}
 }

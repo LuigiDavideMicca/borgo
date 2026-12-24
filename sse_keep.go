@@ -24,6 +24,7 @@ import (
 	"crypto/hmac"
 	"encoding/base64"
 	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"strconv"
 	"strings"
@@ -114,9 +115,15 @@ func (h *SSEHub) Keep(opts KeepOptions) {
 // holds is let go of, and no id given so far is honoured. Every reader's
 // EventSource comes back by itself, through the route that serves the hub and
 // whatever guards it, and is reset once - so the guard decides, now, who
-// reads on. For the moment somebody stops being allowed the stream: store the
-// change, then call it. A hub has no way to end one reader's stream, so all
-// of them come back.
+// reads on.
+//
+// It costs what the hub has open: one call is N requests through the guard
+// and N refetches by the pages, spread over about five seconds since each
+// stream is told a delay of its own. It is for a change that touches
+// everybody the hub serves, and never behind something one user can repeat.
+// For one account that lost access, ForgetReaders (or ForgetFor) ends that
+// account's streams and ids and nobody else's: store the change, then call
+// that.
 //
 // The cut is of this process: with more than one instance, call it on each.
 // On a hub that is not kept it does nothing.
@@ -290,6 +297,23 @@ func hubNow() time.Time {
 	return relay.issueNow()
 }
 
+// how long a stream that the hub ends is told to wait before it comes back,
+// in milliseconds: somewhere between the two
+const (
+	sseRetryLeast = 1000
+	sseRetryMost  = 6000
+)
+
+// sseComeBackApart is the last thing said to a stream the hub ends: a delay
+// of its own. Every stream of a hub is ended at one instant by a Forget, and
+// a browser comes back after one fixed delay: N requests through the guard
+// of the route and N refetches in the same moment, for one call (N5 of the
+// second security review). The delay stays the EventSource's own for its
+// later reconnects, which costs nothing
+func sseComeBackApart() []byte {
+	return []byte("retry: " + strconv.Itoa(sseRetryLeast+rand.IntN(sseRetryMost-sseRetryLeast)) + "\n\n")
+}
+
 // serveKept is one stream of a kept hub, until it ends
 func (h *SSEHub) serveKept(stream *SSEStream, r *http.Request) {
 	// read before the hub's lock is taken: the session may ask the app's
@@ -397,6 +421,7 @@ func (h *SSEHub) serveKept(stream *SSEStream, r *http.Request) {
 				// open was read to its end by whoever held it, allowed or not
 				// (L5 of the security review)
 				h.mu.Unlock()
+				stream.write(sseComeBackApart())
 				return
 			}
 			if behind := k.seq - cursor; behind > uint64(k.n) {
@@ -436,6 +461,7 @@ func (h *SSEHub) serveKept(stream *SSEStream, r *http.Request) {
 			return
 		case <-self.end:
 			// its reader's tokens ended: back through the guard of the route
+			stream.write(sseComeBackApart())
 			return
 		case <-ping.C:
 			if stream.Ping() != nil {
