@@ -127,13 +127,45 @@ func pathless(err error) error {
 // file, refused and left as it is.
 func (l *frontLink) listen(name string) (net.Listener, error) {
 	path := l.socket(name)
+	// one starter at a time, and one listener for as long as it lives: the
+	// lock is taken before the socket is looked at and kept until the
+	// listener closes, so two processes cannot both find the file stale and
+	// remove each other's. The kernel drops it with the process.
+	lock, err := lockSocket(path)
+	if err != nil {
+		return nil, err
+	}
+	ln, err := l.bind(path)
+	if err != nil {
+		if lock != nil {
+			lock.Close()
+		}
+		return nil, err
+	}
+	own := &linkListener{Listener: ln, path: path, lock: lock}
+	// the file is removed by this listener, and only while it is still the
+	// one it made: net's own unlink-on-close removes whatever has the name
+	if unix, ok := ln.(*net.UnixListener); ok {
+		unix.SetUnlinkOnClose(false)
+	}
+	own.file, _ = os.Lstat(path)
+	return loopbackPeers{own}, nil
+}
+
+func (l *frontLink) bind(path string) (net.Listener, error) {
 	if info, err := os.Lstat(path); err == nil {
 		if !isSocketFile(path, info) {
 			return nil, fmt.Errorf("borgo: %s is in the way and is not a socket: nothing was removed. The directory of BORGO_LINK_DIR is for the two sockets alone [BORGO_E3123]", path)
 		}
-		if conn, err := net.DialTimeout("unix", path, linkProbe); err == nil {
-			conn.Close()
+		probe := linkProbeDial(path)
+		if probe == nil {
 			return nil, fmt.Errorf("borgo: %s is already served by another process: two fronts cannot share one BORGO_LINK_DIR [BORGO_E3123]", path)
+		}
+		// refused, or gone: the process that left it is dead. Anything
+		// else - a dial that timed out on a front that is stopped or whose
+		// queue is full - is a process that is there
+		if !socketLeftBehind(probe) {
+			return nil, fmt.Errorf("borgo: %s did not answer and was not refused either (%v): a process holds it, stopped or busy, and its socket is not removed under it. Stop that process, or remove the file by hand once it is gone [BORGO_E3123]", path, pathless(probe))
 		}
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("borgo: the socket file %s was left by a process that is gone, and cannot be removed: %v [BORGO_E3123]", path, pathless(err))
@@ -145,7 +177,47 @@ func (l *frontLink) listen(name string) (net.Listener, error) {
 	if err != nil {
 		return nil, fmt.Errorf("borgo: cannot listen on %s: %v [BORGO_E3123]", path, err)
 	}
-	return loopbackPeers{ln}, nil
+	return ln, nil
+}
+
+// linkProbeDial asks a socket file whether anybody listens: nil when
+// somebody answered
+var linkProbeDial = func(path string) error {
+	conn, err := net.DialTimeout("unix", path, linkProbe)
+	if err == nil {
+		conn.Close()
+	}
+	return err
+}
+
+// socketLeftBehind reads the error of a probe: true only for the two that
+// say nobody listens - the dial was refused, or the file went away
+func socketLeftBehind(err error) bool {
+	return err != nil && (errors.Is(err, errConnRefused) || errors.Is(err, os.ErrNotExist))
+}
+
+// linkListener is a listener of the link with what it must give back: the
+// socket file, if the name still leads to the one it made, and the lock.
+type linkListener struct {
+	net.Listener
+	path string
+	file os.FileInfo
+	lock *os.File
+	once sync.Once
+}
+
+func (l *linkListener) Close() error {
+	err := l.Listener.Close()
+	l.once.Do(func() {
+		if now, statErr := os.Lstat(l.path); statErr == nil && l.file != nil && os.SameFile(now, l.file) {
+			os.Remove(l.path)
+		}
+		// last: until here nobody else was let near the name
+		if l.lock != nil {
+			l.lock.Close()
+		}
+	})
+	return err
 }
 
 // isSocketFile reports a socket file. Windows marks one as a reparse point

@@ -3,9 +3,13 @@
 package borgo
 
 import (
+	"net"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // a directory group or others can write to is one where anybody can stand a
@@ -117,6 +121,84 @@ func TestThePeerOfALinkSocketIsThisUser(t *testing.T) {
 	conn, err := linkDial(t.Context(), "tcp", unixRenderURL(l.socket(linkRenderSocket)).Host+":80")
 	if err != nil {
 		t.Fatalf("a dial of this user's own socket: %v", err)
+	}
+	conn.Close()
+}
+
+// N7: two starters. The lock beside the socket is held for as long as the
+// listener lives, so a second process is refused before it looks at the
+// socket at all, and the kernel drops the lock with the process.
+func TestTheLockBesideTheSocketLetsOneStarterIn(t *testing.T) {
+	dir := linkDirForTest(t)
+	t.Setenv("BORGO_LINK_DIR", dir)
+	l, err := linkFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := l.socket(linkAPISocket)
+	first, err := l.listen(linkAPISocket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// another open file description, as another process has: flock is per description
+	if held, err := lockSocket(path); err == nil {
+		held.Close()
+		t.Fatal("the lock of a socket that is served was taken a second time")
+	} else if !strings.Contains(err.Error(), "BORGO_E3123") {
+		t.Errorf("the refusal: %v", err)
+	}
+	if info, err := os.Stat(path + ".lock"); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("the lock file: %v, %v", info, err)
+	}
+	first.Close()
+	again, err := l.listen(linkAPISocket)
+	if err != nil {
+		t.Fatalf("after the first closed: %v", err)
+	}
+	again.Close()
+
+	// many at once on a stale socket: one listener, and it is reachable
+	stale, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale.(*net.UnixListener).SetUnlinkOnClose(false)
+	stale.Close()
+	var won atomic.Int64
+	var keep net.Listener
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ln, err := l.listen(linkAPISocket)
+			if err != nil {
+				return
+			}
+			won.Add(1)
+			mu.Lock()
+			keep = ln
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	if won.Load() != 1 {
+		t.Fatalf("%d of 16 starters believe they listen on the one socket", won.Load())
+	}
+	defer keep.Close()
+	go func() {
+		for {
+			conn, err := keep.Accept()
+			if err != nil {
+				return
+			}
+			conn.Close()
+		}
+	}()
+	conn, err := net.DialTimeout("unix", path, 2*time.Second)
+	if err != nil {
+		t.Fatalf("the one that won is not reachable at the path: %v", err)
 	}
 	conn.Close()
 }

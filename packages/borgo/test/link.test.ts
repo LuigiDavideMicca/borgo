@@ -2,10 +2,10 @@
 // place of two loopback ports (docs/deploy.md, "Two containers"). The same
 // rules link.go holds the front to, read from the same variables.
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LINK_API_ORIGIN, linkOwnerAllowed, claimSocket, frontDownExit, handOn, handedSocket, keptFromOthers, watchFront, internalKeyFromEnv, keyFingerprint, linkFetch, linkFromEnv, linkStartMode } from "../src/link";
+import { LINK_API_ORIGIN, linkOwnerAllowed, claimSocket, keepSocket, frontDownExit, handOn, handedSocket, keptFromOthers, watchFront, internalKeyFromEnv, keyFingerprint, linkFetch, linkFromEnv, linkStartMode } from "../src/link";
 
 const KEY = "0123456789abcdef0123456789abcdef";
 const made: string[] = [];
@@ -243,5 +243,43 @@ describe("the two sockets", () => {
     await claimSocket(join(d, "notes.sock")).catch((error) => (said = (error as Error).message));
     expect(said).toMatch(/not a socket.*BORGO_E3123/);
     expect(existsSync(join(d, "notes.sock"))).toBe(true);
+  });
+
+  test("is not taken from a process that does not answer in time: only a refused dial says dead", async () => {
+    const d = dir();
+    const path = join(d, "render.sock");
+    // a listener that is there, and a dial that got no answer from it: stopped, or its queue full
+    const busy = Bun.serve({ unix: path, fetch: () => new Response("busy") });
+    try {
+      for (const code of ["ETIMEDOUT", "EAGAIN", "UNKNOWN"]) {
+        let said = "";
+        await claimSocket(path, async () => code).catch((error) => (said = (error as Error).message));
+        // windows cannot look at a socket that is served, and refuses there
+        expect(said).toMatch(process.platform === "win32" ? /BORGO_E3123/ : /did not answer.*BORGO_E3123/);
+        expect(existsSync(path)).toBe(true);
+      }
+      expect(await (await fetch("http://render/", { unix: path } as RequestInit)).text()).toBe("busy");
+    } finally {
+      busy.stop(true);
+    }
+  });
+
+  test("that is no longer this process's ends it: somebody else has the name", async () => {
+    const d = dir();
+    const path = join(d, "render.sock");
+    writeFileSync(path, "mine");
+    let lost = "";
+    const watch = keepSocket(path, (why) => (lost = why), 20);
+    try {
+      await Bun.sleep(80);
+      expect(lost).toBe("");
+      rmSync(path);
+      writeFileSync(join(d, "other"), "theirs");
+      renameSync(join(d, "other"), path);
+      await Bun.sleep(120);
+      expect(lost).toMatch(/BORGO_E3123/);
+    } finally {
+      clearInterval(watch);
+    }
   });
 });

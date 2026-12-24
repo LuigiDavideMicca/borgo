@@ -1,5 +1,5 @@
 import { BUNDLE_MS_HEADER, DEV_TIMED_ENV } from "./dev-timings";
-import { LINK_API_ORIGIN, claimSocket, keyFingerprint, linkFetch, ownerOnly } from "./link";
+import { LINK_API_ORIGIN, claimSocket, keepSocket, keyFingerprint, linkFetch, ownerOnly } from "./link";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -1303,6 +1303,14 @@ export async function serve({
       return secure(response);
     },
   })));
+  // the name must go on leading here: a render service whose socket somebody
+  // else bound over is reachable by nobody, and ends instead of looking healthy
+  if (link) {
+    keepSocket(link.render, (why) => {
+      console.error(why);
+      process.exit(1);
+    });
+  }
 
   // bound, so what the browsers fetch on hearing this is answered: the go
   // front's dev channel greets them with the changed files and the chunk

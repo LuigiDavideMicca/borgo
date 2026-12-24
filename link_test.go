@@ -547,3 +547,96 @@ func TestAPeerThatIsRefusedIsNeverSentTheKey(t *testing.T) {
 		t.Error("the refused peer was not counted")
 	}
 }
+
+// N7: what "nobody answers" means. Only a dial that is refused, or a file
+// that is gone, says the process that left the socket is dead. A dial that
+// times out is a front that is stopped or whose queue is full: alive, and
+// its socket is not removed under it.
+func TestOnlyARefusedDialSaysTheSocketIsLeftBehind(t *testing.T) {
+	if socketLeftBehind(nil) {
+		t.Error("an answered dial read as dead")
+	}
+	if !socketLeftBehind(&net.OpError{Op: "dial", Net: "unix", Err: os.NewSyscallError("connect", errConnRefused)}) {
+		t.Error("a refused dial not read as dead")
+	}
+	if !socketLeftBehind(&net.OpError{Op: "dial", Net: "unix", Err: os.ErrNotExist}) {
+		t.Error("a file that is gone not read as dead")
+	}
+	if socketLeftBehind(&net.OpError{Op: "dial", Net: "unix", Err: os.ErrDeadlineExceeded}) {
+		t.Error("a dial that timed out read as dead")
+	}
+	if socketLeftBehind(errors.New("anything else")) {
+		t.Error("an error nobody named read as dead")
+	}
+
+	dir := linkDirForTest(t)
+	t.Setenv("BORGO_LINK_DIR", dir)
+	l, err := linkFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := l.listen(linkAPISocket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	dial := linkProbeDial
+	t.Cleanup(func() { linkProbeDial = dial })
+	linkProbeDial = func(path string) error {
+		return &net.OpError{Op: "dial", Net: "unix", Err: os.ErrDeadlineExceeded}
+	}
+	second, err := l.listen(linkAPISocket)
+	if err == nil {
+		second.Close()
+		t.Fatal("a socket whose owner did not answer in time was taken from it")
+	}
+	if !strings.Contains(err.Error(), "BORGO_E3123") || !strings.Contains(err.Error(), "did not answer") {
+		t.Errorf("the refusal: %v", err)
+	}
+	linkProbeDial = dial
+	// and the first is still the one a dial reaches
+	conn, err := net.DialTimeout("unix", l.socket(linkAPISocket), 2*time.Second)
+	if err != nil {
+		t.Fatalf("the socket of the front that was there is gone: %v", err)
+	}
+	conn.Close()
+}
+
+// a listener that lost its path - somebody removed its file and bound their
+// own - leaves that file alone when it closes: it is not its own any more
+func TestAListenerClosesItsOwnSocketFileAndNoOtherOnes(t *testing.T) {
+	dir := linkDirForTest(t)
+	t.Setenv("BORGO_LINK_DIR", dir)
+	l, err := linkFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := l.socket(linkAPISocket)
+	first, err := l.listen(linkAPISocket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	winner, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer winner.Close()
+	first.Close()
+	if _, err := os.Lstat(path); err != nil {
+		t.Fatalf("closing the listener that lost the path removed the winner's file: %v", err)
+	}
+	// its own, it does remove
+	winner.Close()
+	os.Remove(path)
+	own, err := l.listen(linkAPISocket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own.Close()
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a listener closed and left its socket file: %v", err)
+	}
+}

@@ -31,6 +31,8 @@ func platformLinkDirRefusal(dir string, info os.FileInfo) error {
 
 var umaskMu sync.Mutex
 
+const errConnRefused = syscall.ECONNREFUSED
+
 // listenOwnerOnly binds a unix socket that is 0600 from the moment it
 // exists: bind creates the file with the mode the umask leaves, and a chmod
 // afterwards would leave a moment in which another user connects. The umask

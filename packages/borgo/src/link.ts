@@ -148,22 +148,49 @@ const answers = (path: string): Promise<boolean> =>
     () => false,
   );
 
-// before this process binds path: a socket file nobody answers on was left by
-// a process that is gone and is removed; one that answers is another render
-// service's and is never unlinked under it; a file that is no socket is
-// somebody's, refused and left
-export async function claimSocket(path: string): Promise<void> {
+// what a dial of a socket file says: "" when somebody answered, the error's
+// code otherwise ("ETIMEDOUT" for one that neither answered nor refused in a second)
+type Probe = (path: string) => Promise<string>;
+const probe: Probe = (path) => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<string>((resolve) => (timer = setTimeout(() => resolve("ETIMEDOUT"), 1_000)));
+  const dial = Bun.connect({ unix: path, socket: { open: (socket) => socket.end(), data() {}, error() {} } }).then(
+    () => "",
+    (error) => String((error as { code?: string }).code ?? "UNKNOWN"),
+  );
+  return Promise.race([dial, late]).finally(() => clearTimeout(timer));
+};
+
+// before this process binds path: a socket file whose dial is refused was
+// left by a process that is gone and is removed; one that answers is another
+// render service's and is never unlinked under it, and neither is one that
+// does not answer in time - a process that is stopped or busy is there; a
+// file that is no socket is somebody's, refused and left.
+// Bun has no flock: two render services started at the same moment on one
+// stale file can still both remove and bind, and the one that lost the name
+// finds out from keepSocket and ends. The front holds a lock (link.go).
+export async function claimSocket(path: string, dial: Probe = probe): Promise<void> {
   // asked first: a socket somebody serves cannot always be looked at (windows
   // answers EACCES), and it is the one case nothing may be removed in
-  if (await answers(path)) throw new Error(`borgo: ${path} is already served by another process: two render services cannot share one BORGO_LINK_DIR [BORGO_E3123]`);
+  const said = await dial(path);
+  if (said === "") throw new Error(`borgo: ${path} is already served by another process: two render services cannot share one BORGO_LINK_DIR [BORGO_E3123]`);
+  let info: ReturnType<typeof lstatSync>;
   try {
-    const info = lstatSync(path);
-    if (info.isFile() || info.isDirectory() || info.isSymbolicLink()) {
-      throw new Error(`borgo: ${path} is in the way and is not a socket: nothing was removed. The directory of BORGO_LINK_DIR is for the two sockets alone [BORGO_E3123]`);
-    }
+    info = lstatSync(path);
   } catch (error) {
-    if ((error as { code?: string }).code === "ENOENT") return;
-    if ((error as Error).message.includes("BORGO_E3123")) throw error;
+    const code = (error as { code?: string }).code;
+    if (code === "ENOENT") return;
+    throw new Error(`borgo: ${path} cannot be looked at (${code}): nothing was removed [BORGO_E3123]`);
+  }
+  // windows reports a socket file as none of these, and has no link outside the tests
+  const socket = process.platform === "win32" ? !(info.isFile() || info.isDirectory() || info.isSymbolicLink()) : info.isSocket();
+  if (!socket) {
+    throw new Error(`borgo: ${path} is in the way and is not a socket: nothing was removed. The directory of BORGO_LINK_DIR is for the two sockets alone [BORGO_E3123]`);
+  }
+  if (said !== "ECONNREFUSED" && said !== "ENOENT") {
+    throw new Error(
+      `borgo: ${path} did not answer and was not refused either (${said}): a process holds it, stopped or busy, and its socket is not removed under it. Stop that process, or remove the file by hand once it is gone [BORGO_E3123]`,
+    );
   }
   try {
     unlinkSync(path);
@@ -172,6 +199,34 @@ export async function claimSocket(path: string): Promise<void> {
       throw new Error(`borgo: the socket file ${path} was left by a process that is gone, and cannot be removed: ${(error as { code?: string }).code} [BORGO_E3123]`);
     }
   }
+}
+
+// after the bind: the name must go on leading to the file this process made.
+// When it does not - somebody removed the socket, or bound their own over it -
+// this process listens where nobody can reach it, and says so and ends
+// rather than look healthy
+export function keepSocket(path: string, lost: (why: string) => void, every = 5_000): ReturnType<typeof setInterval> {
+  const mine = (() => {
+    try {
+      const info = lstatSync(path);
+      return `${info.dev}:${info.ino}`;
+    } catch {
+      return "";
+    }
+  })();
+  const timer = setInterval(() => {
+    if (!mine) return;
+    let now = "";
+    try {
+      const info = lstatSync(path);
+      now = `${info.dev}:${info.ino}`;
+    } catch {}
+    if (now === mine) return;
+    clearInterval(timer);
+    lost(`borgo: ${path} is no longer the socket this render service listens on: ${now ? "another process bound its own there" : "the file is gone"}. Nothing reaches this process any more [BORGO_E3123]`);
+  }, every);
+  timer.unref?.();
+  return timer;
 }
 
 // binds with the socket its owner's alone from the moment it exists: the

@@ -128,7 +128,7 @@ The directory of `BORGO_LINK_DIR` is writable by its group or by others. Whoever
 
 ## BORGO_E3123
 
-A socket of the link could not be bound. Either a process already answers on it - a second front, or a second render service, started on the same `BORGO_LINK_DIR`: the file is left alone and this one does not start - or something that is not a socket has the name, and is somebody's file that borgo does not remove. A socket file left behind by a process that was killed is not this error: nobody answers on it, and it is replaced. Give each deployment a directory of its own, and keep it for the two sockets alone.
+A socket of the link could not be bound. Either a process already answers on it - a second front, or a second render service, started on the same `BORGO_LINK_DIR`: the file is left alone and this one does not start - or something that is not a socket has the name, and is somebody's file that borgo does not remove. A socket file left behind by a process that was killed is not this error: a dial of it is refused, and it is replaced. One whose dial neither answers nor is refused within a second is: a process holds it, stopped (`SIGSTOP`, a debugger, a frozen cgroup) or with its queue full, and its socket is not removed under it. So is a front whose lock (`api.sock.lock`) another front holds, and a render service that finds, while it runs, that `render.sock` is no longer the file it made - it exits. Give each deployment a directory of its own, and keep it for the two sockets alone.
 
 ## BORGO_E3124
 
