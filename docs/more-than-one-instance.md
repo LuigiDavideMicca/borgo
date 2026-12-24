@@ -21,7 +21,7 @@ A borgo instance is the pair `borgo start` supervises, the Go front and its rend
 | Scheduled jobs, `borgo.Cron` | memory, or the `borgo_cron` table with a store | without a store every instance runs every time; with one, each time is run by one instance — [scheduled jobs](cron.md#one-run-across-every-instance) |
 | The database | wherever it is | shared, which is why it is the usual answer to the rows above |
 
-The caps a process puts on itself — `BORGO_MAX_SOCKETS`, `BORGO_MAX_STREAMS`, `BORGO_MAX_INFLIGHT`, `BORGO_HASH_SLOTS` — are per instance too, and that is what they are for: each bounds what one process holds.
+The caps a process puts on itself — `BORGO_MAX_SOCKETS`, `BORGO_MAX_STREAMS`, `BORGO_MAX_HIJACKED`, `BORGO_MAX_INFLIGHT`, `BORGO_HASH_SLOTS` — are per instance too, and that is what they are for: each bounds what one process holds.
 
 ## Sessions and the key
 

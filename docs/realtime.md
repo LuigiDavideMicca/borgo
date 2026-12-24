@@ -263,6 +263,53 @@ A new topic later, a room the reader moves to, dials a socket of its own, becaus
 
 It is asked for, not the default, because it can be seen: the page counts once in `__count` and in `Subscribers` however many of its parts hold the topic; the socket is dialled after the running code rather than during the call; `onOpen` comes with the relay's first word, up to a twentieth of a second after the connection; and the topics share one send queue, so a page too slow for a busy one loses the connection of them all. The code behind it is a file of its own, fetched by the first subscription that asks; if it cannot be fetched, that subscription opens a socket of its own.
 
+## Taking the connection
+
+A Go handler can take its connection from the server - for a protocol of its own, or a websocket library that wants the socket - through the writers borgo puts around it. `w.(http.Hijacker).Hijack()`, `http.NewResponseController(w).Hijack()` and `borgo.Hijack(w)` are one call with one guard, on an api served alone, on the public port and under `borgo.Middleware` on a server of yours:
+
+```go no-check
+func tunnel(w http.ResponseWriter, r *http.Request) {
+	if why := borgo.OriginRefusal(r); why != "" { // the relay's own same-origin rule
+		http.Error(w, why, http.StatusForbidden)
+		return
+	}
+	conn, rw, err := borgo.Hijack(w)
+	if err != nil {
+		// nothing was taken: the response is still there to answer on
+		http.Error(w, "cannot upgrade", http.StatusInternalServerError)
+		return
+	}
+	defer conn.Close()
+	// the connection is the handler's: framing, deadlines and closing included
+	_ = rw
+}
+```
+
+**From `Hijack` on, the handler is a server.** Everything borgo does for a response is done to a response, and there is none any more. A taken connection has:
+
+- **no deadline.** `BORGO_READ_TIMEOUT`, `BORGO_WRITE_TIMEOUT` and the idle timeout are cleared as the connection is handed over. A silent client holds it until the handler sets a deadline of its own (`conn.SetDeadline`) or closes it.
+- **no limit on what it reads.** `BORGO_MAX_BODY` and `Bind`'s cap bound a request body; what arrives on the connection afterwards is the handler's to bound.
+- **no security headers, no gzip, no cookie guard.** Whatever the handler writes is what the client reads: a `101` it writes by hand carries the headers it wrote, and no others.
+- **no place in `BORGO_MAX_INFLIGHT`, no handler timeout, no panic answer.** The request ends when the handler returns; the connection may live on. A panic after the hijack is logged and counted, and closes the connection - there is no response to put a `500` on.
+- **no CSRF check of its own.** The checks that run before a handler still ran: the CSRF rule on an unsafe method, `api/middleware.go`, the body limit, a rate limit. But an upgrade is a `GET`, which the CSRF rule does not cover, and a browser attaches the visitor's cookies to a websocket handshake from any page of any site. `borgo.OriginRefusal(r)` is the rule `/ws` admits a handshake by; a handler a browser can reach calls it first.
+- **one line in the logs.** The request is recorded once, when the handler returns: status `101` and `hijacked: true` in the access log, `101` in the counters and the trace, with the bytes and the duration of the request and not of what followed.
+
+What is left is a count and an end. The process holds `BORGO_MAX_HIJACKED` taken connections at once (1,000 unless set, `0` for no limit), and `borgo_hijacked_connections` on `/metrics` says how many are held; closing the connection gives the place back, and so does dropping it, when it is collected. And the server's shutdown closes every connection its handlers took and still hold - `net/http` neither waits for them nor closes them. (On a server borgo did not start, the shutdown is armed by the first connection a handler takes; that first one, taken while `Shutdown` is already running, is the one case it does not close.)
+
+**When the answer is no.** The response is untouched after any of these, and completes as if nobody had asked:
+
+| The error | When | Code |
+| --- | --- | --- |
+| `borgo.ErrCommitted` | the response has begun: a status, a byte of body, a flush, or a `Set-Cookie` staged in the header. An early `103` does not count | [`BORGO_E9001`](errors.md#borgo_e9001) |
+| `borgo.ErrBodyUnread` | the request has a body the handler did not read to its end: those bytes would be the first frame the handler's protocol reads | [`BORGO_E9002`](errors.md#borgo_e9002) |
+| `borgo.ErrTooManyHijacked` | `BORGO_MAX_HIJACKED` connections are held | [`BORGO_E9003`](errors.md#borgo_e9003) |
+| an error that is `http.ErrServerClosed` | the server is shutting down | [`BORGO_E9004`](errors.md#borgo_e9004) |
+| an error that is `http.ErrNotSupported` | the request came over HTTP/2: a stream has no connection to take | |
+
+`borgo_hijacks_total{result=...}` counts each ending: `ok`, `committed`, `body`, `cap`, `shutdown`, `unsupported`. After a hijack the old writer is inert: a `Write` or a `Flush` on it answers `http.ErrHijacked`, and nothing a writer had staged reaches the connection. Bytes the client sent behind the request - a pipelined second request, the first frame of its protocol - are in the `bufio.Reader` that comes back, as with `net/http`; borgo never serves them as a request.
+
+This is for a library or a protocol of the app's own. `/ws`, `Push` and `subscribe` remain borgo's realtime, and a page action or a TypeScript route runs in the render service, where there is no connection to take.
+
 ## Honest limits
 
 - **One process.** `Push`, the hubs and the relay reach the sockets of the process that holds them. Behind several instances, a subscriber connected to another one never sees the event, unless the instances share a bus: since 1.1 `borgo.FanOut` hands every `Push` to a function of yours in place of the local sockets, and `borgo.Deliver` is what each instance calls with what the bus brought. borgo does not choose the bus. [More than one instance](more-than-one-instance.md#websocket-topics-fanout-and-deliver) has the recipe, built on Postgres `LISTEN`/`NOTIFY`. `Subscribers`, `Disconnect`, the `__count` event and an `SSEHub` stay per process either way.

@@ -1,7 +1,6 @@
-<!-- proposal: not built -->
 # Design note: taking the connection, and sending a file without copying it, through borgo's writers
 
-Status: **a proposal, not built.** It covers row S7 of the 2.0 gap list. The decision asked is at the end.
+Status: **built in 2.0: option A**, chosen by the owner. It covers row S7 of the 2.0 gap list. The code is `hijack.go`; what an app author reads is [taking the connection](../realtime.md#taking-the-connection). The options are kept below as they were weighed, with A's text brought in line with what was built; [what differs from the proposal](#built-and-what-differs-from-the-proposal) is at the end.
 
 Measurements are of 24 December 2026, Go 1.27.5, on loopback; the Linux ones on kernel 6.18.
 
@@ -19,7 +18,7 @@ Two things the FAQ does not say, checked for this note:
 - **The blind hijack exists anyway.** `ResponseController.Hijack` walks `Unwrap` to the connection and succeeds. A probe handler under `borgo.Middleware` set a cookie, called `WriteHeader(201)`, wrote 32 bytes, then hijacked: the call returned `nil`, the staged status, cookie and body were dropped without a word, and a `Write` to the old writer afterwards also returned `nil`. The type assertion `w.(http.Hijacker)` is `false`; the unguarded path is open. borgo's own relay uses that path, correctly, because it hijacks before writing anything (`websocket_conn.go:138`).
 - **For files the compression is already out of the way.** The gzip writer passes through, at `WriteHeader`, any response that is bodyless, an event stream, already encoded, a range, or *one that accepts ranges* (`gzip.go:185-198`). `http.ServeContent` and `http.ServeFile` always set `Accept-Ranges`. So a file served that way — `Uploads`' downloads (`uploads.go:390`), an app's own `http.ServeFile` — is never compressed on the fly; it is copied, 32 KiB at a time, through five `Write` methods that add nothing to it. borgo's built assets mostly do not come this way: the ones the build vouched for are held in memory (`static.go:949-972`).
 
-## What would change for an app author
+## What changed for an app author
 
 ```go no-check
 // a handler that takes the connection: a protocol of its own, a library's websocket
@@ -30,9 +29,11 @@ func tunnel(w http.ResponseWriter, r *http.Request) {
 	}
 	conn, rw, err := borgo.Hijack(w) // or w.(http.Hijacker).Hijack(): the same guard
 	if err != nil {
-		// borgo.ErrCommitted: this handler already wrote, or set a status
-		// http.ErrNotSupported: an HTTP/2 stream has no connection to take
+		// borgo.ErrCommitted: this handler already wrote, set a status or staged a cookie
+		// borgo.ErrBodyUnread: the request has a body that was not read to its end
 		// borgo.ErrTooManyHijacked: BORGO_MAX_HIJACKED are held already
+		// http.ErrNotSupported: an HTTP/2 stream has no connection to take
+		// http.ErrServerClosed: the server is shutting down
 		http.Error(w, "cannot upgrade", http.StatusInternalServerError)
 		return
 	}
@@ -41,20 +42,22 @@ func tunnel(w http.ResponseWriter, r *http.Request) {
 }
 ```
 
-For files, nothing to write: `http.ServeFile`, `http.ServeContent` with an `*os.File`, and `Uploads` downloads from disk use the kernel's copy where the connection allows it.
+For files, nothing to write: `http.ServeFile`, `http.ServeContent` with an `*os.File`, `Uploads` downloads from its own folder and an asset of `public/` read from the disk use the kernel's copy where the connection allows it.
 
 ## Options
 
-### A (recommended): a guarded `Hijack` on every writer; `ReadFrom` forwarded only where the gzip writer has already stepped aside
+### A (built): a guarded `Hijack` on every writer; `ReadFrom` forwarded only where the gzip writer has already stepped aside
 
 **Hijack.** Each of the five writers gains a `Hijack` method, so the type assertion and `ResponseController` both arrive at the same place — the unguarded path is closed by being replaced. The method:
 
-1. refuses with `ErrCommitted` if any writer on the way has a status, a staged header snapshot, a buffered byte, or has flushed — the test the code comment asks for. An informational `1xx` already sent is allowed.
-2. refuses with `ErrTooManyHijacked` past `BORGO_MAX_HIJACKED` (1,000 unless set; `0` for no limit), counted like `BORGO_MAX_SOCKETS` (`realtime_cap.go:36`): a taken connection has left every deadline borgo owns, so their number is bounded.
-3. marks every writer as taken, so that their deferred work does nothing: the gzip writer's `finish`, the recovery writer's commit, the security headers. The request is recorded once, at that moment, in the counters, the access log and the trace, with status `101` if the handler then writes one and `hijacked` otherwise.
-4. clears the public port's progress deadlines on the connection and returns it.
+1. refuses with `ErrCommitted` if any writer on the way has a status, a staged header snapshot, a buffered byte, has flushed, or if a `Set-Cookie` is staged in the header — the test the code comment asks for. An informational `1xx` already sent is allowed.
+2. refuses with `ErrBodyUnread` if the request has a body that was not read to its end (below), and with an error that is `http.ErrServerClosed` while the server shuts down.
+3. refuses with `ErrTooManyHijacked` past `BORGO_MAX_HIJACKED` (1,000 unless set; `0` for no limit), counted like `BORGO_MAX_SOCKETS` (`realtime_cap.go:36`): a taken connection has left every deadline borgo owns, so their number is bounded. Its `Close` gives the place back; one dropped without `Close` gives it back when it is collected.
+4. marks every writer as taken, so that their deferred work does nothing: the gzip writer's `finish`, the recovery writer's commit, the security headers. A `Write` or a `Flush` on the old writer answers `http.ErrHijacked`. The request is recorded once, when the handler returns, in the counters, the access log and the trace: status `101`, and `hijacked: true` in the access log.
+5. returns the connection, whose deadlines net/http cleared as it handed it over; the progress writer arms none again.
+6. keeps the connection, by a weak pointer, with the server it came to: the server's `Shutdown` closes what its handlers took and still hold, which net/http does not.
 
-A panic after a successful hijack is logged and closes the connection; there is no response left to send a `500` on. `borgo.Hijack(w)` is the same call for code that prefers a function, and `borgo.OriginRefusal(r)` exports the relay's rule (`websocket.go:547`) — because the CSRF check does not cover a `GET` upgrade, and a hand-written websocket endpoint without an origin check is readable by any site the visitor opens.
+A panic after a successful hijack is logged, counted and closes the connection; there is no response left to send a `500` on. `borgo.Hijack(w)` is the same call for code that prefers a function, and `borgo.OriginRefusal(r)` exports the relay's rule (`websocket.go:547`) — because the CSRF check does not cover a `GET` upgrade, and a hand-written websocket endpoint without an origin check is readable by any site the visitor opens.
 
 **Files.** The gzip writer and the four others gain `ReadFrom`. It takes the kernel path only when all of these hold; otherwise it is `io.CopyBuffer` through `Write` with the pooled buffer, which is what happens today:
 
@@ -62,7 +65,7 @@ A panic after a successful hijack is logged and closes the connection; there is 
 - the source is an `*os.File`, or the `io.LimitedReader` over one that `ServeContent` passes;
 - the connection's own writer offers `ReadFrom` — which the probe shows is true for HTTP/1.1 and false for every HTTP/2 stream.
 
-The progress writer forwards in pieces of 1 MiB, moving the write deadline after each, so a download that keeps arriving is never cut and one that stops is — the rule `front_deadlines.go` holds for `Write`. The status writer counts the bytes `ReadFrom` returns. What reaches the wire is the same bytes with the same headers.
+The progress writer forwards in pieces of 32 KiB, moving the write deadline before each, so a download that keeps arriving is never cut and one that stops is — the rule `front_deadlines.go` holds for `Write`. 32 KiB and not the megabyte first proposed: it is what one `Write` of a copied download carried, so the reader slow enough to be cut and the one that is not are the same two readers as in 1.7; a megabyte asked of a client reading a few KiB a second would not arrive inside one write timeout. The gzip writer never hands the kernel more than the `Content-Length` the response declared: the kernel's copy is not counted against it as a `Write` is, and bytes past it would be read by the client as the start of the next response. The status writer counts the bytes `ReadFrom` returns. What reaches the wire is the same bytes with the same headers.
 
 **What it buys, measured.** One 256 MiB file over loopback, `http.ServeFile`, the writer as the connection gives it against the same writer behind a wrapper that hides `ReadFrom`:
 
@@ -77,7 +80,7 @@ The progress writer forwards in pieces of 1 MiB, moving the write deadline after
 
 **Cost.** Hijack: about 150 lines of Go across the five writers, the cap, the two exported functions, the record-once path; tests about 250. Files: about 120 lines and 200 of tests. Four days together. No dependency.
 
-**Performance, and what stays equal.** A handler that neither hijacks nor serves a file from disk takes no new branch: the methods exist and are not called. One thing does change shape and must be measured: an app's `io.Copy(w, src)` now finds a `ReadFrom` on borgo's writer and calls it, where before it copied with its own buffer; for anything that is not a file on a passthrough response the method does the same copy through the same `Write`s with a pooled buffer, which removes an allocation of up to 32 KiB per call rather than adding work (the saving `docs/performance.md:238` recorded for assets). The gate: `BenchmarkStaticVouched31kB`, `BenchmarkStaticUnvouched31kB`, `BenchmarkStaticBrotli` and `BenchmarkStaticNotModified` against 1.7, plus two new ones written first and run on 1.7 for a baseline — a 64 MiB `ServeFile` through `borgo.Middleware`, and an `io.Copy` of a 1 MiB non-file reader. The table above becomes a script in `bench/tools`.
+**Performance, and what stays equal.** A handler that neither hijacks nor serves a file from disk takes no new branch on its response: the methods exist and are not called. A request that has a body has its body watched for one question - was it read to its end - by a type that shares the recovery writer's allocation, so it costs one indirect call a `Read` and no allocation. One thing does change shape and must be measured: an app's `io.Copy(w, src)` now finds a `ReadFrom` on borgo's writer and calls it, where before it copied with its own buffer; for anything that is not a file on a passthrough response the method does the same copy through the same `Write`s with a pooled buffer, which removes an allocation of up to 32 KiB per call rather than adding work (the saving `docs/performance.md:238` recorded for assets). The gate: `BenchmarkStaticVouched31kB`, `BenchmarkStaticUnvouched31kB`, `BenchmarkStaticBrotli` and `BenchmarkStaticNotModified` against 1.7, plus two new ones written first and run on 1.7 for a baseline — a 64 MiB `ServeFile` through `borgo.Middleware`, and an `io.Copy` of a 1 MiB non-file reader. The table above becomes a script in `bench/tools`.
 
 **Security surface, and how it is closed.**
 
@@ -85,9 +88,9 @@ The progress writer forwards in pieces of 1 MiB, moving the write deadline after
 - *A taken connection is outside everything:* no deadline, no body cap, no security headers, no CSRF rule, not in `BORGO_MAX_INFLIGHT`. Closed as far as a framework can: the cap, the gauge (`borgo_hijacked_connections`), the origin helper, and the documentation's first sentence — from `Hijack` on, the handler is a server.
 - *Smuggling through a half-taken connection:* bytes the client sent after the request's headers are in the returned `bufio.Reader`, as in net/http; borgo adds no buffer of its own between them. A request with a body is refused (`ErrCommitted`'s sibling, `ErrBodyUnread`) unless the handler read it, so that a body cannot be reinterpreted as a second protocol's first frame.
 - *The file path sends exactly what `ServeContent` chose:* the range, the length and the name are decided before `ReadFrom` is called; the kernel path changes how the bytes move, not which. Path traversal and symlink rules stay where they are, in whoever opened the file.
-- *Deadlines:* the 1 MiB pieces keep the slow-reader cut. Without them a client that stops reading a 4 GiB file would hold a connection with no deadline.
+- *Deadlines:* the 32 KiB pieces keep the slow-reader cut. Without them a client that stops reading a 4 GiB file would hold a connection with no deadline.
 
-**Operations.** `borgo_hijacked_connections` (gauge), `borgo_hijacks_total{result="ok|committed|unsupported|cap"}`, and the access log's status for a taken connection. Requests served by the kernel path are counted with their bytes like any other; nothing in analytics changes. Failure mode worth knowing: behind HTTP/2 (if the front serves TLS) `Hijack` always answers `ErrNotSupported` — browsers open websockets over HTTP/1.1 on the same port regardless (checked in three engines for the note linked above), other clients may not.
+**Operations.** `borgo_hijacked_connections` and `borgo_hijacked_connections_max` (gauges), `borgo_hijacks_total{result="ok|committed|body|cap|shutdown|unsupported"}`, and the access log's `101` and `hijacked: true` for a taken connection. Requests served by the kernel path are counted with their bytes like any other; nothing in analytics changes. Failure mode worth knowing: behind HTTP/2 (if the front serves TLS) `Hijack` always answers `ErrNotSupported` — browsers open websockets over HTTP/1.1 on the same port regardless (checked in three engines for the note linked above), other clients may not.
 
 **What breaks from 1.x.** One thing, deliberately: a handler that wrote and then hijacked through `ResponseController` used to succeed and lose its response; it now gets `ErrCommitted`. Upgrading line: *"`w.(http.Hijacker)` and `borgo.Hijack(w)` now work in a borgo handler, and refuse once the handler has written (`borgo.ErrCommitted`) — a hijack after a write used to succeed and drop what was written. `http.ServeFile` and `Uploads` downloads use sendfile on clear HTTP/1.1 connections."*
 
@@ -141,4 +144,15 @@ Keep the FAQ's answer — a second `http.Server` beside borgo's — and correct 
 
 ## The decision
 
-Does 2.0 get **A** (a guarded `Hijack` through every writer, and sendfile for files on clear HTTP/1.1), **B** (the guarded `Hijack` only), **C** (a `HandleRaw` door around the writers — not recommended), or **D** (nothing, with the FAQ corrected)?
+The question was whether 2.0 gets **A** (a guarded `Hijack` through every writer, and sendfile for files on clear HTTP/1.1), **B** (the guarded `Hijack` only), **C** (a `HandleRaw` door around the writers — not recommended), or **D** (nothing, with the FAQ corrected). The owner chose **A**.
+
+## Built, and what differs from the proposal
+
+- **Pieces of 32 KiB, not 1 MiB**, for the reason given under A. The table of measurements above is of the raw writer against a writer that hides `ReadFrom`; it was not repeated with the pieces, and the bench gate named under A has not been run yet: both are owed before the numbers are quoted for 2.0.
+- **A taken connection is recorded as `101` with `hijacked: true`**, always. The proposal had the status depend on whether the handler then writes a `101`; what a handler writes to a connection it owns is not something a writer can see.
+- **The shutdown closes taken connections**, and a hijack during a shutdown is refused. The proposal bounded them by the count alone. One case is declared and not closed: on a server borgo did not start (`&http.Server{Handler: borgo.Middleware(mux)}`), the shutdown is armed by the first connection a handler takes on it, and that first one, taken while `Shutdown` is already running, is not closed by it — net/http offers no way to ask whether a server is shutting down. `Serve` and `ServeContext` arm their servers before the first request.
+- **The body that decides `ErrBodyUnread` is the connection's**: where a middleware read the body whole and handed the handler a copy, the writer nearest the connection is the one that answers.
+- **The relay takes its sockets through the same guard** and is not a handler's hijack: counted against `BORGO_MAX_SOCKETS`, not against `BORGO_MAX_HIJACKED`, and recorded as in 1.7.
+- **An unvouched asset of `public/` read from the disk** takes the kernel path too, through the front's writers; the proposal listed built assets as out of scope, and the vouched ones, held in memory, still are.
+- **The refusals have codes**: `BORGO_E9001` to `BORGO_E9004`, and `borgo upgrade` has the step `2.0/hijack-after-write`, which names every `.Hijack()` call for a person to look at.
+- **Not built here:** the script in `bench/tools` for the table, the two new benchmarks, and the example test with a third-party websocket library — the test in its place upgrades as those libraries do (asserts `http.Hijacker`, checks for early bytes, writes its own `101`) with no dependency added. The attack list above is the security round's.
