@@ -217,10 +217,14 @@ Run these through Bun (`bun run dev`) or directly (`bunx borgo dev`).
 | `borgo build` | generates types, builds client assets into `public/assets/`, compiles the Go binary into `dist/` |
 | `borgo start` | runs from the build output, supervising both processes |
 | `borgo export` | prerenders exportable pages into `dist/site/` — see [static export](deploy.md#static-export) |
-| `borgo deploy init <target>` | writes a deploy config: `caddy`, `nginx`, `systemd` or `compose` — see [deploy](deploy.md#borgo-deploy-init) |
+| `borgo mirror` | runs the Go binary alone, as a cache in front of another server's app — see [mirror](mirror.md) |
+| `borgo deploy init <target>` | writes a deploy config: `caddy`, `nginx`, `systemd`, `compose`, `fly` or `cloudrun` — see [deploy](deploy.md#borgo-deploy-init) |
 | `borgo pwa init` | writes `pwa.ts` and a working `public/sw.js` — see [PWA](pwa.md) |
 | `borgo i18n check` | compares every language's `messages/<lang>.json` with the default language's, exit 1 on any difference — see [checking the files](i18n.md#checking-the-files) |
 | `borgo font add <family>` | downloads a font from Fontsource into `fonts/`, with its licence, and declares it in `fonts.ts`; `borgo font search`, `list` and `remove` beside it — see [fonts](fonts.md#downloading-a-font) |
+| `borgo indexnow` | sends the addresses of the deployed sitemap that changed to IndexNow — see [IndexNow](sitemaps-and-feeds.md#indexnow) |
+| `borgo migrate status`, `borgo migrate up` | asks the app's own binary about its migrations, and applies them — see [migrations](migrate.md) |
+| `borgo check` | reads a production build as a crawler and a phone read it; exit 1 on what a release should not ship — see [testing](testing.md) |
 | `borgo doctor` | environment diagnosis, exit 1 on any failing check that is not informational |
 | `borgo routes` | prints the pages, the Go routes and the client entries with how each is served, guarded and what it ships; `--json` for the report — see [borgo routes](#borgo-routes) |
 
