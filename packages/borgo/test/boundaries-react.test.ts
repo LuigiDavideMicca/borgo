@@ -296,3 +296,19 @@ test("<OnlyIfDrawn> drawn by a server component is the same error under react-do
   const served = await byReact(() => h(Layout, null, h("div", null, h(OnlyIfDrawn, null, h(Secrets))))).catch((error) => ({ errors: [error] }) as Served);
   expect((served.errors[0] as { code?: string }).code).toBe("BORGO_E4152");
 });
+
+test("through the renderer in front of react-dom/server: while it loads, when it refuses the page and while the route is denied, the page has its boundaries and is counted", async () => {
+  const { program } = await import("./ssr-string/run");
+  const r = await program("handback", [], {}, 50_000);
+  expect(r.off).toBeNull();
+  const two = [{ label: "a" }, { label: "b" }];
+  expect(r.loading).toEqual({ markers: "cc", props: two, why: ["loading"] });
+  expect(r.own).toEqual({ markers: "bb", props: two, why: [] });
+  // the records of the render that is sent and of no other: what the renderer had recorded before it refused is gone
+  const late = [{ label: "before" }, { label: "in a lazy" }];
+  expect(r.refused).toEqual({ markers: "cc", props: late, why: ["refused"] });
+  expect(r.denied).toEqual({ markers: "cc", props: late, why: ["denied"] });
+  expect(r.routes).toEqual({ "plain.tsx": { string: 1, react: 0, handedBack: 1 }, "waits.tsx": { string: 0, react: 2, handedBack: 2 } });
+  expect(r.lines.length).toBe(1);
+  expect(r.lines[0]).toContain("[BORGO_E4202]");
+});

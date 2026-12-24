@@ -42,7 +42,19 @@ const breathe = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 // layers: how the renderer is told that a page is server components with client roots in it (engine.js)
 // noClient: the page sends no client code that could render a part of it (hydrate = false)
 // onRefused: the renderer met something it does not take after the shell had been sent, and says so at that moment
-type Init = { nonce?: string; onError: (error: unknown) => void; layers?: { ref: (type: unknown) => string | undefined; plain: true }; noClient?: boolean; onRefused?: (reason: string) => void };
+// handBack: asked when the page is react-dom/server's and not the renderer's - it is still loading, it is off, the
+//   route is denied, or it has just refused this page. What it returns is rendered in place of the element, and
+//   the bytes go through its `body`: how a page whose layers are more than a way of writing the same bytes (the
+//   "use client" boundaries of a server page, boundaries-react.ts) is the same page under react-dom/server
+export type HandBack = "loading" | "off" | "denied" | "refused";
+type Init = {
+  nonce?: string;
+  onError: (error: unknown) => void;
+  layers?: { ref: (type: unknown) => string | undefined; plain: true };
+  noClient?: boolean;
+  onRefused?: (reason: string) => void;
+  handBack?: (why: HandBack) => { element: unknown; body: (rendered: Rendered) => Rendered } | undefined;
+};
 // A route the renderer handed back. Not for ever: what it refused may have come from the data of one request, so
 // the route is react-dom/server's for a while and is then tried again - 30 seconds after a first refusal, twice
 // as long after each one that follows, an hour at most. A refusal met after the shell cost a visitor a part
@@ -65,7 +77,7 @@ export type StringSsr = ((element: unknown, init: Init, routeKey?: string) => Pr
   // true while the renderer is in the server layer of a page whose islands are roots of their own: <Island> asks
   scoping(): boolean;
   // something the framework saw on a route, counted for BORGO_SSR_STATS
-  note(routeKey: string, what: "undrawn"): void;
+  note(routeKey: string, what: "undrawn" | "handedBack"): void;
 };
 
 const encoder = new TextEncoder();
@@ -139,7 +151,8 @@ export function createStringSsr(
     if (statsFile) writeStats();
   };
   // undrawn: boundaries of the route that left server children undrawn (they were sent hidden)
-  const routes = new Map<string, { string: number; react: number; undrawn?: number }>();
+  // handedBack: renders of the route react-dom/server made through handBack (a page with boundaries)
+  const routes = new Map<string, { string: number; react: number; undrawn?: number; handedBack?: number }>();
   let off: string | null = null;
   let engine: Engine = null;
   let booted: Promise<void> | null = null;
@@ -243,12 +256,26 @@ export function createStringSsr(
     booted ??= new Promise<void>((resolve) => setTimeout(() => void boot().then(resolve), 1));
   };
 
+  const note = (key: string, what: "undrawn" | "handedBack") => {
+    if (!statsFile) return;
+    let r = routes.get(key);
+    if (!r) routes.set(key, (r = { string: 0, react: 0 }));
+    const n = (r[what] = (r[what] ?? 0) + 1);
+    if ((n & (n - 1)) === 0) writeStats();
+  };
+  const byReact = async (element: unknown, init: Init, why: HandBack, routeKey: string | undefined): Promise<Rendered> => {
+    const made = init.handBack?.(why);
+    if (!made) return renderToReadableStream(element, init);
+    note(routeKey ?? "(no route)", "handedBack");
+    return made.body(await renderToReadableStream(made.element, init));
+  };
   async function render(element: unknown, init: Init, routeKey?: string): Promise<Rendered> {
     if (!decided) {
       warm();
       warming++;
-      return renderToReadableStream(element, init);
+      return byReact(element, init, "loading", routeKey);
     }
+    let why: HandBack = off === null ? "denied" : "off";
     if (off === null && !(routeKey !== undefined && refusals.size !== 0 && isDenied(routeKey))) {
       try {
         // a refusal after the shell hands the route back when it happens: the response it happened in may stay
@@ -296,10 +323,11 @@ export function createStringSsr(
       } catch (e) {
         if (!(e instanceof engine.Unsupported)) throw e;
         refuse(routeKey, (e as { reason: string }).reason, false);
+        why = "refused";
       }
     }
     count(routeKey, "react");
-    return renderToReadableStream(element, init);
+    return byReact(element, init, why, routeKey);
   }
   return Object.assign(render, {
     state: async () => {
@@ -307,13 +335,7 @@ export function createStringSsr(
       return { off, denied: deniedNow(), refusals: Object.fromEntries(refusals) };
     },
     scoping: () => decided && off === null && engine.scoping() === true,
-    note: (key: string, what: "undrawn") => {
-      if (!statsFile) return;
-      let r = routes.get(key);
-      if (!r) routes.set(key, (r = { string: 0, react: 0 }));
-      const n = (r[what] = (r[what] ?? 0) + 1);
-      if ((n & (n - 1)) === 0) writeStats();
-    },
+    note,
   });
 }
 
