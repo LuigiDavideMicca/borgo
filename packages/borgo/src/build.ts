@@ -49,10 +49,8 @@ import {
   PACKAGES_FILE,
   PACKAGES_SUMMARY,
   appLayoutsAbove,
-  buildDevPanels,
   bundlerPlugins,
   checkPackages,
-  mergePackageContent,
   mountPages,
   packageEntryKey,
   packageLayoutsOf,
@@ -73,6 +71,8 @@ import {
   writePackageTypes,
   type MountedPackage,
 } from "./packages-build";
+import { mergePackageContent } from "./packages-content";
+import { buildDevPanels } from "./packages-panels";
 import type { PackageRecord } from "./packages";
 import {
   ClientBundleFailed,
