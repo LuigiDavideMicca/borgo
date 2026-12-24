@@ -174,6 +174,14 @@ An image of `images/` is animated and the app has no sharp: Bun's own encoder wr
 
 The animations of `images/` that this build would have to make are, together, more pixels over their frames than a build makes: 2 billion - twenty of the largest animation - or `animationBudget` of `images.ts`. Each is within [what one animation may be](images.md#an-image-that-moves); the sum is the hours of an encoder a folder of them asks for. Like `BORGO_E4141`, a `.gif` is a warning and is left, and a `.webp` stops the build. What a build made stays in the cache and is not counted again: build once more, raise `animationBudget`, or keep the files in `public/`. [Images](images.md#an-image-that-moves).
 
+## BORGO_E4150
+
+With `BORGO_ENGINE=2`, a page that says `hydrate = false` is rendered from server components, and a module that begins with `"use client"` is where the browser's part starts. The build stops when it cannot make such a module a boundary: the page, one of its layouts or one of its slots itself begins with `"use client"` (a page of client components is a page without `hydrate = false`), or the module is CommonJS, whose exports the build cannot read (a package that ships an ES build is taken by that one; otherwise import it from a module of the app that begins with `"use client"`), or the app has no `oxc-parser`, which reads the modules. The message names the file. [Client navigation](client-navigation.md#use-client-in-a-server-page).
+
+## BORGO_E4151
+
+A server component gave a client component (a module that begins with `"use client"`) a prop that cannot be written into the document and read back in the browser: a function, a symbol, a bigint, a number JSON cannot write, `undefined` in a list, an instance of a class (a `Date`, a `Map`, a promise, one of the app's own), an object that holds itself, or a key named `__proto__`. The message names the prop by its path, `props.items[2].onClick of <Menu>`. Text, numbers, booleans, `null`, lists and plain objects of those cross; an element crosses as markup the server rendered. Pass the data and let the client component make the function or the object from it. The page answers as any page whose render threw. [Client navigation](client-navigation.md#use-client-in-a-server-page).
+
 ## BORGO_E5001
 
 `borgo upgrade` was run outside the root of a borgo app: no `borgo-framework` in `package.json` and no borgo module in `go.mod`. Run it where `package.json` is. [borgo upgrade](dev-experience.md#borgo-upgrade).

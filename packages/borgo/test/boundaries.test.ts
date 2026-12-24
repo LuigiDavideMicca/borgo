@@ -1,0 +1,364 @@
+// "use client" boundaries: the pure parts of the build step and of what crosses (src/boundaries.ts), on a file
+// tree held in memory. No app is built here.
+import { describe, expect, test } from "bun:test";
+import { parseSync } from "oxc-parser";
+import * as React from "react";
+import { dirname, posix } from "node:path";
+import {
+  BoundaryBuildError,
+  BoundaryPropError,
+  boundaryEntryName,
+  boundaryEntrySource,
+  boundaryRecord,
+  boundaryTable,
+  classifyPages,
+  crossProps,
+  moduleFacts,
+  referenceTable,
+  serverManifestSource,
+  useClientDirective,
+  type GraphIo,
+  type ParseSync,
+} from "../src/boundaries";
+import { boundaryTail, scriptJson } from "../src/util";
+import { forgetBoundaries, indexBoundaries, readBoundaryIndex } from "../src/boundaries-build";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const parse = parseSync as unknown as ParseSync;
+const client = (source: string, file = "x.tsx") => useClientDirective(parse(file, source), source);
+
+describe("the directive", () => {
+  test("is the literal text at the top of the module, before any statement", () => {
+    expect(client(`"use client";\nexport const a = 1;`)).toBe(true);
+    expect(client(`'use client'\nexport const a = 1;`)).toBe(true);
+    expect(client(`#!/usr/bin/env node\n// a comment\n/* another */\n"use strict";\n"use client";\nexport {};`, "x.js")).toBe(true);
+    expect(client(`\uFEFF"use client";export default 1`)).toBe(true);
+  });
+  test("and nothing else is", () => {
+    expect(client(`import a from "./a";\n"use client";`)).toBe(false);
+    expect(client(`const s = "use client";`)).toBe(false);
+    expect(client(`// "use client"\nexport const a = 1;`)).toBe(false);
+    expect(client(`/* "use client" */ export const a = 1;`)).toBe(false);
+    expect(client(`"use\\x20client";\nexport const a = 1;`)).toBe(false);
+    expect(client(`"use client" + "";\nexport const a = 1;`)).toBe(false);
+    expect(client(`("use client");\nexport const a = 1;`)).toBe(false);
+    expect(client(`"use client"\n(function () {})();`, "x.js")).toBe(false);
+    expect(client("`use client`;\nexport const a = 1;")).toBe(false);
+    expect(client(`function f() { "use client"; }\nexport default f;`)).toBe(false);
+    expect(client(`"use server";\nexport async function a() {}`)).toBe(false);
+    expect(client(`"use  client";`)).toBe(false);
+  });
+});
+
+describe("one module", () => {
+  test("what it takes from each module it names, and what it exports", () => {
+    const facts = moduleFacts(
+      "m.tsx",
+      `import React, { useState as s, type T } from "react";
+import * as K from "./kit";
+import type { X } from "./types";
+import "./side";
+import D, { a } from "./named";
+export { b as c, default as d } from "./re";
+export * from "./star";
+export * as ns from "./ns";
+export default function Page() { return null; }
+export const q = 1, [w] = [2];
+const l = () => import("./lazy");
+const no = (x: string) => import(x);
+export type { Y } from "./types2";`,
+      parse,
+    );
+    expect(facts.client).toBe(false);
+    expect(facts.esm).toBe(true);
+    expect(facts.edges).toEqual([
+      { request: "react", names: ["default", "useState"] },
+      { request: "./kit", names: "*" },
+      { request: "./side", names: [] },
+      { request: "./named", names: ["default", "a"] },
+      { request: "./re", names: ["b"], as: "c" },
+      { request: "./re", names: ["default"], as: "d" },
+      { request: "./star", names: "*", as: "*" },
+      { request: "./ns", names: "*", as: "ns" },
+      { request: "./lazy", names: "*" },
+    ]);
+    expect(facts.exports).toEqual(["c", "d", "default", "ns", "q", "w"]);
+    expect(facts.stars).toEqual(["./star"]);
+  });
+  test("a CommonJS file has no exports to read, and what it requires is asked of the caller", () => {
+    const facts = moduleFacts("m.js", `"use client";\nexports.A = require("./a");`, parse, () => ["./a"]);
+    expect(facts).toEqual({ client: true, esm: false, edges: [{ request: "./a", names: "*" }], exports: [], stars: [] });
+  });
+});
+
+// ---- an app in memory
+const files: Record<string, string> = {
+  "/app/pages/_layout.tsx": `import Nav from "../components/Nav";\nimport { brand } from "../lib/brand";\nexport default function Layout({ children }) { return <body><Nav brand={brand} />{children}</body>; }`,
+  "/app/pages/index.tsx": `import { Counter } from "../components/Counter";\nimport { rows } from "../lib/db";\nimport "../style.css";\nexport const hydrate = false;\nexport default function Page() { return <Counter start={rows.length} />; }`,
+  "/app/pages/kit.tsx": `import { Dialog, helper } from "ui-kit";\nimport Card from "../components/Card";\nimport * as Counters from "../components/Counter";\nexport const hydrate = false;\nexport default function Page() { return <Card><Dialog /></Card>; }`,
+  "/app/pages/all.tsx": `import * as Kit from "ui-kit";\nexport const hydrate = false;\nexport default function Page() { return <Kit.Tooltip />; }`,
+  "/app/pages/plain.tsx": `import { rows } from "../lib/db";\nexport const hydrate = false;\nexport default function Page() { return <p>{rows.length}</p>; }`,
+  "/app/components/Nav.tsx": `"use client";\nimport { Link } from "borgo-framework";\nexport default function Nav() { return <Link href="/">home</Link>; }`,
+  "/app/components/Counter.tsx": `'use client';\nimport { useState } from "react";\nimport { format } from "../lib/format";\nexport function Counter() { return null; }\nexport function Other() { return null; }\nexport const answer = 42;`,
+  "/app/components/Card.tsx": `"use client";\nimport { Counter } from "./Counter";\nexport default function Card({ children }) { return <div>{children}<Counter /></div>; }`,
+  "/app/lib/brand.ts": `export const brand = "b";`,
+  "/app/lib/db.ts": `import { secret } from "./secret";\nexport const rows = [secret];`,
+  "/app/lib/secret.ts": `export const secret = "SERVER-ONLY";`,
+  "/app/lib/format.ts": `export const format = (n: number) => String(n);`,
+  "/app/style.css": `p { color: red }`,
+  // a package: its entry is a server module that hands on what its client modules export
+  "/app/node_modules/ui-kit/index.js": `export * from "./dialog.js";\nexport { helper } from "./helper.js";\nexport { Tip as Tooltip } from "./tip.js";`,
+  "/app/node_modules/ui-kit/dialog.js": `"use client";\nimport { jsx } from "react/jsx-runtime";\nexport * from "./parts.js";\nexport function Dialog() { return jsx("dialog", {}); }\nexport default Dialog;`,
+  "/app/node_modules/ui-kit/parts.js": `import { jsx } from "react/jsx-runtime";\nexport const Title = () => jsx("h2", {});\nexport default Title;`,
+  "/app/node_modules/ui-kit/helper.js": `export const helper = () => 1;`,
+  "/app/node_modules/ui-kit/tip.js": `"use client";\nexport const Tip = () => null;\nexport const Unused = () => null;`,
+};
+const io: GraphIo = {
+  read: (file) => {
+    if (!(file in files)) throw new Error("no file " + file);
+    return files[file]!;
+  },
+  resolve: (request, from) => {
+    if (request === "ui-kit") return "/app/node_modules/ui-kit/index.js";
+    if (!request.startsWith(".")) return null;
+    const base = posix.join(dirname(from).replaceAll("\\", "/"), request);
+    return [base, base + ".tsx", base + ".ts", base + ".js"].find((f) => f in files) ?? null;
+  },
+  parse,
+};
+const page = (name: string) => ({ file: `${name}.tsx`, roots: [`/app/pages/${name}.tsx`, "/app/pages/_layout.tsx"] });
+
+describe("the graph of a server page", () => {
+  const found = classifyPages([page("index"), page("kit"), page("plain"), page("all")], io);
+  test("is cut at its client modules, the app's and a package's, and each page has its own table", () => {
+    expect(found.pages["index.tsx"]).toEqual({
+      modules: [
+        { file: "/app/components/Counter.tsx", names: ["Counter"] },
+        { file: "/app/components/Nav.tsx", names: ["default"] },
+      ],
+      borgo: true,
+    });
+    expect(found.pages["kit.tsx"]!.modules).toEqual([
+      { file: "/app/components/Card.tsx", names: ["default"] },
+      // taken whole (import * as): every export, each a reference
+      { file: "/app/components/Counter.tsx", names: ["Counter", "Other", "answer"] },
+      { file: "/app/components/Nav.tsx", names: ["default"] },
+      // through the package's entry, which is a server module and only hands names on: the one name the page
+      // asked for, from the module that has it. The rest of the kit is in no entry of this page
+      { file: "/app/node_modules/ui-kit/dialog.js", names: ["Dialog"] },
+    ]);
+    // the whole kit asked for (import * as): every name its entry hands on - `export *` never the default, the
+    // names a client module exports again among them, and a name handed on under another by the one it has there
+    expect(found.pages["all.tsx"]!.modules).toEqual([
+      { file: "/app/components/Nav.tsx", names: ["default"] },
+      { file: "/app/node_modules/ui-kit/dialog.js", names: ["Dialog", "Title"] },
+      { file: "/app/node_modules/ui-kit/tip.js", names: ["Tip"] },
+    ]);
+    // a page whose only client module is its layout's
+    expect(found.pages["plain.tsx"]!.modules).toEqual([{ file: "/app/components/Nav.tsx", names: ["default"] }]);
+  });
+  test("what only server components reach is on the server's side, and no client module is", () => {
+    expect(found.server).toEqual([
+      "/app/lib/brand.ts",
+      "/app/lib/db.ts",
+      "/app/lib/secret.ts",
+      "/app/node_modules/ui-kit/helper.js",
+      "/app/node_modules/ui-kit/index.js",
+      "/app/pages/_layout.tsx",
+      "/app/pages/all.tsx",
+      "/app/pages/index.tsx",
+      "/app/pages/kit.tsx",
+      "/app/pages/plain.tsx",
+    ]);
+    expect(found.client).toEqual(["/app/components/Card.tsx", "/app/components/Counter.tsx", "/app/components/Nav.tsx", "/app/node_modules/ui-kit/dialog.js", "/app/node_modules/ui-kit/tip.js"]);
+    // what a client module imports is the client's (format.ts, parts.js): never walked as a server module
+    expect(found.server).not.toContain("/app/lib/format.ts");
+    expect(found.server).not.toContain("/app/node_modules/ui-kit/parts.js");
+  });
+  test("a page's entry imports its client modules and nothing a server component alone reaches", () => {
+    const entry = boundaryEntrySource(found.pages["index.tsx"]!, `import { hydrateRoot } from "react-dom/client";\nexport function boot() {}\n`, (f) => f.replace("/app/", "../"));
+    expect(entry).toContain(`import { Counter as c0_0 } from "../components/Counter.tsx";`);
+    expect(entry).toContain(`import { default as c1_0 } from "../components/Nav.tsx";`);
+    expect(entry).toContain("boot([c0_0, c1_0], wrapBoundary);");
+    expect(entry).toContain("\nfunction boot() {}");
+    expect(entry).not.toContain("export ");
+    for (const file of found.server) expect(entry).not.toContain(file.replace("/app/", "../"));
+    expect(entry).not.toContain("secret");
+    // a page none of whose client modules asks for borgo-framework registers nothing of it
+    const bare = boundaryEntrySource({ modules: [{ file: "/app/components/Counter.tsx", names: ["Counter", "weird-name"] }], borgo: false }, "export function boot() {}", (f) => f);
+    expect(bare).not.toContain("borgo-framework");
+    expect(bare).toContain(`import { Counter as c0_0, "weird-name" as c0_1 } from "/app/components/Counter.tsx";`);
+    expect(bare).toContain("boot([c0_0, c0_1]);");
+  });
+  test("the server's manifest names the same components in the same order", () => {
+    const pageOf = found.pages["kit.tsx"]!;
+    expect(boundaryTable(pageOf).map((e) => e.name)).toEqual(["default", "Counter", "Other", "answer", "default", "Dialog"]);
+    const source = serverManifestSource({ "kit.tsx": pageOf }, (f) => f);
+    expect(source).toContain(`"kit.tsx": () => Promise.all([import("/app/components/Card.tsx").then((m) => [m.default]), import("/app/components/Counter.tsx").then((m) => [m.Counter, m.Other, m.answer]),`);
+    expect(source).toContain(`import("/app/node_modules/ui-kit/dialog.js").then((m) => [m.Dialog])]).then((found) => found.flat()),`);
+    const entry = boundaryEntrySource(pageOf, "", (f) => f);
+    expect(entry).toContain("boot([c0_0, c1_0, c1_1, c1_2, c2_0, c3_0], wrapBoundary);");
+  });
+  test("a page, a layout or a slot that is itself a client module is refused, and so is a client module whose exports cannot be read", () => {
+    const withFiles = (more: Record<string, string>): GraphIo => ({ ...io, read: (f) => more[f] ?? io.read(f), resolve: (r, from) => (r === "old-kit" ? "/app/node_modules/old-kit/index.js" : io.resolve(r, from)) });
+    expect(() => classifyPages([{ file: "c.tsx", roots: ["/app/pages/c.tsx"] }], withFiles({ "/app/pages/c.tsx": `"use client";\nexport const hydrate = false;\nexport default () => null;` }), (f) => f.slice(5))).toThrow(/pages\/c\.tsx begins with "use client".*\[BORGO_E4150\]/);
+    const cjs = withFiles({ "/app/pages/o.tsx": `import { Old } from "old-kit";\nexport default () => <Old />;`, "/app/node_modules/old-kit/index.js": `"use client";\nexports.Old = function () {};` });
+    expect(() => classifyPages([{ file: "o.tsx", roots: ["/app/pages/o.tsx"] }], cjs)).toThrow(BoundaryBuildError);
+    expect(() => classifyPages([{ file: "o.tsx", roots: ["/app/pages/o.tsx"] }], cjs)).toThrow(/old-kit\/index\.js.*CommonJS/);
+  });
+  test("an entry's name is its page's, and no two pages share one", () => {
+    const taken = new Set<string>();
+    expect(["index.tsx", "blog/[slug].tsx", "blog-slug.tsx", "(shop)/cart.tsx", "[...all].tsx"].map((f) => boundaryEntryName(f, taken))).toEqual(["b-index", "b-blog-slug", "b-blog-slug-2", "b-shop-cart", "b-all"]);
+  });
+});
+
+describe("references", () => {
+  const A = () => null, B = React.memo(() => null), Inner = () => null;
+  const Tabs = Object.assign(() => null, { List: Inner, Panel: React.forwardRef(() => null), size: 3, A });
+  const kit = { Row: () => null, label: "x" };
+  const table = referenceTable([A, B, "a string", 42, null, Tabs, kit, A]);
+  test("a component is found by identity, as the first entry that is it", () => {
+    expect(table.get(A)).toBe(0);
+    expect(table.get(B)).toBe(1);
+    expect(table.get(Tabs)).toBe(5);
+    expect(table.get(kit)).toBe(6);
+  });
+  test("and what an export holds under a name of its own, by that name", () => {
+    expect(table.get(Inner)).toEqual([5, "List"]);
+    expect(table.get(Tabs.Panel)).toEqual([5, "Panel"]);
+    expect(table.get(kit.Row)).toEqual([6, "Row"]);
+    // what is inside React's own wrappers is not a component of the page
+    expect(table.has((B as unknown as { type: object }).type)).toBe(false);
+  });
+  test("nothing else is a reference: a twin function, a name, an object from a request", () => {
+    expect(table.get(() => null)).toBeUndefined();
+    expect(table.get(JSON.parse('{"$$typeof":"x","type":"script"}'))).toBeUndefined();
+    expect(table.get(Object.prototype)).toBeUndefined();
+    expect(table.get(Function.prototype)).toBeUndefined();
+  });
+});
+
+describe("what crosses a boundary", () => {
+  const h = React.createElement;
+  let n = 0;
+  const slot = (node: unknown): [number, unknown] => [n++, { slotOf: node }];
+  const cross = (props: unknown) => ((n = 0), crossProps(props, slot, "Card"));
+  test("JSON crosses as it is, and the component is given on the server what the browser reads back", () => {
+    const props = { title: "a", count: 3, ok: false, none: null, gone: undefined, list: [1, "two", [3], { deep: { x: 1 } }], bare: Object.assign(Object.create(null), { k: "v" }) };
+    const c = cross(props);
+    expect(c.slots).toEqual([]);
+    expect(JSON.parse(JSON.stringify(c.wire))).toEqual({ title: "a", count: 3, ok: false, none: null, list: [1, "two", [3], { deep: { x: 1 } }], bare: { k: "v" } });
+    expect(c.local).toEqual(JSON.parse(JSON.stringify(c.wire)));
+    expect("gone" in c.local).toBe(false);
+    expect(cross({}).wire).toBeUndefined();
+    expect(cross(null)).toEqual({ wire: undefined, slots: [], local: {} });
+    expect(boundaryRecord(4, cross({}))).toEqual([4]);
+    expect(boundaryRecord([4, "Tab"], cross({ a: 1 }))).toEqual([[4, "Tab"], { a: 1 }] as never);
+  });
+  test("an element is a server child: a slot, named by its place and not written among the data", () => {
+    const child = h("p", null, "x"), icon = h("i"), last = h("b");
+    const c = cross({ title: "t", children: child, items: [{ icon }, "text", last] });
+    expect(c.slots).toEqual([[0, "children"], [1, "items", 0, "icon"], [2, "items", 2]]);
+    expect(JSON.stringify(c.wire)).toBe('{"title":"t","items":[{},"text",0]}');
+    expect(c.local.children).toEqual({ slotOf: child });
+    expect((c.local.items as unknown[])[2]).toEqual({ slotOf: last });
+    expect(boundaryRecord(1, cross({ children: child }))).toEqual([1, 0, [[0, "children"]]]);
+    // data cannot make a slot: a string that looks like a reference is a string, an object that looks like an element is data
+    const forged = cross({ a: "$s0", b: "~b0", c: JSON.parse('{"$$typeof":"Symbol(react.transitional.element)","type":"script","props":{}}') });
+    expect(forged.slots).toEqual([]);
+    expect(JSON.parse(JSON.stringify(forged.wire)).c.type).toBe("script");
+  });
+  test("what cannot cross is refused with a code and the path of the prop", () => {
+    class Money { constructor(readonly cents: number) {} }
+    const self: Record<string, unknown> = {};
+    self.me = self;
+    const refused: [unknown, RegExp][] = [
+      [{ onSave() {} }, /^a function \(onSave\) cannot be passed from a server component to a client component: props\.onSave of <Card> \[BORGO_E4151\]$/],
+      [{ on: () => {} }, /a function \(on\) cannot.*props\.on of/],
+      [{ items: [{ label: "a" }, { run: function () {} }] }, /a function \(run\).*props\.items\[1\]\.run of <Card>/],
+      [{ "first name": Symbol("s") }, /a symbol cannot.*props\["first name"\] of/],
+      [{ big: 10n }, /a bigint.*props\.big/],
+      [{ price: new Money(1) }, /an instance of Money.*props\.price/],
+      [{ when: new Date(0) }, /an instance of Date.*props\.when/],
+      [{ set: new Map() }, /an instance of Map.*props\.set/],
+      [{ later: Promise.resolve(1) }, /an instance of Promise.*props\.later/],
+      [{ re: /x/ }, /an instance of RegExp.*props\.re/],
+      [{ n: NaN }, /NaN \(a number JSON cannot write\).*props\.n/],
+      [{ n: [1, Infinity] }, /Infinity.*props\.n\[1\]/],
+      [{ list: [1, undefined] }, /undefined in a list.*props\.list\[1\]/],
+      [{ list: [, 1] }, /undefined in a list.*props\.list\[0\]/],
+      [{ self }, /an object that holds itself.*props\.self\.me/],
+      [{ row: JSON.parse('{"__proto__":{"dangerouslySetInnerHTML":{"__html":"x"}}}') }, /a key named __proto__.*props\.row\.__proto__/],
+      [JSON.parse('{"__proto__":{"x":1}}'), /a key named __proto__.*props\.__proto__ of/],
+    ];
+    for (const [props, message] of refused) {
+      let thrown: unknown;
+      try { cross(props); } catch (e) { thrown = e; }
+      expect(thrown).toBeInstanceOf(BoundaryPropError);
+      expect((thrown as BoundaryPropError).message).toMatch(message);
+      expect((thrown as BoundaryPropError).code).toBe("BORGO_E4151");
+    }
+    // the same object twice is not an object that holds itself
+    const shared = { a: 1 };
+    expect(JSON.stringify(cross({ x: shared, y: shared }).wire)).toBe('{"x":{"a":1},"y":{"a":1}}');
+  });
+  test("what is written is escaped as the page's own props script is, and read back whole", () => {
+    const hostile = { text: "</script><script>alert(1)</script>", comment: "<!--~b0--><!--~/-->", sep: "a\u2028b\u2029c", key: { "</script>": 1, "constructor": "c", "toString": "t" }, quote: `"'\\` };
+    const script = scriptJson([boundaryRecord(0, cross(hostile))]);
+    expect(script).not.toContain("<");
+    expect(script).not.toContain("\u2028");
+    expect(script).not.toContain("\u2029");
+    const back = (0, eval)(`(${script})`);
+    expect(back[0][1]).toEqual(hostile);
+  });
+});
+
+describe("what the build records and the document says", () => {
+  const plan = { classified: { pages: {}, server: [], client: [] }, entries: new Map([["index.tsx", ".borgo/b-index.tsx"], ["blog/[slug].tsx", ".borgo/b-blog-slug.tsx"]]) };
+  const metafile = {
+    outputs: {
+      "./b-index-aaaa1111.js": { entryPoint: ".borgo/b-index.tsx", imports: [{ path: "./b-cccc3333.js", kind: "import-statement" }, { path: "./b-lazy4444.js", kind: "dynamic-import" }] },
+      "./b-blog-slug-bbbb2222.js": { entryPoint: "./.borgo\\b-blog-slug.tsx", imports: [{ path: "./b-cccc3333.js", kind: "import-statement" }] },
+      "./b-cccc3333.js": { imports: [{ path: "./b-dddd5555.js", kind: "import-statement" }] },
+      "./b-dddd5555.js": { imports: [] },
+      "./b-lazy4444.js": { imports: [] },
+    },
+  };
+  test("each page's entry and the chunks it imports statically, through other chunks too, and none it only may ask for later", () => {
+    expect(indexBoundaries(plan, metafile)).toEqual({
+      "index.tsx": { entry: "b-index-aaaa1111.js", preload: ["b-cccc3333.js", "b-dddd5555.js"] },
+      "blog/[slug].tsx": { entry: "b-blog-slug-bbbb2222.js", preload: ["b-cccc3333.js", "b-dddd5555.js"] },
+    });
+    expect(() => indexBoundaries({ ...plan, entries: new Map([["x.tsx", ".borgo/b-x.tsx"]]) }, metafile)).toThrow(/no file for \.borgo\/b-x\.tsx.*BORGO_E4150/);
+  });
+  test("the record is read as data: an address that is not a plain script name is not written into a document", () => {
+    const dir = mkdtempSync(join(tmpdir(), "borgo-boundaries-"));
+    try {
+      expect(readBoundaryIndex(dir)).toEqual({});
+      writeFileSync(join(dir, "boundaries.json"), JSON.stringify({ "a.tsx": { entry: "b-a-1234.js", preload: ["b-5678.js", '"><script>', "../x.js", 7] }, "b.tsx": { entry: "//evil.test/x.js" }, "c.tsx": { entry: 'x" onload="y.js' }, "d.tsx": null }));
+      expect(readBoundaryIndex(dir)).toEqual({ "a.tsx": { entry: "b-a-1234.js", preload: ["b-5678.js"] } });
+      writeFileSync(join(dir, "boundaries.json"), "{");
+      expect(readBoundaryIndex(dir)).toEqual({});
+      // and a build without the switch leaves nothing of one that had it
+      writeFileSync(join(dir, "boundaries.json"), "{}");
+      writeFileSync(join(dir, "boundaries.gen.ts"), "");
+      writeFileSync(join(dir, "b-index.tsx"), "");
+      writeFileSync(join(dir, "client.tsx"), "");
+      forgetBoundaries(dir);
+      expect(readdirSync(dir)).toEqual(["client.tsx"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  test("the end of the document: the records in a script under the page's nonce, then the chunks, then the entry", () => {
+    const tail = boundaryTail({ records: [[0, { text: "</script><!--" }]], entry: "/assets/b-index-aaaa1111.js", preload: ["/assets/b-cccc3333.js"] }, ' nonce="n1"', (text) => text.replaceAll("/home/me", "[path]"));
+    expect(tail).toBe(
+      '<script nonce="n1">self.__b=[[0,{"text":"\\u003c/script>\\u003c!--"}]]</script>' +
+        '<link rel="modulepreload" href="/assets/b-cccc3333.js" nonce="n1">' +
+        '<script type="module" src="/assets/b-index-aaaa1111.js" nonce="n1"></script>',
+    );
+    expect(boundaryTail({ records: [[0, { at: "/home/me/app" }]], entry: "e.js", preload: [] }, "", (text) => text.replaceAll("/home/me", "[path]"))).toContain('"at":"[path]/app"');
+  });
+});
