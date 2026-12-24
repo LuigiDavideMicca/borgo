@@ -56,6 +56,8 @@ import { NOT_FOUND_SHARED_PATH, RENDER_ERRORED_HEADER, isrPolicyTable, notFoundP
 import { THEME_PATH, holdSettings, lookFromCookie, themeFromCookie, themeRules, themeScript, type ThemeSettings } from "./theme";
 import { pageRenderer } from "./ssr-string/index";
 import { rendererSwitches } from "./ssr-string/switches";
+import { boundaryRecord, crossProps, referenceTable, type BoundaryRecord, type BoundaryRef } from "./boundaries";
+import { readBoundaryIndex } from "./boundaries-build";
 import { answerThemePost } from "./theme-server";
 import { overlayHtml } from "./overlay";
 import { devCaller, devToken } from "./dev-errors";
@@ -625,6 +627,26 @@ export async function serve({
       console.error("borgo: BORGO_ENGINE=2 needs a build made with it (its islands would hydrate under other ids); pages render as without it");
     }
   }
+  // ...and the "use client" modules its server components import are boundaries: what the build recorded of them
+  // (boundaries.ts). A page's table - which values are its client components - is made the first time the page is
+  // rendered, from the modules the page itself imported
+  const boundaryPages = new Map<string, { entry: string; preload: string[]; table: () => Promise<WeakMap<object, BoundaryRef>> }>();
+  if (islandLayers) {
+    const index = readBoundaryIndex(".borgo");
+    if (Object.keys(index).length) {
+      const { boundaries } = (await import(pathToFileURL(join(process.cwd(), ".borgo/boundaries.gen.ts")).href)) as { boundaries: Record<string, () => Promise<unknown[]>> };
+      for (const [file, one] of Object.entries(index)) {
+        const load = boundaries[file];
+        if (!load) continue;
+        let table: Promise<WeakMap<object, BoundaryRef>> | undefined;
+        boundaryPages.set(file, {
+          entry: `${switches.assetOrigin}/assets/${one.entry}`,
+          preload: one.preload.map((name) => `${switches.assetOrigin}/assets/${name}`),
+          table: () => (table ??= load().then(referenceTable)),
+        });
+      }
+    }
+  }
   registerIslands(islands, islandLayers ? scopedIslandElement(React, () => (renderPageStream as unknown as { scoping: () => boolean }).scoping()) : React.createElement);
   registerCsrf({
     createElement: React.createElement,
@@ -819,8 +841,11 @@ export async function serve({
     // set when react's streaming onError fires: the caller that stores
     // shared copies must know the 200 it drained completed as a fallback
     failed?: { errored: boolean },
-  ) =>
-    renderDocument(
+  ) => {
+    // the boundaries of this document, in the order the renderer met them: the n-th is <!--~b<n>-->
+    const bounded = route.module.hydrate === false ? boundaryPages.get(route.file) : undefined;
+    const records: BoundaryRecord[] = [];
+    return renderDocument(
       req,
       route,
       params,
@@ -828,6 +853,7 @@ export async function serve({
       {
         ...renderOptions,
         sharedRender: shared,
+        ...(bounded ? { boundaries: () => (records.length ? { records, entry: bounded.entry, preload: bounded.preload } : null) } : {}),
         ...(failed
           ? {
               onError: (error: unknown) => {
@@ -840,7 +866,30 @@ export async function serve({
         renderToStream: async (element, init) => {
           // a page that is never hydrated, with BORGO_ENGINE=2: server components, its islands roots of their own
           // (noClient: nothing in the browser could render a part the renderer refuses after the shell)
-          if (route.module.hydrate === false) init = { ...init, noClient: true, ...(islandLayers ? { layers: islandLayers } : {}) } as typeof init;
+          if (route.module.hydrate === false) {
+            let layers: Record<string, unknown> | undefined = islandLayers;
+            if (bounded && layers) {
+              // a client component of this page's table, met in the server layer: recorded with what crosses, and
+              // rendered with what the browser will read back. Anything else is a server component
+              // the first pages of a process are react-dom/server's while the renderer loads; a page with
+              // boundaries waits for it instead, once: rendered by react-dom/server it would answer no click
+              await (renderPageStream as unknown as { state: () => Promise<unknown> }).state();
+              const table = await bounded.table();
+              records.length = 0;
+              layers = {
+                ...layers,
+                bound: (type: unknown, props: unknown, slot: (node: unknown) => [number, unknown]) => {
+                  if (type === null || (typeof type !== "function" && typeof type !== "object")) return null;
+                  const ref = table.get(type);
+                  if (ref === undefined) return null;
+                  const named = type as { displayName?: unknown; name?: unknown };
+                  const crossed = crossProps(props, slot, typeof named.displayName === "string" ? named.displayName : typeof named.name === "string" && named.name ? named.name : "Component");
+                  return { n: records.push(boundaryRecord(ref, crossed)) - 1, props: crossed.local };
+                },
+              };
+            }
+            init = { ...init, noClient: true, ...(layers ? { layers } : {}) } as typeof init;
+          }
           return pageStream(await renderPageStream(element, init, route.file), pathNeedles, rendered(route.file));
         },
         redactText: (text) => redactLocalPathText(text, pathNeedles, rendered(route.file)),
@@ -848,6 +897,7 @@ export async function serve({
       extraProps,
       extraCookies,
     );
+  };
 
   // production only, like the asset index: dev rebuilds under stable names
   // and a cached page would fight the reload the dev channel just asked for.

@@ -9,6 +9,7 @@
   },
   "exports": {
     ".": "./src/index.ts",
+    "./boundary": "./src/boundary.ts",
     "./cache": "./src/cache.ts",
     "./client": "./src/client.ts",
     "./internal": "./src/internal.ts",

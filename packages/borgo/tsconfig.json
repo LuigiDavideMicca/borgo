@@ -31,5 +31,5 @@
   // test/ssr-string/libraries is an app of its own (packages this repo does not
   // install, see its package.json) and test/ssr-string/.gen is what the
   // renderer's tests generate while they run.
-  "exclude": ["test/**/*.d.ts", "test/ssr-string/libraries", "test/ssr-string/.gen"]
+  "exclude": ["test/**/*.d.ts", "test/ssr-string/libraries", "test/ssr-string/.gen", "test/fixtures/boundaries-app"]
 }

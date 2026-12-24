@@ -603,6 +603,98 @@ is what keeps such a React from being rendered by the renderer at all.
 | CI `react-release` (scheduled) | all of the above on React `latest`, `next`, `canary` | — |
 | CI `renderer-musl` | the parser's musl build loads; the transform's tests on alpine | — |
 
+### `"use client"` boundaries of a server page (`BORGO_ENGINE=2`)
+
+Reachable from `borgo start` with the switch, on a `hydrate = false` page
+whose build found a module beginning with `"use client"` (`boundaries.ts`,
+`boundaries-build.ts`, `boundary-runtime.js`; in the engine, `layers.bound`
+and `renderBound`). What a reviewer should attack:
+
+**What is a boundary is decided by identity, never by data.** At build the
+graph of each server page is read from the files (oxc), and its client
+modules' exports are listed per page. At run time the server imports those
+same modules and holds a `WeakMap` from each exported value (and from what an
+export holds under a name of its own, `Dialog.Title`) to its place in the
+page's list. A component is a boundary when the *type* of the element being
+rendered is a key of that map. A request cannot make such a value: a string,
+a number or an object parsed from JSON is not a key (`referenceTable`
+tests), and `components[row.kind]` picks among values the app already holds.
+The reference written to the browser is the index, a number the server
+chose, or `[index, "Name"]` where the name is an own enumerable key of the
+export read at boot.
+
+**What crosses.** `crossProps` walks the props and writes: strings, finite
+numbers, booleans, `null`, arrays, and objects whose prototype is
+`Object.prototype` or `null`. Refused with `BORGO_E4151` (the page fails as
+on any throw): functions, symbols, bigints, `NaN`/`Infinity`, `undefined` in
+a list, any other prototype (class instances, `Date`, `Map`, promises),
+an object reachable from itself, and a key named `__proto__` (which an
+object literal in the browser would take for a prototype). Getters are read
+once, on the server. The copy the server-side render of the component is
+given is the same walk's output, so both sides see the same values.
+
+**Where it is written.** Not in a comment and not in an attribute: one
+inline script at the end of the body, `self.__b=[…]`, under the page's
+nonce, written by `scriptJson` — the function the page's own props script
+uses (`<` as `\u003c`, U+2028/U+2029 escaped) — and passed through the same
+local-path redaction. An array literal, read by the page's entry; a string
+in it is a string wherever it sits.
+
+**Server children are out of band.** An element among the props is not
+written as data. The engine renders it where the client component draws it,
+between `<!--~s<k>-->` and `<!--~/-->` (or, undrawn, in a `<template>` after
+the boundary), and the record lists `[k, ...path]`. Nothing *inside* the
+props says "this is a slot": there is no reserved string, so no string from
+a request can become one, and an object shaped like a React element that
+came from JSON has a string `$$typeof` and is refused by React as it always
+was.
+
+**Markers data could forge.** The boundary and slot markers are comments.
+Text and attributes cannot write a comment (escaping, above). Raw HTML the
+app passes to `dangerouslySetInnerHTML` can, as it can write a `<script>`:
+a forged `<!--~b<n>-->…<!--~/-->` makes the entry hydrate *the app's own
+component n with the server's own props for n* over the forged range — a
+broken region, no new code and no chosen props, since both come from the
+script the server wrote. A forged number with no record is skipped
+(`boundaries-dom` test). There is no per-request token in the markers: it
+would cost bytes on every boundary to protect a channel that already
+executes script.
+
+**The browser side.** The entry imports the page's client modules by name
+and nothing else; `self.__b` is read once. A boundary is `hydrateRoot` on a
+container object that stands for the nodes between two comments; slots are
+adopted as elements with `dangerouslySetInnerHTML: {__html: ""}` and
+`suppressHydrationWarning` — the markup is the server's, already parsed by
+the browser, and is not parsed again or re-inserted from a string anywhere
+in the runtime. DOM clobbering: the runtime looks up nothing by id or name
+(`self.__b` is assigned by a script before the entry runs; a page with CSP
+that blocks the inline script leaves `__b` undefined and the entry mounts
+nothing).
+
+**A hostile package marked `"use client"`** gets what any imported package
+gets on the server (it runs there to render) and, new with this mode, its
+code in the browser for the pages that import it, with the props those pages
+pass. It gets no more of the server than a non-client package would: the
+build never follows a client module's imports as server code, and the entry
+imports only the names the page asked for. It cannot make *another* module a
+boundary, and a module is not a boundary because some string says so — only
+the directive in the file the build read. Its exports' statics are walked
+one level by the server (`Object.keys`, property reads): a getter there runs
+at boot, in a process the package already runs in.
+
+**Addresses in the document.** The entry and its chunks are names from
+`.borgo/boundaries.json`, read with a plain-name filter
+(`^[A-Za-z0-9._-]+\.js$`), prefixed by the asset origin and HTML-escaped.
+
+Held by: `boundaries.test.ts` (directive, graph, references, every refusal
+with its path, `scriptJson` round trip of hostile strings and keys, the
+record filter, the tail) and `boundaries-dom.test.ts` (engine output
+hydrated by `react-dom/client` in happy-dom: no recoverable error, same
+nodes, ids equal on both sides, events, slots, a forged marker). **Not
+held by anything yet:** a real browser's parser and React's hydration in
+it, the full `review`/`layers-fuzz` suites after the engine change, and
+any fuzzing of `crossProps` or of the runtime's marker scan.
+
 ## What is not covered
 
 - **The claim is relative to React, not absolute.** Every test compares with

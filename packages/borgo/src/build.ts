@@ -46,6 +46,7 @@ import { field } from "./forms";
 import { compareRoutes, filePathToPattern, isRouteGroup, isSlotFolder, patternRefusal, SLOT_FOLDER, routeGroups, slotFolder, slotFolderName, withoutGroups } from "./router";
 import { exitOnSignals, type AssetNames } from "./util";
 import { rendererSwitches } from "./ssr-string/switches";
+import { forgetBoundaries, indexBoundaries, planBoundaries, writeBoundaryIndex, type BoundaryPlan } from "./boundaries-build";
 import {
   ClientBundleFailed,
   buildClientEntries,
@@ -1622,7 +1623,17 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
   ].join("\n");
   await writeIfChanged(`${genDir}/islands-client.tsx`, islandsEntry);
 
-  return { hasIslands: islandFiles.length > 0, pwa, theme };
+  // BORGO_ENGINE=2: the pages that are never hydrated, each with the files it is rendered from - where the
+  // build looks for "use client" modules (boundaries.ts). None without the switch
+  const serverPages = islandScopeBuild(dev)
+    ? [...pages.map((p) => p.file), ...(files.includes("_404.tsx") ? ["_404.tsx"] : [])]
+        .filter((file) => hydrateOf.get(file) === "false")
+        .map((file) => ({
+          file,
+          roots: [file, ...layoutsFor(file).map((dir) => `${dir ? dir + "/" : ""}_layout.tsx`), ...(shownSlots(file) ?? []).flatMap((layer) => Object.values(layer))].map((f) => `pages/${f}`),
+        }))
+    : [];
+  return { hasIslands: islandFiles.length > 0, pwa, theme, serverPages, themeClient: themeClient ? JSON.stringify(themeClient) : null };
 }
 
 export type Asset = { path: string; kind: "entry-point" | "chunk" | string; size: number };
@@ -2519,7 +2530,12 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   const imagesRead = ahead(readImagesConfig());
   const fontsRead = ahead(readFonts());
   const contentRead = ahead(readContentFolders());
-  const { hasIslands, pwa, theme } = await generateManifest(dev, imagesRead);
+  const { hasIslands, pwa, theme, serverPages, themeClient } = await generateManifest(dev, imagesRead);
+  // BORGO_ENGINE=2: the "use client" modules of the server pages, an entry per page that has one. A build
+  // without the switch has no such entry and no such file: its bundles are what they were
+  let boundaries: BoundaryPlan | null = null;
+  if (islandScopeBuild(dev)) boundaries = await planBoundaries(process.cwd(), genDir, serverPages, { theme: themeClient });
+  else forgetBoundaries(genDir);
   const lastNames = readAssetNames();
   // sass starts a process and loads itself: beside the fonts, the images and
   // the content, which ask nothing of it
@@ -2693,7 +2709,44 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   const assets = result.outputs.map((o) => ({ path: outPath(o.path), kind: o.kind, size: o.size }));
 
   const named = (p: string) => p.replaceAll("\\", "/").split("/").pop()!;
-  const clientOutputs = clientBuild?.outputs ?? [];
+  // BORGO_ENGINE=2: the entries of the server pages' "use client" boundaries, a bundle of their own. In the
+  // pages' bundle they would move what they share with it into chunks of its own, and a page that is hydrated
+  // would ask for more files than it does without the switch; apart, every file above is what it was
+  let boundaryOutputs: ClientBuild["outputs"] = [];
+  if (boundaries?.entries.size) {
+    const bundle = await Bun.build({
+      entrypoints: [...boundaries.entries.values()],
+      outdir: outDir,
+      splitting: true,
+      development: false,
+      minify: true,
+      metafile: true,
+      naming: { entry: "[name]-[hash].[ext]", chunk: "b-[hash].[ext]" },
+      define,
+      plugins: [appTranspile(define, dev, envSwap), imageImportPlugin(imagePlan?.images ?? null)],
+      ...(sourceMaps ? { sourcemap: "external" as const } : {}),
+      throw: false,
+    });
+    const undo = () => takeBack([...result.outputs.map((o) => outPath(o.path)), ...bundle.outputs.map((o) => o.path), ...(clientBuild?.outputs ?? []).map((o) => o.path)]);
+    if (!bundle.success) {
+      undo();
+      throw new BundleFailed(bundle.logs);
+    }
+    // its names need no making safe: an entry is b-<letters, digits, dashes>, a chunk b-<hash>. A map is never
+    // left where it is served: beside the pages' maps when maps were asked for
+    for (const output of bundle.outputs) {
+      if (output.kind !== "sourcemap" && !output.path.endsWith(".map")) continue;
+      renameSync(output.path, join(process.cwd(), "dist", "sourcemaps", basename(output.path)));
+    }
+    boundaryOutputs = bundle.outputs.filter((o) => o.kind !== "sourcemap" && !o.path.endsWith(".map")).map((o) => ({ path: o.path, kind: o.kind, hash: o.hash, size: o.size }));
+    try {
+      writeBoundaryIndex(genDir, indexBoundaries(boundaries, bundle.metafile));
+    } catch (error) {
+      undo();
+      throw error;
+    }
+  }
+  const clientOutputs = [...(clientBuild?.outputs ?? []), ...boundaryOutputs];
   const emitted = [...assets, ...clientOutputs].map((a) => named(a.path));
   // the chunk graph names what the bundler wrote, renameUnsafeChunks moved some
   const renamedNames = new Map(result.outputs.map((o) => [named(o.path), named(outPath(o.path))]));
