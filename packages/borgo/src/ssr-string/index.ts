@@ -41,7 +41,8 @@ const breathe = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 // layers: how the renderer is told that a page is server components with client roots in it (engine.js)
 // noClient: the page sends no client code that could render a part of it (hydrate = false)
-type Init = { nonce?: string; onError: (error: unknown) => void; layers?: { ref: (type: unknown) => string | undefined; plain: true }; noClient?: boolean };
+// onRefused: the renderer met something it does not take after the shell had been sent, and says so at that moment
+type Init = { nonce?: string; onError: (error: unknown) => void; layers?: { ref: (type: unknown) => string | undefined; plain: true }; noClient?: boolean; onRefused?: (reason: string) => void };
 // A route the renderer handed back. Not for ever: what it refused may have come from the data of one request, so
 // the route is react-dom/server's for a while and is then tried again - 30 seconds after a first refusal, twice
 // as long after each one that follows, an hour at most. A refusal met after the shell cost a visitor a part
@@ -99,6 +100,9 @@ export function createStringSsr(
     if (key === undefined) return;
     const code = late ? "BORGO_E9003" : "BORGO_E9002";
     let r = refusals.get(key);
+    // The route is handed back already: this is a request that was on its way when it was. The requests of one
+    // moment meet the same thing together, and counted one by one a single burst would reach the longest wait.
+    if (r !== undefined && now() < r.retryAt) return;
     if (!r) refusals.set(key, (r = { reason, code, times: 0, late: 0, streak: 0, slow: false, retryAt: 0 }));
     r.reason = reason;
     r.code = code;
@@ -244,7 +248,9 @@ export function createStringSsr(
     }
     if (off === null && !(routeKey !== undefined && refusals.size !== 0 && isDenied(routeKey))) {
       try {
-        const r = engine.renderToHtml(element, init);
+        // a refusal after the shell hands the route back when it happens: the response it happened in may stay
+        // open for seconds, and every request of the route until then would lose the same part to the browser
+        const r = engine.renderToHtml(element, routeKey === undefined ? init : { ...init, onRefused: (reason: string) => refuse(routeKey, reason, true) });
         if (typeof r === "string") {
           count(routeKey, "string");
           rendered(routeKey);
@@ -271,17 +277,15 @@ export function createStringSsr(
             }
             const step = await rest.next();
             if (step.done) {
-              // something the renderer does not take, met after the shell: this response left that part to the
-              // browser; the route's next ones are react-dom/server's
-              if (rest.refused !== undefined) refuse(routeKey, rest.refused, true);
-              else rendered(routeKey);
+              // (when something was refused after the shell, this response left that part to the browser, and
+              // onRefused has handed the route back)
+              if (rest.refused === undefined) rendered(routeKey);
               done();
               c.close();
             } else c.enqueue(encoder.encode(step.value));
           },
           cancel() {
             rest.return();
-            if (rest.refused !== undefined) refuse(routeKey, rest.refused, true);
             done();
           },
         });

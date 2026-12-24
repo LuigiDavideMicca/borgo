@@ -194,6 +194,57 @@ if (which === "backoff") {
   before = fizzCalls;
   const streamed = await text(ssr(streams(), { onError() {} }, "data.tsx"));
   check("N1 a page that streamed to its end counts as rendered", "true 0 0", `${streamed.includes("LATE")} ${fizzCalls - before} ${(await entry()).streak}`);
+
+  // N4: a refusal after the shell is known when it happens, not when the response ends; and the requests that
+  // were on their way when a route is handed back are one refusal, not one each
+  const Refused = ({ p }: { p: Promise<unknown> }) => { React.use(p); return portal() as never; };
+  // one part refused after 5 ms, another that keeps the response open for 80
+  const open = () => h("main", null, h(React.Suspense, { fallback: "a" }, h(Refused, { p: later(0, 5) })), h(React.Suspense, { fallback: "b" }, h(Ok, { p: later("SLOW", 80) })));
+  {
+    let ended = false;
+    const heard: string[] = [];
+    const r = await renderToHtml(open(), { onError() {}, onRefused: (reason: string) => void heard.push(`${reason} ${ended}`) });
+    for await (const _ of r.rest);
+    ended = true;
+    check("N4 the engine says what it refused when it refuses it, once, before the stream ends", "portal false", heard.join(" | "));
+    // a caller that throws from it breaks nothing
+    const r2 = await renderToHtml(open(), { onError() {}, onRefused: () => { throw new Error("caller"); } });
+    let html = r2.shell;
+    for await (const c of r2.rest) html += c;
+    check("N4 (a callback that throws does not stop the page)", true, html.includes("SLOW") && html.includes("$RX("));
+  }
+  {
+    const first = text(ssr(open(), { onError() {} }, "open.tsx"));
+    await sleep(40);
+    const state = await ssr.state();
+    check("N4 wrapper: the route is handed back while the response that met the refusal is still open", "portal BORGO_E9003 600000", `${state.denied["open.tsx"]} ${state.refusals["open.tsx"]?.code} ${(state.refusals["open.tsx"]?.retryAt ?? 0) - clock}`);
+    before = fizzCalls;
+    await text(ssr(open(), { onError() {} }, "open.tsx"));
+    check("N4 wrapper: and a visitor who arrives meanwhile gets react-dom/server's page", 1, fizzCalls - before);
+    check("N4 wrapper: the open response still ends, with its slow part", true, (await first).includes("SLOW"));
+    check("N4 wrapper: counted once", "1 1 1", `${(await ssr.state()).refusals["open.tsx"]!.times} ${(await ssr.state()).refusals["open.tsx"]!.late} ${(await ssr.state()).refusals["open.tsx"]!.streak}`);
+  }
+  {
+    // fifty requests at once, each refused after its shell
+    const late = () => h("main", null, h(React.Suspense, { fallback: "a" }, h(Refused, { p: later(0, 5) })));
+    await Promise.all(Array.from({ length: 50 }, () => text(ssr(late(), { onError() {} }, "burst-late.tsx"))));
+    const r = (await ssr.state()).refusals["burst-late.tsx"]!;
+    check("N4 fifty requests refused after the shell at once are one step of the wait", "1 1 600000", `${r.times} ${r.streak} ${r.retryAt - clock}`);
+    // and fifty refused before it, each after a wait of its own (no boundary: the page is handed back)
+    const early = () => h("main", null, h(Refused, { p: later(0, 5) }));
+    const pages = await Promise.all(Array.from({ length: 50 }, () => text(ssr(early(), { onError() {} }, "burst-early.tsx")).catch((e) => "react-dom/server: " + String(e.message).slice(0, 7))));
+    const e = (await ssr.state()).refusals["burst-early.tsx"]!;
+    check("N4 fifty requests handed back at once are one step of the wait", "1 1 30000 50", `${e.times} ${e.streak} ${e.retryAt - clock} ${pages.filter((p) => p === "react-dom/server: Portals").length}`);
+  }
+  {
+    // a page of the route that was on its way when the route was handed back, and ends well: it was not the new
+    // try, and the wait stays
+    const slow = text(ssr(streams(), { onError() {} }, "mixed.tsx"));
+    await text(ssr(sometimes(true), { onError() {} }, "mixed.tsx"));
+    await slow;
+    const m = (await ssr.state()).refusals["mixed.tsx"]!;
+    check("N4 a page already on its way that ends well does not end the wait", "1 true", `${m.streak} ${"mixed.tsx" in (await ssr.state()).denied}`);
+  }
 }
 
 if (which === "cache") {

@@ -2061,10 +2061,14 @@ function runTask(r, task) {
     if (thrown instanceof Unsupported) {
       r.unsupported = thrown;
       // what the page's onError is told, with the code docs/errors.md explains it under
-      if (r.shellSent) thrown.message = "the page renderer met " + thrown.reason + " after the first bytes were sent: the browser renders that part [BORGO_E9003]";
+      if (r.shellSent) {
+        thrown.message = "the page renderer met " + thrown.reason + " after the first bytes were sent: the browser renders that part [BORGO_E9003]";
+        // said now, not when the response ends: the caller stops sending the route here while this one is open
+        if (r.onRefused !== null) try { r.onRefused(thrown.reason); } catch {}
+      }
     }
     // A refusal after the shell: the page cannot be handed back any more. Its boundary is left to the client, which
-    // renders it (the caller reads rest.refused and sends the route's next requests to react-dom/server). A page
+    // renders it (the caller is told through onRefused and sends the route's next requests to react-dom/server). A page
     // with no client code never gets here: it is not streamed at all (noClient, in renderToHtml).
     if (b !== null && (r.shellSent || !(thrown instanceof Unsupported))) failBoundary(r, b, thrown);
     else r.fatal = { error: thrown };
@@ -2088,6 +2092,7 @@ function createRequest(options) {
   const r = {
     idPrefix: (options && options.identifierPrefix) || "",
     onError: (options && options.onError) || defaultOnError,
+    onRefused: (options && options.onRefused) || null,
     script: nonce === undefined || nonce === null || nonce === "" ? "<script" : '<script nonce="' + escapeHtml("" + nonce) + '"',
     pendingRoot: 0,
     blockers: 0,
