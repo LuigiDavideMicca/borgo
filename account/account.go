@@ -417,8 +417,19 @@ type Reset struct {
 	// SignIn says what the session of the account holds, as Auth.Principal
 	// does: when set, CompleteHandler ends with a new session of the
 	// account's. Nil, the browser is left signed out, and the person signs
-	// in with the new password
+	// in with the new password.
+	//
+	// A session made here was made with one thing: a link read in a mailbox.
+	// For an account that signs in with a second step - a code from package
+	// totp, a passkey - that is a way past the step, for whoever reads the
+	// mail. Leave SignIn nil in such an app, or set SecondFactor
 	SignIn func(ctx context.Context, id string) (any, error)
+	// SecondFactor says whether the account signs in with a second step.
+	// When it is set and says true - or cannot say: an error is taken for
+	// true - CompleteHandler makes no session whatever SignIn is: the
+	// password is set, and the person signs in the usual way, second step
+	// included. Nil, no account is taken to have one
+	SecondFactor func(ctx context.Context, id string) (bool, error)
 	// the session's life when SignIn is set: seven days
 	MaxAge time.Duration
 	// Letter writes the letter, for an app that wants its own words: it is
@@ -744,7 +755,15 @@ func (x *Reset) CompleteHandler(w http.ResponseWriter, r *http.Request) {
 	// whatever session this browser carried is not kept past a reset: it
 	// may be another account's, or this one's from before
 	signedIn := false
-	if x.SignIn != nil {
+	signIn := x.SignIn != nil
+	if signIn && x.SecondFactor != nil {
+		second, err := x.SecondFactor(r.Context(), id)
+		if err != nil {
+			borgo.Log(r).Error("borgo account: whether the account has a second factor; no session is made", "err", err)
+		}
+		signIn = err == nil && !second
+	}
+	if signIn {
 		principal, err := x.SignIn(r.Context(), id)
 		if err == nil {
 			maxAge := x.MaxAge

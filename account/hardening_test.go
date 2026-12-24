@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/LuigiDavideMicca/borgo"
 )
 
 // a customer line is a whole /64: a client that sends each request from
@@ -339,5 +341,38 @@ func TestALinkIsRevokedWhenTheAccountChanges(t *testing.T) {
 	}
 	if _, err := w.reset.Complete(ctx, first, "the attacker's password"); err != ErrToken {
 		t.Fatalf("an older link after a reset: %v", err)
+	}
+}
+
+// a link in a mailbox is one factor: an account that signs in with two is
+// not signed in by it
+func TestAResetDoesNotSignInPastASecondFactor(t *testing.T) {
+	for name, tc := range map[string]struct {
+		second   func(context.Context, string) (bool, error)
+		signedIn bool
+	}{
+		"none declared": {nil, true},
+		"has none":      {func(context.Context, string) (bool, error) { return false, nil }, true},
+		"has one":       {func(context.Context, string) (bool, error) { return true, nil }, false},
+		"cannot tell":   {func(context.Context, string) (bool, error) { return false, context.DeadlineExceeded }, false},
+	} {
+		w := newWorld(t)
+		w.reset.SignIn = func(_ context.Context, id string) (any, error) { return me{ID: id}, nil }
+		w.reset.SecondFactor = tc.second
+		w.reset.Request(context.Background(), "ada@example.org")
+		letter, _ := w.out.Last()
+		got := post(w.reset.CompleteHandler, `{"token":"`+tokenIn(t, letter, "https://app.example/reset")+`","password":"a new long password"}`)
+		if got.Code != http.StatusNoContent || w.hashes["user-1"] == "" {
+			t.Fatalf("%s: %d %s", name, got.Code, got.Body)
+		}
+		r := httptest.NewRequest("GET", "/", nil)
+		for _, c := range got.Result().Cookies() {
+			if c.MaxAge >= 0 {
+				r.AddCookie(c)
+			}
+		}
+		if who, ok := borgo.GetSession[me](r); ok != tc.signedIn {
+			t.Fatalf("%s: signed in %v as %+v", name, ok, who)
+		}
 	}
 }
