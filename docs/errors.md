@@ -122,6 +122,26 @@ A video of an entry of `sitemap.ts` is not what the video extension takes; the m
 
 The `news` of an entry of `sitemap.ts` is not what the news extension takes: it is `{ publication: { name, language }, date, title }`, the language two or three letters, `zh-cn` or `zh-tw`. Also raised for an entry outside `pages/[lang]/` that names no language, for one listed in several languages that names one, and for a sitemap with more than 1000 articles: give `news` to the articles of the last two days only. Raised when the sitemap is computed. [Sitemap](sitemaps-and-feeds.md#images-videos-and-news).
 
+## BORGO_E4120
+
+A `.ttf`, `.otf` or `.woff` of `fonts.ts` cannot be made into the WOFF2 the build serves, or the WOFF2 made of it did not read back as a whole font: the file is damaged, or built in a way the converter does not take. The message names the file and what was wrong with it. Add `convert: false` to that file's entry to serve it as it is, as 1.x did, or give its `.woff2`. [Fonts](fonts.md#conversion).
+
+## BORGO_E4121
+
+A `subset` in `fonts.ts` names no character the file has: a range of another script, or a text the font does not cover. A subset is cut from what the file holds; it adds nothing. Name characters of the font, or leave `subset` out. [Fonts](fonts.md#cutting-a-font-to-its-characters).
+
+## BORGO_E4122
+
+A file with a `subset` cannot be cut for certain: its outlines are CFF (most `.otf` files), it is a colour or bitmap font, or it substitutes glyphs through tables the build does not follow (AAT, Graphite, MATH, or a GSUB lookup of a kind it does not read). The build refuses rather than publish a font with a hole in it; the message says which. Leave `subset` out for that file, or give a file that is cut already, with its `unicodeRange`. [Fonts](fonts.md#cutting-a-font-to-its-characters).
+
+## BORGO_E4123
+
+A file that `borgo font add --url` downloaded has other bytes than the ones `fonts.lock.json` recorded: it was replaced, edited or damaged. The message gives both sums and the address it came from. Restore the file from the repository; if the change is meant, run `borgo font add --url` again with `--force`, which pins the new bytes. [Fonts](fonts.md#a-font-from-an-address).
+
+## BORGO_E4124
+
+`fonts.lock.json` is not what `borgo font add --url` writes: not JSON, not version 1, or an entry without its `url`, `sha256` and `size`. Restore it from the repository, or delete it and add the fonts again. [Fonts](fonts.md#a-font-from-an-address).
+
 ## BORGO_E4140
 
 `images.ts` sets `crop`, for all of `images/` or for a folder, and the app has no sharp: Bun's own encoder, which makes the sizes without it, cuts no image. The build stops rather than publish the image whole, in other proportions than the page reserved. `bun add -d sharp`, or take `crop` out. [Images](images.md#a-crop).
