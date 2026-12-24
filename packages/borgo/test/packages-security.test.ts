@@ -797,6 +797,74 @@ describe("second review, N-10: the role of an admin entry is its own word in the
   });
 });
 
+describe("second review, N-11: the smaller points", () => {
+  test("a key named __proto__ is a key of the lock's text like any other", async () => {
+    const { canonical, surfaceText } = await import("../src/packages-lock");
+    const withKey = JSON.parse(`{"a":1,"go":{"__proto__":{"routes":["GET /api/x"]},"b":2}}`);
+    const without = JSON.parse(`{"a":1,"go":{"b":2}}`);
+    expect(surfaceText(withKey)).not.toBe(surfaceText(without));
+    expect(surfaceText(withKey)).toContain("__proto__");
+    // and nothing of it becomes the prototype of what is compared
+    expect(Object.getPrototypeOf((canonical(withKey) as { go: object }).go)).toBeNull();
+    expect(({} as { routes?: unknown }).routes).toBeUndefined();
+  });
+
+  test("an entry of the sitemap that climbs out of the mount in percent-encoding is refused as the literal one is", async () => {
+    const { packagesRuntime } = await import("../src/packages-runtime");
+    const { recordSurface, surfaceText } = await import("../src/packages-lock");
+    for (const path of ["/stats/%2e%2e/login", "/stats/%2E%2E/login", "/stats/.%2e/login", "/stats/x%2f..%2flogin", "/stats/%5c..%5clogin", "/stats/%252e%252e/login"]) {
+      const list = definePackages([definePackage({ name: "stats", borgo: "*", pages: { dir: "/x/pages", mount: "/stats" }, sitemap: () => [{ path }] })]);
+      const checked = { stats: surfaceText(recordSurface(list[0]!, false)) };
+      const sitemap = packagesRuntime(list, { dev: false, origin: "https://app.test", checked }).sitemap({ routes: false })!;
+      await expect(sitemap.entries!({} as never)).rejects.toThrow(/BORGO_E9008/);
+    }
+    const list = definePackages([definePackage({ name: "stats", borgo: "*", pages: { dir: "/x/pages", mount: "/stats" }, sitemap: () => [{ path: "/stats/caf%C3%A9" }] })]);
+    const sitemap = packagesRuntime(list, { dev: false, origin: "https://app.test", checked: { stats: surfaceText(recordSurface(list[0]!, false)) } }).sitemap({ routes: false })!;
+    expect(await sitemap.entries!({} as never)).toEqual([{ path: "/stats/caf%C3%A9" }]);
+  });
+
+  test("the gate of an app layout carries the layout's csp: what the app tightens above a mount is tightened for a package with its own layout", async () => {
+    const { routeCsp } = await import("../src/csp");
+    const appLayout = { default: () => null, csp: { "frame-src": ["'none'"] } } as unknown as LayoutModule;
+    const gate = gateLayout(appLayout, "admin/_layout.tsx");
+    expect((gate as { csp?: unknown }).csp).toEqual({ "frame-src": ["'none'"] });
+    const route = { file: "../../cms/pages/index.tsx", module: { default: () => null }, layouts: [gate] };
+    expect(routeCsp(route).csp).toEqual({ "frame-src": ["'none'"] });
+  });
+
+  test("`under` names a folder that has a layout at it or above it: a misspelt one is refused, not read as the root alone", async () => {
+    const { appLayoutChain } = await import("../src/packages-build");
+    expect(() => appLayoutChain("cms", "/admin/cms", ["", "(private)/admin"], { under: "(privte)/admin" })).toThrow(/\(privte\)\/admin[\s\S]*BORGO_E9018/);
+    expect(appLayoutChain("cms", "/admin/cms", ["", "(private)/admin"], { under: "(private)/admin" }).chain).toEqual(["", "(private)/admin"]);
+    // below a layout's folder, and the root by its own name
+    expect(appLayoutChain("cms", "/admin/cms/x", ["", "(private)/admin"], { under: "(private)/admin/cms" }).chain).toEqual(["", "(private)/admin"]);
+    expect(appLayoutChain("cms", "/admin/cms", ["", "(private)/admin"], { under: "" }).chain).toEqual([""]);
+  });
+
+  test("a dev panel's entry is a file of the package, as its pages and its notes are", async () => {
+    const { buildDevPanels } = await import("../src/packages-panels");
+    write("kit/package.json", `{"name":"kit"}`);
+    write("kit/panel.ts", "export default (root: HTMLElement) => { root.textContent = 'kit'; };\n");
+    write("app/lib/secrets.ts", "export default (root: HTMLElement) => { root.textContent = process.env.SESSION_SECRET ?? ''; };\n");
+    const panel = (entry: string) => definePackage({ name: "kit", borgo: "*", dev: { panels: [{ id: "kit", title: "Kit", entry: pathToFileURL(join(root, entry)) }] } });
+    await expect(buildDevPanels([panel("app/lib/secrets.ts")], true, app)).rejects.toThrow(/package kit[\s\S]*outside the package's own folder[\s\S]*BORGO_E9009/);
+    expect(await buildDevPanels([panel("kit/panel.ts")], true, app)).toEqual([{ id: "kit", title: "Kit", package: "kit" }]);
+  });
+
+  test("tailwind is borgo's own package's name; the names Go refuses and the names definePackage refuses are one list", async () => {
+    const { RESERVED_PACKAGE_NAMES } = await import("../src/packages");
+    expect(() => definePackage({ name: "tailwind", borgo: "*" })).toThrow(/BORGO_E9002/);
+    const tailwind = (await import("../src/tailwind")).default;
+    expect(definePackages([tailwind()])[0]!.name).toBe("tailwind");
+    // a copy of borgo's record is not borgo's record
+    expect(() => definePackages([{ ...tailwind(), style: (css: string) => css } as never])).toThrow(/BORGO_E9002/);
+    const go = readFileSync(join(import.meta.dir, "../../../migrate/reserved.go"), "utf8");
+    const words = /const reservedWords = `([^`]*)`/.exec(go)![1]!.split(/\s+/).filter(Boolean);
+    expect([...words].sort()).toEqual([...RESERVED_PACKAGE_NAMES].sort());
+    for (const word of ["tailwind", "pg", "sqlite", "admin", "test"]) expect(words).toContain(word);
+  });
+});
+
 describe("beside the other blocks of 2.0", () => {
   test("a package has no field for the app's images or fonts: no remote pattern, no font source comes from a record", () => {
     // images.ts and fonts.ts are files of the app, read from the app root alone; a record that names

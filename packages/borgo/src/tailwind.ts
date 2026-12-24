@@ -9,7 +9,7 @@
 // dependencies, loaded from the app, so the app's version runs. Server only:
 // packages.ts is read by the build and by the render service, never bundled.
 import { isAbsolute, relative } from "node:path";
-import { definePackage, type PackageRecord } from "./packages";
+import { defineOwnPackage, type PackageRecord } from "./packages";
 
 // the postcss plugin, not @tailwindcss/cli (which drags @parcel/watcher and its
 // blocked postinstall): in-process, a rebuild goes from ~300ms to ~15ms
@@ -49,7 +49,7 @@ export default function tailwind(options: TailwindOptions = {}): PackageRecord {
   // the processor is where the speedup lives; `optimize` is fixed at
   // construction, so a mode flip rebuilds it
   let held: { dev: boolean; processor: Processor } | null = null;
-  return definePackage({
+  return defineOwnPackage({
     name: "tailwind",
     // borgo's own, shipped with it: whatever borgo this file is part of
     borgo: "*",

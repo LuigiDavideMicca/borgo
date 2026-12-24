@@ -2,6 +2,7 @@ package borgo
 
 import (
 	"fmt"
+	"regexp"
 	"runtime"
 	"runtime/debug"
 	"sort"
@@ -128,19 +129,65 @@ func RouteOwner(pattern string) string {
 //	borgo.AllowRegistrations("github.com/acme/health")
 //
 // A call from a package that is not the app's is itself refused at boot.
+// A path is at least a module's - a host and a name under it,
+// "github.com/acme/health": "github.com" alone would allow every package
+// hosted there, and panics [BORGO_E9069]. What each allowed path registered
+// is logged when the app starts.
 func AllowRegistrations(importPaths ...string) {
 	by, _ := callerOwner()
+	for _, p := range importPaths {
+		if !modulePathRe.MatchString(p) {
+			panic(fmt.Sprintf("borgo.AllowRegistrations: %q is not the import path of a module - a host and at least one name under it, \"github.com/acme/health\": a host alone would allow every package hosted there [BORGO_E9069]", p))
+		}
+	}
 	owners.mu.Lock()
 	defer owners.mu.Unlock()
 	if owners.allowed == nil {
 		owners.allowed = map[string]string{}
 	}
 	for _, p := range importPaths {
-		if p == "" {
-			panic("borgo.AllowRegistrations: an empty import path")
-		}
 		owners.allowed[p] = by
 	}
+}
+
+// a host with a dot in it, then one segment or more
+var modulePathRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*)+(/[A-Za-z0-9._~-]+)+$`)
+
+func allowedRegistrations() []string {
+	owners.mu.Lock()
+	defer owners.mu.Unlock()
+	out := make([]string, 0, len(owners.allowed))
+	for p := range owners.allowed {
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// allowedLines is what each path the app allowed did register, one line a
+// path: a dependency the app trusts with borgo's own functions is in no
+// lock and no list the build writes, so the boot says it
+func allowedLines() []string {
+	paths := allowedRegistrations()
+	owners.mu.Lock()
+	list := append([]registration(nil), owners.list...)
+	owners.mu.Unlock()
+	var out []string
+	for _, p := range paths {
+		var did []string
+		for _, r := range list {
+			if r.mount == "" && within(r.owner, p) {
+				did = append(did, r.kind+" "+logText(r.what, 200))
+			}
+		}
+		sort.Strings(did)
+		if len(did) == 0 {
+			out = append(out, fmt.Sprintf("borgo: %s registered nothing by itself (borgo.AllowRegistrations)", p))
+			continue
+		}
+		out = append(out, fmt.Sprintf("borgo: %s registered by itself (borgo.AllowRegistrations): %s", p, strings.Join(did, ", ")))
+	}
+	return out
 }
 
 // ExpectMounted is called by the file borgogen generates, api/borgo.gen.go,

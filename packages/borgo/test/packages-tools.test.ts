@@ -143,8 +143,11 @@ describe("the collections of a package", () => {
 
 describe("dev panels", () => {
   const dir = tmp();
-  writeFileSync(join(dir, "panel.ts"), "export default (root: HTMLElement) => { root.textContent = 'views'; };\n");
-  const pkg = definePackage({ name: "stats", borgo: "*", dev: { panels: [{ id: "stats-views", title: "Views", entry: pathToFileURL(join(dir, "panel.ts")) }] } });
+  // the panel is a file of the package, which node_modules holds: an entry among the app's own files is refused
+  mkdirSync(join(dir, "node_modules", "stats"), { recursive: true });
+  writeFileSync(join(dir, "node_modules", "stats", "package.json"), `{"name":"stats"}`);
+  writeFileSync(join(dir, "node_modules", "stats", "panel.ts"), "export default (root: HTMLElement) => { root.textContent = 'views'; };\n");
+  const pkg = definePackage({ name: "stats", borgo: "*", dev: { panels: [{ id: "stats-views", title: "Views", entry: pathToFileURL(join(dir, "node_modules", "stats", "panel.ts")) }] } });
 
   test("borgo dev bundles each panel beside the generated files, never among the public assets; a production build removes them", async () => {
     mkdirSync(join(dir, "public", "assets"), { recursive: true });

@@ -11,24 +11,10 @@ import (
 // that means harm.
 const Advisory = "the check of a package's migrations is advisory, not a sandbox: it reads the statements of the .sql files, and the package's own Go code is not read"
 
-// the names no package takes: its tables, job kinds or commands would read
-// as the app's or as borgo's own. The words of the borgo CLI are here
-// because `borgo <package> <command>` is how a package's commands are run.
-var reservedNames = map[string]string{
-	"schema": "schema_migrations is the migrator's own table", "migrations": "it reads as the migrator's own table",
-	"borgo": "the name is borgo's", "jobs": "the queue's table is jobs",
-	"user": "its tables would read as the app's users", "users": "its tables would read as the app's users",
-	"session": "its tables would read as the app's sessions", "sessions": "its tables would read as the app's sessions",
-	"app": "the name says the app itself", "api": "the name says the app's own api", "public": "the name is a schema of the database", "pg": "pg_ is the database's own prefix", "sqlite": "sqlite_ is the database's own prefix",
-}
-
-func init() {
-	for _, word := range strings.Fields("dev build start mirror export deploy pwa doctor i18n font indexnow migrate check routes openapi docs upgrade mcp help package packages version") {
-		if _, taken := reservedNames[word]; !taken {
-			reservedNames[word] = "`borgo " + word + "` is a command of borgo's"
-		}
-	}
-}
+// The names no package takes are in reserved.go: its tables, job kinds or
+// commands would read as the app's or as borgo's own. The words of the
+// borgo CLI are there because `borgo <package> <command>` is how a
+// package's commands are run.
 
 // ReservedName is why name cannot be the name of a package, or "" when it
 // can: the names of borgo's own tables and commands, and the ones that would

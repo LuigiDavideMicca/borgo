@@ -105,7 +105,10 @@ export function packageSurface(
 export function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
   if (value && typeof value === "object") {
-    const out: Record<string, unknown> = {};
+    // no prototype: a key named __proto__ is a key, written and compared
+    // like any other, where on a plain object the assignment would set the
+    // prototype and the key would be gone from the text
+    const out = Object.create(null) as Record<string, unknown>;
     for (const key of Object.keys(value).sort()) out[key] = canonical((value as Record<string, unknown>)[key]);
     return out;
   }

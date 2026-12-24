@@ -130,8 +130,22 @@ export const RESERVED_PACKAGE_NAMES = [
   "dev", "build", "start", "mirror", "export", "check", "deploy", "pwa", "doctor", "docs", "i18n", "font", "indexnow", "mcp", "migrate", "openapi", "routes", "upgrade", "help", "version", "test",
   "session", "sessions", "user", "users", "account", "accounts", "auth", "csrf", "database", "db", "schema", "public-schema", "migrations", "jobs", "job", "cron", "storage", "mail", "smtp",
   "node", "bun", "npm", "go", "port", "host", "home", "path", "tz", "lang", "ci", "site", "sites", "origin", "trusted", "render", "front",
+  // the prefixes of the databases' own tables, and the one package borgo
+  // ships under a name: the build reads "tailwind" in the list as borgo's
+  "pg", "sqlite", "tailwind",
 ];
+// One list with Go's (migrate/reserved.go, which a test of each side reads):
+// a name refused here is refused where a package is mounted, and the other way
 export const isReservedPackageName = (name: string): boolean => RESERVED_PACKAGE_NAMES.includes(name) || name.startsWith("borgo-");
+// borgo's own packages, which carry a reserved name: the records
+// borgo-framework/tailwind makes, and what definePackage returns of one. A
+// copy of such a record, or another record under the name, is not one
+const BORGO_OWN_NAMES = ["tailwind"];
+const ownRecords = new WeakSet<object>();
+export function defineOwnPackage(record: PackageRecord): PackageRecord {
+  ownRecords.add(record);
+  return definePackage(record);
+}
 // variables no package declares, whatever its name is: borgo's own, and the
 // ones an app's secrets and its platform already have
 const RESERVED_SETTING = /^(?:BORGO_|SESSION_|DATABASE_|NODE_|BUN_|PORT$|API_PORT$|HOST$|PATH$|HOME$|TZ$)/;
@@ -461,7 +475,8 @@ export function definePackage(record: PackageRecord): PackageRecord {
   if (typeof name !== "string" || !PACKAGE_NAME.test(name)) {
     throw refused("BORGO_E9002", `definePackage: name is ${JSON.stringify(name)}, and a package's name is lower-case letters, digits and -, starting with a letter: it is the namespace of its tables, jobs, settings and commands`);
   }
-  if (isReservedPackageName(name)) throw refused("BORGO_E9002", `definePackage: "${name}" is a name borgo keeps for itself - a command, a folder or a namespace of its own`);
+  const borgoOwn = ownRecords.has(record) && BORGO_OWN_NAMES.includes(name);
+  if (isReservedPackageName(name) && !borgoOwn) throw refused("BORGO_E9002", `definePackage: "${name}" is a name borgo keeps for itself - a command, a folder or a namespace of its own`);
   const at = `package ${name}`;
   for (const key of Object.keys(r)) {
     if (FIELDS.includes(key)) continue;
@@ -543,7 +558,9 @@ export function definePackage(record: PackageRecord): PackageRecord {
     }
   }
   if (r.agents !== undefined && typeof r.agents !== "string" && !(r.agents instanceof URL)) throw refused("BORGO_E9008", `${at}: agents is a Markdown file of the package: new URL("./AGENTS.md", import.meta.url)`);
-  return deepFreeze(r) as unknown as PackageRecord;
+  const made = deepFreeze(r) as unknown as PackageRecord;
+  if (borgoOwn) ownRecords.add(made);
+  return made;
 }
 
 // --- a record as data --------------------------------------------------------

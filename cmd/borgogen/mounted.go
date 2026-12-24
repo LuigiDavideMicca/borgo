@@ -68,12 +68,12 @@ type packageRecord struct {
 	// order they are applied. In packages.lock.json with the rest, so that a
 	// migration added or rewritten by an update of the package is a
 	// difference the app accepts, not a number that went from 6 to 7
-	MigrationsHash string `json:"migrationsHash,omitempty"`
-	Jobs       []string `json:"jobs"`
-	Crons      []string `json:"crons"`
-	Commands   []string `json:"commands"`
-	Middleware bool     `json:"middleware"`
-	Ready      bool     `json:"ready"`
+	MigrationsHash string   `json:"migrationsHash,omitempty"`
+	Jobs           []string `json:"jobs"`
+	Crons          []string `json:"crons"`
+	Commands       []string `json:"commands"`
+	Middleware     bool     `json:"middleware"`
+	Ready          bool     `json:"ready"`
 	// what the app said where it mounted the package: the patterns of
 	// others its routes may share requests with (borgo.Over), and that its
 	// readiness check only reports (borgo.ReadyAdvisory)

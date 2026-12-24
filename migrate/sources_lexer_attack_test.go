@@ -6,7 +6,10 @@ import (
 	"database/sql/driver"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -215,3 +218,42 @@ type connector struct{ d recDriver }
 
 func (c connector) Connect(context.Context) (driver.Conn, error) { return c.d.Open("") }
 func (c connector) Driver() driver.Driver                        { return c.d }
+
+// The names a package cannot take are one list in Go and in TypeScript: a
+// name definePackage refuses is refused where a package is mounted, and the
+// other way. Read from the other side's source, word for word.
+func TestTheReservedNamesAreOneListWithTheBuilds(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "packages", "borgo", "src", "packages.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	block := regexp.MustCompile(`(?s)export const RESERVED_PACKAGE_NAMES = \[(.*?)\];`).FindSubmatch(src)
+	if block == nil {
+		t.Fatal("RESERVED_PACKAGE_NAMES is not where it was in packages.ts")
+	}
+	ts := map[string]bool{}
+	for _, m := range regexp.MustCompile(`"([a-z0-9-]+)"`).FindAllSubmatch(block[1], -1) {
+		ts[string(m[1])] = true
+	}
+	if len(ts) < 60 {
+		t.Fatalf("read %d names from packages.ts", len(ts))
+	}
+	for name := range ts {
+		if ReservedName(name) == "" {
+			t.Errorf("%q is refused by definePackage and may be mounted in Go", name)
+		}
+	}
+	for _, name := range strings.Fields(reservedWords) {
+		if !ts[name] {
+			t.Errorf("%q is refused in Go and may be listed in packages.ts", name)
+		}
+	}
+	for _, name := range []string{"tailwind", "pg", "sqlite", "admin", "auth"} {
+		if ReservedName(name) == "" {
+			t.Errorf("ReservedName(%q) is empty", name)
+		}
+	}
+	if why := ReservedName("analytics"); why != "" {
+		t.Errorf("analytics is refused: %s", why)
+	}
+}

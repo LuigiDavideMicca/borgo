@@ -25,7 +25,7 @@ import {
   type PackageHeadTag,
   type PackageRecord,
 } from "./packages";
-import { filePathToPattern, isSlotFolder } from "./router";
+import { filePathToPattern, isRouteGroup, isSlotFolder } from "./router";
 
 export const PACKAGES_FILE = "packages.ts";
 export const PACKAGES_SUMMARY = ".borgo/packages.json";
@@ -213,7 +213,8 @@ export function refuseMountCollisions(appPages: ReadonlyArray<{ pattern: string;
 // --- the app's layouts above a mount -------------------------------------------
 
 const layoutFile = (dir: string) => `pages/${dir ? dir + "/" : ""}_layout.tsx`;
-const isGroupFolder = (folder: string) => /^\(.+\)$/.test(folder) && !/^\(\.{1,3}\)/.test(folder);
+// the router's own reading of a group, so that the two never differ on "(a)(b)"
+const isGroupFolder = (folder: string) => isRouteGroup(folder) && !/^\(\.{1,3}\)/.test(folder);
 const WILD = "\u0000";
 const REST = "\u0001";
 // a folder of pages/ as the segments of the addresses under it: a group is
@@ -293,6 +294,15 @@ export function appLayoutChain(pkg: string, mount: string, appLayoutDirs: readon
         "BORGO_E9018",
         `package ${pkg} is mounted at ${mount}, and ${PACKAGES_FILE} puts it under pages/${ctx.under}${ctx.under ? "/" : ""}, whose addresses are not above ${mount} for every request - ` +
           `\`under\` names a folder of plain segments and groups whose address holds the mount`,
+      );
+    }
+    // a folder with a layout at it or above it, the root aside: a misspelt
+    // one - "(privte)/admin" - would otherwise read as "the root layout alone"
+    if (ctx.under !== "" && !appLayoutDirs.some((dir) => dir !== "" && inside(dir, ctx.under!))) {
+      throw refused(
+        "BORGO_E9018",
+        `package ${pkg} is mounted at ${mount}, and ${PACKAGES_FILE} puts it under pages/${ctx.under}/, where there is no _layout.tsx, nor in a folder above it under that spelling - ` +
+          `\`under\` names a folder of the app's layouts${appLayoutDirs.filter(Boolean).length ? ` (${appLayoutDirs.filter(Boolean).map((dir) => JSON.stringify(dir)).join(", ")})` : ""}, or "" for the root layout alone`,
       );
     }
     const chain = appLayoutDirs.filter((dir) => inside(dir, ctx.under!)).sort((a, b) => depth(a) - depth(b));

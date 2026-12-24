@@ -611,8 +611,12 @@ export function gateLayout(layout: LayoutModule, _file?: string): LayoutModule {
   // the guard as a guard and the loader as a loader, each where the router
   // runs the app's own: every guard of the chain, outermost first, before
   // any loader - an outer layout's loader never starts ahead of an inner guard
-  const gate: { default: typeof passThrough; guard?: unknown; loader?: (ctx: LoaderContext<RouteParamValues>) => Promise<Loaded> } = { default: passThrough };
+  const gate: { default: typeof passThrough; guard?: unknown; csp?: unknown; loader?: (ctx: LoaderContext<RouteParamValues>) => Promise<Loaded> } = { default: passThrough };
   if (layout.guard !== undefined && layout.guard !== null) gate.guard = layout.guard;
+  // and its policy: what the app's layout says of the documents below it - a
+  // subtree with "frame-src": ["'none'"] - holds for a package mounted there
+  // with its own layouts, as its guard does
+  if (layout.csp !== undefined) gate.csp = layout.csp;
   const loader = layout.loader as ((ctx: LoaderContext<RouteParamValues>) => unknown) | undefined;
   if (loader) {
     gate.loader = async (ctx) => {

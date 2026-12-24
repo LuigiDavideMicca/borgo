@@ -1,10 +1,10 @@
 // The dev panels of packages (packages.ts): under borgo dev alone. What the
 // build writes is here; who is served it is in dev-panels.ts, which only the
 // dev branch of the server imports.
-import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { PackageRecord } from "./packages";
-import { packageDir } from "./packages-build";
+import { packageDir, packageRootOf } from "./packages-build";
 
 const refused = (code: string, message: string): Error => Object.assign(new Error(`${message} [${code}]`), { code });
 
@@ -35,6 +35,12 @@ export async function buildDevPanels(list: readonly PackageRecord[], dev: boolea
     if (!DEV_PANEL_ID.test(panel.id)) throw refused("BORGO_E9009", `package ${panel.package}: dev.panels: the id ${JSON.stringify(panel.id)} is not lower-case letters, digits and hyphens`);
     const entry = packageDir(panel.entry);
     if (!existsSync(entry)) throw refused("BORGO_E9009", `package ${panel.package}: dev.panels ${panel.id}: the entry ${entry} is not there`);
+    // a file of the package, links followed, as its pages, its collections
+    // and its notes are: never a module of the app, bundled for the browser
+    const file = realpathSync.native(entry);
+    if (packageRootOf(file, appDir) === null || packageRootOf(entry, appDir) !== packageRootOf(file, appDir)) {
+      throw refused("BORGO_E9009", `package ${panel.package}: dev.panels ${panel.id}: the entry ${entry}${file === entry ? "" : `, a link to ${file},`} is outside the package's own folder: a panel is a file of the package, beside its package.json or below it`);
+    }
     const result = await Bun.build({ entrypoints: [entry], target: "browser", format: "esm", minify: false, throw: false });
     if (!result.success || !result.outputs[0]) throw refused("BORGO_E9009", `package ${panel.package}: the dev panel ${panel.id} did not build: ${result.logs.map(String).join("\n")}`);
     built.push({ panel: { id: panel.id, title: String(panel.title), package: panel.package }, text: await result.outputs[0].text() });

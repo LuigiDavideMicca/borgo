@@ -66,7 +66,11 @@ const ownPath = (pkg: PackageRecord, field: string, path: unknown): string => {
   }
   const mount = pkg.pages?.mount;
   const plain = path.split(/[?#]/)[0]!;
-  if (mount === undefined || plain.split("/").includes("..") || !(mount === "/" || plain === mount || plain.startsWith(`${mount}/`))) {
+  // a dot segment, written out or in percent-encoding - a url parser reads
+  // %2e%2e as .. - and an encoded slash, backslash or percent sign, which
+  // would hide one from this reading
+  const climbs = plain.split("/").some((part) => part === ".." || part === ".") || /%(?:2e|2f|5c|25)/i.test(plain);
+  if (mount === undefined || climbs || !(mount === "/" || plain === mount || plain.startsWith(`${mount}/`))) {
     throw new Error(
       `package ${pkg.name}: ${field} names ${JSON.stringify(path)}, ${mount === undefined ? "and the package mounts no pages" : `outside its mount ${mount}`}: a package adds the addresses of its own pages to the app's ${field}, and no others [BORGO_E9008]`,
     );

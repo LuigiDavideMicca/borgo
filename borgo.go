@@ -547,6 +547,10 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 	if err := checkPackagesAtBoot(); err != nil {
 		return err
 	}
+	// what the dependencies the app allowed did register: nothing else says it
+	for _, line := range allowedLines() {
+		log.Print(line)
+	}
 	srv, err := newServer(port, nil)
 	if err != nil {
 		return err

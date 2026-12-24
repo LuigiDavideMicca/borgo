@@ -59,10 +59,10 @@ func TestAMountedPackagesRoutesAreTypedUnderTheirFullPatterns(t *testing.T) {
 		Migrations: 2,
 		// the files themselves, so that one changed or added is a difference the app accepts
 		MigrationsHash: digestOf(t, filepath.Join(root, "cms", "migrations"), "0001_entries.sql", "0002_drafts.sql"),
-		Jobs:       []string{"cms.publish"},
-		Crons:      []string{"cms.sweep"},
-		Commands:   []string{"reindex"},
-		Middleware: true, Ready: true,
+		Jobs:           []string{"cms.publish"},
+		Crons:          []string{"cms.sweep"},
+		Commands:       []string{"reindex"},
+		Middleware:     true, Ready: true,
 		// what the app said where it mounted it
 		Over: []string{"GET /api/{section}/entries/{id}"}, ReadyAdvisory: true,
 	}}

@@ -243,3 +243,54 @@ func TestAMountTheBuildNeverReadStopsTheBoot(t *testing.T) {
 		t.Fatalf("in a test binary: %v", err)
 	}
 }
+
+// AllowRegistrations names a module, not a host: "github.com" would allow
+// every package hosted there
+func TestAnAllowanceNamesAModule(t *testing.T) {
+	freshOwners(t)
+	for _, wide := range []string{"github.com", "example.com", "gopkg.in", "golang.org/", "x", "", "github.com/", "/a/b", "a.b/c d"} {
+		wantPanic(t, "BORGO_E9069", "module", func() { AllowRegistrations(wide) })
+	}
+	AllowRegistrations("github.com/acme/health", "gopkg.in/yaml.v3", "example.com/dep/sub")
+	if got := allowedRegistrations(); strings.Join(got, " ") != "example.com/dep/sub github.com/acme/health gopkg.in/yaml.v3" {
+		t.Fatalf("allowedRegistrations() = %v", got)
+	}
+}
+
+// what an allowed dependency registered is said when the app starts: it is
+// in no lock and no list of routes the build writes
+func TestWhatAnAllowedDependencyRegisteredIsSaidAtBoot(t *testing.T) {
+	noop := func(http.ResponseWriter, *http.Request) {}
+	const dep, pattern = "github.com/acme/health", "GET /api/owner-test-allowed"
+	t.Cleanup(func() { routesMu.Lock(); delete(routes, pattern); routesMu.Unlock() })
+	freshOwners(t)
+	builtFrom(t, "example.com/shop", false)
+	registeredBy(dep+"/probe", "route", pattern, func() { Handle(pattern, noop) })
+	registeredBy(dep, "panic hook", "OnPanic", func() { recordOwner("panic hook", "OnPanic", "") })
+	owners.mu.Lock()
+	owners.allowed = map[string]string{dep: "example.com/shop", "github.com/acme/unused": "example.com/shop"}
+	owners.mu.Unlock()
+	if err := checkRegistrations("example.com/shop"); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Join(allowedLines(), "\n")
+	for _, want := range []string{dep + " registered by itself", "route " + pattern, "panic hook OnPanic", "github.com/acme/unused registered nothing"} {
+		if !strings.Contains(lines, want) {
+			t.Errorf("the lines of the allowed dependencies do not say %q:\n%s", want, lines)
+		}
+	}
+}
+
+// a pattern of a package is under its prefix as an address, not only as
+// text: no segment of it is . or ..
+func TestAMountedPatternHasNoDotSegment(t *testing.T) {
+	noop := func(http.ResponseWriter, *http.Request) {}
+	prefix, name := freshMount(t)
+	m := Under(prefix)
+	m.Package(name)
+	for _, pattern := range []string{"GET /../session", "GET /a/../../login", "GET /./x", "POST /x/..", "GET /.."} {
+		wantPanic(t, "BORGO_E9044", "..", func() { m.Handle(pattern, noop) })
+	}
+	// a name with dots in it is a name
+	m.Handle("GET /v1.2/..x/x..", noop)
+}

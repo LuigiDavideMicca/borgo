@@ -120,9 +120,9 @@ var mounts struct {
 }
 
 var (
-	mountPrefixRe  = regexp.MustCompile(`^/api(/[A-Za-z0-9][A-Za-z0-9._~-]*)+$`)
-	packageNameRe  = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
-	packageWordRe  = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+	mountPrefixRe = regexp.MustCompile(`^/api(/[A-Za-z0-9][A-Za-z0-9._~-]*)+$`)
+	packageNameRe = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+	packageWordRe = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 	// plain segments, {wildcards} and {$}: a package's pattern is written
 	// into generated files and onto terminals
 	mountPatternRe = regexp.MustCompile(`^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) (/|(?:/(?:[A-Za-z0-9._~-]+|\{[A-Za-z_][A-Za-z0-9_]*(?:\.\.\.)?\}|\{\$\}))+/?)$`)
@@ -234,6 +234,13 @@ func (m *Mounter) Handle(pattern string, h http.HandlerFunc) {
 	match := mountPatternRe.FindStringSubmatch(pattern)
 	if match == nil {
 		panic(fmt.Sprintf(`borgo.Mounter.Handle: the pattern of the package %s must be "METHOD /path", the path starting at its prefix: "GET /" or "POST /collect"; got %q [BORGO_E9044]`, name, pattern))
+	}
+	// under the prefix as an address, not only as text: "/../session" would
+	// be written into the lists as a route of the package's and name another's
+	for _, segment := range strings.Split(match[2], "/") {
+		if segment == "." || segment == ".." {
+			panic(fmt.Sprintf("borgo.Mounter.Handle: the pattern %q of the package %s has the segment %q: a package's routes are below its prefix, and no segment of one is . or .. [BORGO_E9044]", pattern, name, segment))
+		}
 	}
 	if h == nil {
 		panic(fmt.Sprintf("borgo.Mounter.Handle: nil handler for %q of the package %s [BORGO_E9044]", pattern, name))
