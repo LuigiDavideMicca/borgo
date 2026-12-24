@@ -122,6 +122,18 @@ A video of an entry of `sitemap.ts` is not what the video extension takes; the m
 
 The `news` of an entry of `sitemap.ts` is not what the news extension takes: it is `{ publication: { name, language }, date, title }`, the language two or three letters, `zh-cn` or `zh-tw`. Also raised for an entry outside `pages/[lang]/` that names no language, for one listed in several languages that names one, and for a sitemap with more than 1000 articles: give `news` to the articles of the last two days only. Raised when the sitemap is computed. [Sitemap](sitemaps-and-feeds.md#images-videos-and-news).
 
+## BORGO_E4140
+
+`images.ts` sets `crop`, for all of `images/` or for a folder, and the app has no sharp: Bun's own encoder, which makes the sizes without it, cuts no image. The build stops rather than publish the image whole, in other proportions than the page reserved. `bun add -d sharp`, or take `crop` out. [Images](images.md#a-crop).
+
+## BORGO_E4141
+
+An animated GIF or WebP of `images/` has more than 1000 frames, more than 100 million pixels over all its frames (width by height by frames), or lasts more than 300 seconds. Read from the file's own blocks, before a frame is decoded. Stops the build for a `.webp`; said as a warning for a `.gif`, of which no sizes are made, so importing it fails. Shorten it or make it smaller, or serve it as a video from `public/`. [Images](images.md#an-image-that-moves).
+
+## BORGO_E4142
+
+An image of `images/` is animated and the app has no sharp: Bun's own encoder writes no animation. A warning; no sizes are made of the file, so importing it fails. `bun add -d sharp`, or keep the animation in `public/`. [Images](images.md#an-image-that-moves).
+
 ## BORGO_E5001
 
 `borgo upgrade` was run outside the root of a borgo app: no `borgo-framework` in `package.json` and no borgo module in `go.mod`. Run it where `package.json` is. [borgo upgrade](dev-experience.md#borgo-upgrade).

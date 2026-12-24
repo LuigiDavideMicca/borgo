@@ -43,6 +43,9 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E4110: { where: "render", meaning: "The images of a sitemap entry are not what the image extension takes." },
   BORGO_E4111: { where: "render", meaning: "A video of a sitemap entry is not what the video extension takes." },
   BORGO_E4112: { where: "render", meaning: "The news of a sitemap entry is not what the news extension takes." },
+  BORGO_E4140: { where: "build", meaning: "images.ts sets a crop and the app has no sharp, the encoder that cuts an image." },
+  BORGO_E4141: { where: "build", meaning: "An animated image has more frames, more pixels over its frames or more seconds than the build makes." },
+  BORGO_E4142: { where: "build", meaning: "An image of images/ is animated and the app has no sharp, the encoder that writes an animation." },
   // 5xxx: a command that cannot run where it was run
   BORGO_E5001: { where: "cli", meaning: "`borgo upgrade` was run outside the root of a borgo app." },
   // 6xxx: the checks of borgo doctor: a failing check carries its own

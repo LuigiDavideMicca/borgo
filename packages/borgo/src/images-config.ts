@@ -8,6 +8,16 @@ export type ImageSettings = {
   webp?: { quality?: number; effort?: number };
   jpeg?: { quality?: number };
   png?: { compressionLevel?: number };
+  // every image cut to these proportions before its sizes are made, around focus
+  // false in a folder: its images are left whole, whatever the top says
+  crop?: ImageCrop | false;
+};
+
+// a crop of the build: the proportions as [width, height], and the point of
+// the picture kept in it, from 0 to 1 across and down - the centre when left out
+export type ImageCrop = {
+  aspect: readonly [number, number];
+  focus?: { readonly x: number; readonly y: number };
 };
 
 export type RuntimeImageFormat = "avif" | "webp";
@@ -73,6 +83,8 @@ export type ResolvedImageSettings = {
   webp: { quality: number; effort: number };
   jpeg: { quality: number };
   png: { compressionLevel: number };
+  // absent where nothing is cut: the key an image is cached under is then the one 1.7 wrote
+  crop?: { aspect: [number, number]; focus: { x: number; y: number } };
 };
 
 export const DEFAULT_IMAGE_SETTINGS: ResolvedImageSettings = {
@@ -96,6 +108,29 @@ const RANGES: Record<string, Record<string, readonly [number, number]>> = {
   png: { compressionLevel: [0, 9] },
 };
 const SETTING_KEYS = ["widths", ...Object.keys(RANGES)];
+// what the build takes besides: /_image cuts nothing, so its settings have no crop
+const BUILD_KEYS = [...SETTING_KEYS, "crop"];
+export const MAX_CROP_ASPECT = 100;
+
+function checkCrop(crop: unknown, at: string): void {
+  if (!isPlainObject(crop)) throw new Error(`${at} is an object: { aspect: [16, 9], focus: { x, y } }`);
+  for (const key of Object.keys(crop)) {
+    if (key !== "aspect" && key !== "focus") throw new Error(`${at} has "${key}", which is none of "aspect", "focus"`);
+  }
+  const { aspect, focus } = crop;
+  const side = (n: unknown) => typeof n === "number" && Number.isFinite(n) && n > 0 && n <= 100_000;
+  if (!Array.isArray(aspect) || aspect.length !== 2 || !side(aspect[0]) || !side(aspect[1])) {
+    throw new Error(`${at}.aspect is the proportions as [width, height], two numbers above 0: [16, 9]`);
+  }
+  const ratio = (aspect[0] as number) / (aspect[1] as number);
+  if (ratio > MAX_CROP_ASPECT || ratio < 1 / MAX_CROP_ASPECT) throw new Error(`${at}.aspect is ${aspect[0]} to ${aspect[1]} - at most ${MAX_CROP_ASPECT} to 1, either way`);
+  if (focus !== undefined) {
+    const part = (n: unknown) => typeof n === "number" && n >= 0 && n <= 1;
+    if (!isPlainObject(focus) || Object.keys(focus).some((k) => k !== "x" && k !== "y") || !part(focus.x) || !part(focus.y)) {
+      throw new Error(`${at}.focus is a point { x, y }, each from 0 to 1 across and down the picture`);
+    }
+  }
+}
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === "object" && !Array.isArray(v) && (Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null);
@@ -108,6 +143,7 @@ function checkSettings(value: unknown, at: string, keys: readonly string[]): voi
     if (!keys.includes(key)) throw new Error(`${at} has "${key}", which is none of ${list(keys)}`);
   }
   if (value.widths !== undefined) checkWidths(value.widths, `${at}.widths`);
+  if (value.crop !== undefined && value.crop !== false) checkCrop(value.crop, `${at}.crop`);
   for (const [format, ranges] of Object.entries(RANGES)) {
     const given = value[format];
     if (given === undefined) continue;
@@ -193,7 +229,7 @@ export function resolveRuntimeImages(config: ImagesConfig | null): ResolvedRunti
 
 export function checkImagesConfig(value: unknown, at = "images"): ImagesConfig {
   if (!isPlainObject(value)) throw new Error(`${at} is an object of settings`);
-  checkSettings({ ...value, runtime: undefined }, at, [...SETTING_KEYS, "folders", "runtime"]);
+  checkSettings({ ...value, runtime: undefined }, at, [...SETTING_KEYS, "folders", "runtime", "crop"]);
   if (isPlainObject(value) && value.runtime !== undefined) checkRuntime(value.runtime, `${at}.runtime`);
   const folders = (value as ImagesConfig).folders;
   if (folders !== undefined) {
@@ -207,7 +243,7 @@ export function checkImagesConfig(value: unknown, at = "images"): ImagesConfig {
       const twin = seen.get(folder.toLowerCase());
       if (twin) throw new Error(`${here} and ${JSON.stringify(twin)} differ only in case`);
       seen.set(folder.toLowerCase(), folder);
-      checkSettings(settings, here, SETTING_KEYS);
+      checkSettings(settings, here, BUILD_KEYS);
     }
   }
   return value as ImagesConfig;
@@ -233,6 +269,8 @@ export function settingsFor(config: ImagesConfig | null, path: string): Resolved
   for (const layer of layers) {
     if (layer.widths) out.widths = [...layer.widths];
     for (const format of ["avif", "webp", "jpeg", "png"] as const) Object.assign(out[format], layer[format]);
+    if (layer.crop === false) delete out.crop;
+    else if (layer.crop) out.crop = { aspect: [layer.crop.aspect[0], layer.crop.aspect[1]], focus: { x: layer.crop.focus?.x ?? 0.5, y: layer.crop.focus?.y ?? 0.5 } };
   }
   return out;
 }

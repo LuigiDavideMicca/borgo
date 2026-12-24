@@ -443,21 +443,13 @@ describe("planImages", () => {
     return ~c >>> 0;
   }
 
-  test("refusals: too many pixels, the wrong kind, animated, empty, broken - each by name", async () => {
+  test("refusals: too many pixels, the wrong kind, empty, broken - each by name", async () => {
     const cases: [string, Uint8Array | string, string][] = [
       ["images/bomb.png", bombPng(20000, 20000), "is 20000 x 20000, 400000000 pixels - an image is at most 100000000"],
       ["images/fake.jpg", await sharp({ create: { width: 8, height: 8, channels: 3, background: "red" } }).png().toBuffer(), "is not a jpg image - its bytes are png"],
       ["images/page.png", "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'/>", "is not a png image"],
       ["images/empty.webp", "", "is 0 bytes"],
       ["images/broken.jpg", "not an image at all", "cannot be read as an image"],
-      [
-        "images/moving.webp",
-        await sharp([
-          await sharp({ create: { width: 8, height: 8, channels: 3, background: "red" } }).png().toBuffer(),
-          await sharp({ create: { width: 8, height: 8, channels: 3, background: "blue" } }).png().toBuffer(),
-        ], { join: { animated: true } }).webp().toBuffer(),
-        "is animated",
-      ],
     ];
     expect(MAX_IMAGE_PIXELS).toBe(100_000_000);
     for (const [path, body, refusal] of cases) {

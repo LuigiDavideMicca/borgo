@@ -1,7 +1,7 @@
 // An image of the app's images/ folder, imported where it is shown: the build
 // made its sizes in AVIF, WebP and the original's kind, and <Image> renders
 // them as one <picture> the browser picks from.
-import type { CSSProperties, ImgHTMLAttributes } from "react";
+import type { CSSProperties, ImgHTMLAttributes, ReactNode } from "react";
 import type { ImageCandidate, ImageSource, StaticImage } from "./image-types";
 import { csrfRuntime, imageRuntime, type ImageRuntime } from "./internal";
 import { assetUrl } from "./asset-origin";
@@ -53,23 +53,32 @@ export type ImageFocus =
   | "bottom right"
   | { readonly x: number; readonly y: number };
 
-const TYPES: readonly string[] = ["image/avif", "image/webp", "image/jpeg", "image/png"];
+const TYPES: readonly string[] = ["image/avif", "image/webp", "image/jpeg", "image/png", "image/gif"];
 
 export function isStaticImage(value: unknown): value is StaticImage {
   if (!value || typeof value !== "object") return false;
-  const v = value as { src?: unknown; width?: unknown; height?: unknown; sources?: unknown; blurDataURL?: unknown };
+  const v = value as { src?: unknown; width?: unknown; height?: unknown; sources?: unknown; blurDataURL?: unknown; still?: unknown };
   // a side of the largest image the build accepts is under a million pixels
   const dimension = (n: unknown) => typeof n === "number" && Number.isInteger(n) && n > 0 && n < 1_000_000;
   const list = (a: unknown): a is unknown[] => Array.isArray(a) && a.length > 0;
   if (typeof v.src !== "string" || !dimension(v.width) || !dimension(v.height)) return false;
   if (v.blurDataURL !== undefined && typeof v.blurDataURL !== "string") return false;
   if (!list(v.sources)) return false;
-  return v.sources.every((source) => {
-    const s = source as { type?: unknown; candidates?: unknown } | null;
-    if (!s || typeof s.type !== "string" || !TYPES.includes(s.type) || !list(s.candidates)) return false;
-    return s.candidates.every((c) => Array.isArray(c) && c.length === 2 && typeof c[0] === "string" && dimension(c[1]));
-  });
+  const sources = (all: unknown[]) =>
+    all.every((source) => {
+      const s = source as { type?: unknown; candidates?: unknown } | null;
+      if (!s || typeof s.type !== "string" || !TYPES.includes(s.type) || !list(s.candidates)) return false;
+      return s.candidates.every((c) => Array.isArray(c) && c.length === 2 && typeof c[0] === "string" && dimension(c[1]));
+    });
+  // the first frame of an image that moves: sources as the others are
+  if (v.still !== undefined && (!list(v.still) || !sources(v.still))) return false;
+  return sources(v.sources);
 }
+
+// a visitor who asked their system for less motion is shown the first frame
+export const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
+const MOTION = "(prefers-reduced-motion: no-preference)";
+const both = (a: string | undefined, b: string) => (a ? `${a} and ${b}` : b);
 
 // the size it is laid out at: what the author gave, the rest from the image's proportions
 export function displaySize(image: StaticImage, width?: number, height?: number): { width: number; height: number } {
@@ -178,14 +187,20 @@ export function artMediaRefusal(media: unknown): string | null {
   return null;
 }
 
-type Picture = { sources: { type: string; candidates: ImageCandidate[] }[]; size: { width: number; height: number } };
+type PictureSource = { type: string; candidates: ImageCandidate[] };
+// still: the first frame of a picture that moves, for reduced motion
+type Picture = { sources: PictureSource[]; size: { width: number; height: number }; still?: PictureSource[] };
+
+const served = (sources: readonly ImageSource[]): PictureSource[] =>
+  sources.map((s) => ({ type: s.type, candidates: s.candidates.map(([url, w]): ImageCandidate => [assetUrl(url), w]) }));
 
 // the files and the box of one entry of art: an imported image, or a picture named at run time
 function artPicture(entry: ImageArt, at: string): Picture {
   if (isStaticImage(entry.src)) {
     return {
-      sources: entry.src.sources.map((s) => ({ type: s.type, candidates: s.candidates.map(([url, w]): ImageCandidate => [assetUrl(url), w]) })),
+      sources: served(entry.src.sources),
       size: displaySize(entry.src, entry.width, entry.height),
+      ...(entry.src.still ? { still: served(entry.src.still) } : {}),
     };
   }
   if (typeof entry.src !== "string") throw new Error(`${at}.src is an image imported from images/, or a string naming a picture resized at run time`);
@@ -204,7 +219,7 @@ function artPicture(entry: ImageArt, at: string): Picture {
 
 type ArtRendered = {
   // the <source>s of every entry, in order, ahead of the default's
-  elements: unknown[];
+  elements: ReactNode[];
   // where no entry matches: the media the default's preload is held to
   rest: string | undefined;
 };
@@ -217,7 +232,7 @@ function renderArt(runtime: NonNullable<ReturnType<typeof csrfRuntime>>, art: re
   if (!Array.isArray(art)) throw new Error("<Image art> is a list of { media, src }: other pictures for other screens");
   if (art.length > MAX_IMAGE_ART) throw new Error(`<Image art> has ${art.length} entries - at most ${MAX_IMAGE_ART}`);
   const h = runtime.react.createElement;
-  const elements: unknown[] = [];
+  const elements: ReactNode[] = [];
   const before: string[] = [];
   art.forEach((entry: ImageArt, i) => {
     const at = `<Image art[${i}]>`;
@@ -230,11 +245,15 @@ function renderArt(runtime: NonNullable<ReturnType<typeof csrfRuntime>>, art: re
     const picture = artPicture(entry, at);
     const entrySizes = entry.sizes ?? sizes;
     const responsive = typeof entrySizes === "string" && entrySizes.trim() !== "";
-    for (const source of picture.sources) {
+    const offered = [
+      ...(picture.still ?? []).map((source) => ({ source, media: `${grouped(entry.media)} and ${REDUCED_MOTION}`, key: `${i}:still:${source.type}` })),
+      ...picture.sources.map((source) => ({ source, media: entry.media, key: `${i}:${source.type}` })),
+    ];
+    for (const { source, media, key } of offered) {
       elements.push(
         h("source", {
-          key: `${i}:${source.type}`,
-          media: entry.media,
+          key,
+          media,
           ...(source.type ? { type: source.type } : {}),
           srcSet: srcsetFor(source.candidates, picture.size.width, responsive),
           ...(responsive ? { sizes: entrySizes } : {}),
@@ -244,15 +263,18 @@ function renderArt(runtime: NonNullable<ReturnType<typeof csrfRuntime>>, art: re
       );
     }
     if (priority) {
-      const first = picture.sources[0]!;
-      runtime.react.preload?.(fallbackSrc(first.candidates, picture.size.width, responsive), {
-        as: "image",
-        ...(first.type ? { type: first.type } : {}),
-        imageSrcSet: srcsetFor(first.candidates, picture.size.width, responsive),
-        ...(responsive ? { imageSizes: entrySizes } : {}),
-        fetchPriority: "high",
-        media: before.length === 0 ? entry.media : [...before, grouped(entry.media)].join(" and "),
-      });
+      const where = before.length === 0 && !picture.still ? entry.media : [...before, grouped(entry.media)].join(" and ");
+      const preloaded = picture.still ? [{ first: picture.still[0]!, media: `${where} and ${REDUCED_MOTION}` }, { first: picture.sources[0]!, media: `${where} and ${MOTION}` }] : [{ first: picture.sources[0]!, media: where }];
+      for (const { first, media } of preloaded) {
+        runtime.react.preload?.(fallbackSrc(first.candidates, picture.size.width, responsive), {
+          as: "image",
+          ...(first.type ? { type: first.type } : {}),
+          imageSrcSet: srcsetFor(first.candidates, picture.size.width, responsive),
+          ...(responsive ? { imageSizes: entrySizes } : {}),
+          fetchPriority: "high",
+          media,
+        });
+      }
     }
     before.push(`(not ${grouped(entry.media)})`);
   });
@@ -282,10 +304,8 @@ export function Image(props: ImageProps) {
   if (typeof alt !== "string") throw new Error('<Image alt> is required: the text that stands for the image, or "" for one that is decoration');
   const size = displaySize(src, width, height);
   // the build wrote /assets: under BORGO_ASSET_ORIGIN the files are the cdn's
-  const sources = src.sources.map((source) => ({
-    type: source.type,
-    candidates: source.candidates.map(([url, w]): ImageCandidate => [assetUrl(url), w]),
-  }));
+  const sources = served(src.sources);
+  const still = src.still ? served(src.still) : [];
   const responsive = typeof sizes === "string" && sizes.trim() !== "";
   const h = runtime.react.createElement;
   const fallback = sources[sources.length - 1]!;
@@ -298,21 +318,35 @@ export function Image(props: ImageProps) {
 
   const directed = renderArt(runtime, art, sizes, priority);
   if (priority) {
-    const first = sources[0]!;
-    runtime.react.preload?.(fallbackSrc(first.candidates, size.width, responsive), {
-      as: "image",
-      type: first.type,
-      imageSrcSet: srcsetFor(first.candidates, size.width, responsive),
-      ...(responsive ? { imageSizes: sizes } : {}),
-      fetchPriority: "high",
-      ...(directed.rest ? { media: directed.rest } : {}),
-    });
+    // an image that moves is two pictures: each is preloaded for the visitor it is shown to
+    const preloaded = still.length > 0 ? [{ first: still[0]!, media: both(directed.rest, REDUCED_MOTION) }, { first: sources[0]!, media: both(directed.rest, MOTION) }] : [{ first: sources[0]!, media: directed.rest }];
+    for (const { first, media } of preloaded) {
+      runtime.react.preload?.(fallbackSrc(first.candidates, size.width, responsive), {
+        as: "image",
+        type: first.type,
+        imageSrcSet: srcsetFor(first.candidates, size.width, responsive),
+        ...(responsive ? { imageSizes: sizes } : {}),
+        fetchPriority: "high",
+        ...(media ? { media } : {}),
+      });
+    }
   }
 
   return h(
     "picture",
     null,
     ...directed.elements,
+    // every format of the first frame, its fallback too: the <img> below carries the one that moves
+    ...still.map((source) =>
+      h("source", {
+        key: `still:${source.type}`,
+        media: REDUCED_MOTION,
+        type: source.type,
+        srcSet: srcsetFor(source.candidates, size.width, responsive),
+        ...(responsive ? { sizes } : {}),
+        ...(directed.elements.length > 0 ? { width: size.width, height: size.height } : {}),
+      }),
+    ),
     ...sources.slice(0, -1).map((source) =>
       h("source", {
         key: source.type,
