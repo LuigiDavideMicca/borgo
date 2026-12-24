@@ -356,7 +356,7 @@ type keeper struct {
 	// the readers a Disconnect closed, and the moment of each: no token given
 	// to one of them at or before it is honoured, on any topic. A reader is
 	// let go of when no token of before its mark can still be alive
-	revoked     map[string]int64
+	revoked     map[string]mark
 	revocations []revocation
 	mostRevoked int64
 	// the moment of the latest token and of the latest mark, in milliseconds:
@@ -369,6 +369,12 @@ type keeper struct {
 	// a token is always of after every mark there is, and a mark of after
 	// every token, whatever the clock does between two of them
 	issued, marked int64
+}
+
+// the moment a reader's tokens ended, and the count of marks it was made at
+type mark struct {
+	at     int64
+	serial uint64
 }
 
 type revocation struct {
@@ -658,12 +664,12 @@ func (h *wsRelay) revoke(who string, topics []string) (cut bool) {
 	for len(k.revocations) > 0 && k.revocations[0].at <= spent {
 		old := k.revocations[0]
 		k.revocations = k.revocations[1:]
-		if k.revoked[old.who] == old.at {
+		if k.revoked[old.who].at == old.at {
 			delete(k.revoked, old.who)
 		}
 	}
-	at, marked := k.revoked[who]
-	if marked && at == now {
+	last, marked := k.revoked[who]
+	if marked && last.at == now {
 		// marked at this very moment, with no token given since: one reader
 		// is one mark, however many of its sockets a Disconnect closes
 		return false
@@ -676,20 +682,27 @@ func (h *wsRelay) revoke(who string, topics []string) (cut bool) {
 		if who != "" && who != readerNobody {
 			keepStats.widened.Add(1)
 		}
-		h.cutAt(topics)
+		if len(topics) > 0 {
+			// and a handshake that asks for one of them is judged again, as
+			// one of this reader would have been
+			h.noteForget(topics)
+			h.cutAt(topics)
+		}
 		return true
 	}
 	if k.revoked == nil {
-		k.revoked = map[string]int64{}
+		k.revoked = map[string]mark{}
 	}
-	k.revoked[who] = now
+	// counted, for the handshakes of this reader that are being judged now:
+	// joinIfJudged sends back one that began before its reader's mark
+	k.revoked[who] = mark{now, h.marks.Add(1)}
 	k.revocations = append(k.revocations, revocation{who, now})
 	if len(k.revocations) > 2*len(k.revoked)+64 {
 		// a reader marked again left its entry of before behind: let go of
 		// the ones that are no longer the reader's mark
 		live := k.revocations[:0]
 		for _, r := range k.revocations {
-			if k.revoked[r.who] == r.at {
+			if k.revoked[r.who].at == r.at {
 				live = append(live, r)
 			}
 		}
@@ -1199,7 +1212,8 @@ func (h *wsRelay) joinKept(c *wsConn, topics []string, claims []resumeClaim, who
 	spent, counted := k.replays[payer]
 	frames, bytes := min(replayMostFrames, replayAMinuteFrames-spent.frames), min(replayMostBytes, replayAMinuteBytes-spent.bytes)
 	expires := now.Add(resumeTokenLife).UnixMilli()
-	revokedAt, revoked := k.revoked[who]
+	last, revoked := k.revoked[who]
+	revokedAt := last.at
 	for i, topic := range topics {
 		claim := &claims[i]
 		if !claim.asked {

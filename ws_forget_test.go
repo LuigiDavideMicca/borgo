@@ -596,3 +596,88 @@ func TestAForgetForThatPanicsEndsTheTokenAndServesTheSocket(t *testing.T) {
 		t.Fatalf("said %d times: %s", n, logged.String())
 	}
 }
+
+// N6 of the second security review: a reader's mark that came over the bus
+// ended the tokens given so far and left the reader's sockets on this
+// instance open - reading on, and twelve hours later given a fresh token of
+// after the mark. Let back in within For, the reader resumed here and was
+// replayed what was said while out. A delivered mark closes the reader's
+// sockets on the instance it reaches, and sends back a handshake of that
+// reader that was being judged: each comes back through CanSubscribe
+func TestADeliveredMarkClosesTheReadersSocketsHere(t *testing.T) {
+	resetTopicChecks(t)
+	t.Setenv("SESSION_SECRET", checkSecret)
+	keepOnly(t, "room:*")
+	entered := make(chan string, 8)
+	var gate atomic.Pointer[chan struct{}]
+	CanSubscribe(func(_ *http.Request, topic string) bool {
+		if hold := gate.Load(); hold != nil && topic == "room:held" {
+			entered <- topic
+			<-*hold
+		}
+		return true
+	})
+	a, baseA := startRelay(t, func(r *wsRelay) { r.opts.dev = false })
+	b, baseB := startRelay(t, func(r *wsRelay) { r.opts.dev = false })
+	withProcessRelay(t, a)
+	var bus []json.RawMessage
+	FanOutForget(func(cut json.RawMessage) error {
+		bus = append(bus, cut)
+		return nil
+	})
+	t.Cleanup(func() { FanOutForget(nil) })
+	as := func(base string, cookie *http.Cookie, query string) *wsPeer {
+		return dialWSRaw(t, base, relayRequest(query, "http://app.test", "Sec-WebSocket-Version: 13\r\nCookie: "+cookie.Name+"="+cookie.Value+"\r\n"))
+	}
+	for _, relay := range []*wsRelay{a, b} {
+		pushN(t, relay, "room:7", 1)
+		pushN(t, relay, "room:held", 1)
+	}
+	eve, ada := setAndExtract(t, testSession{User: "eve"}, time.Hour), setAndExtract(t, testSession{User: "ada"}, time.Hour)
+	onA := as(baseA, eve, "topics=room:7&resume=0")
+	onA.joined("room:7")
+	onB := as(baseB, eve, "topics=room:7&resume=0")
+	onB.joined("room:7")
+	adaB := as(baseB, ada, "topics=room:7&resume=0")
+	adaB.joined("room:7")
+	onA.frames(quiet)
+	onB.frames(quiet)
+	adaB.frames(quiet)
+	// the app removes eve through instance a, and the bus is slow
+	if n := Disconnect(func(s testSession, _ []string) bool { return s.User == "eve" }); n != 1 || len(bus) != 1 {
+		t.Fatalf("a closed %d and handed the bus %d messages", n, len(bus))
+	}
+	onA.closed(wsCloseTryAgainLater, "dial again", time.Second)
+	// meanwhile eve has one more handshake on b, still being judged
+	release := make(chan struct{})
+	gate.Store(&release)
+	flight := make(chan *wsPeer, 1)
+	go func() { flight <- as(baseB, eve, "topics=room:held&resume=0") }()
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the handshake never reached its check")
+	}
+	if err := b.forgetDelivered(bus[0]); err != nil {
+		t.Fatal(err)
+	}
+	onB.closed(wsCloseTryAgainLater, "dial again", time.Second)
+	close(release)
+	select {
+	case p := <-flight:
+		p.closed(wsCloseTryAgainLater, "dial again", time.Second)
+	case <-time.After(3 * time.Second):
+		t.Fatal("the handshake never finished")
+	}
+	// nobody else on b is touched: not closed, and still sent what comes
+	pushN(t, b, "room:7", 1)
+	if got := seqs(t, "room:7", []string{adaB.nextEvent(time.Second)}); fmt.Sprint(got) != "[2]" {
+		t.Fatalf("another reader on b read %v", got)
+	}
+	b.mu.Lock()
+	left := len(b.members)
+	b.mu.Unlock()
+	if left != 1 {
+		t.Fatalf("%d sockets are left on b", left)
+	}
+}

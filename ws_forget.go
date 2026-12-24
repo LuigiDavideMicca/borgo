@@ -63,11 +63,20 @@ func FanOutForget(send func(cut json.RawMessage) error) {
 
 // DeliverForget revokes in this process what another instance revoked: what
 // the listening end of a FanOutForget calls with what the bus brought. The
-// topics named are cut as Forget cuts them, and the readers named resume
-// from no token given so far, as after a Disconnect - which closes no socket
-// here: closing the sockets of this instance is still a Disconnect of its
-// own. What this instance sent itself is passed over. Without a relay in the
-// process it does nothing.
+// topics named are cut as Forget cuts them. The readers named resume from no
+// token given so far, and their sockets on this instance are closed to dial
+// again and pass CanSubscribe, as after a Disconnect here; a handshake of
+// one of them that is being judged is sent back. What this instance sent
+// itself is passed over. Without a relay in the process it does nothing.
+//
+// It returns an error, and revokes nothing, for a message that is not what
+// FanOutForget handed on: log it, since a revocation that did not arrive is
+// a reader who may still resume here.
+//
+// A topic that was cut closes nobody's socket: a member taken out through
+// an instance where they had no socket open is still connected to this one.
+// Close them here too - ForgetReaders does, on every instance, and without
+// a reader key the app calls Disconnect in each.
 func DeliverForget(cut json.RawMessage) error {
 	m, readers, err := readForget(cut)
 	if err != nil {
@@ -231,6 +240,11 @@ func (h *wsRelay) forget(from string, topics, readers, held []string) {
 	if from == h.id {
 		return
 	}
+	// the sockets of those readers on this instance are closed first, as a
+	// Disconnect here would have: each dials again and passes CanSubscribe.
+	// Left open they read on, and were given a fresh token of after the
+	// mark twelve hours later (N6 of the second security review)
+	h.closeReaders(readers)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if len(topics) > 0 {
@@ -240,6 +254,28 @@ func (h *wsRelay) forget(from string, topics, readers, held []string) {
 	for _, who := range readers {
 		h.revoke(who, held)
 	}
+}
+
+// closeReaders closes the sockets of these readers, to dial again, and
+// reports how many: out of the relay before their readers are marked, so
+// that none is given a token of after the mark. Called without mu
+func (h *wsRelay) closeReaders(readers []string) int {
+	if len(readers) == 0 {
+		return 0
+	}
+	h.mu.Lock()
+	var theirs []*wsConn
+	for c, m := range h.members {
+		if m.who != "" && m.who != readerNobody && slices.Contains(readers, m.who) {
+			theirs = append(theirs, c)
+		}
+	}
+	h.mu.Unlock()
+	for _, c := range theirs {
+		c.close(wsCloseTryAgainLater, wsDialAgain)
+		h.leave(c)
+	}
+	return len(theirs)
 }
 
 // revoked is what a Forget or a Disconnect of this process revoked, for the

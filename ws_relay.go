@@ -72,6 +72,8 @@ type wsRelay struct {
 	// The count is written with mu held and read anywhere
 	forgets   atomic.Uint64
 	forgotten [forgetsRemembered][]string
+	// how many marks of readers there were: written with mu held
+	marks atomic.Uint64
 }
 
 // wsJudged counts the Disconnect calls, so a handshake that was checked
@@ -253,7 +255,7 @@ func (h *wsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// relay: Serve's chain puts this on every request, an embedder's need
 	// not, and 32 topics were 32 reads of the store behind CheckSession
 	// (found by the verifier of the phase)
-	judged, forgets := wsJudged.Load(), h.forgets.Load()
+	judged, forgets, marks := wsJudged.Load(), h.forgets.Load(), h.marks.Load()
 	r = ensureSessionOnce(r)
 	handshake := wsHandshakeRefusal(r)
 	if why := wsOriginRefusal(r, h.opts.trusted, h.opts.allowNoOrigin); why != "" {
@@ -412,7 +414,7 @@ func (h *wsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// began: its checks may have read the side of a change that call was
 	// made to revoke, so it is sent back to dial again and be judged afresh.
 	// One pass of checks per handshake, however many Disconnects there are
-	owed, judgedStill := h.joinIfJudged(c, r, topics, judged, forgets, claims, who)
+	owed, judgedStill := h.joinIfJudged(c, r, topics, judged, forgets, marks, claims, who)
 	if !judgedStill {
 		c.close(wsCloseTryAgainLater, wsDialAgain)
 		c.serve(nil, nil)
@@ -456,7 +458,7 @@ func (h *wsRelay) upgrade(w http.ResponseWriter, r *http.Request) *wsConn {
 // read, or since the session was: the answer may be one a middleware in
 // front of the relay took before the handshake began. Or unless a Forget
 // since named one of its topics
-func (h *wsRelay) joinIfJudged(c *wsConn, r *http.Request, topics []string, judged, forgets uint64, claims []resumeClaim, who string) (owed []tokenOwed, joined bool) {
+func (h *wsRelay) joinIfJudged(c *wsConn, r *http.Request, topics []string, judged, forgets, marks uint64, claims []resumeClaim, who string) (owed []tokenOwed, joined bool) {
 	session, _ := sessionData(r)
 	payer := ""
 	if claims != nil {
@@ -469,6 +471,12 @@ func (h *wsRelay) joinIfJudged(c *wsConn, r *http.Request, topics []string, judg
 		return nil, false
 	}
 	if h.forgets.Load() != forgets && h.forgottenSince(forgets, topics) {
+		return nil, false
+	}
+	// or its reader was marked since: by a Disconnect of another instance,
+	// which moves no count of this one. The answer it holds may be of
+	// before the change that mark was made for
+	if h.marks.Load() != marks && h.keeper.revoked[who].serial > marks {
 		return nil, false
 	}
 	var asks []string
