@@ -25,6 +25,15 @@ type Platform = { supported?: boolean };
 // there and the loopback ports stay
 const supportedHere = () => process.platform !== "win32";
 
+// the front says on every request of the link that it serves TLS itself
+// (front.go frontTLSHeader; a client's own is deleted there, and this is read
+// past the key). In one container the render service reads BORGO_TLS_CERT
+// off the environment it shares with the front; in two it has only this.
+export const frontServesTLS = (req: Request): boolean => req.headers.get("x-borgo-front-tls") === "1";
+
+// the attributes of the cookie the render service mints, with Secure on them
+export const secureCookieAttrs = (attrs: string): string => (/;\s*Secure\b/i.test(attrs) ? attrs : `${attrs}; Secure`);
+
 // whose a directory of the link, or a socket in it, may be: this process's user, or root
 export const linkOwnerAllowed = (owner: number, me: number): boolean => owner === me || owner === 0;
 

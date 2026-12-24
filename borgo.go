@@ -1014,6 +1014,7 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 		security:       security,
 		maxBody:        maxBody,
 		renderDownExit: renderDownExit,
+		servesTLS:      cert != nil,
 		trusted:        trusted,
 		assets:         assets,
 		isr:            pages,

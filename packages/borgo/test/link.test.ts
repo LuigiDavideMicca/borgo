@@ -5,7 +5,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LINK_API_ORIGIN, linkOwnerAllowed, claimSocket, keepSocket, frontDownExit, handOn, handedSocket, keptFromOthers, watchFront, internalKeyFromEnv, keyFingerprint, linkFetch, linkFromEnv, linkStartMode } from "../src/link";
+import { LINK_API_ORIGIN, frontServesTLS, secureCookieAttrs, linkOwnerAllowed, claimSocket, keepSocket, frontDownExit, handOn, handedSocket, keptFromOthers, watchFront, internalKeyFromEnv, keyFingerprint, linkFetch, linkFromEnv, linkStartMode } from "../src/link";
 
 const KEY = "0123456789abcdef0123456789abcdef";
 const made: string[] = [];
@@ -63,6 +63,18 @@ describe("BORGO_LINK_DIR", () => {
   test("on windows the link is off unless a test says otherwise", () => {
     if (process.platform !== "win32") return;
     expect(refusal(() => linkFromEnv({ BORGO_LINK_DIR: dir() }))).toMatch(/BORGO_E3120/);
+  });
+});
+
+describe("a front that serves tls, heard by a render service in another container", () => {
+  test("puts Secure on the cookie the render service mints, once", () => {
+    const said = (value?: string) => new Request("http://render/page", { headers: value === undefined ? {} : { "X-Borgo-Front-Tls": value } });
+    expect(frontServesTLS(said("1"))).toBe(true);
+    expect(frontServesTLS(said("0"))).toBe(false);
+    expect(frontServesTLS(said("true"))).toBe(false);
+    expect(frontServesTLS(said())).toBe(false);
+    expect(secureCookieAttrs("Path=/; SameSite=Lax")).toBe("Path=/; SameSite=Lax; Secure");
+    expect(secureCookieAttrs("Path=/; SameSite=Lax; Secure")).toBe("Path=/; SameSite=Lax; Secure");
   });
 });
 

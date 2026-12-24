@@ -1,5 +1,5 @@
 import { BUNDLE_MS_HEADER, DEV_TIMED_ENV } from "./dev-timings";
-import { LINK_API_ORIGIN, claimSocket, keepSocket, keyFingerprint, linkFetch, ownerOnly } from "./link";
+import { LINK_API_ORIGIN, claimSocket, frontServesTLS, keepSocket, keyFingerprint, linkFetch, ownerOnly, secureCookieAttrs } from "./link";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -708,7 +708,8 @@ export async function serve({
   // from the resolved set, not read at its one use below the listen: refusing
   // a value it cannot read has to happen before a port is bound
   const reloading = switches.reloading;
-  const csrfCookieAttrs = switches.csrfCookieAttrs;
+  // Secure is added when the front says it serves TLS itself (below, at the key check)
+  let csrfCookieAttrs = switches.csrfCookieAttrs;
 
   // resolved once: a per-request process.cwd() is a syscall on every html
   // response, and the root cannot change under a running server
@@ -1186,6 +1187,12 @@ export async function serve({
       // listener is reachable by every process on the box
       if (render && internalKeyRejects(req, switches.internalKey)) {
         return new Response("forbidden", { status: 403 });
+      }
+      // the front serves TLS itself and this process could not read that off
+      // its own environment (another container): the cookie minted here is
+      // Secure from this request on. Past the key, so it is the front's word
+      if (render && !csrfCookieAttrs.includes("Secure") && frontServesTLS(req)) {
+        csrfCookieAttrs = renderOptions.csrfCookieAttrs = secureCookieAttrs(csrfCookieAttrs);
       }
       // one spelling per path, before anything routes or caches on it: a
       // percent-alias of an unreserved character (/ne%77s for /news) was a

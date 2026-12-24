@@ -1570,3 +1570,37 @@ func TestWithTLSAndNoProxyNamedThePublicPortBelievesNobody(t *testing.T) {
 		t.Errorf("the boot does not say that nobody is believed:\n%s", said)
 	}
 }
+
+// N8: two containers. The render half has no BORGO_TLS_CERT in its
+// environment, so the front says on every request of the link that it
+// serves TLS itself, and a client cannot say it in its place.
+func TestTheFrontTellsTheRenderServiceThatItServesTLS(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		servesTLS bool
+		want      string
+	}{
+		{"a front that serves tls", true, "1"},
+		{"a front that does not, and a client that says it does", false, ""},
+	} {
+		var seen atomic.Value
+		renderer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			seen.Store(r.Header.Get(frontTLSHeader))
+			io.WriteString(w, "<html>rendered</html>")
+		}))
+		u, _ := url.Parse(renderer.URL)
+		front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, servesTLS: c.servesTLS}, u, testInternalKey, 5*time.Second))
+		req, _ := http.NewRequest("GET", front.URL+"/page", nil)
+		req.Header.Set(frontTLSHeader, "1")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if got, _ := seen.Load().(string); got != c.want {
+			t.Errorf("%s: the render service read %s: %q, want %q", c.name, frontTLSHeader, got, c.want)
+		}
+		front.Close()
+		renderer.Close()
+	}
+}

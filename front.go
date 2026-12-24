@@ -56,6 +56,8 @@ const (
 	// on its api calls, and the internal listener, once the boot key
 	// checked out, makes it the request's RemoteAddr
 	peerHeader = "X-Borgo-Peer"
+	// "1" from a front that serves TLS itself; a client's is deleted
+	frontTLSHeader = "X-Borgo-Front-Tls"
 	// the hmac keys the session with 32 bytes; the key that guards the
 	// listener carrying that session is held to the same floor
 	internalKeyMinLen = 32
@@ -324,6 +326,10 @@ func limitBody(maxBody int64, next http.Handler) http.Handler {
 // environment once by serveFront and handed in whole so tests can build the
 // same handler without an environment.
 type frontOptions struct {
+	// the public port answers https itself (tls.go): said to the render
+	// service on every request, which in another container cannot read it
+	// off its own environment and must put Secure on the cookie it mints
+	servesTLS bool
 	// the double-submit check bun ran before proxying /api
 	csrf bool
 	// headers on every response this side writes; nil adds nothing
@@ -464,7 +470,7 @@ func monitorPath(r *http.Request) string {
 // process read a client's (found by the security matrix of 1.4.1). A mirror
 // deletes the same list at its own door.
 func dropStatedNames(r *http.Request) {
-	for _, name := range [...]string{peerHeader, countryHeader, languageHeader, siteHeader, internalKeyHeader, sessionHeader, localsHeader, sharedRenderHeader, strictRenderHeader, devCallerHeader} {
+	for _, name := range [...]string{peerHeader, frontTLSHeader, countryHeader, languageHeader, siteHeader, internalKeyHeader, sessionHeader, localsHeader, sharedRenderHeader, strictRenderHeader, devCallerHeader} {
 		r.Header.Del(name)
 	}
 }
@@ -988,6 +994,10 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			pr.Out.Header.Del(sharedRenderHeader)
 			pr.Out.Header.Set(internalKeyHeader, key)
 			pr.Out.Header.Set(peerHeader, pr.In.RemoteAddr)
+			pr.Out.Header.Del(frontTLSHeader)
+			if opts.servesTLS {
+				pr.Out.Header.Set(frontTLSHeader, "1")
+			}
 			// in dev, whether the caller is the developer: asked of the
 			// request as it arrived, before this hop wrote its own
 			// X-Forwarded-*. Never in production, and never a client's word
