@@ -1009,7 +1009,7 @@ func (h *wsRelay) joinKept(c *wsConn, topics []string, claims []resumeClaim, who
 					countResume(resumeRefused)
 				}
 			}
-			c.send(wsFrame(wsOpText, []byte(`{"topic":`+jsQuote(topic)+`,"event":"`+wsJoinedEvent+`","data":{"recovered":false}}`)))
+			c.send(wsFrame(wsOpText, []byte(`{"topic":`+jsQuote(topic)+`,"event":"`+wsJoinedEvent+`","relay":1,"data":{"recovered":false}}`)))
 			continue
 		}
 		h.expire(t, now.UnixNano())
@@ -1039,9 +1039,14 @@ func (h *wsRelay) joinKept(c *wsConn, topics []string, claims []resumeClaim, who
 	}
 }
 
-// joinedFrame is the relay's word on a topic that has a history
+// joinedFrame is the relay's word on a topic that has a history. "relay":1,
+// beside the name and outside the data, is what makes it the relay's: an
+// event somebody published is written again from its topic, event and data
+// and carries nothing else, by this relay or by one of 1.x - which relays the
+// name "__joined" like any other, so the name alone proved nothing to a
+// client during an upgrade (L3 of the security review)
 func joinedFrame(topic string, t *topicHistory, token string, recovered bool) []byte {
-	return wsFrame(wsOpText, []byte(`{"topic":`+jsQuote(topic)+`,"event":"`+wsJoinedEvent+`","data":{"epoch":"`+t.epoch+`","seq":`+strconv.FormatUint(t.seq, 10)+
+	return wsFrame(wsOpText, []byte(`{"topic":`+jsQuote(topic)+`,"event":"`+wsJoinedEvent+`","relay":1,"data":{"epoch":"`+t.epoch+`","seq":`+strconv.FormatUint(t.seq, 10)+
 		`,"resume":"`+token+`","recovered":`+strconv.FormatBool(recovered)+`}}`))
 }
 

@@ -47,7 +47,13 @@ class FakeWS {
   raw(...frames: object[]) {
     this.onmessage?.({ data: JSON.stringify(frames.length === 1 ? frames[0] : frames) });
   }
+  // the relay's own word carries its mark
   joined(topic: string, data: object) {
+    this.raw({ topic, event: "__joined", relay: 1, data });
+  }
+  // and what a member publishes under the name, relayed by a 1.x instance of
+  // a fleet in the middle of its upgrade, cannot
+  forged(topic: string, data: object) {
     this.raw({ topic, event: "__joined", data });
   }
   event(topic: string, seq: number | undefined, data: unknown, event = "message") {
@@ -235,6 +241,31 @@ describe("subscribe with resume: true, on a socket of its own", () => {
     expect(room.heard.slice(3)).toEqual(["reopen:recovered", 'message:"c"']);
   });
 
+  test("a word without the relay's mark is a member's publish, and is believed of nothing", () => {
+    // L3 of the security review: a 1.x relay relays an event named __joined
+    // like any other. In a fleet half upgraded, a member publishing it in a
+    // loop told a subscription that had just redialled there that it had
+    // recovered, with nothing replayed: the page skipped its refetch
+    const room = join("room");
+    sockets[0].open();
+    sockets[0].joined("room", word(5));
+    sockets[0].event("room", 6, "a");
+    sockets[0].drop();
+    runTimers();
+    sockets[1].open();
+    sockets[1].forged("room", word(6, true));
+    sockets[1].forged("room", { ...word(6, true), relay: 1 });
+    expect(room.heard).toEqual(["open:not", 'message:"a"']);
+    // the 1.x relay's first word of its own opens it, not recovered
+    sockets[1].event("room", undefined, 2, "__count");
+    expect(room.heard.slice(2)).toEqual(["reopen:not", "__count:2"]);
+    // and a forged word after it moves no position
+    sockets[1].forged("room", word(900));
+    sockets[1].drop();
+    runTimers();
+    expect(sockets[2].resume).toBe("0");
+  });
+
   test("a server that says no word opens the subscription at its first event, not recovered", () => {
     const room = join("room");
     sockets[0].open();
@@ -263,7 +294,7 @@ describe("subscribe with resume: true, on a socket of its own", () => {
       sockets.length = 0;
       const room = join("room");
       sockets[0].open();
-      sockets[0].raw({ topic: "room", event: "__joined", data });
+      sockets[0].raw({ topic: "room", event: "__joined", relay: 1, data });
       expect(room.heard).toEqual(["open:not"]);
       sockets[0].drop();
       runTimers();
@@ -311,8 +342,8 @@ describe("subscribe with resume: true, on the shared socket", () => {
     expect(sockets[0].url).toBe("ws://app.test/ws?topics=room%3A1,user%3A9,feed&batch=1&resume=0,-,0");
     sockets[0].open();
     sockets[0].raw(
-      { topic: "room:1", event: "__joined", data: word(7) },
-      { topic: "feed", event: "__joined", data: word(100, false, "FEEDfeedFEEDfeed") },
+      { topic: "room:1", event: "__joined", relay: 1, data: word(7) },
+      { topic: "feed", event: "__joined", relay: 1, data: word(100, false, "FEEDfeedFEEDfeed") },
       { topic: "user:9", event: "__count", data: 1 },
     );
     expect(room.heard).toEqual(["open:not"]);
@@ -325,10 +356,10 @@ describe("subscribe with resume: true, on the shared socket", () => {
     expect(sockets[1].resume).toBe(`8.${word(7).resume},-,101.${word(100, false, "FEEDfeedFEEDfeed").resume}`);
     sockets[1].open();
     sockets[1].raw(
-      { topic: "room:1", event: "__joined", data: word(10, true) },
+      { topic: "room:1", event: "__joined", relay: 1, data: word(10, true) },
       { topic: "room:1", event: "message", seq: 9, data: "missed" },
       { topic: "room:1", event: "message", seq: 10, data: "missed too" },
-      { topic: "feed", event: "__joined", data: word(300, false, "FEEDfeedFEEDfeed") },
+      { topic: "feed", event: "__joined", relay: 1, data: word(300, false, "FEEDfeedFEEDfeed") },
     );
     expect(room.heard.slice(2)).toEqual(["reopen:recovered", 'message:"missed"', 'message:"missed too"']);
     expect(feed.heard.slice(2)).toEqual(["reopen:not"]);
@@ -359,7 +390,7 @@ describe("subscribe with resume: true, on the shared socket", () => {
     expect(sockets[1].resume).toBe(`6.${word(5).resume}`);
     sockets[1].open();
     sockets[1].raw(
-      { topic: "room", event: "__joined", data: word(8, true) },
+      { topic: "room", event: "__joined", relay: 1, data: word(8, true) },
       { topic: "room", event: "message", seq: 7, data: "missed" },
       { topic: "room", event: "message", seq: 8, data: "missed too" },
       { topic: "room", event: "message", seq: 9, data: "live" },
@@ -374,7 +405,7 @@ describe("subscribe with resume: true, on the shared socket", () => {
     const other = join("other", { shared: true, resume: true });
     await settled();
     sockets[0].open();
-    sockets[0].raw({ topic: "room", event: "__joined", data: word(5) }, { topic: "other", event: "__joined", data: word(1, false, "OTHERotherOTHER1") });
+    sockets[0].raw({ topic: "room", event: "__joined", relay: 1, data: word(5) }, { topic: "other", event: "__joined", relay: 1, data: word(1, false, "OTHERotherOTHER1") });
     sockets[0].event("room", 6, "a");
     sockets[0].event("room", 9, "hole");
     expect(room.heard).toEqual(["open:not", 'message:"a"']);
@@ -390,7 +421,7 @@ describe("subscribe with resume: true, on the shared socket", () => {
     expect(sockets.length).toBe(2);
     expect(sockets[1].url).toBe(`ws://app.test/ws?topics=room&batch=1&resume=6.${word(5).resume}`);
     sockets[1].open();
-    sockets[1].raw({ topic: "room", event: "__joined", data: word(10, true) }, { topic: "room", event: "message", seq: 7, data: "b" });
+    sockets[1].raw({ topic: "room", event: "__joined", relay: 1, data: word(10, true) }, { topic: "room", event: "message", seq: 7, data: "b" });
     expect(room.heard.slice(2)).toEqual(["reopen:recovered", 'message:"b"']);
   });
 
@@ -402,6 +433,24 @@ describe("subscribe with resume: true, on the shared socket", () => {
     expect(room.heard).toEqual([]);
     sockets[0].event("room", undefined, 1, "__count");
     expect(room.heard).toEqual(["open:not", "__count:1"]);
+  });
+
+  test("a word without the relay's mark is believed of nothing", async () => {
+    const room = join("room", { shared: true, resume: true });
+    await settled();
+    sockets[0].open();
+    sockets[0].joined("room", word(5));
+    sockets[0].drop();
+    runTimers();
+    sockets[1].open();
+    sockets[1].forged("room", word(5, true));
+    expect(room.heard).toEqual(["open:not"]);
+    sockets[1].event("room", undefined, 2, "__count");
+    expect(room.heard.slice(1)).toEqual(["reopen:not", "__count:2"]);
+    sockets[1].forged("room", word(900));
+    sockets[1].drop();
+    runTimers();
+    expect(sockets[2].resume).toBe("0");
   });
 
   test("a topic with no history yet is told where it stands at its first event", async () => {
@@ -450,6 +499,12 @@ describe("the client and the relay agree", () => {
     const name = /wsJoinedEvent = "([^"]+)"/.exec(relay)![1];
     expect(client).toContain(`JOINED = "${name}"`);
     expect(shared).toContain("JOINED");
+  });
+  test("on the mark of the relay's own word, which no publish carries", () => {
+    const mark = /"event":"`\+wsJoinedEvent\+`","(\w+)":1,/.exec(relay)![1];
+    expect(relay.match(/wsJoinedEvent\+`","relay":1,"data"/g)!.length).toBe(relay.match(/"event":"`\+wsJoinedEvent\+`"/g)!.length);
+    expect(client).toContain(`if (msg.${mark} !== 1) return;`);
+    expect(shared).toContain(`if (one.${mark} !== 1) continue;`);
   });
   test("on the longest position an entry may be", () => {
     const most = Number(/resumeEntryMost = (\d+)/.exec(relay)![1]);

@@ -219,6 +219,8 @@ function dial(seats: Map<string, Seat>) {
       if (!seat) continue;
       if (seat.asks) {
         if (one.event === JOINED) {
+          // somebody's publish, relayed by a server of a release before
+          if (one.relay !== 1) continue;
           const word = readJoined(one.data);
           if (seat.awaiting) said(seat, word);
           // a word after the first: the topic had no history when this

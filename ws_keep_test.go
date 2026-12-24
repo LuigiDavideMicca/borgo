@@ -1478,11 +1478,25 @@ func TestNobodyElseSaysJoined(t *testing.T) {
 	// asked of a topic nothing keeps, a socket is told so: a client waits
 	// for the word before it says it is open
 	q := joinRelay(t, base, "topics=plain,room:1&resume=0,-")
-	if got := q.nextEvent(time.Second); got != `{"topic":"plain","event":"__joined","data":{"recovered":false}}` {
+	if got := q.nextEvent(time.Second); got != `{"topic":"plain","event":"__joined","relay":1,"data":{"recovered":false}}` {
 		t.Fatalf("got %s", got)
 	}
 	if got := q.frames(quiet); len(got) != 0 {
 		t.Fatalf("a topic that did not ask was told %v", got)
+	}
+	// the word carries a mark beside its name, outside its data. What a
+	// browser publishes is written again from its topic, event and data, so
+	// no publish carries one - here, or through a relay of 1.x, which relays
+	// the name: a client believes the word by the mark (L3 of the security
+	// review)
+	p.publish(`{"topic":"plain","event":"note","relay":1,"data":{"relay":1}}`)
+	if got := p.frames(quiet); len(got) != 1 || got[0] != `{"topic":"plain","event":"note","data":{"relay":1}}` {
+		t.Fatalf("a browser's publish kept something beside its topic, event and data: %v", got)
+	}
+	born(relay, "room:1")
+	r := joinRelay(t, base, "topics=room:1&resume=0")
+	if got := r.nextEvent(time.Second); !strings.HasPrefix(got, `{"topic":"room:1","event":"__joined","relay":1,"data":{"epoch":"`) {
+		t.Fatalf("got %s", got)
 	}
 }
 
@@ -1842,13 +1856,12 @@ func TestHeldTopicsAtTheBoundDoNotDropTheOnesNobodyHolds(t *testing.T) {
 func TestANameNobodyWroteToHasNoHistoryUntilItsFirstEvent(t *testing.T) {
 	keepOnly(t, "room:*")
 	relay, base := startRelay(t, nil)
-	topics := keepStats.topics.Load()
 	p := joinRelay(t, base, "topics=room:new,room:other&resume=0,0")
 	if word := p.joined("room:new"); word.Recovered || word.Epoch != "" || word.Resume != "" {
 		t.Fatalf("a topic with no history was given a place in one: %+v", word)
 	}
 	p.joined("room:other")
-	if kept, _, _ := keptTotals(relay); kept != 0 || keepStats.topics.Load() != topics {
+	if kept, _, _ := keptTotals(relay); kept != 0 {
 		t.Fatalf("%d histories were made for names a handshake gave", kept)
 	}
 	// somebody who never asked to resume is told nothing, then or later

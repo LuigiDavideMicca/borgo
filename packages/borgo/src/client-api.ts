@@ -44,7 +44,14 @@ export type SubscribeOptions = {
 
 // wsJoinedEvent in ws_keep.go: the relay's first word on a topic to a socket
 // that asked to resume - where the topic stands, the token to come back with,
-// and whether what was missed follows. Never an event of the page
+// and whether what was missed follows. Never an event of the page.
+//
+// The relay's word is the one that carries "relay": 1 beside its name. The
+// name is not enough: a relay of 1.x relays an event called "__joined" like
+// any other, and in a fleet half upgraded a member that published one told
+// a subscription it had recovered. Whatever a browser publishes is written
+// again by the relay from its topic, event and data, by 1.x and 2.0 alike,
+// so nothing published carries the mark; a word without it is dropped
 export const JOINED = "__joined";
 
 // the longest token that is given back to the relay: with the number before
@@ -169,7 +176,7 @@ export function subscribe(
       if (closed || ws !== socket) return;
       // only the frame is guarded: an exception in the page's own handler is
       // the page's bug, and swallowing it here hid it from the console
-      let msg: { topic?: unknown; event?: unknown; seq?: unknown; data?: unknown };
+      let msg: { topic?: unknown; event?: unknown; relay?: unknown; seq?: unknown; data?: unknown };
       try {
         msg = JSON.parse(event.data);
       } catch {
@@ -178,6 +185,8 @@ export function subscribe(
       if (!msg || msg.topic !== topic) return;
       if (!resume) return onEvent(msg.event, msg.data);
       if (msg.event === JOINED) {
+        // somebody's publish, relayed by a server of a release before
+        if (msg.relay !== 1) return;
         const word = readJoined(msg.data);
         if (!awaiting) {
           // a word after the first: the topic had no history when this
