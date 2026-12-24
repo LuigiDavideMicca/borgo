@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { agentsFile } from "./agents";
 import {
   cpSync,
   existsSync,
@@ -458,6 +459,9 @@ if (!docker) {
     rmSync(join(target, f), { force: true });
   }
 }
+
+// what a coding agent reads first: borgo's conventions, in a block an upgrade can rewrite
+write("AGENTS.md", agentsFile(name));
 
 // the readme must not describe a Dockerfile or stylesheet that is no longer there
 const readmePath = join(target, "README.md");

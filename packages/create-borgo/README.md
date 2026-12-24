@@ -49,6 +49,8 @@ bunx create-borgo@latest my-app --template full --tailwind --linter biome
 bunx create-borgo@latest ci-app --yes --no-git --no-docker
 ```
 
+Every template gets an `AGENTS.md`: what a coding agent needs before it writes in a borgo app — what borgo is, the conventions that differ from other React frameworks (API routes in Go with `//borgo:route`, loaders and actions, `<CsrfField />`, the typed `api()`), the commands to run and check, and where the docs of the installed version are, `node_modules/borgo-framework/docs/`. The part between `<!-- borgo:agents:begin -->` and `<!-- borgo:agents:end -->` is borgo's, and an upgrade rewrites it; what you write outside the markers is yours.
+
 The `base`, `full` and `site` templates get `BORGO_ORIGIN=http://localhost:3000` in `.env`: the address every page's canonical link and a shared link's preview are written under in development - and, in `site`, the sitemap, the feed and the cards. The server sets its own, in its environment; no file of the app has an address to edit before a deploy.
 
 The `full` template also gets a `.env` with a fresh `SESSION_SECRET` (48 CSPRNG bytes, generated per scaffold; `.env` is gitignored and dockerignored in every template): `bun run` loads it and borgo hands it to the Go binary, so sessions work out of the box and no key ever sits in the source. Keep it out of the repository; `borgo deploy init systemd` reads it from the same file.
