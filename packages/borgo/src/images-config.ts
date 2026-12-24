@@ -54,6 +54,8 @@ export type ImagesConfig = ImageSettings & {
   folders?: Readonly<Record<string, ImageSettings>>;
   // /_image: pictures resized when they are asked for; off when left out
   runtime?: boolean | RuntimeImages;
+  // the pixels, over all their frames, of the animations one build makes: past it the rest are left for the next
+  animationBudget?: number;
 };
 
 // what the build writes to .borgo/images.json for the go front, and what
@@ -102,6 +104,9 @@ export const DEFAULT_IMAGE_SETTINGS: ResolvedImageSettings = {
   jpeg: { quality: 75 },
   png: { compressionLevel: 9 },
 };
+
+// the most animationBudget may say: a thousand of the largest animation
+export const MAX_ANIMATION_BUDGET = 100_000_000_000;
 
 export const MIN_IMAGE_WIDTH = 16;
 // a 4k screen at full width is 3840: past that a file is bytes no screen shows
@@ -248,7 +253,11 @@ export function resolveRuntimeImages(config: ImagesConfig | null): ResolvedRunti
 
 export function checkImagesConfig(value: unknown, at = "images"): ImagesConfig {
   if (!isPlainObject(value)) throw new Error(`${at} is an object of settings`);
-  checkSettings({ ...value, runtime: undefined }, at, [...SETTING_KEYS, "folders", "runtime", "crop"]);
+  checkSettings({ ...value, runtime: undefined, animationBudget: undefined }, at, [...SETTING_KEYS, "folders", "runtime", "crop", "animationBudget"]);
+  const budget = (value as { animationBudget?: unknown }).animationBudget;
+  if (budget !== undefined && (typeof budget !== "number" || !Number.isInteger(budget) || budget < 1 || budget > MAX_ANIMATION_BUDGET)) {
+    throw new Error(`${at}.animationBudget is a whole number of pixels from 1 to ${MAX_ANIMATION_BUDGET}: the frames of every animation a build makes, width by height by frames, added up`);
+  }
   if (isPlainObject(value) && value.runtime !== undefined) checkRuntime(value.runtime, `${at}.runtime`);
   const folders = (value as ImagesConfig).folders;
   if (folders !== undefined) {

@@ -55,6 +55,7 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E4140: { where: "build", meaning: "images.ts sets a crop and the app has no sharp, the encoder that cuts an image." },
   BORGO_E4141: { where: "build", meaning: "An animated image has more frames, more pixels over its frames or more seconds than the build makes." },
   BORGO_E4142: { where: "build", meaning: "An image of images/ is animated and the app has no sharp, the encoder that writes an animation." },
+  BORGO_E4143: { where: "build", meaning: "The animations of one build are more pixels, over all their frames, than a build makes." },
   // 5xxx: a command that cannot run where it was run
   BORGO_E5001: { where: "cli", meaning: "`borgo upgrade` was run outside the root of a borgo app." },
   // 6xxx: the checks of borgo doctor: a failing check carries its own

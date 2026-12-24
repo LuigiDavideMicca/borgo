@@ -170,6 +170,10 @@ An animated GIF or WebP of `images/` has more than 1000 frames, more than 100 mi
 
 An image of `images/` is animated and the app has no sharp: Bun's own encoder writes no animation. A warning; no sizes are made of the file, so importing it fails. `bun add -d sharp`, or keep the animation in `public/`. [Images](images.md#an-image-that-moves).
 
+## BORGO_E4143
+
+The animations of `images/` that this build would have to make are, together, more pixels over their frames than a build makes: 2 billion - twenty of the largest animation - or `animationBudget` of `images.ts`. Each is within [what one animation may be](images.md#an-image-that-moves); the sum is the hours of an encoder a folder of them asks for. Like `BORGO_E4141`, a `.gif` is a warning and is left, and a `.webp` stops the build. What a build made stays in the cache and is not counted again: build once more, raise `animationBudget`, or keep the files in `public/`. [Images](images.md#an-image-that-moves).
+
 ## BORGO_E5001
 
 `borgo upgrade` was run outside the root of a borgo app: no `borgo-framework` in `package.json` and no borgo module in `go.mod`. Run it where `package.json` is. [borgo upgrade](dev-experience.md#borgo-upgrade).

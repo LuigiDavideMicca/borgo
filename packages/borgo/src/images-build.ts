@@ -35,6 +35,12 @@ const encoderOptions = (s: ResolvedImageSettings) => ({
 export const MAX_ANIMATION_FRAMES = 1000;
 export const MAX_ANIMATION_PIXELS = MAX_IMAGE_PIXELS;
 export const MAX_ANIMATION_SECONDS = 300;
+// and together: the pixels, over all their frames, of the animations one
+// build makes. Each within its own limits, a folder of a thousand of them is
+// still hours of an encoder; twenty of the largest is what a build does
+// unasked, and animationBudget of images.ts says another number. What the
+// cache holds is not made again and costs nothing
+export const DEFAULT_ANIMATION_BUDGET = 20 * MAX_ANIMATION_PIXELS;
 
 type Kind = "jpeg" | "png" | "webp" | "avif" | "gif";
 const KINDS: Record<string, { kind: Kind; formats: string[] }> = {
@@ -391,6 +397,8 @@ export async function planImages(
   const files = new Map<string, PlannedFile>();
   const used = new Set<string>();
   let made = 0;
+  const budget = config?.animationBudget ?? DEFAULT_ANIMATION_BUDGET;
+  let animated = 0;
   const started = performance.now();
   for (const path of paths) {
     const at = `images: ${JSON.stringify(path)}`;
@@ -419,6 +427,19 @@ export async function planImages(
     if (!cached) {
       let made1: Awaited<ReturnType<typeof encodeImage>>;
       try {
+        // an animation within its own limits - one past them is refused for that, below - is held to what is left of the build's
+        const motion = animationFacts(bytes);
+        const pixels = motion && motion.frames > 1 ? motion.width * motion.height * motion.frames : 0;
+        if (pixels > 0 && pixels <= MAX_ANIMATION_PIXELS && motion!.frames <= MAX_ANIMATION_FRAMES && !encoder.whole) {
+          if (animated + pixels > budget) {
+            throw new BorgoError(
+              "BORGO_E4143",
+              `${at} is ${pixels} pixels over its frames, and the animations of this build are ${animated} already - a build makes at most ${budget} (animationBudget of images.ts): ` +
+                `build again and the ones made so far come from the cache, raise the number, or keep the file in public/ [BORGO_E4143]`,
+            );
+          }
+          animated += pixels;
+        }
         made1 = await encodeImage(encoder, path, bytes, at, settings);
       } catch (error) {
         // a .gif was no image of the build before 2.0: one it cannot make is said, and stops nothing
