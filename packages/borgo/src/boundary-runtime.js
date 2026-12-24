@@ -11,33 +11,28 @@
 // slot) is where the server wrote it, <!--~s<k>--> ... <!--~/-->, or, when the component did not draw it, after
 // the boundary in <!--~l<k>--><template>: React is told of its nodes one by one and never looks inside them.
 //
-// A boundary inside a slot is a root of its own too, and the root around it mounts it: where its component draws
-// the slot it leaves a component that draws nothing (Nest), which reads every context provided above that place
-// and hands the inner root the same providers with the same values, now and whenever one changes. So a provider
-// in a client component reaches the client components among its server children, as it would in one tree.
-// Where the inner boundary stands directly among the slot's nodes, its own nodes must belong to its root alone -
-// two roots on one node write over each other's marks on it, and the outer one erases them when it lets the node
-// go - so the outer root is shown them as a Suspense boundary that never finishes hydrating: React keeps the
-// nodes of such a boundary as they are and makes nothing for them.
+// A boundary inside a slot is a root of its own too, and the root around it mounts it, with the contexts provided
+// above its place. That part is boundary-nest.js, a file of its own that every page's entry shares and that is
+// asked for only by a document in which a boundary stands among server children: scan finds that out before any
+// root is mounted, and the roots of such a document are mounted when the file has come (the server, which knows it
+// too, names the file in a modulepreload, so the two are fetched side by side). A document without one pays for
+// the question and not for the answer.
 //
 // What it reads of React beyond its documented surface: what a root reads of its container (nodeType, tagName,
 // nodeName, namespaceURI, ownerDocument, parentNode, firstChild, textContent, appendChild, insertBefore,
-// removeChild, addEventListener), and, to find the providers above a slot, the fiber of a class component
-// (_reactInternals), its parents (return) and which of them provide a context (tag 10, whose type is the
-// context): react-dom 19.3.1, held by test/boundaries-dom.test.ts.
+// removeChild, addEventListener): react-dom 19.3.1, held by test/boundaries-dom.test.ts. (boundary-nest.js reads
+// more, and says what.)
 import { Component, Suspense, createElement as h, use, useLayoutEffect, useState, useSyncExternalStore } from "react";
 import { createRoot, hydrateRoot } from "react-dom/client";
 
 const EMPTY = { __html: "" };
 const heard = {};
 const slots = {};
-let table, wrap;
+// tops: the boundaries that stand in no slot. nested: one stands in a slot. nest: boundary-nest.js, once it has come
+let table, wrap, tops, nested, nest;
 
 // the container of a root: the nodes between s and e
 function box(s, e) {
-  // (scan may have put a "$" after s and a "/$" before e, for the root around this one: the nodes are between
-  // those, and React takes a "$" at the top of a root for a boundary of its own)
-  const end = () => (e.previousSibling.data === "/$" ? e.previousSibling : e);
   const f = {
     nodeType: 1,
     ownerDocument: document,
@@ -47,10 +42,10 @@ function box(s, e) {
     get tagName() { const name = e.parentNode.nodeName; return /^(HTML|HEAD|BODY)$/.test(name) ? "DIV" : name; },
     get nodeName() { return f.tagName; },
     get namespaceURI() { return e.parentNode.namespaceURI; },
-    get firstChild() { let n = s.nextSibling; if (n.data === "$") n = n.nextSibling; return n === end() ? null : n; },
+    get firstChild() { const n = s.nextSibling; return n === e ? null : n; },
     // what React does to a container before it renders the root from nothing
     set textContent(_) { for (let n; (n = f.firstChild); ) n.remove(); },
-    appendChild(n) { n.$f = f; return e.parentNode.insertBefore(n, end()); },
+    appendChild(n) { n.$f = f; return e.parentNode.insertBefore(n, e); },
     insertBefore(n, before) { n.$f = f; return e.parentNode.insertBefore(n, before); },
     removeChild(n) { return n.parentNode.removeChild(n); },
     // every root asks for the same listeners: one real listener per event, on the document, finds the roots
@@ -79,8 +74,12 @@ const never = { then() {} };
 function Never() {
   throw never;
 }
-// what a root is shown in place of the nodes of a root inside it: a boundary that never finishes hydrating
+// What a root is shown in place of nodes that are not its own to describe - a Suspense a server component drew
+// among its server children, or a root inside it: a boundary that never finishes hydrating. React keeps the nodes
+// of such a boundary as they are and makes nothing for them
+// (one element, the same at every render: a new one would have React render the boundary, from nothing)
 const kept = h(Suspense, null, h(Never));
+const Kept = () => kept;
 const idle = () => () => {};
 
 // a server child, where the client component draws it
@@ -92,7 +91,6 @@ function Slot({ k }) {
   const [adopted] = useState(() => {
     if (m.t) {
       // not drawn by the server: its nodes wait in a template, and are put in place when it is shown
-      scan(m.t.content, m);
       m.n = [document.createComment(""), ...m.t.content.childNodes, document.createComment("")];
       m.t = 0;
     }
@@ -103,9 +101,12 @@ function Slot({ k }) {
     for (let i = 0, deep = 0; i < m.n.length; i++) {
       const n = m.n[i];
       if (n.nodeType === 8) {
-        // a boundary of its own stands here (scan wrote the two comments): not this root's nodes
-        if (n.data[0] === "$" && !deep++) out.push(h(Nest, { key: i, s: n.previousSibling, d: 1 }));
-        else if (n.data === "/$") deep--;
+        // from "$" to its "/$": a boundary of its own (boundary-nest.js wrote the two comments, after its marker),
+        // mounted from here, or a Suspense of the server's. Not this root's nodes either way
+        if (n.data[0] === "$" && !deep++) {
+          const s = n.previousSibling;
+          out.push(s && s.$d ? ((s.$p = 1), h(nest.N, { key: i, s, d: 1 })) : h(Kept, { key: i }));
+        } else if (n.data === "/$") deep--;
       } else if (!deep) {
         if (n.nodeType !== 1) out.push(n.data);
         else {
@@ -122,50 +123,20 @@ function Slot({ k }) {
     }
     return out;
   });
-  // when it is taken away: the nodes that stand between its two comments NOW - a root inside it may have put
-  // others in place of the ones the server wrote - are what is shown the next time
-  useLayoutEffect(() => () => {
-    const n = [];
-    for (let x = m.n[0]; x; x = x === m.n[m.n.length - 1] ? 0 : x.nextSibling) n.push(x);
-    m.n = n;
-  }, []);
+  // when it is taken away, what stands between its two comments now is what is shown the next time (a root inside
+  // it may have put other nodes in place of the server's)
+  useLayoutEffect(() => () => nest && nest.left(m), []);
   // the same nodes, in front of one marker React owns; then the boundaries among them that have no place of
   // their own above, each mounted from here
-  return [adopted || h("template", { key: 0, ref: (t) => { if (t) t.before(...m.n); else for (const n of m.n) n.remove(); } }), m.b.map((s) => (adopted && s.$d ? null : h(Nest, { key: s.$k, s })))];
-}
-
-// Where a slot is drawn, for each boundary in it: the contexts provided above this place, the nearest first
-class Nest extends Component {
-  render() {
-    const cs = [];
-    for (let f = this._reactInternals; f; f = f.return) if (f.tag === 10 && !cs.includes(f.type)) cs.push(f.type);
-    return h(Inner, { ...this.props, cs });
-  }
-}
-// ...and the root of that boundary, given them: hydrated once the root around it has its nodes, and rendered again,
-// in the same commit, when a value changes. Where the boundary stands directly among this root's nodes (d), this
-// is also what keeps them: reading every context above is what stops React, when one of them changes, from
-// looking below for readers - it would find the boundary that never hydrates, and render it from nothing
-function Inner({ s, cs, d }) {
-  const vs = cs.map(use);
-  useLayoutEffect(() => {
-    // one boundary that cannot be mounted costs that boundary
-    try {
-      const el = (s.$l ||= element(s)) && cs.reduce((el, c, i) => h(c, { value: vs[i] }, el), s.$l);
-      if (s.$r) s.$r.render(el);
-      else if (el) s.$r = mount(s, el);
-    } catch (x) { console.error(x); }
-    // (not at every render: a root that is told to render before it has hydrated starts over from nothing)
-  }, vs);
-  return d && kept;
+  return [adopted || h("template", { key: 0, ref: (t) => { if (t) t.before(...m.n); else for (const n of m.n) n.remove(); } }), nest ? m.b.map((s) => (adopted && s.$p ? null : h(nest.N, { key: s.$k, s }))) : null];
 }
 
 // The root of a boundary. Two kinds are rendered and not hydrated - React takes the server's nodes away in the
 // commit that puts its own in, so nothing is seen of it: one that waited in a template (what the server drew of
 // it was drawn under the values its providers had then, and they may be others by the time it is shown), and
 // one react-dom/server rendered as part of the whole page (<!--~c: its ids are that render's, not its own)
-function mount(s, el) {
-  const b = box(s, s.$e);
+function mount(s, el, from = s, to = s.$e) {
+  const b = box(from, to);
   const o = { identifierPrefix: s.$k };
   if (!s.$c) return hydrateRoot(b, el, o);
   const root = createRoot(b, o);
@@ -189,8 +160,9 @@ function element(s) {
   return wrap(h(ref.pop ? table[ref[0]][ref[1]] : table[ref], props));
 }
 
-// The markers under `root`, in the order of the document. Every slot is remembered, with the boundaries that stand
-// in it; a boundary in no slot is hydrated - or, under the template of slot `m`, left to that slot
+// The markers under `root`, in the order of the document, and under the template of every slot the server did not
+// see drawn (`m`: that slot). Every slot is remembered, with the boundaries that stand in it; a boundary in no slot
+// is one of `tops`
 function scan(root, m) {
   const walker = document.createTreeWalker(root, 128);
   const open = [];
@@ -205,8 +177,10 @@ function scan(root, m) {
       if (!t || t !== (self.__b || 0)[0]) continue;
       c.$k = k;
       c.$c = m || d[1] === "c";
-      if (d[1] === "l") slots[k] ||= { t: c.nextSibling };
-      else open.push(c);
+      if (d[1] === "l") {
+        const t = c.nextSibling;
+        if (!slots[k] && t && t.content) scan(t.content, (slots[k] = { t }));
+      } else open.push(c);
     } else {
       // the server writes the two comments of a pair under one parent: any other closing comment closes nothing
       const s = open[open.length - 1];
@@ -219,20 +193,10 @@ function scan(root, m) {
         slots[s.$k] ||= { n, b: s.$b || [] };
       } else if (!s.$e) {
         s.$e = c;
+        // in a slot: that slot's to mount, with what boundary-nest.js brings
         const o = open[open.length - 1];
-        if (o) {
-          // in a slot: that slot's to mount. Directly among its nodes: marked for the root around it, before
-          // that root reads them
-          (o.$b ||= []).push(s);
-          if (o.parentNode === s.parentNode) { s.$d = 1; s.after(document.createComment("$")); c.before(document.createComment("/$")); }
-        } else if (m) m.b.push(s);
-        else {
-          // one boundary that cannot be mounted costs that boundary
-          try {
-            const el = element(s);
-            if (el) mount(s, el);
-          } catch (x) { console.error(x); }
-        }
+        (o ? (o.$b ||= []) : m ? m.b : tops).push(s);
+        if (o || m) nested = 1;
       }
     }
   }
@@ -241,10 +205,27 @@ function scan(root, m) {
 export function boot(components, wrapped = (element) => element) {
   table = components;
   wrap = wrapped;
+  tops = [];
+  nested = 0;
   scan(document);
+  const go = () => {
+    for (const s of tops) {
+      // one boundary that cannot be mounted costs that boundary
+      try {
+        const el = element(s);
+        if (el) mount(s, el);
+      } catch (x) { console.error(x); }
+    }
+  };
+  // a file that did not come costs the boundaries among server children, which stay the server's markup
+  if (nested) import("./boundary-nest.js").then((m) => { nest = m.nest(h, Component, use, useLayoutEffect, kept, mount, element, slots); }).catch(console.error).then(go);
+  else go();
 }
 
 // for a test that loads one document after another into one runtime; an entry has one document and never calls it
 export function forget() {
   for (const k in slots) delete slots[k];
+  nest = undefined;
 }
+// ...and whether the last document asked for boundary-nest.js
+export const asked = () => !!nested;

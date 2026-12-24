@@ -307,11 +307,18 @@ export function serverManifestSource(pages: Record<string, PageBoundaries>, spec
   return lines.join("\n");
 }
 
+// how boundary-runtime.js names boundary-nest.js, beside it
+export const NEST_IMPORT = "./boundary-nest.js";
+
 // .borgo/b-<page>.tsx: the entry of one server page. The runtime is written INTO it (it is small, and a module of
 // its own would be one more request on every such page), then the page's client modules by the names of its
 // table, then the call. `runtime` is the text of boundary-runtime.js
-export function boundaryEntrySource(page: PageBoundaries, runtime: string, specifier: (file: string) => string, options: { theme?: string | null } = {}): string {
-  const body = runtime.replace(/^export /gm, "");
+export function boundaryEntrySource(page: PageBoundaries, runtime: string, specifier: (file: string) => string, options: { theme?: string | null; nest?: string } = {}): string {
+  // The one file the runtime may ask for later, boundary-nest.js, by the name the build gave it (`nest`): beside
+  // the entry, wherever that is served from. The bundler is told to leave that import as it is written (the
+  // build's `external`): following it, it would add its own loader for such imports to the chunk every page
+  // shares, more bytes than the file itself
+  const body = runtime.replace(/^export /gm, "").replace(`import("${NEST_IMPORT}")`, () => `import(${JSON.stringify(options.nest ? `./${options.nest}` : NEST_IMPORT)})`);
   const imports: string[] = [];
   const table: string[] = [];
   page.modules.forEach((m, i) => {
@@ -541,11 +548,13 @@ const componentName = (type: unknown): string => {
 
 // What the renderer is handed with a server page that has boundaries (engine.js, layers): the token of this
 // document, and what to do with a component it meets in the server layer. `records` is emptied and becomes
-// [token, record of boundary 1, ...]. `table`: the page's client components (referenceTable)
+// [token, record of boundary 1, ...]. `table`: the page's client components (referenceTable). `on.nested`: a
+// boundary of this document stands among the server children of another - the one thing the browser needs
+// boundary-nest.js for, so the document names that file only then
 export function boundaryLayers(
   table: WeakMap<object, BoundaryRef>,
   records: (string | BoundaryRecord | 0)[],
-  on: { undrawn?: (component: string) => void } = {},
+  on: { undrawn?: (component: string) => void; nested?: () => void } = {},
 ) {
   const token = boundaryToken();
   records.length = 0;
@@ -556,13 +565,14 @@ export function boundaryLayers(
     has: (type: unknown): boolean => type !== null && (typeof type === "function" || typeof type === "object") && table.has(type),
     // a client component of the page's table: recorded with what crosses, and rendered with what the browser
     // will read back. Anything else is a server component (null)
-    bound(type: unknown, props: unknown, slot: (node: unknown, guarded?: boolean) => [number, unknown]): { n: number; props: Record<string, unknown> } | null {
+    bound(type: unknown, props: unknown, slot: (node: unknown, guarded?: boolean) => [number, unknown], inside = false): { n: number; props: Record<string, unknown> } | null {
       // (one that stood directly in a prop of a client component never comes here: crossProps took it)
       if (type === OnlyIfDrawn) throw new BoundaryGuardError();
       if (type === null || (typeof type !== "function" && typeof type !== "object")) return null;
       const ref = table.get(type);
       if (ref === undefined) return null;
       const crossed = crossProps(props, slot, componentName(type));
+      if (inside) on.nested?.();
       return { n: records.push(boundaryRecord(ref, crossed)) - 1, props: crossed.local };
     },
     // a Suspense that failed took these boundaries' markup with it: their props are not written either. The

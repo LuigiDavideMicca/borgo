@@ -635,7 +635,7 @@ export async function serve({
   // pages have their boundaries whatever renders them - borgo's renderer, or react-dom/server under borgo dev,
   // with BORGO_SSR=react, and for a page that renderer hands back (boundaries-react.ts). A build made without the
   // variable left no index, and nothing below is reached
-  const boundaryPages = new Map<string, { entry: string; preload: string[]; table: () => Promise<WeakMap<object, BoundaryRef>> }>();
+  const boundaryPages = new Map<string, { entry: string; preload: string[]; nest: string | null; table: () => Promise<WeakMap<object, BoundaryRef>> }>();
   {
     const index = readBoundaryIndex(".borgo");
     if (Object.keys(index).length) {
@@ -646,6 +646,7 @@ export async function serve({
         boundaryPages.set(file, {
           entry: `${switches.assetOrigin}/assets/${one.entry}`,
           preload: one.preload.map((name) => `${switches.assetOrigin}/assets/${name}`),
+          nest: one.nest ? `${switches.assetOrigin}/assets/${one.nest}` : null,
           table: onceLoaded(() => load().then(referenceTable)),
         });
       }
@@ -871,6 +872,8 @@ export async function serve({
     // the n-th is <!--~b<n>.<token>-->, from 1
     const bounded = route.module.hydrate === false ? boundaryPages.get(route.file) : undefined;
     const records: (string | BoundaryRecord | 0)[] = [];
+    // whether one of them stands among the server children of another: what the browser asks one more file for
+    let nested = false;
     return renderDocument(
       req,
       route,
@@ -879,7 +882,7 @@ export async function serve({
       {
         ...renderOptions,
         sharedRender: shared,
-        ...(bounded ? { boundaries: () => (records.length > 1 ? { records, entry: bounded.entry, preload: bounded.preload } : null) } : {}),
+        ...(bounded ? { boundaries: () => (records.length > 1 ? { records, entry: bounded.entry, preload: bounded.preload, nest: nested ? bounded.nest : null } : null) } : {}),
         ...(failed
           ? {
               onError: (error: unknown) => {
@@ -900,7 +903,7 @@ export async function serve({
               // rendered with what the browser will read back. Anything else is a server component
               const table = await bounded.table();
               // (each call starts the records over: what a render that was given up had recorded is not sent)
-              const made = () => boundaryLayers(table, records, { undrawn: undrawnOn(route.file) });
+              const made = () => ((nested = false), boundaryLayers(table, records, { undrawn: undrawnOn(route.file), nested: () => void (nested = true) }));
               // ...and when the page is react-dom/server's - the renderer is loading, off, or does not take the
               // page - the same records and the same markers, from the tree itself
               const apart = async (part: unknown, identifierPrefix: string) => {

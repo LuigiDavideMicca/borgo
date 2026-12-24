@@ -112,19 +112,26 @@ export function reactBoundaries(
   // every boundary that was given server children, with them and with those contexts' values at its place
   const given: { type: unknown; slots: Slot[]; cs: unknown[]; vs: unknown[] }[] = [];
   const use = React.use as (context: unknown) => unknown;
+  // whether a place of the tree is among the server children of a boundary
+  const Inside = React.createContext(false);
 
   // a server child, where the client component draws it
   function SlotOut({ s }: { s: Slot }) {
     s.r = true;
-    return h(React.Fragment, null, mark("s" + s.k + token), rewrite(s.node), mark("/"));
+    return h(React.Fragment, null, mark("s" + s.k + token), h(Inside, { value: true }, rewrite(s.node)), mark("/"));
   }
   const bound = (type: unknown, props: unknown) => {
     const slots: Slot[] = [];
-    const r = layers.bound(type, props, (node, guarded) => {
-      const s: Slot = { k: slotNumber++, node, g: guarded === true, r: false };
-      slots.push(s);
-      return [s.k, h(SlotOut, { s })];
-    })!;
+    const r = layers.bound(
+      type,
+      props,
+      (node, guarded) => {
+        const s: Slot = { k: slotNumber++, node, g: guarded === true, r: false };
+        slots.push(s);
+        return [s.k, h(SlotOut, { s })];
+      },
+      use(Inside) === true,
+    )!;
     if (slots.length) {
       const cs = [...provided];
       given.push({ type, slots, cs, vs: cs.map(use) });
@@ -254,7 +261,7 @@ export function reactBoundaries(
           if (s.g) continue;
           sent = true;
           const part = swap();
-          html += `<!--~l${s.k}${token}--><template>${part.push(await render(cs.reduce((inside, context, at) => h(context, { value: vs[at] }, inside), rewrite(s.node)), `u${s.k}`))}${part.end()}</template>`;
+          html += `<!--~l${s.k}${token}--><template>${part.push(await render(cs.reduce((inside, context, at) => h(context, { value: vs[at] }, inside), h(Inside, { value: true }, rewrite(s.node))), `u${s.k}`))}${part.end()}</template>`;
         }
         if (sent) layers.undrawn(type);
       }

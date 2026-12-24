@@ -2538,7 +2538,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   // without the switch has no such entry and no such file: its bundles are what they were
   let boundaries: BoundaryPlan | null = null;
   if (boundariesBuild()) {
-    boundaries = await planBoundaries(process.cwd(), genDir, serverPages, { theme: themeClient });
+    boundaries = await planBoundaries(process.cwd(), genDir, serverPages, { theme: themeClient, dev });
     for (const warning of boundaries.classified.warnings) console.warn(`  ${c.terracotta(g.change)} ${warning}`);
   }
   else forgetBoundaries(genDir);
@@ -2730,6 +2730,8 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
       minify: !dev,
       metafile: true,
       naming: { entry: "[name]-[hash].[ext]", chunk: "b-[hash].[ext]" },
+      // (the one import an entry leaves for the browser: boundary-nest.js, written beside it below)
+      ...(boundaries.nest ? { external: [`./${boundaries.nest.name}`] } : {}),
       define,
       plugins: [appTranspile(define, dev, envSwap), imageImportPlugin(imagePlan?.images ?? null)],
       ...(sourceMaps && !dev ? { sourcemap: "external" as const } : {}),
@@ -2747,6 +2749,12 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
       renameSync(output.path, join(process.cwd(), "dist", "sourcemaps", basename(output.path)));
     }
     boundaryOutputs = bundle.outputs.filter((o) => o.kind !== "sourcemap" && !o.path.endsWith(".map")).map((o) => ({ path: o.path, kind: o.kind, hash: o.hash, size: o.size }));
+    // ...and the one file every entry may ask for (boundary-nest.js), which the bundler was not shown
+    if (boundaries.nest) {
+      const path = join(outDir, boundaries.nest.name);
+      await Bun.write(path, boundaries.nest.text);
+      boundaryOutputs.push({ path, kind: "chunk", hash: boundaries.nest.hash, size: Buffer.byteLength(boundaries.nest.text) });
+    }
     try {
       writeBoundaryIndex(genDir, indexBoundaries(boundaries, bundle.metafile));
     } catch (error) {

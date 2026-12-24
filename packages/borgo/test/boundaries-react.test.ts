@@ -116,12 +116,13 @@ const pages: Record<string, () => unknown> = {
   failed: () => h(Layout, null, h(Counter, { start: 1 }), h(React.Suspense, { fallback: h("i", null, "unavailable") }, h(Counter, { start: 41, label: "IT60X0542811101000000123456" }), h(Throws)), h(Counter, { start: 3 })),
 };
 
-type Served = { html: string; records: (string | BoundaryRecord | 0)[]; undrawn: string[]; errors: unknown[] };
+type Served = { html: string; records: (string | BoundaryRecord | 0)[]; undrawn: string[]; errors: unknown[]; nested?: boolean };
 async function byEngine(page: () => unknown): Promise<Served> {
   const records: (string | BoundaryRecord | 0)[] = [];
   const undrawn: string[] = [];
   const errors: unknown[] = [];
-  const r = engine.renderToHtml(page(), { onError: (e: unknown) => void errors.push(e), noClient: true, layers: { plain: true, ...boundaryLayers(refs, records, { undrawn: (c) => void undrawn.push(c) }) } });
+  let nested = false;
+  const r = engine.renderToHtml(page(), { onError: (e: unknown) => void errors.push(e), noClient: true, layers: { plain: true, ...boundaryLayers(refs, records, { undrawn: (c) => void undrawn.push(c), nested: () => void (nested = true) }) } });
   let html: string;
   if (typeof r === "string") html = r;
   else {
@@ -129,7 +130,7 @@ async function byEngine(page: () => unknown): Promise<Served> {
     html = shell;
     for await (const chunk of rest) html += chunk;
   }
-  return { html, records, undrawn, errors };
+  return { html, records, undrawn, errors, nested };
 }
 async function byReact(page: () => unknown): Promise<Served> {
   const records: (string | BoundaryRecord | 0)[] = [];
@@ -141,14 +142,17 @@ async function byReact(page: () => unknown): Promise<Served> {
     await stream.allReady;
     return new native.Response(stream).text();
   };
-  const made = reactBoundaries(React, page(), boundaryLayers(refs, records, { undrawn: (c) => void undrawn.push(c) }), records, apart);
+  let nested = false;
+  const made = reactBoundaries(React, page(), boundaryLayers(refs, records, { undrawn: (c) => void undrawn.push(c), nested: () => void (nested = true) }), records, apart);
   const stream = await renderToReadableStream(made.element as React.ReactNode, { onError });
   await stream.allReady;
-  return { html: await new native.Response(made.body(stream)).text(), records, undrawn, errors };
+  const html = await new native.Response(made.body(stream)).text();
+  return { html, records, undrawn, errors, nested };
 }
 
 let boot: (components: unknown[]) => void;
 let forget: () => void;
+let asked: () => boolean;
 const said: string[] = [];
 const reported: string[] = [];
 const realError = console.error;
@@ -160,7 +164,10 @@ beforeAll(async () => {
   console.error = (...args: unknown[]) => void (String(args[0]).includes("multiple renderers concurrently rendering the same context provider") || said.push(args.map(String).join(" ")));
   (globalThis as { reportError?: unknown }).reportError = (error: unknown) => void reported.push(String(error));
   // @ts-ignore javascript
-  ({ boot, forget } = await import("../src/boundary-runtime.js"));
+  ({ boot, forget, asked } = await import("../src/boundary-runtime.js"));
+  // as a document that needs it names it in a modulepreload: there when the runtime asks for it
+  // @ts-ignore javascript
+  await import("../src/boundary-nest.js");
 });
 afterAll(async () => {
   console.error = realError;
@@ -326,4 +333,25 @@ test("through the renderer in front of react-dom/server: while it loads, when it
   expect(r.routes).toEqual({ "plain.tsx": { string: 1, react: 0, handedBack: 1 }, "waits.tsx": { string: 0, react: 2, handedBack: 2 } });
   expect(r.lines.length).toBe(1);
   expect(r.lines[0]).toContain("[BORGO_E4202]");
+});
+
+test("whether a boundary stands among the server children of another is said the same by both renderers, and is what the browser finds: the one case in which it asks for boundary-nest.js", async () => {
+  const more: Record<string, () => unknown> = {
+    // server children with no boundary among them, drawn and not drawn; and boundaries side by side
+    flat: () => h(Layout, null, h(Disclosure, { title: "d" }, h(Members)), h(Gate, { allowed: false }, h(Members)), h(Counter, { start: 1 }), h(Frame, null, h(Counter, { start: 2 }))),
+    // a boundary reached through a server component among server children
+    through: () => h(Layout, null, h(Disclosure, { title: "d" }, h(Frame, null, h(MemoServer, null, h(Counter, { start: 1 }))))),
+    // ...and one among server children nothing drew
+    hidden: () => h(Layout, null, h(Gate, { allowed: false }, h(Frame, null, h(Counter, { start: 1 })))),
+  };
+  const expected: Record<string, boolean> = { index: true, shapes: true, provider: true, gate: true, provided: false, failed: false, flat: false, through: true, hidden: true };
+  for (const [name, page] of Object.entries({ ...pages, ...more })) {
+    const ours = await byEngine(page);
+    const theirs = await byReact(page);
+    expect([name, ours.nested, theirs.nested]).toEqual([name, expected[name], expected[name]]);
+    for (const served of [ours, theirs]) {
+      await open(served);
+      expect([name, asked()]).toEqual([name, expected[name]!]);
+    }
+  }
 });
