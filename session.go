@@ -120,7 +120,7 @@ func sessionsWithoutSecret() error {
 		return nil
 	}
 	return fmt.Errorf("borgo: this app uses sessions%s and SESSION_SECRET is not set, so borgo refuses to start rather than answer the first sign-in with a 500. "+
-		"Set it in the environment or in .env.production to at least %d bytes (openssl rand -base64 48)", at, sessionSecretMinLen)
+		"Set it in the environment or in .env.production to at least %d bytes (openssl rand -base64 48) [BORGO_E2001]", at, sessionSecretMinLen)
 }
 
 // The output size of the hash it keys. Below it one captured cookie is an

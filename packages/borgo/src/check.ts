@@ -324,6 +324,22 @@ class Site {
   }
 }
 
+// what the browser of the check may ask for. `loopbackOnly`: an address of
+// this machine, by a loopback name or address, and what is no request at all
+export function browserMayAsk(address: string, loopbackOnly: boolean): boolean {
+  if (!loopbackOnly) return true;
+  let url: URL;
+  try {
+    url = new URL(address);
+  } catch {
+    return false;
+  }
+  if (url.protocol === "data:" || url.protocol === "blob:" || url.protocol === "about:") return true;
+  if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+  const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  return host === "localhost" || host.endsWith(".localhost") || host === "::1" || /^127(\.\d{1,3}){3}$/.test(host);
+}
+
 async function follow(url: string, fetcher: NonNullable<CheckOptions["fetcher"]>, site: Site, method: "GET" | "HEAD"): Promise<Fetched> {
   const chain: string[] = [];
   let at = url;
@@ -749,6 +765,14 @@ async function browserChecks(
     for (const width of widths) {
       const context = await browser.newContext({ viewport: { width, height: 800 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
       await context.addInitScript(LISTEN_CSP);
+      // a check an agent's tool started (borgo mcp) is this machine's alone:
+      // what a page names elsewhere - a script, an image, a redirect - is not fetched
+      if (process.env.BORGO_CHECK_LOOPBACK_ONLY === "1") {
+        await context.route(
+          (url: URL) => !browserMayAsk(url.href, true),
+          (route: any) => route.abort("blockedbyclient"),
+        );
+      }
       // what --ignore leaves to the proxy is not asked of the app here either:
       // answered empty, so a counter's script is no 404 in the console
       if (site.ignore.length) {

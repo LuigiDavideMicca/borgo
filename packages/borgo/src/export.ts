@@ -24,6 +24,7 @@ import { canonicalPath, matchRoute, routeGuards, type PrerenderParams, type Rout
 import { cardOf, cardPath, CARD_TYPE, isCard } from "./card";
 import { freePorts, frontTopology, goBinName, INTERNAL_KEY_HEADER, renderEnv, runBorgogen, STRICT_RENDER_HEADER, withoutRenderEnv } from "./util";
 import { RENDER_ERRORED_HEADER } from "./isr";
+import { dropDevSwitch } from "./production-env";
 import { goBuildEnv, sweepAbandoned } from "./go-build";
 
 type ExportModule = Route["module"];
@@ -560,6 +561,9 @@ export function inOrder<T, R>(items: readonly T[], ahead: number, work: (item: T
 export async function exportSite(options: { language?: string } = {}): Promise<number> {
   const t0 = performance.now();
   console.log(`\n  ${banner("export")}\n`);
+  // borgo dev's switch does not reach the server the export is read from
+  const devSet = dropDevSwitch(process.env, "export");
+  if (devSet) console.error(`  ${c.yellow("!")} ${devSet}`);
   // before anything is built: a refusal costs nothing
   let languageRefusal: string | null;
   try {

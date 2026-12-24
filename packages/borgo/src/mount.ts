@@ -41,7 +41,7 @@ import {
   type SlotModule,
 } from "./router";
 import { commitInTransition, transitionsAvailable, viewTransitionOf, type TransitionDirection } from "./view-transition";
-import { attachDevChannel, attachDevOverlay } from "./dev-client";
+import { attachDevChannel, attachDevOverlay, noteRecovered } from "./dev-client";
 import { showOverlay } from "./client-overlay";
 
 // substituted by the bundler, so that a production build drops the dev channel
@@ -57,7 +57,7 @@ declare global {
     __BORGO_CSP__?: string;
     __BORGO_TITLE__?: string;
     __BORGO_LANG__?: string;
-    __BORGO_DEV__?: number;
+    __BORGO_DEV__?: number | string;
   }
 }
 
@@ -296,7 +296,11 @@ export function mount({ createElement, hydrateRoot, Component, Suspense, routes,
       // and the console, and the dev overlay's listener, still hear: these
       // options replace react's own reporting, which did that
       onUncaughtError: (error: unknown, info: unknown) => (aloud(error), reportClientError(error, info)),
-      onRecoverableError: (error: unknown, info: unknown) => (aloud(error), reportClientError(error, info)),
+      // under borgo dev the overlay is told first that this one is React's own
+      // account of a mismatch, before the window's listener hears it as any error
+      onRecoverableError: (error: unknown, info: unknown) => (
+        process.env.NODE_ENV !== "production" && window.__BORGO_DEV__ && noteRecovered(error), aloud(error), reportClientError(error, info)
+      ),
     } as never);
     attachNavigation();
     // navigate() and revalidate() from the app's own code take the road a

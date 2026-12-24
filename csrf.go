@@ -246,18 +246,18 @@ func apiCsrfRefusalCause(r *http.Request) string {
 		if site := r.Header.Get("Sec-Fetch-Site"); site != "" {
 			said = "Sec-Fetch-Site: " + site
 		}
-		return "the browser says a page of another origin posted this (" + said + "), and a form post from another origin is refused whatever it carries. If that origin is yours, mount the route with //borgo:route ... cross-site (borgo.HandleCrossSite) and check the caller yourself; if it is this app behind a proxy, the proxy is changing the Host"
+		return "the browser says a page of another origin posted this (" + said + "), and a form post from another origin is refused whatever it carries. If that origin is yours, mount the route with //borgo:route ... cross-site (borgo.HandleCrossSite) and check the caller yourself; if it is this app behind a proxy, the proxy is changing the Host [BORGO_E3001]"
 	}
 	expected, present := csrfCookieValue(r)
 	switch {
 	case !present:
-		return "the request carries a session and no borgo_csrf cookie, with a body a <form> can send; " + viaForm
+		return "the request carries a session and no borgo_csrf cookie, with a body a <form> can send; " + viaForm + " [BORGO_E3002]"
 	case expected == "":
-		return "the request carries two borgo_csrf cookies that disagree, which reads as no token. Clear the cookies of this host: another app on the same host or on a parent domain has set one"
+		return "the request carries two borgo_csrf cookies that disagree, which reads as no token. Clear the cookies of this host: another app on the same host or on a parent domain has set one [BORGO_E3003]"
 	case r.Header.Get(csrfHeader) == "" && formSendable(r):
-		return "this is a form posted straight to an /api route, with no X-CSRF-Token header; " + viaForm
+		return "this is a form posted straight to an /api route, with no X-CSRF-Token header; " + viaForm + " [BORGO_E3004]"
 	case r.Header.Get(csrfHeader) == "":
-		return `this request has no X-CSRF-Token header: it was not sent through apiFetch. Replace fetch(...) with apiFetch(...) (import { apiFetch } from "borgo-framework") or use the typed api client, which does; both add the header from the borgo_csrf cookie`
+		return `this request has no X-CSRF-Token header: it was not sent through apiFetch. Replace fetch(...) with apiFetch(...) (import { apiFetch } from "borgo-framework") or use the typed api client, which does; both add the header from the borgo_csrf cookie [BORGO_E3005]`
 	}
-	return "the X-CSRF-Token header does not match the borgo_csrf cookie. A header written by hand, or a token read before the cookie changed (a sign-in in another tab): let apiFetch read it at the moment of the call"
+	return "the X-CSRF-Token header does not match the borgo_csrf cookie. A header written by hand, or a token read before the cookie changed (a sign-in in another tab): let apiFetch read it at the moment of the call [BORGO_E3006]"
 }

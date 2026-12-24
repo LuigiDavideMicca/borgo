@@ -80,7 +80,7 @@ export const REMOVED_FLAGS: Record<string, Record<string, string>> = {
   start: {
     // refused since 0.30, when the go binary became the front; removed in 2.0
     "--front-only":
-      "--front-only was removed in borgo 2.0 - the go binary answers the public port and the render service runs behind it on loopback, so the two halves run together: start the app with `borgo start`, without the flag, on one host",
+      "--front-only was removed in borgo 2.0 - the go binary answers the public port and the render service runs behind it on loopback, so the two halves run together: start the app with `borgo start`, without the flag, on one host [BORGO_E1002]",
   },
 };
 

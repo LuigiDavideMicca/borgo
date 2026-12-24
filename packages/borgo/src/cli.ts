@@ -206,6 +206,12 @@ switch (command) {
       }
       process.exit(await child.exited);
     }
+    // borgo dev's switch does not reach a production server (production-env.ts)
+    {
+      const { dropDevSwitch } = await import("./production-env");
+      const devSet = dropDevSwitch(process.env, "start");
+      if (devSet) console.error(`  ${c.yellow("!")} ${devSet}`);
+    }
     // an intentional stop must exit 0, or a supervisor restart-loops; the
     // flag wins the race when the signal reaches the child first. The
     // first signal is passed on and this process stays - it renders the
@@ -487,6 +493,16 @@ switch (command) {
     process.exit(await routesCommand(process.argv.slice(3)));
   }
 
+  case "upgrade": {
+    const { upgradeCommand } = await import("./upgrade");
+    process.exit(await upgradeCommand(process.argv.slice(3)));
+  }
+
+  case "mcp": {
+    const { mcpCommand } = await import("./mcp");
+    process.exit(await mcpCommand(process.argv.slice(3)));
+  }
+
   case "docs": {
     const { docsCommand } = await import("./docs-cli");
     process.exit(docsCommand(process.argv.slice(3)));
@@ -498,7 +514,7 @@ switch (command) {
   }
 
   default: {
-    console.log(`\n  ${banner()}\n\n  usage: borgo <dev|build|start|mirror|export|deploy|pwa|doctor|i18n|font|indexnow|migrate|check|routes|openapi|docs>\n`);
+    console.log(`\n  ${banner()}\n\n  usage: borgo <dev|build|start|mirror|export|deploy|pwa|doctor|i18n|font|indexnow|migrate|check|routes|openapi|docs|upgrade|mcp>\n`);
     // the banner answers --help and --version, which must not exit 1
     process.exit(!command || /^(-h|--help|-v|--version)$/.test(command) ? 0 : 1);
   }

@@ -43,6 +43,12 @@ describe("the client entries of a production build", () => {
   test("hold nothing of the dev channel", () => {
     expect(ships.page).toContain("borgo:scroll:");
     for (const said of ["borgo:devstamp", "/__borgo/dev", "unhandled rejection"]) expect(ships.page).not.toContain(said);
+    // nor of the error overlay: its panel, its buttons, the doors they knock on
+    for (const entry of ["page", "islands"]) {
+      for (const said of ["data-borgo-open", "data-borgo-copy", "X-Borgo-Dev", "errors.json", "copy for an agent", "open in editor", ".borgo-ov"]) {
+        expect(ships[entry]).not.toContain(said);
+      }
+    }
   });
 
   // the bundler follows a name through a list of exports to the module that

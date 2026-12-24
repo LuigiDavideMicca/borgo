@@ -530,7 +530,7 @@ function gateOf(
     const ctx = params ? withOwn(given, { params: { ...params } }) : given;
     let said: unknown;
     if (guard !== undefined && guard !== null) {
-      if (typeof guard !== "function") throw new Error(`the guard export of pages/${file}, or of a layout above it, must be a function`);
+      if (typeof guard !== "function") throw new Error(`the guard export of pages/${file}, or of a layout above it, must be a function [BORGO_E4008]`);
       said = await (guard as Guard<RouteParamValues>)(ctx);
       // a Response answers; anything that is no object is the mistake passGuards names
       if (said instanceof Response || (said !== undefined && said !== null && (typeof said !== "object" || Array.isArray(said)))) return said as Response;
@@ -622,7 +622,7 @@ async function passGuards(route: Route, ctx: LoaderContext<RouteParamValues>): P
   };
   for (const guard of routeGuards(route)) {
     if (typeof guard !== "function") {
-      throw new Error(`the guard export of pages/${route.file}, or of a layout above it, must be a function`);
+      throw new Error(`the guard export of pages/${route.file}, or of a layout above it, must be a function [BORGO_E4008]`);
     }
     const said = await (guard as Guard<RouteParamValues>)(contextFor(withHanded()));
     if (said instanceof Response) return said;
@@ -720,7 +720,7 @@ export async function loadRoute(
       frames.slice(i + 1).forEach(dropped);
       dropped(own);
       dropSlots();
-      throw new Error(`a layout's loader of pages/${route.file} returned "${taken}", which is the name of its slot ${slotFolder(taken)}: rename one of the two`);
+      throw new Error(`a layout's loader of pages/${route.file} returned "${taken}", which is the name of its slot ${slotFolder(taken)}: rename one of the two [BORGO_E4009]`);
     }
     data.push(frames[i] ? (loaded ?? {}) : null);
   }

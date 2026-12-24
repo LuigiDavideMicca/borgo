@@ -20,6 +20,8 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 A major: it may break what it needs to, and [API stability](api-stability.md#what-a-major-may-do) says what it owes for each break - a line here with the edit that moves an app across, and a failure that names the fix.
 
+**`bunx borgo upgrade` does the mechanical part.** Install 2.0 (`bun add borgo-framework@^2`), run `bunx borgo upgrade` in the app for the plan, then `bunx borgo upgrade --write`: it renames `borgo.WriteJSON`, takes `--tailwind`, `--front-only` and `BORGO_CSRF=1` out of the scripts, moves the Tailwind import first, raises React, `borgo-framework` and the Go module in the manifests, and prints everything below that is left for a person, by file and line. [borgo upgrade](dev-experience.md#borgo-upgrade) has the rest.
+
 ### Tightened defaults and conventions
 
 **An app that uses sessions does not start in production without `SESSION_SECRET`.** In 1.x it started, `/healthz` was green, and the first sign-in answered `500 {"error":"session write failed"}`. Now `borgo build` writes `borgo.UsesSessions("api/auth.go:12: borgo.SetSession")` into `api/borgo.gen.go` when `api/` uses `SetSession`, `GetSession`, `Authed`, `Auth`, `Signup`, `CheckSession` or the `oidc`, `saml` or `ldap` module, and the boot answers `borgo: this app uses sessions (api/auth.go:12: borgo.SetSession) and SESSION_SECRET is not set, so borgo refuses to start…`. Under `borgo dev` the same words are a warning and the app runs. An app with no sessions starts without a key as before.
@@ -34,7 +36,7 @@ What to do: put `<CsrfField />` (from `borgo-framework`) inside every `<form met
 
 What to do: rename each `borgo.WriteJSON(w, status, v)` to `borgo.JSON(w, status, v)` — the arguments do not change, and neither does what is written. Where the call answers a refusal that should stay out of the route's type, `borgo.Error(w, status, message)` is the one to use. In a shell: `grep -rl 'borgo\.WriteJSON(' --include='*.go' . | xargs sed -i 's/borgo\.WriteJSON(/borgo.JSON(/g'`. The generated types do not change: the bridge read both names alike.
 
-**Tailwind is decided by the stylesheet, not by `--tailwind`.** A `style.css` in the app root whose first import is `@import "tailwindcss";` is compiled by Tailwind, by `dev`, `build`, `start` and `export` alike. In 1.x the flag had to be on all four scripts, and a command without it left the last build's stylesheet in place, or failed on a clean clone; that case now just works. `--tailwind` is still accepted everywhere, does nothing, and prints one line: `--tailwind does nothing since 2.0: a style.css whose first import is @import "tailwindcss"; is compiled by Tailwind on every command - remove it from the scripts of package.json`.
+**Tailwind is decided by the stylesheet, not by `--tailwind`.** A `style.css` in the app root whose first import is `@import "tailwindcss";` is compiled by Tailwind, by `dev`, `build`, `start` and `export` alike. In 1.x the flag had to be on all four scripts, and a command without it left the last build's stylesheet in place, or failed on a clean clone; that case now just works. `--tailwind` is still accepted everywhere, does nothing, and prints one line: `--tailwind does nothing since 2.0: a style.css whose first import is @import "tailwindcss"; is compiled by Tailwind on every command - remove it from the scripts of package.json [BORGO_E1005]`.
 
 What to do: remove `--tailwind` from the scripts of `package.json`, when convenient. Two arrangements that the flag used to settle now stop the build, each with its way out in the message:
 
@@ -44,6 +46,8 @@ What to do: remove `--tailwind` from the scripts of `package.json`, when conveni
 An app scaffolded by `create-borgo --tailwind` is in neither case and needs no edit.
 
 ### Routes
+
+`bunx borgo upgrade` lists all three for your app, by file and line, and rewrites none of them: which meaning a folder or an export has is yours to say. Each stays in the plan until you have: `bunx borgo upgrade --confirm 2.0/route-groups`, `2.0/slots`, `2.0/guard-export`. The refusals below carry codes: [`BORGO_E4004` to `BORGO_E4009`](errors.md#borgo_e4004).
 
 **A folder of `pages/` whose name is in parentheses is a route group, and no longer a segment of the address.** `pages/(shop)/cart.tsx` was the page of `/(shop)/cart` in 1.x; in 2.0 it is the page of `/cart`, and `pages/(shop)/_layout.tsx` is a layout for the pages of that folder alone. This is what [route groups](pages-and-routing.md#route-groups) are: a second frame for a set of pages without a segment in their addresses, which 1.x could not express. Only a folder whose *whole* name is in parentheses changes: `pages/(x).tsx` and `pages/a(b)/c.tsx` route as before.
 
@@ -95,7 +99,7 @@ A new app from `create-borgo` starts with these ranges. An app scaffolded earlie
 **`borgo start --front-only` is removed.** The flag ran the Bun front alone against an API on another host. Since 0.30 the Go binary is the front and the render service runs behind it on loopback, so the flag has been refused with an explanation ever since; 2.0 takes it out. Passing it stops `borgo start` before anything runs, exit `1`:
 
 ```text
---front-only was removed in borgo 2.0 - the go binary answers the public port and the render service runs behind it on loopback, so the two halves run together: start the app with `borgo start`, without the flag, on one host
+--front-only was removed in borgo 2.0 - the go binary answers the public port and the render service runs behind it on loopback, so the two halves run together: start the app with `borgo start`, without the flag, on one host [BORGO_E1002]
 ```
 
 What to do: `grep -rn -- "--front-only" Dockerfile docker-compose.yml package.json deploy/ *.service` and delete the flag where it is found. `borgo start` on one host is the whole command; [deploy](deploy.md) has the shapes it is run in.
@@ -103,7 +107,13 @@ What to do: `grep -rn -- "--front-only" Dockerfile docker-compose.yml package.js
 Not breaks, and nothing to do for them:
 
 - **`borgo dev` says what each rebuild took.** The line `ready in` now counts from the command to an app that answers, with its steps - a line of the shape `ready in 9.8s (codegen 410ms, go build 7.9s, api start 520ms, bundle 610ms, render start 380ms)` - where it was the render service's own start alone, and every save ends in a line of the same shape: `api rebuilt in 2.1s (codegen 300ms, go build 1.3s, api restart 480ms)`. [Performance](performance.md#the-dev-loop) names the steps. A script that waits for `ready in` in the output of `borgo dev` still finds it, once, when the app answers.
-- **New commands**: [`borgo routes`](dev-experience.md#borgo-routes) and [`borgo docs`](dev-experience.md#the-docs-on-disk); **`--json`** on `borgo doctor`, `borgo build` and `borgo routes`, each a versioned shape.
+- **The error overlay shows the place in your source**: the message with its causes, the file and line with the code around it - for an error in the browser too, read back through the dev build's source map -, a button that opens it in the editor (`BORGO_EDITOR`, `EDITOR`, or `code -g`), one that copies the error as text for a coding agent, and a hydration mismatch as a diff. The same records are at `GET /__borgo/dev/errors.json`, read with the secret `borgo dev` writes in `.borgo/dev.json`, which also says where the running session is. All of it is `borgo dev`'s alone, and answers the developer alone - this machine, a loopback name, no proxy in between, and a secret only the developer's pages and that file hold: [who may ask](dev-experience.md#who-may-ask). A page that fails still shows a phone on your network what failed, without the source.
+- **`borgo dev` writes source maps**, into `.borgo/sourcemaps/`: a folder that is already ignored, and nothing served names one. The JavaScript a dev build serves is byte for byte what it was.
+- **Failures have codes.** A refusal that names its fix ends in a code, as `[BORGO_E1002]` above: stable for the major, in the `--json` reports as `code`, in the error overlay, and explained in [error codes](errors.md). The words around it stay free to change, so a script that matched a message matches the code from now on.
+- **New commands**: [`borgo routes`](dev-experience.md#borgo-routes), [`borgo docs`](dev-experience.md#the-docs-on-disk), [`borgo upgrade`](dev-experience.md#borgo-upgrade) and [`borgo mcp`](dev-experience.md#borgo-mcp), the app answering an editor or an agent over stdio; **`--json`** on `borgo doctor`, `borgo build`, `borgo routes` and `borgo upgrade`, each a versioned shape.
+- **`borgo start` and `borgo export` ignore `BORGO_DEV`, and say so.** It is `borgo dev`'s own switch; left in a shell, a `.env` or a unit, it reached the Go binary and the front of a production server ran as dev's - the dev channel open, every realtime topic open with no `CanSubscribe`, a missing `SESSION_SECRET` a warning, the session cookie not `Secure` by default, no page cache. Both commands now take it out of their environment before anything starts and print a line naming it. Take it out of wherever it is set.
+- **`borgo upgrade --confirm <step>` writes `borgo-upgrade.json`** in the app root, a file to commit: which of the steps no file can show - a key set on the host, a migration run - somebody has done.
+- **A new entry, `borgo-framework/client`**: [the calls behind the hooks with no React](client-entries.md#borgo-without-react-borgo-frameworkclient), for a custom element or an entry of `client/`. Nothing moves for an existing import: the root entry hands on the same functions. And a call of `api()` that leaves out what its route needs is told what, in the names `tsc` quotes.
 - **The npm package carries its docs**, `node_modules/borgo-framework/docs/`: the tarball goes from about 0.48 MB to about 0.97 MB.
 - **`create-borgo` writes an `AGENTS.md`**. An app made earlier has none; nothing reads the file but a coding agent.
 - **`.borgo/routes.gen.tsx` exports one more name**, `layoutFiles`: each page's layout files, outermost first. Generated, and read by `borgo routes`.

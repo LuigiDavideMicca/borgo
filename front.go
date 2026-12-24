@@ -431,7 +431,7 @@ func monitorPath(r *http.Request) string {
 // process read a client's (found by the security matrix of 1.4.1). A mirror
 // deletes the same list at its own door.
 func dropStatedNames(r *http.Request) {
-	for _, name := range [...]string{peerHeader, countryHeader, languageHeader, siteHeader, internalKeyHeader, sessionHeader, localsHeader, sharedRenderHeader, strictRenderHeader} {
+	for _, name := range [...]string{peerHeader, countryHeader, languageHeader, siteHeader, internalKeyHeader, sessionHeader, localsHeader, sharedRenderHeader, strictRenderHeader, devCallerHeader} {
 		r.Header.Del(name)
 	}
 }
@@ -467,6 +467,17 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// go to the internal listener and never through here
 		if f.dev && f.devCh != nil && cleaned == devChannelPath {
 			f.devCh.ServeHTTP(w, r)
+			return
+		}
+		// and, in dev only, the three addresses of the error overlay, which
+		// the render service answers: to this machine, asked by a loopback
+		// name, from one of the app's own pages or from no page
+		if f.dev && devToolPath(cleaned) && r.URL.Path == cleaned {
+			if !devToolCaller(r) {
+				http.Error(w, "the dev tools answer this machine only", http.StatusForbidden)
+				return
+			}
+			f.proxy.ServeHTTP(w, r)
 			return
 		}
 		http.NotFound(w, r)
@@ -913,6 +924,13 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			pr.Out.Header.Del(sharedRenderHeader)
 			pr.Out.Header.Set(internalKeyHeader, key)
 			pr.Out.Header.Set(peerHeader, pr.In.RemoteAddr)
+			// in dev, whether the caller is the developer: asked of the
+			// request as it arrived, before this hop wrote its own
+			// X-Forwarded-*. Never in production, and never a client's word
+			pr.Out.Header.Del(devCallerHeader)
+			if opts.dev && devToolCaller(pr.In) {
+				pr.Out.Header.Set(devCallerHeader, "1")
+			}
 			if country := Country(pr.In); country != "" {
 				pr.Out.Header.Set(countryHeader, country)
 			}

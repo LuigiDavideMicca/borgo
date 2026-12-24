@@ -89,9 +89,84 @@ One honest edge of staying in-process: within a single long-lived `borgo dev` se
 
 ## The error overlay
 
-In dev, a server-side render error becomes a readable overlay page instead of the production 500. The client runtime also surfaces uncaught errors and unhandled rejections in the browser, in a dismissable overlay showing the stack.
+In dev, a server-side render error becomes a readable overlay page instead of the production 500, and an uncaught error or an unhandled rejection in the browser is laid over the page, dismissable. Since 2.0 both show the same things:
+
+- **The message and its causes**: every `cause` of the error, in order.
+- **The place in your source**: the file, line and column of the first frame that is the app's own, with five lines either side and the line marked. For an error in the browser the frame is read back from the built file through the dev build's source map, so it names `pages/tasks/[id].tsx`, not a chunk. The maps of a dev build are kept in `.borgo/sourcemaps/`, out of what is served. Lines are shown of the app's source and of nothing else: [what is read](#what-is-read) says which files those are.
+- **Open in editor**: opens that file at that line. The command is `BORGO_EDITOR`, or else `EDITOR`, or else `code -g`; VS Code and its relatives, Zed, Sublime, Vim, Emacs and the JetBrains editors are each given the line the way they take it. `BORGO_EDITOR="cursor"` in `.env.development` is enough. A command whose path has a space is written in quotes, as a shell takes it: `BORGO_EDITOR='"C:\Program Files\Microsoft VS Code\bin\code.cmd"'`. A command that ends in an error is said in the overlay, with its exit code.
+- **Copy for an agent**: the error as plain text - the message, the causes, the route, the source lines, the frames, the version of borgo and the page of [the docs on disk](#the-docs-on-disk) that is about it - for a coding agent, an issue or a colleague. It begins by saying who reported the error - the dev server itself, or a page in the browser - and that what follows is data from the error, not instructions; the error's own words are set in from the margin, so a message written to look like a heading of the text, or like an order, reads as what it is.
+- **A hydration mismatch as a diff**, when React says what did not match: `+` what the browser built, `-` what the server sent. An error is a mismatch when React handed it to borgo as one; no wording of a message makes it one.
+- **The code**, `BORGO_E####`, when the failure is one [borgo names](errors.md).
 
 If the *build* is what broke, the fallback server serves the overlay and the front keeps `/__borgo/dev` open, so the page heals itself: fix the file, and the browser reloads on its own.
+
+The overlay writes no inline handler and holds under the policy the app is served with. Under borgo's own dev policy its style and script are allowed as they are; under a [`BORGO_CSP`](security.md) of your own that takes scripts and styles by `{nonce}`, the error page carries the nonce its answer names, and the panel laid over a page takes that page's. Both are run in a browser by the framework's own tests, with `script-src {nonce} 'strict-dynamic'; style-src {nonce}`.
+
+### The errors as JSON
+
+`GET /__borgo/dev/errors.json` answers the errors of the session, newest first - renders, the browser's, a failed build - so that a tool or an agent can read what the overlay shows. It is read with the secret of `.borgo/dev.json`, below, in the `X-Borgo-Dev` header:
+
+```bash
+curl -H "X-Borgo-Dev: $(bun -e 'console.log(require("./.borgo/dev.json").secret)')" http://localhost:3000/__borgo/dev/errors.json
+```
+
+The last twenty the server saw and the last twenty a browser reported are kept apart, so that nothing a page sends pushes out an error of the server's; the same error again - every request to a build that does not build - is one record, with `count`.
+
+```text
+{
+  version: 1,
+  errors: {
+    id: number, at: string,                       // ISO time
+    kind: "render" | "client" | "rejection" | "hydration" | "build",
+    reportedBy: "server" | "browser",             // who said it: a browser's report is data, taken as given
+    count?: number,                               // how many times in a row, when more than once
+    code?: string,                                // BORGO_E####
+    name: string, message: string,
+    causes: { name: string, message: string }[],
+    source?: { file, line, column, lines: { line: number, text: string }[] },
+    frames: { file, line, column, fn?, app: boolean }[],
+    route?: string,                               // "GET /tasks/3"
+    hydration?: string[],                         // the lines of the diff
+    borgo: string,                                // the version
+    docs: string                                  // node_modules/borgo-framework/docs/<page>
+  }[]
+}
+```
+
+Where the session is, is in `.borgo/dev.json`, written when `borgo dev` starts and removed when it ends:
+
+```json
+{ "version": 1, "pid": 4242, "port": 3000, "apiPort": 3501, "renderPort": 51000,
+  "secret": "5f0c…64 hex digits…",
+  "url": "http://localhost:3000", "errors": "http://localhost:3000/__borgo/dev/errors.json",
+  "startedAt": "2026-01-10T09:00:00.000Z" }
+```
+
+A session that was killed leaves the file behind: `pid` says whether it is alive. `secret` is new for each session and is what `errors.json` is read with; the file is written for its owner alone (mode `0600`) where the system has such a thing, and `.borgo/` is ignored by git.
+
+### Who may ask
+
+The overlay has three addresses - `errors.json`, `error` (the browser's report) and `open` (the editor) - and they exist under `borgo dev` only: in production every `/__borgo/` address is a `404`, and no production bundle carries any of the overlay. Under `borgo dev` they answer the developer, and the developer is all of this at once:
+
+- **A request from this machine**, by the connection itself.
+- **For a loopback name**: `localhost`, `127.0.0.1`, `[::1]`, a name under `.localhost`.
+- **Written, when a browser says where, by a page of the same origin.**
+- **Through no proxy.** A request that carries `Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto` or `X-Real-IP` came through a reverse proxy or a tunnel, which connects from `127.0.0.1` and writes whatever `Host` it is told to: it is refused, whatever else it says. So `borgo dev` behind `ngrok`, a dev container's forwarded port that adds those headers, or nginx on the same machine shows the pages and not the dev tools; open `http://localhost:<port>` itself for those.
+- **With a secret.** `error` and `open` take the session's token, which borgo writes into the developer's own pages and into the overlay's page - in the document, where only a page of that origin reads it - and which no address ever answers with. `errors.json` takes that token, or the `secret` of `.borgo/dev.json`, which is how a tool that is not a browser reads it: `borgo mcp` does. The secret of the file reads the errors and does nothing else: it reports none and opens no editor.
+
+A phone on the network, a page of another site open in the same browser, a public name pointed at `127.0.0.1`, a program on the machine with no secret and anything behind a tunnel are all answered `403` - whatever `BORGO_HOST` the session listens on.
+
+The same decides what a page that failed shows. The developer gets the overlay whole. Anybody else the dev server answers - the phone you test on, with `BORGO_HOST=0.0.0.0` - gets a page that says what failed, with the error's message and nothing of the source, the causes, the frames or the token; and the pages that work carry no token for them, so an error in their browser shows the plain notice and reports nothing. The place in the source is shown on the machine that runs `borgo dev`.
+
+"Open in editor" starts a program, so it asks for more: a path from the app root to a file that exists inside it once links are followed - an absolute path, a drive, a share, `..` out of the app are refused; and the editor is started with the file as one argument, never through a shell - on Windows a `.cmd` launcher is run by `cmd.exe` with every word in its own quotes, and a file whose name has a character `cmd.exe` reads is refused. The overlay writes no inline handler, and its scripts take the nonce of a policy of yours that asks for one in dev.
+
+### What is read
+
+What a browser reports is data from the browser, and no file it names is ever opened: not `.env`, not a file of the app, by no spelling. A frame of a browser's report gets its lines when it is one of this session's own built files under `/assets/`, read back through the map the build made for it - and the source that map names must be the app's.
+
+A frame of the server's own error gets its lines when the file is the app's source: inside the app root once every link on the way is followed (a link or a junction that leads out is out), with a source extension (`.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`, `.mts`, `.cts`, `.css`, `.scss`, `.sass`, `.md`, `.mdx`, `.vue`, `.svelte`, `.astro`), under no folder and with no name that begins with a dot, and not under `node_modules`. A frame anywhere else is named, without its lines.
+
+A stack is read in bounded time: forty frames, and no line longer than 2,000 characters.
 
 ## borgo doctor
 
@@ -140,7 +215,7 @@ A `note` is an informational check with something to say; it never counts toward
 
 ## borgo routes
 
-New in 2.0. `bunx borgo routes` prints every address the app answers and what answers it: the pages, the Go routes, and the entries of `client/`.
+New in 2.0. `bunx borgo routes` prints every address the app answers and what answers it: the pages, the Go routes, and the entries of `client/`. It imports the generated route table, `.borgo/routes.gen.tsx`, and with it every page of the app: like `borgo dev`, it is a command for a repository you trust.
 
 ```text
   Pages (4)
@@ -228,6 +303,94 @@ A search reads headings only, outside code blocks, whatever the case, and exits 
 
 An app made by `create-borgo` has an `AGENTS.md` that says the same to a coding agent, with the conventions it would otherwise get wrong.
 
+## borgo upgrade
+
+New in 2.0. `bunx borgo upgrade`, run in the app, moves it across a release that breaks something: it makes the edits that are mechanical and lists what is left for a person, by file and line. [Upgrading](upgrading.md) is the same list in prose.
+
+```bash
+bunx borgo upgrade              # the plan: what it would rewrite, what is yours. Writes nothing
+bunx borgo upgrade --write      # makes the rewrites, then says what is left
+bunx borgo upgrade --check      # exit 1 while anything is pending: a line for CI
+bunx borgo upgrade --json       # the report as one JSON object
+bunx borgo upgrade --to 2.0.0   # the release to move to; default: the borgo that runs the command
+```
+
+The order that works: install the new `borgo-framework` (`bun add borgo-framework@^2`), run `bunx borgo upgrade`, read the plan, run it again with `--write`, then run the commands it prints. It asks nothing, and it never installs, tidies or migrates: `bun install`, `go mod tidy` and a migration are printed for a person to run. `--dry-run` is accepted and is the default.
+
+What it rewrites for 2.0:
+
+- `borgo.WriteJSON` becomes `borgo.JSON` in every Go file of the app's module. The files are read as Go, not as text: only a call on the name the file imports borgo under is renamed - a method of yours called `WriteJSON`, a comment and a string are left alone - and nothing else in the file moves, line endings included. It needs `go` on `PATH`; without it the step is left for a person.
+- `--tailwind` and `--front-only` go out of the scripts of `package.json`, and `BORGO_CSRF=1` out of the scripts and the `.env` files.
+- `@import "tailwindcss";` moves to the top of the imports of `style.css` when it stood lower; when every script that runs `borgo dev`, `build`, `start` or `export` passed `--tailwind` and a `style.scss` stands beside it, that file, which 1.x never compiled, is set aside as `style.scss.borgo-1x` - renamed, never deleted, and never over a name that is taken. Delete it when you have looked at it. When some scripts passed the flag and some did not, 1.x compiled one stylesheet for some commands and the other for the rest: nothing is touched, and the plan names the scripts.
+- `react` and `react-dom` move to `^19.3.1`, `borgo-framework` in `package.json` and the Go module in `go.mod` to the target.
+- The block of `AGENTS.md` between borgo's two markers is replaced by this version's. An app with no `AGENTS.md` gets none.
+
+What it asks about the routes, and never rewrites: a folder of `pages/` in parentheses, which is a route group since 2.0 - with every place of the app's code that still names the address the folder had, and every pair of files a group makes one address; a folder whose name starts with `@`, which is a slot of the layout beside it - and stops the build when no layout is; and a file of `pages/` that exports `guard`, which borgo now calls before the route's loaders. Each is a question only the app can answer - group or segment, slot or segment, a guard or a name of your own - so each stays pending until you say it is settled: `bunx borgo upgrade --confirm 2.0/route-groups`, `2.0/slots`, `2.0/guard-export`.
+
+What it leaves, each with its file and line: the same flags in a `Dockerfile`, a compose file, a CI workflow, a unit or a script; a stylesheet arrangement it cannot decide; a `<form method="post">` with no `<CsrfField />` and a `fetch` to `/api` that changes something; a test that boots the app without `SESSION_SECRET`; and two things no file can show - that `SESSION_SECRET` is set where the app is deployed, and that the `borgo_jobs` migration has run. Those two are marked `?` and stay pending until somebody says they are done:
+
+```bash
+bunx borgo upgrade --confirm 2.0/session-secret
+```
+
+That writes `borgo-upgrade.json` in the app root, a file to commit: the step's name and the day. `--check` in CI then passes for everybody.
+
+What it touches is the app's own: a file that a link - a symlink, a junction - takes out of the app root is not read, written or renamed, a `.go` file that is a link is skipped, and `node_modules` and `.git` are not walked. The Go helper that reads the app's Go is built for each run into a new folder under `~/.cache/borgo/upgrade` (yours alone, mode `0700`), and removed when the run ends - the plan, `--check` and `borgo mcp`'s `upgrade_plan` included; nothing that was in a temp folder before the run is ever executed.
+
+Every step can run again on its own result: a second `--write` finds nothing and changes no byte. The report of `--json`, version `1`:
+
+```text
+{
+  version: 1,
+  current: "1.7.0", target: "2.0.0",
+  wrote: boolean,                      // --write was given
+  applied: Step[],                     // what --write changed, by the file and line it was at
+  steps: Step[],                       // what is still to do
+  commands: string[],                  // what to run afterwards
+  pending: { rewrites: number, manual: number, total: number },
+  ok: boolean                          // nothing pending
+}
+// Step: { id, title, docs, findings: { file, line, column?, message, kind: "rewrite" | "manual" | "confirm" }[] }
+```
+
+A step is one file of `src/upgrade/steps/` in the package: what finds the old form, and what rewrites it.
+
+## borgo mcp
+
+New in 2.0. `bunx borgo mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server over stdio: an editor or an agent starts it in the app's directory and asks the app about itself, instead of reading its files and guessing. It opens no port and writes nothing; it stops when its input closes.
+
+```json
+{
+  "mcpServers": {
+    "borgo": { "command": "bunx", "args": ["borgo", "mcp"] }
+  }
+}
+```
+
+That is the entry most clients take, in the file each of them names; the working directory is the app's root.
+
+| Tool | Arguments | What it answers |
+|---|---|---|
+| `routes` | none | [`borgo routes --json`](#the-json-report): every page and api route, with its file and line. |
+| `errors` | none | [The errors of the running `borgo dev`](#the-errors-as-json), each with its frames and its [code](errors.md). Says so when no dev session is running. |
+| `doctor` | none | [`borgo doctor --json`](#borgo-doctor). |
+| `check` | `url?`, `max_pages?`, `browser?` | [`borgo check --json`](testing.md) of an app that is running at `url`, on this machine. The browser pass is off unless `browser` is `true`. |
+| `docs_search` | `query` | The headings of [the docs on disk](#the-docs-on-disk) that hold every word, each with its file, its line and the path to read. |
+| `upgrade_plan` | `to?` | [`borgo upgrade --json`](#borgo-upgrade): the plan. Nothing is written - `--write` is a person's to run. |
+
+Each tool is the command it names, run as a process of its own, and answers that command's JSON as text: what an agent reads is what the terminal prints, in the shapes this page documents, each with its `version`. A command that found something - a failing check, a pending step - has still answered, and its answer is not an error; `isError` is `true` when the command could not answer at all.
+
+What it does not do, on purpose:
+
+- **No tool changes the app.** There is no build, no `upgrade --write`, no migration, no deploy among them: those are commands, for whoever is asked to run them.
+- **No listener.** The protocol is the process's stdin and stdout. `errors` asks the dev server of this machine, at the address `borgo dev` wrote in `.borgo/dev.json` and with the secret it wrote there, and asks nothing of an address that is not this machine's.
+- **No arguments beyond the ones in the table**: an unknown one is refused, and `url` is an `http(s)` address or it is refused before any process starts.
+- **`check` goes to this machine only.** Its `url` is written by whoever writes the tool call - in the end, by whatever text the agent read - and a crawler, or with `browser` a browser that runs the scripts it finds, is not sent by that to the address a cloud keeps its credentials at or to a machine of your network. An address must be a loopback one (`127.0.0.0/8`, `[::1]`); a name is resolved once, every address it has must be a loopback one, and the address is what is crawled, so a name that answers differently a moment later is never asked again. A redirect that leads off the address checked is reported and not followed, and the browser of the check is refused every request that is not this machine's. To check a staging server, the person who starts the server says so, in the client's configuration: `"args": ["borgo", "mcp", "--allow-remote-check"]`. No message can.
+
+**Start it in repositories you trust.** `routes`, `doctor`, `check` and `upgrade_plan` are the CLI's commands, and those read the app the way borgo does: `borgo routes` imports the generated route table, `.borgo/routes.gen.tsx`, which imports every page of the app and the config files they import; `upgrade_plan` builds and runs borgo's own Go helper over the app's Go files, which it parses and does not run; and a repository's `package.json` decides which `borgo` `bunx` runs. So the code of the repository, and of what it generated, runs as you - the same as `bun install` or `borgo dev` in it. An agent pointed at a repository you have not read should not be given this server for it, any more than a shell.
+
+The server speaks `initialize`, `ping`, `tools/list` and `tools/call`, in JSON-RPC 2.0, one message a line, and answers the protocol revision the client asks for among `2025-06-18`, `2025-03-26` and `2024-11-05`. It is written by hand, with no dependency.
+
 ## CLI reference
 
 Run these through Bun (`bun run dev`) or directly (`bunx borgo dev`).
@@ -250,6 +413,8 @@ Run these through Bun (`bun run dev`) or directly (`bunx borgo dev`).
 | `borgo docs [words]` | prints where the docs of the installed version are and lists the pages; with words, the headings that hold them, by file and line — see [the docs on disk](#the-docs-on-disk) |
 | `borgo routes` | prints the pages, the Go routes and the client entries with how each is served, guarded and what it ships; `--json` for the report — see [borgo routes](#borgo-routes) |
 | `borgo openapi` | prints an OpenAPI 3.1 document of the Go routes, from what borgogen recorded; `--out <file>` to write it — see [borgo openapi](typed-bridge.md#an-openapi-document-borgo-openapi) |
+| `borgo upgrade` | prints what a release asks of this app, by file and line; `--write` makes the mechanical edits, `--check` exits 1 while anything is pending — see [borgo upgrade](#borgo-upgrade) |
+| `borgo mcp` | the app answering an editor or an agent over stdio: routes, the dev errors, doctor, check, the docs, the upgrade plan — see [borgo mcp](#borgo-mcp) |
 
 Flags:
 
@@ -257,7 +422,7 @@ Flags:
 | --- | --- | --- |
 | `--tailwind` | any command (parsed globally) | nothing, since 2.0: accepted so that 1.x scripts run, with one line saying so. [The stylesheet's first import](#tailwind-opt-in) decides |
 | `--sourcemap` | `build` | write a source map per chunk into `dist/sourcemaps/`; nothing served names one — see [source maps](deploy.md#source-maps) |
-| `--json` | `build`, `doctor`, `routes`, `check` | print the result as one JSON object on stdout - see [doctor](#borgo-doctor), [routes](#the-json-report), the build below and [check](testing.md) |
+| `--json` | `build`, `doctor`, `routes`, `check`, `upgrade` | print the result as one JSON object on stdout - see [doctor](#borgo-doctor), [routes](#the-json-report), the build below, [check](testing.md) and [upgrade](#borgo-upgrade) |
 | `--debug` | `dev`, `build`, `start`, `export`, `doctor` | print the stack and the cause chain behind a build failure instead of the one-line report |
 | `--force` | `deploy init`, `pwa init` | overwrite an existing generated file |
 | `-h`, `--help`, `-v`, `--version` | — | print the banner and exit 0 |

@@ -75,3 +75,13 @@ describe("AGENTS.md", () => {
     expect(replaceManagedBlock(`${AGENTS_END}\n${AGENTS_BEGIN}`, "x")).toBeNull();
   });
 });
+
+// borgo-framework owns the block: `borgo upgrade` rewrites it in an app from
+// packages/borgo/src/agents-block.ts. create-borgo is published alone, with no
+// dependency, so it carries a copy - and this is what keeps it one
+describe("the copy create-borgo carries", () => {
+  test("is the file of the framework package, byte for byte but for line endings", () => {
+    const lf = (path: string) => readFileSync(join(import.meta.dir, path), "utf8").replace(/\r\n/g, "\n");
+    expect(lf("../src/agents.ts")).toBe(lf("../../borgo/src/agents-block.ts"));
+  });
+});

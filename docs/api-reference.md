@@ -627,6 +627,20 @@ New in 1.4. See [scheduled jobs](cron.md).
 
 `PageModule` and `LayoutModule` are public rather than internal because they *describe* the page contract users write against — but nothing forces a page to import them, and their field set will grow as the page model does: a minor may add an optional field, which is the rule for every type an app does not construct.
 
+### `borgo-framework/client`
+
+The calls behind the hooks, with no React: for a custom element, an entry of `client/`, a component of another framework. Browser-only. [Client entries](client-entries.md#borgo-without-react-borgo-frameworkclient) says what each reads and what an entry's own copy means.
+
+| Export | What it is | Status |
+|---|---|---|
+| `apiFetch`, `subscribe`, `navigate`, `setTheme`, `href` | The functions of the root entry, the same objects. | stable |
+| `csrfToken()` | The CSRF token of this browser, issued when the page had none. | stable |
+| `t(key, values?)` | A message of the page's language, as `useT()` returns one; no `t.rich`. | stable |
+| `language()` | `{ lang, alternates }`, as `useLanguage()`. | stable |
+| `getTheme()` | `{ theme, resolved, axes }` or `null`, as `useTheme()`. | stable |
+| `onTheme(listener)` | Told of every change of the look; returns what stops it. | stable |
+| types `Channel`, `SubscribeOptions`, `HrefArgs`, `HrefOptions`, `HrefParams`, `PageRoute`, `Theme`, `ThemeAxes`, `ThemeChoice`, `ThemeLook`, `Translate`, `TranslationValues` | The types of the above. | stable |
+
 ### `borgo-framework/router`
 
 Imported by the generated `.borgo/routes.gen.tsx` for `type Route`. Since 0.21 nothing here is reachable from the root entry: `filePathToPattern`, `matchRoute` and `resolveHead` were dropped from it ([finding 7](#duplicated-apis)) and `safeDecode` was never on it. The type re-exports below still name the same types the root entry exports.
@@ -801,7 +815,8 @@ The five `BORGO_*_TIMEOUT` entries of 1.0, and `BORGO_HANDLER_TIMEOUT` and `BORG
 | `BORGO_EXPORT_I18N` | Set by `borgo export` on that api, under `localePrefix: "never"`: i18n.ts's languages, so `borgo.Language` in a handler a loader calls reads the language the export writes. Read only by an api on loopback. | internal |
 | `BORGO_CHANGED` | Carries the changed file **set** into the dev fallback server — newline-separated, because a path may contain a comma or a space but not a newline. Two saves inside one debounce window announce both; carrying only the first meant the browser, which ignores an update naming a page other than the one on screen, could apply nothing at all. | internal |
 | `BORGO_STATIC` | Set to `1` by `borgo export` for the build it drives, and substituted into the client bundle as a `define` rather than read at runtime — it is what compiles the `?__borgo=props` navigation path out of an exported site, where there is no server to ask for props. Not something to set by hand. | internal |
-| `BORGO_DEV` | Set by the dev loop for `serve-entry.ts`. | internal |
+| `BORGO_DEV` | Set by the dev loop for `serve-entry.ts` and the Go binary. `borgo start` and `borgo export` take it out of their environment and say so: it does not reach a production server. | internal |
+| `BORGO_DEV_SECRET` | Set by the dev loop for the render service: the secret it also writes in `.borgo/dev.json`, which [`errors.json` is read with](dev-experience.md#who-may-ask). | internal |
 | `BORGO_DEBUG` | `1` is the `--debug` flag for a build that has no command line. Read by the build alone, and only `1` — it is not one of the boolean switches above. | internal |
 | `BORGO_FORCE_PROMPT` | Test hook: forces `create-borgo`'s interactive path. | internal |
 | `BORGO_FONT_SOURCE` | Test hook: an `http://127.0.0.1:<port>` server `borgo font` asks instead of Fontsource. Anything but a loopback origin is refused. | internal |
@@ -834,6 +849,8 @@ Run from an app root — the directory holding `pages/`.
 | `borgo i18n check` | New in 1.3. Compares every language's `messages/<lang>.json` with the default language's: keys and array positions, `{placeholders}` and `<tags>`, messages `t()` cannot read. Exits 1 on any. | stable |
 | `borgo docs [words]` | New in 2.0. Prints the folder the package carries its docs in, `node_modules/borgo-framework/docs/`, and lists the pages; with words, the headings that hold all of them, by file and line. Exits `1` when no heading matches. | stable |
 | `borgo routes` | New in 2.0. Prints the pages, the Go routes and the entries of `client/` from what the last build wrote: file, how each is served, layouts, guards and the client JavaScript a visit downloads. Builds nothing; exits `1` without a route table. `--json` prints [the report](dev-experience.md#the-json-report). | stable |
+| `borgo upgrade` | New in 2.0. Prints what a release asks of the app, by file and line; `--write` makes the edits that are mechanical, `--check` exits `1` while anything is pending, `--json` prints [the report](dev-experience.md#borgo-upgrade), `--to <version>` names the release, `--confirm <step>` records what no file can show. Installs and migrates nothing. | stable |
+| `borgo mcp` | New in 2.0. A Model Context Protocol server over stdio with six read-only tools: `routes`, `errors`, `doctor`, `check`, `docs_search`, `upgrade_plan`. No listener, no dependency. See [dev experience](dev-experience.md#borgo-mcp). | stable: the tools' names and arguments; each answer is its command's JSON |
 | `borgo` / `borgo --help` / `-h` / `--version` / `-v` | Banner and usage; exits 0. An unknown command exits 1. | stable |
 
 | Flag | Applies to | What it does | Stability |

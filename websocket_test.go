@@ -652,7 +652,7 @@ func TestWSKeyRefusalsSayWhichWay(t *testing.T) {
 // the client refuses a long topic before dialling, and treats 4403 as final:
 // the two sides are separate languages, so the numbers are read from source
 func TestWSConstantsMatchTheClient(t *testing.T) {
-	src, err := os.ReadFile("packages/borgo/src/index.ts")
+	src, err := os.ReadFile("packages/borgo/src/client-api.ts")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -662,7 +662,7 @@ func TestWSConstantsMatchTheClient(t *testing.T) {
 	} {
 		m := regexp.MustCompile(`(?m)^const ` + name + ` = (\d+);`).FindSubmatch(src)
 		if m == nil {
-			t.Fatalf("index.ts no longer declares %s", name)
+			t.Fatalf("client-api.ts no longer declares %s", name)
 		}
 		if string(m[1]) != fmt.Sprint(want) {
 			t.Errorf("the client's %s is %s, the server's %d", name, m[1], want)

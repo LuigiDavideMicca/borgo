@@ -39,7 +39,7 @@ export default defineConfig({
     {
       name: "app",
       dependencies: ["served-app"],
-      testIgnore: /fastrefresh|ssr-string|export|clear-all|isr|borgo-check|i18n-never|i18n-detect|sites|site-template|client-polish|(?:pwa|theme|routes|i18n-as-needed|authz-doors|server-pages)\.e2e\.ts$/,
+      testIgnore: /fastrefresh|ssr-string|export|clear-all|isr|borgo-check|i18n-never|i18n-detect|sites|site-template|client-polish|(?:pwa|theme|overlay|routes|i18n-as-needed|authz-doors|server-pages)\.e2e\.ts$/,
       use: { baseURL: appURL },
     },
     // an app of its own, built from e2e/fixtures/i18n-never and served on
@@ -141,6 +141,12 @@ export default defineConfig({
       testMatch: /fastrefresh/,
       dependencies: ["check"],
       use: { baseURL: "http://localhost:3410" },
+    },
+    // borgo dev's error overlay, on e2e/fixtures/overlay: a dev server of its
+    // own on free ports, once under borgo's policy and once under a nonce's
+    {
+      name: "overlay",
+      testMatch: /overlay\.e2e\.ts$/,
     },
     // the site template of create-borgo, scaffolded, built and started on
     // ports of its own: nothing of the example's server is involved, so it

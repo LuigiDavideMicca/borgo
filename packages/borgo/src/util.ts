@@ -418,22 +418,22 @@ export async function csrfRefusalCause(req: Request): Promise<string> {
   if (foreignOrigin(req)) {
     const site = req.headers.get("sec-fetch-site");
     const said = site ? `Sec-Fetch-Site: ${site}` : `Origin: ${req.headers.get("origin")}`;
-    return `the browser says a page of another origin posted this form (${said}), and a page's action takes no post from another origin. If it is this app behind a proxy, the proxy is changing the Host.`;
+    return `the browser says a page of another origin posted this form (${said}), and a page's action takes no post from another origin. If it is this app behind a proxy, the proxy is changing the Host. [BORGO_E3009]`;
   }
   const cookies = req.headers.get("cookie");
   if (!csrfCookieValue(cookies)) {
     return hasCookie(cookies, CSRF_COOKIE)
-      ? "the request carries two borgo_csrf cookies that disagree, which reads as no token. Clear the cookies of this host: another app on the same host or on a parent domain has set one."
-      : "the request carries a session and no borgo_csrf cookie: the page this form was on was not rendered by this server, or its cookies were cleared since. Reload the page and post again.";
+      ? "the request carries two borgo_csrf cookies that disagree, which reads as no token. Clear the cookies of this host: another app on the same host or on a parent domain has set one. [BORGO_E3003]"
+      : "the request carries a session and no borgo_csrf cookie: the page this form was on was not rendered by this server, or its cookies were cleared since. Reload the page and post again. [BORGO_E3002]";
   }
   let given = "";
   try {
     given = String((await req.clone().formData()).get(CSRF_FIELD) ?? "");
   } catch {}
   if (!given) {
-    return `the form was posted with no ${CSRF_FIELD} field: put <CsrfField /> inside the <form> (import { CsrfField } from "borgo-framework").`;
+    return `the form was posted with no ${CSRF_FIELD} field: put <CsrfField /> inside the <form> (import { CsrfField } from "borgo-framework"). [BORGO_E3007]`;
   }
-  return `the ${CSRF_FIELD} field does not match the borgo_csrf cookie: the page was rendered before the cookie changed (a sign-in in another tab, cleared cookies). Reload the page and post again; if the field is written by hand, render <CsrfField /> instead.`;
+  return `the ${CSRF_FIELD} field does not match the borgo_csrf cookie: the page was rendered before the cookie changed (a sign-in in another tab, cleared cookies). Reload the page and post again; if the field is written by hand, render <CsrfField /> instead. [BORGO_E3008]`;
 }
 
 // every variable parsed here reads 0 as "no limit", so a fraction is refused
@@ -1294,7 +1294,10 @@ export function withAssetOrigin(shell: string, origin: string): string {
   return `${moved.slice(0, at)}<meta name="${ASSET_ORIGIN_META}" content="${origin}">${moved.slice(at)}`;
 }
 
-export function prepareShell(source: string, dev: boolean, names: AssetNames = {}, assetOrigin = ""): ShellParts {
+// `devMark`: what a dev page sets window.__BORGO_DEV__ to, as script text:
+// 1, or the dev session's token, which the page's own dev client sends back
+// to /__borgo/dev (server.ts; dev-errors.ts says why it is the page that has it)
+export function prepareShell(source: string, dev: boolean, names: AssetNames = {}, assetOrigin = "", devMark = "1"): ShellParts {
   const origin = dev ? "" : assetOrigin;
   let shell = withAssetOrigin(resolveAssetUrls(source, names), origin);
   const assets = `${origin}/assets/`;
@@ -1330,7 +1333,7 @@ export function prepareShell(source: string, dev: boolean, names: AssetNames = {
   const clientInStart = start.match(clientScriptRe)?.[0];
   const zeroJsTail = (islands: boolean) => {
     const entry = islands ? `<script${NONCE_SLOT} type="module" src="${assets}${islandsSrc}"></script>` : "";
-    const inline = dev ? DEV_INLINE_CLIENT : "";
+    const inline = dev ? DEV_INLINE_CLIENT.replace("window.__BORGO_DEV__=1;", () => `window.__BORGO_DEV__=${devMark};`) : "";
     if (!clientInStart) return end.replace(PROPS_SLOT, inline).replace(clientScriptRe, entry);
     // nothing to take the place of here: the islands' entry goes where the
     // props of a hydrated page would, or before the body closes
@@ -1348,7 +1351,7 @@ export function prepareShell(source: string, dev: boolean, names: AssetNames = {
     ...(clientInStart ? { clientInStart } : {}),
     // the shell's own language rides with its title: the document a page
     // with a lang of its own was rendered into no longer says what it was
-    stateTail: `;window.__BORGO_TITLE__=${scriptJson(title)}${shellLang(start)}${dev ? ";window.__BORGO_DEV__=1" : ""}</script>`,
+    stateTail: `;window.__BORGO_TITLE__=${scriptJson(title)}${shellLang(start)}${dev ? `;window.__BORGO_DEV__=${devMark}` : ""}</script>`,
   };
 }
 
@@ -1880,7 +1883,8 @@ export type ActionOptions = {
   renderPage: RenderPageFn;
   sendJson: SendJsonFn;
   // overlayHtml in dev; never called in production
-  renderOverlay: (error: unknown) => string;
+  // `request`: what was asked for, which the overlay names as the route
+  renderOverlay: (error: unknown, request?: Request) => string;
   // injectable for tests
   onError?: (value: unknown) => void;
 };
@@ -2063,7 +2067,7 @@ export async function runAction(
       if (!wantsJson) {
         if (dev) {
           return withCookies(
-            new Response(renderOverlay(error), {
+            new Response(renderOverlay(error, req), {
               status: 500,
               headers: { "Content-Type": "text/html; charset=utf-8" },
             }),
@@ -2082,7 +2086,7 @@ export async function runAction(
       const errorDocument = (doc: Response) => withCookies(rawDocument(doc), apiCookies);
       if (dev) {
         return errorDocument(
-          new Response(renderOverlay(error), {
+          new Response(renderOverlay(error, req), {
             status: 500,
             headers: { "Content-Type": "text/html; charset=utf-8" },
           }),

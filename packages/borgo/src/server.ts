@@ -58,6 +58,7 @@ import { pageRenderer } from "./ssr-string/index";
 import { rendererSwitches } from "./ssr-string/switches";
 import { answerThemePost } from "./theme-server";
 import { overlayHtml } from "./overlay";
+import { devCaller, devToken } from "./dev-errors";
 import { answerForDoor, decidePage, leftOpen, resolvePageMiddleware } from "./page-middleware";
 import { NOT_FOUND_HEADER, canonicalPath, compileRoutes, interceptFor, interceptedRoute, makeRouteBoundary, slotFailureOf, routeGuards, safeDecode, slotProps, trimTrailingSlashes, splitLayoutData, type Head, type Route, type RouteParamValues } from "./router";
 import {
@@ -639,9 +640,9 @@ export async function serve({
   const fontHead = fontHeadHtml(readBuildFonts());
   // one shell per site: its feeds and its analytics script in the head, which
   // the shell's own scripts' nonce reaches like every other
-  const shellOf = (entry: SiteEntry | null) => {
+  const shellOf = (entry: SiteEntry | null, devMark = "1") => {
     const withFonts = withFontHead(source, fontHead + (pwaHead ?? "") + feedHeadBy.get(entry?.id ?? "")!.shell + analyticsTag(entry?.analytics, escapeHtml));
-    return { withFonts, shell: prepareShell(withFonts ?? source, dev, assetNames, switches.assetOrigin) };
+    return { withFonts, shell: prepareShell(withFonts ?? source, dev, assetNames, switches.assetOrigin, devMark) };
   };
   const first = shellOf(siteEntries[0] ?? null);
   if (first.withFonts === null) {
@@ -649,6 +650,12 @@ export async function serve({
   }
   const shell = first.shell;
   const shellsBy = new Map(siteEntries.map((entry, n) => [entry?.id ?? "", n === 0 ? shell : shellOf(entry).shell]));
+  // in dev the developer's page carries the session's token, which its dev
+  // client hands back with an error it reports (dev-errors.ts): written in
+  // the document, where only a page of this origin reads it, and answered by
+  // no endpoint. The developer is the caller the go front vouches for;
+  // anybody else the dev server answers gets the page without it
+  const devShellsBy = dev ? new Map(siteEntries.map((entry) => [entry?.id ?? "", shellOf(entry, JSON.stringify(devToken)).shell])) : null;
   // <Image> on this side writes the same urls the shell does
   setAssetOrigin(switches.assetOrigin);
   // client/'s entries as this build wrote them, and every name a page or a
@@ -709,6 +716,24 @@ export async function serve({
   // owns WHEN they are read, before this function could bind anything
   const security = switches.security;
   const secure = (res: Response) => (security ? security.apply(res) : res);
+  // borgo dev's error page is a document with a style and a script of its
+  // own. Under borgo's dev policy they are allowed as they are; under a
+  // policy of the app's own that asks for a nonce (BORGO_CSP with {nonce})
+  // they carry one, and the answer names it - kept by the request, since the
+  // page is made where the error is caught and the header is set where the
+  // answer leaves
+  const overlayNonces = new WeakMap<Request, string>();
+  //
+  // The whole of it - the lines of the source, the causes, the text for an
+  // agent, the session's token - is for the developer: a caller the go front
+  // says is this machine, asking by a loopback name. Anybody else the dev
+  // server answers (a phone on the network when BORGO_HOST is wide, a name
+  // pointed at this machine) is told that the page failed, and its message
+  const devOverlay = (error: unknown, request?: Request): string => {
+    const nonce = request && security?.needsNonce ? crypto.randomUUID().replaceAll("-", "") : "";
+    if (nonce) overlayNonces.set(request!, nonce);
+    return overlayHtml(error, request, undefined, nonce, request !== undefined && devCaller(request, render));
+  };
 
   // csrf: one double-submit token, a cookie on rendered pages, echoed in a
   // hidden field by a page form action and in X-CSRF-Token by a proxied /api/*
@@ -751,6 +776,7 @@ export async function serve({
   };
   const rendered = (file: string) => () => noteLeak(`pages/${file}`, "rendered into its document");
 
+  const shellOfRequest = (req: Request, site: string) => (devShellsBy && devCaller(req, render) ? devShellsBy.get(site) : undefined) ?? shellsBy.get(site) ?? shell;
   const renderOptions: RenderPageOptions = {
     dev,
     shell,
@@ -760,7 +786,7 @@ export async function serve({
     runLoader,
     compose: composeElement,
     i18n: i18nFor,
-    ...(sites ? { site: siteFor, shellFor: (req: Request) => shellsBy.get(siteKey(req)) ?? shell } : { origin: headOrigin }),
+    ...(sites ? { site: siteFor, shellFor: (req: Request) => shellOfRequest(req, siteKey(req)) } : { origin: headOrigin, ...(devShellsBy ? { shellFor: (req: Request) => shellOfRequest(req, "") } : {}) }),
     // the build's files under /assets/, on this origin or on
     // BORGO_ASSET_ORIGIN's (switches.assetOrigin is "" unset and in dev), as
     // the shell's own entries are; a chunk an entry imports is named from
@@ -902,7 +928,7 @@ export async function serve({
     runGuards,
     renderPage,
     sendJson,
-    renderOverlay: overlayHtml,
+    renderOverlay: devOverlay,
     build: dev ? undefined : assetNames["client.js"],
   };
   const propsOptions: PropsOptions = { runLoader, sendJson, build: actionOptions.build, i18n: i18nFor };
@@ -1219,6 +1245,12 @@ export async function serve({
           }
           return secure(new Response(null, { status: 204 }));
         }
+        // the errors of this session, a browser's report of one, and "open
+        // in editor": dev-errors.ts, which only this branch ever imports
+        const { devTools } = await import("./dev-errors");
+        const { overlayPanel } = await import("./overlay");
+        const tool = await devTools(req, url, { panel: overlayPanel, behindFront: render });
+        if (tool) return secure(tool);
         return secure(new Response("not found", { status: 404 }));
       }
       // what the go front's page cache needs to know once per boot of this
@@ -1269,7 +1301,7 @@ export async function serve({
           console.error(error);
           reportServerError(error, { request: req });
           if (dev) {
-            response = new Response(overlayHtml(error), {
+            response = new Response(devOverlay(error, req), {
               status: 500,
               headers: { "Content-Type": "text/html; charset=utf-8" },
             });
@@ -1298,6 +1330,10 @@ export async function serve({
       if (dev) logRequest(req, url.pathname, response.status, performance.now() - t0);
       // the front reloads the policy table when this changes
       if (render) response.headers.set(BOOT_HEADER, String(bootStamp));
+      const overlayNonce = dev ? overlayNonces.get(req) : undefined;
+      if (overlayNonce && security && response.status === 500 && !response.headers.has("Content-Security-Policy")) {
+        response.headers.set("Content-Security-Policy", security.cspFor(overlayNonce));
+      }
       return secure(response);
     },
   }));

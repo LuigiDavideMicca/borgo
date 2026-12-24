@@ -13,6 +13,7 @@ import {
 import { basename, dirname, extname, isAbsolute, join, relative } from "node:path";
 import { readAppModule } from "./app-module";
 import { c, g } from "./colors";
+import { errorAnchor, errorCodeOf } from "./errors";
 import { NO_BUILD_OUTPUTS, precompressAssets, type BuildOutputs } from "./compress";
 import {
   APP_ENV_FILE,
@@ -131,7 +132,7 @@ export function refuseUnroutable(pages: Array<{ pattern: string; file: string }>
   const seen = new Map<string, string>();
   for (const { pattern, file } of pages) {
     const reason = patternRefusal(pattern);
-    if (reason?.startsWith("a [...")) throw new Error(`pages/${file}: ${reason}`);
+    if (reason?.startsWith("a [...")) throw new Error(`pages/${file}: ${reason} [BORGO_E4002]`);
     if (reason) warn(`  ${c.terracotta(g.change)} pages/${file} routes ${pattern}, which ${reason}`);
     // /docs/:slug+ and /docs/:path+ are one route spelled twice
     const shape = pattern.replace(/:\w+/g, ":");
@@ -141,10 +142,10 @@ export function refuseUnroutable(pages: Array<{ pattern: string; file: string }>
     if (other && (routeGroups(file).length || routeGroups(other).length)) {
       const [first, second] = [file, other].sort();
       throw new Error(
-        `pages/${first} and pages/${second} are both the page of ${pattern}: a folder in parentheses is a route group and is no part of the address (2.0), so the two files claim one address - move or delete one of the two`,
+        `pages/${first} and pages/${second} are both the page of ${pattern}: a folder in parentheses is a route group and is no part of the address (2.0), so the two files claim one address - move or delete one of the two [BORGO_E4004]`,
       );
     }
-    if (other) warn(`  ${c.terracotta(g.change)} pages/${file} and pages/${other} both route ${pattern} ${g.dot} only one of them is ever reached`);
+    if (other) warn(`  ${c.terracotta(g.change)} pages/${file} and pages/${other} both route ${pattern} ${g.dot} only one of them is ever reached [BORGO_E4003]`);
     else seen.set(shape, file);
   }
 }
@@ -176,7 +177,7 @@ const PAGE_ONLY_EXPORTS = ["head", "action", "actions", "guard", "hydrate", "rev
 export function slotPageRefusal(file: string, exports: readonly string[]): string | null {
   const found = PAGE_ONLY_EXPORTS.find((name) => exports.includes(name));
   return found
-    ? `pages/${file} exports ${found}: a slot is part of the page it is shown with, and is kept, exported and guarded with it - a slot page exports its component, and loader, ErrorBoundary and Loading if it has them`
+    ? `pages/${file} exports ${found}: a slot is part of the page it is shown with, and is kept, exported and guarded with it - a slot page exports its component, and loader, ErrorBoundary and Loading if it has them [BORGO_E4005]`
     : null;
 }
 
@@ -206,30 +207,30 @@ export function planSlots(files: readonly string[]): SlotPlan {
     const base = inside[inside.length - 1]!;
     const where = `pages/${dir ? dir + "/" : ""}${folder}/`;
     if (inside.slice(0, -1).some(isSlotFolder)) {
-      problems.push(`pages/${file}: a slot holds no slot of its own - a second slot is a second folder beside the layout`);
+      problems.push(`pages/${file}: a slot holds no slot of its own - a second slot is a second folder beside the layout [BORGO_E4005]`);
       continue;
     }
     if (base === "_layout.tsx") {
-      problems.push(`pages/${file}: a slot holds no layout - the frame of a slot page is a component it renders`);
+      problems.push(`pages/${file}: a slot holds no layout - the frame of a slot page is a component it renders [BORGO_E4005]`);
       continue;
     }
     if (base === "_404.tsx" || base === "_500.tsx") {
-      problems.push(`pages/${file}: a slot holds no error page - _404.tsx and _500.tsx are the app's, at the root of pages/`);
+      problems.push(`pages/${file}: a slot holds no error page - _404.tsx and _500.tsx are the app's, at the root of pages/ [BORGO_E4005]`);
       continue;
     }
     // any other _file is no page anywhere: a helper beside the slot pages
     if (base.startsWith("_")) continue;
     if (name === "children") {
-      problems.push(`${where}: a slot is a prop of its layout, and children is the page - name the folder for what it shows`);
+      problems.push(`${where}: a slot is a prop of its layout, and children is the page - name the folder for what it shows [BORGO_E4005]`);
       continue;
     }
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
-      problems.push(`${where}: a slot is a prop of its layout, named by the folder - letters, digits and _, not starting with a digit`);
+      problems.push(`${where}: a slot is a prop of its layout, named by the folder - letters, digits and _, not starting with a digit [BORGO_E4005]`);
       continue;
     }
     if (!layoutDirs.has(dir)) {
       problems.push(
-        `${where} is a slot of pages/${dir ? dir + "/" : ""}_layout.tsx, and there is no such file - since 2.0 a folder of pages/ whose name starts with ${SLOT_FOLDER.before} is a slot of the layout beside it, and no part of an address. For a slot, add the layout. For pages at /${[...routeSegments(dir), folder].join("/")}/... as 1.x routed them, rename the folder so that its name does not start with ${SLOT_FOLDER.before} and send the old addresses there from redirects.ts; one page keeps the address as a file, pages/${dir ? dir + "/" : ""}${folder}.tsx`,
+        `${where} is a slot of pages/${dir ? dir + "/" : ""}_layout.tsx, and there is no such file - since 2.0 a folder of pages/ whose name starts with ${SLOT_FOLDER.before} is a slot of the layout beside it, and no part of an address. For a slot, add the layout. For pages at /${[...routeSegments(dir), folder].join("/")}/... as 1.x routed them, rename the folder so that its name does not start with ${SLOT_FOLDER.before} and send the old addresses there from redirects.ts; one page keeps the address as a file, pages/${dir ? dir + "/" : ""}${folder}.tsx [BORGO_E4005]`,
       );
       continue;
     }
@@ -240,23 +241,23 @@ export function planSlots(files: readonly string[]): SlotPlan {
     const lead = inside.findIndex((part) => !isRouteGroup(part));
     const marker = /^((?:\(\.+\))+)(.*)$/.exec(inside[lead]!);
     if (inside.some((part, i) => i !== lead && /^\(\.+\)/.test(part) && !isRouteGroup(part))) {
-      problems.push(`pages/${file}: (.) and (..) are the first thing in a slot - pages/${dir ? dir + "/" : ""}${folder}/(.)name`);
+      problems.push(`pages/${file}: (.) and (..) are the first thing in a slot - pages/${dir ? dir + "/" : ""}${folder}/(.)name [BORGO_E4006]`);
       continue;
     }
     if (marker) {
       const marks = marker[1]!.match(/\(\.+\)/g)!;
       if (marks.some((mark) => mark.length > 4)) {
-        problems.push(`pages/${file}: (...) is not supported - write (..) once per segment of the address to go up`);
+        problems.push(`pages/${file}: (...) is not supported - write (..) once per segment of the address to go up [BORGO_E4006]`);
         continue;
       }
       if (marks.includes("(.)") && marks.length > 1) {
-        problems.push(`pages/${file}: (.) is the layout's own level and stands alone - (..) once per segment to go up`);
+        problems.push(`pages/${file}: (.) is the layout's own level and stands alone - (..) once per segment to go up [BORGO_E4006]`);
         continue;
       }
       const ups = marks[0] === "(.)" ? 0 : marks.length;
       const base = routeSegments(dir);
       if (ups > base.length) {
-        problems.push(`pages/${file}: (..) goes above pages/ - the layout is ${base.length} segment${base.length === 1 ? "" : "s"} of the address deep`);
+        problems.push(`pages/${file}: (..) goes above pages/ - the layout is ${base.length} segment${base.length === 1 ? "" : "s"} of the address deep [BORGO_E4006]`);
         continue;
       }
       const rest = withoutGroups([marker[2]!, ...inside.slice(lead + 1)].filter(Boolean).join("/"));
@@ -264,13 +265,13 @@ export function planSlots(files: readonly string[]): SlotPlan {
       const target = pageAt.get(targetPlace);
       if (!target) {
         const address = "/" + targetPlace.replace(/\.tsx$/, "").replace(/(^|\/)index$/, "");
-        problems.push(`pages/${file} intercepts ${address.length > 1 ? address.replace(/\/$/, "") : address}, and no page of the app has that address - an interceptor stands in for a page, pages/${targetPlace}`);
+        problems.push(`pages/${file} intercepts ${address.length > 1 ? address.replace(/\/$/, "") : address}, and no page of the app has that address - an interceptor stands in for a page, pages/${targetPlace} [BORGO_E4006]`);
         continue;
       }
       const held = interceptors.get(dir) ?? [];
       const twin = held.find((one) => one.slot === name && one.target === target);
       if (twin) {
-        problems.push(`pages/${twin.file} and pages/${file} are both shown in ${slotFolder(name)} for pages/${target} - move or delete one of the two`);
+        problems.push(`pages/${twin.file} and pages/${file} are both shown in ${slotFolder(name)} for pages/${target} - move or delete one of the two [BORGO_E4006]`);
         continue;
       }
       held.push({ slot: name, file, target });
@@ -280,7 +281,7 @@ export function planSlots(files: readonly string[]): SlotPlan {
     const place = withoutGroups(inside.join("/"));
     const other = byPlace.get(place);
     if (other) {
-      problems.push(`pages/${other} and pages/${file} are both the ${slotFolder(name)} of one page: a route group is no part of a place - move or delete one of the two`);
+      problems.push(`pages/${other} and pages/${file} are both the ${slotFolder(name)} of one page: a route group is no part of a place - move or delete one of the two [BORGO_E4005]`);
       continue;
     }
     byPlace.set(place, file);
@@ -315,7 +316,7 @@ export function planSlots(files: readonly string[]): SlotPlan {
             if (byPlace.has(placeIn(dir, file)) || byPlace.has("default.tsx")) continue;
             const where = `pages/${dir ? dir + "/" : ""}${slotFolder(name)}/`;
             throw new Error(
-              `${where} has no page for pages/${file} and no default.tsx - add one of the two: ${where}default.tsx is what the slot shows wherever it has no page of its own, and \`export default () => null\` is a slot that shows nothing. (Since 2.0 a folder of pages/ whose name starts with ${SLOT_FOLDER.before} is a slot of the layout beside it and no part of an address: for pages at /${slotFolder(name)}/... as 1.x routed them, rename the folder and send the old addresses there from redirects.ts.)`,
+              `${where} has no page for pages/${file} and no default.tsx - add one of the two: ${where}default.tsx is what the slot shows wherever it has no page of its own, and \`export default () => null\` is a slot that shows nothing. (Since 2.0 a folder of pages/ whose name starts with ${SLOT_FOLDER.before} is a slot of the layout beside it and no part of an address: for pages at /${slotFolder(name)}/... as 1.x routed them, rename the folder and send the old addresses there from redirects.ts.) [BORGO_E4005]`,
             );
           }
         }
@@ -389,7 +390,7 @@ export function refuseGroupAddresses(files: readonly string[], pageSources: Read
     [
       `pages/${group}/ is a route group since 2.0: a folder in parentheses holds pages and a layout and is no part of their addresses, so its pages moved from /${group}/... to the address without it. This app still names the old address:`,
       ...refs.map((ref) => `  ${ref.file}:${ref.line}: ${ref.found} ${g.dot} write ${ref.write}`),
-      `To keep the address 1.x gave it instead, rename the folder so that its name is not in parentheses, and send /${group}/... there from redirects.ts.`,
+      `To keep the address 1.x gave it instead, rename the folder so that its name is not in parentheses, and send /${group}/... there from redirects.ts. [BORGO_E4007]`,
     ].join("\n"),
   );
 }
@@ -1377,7 +1378,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     for (const one of found) {
       if (parseHydrate(sources.get(one.target)!) === "false") {
         throw new Error(
-          `pages/${one.file} intercepts pages/${one.target}, which says hydrate = false: a page that ships no JavaScript is never reached by a client navigation, so nothing is ever shown in its place - delete the interceptor, or let the page hydrate`,
+          `pages/${one.file} intercepts pages/${one.target}, which says hydrate = false: a page that ships no JavaScript is never reached by a client navigation, so nothing is ever shown in its place - delete the interceptor, or let the page hydrate [BORGO_E4006]`,
         );
       }
     }
@@ -1754,7 +1755,7 @@ export function stylesheetPipeline(dir = "."): StylesheetPipeline {
       reason:
         'the app has both style.scss and a style.css that imports "tailwindcss". In 1.x the --tailwind flag chose between them; ' +
         "since 2.0 the stylesheet decides, and two of them cannot - delete the one the app does not use: " +
-        "style.scss if this is a Tailwind app, style.css if it is a Sass one",
+        "style.scss if this is a Tailwind app, style.css if it is a Sass one [BORGO_E1003]",
     };
   }
   if (scss) return { kind: "sass" };
@@ -1764,7 +1765,7 @@ export function stylesheetPipeline(dir = "."): StylesheetPipeline {
     reason:
       'style.css is the app\'s stylesheet, and its first import is not `@import "tailwindcss";`. Since 2.0 that line is what hands ' +
       "the stylesheet to Tailwind, where 1.x asked for the --tailwind flag: put it first in style.css, before any other import - " +
-      "or, if the app does not use Tailwind, rename the file to style.scss, where plain css is compiled as it is",
+      "or, if the app does not use Tailwind, rename the file to style.scss, where plain css is compiled as it is [BORGO_E1004]",
   };
 }
 
@@ -1773,7 +1774,7 @@ export function stylesheetPipeline(dir = "."): StylesheetPipeline {
 // marks the environment its children inherit.
 export function tailwindFlagNotice(argv: string[]): string | null {
   if (!argv.includes("--tailwind")) return null;
-  return '--tailwind does nothing since 2.0: a style.css whose first import is `@import "tailwindcss";` is compiled by Tailwind on every command - remove it from the scripts of package.json';
+  return '--tailwind does nothing since 2.0: a style.css whose first import is `@import "tailwindcss";` is compiled by Tailwind on every command - remove it from the scripts of package.json [BORGO_E1005]';
 }
 
 // true only if this build compiled the stylesheet: what it did not write it must not rename or record
@@ -2170,6 +2171,9 @@ export function sweepBuildOutput(
 //
 // A build without maps empties the directory: what the build before left
 // would be maps of other chunks, under names that look current.
+// where `borgo dev` keeps the maps of its build, for the error overlay
+export const DEV_SOURCEMAPS = ".borgo/sourcemaps";
+
 export function keepSourceMaps<T extends { path: string; kind: string }>(outputs: T[], kept: string, wanted: boolean): string[] {
   rmSync(kept, { recursive: true, force: true });
   if (!wanted) return [];
@@ -2298,6 +2302,9 @@ export function reportBuildFailure(error: unknown, debug = debugEnabled()): void
   }
   const message = error instanceof Error ? error.message : String(error);
   console.error(`\n  ${c.red(g.err)} ${message}`);
+  // the code a script matches, and where it is explained
+  const code = errorCodeOf(error);
+  if (code) console.error(`    ${c.dim(`${code} ${g.dot} docs/${errorAnchor(code)}`)}`);
   for (const cause of causeChain(error)) console.error(`    ${c.dim(`caused by ${g.dot}`)} ${cause}`);
   // an fs error carries the path it failed on
   const path = (error as { path?: unknown }).path;
@@ -2617,7 +2624,12 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     // production source maps, on request: written, and then taken out of
     // what is served (below). "external" writes the map and no comment
     // pointing at it, so nothing in a served file names one
-    ...(sourceMaps ? { sourcemap: "external" as const } : {}),
+    // dev: a map for each file too, and for the same reason no comment
+    // naming it - the served JavaScript is byte for byte what it was. The
+    // error overlay reads it to say which line of the app's own source a
+    // failure in the browser came from (dev-errors.ts); it is moved out of
+    // what is served below, as production's are
+    ...(sourceMaps || dev ? { sourcemap: "external" as const } : {}),
     // bun's own throw is an AggregateError whose message is a bare trace
     throw: false,
   });
@@ -2658,6 +2670,10 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   // the build before, which would be maps of other chunks under names that
   // look current
   if (!dev) keepSourceMaps(result.outputs, join(process.cwd(), "dist", "sourcemaps"), sourceMaps);
+  // dev's go to .borgo/, never left in public/assets: a production build
+  // made later sweeps only what it wrote, and `borgo start` would serve the
+  // app's source to whoever asked for chunk.js.map
+  else keepSourceMaps(result.outputs, join(process.cwd(), DEV_SOURCEMAPS), true);
   if (clientBuild && sourceMaps) moveClientMaps(clientBuild.outputs, join(process.cwd(), "dist", "sourcemaps"));
   if (clientBuild) await warnEvaluatingEntries(clientBuild);
   // dev only, where the fast-refresh transform ran: see fixRefreshRedeclare

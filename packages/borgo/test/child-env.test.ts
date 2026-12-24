@@ -5,6 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { frontTopology, renderEnv, withoutRenderEnv } from "../src/util";
+import { dropDevSwitch } from "../src/production-env";
 
 const source = (file: string) => readFileSync(join(import.meta.dir, "../src", file), "utf8").replaceAll("\r\n", "\n");
 
@@ -96,5 +97,50 @@ describe("borgo start", () => {
     // the first signal does not exit on its own
     const first = stop.slice(stop.indexOf("stopping = true;"));
     expect(first).not.toMatch(/^\s*process\.exit\(0\);/m);
+  });
+});
+
+// BORGO_DEV is borgo dev's own switch. Left in a shell, a .env or a unit, it
+// reached the go binary borgo start spawns, and the front of a production
+// server ran as dev's: the overlay's addresses passed on, the dev channel
+// open, every realtime topic open with no CanSubscribe, a missing
+// SESSION_SECRET a warning, the session cookie not Secure, no page cache
+describe("BORGO_DEV does not reach a production server", () => {
+  test("a value that switches dev on is taken out of the environment, and said aloud", () => {
+    for (const on of ["1", "true", "TRUE", "True", "t", "T"]) {
+      const env: Record<string, string | undefined> = { BORGO_DEV: on, BORGO_DEV_SECRET: "s", PATH: "/bin" };
+      const said = dropDevSwitch(env, "start");
+      expect(said).toContain(`BORGO_DEV=${on}`);
+      expect(said).toContain("borgo start");
+      expect(said).toContain("ignored");
+      expect(env).toEqual({ PATH: "/bin" });
+    }
+    // off, or unset: nothing to say
+    for (const off of ["0", "false", "f"]) {
+      const env: Record<string, string | undefined> = { BORGO_DEV: off };
+      expect(dropDevSwitch(env, "start")).toBeNull();
+      expect(env.BORGO_DEV).toBe(off);
+    }
+    expect(dropDevSwitch({}, "start")).toBeNull();
+    // what cannot be read is left for the refusal that names it
+    const typo: Record<string, string | undefined> = { BORGO_DEV: "yes" };
+    expect(dropDevSwitch(typo, "export")).toBeNull();
+    expect(typo.BORGO_DEV).toBe("yes");
+  });
+
+  test("borgo start and borgo export drop it before anything is spawned from their environment", () => {
+    const cli = source("cli.ts");
+    const start = cli.slice(cli.indexOf('case "start": {'), cli.indexOf('case "export"'));
+    const drop = start.indexOf('dropDevSwitch(process.env, "start")');
+    expect(drop).toBeGreaterThan(-1);
+    // after the re-exec, whose child runs this again, and before every other spawn
+    const spawns = [...start.matchAll(/Bun\.spawn\(/g)].map((m) => m.index!);
+    expect(spawns.length).toBeGreaterThan(1);
+    expect(spawns.filter((at) => at < drop)).toHaveLength(1);
+    expect(start.indexOf("frontTopology(process.env)")).toBeGreaterThan(drop);
+    const exported = source("export.ts");
+    const body = exported.slice(exported.indexOf("export async function exportSite("));
+    expect(body.indexOf('dropDevSwitch(process.env, "export")')).toBeGreaterThan(-1);
+    expect(body.indexOf('dropDevSwitch(process.env, "export")')).toBeLessThan(body.indexOf("spawn("));
   });
 });

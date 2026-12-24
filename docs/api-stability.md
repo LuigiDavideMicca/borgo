@@ -101,7 +101,7 @@ Breaking:
 - Changing the exported names or types of `.borgo/routes.gen.tsx`, `.borgo/client-routes.gen.ts`, `.borgo/api-types.d.ts` or, since 1.4, `.borgo/page-routes.d.ts` — `routes`, `notFound`, `serverError`, the `ApiRoutes`, `WsEvents` and `PageRoutes` augmentations, and how a page's address is spelled as a key of `PageRoutes`.
 - Changing how a Go type maps to a TypeScript type, where the new mapping fails to compile against existing app code.
 - Since 1.5.0, removing a field of `.borgo/api-routes.json`, or changing what one means, without raising its `version`. Adding a field is not breaking; neither is a fact the analysis learns to see that it left out before.
-- Since 2.0, removing a key of what `borgo routes --json`, `borgo doctor --json` or `borgo build --json` print, or changing what one means, without raising the `version` the report carries. Adding a key is not breaking, and neither is a check `borgo doctor` gains.
+- Since 2.0, removing a key of what `borgo routes --json`, `borgo doctor --json`, `borgo build --json` or `borgo upgrade --json` print, or changing what one means, without raising the `version` the report carries. Adding a key is not breaking, and neither is a check `borgo doctor` gains.
 - Changing the generated file *paths*, which apps commit, `.gitignore` and diff in CI.
 
 Not breaking:
@@ -138,7 +138,7 @@ Deliberately outside the guarantee, in any release:
 - **Exact generated formatting.** Whitespace, ordering, comments and the file header in generated files.
 - **Log lines.** Wording, colour, ordering and the presence of any particular startup, build or warning message. Do not parse them; `/healthz` and `/metrics` exist for machines.
 - **Console output shape.** The startup route table, the build asset table, `borgo doctor`'s report layout. The exit codes are covered; the text is not.
-- **Error message text.** Sentinel errors (`ErrUserExists`, `ErrNoSessionSecret`) are covered because they are compared with `errors.Is`; the strings inside them are not.
+- **Error message text.** The words of a message may get clearer in any release. Two things inside a message are covered, because they are what a program compares: sentinel errors (`ErrUserExists`, `ErrNoSessionSecret`), compared with `errors.Is`, and, since 2.0, [error codes](errors.md) - a `BORGO_E####` keeps its meaning for the whole major, is not reused, and is in the `--json` reports as `code`. A failure that has no code yet may gain one in a minor.
 - **Timing and internal tuning.** Pool sizes, buffer thresholds, the hash-slot count, backoff schedules, prefetch delays and cache TTLs in the client runtime. Documented defaults for *user-visible* behaviour — `Bind`'s 1 MB, the 7-day session, the timeouts with environment variables — are covered.
 - **Dependencies' own APIs.** React, Bun and Go's standard library are yours to track; borgo pins ranges but does not re-promise their surfaces.
 - **The example app, the templates' application code, and anything under `examples/`.** Templates are a starting point, not a library.
@@ -154,7 +154,7 @@ What a major owes in exchange, for **every** break, with no exception:
 
 1. **A line in [upgrading](upgrading.md)**, under the major's heading: what changed, why, and the exact edit that moves an app across. The list is complete: a break that is not on it is a bug, and is fixed as one.
 2. **A failure that names the fix.** An app that still uses the old form fails at `borgo build`, at boot or in `tsc` with a message that says what to write instead. A break never shows up as different behaviour in production with nothing said. Where a silent change of meaning cannot be turned into an error, `borgo doctor` reports each place it applies.
-3. **`borgo upgrade`** makes the edit itself wherever it is mechanical, and lists what it left for a person, by file and line.
+3. **[`borgo upgrade`](dev-experience.md#borgo-upgrade)** makes the edit itself wherever it is mechanical, and lists what it left for a person, by file and line.
 4. **The previous major gets the warning where it can.** If the last minor of the old major can name the replacement without changing behaviour, it does. This is a courtesy, not a gate: a major is not held back for it.
 
 What a major does not do: break something for tidiness. Each break on the list carries its reason, and "the old name was ugly" is not one.

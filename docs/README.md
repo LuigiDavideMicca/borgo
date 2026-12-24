@@ -28,7 +28,8 @@ CI compiles the examples on these pages against the real framework types — eve
 | [Migrations](migrate.md) | package `migrate`: ordered SQL files from an `embed.FS` on Postgres or SQLite, what it refuses, `CONCURRENTLY` outside a transaction, several instances, `borgo migrate status` and `up`, moving onto it from an older runner |
 | [Environment](environment.md) | the app's variables declared once, typed reads, boot refusal, the server/client wall |
 | [Security](security.md) | the default posture: headers, CSP and nonces, CSRF, cookie rules, limits and timeouts, and what borgo leaves to you |
-| [Dev experience](dev-experience.md) | fast refresh and its contract, styling and Tailwind, the error overlay, `borgo doctor` |
+| [Dev experience](dev-experience.md) | fast refresh and its contract, styling and Tailwind, the error overlay, `borgo doctor`, `borgo upgrade`, `borgo mcp` |
+| [Error codes](errors.md) | every `BORGO_E####`: what it means and what to do |
 | [Sitemap, robots.txt, feeds and llms.txt](sitemaps-and-feeds.md) | `sitemap.ts`, `robots.ts`, `feeds.ts` and `llms.ts`: a sitemap from the routes with `hreflang` alternates, split past the protocol's limits; `robots.txt`; RSS and Atom feeds per language, linked from the head; `llms.txt` for language models; cached by the front and written by `borgo export` |
 | [Social cards](social-cards.md) | a page's `card`: the image a shared link shows, drawn from JSX with the page's props, per language and per address, named by `og:image` under the site's origin, cached by the front and written by `borgo export` |
 | [Light and dark](theme.md) | `theme.ts`: light, dark or the visitor's system, chosen by the visitor and painted from the first byte with no script in the head; `useTheme()`, `<ThemeToggle />` that works without JavaScript, and a cached page kept in one copy per theme |
