@@ -63,6 +63,7 @@ function plan(withSuspense: boolean): Plan {
         return (c) => h(Ctx, { value: v }, ...ks.map((k) => k(c)));
       }
       case 7: { const id = uid++; markers.push(`[c${id}=${ctx}]`); const viaUse = rnd() < 0.5; say(`reader c${id} ${viaUse ? "use" : "Consumer"}`);
+        // @ts-expect-error a shape React's types do not describe, on purpose
         return (c) => (viaUse ? h(() => h("em", null, `[c${id}=${React.use(Ctx)}]`)) : h(Ctx.Consumer, null, (v: string) => h("em", null, `[c${id}=${v}]`)));
       }
       case 8: { // an async component whose subtree reads a promise made by the caller: the reviewer's shape

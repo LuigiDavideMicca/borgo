@@ -44,6 +44,7 @@ function tree() {
   const voidTag = tag === "img" || tag === "input" || tag === "area";
   if (tag === "img") p.loading = "lazy";
   if (!voidTag) p.children = [str(), str(), h("b", { key: "b" }, str())];
+  // @ts-expect-error a shape React's types do not describe, on purpose
   return h("section", { style: shaped(style, false) }, jsx(tag, shaped(p, voidTag)), h("textarea", { defaultValue: str() }), h("script", null, str()), h("script", { type: "application/json", dangerouslySetInnerHTML: { __html: JSON.stringify(str()).replace(/</g, "\\u003c") } }), h("style", null, str()), h("select", { defaultValue: str() }, h("option", { value: str() }, str())), h("svg", null, h("title", null, str()), h("text", { [names()]: str() }, str())), h("pre", null, "\n" + str()));
 }
 async function parsed(html: string) {

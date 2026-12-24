@@ -32,3 +32,38 @@ test("async components, use(), promises as children, context and Suspense interl
   expect(r.streamed).toBeGreaterThan(50);
   expect(r.handedBack).toBe(0);
 }, 200_000);
+
+test("S2: a walk that was abandoned runs nothing more - no component, no onError", async () => {
+  const r = await program("review-engine", ["abandoned"]);
+  expect(r.different).toEqual([]);
+  expect(r.cases).toBe(6);
+}, 60_000);
+
+test("S4: cache() keys objects by identity and primitives by value, as React's; a request that ended holds no store", async () => {
+  const r = await program("review-engine", ["cache"]);
+  expect(r.different).toEqual([]);
+  expect(r.cases).toBe(23);
+}, 60_000);
+
+test("depth: wherever react-dom/server renders 1,000 to 20,000 levels the engine renders the same or hands back; an overflow is never the engine's error", async () => {
+  const r = await program("review-engine", ["deep"]);
+  expect(r.different).toEqual([]);
+  expect(r.cases).toBe(60);
+  // and the engine is handed nothing react-dom/server could render: every level the two share is byte for byte
+  expect(Object.values(r.table as Record<string, Record<string, string>>).every((row) => row["1000"]!.startsWith("renders / "))).toBe(true);
+}, 300_000);
+
+test("the transform writes a key given as a JSX string as its value, never as its source text", async () => {
+  const r = await program("review-engine", ["transform"]);
+  expect(r.different).toEqual([]);
+  expect(r.cases).toBe(16);
+}, 60_000);
+
+test("what a file's cached transform is keyed by includes the parser's version and Bun's", async () => {
+  const { segmentCacheKey } = await import("../../src/ssr-string/index");
+  const parser = (await import("oxc-parser/package.json")).version;
+  const key = segmentCacheKey({ version: "19.3.1" }, "/runtime.js");
+  expect(key).toContain(`.oxc-${parser}.`);
+  expect(key).toContain(`.bun-${Bun.version}.`);
+  expect(key).toContain(".19.3.1.");
+});

@@ -149,8 +149,10 @@ if (which === "polluted") {
     ["script and custom element", () => h("div", null, h("script", { type: "application/json" }, "{}"), h("my-el", { a: "b" }))],
     ["class component", () => { class K extends React.Component<{ id?: string }> { render() { return h("em", { id: this.props.id }, "cls"); } } return h(K, { id: "k" }); }],
     ["lazy", () => h(React.Suspense, null, h(React.lazy(() => Promise.resolve({ default: Fn })), { id: "l" }))],
+    // @ts-expect-error a shape React's types do not describe, on purpose
     ["activity", () => h(React.Activity, { mode: "visible" }, h("p", null, "act"))],
     ["suspense with a fallback that suspends once", () => { let done = false; const pr = new Promise<void>((r) => setTimeout(() => { done = true; r(); }, 5)); const S = () => { if (!done) throw pr; return h("b", null, "late"); }; return h(React.Suspense, { fallback: h("i", null, "wait") }, h(S)); }],
+    // @ts-expect-error a shape React's types do not describe, on purpose
     ["context", () => { const C = React.createContext("d"); return h(C, { value: "v" }, h(C.Consumer, null, (v: string) => h("i", null, v))); }],
   ];
   for (const [k, v] of Object.entries(set)) {
@@ -193,6 +195,7 @@ if (which === "async") {
   // a Consumer whose function throws a promise, after a sibling component has finished: the task is the Consumer
   {
     const C = React.createContext("d");
+    // @ts-expect-error a shape React's types do not describe, on purpose
     const make = () => { let ready = false; const p = later(0, 2).then(() => { ready = true; }); const Done = () => h("u", null, "done"); return h("div", null, h(Done), h(C.Consumer, null, (v: string) => { if (!ready) throw p; return h("em", null, v); })); };
     check("a Consumer that suspends is retried as itself", await byReact(make), String(await within(byEngine(make))));
   }
@@ -207,6 +210,7 @@ if (which === "async") {
     await byReact(() => h(Secret, { value: "the-other-visitor" }, h(React.Suspense, { fallback: "f" }, h(Slow, { p: later("x", 3) }), h(Reader))));
     check("a context no provider of this page gives is its default, whatever react-dom/server left on it", "<q>default</q>", await byEngine(() => h(Reader)));
     check("  (class contextType)", "<q>default</q>", await byEngine(() => { class K extends React.Component { static contextType = Secret; render() { return h("q", null, this.context as string); } } return h(K); }));
+    // @ts-expect-error a shape React's types do not describe, on purpose
     check("  (Consumer)", "<q>default</q>", await byEngine(() => h(Secret.Consumer, null, (v: string) => h("q", null, v))));
     check("  (react-dom/server itself, for the comparison)", "<q>default</q>", await byReact(() => h(Reader)));
   }

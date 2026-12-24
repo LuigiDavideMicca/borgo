@@ -1,0 +1,273 @@
+// What the security review found in how the engine BEHAVES (not in the bytes it writes): an abandoned render that
+// kept running, a refusal after the shell, cache() keys, a store that outlived its request, and depth. Each case is
+// { name, same, react (= what is right), engine (= what happened) }, as in review.ts.
+import * as React from "react";
+import * as ReactDOM from "react-dom";
+import { renderToReadableStream } from "react-dom/server";
+import { createStringSsr } from "../../../src/ssr-string/index";
+import { collect, engine, renderToHtml, report } from "../engine";
+
+const h = React.createElement;
+type Case = { name: string; same: boolean; react: string; engine: string };
+const cases: Case[] = [];
+const which = process.argv[2] ?? "all";
+const check = (name: string, right: unknown, got: unknown) => cases.push({ name, same: String(right) === String(got), react: String(right).slice(0, 300), engine: String(got).slice(0, 300) });
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+const later = <T,>(v: T, ms: number): Promise<T> => new Promise((r) => setTimeout(() => r(v), ms));
+const portal = () => ({ $$typeof: Symbol.for("react.portal"), key: null, children: "x", containerInfo: {}, implementation: null });
+const outcome = async (make: () => unknown, options: Record<string, unknown> = {}): Promise<string> => {
+  try {
+    return (await collect(renderToHtml(make(), { onError() {}, ...options }))).html;
+  } catch (e) {
+    return e instanceof engine.Unsupported ? "UNSUPPORTED " + (e as { reason: string }).reason : "THROWS " + String((e as Error)?.message ?? e).slice(0, 80);
+  }
+};
+
+if (which === "abandoned") {
+  // S2: the first walk starts a part that waits, then meets something it hands back (or an error): from that
+  // moment the page is react-dom/server's, and nothing of the abandoned walk may run again
+  for (const [name, last] of [["a refusal", portal], ["an error", () => h(() => { throw new Error("root"); })]] as const) {
+    let calls = 0, after = 0, gone = false, errors = 0;
+    const p = later("v", 5);
+    const Slow = () => { calls++; if (gone) after++; return h("i", null, React.use(p)); };
+    // (an async function goes on after its await whoever called it: what must not happen is that the renderer
+    // renders what it returns)
+    const Async = async () => { await p; return h(Slow); };
+    try {
+      // @ts-expect-error a shape React's types do not describe, on purpose
+      renderToHtml(h("div", null, h(React.Suspense, { fallback: "f" }, h(Slow), h(Async)), last()), { onError() { if (gone) errors++; } });
+    } catch { /* handed back, or thrown */ }
+    gone = true;
+    await sleep(40);
+    check(`S2 after ${name} in the first walk, no component of it runs again`, 0, after);
+    check(`S2 after ${name}, onError is not called for the abandoned walk`, 0, errors);
+    check(`   (the waiting part had run once)`, 1, calls);
+  }
+}
+
+if (which === "late") {
+  // S3: something the engine hands back, met after the shell went out
+  const Late = ({ p }: { p: Promise<unknown> }) => { React.use(p); return portal() as never; };
+  const page = (ms: number) => () => h("main", null, h("p", null, "shell"), h(React.Suspense, { fallback: h("b", null, "wait") }, h(Late, { p: later(0, ms) })));
+  const settled = () => h("main", null, h(React.Suspense, { fallback: "wait" }, h("i", null, "now")));
+  // (a) a page the browser hydrates: the client renders that part, and the caller is told
+  {
+    const errors: unknown[] = [];
+    const r = await renderToHtml(page(5)(), { onError: (e: unknown) => void errors.push(e) });
+    let html = r.shell;
+    for await (const c of r.rest) html += c;
+    check("S3 on a page that hydrates, the part is left to the client ($RX)", true, html.includes("$RX("));
+    check("S3 and the stream says what was refused", "portal", r.rest.refused);
+    check("S3 and onError heard it once", 1, errors.length);
+  }
+  // (b) a page nothing hydrates: a part still waiting when the shell is ready could be refused later with nobody
+  // to render it. Such a page is not streamed by the engine at all
+  check("S3 on a page without client code, a part still waiting hands the page back", "UNSUPPORTED a streamed part on a page without client code", await outcome(page(5), { noClient: true }));
+  check("S3 on such a page with nothing waiting, the engine renders", await outcome(settled), await outcome(settled, { noClient: true }));
+  {
+    // the wrapper: react-dom/server's bytes for that page, with the late part in it; the route is remembered
+    const lines: string[] = [];
+    const ssr = createStringSsr(React, ReactDOM, renderToReadableStream as never, { log: (l) => lines.push(l) });
+    await ssr.state();
+    const text = async (s: Promise<ReadableStream<Uint8Array>>) => new Response(await s).text();
+    const Ok = ({ p }: { p: Promise<string> }) => h("i", null, React.use(p));
+    const ok = () => h("main", null, h("p", null, "shell"), h(React.Suspense, { fallback: h("b", null, "wait") }, h(Ok, { p: later("LATE", 5) })));
+    const ours = await text(ssr(ok(), { onError() {}, noClient: true } as never, "static.tsx"));
+    const theirs = await text(renderToReadableStream(ok(), { onError() {} }));
+    check("S3 wrapper: a static page that streams is react-dom/server's, whole", theirs, ours);
+    check("S3 wrapper: and has the late part", true, ours.includes("LATE"));
+    check("S3 wrapper: its route is remembered", true, "static.tsx" in (await ssr.state()).denied);
+    // a hydrating page refused late: this response leaves the part to the client, the NEXT is react-dom/server's
+    const first = await text(ssr(page(5)(), { onError() {} }, "late.tsx"));
+    check("S3 wrapper: a late refusal on a hydrating page ends in $RX", true, first.includes("$RX("));
+    check("S3 wrapper: and its route is remembered when the stream ends", true, "late.tsx" in (await ssr.state()).denied);
+    let fizzCalls = 0;
+    const counting = ((el: never, init: never) => { fizzCalls++; return renderToReadableStream(el, init); }) as never;
+    const ssr2 = createStringSsr(React, ReactDOM, counting, { log: (l) => lines.push(l) });
+    await ssr2.state();
+    const before = fizzCalls;
+    await text(ssr2(page(5)(), { onError() {} }, "late.tsx"));
+    await text(ssr2(page(5)(), { onError() {} }, "late.tsx")).catch(() => "");
+    check("S3 wrapper: the next request of that route goes to react-dom/server", 1, fizzCalls - before);
+    check("S3 wrapper: said once per route and cause", 2, lines.filter((l) => l.includes("BORGO_E")).length);
+  }
+}
+
+if (which === "cache") {
+  const { cache } = engine as { cache: <F extends (...a: any[]) => unknown>(fn: F) => F };
+  const inRender = async <T,>(body: () => T): Promise<T> => {
+    let out!: T;
+    const C = () => { out = body(); return null; };
+    await collect(renderToHtml(h(C), { onError() {} }));
+    return out;
+  };
+  // S4: two users are two users
+  class User { #id: number; constructor(id: number) { this.#id = id; } get id() { return this.#id; } }
+  {
+    let calls = 0;
+    const perms = cache((u: User) => { calls++; return "perms-of-" + u.id; });
+    const [a, b] = await inRender(() => [perms(new User(1)), perms(new User(2))]);
+    check("S4 objects with private fields do not collide", "perms-of-1 perms-of-2", a + " " + b);
+    check("S4 (and the function ran for each)", 2, calls);
+  }
+  const counts = async (args: unknown[][]) => {
+    let calls = 0;
+    const f = cache((..._a: unknown[]) => ++calls);
+    return (await inRender(() => args.map((a) => f(...a)))).join(",");
+  };
+  const o = {}, fn = () => {}, sym = Symbol("s");
+  check("the same object is one call", "1,1", await counts([[o], [o]]));
+  check("two objects that look alike are two calls, as in React", "1,2", await counts([[{ a: 1 }], [{ a: 1 }]]));
+  check("functions by identity", "1,1,2", await counts([[fn], [fn], [() => {}]]));
+  check("1 and '1'", "1,2", await counts([[1], ["1"]]));
+  check("no argument, undefined and null", "1,2,3,1,2,3", await counts([[], [undefined], [null], [], [undefined], [null]]));
+  check("NaN is NaN; 0 and -0 are one (SameValueZero, as a Map in React)", "1,1,2,2", await counts([[NaN], [NaN], [0], [-0]]));
+  check("order of arguments", "1,2,1", await counts([[1, 2], [2, 1], [1, 2]]));
+  check("a prefix is another key", "1,2,3,2", await counts([[1], [1, 2], [1, 2, 3], [1, 2]]));
+  check("objects and primitives mixed", "1,2,1,3", await counts([[o, 1], [o, 2], [o, 1], [{}, 1]]));
+  check("symbols and bigints", "1,1,2,3,3", await counts([[sym], [sym], [Symbol("s")], [1n], [1n]]));
+  check("'a,b' and 'a','b'", "1,2", await counts([["a,b"], ["a", "b"]]));
+  check("true and 'true'", "1,2", await counts([[true], ["true"]]));
+  {
+    // a throw is remembered and thrown again, the same error, as in React
+    let calls = 0;
+    const boom = cache((_n: number) => { calls++; throw new Error("boom " + calls); });
+    const got = await inRender(() => { const e: unknown[] = []; for (let i = 0; i < 2; i++) try { boom(1); } catch (x) { e.push(x); } return e; });
+    check("an error is cached: one call", 1, calls);
+    check("and it is the same error", true, got[0] === got[1]);
+  }
+  {
+    // this: React calls with null. Here a method keeps its this, and two receivers are two keys
+    let calls = 0;
+    const m = cache(function (this: { k: number }, n: number) { calls++; return this.k + n; });
+    const a = { k: 1, m }, b = { k: 10, m };
+    check("this is part of the key", "2,11,2", (await inRender(() => [a.m(1), b.m(1), a.m(1)])).join(","));
+    check("(two calls)", 2, calls);
+  }
+  {
+    // two requests never share
+    let calls = 0;
+    const f = cache((n: number) => ++calls + n * 0);
+    const one = await inRender(() => f(1)), two = await inRender(() => f(1));
+    check("a second request calls again", "1,2", one + "," + two);
+  }
+  {
+    // an await inside a request: the same request, through AsyncLocalStorage
+    let calls = 0;
+    const f = cache((n: number) => ++calls + n * 0);
+    const A = async () => { f(1); await sleep(2); f(1); await sleep(2); return h("i", null, f(1)); };
+    check("across awaits of an async component: one call", "<i>1</i>", (await collect(renderToHtml(h(A), { onError() {} }))).html);
+  }
+  {
+    // retention: a timer created during a render fires after it. It must not read that request's store
+    let calls = 0;
+    const secret = cache((n: number) => ({ call: ++calls, n }));
+    let lateCall = -1, lateStore: unknown = "unset";
+    const C = () => {
+      secret(1);
+      setTimeout(() => { lateCall = secret(1).call; }, 15);
+      return h("i", null, "x");
+    };
+    const A = async () => { await sleep(1); secret(1); setTimeout(() => { lateStore = secret(1).call; }, 15); return h("b", null, "y"); };
+    await collect(renderToHtml(h("div", null, h(C)), { onError() {} }));
+    await collect(renderToHtml(h("div", null, h(A)), { onError() {} }));
+    await sleep(40);
+    check("after a request ended, a timer it created calls the function afresh", true, lateCall > 1);
+    check("the same after a streamed request", true, typeof lateStore === "number" && (lateStore as number) > 2);
+  }
+  {
+    // the map of prop names of the layered mode does not grow with what visitors send
+    const sizes = (engine as { sizes?: () => { propNames: number } }).sizes;
+    const Island = (p: Record<string, unknown>) => h("i", null, Object.keys(p).length);
+    for (let i = 0; i < 6000; i++) {
+      try { renderToHtml(h(engine.ClientBound, { t: Island, p: { ["k" + i]: 1 }, u: 0 }), { onError() {}, layers: { ref: () => "island", plain: true } }); } catch { /* not what is measured */ }
+    }
+    check("the table of prop names is bounded", true, sizes ? sizes().propNames <= 4096 : "no sizes()");
+  }
+}
+
+if (which === "transform") {
+  // A key written as a JSX string is not a JavaScript string: no escapes, and entities. The transform copied its
+  // source text into the module it writes
+  const { transformAll, RUNTIME, GEN } = await import("../engine");
+  const { mkdirSync, writeFileSync } = await import("node:fs");
+  mkdirSync(GEN, { recursive: true });
+  const keys: [string, string][] = [
+    ['key="plain"', "plain"],
+    ['key="a\\"', "a\\"],
+    ['key="a\\nb"', "a\\nb"],
+    ['key="&quot;+globalThis.PWNED+&quot;"', '"+globalThis.PWNED+"'],
+    ['key="a&amp;b"', "a&b"],
+    ["key='it\\'", "it\\"],
+    ['key="${1}`"', "${1}`"],
+    ['key="line\u2028sep"', "line\u2028sep"],
+  ];
+  let n = 0;
+  for (const [attr, right] of keys) {
+    for (const body of ["<p KEY>static</p>", "<section KEY className=\"c\"><h2>static</h2><p className={v}>{v}</p></section>"]) {
+      const source = `export const make = (v) => [${body.replace("KEY", attr)}];\n`;
+      const file = GEN + `review-key-${n++}.jsx`;
+      let got: string;
+      try {
+        const t = transformAll(source, file, RUNTIME);
+        writeFileSync(file, t.code);
+        got = t.changed ? String((await import(file)).make("v")[0].key) : "NOT TRANSFORMED";
+      } catch (e) { got = "THROWS " + String((e as Error)?.message ?? e).slice(0, 80); }
+      check(`transform ${attr} on ${body.includes("static") ? "a static element" : "a template"}`, right, got);
+    }
+  }
+}
+
+if (which === "deep") {
+  // 1,000 to 20,000 levels of nesting that DATA decides (a comment thread, a tree from a CMS). Wherever
+  // react-dom/server renders it, the engine renders the same bytes or hands the page back; an overflow of the stack
+  // is never an error of the page
+  const shapes: Record<string, (d: number) => unknown> = {
+    "host elements": (d) => { let el: unknown = "x"; for (let i = 0; i < d; i++) el = h("div", null, el as never); return el; },
+    "a recursive component": (d) => { const N = ({ d }: { d: number }): React.ReactNode => (d === 0 ? "x" : h("div", null, h(N, { d: d - 1 }))); return h(N, { d }); },
+    "a recursive component with a hook": (d) => { const N = ({ d }: { d: number }): React.ReactNode => { const id = React.useId(); return d === 0 ? id : h("div", null, h(N, { d: d - 1 })); }; return h(N, { d }); },
+    "fragments": (d) => { let el: unknown = "x"; for (let i = 0; i < d; i++) el = h(React.Fragment, null, el as never); return h("div", null, el as never); },
+    // @ts-expect-error a shape React's types do not describe, on purpose
+    "providers": (d) => { const C = React.createContext(0); let el: unknown = h(C.Consumer, null, (v: number) => v); for (let i = 0; i < d; i++) el = h(C, { value: i }, el as never); return el; },
+    "inside a Suspense boundary": (d) => { let el: unknown = "x"; for (let i = 0; i < d; i++) el = h("div", null, el as never); return h("main", null, h(React.Suspense, { fallback: "f" }, el as never)); },
+    "after a suspension": (d) => { const p = later(0, 1); const U = () => { React.use(p); let el: unknown = "x"; for (let i = 0; i < d; i++) el = h("div", null, el as never); return el as never; }; return h("main", null, h(React.Suspense, { fallback: "f" }, h(U))); },
+    "class components": (d) => { class K extends React.Component<{ d: number }> { render(): React.ReactNode { return this.props.d === 0 ? "x" : h("div", null, h(K, { d: this.props.d - 1 })); } } return h(K, { d }); },
+    "memo and forwardRef": (d) => { const N: React.FC<{ d: number }> = React.memo(React.forwardRef(({ d }: { d: number }, _ref) => (d === 0 ? "x" : h("div", null, h(N, { d: d - 1 }))))) as never; return h(N, { d }); },
+    // @ts-expect-error a shape React's types do not describe, on purpose
+    "Consumer functions": (d) => { const C = React.createContext(0); const N = ({ d }: { d: number }): React.ReactNode => h(C.Consumer, null, () => (d === 0 ? "x" : h("div", null, h(N, { d: d - 1 })))); return h(N, { d }); },
+    "elements with props": (d) => { let el: unknown = "x"; for (let i = 0; i < d; i++) el = h("div", { className: "c", id: "i" + i, style: { color: "red" }, "data-x": i }, "a", el as never, "b"); return el; },
+    "arrays in arrays": (d) => { let el: unknown = "x"; for (let i = 0; i < d; i++) el = [el]; return h("div", null, el as never); },
+  };
+  const table: Record<string, Record<string, string>> = {};
+  for (const [name, make] of Object.entries(shapes)) {
+    table[name] = {};
+    for (const d of [1000, 2000, 5000, 10000, 20000]) {
+      let fizz: string;
+      const fizzErrors: unknown[] = [];
+      try {
+        const s = await renderToReadableStream(make(d) as never, { onError: (e) => void fizzErrors.push(e) });
+        await s.allReady;
+        fizz = await new Response(s).text();
+      } catch (e) { fizz = "THROWS " + String((e as Error)?.message ?? e).slice(0, 60); }
+      const errors: unknown[] = [];
+      let ours: string;
+      try { ours = (await collect(renderToHtml(make(d), { onError: (e: unknown) => void errors.push(e) }))).html; }
+      catch (e) { ours = e instanceof engine.Unsupported ? "UNSUPPORTED " + (e as { reason: string }).reason : "THROWS " + String((e as Error)?.message ?? e).slice(0, 60); }
+      const fizzOk = !fizz.startsWith("THROWS ") && fizzErrors.length === 0;
+      const kind = (s: string, errs: unknown[]) => (s.startsWith("THROWS ") ? "throws" : s.startsWith("UNSUPPORTED ") ? "handed back" : errs.length ? "a boundary failed" : "renders");
+      table[name]![d] = `${kind(fizz, fizzErrors)} / ${ours === fizz && errors.length === fizzErrors.length ? "same bytes" : kind(ours, errors)}`;
+      // right: the same bytes; or handed back. Where react-dom/server itself fails, the engine may fail or hand back
+      // (with a Suspense boundary the two may cut the stream differently - react-dom/server sends a large boundary
+      // after the shell - so there what is compared is that every level is in the document and nothing failed)
+      const whole = (html: string) => html.split("<div>").length - 1 === d && html.includes("x</div>");
+      const streams = name.includes("Suspense") || name.includes("suspension");
+      const right = ours.startsWith("UNSUPPORTED ") || (fizzOk ? (streams ? whole(ours) : ours === fizz) && errors.length === 0 : !ours.startsWith("THROWS Maximum call stack"));
+      // and an overflow is never reported to the page's onError as its own error
+      const quiet = !errors.some((e) => e instanceof RangeError) || fizzErrors.some((e) => e instanceof RangeError);
+      check(`deep ${name} x${d}`, "ok", right && quiet ? "ok" : `react-dom ${kind(fizz, fizzErrors)}, the engine ${kind(ours, errors)}${quiet ? "" : " and reported a RangeError"}`);
+    }
+  }
+  report({ cases: cases.length, different: cases.filter((c) => !c.same), table });
+}
+
+report({ cases: cases.length, different: cases.filter((c) => !c.same) });

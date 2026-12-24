@@ -15,8 +15,12 @@ const SERVER_CACHE = Symbol.for("borgo.ssr.cache");
  * saving and never a promise: where `react-dom/server` renders (`borgo dev`,
  * `BORGO_SSR=react`, a page the renderer handed back, the first pages of a
  * boot), in a loader and in the browser it calls `fn` each time. So `fn` must
- * be right when called twice. Arguments are told apart by value for one
- * primitive, and as JSON otherwise.
+ * be right when called twice. Arguments are told apart as React's `cache`
+ * tells them: an object or a function by identity, anything else by value
+ * (`1` is not `"1"`, `NaN` is `NaN`, `0` is `-0`). Two objects that hold the
+ * same data are two calls: pass the id, not a new object, to share a result.
+ * A throw is remembered like a result. A method keeps its `this`, which is
+ * part of what tells two calls apart.
  */
 export function cache<F extends (...args: any[]) => unknown>(fn: F): F {
   const g = globalThis as { [SERVER_CACHE]?: Slot };

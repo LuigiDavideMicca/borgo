@@ -275,12 +275,20 @@ function transform(source, filename, runtimePath = "ssr-string/static-runtime", 
     for (const c of kids(el)) s += c.text !== undefined ? `{${JSON.stringify(c.text)}}` : fbStatic(c.el);
     return s + "</" + tag + ">";
   }
+  const keyString = (lit) => {
+    if (typeof lit.value !== "string") return undefined;
+    const v = decodeEntities(lit.value); // null: an entity outside the table, and the element stays as written
+    return v === null ? undefined : JSON.stringify(v);
+  };
   // replacement expression for a JSX element, or null to leave it as JSX
   function tryElement(el) {
     if (!hostName(el)) return null;
     // the key stays on the element the page's own code sees
     const keyAttr = el.openingElement.attributes.find((a) => a.type === "JSXAttribute" && a.name.type === "JSXIdentifier" && a.name.name === "key");
-    const keySrc = !keyAttr || !keyAttr.value ? null : keyAttr.value.type === "JSXExpressionContainer" ? srcOf(keyAttr.value.expression) : slice(keyAttr.value);
+    const keySrc = !keyAttr || !keyAttr.value ? null : keyAttr.value.type === "JSXExpressionContainer" ? srcOf(keyAttr.value.expression) : keyString(keyAttr.value);
+    // (a key written as a JSX string is its VALUE, written again as a JavaScript string: the source text of a JSX
+    // string is not one - no escapes, entities - and copied as it was, key="a\" ended the module's string early)
+    if (keySrc === undefined) return null;
     const se = staticElement(el, false);
     if (se) {
       const html = renderStatic(se);

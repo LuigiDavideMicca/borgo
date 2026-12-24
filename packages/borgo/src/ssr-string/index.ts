@@ -257,10 +257,22 @@ const segmentTotals = (): Segments | null => ((globalThis as any)[INSTALLED]?.to
 // the render process runs (the build's output).
 type SegmentCache = { key: string; files: Record<string, [hash: string, changed: 0 | 1, host: number, st: number, tp: number, code: string]> };
 const here = import.meta.dir;
-function segmentCacheKey(React: { version: string }, runtime: string): string {
+// The parser's version, read from its package.json without loading it (it is a native module, and a warm boot never
+// needs it). A parser that cannot be found is a key of its own.
+function parserVersion(): string {
+  try {
+    return String((JSON.parse(readFileSync(Bun.resolveSync("oxc-parser/package.json", here), "utf8")) as { version?: unknown }).version);
+  } catch {
+    return "none";
+  }
+}
+// exported for its test
+export function segmentCacheKey(React: { version: string }, runtime: string): string {
   let made = "";
   for (const file of ["transform.js", "engine.js", "static-runtime.js"]) made += Bun.hash(readFileSync(join(here, file))).toString(36) + ".";
-  return `1.${made}${React.version}.${Bun.version}.${runtime}`;
+  // what a file's transform depends on besides the file: the code above, react, the parser that read it (another
+  // version may read the same source into another tree), and the runtime that will run what was written
+  return `2.${made}${React.version}.oxc-${parserVersion()}.bun-${Bun.version}.${runtime}`;
 }
 
 const segmentCachePath = (root: string) => join(root, ".borgo", "ssr-segments.json");

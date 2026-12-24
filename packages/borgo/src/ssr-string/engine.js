@@ -43,6 +43,11 @@ class Unsupported extends Error {
 function unsupported(reason) {
   throw new Unsupported(reason);
 }
+// An overflow of the stack is not an error of the page: react-dom/server walks with another recursion and may
+// render the tree, or fail in its own way, and either is what the page does. So where the page can still be handed
+// back, an overflow hands it back.
+const isOverflow = (x) => x instanceof RangeError && /call stack|stack size|too much recursion/i.test(x.message);
+const TOO_DEEP = "a tree deeper than the stack";
 
 // ---------------------------------------------------------------- escaping
 const ESC_RE = /["'&<>]/;
@@ -903,7 +908,10 @@ const P_ALL = /[`&'<>\u2028\u2029]|--/g;
 const encJson = (json) => (P_NEEDS.test(json) ? json.replace(P_ALL, (c) => P_ESC[c]) : json).replaceAll('"', "`");
 const P_SIMPLE = /^[\w .,:;\/@#()+=-]*$/;
 const P_KEY = /^[\w-]+$/;
+// the wire form of a prop name, kept: names come from the app's source, but a spread can carry names from data, so
+// the table stops growing at P_KEYS (a name past it is written each time)
 const pKey1 = new Map(), pKey2 = new Map();
+const P_KEYS = 4096;
 function quickProps(p) {
   // finite numbers, booleans, strings: the wire form without JSON.stringify; null = not that simple
   let s = "";
@@ -920,8 +928,8 @@ function quickProps(p) {
     let pre = (s === "" ? pKey1 : pKey2).get(k);
     if (pre === undefined) {
       if (!P_KEY.test(k) || k.includes("--")) return null;
-      pKey1.set(k, "`" + k + "`:"); pKey2.set(k, ",`" + k + "`:");
-      pre = (s === "" ? pKey1 : pKey2).get(k);
+      if (pKey1.size < P_KEYS) { pKey1.set(k, "`" + k + "`:"); pKey2.set(k, ",`" + k + "`:"); }
+      pre = (s === "" ? "`" : ",`") + k + "`:";
     }
     s += pre + w;
   }
@@ -965,22 +973,53 @@ function plainTree(n) {
 // React.cache for the server layer: one result per request and arguments. (The normal `react` build exports a
 // pass-through; the framework's server build points `cache` here, as rsc-zero does.) The request is the one being
 // rendered; after an await it comes from AsyncLocalStorage, which is created only if cache() is ever used.
+// Keys, as React's cache(): an argument that is an object or a function is its IDENTITY (a WeakMap), any other
+// its value as a Map compares it (SameValueZero: NaN is NaN, 0 and -0 are one, undefined and null are two, 1 and
+// "1" are two); f() and f(undefined) are two keys; a throw is remembered and thrown again. Nothing is serialised:
+// two objects are never one key because they print alike (two users with private fields did, as JSON).
+// Unlike React's: `this` is passed on, and is the first part of the key (React calls with null); and the store is
+// one page render of this renderer - where react-dom/server renders, cache() calls through.
+// A request that has ended (or was abandoned) holds no store: what a timer or a promise it left behind calls later
+// is called afresh, and reads nothing of that request.
 let als = null;
+const isRef = (v) => (typeof v === "object" && v !== null) || typeof v === "function";
+function cacheStep(node, v) {
+  let next;
+  if (isRef(v)) {
+    if (node.o === null) node.o = new WeakMap();
+    next = node.o.get(v);
+    if (next === undefined) node.o.set(v, (next = { s: 0, v: undefined, o: null, p: null }));
+  } else {
+    if (node.p === null) node.p = new Map();
+    next = node.p.get(v);
+    if (next === undefined) node.p.set(v, (next = { s: 0, v: undefined, o: null, p: null }));
+  }
+  return next;
+}
 function cache(fn) {
   if (als === null) {
     const m = typeof process !== "undefined" && process.getBuiltinModule ? process.getBuiltinModule("node:async_hooks") : null;
     als = m ? new m.AsyncLocalStorage() : false;
   }
-  return function (...args) {
+  return function () {
     const rq = req !== null ? req : als ? als.getStore() : undefined;
-    if (!rq) return fn.apply(this, args);
-    let m = (rq.cache ??= new Map()).get(fn);
-    if (m === undefined) rq.cache.set(fn, (m = new Map()));
-    const k = args.length === 0 ? "" : args.length === 1 && typeof args[0] !== "object" ? typeof args[0] + args[0] : JSON.stringify(args);
-    if (m.has(k)) return m.get(k);
-    const v = fn.apply(this, args);
-    m.set(k, v);
-    return v;
+    if (!rq || rq.dead) return fn.apply(this, arguments);
+    let node = (rq.cache ??= new Map()).get(fn);
+    if (node === undefined) rq.cache.set(fn, (node = { s: 0, v: undefined, o: null, p: null }));
+    node = cacheStep(node, this);
+    for (let i = 0; i < arguments.length; i++) node = cacheStep(node, arguments[i]);
+    if (node.s === 1) return node.v;
+    if (node.s === 2) throw node.v;
+    try {
+      const v = fn.apply(this, arguments);
+      node.s = 1;
+      node.v = v;
+      return v;
+    } catch (x) {
+      node.s = 2;
+      node.v = x;
+      throw x;
+    }
   };
 }
 // ---- for a server layer that is NOT this walk (rsc-zero's string JSX runtime writes server markup as strings and
@@ -1288,6 +1327,7 @@ function renderSuspense(props) {
     switchTo(pCtx);
     thenState = null; pendingThenState = null; rendering = false;
     if (x instanceof Unsupported) throw x;
+    if (isOverflow(x)) unsupported(TOO_DEEP); // the first walk: the page can still be handed back
     b.status = B_ERRORED;
     out = "";
     b.digest = logError(x);
@@ -2008,7 +2048,12 @@ function runTask(r, task) {
       thrown.then(ping, ping);
       return;
     }
+    // before the shell an overflow hands the page back, like anything else the renderer does not take
+    if (!r.shellSent && isOverflow(thrown)) thrown = new Unsupported(TOO_DEEP);
     if (thrown instanceof Unsupported) r.unsupported = thrown;
+    // A refusal after the shell: the page cannot be handed back any more. Its boundary is left to the client, which
+    // renders it (the caller reads rest.refused and sends the route's next requests to react-dom/server). A page
+    // with no client code never gets here: it is not streamed at all (noClient, in renderToHtml).
     if (b !== null && (r.shellSent || !(thrown instanceof Unsupported))) failBoundary(r, b, thrown);
     else r.fatal = { error: thrown };
   }
@@ -2101,11 +2146,19 @@ function flushShell(r) {
  * iterator of the late chunks (completed Suspense boundaries, in completion
  * order). Throws/rejects Unsupported for what must go to Fizz.
  */
+// a request that will render nothing more: finished, abandoned or cancelled. Its waiting parts do not run
+// (pingTask, performWork), and its cache() store is let go - see cache()
+function retire(r) {
+  r.dead = true;
+  r.cache = null;
+  r.pinged.length = 0;
+}
 function renderToHtml(element, options) {
   const r = createRequest(options);
   const root = newSeg(false, false);
   r.root = root;
-  withState(r, () => {
+  try {
+   withState(r, () => {
     seg = root;
     out = "";
     lastText = false;
@@ -2119,8 +2172,24 @@ function renderToHtml(element, options) {
     curNode = null;
     renderNode(element);
     root.chunks.push(out);
-  });
-  if (r.pendingAll === 0 && r.blockers === 0) return flushShell(r);
+   });
+   if (r.pendingAll === 0 && r.blockers === 0) {
+     const html = flushShell(r);
+     retire(r);
+     return html;
+   }
+   // A page with no client code, and a part of it still waiting: were that part refused after the shell, nobody
+   // could render it, and the visitor would keep its fallback. Such a page is react-dom/server's from the start
+   // (when everything is there by the end of the first walk, as above, it is the engine's).
+   if (options && options.noClient && r.blockers === 0 && r.pendingRoot === 0) unsupported("a streamed part on a page without client code");
+  } catch (x) {
+    // The walk is abandoned: the caller renders the page again with react-dom/server, or answers with an error.
+    // Parts of it that wait on a promise must not run when it settles - they would run the app's components, its
+    // onError and its cache() for a request that is somebody else's now.
+    retire(r);
+    if (isOverflow(x)) unsupported(TOO_DEEP);
+    throw x;
+  }
   return new Promise((resolve, reject) => {
     let waiter = null; // resolver of a pending rest.next()
     const queue = [];
@@ -2134,6 +2203,7 @@ function renderToHtml(element, options) {
     };
     const finish = () => {
       done = true;
+      retire(r);
       if (waiter) {
         const w = waiter;
         waiter = null;
@@ -2149,8 +2219,12 @@ function renderToHtml(element, options) {
         if (done) return Promise.resolve({ value: undefined, done: true });
         return new Promise((res) => (waiter = res));
       },
+      // what the renderer refused after the shell, if anything: the reason, for the caller's bookkeeping
+      get refused() {
+        return r.unsupported ? r.unsupported.reason : undefined;
+      },
       return() {
-        r.dead = true;
+        retire(r);
         finish();
         return Promise.resolve({ value: undefined, done: true });
       },
@@ -2158,13 +2232,18 @@ function renderToHtml(element, options) {
     r.onProgress = () => {
       if (!r.shellSent) {
         if (r.fatal !== null) {
-          r.dead = true;
+          retire(r);
           reject(r.fatal.error);
           return;
         }
         if (r.pendingRoot > 0 || r.blockers > 0) return;
+        if (r.pendingAll > 0 && options && options.noClient) {
+          retire(r);
+          reject(new Unsupported("a streamed part on a page without client code"));
+          return;
+        }
         const shell = withState(r, () => flushShell(r));
-        if (r.pendingAll === 0 && r.completedQueue.length === 0 && r.erroredQueue.length === 0) done = true;
+        if (r.pendingAll === 0 && r.completedQueue.length === 0 && r.erroredQueue.length === 0) { done = true; retire(r); }
         resolve({ shell, rest });
         return;
       }
@@ -2201,5 +2280,7 @@ function internalsShapeOk() {
   return null;
 }
 
-return { PINNED_REACT, Unsupported, escapeHtml, useNativeEscape, compileHelpers, cache, RawHtml, ServerRegion, ClientBound, scoping, renderToHtml, internalsShapeOk };
+// what the renderer keeps between requests, for the tests that hold it bounded
+const sizes = () => ({ propNames: pKey1.size });
+return { PINNED_REACT, Unsupported, escapeHtml, useNativeEscape, compileHelpers, cache, RawHtml, ServerRegion, ClientBound, scoping, renderToHtml, internalsShapeOk, sizes };
 }
