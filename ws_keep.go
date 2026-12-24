@@ -1,0 +1,867 @@
+package borgo
+
+// A topic that is kept: its events are numbered, the last of them stay in
+// memory for a while, and a socket that dials again says where it stopped
+// and is sent what it missed - or is told that it cannot be. Nothing here is
+// reached by a topic no Keep names: its envelope, its handshake and its cost
+// are the ones of the release before.
+//
+// The locking, since the race detector does not run everywhere this is
+// built: every history, the two lists and the byte count are read and
+// written with the relay's mu held, and by nothing else. The number of an
+// event is given and written into its frame inside the same hold that queues
+// the frame to the topic's sockets, so the order of the numbers is the order
+// every socket is sent them in; a frame is shared read-only from the moment
+// mu is let go. A resume is judged, replayed and answered inside one hold, so
+// nothing live can come between "__joined" and the last replayed event, and
+// no event can be both replayed and sent live. The rules are written before
+// Serve and read through an atomic pointer afterwards.
+
+import (
+	"container/list"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
+	"fmt"
+	"log"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+	"unicode/utf8"
+)
+
+const (
+	// the relay's word to a socket that asked to resume: where it stands
+	wsJoinedEvent = "__joined"
+
+	// what one topic's history may weigh unless KeepOptions.Bytes says
+	keepDefaultBytes = 1 << 20
+	// and the most it may be told to: a whole history is replayed to one
+	// socket, whose queue takes twice this
+	keepMostBytes  = wsQueueBytes / 2
+	keepMostEvents = wsQueueFrames / 2
+	// what the replays of one handshake carry together, whatever its topics:
+	// half of what a socket may have unread, so a replay never closes the
+	// socket it was asked by
+	replayMostBytes  = wsQueueBytes / 2
+	replayMostFrames = wsQueueFrames / 2
+
+	// BORGO_REALTIME_KEEP_BYTES and BORGO_REALTIME_KEEP_TOPICS unset
+	defaultKeepBytes  = 64 << 20
+	defaultKeepTopics = 10_000
+
+	// the last number a topic gives: the largest whole number a browser holds
+	// exactly. The history after it is a new one
+	keepLastSeq = 1<<53 - 1
+	// room for it in an envelope, written when the number is known
+	wsSeqDigits = 16
+	wsSeqRoom   = "                "
+
+	// how long a resume token is honoured after it was given
+	resumeTokenLife = 24 * time.Hour
+	// the longest position a handshake may carry for one topic
+	resumeEntryMost = 128
+)
+
+// KeepOptions says how much of a topic is kept.
+type KeepOptions struct {
+	// Events is how many of the latest events are kept, from 1 to 8192.
+	Events int
+	// For is how long an event is kept, and how long a topic nobody holds
+	// keeps its numbering after its last event.
+	For time.Duration
+	// Bytes bounds the frames kept for one topic: 1 MiB when zero, 2 MiB at
+	// most. An event larger than it is delivered and numbered, and empties
+	// the history.
+	Bytes int
+}
+
+type keepRule struct {
+	pattern string
+	// what a topic starts with, or is when the pattern has no star
+	prefix string
+	wild   bool
+	opts   KeepOptions
+}
+
+// written under routesMu before Serve; read on every push, lock-free. nil in
+// an app that keeps nothing, which is what its pushes pay: one load
+var keepRules atomic.Pointer[[]*keepRule]
+
+// Keep gives every topic the pattern names a numbered history in this
+// process: Push is unchanged, and a browser that subscribes with
+// { resume: true } is told at each reconnect whether it was sent everything
+// it missed. A pattern is a topic, or the start of one followed by a star:
+// "feed", "room:*". Each topic has a history of its own, whatever pattern
+// named it; where two patterns name a topic, the longer decides.
+//
+// What is kept is in memory, bounded by Events, Bytes and For for a topic
+// and by BORGO_REALTIME_KEEP_BYTES and BORGO_REALTIME_KEEP_TOPICS for the
+// process. It does not survive a restart and does not span instances: after
+// either a browser is told it did not recover, and asks for the state as it
+// always did.
+//
+//	func init() {
+//	    borgo.Keep("room:*", borgo.KeepOptions{Events: 256, For: 10 * time.Minute})
+//	}
+func Keep(pattern string, opts KeepOptions) {
+	if why := keepPatternRefusal(pattern); why != "" {
+		panic("borgo.Keep: " + why + " [BORGO_E2101]")
+	}
+	opts, why := keepOptionsChecked(opts)
+	if why != "" {
+		panic(fmt.Sprintf("borgo.Keep(%q): %s [BORGO_E2102]", pattern, why))
+	}
+	routesMu.Lock()
+	defer routesMu.Unlock()
+	if served {
+		panic("borgo.Keep: registered after borgo.Serve: events are already going out unnumbered; register it in init() or before calling Serve [BORGO_E2103]")
+	}
+	rule := &keepRule{pattern: pattern, prefix: strings.TrimSuffix(pattern, "*"), wild: strings.HasSuffix(pattern, "*"), opts: opts}
+	var rules []*keepRule
+	if held := keepRules.Load(); held != nil {
+		rules = slices.Clone(*held)
+	}
+	for _, other := range rules {
+		if other.pattern == pattern {
+			panic(fmt.Sprintf("borgo.Keep(%q): the pattern is already kept; say once how much [BORGO_E2103]", pattern))
+		}
+	}
+	rules = append(rules, rule)
+	// a topic named whole before any pattern, and the longer start first: the
+	// first that matches is the one that decides
+	slices.SortStableFunc(rules, func(a, b *keepRule) int {
+		if a.wild != b.wild {
+			if a.wild {
+				return 1
+			}
+			return -1
+		}
+		return len(b.prefix) - len(a.prefix)
+	})
+	keepRules.Store(&rules)
+}
+
+// keepPatternRefusal is why a pattern names no topic a history can be kept
+// for, or ""
+func keepPatternRefusal(pattern string) string {
+	if !utf8.ValidString(pattern) {
+		return fmt.Sprintf("the pattern %s is not utf-8", jsQuote(pattern))
+	}
+	start := strings.TrimSuffix(pattern, "*")
+	if strings.Contains(start, "*") {
+		return fmt.Sprintf("the pattern %s has a star that is not its last character: a pattern is a topic, or the start of one followed by one star, as \"room:*\"", jsQuote(pattern))
+	}
+	if start == "" {
+		// every topic of the app, the ones written for one person among them
+		return fmt.Sprintf("the pattern %s names every topic or none: say which topics by how they start, as \"room:*\"", jsQuote(pattern))
+	}
+	if why := wsPublishTopicRefusal(start); why != "" {
+		return "the pattern " + jsQuote(pattern) + " names no topic: " + why
+	}
+	return ""
+}
+
+func keepOptionsChecked(opts KeepOptions) (KeepOptions, string) {
+	if opts.Events < 1 || opts.Events > keepMostEvents {
+		return opts, fmt.Sprintf("Events is %d: from 1 to %d events are kept for a topic", opts.Events, keepMostEvents)
+	}
+	if opts.For <= 0 {
+		return opts, fmt.Sprintf("For is %s: say how long an event is kept, as 10 * time.Minute", opts.For)
+	}
+	if opts.Bytes < 0 || opts.Bytes > keepMostBytes {
+		return opts, fmt.Sprintf("Bytes is %d: from 1 to %d bytes are kept for a topic, and 0 is %d", opts.Bytes, keepMostBytes, keepDefaultBytes)
+	}
+	if opts.Bytes == 0 {
+		opts.Bytes = keepDefaultBytes
+	}
+	return opts, ""
+}
+
+// keepRuleOf is the rule that keeps the topic, nil for one that is not kept
+func keepRuleOf(topic string) *keepRule {
+	rules := keepRules.Load()
+	if rules == nil {
+		return nil
+	}
+	for _, rule := range *rules {
+		if rule.wild {
+			if strings.HasPrefix(topic, rule.prefix) {
+				return rule
+			}
+		} else if topic == rule.prefix {
+			return rule
+		}
+	}
+	return nil
+}
+
+// keepBoundFromEnv reads one of the two bounds of the process: unset is the
+// default, 0 is no bound
+func keepBoundFromEnv(name string, fallback int64) (int64, error) {
+	v := os.Getenv(name)
+	if v == "" {
+		return fallback, nil
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n < 0 {
+		return fallback, fmt.Errorf("borgo: %s: invalid value %q (want a whole number; 0 means no bound, unset is %d) [BORGO_E2104]", name, v, fallback)
+	}
+	return n, nil
+}
+
+func keepEnvRefusal() error {
+	if _, err := keepBoundFromEnv("BORGO_REALTIME_KEEP_BYTES", defaultKeepBytes); err != nil {
+		return err
+	}
+	_, err := keepBoundFromEnv("BORGO_REALTIME_KEEP_TOPICS", defaultKeepTopics)
+	return err
+}
+
+// what /metrics says of the histories; counted wherever they change
+var keepStats struct {
+	topics, bytes                               atomic.Int64
+	recovered, tooOld, epoch, token, cut, large atomic.Int64
+	// the same of the event streams of a kept hub: sse_keep.go
+	sseRecovered, sseReset atomic.Int64
+	replayedEvents, replayedBytes               atomic.Int64
+	evictedTopics, evictedBytes, broken, reborn atomic.Int64
+}
+
+type keptEvent struct {
+	frame []byte
+	at    int64
+}
+
+// topicHistory is one kept topic. All of it under the relay's mu
+type topicHistory struct {
+	topic string
+	rule  *keepRule
+	// made with the history: a position of another history of this topic,
+	// one of before a restart among them, is never taken for one of this
+	epoch string
+	// the number of the latest event, 0 before the first
+	seq uint64
+	// how many times the history was cut: a Disconnect, or Forget, made to
+	// take somebody out. A token names the count it was given under, and one
+	// of before a cut bounds nothing
+	gen uint64
+	// the latest events, the oldest at head; grown to rule.opts.Events
+	ring  []keptEvent
+	head  int
+	n     int
+	bytes int
+	// the last event, or the last socket leaving
+	last int64
+	// among the histories nobody holds, and among those with events
+	idle, active *list.Element
+}
+
+func (t *topicHistory) at(i int) *keptEvent { return &t.ring[(t.head+i)%len(t.ring)] }
+
+// keepMetrics is what /metrics says of the histories
+func keepMetrics(gauge, counter func(name, help string, value int64), labelled func(name, help, label string, values map[string]int64)) {
+	gauge("borgo_ws_kept_topics", "topics borgo.Keep holds a history for now", keepStats.topics.Load())
+	gauge("borgo_ws_kept_bytes", "bytes of events kept for them, against BORGO_REALTIME_KEEP_BYTES", keepStats.bytes.Load())
+	labelled("borgo_ws_resumes_total", "subscriptions that came back with a position, by how it ended: recovered, or not - too_old (the history no longer holds it), epoch (another history: a restart, another instance, a topic aged out), token (not this reader's word), cut (a Disconnect or Forget since), too_large (more than one handshake is sent)", "result", map[string]int64{
+		resumeRecovered: keepStats.recovered.Load(), resumeTooOld: keepStats.tooOld.Load(), resumeEpoch: keepStats.epoch.Load(),
+		resumeRefused: keepStats.token.Load(), resumeCut: keepStats.cut.Load(), resumeTooLarge: keepStats.large.Load(),
+	})
+	counter("borgo_ws_replayed_events_total", "kept events sent again to subscriptions that recovered", keepStats.replayedEvents.Load())
+	counter("borgo_ws_replayed_bytes_total", "and their bytes", keepStats.replayedBytes.Load())
+	counter("borgo_ws_kept_evicted_topics_total", "histories nobody held that were dropped to stay within BORGO_REALTIME_KEEP_TOPICS", keepStats.evictedTopics.Load())
+	counter("borgo_ws_kept_evicted_bytes_total", "bytes of kept events let go of to stay within BORGO_REALTIME_KEEP_BYTES", keepStats.evictedBytes.Load())
+	labelled("borgo_sse_resumes_total", "event streams of a kept hub that came back with a Last-Event-ID, by how it ended", "result", map[string]int64{
+		"recovered": keepStats.sseRecovered.Load(), "reset": keepStats.sseReset.Load(),
+	})
+}
+
+// keeper is the relay's histories; a relay of an app that keeps nothing has
+// an empty one. Under the relay's mu
+type keeper struct {
+	kept map[string]*topicHistory
+	// nobody holds them, the longest quiet first: what a full table drops
+	idle *list.List
+	// they hold events, the longest without a new one first: what a full
+	// memory empties
+	active    *list.List
+	bytes     int64
+	mostBytes int64
+	mostTopic int64
+	sweeping  bool
+}
+
+func newKeeper() keeper {
+	bytes, _ := keepBoundFromEnv("BORGO_REALTIME_KEEP_BYTES", defaultKeepBytes)
+	topics, _ := keepBoundFromEnv("BORGO_REALTIME_KEEP_TOPICS", defaultKeepTopics)
+	return keeper{idle: list.New(), active: list.New(), mostBytes: bytes, mostTopic: topics}
+}
+
+// an epoch is 12 random bytes, written in 16 characters
+const epochLength = 16
+
+func newEpoch() string {
+	var b [12]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic("borgo: no random bytes for a history's epoch: " + err.Error())
+	}
+	return base64.RawURLEncoding.EncodeToString(b[:])
+}
+
+// historyOf is the topic's history, made when it has none; called with mu held
+func (h *wsRelay) historyOf(topic string, rule *keepRule, now int64) *topicHistory {
+	if t := h.keeper.kept[topic]; t != nil {
+		return t
+	}
+	k := &h.keeper
+	if k.kept == nil {
+		k.kept = map[string]*topicHistory{}
+	}
+	// a table that is full lets go of the topic nobody holds that has been
+	// quiet the longest. One that sockets hold is never dropped: its numbers
+	// would start again under them. They are bounded by the sockets
+	for k.mostTopic > 0 && int64(len(k.kept)) >= k.mostTopic && k.idle.Len() > 0 {
+		h.dropHistory(k.idle.Front().Value.(*topicHistory))
+		keepStats.evictedTopics.Add(1)
+	}
+	t := &topicHistory{topic: topic, rule: rule, epoch: newEpoch(), last: now}
+	k.kept[topic] = t
+	if len(h.topics[topic]) == 0 {
+		t.idle = k.idle.PushBack(t)
+	}
+	keepStats.topics.Add(1)
+	h.sweepSoon()
+	return t
+}
+
+// dropHistory forgets a topic, numbering included; called with mu held
+func (h *wsRelay) dropHistory(t *topicHistory) {
+	k := &h.keeper
+	h.emptyHistory(t)
+	if t.idle != nil {
+		k.idle.Remove(t.idle)
+		t.idle = nil
+	}
+	delete(k.kept, t.topic)
+	keepStats.topics.Add(-1)
+}
+
+// emptyHistory lets go of a topic's events and keeps its numbering
+func (h *wsRelay) emptyHistory(t *topicHistory) {
+	k := &h.keeper
+	k.bytes -= int64(t.bytes)
+	keepStats.bytes.Add(-int64(t.bytes))
+	clear(t.ring)
+	t.head, t.n, t.bytes = 0, 0, 0
+	if t.active != nil {
+		k.active.Remove(t.active)
+		t.active = nil
+	}
+}
+
+// dropOldest lets go of the oldest event a topic holds
+func (h *wsRelay) dropOldest(t *topicHistory) {
+	e := t.at(0)
+	size := cap(e.frame)
+	*e = keptEvent{}
+	t.head = (t.head + 1) % len(t.ring)
+	t.n--
+	t.bytes -= size
+	h.keeper.bytes -= int64(size)
+	keepStats.bytes.Add(-int64(size))
+	if t.n == 0 && t.active != nil {
+		h.keeper.active.Remove(t.active)
+		t.active = nil
+	}
+}
+
+// expire lets go of the events older than the rule keeps them
+func (h *wsRelay) expire(t *topicHistory, now int64) {
+	oldest := now - int64(t.rule.opts.For)
+	for t.n > 0 && t.at(0).at < oldest {
+		h.dropOldest(t)
+	}
+}
+
+// keep numbers an event of a kept topic and puts its frame in the history;
+// called with mu held, before the frame is queued to anybody
+func (h *wsRelay) keep(topic string, message *wsEventWriter) {
+	now := time.Now().UnixNano()
+	t := h.historyOf(topic, message.rule, now)
+	k := &h.keeper
+	if t.seq == keepLastSeq {
+		// the numbers are spent. The history is another from here: whoever
+		// holds the topic is sent back to dial again and learn so, and whoever
+		// comes back with a position of the old one did not recover
+		h.emptyHistory(t)
+		t.epoch, t.seq = newEpoch(), 0
+		keepStats.reborn.Add(1)
+		for c := range h.topics[topic] {
+			c.close(wsCloseTryAgainLater, wsDialAgain)
+		}
+	}
+	t.seq++
+	message.number(t.seq)
+	t.last = now
+	if t.idle != nil {
+		k.idle.MoveToBack(t.idle)
+	}
+	frame := message.frame()
+	size := cap(frame)
+	opts := &t.rule.opts
+	if size > opts.Bytes || (k.mostBytes > 0 && int64(size) > k.mostBytes) {
+		// delivered, and too large to keep: what was kept before it no longer
+		// reaches the present, and a resume is whole or not at all
+		if t.n > 0 {
+			keepStats.broken.Add(1)
+		}
+		h.emptyHistory(t)
+		return
+	}
+	h.expire(t, now)
+	for t.n > 0 && (t.n == opts.Events || t.bytes+size > opts.Bytes) {
+		h.dropOldest(t)
+	}
+	if t.n == len(t.ring) {
+		// grown as the topic is used, so a topic of one event is not charged
+		// a full ring
+		grown := make([]keptEvent, min(max(2*len(t.ring), 4), opts.Events))
+		for i := 0; i < t.n; i++ {
+			grown[i] = *t.at(i)
+		}
+		t.ring, t.head = grown, 0
+	}
+	*t.at(t.n) = keptEvent{frame: frame, at: now}
+	t.n++
+	t.bytes += size
+	k.bytes += int64(size)
+	keepStats.bytes.Add(int64(size))
+	if t.active == nil {
+		t.active = k.active.PushBack(t)
+	} else {
+		k.active.MoveToBack(t.active)
+	}
+	// past what the process keeps, the topics longest without an event are
+	// emptied first; this one is the last of them
+	for k.mostBytes > 0 && k.bytes > k.mostBytes && k.active.Len() > 0 {
+		oldest := k.active.Front().Value.(*topicHistory)
+		keepStats.evictedBytes.Add(int64(oldest.bytes))
+		keepStats.broken.Add(1)
+		h.emptyHistory(oldest)
+	}
+}
+
+// held and letGone keep the list of topics nobody holds; called with mu
+// held, after the topic's sockets changed
+func (h *wsRelay) keptHeld(topic string) {
+	if len(h.keeper.kept) == 0 {
+		return
+	}
+	if t := h.keeper.kept[topic]; t != nil && t.idle != nil {
+		h.keeper.idle.Remove(t.idle)
+		t.idle = nil
+	}
+}
+
+func (h *wsRelay) keptLetGo(topic string) {
+	if len(h.keeper.kept) == 0 || len(h.topics[topic]) != 0 {
+		return
+	}
+	if t := h.keeper.kept[topic]; t != nil && t.idle == nil {
+		t.last = time.Now().UnixNano()
+		if t.seq == 0 {
+			// never written to: a name a handshake gave. The first a full
+			// table drops, before any topic that holds what somebody missed
+			t.idle = h.keeper.idle.PushFront(t)
+		} else {
+			t.idle = h.keeper.idle.PushBack(t)
+		}
+	}
+}
+
+// cutAt cuts the history of every kept topic among these: its events are let
+// go of, and the tokens given so far are of before the cut, so no resume
+// crosses it - whatever position it gives, the one the cut was made at
+// included, since what follows that one was said while its reader may have
+// been out. The numbering goes on: the sockets still on the topic read no
+// gap. Called with mu held
+func (h *wsRelay) cutAt(topics []string) {
+	if len(h.keeper.kept) == 0 {
+		return
+	}
+	for _, topic := range topics {
+		if t := h.keeper.kept[topic]; t != nil {
+			t.gen++
+			h.emptyHistory(t)
+		}
+	}
+}
+
+// Forget cuts the history of the topics named: the events kept for them are
+// let go of, and nobody resumes across this moment - every subscriber that
+// reconnects is told it did not recover, once, and asks for the state.
+//
+// Disconnect does this for the topics of the sockets it closes. Forget is
+// for what Disconnect cannot see: a member taken out of a room while their
+// socket was down holds no socket to close, and still holds the word they
+// were given when they joined. Call it where the change is stored, with the
+// topics the change touches:
+//
+//	removeMember(room, user)
+//	borgo.Disconnect(func(me Me, _ []string) bool { return me.UserID == user })
+//	borgo.Forget("room:" + room)
+//
+// As after Disconnect, a handshake in flight is sent back to dial again and
+// be judged afresh. A topic nothing keeps, or with no history, is passed
+// over. Without a relay in the process it does nothing.
+func Forget(topics ...string) {
+	h := processRelay.Load()
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	wsJudged.Add(1)
+	h.cutAt(topics)
+}
+
+// how often the histories are looked over for what has aged out
+var keepSweepEvery = 5 * time.Second
+
+func (h *wsRelay) sweepSoon() {
+	if h.keeper.sweeping || len(h.keeper.kept) == 0 {
+		return
+	}
+	h.keeper.sweeping = true
+	time.AfterFunc(keepSweepEvery, h.sweep)
+}
+
+// sweep lets go of the events that aged out, and of the topics nobody holds
+// that have been quiet for as long as their rule keeps an event
+func (h *wsRelay) sweep() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.keeper.sweeping = false
+	now := time.Now().UnixNano()
+	for _, t := range h.keeper.kept {
+		h.expire(t, now)
+		if t.idle != nil && now-t.last >= int64(t.rule.opts.For) {
+			h.dropHistory(t)
+		}
+	}
+	h.sweepSoon()
+}
+
+// --- the resume token ---
+
+// A position is the client's claim, and a history holds events from before
+// some of its readers were let in. The token is the server's own word on
+// where a reader started: an HMAC over the topic, the history's epoch, how
+// many times it was cut, the first position this reader may resume from,
+// when the token ends, and who the reader is - the session the handshake read, so a token is of no use
+// under another session, after a sign-out, or after the session was written
+// again. It is not what admits a socket: CanSubscribe judges every
+// handshake, a resuming one as any other, and the token only bounds how far
+// back an admitted socket is sent.
+const resumeTokenVersion = "1"
+
+var resumeKeyed struct {
+	sync.Once
+	key []byte
+}
+
+// resumeKey is the key tokens are made with: 32 random bytes of this
+// process, made when the first is asked for and held nowhere else. A token
+// vouches for a place in a history, and a history does not outlive the
+// process, so neither does the key: it is not derived from SESSION_SECRET,
+// is shared with no other instance, and a restart - which is what a change
+// of any secret takes - ends every token there was
+func resumeKey() []byte {
+	resumeKeyed.Do(func() {
+		resumeKeyed.key = make([]byte, 32)
+		if _, err := rand.Read(resumeKeyed.key); err != nil {
+			panic("borgo: no random bytes for a resume key: " + err.Error())
+		}
+	})
+	return resumeKeyed.key
+}
+
+// resumeMAC is the 16 bytes a token ends with. Every part is written with
+// its length or at a fixed width, so no two sets of parts are one message
+func resumeMAC(key []byte, purpose, topic, epoch string, gen, admitted uint64, expires int64, identity string) [16]byte {
+	mac := hmac.New(sha256.New, key)
+	var n [8]byte
+	part := func(s string) {
+		binary.BigEndian.PutUint64(n[:], uint64(len(s)))
+		mac.Write(n[:])
+		mac.Write([]byte(s))
+	}
+	part("borgo realtime resume v" + resumeTokenVersion)
+	part(purpose)
+	part(topic)
+	part(epoch)
+	binary.BigEndian.PutUint64(n[:], gen)
+	mac.Write(n[:])
+	binary.BigEndian.PutUint64(n[:], admitted)
+	mac.Write(n[:])
+	binary.BigEndian.PutUint64(n[:], uint64(expires))
+	mac.Write(n[:])
+	part(identity)
+	var out [16]byte
+	copy(out[:], mac.Sum(nil))
+	return out
+}
+
+// resumeToken is "1.<epoch>.<cuts>.<admitted>.<expires>.<mac>", every part
+// of letters, digits, "-" and "_": it travels in an address as it is
+func resumeToken(key []byte, purpose, topic, epoch string, gen, admitted uint64, now time.Time, identity string) string {
+	expires := now.Add(resumeTokenLife).Unix()
+	mac := resumeMAC(key, purpose, topic, epoch, gen, admitted, expires, identity)
+	return resumeTokenVersion + "." + epoch + "." + strconv.FormatUint(gen, 10) + "." + strconv.FormatUint(admitted, 10) + "." + strconv.FormatInt(expires, 10) + "." + base64.RawURLEncoding.EncodeToString(mac[:])
+}
+
+// resumeClaim is a position as a client gave it back, read and checked
+// against everything but the history itself
+type resumeClaim struct {
+	// the socket asked to be told where it stands
+	asked bool
+	// and said where it stopped, well or not
+	claimed bool
+	// the token is one this process gave this reader for this topic, and has
+	// not ended
+	signed   bool
+	epoch    string
+	seq      uint64
+	gen      uint64
+	admitted uint64
+}
+
+// positionNumber reads a number as a position is written: digits only, no
+// sign, no more of them than the last number has
+func positionNumber(s string) (uint64, bool) {
+	if s == "" || len(s) > wsSeqDigits {
+		return 0, false
+	}
+	var n uint64
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, false
+		}
+		n = n*10 + uint64(s[i]-'0')
+	}
+	return n, n <= keepLastSeq
+}
+
+// readResume reads "<seq>.<token>", seven parts between dots. Whatever is wrong with it, the answer is
+// a claim that is not signed: a client learns from a refusal that it did not
+// recover, and never why
+func readResume(key []byte, purpose, topic, entry, identity string, now time.Time) resumeClaim {
+	claim := resumeClaim{asked: true, claimed: true}
+	if len(entry) > resumeEntryMost {
+		return claim
+	}
+	parts := strings.Split(entry, ".")
+	if len(parts) != 7 || parts[1] != resumeTokenVersion {
+		return claim
+	}
+	seq, ok := positionNumber(parts[0])
+	gen, ok1 := positionNumber(parts[3])
+	admitted, ok2 := positionNumber(parts[4])
+	expires, ok3 := positionNumber(parts[5])
+	given, err := base64.RawURLEncoding.DecodeString(parts[6])
+	epoch := parts[2]
+	if !ok || !ok1 || !ok2 || !ok3 || err != nil || len(epoch) != epochLength {
+		return claim
+	}
+	// computed for every token that reads, and compared in constant time,
+	// before anything is decided by what it says
+	want := resumeMAC(key, purpose, topic, epoch, gen, admitted, int64(expires), identity)
+	signed := hmac.Equal(want[:], given)
+	claim.epoch, claim.seq, claim.gen, claim.admitted = epoch, seq, gen, admitted
+	claim.signed = signed && now.Unix() <= int64(expires)
+	return claim
+}
+
+// resumeIdentity is who a token is given to: the session this request
+// carries, as the handshake's checks read it - the signed cookie itself,
+// which is written again at every sign-in, or what the app's middleware said
+// the session is. A request without one is "nobody": a token given to nobody
+// is honoured for nobody, which is every socket without a session
+func resumeIdentity(data []byte, ok bool, payload string, signed bool) string {
+	switch {
+	case !ok:
+		return "nobody"
+	case signed:
+		return "cookie:" + payload
+	default:
+		return "session:" + string(data)
+	}
+}
+
+// wsResumes reads the resume= pair of a handshake: one entry for each topic,
+// in the topics' order - "-" for a topic that does not ask, "0" for one that
+// asks and has no position, "<seq>.<token>" for one that has. nil when the
+// handshake does not ask at all, which is every client of the release before
+func wsResumes(rawQuery string, topics []string, identify func() string) []resumeClaim {
+	raw, found := "", false
+	for _, pair := range strings.Split(rawQuery, "&") {
+		if strings.HasPrefix(pair, "resume=") {
+			raw, found = strings.TrimPrefix(pair, "resume="), true
+			break
+		}
+	}
+	if !found {
+		return nil
+	}
+	claims := make([]resumeClaim, len(topics))
+	entries := strings.Split(raw, ",")
+	if len(raw) > len(topics)*(resumeEntryMost+1) || len(entries) != len(topics) {
+		// not written by the client this server ships: every topic is told
+		// where it stands, and none is sent anything
+		for i := range claims {
+			claims[i] = resumeClaim{asked: true, claimed: raw != ""}
+		}
+		return claims
+	}
+	var key []byte
+	identity := ""
+	now := time.Now()
+	for i, entry := range entries {
+		switch entry {
+		case "-", "":
+		case "0":
+			claims[i] = resumeClaim{asked: true}
+		default:
+			if key == nil {
+				key, identity = resumeKey(), identify()
+			}
+			claims[i] = readResume(key, "ws", topics[i], entry, identity, now)
+		}
+	}
+	return claims
+}
+
+// what a resume came to, in the words /metrics counts them by
+const (
+	resumeRecovered = "recovered"
+	resumeTooOld    = "too_old"
+	resumeEpoch     = "epoch"
+	resumeRefused   = "token"
+	resumeCut       = "cut"
+	resumeTooLarge  = "too_large"
+)
+
+// judgeResume decides one claim against the history as it stands: whole, or
+// not at all. frames and bytes are what is left of the handshake's replay
+func judgeResume(t *topicHistory, claim *resumeClaim, frames, bytes int) (result string, missed, size int) {
+	switch {
+	case claim.epoch != "" && claim.epoch != t.epoch:
+		// a history of before: a restart, or the topic aged out and came back
+		return resumeEpoch, 0, 0
+	case !claim.signed || claim.seq < claim.admitted || claim.seq > t.seq:
+		// not this reader's token, or a position from before the reader was
+		// let in, or one this history never gave
+		return resumeRefused, 0, 0
+	case claim.gen != t.gen:
+		// its own token, of before a cut: somebody was taken out since, and
+		// what the history held then is not handed on
+		return resumeCut, 0, 0
+	}
+	behind := t.seq - claim.seq
+	if behind > uint64(t.n) {
+		return resumeTooOld, 0, 0
+	}
+	missed = int(behind)
+	for i := t.n - missed; i < t.n; i++ {
+		size += len(t.at(i).frame)
+	}
+	if missed > frames || size > bytes {
+		return resumeTooLarge, 0, 0
+	}
+	return resumeRecovered, missed, size
+}
+
+func countResume(result string) {
+	switch result {
+	case resumeRecovered:
+		keepStats.recovered.Add(1)
+	case resumeTooOld:
+		keepStats.tooOld.Add(1)
+	case resumeEpoch:
+		keepStats.epoch.Add(1)
+	case resumeCut:
+		keepStats.cut.Add(1)
+	case resumeTooLarge:
+		keepStats.large.Add(1)
+	default:
+		keepStats.token.Add(1)
+	}
+}
+
+// joinKept answers the topics of a socket that asked to resume: for each,
+// "__joined" first - where the topic stands, the token to come back with,
+// and whether what was missed follows - and then what was missed, whole.
+// Called with mu held, after the socket joined and before it is served, so
+// nothing live is queued before these and nothing is queued twice
+func (h *wsRelay) joinKept(c *wsConn, topics []string, claims []resumeClaim, who string) {
+	frames, bytes := replayMostFrames, replayMostBytes
+	now := time.Now()
+	var key []byte
+	for i, topic := range topics {
+		claim := &claims[i]
+		if !claim.asked {
+			continue
+		}
+		rule := keepRuleOf(topic)
+		if rule == nil {
+			// asked of a topic nothing keeps: told so, since a client waits
+			// for this word before it says it is open
+			c.send(wsFrame(wsOpText, []byte(`{"topic":`+jsQuote(topic)+`,"event":"`+wsJoinedEvent+`","data":{"recovered":false}}`)))
+			continue
+		}
+		t := h.historyOf(topic, rule, now.UnixNano())
+		h.expire(t, now.UnixNano())
+		from, missed, recovered := t.seq, 0, false
+		if claim.claimed {
+			result, n, size := judgeResume(t, claim, frames, bytes)
+			countResume(result)
+			if result == resumeRecovered {
+				from, missed, recovered = claim.seq, n, true
+				frames, bytes = frames-n, bytes-size
+				keepStats.replayedEvents.Add(int64(n))
+				keepStats.replayedBytes.Add(int64(size))
+			}
+		}
+		if key == nil {
+			key = resumeKey()
+		}
+		// the token names where this reader may come back from: where it
+		// stopped when it recovered, so a replay cut short is asked for
+		// again; the present otherwise, so nothing from before is
+		token := resumeToken(key, "ws", topic, t.epoch, t.gen, from, now, who)
+		c.send(wsFrame(wsOpText, []byte(`{"topic":`+jsQuote(topic)+`,"event":"`+wsJoinedEvent+`","data":{"epoch":"`+t.epoch+`","seq":`+strconv.FormatUint(t.seq, 10)+
+			`,"resume":"`+token+`","recovered":`+strconv.FormatBool(recovered)+`}}`)))
+		for i := t.n - missed; i < t.n; i++ {
+			c.send(t.at(i).frame)
+		}
+	}
+}
+
+// said once per process: an event of a kept topic that Coalesce would hold
+var keepCoalesceSaid atomic.Bool
+
+func keepCoalesceRefusal(topic, event string) string {
+	return fmt.Sprintf("the topic %s is kept by borgo.Keep and borgo.Coalesce gives its event %s a window: events that go out together have no position each - answer 0 for the topics Keep names, or do not keep this one [BORGO_E2105]", shownTopic(topic, 40), jsQuote(event))
+}
+
+func sayKeepCoalesce(topic, event string) {
+	if keepCoalesceSaid.CompareAndSwap(false, true) {
+		log.Printf("borgo: a browser's publish dropped: %s (said once)", keepCoalesceRefusal(topic, event))
+	}
+}

@@ -1,0 +1,1562 @@
+package borgo
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// keepOnly makes the patterns given the only ones kept, for one test:
+// registration is once per process in production, so tests take turns
+func keepOnly(t *testing.T, patterns ...string) {
+	t.Helper()
+	prev := keepRules.Swap(nil)
+	t.Cleanup(func() { keepRules.Store(prev) })
+	for _, pattern := range patterns {
+		Keep(pattern, KeepOptions{Events: 8, For: time.Minute})
+	}
+}
+
+func keepWith(t *testing.T, pattern string, opts KeepOptions) {
+	t.Helper()
+	prev := keepRules.Swap(nil)
+	t.Cleanup(func() { keepRules.Store(prev) })
+	Keep(pattern, opts)
+}
+
+type joinedWord struct {
+	Epoch     string `json:"epoch"`
+	Seq       uint64 `json:"seq"`
+	Resume    string `json:"resume"`
+	Recovered bool   `json:"recovered"`
+}
+
+type keptFrame struct {
+	Topic string          `json:"topic"`
+	Event string          `json:"event"`
+	Seq   uint64          `json:"seq"`
+	Data  json.RawMessage `json:"data"`
+}
+
+func readKept(t *testing.T, frame string) keptFrame {
+	t.Helper()
+	var f keptFrame
+	if err := json.Unmarshal([]byte(frame), &f); err != nil {
+		t.Fatalf("%s is not an event: %v", frame, err)
+	}
+	return f
+}
+
+// joined reads the relay's first word on a topic to a socket that asked
+func (p *wsPeer) joined(topic string) joinedWord {
+	p.t.Helper()
+	frame := p.nextEvent(3 * time.Second)
+	f := readKept(p.t, frame)
+	if f.Topic != topic || f.Event != wsJoinedEvent {
+		p.t.Fatalf("the first word on %s was %s", topic, frame)
+	}
+	var word joinedWord
+	if err := json.Unmarshal(f.Data, &word); err != nil {
+		p.t.Fatal(err)
+	}
+	return word
+}
+
+func at(seq uint64, word joinedWord) string {
+	return fmt.Sprintf("%d.%s", seq, word.Resume)
+}
+
+// seqs is the numbers of the frames, which must all be events of the topic
+func seqs(t *testing.T, topic string, frames []string) []uint64 {
+	t.Helper()
+	var out []uint64
+	for _, frame := range frames {
+		f := readKept(t, frame)
+		if f.Topic != topic || f.Event == wsJoinedEvent {
+			t.Fatalf("unexpected on %s: %s", topic, frame)
+		}
+		out = append(out, f.Seq)
+	}
+	return out
+}
+
+func pushN(t *testing.T, relay *wsRelay, topic string, n int) {
+	t.Helper()
+	for i := 0; i < n; i++ {
+		if err := relay.publishEvent(topic, "message", i); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func historyOfTopic(relay *wsRelay, topic string) (seq uint64, n int, epoch string, ok bool) {
+	relay.mu.Lock()
+	defer relay.mu.Unlock()
+	h := relay.keeper.kept[topic]
+	if h == nil {
+		return 0, 0, "", false
+	}
+	return h.seq, h.n, h.epoch, true
+}
+
+const quiet = 150 * time.Millisecond
+
+// --- what must not change ---
+
+// A topic no Keep names, in an app that keeps others: the bytes a socket is
+// sent are the ones of the release before, recorded here as they were read
+// off release/2.0 before this file existed - the envelope, the count, and
+// nothing said at the join. And a socket that does not ask to resume is told
+// nothing new on a kept topic either: only the number in the envelope
+func TestATopicThatIsNotKeptIsByteForByteWhatItWas(t *testing.T) {
+	keepOnly(t, "room:*")
+	relay, base := startRelay(t, nil)
+	p := joinRelay(t, base, "topics=plain,room:1")
+	p.awaitCount("room:1", 1, 2*time.Second)
+	if err := relay.publishEvent("plain", "message", map[string]any{"a": 1, "b": "<x>"}); err != nil {
+		t.Fatal(err)
+	}
+	p.publish(`{"topic":"plain","event":"typing","data":{"who":"ada"}}`)
+	p.publish(`{"topic":"plain","event":"bare"}`)
+	got := p.frames(quiet)
+	relay.publishEach([]string{"plain"}, "each", json.RawMessage(`[1,2]`))
+	got = append(got, p.frames(quiet)...)
+	want := []string{
+		`{"topic":"plain","event":"message","data":{"a":1,"b":"<x>"}}`,
+		`{"topic":"plain","event":"typing","data":{"who":"ada"}}`,
+		`{"topic":"plain","event":"bare"}`,
+		`{"topic":"plain","event":"each","data":[1,2]}`,
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("an unkept topic's frames changed:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	// the frame itself, header included, against the encoder of before
+	_, message, err := relay.encodeEvent("plain", "message", "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(message.frame()), "\x81\x2e"+`{"topic":"plain","event":"message","data":"x"}`; got != want {
+		t.Fatalf("frame %q, want %q", got, want)
+	}
+	if message.rule != nil || message.seqAt != 0 {
+		t.Fatal("an unkept event carries a rule")
+	}
+	if _, _, _, kept := historyOfTopic(relay, "plain"); kept {
+		t.Fatal("a history was made for a topic nothing keeps")
+	}
+}
+
+// and at equal cost: a push to an unkept topic allocates what it did with no
+// Keep in the app at all, which is what release/2.0 measured (19 a push of
+// the bench's event, BenchmarkPush) - the only new work is the look at the
+// rules
+func TestAnUnkeptPushCostsWhatItDid(t *testing.T) {
+	relay := newWSRelay(wsRelayOptions{dev: true})
+	prev := keepRules.Swap(nil)
+	t.Cleanup(func() { keepRules.Store(prev) })
+	push := func() {
+		if err := relay.publishEvent("plain", "message", benchEvent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := testing.AllocsPerRun(200, push)
+	Keep("room:*", KeepOptions{Events: 8, For: time.Minute})
+	Keep("feed", KeepOptions{Events: 8, For: time.Minute})
+	after := testing.AllocsPerRun(200, push)
+	if after != before {
+		t.Fatalf("an unkept push allocates %v with rules in the app and %v without", after, before)
+	}
+}
+
+// numbering an event and keeping its frame allocate nothing once the topic's
+// ring has grown: the number is written into room the envelope already has,
+// and the frame is the one the sockets share
+func TestNumberingAndKeepingAllocateNothing(t *testing.T) {
+	keepWith(t, "room:*", KeepOptions{Events: 16, For: time.Minute})
+	relay := newWSRelay(wsRelayOptions{dev: true})
+	const runs = 300
+	messages := make([]*wsEventWriter, 0, runs+32)
+	for i := 0; i < cap(messages); i++ {
+		_, m, err := relay.encodeEvent("room:1", "message", i)
+		if err != nil {
+			t.Fatal(err)
+		}
+		messages = append(messages, m)
+	}
+	relay.mu.Lock()
+	defer relay.mu.Unlock()
+	i := 0
+	for ; i < 20; i++ {
+		relay.keep("room:1", messages[i])
+	}
+	allocs := testing.AllocsPerRun(runs, func() {
+		relay.keep("room:1", messages[i])
+		i++
+	})
+	if allocs != 0 {
+		t.Fatalf("keeping an event allocates %v times", allocs)
+	}
+}
+
+func BenchmarkKeep(b *testing.B) {
+	prev := keepRules.Swap(nil)
+	b.Cleanup(func() { keepRules.Store(prev) })
+	Keep("room:*", KeepOptions{Events: 256, For: time.Minute})
+	relay := newWSRelay(wsRelayOptions{dev: true})
+	_, m, _ := relay.encodeEvent("room:1", "message", benchEvent)
+	relay.mu.Lock()
+	defer relay.mu.Unlock()
+	b.ReportAllocs()
+	for b.Loop() {
+		relay.keep("room:1", m)
+	}
+}
+
+// --- order ---
+
+// Eight goroutines pushing at once: the numbers a subscriber reads are 1 to
+// the last with none missing, none twice and none out of order, and the
+// history holds the last of them in the same order. The order is given by
+// the relay's lock, which the number is taken under
+func TestConcurrentPushesAreNumberedWithoutAGapOrADuplicate(t *testing.T) {
+	keepWith(t, "room:*", KeepOptions{Events: 64, For: time.Minute})
+	relay, base := startRelay(t, nil)
+	p := joinRelay(t, base, "topics=room:1&resume=0")
+	p.joined("room:1")
+	const writers, each = 8, 1000
+	var wg sync.WaitGroup
+	for w := 0; w < writers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < each; i++ {
+				if err := relay.publishEvent("room:1", "message", i); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		}()
+	}
+	var next uint64 = 1
+	for next <= writers*each {
+		f := readKept(t, p.nextEvent(5*time.Second))
+		if f.Seq != next {
+			t.Fatalf("read %d where %d was due", f.Seq, next)
+		}
+		next++
+	}
+	wg.Wait()
+	relay.mu.Lock()
+	defer relay.mu.Unlock()
+	h := relay.keeper.kept["room:1"]
+	if h.seq != writers*each || h.n != 64 {
+		t.Fatalf("the history stands at %d with %d events", h.seq, h.n)
+	}
+	for i := 0; i < h.n; i++ {
+		if got, want := readKept(t, string(h.at(i).frame[2:])).Seq, h.seq-uint64(h.n)+1+uint64(i); got != want {
+			t.Fatalf("the ring holds %d at %d, want %d", got, i, want)
+		}
+	}
+}
+
+// --- resume ---
+
+func TestAResumeIsSentExactlyWhatWasMissedInOrderBeforeAnythingLive(t *testing.T) {
+	keepOnly(t, "room:*")
+	relay, base := startRelay(t, nil)
+	p := joinRelay(t, base, "topics=room:1&resume=0")
+	first := p.joined("room:1")
+	if first.Recovered || first.Seq != 0 || len(first.Epoch) != 16 || first.Resume == "" {
+		t.Fatalf("the first join said %+v", first)
+	}
+	pushN(t, relay, "room:1", 3)
+	if got := seqs(t, "room:1", p.frames(quiet)); fmt.Sprint(got) != "[1 2 3]" {
+		t.Fatalf("read %v", got)
+	}
+	p.conn.Close()
+	pushN(t, relay, "room:1", 5)
+
+	q := joinRelay(t, base, "topics=room:1&resume="+at(3, first))
+	word := q.joined("room:1")
+	if !word.Recovered || word.Seq != 8 || word.Epoch != first.Epoch {
+		t.Fatalf("the resume said %+v", word)
+	}
+	pushN(t, relay, "room:1", 1)
+	if got := seqs(t, "room:1", q.frames(quiet)); fmt.Sprint(got) != "[4 5 6 7 8 9]" {
+		t.Fatalf("resumed to %v", got)
+	}
+	// a replayed frame is the frame the others were sent, byte for byte
+	q.conn.Close()
+	r := joinRelay(t, base, "topics=room:1&resume="+at(8, word))
+	if again := r.joined("room:1"); !again.Recovered {
+		t.Fatalf("the token of a resume does not resume: %+v", again)
+	}
+	if got := r.frames(quiet); len(got) != 1 || !strings.HasPrefix(got[0], `{"topic":"room:1","event":"message","seq":9`) {
+		t.Fatalf("got %v", got)
+	}
+}
+
+// a resume is whole or not at all: one event more than the history holds,
+// and nothing is replayed - not the part that is still there
+func TestAGapLongerThanTheHistoryIsNotRecoveredAndNothingIsReplayed(t *testing.T) {
+	keepWith(t, "room:*", KeepOptions{Events: 4, For: time.Minute})
+	relay, base := startRelay(t, nil)
+	p := joinRelay(t, base, "topics=room:1&resume=0")
+	first := p.joined("room:1")
+	p.conn.Close()
+	pushN(t, relay, "room:1", 5)
+	q := joinRelay(t, base, "topics=room:1&resume="+at(0, first))
+	if word := q.joined("room:1"); word.Recovered || word.Seq != 5 {
+		t.Fatalf("said %+v", word)
+	}
+	if got := q.frames(quiet); len(got) != 0 {
+		t.Fatalf("part of a gap was replayed: %v", got)
+	}
+	// and exactly as much as it holds is
+	r := joinRelay(t, base, "topics=room:1&resume="+at(1, first))
+	if word := r.joined("room:1"); !word.Recovered {
+		t.Fatalf("said %+v", word)
+	}
+	if got := seqs(t, "room:1", r.frames(quiet)); fmt.Sprint(got) != "[2 3 4 5]" {
+		t.Fatalf("got %v", got)
+	}
+}
+
+// attack 6 of the design: somebody who may publish to the topic pushes the
+// events another reader missed out of the ring before that reader is back.
+// The reader is told it did not recover - never handed the tail as if it
+// were everything
+func TestAPublisherFloodingTheRingMakesAResumeFailNotLie(t *testing.T) {
+	keepWith(t, "room:*", KeepOptions{Events: 4, For: time.Minute})
+	relay, base := startRelay(t, nil)
+	victim := joinRelay(t, base, "topics=room:1&resume=0")
+	first := victim.joined("room:1")
+	victim.conn.Close()
+	pushN(t, relay, "room:1", 1)
+	flood := joinRelay(t, base, "topics=room:1")
+	flood.awaitCount("room:1", 1, 2*time.Second)
+	for i := 0; i < 6; i++ {
+		flood.publish(`{"topic":"room:1","event":"noise"}`)
+	}
+	if got := seqs(t, "room:1", flood.frames(quiet)); fmt.Sprint(got) != "[2 3 4 5 6 7]" {
+		t.Fatalf("a browser's events were numbered %v", got)
+	}
+	back := joinRelay(t, base, "topics=room:1&resume="+at(0, first))
+	if word := back.joined("room:1"); word.Recovered {
+		t.Fatal("recovered across events that are gone")
+	}
+	if got := back.frames(quiet); len(got) != 0 {
+		t.Fatalf("got %v", got)
+	}
+}
+
+// --- reading back in time ---
+
+// attack 1: a new member claims position 0, or 1, with no token, a made-up
+// one, or its own token with an earlier number. It is sent nothing from
+// before it was let in. The relay here is a dev one with no CanSubscribe -
+// every topic open - and the history is still no archive: what dev exposes
+// is the present, as before
+func TestANewMemberIsNeverSentWhatCameBeforeItWasAdmitted(t *testing.T) {
+	keepOnly(t, "room:*")
+	relay, base := startRelay(t, nil)
+	pushN(t, relay, "room:1", 5)
+	_, _, epoch, _ := historyOfTopic(relay, "room:1")
+
+	p := joinRelay(t, base, "topics=room:1&resume=0")
+	mine := p.joined("room:1")
+	if mine.Recovered || mine.Seq != 5 {
+		t.Fatalf("said %+v", mine)
+	}
+	if got := p.frames(quiet); len(got) != 0 {
+		t.Fatalf("a first join was sent history: %v", got)
+	}
+	expires := fmt.Sprint(time.Now().Add(time.Hour).Unix())
+	forged := []string{
+		"0", "1",
+		"0." + mine.Resume, "1." + mine.Resume, "4." + mine.Resume,
+		"0.1." + epoch + ".0.0." + expires + ".AAAAAAAAAAAAAAAAAAAAAA",
+		"0.1." + epoch + ".0.0." + expires + ".",
+		"0.1." + epoch + ".0.0." + expires,
+		"0.1." + epoch + ".0." + expires + ".AAAAAAAAAAAAAAAAAAAAAA",
+		"0.2." + strings.TrimPrefix(mine.Resume, "1."),
+		"0.none." + strings.TrimPrefix(mine.Resume, "1."),
+		// the parts of its own token, with the admission moved back
+		"0." + strings.Replace(mine.Resume, ".0.5.", ".0.0.", 1),
+		"3." + strings.Replace(mine.Resume, ".0.5.", ".0.3.", 1),
+	}
+	for _, entry := range forged {
+		q := joinRelay(t, base, "topics=room:1&resume="+entry)
+		if word := q.joined("room:1"); word.Recovered {
+			t.Fatalf("resume=%s recovered", entry)
+		}
+		if got := q.frames(quiet); len(got) != 0 {
+			t.Fatalf("resume=%s was sent %v", entry, got)
+		}
+		q.conn.Close()
+	}
+	// and its own position, honestly given, is honoured
+	pushN(t, relay, "room:1", 1)
+	q := joinRelay(t, base, "topics=room:1&resume="+at(5, mine))
+	if word := q.joined("room:1"); !word.Recovered {
+		t.Fatalf("the member's own position was refused: %+v", word)
+	}
+}
+
+// attack 2: a token is the word given to one session for one topic. Under
+// another session, with no session, after the session was written again (a
+// sign-in, a rotation), or on another topic the same pattern keeps, it
+// bounds nothing and nothing is replayed
+func TestATokenIsOfNoUseToAnotherSessionOrOnAnotherTopic(t *testing.T) {
+	resetTopicChecks(t)
+	t.Setenv("SESSION_SECRET", checkSecret)
+	keepOnly(t, "room:*")
+	CanSubscribe(func(r *http.Request, _ string) bool { _, ok := GetSession[testSession](r); return ok })
+	relay, base := startRelay(t, func(r *wsRelay) { r.opts.dev = false })
+	pushN(t, relay, "room:2", 1)
+
+	ada := setAndExtract(t, testSession{User: "ada"}, time.Hour)
+	as := func(cookie *http.Cookie, query string) *wsPeer {
+		extra := "Sec-WebSocket-Version: 13\r\n"
+		if cookie != nil {
+			extra += "Cookie: " + cookie.Name + "=" + cookie.Value + "\r\n"
+		}
+		return dialWSRaw(t, base, relayRequest(query, "http://app.test", extra))
+	}
+	p := as(ada, "topics=room:1,room:2&resume=0,0")
+	one, two := p.joined("room:1"), p.joined("room:2")
+	p.conn.Close()
+	pushN(t, relay, "room:1", 2)
+	pushN(t, relay, "room:2", 2)
+
+	refused := func(what string, cookie *http.Cookie, query, topic string) {
+		t.Helper()
+		q := as(cookie, query)
+		if word := q.joined(topic); word.Recovered {
+			t.Fatalf("%s: recovered", what)
+		}
+		if got := q.frames(quiet); len(got) != 0 {
+			t.Fatalf("%s: was sent %v", what, got)
+		}
+		q.conn.Close()
+	}
+	eve := setAndExtract(t, testSession{User: "eve"}, time.Hour)
+	refused("another session", eve, "topics=room:1&resume="+at(0, one), "room:1")
+	// the same person, signed in again: the cookie is another, and so is
+	// the reader
+	time.Sleep(2 * time.Millisecond)
+	again := setAndExtract(t, testSession{User: "ada"}, time.Hour)
+	if again.Value == ada.Value {
+		t.Fatal("the session was not written again")
+	}
+	refused("a session written again", again, "topics=room:1&resume="+at(0, one), "room:1")
+	refused("another topic of the pattern", ada, "topics=room:2&resume="+at(1, one), "room:2")
+	// the token of room:2 under room:1's epoch, and room:1's under room:2's
+	swapped := two
+	swapped.Resume = strings.Replace(two.Resume, two.Epoch, one.Epoch, 1)
+	refused("a token moved to another epoch", ada, "topics=room:1&resume="+at(0, swapped), "room:1")
+
+	// the session that was given it is still honoured
+	q := as(ada, "topics=room:1&resume="+at(0, one))
+	if word := q.joined("room:1"); !word.Recovered {
+		t.Fatalf("the reader's own token was refused: %+v", word)
+	}
+	if got := seqs(t, "room:1", q.frames(quiet)); fmt.Sprint(got) != "[1 2]" {
+		t.Fatalf("got %v", got)
+	}
+	q.conn.Close()
+
+	// signed out: no cookie, and CanSubscribe refuses the socket before any
+	// history is looked at
+	out := as(nil, "topics=room:1&resume="+at(0, one))
+	out.closed(wsCloseOriginRefused, "CanSubscribe", time.Second)
+}
+
+// The token does not admit: every handshake is judged by CanSubscribe with
+// the session of that moment, a resuming one too. A member removed since
+// holds a token that still verifies, and is refused the topic - nothing of
+// the history reaches it
+func TestAResumeIsJudgedByCanSubscribeAgain(t *testing.T) {
+	resetTopicChecks(t)
+	t.Setenv("SESSION_SECRET", checkSecret)
+	keepOnly(t, "room:*")
+	removed := false
+	asked := 0
+	CanSubscribe(func(r *http.Request, _ string) bool { asked++; return !removed })
+	relay, base := startRelay(t, func(r *wsRelay) { r.opts.dev = false })
+	p := sessionHandshake(t, base, "topics=room:1&resume=0", "ada")
+	first := p.joined("room:1")
+	p.conn.Close()
+	pushN(t, relay, "room:1", 2)
+	removed = true
+	before := asked
+	q := sessionHandshake(t, base, "topics=room:1&resume="+at(0, first), "ada")
+	if asked != before+1 {
+		t.Fatalf("CanSubscribe was asked %d times at the resume", asked-before)
+	}
+	f := q.nextData(2 * time.Second)
+	if f.opcode != wsOpClose {
+		t.Fatalf("a removed member was sent %q", f.payload)
+	}
+	if code, _ := wsCloseCode(f.payload); code != wsCloseOriginRefused {
+		t.Fatalf("closed with %d", code)
+	}
+}
+
+// a sign-out of the anonymous kind: the same token with no session at all
+// where the app admits everybody. The reader it was given to had a session;
+// nobody is not that reader
+func TestATokenOfASessionIsNotHonouredWithoutOne(t *testing.T) {
+	resetTopicChecks(t)
+	t.Setenv("SESSION_SECRET", checkSecret)
+	keepOnly(t, "room:*")
+	CanSubscribe(admitAll)
+	relay, base := startRelay(t, func(r *wsRelay) { r.opts.dev = false })
+	p := sessionHandshake(t, base, "topics=room:1&resume=0", "ada")
+	first := p.joined("room:1")
+	p.conn.Close()
+	pushN(t, relay, "room:1", 2)
+	q := joinRelay(t, base, "topics=room:1&resume="+at(0, first))
+	if word := q.joined("room:1"); word.Recovered {
+		t.Fatal("a signed-out socket recovered with the session's token")
+	}
+	if got := q.frames(quiet); len(got) != 0 {
+		t.Fatalf("got %v", got)
+	}
+}
+
+// a token ends: a day after it was given it bounds nothing
+func TestAnExpiredTokenIsNotHonoured(t *testing.T) {
+	keepOnly(t, "room:*")
+	relay, base := startRelay(t, nil)
+	pushN(t, relay, "room:1", 2)
+	_, _, epoch, _ := historyOfTopic(relay, "room:1")
+	who := resumeIdentity(nil, false, "", false)
+	live := resumeToken(resumeKey(), "ws", "room:1", epoch, 0, 0, time.Now(), who)
+	old := resumeToken(resumeKey(), "ws", "room:1", epoch, 0, 0, time.Now().Add(-resumeTokenLife-time.Minute), who)
+	p := joinRelay(t, base, "topics=room:1&resume=0."+live)
+	if word := p.joined("room:1"); !word.Recovered {
+		t.Fatal("a token made as the relay makes them was refused: the test proves nothing")
+	}
+	q := joinRelay(t, base, "topics=room:1&resume=0."+old)
+	if word := q.joined("room:1"); word.Recovered {
+		t.Fatal("an expired token was honoured")
+	}
+	// and one made for an event stream is not one for a socket
+	sse := resumeToken(resumeKey(), "sse", "room:1", epoch, 0, 0, time.Now(), who)
+	r := joinRelay(t, base, "topics=room:1&resume=0."+sse)
+	if word := r.joined("room:1"); word.Recovered {
+		t.Fatal("a token of another purpose was honoured")
+	}
+}
+
+// attack 8: a refusal says that it did not recover and nothing of why. A
+// wrong token, a position too old, a position from before the admission and
+// another epoch are answered with the same frame but for the new token, and
+// with nothing after it; the token is compared in constant time (hmac.Equal)
+// after being computed for every position that reads
+func TestEveryRefusedResumeIsAnsweredAlike(t *testing.T) {
+	keepWith(t, "room:*", KeepOptions{Events: 2, For: time.Minute})
+	relay, base := startRelay(t, nil)
+	p := joinRelay(t, base, "topics=room:1&resume=0")
+	first := p.joined("room:1")
+	p.conn.Close()
+	pushN(t, relay, "room:1", 5)
+	late := joinRelay(t, base, "topics=room:1&resume=0")
+	mine := late.joined("room:1")
+	late.conn.Close()
+	shape := func(entry string) string {
+		q := joinRelay(t, base, "topics=room:1&resume="+entry)
+		frame := q.nextEvent(2 * time.Second)
+		var f struct {
+			Data map[string]any `json:"data"`
+		}
+		json.Unmarshal([]byte(frame), &f)
+		token, _ := f.Data["resume"].(string)
+		if got := q.frames(quiet); len(got) != 0 {
+			t.Fatalf("resume=%s was sent %v", entry, got)
+		}
+		q.conn.Close()
+		return strings.Replace(frame, token, "", 1)
+	}
+	tooOld := shape(at(0, first))
+	for what, entry := range map[string]string{
+		"a wrong token":            "0." + first.Resume[:len(first.Resume)-2] + "AA",
+		"before the admission":     at(4, mine),
+		"another epoch":            "0." + strings.Replace(first.Resume, first.Epoch, "AAAAAAAAAAAAAAAA", 1),
+		"a position not yet given": at(99, first),
+		"garbage":                  "x.y.z",
+	} {
+		if got := shape(entry); got != tooOld {
+			t.Fatalf("%s was answered\n%s\nand a position too old\n%s", what, got, tooOld)
+		}
+	}
+}
+
+// attack 4: the position is the client's to write. Whatever it writes, the
+// socket is joined, told it did not recover, and sent nothing: not a number,
+// negative, 2^64-1, longer than a position may be, more or fewer entries
+// than topics, and 32 topics each with the longest entry there is
+func TestAPositionThatDoesNotReadIsNotRecoveredAndNeverAnError(t *testing.T) {
+	keepOnly(t, "room:*")
+	relay, base := startRelay(t, nil)
+	pushN(t, relay, "room:1", 3)
+	p := joinRelay(t, base, "topics=room:1&resume=0")
+	mine := p.joined("room:1")
+	p.conn.Close()
+	token := mine.Resume
+	for _, entry := range []string{
+		"x." + token, "-1." + token, "+1." + token, "1e3." + token, "0x1." + token, "%201." + token,
+		"18446744073709551615." + token, "18446744073709551616." + token, "99999999999999999." + token,
+		"9007199254740992." + token, "01." + token, "1.", ".", "..", ".....", "1.1.....",
+		"1.1.AAAAAAAAAAAAAAAA.-1.1.AAAA", "1.1.AAAAAAAAAAAAAAAA.1.99999999999999999999.AAAA",
+		"1.1.AAAAAAAAAAAAAAAA.1.1.!!!!", "1.1.%00.1.1.AAAA", "1.1.short.1.1.AAAA",
+		strings.Repeat("9", 5000), "1." + strings.Repeat("A", 5000), "1." + token + "." + token,
+		"1,2,3", ",", "0,0",
+	} {
+		q := joinRelay(t, base, "topics=room:1&resume="+entry)
+		if word := q.joined("room:1"); word.Recovered || word.Seq != 3 {
+			t.Fatalf("resume=%.60s said %+v", entry, word)
+		}
+		if got := q.frames(quiet / 3); len(got) != 0 {
+			t.Fatalf("resume=%.60s was sent %v", entry, got)
+		}
+		q.conn.Close()
+	}
+	var topics, entries []string
+	for i := 0; i < wsMaxTopics; i++ {
+		topics = append(topics, fmt.Sprintf("room:%d", i))
+		entries = append(entries, "9007199254740991.1.AAAAAAAAAAAAAAAA.4294967295.9007199254740991.9999999999."+strings.Repeat("A", 30))
+	}
+	q := joinRelay(t, base, "topics="+strings.Join(topics, ",")+"&resume="+strings.Join(entries, ","))
+	for _, topic := range topics {
+		if word := q.joined(topic); word.Recovered {
+			t.Fatalf("%s recovered", topic)
+		}
+	}
+	if got := q.frames(quiet); len(got) != 0 {
+		t.Fatalf("got %v", got)
+	}
+}
+
+// --- revocation ---
+
+// Disconnect cuts the history of every kept topic the sockets it closes
+// held: what was kept is let go of, and every token given before is of
+// another time. Nobody resumes across the cut - not the member taken out, if
+// it is let back in, whatever position it gives, and not anybody else on the
+// topic: they refetch once. A token given after the cut resumes as any other
+func TestNoResumeCrossesADisconnect(t *testing.T) {
+	resetTopicChecks(t)
+	t.Setenv("SESSION_SECRET", checkSecret)
+	keepOnly(t, "room:*")
+	CanSubscribe(admitAll)
+	relay, base := startRelay(t, func(r *wsRelay) { r.opts.dev = false })
+	prev := processRelay.Swap(relay)
+	t.Cleanup(func() { processRelay.Store(prev) })
+
+	ada := setAndExtract(t, testSession{User: "ada"}, time.Hour)
+	eve := setAndExtract(t, testSession{User: "eve"}, time.Hour)
+	as := func(cookie *http.Cookie, query string) *wsPeer {
+		return dialWSRaw(t, base, relayRequest(query, "http://app.test", "Sec-WebSocket-Version: 13\r\nCookie: "+cookie.Name+"="+cookie.Value+"\r\n"))
+	}
+	a, e := as(ada, "topics=room:1&resume=0"), as(eve, "topics=room:1&resume=0")
+	adaWord, eveWord := a.joined("room:1"), e.joined("room:1")
+	pushN(t, relay, "room:1", 3)
+	a.frames(quiet)
+	e.frames(quiet)
+	a.conn.Close()
+	// the moment of the change: eve is taken out, having read everything
+	// there was - her position is the very one the cut is made at
+	if n := Disconnect(func(s testSession, _ []string) bool { return s.User == "eve" }); n != 1 {
+		t.Fatalf("closed %d", n)
+	}
+	if _, n, _, _ := historyOfTopic(relay, "room:1"); n != 0 {
+		t.Fatalf("%d events are still kept from before the cut", n)
+	}
+	// said while she is out
+	pushN(t, relay, "room:1", 2)
+
+	cut := keepStats.cut.Load()
+	for _, position := range []uint64{3, 2, 0, 4, 5} {
+		back := as(eve, "topics=room:1&resume="+at(position, eveWord))
+		if word := back.joined("room:1"); word.Recovered || word.Seq != 5 {
+			t.Fatalf("eve, let back in at %d, was told %+v", position, word)
+		}
+		if got := back.frames(quiet); len(got) != 0 {
+			t.Fatalf("eve at %d was sent what was said while she was out: %v", position, got)
+		}
+		back.conn.Close()
+	}
+	if got := keepStats.cut.Load() - cut; got != 5 {
+		t.Fatalf("%d resumes counted as cut, want all 5", got)
+	}
+	other := as(ada, "topics=room:1&resume="+at(3, adaWord))
+	word := other.joined("room:1")
+	if word.Recovered {
+		t.Fatal("another member resumed across the cut")
+	}
+	if got := other.frames(quiet); len(got) != 0 {
+		t.Fatalf("got %v", got)
+	}
+	other.conn.Close()
+	pushN(t, relay, "room:1", 1)
+	after := as(ada, "topics=room:1&resume="+at(5, word))
+	if again := after.joined("room:1"); !again.Recovered {
+		t.Fatalf("a position taken after the cut was refused: %+v", again)
+	}
+	if got := seqs(t, "room:1", after.frames(quiet)); fmt.Sprint(got) != "[6]" {
+		t.Fatalf("got %v", got)
+	}
+}
+
+// Disconnect sees the sockets that are open. A member taken out while its
+// socket was down - a phone in a tunnel - holds a token and no socket to
+// close: Forget is the cut made by name, for the topics the change touches.
+// Let back in later, that member reads nothing of the time it was out, and a
+// handshake in flight when Forget runs is sent back to be judged again
+func TestForgetCutsTheHistoryOfAMemberWhoseSocketWasDown(t *testing.T) {
+	resetTopicChecks(t)
+	t.Setenv("SESSION_SECRET", checkSecret)
+	keepOnly(t, "room:*")
+	CanSubscribe(admitAll)
+	relay, base := startRelay(t, func(r *wsRelay) { r.opts.dev = false })
+	prev := processRelay.Swap(relay)
+	t.Cleanup(func() { processRelay.Store(prev) })
+	eve := setAndExtract(t, testSession{User: "eve"}, time.Hour)
+	as := func(query string) *wsPeer {
+		return dialWSRaw(t, base, relayRequest(query, "http://app.test", "Sec-WebSocket-Version: 13\r\nCookie: "+eve.Name+"="+eve.Value+"\r\n"))
+	}
+	p := as("topics=room:1,room:2&resume=0,0")
+	one, two := p.joined("room:1"), p.joined("room:2")
+	pushN(t, relay, "room:1", 2)
+	pushN(t, relay, "room:2", 2)
+	p.frames(quiet)
+	p.conn.Close()
+	time.Sleep(50 * time.Millisecond)
+	// eve is removed from room:1 with no socket open: Disconnect finds nobody
+	if n := Disconnect(func(s testSession, _ []string) bool { return s.User == "eve" }); n != 0 {
+		t.Fatalf("closed %d", n)
+	}
+	judged := wsJudged.Load()
+	Forget("room:1", "room:never", "plain")
+	if wsJudged.Load() == judged {
+		t.Fatal("a handshake in flight is not sent back to be judged again")
+	}
+	pushN(t, relay, "room:1", 2)
+	pushN(t, relay, "room:2", 2)
+	q := as("topics=room:1,room:2&resume=" + at(2, one) + "," + at(2, two))
+	if word := q.joined("room:1"); word.Recovered || word.Seq != 4 {
+		t.Fatalf("room:1, forgotten: %+v", word)
+	}
+	// the topic the change did not touch resumes
+	if word := q.joined("room:2"); !word.Recovered {
+		t.Fatalf("room:2: %+v", word)
+	}
+	if got := seqs(t, "room:2", q.frames(quiet)); fmt.Sprint(got) != "[3 4]" {
+		t.Fatalf("got %v", got)
+	}
+	if _, _, _, kept := historyOfTopic(relay, "room:never"); kept {
+		t.Fatal("Forget made a history")
+	}
+}
+
+// attack 5, a third half: names nobody ever wrote to. A socket that asks to
+// resume gives each of its topics a history, since a token names one; when
+// the table is full those go first, before any topic that holds events
+// somebody may come back for
+func TestATopicThatNeverHadAnEventIsDroppedBeforeOneThatHas(t *testing.T) {
+	t.Setenv("BORGO_REALTIME_KEEP_TOPICS", "40")
+	keepOnly(t, "room:*")
+	relay, base := startRelay(t, nil)
+	for i := 0; i < 8; i++ {
+		pushN(t, relay, fmt.Sprintf("room:real%d", i), 1)
+	}
+	for round := 0; round < 4; round++ {
+		var topics, asks []string
+		for i := 0; i < wsMaxTopics; i++ {
+			topics = append(topics, fmt.Sprintf("room:made%d-%d", round, i))
+			asks = append(asks, "0")
+		}
+		p := joinRelay(t, base, "topics="+strings.Join(topics, ",")+"&resume="+strings.Join(asks, ","))
+		p.joined(topics[0])
+		p.conn.Close()
+		deadline := time.Now().Add(2 * time.Second)
+		for relay.holds(topics[0]) != 0 && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	if topics, _, _ := keptTotals(relay); topics > 40 {
+		t.Fatalf("%d topics kept, over the 40", topics)
+	}
+	for i := 0; i < 8; i++ {
+		if _, n, _, ok := historyOfTopic(relay, fmt.Sprintf("room:real%d", i)); !ok || n != 1 {
+			t.Fatalf("room:real%d was dropped for names nobody wrote to", i)
+		}
+	}
+}
+
+// The slow subscriber of the design: a socket that reads nothing is closed
+// when 4 MiB wait for it, as before - and comes back with the last number it
+// read and is sent the rest, whole, when the history still holds it
+func TestASlowSubscriberIsClosedAndResumesWhole(t *testing.T) {
+	keepWith(t, "room:*", KeepOptions{Events: 4096, For: time.Minute, Bytes: keepMostBytes})
+	relay, base := startRelay(t, nil)
+	slow := joinRelay(t, base, "topics=room:1,other&resume=0,-")
+	first := slow.joined("room:1")
+	pushN(t, relay, "room:1", 3)
+	var last uint64
+	for i := 0; i < 3; i++ {
+		last = readKept(t, slow.nextEvent(2*time.Second)).Seq
+	}
+	// 1.5 MiB that it does not read fit the history; what fills its queue is
+	// another of its topics, which nothing keeps
+	body := strings.Repeat("z", 1<<10)
+	const kept = 1400
+	for i := 0; i < kept; i++ {
+		if err := relay.publishEvent("room:1", "message", body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plain := json.RawMessage(`"` + strings.Repeat("y", 64<<10) + `"`)
+	for i := 0; i < 400; i++ {
+		publishRaw(relay, "other", jsonText("fill"), plain)
+	}
+	closed := false
+	read := uint64(0)
+	for !closed {
+		f, err := slow.next(10 * time.Second)
+		if err != nil {
+			break
+		}
+		if f.opcode == wsOpClose {
+			if code, _ := wsCloseCode(f.payload); code != wsCloseTryAgainLater {
+				t.Fatalf("closed with %d", code)
+			}
+			closed = true
+			break
+		}
+		if f.opcode == wsOpText && strings.Contains(string(f.payload[:min(len(f.payload), 60)]), `"seq"`) {
+			read = readKept(t, string(f.payload)).Seq
+		}
+	}
+	if !closed {
+		t.Fatal("the subscriber that read nothing was never closed")
+	}
+	if read > last {
+		last = read
+	}
+	if last == 3+kept {
+		t.Fatal("everything was read before the close: the test proves nothing")
+	}
+	q := joinRelay(t, base, "topics=room:1&resume="+at(last, first))
+	word := q.joined("room:1")
+	if !word.Recovered || word.Seq != 3+kept {
+		t.Fatalf("back at %d: %+v", last, word)
+	}
+	for want := last + 1; want <= 3+kept; want++ {
+		if got := readKept(t, q.nextEvent(5*time.Second)).Seq; got != want {
+			t.Fatalf("read %d where %d was due", got, want)
+		}
+	}
+}
+
+// --- one history a topic ---
+
+// A pattern says how much is kept, never whose: every topic has a history
+// and a numbering of its own, and a resume on one is sent nothing of
+// another, however alike their names. A topic is the string a handshake
+// subscribes to after it is trimmed and decoded, and Push refuses a name no
+// handshake could give - so no two spellings share a history and none has
+// two
+func TestAPatternNeverJoinsTwoTopicsInOneHistory(t *testing.T) {
+	keepOnly(t, "room:*", "feed")
+	relay, base := startRelay(t, nil)
+	topics := []string{"room:1", "room:10", "room:1:x", "room:1%", "room:\u00e9", "room:e\u0301", "room:", "feed"}
+	p := joinRelay(t, base, "topics=room:1&resume=0")
+	first := p.joined("room:1")
+	p.conn.Close()
+	for i, topic := range topics {
+		pushN(t, relay, topic, i+1)
+	}
+	for i, topic := range topics {
+		seq, n, _, ok := historyOfTopic(relay, topic)
+		if !ok || seq != uint64(i+1) || n != i+1 {
+			t.Fatalf("%q stands at %d with %d events (kept %v)", topic, seq, n, ok)
+		}
+	}
+	for _, topic := range []string{"room", "rooms:1", "Room:1", "feed:1", "feeds", "xroom:1", "plain"} {
+		pushN(t, relay, topic, 1)
+		if _, _, _, ok := historyOfTopic(relay, topic); ok {
+			t.Fatalf("%q is kept by a pattern that does not name it", topic)
+		}
+	}
+	for _, topic := range []string{"room:1 ", " room:1", "room:1,room:2", "room:1\xff"} {
+		if err := relay.publishEvent(topic, "message", 1); err == nil {
+			t.Fatalf("a push to %q was taken", topic)
+		}
+	}
+	relay.mu.Lock()
+	kept := len(relay.keeper.kept)
+	relay.mu.Unlock()
+	if kept != len(topics) {
+		t.Fatalf("%d histories for %d topics", kept, len(topics))
+	}
+	// spelled with padding and an escape at the handshake, it is the one topic
+	q := joinRelay(t, base, "topics=%20room%3A1%20&resume="+at(0, first))
+	if word := q.joined("room:1"); !word.Recovered || word.Seq != 1 {
+		t.Fatalf("said %+v", word)
+	}
+	got := q.frames(quiet)
+	if len(got) != 1 || readKept(t, got[0]).Topic != "room:1" {
+		t.Fatalf("room:1 was replayed %v", got)
+	}
+	// and room:1's token and position are nothing on room:10
+	r := joinRelay(t, base, "topics=room:10&resume="+at(0, first))
+	if word := r.joined("room:10"); word.Recovered {
+		t.Fatal("recovered on another topic")
+	}
+	if got := r.frames(quiet); len(got) != 0 {
+		t.Fatalf("got %v", got)
+	}
+}
+
+// A word to one person, on a topic of their own (PushEach), is kept only
+// when a pattern names those topics - "*" alone, which would take them in
+// with everything else, is refused - and then each person's history is
+// their own topic's
+func TestAWordToOnePersonIsKeptOnlyWhenAskedAndThenForThatPerson(t *testing.T) {
+	keepOnly(t, "room:*")
+	relay, base := startRelay(t, nil)
+	prev := processRelay.Swap(relay)
+	t.Cleanup(func() { processRelay.Store(prev) })
+	if err := PushEach([]string{"user:1", "user:2"}, "notice", "x"); err != nil {
+		t.Fatal(err)
+	}
+	relay.mu.Lock()
+	kept := len(relay.keeper.kept)
+	relay.mu.Unlock()
+	if kept != 0 {
+		t.Fatal("a per-person push was kept by a pattern for rooms")
+	}
+	keepOnly(t, "user:*")
+	p := joinRelay(t, base, "topics=user:1&resume=0")
+	one := p.joined("user:1")
+	p.conn.Close()
+	// nobody holds either topic, and each is still owed the word
+	if err := PushEach([]string{"user:1", "user:2"}, "notice", "for each"); err != nil {
+		t.Fatal(err)
+	}
+	if err := relay.publishEvent("user:2", "notice", "for two alone"); err != nil {
+		t.Fatal(err)
+	}
+	q := joinRelay(t, base, "topics=user:1&resume="+at(0, one))
+	if word := q.joined("user:1"); !word.Recovered {
+		t.Fatalf("said %+v", word)
+	}
+	got := q.frames(quiet)
+	if len(got) != 1 || strings.Contains(got[0], "two alone") || readKept(t, got[0]).Topic != "user:1" {
+		t.Fatalf("user:1 was replayed %v", got)
+	}
+	r := joinRelay(t, base, "topics=user:2&resume="+at(0, one))
+	if word := r.joined("user:2"); word.Recovered {
+		t.Fatal("user:1's token read user:2's history")
+	}
+	if got := r.frames(quiet); len(got) != 0 {
+		t.Fatalf("got %v", got)
+	}
+}
+
+// --- epochs and the end of the numbers ---
+
+// A restart is a new relay: its histories have other epochs, and a position
+// of before is told it did not recover - never read as a position of the new
+// numbering, which starts at 1 again. The key is the same across the two
+// here, where a real restart has another: it is the epoch that says no
+func TestAPositionOfBeforeARestartIsNotRecovered(t *testing.T) {
+	t.Setenv("SESSION_SECRET", checkSecret)
+	keepOnly(t, "room:*")
+	relay, base := startRelay(t, nil)
+	p := joinRelay(t, base, "topics=room:1&resume=0")
+	first := p.joined("room:1")
+	pushN(t, relay, "room:1", 2)
+	p.conn.Close()
+
+	restarted, base2 := startRelay(t, nil)
+	pushN(t, restarted, "room:1", 4)
+	before := keepStats.epoch.Load()
+	q := joinRelay(t, base2, "topics=room:1&resume="+at(2, first))
+	word := q.joined("room:1")
+	if word.Recovered || word.Epoch == first.Epoch || word.Seq != 4 {
+		t.Fatalf("after a restart: %+v", word)
+	}
+	if got := q.frames(quiet); len(got) != 0 {
+		t.Fatalf("positions 3 and 4 of the new history were sent as the old one's: %v", got)
+	}
+	if keepStats.epoch.Load() != before+1 {
+		t.Fatal("not counted as an epoch")
+	}
+	_ = base
+}
+
+// a topic nobody holds that has been quiet for as long as its rule keeps an
+// event is forgotten, numbering included; born again it is another history
+func TestATopicAgedOutAndBornAgainIsAnotherHistory(t *testing.T) {
+	keepWith(t, "room:*", KeepOptions{Events: 8, For: 60 * time.Millisecond})
+	prevSweep := keepSweepEvery
+	keepSweepEvery = 20 * time.Millisecond
+	t.Cleanup(func() { keepSweepEvery = prevSweep })
+	relay, base := startRelay(t, nil)
+	p := joinRelay(t, base, "topics=room:1&resume=0")
+	first := p.joined("room:1")
+	pushN(t, relay, "room:1", 2)
+	// held, it keeps its numbering however quiet; its events age out
+	time.Sleep(200 * time.Millisecond)
+	if seq, n, epoch, ok := historyOfTopic(relay, "room:1"); !ok || seq != 2 || n != 0 || epoch != first.Epoch {
+		t.Fatalf("a held topic: seq %d, %d events, kept %v", seq, n, ok)
+	}
+	relay.mu.Lock()
+	bytes := relay.keeper.bytes
+	relay.mu.Unlock()
+	if bytes != 0 {
+		t.Fatalf("%d bytes kept after every event aged out", bytes)
+	}
+	p.conn.Close()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if _, _, _, ok := historyOfTopic(relay, "room:1"); !ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the history of a topic nobody holds outlived its rule")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	pushN(t, relay, "room:1", 3)
+	q := joinRelay(t, base, "topics=room:1&resume="+at(2, first))
+	if word := q.joined("room:1"); word.Recovered || word.Epoch == first.Epoch {
+		t.Fatalf("born again: %+v", word)
+	}
+	if got := q.frames(quiet / 3); len(got) != 0 {
+		t.Fatalf("got %v", got)
+	}
+}
+
+// the numbers end at the largest a browser holds exactly. The event after
+// the last begins a new history: the sockets on the topic are sent back to
+// dial again, where they learn the new epoch, and a position of the old one
+// does not recover - nobody skips or repeats in silence
+func TestTheLastNumberBeginsANewHistory(t *testing.T) {
+	keepOnly(t, "room:*")
+	relay, base := startRelay(t, nil)
+	p := joinRelay(t, base, "topics=room:1&resume=0")
+	first := p.joined("room:1")
+	relay.mu.Lock()
+	relay.keeper.kept["room:1"].seq = keepLastSeq - 1
+	relay.mu.Unlock()
+	pushN(t, relay, "room:1", 1)
+	last := readKept(t, p.nextEvent(time.Second))
+	if last.Seq != keepLastSeq {
+		t.Fatalf("the last number read %d", last.Seq)
+	}
+	var asJS float64
+	json.Unmarshal([]byte(fmt.Sprint(last.Seq)), &asJS)
+	if uint64(asJS) != keepLastSeq || uint64(asJS+1) != keepLastSeq+1 {
+		t.Fatal("the last number is not one a browser holds exactly")
+	}
+	pushN(t, relay, "room:1", 1)
+	p.closedAfterCounts(wsCloseTryAgainLater)
+	seq, n, epoch, _ := historyOfTopic(relay, "room:1")
+	if seq != 1 || n != 1 || epoch == first.Epoch {
+		t.Fatalf("after the last number: seq %d, %d events, same epoch %v", seq, n, epoch == first.Epoch)
+	}
+	q := joinRelay(t, base, "topics=room:1&resume="+fmt.Sprintf("%d.%s", uint64(keepLastSeq), first.Resume))
+	if word := q.joined("room:1"); word.Recovered || word.Seq != 1 {
+		t.Fatalf("said %+v", word)
+	}
+}
+
+// --- bounds ---
+
+func keptTotals(relay *wsRelay) (topics int, bytes int64, sum int64) {
+	relay.mu.Lock()
+	defer relay.mu.Unlock()
+	for _, h := range relay.keeper.kept {
+		sum += int64(h.bytes)
+		inRing := 0
+		for i := 0; i < h.n; i++ {
+			inRing += cap(h.at(i).frame)
+		}
+		if inRing != h.bytes {
+			panic("a history's bytes are not its frames'")
+		}
+	}
+	return len(relay.keeper.kept), relay.keeper.bytes, sum
+}
+
+// attack 5, the first half: a million names is what an attacker writes; the
+// table holds BORGO_REALTIME_KEEP_TOPICS of them, and the one quiet the
+// longest that nobody holds goes first. A topic a socket holds is never
+// dropped under it
+func TestTheNumberOfKeptTopicsIsBounded(t *testing.T) {
+	t.Setenv("BORGO_REALTIME_KEEP_TOPICS", "50")
+	keepOnly(t, "room:*")
+	relay, base := startRelay(t, nil)
+	p := joinRelay(t, base, "topics=room:held&resume=0")
+	held := p.joined("room:held")
+	before := keepStats.evictedTopics.Load()
+	for i := 0; i < 2000; i++ {
+		pushN(t, relay, fmt.Sprintf("room:%d", i), 1)
+	}
+	topics, bytes, sum := keptTotals(relay)
+	if topics != 50 || bytes != sum {
+		t.Fatalf("%d topics kept, %d bytes counted for %d held", topics, bytes, sum)
+	}
+	if got := keepStats.evictedTopics.Load() - before; got != 2000-49 {
+		t.Fatalf("%d evictions counted", got)
+	}
+	if _, _, epoch, ok := historyOfTopic(relay, "room:held"); !ok || epoch != held.Epoch {
+		t.Fatal("a topic a socket holds was dropped")
+	}
+	if _, _, _, ok := historyOfTopic(relay, "room:1999"); !ok {
+		t.Fatal("the latest topic is not kept")
+	}
+	if _, _, _, ok := historyOfTopic(relay, "room:0"); ok {
+		t.Fatal("the oldest topic is still kept")
+	}
+}
+
+// attack 5, the second half: the bytes. One topic keeps Events, and Bytes,
+// and no more; an event larger than a topic may keep is delivered, numbered
+// and empties the history, so the next resume is told it did not recover;
+// and the process keeps BORGO_REALTIME_KEEP_BYTES in all, emptying the
+// topics longest without an event first
+func TestWhatIsKeptIsBoundedInBytes(t *testing.T) {
+	keepWith(t, "room:*", KeepOptions{Events: 100, For: time.Minute, Bytes: 4096})
+	relay, base := startRelay(t, nil)
+	relay.keeper.mostBytes = 64 << 10
+	big := strings.Repeat("x", 900)
+	p := joinRelay(t, base, "topics=room:a&resume=0")
+	first := p.joined("room:a")
+	for i := 0; i < 50; i++ {
+		if err := relay.publishEvent("room:a", "message", big); err != nil {
+			t.Fatal(err)
+		}
+	}
+	relay.mu.Lock()
+	h := relay.keeper.kept["room:a"]
+	n, held := h.n, h.bytes
+	relay.mu.Unlock()
+	if held > 4096 || n < 2 || n > 4 {
+		t.Fatalf("one topic keeps %d events in %d bytes, over its 4096", n, held)
+	}
+	// an event the topic cannot keep
+	if err := relay.publishEvent("room:a", "message", strings.Repeat("y", 5000)); err != nil {
+		t.Fatal(err)
+	}
+	if seq, n, _, _ := historyOfTopic(relay, "room:a"); seq != 51 || n != 0 {
+		t.Fatalf("after an event too large: seq %d, %d events", seq, n)
+	}
+	got := p.frames(quiet)
+	if len(got) != 51 || readKept(t, got[50]).Seq != 51 {
+		t.Fatalf("the subscriber read %d events", len(got))
+	}
+	p.conn.Close()
+	q := joinRelay(t, base, "topics=room:a&resume="+at(50, first))
+	if word := q.joined("room:a"); word.Recovered {
+		t.Fatal("recovered an event that was not kept")
+	}
+	// the process bound: 200 topics of four kilobytes each is 800, and 64 are kept
+	for i := 0; i < 200; i++ {
+		topic := fmt.Sprintf("room:%d", i)
+		for j := 0; j < 4; j++ {
+			if err := relay.publishEvent(topic, "message", big); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, bytes, sum := keptTotals(relay); bytes > 64<<10 || bytes != sum {
+			t.Fatalf("after %d topics the process keeps %d bytes (%d in the histories)", i, bytes, sum)
+		}
+	}
+	if _, n, _, _ := historyOfTopic(relay, "room:199"); n == 0 {
+		t.Fatal("the topic last written to was emptied")
+	}
+	if seq, n, _, ok := historyOfTopic(relay, "room:0"); !ok || n != 0 || seq != 4 {
+		t.Fatalf("the topic longest quiet: seq %d, %d events", seq, n)
+	}
+	if keepStats.bytes.Load() < 0 {
+		t.Fatal("the gauge went below nothing")
+	}
+}
+
+// attack 3: one handshake asks for the whole ring of each of its 32 topics.
+// What it is sent is bounded for the socket, not for the topic: 2 MiB and
+// 8192 events in all, half of what a socket may have unread - so the replay
+// can never be what closes it. The topics past the bound are told they did
+// not recover, and sent nothing of their gap
+func TestTheReplaysOfOneHandshakeAreBoundedTogether(t *testing.T) {
+	keepWith(t, "room:*", KeepOptions{Events: 64, For: time.Minute, Bytes: keepMostBytes})
+	relay, base := startRelay(t, nil)
+	var topics, first []string
+	for i := 0; i < wsMaxTopics; i++ {
+		topics = append(topics, fmt.Sprintf("room:%d", i))
+		first = append(first, "0")
+	}
+	p := joinRelay(t, base, "topics="+strings.Join(topics, ",")+"&resume="+strings.Join(first, ","))
+	var entries []string
+	for _, topic := range topics {
+		entries = append(entries, at(0, p.joined(topic)))
+	}
+	p.conn.Close()
+	// 32 topics of 400 KiB each: 12.5 MiB missed
+	big := strings.Repeat("x", 100<<10)
+	for _, topic := range topics {
+		for j := 0; j < 4; j++ {
+			if err := relay.publishEvent(topic, "message", big); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	replayed, large := keepStats.replayedBytes.Load(), keepStats.large.Load()
+	q := joinRelay(t, base, "topics="+strings.Join(topics, ",")+"&resume="+strings.Join(entries, ","))
+	recovered, bytes := map[string]bool{}, 0
+	events := map[string]int{}
+	for {
+		f, err := q.next(500 * time.Millisecond)
+		if err != nil {
+			break
+		}
+		if f.opcode == wsOpClose {
+			t.Fatalf("the replay closed its socket: %q", f.payload)
+		}
+		if f.opcode != wsOpText || strings.Contains(string(f.payload[:min(60, len(f.payload))]), `"__count"`) {
+			continue
+		}
+		var k keptFrame
+		json.Unmarshal(f.payload, &k)
+		if k.Event == wsJoinedEvent {
+			var word joinedWord
+			json.Unmarshal(k.Data, &word)
+			recovered[k.Topic] = word.Recovered
+			continue
+		}
+		events[k.Topic]++
+		bytes += len(f.payload)
+	}
+	if len(recovered) != wsMaxTopics {
+		t.Fatalf("%d topics were answered", len(recovered))
+	}
+	whole := 0
+	for _, topic := range topics {
+		switch {
+		case recovered[topic] && events[topic] == 4:
+			whole++
+		case !recovered[topic] && events[topic] == 0:
+		default:
+			t.Fatalf("%s: recovered %v with %d events - part of a gap", topic, recovered[topic], events[topic])
+		}
+	}
+	if bytes > replayMostBytes || whole != 5 {
+		t.Fatalf("%d bytes replayed to one socket, %d topics whole (the bound is %d)", bytes, whole, replayMostBytes)
+	}
+	if got := keepStats.replayedBytes.Load() - replayed; got > replayMostBytes || got == 0 {
+		t.Fatalf("%d replayed bytes counted", got)
+	}
+	if got := keepStats.large.Load() - large; got != wsMaxTopics-5 {
+		t.Fatalf("%d resumes counted as too large", got)
+	}
+	// and asked for again and again, each handshake is bounded the same: the
+	// relay's lock is held for a queueing of at most the bound, never for a
+	// write
+	for i := 0; i < 20; i++ {
+		start := time.Now()
+		r := joinRelay(t, base, "topics="+strings.Join(topics, ",")+"&resume="+strings.Join(entries, ","))
+		r.joined(topics[0])
+		if took := time.Since(start); took > 2*time.Second {
+			t.Fatalf("a resume handshake took %s", took)
+		}
+		r.conn.Close()
+	}
+}
+
+// --- a reconnecting reader under a writer that never stops ---
+
+// The property the design promises, under the load that would break a
+// replay that is not atomic with the join: one writer pushing without
+// pause, one reader that drops its socket again and again and comes back
+// with its position. Across every reconnect it reads each number once, in
+// order - nothing replayed is sent live as well, nothing falls between the
+// replay and the first live event. Every step is taken under the relay's
+// lock, which is why this holds without the race detector to say so
+func TestAReaderThatKeepsDroppingReadsEveryEventOnceInOrder(t *testing.T) {
+	keepWith(t, "room:*", KeepOptions{Events: 4096, For: time.Minute})
+	relay, base := startRelay(t, nil)
+	const total = 3000
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < total; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if err := relay.publishEvent("room:1", "message", i); err != nil {
+				t.Error(err)
+				return
+			}
+			if i%64 == 0 {
+				time.Sleep(time.Millisecond)
+			}
+		}
+	}()
+	defer func() { close(stop); <-done }()
+	entry := "0"
+	var last uint64
+	var word joinedWord
+	reconnects := 0
+	for last < total {
+		p := joinRelay(t, base, "topics=room:1&resume="+entry)
+		word = p.joined("room:1")
+		if reconnects > 0 && !word.Recovered {
+			t.Fatalf("reconnect %d at %d did not recover: %+v", reconnects, last, word)
+		}
+		if reconnects == 0 {
+			last = word.Seq
+		}
+		// a few events, then the socket is dropped mid-stream
+		for i := 0; i < 40 && last < total; i++ {
+			f := readKept(t, p.nextEvent(5*time.Second))
+			if f.Seq != last+1 {
+				t.Fatalf("after %d reconnects read %d where %d was due", reconnects, f.Seq, last+1)
+			}
+			last = f.Seq
+		}
+		p.conn.Close()
+		entry = at(last, word)
+		reconnects++
+	}
+	if reconnects < 20 {
+		t.Fatalf("only %d reconnects: the test proves little", reconnects)
+	}
+}
+
+// --- what the relay refuses ---
+
+func TestKeepRefusesWhatCannotBeKept(t *testing.T) {
+	prev := keepRules.Swap(nil)
+	t.Cleanup(func() { keepRules.Store(prev) })
+	panics := func(code string, f func()) {
+		t.Helper()
+		defer func() {
+			if p := recover(); p == nil || !strings.Contains(fmt.Sprint(p), "["+code+"]") {
+				t.Fatalf("want a panic with %s, got %v", code, p)
+			}
+		}()
+		f()
+	}
+	good := KeepOptions{Events: 8, For: time.Minute}
+	for _, pattern := range []string{"", "*", "**", "a*b", "*a", "a**", "a,b*", " a*", "a *", "\xff*", strings.Repeat("a", 200) + "*", revalidateTopic} {
+		panics("BORGO_E2101", func() { Keep(pattern, good) })
+	}
+	for _, opts := range []KeepOptions{
+		{}, {Events: 8}, {For: time.Minute}, {Events: -1, For: time.Minute}, {Events: keepMostEvents + 1, For: time.Minute},
+		{Events: 8, For: -time.Second}, {Events: 8, For: time.Minute, Bytes: -1}, {Events: 8, For: time.Minute, Bytes: keepMostBytes + 1},
+	} {
+		panics("BORGO_E2102", func() { Keep("room:*", opts) })
+	}
+	Keep("room:*", good)
+	panics("BORGO_E2103", func() { Keep("room:*", good) })
+	// the longer start decides, and a topic named whole before any pattern
+	Keep("room:vip:*", KeepOptions{Events: 2, For: time.Minute})
+	Keep("room:vip:1", KeepOptions{Events: 3, For: time.Minute})
+	Keep("r*", KeepOptions{Events: 4, For: time.Minute})
+	for topic, events := range map[string]int{"room:1": 8, "room:vip:2": 2, "room:vip:1": 3, "rx": 4, "x": 0} {
+		got := 0
+		if rule := keepRuleOf(topic); rule != nil {
+			got = rule.opts.Events
+		}
+		if got != events {
+			t.Fatalf("%s is kept by a rule of %d events, want %d", topic, got, events)
+		}
+	}
+	routesMu.Lock()
+	served = true
+	routesMu.Unlock()
+	defer func() {
+		routesMu.Lock()
+		served = false
+		routesMu.Unlock()
+	}()
+	panics("BORGO_E2103", func() { Keep("late:*", good) })
+}
+
+func TestTheBoundsOfTheProcessAreReadAndRefused(t *testing.T) {
+	t.Setenv("BORGO_REALTIME_KEEP_BYTES", "1024")
+	t.Setenv("BORGO_REALTIME_KEEP_TOPICS", "7")
+	if k := newKeeper(); k.mostBytes != 1024 || k.mostTopic != 7 {
+		t.Fatalf("read %d and %d", k.mostBytes, k.mostTopic)
+	}
+	if err := keepEnvRefusal(); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"BORGO_REALTIME_KEEP_BYTES", "BORGO_REALTIME_KEEP_TOPICS"} {
+		t.Setenv(name, "64MiB")
+		err := keepEnvRefusal()
+		if err == nil || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), "[BORGO_E2104]") {
+			t.Fatalf("%s=64MiB: %v", name, err)
+		}
+		if err := CheckEnv(); err == nil || !strings.Contains(err.Error(), "[BORGO_E2104]") {
+			t.Fatalf("CheckEnv let %s=64MiB through: %v", name, err)
+		}
+		t.Setenv(name, "")
+	}
+	t.Setenv("BORGO_REALTIME_KEEP_BYTES", "")
+	t.Setenv("BORGO_REALTIME_KEEP_TOPICS", "")
+	if k := newKeeper(); k.mostBytes != defaultKeepBytes || k.mostTopic != defaultKeepTopics {
+		t.Fatalf("unset reads %d and %d", k.mostBytes, k.mostTopic)
+	}
+}
+
+// "__joined" is the relay's word, as "__count" is: from Go it is an error
+// that says so, and from a browser it is dropped - or somebody who may
+// publish to a topic could tell its other readers that they recovered
+func TestNobodyElseSaysJoined(t *testing.T) {
+	keepOnly(t, "room:*")
+	relay, base := startRelay(t, nil)
+	for _, topic := range []string{"room:1", "plain"} {
+		err := relay.publishEvent(topic, wsJoinedEvent, map[string]bool{"recovered": true})
+		if err == nil || !strings.Contains(err.Error(), "relay's own event") {
+			t.Fatalf("a push of __joined to %s: %v", topic, err)
+		}
+	}
+	p := joinRelay(t, base, "topics=room:1,plain")
+	p.awaitCount("plain", 1, 2*time.Second)
+	p.publish(`{"topic":"room:1","event":"__joined","data":{"recovered":true}}`)
+	p.publish(`{"topic":"plain","event":"__joined","data":{"recovered":true}}`)
+	p.publish(`{"topic":"plain","event":"after"}`)
+	if got := p.frames(quiet); len(got) != 1 || got[0] != `{"topic":"plain","event":"after"}` {
+		t.Fatalf("a browser's __joined was relayed: %v", got)
+	}
+	// asked of a topic nothing keeps, a socket is told so: a client waits
+	// for the word before it says it is open
+	q := joinRelay(t, base, "topics=plain,room:1&resume=0,-")
+	if got := q.nextEvent(time.Second); got != `{"topic":"plain","event":"__joined","data":{"recovered":false}}` {
+		t.Fatalf("got %s", got)
+	}
+	if got := q.frames(quiet); len(got) != 0 {
+		t.Fatalf("a topic that did not ask was told %v", got)
+	}
+}
+
+// an event that waits for a window has no position of its own: a kept topic
+// that Coalesce gives a window is refused where it is pushed, by name
+func TestAKeptTopicIsNeverCoalesced(t *testing.T) {
+	resetCoalesce(t)
+	keepOnly(t, "room:*")
+	Coalesce(func(topic, event string) time.Duration {
+		if event == "typing" {
+			return 50 * time.Millisecond
+		}
+		return 0
+	})
+	relay, base := startRelay(t, nil)
+	prev := processRelay.Swap(relay)
+	t.Cleanup(func() { processRelay.Store(prev) })
+	for what, err := range map[string]error{
+		"Push":     Push("room:1", "typing", 1),
+		"PushEach": PushEach([]string{"plain", "room:1"}, "typing", 1),
+		"Deliver":  Deliver("room:1", "typing", json.RawMessage(`1`)),
+	} {
+		if err == nil || !strings.Contains(err.Error(), "[BORGO_E2105]") || !strings.Contains(err.Error(), "room:1") {
+			t.Fatalf("%s of a coalesced event to a kept topic: %v", what, err)
+		}
+	}
+	if err := Push("plain", "typing", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := Push("room:1", "message", 1); err != nil {
+		t.Fatal(err)
+	}
+	p := joinRelay(t, base, "topics=room:1")
+	p.awaitCount("room:1", 1, 2*time.Second)
+	p.publish(`{"topic":"room:1","event":"typing"}`)
+	p.publish(`{"topic":"room:1","event":"message"}`)
+	if got := seqs(t, "room:1", p.frames(quiet)); fmt.Sprint(got) != "[2]" {
+		t.Fatalf("got %v", got)
+	}
+}
+
+// the envelope of a kept event: "seq" between the event and the data, a
+// number json reads, whatever its size, in a frame whose length is what the
+// header says
+func TestTheEnvelopeOfAKeptEvent(t *testing.T) {
+	keepOnly(t, "room:*")
+	relay := newWSRelay(wsRelayOptions{dev: true})
+	for _, seq := range []uint64{1, 9, 10, 1841, keepLastSeq} {
+		_, m, err := relay.encodeEvent("room:1", "message", map[string]int{"a": 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.number(seq)
+		frame := m.frame()
+		body := string(frame[2:])
+		if int(frame[1]) != len(body) {
+			t.Fatalf("the header says %d bytes for %d", frame[1], len(body))
+		}
+		want := fmt.Sprintf(`{"topic":"room:1","event":"message","seq":%-16d,"data":{"a":1}}`, seq)
+		if body != want {
+			t.Fatalf("got  %s\nwant %s", body, want)
+		}
+		if f := readKept(t, body); f.Seq != seq || string(f.Data) != `{"a":1}` {
+			t.Fatalf("read back %+v", f)
+		}
+	}
+	b, err := wsEventKept("room:1", json.RawMessage(`"bare"`), nil, keepRuleOf("room:1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.number(7)
+	if got := string(b.body()); got != `{"topic":"room:1","event":"bare","seq":7               }` {
+		t.Fatalf("got %s", got)
+	}
+}
+
+// what an operator reads of the histories on /metrics: how many, how heavy,
+// and how each resume ended - the measure of whether the bounds fit the app
+func TestTheHistoriesAreOnMetrics(t *testing.T) {
+	keepOnly(t, "room:*")
+	relay, base := startRelay(t, nil)
+	p := joinRelay(t, base, "topics=room:1&resume=0")
+	first := p.joined("room:1")
+	p.conn.Close()
+	pushN(t, relay, "room:1", 2)
+	before := keepStats.recovered.Load()
+	q := joinRelay(t, base, "topics=room:1&resume="+at(0, first))
+	q.joined("room:1")
+	q.frames(quiet)
+	page := renderGauges()
+	for _, want := range []string{
+		"# TYPE borgo_ws_kept_topics gauge", "# TYPE borgo_ws_kept_bytes gauge",
+		"# TYPE borgo_ws_resumes_total counter",
+		fmt.Sprintf(`borgo_ws_resumes_total{result="recovered"} %d`, before+1),
+		`borgo_ws_resumes_total{result="too_old"} `, `borgo_ws_resumes_total{result="epoch"} `, `borgo_ws_resumes_total{result="token"} `,
+		`borgo_ws_resumes_total{result="cut"} `, `borgo_ws_resumes_total{result="too_large"} `,
+		"borgo_ws_replayed_events_total ", "borgo_ws_replayed_bytes_total ",
+		"borgo_ws_kept_evicted_topics_total ", "borgo_ws_kept_evicted_bytes_total ",
+		`borgo_sse_resumes_total{result="recovered"} `, `borgo_sse_resumes_total{result="reset"} `,
+	} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("/metrics has no %q", want)
+		}
+	}
+	// nothing a token is made of is on the page
+	if strings.Contains(page, first.Epoch) || strings.Contains(page, first.Resume) {
+		t.Fatal("/metrics names an epoch or a token")
+	}
+}

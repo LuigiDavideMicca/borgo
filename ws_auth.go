@@ -194,8 +194,10 @@ func OnPublish(stamp PublishStamp) {
 // data. said is the socket's "already logged" flag
 func stamped(r *http.Request, topic, event string, eventJSON, data json.RawMessage, said *atomic.Bool) (message *wsEventWriter, ok bool) {
 	stamp := publishStamp.Load()
+	// numbered like any other event of a topic borgo.Keep names
+	rule := keepRuleOf(topic)
 	if stamp == nil {
-		message, err := wsEvent(topic, eventJSON, data)
+		message, err := wsEventKept(topic, eventJSON, data, rule)
 		return message, err == nil
 	}
 	refuse := func(why string) (*wsEventWriter, bool) {
@@ -217,7 +219,7 @@ func stamped(r *http.Request, topic, event string, eventJSON, data json.RawMessa
 	// json's grammar passes a string holding bytes that are not utf-8, and a
 	// text frame that is not utf-8 closes every browser it reaches: one
 	// stamp's mistake taking a topic down
-	message, err := wsEvent(topic, eventJSON, out)
+	message, err := wsEventKept(topic, eventJSON, out, rule)
 	if err != nil || !utf8.Valid(out) {
 		return refuse("borgo.OnPublish returned data that is not json")
 	}
