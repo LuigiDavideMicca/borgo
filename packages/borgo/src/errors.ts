@@ -6,7 +6,7 @@ export type ErrorEntry = {
   // one line: what went wrong, not how it is worded today
   meaning: string;
   // where it is raised: build, boot, dev, doctor, codegen
-  where: "build" | "boot" | "dev" | "doctor" | "codegen" | "cli";
+  where: "build" | "boot" | "dev" | "doctor" | "codegen" | "cli" | "render";
 };
 
 export const ERRORS: Record<string, ErrorEntry> = {
@@ -34,6 +34,12 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E4001: { where: "build", meaning: "client.config.ts is not what the build can read." },
   BORGO_E4002: { where: "build", meaning: "A page file has a catch-all segment that is not the last one." },
   BORGO_E4003: { where: "build", meaning: "Two page files route the same address." },
+  BORGO_E4004: { where: "build", meaning: "Two page files claim one address through a route group." },
+  BORGO_E4005: { where: "build", meaning: "A slot folder, or a file in one, is not what a slot can be." },
+  BORGO_E4006: { where: "build", meaning: "An interceptor is not written where, or for what, one can stand." },
+  BORGO_E4007: { where: "build", meaning: "The app still names the address a route group had in 1.x." },
+  BORGO_E4008: { where: "render", meaning: "The guard export of a page or a layout is not a function." },
+  BORGO_E4009: { where: "render", meaning: "A layout's loader returned a key that is the name of one of its slots." },
   // 5xxx: a command that cannot run where it was run
   BORGO_E5001: { where: "cli", meaning: "`borgo upgrade` was run outside the root of a borgo app." },
   // 6xxx: the checks of borgo doctor: a failing check carries its own
@@ -57,6 +63,9 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E6018: { where: "doctor", meaning: "A page declares a card and the card renderer is not installed." },
   BORGO_E6019: { where: "doctor", meaning: "A folder the build writes into is not writable." },
   BORGO_E6020: { where: "doctor", meaning: "The browsers of Playwright are not installed." },
+  BORGO_E6021: { where: "doctor", meaning: "A folder of pages/ is in parentheses: a route group since 2.0." },
+  BORGO_E6022: { where: "doctor", meaning: "A folder of pages/ starts with @: a slot since 2.0." },
+  BORGO_E6023: { where: "doctor", meaning: "A page or a layout exports guard: run before its loaders since 2.0." },
   // 7xxx: a //borgo:route directive borgogen cannot read
   BORGO_E7001: { where: "codegen", meaning: "A //borgo:route directive writes one attribute twice." },
   BORGO_E7002: { where: "codegen", meaning: "An attribute of a //borgo:route directive is not written the way it is read." },

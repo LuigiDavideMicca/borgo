@@ -18,6 +18,39 @@ React components in `pages/`, routed by file name. There is no route configurati
 
 A `[param]` segment matches exactly one path segment; `[...param]` and `[[...param]]` match the rest of the path, as described in [catch-all routes](#catch-all-routes). Trailing slashes are ignored when matching, so `/tasks/` and `/tasks` are the same route. **A leading underscore means "not a route."** Every file in `pages/` whose basename starts with `_` is excluded from the route table; three of them are then given a job instead — `_layout.tsx` wraps its directory, `_404.tsx` and `_500.tsx` become the error pages. Any other `_`-prefixed file is simply never served: `pages/_helpers.tsx` builds and ships nothing, silently. The rule is on the *basename*, not the directory, so an underscore on a folder hides nothing: `pages/_components/Button.tsx` has a plain basename and becomes a live route at `/_components/Button`. Put shared components in `components/`, outside `pages/` entirely.
 
+### Route groups
+
+*New in 2.0.* A folder whose whole name is in parentheses holds pages without being a segment of their addresses. It is how two sets of pages at the same level get two different frames:
+
+```
+pages/
+  _layout.tsx                  every page
+  (marketing)/
+    _layout.tsx                the site's header and footer
+    index.tsx                  /
+    pricing.tsx                /pricing
+  (app)/
+    _layout.tsx                the app's sidebar
+    tasks/[id].tsx             /tasks/:id
+```
+
+| File | Route |
+| --- | --- |
+| `pages/(marketing)/index.tsx` | `/` |
+| `pages/(marketing)/pricing.tsx` | `/pricing` |
+| `pages/(app)/tasks/[id].tsx` | `/tasks/:id` |
+| `pages/docs/(guide)/[...slug].tsx` | `/docs/a`, `/docs/a/b`, ... |
+
+A group changes where a file is and which `_layout.tsx` files wrap it, and nothing else: the address, the [typed route](#links-to-pages) `href()` takes (`"/tasks/[id]"`), the key a [cached page](#cached-pages) is kept under, the sitemap's entry, the file `borgo export` writes and the order pages are tried in are all those of the address without the folder. `borgo routes` shows the folder in the FILE and LAYOUTS columns and not in the ADDRESS. Groups nest (`pages/(app)/(wide)/board.tsx` is `/board`, under three layouts), sit at any depth, and go on either side of `pages/[lang]/` in an app with `i18n.ts`: `pages/(site)/[lang]/about.tsx` and `pages/[lang]/(site)/about.tsx` are both the `about` page of every language. A client navigation from a page of one group to a page of another keeps the layouts the two share — `pages/_layout.tsx` above — mounted, and swaps the rest.
+
+The name inside the parentheses is for you; nothing reads it. Only a folder is a group: `pages/(x).tsx` is a page at `/(x)`, and a name with parentheses in part of it (`a(b)/`) is a segment like any other. `_404.tsx` and `_500.tsx` stay the app's two error pages at the root of `pages/`, inside no group.
+
+**Two files, one address.** Since a group adds nothing to the address, two groups can each hold the file of one page. That stops the build, naming both:
+
+```
+pages/(app)/about.tsx and pages/(marketing)/about.tsx are both the page of /about: a folder in parentheses is a route group and is no part of the address (2.0), so the two files claim one address - move or delete one of the two
+```
+
 ### Catch-all routes
 
 `[...slug]` as the last segment of a file's name takes one segment or more; `[[...slug]]` takes any number, none included. The page receives them as a list, each segment decoded on its own:
@@ -285,6 +318,8 @@ export default function RootLayout({ children }: { children: ReactNode }) {
 
 `pages/_layout.tsx` wraps everything; `pages/admin/_layout.tsx` additionally wraps everything under `/admin`. Layouts live in the shared entry chunk rather than per-route chunks, which is why editing one triggers a full reload in dev instead of a hot update.
 
+A layout may also export a [`guard`](middleware-and-authorization.md#guards-export-const-guard) (2.0): it runs before the loaders and actions of every page under it, and decides whether the request goes on. And it may have [slots](#slots-a-layout-with-more-than-one-hole) (2.0): more holes than `children`, each a folder beside it.
+
 ### A layout with data
 
 A frame is often data: which workspace this is, who is signed in, what is in the sidebar. A layout may export a `loader`, with the same context as a page's and the same return values:
@@ -319,6 +354,112 @@ What the loader returns is the layout's props, beside `children`. The page under
 - **Shared copies.** A page with `revalidate` is rendered once for everyone, layouts included: what a layout's loader reads from `session` there is what a page's loader would, which is nothing.
 
 The data travels with the page's props under the key `borgo:layouts`, which is why it is there in the document, in a client navigation and after a form action with nothing else to keep in step. Only the framework writes that key: a key of that name returned by a page's loader is dropped, and neither the page's component nor its `head` receives it. Each loader gets its own `params` object.
+
+### Slots: a layout with more than one hole
+
+*New in 2.0.* A layout has one hole, `children`. A dashboard whose frame shows the page and, beside it, a feed of activity and who is online has three, each with its own data and its own way to fail. A folder whose name starts with `@`, beside a `_layout.tsx`, is a **slot** of that layout: a prop of it, named as the folder.
+
+```
+pages/dashboard/
+  _layout.tsx           Layout({ children, activity, team })
+  index.tsx             /dashboard
+  reports.tsx           /dashboard/reports
+  @activity/
+    index.tsx           what `activity` is at /dashboard
+    default.tsx         what `activity` is at every other address under the layout
+  @team/
+    default.tsx         what `team` is everywhere under the layout
+```
+
+```tsx
+// pages/dashboard/_layout.tsx
+import type { LayoutProps } from "borgo-framework";
+
+export default function Layout({ children, activity, team }: LayoutProps<() => {}, "activity" | "team">) {
+  return (
+    <div className="dashboard">
+      <main>{children}</main>
+      <aside>
+        {activity}
+        {team}
+      </aside>
+    </div>
+  );
+}
+```
+
+```tsx
+// pages/dashboard/@activity/index.tsx - a slot page
+import type { LoaderContext } from "borgo-framework";
+
+export async function loader({ request }: LoaderContext) {
+  const answer = await fetch("https://events.example/feed", { signal: request.signal });
+  if (!answer.ok) throw new Error(`the feed answered ${answer.status}`);
+  return { events: (await answer.json()) as Array<{ id: number; text: string }> };
+}
+
+export function ErrorBoundary() {
+  return <p>The feed is resting.</p>;
+}
+
+export default function Activity({ events }: { events: Array<{ id: number; text: string }> }) {
+  return <ul>{events.map((event) => <li key={event.id}>{event.text}</li>)}</ul>;
+}
+```
+
+- **No address.** Like a [route group](#route-groups), a slot folder is no segment of anything: `/dashboard/@activity` is no page. `LayoutProps` takes the slots' names as its second parameter.
+- **Which slot page a route shows: one rule, at build.** The file of the slot at the page's own place under the layout (`pages/dashboard/reports.tsx` ↔ `pages/dashboard/@activity/reports.tsx`, route groups left out of both sides, a `[param]` file matching the file of the same name); else the slot's `default.tsx`; else the build stops and names the slot and the page. The choice is written into the route tables, so a full load and a client navigation show the same thing. A slot that shows nothing somewhere says so: a `default.tsx` whose component returns `null`.
+- **A slot page is part of the page it is shown with**, not a route. It exports its component, and `loader`, `ErrorBoundary` and `Loading` when it has them. `head`, `action`, `guard`, `hydrate`, `revalidate`, `prerender`, `csp` and the other exports of a page are refused by the build, by name.
+- **Its loader** is told what a page's loader is told, `guarded` included, and runs with the route's other loaders, after the route's [guards](middleware-and-authorization.md#guards-export-const-guard). It returns props for the slot's component. It does not answer for the page: a `Response` from it is the slot's failure.
+- **Its failure is its own.** A slot's loader that throws does not fail the route: the page and the other slots are rendered, the answer is the page's (a `200`), and the slot shows its `ErrorBoundary` export, or a plain notice. The error goes to the server's log and to [`onServerError`](#reporting-errors); nothing of it reaches the browser. What the slot's component throws while rendering in the browser is caught by the same boundary, which is reset by the next navigation.
+- **Its loading is its own.** Each slot is rendered in a `<Suspense>` whose fallback is the slot page's `Loading` export: a slot page that suspends while it renders is [streamed in](#streaming-ssr) when it is ready, and the page and the other slots are sent without waiting for it. This is about rendering: a slot's `loader` is awaited with the route's other loaders, and holds the document as a page's does.
+- **On a client navigation** the slots are the target route's. Two routes that show the same slot page keep it mounted, with new props; the layout stays mounted as it always did.
+- **Where the data rides.** With the page's props, under the key `borgo:slots`, beside `borgo:layouts`: in the document, in what a navigation fetches, after a form action. A key of a layout loader's answer named as one of the layout's slots is refused when the loader answers.
+- **Kept and exported with the page.** A slot is in the page's document: one kept copy, the page's `revalidate` and `tags`. A document whose slot failed to load is not kept - the next visitor is rendered for, as after a render whose suspense boundary threw - and `borgo export` fails on it, naming the slot: a failure is not published as the page. `borgo export` writes a page shown with a slot that has a loader only if the page says `prerender = true`, the rule of a layout with a loader.
+- **`hydrate = false`.** The slots are rendered on the server with the page and ship no JavaScript, like it.
+- **`_404.tsx`** is under `pages/_layout.tsx`: the root layout's slots show their `default.tsx` there. `_500.tsx` drawn without its layouts has none.
+- **Slots nest as layouts nest**: a slot belongs to the layout of its folder, and a route has the slots of every layout above it. A slot folder may hold route groups; it holds no `_layout.tsx`, no slot of its own and no error page - the build refuses each, naming the file.
+- **`borgo routes`** names them after the layout: `pages/dashboard/_layout.tsx (@activity: index.tsx, @team: default.tsx)`.
+
+The slot pages of a layout are in the shared entry chunk with the layout. One that is heavy and rarely seen belongs behind an [`<Island>`](#hydration-control) or an import of its own.
+
+### A page shown over the page one came from
+
+*New in 2.0.* A grid of photos: a click on one opens it in a modal over the grid, and the address is the photo's. Reloaded, or sent to somebody else, that address is the photo's own page. Back closes the modal. A file of a slot whose name starts with `(.)` is an **interceptor**: it stands in for a page when a client navigation from under the layout asks for it, and is shown in the slot while the page on screen stays.
+
+```
+pages/photos/
+  _layout.tsx           Layout({ children, modal })
+  index.tsx             /photos         the grid
+  [id].tsx              /photos/:id     the photo's own page
+  @modal/
+    default.tsx         export default () => null
+    (.)[id].tsx         /photos/:id, reached by a navigation from under this layout
+```
+
+```tsx
+// pages/photos/@modal/(.)[id].tsx
+export default function PhotoModal({ id, title }: { id: number; title: string }) {
+  return (
+    <dialog open aria-label={title}>
+      <img src={`/photos/${id}.jpg`} alt={title} />
+      <a href="/photos">Close</a>
+    </dialog>
+  );
+}
+```
+
+- **Which page it names.** `(.)x` is the page `x` at the layout's own level: `pages/photos/@modal/(.)[id].tsx` stands in for `pages/photos/[id].tsx`. `(..)x` is one segment of the address up, once for each: `pages/photos/@modal/(..)login.tsx` stands in for `pages/login.tsx`. Route groups are not levels, on either side. The rest of the name is the page's path as its file has it (`(.)album/[id].tsx`). The page must exist: the build stops on an interceptor of no page, and names the address it looked for. `(...)`, from the root, is not supported.
+- **A client navigation opens it; a full load is the page.** A click on a link, or `navigate()`, from a page under the layout: the interceptor is rendered in its slot, the address in the bar becomes the target's, a history entry is added, and the page on screen - its state, its scroll, its other slots - is left as it is. A reload, a link opened in a new tab, a shared link, a crawler: the request is for a document, and the document is the page. Nothing of the interceptor is in it.
+- **Back and forward.** Back from it shows the page it was opened over, with the slot back to what the route says. Forward to it opens it again, when the page on screen is the one it was opened over; reached from anywhere else, that entry is the page itself.
+- **Its props.** An interceptor without a `loader` is given the props of the page it stands in for: the page's loader runs. With a `loader` of its own, that one gives the props - a modal often needs less than the page - and the page's loader still runs before it: what it returns is dropped, and a `Response` from it (`notFound()`, a redirect) is the answer.
+- **Guards.** An intercepted navigation is a request for the target's address: `middleware.ts` runs for it, and every [guard](middleware-and-authorization.md#guards-export-const-guard) of the target, before the loader. So do the guards of the layouts the interceptor's file is under, down to the layout of its slot: its loader is code of that folder, and is never run without them. They are told the params of the address being left, which is what they were written against. A guard that answers - a redirect to `/login` - is followed as a navigation, and nothing is opened.
+- **A layout's loader guards here too.** A layout's loader that returns a `Response` [answers for every page under it](#a-layout-with-data), and an intercepted navigation is a request for such a page: the loaders of the target's layouts, and of the layouts the interceptor is under, are run - each after its layout's guard, outermost first, one after the other - and one that answers is the answer. What they return otherwise is dropped: no layout is drawn. Nothing of the route is loaded beside them, unlike on the page's own request.
+- **Behind a middleware.** The interceptor is code of the folder of the page being left, and the request is for another address. `middleware.ts` is asked about the address being left as well, and has to let it through as it is: if it answers, or rewrites, nothing is intercepted, and the navigation is an ordinary one. An address `api/middleware.go` covers is never intercepted *from*, for any visitor: that middleware runs in the front, on the address of the request, and the render service cannot ask it about another. A modal over a page behind `api/middleware.go` wants the rule in `middleware.ts` or in a `guard`.
+- **The server decides.** The browser says which page it is leaving (`__borgo_from`, beside `?__borgo=props`); the render service looks both addresses up in its own table and answers the interceptor's props only if the page being left has that interceptor above it. Anything else is answered as an ordinary navigation, and the browser then does that. The go front never reads such a request from a kept copy and never keeps its answer. On a document the parameter means nothing, and the page is kept as any other.
+- **Links and forms inside it.** A link to another page the layout intercepts replaces what the slot shows, with a new history entry. Any other link is an ordinary navigation, and the slot is its route's again. A `<form method="post">` posts to the address in the bar, which is the target's: the page's `action` runs, behind its guards, and its answer is shown in the interceptor - `actionData` among its props - while the page under it stays. Without JavaScript the post is answered with the page, as any post is.
+- **What it does not do.** The title and the head stay those of the page under it. [View transitions](client-navigation.md#view-transitions) do not run for it. `revalidate()` while it is open reads the interceptor's props again, not the page's under it. A target that says `hydrate = false` is never reached by a client navigation, so an interceptor of it is refused at build; and under [`borgo export`](deploy.md) there is no props endpoint, so every navigation is a full load and shows the page.
+- **`borgo routes`** names the interceptors after the slot: `pages/photos/_layout.tsx (@modal: default.tsx, over it: [id].tsx)`.
 
 ### Asking once per request
 

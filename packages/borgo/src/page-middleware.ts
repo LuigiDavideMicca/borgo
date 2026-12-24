@@ -255,6 +255,49 @@ export async function decidePage(
   );
 }
 
+// (2.0) Whether the address a client navigation says it is leaving is open to
+// this request as it stands: what an intercepted navigation has to be true of
+// before the interceptor - code of that address's folder - is run for it.
+// The request itself is for another address, so neither middleware has been
+// asked about this one. middleware.ts is asked now, and has to let it through
+// unchanged; api/middleware.go runs in the front, on the address in the
+// request line, and cannot be asked from here: an address it covers is closed.
+// A closed address is no error: the navigation is answered as an ordinary one
+export async function leftOpen(
+  left: string,
+  w: {
+    mw: ResolvedPageMiddleware | null;
+    goCovers: ((path: string) => boolean) | null;
+    request: Request;
+    // the request's url: the address being left is on its origin
+    url: URL;
+    facts: Parameters<typeof decidePage>[3];
+  },
+): Promise<boolean> {
+  if (!left.startsWith("/")) return false;
+  // api/middleware.go's matcher is written against the decoded address, and
+  // the browser's word is the address as it spells it: asked of both
+  if (w.goCovers) {
+    let plain = left;
+    try {
+      plain = decodeURIComponent(left);
+    } catch {
+      return false;
+    }
+    if (w.goCovers(left) || w.goCovers(plain)) return false;
+  }
+  if (!w.mw) return true;
+  const at = new URL(w.url.href);
+  at.pathname = left;
+  at.search = "";
+  const decision = await decidePage(w.mw, w.request, at, w.facts);
+  if (decision.kind === "respond") {
+    void decision.response.body?.cancel().catch(() => {});
+    return false;
+  }
+  return decision.pathname === at.pathname;
+}
+
 // A middleware answer, shaped for the door that asked. A document takes the
 // redirect as it is. The props endpoint and an enhanced action are read by
 // the client runtime, which follows { redirect } and would otherwise receive

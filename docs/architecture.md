@@ -178,6 +178,8 @@ When the client-side runtime navigates, it does not ask for a document. It asks 
 
 The same endpoint is what hover prefetching warms. See [client navigation](client-navigation.md#prefetching).
 
+Since 2.0 the request may say which page the browser is leaving, in `__borgo_from`. When that page has an [interceptor](pages-and-routing.md#a-page-shown-over-the-page-one-came-from) for the one asked - looked up in the render service's own table, from the two addresses - the answer is the interceptor's props and `intercept: { layout, slot }`, after the guards and the layouts' loaders of both pages, run as gates (`interceptedRoute` in `router.ts`), and only if `middleware.ts` lets the address being left through and `api/middleware.go` does not cover it (`leftOpen` in `page-middleware.ts`). The go front learns one thing: a request for props that names `__borgo_from` is never answered from the page cache and never stored in it (`interceptedQuery` in `isr.go`).
+
 ## What the build produces
 
 `borgo build` runs `borgogen`, then the asset build, then `go build`. It leaves this:
@@ -341,7 +343,7 @@ Go edits go through a scratch binary: the build writes `.borgo/next-api` while t
 
 ## Honest limits
 
-**The route table is a linear scan.** `matchRoute` walks the array and splits strings for each candidate until one matches. Fine for the tens-to-low-hundreds of pages a borgo app has; it is not a compiled trie, and an app with a thousand routes will feel it.
+**The route table is compiled, not a trie.** Since 2.0 the render service reads its table once (`compileRoutes`): a page without a param is found by its address in a map, and the pages with one are kept by depth and first segment, in the order `matchRoute` would have tried them, which stays the definition of which page answers. One lookup takes about a microsecond at 20 routes and at 2,000 alike (`bun bench/tools/route-match.ts`); the scan it replaced took about a hundred at 2,000. A table of thousands of routes that all start with a `[param]` at the same depth is still walked one by one. The browser's router and the build still use the scan, on tables they read once or twice.
 
 **Everything is resolved at boot, including the route table.** Adding, renaming or deleting a page requires a restart. There is no watch mode in production, by design.
 

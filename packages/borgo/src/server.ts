@@ -56,8 +56,8 @@ import { THEME_PATH, holdSettings, lookFromCookie, themeFromCookie, themeRules, 
 import { answerThemePost } from "./theme-server";
 import { overlayHtml } from "./overlay";
 import { devCaller, devToken } from "./dev-errors";
-import { answerForDoor, decidePage, resolvePageMiddleware } from "./page-middleware";
-import { NOT_FOUND_HEADER, canonicalPath, makeRouteBoundary, matchRoute, safeDecode, trimTrailingSlashes, splitLayoutData, type Head, type Route, type RouteParamValues } from "./router";
+import { answerForDoor, decidePage, leftOpen, resolvePageMiddleware } from "./page-middleware";
+import { NOT_FOUND_HEADER, canonicalPath, compileRoutes, interceptFor, interceptedRoute, makeRouteBoundary, slotFailureOf, routeGuards, safeDecode, slotProps, trimTrailingSlashes, splitLayoutData, type Head, type Route, type RouteParamValues } from "./router";
 import {
   answerNotFound,
   csrfRejects,
@@ -72,6 +72,7 @@ import {
   apiHopHeaders,
   internalKeyRejects,
   SHARED_RENDER_HEADER,
+  STRICT_RENDER_HEADER,
   BOOT_HEADER,
   ROUTES_PATH,
   sessionFrom,
@@ -109,11 +110,21 @@ const { preload } = appRequire("react-dom") as typeof import("react-dom");
 
 const RouteBoundary = makeRouteBoundary(React.Component as never, React.createElement);
 
+// the path of the address a navigation says it comes from: a path of this app, or none
+function leftPath(from: string): string {
+  if (!from.startsWith("/") || from.startsWith("//")) return "";
+  try {
+    return new URL(from, "http://from.invalid").pathname;
+  } catch {
+    return "";
+  }
+}
+
 function composeElement(route: Route, props: Record<string, unknown>) {
   if (typeof route.module.default !== "function") {
     throw new Error(`pages/${route.file} must default-export a react component`);
   }
-  const { page, layouts, bare } = splitLayoutData(props);
+  const { page, layouts, slots, bare } = splitLayoutData(props);
   // the boundary the browser renders the page in, here too: one tree shape
   // on both sides. On the server it catches nothing - a page that throws
   // here is _500.tsx's
@@ -123,7 +134,9 @@ function composeElement(route: Route, props: Record<string, unknown>) {
     if (typeof layout.default !== "function") {
       throw new Error("every _layout.tsx must default-export a component taking { children }");
     }
-    element = React.createElement(layout.default, layouts[i] ?? null, element);
+    // (2.0) the layout's slots, each an element under its name, beside its own data
+    const shown = slotProps({ createElement: React.createElement, Boundary: RouteBoundary, Suspense: React.Suspense }, route, i, slots, 0);
+    element = React.createElement(layout.default, route.slots?.[i] ? { ...(layouts[i] ?? {}), ...shown } : (layouts[i] ?? null), element);
   }
   return element;
 }
@@ -798,6 +811,8 @@ export async function serve({
   // named here, once, in the process that imports the page module
   // under localePrefix "never" a page is in the language of its request: one
   // copy for everybody would be one language for everybody
+  // which page an address is: the table read once, not walked per request
+  const matchPage = compileRoutes(routes);
   const perRequest = i18n?.localePrefix === "never" ? new Set<unknown>(routes) : null;
   // with theme.ts every page is kept in one copy per theme, and per language
   // when it has several: the front is told which entries are pages, and the
@@ -817,7 +832,7 @@ export async function serve({
   );
   // pages/_404.tsx that exports revalidate: its answer is kept by the front,
   // one copy per site, language and theme, for every address no route answers
-  const kept404 = notFoundPolicy(notFound?.module as never, themeSettings?.default ?? null, (line) => console.error(`  ${c.red(g.err)} ${line}`), Boolean(pageMw));
+  const kept404 = notFoundPolicy(notFound?.module as never, themeSettings?.default ?? null, (line) => console.error(`  ${c.red(g.err)} ${line}`), Boolean(pageMw), notFound ? routeGuards(notFound).length > 0 : false);
   if (kept404) policyTable.push(kept404);
   // site:<id> is every shared answer's tag in an app with sites.ts: a page's
   // own of that shape would be dropped with a site it is not of
@@ -950,7 +965,7 @@ export async function serve({
     // visitor's. Past the internal key, which only the front holds; anybody
     // else asking for the name was answered 404 at the front's door
     if (render && notFound && url.pathname === NOT_FOUND_SHARED_PATH && req.headers.get(SHARED_RENDER_HEADER) === "1") {
-      return renderPage(req, notFound, {}, 404, undefined, [], true);
+      return keptRender(req, notFound, {}, 404, true);
     }
 
     // behind middleware.ts like a page, ahead of the router: a [slug] page
@@ -976,7 +991,7 @@ export async function serve({
     }
 
     if (req.method === "POST") {
-      const target = matchRoute(pathname, routes);
+      const target = matchPage(pathname);
       const answered = await runAction(req, target, actionOptions);
       if (answered) return answered;
     }
@@ -986,7 +1001,7 @@ export async function serve({
       return new Response("method not allowed", { status: 405, headers: { Allow: "GET, HEAD" } });
     }
 
-    const matched = matchRoute(pathname, routes);
+    const matched = matchPage(pathname);
     const wantsProps = url.searchParams.get("__borgo") === "props";
 
     // i18n.ts's detect: an address with no language in it, which no page of
@@ -1018,11 +1033,36 @@ export async function serve({
         }
       }
       if (wantsProps) return sendJson(req, { notFound: true }, { status: 404 });
+      if (notFound && req.headers.get(STRICT_RENDER_HEADER) === "1") return keptRender(req, notFound, {}, 404, false);
       if (notFound) return renderPage(req, notFound, {}, 404);
       return new Response("not found", { status: 404 });
     }
 
     if (wantsProps) {
+      // (2.0) a navigation from a page that has an interceptor for this one:
+      // asked of this table, from the address the browser says it is leaving
+      const from = url.searchParams.get("__borgo_from");
+      const leftAt = from ? leftPath(from) : "";
+      const left = leftAt ? matchPage(leftAt) : null;
+      let hit = left ? interceptFor(left.route, matched.route) : null;
+      // the interceptor is code of the page being left: behind what
+      // middleware.ts and api/middleware.go put in front of that address, which
+      // this request - for another address - has not been through
+      if (
+        hit &&
+        !(await leftOpen(leftAt, {
+          mw: pageMw,
+          goCovers,
+          request: req,
+          url,
+          facts: { session: sessionFrom(req, render), locals: localsFrom(req, render), country: countryFrom(req, render), site: siteFor(req) },
+        }))
+      ) {
+        hit = null;
+      }
+      if (hit) {
+        return runPropsRequest(req, interceptedRoute(matched.route, hit, left!.route, left!.params), matched.params, propsOptions, { layout: hit.layout, slot: hit.slot });
+      }
       return runPropsRequest(req, matched.route, matched.params, propsOptions);
     }
 
@@ -1031,18 +1071,32 @@ export async function serve({
     // drained here so a suspense boundary that errored - which react
     // completes as a 200 serving its fallback - is marked before the front
     // asks its storability questions
-    if (render && req.headers.get(SHARED_RENDER_HEADER) === "1") {
-      const failed = { errored: false };
-      const res = await renderPage(req, matched.route, matched.params, 200, undefined, [], true, failed);
-      const html = await res.text();
-      const headers = new Headers(res.headers);
-      if (failed.errored) {
-        headers.set(RENDER_ERRORED_HEADER, "a suspense boundary threw during the shared render");
-      }
-      return new Response(html, { status: res.status, headers });
-    }
+    // (2.0) and a slot whose loader failed is a 200 as well, with the slot's
+    // error state in it: marked the same way. borgo export asks the same of
+    // its own renders, which are nobody's shared copy
+    const shared = Boolean(render) && req.headers.get(SHARED_RENDER_HEADER) === "1";
+    const keeps = shared || req.headers.get(STRICT_RENDER_HEADER) === "1";
+    if (keeps) return keptRender(req, matched.route, matched.params, 200, shared);
 
     return renderPage(req, matched.route, matched.params, 200);
+  }
+
+  // a document for somebody who keeps it: drained, and marked when it
+  // completed as a failure. For the front's shared copy that is a suspense
+  // boundary that threw, or a slot that could not be loaded. For borgo
+  // export it is the slot alone: a boundary that throws on the server is how
+  // a component is drawn in the browser only, and such a page was always
+  // exported with its fallback
+  async function keptRender(req: Request, route: Route, params: RouteParamValues, status: number, shared: boolean): Promise<Response> {
+    const failed = shared ? { errored: false } : undefined;
+    const res = await renderPage(req, route, params, status, undefined, [], shared, failed);
+    // the bytes as they are: an export's request may have asked for them compressed
+    const body = await res.arrayBuffer();
+    const headers = new Headers(res.headers);
+    const slot = slotFailureOf(req);
+    if (failed?.errored) headers.set(RENDER_ERRORED_HEADER, "a suspense boundary threw during the shared render");
+    else if (slot) headers.set(RENDER_ERRORED_HEADER, slot);
+    return new Response(body, { status: res.status, headers });
   }
 
   // the go front asks this to report the render service as reachable; it

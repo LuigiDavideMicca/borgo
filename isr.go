@@ -54,9 +54,12 @@ const (
 	// what the front writes on a shared render it read only the head of
 	sharedTooLargeHeader = "X-Borgo-Shared-Too-Large"
 	sharedRenderHeader   = "X-Borgo-Shared"
-	bootHeader           = "X-Borgo-Boot"
-	unmeasuredHeader     = "X-Borgo-Unmeasured"
-	routesPath           = "/__borgo/routes"
+	// what borgo export asks its own render service with (2.0): a document
+	// drained, and marked when a slot of it failed to load. Never a client's
+	strictRenderHeader = "X-Borgo-Strict"
+	bootHeader         = "X-Borgo-Boot"
+	unmeasuredHeader   = "X-Borgo-Unmeasured"
+	routesPath         = "/__borgo/routes"
 	// bounded: the key includes the query string, and an attacker who can
 	// vary a query must not grow the cache without limit. lru, because
 	// refusing new entries would let the same attacker pin the cache full
@@ -417,8 +420,21 @@ func compileRoutes(boot string, entries []policyEntry) *routeTable {
 const routeDepth = 16
 
 // match is the first entry whose pattern the path matches, as an index into
-// entries. Trailing slashes are not part of a page's name.
+// entries. Trailing slashes are not part of a page's name. The path is one
+// as it was written - r.URL.EscapedPath(), an address out of a file: a
+// segment is held against a page's name as it is, then decoded, once.
 func (t *routeTable) match(pathname string) (int, bool) {
+	return t.matchPath(pathname, false)
+}
+
+// matchDecoded is match for a path that has been decoded already, which
+// r.URL.Path is. Decoding it again read /%256Eews - the address "/%6Eews" -
+// as /news, which the render service, decoding once, does not.
+func (t *routeTable) matchDecoded(pathname string) (int, bool) {
+	return t.matchPath(pathname, true)
+}
+
+func (t *routeTable) matchPath(pathname string, plain bool) (int, bool) {
 	p := strings.TrimRight(pathname, "/")
 	if p == "" {
 		p = "/"
@@ -445,7 +461,7 @@ func (t *routeTable) match(pathname string) (int, bool) {
 	var tried [routeDepth]uint8
 	found, best := false, 0
 	for _, index := range candidates {
-		if prefixMatches(&t.routes[index], path, &decoded, &tried) {
+		if prefixMatches(&t.routes[index], path, &decoded, &tried, plain) {
 			found, best = true, index
 			break
 		}
@@ -465,7 +481,7 @@ func (t *routeTable) match(pathname string) (int, bool) {
 		if len(tail) == 0 && route.rest == '+' {
 			continue
 		}
-		if prefixMatches(route, path, &decoded, &tried) && !restSegmentRefused(tail) {
+		if prefixMatches(route, path, &decoded, &tried, plain) && !restSegmentRefused(tail, plain) {
 			return index, true
 		}
 	}
@@ -475,10 +491,12 @@ func (t *routeTable) match(pathname string) (int, bool) {
 // restSegmentRefused is router.ts's unsafeRestSegment over a catch-all's
 // segments: an empty one, a dot segment, or one whose decoding holds a
 // slash, a backslash or a NUL makes the address no page's
-func restSegmentRefused(tail []string) bool {
+func restSegmentRefused(tail []string, plain bool) bool {
 	for _, s := range tail {
-		if d, err := url.PathUnescape(s); err == nil {
-			s = d
+		if !plain {
+			if d, err := url.PathUnescape(s); err == nil {
+				s = d
+			}
 		}
 		if s == "" || s == "." || s == ".." || strings.IndexFunc(s, func(r rune) bool { return r == '/' || r == 0 || r == 92 }) >= 0 {
 			return true
@@ -489,7 +507,7 @@ func restSegmentRefused(tail []string) bool {
 
 // prefixMatches holds a pattern's segments against the first segments of
 // the path; the caller has seen that the path has as many
-func prefixMatches(route *routePattern, path []string, decoded *[routeDepth]string, tried *[routeDepth]uint8) bool {
+func prefixMatches(route *routePattern, path []string, decoded *[routeDepth]string, tried *[routeDepth]uint8, plain bool) bool {
 	for i, segment := range route.segments {
 		if route.param[i] {
 			if path[i] == "" {
@@ -501,8 +519,8 @@ func prefixMatches(route *routePattern, path []string, decoded *[routeDepth]stri
 			continue
 		}
 		// without a percent sign the decoded spelling is the plain one,
-		// which has just been compared
-		if strings.IndexByte(path[i], '%') < 0 {
+		// which has just been compared - as it has in a path decoded already
+		if plain || strings.IndexByte(path[i], '%') < 0 {
 			return false
 		}
 		var plain string
@@ -996,6 +1014,43 @@ func propsQuery(pairs []string) []string {
 
 const heldMessagesParam = "__borgo_i18n"
 
+// interceptedFromParam is what a client navigation adds to its request for a
+// page's props when the page it is on has an interceptor for that page (2.0):
+// the address being left. The render service decides from it whether the
+// props are the page's or the interceptor's.
+const interceptedFromParam = "__borgo_from"
+
+// interceptedQuery reports whether a query is an intercepted navigation's:
+// a request for props ("__borgo=props", the first __borgo as the render
+// service reads it) that names interceptedFromParam, each in any spelling the
+// render service would read as that name. The parameter alone, on a document,
+// means nothing to the render service and is a parameter like any other here:
+// a link that carried it is no way past the page cache.
+func interceptedQuery(raw string) bool {
+	// the common request names it nowhere, escaped or not
+	if raw == "" || (!strings.Contains(raw, interceptedFromParam) && !strings.Contains(raw, "%")) {
+		return false
+	}
+	from, door, doorSeen := false, "", false
+	for _, pair := range strings.Split(raw, "&") {
+		name, value, _ := strings.Cut(pair, "=")
+		name, err := url.QueryUnescape(name)
+		if err != nil {
+			continue
+		}
+		switch name {
+		case interceptedFromParam:
+			from = true
+		case "__borgo":
+			if !doorSeen {
+				doorSeen = true
+				door, _ = url.QueryUnescape(value)
+			}
+		}
+	}
+	return from && door == "props"
+}
+
 // cacheKeyWith is cacheKey with the query given, which is keyQuery's
 func cacheKeyWith(r *http.Request, anyHost bool, query string) string {
 	// the scheme too: a page that builds its public url from it rendered once
@@ -1349,6 +1404,12 @@ const (
 func (i *isr) handle(w http.ResponseWriter, r *http.Request, policy *isrPolicy) isrOutcome {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		return isrNotMine
+	}
+	// a navigation shown over the page it comes from: what is answered depends
+	// on where the visitor was, so it is neither read from the page's copy nor
+	// kept as it - and it is the render service's to answer, whole
+	if interceptedQuery(r.URL.RawQuery) {
+		return isrBypass
 	}
 	// the host, then the cleaned path: the spelling the policy was looked up
 	// under and the one the render service normalises to, so an alias with dot

@@ -5,6 +5,9 @@
 export type {
   ActionContext,
   Actions,
+  Guard,
+  GuardContext,
+  GuardData,
   Head,
   HeadContext,
   HydrateMode,
@@ -18,6 +21,7 @@ export type {
   PrerenderContext,
   Route,
   RouteParams,
+  SlotModule,
 } from "./router";
 export { ApiError, pageItems, pages } from "./api";
 import { NOT_FOUND_HEADER } from "./router";

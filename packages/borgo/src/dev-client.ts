@@ -3,6 +3,7 @@
 // mount.ts reaches it behind NODE_ENV, so no production bundle holds it.
 import { asProps, type ClientPageModule, type ClientRoute } from "./mount";
 import { showOverlay, wireOverlay } from "./client-overlay";
+import { isSlotFolder } from "./router";
 
 // an error nothing caught, sent to borgo dev, which knows the source the
 // built file came from: it answers with the panel - the frame in the app's
@@ -110,6 +111,9 @@ export function devUpdatePlan(files: string[], currentFile: string | null, entri
   if (files.some((f) => !/\.tsx?$/.test(f) || /(^|\/)_(layout|404|500)\.tsx$/.test(f))) {
     return "reload";
   }
+  // (2.0) a slot page - a file of a folder @name/ of pages/ - is in the entry
+  // with its layout, and shown with pages that are not its own file
+  if (files.some((f) => f.startsWith("pages/") && f.split("/").slice(1, -1).some(isSlotFolder))) return "reload";
   if (!currentFile) return "reload";
   // a module outside pages/ (a component, a hook) can be under the page on screen
   return files.some((f) => !f.startsWith("pages/") || f === "pages/" + currentFile) ? "apply" : "skip";

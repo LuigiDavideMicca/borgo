@@ -27,7 +27,7 @@ import { stampWorkerFile, writeBuiltPublic } from "./pwa";
 import { MANIFEST_PATH, planPwa, readPwa } from "./pwa-build";
 import { isReused, parentGone, processStart, readParent, selfStart, type StartToken } from "./parent-watch";
 import { matcherRefusal } from "./page-middleware";
-import { defineI18n, type I18n } from "./i18n";
+import { asNeededRedirects, defineI18n, type I18n } from "./i18n";
 import { checkTrailingSlash, compileHosts, compileRedirects, hostMatches, type CompiledHosts, type Redirect, type TrailingSlash } from "./redirects";
 import { compileSites, defineSites, type Sites, type SitesConfig } from "./sites";
 import { checkCsp } from "./csp";
@@ -43,7 +43,7 @@ import { checkImagesConfig, resolveRuntimeImages, type ImagesConfig } from "./im
 import { buildContent, contentImages, readContentFolders } from "./content-run";
 import { localizeRoutes, patternToKey, type LocalizedRoute } from "./localized";
 import { field } from "./forms";
-import { compareRoutes, filePathToPattern, patternRefusal } from "./router";
+import { compareRoutes, filePathToPattern, isRouteGroup, isSlotFolder, patternRefusal, SLOT_FOLDER, routeGroups, slotFolder, slotFolderName, withoutGroups } from "./router";
 import { exitOnSignals, type AssetNames } from "./util";
 import {
   ClientBundleFailed,
@@ -136,9 +136,262 @@ export function refuseUnroutable(pages: Array<{ pattern: string; file: string }>
     // /docs/:slug+ and /docs/:path+ are one route spelled twice
     const shape = pattern.replace(/:\w+/g, ":");
     const other = seen.get(shape);
+    // through a route group it is refused: before 2.0 no two folders could
+    // hold one address, so nothing built relies on which of the two wins
+    if (other && (routeGroups(file).length || routeGroups(other).length)) {
+      const [first, second] = [file, other].sort();
+      throw new Error(
+        `pages/${first} and pages/${second} are both the page of ${pattern}: a folder in parentheses is a route group and is no part of the address (2.0), so the two files claim one address - move or delete one of the two [BORGO_E4004]`,
+      );
+    }
     if (other) warn(`  ${c.terracotta(g.change)} pages/${file} and pages/${other} both route ${pattern} ${g.dot} only one of them is ever reached [BORGO_E4003]`);
     else seen.set(shape, file);
   }
+}
+
+// (2.0) The slots of the layouts, read from the files of pages/: a folder
+// @name/ beside a _layout.tsx is a slot of that layout, and its files are
+// slot pages, not pages. Which slot page a route shows is decided here, at
+// build, by one rule: the file at the page's own place under the layout,
+// route groups left out of both sides; else the slot's default.tsx; else the
+// build stops. `of` is the answer for a page file - one object per layout
+// of its chain, slot name -> slot file - and `check` refuses what cannot be.
+//
+// A file of a slot whose first name starts with (.) or (..) is an interceptor:
+// shown in the slot, over the page one is on, when a client navigation from
+// under the layout asks for the page it names - (.) at the layout's own level,
+// (..) one segment of the address up for each. `intercepts` is the list for a
+// page file: the layout's place in its chain, the slot, the interceptor's
+// file and the file of the page it stands in for.
+export type SlotPlan = {
+  isSlotFile: (file: string) => boolean;
+  of: (file: string) => Array<Record<string, string>>;
+  intercepts: (file: string) => Array<{ layout: number; slot: string; file: string; target: string }>;
+  check: (pageFiles: readonly string[]) => void;
+};
+
+// what belongs to a page and means nothing on a slot page
+const PAGE_ONLY_EXPORTS = ["head", "action", "actions", "guard", "hydrate", "revalidate", "tags", "languages", "cacheQuery", "prerender", "prerenderPaths", "csp", "scripts", "card", "messages", "viewTransition"];
+
+export function slotPageRefusal(file: string, exports: readonly string[]): string | null {
+  const found = PAGE_ONLY_EXPORTS.find((name) => exports.includes(name));
+  return found
+    ? `pages/${file} exports ${found}: a slot is part of the page it is shown with, and is kept, exported and guarded with it - a slot page exports its component, and loader, ErrorBoundary and Loading if it has them [BORGO_E4005]`
+    : null;
+}
+
+export function planSlots(files: readonly string[]): SlotPlan {
+  const foldersOf = (file: string) => file.split("/").slice(0, -1);
+  const isSlotFile = (file: string) => foldersOf(file).some(isSlotFolder);
+  const layoutDirs = new Set(
+    files.filter((f) => !isSlotFile(f) && (f === "_layout.tsx" || f.endsWith("/_layout.tsx"))).map((f) => f.slice(0, -"_layout.tsx".length).replace(/\/$/, "")),
+  );
+  // layout folder -> slot name -> the slot's files by their place in it, groups left out
+  const slots = new Map<string, Map<string, Map<string, string>>>();
+  // layout folder -> its interceptors
+  const interceptors = new Map<string, Array<{ slot: string; file: string; target: string }>>();
+  // the pages by their place, route groups left out: what an interceptor names
+  const pageAt = new Map<string, string>();
+  for (const file of files) {
+    if (!isSlotFile(file) && !file.split("/").pop()!.startsWith("_")) pageAt.set(withoutGroups(file), file);
+  }
+  const problems: string[] = [];
+  for (const file of files.filter(isSlotFile).sort()) {
+    const parts = file.split("/");
+    const at = parts.findIndex((part, i) => i < parts.length - 1 && isSlotFolder(part));
+    const dir = parts.slice(0, at).join("/");
+    const folder = parts[at]!;
+    const name = slotFolderName(folder);
+    const inside = parts.slice(at + 1);
+    const base = inside[inside.length - 1]!;
+    const where = `pages/${dir ? dir + "/" : ""}${folder}/`;
+    if (inside.slice(0, -1).some(isSlotFolder)) {
+      problems.push(`pages/${file}: a slot holds no slot of its own - a second slot is a second folder beside the layout [BORGO_E4005]`);
+      continue;
+    }
+    if (base === "_layout.tsx") {
+      problems.push(`pages/${file}: a slot holds no layout - the frame of a slot page is a component it renders [BORGO_E4005]`);
+      continue;
+    }
+    if (base === "_404.tsx" || base === "_500.tsx") {
+      problems.push(`pages/${file}: a slot holds no error page - _404.tsx and _500.tsx are the app's, at the root of pages/ [BORGO_E4005]`);
+      continue;
+    }
+    // any other _file is no page anywhere: a helper beside the slot pages
+    if (base.startsWith("_")) continue;
+    if (name === "children") {
+      problems.push(`${where}: a slot is a prop of its layout, and children is the page - name the folder for what it shows [BORGO_E4005]`);
+      continue;
+    }
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
+      problems.push(`${where}: a slot is a prop of its layout, named by the folder - letters, digits and _, not starting with a digit [BORGO_E4005]`);
+      continue;
+    }
+    if (!layoutDirs.has(dir)) {
+      problems.push(
+        `${where} is a slot of pages/${dir ? dir + "/" : ""}_layout.tsx, and there is no such file - since 2.0 a folder of pages/ whose name starts with ${SLOT_FOLDER.before} is a slot of the layout beside it, and no part of an address. For a slot, add the layout. For pages at /${[...routeSegments(dir), folder].join("/")}/... as 1.x routed them, rename the folder so that its name does not start with ${SLOT_FOLDER.before} and send the old addresses there from redirects.ts; one page keeps the address as a file, pages/${dir ? dir + "/" : ""}${folder}.tsx [BORGO_E4005]`,
+      );
+      continue;
+    }
+    const byPlace = slots.get(dir)?.get(name) ?? new Map<string, string>();
+    if (!slots.has(dir)) slots.set(dir, new Map());
+    slots.get(dir)!.set(name, byPlace);
+    // an interceptor: (.)x or (..)x as the first name in the slot
+    const lead = inside.findIndex((part) => !isRouteGroup(part));
+    const marker = /^((?:\(\.+\))+)(.*)$/.exec(inside[lead]!);
+    if (inside.some((part, i) => i !== lead && /^\(\.+\)/.test(part) && !isRouteGroup(part))) {
+      problems.push(`pages/${file}: (.) and (..) are the first thing in a slot - pages/${dir ? dir + "/" : ""}${folder}/(.)name [BORGO_E4006]`);
+      continue;
+    }
+    if (marker) {
+      const marks = marker[1]!.match(/\(\.+\)/g)!;
+      if (marks.some((mark) => mark.length > 4)) {
+        problems.push(`pages/${file}: (...) is not supported - write (..) once per segment of the address to go up [BORGO_E4006]`);
+        continue;
+      }
+      if (marks.includes("(.)") && marks.length > 1) {
+        problems.push(`pages/${file}: (.) is the layout's own level and stands alone - (..) once per segment to go up [BORGO_E4006]`);
+        continue;
+      }
+      const ups = marks[0] === "(.)" ? 0 : marks.length;
+      const base = routeSegments(dir);
+      if (ups > base.length) {
+        problems.push(`pages/${file}: (..) goes above pages/ - the layout is ${base.length} segment${base.length === 1 ? "" : "s"} of the address deep [BORGO_E4006]`);
+        continue;
+      }
+      const rest = withoutGroups([marker[2]!, ...inside.slice(lead + 1)].filter(Boolean).join("/"));
+      const targetPlace = [...base.slice(0, base.length - ups), rest].join("/");
+      const target = pageAt.get(targetPlace);
+      if (!target) {
+        const address = "/" + targetPlace.replace(/\.tsx$/, "").replace(/(^|\/)index$/, "");
+        problems.push(`pages/${file} intercepts ${address.length > 1 ? address.replace(/\/$/, "") : address}, and no page of the app has that address - an interceptor stands in for a page, pages/${targetPlace} [BORGO_E4006]`);
+        continue;
+      }
+      const held = interceptors.get(dir) ?? [];
+      const twin = held.find((one) => one.slot === name && one.target === target);
+      if (twin) {
+        problems.push(`pages/${twin.file} and pages/${file} are both shown in ${slotFolder(name)} for pages/${target} - move or delete one of the two [BORGO_E4006]`);
+        continue;
+      }
+      held.push({ slot: name, file, target });
+      interceptors.set(dir, held);
+      continue;
+    }
+    const place = withoutGroups(inside.join("/"));
+    const other = byPlace.get(place);
+    if (other) {
+      problems.push(`pages/${other} and pages/${file} are both the ${slotFolder(name)} of one page: a route group is no part of a place - move or delete one of the two [BORGO_E4005]`);
+      continue;
+    }
+    byPlace.set(place, file);
+  }
+  const chainOf = (file: string) => {
+    const folders = foldersOf(file);
+    const chain: string[] = [];
+    for (let i = 0; i <= folders.length; i++) {
+      const dir = folders.slice(0, i).join("/");
+      if (layoutDirs.has(dir)) chain.push(dir);
+    }
+    return chain;
+  };
+  const placeIn = (dir: string, file: string) => withoutGroups(dir ? file.slice(dir.length + 1) : file);
+  return {
+    isSlotFile,
+    of: (file) =>
+      chainOf(file).map((dir) => {
+        const shown: Record<string, string> = {};
+        for (const [name, byPlace] of [...(slots.get(dir) ?? [])].sort(([a], [b]) => a.localeCompare(b))) {
+          const found = byPlace.get(placeIn(dir, file)) ?? byPlace.get("default.tsx");
+          if (found) shown[name] = found;
+        }
+        return shown;
+      }),
+    intercepts: (file) => chainOf(file).flatMap((dir, layout) => (interceptors.get(dir) ?? []).map((one) => ({ layout, ...one }))),
+    check: (pageFiles) => {
+      if (problems.length) throw new Error(problems[0]);
+      for (const file of pageFiles) {
+        for (const dir of chainOf(file)) {
+          for (const [name, byPlace] of slots.get(dir) ?? []) {
+            if (byPlace.has(placeIn(dir, file)) || byPlace.has("default.tsx")) continue;
+            const where = `pages/${dir ? dir + "/" : ""}${slotFolder(name)}/`;
+            throw new Error(
+              `${where} has no page for pages/${file} and no default.tsx - add one of the two: ${where}default.tsx is what the slot shows wherever it has no page of its own, and \`export default () => null\` is a slot that shows nothing. (Since 2.0 a folder of pages/ whose name starts with ${SLOT_FOLDER.before} is a slot of the layout beside it and no part of an address: for pages at /${slotFolder(name)}/... as 1.x routed them, rename the folder and send the old addresses there from redirects.ts.) [BORGO_E4005]`,
+            );
+          }
+        }
+      }
+    },
+  };
+}
+
+// the segments a folder of pages/ adds to an address: its route groups left out
+const routeSegments = (dir: string) => (dir ? dir.split("/").filter((folder) => !isRouteGroup(folder)) : []);
+
+export type GroupAddressRef = { file: string; line: number; found: string; group: string; write: string };
+
+// 2.0 gave pages/(name)/ a meaning: in 1.x the folder was a segment, and its
+// pages were at /(name)/.... An app that still links to that address - a
+// string that starts there, in its own code - would find a 404 where 1.x
+// answered: found here, by file and line, with the address to write.
+// `files` are the files of pages/; `sources` the app's code, by path from its root
+export function groupAddressRefs(files: readonly string[], sources: ReadonlyMap<string, string>): GroupAddressRef[] {
+  const groups = [...new Set(files.flatMap((file) => file.split("/").slice(0, -1).filter(isRouteGroup)))];
+  if (!groups.length) return [];
+  const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const spelled = groups.map((group) => `${literal(group)}|%28${literal(group.slice(1, -1))}%29`).join("|");
+  // a string that is an address of this app: opened by a quote, a path from
+  // the root, the folder as one whole segment of it
+  const address = new RegExp("[\"'`]((?:/[^\"'`\\s/?#]+)*/(" + spelled + ")((?:/[^\"'`\\s?#]*)?))(?=[\"'`?#])", "gi");
+  const refs: GroupAddressRef[] = [];
+  for (const [file, source] of sources) {
+    if (!source.includes("(") && !/%28/i.test(source)) continue;
+    const lines = source.split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      for (const m of lines[i]!.matchAll(address)) {
+        const found = m[1]!;
+        // the from of a redirect is the old address on purpose: where it is sent on from
+        if (/\bfrom["']?\s*:\s*$/.test(lines[i]!.slice(0, m.index))) continue;
+        const group = groups.find((one) => one === m[2] || `%28${one.slice(1, -1)}%29`.toLowerCase() === m[2]!.toLowerCase())!;
+        const write =
+          found
+            .split("/")
+            .filter((segment) => !groups.some((one) => one === segment || `%28${one.slice(1, -1)}%29`.toLowerCase() === segment.toLowerCase()))
+            .join("/") || "/";
+        refs.push({ file, line: i + 1, found, group, write });
+      }
+    }
+  }
+  return refs.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
+}
+
+// the app's own code, for groupAddressRefs: pages/ as the build already read
+// it, and every other source file of the app
+function groupSources(pageSources: ReadonlyMap<string, string>, root = "."): Map<string, string> {
+  const sources = new Map<string, string>();
+  for (const [file, text] of pageSources) sources.set(`pages/${file}`, text);
+  for (const rel of walkSources(root)) {
+    const path = rel.replaceAll("\\", "/");
+    if (sources.has(path) || !CODE_EXT.has(extname(path).toLowerCase())) continue;
+    try {
+      if (statSync(join(root, rel)).size > MAX_SOURCE_BYTES) continue;
+      sources.set(path, readFileSync(join(root, rel), "utf8"));
+    } catch {}
+  }
+  return sources;
+}
+
+export function refuseGroupAddresses(files: readonly string[], pageSources: ReadonlyMap<string, string>, root = "."): void {
+  if (!files.some((file) => routeGroups(file).length || file.split("/").slice(0, -1).some(isRouteGroup))) return;
+  const refs = groupAddressRefs(files, groupSources(pageSources, root));
+  if (!refs.length) return;
+  const group = refs[0]!.group;
+  throw new Error(
+    [
+      `pages/${group}/ is a route group since 2.0: a folder in parentheses holds pages and a layout and is no part of their addresses, so its pages moved from /${group}/... to the address without it. This app still names the old address:`,
+      ...refs.map((ref) => `  ${ref.file}:${ref.line}: ${ref.found} ${g.dot} write ${ref.write}`),
+      `To keep the address 1.x gave it instead, rename the folder so that its name is not in parentheses, and send /${group}/... there from redirects.ts. [BORGO_E4007]`,
+    ].join("\n"),
+  );
 }
 
 // paths the front server answers before the route table is consulted, the
@@ -1012,8 +1265,10 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
 
   // a full basename: `endsWith("_layout.tsx")` made pages/post_layout.tsx a
   // phantom layout importing "../pages/post/_layout"
+  // (2.0) the folders @name/ are the layouts' slots: their files are no pages
+  const slotPlan = planSlots(files);
   const layoutDirs = files
-    .filter((f) => f === "_layout.tsx" || f.endsWith("/_layout.tsx"))
+    .filter((f) => !slotPlan.isSlotFile(f) && (f === "_layout.tsx" || f.endsWith("/_layout.tsx")))
     .map((f) => f.slice(0, -"_layout.tsx".length).replace(/\/$/, ""));
 
   const layoutsFor = (file: string) => {
@@ -1026,11 +1281,19 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     return chain;
   };
 
+  const errorPages = ["_404.tsx", "_500.tsx"].filter((f) => files.includes(f));
+  slotPlan.check([...files.filter((f) => !special(f) && !slotPlan.isSlotFile(f)), ...errorPages]);
+  for (const f of files) {
+    if (!slotPlan.isSlotFile(f) || special(f)) continue;
+    const refusal = slotPageRefusal(f, exportScannerTsx.scan(sources.get(f)!).exports);
+    if (refusal) throw new Error(refusal);
+  }
   const pageFiles = files
-    .filter((f) => !special(f))
+    .filter((f) => !special(f) && !slotPlan.isSlotFile(f))
     .map((file) => ({ file, pattern: filePathToPattern(file) }))
     .sort((a, b) => compareRoutes(a.pattern, b.pattern));
   refuseUnroutable(pageFiles);
+  refuseGroupAddresses(files, sources);
 
   // i18n.ts names the languages: every page under pages/[lang]/ becomes one
   // route per language, at its translated address
@@ -1044,7 +1307,15 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
   warnDeadRoutes(pages);
   await checkPageCsp(files, sources, process.cwd(), dev);
   const redirectsFile = await reads.redirects;
-  const redirectEntries = redirectsFile?.redirects ?? null;
+  // i18n.ts's "as-needed" sends /<default language>/... to the address without
+  // it: entries of the same table, after the app's own, and not where the app
+  // wrote a redirect of that address itself
+  const ownRedirects = redirectsFile?.redirects ?? null;
+  const shapeOfFrom = (from: unknown) => (typeof from === "string" ? from.replace(/\[\[?(\.\.\.)?\w+\]?\]/g, ":") : "");
+  const languageRedirects = (i18n ? asNeededRedirects(i18n) : []).filter(
+    (ours) => !(Array.isArray(ownRedirects) ? ownRedirects : []).some((own) => shapeOfFrom((own as { from?: unknown } | null)?.from) === shapeOfFrom(ours.from)),
+  );
+  const redirectEntries = languageRedirects.length && (ownRedirects === null || Array.isArray(ownRedirects)) ? [...(ownRedirects ?? []), ...languageRedirects] : ownRedirects;
   const hosts = redirectsFile?.hosts ?? null;
   const trailingSlash = redirectsFile?.trailingSlash ?? null;
   const redirects = redirectEntries
@@ -1089,9 +1360,55 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     (dir) => `import * as ${layoutName(dir)} from "../pages/${dir ? dir + "/" : ""}_layout";`,
   );
 
+  // the slot pages each route shows, one object per layout of its chain;
+  // nothing for a route none of whose layouts has a slot, which is then
+  // written as it always was
+  const slotsOf = new Map<string, Array<Record<string, string>>>();
+  const shownSlots = (file: string) => {
+    if (!slotsOf.has(file)) slotsOf.set(file, slotPlan.of(file));
+    const shown = slotsOf.get(file)!;
+    return shown.some((layer) => Object.keys(layer).length) ? shown : null;
+  };
+  // the interceptors of the layouts above each page: asked for by a navigation
+  // from it, so the 404 page, which no navigation is from, has none
+  const interceptsOf = new Map<string, ReturnType<SlotPlan["intercepts"]>>();
+  for (const { file } of pageFiles) {
+    const found = slotPlan.intercepts(file);
+    for (const one of found) {
+      if (parseHydrate(sources.get(one.target)!) === "false") {
+        throw new Error(
+          `pages/${one.file} intercepts pages/${one.target}, which says hydrate = false: a page that ships no JavaScript is never reached by a client navigation, so nothing is ever shown in its place - delete the interceptor, or let the page hydrate [BORGO_E4006]`,
+        );
+      }
+    }
+    if (found.length) interceptsOf.set(file, found);
+  }
+  const slotModules = [
+    ...new Set([
+      ...[...pageFiles.map((p) => p.file), ...errorPages].flatMap((file) => (shownSlots(file) ?? []).flatMap((layer) => Object.values(layer))),
+      ...[...interceptsOf.values()].flatMap((found) => found.map((one) => one.file)),
+    ]),
+  ].sort();
+  const slotName = (file: string) => `slot${slotModules.indexOf(file)}`;
+  const slotImport = (file: string) => `import * as ${slotName(file)} from "../pages/${file.replace(/\.tsx$/, "")}";`;
+  const slotsField = (file: string) => {
+    const shown = shownSlots(file);
+    if (!shown) return "";
+    const layer = (slots: Record<string, string>) => {
+      const entries = Object.entries(slots).map(([name, slot]) => `${JSON.stringify(name)}: ${slotName(slot)}`);
+      return entries.length ? `{ ${entries.join(", ")} }` : "{}";
+    };
+    return `, slots: [${shown.map(layer).join(", ")}]${interceptsField(file)}`;
+  };
+  const interceptsField = (file: string) => {
+    const found = interceptsOf.get(file);
+    if (!found) return "";
+    return `, intercepts: [${found.map((one) => `{ layout: ${one.layout}, slot: ${JSON.stringify(one.slot)}, target: ${JSON.stringify(one.target)}, module: ${slotName(one.file)} }`).join(", ")}]`;
+  };
+
   const specialRoute = (file: string, name: string) =>
     files.includes(file)
-      ? `export const ${name}: Route | null = { pattern: "*", file: ${JSON.stringify(file)}, module: ${name}Page, layouts: [${chainFor(file)}] };`
+      ? `export const ${name}: Route | null = { pattern: "*", file: ${JSON.stringify(file)}, module: ${name}Page, layouts: [${chainFor(file)}]${slotsField(file)} };`
       : `export const ${name}: Route | null = null;`;
 
   // middleware.ts at the root of the app: imported by this server manifest
@@ -1103,6 +1420,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     "// generated by borgo - do not edit",
     'import type { Route } from "borgo-framework/router";',
     ...layoutImports,
+    ...slotModules.map(slotImport),
     ...[...moduleOf].map(([file, name]) => `import * as ${name} from "../pages/${file.replace(/\.tsx$/, "")}";`),
     ...(files.includes("_404.tsx") ? ['import * as notFoundPage from "../pages/_404";'] : []),
     ...(files.includes("_500.tsx") ? ['import * as serverErrorPage from "../pages/_500";'] : []),
@@ -1117,7 +1435,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     "export const routes: Route[] = [",
     ...pages.map(
       (p) =>
-        `  { pattern: ${JSON.stringify(p.pattern)}, file: ${JSON.stringify(p.file)}, module: ${moduleOf.get(p.file)}, layouts: [${chainFor(p.file)}]${localizedFields(p)} },`,
+        `  { pattern: ${JSON.stringify(p.pattern)}, file: ${JSON.stringify(p.file)}, module: ${moduleOf.get(p.file)}, layouts: [${chainFor(p.file)}]${slotsField(p.file)}${localizedFields(p)} },`,
     ),
     "];",
     specialRoute("_404.tsx", "notFound"),
@@ -1139,6 +1457,22 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     ...(imagesForPages ? [`export const imagesRuntime: unknown = ${JSON.stringify(imagesForPages)};`] : []),
     // each page's layout files, outermost first: what `borgo routes` prints
     `export const layoutFiles: Record<string, string[]> = ${JSON.stringify(layoutFilesOf([...moduleOf.keys(), ...["_404.tsx", "_500.tsx"].filter((f) => files.includes(f))], layoutsFor))};`,
+    // and each page's slot files, per layout of its chain - in an app that has slots
+    ...(slotModules.length
+      ? [
+          `export const slotFiles: Record<string, Array<Record<string, string>>> = ${JSON.stringify(
+            Object.fromEntries([...moduleOf.keys(), ...errorPages].sort().flatMap((file) => (shownSlots(file) ? [[file, shownSlots(file)!]] : []))),
+          )};`,
+        ]
+      : []),
+    // and the interceptors a navigation from each page may be shown in
+    ...(interceptsOf.size
+      ? [
+          `export const interceptFiles: Record<string, Array<{ layout: number; slot: string; file: string; target: string }>> = ${JSON.stringify(
+            Object.fromEntries([...interceptsOf].sort(([a], [b]) => (a < b ? -1 : 1))),
+          )};`,
+        ]
+      : []),
     "",
   ].join("\n");
   await writeIfChanged(`${genDir}/routes.gen.tsx`, manifest);
@@ -1160,14 +1494,22 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
   const clientEntry = (pattern: string, file: string, fixed?: Record<string, string>) => {
     const importPath = `../pages/${file.replace(/\.tsx$/, "")}`;
     const fixes = fixed ? `, fixed: ${JSON.stringify(fixed)}` : "";
-    return `{ pattern: ${JSON.stringify(pattern)}, file: ${JSON.stringify(file)}, hydrate: ${hydrateOf.get(file)}, load: () => import(${JSON.stringify(importPath)}), layouts: [${chainFor(file)}]${fixes} }`;
+    return `{ pattern: ${JSON.stringify(pattern)}, file: ${JSON.stringify(file)}, hydrate: ${hydrateOf.get(file)}, load: () => import(${JSON.stringify(importPath)}), layouts: [${chainFor(file)}]${slotsField(file)}${fixes} }`;
   };
 
   const clientPages = pages.filter((p) => hydrateOf.get(p.file) !== "false");
+  // the slot pages of the pages the browser renders: with the layouts, in the entry
+  const clientSlotFiles = new Set(
+    [...clientPages.map((p) => p.file), ...(files.includes("_404.tsx") && hydrateOf.get("_404.tsx") !== "false" ? ["_404.tsx"] : [])].flatMap((file) => [
+      ...(shownSlots(file) ?? []).flatMap((layer) => Object.values(layer)),
+      ...(interceptsOf.get(file) ?? []).map((one) => one.file),
+    ]),
+  );
   const clientManifest = [
     "// generated by borgo - do not edit",
     'import type { ClientRoute } from "borgo-framework/runtime";',
     ...layoutImports,
+    ...slotModules.filter((file) => clientSlotFiles.has(file)).map(slotImport),
     "",
     "export const routes: ClientRoute[] = [",
     ...clientPages.map((p) => `  ${clientEntry(p.pattern, p.file, p.fixed)},`),
@@ -1229,7 +1571,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
   const entry = [
     "// generated by borgo - do not edit",
     ...(dev ? ['import "./refresh";'] : []),
-    'import { Component, Fragment, createContext, createElement, useContext, useSyncExternalStore } from "react";',
+    'import { Component, Fragment, Suspense, createContext, createElement, useContext, useSyncExternalStore } from "react";',
     'import { flushSync, preload } from "react-dom";',
     'import { hydrateRoot } from "react-dom/client";',
     'import { registerCsrf, registerImageRuntime, registerIslands } from "borgo-framework/internal";',
@@ -1243,7 +1585,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     "registerIslands(islands, createElement);",
     "registerCsrf({ createElement, createContext, useContext, useSyncExternalStore, Fragment, preload });",
     ...themeLines,
-    `mount({ createElement, hydrateRoot, Component, routes, notFound, flushSync${trailingSlash === "always" ? ", trailingSlash: true" : ""} });`,
+    `mount({ createElement, hydrateRoot, Component, Suspense, routes, notFound, flushSync${trailingSlash === "always" ? ", trailingSlash: true" : ""} });`,
     "",
   ].join("\n");
   await writeIfChanged(`${genDir}/client.tsx`, entry);
@@ -2796,10 +3138,14 @@ function appRoots(): string[] {
   }
 }
 
-const SERVER_EXPORTS = ["loader", "action", "actions", "prerender", "prerenderPaths", "card", "csp"];
+// what a file of pages/ keeps for the server: taken out of the browser's
+// bundle with whatever only it imports. guard since 2.0
+export const SERVER_EXPORTS = ["loader", "action", "actions", "guard", "prerender", "prerenderPaths", "card", "csp"];
 const PURE = "/* @__PURE__ */ ";
 const FIELD_KINDS = Object.keys(field).join("|");
 const exportScanner = new Bun.Transpiler({ loader: "js" });
+// a file of pages/ as it is written, for the names it exports
+const exportScannerTsx = new Bun.Transpiler({ loader: "tsx" });
 
 // What the transpiler could not take out of a page. refused: a server export
 // still there, which `export const { loader } = make()` leaves whole. left: a

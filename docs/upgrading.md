@@ -45,6 +45,26 @@ What to do: remove `--tailwind` from the scripts of `package.json`, when conveni
 
 An app scaffolded by `create-borgo --tailwind` is in neither case and needs no edit.
 
+### Routes
+
+**A folder of `pages/` whose name is in parentheses is a route group, and no longer a segment of the address.** `pages/(shop)/cart.tsx` was the page of `/(shop)/cart` in 1.x; in 2.0 it is the page of `/cart`, and `pages/(shop)/_layout.tsx` is a layout for the pages of that folder alone. This is what [route groups](pages-and-routing.md#route-groups) are: a second frame for a set of pages without a segment in their addresses, which 1.x could not express. Only a folder whose *whole* name is in parentheses changes: `pages/(x).tsx` and `pages/a(b)/c.tsx` route as before.
+
+What says so: `borgo build` and `borgo dev` stop when the app's own code still names the old address in a string — `pages/(shop)/ is a route group since 2.0… pages/index.tsx:14: /(shop)/cart · write /cart` — once per place, by file and line; `tsc` refuses `href("/(shop)/cart")`, the route no longer being one; two files that become one address stop the build, naming both; and `borgo doctor` lists every folder that is a group, with one page and its address, for the app that had such a folder and no link to it.
+
+What to do: to take the new meaning, replace `/(shop)/…` with the address without the folder wherever the build names it. Old links from outside can follow: `{ from: "/(shop)/[...rest]", to: "/[...rest]", status: 308 }` in `redirects.ts` — the `from` of a redirect is the one place the build lets the old address stand. To keep the pages where 1.x had them, rename the folder so that its name is not in parentheses, and send the old addresses there in `redirects.ts`: `{ from: "/(shop)/[...rest]", to: "/shop/[...rest]", status: 308 }`. No folder name keeps the address `/(shop)/…` itself; a single page keeps one as a file, `pages/(shop).tsx`.
+
+**A folder of `pages/` whose name starts with `@` is a slot of the layout beside it, and no longer a segment of the address.** `pages/@luigi/index.tsx` was the page of `/@luigi` in 1.x; in 2.0 `@luigi/` is a [slot](pages-and-routing.md#slots-a-layout-with-more-than-one-hole) - a prop of `pages/_layout.tsx` named `luigi` - and its files are slot pages with no address. Only a folder changes: `pages/@luigi.tsx` is the page of `/@luigi` as before, and so is `pages/[handle].tsx` answering it.
+
+What says so: `borgo build` and `borgo dev` stop on a slot beside no `_layout.tsx` (`pages/@luigi/ is a slot of pages/_layout.tsx, and there is no such file - since 2.0…`), on a slot that has no page for one of the layout's routes and no `default.tsx`, and on a slot page that exports what only a page has (`head`, `action`, `revalidate`…); each message says what changed and how to keep the address. An app whose folder passes all three builds with the address gone: `borgo doctor` lists every folder that is a slot.
+
+What to do: for pages at `/@name/…`, rename the folder so that its name does not start with `@` and send the old addresses there in `redirects.ts` (`{ from: "/@name/[...rest]", to: "/name/[...rest]", status: 308 }`); addresses that must stay as they are - profile pages at `/@handle` - are one page, `pages/[handle].tsx`, that reads the `@` from its param and answers `notFound()` for the rest.
+
+**`guard` is a reserved export of a page and of a layout.** A file of `pages/` that exports `guard` has it run as a [guard](middleware-and-authorization.md#guards-export-const-guard): before the loaders and actions of the page, or of every page under the layout, with a loader's context as its one argument; a `Response` it returns answers the request, an object it returns is handed to the loaders. The export is also taken out of the browser's bundle, as `loader` is. In 1.x the name meant nothing and a page could use it for anything.
+
+What says so: a `guard` export that is not a function refuses the request with `the guard export of pages/x.tsx, or of a layout above it, must be a function`, and one that returns anything but a `Response`, an object or nothing with `a guard of pages/x.tsx returned a string…`. A function of that name written for another purpose cannot be told from a guard: `borgo doctor` lists every file of `pages/` that exports `guard`.
+
+What to do: rename the export in each file `borgo doctor` lists, unless a guard is what it is. `grep -rnE 'export (const|function|async function) guard\b' pages/` finds them without borgo.
+
 ### Floors and dependencies
 
 Go and Bun stay where 1.7 left them: the `go` directive is `go 1.27.5` and `engines.bun` is `>=1.5.0`, the newest stable release of each. What moves:

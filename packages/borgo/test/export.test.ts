@@ -1038,3 +1038,82 @@ test("two paths one disk would hold as one file are found, and a path listed twi
   expect(sameButCase(["/tags/About", "/tags/other", "/tags/about"])).toEqual(["/tags/About", "/tags/about"]);
   expect(sameButCase(["/a", "/b", "/a"])).toBeNull();
 });
+
+// What borgo export refuses of a render that completed as a failure (2.0) is
+// a slot whose loader failed: a broken corner nobody asked for. A suspense
+// boundary that throws on the server is a way of drawing a component in the
+// browser only, and a 1.x app that does so is exported as it always was
+describe("an export and a render that completed as a failure", () => {
+  const APP_HOST = join(import.meta.dir, "../../../examples/tasks");
+  const CLI = join(import.meta.dir, "../src/cli.ts");
+
+  test.skipIf(!existsSync(join(APP_HOST, "node_modules/react")))(
+    "a suspense boundary that threw is exported with its fallback; a slot that failed to load fails the export",
+    async () => {
+      const dir = mkdtempSync(join(APP_HOST, "borgo-errored-"));
+      const run = () => Bun.spawnSync([process.execPath, CLI, "export"], { cwd: dir, env: { ...process.env, BORGO_RELOAD: "1", BORGO_HOST: "127.0.0.1" }, stdout: "pipe", stderr: "pipe" });
+      try {
+        mkdirSync(join(dir, "pages/board/@side"), { recursive: true });
+        cpSync(join(APP_HOST, "index.html"), join(dir, "index.html"));
+        writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "errored-scratch", private: true }));
+        writeFileSync(join(dir, "style.scss"), "body { color: #3d2f24; }\n");
+        writeFileSync(
+          join(dir, "pages/index.tsx"),
+          `import { Suspense } from "react";
+function BrowserOnly() {
+  if (typeof window === "undefined") throw new Error("drawn in the browser");
+  return <p>a map</p>;
+}
+export default () => (
+  <Suspense fallback={<p id="fallback">loading the map</p>}>
+    <BrowserOnly />
+  </Suspense>
+);
+`,
+        );
+        const first = run();
+        const said = first.stdout.toString() + first.stderr.toString();
+        expect([first.exitCode, said.includes("rendered with a failure")]).toEqual([0, false]);
+        expect(readFileSync(join(dir, "dist/site/index.html"), "utf8")).toContain("loading the map");
+
+        writeFileSync(join(dir, "pages/board/_layout.tsx"), `import type { LayoutProps } from "borgo-framework";
+export default function Board({ children, side }: LayoutProps<() => {}, "side">) {
+  return (
+    <div>
+      {children}
+      <aside>{side}</aside>
+    </div>
+  );
+}
+`);
+        writeFileSync(join(dir, "pages/board/index.tsx"), "export const prerender = true;\nexport default () => <h1>board</h1>;\n");
+        writeFileSync(
+          join(dir, "pages/board/@side/default.tsx"),
+          `export async function loader() {
+  throw new Error("the side service is down");
+}
+export function ErrorBoundary() {
+  return <p>side: resting</p>;
+}
+export default () => <p>side</p>;
+`,
+        );
+        // a loader is there to call the api, so the export builds the app's Go half
+        const repo = join(import.meta.dir, "../../..");
+        for (const file of ["go.mod", "main.go"]) cpSync(join(repo, "e2e/fixtures/routes", file), join(dir, file));
+        cpSync(join(repo, "go.sum"), join(dir, "go.sum"));
+        expect(Bun.spawnSync(["go", "mod", "tidy"], { cwd: dir, stdout: "pipe", stderr: "pipe" }).exitCode).toBe(0);
+        const second = run();
+        const then = second.stdout.toString() + second.stderr.toString();
+        expect(second.exitCode).toBe(1);
+        expect(then).toContain("rendered with a failure (the slot @side failed to load): a page is not exported as it failed");
+        // and the export before it is still the one published
+        expect(existsSync(join(dir, "dist/site/board/index.html"))).toBe(false);
+        expect(readFileSync(join(dir, "dist/site/index.html"), "utf8")).toContain("loading the map");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    300_000,
+  );
+});

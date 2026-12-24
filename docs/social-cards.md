@@ -140,7 +140,7 @@ The go front caches a card as it caches a page: under the card's `revalidate` an
 
 ## Guards
 
-A page [`middleware.ts`](middleware-and-authorization.md) can reach has no card, and the boot says so once: a card is drawn and cached at `/og/...`, an address the guard does not cover, and serving it would show anyone what the page says. The same holds for `api/middleware.go`: a page path its `Matcher` covers has no card, and an `api/middleware.go` with no `Matcher` borgo can read - which may guard every page - leaves no page with one. The failure direction is a document without a card, never a card past a guard.
+A page [`middleware.ts`](middleware-and-authorization.md) can reach has no card, and the boot says so once: a card is drawn and cached at `/og/...`, an address the guard does not cover, and serving it would show anyone what the page says. The same holds for `api/middleware.go`: a page path its `Matcher` covers has no card, and an `api/middleware.go` with no `Matcher` borgo can read - which may guard every page - leaves no page with one. The failure direction is a document without a card, never a card past a guard. The same holds, since 2.0, for a page behind [`export const guard`](middleware-and-authorization.md#guards-export-const-guard), its own or a layout's.
 
 ## Languages
 

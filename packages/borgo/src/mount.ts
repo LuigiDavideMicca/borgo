@@ -30,11 +30,15 @@ import {
   shownRelOf,
   shownRels,
   safeLang,
+  interceptFor,
+  slotProps,
   splitLayoutData,
   type Head,
+  type Intercept,
   type LayoutModule,
   type PageModule,
   type RouteParamValues,
+  type SlotModule,
 } from "./router";
 import { commitInTransition, transitionsAvailable, viewTransitionOf, type TransitionDirection } from "./view-transition";
 import { attachDevChannel, attachDevOverlay, noteRecovered } from "./dev-client";
@@ -66,6 +70,10 @@ export type ClientRoute = {
   hydrate: true | "visible";
   load: () => Promise<ClientPageModule>;
   layouts: LayoutModule[];
+  // (2.0) the slot pages of each layout for this route, as in Route
+  slots?: Array<Record<string, SlotModule>>;
+  // (2.0) the interceptors of the layouts above this page, as in Route
+  intercepts?: Intercept[];
   // a route of pages/[lang]/: the params its address fixes
   fixed?: Record<string, string>;
 };
@@ -179,6 +187,8 @@ export type MountOptions = {
   hydrateRoot: typeof HydrateRoot;
   // react's Component, for the boundary every page is rendered in
   Component?: unknown;
+  // react's Suspense, which each slot of a layout is rendered in (2.0)
+  Suspense?: unknown;
   routes: ClientRoute[];
   notFound: ClientRoute | null;
   // redirects.ts says trailingSlash = "always": a page's address ends in a slash
@@ -190,6 +200,8 @@ export type MountOptions = {
 
 // set by mount, once it knows react's Component: the boundary of server.ts
 let Boundary: ReturnType<typeof makeRouteBoundary> | null = null;
+// react's Suspense, for the slots: set by mount
+let SuspenseOf: unknown = null;
 // one more with each navigation: what a failed page is reset on
 let shown = 0;
 
@@ -198,20 +210,25 @@ function compose(
   route: ClientRoute,
   module: ClientPageModule,
   props: Record<string, unknown>,
+  // an intercepted page, shown in a slot over this one
+  over?: { layout: number; slot: string; module: SlotModule; props: Record<string, unknown> } | null,
 ) {
-  const { page, layouts, bare } = splitLayoutData(props);
+  const { page, layouts, slots, bare } = splitLayoutData(props);
   let element = createElement(module.default, page);
   if (Boundary) {
     element = createElement(Boundary, { fallback: module.ErrorBoundary, resetOn: shown, report: reportClientError }, element);
   }
   for (let i = bare ? -1 : route.layouts.length - 1; i >= 0; i--) {
-    element = createElement(route.layouts[i].default, layouts[i] ?? null, element);
+    // the same props the server gave the layout: its data, and its slots as elements
+    const given = slotProps({ createElement: createElement as never, Boundary: Boundary as never, Suspense: SuspenseOf }, route, i, slots, shown, reportClientError, over);
+    element = createElement(route.layouts[i].default, route.slots?.[i] ? { ...(layouts[i] ?? {}), ...given } : (layouts[i] ?? null), element);
   }
   return withCsrf(withSite(withI18n(element, pageLanguage()), pageSite()), csrfToken());
 }
 
-export function mount({ createElement, hydrateRoot, Component, routes, notFound, trailingSlash = false, flushSync }: MountOptions) {
+export function mount({ createElement, hydrateRoot, Component, Suspense, routes, notFound, trailingSlash = false, flushSync }: MountOptions) {
   Boundary = Component ? makeRouteBoundary(Component as never, createElement as never) : null;
+  SuspenseOf = Suspense ?? null;
   if (process.env.NODE_ENV !== "production" && window.__BORGO_DEV__) attachDevOverlay();
 
   // the page that a document or a props answer says it is, named by its
@@ -247,6 +264,18 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
   let currentProps: Record<string, unknown> | null = window.__PROPS__ ?? null;
   // what root shows, without the hash: popstate tells a route change from a fragment move by it
   let renderedUrl = location.pathname + location.search;
+  // (2.0) the page shown over it, in a slot of one of its layouts: an
+  // intercepted navigation. The address in the bar is that page's, `url`;
+  // renderedUrl stays the address of the page under it, which is still the
+  // page on screen. Any page rendered whole takes it away
+  let over: { url: string; hit: Intercept; props: Record<string, unknown> } | null = null;
+  const overlay = () => (over ? { layout: over.hit.layout, slot: over.hit.slot, module: over.hit.module, props: over.props } : null);
+  // the route of the page on screen as the server will find it, by its
+  // address: a props answer names its page by file, which the pages of
+  // pages/[lang]/ share across languages, so currentRoute may be another
+  // language's entry of the same file. For an address no page of the table
+  // answers - a rewrite - the page on screen is all there is to ask
+  const leaving = () => pageAt(renderedUrl.split("?")[0]!)?.route ?? currentRoute;
 
   // the page's chunk did not load, or threw on its way in: the document the
   // server rendered is still on screen and still works as a document. Said
@@ -404,6 +433,8 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
   const propsMax = 16;
   type PropsEntry = { promise: Promise<Response>; abort: () => void; time: number };
   const propsCache = new Map<string, PropsEntry>();
+  // between an address and the one it was asked from, in the key of props fetched for an interceptor
+  const overKey = "\n";
 
   // a prefetch nobody navigates to keeps its body, and the socket reading it, alive until the tab closes
   const drainProps = (entry: PropsEntry) => entry.abort();
@@ -423,11 +454,14 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     propsCache.clear();
   }
 
-  function fetchProps(to: URL, ahead = false) {
+  // from: the address being left, said when the page there has an interceptor
+  // for the one asked for - the render service decides again, from its table
+  function fetchProps(to: URL, ahead = false, from?: string) {
     const stop = new AbortController();
     const sep = to.search ? "&" : "?";
     const held = pageLanguage()?.version;
-    const promise = fetch(to.pathname + to.search + sep + "__borgo=props" + (held ? `&__borgo_i18n=${encodeURIComponent(held)}` : ""), {
+    const left = from === undefined ? "" : `&__borgo_from=${encodeURIComponent(from)}`;
+    const promise = fetch(to.pathname + to.search + sep + "__borgo=props" + (held ? `&__borgo_i18n=${encodeURIComponent(held)}` : "") + left, {
       headers: ahead ? { Accept: "application/json", "X-Borgo-Prefetch": "1" } : { Accept: "application/json" },
       signal: stop.signal,
     });
@@ -456,14 +490,16 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       load().catch(() => loadedAhead.delete(load));
     }
     if (!withProps || !propsPathEnabled()) return;
-    const cacheKey = to.pathname + to.search;
+    // what a click would be shown: the interceptor's props when the page on screen has one for it
+    const from = currentRoute && interceptFor(leaving(), matched.route) ? renderedUrl : undefined;
+    const cacheKey = to.pathname + to.search + (from === undefined ? "" : overKey + from);
     const hit = propsCache.get(cacheKey);
     if (hit && performance.now() - hit.time < propsTtl) return;
     if (hit) {
       propsCache.delete(cacheKey);
       drainProps(hit);
     }
-    const asked = fetchProps(to, true);
+    const asked = fetchProps(to, true, from);
     asked.promise.catch(() => {});
     propsCache.set(cacheKey, { ...asked, time: performance.now() });
     trimProps();
@@ -686,6 +722,17 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       return;
     }
 
+    // (2.0) the page on screen has an interceptor for this one: it is shown in
+    // a slot, over the page, which stays. A click or navigate() opens it; a
+    // step through history, a replace or revalidate() finds it again only on
+    // the entry that was pushed for it, over the page it was opened over
+    const hit =
+      currentRoute && currentModule && root && (push === true || history.state?.__borgo_over === renderedUrl)
+        ? interceptFor(leaving(), matched.route)
+        : null;
+    if (hit && (await openOver(to, hit, push, arriving, seq, said))) return;
+    if (seq !== navSeq) return;
+
     let module: ClientPageModule;
     let props: Record<string, unknown>;
     let head: Head;
@@ -818,6 +865,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     answered = said;
     renderedUrl = to.pathname + to.search;
     under = null;
+    over = null;
     shown++;
     const key = entryKey;
     show(
@@ -847,6 +895,88 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       seq,
     );
     if (arrivedAt !== renderedUrl) noteView(to);
+  }
+
+  // An intercepted navigation: the props are asked for with the address being
+  // left, and what answers them is shown in the slot. True when it was, or
+  // when a later navigation took over; false hands the navigation back to the
+  // ordinary road - the server found no interceptor, a guard of the target
+  // sent the visitor elsewhere, another build or policy answered
+  async function openOver(to: URL, hit: Intercept, push: boolean | "replace", arriving: string | undefined, seq: number, said?: unknown): Promise<boolean> {
+    const address = to.pathname + to.search;
+    let props: Record<string, unknown>;
+    try {
+      const cacheKey = address + overKey + renderedUrl;
+      const cached = propsCache.get(cacheKey);
+      propsCache.delete(cacheKey);
+      opening = address;
+      const fresh = cached && performance.now() - cached.time < propsTtl;
+      if (cached && !fresh) drainProps(cached);
+      const asked = fresh ? cached! : fetchProps(to, false, renderedUrl);
+      loading = asked.abort;
+      const res = await asked.promise;
+      if (seq !== navSeq) {
+        void res.body?.cancel().catch(() => {});
+        return true;
+      }
+      if (!res.ok) {
+        void res.body?.cancel().catch(() => {});
+        return false;
+      }
+      const data = await res.json();
+      if (seq !== navSeq) return true;
+      const told = data.intercept;
+      if (data.redirect || !told || told.layout !== hit.layout || told.slot !== hit.slot) return false;
+      if (typeof data.build === "string" && ownBuild && data.build !== ownBuild) return false;
+      if ((typeof data.csp === "string" ? data.csp : "") !== (window.__BORGO_CSP__ ?? "")) return false;
+      props = asProps(data.props);
+      if (said !== undefined && over?.url === address) props = { ...props, actionData: said };
+      if (data.i18n && typeof data.i18n === "object") {
+        const adopted = adoptLanguage(data.i18n as I18nPayload);
+        if (!adopted) return false;
+        setPageLanguage(adopted);
+      }
+      await loadTranslator();
+      if (seq !== navSeq) return true;
+    } catch {
+      return seq !== navSeq;
+    }
+    const state = { __borgo_over: renderedUrl };
+    if (push === true) {
+      saveScroll();
+      entryKey = newKey();
+      entryAt++;
+      history.pushState({ __borgo: entryKey, __borgo_at: entryAt, ...state }, "", address + to.hash);
+    } else if (push === "replace") {
+      history.replaceState({ __borgo: entryKey, __borgo_at: entryAt, ...state }, "", address + to.hash);
+    } else if (arriving) {
+      entryKey = arriving;
+    }
+    const opened = over?.url !== address;
+    over = { url: address, hit, props };
+    answered = said;
+    under = null;
+    shown++;
+    // the page under it is the page on screen: where it is scrolled stays
+    show(
+      () => root!.render(compose(createElement, currentRoute!, currentModule!, currentProps ?? {}, overlay())),
+      () => {},
+      () => observeLinks(),
+      null,
+      seq,
+    );
+    if (opened) noteView(to);
+    return true;
+  }
+
+  // the intercepted page is put away and the page under it is as it was: a
+  // step back to the entry it was opened from
+  function closeOver() {
+    if (!over) return;
+    over = null;
+    shown++;
+    root!.render(compose(createElement, currentRoute!, currentModule!, currentProps ?? {}));
+    pageShown();
   }
 
   // post forms run the action over fetch and re-render in place; data-borgo-native
@@ -1045,6 +1175,14 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       return;
     }
 
+    // the form was in a page shown over another: the action was the page's,
+    // and its answer is shown where the form is. The props are read again as
+    // they were first - the interceptor's may not be the page's
+    if (over && over.url === page.pathname + page.search) {
+      await navigate(page, false, true, 0, undefined, false, payload.actionData ?? null);
+      return;
+    }
+
     let module: ClientPageModule;
     let head: Head;
     let props: Record<string, unknown> = { ...asProps(payload.props), actionData: payload.actionData };
@@ -1090,6 +1228,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     const arrivedAt = renderedUrl;
     renderedUrl = page.pathname + page.search;
     under = null;
+    over = null;
     // a page that had failed is tried again, or left for the one answered with
     shown++;
     show(
@@ -1269,6 +1408,8 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
         // which must not arrive under this address
         if (stamped && going) newest();
         under = null;
+        // back from an intercepted page to the page it was shown over
+        closeOver();
         entryKey = arriving;
         if (!stamped) history.replaceState({ ...history.state, __borgo: entryKey, __borgo_at: entryAt }, "");
         const target = fragmentTarget(location.hash);
