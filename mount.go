@@ -1,0 +1,482 @@
+package borgo
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"regexp"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+
+	"github.com/LuigiDavideMicca/borgo/cron"
+	"github.com/LuigiDavideMicca/borgo/jobs"
+	"github.com/LuigiDavideMicca/borgo/migrate"
+)
+
+// Packages: Go modules that add to an app. Provisional in 2.0: the names
+// below may change in a minor, with a migration note, until they are marked
+// stable.
+//
+// A package exports one function, Mount, and the app's main calls it before
+// Serve, with the prefix it gives the package:
+//
+//	analytics.Mount(borgo.Under("/api/analytics"), analytics.Options{DB: db})
+//
+// Nothing is mounted by importing a package: there is no init() that
+// registers, and nothing is loaded at run time. Everything a package adds is
+// under names it owns - routes under its prefix, exports, job kinds and
+// scheduled jobs under <name>., tables under <name>_, commands under
+// `borgo <name>` - and none of it stands in front of a route of the app's.
+//
+// The package's Mount says its name first:
+//
+//	//borgo:package analytics
+//	func Mount(m *borgo.Mounter, o Options) {
+//		m.Package("analytics")
+//		m.Handle("POST /collect", collect)
+//	}
+
+// Mounter is what a package registers through: the place the app gave it.
+type Mounter struct {
+	prefix string
+	// guarded by mounts.mu
+	name       string
+	routes     []string
+	exports    []string
+	jobs       []string
+	crons      []string
+	commands   map[string]PackageCommandFunc
+	middleware []func(http.Handler) http.Handler
+	migrations fs.FS
+	ready      bool
+}
+
+// PackageCommandFunc is a command of a package: `borgo <package> <command>`
+// runs it in the app's own binary. What it returns is the exit code.
+type PackageCommandFunc func(ctx context.Context, args []string, out io.Writer) int
+
+// MountedPackage is what one package added, as its Mount registered it.
+type MountedPackage struct {
+	Name   string
+	Prefix string
+	// the full patterns: "POST /api/analytics/collect"
+	Routes []string
+	// "<name>.<Export>", "<name>.<kind>", "<name>.<job>"
+	Exports []string
+	Jobs    []string
+	Crons   []string
+	// as written after `borgo <name>`
+	Commands   []string
+	Middleware bool
+	Migrations bool
+	Ready      bool
+}
+
+var mounts struct {
+	mu   sync.Mutex
+	list []*Mounter
+	// the package of a mounted route, by full pattern: read by register,
+	// which holds routesMu, to name the owner of a pattern taken twice - a
+	// lock of its own, taken under no other
+	ownerMu sync.Mutex
+	owner   map[string]string
+}
+
+var (
+	mountPrefixRe  = regexp.MustCompile(`^/api(/[A-Za-z0-9][A-Za-z0-9._~-]*)+$`)
+	packageNameRe  = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+	packageWordRe  = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+	mountPatternRe = regexp.MustCompile(`^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) (/\S*)$`)
+)
+
+// Under is the place an app gives a package: a path under /api, which is
+// what the front hands to Go. The package's routes are that path and what is
+// below it, and nothing else.
+//
+// It panics on a prefix that is not a plain path under /api - no trailing
+// slash, no {wildcard} - and on one that is, holds or is inside the prefix of
+// another package: two packages never answer for one address.
+func Under(prefix string) *Mounter {
+	if !mountPrefixRe.MatchString(prefix) || strings.Contains(prefix, "/../") || strings.HasSuffix(prefix, "/..") {
+		panic(fmt.Sprintf(`borgo.Under: %q is not a place for a package: write a plain path under /api with no trailing slash and no {wildcard}, borgo.Under("/api/analytics") [BORGO_E8040]`, prefix))
+	}
+	mounts.mu.Lock()
+	defer mounts.mu.Unlock()
+	refuseLate("borgo.Under(" + prefix + ")")
+	for _, other := range mounts.list {
+		if other.prefix == prefix || strings.HasPrefix(prefix, other.prefix+"/") || strings.HasPrefix(other.prefix, prefix+"/") {
+			panic(fmt.Sprintf("borgo.Under: %s is, holds or is inside %s, the prefix of %s: give each package a prefix of its own [BORGO_E8041]", prefix, other.prefix, other.said()))
+		}
+	}
+	m := &Mounter{prefix: prefix}
+	mounts.list = append(mounts.list, m)
+	return m
+}
+
+// refuseLate panics once Serve has latched the registry
+func refuseLate(what string) {
+	routesMu.Lock()
+	late := served
+	routesMu.Unlock()
+	if late {
+		panic(what + ": called after borgo.Serve: what a package adds is mounted when serving starts - call its Mount in main, before Serve [BORGO_E8045]")
+	}
+}
+
+func (m *Mounter) said() string {
+	if m.name == "" {
+		return "a package that has not said its name"
+	}
+	return "the package " + m.name
+}
+
+// Package says whose this place is: the package's name, lower case letters,
+// digits and -, the same its packages.ts record carries. Called once, first,
+// by the package's Mount. It returns m.
+func (m *Mounter) Package(name string) *Mounter {
+	if !packageNameRe.MatchString(name) {
+		panic(fmt.Sprintf("borgo.Mounter.Package: %q is not the name of a package: lower case letters, digits and -, a letter first [BORGO_E8042]", name))
+	}
+	mounts.mu.Lock()
+	defer mounts.mu.Unlock()
+	refuseLate("borgo.Mounter.Package(" + name + ")")
+	if m.name != "" {
+		panic(fmt.Sprintf("borgo.Mounter.Package: the place %s is already the package %s's: a Mount names its package once [BORGO_E8042]", m.prefix, m.name))
+	}
+	for _, other := range mounts.list {
+		if other.name == name {
+			panic(fmt.Sprintf("borgo.Mounter.Package: the package %s is mounted twice, under %s and under %s: its tables, jobs and commands have one owner - call its Mount once [BORGO_E8043]", name, other.prefix, m.prefix))
+		}
+	}
+	m.name = name
+	return m
+}
+
+// named is the package's name, for a method that needs it. It takes
+// mounts.mu and gives it back: nothing that can panic is run holding it
+func (m *Mounter) named(method string) string {
+	mounts.mu.Lock()
+	defer mounts.mu.Unlock()
+	if m.name == "" {
+		panic(fmt.Sprintf(`borgo.Mounter.%s: the package under %s has not said its name: call m.Package("name") first in its Mount [BORGO_E8042]`, method, m.prefix))
+	}
+	refuseLate("borgo.Mounter." + method + " of the package " + m.name)
+	return m.name
+}
+
+// word refuses a name a package gives one of its own things
+func (m *Mounter) word(method, what, pkg, name string) {
+	if !packageWordRe.MatchString(name) {
+		panic(fmt.Sprintf("borgo.Mounter.%s: %q is not a name for %s of the package %s: lower case letters, digits and -, a letter first - the package's name is put before it [BORGO_E8046]", method, name, what, pkg))
+	}
+}
+
+// Handle registers a handler under the package's prefix: the pattern is
+// borgo.Handle's with a path that starts at the prefix, so "POST /collect"
+// under /api/analytics answers POST /api/analytics/collect, and "GET /" the
+// prefix itself. A pattern the app or another package already has panics, as
+// it does between two routes of the app.
+func (m *Mounter) Handle(pattern string, h http.HandlerFunc) {
+	_, file, line, _ := runtime.Caller(1)
+	name := m.named("Handle")
+	match := mountPatternRe.FindStringSubmatch(pattern)
+	if match == nil {
+		panic(fmt.Sprintf(`borgo.Mounter.Handle: the pattern of the package %s must be "METHOD /path", the path starting at its prefix: "GET /" or "POST /collect"; got %q [BORGO_E8044]`, name, pattern))
+	}
+	if h == nil {
+		panic(fmt.Sprintf("borgo.Mounter.Handle: nil handler for %q of the package %s [BORGO_E8044]", pattern, name))
+	}
+	full := match[1] + " " + m.prefix
+	if match[2] != "/" {
+		full += match[2]
+	}
+	// the middleware around the route is put on at its first request: by
+	// then the registry is latched, and a Middleware called after this
+	// Handle is in front of it like one called before
+	var once sync.Once
+	var wrapped http.Handler = h
+	register("borgo.Mounter.Handle (package "+name+")", full, func(w http.ResponseWriter, r *http.Request) {
+		once.Do(func() { wrapped = m.around(h) })
+		wrapped.ServeHTTP(w, r)
+	}, false, file, line)
+	mounts.mu.Lock()
+	m.routes = append(m.routes, full)
+	mounts.mu.Unlock()
+	mounts.ownerMu.Lock()
+	if mounts.owner == nil {
+		mounts.owner = map[string]string{}
+	}
+	mounts.owner[full] = name
+	mounts.ownerMu.Unlock()
+}
+
+// around is h inside the package's middleware, the first registered outermost
+func (m *Mounter) around(h http.Handler) http.Handler {
+	mounts.mu.Lock()
+	list := append([]func(http.Handler) http.Handler(nil), m.middleware...)
+	mounts.mu.Unlock()
+	for i := len(list) - 1; i >= 0; i-- {
+		h = list[i](h)
+	}
+	return h
+}
+
+// routeOwner is " (a route of the package x)" for a pattern a package
+// mounted, for the refusal of a pattern registered twice
+func routeOwner(pattern string) string {
+	mounts.ownerMu.Lock()
+	defer mounts.ownerMu.Unlock()
+	if name, ok := mounts.owner[pattern]; ok {
+		return " - the package " + name + " mounted it first"
+	}
+	return ""
+}
+
+// Middleware puts mw in front of the routes of this package, and of nothing
+// else: not a route of the app, not another package's. It runs inside the
+// app's own middleware, which still sees every request first and decides.
+// The first registered is the outermost.
+func (m *Mounter) Middleware(mw func(http.Handler) http.Handler) {
+	name := m.named("Middleware")
+	if mw == nil {
+		panic("borgo.Mounter.Middleware: nil middleware of the package " + name + " [BORGO_E8046]")
+	}
+	mounts.mu.Lock()
+	defer mounts.mu.Unlock()
+	m.middleware = append(m.middleware, mw)
+}
+
+// HandleExport registers a Go function the package's own pages call, under
+// <package>.<name>: the adapter borgogen generates for the package. An
+// export of the app has no dot in its name, so a package never takes one's
+// place. Like every export it answers the render service only.
+func (m *Mounter) HandleExport(name string, h ExportHandler) {
+	pkg := m.named("HandleExport")
+	if !exportNameRe.MatchString(name) {
+		panic(fmt.Sprintf("borgo.Mounter.HandleExport: %q is not the name of an exported Go function (package %s) [BORGO_E8046]", name, pkg))
+	}
+	if h == nil {
+		panic("borgo.Mounter.HandleExport: nil handler for " + name + " of the package " + pkg + " [BORGO_E8046]")
+	}
+	full := pkg + "." + name
+	routesMu.Lock()
+	if _, dup := exports[full]; dup {
+		routesMu.Unlock()
+		panic("borgo.Mounter.HandleExport: " + full + " registered twice [BORGO_E8046]")
+	}
+	exports[full] = h
+	routesMu.Unlock()
+	mounts.mu.Lock()
+	m.exports = append(m.exports, full)
+	mounts.mu.Unlock()
+}
+
+// Migrations hands over the package's migrations, the .sql files at the root
+// of fsys. They run when the app's migrator is given them -
+//
+//	migrations.Sources = borgo.PackageMigrations()
+//
+// - recorded under the package's name, and may touch only tables and indexes
+// named <name>_.
+func (m *Mounter) Migrations(fsys fs.FS) {
+	name := m.named("Migrations")
+	if fsys == nil {
+		panic("borgo.Mounter.Migrations: nil fs.FS of the package " + name + " [BORGO_E8046]")
+	}
+	mounts.mu.Lock()
+	defer mounts.mu.Unlock()
+	if m.migrations != nil {
+		panic("borgo.Mounter.Migrations: the package " + name + " handed its migrations over twice [BORGO_E8046]")
+	}
+	m.migrations = fsys
+}
+
+// Kind is the name a job kind of this package is registered under, and
+// enqueued by: m.Kind("rollup") is "analytics.rollup".
+func (m *Mounter) Kind(kind string) string {
+	mounts.mu.Lock()
+	defer mounts.mu.Unlock()
+	if m.name == "" {
+		panic(fmt.Sprintf(`borgo.Mounter.Kind: the package under %s has not said its name: call m.Package("name") first in its Mount [BORGO_E8042]`, m.prefix))
+	}
+	return m.name + "." + kind
+}
+
+// Jobs registers the package's kinds on the queue the app gave it, each
+// under <package>.<Name>: a kind named "rollup" is enqueued as m.Kind("rollup").
+func (m *Mounter) Jobs(q *jobs.Queue, kinds ...jobs.Kind) {
+	name := m.named("Jobs")
+	if q == nil {
+		panic("borgo.Mounter.Jobs: the package " + name + " was given no queue: pass the app's *jobs.Queue in its options [BORGO_E8046]")
+	}
+	for _, k := range kinds {
+		m.word("Jobs", "a job kind", name, k.Name)
+	}
+	for _, k := range kinds {
+		k.Name = name + "." + k.Name
+		q.Register(k)
+		mounts.mu.Lock()
+		m.jobs = append(m.jobs, k.Name)
+		mounts.mu.Unlock()
+	}
+}
+
+// Cron is borgo.Cron for a package: the job is named <package>.<name>.
+func (m *Mounter) Cron(spec, name string, run func(ctx context.Context) error) *cron.Job {
+	pkg := m.named("Cron")
+	m.word("Cron", "a scheduled job", pkg, name)
+	job := Cron(spec, pkg+"."+name, run)
+	mounts.mu.Lock()
+	m.crons = append(m.crons, pkg+"."+name)
+	mounts.mu.Unlock()
+	return job
+}
+
+// Command registers a command of the package: `borgo <package> <name>` runs
+// it in the app's binary, through PackageCommand.
+func (m *Mounter) Command(name string, run PackageCommandFunc) {
+	pkg := m.named("Command")
+	m.word("Command", "a command", pkg, name)
+	if run == nil {
+		panic("borgo.Mounter.Command: nil function for " + name + " of the package " + pkg + " [BORGO_E8046]")
+	}
+	mounts.mu.Lock()
+	defer mounts.mu.Unlock()
+	if _, dup := m.commands[name]; dup {
+		panic("borgo.Mounter.Command: the command " + name + " of the package " + pkg + " is registered twice [BORGO_E8046]")
+	}
+	if m.commands == nil {
+		m.commands = map[string]PackageCommandFunc{}
+	}
+	m.commands[name] = run
+}
+
+// Ready is borgo.Ready for a package, under the package's name: /readyz
+// answers 503 while check fails. One per package.
+func (m *Mounter) Ready(check func(ctx context.Context) error) {
+	name := m.named("Ready")
+	if check == nil {
+		panic("borgo.Mounter.Ready: nil check of the package " + name + " [BORGO_E8046]")
+	}
+	mounts.mu.Lock()
+	taken := m.ready
+	m.ready = true
+	mounts.mu.Unlock()
+	if taken {
+		panic("borgo.Mounter.Ready: the package " + name + " has a readiness check already: one per package [BORGO_E8046]")
+	}
+	Ready(name, check)
+}
+
+// MountedPackages is every package the app mounted and what each added, in
+// the order of their names.
+func MountedPackages() []MountedPackage {
+	mounts.mu.Lock()
+	defer mounts.mu.Unlock()
+	var out []MountedPackage
+	for _, m := range mounts.list {
+		if m.name == "" {
+			continue
+		}
+		p := MountedPackage{
+			Name: m.name, Prefix: m.prefix,
+			Routes:  append([]string(nil), m.routes...),
+			Exports: append([]string(nil), m.exports...),
+			Jobs:    append([]string(nil), m.jobs...),
+			Crons:   append([]string(nil), m.crons...),
+			Middleware: len(m.middleware) > 0, Migrations: m.migrations != nil, Ready: m.ready,
+		}
+		for name := range m.commands {
+			p.Commands = append(p.Commands, name)
+		}
+		sort.Strings(p.Routes)
+		sort.Strings(p.Exports)
+		sort.Strings(p.Commands)
+		out = append(out, p)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// PackageMigrations is the migrations the mounted packages handed over, for
+// the app's migrator, in the order of the packages' names:
+//
+//	migrations := migrate.New(db, files, migrate.Postgres)
+//	migrations.Sources = borgo.PackageMigrations()
+//
+// Called after the packages' Mounts. Nothing runs them but the app.
+func PackageMigrations() []migrate.Source {
+	mounts.mu.Lock()
+	defer mounts.mu.Unlock()
+	var out []migrate.Source
+	for _, m := range mounts.list {
+		if m.name != "" && m.migrations != nil {
+			out = append(out, migrate.Source{Name: m.name, FS: m.migrations})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// PackageCommand runs a command of a mounted package when args ask for one:
+// `package <name> <command> [arguments]`, which is what `borgo <name>
+// <command>` starts the app's binary with. ran is false for any other args,
+// and the app goes on to serve. Called from main after the packages' Mounts:
+//
+//	if code, ran := borgo.PackageCommand(ctx, os.Args[1:], os.Stdout); ran {
+//		os.Exit(code)
+//	}
+//
+// A package or a command nobody registered is answered 2, with the ones
+// there are.
+func PackageCommand(ctx context.Context, args []string, out io.Writer) (code int, ran bool) {
+	if len(args) == 0 || args[0] != "package" {
+		return 0, false
+	}
+	mounts.mu.Lock()
+	known := map[string]map[string]PackageCommandFunc{}
+	var lines []string
+	for _, m := range mounts.list {
+		if m.name == "" {
+			continue
+		}
+		known[m.name] = m.commands
+		for name := range m.commands {
+			lines = append(lines, "  "+m.name+" "+name)
+		}
+	}
+	mounts.mu.Unlock()
+	sort.Strings(lines)
+	list := func() {
+		if len(lines) == 0 {
+			fmt.Fprintln(out, "no package of this app has a command in Go")
+			return
+		}
+		fmt.Fprintln(out, "the commands the packages of this app have in Go:")
+		for _, l := range lines {
+			fmt.Fprintln(out, l)
+		}
+	}
+	if len(args) < 3 {
+		fmt.Fprintln(out, "usage: package <name> <command> [arguments]")
+		list()
+		return 2, true
+	}
+	commands, mounted := known[args[1]]
+	if !mounted {
+		fmt.Fprintf(out, "no package named %s is mounted in this app's main.go [BORGO_E8047]\n", args[1])
+		list()
+		return 2, true
+	}
+	run, ok := commands[args[2]]
+	if !ok {
+		fmt.Fprintf(out, "the package %s has no command named %s [BORGO_E8047]\n", args[1], args[2])
+		list()
+		return 2, true
+	}
+	return run(ctx, args[3:], out), true
+}

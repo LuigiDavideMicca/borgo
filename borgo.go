@@ -73,7 +73,7 @@ func register(by, pattern string, h http.HandlerFunc, fromAnySite bool, file str
 		panic(by + `: pattern "` + pattern + `" registered after borgo.Serve: the route table is already mounted, so this route would never be served; register in init() or before calling Serve`)
 	}
 	if _, dup := routes[pattern]; dup {
-		panic(by + `: pattern "` + pattern + `" registered twice; each route file must use a unique method + path`)
+		panic(by + `: pattern "` + pattern + `" registered twice; each route file must use a unique method + path` + routeOwner(pattern))
 	}
 	validatePattern(by, pattern, file, line)
 	if fromAnySite {
