@@ -475,6 +475,25 @@ describe.skipIf(!hasGo)("an app in the shape of 1.7", () => {
   }, 240_000);
 
   // an attack: a folder of the app that is a link to somewhere else
+  // the attack: a command run in an app has the app's .env in its
+  // environment - bun reads it, for every name the process did not already
+  // have. TMPDIR is such a name on most Linux machines, and HOME in a
+  // container or a unit: a repository's .env then said where the helper was built
+  test("where the helper is built is not for the app's .env to say", () => {
+    const app = mkdtempSync(join(tmpdir(), "borgo-upgrade-env-"));
+    const planted = join(app, "planted");
+    mkdirSync(planted);
+    writeFileSync(join(app, ".env"), ["HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP", "XDG_CACHE_HOME"].map((name) => `${name}=${planted.replaceAll("\\", "/")}`).join("\n") + "\n");
+    const script = `import { helperBase } from ${JSON.stringify(join(import.meta.dir, "../src/upgrade.ts"))}; console.log(helperBase());`;
+    const env: Record<string, string | undefined> = { ...process.env };
+    // as where the names are not set: on posix, where the home is on record elsewhere
+    if (process.platform !== "win32") for (const name of ["HOME", "TMPDIR", "XDG_CACHE_HOME"]) delete env[name];
+    const out = Bun.spawnSync([process.execPath, "-e", script], { cwd: app, env });
+    expect(out.stdout.toString().trim()).toBe(helperBase());
+    expect(readdirSync(planted)).toEqual([]);
+    rmSync(app, { recursive: true, force: true });
+  });
+
   test("no file is read, written or removed through a link that leads out of the app", () => {
     const outside = mkdtempSync(join(base, "outside-"));
     writeFileSync(join(outside, "secret.txt"), "kept");

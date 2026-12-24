@@ -15,7 +15,7 @@
 // command asks nothing, installs nothing and migrates nothing: it prints the
 // commands a person runs.
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, userInfo } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { banner, c, g } from "./colors";
 
@@ -133,7 +133,13 @@ export function containedPath(root: string, file: string): string | null {
 // place the environment decides, and an app's .env is read into the
 // environment of a command run in it. Checked each time: ours, and nobody else's
 export function helperBase(): string {
-  const dir = join(homedir(), ".cache", "borgo", "upgrade");
+  // the home the system has on record for the user, not the one HOME or
+  // USERPROFILE names: those are the environment's, and so the .env's
+  let home = "";
+  try {
+    home = userInfo().homedir;
+  } catch {}
+  const dir = join(home || homedir(), ".cache", "borgo", "upgrade");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   if (process.platform !== "win32") {
     const info = statSync(dir);
