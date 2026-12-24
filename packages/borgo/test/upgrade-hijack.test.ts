@@ -41,6 +41,37 @@ describe("2.0/hijack-after-write", () => {
     }
   });
 
+  test("names an upgrade made through a library, which has no Hijack call in the app's own files", async () => {
+    const root = app({
+      "api/gorilla.go":
+        'package api\n\nimport (\n\t"net/http"\n\n\t"github.com/gorilla/websocket"\n)\n\nvar upgrader = websocket.Upgrader{}\n\nfunc socket(w http.ResponseWriter, r *http.Request) {\n\tconn, err := upgrader.Upgrade(w, r, nil)\n\t_, _ = conn, err\n}\n',
+      "api/coder.go":
+        'package api\n\nimport (\n\t"net/http"\n\n\t"github.com/coder/websocket"\n)\n\nfunc live(w http.ResponseWriter, r *http.Request) {\n\tc, err := websocket.Accept(w, r, nil)\n\t_, _ = c, err\n}\n',
+      "api/proxy.go":
+        'package api\n\nimport (\n\t"net/http"\n\t"net/http/httputil"\n)\n\nfunc tunnel(w http.ResponseWriter, r *http.Request) {\n\tp := &httputil.ReverseProxy{}\n\tp.ServeHTTP(w, r)\n}\n',
+      // Upgrade( of something that is no websocket, and a ReverseProxy in a comment: neither is named
+      "api/other.go": 'package api\n\n// a ReverseProxy would do\nfunc plan(a account) { a.Upgrade(2) }\n',
+      // a method value, a call after the // of an address in a string, and one inside a block comment
+      "api/odd.go":
+        'package api\n\nfunc odd(h http.Hijacker) {\n\ttake := h.Hijack\n\tlog("see https://example.com/x"); h.Hijack()\n\t/* h.Hijack()\n\t   h.Hijack() */\n\t_ = take\n}\n',
+    });
+    try {
+      const report = await upgrade(root, { to: "2.0.0" });
+      const step = report.steps.find((s) => s.id === "2.0/hijack-after-write")!;
+      expect(step.findings.map((f) => [f.file, f.line])).toEqual([
+        ["api/coder.go", 10],
+        ["api/gorilla.go", 12],
+        ["api/odd.go", 4],
+        ["api/odd.go", 5],
+        ["api/proxy.go", 9],
+      ]);
+      expect(step.findings[1]!.message).toContain("a library");
+      expect(step.findings[4]!.message).toContain("ReverseProxy");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("an app that takes no connection has nothing to be told", async () => {
     const root = app({ "api/hello.go": "package api\n\nfunc hello() {}\n" });
     try {
