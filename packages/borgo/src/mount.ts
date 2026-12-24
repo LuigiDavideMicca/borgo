@@ -270,6 +270,12 @@ export function mount({ createElement, hydrateRoot, Component, Suspense, routes,
   // page on screen. Any page rendered whole takes it away
   let over: { url: string; hit: Intercept; props: Record<string, unknown> } | null = null;
   const overlay = () => (over ? { layout: over.hit.layout, slot: over.hit.slot, module: over.hit.module, props: over.props } : null);
+  // the route of the page on screen as the server will find it, by its
+  // address: a props answer names its page by file, which the pages of
+  // pages/[lang]/ share across languages, so currentRoute may be another
+  // language's entry of the same file. For an address no page of the table
+  // answers - a rewrite - the page on screen is all there is to ask
+  const leaving = () => pageAt(renderedUrl.split("?")[0]!)?.route ?? currentRoute;
 
   // the page's chunk did not load, or threw on its way in: the document the
   // server rendered is still on screen and still works as a document. Said
@@ -481,7 +487,7 @@ export function mount({ createElement, hydrateRoot, Component, Suspense, routes,
     }
     if (!withProps || !propsPathEnabled()) return;
     // what a click would be shown: the interceptor's props when the page on screen has one for it
-    const from = currentRoute && interceptFor(currentRoute, matched.route) ? renderedUrl : undefined;
+    const from = currentRoute && interceptFor(leaving(), matched.route) ? renderedUrl : undefined;
     const cacheKey = to.pathname + to.search + (from === undefined ? "" : overKey + from);
     const hit = propsCache.get(cacheKey);
     if (hit && performance.now() - hit.time < propsTtl) return;
@@ -718,7 +724,7 @@ export function mount({ createElement, hydrateRoot, Component, Suspense, routes,
     // the entry that was pushed for it, over the page it was opened over
     const hit =
       currentRoute && currentModule && root && (push === true || history.state?.__borgo_over === renderedUrl)
-        ? interceptFor(currentRoute, matched.route)
+        ? interceptFor(leaving(), matched.route)
         : null;
     if (hit && (await openOver(to, hit, push, arriving, seq, said))) return;
     if (seq !== navSeq) return;

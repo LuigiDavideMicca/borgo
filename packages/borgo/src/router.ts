@@ -310,7 +310,7 @@ export type LayoutProps<L extends (...args: any[]) => unknown = () => {}, S exte
 // route's other loaders, after its guards. One that throws is the slot's
 // failure and nobody else's: ErrorBoundary is shown in its place, or a
 // plain notice. Loading is the fallback of the <Suspense> the slot is
-// rendered in, for a component that suspends on a promise among its props.
+// rendered in, for a slot page that suspends while it renders.
 export type SlotModule = {
   default: ComponentType<any>;
   loader?: (ctx: LoaderContext<any>) => Promise<Record<string, unknown>>;

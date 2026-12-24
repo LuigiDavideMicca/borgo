@@ -191,6 +191,18 @@ test.describe("slots", () => {
     expect(errors).toEqual([]);
   });
 
+  test("a slot that suspends streams in behind its Loading; the page and the other slots are in the shell", async () => {
+    // the document in the order it was sent: the shell, with the slot's
+    // Loading where the slot is, then what the slot became
+    const html = await (await fetch(base + "/dashboard/settings")).text();
+    const streamed = html.indexOf("help: settings");
+    expect(streamed).toBeGreaterThan(-1);
+    for (const shell of ["<h1>Settings</h1>", "help: loading", "activity: default", "online"]) {
+      expect(html.indexOf(shell)).toBeGreaterThan(-1);
+      expect(html.indexOf(shell)).toBeLessThan(streamed);
+    }
+  });
+
   test("a page that ships no JavaScript has its slots in the document", async () => {
     const html = await (await fetch(base + "/dashboard/plain")).text();
     expect(html).toContain("<h1>Plain</h1>");
