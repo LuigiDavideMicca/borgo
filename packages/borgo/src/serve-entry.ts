@@ -29,7 +29,8 @@ if (import.meta.main) {
     // a broken build keeps the port: serve the error, the next rebuild reloads
     console.error(error);
     const { overlayHtml, overlayPanel } = await import("./overlay");
-    const { devTools, recordError } = await import("./dev-errors");
+    const { devCaller, devTools, recordError } = await import("./dev-errors");
+    const { internalKeyRejects } = await import("./util");
     // kept once, for /__borgo/dev/errors.json: an agent reads a failed build there
     recordError(error, { kind: "build" });
     // the same address serve() would have bound: in render mode that is the
@@ -43,7 +44,11 @@ if (import.meta.main) {
         ...(hostname ? { hostname } : {}),
         async fetch(req) {
           const url = new URL(req.url);
-          const tool = await devTools(req, url, { panel: overlayPanel });
+          // the port serve() would have kept to the go front keeps to it
+          // here as well: a build that broke opens no door a build that
+          // worked had shut. Every process on the machine reaches a loopback port
+          if (switches.render && internalKeyRejects(req, switches.internalKey)) return new Response("forbidden", { status: 403 });
+          const tool = await devTools(req, url, { panel: overlayPanel, behindFront: switches.render });
           if (tool) return tool;
           // the css poke: nothing to compile here, and the header sends the
           // orchestrator to restart this process instead
@@ -52,7 +57,7 @@ if (import.meta.main) {
           }
           // every browser waits on the go front's channel: the poke below,
           // and the next boot that builds, tell it, and the overlay reloads
-          return new Response(overlayHtml(error, { kind: "build", route: `${req.method} ${url.pathname}${url.search}` }), {
+          return new Response(overlayHtml(error, { kind: "build", route: `${req.method} ${url.pathname}${url.search}` }, undefined, "", devCaller(req, switches.render)), {
             status: 500,
             headers: { "Content-Type": "text/html; charset=utf-8", "x-borgo-fallback": "1" },
           });

@@ -303,7 +303,7 @@ test.describe("borgo dev", () => {
     // dev maps the entry inline: the browser's tools show client/vanilla.ts
     const src = await page.locator('script[data-borgo-entry="vanilla"]').getAttribute("src");
     expect(await (await page.request.get(base + src!)).text()).toContain("sourceMappingURL=data:");
-    await page.waitForFunction(() => (window as unknown as { __BORGO_DEV__?: number }).__BORGO_DEV__ === 1);
+    await page.waitForFunction(() => Boolean((window as unknown as { __BORGO_DEV__?: number | string }).__BORGO_DEV__));
     writeFileSync(entry, original.replace("`vanilla ${count}`", "`edited ${count}`"));
     await expect(page.getByTestId("vanilla-button")).toHaveText("edited 0", { timeout: 60_000 });
   });

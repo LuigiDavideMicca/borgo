@@ -106,3 +106,90 @@ func TestFrontPassesTheDevToolsInDevOnly(t *testing.T) {
 		t.Errorf("a dot segment: %d forwarded=%v", code, seen != nil)
 	}
 }
+
+// the attack: a reverse proxy or a tunnel on this machine. It connects from
+// 127.0.0.1 and writes the Host it was told to, so the peer and the name both
+// say "this machine" for anybody it lets in. What it adds to the request is
+// what gives it away
+func TestDevToolCallerRefusesWhatCameThroughAProxy(t *testing.T) {
+	for _, name := range []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-IP", "x-real-ip", "x-forwarded-for"} {
+		r := httptest.NewRequest("GET", "http://localhost:3000/__borgo/dev/errors.json", nil)
+		r.RemoteAddr = "127.0.0.1:50000"
+		r.Host = "localhost:3000"
+		if !devToolCaller(r) {
+			t.Fatal("the request without the header is the developer's")
+		}
+		r.Header.Set(name, "203.0.113.9")
+		if devToolCaller(r) {
+			t.Errorf("%s: a proxied request was taken for the developer's own", name)
+		}
+		// present and empty is present
+		r.Header.Set(name, "")
+		if devToolCaller(r) {
+			t.Errorf("%s, empty: a proxied request was taken for the developer's own", name)
+		}
+	}
+}
+
+// what the front says to the render service of the caller, in dev: its own
+// word, set for the developer alone and never a client's
+func TestFrontStatesTheDevCallerItself(t *testing.T) {
+	var seen http.Header
+	renderer := fakeRenderer(t, &seen)
+	defer renderer.Close()
+	dev := httptest.NewServer(frontWith(t, renderer, frontOptions{trusted: trustAll, dev: true, devCh: newDevChannel()}))
+	defer dev.Close()
+	prod := httptest.NewServer(frontWith(t, renderer, frontOptions{trusted: trustAll}))
+	defer prod.Close()
+	ask := func(base, path string, headers map[string]string) (int, string) {
+		t.Helper()
+		seen = nil
+		req, _ := http.NewRequest("GET", base+path, nil)
+		for k, v := range headers {
+			if k == "Host" {
+				req.Host = v
+			} else {
+				req.Header.Set(k, v)
+			}
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if seen == nil {
+			return res.StatusCode, "(not forwarded)"
+		}
+		return res.StatusCode, seen.Get(devCallerHeader)
+	}
+	if _, got := ask(dev.URL, "/tasks", nil); got != "1" {
+		t.Errorf("the developer's own request for a page: %q, want 1", got)
+	}
+	strangers := []map[string]string{
+		{"X-Forwarded-For": "203.0.113.9"},
+		{"X-Forwarded-Host": "app.example"},
+		{"X-Forwarded-Proto": "https"},
+		{"X-Real-IP": "203.0.113.9"},
+		{"Forwarded": "for=203.0.113.9"},
+		{"Host": "evil.example"},
+		{"Origin": "https://evil.example"},
+		{"Sec-Fetch-Site": "cross-site"},
+	}
+	for _, headers := range strangers {
+		// and each of them writes the header itself, as an attacker would
+		headers[devCallerHeader] = "1"
+		if code, got := ask(dev.URL, "/tasks", headers); got != "" {
+			t.Errorf("%v: %d, the render service was told %q", headers, code, got)
+		}
+	}
+	// the tools' own addresses: refused at the front, before the render service
+	for _, name := range []string{"X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-IP", "Forwarded"} {
+		if code, got := ask(dev.URL, "/__borgo/dev/errors.json", map[string]string{name: "203.0.113.9"}); code != 403 || got != "(not forwarded)" {
+			t.Errorf("errors.json through a proxy (%s): %d %s", name, code, got)
+		}
+	}
+	// production says nothing of the kind, whatever is sent
+	if _, got := ask(prod.URL, "/tasks", map[string]string{devCallerHeader: "1"}); got != "" {
+		t.Errorf("in production the render service was told %q", got)
+	}
+}

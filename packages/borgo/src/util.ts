@@ -1285,7 +1285,10 @@ export function withAssetOrigin(shell: string, origin: string): string {
   return `${moved.slice(0, at)}<meta name="${ASSET_ORIGIN_META}" content="${origin}">${moved.slice(at)}`;
 }
 
-export function prepareShell(source: string, dev: boolean, names: AssetNames = {}, assetOrigin = ""): ShellParts {
+// `devMark`: what a dev page sets window.__BORGO_DEV__ to, as script text:
+// 1, or the dev session's token, which the page's own dev client sends back
+// to /__borgo/dev (server.ts; dev-errors.ts says why it is the page that has it)
+export function prepareShell(source: string, dev: boolean, names: AssetNames = {}, assetOrigin = "", devMark = "1"): ShellParts {
   const origin = dev ? "" : assetOrigin;
   let shell = withAssetOrigin(resolveAssetUrls(source, names), origin);
   const assets = `${origin}/assets/`;
@@ -1321,7 +1324,7 @@ export function prepareShell(source: string, dev: boolean, names: AssetNames = {
   const clientInStart = start.match(clientScriptRe)?.[0];
   const zeroJsTail = (islands: boolean) => {
     const entry = islands ? `<script${NONCE_SLOT} type="module" src="${assets}${islandsSrc}"></script>` : "";
-    const inline = dev ? DEV_INLINE_CLIENT : "";
+    const inline = dev ? DEV_INLINE_CLIENT.replace("window.__BORGO_DEV__=1;", () => `window.__BORGO_DEV__=${devMark};`) : "";
     if (!clientInStart) return end.replace(PROPS_SLOT, inline).replace(clientScriptRe, entry);
     // nothing to take the place of here: the islands' entry goes where the
     // props of a hydrated page would, or before the body closes
@@ -1339,7 +1342,7 @@ export function prepareShell(source: string, dev: boolean, names: AssetNames = {
     ...(clientInStart ? { clientInStart } : {}),
     // the shell's own language rides with its title: the document a page
     // with a lang of its own was rendered into no longer says what it was
-    stateTail: `;window.__BORGO_TITLE__=${scriptJson(title)}${shellLang(start)}${dev ? ";window.__BORGO_DEV__=1" : ""}</script>`,
+    stateTail: `;window.__BORGO_TITLE__=${scriptJson(title)}${shellLang(start)}${dev ? `;window.__BORGO_DEV__=${devMark}` : ""}</script>`,
   };
 }
 

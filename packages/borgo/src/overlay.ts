@@ -55,7 +55,7 @@ export function overlayPanel(e: DevError, nonce = ""): string {
   const parts: string[] = [
     `<div class="wrap">`,
     `<div class="mark">⌂ borgo</div>`,
-    `<div class="kind">${escapeHtml(TITLES[e.kind])}${e.code ? ` · <b>${escapeHtml(e.code)}</b>` : ""}</div>`,
+    `<div class="kind">${escapeHtml(TITLES[e.kind])}${e.code ? ` · <b>${escapeHtml(e.code)}</b>` : ""}${e.reportedBy === "browser" ? " · as the browser reported it" : ""}</div>`,
     `<h1>${escapeHtml(e.name === "Error" ? e.message : `${e.name}: ${e.message}`)}</h1>`,
   ];
   for (const cause of e.causes) parts.push(`<div class="cause">caused by ${escapeHtml(`${cause.name}: ${cause.message}`)}</div>`);
@@ -98,7 +98,15 @@ const scriptJson = (value: unknown) => JSON.stringify(value).replaceAll("<", "\\
 
 // `request`: what was asked for, when the failure was a request's.
 // `nonce`: the policy's, when the app's own BORGO_CSP asks for one in dev
-export function overlayHtml(error: unknown, request?: Request | { kind?: DevErrorKind; route?: string; nonce?: string }, root = process.cwd(), requestNonce = ""): string {
+// `full`: the caller is the developer (dev-errors.ts, devCaller). Anybody
+// else is told what failed and nothing of the source, and is given no token
+export function overlayHtml(
+  error: unknown,
+  request?: Request | { kind?: DevErrorKind; route?: string; nonce?: string },
+  root = process.cwd(),
+  requestNonce = "",
+  full = true,
+): string {
   let context: { kind: DevErrorKind; route?: string } = { kind: "render" };
   let nonce = requestNonce;
   if (request instanceof Request) {
@@ -114,6 +122,28 @@ export function overlayHtml(error: unknown, request?: Request | { kind?: DevErro
   }
   const record = recordError(error, context, root);
   const attr = nonce ? ` nonce="${escapeHtml(nonce)}"` : "";
+  if (!full) {
+    return `<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>error · borgo</title>
+    <style${attr}>body { margin: 0; background: #221b16; color: #f5ead9; font-family: ui-monospace, monospace; padding: 2.5rem 1.5rem; } h1 { font-size: 1.15rem; color: #e8a07e; white-space: pre-wrap; overflow-wrap: anywhere; } p { color: #b5a08f; }</style>
+  </head>
+  <body>
+    <p>⌂ borgo · ${escapeHtml(TITLES[record.kind])}</p>
+    <h1>${escapeHtml(record.name === "Error" ? record.message : `${record.name}: ${record.message}`)}</h1>
+    <p>The place in the source is shown on the machine that runs borgo dev, at a loopback address.</p>
+    <script${attr}>
+      new EventSource("/__borgo/dev").onmessage = (e) => {
+        const m = JSON.parse(e.data);
+        if ((m.type === "reload" || m.type === "js") && (!m.stamp || m.stamp > performance.timeOrigin)) location.reload();
+      };
+    </script>
+  </body>
+</html>`;
+  }
   return `<!DOCTYPE html>
 <html lang="en">
   <head>

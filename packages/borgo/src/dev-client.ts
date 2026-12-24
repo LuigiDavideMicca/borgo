@@ -28,17 +28,38 @@ function reported(value: unknown, fallback: string): Reported {
 
 let showing = 0;
 
-export function reportDevError(kind: "client" | "rejection", value: unknown, fallback: string): void {
+// the session's token, which the server wrote into this page's own document
+// when the page was the developer's; "" on anybody else's, whose mark is 1
+const token = (): string => {
+  const mark = (window as { __BORGO_DEV__?: unknown }).__BORGO_DEV__;
+  return typeof mark === "string" ? mark : "";
+};
+
+// what React handed over as recovered from while hydrating (mount.ts): said
+// first, as what it is, and not said again when the same error reaches the
+// window's listener a moment later
+const said = new WeakSet<object>();
+export function noteRecovered(error: unknown): void {
+  if (typeof error !== "object" || error === null || !/hydrat/i.test(String((error as { message?: unknown }).message ?? ""))) return;
+  reportDevError("hydration", error, "");
+  said.add(error);
+}
+
+export function reportDevError(kind: "client" | "rejection" | "hydration", value: unknown, fallback: string): void {
+  if (kind !== "hydration" && typeof value === "object" && value !== null && said.delete(value)) return;
   const error = reported(value, fallback);
   const mine = ++showing;
-  showOverlay(kind === "client" ? "client error" : "unhandled rejection", error.stack ?? error.message);
+  showOverlay(kind === "rejection" ? "unhandled rejection" : "client error", error.stack ?? error.message);
+  // a page that was given no token is not the developer's: it keeps the
+  // notice above, and asks the server for nothing
+  if (!token()) return;
   fetch("/__borgo/dev/error", {
     method: "POST",
-    headers: { "Content-Type": "application/json", "X-Borgo-Dev": "1" },
+    headers: { "Content-Type": "application/json", "X-Borgo-Dev": token() },
     body: JSON.stringify({ kind, ...error, route: `GET ${location.pathname}${location.search}` }),
   })
     .then((res) => (res.ok ? res.json() : null))
-    .then((answer: { html?: string; text?: string; token?: string } | null) => {
+    .then((answer: { html?: string; text?: string } | null) => {
       // a later error has the screen, or the notice was dismissed
       const notice = document.getElementById("borgo-overlay");
       if (!answer?.html || mine !== showing || !notice) return;
@@ -60,7 +81,7 @@ export function reportDevError(kind: "client" | "rejection", value: unknown, fal
         }
       }
       notice.replaceWith(panel);
-      wireOverlay(panel, answer.token ?? "", answer.text ?? "", () => panel.remove());
+      wireOverlay(panel, token(), answer.text ?? "", () => panel.remove());
     })
     .catch(() => {});
 }

@@ -431,7 +431,7 @@ func monitorPath(r *http.Request) string {
 // process read a client's (found by the security matrix of 1.4.1). A mirror
 // deletes the same list at its own door.
 func dropStatedNames(r *http.Request) {
-	for _, name := range [...]string{peerHeader, countryHeader, languageHeader, siteHeader, internalKeyHeader, sessionHeader, localsHeader, sharedRenderHeader} {
+	for _, name := range [...]string{peerHeader, countryHeader, languageHeader, siteHeader, internalKeyHeader, sessionHeader, localsHeader, sharedRenderHeader, devCallerHeader} {
 		r.Header.Del(name)
 	}
 }
@@ -924,6 +924,13 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			pr.Out.Header.Del(sharedRenderHeader)
 			pr.Out.Header.Set(internalKeyHeader, key)
 			pr.Out.Header.Set(peerHeader, pr.In.RemoteAddr)
+			// in dev, whether the caller is the developer: asked of the
+			// request as it arrived, before this hop wrote its own
+			// X-Forwarded-*. Never in production, and never a client's word
+			pr.Out.Header.Del(devCallerHeader)
+			if opts.dev && devToolCaller(pr.In) {
+				pr.Out.Header.Set(devCallerHeader, "1")
+			}
 			if country := Country(pr.In); country != "" {
 				pr.Out.Header.Set(countryHeader, country)
 			}

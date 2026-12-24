@@ -1,5 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { copyFileSync, cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
@@ -146,9 +146,55 @@ test.describe("under borgo dev's own policy", () => {
     expect(await refused(page)).toEqual([]);
 
     // the record an agent reads is the one the page shows
-    const said = (await (await fetch(session!.base + "/__borgo/dev/errors.json")).json()) as { errors: Array<{ message: string; source?: { file: string; line: number } }> };
+    // with the secret borgo dev wrote in .borgo/dev.json, as a tool reads it
+    const file = JSON.parse(readFileSync(join(session!.dir, ".borgo", "dev.json"), "utf8")) as { secret: string; errors: string };
+    expect(file.secret).toMatch(/^[0-9a-f]{64}$/);
+    if (process.platform !== "win32") expect(statSync(join(session!.dir, ".borgo", "dev.json")).mode & 0o777).toBe(0o600);
+    const errors = session!.base + "/__borgo/dev/errors.json";
+    const said = (await (await fetch(errors, { headers: { "X-Borgo-Dev": file.secret } })).json()) as {
+      errors: Array<{ message: string; reportedBy: string; source?: { file: string; line: number } }>;
+    };
     expect(said.errors[0]!.message).toBe("the render broke");
+    expect(said.errors[0]!.reportedBy).toBe("server");
     expect(said.errors[0]!.source).toMatchObject({ file: "pages/broken.tsx", line: 6 });
+
+    // the attacks, on the running server. No secret; the old header; through a proxy
+    const token = await page.evaluate(() => JSON.parse(document.getElementById("borgo-error")!.textContent!).token as string);
+    expect(token).toMatch(/^[0-9a-f]{32}$/);
+    for (const headers of [{}, { "X-Borgo-Dev": "1" }, { "X-Borgo-Dev": file.secret, "X-Forwarded-For": "203.0.113.9" }, { "X-Borgo-Dev": file.secret, "X-Real-IP": "203.0.113.9" }] as Record<string, string>[]) {
+      const refused = await fetch(errors, { headers });
+      expect(refused.status, JSON.stringify(headers)).toBe(403);
+      expect(await refused.text()).not.toContain("the render broke");
+    }
+    // a report that names files of the app to have them read back
+    const report = (headers: Record<string, string>, stack: string) =>
+      fetch(session!.base + "/__borgo/dev/error", { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify({ message: "x", stack }) });
+    const guessed = await report({ "X-Borgo-Dev": "1" }, "at a (main.go:1:1)");
+    expect(guessed.status).toBe(403);
+    expect(await guessed.text()).not.toContain(token);
+    for (const named of ["main.go", "go.mod", "package.json", ".borgo/dev.json", "pages/broken.tsx", join(session!.dir, "pages", "broken.tsx")]) {
+      const answered = await report({ "X-Borgo-Dev": token }, `Error: x\n    at a (${named}:1:1)`);
+      expect(answered.status).toBe(200);
+      const text = await answered.text();
+      expect(text).not.toContain(token);
+      expect(text).not.toContain(file.secret);
+      expect(text).not.toContain("package main");
+      expect(text).not.toContain("the render broke");
+      expect((JSON.parse(text) as { error: { source?: unknown; reportedBy: string } }).error).toMatchObject({ reportedBy: "browser" });
+      expect((JSON.parse(text) as { error: { source?: unknown } }).error.source).toBeUndefined();
+    }
+    // the page of the error, asked through a proxy: what failed, and nothing of the source or the token
+    const proxied = await fetch(session!.base + "/broken", { headers: { "X-Forwarded-For": "203.0.113.9" } });
+    expect(proxied.status).toBe(500);
+    const bare = await proxied.text();
+    expect(bare).toContain("the render broke");
+    for (const kept of [token, "borgo-error", "throw new Error", "pages/broken.tsx", "the cause below it"]) expect(bare).not.toContain(kept);
+    // and a page that works carries the token for the developer alone
+    const mine = await (await fetch(session!.base + "/click")).text();
+    expect(mine).toContain(`window.__BORGO_DEV__="${token}"`);
+    const theirs = await (await fetch(session!.base + "/click", { headers: { "X-Forwarded-Host": "app.example" } })).text();
+    expect(theirs).not.toContain(token);
+    expect(theirs).toContain("window.__BORGO_DEV__=1");
 
     // mended: the page comes by itself, with nobody reloading it
     writeFileSync(session!.broken, session!.original.replace("const state: { mended?: boolean } = {};", "const state: { mended?: boolean } = { mended: true };"));

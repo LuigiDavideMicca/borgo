@@ -12,6 +12,15 @@ import (
 // answers them (packages/borgo/src/dev-errors.ts); the front passes them on
 // in dev alone - in production every /__borgo/ name is a 404 - and only for
 // a caller it can tell is the developer.
+var devForwardedNames = [...]string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-Ip"}
+
+// devCallerHeader is what the front says to the render service, in dev, of a
+// request whose caller devToolCaller accepts: the render service shows the
+// whole of an error - the lines of the source, the session's token - to that
+// caller and to nobody else. Deleted from what a client sent, like every
+// name the two processes state to each other.
+const devCallerHeader = "X-Borgo-Dev-Caller"
+
 func devToolPath(cleaned string) bool {
 	switch cleaned {
 	case "/__borgo/dev/errors.json", "/__borgo/dev/error", "/__borgo/dev/open":
@@ -26,7 +35,19 @@ func devToolPath(cleaned string) bool {
 // origin. "open in editor" starts a program: a page of another site open in
 // the developer's browser must not be able to ask for it, and a phone on the
 // same network must not either, whatever BORGO_HOST the session listens on.
+//
+// And nothing stands in between: a reverse proxy or a tunnel on this machine
+// connects from 127.0.0.1 and may write whatever Host it is told to, so the
+// two checks above pass for anybody it lets in. What such a program adds to
+// a request says it is there - Forwarded, X-Forwarded-*, X-Real-IP - and a
+// request that carries any of them is not the developer's own browser or
+// tool, whatever else it says.
 func devToolCaller(r *http.Request) bool {
+	for _, name := range devForwardedNames {
+		if _, sent := r.Header[name]; sent {
+			return false
+		}
+	}
 	peer, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		peer = r.RemoteAddr
