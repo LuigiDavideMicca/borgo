@@ -48,6 +48,17 @@ export function reportDevError(kind: "client" | "rejection", value: unknown, fal
       // markup made by borgo dev from the error, every word of it escaped there;
       // it carries no script and no handler
       panel.innerHTML = answer.html;
+      // under a policy that takes a style by its nonce, the panel's is given
+      // the page's: an element made here, since one parsed from markup has none
+      const nonce = (document.querySelector("script[nonce]") as HTMLScriptElement | null)?.nonce;
+      if (nonce) {
+        for (const parsed of panel.querySelectorAll("style")) {
+          const style = document.createElement("style");
+          style.nonce = nonce;
+          style.textContent = parsed.textContent;
+          parsed.replaceWith(style);
+        }
+      }
       notice.replaceWith(panel);
       wireOverlay(panel, answer.token ?? "", answer.text ?? "", () => panel.remove());
     })

@@ -651,6 +651,18 @@ export async function serve({
   // owns WHEN they are read, before this function could bind anything
   const security = switches.security;
   const secure = (res: Response) => (security ? security.apply(res) : res);
+  // borgo dev's error page is a document with a style and a script of its
+  // own. Under borgo's dev policy they are allowed as they are; under a
+  // policy of the app's own that asks for a nonce (BORGO_CSP with {nonce})
+  // they carry one, and the answer names it - kept by the request, since the
+  // page is made where the error is caught and the header is set where the
+  // answer leaves
+  const overlayNonces = new WeakMap<Request, string>();
+  const devOverlay = (error: unknown, request?: Request): string => {
+    const nonce = request && security?.needsNonce ? crypto.randomUUID().replaceAll("-", "") : "";
+    if (nonce) overlayNonces.set(request!, nonce);
+    return overlayHtml(error, request, undefined, nonce);
+  };
 
   // csrf: one double-submit token, a cookie on rendered pages, echoed in a
   // hidden field by a page form action and in X-CSRF-Token by a proxied /api/*
@@ -839,7 +851,7 @@ export async function serve({
     runGuards,
     renderPage,
     sendJson,
-    renderOverlay: overlayHtml,
+    renderOverlay: devOverlay,
     build: dev ? undefined : assetNames["client.js"],
   };
   const propsOptions: PropsOptions = { runLoader, sendJson, build: actionOptions.build, i18n: i18nFor };
@@ -1173,7 +1185,7 @@ export async function serve({
           console.error(error);
           reportServerError(error, { request: req });
           if (dev) {
-            response = new Response(overlayHtml(error, req), {
+            response = new Response(devOverlay(error, req), {
               status: 500,
               headers: { "Content-Type": "text/html; charset=utf-8" },
             });
@@ -1202,6 +1214,10 @@ export async function serve({
       if (dev) logRequest(req, url.pathname, response.status, performance.now() - t0);
       // the front reloads the policy table when this changes
       if (render) response.headers.set(BOOT_HEADER, String(bootStamp));
+      const overlayNonce = dev ? overlayNonces.get(req) : undefined;
+      if (overlayNonce && security && response.status === 500 && !response.headers.has("Content-Security-Policy")) {
+        response.headers.set("Content-Security-Policy", security.cspFor(overlayNonce));
+      }
       return secure(response);
     },
   }));

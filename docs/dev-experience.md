@@ -100,6 +100,8 @@ In dev, a server-side render error becomes a readable overlay page instead of th
 
 If the *build* is what broke, the fallback server serves the overlay and the front keeps `/__borgo/dev` open, so the page heals itself: fix the file, and the browser reloads on its own.
 
+The overlay writes no inline handler and holds under the policy the app is served with. Under borgo's own dev policy its style and script are allowed as they are; under a [`BORGO_CSP`](security.md) of your own that takes scripts and styles by `{nonce}`, the error page carries the nonce its answer names, and the panel laid over a page takes that page's. Both are run in a browser by the framework's own tests, with `script-src {nonce} 'strict-dynamic'; style-src {nonce}`.
+
 ### The errors as JSON
 
 `GET /__borgo/dev/errors.json` answers the last twenty errors of the session, newest first - renders, the browser's, a failed build - so that a tool or an agent can read what the overlay shows:

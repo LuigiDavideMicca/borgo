@@ -48,7 +48,8 @@ export const OVERLAY_CSS =
 
 // the panel: markup with no script and no handler in it. client-overlay.ts
 // finds the buttons by their data attributes
-export function overlayPanel(e: DevError): string {
+// `nonce`: for the panel's <style>, under a policy that asks for one
+export function overlayPanel(e: DevError, nonce = ""): string {
   const open = (file: string, line: number, column: number, label: string) =>
     `<button type="button" data-borgo-open="${escapeHtml(`${file}|${line}|${column}`)}">${label}</button>`;
   const parts: string[] = [
@@ -89,7 +90,7 @@ export function overlayPanel(e: DevError): string {
     `<p class="foot">docs: ${escapeHtml(e.docs)} · this appears in dev only · the same record is at /__borgo/dev/errors.json</p>`,
     `</div>`,
   );
-  return `<style>${OVERLAY_CSS}</style><div class="borgo-ov">${parts.join("")}</div>`;
+  return `<style${nonce ? ` nonce="${escapeHtml(nonce)}"` : ""}>${OVERLAY_CSS}</style><div class="borgo-ov">${parts.join("")}</div>`;
 }
 
 // a value inside a <script type="application/json">: nothing in it ends the element
@@ -97,9 +98,9 @@ const scriptJson = (value: unknown) => JSON.stringify(value).replaceAll("<", "\\
 
 // `request`: what was asked for, when the failure was a request's.
 // `nonce`: the policy's, when the app's own BORGO_CSP asks for one in dev
-export function overlayHtml(error: unknown, request?: Request | { kind?: DevErrorKind; route?: string; nonce?: string }, root = process.cwd()): string {
+export function overlayHtml(error: unknown, request?: Request | { kind?: DevErrorKind; route?: string; nonce?: string }, root = process.cwd(), requestNonce = ""): string {
   let context: { kind: DevErrorKind; route?: string } = { kind: "render" };
-  let nonce = "";
+  let nonce = requestNonce;
   if (request instanceof Request) {
     let path = request.url;
     try {
@@ -122,7 +123,7 @@ export function overlayHtml(error: unknown, request?: Request | { kind?: DevErro
     <style${attr}>body { margin: 0; background: #221b16; }</style>
   </head>
   <body>
-    ${overlayPanel(record)}
+    ${overlayPanel(record, nonce)}
     <script type="application/json" id="borgo-error"${attr}>${scriptJson({ token: devToken, text: agentText(record) })}</script>
     <script${attr}>
       (() => {

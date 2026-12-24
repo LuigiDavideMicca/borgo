@@ -14,13 +14,19 @@ export function showOverlay(title: string, detail: string) {
     "white-space:pre-wrap;line-height:1.5;max-width:56rem;margin:0 auto";
   const header = document.createElement("div");
   header.style.cssText = "max-width:56rem;margin:0 auto 1rem";
-  header.innerHTML =
-    '<div style="color:#d9825f;font-weight:bold">⌂ borgo</div>' +
-    `<h1 style="font-size:1.2rem;color:#e8a07e;margin:.5rem 0">${title}</h1>` +
-    '<button style="position:absolute;top:1rem;right:1.5rem;background:none;border:1px solid #3d2f24;color:#b5a08f;border-radius:6px;padding:.3rem .8rem;cursor:pointer">dismiss</button>';
-  // a listener, not an onclick in the markup: the default policy runs no
-  // inline script, and a notice nobody can close covers what they had typed
-  header.querySelector("button")!.addEventListener("click", () => el.remove());
+  // elements and their style set from here, never markup with style="…": a
+  // policy that takes styles by their nonce refuses the attribute, and the
+  // notice would cover the page unstyled. A listener, not an onclick, for
+  // the same reason: a notice nobody can close covers what they had typed
+  const part = (tag: string, css: string, text: string) => {
+    const node = document.createElement(tag);
+    node.style.cssText = css;
+    node.textContent = text;
+    return node;
+  };
+  const close = part("button", "position:absolute;top:1rem;right:1.5rem;background:none;border:1px solid #3d2f24;color:#b5a08f;border-radius:6px;padding:.3rem .8rem;cursor:pointer", "dismiss");
+  close.addEventListener("click", () => el.remove());
+  header.append(part("div", "color:#d9825f;font-weight:bold", "⌂ borgo"), part("h1", "font-size:1.2rem;color:#e8a07e;margin:.5rem 0", title), close);
   el.append(header, pre);
   document.body.appendChild(el);
 }
