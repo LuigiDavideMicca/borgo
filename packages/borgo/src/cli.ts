@@ -157,6 +157,14 @@ switch (command) {
     }
     const binSize = Bun.file(bin).size;
     say(`  ${c.sage(g.ok)} ${bin.padEnd(28)} ${kb(binSize).padStart(9)} ${c.dim("go front binary")}`);
+    // (packages) what each package of packages.ts and each one mounted in Go
+    // adds to this build: read here, before it is shipped
+    const { packagesReport } = await import("./build");
+    const packageLines = packagesReport();
+    if (packageLines.length) {
+      say("");
+      for (const line of packageLines) say(line);
+    }
     say(`\n  done in ${c.bold(fmtMs(performance.now() - t0))}`);
     say(
       `  ${c.dim(`${g.dot} restart borgo start to serve this build ${g.dot} a server left running holds the previous document, whose assets are gone`)}\n`,
@@ -507,6 +515,12 @@ switch (command) {
   }
 
   default: {
+    // (packages) `borgo <package> <command>`: a command of a package the app lists
+    if (command && /^[a-z][a-z0-9-]*$/.test(command) && (existsSync("packages.ts") || existsSync(".borgo/api-packages.json"))) {
+      const { packageCommand } = await import("./packages-cli");
+      const code = await packageCommand(command, process.argv.slice(3));
+      if (code !== null) process.exit(code);
+    }
     console.log(`\n  ${banner()}\n\n  usage: borgo <dev|build|start|mirror|export|deploy|pwa|doctor|i18n|font|indexnow|migrate|check|routes|openapi|docs|upgrade|mcp>\n`);
     // the banner answers --help and --version, which must not exit 1
     process.exit(!command || /^(-h|--help|-v|--version)$/.test(command) ? 0 : 1);

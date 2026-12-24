@@ -49,8 +49,10 @@ import {
   PACKAGES_FILE,
   PACKAGES_SUMMARY,
   appLayoutsAbove,
+  buildDevPanels,
   bundlerPlugins,
   checkPackages,
+  mergePackageContent,
   mountPages,
   packageEntryKey,
   packageLayoutsOf,
@@ -2607,6 +2609,11 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   // before the bundle too: a broken link or a refused frontmatter fails the build early
   const contentFiles = contentConfig ? await buildContent(imagePlan?.extra ?? {}, outDir) : [];
   wrote.push(...contentFiles);
+  // packages.ts: the collections packages supply, beside content.ts's own;
+  // and, under borgo dev, the panels they add to the page
+  const listed = (await packagesOfBuild()).list;
+  if (listed || existsSync(".borgo/packages.json")) await mergePackageContent(listed ?? [], dev, process.cwd(), Boolean(contentConfig));
+  await buildDevPanels(listed ?? [], dev, outDir);
   const stylesheet = await css;
 
   // the app's client env rides into the bundle as one explicit define; a

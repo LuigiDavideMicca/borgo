@@ -524,3 +524,117 @@ export function packageLines(file: PackagesFile, go: readonly GoPackage[] | null
   }
   return lines;
 }
+
+// --- content -------------------------------------------------------------------
+
+// The entries packages supply, as data collections beside content.ts's own in
+// .borgo/content.json: read with content.list("cms-posts") like any other. A
+// collection is named for its package - "cms" or "cms-..." - and one the app
+// already has is refused, never merged into
+export async function mergePackageContent(list: readonly PackageRecord[], dev: boolean, appDir = process.cwd(), appHasContent = existsSync(join(appDir, "content.ts"))): Promise<string[]> {
+  const path = join(appDir, ".borgo/content.json");
+  const withContent = list.filter((pkg) => pkg.content && Object.keys(pkg.content).length);
+  if (!withContent.length) {
+    // a package's collections of the last build, in an app with no content.ts to write the file again
+    if (!appHasContent && existsSync(path)) rmSync(path, { force: true });
+    return [];
+  }
+  const built = (appHasContent && existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : { collections: {} }) as { collections: Record<string, unknown> };
+  const added: string[] = [];
+  for (const pkg of withContent) {
+    for (const [name, load] of Object.entries(pkg.content!)) {
+      const at = `package ${pkg.name}: content.${name}`;
+      if (Object.hasOwn(built.collections, name)) throw refused("BORGO_E8008", `${at} is a collection the app's content.ts already has - a package's collection is its own, and never merged into another`);
+      const entries = await load({ dev });
+      if (!Array.isArray(entries)) throw refused("BORGO_E8008", `${at} returns a list of entries, [{ slug: "hello", data: { title: "Hello" } }]`);
+      const seen = new Set<string>();
+      built.collections[name] = {
+        entries: entries.map((entry, i) => {
+          if (!entry || typeof entry.slug !== "string" || !/^[A-Za-z0-9_-]+(\/[A-Za-z0-9_-]+)*$/.test(entry.slug) || seen.has(entry.slug)) {
+            throw refused("BORGO_E8008", `${at}()[${i}] has the slug ${JSON.stringify(entry?.slug)}: letters, digits, - and _ in segments, once per collection`);
+          }
+          seen.add(entry.slug);
+          const data = entry.data ?? {};
+          try {
+            if (typeof data !== "object" || Array.isArray(data) || JSON.stringify(data) === undefined) throw new Error("not an object");
+          } catch {
+            throw refused("BORGO_E8008", `${at}()[${i}].data is an object that JSON can carry`);
+          }
+          return { collection: name, slug: entry.slug, id: entry.slug.split("/").pop()!, file: `package:${pkg.name}`, data };
+        }),
+        search: {},
+        url: false,
+        languages: false,
+        kind: "data",
+      };
+      added.push(name);
+    }
+  }
+  mkdirSync(join(appDir, ".borgo"), { recursive: true });
+  writeFileSync(path, JSON.stringify(built));
+  return added;
+}
+
+// --- dev panels ----------------------------------------------------------------
+
+export const DEV_PANELS_ENTRY = "borgo-panels.js";
+const PANEL_FILE = /^borgo-panel(s|-[a-z0-9-]+)\.js$/;
+
+// Under borgo dev alone: each panel's module bundled for the browser, and
+// the small script that lists them in a corner of the page, inside a shadow
+// root of its own - a panel's styles and the page's never meet. A panel is
+// `export default (root: HTMLElement, panel: { id, title }) => void`, and is
+// loaded when its tab is opened. A production build removes what a dev build left
+export async function buildDevPanels(list: readonly PackageRecord[], dev: boolean, outDir: string): Promise<string[]> {
+  if (existsSync(outDir)) for (const file of readdirSync(outDir)) if (PANEL_FILE.test(file)) rmSync(join(outDir, file), { force: true });
+  const panels = dev ? list.flatMap((pkg) => (pkg.dev?.panels ?? []).map((panel) => ({ ...panel, package: pkg.name }))) : [];
+  if (!panels.length) return [];
+  const wrote: string[] = [];
+  for (const panel of panels) {
+    const entry = packageDir(panel.entry);
+    if (!existsSync(entry)) throw refused("BORGO_E8009", `package ${panel.package}: dev.panels ${panel.id}: the entry ${entry} is not there`);
+    const result = await Bun.build({ entrypoints: [entry], target: "browser", format: "esm", minify: false, throw: false });
+    if (!result.success || !result.outputs[0]) throw refused("BORGO_E8009", `package ${panel.package}: the dev panel ${panel.id} did not build: ${result.logs.map(String).join("\n")}`);
+    mkdirSync(outDir, { recursive: true });
+    writeFileSync(join(outDir, `borgo-panel-${panel.id}.js`), await result.outputs[0].text());
+    wrote.push(`borgo-panel-${panel.id}.js`);
+  }
+  const tabs = panels.map((panel) => ({ id: panel.id, title: panel.title, package: panel.package, src: `/assets/borgo-panel-${panel.id}.js` }));
+  writeFileSync(
+    join(outDir, DEV_PANELS_ENTRY),
+    `// generated by borgo dev from packages.ts - never part of a production build
+const panels = ${JSON.stringify(tabs)};
+if (!document.querySelector("borgo-dev-panels")) {
+  const host = document.createElement("borgo-dev-panels");
+  host.style.cssText = "position:fixed;right:12px;bottom:12px;z-index:2147483000";
+  const root = host.attachShadow({ mode: "open" });
+  root.innerHTML = '<style>:host{font:13px/1.4 system-ui,sans-serif}nav{display:flex;gap:4px;justify-content:flex-end}button{font:inherit;padding:4px 10px;border:1px solid #8884;border-radius:6px;background:#1c1c1c;color:#f3f0e8;cursor:pointer}section{display:none;margin-top:6px;padding:12px;min-width:260px;max-width:420px;max-height:60vh;overflow:auto;border:1px solid #8884;border-radius:8px;background:#1c1c1c;color:#f3f0e8}section[data-open]{display:block}</style><section part="panel"></section><nav></nav>';
+  const view = root.querySelector("section");
+  const nav = root.querySelector("nav");
+  let open = "";
+  for (const panel of panels) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = panel.title;
+    button.dataset.panel = panel.id;
+    button.addEventListener("click", async () => {
+      if (open === panel.id) { open = ""; view.removeAttribute("data-open"); return; }
+      open = panel.id;
+      view.textContent = "";
+      view.setAttribute("data-open", "");
+      view.dataset.panel = panel.id;
+      try {
+        const module = await import(panel.src);
+        if (open === panel.id) await module.default(view, { id: panel.id, title: panel.title });
+      } catch (error) {
+        view.textContent = "the panel " + panel.id + " of package " + panel.package + " failed: " + (error && error.message ? error.message : error);
+      }
+    });
+    nav.append(button);
+  }
+  document.documentElement.append(host);
+}
+`,
+  );
+  return [...wrote, DEV_PANELS_ENTRY];
+}

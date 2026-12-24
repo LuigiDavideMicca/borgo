@@ -34,7 +34,7 @@ export type PackageStyleContext = {
 };
 
 // an entry of a content collection a package supplies
-export type PackageContentEntry = { slug: string; data?: Record<string, unknown>; body?: string };
+export type PackageContentEntry = { slug: string; data?: Record<string, unknown> };
 export type PackageContentLoader = (ctx: { dev: boolean }) => PackageContentEntry[] | Promise<PackageContentEntry[]>;
 
 export type PackageSitemapEntry = { path: string; lastModified?: string | Date };
@@ -435,6 +435,7 @@ export function definePackage(record: PackageRecord): PackageRecord {
     if (!isPlain(r.content)) throw refused("BORGO_E8008", `${at}: content is an object of loaders by collection, { posts: (ctx) => entries }`);
     for (const [collection, loader] of Object.entries(r.content)) {
       if (!/^[a-z][a-z0-9-]*$/.test(collection) || !fn(loader)) throw refused("BORGO_E8008", `${at}: content.${collection} is a function that returns the entries of a collection named in lower-case letters, digits and -`);
+      if (collection !== name && !collection.startsWith(`${name}-`)) throw refused("BORGO_E8008", `${at}: content.${collection} is not a name of this package - its collections are "${name}" or start with "${name}-": "${name}-${collection}"`);
     }
   }
   if (r.admin !== undefined) {

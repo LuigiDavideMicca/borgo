@@ -4,7 +4,8 @@
 // "the typed environment covers half the app"
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { EnvMeta, ServerSpec } from "./env";
+import { readAppModule } from "./app-module";
+import { defineEnv, envMetaOf, type EnvMeta, type EnvSpec, type ServerSpec } from "./env";
 import { appEnvMetas } from "./env-app";
 
 export const GO_ENV_DIR = "env";
@@ -147,6 +148,19 @@ export function goEnvSource(specs: [string, ServerSpec][]): string | null {
   ].join("\n");
 }
 
+// the settings every package of packages.ts declares, as metas: read in a
+// process of its own, like env.ts, since a record's functions stay there
+export async function packageSettingMetas(root = process.cwd()): Promise<EnvMeta[]> {
+  const read = await readAppModule(root, "packages.ts", "(Array.isArray(m.default) ? m.default : []).map((p) => ({ name: p.name, settings: p.settings ?? {} }))");
+  const out: EnvMeta[] = [];
+  for (const pkg of (read?.value ?? []) as Array<{ name: string; settings: Record<string, EnvSpec> }>) {
+    if (!Object.keys(pkg.settings).length) continue;
+    const meta = envMetaOf(defineEnv({ server: pkg.settings }, {}));
+    if (meta) out.push(meta);
+  }
+  return out;
+}
+
 // writes env/env.gen.go when its text changed - an untouched mtime keeps the
 // go build cache warm - and removes one of ours when env.ts no longer
 // declares a server variable. A go app only: without go.mod there is no go
@@ -155,7 +169,9 @@ export async function writeGoEnv(root = process.cwd(), { fresh = false }: { fres
   if (!existsSync(join(root, "go.mod"))) return;
   const dir = join(root, GO_ENV_DIR);
   const file = join(dir, GO_ENV_FILE);
-  const source = goEnvSource(serverSpecs((await appEnvMetas(root, { fresh })).metas));
+  // (packages) the settings of packages.ts's packages are variables of the
+  // app's environment: the Go half reads them from the same package
+  const source = goEnvSource(serverSpecs([...(await appEnvMetas(root, { fresh })).metas, ...(await packageSettingMetas(root))]));
   const current = existsSync(file) ? readFileSync(file, "utf8") : null;
   if (source === null) {
     if (current?.startsWith(HEADER)) rmSync(file);
