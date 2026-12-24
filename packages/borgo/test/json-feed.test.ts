@@ -68,7 +68,7 @@ describe("a feed of format json", () => {
 
   test("every item has one of the two contents the format requires: its html, or its summary or title as text", async () => {
     const { text } = await answer({ origin: "https://example.com", feeds: [feed({ items: () => [item({ summary: "Short" }), item({ url: "/b" }), item({ url: "/c", content: "<p>x</p>" })] })] });
-    const items = JSON.parse(text).items as Array<Record<string, string>>;
+    const items = JSON.parse(text).items as Array<Record<string, string | undefined>>;
     expect(items.map((i) => [i.content_text, i.content_html])).toEqual([
       ["Short", undefined],
       ["One", undefined],

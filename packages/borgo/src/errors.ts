@@ -91,6 +91,19 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E7007: { where: "codegen", meaning: "The store= of a //borgo:route directive does not name a borgo.LimitStore of the package." },
   BORGO_E7008: { where: "codegen", meaning: "A cross-site route is not a POST." },
   BORGO_E7009: { where: "codegen", meaning: "A cross-site route needs a session, which it is never lent." },
+  // 8xxx: a borgo deploy push that was refused, or did not go through
+  BORGO_E8001: { where: "cli", meaning: "`borgo deploy push` was run in a folder that is not in a git repository, or has no commit." },
+  BORGO_E8002: { where: "cli", meaning: "`borgo deploy push` was run on a tree with uncommitted changes." },
+  BORGO_E8003: { where: "cli", meaning: "A host, a path or a name given to `borgo deploy push` is not one it puts into a remote command." },
+  BORGO_E8004: { where: "cli", meaning: "The app has no compose file or no Dockerfile for `borgo deploy push` to build with." },
+  BORGO_E8005: { where: "cli", meaning: "The key of the host of a push is not known to this machine, or is not the one known." },
+  BORGO_E8006: { where: "cli", meaning: "ssh could not reach the host of a push, or sign in to it without a password." },
+  BORGO_E8007: { where: "cli", meaning: "The host of a push has no docker, no docker compose, or one too old for a preview." },
+  BORGO_E8008: { where: "cli", meaning: "Another push to the same folder of the host holds the lock." },
+  BORGO_E8009: { where: "cli", meaning: "The release of a push did not come up healthy." },
+  BORGO_E8010: { where: "cli", meaning: "A file of the app cannot be put into the archive a push sends." },
+  BORGO_E8011: { where: "cli", meaning: "`borgo deploy push --rollback` found no release to go back to." },
+  BORGO_E8012: { where: "cli", meaning: "A step of a push failed on the host before anything running was changed." },
 };
 
 export const ERROR_DOCS = "errors.md";

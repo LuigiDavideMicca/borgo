@@ -1,0 +1,14 @@
+#!/bin/sh
+# A stand-in for docker on the test's "box": it writes down what it was asked
+# and where, and fails when the release it stands in holds a file saying so.
+echo "$(basename "$PWD") docker $*" >> "$FAKE_DOCKER_LOG"
+if [ "$*" = "compose version --short" ]; then
+  if [ -n "${FAKE_NO_COMPOSE:-}" ]; then echo "docker: unknown command: docker compose" >&2; exit 1; fi
+  echo "${FAKE_COMPOSE_VERSION:-2.29.1}"; exit 0
+fi
+case " $* " in
+  *" build "*) if [ -f ./FAIL_BUILD ]; then echo "failed to solve: boom" >&2; exit 17; fi; exit 0 ;;
+  *" up "*) if [ -f ./FAIL_UP ]; then echo "container app-1 is unhealthy" >&2; exit 1; fi; basename "$PWD" > "$FAKE_RUNNING"; exit 0 ;;
+  *" down "*) : > "$FAKE_RUNNING"; exit 0 ;;
+esac
+exit 0
