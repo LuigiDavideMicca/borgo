@@ -435,7 +435,7 @@ export async function serve({
   // content.ts's entries, read from what the build wrote when a loader first asks
   installContent();
   const manifest = pathToFileURL(join(process.cwd(), ".borgo/routes.gen.tsx")).href;
-  const { routes, notFound, serverError, pageMiddleware, i18n, redirects, hosts, trailingSlash, sitemap: appSitemap, robots, feeds: appFeeds, llms: appLlms, theme: themeSettings, pwaHead, imagesRuntime, sites, packages: packagesList } = (await import(manifest)) as {
+  const { routes, notFound, serverError, pageMiddleware, i18n, redirects, hosts, trailingSlash, sitemap: appSitemap, robots, feeds: appFeeds, llms: appLlms, theme: themeSettings, pwaHead, imagesRuntime, sites, packages: packagesList, packagesChecked, packageFiles } = (await import(manifest)) as {
     routes: Route[];
     notFound: Route | null;
     serverError: Route | null;
@@ -463,13 +463,19 @@ export async function serve({
     sites?: Sites;
     // packages.ts: the app's packages, in list order
     packages?: unknown;
+    // what the build checked of each record, as text: the boot is held to it.
+    // Read from the module - `manifest` is its address, a string, and a
+    // field read off that is undefined whatever the build wrote
+    packagesChecked?: Record<string, string>;
+    // a page a package mounts: its package and its own file
+    packageFiles?: Record<string, { package: string; file: string }>;
   };
   // packages.ts, read once: the tags its packages add to the head, their
   // additions to the policy, their settings - a missing one refuses the boot
   // as a variable of env.ts does - and what they add to the site's files
   // (a file of sitemap.ts, feeds.ts or llms.ts the app has not written is made
   // of the packages' entries where an origin is known to write them under)
-  const packaged = packagesRuntime(packagesList, { dev, origin: sites ? null : runtimeOrigin(), canCreate: Boolean(sites || runtimeOrigin() || i18n?.origin), checked: (manifest as { packagesChecked?: Record<string, string> }).packagesChecked });
+  const packaged = packagesRuntime(packagesList, { dev, origin: sites ? null : runtimeOrigin(), canCreate: Boolean(sites || runtimeOrigin() || i18n?.origin), checked: packagesChecked });
   const settingsRefusal = envRefusal(packaged.envMetas);
   if (settingsRefusal) throw new Error(`borgo: ${settingsRefusal}`);
   if (Object.keys(packaged.csp).length) {
@@ -1339,7 +1345,7 @@ export async function serve({
   }
 
   // (packages) a page a package mounts is named by its package and its own file
-  const mountedBy = (manifest as { packageFiles?: Record<string, { package: string; file: string }> }).packageFiles ?? {};
+  const mountedBy = packageFiles ?? {};
   const table: Array<[string, string]> = routes.map((r) => [r.pattern, mountedBy[r.file] ? `${mountedBy[r.file]!.package}: ${mountedBy[r.file]!.file}` : `pages/${r.file}`]);
   if (notFound) table.push(["404", `pages/${notFound.file}`]);
   if (serverError) table.push(["500", `pages/${serverError.file}`]);

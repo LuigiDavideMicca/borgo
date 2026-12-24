@@ -86,7 +86,16 @@ export function packagesRuntime(
   // policy, the tags of the head, the settings, the commands. A record that
   // is another one at boot - a package that answers differently the second
   // time it is asked - does not start
-  if (checked) {
+  // No list of what the build checked is a refusal, not a pass: the first
+  // server read it off the wrong value, got undefined, and served every
+  // record unchecked
+  if (!checked || typeof checked !== "object") {
+    throw new Error(
+      `packages.ts lists ${list.length === 1 ? "a package" : "packages"} (${list.map((pkg) => pkg.name).join(", ") || "none"}) and the build's manifest does not say what it checked of ${list.length === 1 ? "it" : "them"}: ` +
+        `nothing is served from a record no build was held to. Build again with this borgo (\`borgo build\`) [BORGO_E9017]`,
+    );
+  }
+  {
     const names = list.map((pkg) => pkg.name);
     const differs = [...new Set([...names, ...Object.keys(checked)])].find((name) => {
       const pkg = list.find((one) => one.name === name);

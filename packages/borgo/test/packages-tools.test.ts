@@ -13,8 +13,13 @@ import { buildDevPanels, DEV_PANELS_DIR } from "../src/packages-panels";
 import { DEV_PANELS_CLIENT, devPanels, panelKey } from "../src/dev-panels";
 import { packageCommands } from "../src/packages-cli";
 import { packagesRuntime } from "../src/packages-runtime";
+import { recordSurface, surfaceText } from "../src/packages-lock";
+import type { PackageRecord } from "../src/packages";
 import { definePackages } from "../src/packages";
 import { parseContent } from "../src/content-runtime";
+
+// what the build writes into the manifest of each record: the boot takes no list without it
+const checkedOf = (list: readonly PackageRecord[], dev: boolean) => Object.fromEntries(list.map((one) => [one.name, surfaceText(recordSurface(one, dev))]));
 
 const made: string[] = [];
 const tmp = () => {
@@ -154,8 +159,8 @@ describe("dev panels", () => {
 
   test("the document loads the bar of the dev tools under borgo dev alone", () => {
     const list = definePackages([pkg]);
-    expect(packagesRuntime(list, { dev: true, origin: "" }).headHtml).toContain('<script type="module" src="/__borgo/dev/panels.js" data-borgo-dev></script>');
-    expect(packagesRuntime(list, { dev: false, origin: "" }).headHtml).toBe("");
+    expect(packagesRuntime(list, { dev: true, origin: "", checked: checkedOf(list, true) }).headHtml).toContain('<script type="module" src="/__borgo/dev/panels.js" data-borgo-dev></script>');
+    expect(packagesRuntime(list, { dev: false, origin: "", checked: checkedOf(list, false) }).headHtml).toBe("");
   });
 
   test("an entry that is not there is refused by package and panel", async () => {
@@ -288,7 +293,7 @@ describe("an app with no sitemap.ts, feeds.ts or llms.ts", () => {
   const list = definePackages([pkg]);
 
   test("the packages' entries make the file, of their entries alone, where an origin is known", async () => {
-    const made = packagesRuntime(list, { dev: false, origin: "https://a.example" });
+    const made = packagesRuntime(list, { dev: false, origin: "https://a.example", checked: checkedOf(list, false) });
     const sitemap = made.sitemap(undefined)!;
     expect(sitemap.routes).toBe(false);
     expect(await sitemap.entries!({} as never)).toEqual([{ path: "/cms/hello" }]);
@@ -302,7 +307,7 @@ describe("an app with no sitemap.ts, feeds.ts or llms.ts", () => {
   });
 
   test("without an origin nothing is made, and the boot is told what to set", () => {
-    const made = packagesRuntime(list, { dev: false, origin: null });
+    const made = packagesRuntime(list, { dev: false, origin: null, checked: checkedOf(list, false) });
     expect(made.sitemap(undefined)).toBeUndefined();
     expect(made.feeds(undefined)).toBeUndefined();
     expect(made.llms(undefined)).toBeUndefined();
@@ -312,7 +317,7 @@ describe("an app with no sitemap.ts, feeds.ts or llms.ts", () => {
   });
 
   test("the app's own file is added to, as before", async () => {
-    const made = packagesRuntime(list, { dev: false, origin: null });
+    const made = packagesRuntime(list, { dev: false, origin: null, checked: checkedOf(list, false) });
     const own = made.sitemap({ entries: () => [{ path: "/mine" }] })!;
     expect(await own.entries!({} as never)).toEqual([{ path: "/mine" }, { path: "/cms/hello" }]);
     expect(made.notes).toEqual([]);

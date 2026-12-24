@@ -451,7 +451,7 @@ style.css imports Tailwind and packages.ts does not list the tailwind package. S
 
 ## BORGO_E9017
 
-A package's record at boot is not the record the build checked. The build writes into the manifest what it checked of each record: mount, layout, policy, head tags, settings, commands. The server computes the same from `packages.ts` when it starts and refuses to serve when one differs - a package that answers one thing to the build and another to the server, or a `packages.ts` edited after the build. Build again; `borgo packages` says what a new build would ask the app to accept. [Packages](packages.md#what-the-app-accepts).
+A package's record at boot is not the record the build checked. The build writes into the manifest what it checked of each record: mount, layout, policy, head tags, settings, commands. The server computes the same from `packages.ts` when it starts and refuses to serve when one differs - a package that answers one thing to the build and another to the server, or a `packages.ts` edited after the build. A manifest that does not say what the build checked - one written by an earlier tree - is refused the same way: a list of packages is never served on trust. Build again; `borgo packages` says what a new build would ask the app to accept. [Packages](packages.md#what-the-app-accepts).
 
 ## BORGO_E9018
 

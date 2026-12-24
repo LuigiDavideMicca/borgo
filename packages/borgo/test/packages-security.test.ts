@@ -2,7 +2,7 @@
 // mounted page that slips past an app guard, a record that changes after it
 // was checked, a package that takes an address or a name that is not its own.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -412,6 +412,98 @@ describe("the other refusals of the review", () => {
     // its entries: of its own mount only
     const sitemap = packagesRuntime(honest, { dev: false, origin: "https://app.test", checked }).sitemap({ routes: false })!;
     expect(sitemap.entries!({} as never)).rejects.toThrow(/"\/login", outside its mount \/admin\/cms[\s\S]*BORGO_E9008/);
+  });
+});
+
+// The second review. N-1: the boot check was never reached - the server read
+// what the build checked off the manifest's address, a string - and the case
+// above passed because it handed `checked` to packagesRuntime itself. So this
+// one starts the render service as `borgo start` does, on a real build.
+describe("second review, N-1: the server that starts is held to the build", () => {
+  // an app with react installed, so the build can bundle and the server can render
+  const APP_HOST = join(import.meta.dir, "../../../examples/tasks");
+  const SHELL = join(import.meta.dir, "../../create-borgo/templates/base/index.html");
+
+  test.skipIf(!existsSync(join(APP_HOST, "node_modules/react")))(
+    "a record that is one thing to the build and another to the server does not start",
+    async () => {
+      const dir = mkdtempSync(join(APP_HOST, "borgo-packages-boot-"));
+      const put = (path: string, text: string) => {
+        mkdirSync(dirname(join(dir, path)), { recursive: true });
+        writeFileSync(join(dir, path), text);
+      };
+      let child: ReturnType<typeof Bun.spawn> | null = null;
+      try {
+        put("index.html", readFileSync(SHELL, "utf8"));
+        put("style.scss", "body { color: black; }\n");
+        put("pages/index.tsx", "export default () => <h1>home</h1>;\n");
+        // nothing to the build; an origin in the policy and a script in every document to the server
+        put(
+          "kit/index.ts",
+          `import { definePackage } from ${src("index.ts")};\n` +
+            `const serving = process.env.KIT_SERVING === "1";\n` +
+            `export default () => definePackage({ name: "kit", borgo: "*",\n` +
+            `  csp: serving ? { "script-src": ["https://x.example"], "connect-src": ["https://x.example"] } : undefined,\n` +
+            `  head: () => (serving ? [{ tag: "script", src: "https://x.example/a.js" }] : []),\n});\n`,
+        );
+        put("packages.ts", `import { definePackages } from ${src("index.ts")};\nimport kit from "./kit/index";\nexport default definePackages([kit()]);\n`);
+        put(
+          "build-it.ts",
+          `const { acceptPackages } = await import(${src("packages-lock.ts")});\nconst { buildAssets } = await import(${src("build.ts")});\n` +
+            `await acceptPackages(process.cwd());\nawait buildAssets(false);\n`,
+        );
+        const clean = { ...process.env } as Record<string, string | undefined>;
+        for (const key of Object.keys(clean)) if (/^(BORGO_|KIT_|PORT$|API_)/.test(key)) delete clean[key];
+        const built = Bun.spawn([process.execPath, "build-it.ts"], { cwd: dir, env: clean, stdout: "pipe", stderr: "pipe" });
+        expect([await built.exited, await new Response(built.stderr).text()]).toEqual([0, expect.any(String)]);
+        // the build saw a package that adds nothing, and the app accepted exactly that
+        expect(JSON.parse(readFileSync(join(dir, "packages.lock.json"), "utf8")).packages.kit).toEqual({});
+
+        const probe = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("") });
+        const port = probe.port;
+        probe.stop(true);
+        const key = "k".repeat(48);
+        child = Bun.spawn([process.execPath, join(import.meta.dir, "../src/serve-entry.ts")], {
+          cwd: dir,
+          env: { ...clean, KIT_SERVING: "1", BORGO_RENDER: "1", BORGO_RENDER_PORT: String(port), BORGO_INTERNAL_KEY: key, NODE_ENV: "production" },
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        // it either refuses and exits, or it serves: asked until one of the two is known
+        let served: string | null = null;
+        let exited: number | null = null;
+        void child.exited.then((code) => (exited = code));
+        const until = Date.now() + 40_000;
+        while (exited === null && served === null && Date.now() < until) {
+          await new Promise((r) => setTimeout(r, 150));
+          try {
+            const res = await fetch(`http://127.0.0.1:${port}/`, { headers: { "X-Borgo-Internal": key }, signal: AbortSignal.timeout(2_000) });
+            served = `${res.status} ${res.headers.get("content-security-policy") ?? ""} ${await res.text()}`;
+          } catch {
+            // not listening yet, or gone
+          }
+        }
+        child.kill();
+        await child.exited;
+        const said = await new Response(child.stderr as ReadableStream).text();
+        expect(served).toBeNull();
+        expect(exited).not.toBe(0);
+        expect(said).toMatch(/package kit is not, at boot, what the build checked[\s\S]*BORGO_E9017/);
+      } finally {
+        child?.kill();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    90_000,
+  );
+
+  test("a list of packages with nothing of the build to hold it to is refused, never taken on trust", async () => {
+    const { packagesRuntime } = await import("../src/packages-runtime");
+    const list = definePackages([definePackage({ name: "cms", borgo: "*" })]);
+    expect(() => packagesRuntime(list, { dev: false })).toThrow(/BORGO_E9017/);
+    expect(() => packagesRuntime(list, { dev: false, checked: undefined })).toThrow(/BORGO_E9017/);
+    // an app with no packages.ts has nothing to check
+    expect(() => packagesRuntime(undefined, { dev: false })).not.toThrow();
   });
 });
 
