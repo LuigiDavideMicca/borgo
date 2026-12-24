@@ -384,10 +384,10 @@ func MountedPackages() []MountedPackage {
 		}
 		p := MountedPackage{
 			Name: m.name, Prefix: m.prefix,
-			Routes:  append([]string(nil), m.routes...),
-			Exports: append([]string(nil), m.exports...),
-			Jobs:    append([]string(nil), m.jobs...),
-			Crons:   append([]string(nil), m.crons...),
+			Routes:     append([]string(nil), m.routes...),
+			Exports:    append([]string(nil), m.exports...),
+			Jobs:       append([]string(nil), m.jobs...),
+			Crons:      append([]string(nil), m.crons...),
 			Middleware: len(m.middleware) > 0, Migrations: m.migrations != nil, Ready: m.ready,
 		}
 		for name := range m.commands {

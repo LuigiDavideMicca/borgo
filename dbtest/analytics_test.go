@@ -36,10 +36,10 @@ func TestTheExamplePackageMountedInAnApp(t *testing.T) {
 	got := borgo.MountedPackages()
 	want := []borgo.MountedPackage{{
 		Name: "analytics", Prefix: "/api/analytics",
-		Routes:   []string{"GET /api/analytics/stats", "POST /api/analytics/collect"},
-		Jobs:     []string{"analytics.rollup"},
-		Crons:    []string{"analytics.nightly"},
-		Commands: []string{"prune"},
+		Routes:     []string{"GET /api/analytics/stats", "POST /api/analytics/collect"},
+		Jobs:       []string{"analytics.rollup"},
+		Crons:      []string{"analytics.nightly"},
+		Commands:   []string{"prune"},
 		Middleware: true, Migrations: true, Ready: true,
 	}}
 	if !reflect.DeepEqual(got, want) {

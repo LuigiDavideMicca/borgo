@@ -29,17 +29,17 @@ func TestAPackagesFilesFollowTheAppsUnderItsName(t *testing.T) {
 
 func TestAPackageTouchesOnlyItsOwnNames(t *testing.T) {
 	refused := map[string]string{
-		"create table users (id integer);":                         "users",
-		"create table if not exists public.users (id integer);":    "users",
-		"alter table tasks add column seen integer;":               "tasks",
-		"drop table if exists tasks;":                              "tasks",
-		"drop table analytics_views, tasks;":                       "tasks",
-		"create unique index tasks_one on analytics_views (id);":   "tasks_one",
-		"create index analytics_one on tasks (id);":                "tasks",
-		"drop index tasks_one;":                                    "tasks_one",
-		"create table \"analytics_views\" (id integer);":           "in quotes",
+		"create table users (id integer);":                          "users",
+		"create table if not exists public.users (id integer);":     "users",
+		"alter table tasks add column seen integer;":                "tasks",
+		"drop table if exists tasks;":                               "tasks",
+		"drop table analytics_views, tasks;":                        "tasks",
+		"create unique index tasks_one on analytics_views (id);":    "tasks_one",
+		"create index analytics_one on tasks (id);":                 "tasks",
+		"drop index tasks_one;":                                     "tasks_one",
+		"create table \"analytics_views\" (id integer);":            "in quotes",
 		"-- a comment\ncreate temporary table scratch (id integer)": "scratch",
-		"create table analyticsviews (id integer);":                "analyticsviews",
+		"create table analyticsviews (id integer);":                 "analyticsviews",
 	}
 	for sql, word := range refused {
 		_, err := sourced(nil, "analytics", map[string]string{"0001_x.sql": sql}).files()

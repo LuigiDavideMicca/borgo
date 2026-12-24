@@ -83,7 +83,10 @@ func TestAnAppThatMountsNothingListsNoPackage(t *testing.T) {
 }
 
 func TestAMountingThatCannotBeReadStopsTheRun(t *testing.T) {
-	cases := []struct{ dir, code string; words []string }{
+	cases := []struct {
+		dir, code string
+		words     []string
+	}{
 		{"mountcomputed", "BORGO_E8060", []string{"main.go:12:", "is computed", `borgo.Under("/api/name")`}},
 		{"mountloose", "BORGO_E8061", []string{"main.go:10:", "not handed straight to a package's Mount"}},
 		{"mountnodirective", "BORGO_E8062", []string{"main.go:10:", "pkg.Mount", "//borgo:package name"}},

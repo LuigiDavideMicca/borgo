@@ -123,15 +123,17 @@ func TestAPackageSaysItsNameOnceFirst(t *testing.T) {
 	m := Under(prefix)
 	h := func(http.ResponseWriter, *http.Request) {}
 	for method, call := range map[string]func(){
-		"Handle":       func() { m.Handle("GET /", h) },
-		"HandleExport": func() { m.HandleExport("Total", func(context.Context, []json.RawMessage) (any, error) { return nil, nil }) },
-		"Middleware":   func() { m.Middleware(func(n http.Handler) http.Handler { return n }) },
-		"Migrations":   func() { m.Migrations(fstest.MapFS{}) },
-		"Jobs":         func() { m.Jobs(jobs.New(nil)) },
-		"Cron":         func() { m.Cron("* * * * *", "x", func(context.Context) error { return nil }) },
-		"Command":      func() { m.Command("x", func(context.Context, []string, io.Writer) int { return 0 }) },
-		"Ready":        func() { m.Ready(func(context.Context) error { return nil }) },
-		"Kind":         func() { m.Kind("x") },
+		"Handle": func() { m.Handle("GET /", h) },
+		"HandleExport": func() {
+			m.HandleExport("Total", func(context.Context, []json.RawMessage) (any, error) { return nil, nil })
+		},
+		"Middleware": func() { m.Middleware(func(n http.Handler) http.Handler { return n }) },
+		"Migrations": func() { m.Migrations(fstest.MapFS{}) },
+		"Jobs":       func() { m.Jobs(jobs.New(nil)) },
+		"Cron":       func() { m.Cron("* * * * *", "x", func(context.Context) error { return nil }) },
+		"Command":    func() { m.Command("x", func(context.Context, []string, io.Writer) int { return 0 }) },
+		"Ready":      func() { m.Ready(func(context.Context) error { return nil }) },
+		"Kind":       func() { m.Kind("x") },
 	} {
 		wantPanic(t, "BORGO_E8042", `m.Package("name") first`, call)
 		if msg := panicOf(call); !strings.Contains(msg, "Mounter."+method) {
@@ -418,12 +420,16 @@ func TestNothingIsMountedAfterServe(t *testing.T) {
 		"Package":    func() { unnamed.Package(name + "-late") },
 		"Handle":     func() { m.Handle("GET /late", h) },
 		"Middleware": func() { m.Middleware(func(n http.Handler) http.Handler { return n }) },
-		"Export":     func() { m.HandleExport("Late", func(context.Context, []json.RawMessage) (any, error) { return nil, nil }) },
+		"Export": func() {
+			m.HandleExport("Late", func(context.Context, []json.RawMessage) (any, error) { return nil, nil })
+		},
 		"Migrations": func() { m.Migrations(fstest.MapFS{}) },
-		"Jobs":       func() { m.Jobs(jobs.New(nil), jobs.Kind{Name: "late", Run: func(context.Context, jobs.Job) error { return nil }}) },
-		"Cron":       func() { m.Cron("* * * * *", "late", func(context.Context) error { return nil }) },
-		"Command":    func() { m.Command("late", func(context.Context, []string, io.Writer) int { return 0 }) },
-		"Ready":      func() { m.Ready(func(context.Context) error { return nil }) },
+		"Jobs": func() {
+			m.Jobs(jobs.New(nil), jobs.Kind{Name: "late", Run: func(context.Context, jobs.Job) error { return nil }})
+		},
+		"Cron":    func() { m.Cron("* * * * *", "late", func(context.Context) error { return nil }) },
+		"Command": func() { m.Command("late", func(context.Context, []string, io.Writer) int { return 0 }) },
+		"Ready":   func() { m.Ready(func(context.Context) error { return nil }) },
 	} {
 		if msg := panicOf(call); !strings.Contains(msg, "[BORGO_E8045]") || !strings.Contains(msg, "before Serve") {
 			t.Errorf("%s after Serve: %q", what, msg)
