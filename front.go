@@ -1269,10 +1269,13 @@ func schemeOf(r *http.Request, believed bool) string {
 	if m := fromMirror(r); m != nil && m.proto != "" {
 		return m.proto
 	}
-	scheme := "http"
+	// a connection that is TLS here is https, and no header makes it
+	// anything else: a believed peer may say what the front cannot see, and
+	// the front sees this
 	if r.TLS != nil {
-		scheme = "https"
+		return "https"
 	}
+	scheme := "http"
 	if prior := r.Header.Get("X-Forwarded-Proto"); prior != "" && believed {
 		first, _, _ := strings.Cut(prior, ",")
 		if p := strings.ToLower(strings.TrimSpace(first)); p == "http" || p == "https" {

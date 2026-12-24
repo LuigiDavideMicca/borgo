@@ -1074,6 +1074,7 @@ func serveMirror(ctx context.Context, onShutdown func(), cfg *mirrorConfig, grac
 	if err != nil {
 		return err
 	}
+	trusted = publicTrust(trusted, cert)
 	cache, err := newMirrorCache(cfg.dir, cfg.memMax, cfg.diskMax, cfg.key, log.Printf)
 	if err != nil {
 		return fmt.Errorf("borgo: %s: %w", mirrorCacheDirEnv, err)

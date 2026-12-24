@@ -695,7 +695,9 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 	if err := applyLogFormat(); err != nil {
 		return err
 	}
-	country, err := countryFromEnv(processTrust())
+	// with TLS here and no proxy named, the port believes nobody
+	believed := publicTrust(processTrust(), cert)
+	country, err := countryFromEnv(believed)
 	if err != nil {
 		return err
 	}
@@ -710,7 +712,7 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 		return err
 	}
 	defer stopTracing()
-	watch := observation{trusted: processTrust(), accessLog: accessLog, country: country, timing: timing}
+	watch := observation{trusted: believed, accessLog: accessLog, country: country, timing: timing}
 	if accessLog {
 		watch.names = newPathNames(patterns, nil)
 	}
@@ -838,6 +840,8 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	if err != nil {
 		return err
 	}
+	// with TLS here and no proxy named, the public port believes nobody
+	trusted = publicTrust(trusted, cert)
 	internal, err := newServer(apiPort, nil)
 	if err != nil {
 		return err

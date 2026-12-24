@@ -36,14 +36,25 @@ func ClientIP(r *http.Request) string {
 	clientTrustOnce.Do(func() {
 		// an unreadable list fails closed: no header is believed
 		clientTrust, _ = trustedProxies()
+		clientDirect = tlsDirect()
 	})
+	// the front serves TLS itself and no proxy was named: a request that
+	// arrived on the TLS port is its peer's, whatever it says. One on the
+	// internal listener is the render service's, restating the visitor
+	if clientDirect && r.TLS != nil {
+		return clientAddress(r, nil)
+	}
 	return clientAddress(r, clientTrust)
 }
+
+// clientDirect is tlsDirect, read once with clientTrust
+var clientDirect bool
 
 // processTrust is the proxies this process believes, read once
 func processTrust() []*net.IPNet {
 	clientTrustOnce.Do(func() {
 		clientTrust, _ = trustedProxies()
+		clientDirect = tlsDirect()
 	})
 	return clientTrust
 }

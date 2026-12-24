@@ -437,6 +437,26 @@ func serveTLSOn(srv *http.Server, t *frontTLS) func() {
 	}
 }
 
+// tlsDirect reports a front that serves TLS itself with no proxy named: the
+// feature is "no proxy in front", so the loopback that is believed by
+// default has no honest user on the public port - only forwarders nobody
+// named, a tunnel or a sidecar, whose headers would decide the scheme, the
+// client address and with it every limit by client.
+func tlsDirect() bool {
+	return tlsRequested() && strings.TrimSpace(os.Getenv("BORGO_TRUSTED_PROXIES")) == ""
+}
+
+// publicTrust is the proxies the public port believes: nobody when the front
+// serves TLS itself and none was named, the set of BORGO_TRUSTED_PROXIES
+// otherwise. The internal listener is not the public port.
+func publicTrust(trusted []*net.IPNet, t *frontTLS) []*net.IPNet {
+	if t != nil && tlsDirect() {
+		log.Print("borgo: the public port believes no forwarding header (X-Forwarded-For, X-Forwarded-Proto): it serves TLS itself and BORGO_TRUSTED_PROXIES names no proxy. Behind a CDN or a balancer, name its addresses there")
+		return nil
+	}
+	return trusted
+}
+
 // servePublic serves srv on ln: https with both protocols when t is not nil,
 // and as 1.x served it otherwise
 func servePublic(srv *http.Server, ln net.Listener, t *frontTLS) error {

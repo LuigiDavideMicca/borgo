@@ -1473,3 +1473,100 @@ func TestOneClientHoldingItsWindowsShutDoesNotTakeEveryPlace(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 	}
 }
+
+// N4: the front serves TLS itself and nobody named a proxy. The public port
+// believes no forwarding header then, loopback included - whatever forwards
+// from this machine is a tunnel nobody named - and a header never turns the
+// scheme of a TLS connection into http. The internal listener goes on
+// believing loopback: the render service restates the visitor there.
+func TestWithTLSAndNoProxyNamedThePublicPortBelievesNobody(t *testing.T) {
+	// the rule itself: a believed peer included
+	tlsReq := httptest.NewRequest("GET", "https://app.test/", nil)
+	tlsReq.TLS = &tls.ConnectionState{}
+	tlsReq.Header.Set("X-Forwarded-Proto", "http")
+	if got := schemeOf(tlsReq, true); got != "https" {
+		t.Errorf("a believed peer's X-Forwarded-Proto: http on a TLS connection made the scheme %q", got)
+	}
+	plainReq := httptest.NewRequest("GET", "http://app.test/", nil)
+	plainReq.Header.Set("X-Forwarded-Proto", "https")
+	if schemeOf(plainReq, true) != "https" || schemeOf(plainReq, false) != "http" {
+		t.Error("on a plain connection a believed proxy states the scheme, and nobody else does: that changed")
+	}
+
+	restoreRegistry(t)
+	logs := quietLog(t)
+	clientTrustOnce = sync.Once{}
+	t.Cleanup(func() { clientTrustOnce = sync.Once{} })
+	pair := goodPair(t, "one")
+	tlsEnv(t, pair)
+	var seen http.Header
+	var seenMu sync.Mutex
+	renderer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/page" {
+			seenMu.Lock()
+			seen = r.Header.Clone()
+			seenMu.Unlock()
+		}
+		io.WriteString(w, "<html>rendered</html>")
+	}))
+	defer renderer.Close()
+	Handle("GET /api/who", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, ClientIP(r)) })
+	port, apiPort := freePort(t), freePort(t)
+	t.Setenv("PORT", port)
+	t.Setenv("API_PORT", apiPort)
+	t.Setenv("BORGO_RENDER_URL", renderer.URL)
+	t.Setenv("BORGO_INTERNAL_KEY", testInternalKey)
+	t.Setenv("BORGO_DEV", "")
+	t.Setenv("BORGO_TRUSTED_PROXIES", "") // nobody named one
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- ServeContext(ctx) }()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	waitListening(t, port)
+	client := tlsClient(poolOf(pair), true)
+	get := func(target string) string {
+		req, _ := http.NewRequest("GET", target, nil)
+		req.Header.Set("X-Forwarded-Proto", "http")
+		req.Header.Set("X-Forwarded-For", "203.0.113.9")
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		return string(body)
+	}
+	get("https://127.0.0.1:" + port + "/page")
+	seenMu.Lock()
+	got := seen.Clone()
+	seenMu.Unlock()
+	if proto := got.Get("X-Forwarded-Proto"); proto != "https" {
+		t.Errorf("a client on loopback told the render service the scheme is %q", proto)
+	}
+	if chain := got.Get("X-Forwarded-For"); chain != "127.0.0.1" {
+		t.Errorf("a client on loopback wrote the chain %q", chain)
+	}
+	if who := get("https://127.0.0.1:" + port + "/api/who"); who != "127.0.0.1" {
+		t.Errorf("a client on loopback is counted as %q on the public port", who)
+	}
+	// the internal listener, past the key: the render service's word for the
+	// visitor is believed as it always was
+	req, _ := http.NewRequest("GET", "http://127.0.0.1:"+apiPort+"/api/who", nil)
+	req.Header.Set(internalKeyHeader, testInternalKey)
+	req.Header.Set("X-Forwarded-For", "198.51.100.7")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	who, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if string(who) != "198.51.100.7" {
+		t.Errorf("on the internal listener the visitor the render service states is counted as %q", who)
+	}
+	if said := logs.String(); !strings.Contains(said, "believes no forwarding header") {
+		t.Errorf("the boot does not say that nobody is believed:\n%s", said)
+	}
+}
