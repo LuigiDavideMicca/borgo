@@ -13,6 +13,21 @@ import tailwind from "borgo-framework/tailwind";
 export default definePackages([tailwind()]);
 `;
 
+// what the app accepts of that list, as `borgo packages accept` writes it for
+// tailwind() alone: the build compares packages.lock.json with what the
+// packages add, and an app upgraded by this step builds without another command
+export const PACKAGES_LOCK_JSON = `{
+  "version": 1,
+  "packages": {
+    "tailwind": {
+      "adds": [
+        "style"
+      ]
+    }
+  }
+}
+`;
+
 const IMPORTS_TAILWIND = /^[ \t]*@import\s+(?:url\(\s*)?["']tailwindcss(?:\/[^"']*)?["']/m;
 const LISTS_TAILWIND = /["']borgo-framework\/tailwind["']/;
 
@@ -57,6 +72,7 @@ const step: Step = {
     // the line ending of the app's own files
     const eol = eolOf(app.read("style.css") ?? "\n");
     app.write("packages.ts", PACKAGES_TS.replaceAll("\n", eol));
+    if (!app.exists("packages.lock.json")) app.write("packages.lock.json", PACKAGES_LOCK_JSON.replaceAll("\n", eol));
   },
   commands: (findings) => findings.flatMap((finding) => ((finding.data as { missing?: string[] } | undefined)?.missing ? [`bun add -d ${(finding.data as { missing: string[] }).missing.join(" ")}`] : [])),
 };

@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { AREAS, CLOSED_BY, FROM_OUTSIDE, OWN, SECRET, SPELLED, appFiles, type Area } from "./fixtures/doors-app";
+import { pathToFileURL } from "node:url";
+import { AREAS, CLOSED_BY, FROM_OUTSIDE, OWN, PACKAGE_CLOSED_BY, PACKAGE_DOORS, PACKAGE_OWN, SECRET, SPELLED, appFilesWithPackages, type Area } from "./fixtures/doors-app";
 
 // The doors of test/authz-doors.test.ts, asked of a render service under
 // borgo dev - where a render that fails is answered with the error overlay,
@@ -89,12 +90,22 @@ describe.skipIf(!able)("under borgo dev, no door opens and no source is shown to
     dir = mkdtempSync(join(APP_HOST, "borgo-doors-dev-"));
     log = join(dir, "doors.log");
     cpSync(join(APP_HOST, "index.html"), join(dir, "index.html"));
-    for (const [file, text] of Object.entries(appFiles())) {
+    for (const [file, text] of Object.entries(appFilesWithPackages())) {
       mkdirSync(dirname(join(dir, file)), { recursive: true });
       writeFileSync(join(dir, file), text);
     }
     mkdirSync(join(dir, ".borgo"), { recursive: true });
-    writeFileSync(join(dir, ".borgo/middleware.json"), JSON.stringify({ covers: ["/w/*"] }));
+    writeFileSync(join(dir, ".borgo/middleware.json"), JSON.stringify({ covers: ["/w/*", "/kw/*"] }));
+    // what the app takes of its packages, as `borgo packages accept` writes it
+    const lock = pathToFileURL(join(import.meta.dir, "../src/packages-lock.ts")).href;
+    const accepted = Bun.spawnSync([process.execPath, "-e", `const { acceptPackages } = await import(${JSON.stringify(lock)}); await acceptPackages();`], {
+      cwd: dir,
+      env: { ...process.env, BORGO_HOST: "127.0.0.1", DOORS_LOG: log },
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 120_000,
+    });
+    if (accepted.exitCode !== 0) throw new Error(`the packages of the doors app were not accepted:\n${accepted.stderr.toString()}`);
     proc = Bun.spawn([process.execPath, RUNNER], { cwd: dir, env: { ...process.env, BORGO_HOST: "127.0.0.1", DOORS_LOG: log }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
     const ready = (async () => {
       let said = "";
@@ -164,8 +175,39 @@ describe.skipIf(!able)("under borgo dev, no door opens and no source is shown to
     }, 240_000);
   }
 
+  // a package mounted inside each closed subtree, inside the app's layout and
+  // with a layout of its own: behind the same door under borgo dev, for each caller
+  const packageDoors = PACKAGE_DOORS.filter((door) => PACKAGE_OWN.includes(door.area));
+  test("with the cookie, the developer is shown a package's page behind each door", async () => {
+    for (const door of packageDoors) {
+      const res = await fetch(`${base}${door.mount}/7`, { headers: { "X-Borgo-Internal": key, Cookie: "user=ada", ...CALLERS.developer } });
+      expect([door.id, res.status, (await res.text()).includes(`${SECRET} of ${door.id}.page`)]).toEqual([door.id, 200, true]);
+    }
+  }, 240_000);
+  for (const caller of Object.keys(CALLERS) as Caller[]) {
+    test(`${caller}: a package's pages behind each door - document, props, action, card, no page, intercepted into`, async () => {
+      for (const door of packageDoors) {
+        // the overlay rule of `closed` is by the way the subtree is closed
+        const area: Area = door.area === "kt" ? "t" : "g";
+        const isBehind = (line: string) => line.startsWith(`${door.id}.`) && !(door.area === "kl" && line !== `${door.id}.action`);
+        const what = (name: string) => `${name} of a package ${door.mode === "a" ? "inside the app's layout" : "with its own layout"}, behind ${PACKAGE_CLOSED_BY[door.area]}`;
+        const page = `${door.mount}/7`;
+        for (const path of [page, door.mount, `${door.mount}/kept`]) {
+          await closed(caller, area, what("document"), path, isBehind);
+          await closed(caller, area, what("props"), `${path}?__borgo=props`, isBehind);
+          await closed(caller, area, what("props ahead"), `${path}?__borgo=props`, isBehind, { headers: { "X-Borgo-Prefetch": "1" } });
+        }
+        await closed(caller, area, what("action"), page, isBehind, { method: "POST", body: new URLSearchParams({ name: "x" }) });
+        await closed(caller, area, what("action, enhanced"), page, isBehind, { method: "POST", body: new URLSearchParams({ name: "x" }), headers: { Accept: "application/json", "X-Borgo-Action": "1" } });
+        await closed(caller, area, what("card"), `/og${door.mount}/7.png`, isBehind);
+        await closed(caller, area, what("no page"), `${door.mount}/none/such`, isBehind);
+        for (const from of ["/pub", door.mount]) await closed(caller, area, what("intercepted into"), `${page}?__borgo=props&__borgo_from=${encodeURIComponent(from)}`, isBehind);
+      }
+    }, 300_000);
+  }
+
   test("the matrix was asked whole, and the guard that throws did show the developer - and nobody else - an overlay", async () => {
-    expect(asked).toBe(3 * (4 * (5 * 5 + 3 * 2 + 2 + 5 + FROM_OUTSIDE("g").length) + AREAS.length * SPELLED("g").length));
+    expect(asked).toBe(3 * (4 * (5 * 5 + 3 * 2 + 2 + 5 + FROM_OUTSIDE("g").length) + AREAS.length * SPELLED("g").length) + 3 * packageDoors.length * (3 * 3 + 2 + 1 + 1 + 2));
     expect(overlays).toBeGreaterThan(0);
     // the same failure, as each caller is answered it
     const ask = async (caller: Caller) => {

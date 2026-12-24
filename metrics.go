@@ -391,6 +391,7 @@ func metricsHandlerLimited(m *metrics, trusted []*net.IPNet, guesses *attemptLim
 		w.Header().Set("Cache-Control", "no-store")
 		fmt.Fprint(w, m.render(time.Now()))
 		fmt.Fprint(w, renderGauges())
+		fmt.Fprint(w, renderPackageReady())
 		if m.vitals != nil {
 			fmt.Fprint(w, m.vitals.render())
 		}

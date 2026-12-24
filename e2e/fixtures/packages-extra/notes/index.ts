@@ -8,15 +8,16 @@ export default function notes(options: { mount?: string } = {}) {
     version: "0.1.0",
     borgo: "*",
     pages: { dir: new URL("./pages", import.meta.url), mount: options.mount ?? "/notes", layout: "own" },
-    // client modules alone: what the browser is sent of a *.motto.ts file
+    // client modules alone: a kind of file of the package's own - what the browser is sent of a *.motto file.
+    // Never a module of the app's own kinds: those are borgo's to compile
     bundler: [
       {
         name: "notes-motto",
         setup(build) {
-          build.onLoad({ filter: /\.motto\.ts$/ }, async (args) => {
-            const said = /export default "([^"]*)"/.exec(await Bun.file(args.path).text())?.[1] ?? "";
-            return { contents: `export default ${JSON.stringify(`compiled by notes: ${said}`)};`, loader: "js" };
-          });
+          build.onLoad({ filter: /\.motto$/ }, async (args) => ({
+            contents: `export default ${JSON.stringify(`compiled by notes: ${(await Bun.file(args.path).text()).trim()}`)};`,
+            loader: "js",
+          }));
         },
       },
     ],

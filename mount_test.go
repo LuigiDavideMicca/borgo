@@ -354,7 +354,7 @@ func TestWhatAPackageAddsCarriesItsName(t *testing.T) {
 		if p.Name != name {
 			continue
 		}
-		want := MountedPackage{Name: name, Prefix: prefix, Exports: []string{name + ".Total"}, Jobs: []string{name + ".rollup", name + ".prune-old"}, Crons: []string{name + ".nightly"}, Migrations: true, Ready: true}
+		want := MountedPackage{Name: name, Prefix: prefix, Import: borgoImport, Exports: []string{name + ".Total"}, Jobs: []string{name + ".rollup", name + ".prune-old"}, Crons: []string{name + ".nightly"}, Migrations: true, Ready: true}
 		if !reflect.DeepEqual(p, want) {
 			t.Errorf("MountedPackages = %+v\nwant %+v", p, want)
 		}

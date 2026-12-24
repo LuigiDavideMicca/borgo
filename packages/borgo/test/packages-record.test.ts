@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { accept, checkHeadTag, checkPackageCsp, cspLiteral, definePackage, definePackages, headTagHtml, inRange, resolveHead, settingsPrefix, tablePrefix, unacceptedCsp } from "../src/packages";
+import { checkHeadTag, checkPackageCsp, cspLiteral, definePackage, definePackages, headTagHtml, inRange, resolveHead, settingsPrefix, tablePrefix } from "../src/packages";
 
 const base = { name: "cms", borgo: "^2.0.0" } as const;
 const code = (run: () => unknown): string => {
@@ -95,14 +95,9 @@ describe("a package's csp", () => {
       expect(code(() => checkPackageCsp(bad, "csp"))).toStartWith("BORGO_E8005");
     }
   });
-  test("what the app has not accepted, and the line to write", () => {
+  test("a csp as a file writes it", () => {
     const pkg = definePackage({ ...base, csp: { "script-src": ["https://a.example", "https://b.example"], "img-src": ["https://img.example"] } });
-    expect(unacceptedCsp(pkg)).toEqual({ "script-src": ["https://a.example", "https://b.example"], "img-src": ["https://img.example"] });
-    accept(pkg, { csp: { "script-src": ["https://a.example"], "img-src": ["https://img.example"] } });
-    expect(unacceptedCsp(pkg)).toEqual({ "script-src": ["https://b.example"] });
     expect(cspLiteral(pkg.csp!)).toBe('{ "img-src": ["https://img.example"], "script-src": ["https://a.example", "https://b.example"] }');
-    expect(code(() => accept({ name: "x", borgo: "*" }, {}))).toStartWith("BORGO_E8001");
-    expect(code(() => accept(pkg, { csp: { "script-src": ["*"] } }))).toStartWith("BORGO_E8005");
   });
 });
 
@@ -153,7 +148,10 @@ describe("definePackages", () => {
     const b = definePackage({ name: "b", borgo: "*" });
     expect(definePackages([b, a]).map((p) => p.name)).toEqual(["b", "a"]);
     expect(code(() => definePackages([a, definePackage({ name: "a", borgo: "*" })]))).toContain('two packages are named "a"');
-    expect(code(() => definePackages([{ name: "raw", borgo: "*" }]))).toStartWith("BORGO_E8001");
+    // no mark stands for a check: every entry is copied and checked here, whatever made it
+    expect(definePackages([{ name: "raw", borgo: "*" }])[0]!.name).toBe("raw");
+    expect(code(() => definePackages([{ name: "Raw", borgo: "*" }]))).toStartWith("BORGO_E8002");
+    expect(code(() => definePackages(["raw" as never]))).toStartWith("BORGO_E8001");
     expect(code(() => definePackages([(() => a) as never]))).toContain("call it");
   });
   test("no mount inside another's", () => {

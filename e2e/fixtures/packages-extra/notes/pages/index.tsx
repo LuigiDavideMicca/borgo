@@ -6,7 +6,7 @@ export const head = { title: "notes" };
 
 export default function Notes() {
   const [line, setLine] = useState("");
-  // after hydration: the server read the module as written, the browser got what the plugin compiled
+  // after hydration: the server has the file's address, the browser what the plugin compiled
   useEffect(() => setLine(motto), []);
   return (
     <main>

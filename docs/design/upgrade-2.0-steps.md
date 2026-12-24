@@ -56,7 +56,7 @@ The command is `packages/borgo/src/upgrade.ts`, and each row below is one file o
 | `2.0/write-json` | `2.0-10-write-json.ts`, with `go-facts.go.txt`, the Go helper it builds |
 | `2.0/tailwind-flag` | `2.0-20-tailwind-flag.ts` |
 | `2.0/stylesheet` | `2.0-30-stylesheet.ts` |
-| `2.0/tailwind-package` | `2.0-35-tailwind-package.ts`: writes `packages.ts` listing `tailwind()` for an app whose `style.css` imports Tailwind and has no such file; manual where the app has a `packages.ts` without it, where `@tailwindcss/postcss` or `postcss` is not a dependency (with the `bun add` to run), and where a `packages.ts` of the app's own does not call `definePackages` |
+| `2.0/tailwind-package` | `2.0-35-tailwind-package.ts`: writes `packages.ts` listing `tailwind()`, and the `packages.lock.json` that accepts it, for an app whose `style.css` imports Tailwind and has no such file; manual where the app has a `packages.ts` without it, where `@tailwindcss/postcss` or `postcss` is not a dependency (with the `bun add` to run), and where a `packages.ts` of the app's own does not call `definePackages` |
 | `2.0/package-types` | `2.0-36-package-types.ts`: in an app with a `packages.ts`, adds `".borgo/packages/**/*.d.ts"` to the `include` of `tsconfig.json`, at the end of the list and in the file's own hand; manual where the file has no `include` it can add to |
 | `2.0/front-only` | `2.0-40-front-only.ts` |
 | `2.0/csrf-dev` | `2.0-50-csrf-dev.ts` |

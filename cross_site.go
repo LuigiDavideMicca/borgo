@@ -56,6 +56,7 @@ func HandleCrossSite(pattern string, h http.HandlerFunc) {
 	}
 	_, file, line, _ := runtime.Caller(1)
 	register("borgo.HandleCrossSite", pattern, h, true, file, line)
+	recordOwner("cross-site route", pattern, "")
 }
 
 // mountCrossSite is called with routesMu held, when the routes are mounted

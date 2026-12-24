@@ -76,7 +76,8 @@ export { defineCard } from "./card";
 // (2.0, provisional) packages.ts: the packages an app lists, and what each may add
 export { definePackage, definePackages } from "./packages";
 export type {
-  PackageAcceptance,
+  PackageChoice,
+  PackageChoices,
   PackageAdminEntry,
   PackageCommand,
   PackageCollection,

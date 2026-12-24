@@ -77,6 +77,8 @@ import tailwind from "borgo-framework/tailwind";
 export default definePackages([tailwind()]);
 ```
 
+Then `bunx borgo packages accept`, once: it writes [`packages.lock.json`](packages.md#what-the-app-accepts), what the app takes of the packages it lists (`bunx create-borgo --tailwind` and `borgo upgrade --write` write both files).
+
 That is all: `dev`, `build`, `start` and `export` read the same file and compile it the same way, with nothing in `package.json` to remember.
 
 What counts as the first import: the first `@import` of the file, after any comments, a `@charset` and a `@layer a, b;` order. It names `tailwindcss`, or a file of that package, as in the split form `@import "tailwindcss/theme.css" layer(theme);`. An import of your own goes after it.
@@ -438,6 +440,7 @@ Run these through Bun (`bun run dev`) or directly (`bunx borgo dev`).
 | `borgo doctor` | environment diagnosis, exit 1 on any failing check that is not informational |
 | `borgo docs [words]` | prints where the docs of the installed version are and lists the pages; with words, the headings that hold them, by file and line — see [the docs on disk](#the-docs-on-disk) |
 | `borgo routes` | prints the pages, the Go routes and the client entries with how each is served, guarded and what it ships; `--json` for the report — see [borgo routes](#borgo-routes) |
+| `borgo packages`, `borgo packages accept` | says what the listed packages add that `packages.lock.json` has not accepted; `accept` writes the file — see [packages](packages.md#what-the-app-accepts) |
 | `borgo openapi` | prints an OpenAPI 3.1 document of the Go routes, from what borgogen recorded; `--out <file>` to write it — see [borgo openapi](typed-bridge.md#an-openapi-document-borgo-openapi) |
 | `borgo upgrade` | prints what a release asks of this app, by file and line; `--write` makes the mechanical edits, `--check` exits 1 while anything is pending — see [borgo upgrade](#borgo-upgrade) |
 | `borgo mcp` | the app answering an editor or an agent over stdio: routes, the dev errors, doctor, check, the docs, the upgrade plan — see [borgo mcp](#borgo-mcp) |

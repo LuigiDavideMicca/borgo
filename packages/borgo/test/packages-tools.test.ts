@@ -273,9 +273,14 @@ describe("the types packages write, and tsconfig.json", () => {
 });
 
 describe("an app with no sitemap.ts, feeds.ts or llms.ts", () => {
+  // a package adds the addresses of its own pages, and no others: it mounts some
+  const home = tmp();
+  mkdirSync(join(home, "pages"), { recursive: true });
+  writeFileSync(join(home, "package.json"), "{}");
   const pkg = definePackage({
     name: "cms",
     borgo: "*",
+    pages: { dir: pathToFileURL(join(home, "pages")), mount: "/cms" },
     sitemap: () => [{ path: "/cms/hello" }],
     feeds: () => [{ feed: "/feed.xml", title: "Hello", path: "/cms/hello", date: "2026-01-02" }],
     llms: () => [{ title: "Hello", path: "/cms/hello" }],

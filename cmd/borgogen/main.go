@@ -315,7 +315,7 @@ func run(root string) (err error) {
 			File: file, Line: line,
 			Response: resp, Request: req, Multipart: gen.multipart,
 			Query: query, Status: status, Session: session, Auth: auth, CrossSite: r.crossSite,
-			Errors: errs, Notes: said.list, Limit: r.limit.record(), Package: unit.owner,
+			Errors: errs, Notes: said.list, Limit: r.limit.record(), Package: unit.owner, Owner: unit.pkg.PkgPath,
 		})
 	}
 	pkg, loader = apiPkg, apiLoader
@@ -362,7 +362,11 @@ func run(root string) (err error) {
 
 	// the disk is untouched until here: any check above fails the run without
 	// leaving one output regenerated, or deleted, and the other one stale
-	writeMounting(root, pkg.Name, directives, pkg.Types.Scope(), mw, pkg.Types, exportFns, sessions)
+	appModule := ""
+	if apiPkg.Module != nil {
+		appModule = apiPkg.Module.Path
+	}
+	writeMounting(root, pkg.Name, directives, pkg.Types.Scope(), mw, pkg.Types, exportFns, sessions, appModule, mounted)
 
 	if mkErr := os.MkdirAll(filepath.Join(root, ".borgo"), 0o755); mkErr != nil {
 		fail("%v", mkErr)
@@ -1066,8 +1070,8 @@ func exportAdapters(qualifier string, apiPkg *types.Package, scope *types.Scope,
 	return b.String(), imports
 }
 
-func writeMounting(root, pkgName string, directives []route, scope *types.Scope, mw middlewareDecl, apiPkg *types.Package, exportFns []exportFn, sessions string) {
-	if len(directives) == 0 && !mw.present && len(exportFns) == 0 && sessions == "" {
+func writeMounting(root, pkgName string, directives []route, scope *types.Scope, mw middlewareDecl, apiPkg *types.Package, exportFns []exportFn, sessions string, appModule string, mounted []*mountedPackage) {
+	if len(directives) == 0 && !mw.present && len(exportFns) == 0 && sessions == "" && len(mounted) == 0 {
 		os.Remove(filepath.Join(root, genGoFile))
 		return
 	}
@@ -1105,6 +1109,39 @@ func writeMounting(root, pkgName string, directives []route, scope *types.Scope,
 	if sessions != "" {
 		// first, so that the boot knows before anything else of the file runs
 		fmt.Fprintf(&out, "\t%s.UsesSessions(%q)\n", qualifier, sessions)
+	}
+	if len(mounted) > 0 {
+		// what each package the app mounts was read to register: the boot
+		// holds what runs against it, and refuses a difference. Every word
+		// of a package's goes in as a quoted Go string
+		fmt.Fprintf(&out, "\t%s.ExpectMounted(%s,\n", qualifier, strconv.Quote(appModule))
+		for _, mp := range mounted {
+			rec := mp.record
+			fmt.Fprintf(&out, "\t\t%s.MountedPackage{Name: %s, Prefix: %s, Import: %s", qualifier, strconv.Quote(rec.Name), strconv.Quote(rec.Prefix), strconv.Quote(rec.Module))
+			for _, list := range []struct {
+				field string
+				of    []string
+			}{{"Routes", rec.Routes}, {"Exports", rec.Exports}, {"Jobs", rec.Jobs}, {"Crons", rec.Crons}, {"Commands", rec.Commands}} {
+				if len(list.of) == 0 {
+					continue
+				}
+				quoted := make([]string, len(list.of))
+				for i, v := range list.of {
+					quoted[i] = strconv.Quote(v)
+				}
+				fmt.Fprintf(&out, ", %s: []string{%s}", list.field, strings.Join(quoted, ", "))
+			}
+			for _, flag := range []struct {
+				field string
+				on    bool
+			}{{"Middleware", rec.Middleware}, {"Migrations", mp.migrates}, {"Ready", rec.Ready}} {
+				if flag.on {
+					fmt.Fprintf(&out, ", %s: true", flag.field)
+				}
+			}
+			out.WriteString("},\n")
+		}
+		out.WriteString("\t)\n")
 	}
 	for _, r := range sorted {
 		handle := "Handle"

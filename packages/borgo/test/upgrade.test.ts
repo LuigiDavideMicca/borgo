@@ -20,7 +20,7 @@ import {
   type Step,
 } from "../src/upgrade";
 import { firstImportOffset } from "../src/upgrade/steps/2.0-30-stylesheet";
-import { PACKAGES_TS } from "../src/upgrade/steps/2.0-35-tailwind-package";
+import { PACKAGES_LOCK_JSON, PACKAGES_TS } from "../src/upgrade/steps/2.0-35-tailwind-package";
 
 const repo = join(import.meta.dir, "../../..");
 const cli = join(import.meta.dir, "../src/cli.ts");
@@ -381,6 +381,8 @@ describe.skipIf(!hasGo)("an app in the shape of 1.7", () => {
     expect(report.ok).toBe(true);
     // Tailwind is listed: the package of packages.ts, in the app's line endings
     expect(read(root, "packages.ts")).toBe(crlf(PACKAGES_TS));
+    // and accepted: the lock `borgo packages accept` would write for it
+    expect(read(root, "packages.lock.json")).toBe(crlf(PACKAGES_LOCK_JSON));
 
     // go: renamed on the borgo import alone, bytes and line endings kept
     expect(removedByBuild(root)).not.toContain("removed in 2.0");
