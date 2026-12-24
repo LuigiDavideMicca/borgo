@@ -14,9 +14,9 @@
 // apply; every step can run again on its own result and find nothing. The
 // command asks nothing, installs nothing and migrates nothing: it prints the
 // commands a person runs.
-import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { banner, c, g } from "./colors";
 
 export const UPGRADE_REPORT_VERSION = 1;
@@ -62,8 +62,10 @@ export type GoFile = { file: string; alias: string; test: boolean; imports: { pa
 
 const SKIP_DIRS = new Set(["node_modules", "dist", "vendor", "testdata", ".git", ".borgo", "public"]);
 
+// a version, or a range that begins with one: the whole of the text, so that
+// nothing can ride beside the digits into a message or a command
 export function parseVersion(text: string | undefined | null): [number, number, number] | null {
-  const found = /(\d+)\.(\d+)\.(\d+)/.exec(text ?? "");
+  const found = /^\s*(?:\^|~|>=|=)?\s*v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})(?:[-+][0-9A-Za-z.-]{1,64})?\s*$/.exec(text ?? "");
   return found ? [Number(found[1]), Number(found[2]), Number(found[3])] : null;
 }
 
@@ -86,12 +88,68 @@ export function matchingLines(text: string, pattern: RegExp): { line: number; te
   return found;
 }
 
+// A file of the app as a path that is the app's once links are followed:
+// the nearest part of it that exists is resolved, and has to be inside the
+// app's own resolved root. null for a path with .., an absolute one, and one
+// a link - a folder's or the file's own - takes elsewhere
+export function containedPath(root: string, file: string): string | null {
+  if (isAbsolute(file) || /^[a-zA-Z]:/.test(file) || file.split(/[\\/]/).includes("..")) return null;
+  let base: string;
+  try {
+    base = realpathSync(root);
+  } catch {
+    return null;
+  }
+  const full = resolve(root, file);
+  let existing = full;
+  for (;;) {
+    try {
+      lstatSync(existing);
+      break;
+    } catch {
+      const parent = dirname(existing);
+      if (parent === existing) return null;
+      existing = parent;
+    }
+  }
+  let real: string;
+  try {
+    real = realpathSync(existing);
+  } catch {
+    // a link to nothing
+    return null;
+  }
+  const rel = relative(base, real);
+  if (rel.startsWith("..") || isAbsolute(rel)) return null;
+  // the file itself is not a link, whatever it leads to
+  try {
+    if (existing === full && lstatSync(full).isSymbolicLink()) return null;
+  } catch {}
+  return full;
+}
+
+// Where a run builds its helper: a folder of the user's own, closed to
+// everybody else, under the home directory - not the temp folder, whose
+// place the environment decides, and an app's .env is read into the
+// environment of a command run in it. Checked each time: ours, and nobody else's
+export function helperBase(): string {
+  const dir = join(homedir(), ".cache", "borgo", "upgrade");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") {
+    const info = statSync(dir);
+    if (lstatSync(dir).isSymbolicLink() || info.uid !== process.getuid!()) throw new Error(`borgo upgrade: ${dir} is not this user's own folder`);
+    if (info.mode & 0o077) chmodSync(dir, 0o700);
+  }
+  return dir;
+}
+
 export class UpgradeApp {
   readonly root: string;
   current: string;
   target: string;
   #facts = new Map<string, Promise<GoFile[] | null>>();
   #tool: Promise<string | null> | null = null;
+  #built: string | null = null;
 
   constructor(root: string, current: string, target: string) {
     this.root = resolve(root);
@@ -103,21 +161,45 @@ export class UpgradeApp {
     return join(this.root, file);
   }
   exists(file: string): boolean {
-    return existsSync(this.path(file));
+    return containedPath(this.root, file) !== null && existsSync(this.path(file));
   }
+  // null as well for a file that a link takes out of the app
   read(file: string): string | null {
+    const path = containedPath(this.root, file);
+    if (path === null) return null;
     try {
-      return readFileSync(this.path(file), "utf8");
+      return readFileSync(path, "utf8");
     } catch {
       return null;
     }
   }
+  #mine(file: string): string {
+    const path = containedPath(this.root, file);
+    if (path === null) throw new Error(`borgo upgrade: ${file} leads outside the app - a link, or a path with .. - and nothing is written there`);
+    return path;
+  }
   write(file: string, text: string): void {
-    mkdirSync(dirname(this.path(file)), { recursive: true });
-    writeFileSync(this.path(file), text);
+    const path = this.#mine(file);
+    mkdirSync(dirname(path), { recursive: true });
+    // asked again: the folders just made are the app's or they are not
+    writeFileSync(this.#mine(file), text);
   }
   remove(file: string): void {
-    rmSync(this.path(file), { force: true });
+    rmSync(this.#mine(file), { force: true });
+  }
+  // sets a file aside under a name not taken yet; returns the name it got
+  setAside(file: string, suffix: string): string {
+    let to = `${file}${suffix}`;
+    for (let n = 2; existsSync(this.path(to)); n++) to = `${file}${suffix}.${n}`;
+    renameSync(this.#mine(file), this.#mine(to));
+    return to;
+  }
+  // removes what a run built; the app is not touched
+  dispose(): void {
+    const dir = this.#built;
+    this.#built = null;
+    this.#tool = null;
+    if (dir) rmSync(dir, { recursive: true, force: true });
   }
 
   // package.json as text and as a value; null when there is none to read
@@ -167,17 +249,22 @@ export class UpgradeApp {
     );
   }
 
-  // the helper, built once per version of its source into the temp folder.
+  // the helper, built for this run into a folder made for this run, which
+  // dispose() removes: a program is never run from a name that was there
+  // before - a name anybody on the machine could have put a file under.
   // null: no go on this machine, or it did not build
   #helper(): Promise<string | null> {
     return (this.#tool ??= (async () => {
       const source = join(import.meta.dir, "upgrade/go-facts.go.txt");
-      const hash = Bun.hash(readFileSync(source)).toString(16);
-      const dir = join(tmpdir(), `borgo-upgrade-${hash}`);
-      const bin = join(dir, process.platform === "win32" ? "facts.exe" : "facts");
-      if (existsSync(bin)) return bin;
+      let dir: string;
       try {
-        mkdirSync(dir, { recursive: true });
+        dir = mkdtempSync(join(helperBase(), "run-"));
+      } catch {
+        return null;
+      }
+      this.#built = dir;
+      const bin = join(dir, process.platform === "win32" ? "facts.exe" : "facts");
+      try {
         cpSync(source, join(dir, "main.go"));
         const proc = Bun.spawn(["go", "build", "-o", bin, "main.go"], {
           cwd: dir,
@@ -354,7 +441,9 @@ export function ownVersion(): string {
 
 export function readConfirmed(root: string): Record<string, string> {
   try {
-    const value = JSON.parse(readFileSync(join(root, CONFIRMED_FILE), "utf8")) as { confirmed?: Record<string, string> };
+    const path = containedPath(root, CONFIRMED_FILE);
+    if (path === null) return {};
+    const value = JSON.parse(readFileSync(path, "utf8")) as { confirmed?: Record<string, string> };
     return value.confirmed && typeof value.confirmed === "object" ? value.confirmed : {};
   } catch {
     return {};
@@ -421,7 +510,14 @@ export async function upgrade(
   const target = options.to ?? ownVersion();
   if (!parseVersion(target)) throw new Error(`borgo upgrade: --to takes a version such as 2.0.0, not "${target}"`);
   const app = new UpgradeApp(root, current, target);
-  const steps = (options.steps ?? (await loadSteps())).filter((step) => stepApplies(step, current, target));
+  const disposable: UpgradeApp[] = [app];
+  try {
+    return await planned();
+  } finally {
+    for (const one of disposable) one.dispose();
+  }
+  async function planned(): Promise<UpgradeReport> {
+  const steps = (options.steps ?? (await loadSteps())).filter((step) => stepApplies(step, current!, target));
   const confirmed = readConfirmed(app.root);
 
   let found = await detectAll(app, steps, confirmed);
@@ -436,7 +532,8 @@ export async function upgrade(
     }
     applied = reportOf(found, (finding) => !finding.manual);
     // read again: what is reported as left is what the tree says now
-    const after = new UpgradeApp(root, currentVersion(root) ?? current, target);
+    const after = new UpgradeApp(root, currentVersion(root) ?? current!, target);
+    disposable.push(after);
     found = await detectAll(after, steps, confirmed);
   } else {
     for (const [step, findings] of found) {
@@ -448,7 +545,7 @@ export async function upgrade(
   const manual = left.reduce((n, step) => n + step.findings.filter((f) => f.kind !== "rewrite").length, 0);
   return {
     version: UPGRADE_REPORT_VERSION,
-    current,
+    current: current!,
     target,
     wrote: options.write === true,
     applied,
@@ -457,6 +554,7 @@ export async function upgrade(
     pending: { rewrites, manual, total: rewrites + manual },
     ok: rewrites + manual === 0,
   };
+  }
 }
 
 export type UpgradeArgv =
@@ -482,6 +580,7 @@ export function parseUpgradeArgv(argv: readonly string[]): UpgradeArgv {
     else return { ok: false, reason: arg.startsWith("-") ? `unknown option "${arg}"` : `unexpected argument "${arg}"` };
   }
   if (argv.includes("--dry-run") && parsed.write) return { ok: false, reason: "--dry-run and --write cannot both be given" };
+  if (parsed.to !== undefined && !/^\d{1,6}\.\d{1,6}\.\d{1,6}(?:-[0-9A-Za-z.]{1,64})?$/.test(parsed.to)) return { ok: false, reason: `--to takes a version such as 2.0.0, not "${parsed.to.slice(0, 40)}"` };
   return parsed;
 }
 
@@ -513,7 +612,9 @@ export async function upgradeCommand(argv: readonly string[], root = process.cwd
       if (unknown) throw new Error(`borgo upgrade: no step is named "${unknown}" - the names are the ones the plan prints`);
       const confirmed = readConfirmed(root);
       for (const id of args.confirm) confirmed[id] ??= new Date().toISOString().slice(0, 10);
-      writeFileSync(join(root, CONFIRMED_FILE), `${JSON.stringify({ version: 1, confirmed }, null, 2)}\n`);
+      const path = containedPath(root, CONFIRMED_FILE);
+      if (path === null) throw new Error(`borgo upgrade: ${CONFIRMED_FILE} is a link that leads outside the app, and nothing is written through it`);
+      writeFileSync(path, `${JSON.stringify({ version: 1, confirmed }, null, 2)}\n`);
     }
     report = await upgrade(root, { write: args.write, to: args.to });
   } catch (error) {

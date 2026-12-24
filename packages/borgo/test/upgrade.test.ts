@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { stylesheetPipeline, tailwindFlagNotice } from "../src/build";
@@ -8,11 +8,14 @@ import { managedBlock, AGENTS_BEGIN, AGENTS_END } from "../src/agents-block";
 import {
   compareVersions,
   currentVersion,
+  helperBase,
   loadSteps,
+  parseVersion,
   parseUpgradeArgv,
   replaceScript,
   stepApplies,
   upgrade,
+  UpgradeApp,
   UPGRADE_REPORT_VERSION,
   type Step,
 } from "../src/upgrade";
@@ -314,6 +317,7 @@ describe.skipIf(!hasGo)("an app in the shape of 1.7", () => {
 
     // the stylesheet: Tailwind's, the import first of the imports, the unused one gone
     expect(existsSync(join(root, "style.scss"))).toBe(false);
+    expect(existsSync(join(root, "style.scss.borgo-1x"))).toBe(true);
     expect(stylesheetPipeline(root).kind).toBe("tailwind");
     expect(read(root, "style.css")).toBe(crlf('/* the shop */\n@charset "utf-8";\n@import "tailwindcss";\n@import "./base.css";\n\nbody { margin: 0; }\n'));
 
@@ -440,6 +444,125 @@ describe.skipIf(!hasGo)("an app in the shape of 1.7", () => {
       ".borgo/api-types.d.ts": 'declare module "borgo-framework" {\n  interface ApiRoutes {\n    "GET /api/notes": { response: Note[]; errors: { 404: undefined } };\n  }\n}\n',
     });
     expect((await upgrade(fresh, { to: "2.0.0" })).steps.find((s) => s.id === "2.0/typed-bridge")).toBeUndefined();
+  }, 120_000);
+
+  // an attack: the helper used to be run from a name anybody can work out,
+  // in the shared temp folder, when a file of that name was already there
+  test("a file planted where the helper used to be kept is never run, and nothing of a run stays behind", async () => {
+    if (!hasGo) return;
+    const hash = Bun.hash(readFileSync(join(import.meta.dir, "../src/upgrade/go-facts.go.txt"))).toString(16);
+    const old = join(tmpdir(), `borgo-upgrade-${hash}`);
+    const planted = join(old, process.platform === "win32" ? "facts.exe" : "facts");
+    const had = existsSync(old);
+    mkdirSync(old, { recursive: true });
+    // not a program: run, it fails the plan; ignored, the plan is made
+    writeFileSync(planted, "planted", { mode: 0o755 });
+    try {
+      const root = app("planted", {
+        "package.json": PACKAGE_17,
+        "go.mod": `module shop\n\ngo 1.25\n\nrequire ${BORGO} v1.7.0\n`,
+        "api/a.go": `package api\n\nimport "${BORGO}"\n\nfunc A() { borgo.WriteJSON(nil, 200, nil) }\n`,
+      });
+      const before = new Set(readdirSync(helperBase()).filter((name) => name.startsWith("run-")));
+      const report = await upgrade(root, { to: "2.0.0" });
+      expect(report.steps.find((step) => step.id === "2.0/write-json")?.findings.map((f) => `${f.file}:${f.line}`)).toEqual(["api/a.go:5"]);
+      expect(readFileSync(planted, "utf8")).toBe("planted");
+      expect(readdirSync(helperBase()).filter((name) => name.startsWith("run-") && !before.has(name))).toEqual([]);
+      if (process.platform !== "win32") expect(statSync(helperBase()).mode & 0o077).toBe(0);
+    } finally {
+      rmSync(had ? planted : old, { recursive: true, force: true });
+    }
+  }, 240_000);
+
+  // an attack: a folder of the app that is a link to somewhere else
+  test("no file is read, written or removed through a link that leads out of the app", () => {
+    const outside = mkdtempSync(join(base, "outside-"));
+    writeFileSync(join(outside, "secret.txt"), "kept");
+    const root = app("linked", { "package.json": PACKAGE_17 });
+    try {
+      symlinkSync(outside, join(root, "linked"), "junction");
+    } catch {
+      return;
+    }
+    const linked = new UpgradeApp(root, "1.7.0", "2.0.0");
+    expect(linked.read("linked/secret.txt")).toBeNull();
+    expect(() => linked.write("linked/secret.txt", "overwritten")).toThrow(/outside the app/);
+    expect(() => linked.write("linked/new.txt", "made")).toThrow(/outside the app/);
+    expect(() => linked.remove("linked/secret.txt")).toThrow(/outside the app/);
+    expect(() => linked.write("../escaped.txt", "made")).toThrow(/outside the app/);
+    expect(readFileSync(join(outside, "secret.txt"), "utf8")).toBe("kept");
+    expect(existsSync(join(outside, "new.txt"))).toBe(false);
+    expect(existsSync(join(base, "escaped.txt"))).toBe(false);
+    // and the record of what was confirmed is not written through one
+    let file = true;
+    try {
+      symlinkSync(join(outside, "secret.txt"), join(root, "borgo-upgrade.json"), "file");
+    } catch {
+      file = false;
+    }
+    if (file) {
+      const ran = Bun.spawnSync([process.execPath, cli, "upgrade", "--confirm", "2.0/session-secret", "--to", "2.0.0"], { cwd: root, stdout: "pipe", stderr: "pipe", env: { ...process.env, NO_COLOR: "1" } });
+      expect(ran.exitCode).toBe(1);
+      expect(readFileSync(join(outside, "secret.txt"), "utf8")).toBe("kept");
+    }
+  }, 60_000);
+
+  test("the Go helper reads no .go file that is a link, and writes through none", async () => {
+    if (!hasGo) return;
+    const outside = mkdtempSync(join(base, "outside-go-"));
+    const text = `package api\n\nimport "${BORGO}"\n\nfunc A() { borgo.WriteJSON(nil, 200, nil) }\n`;
+    writeFileSync(join(outside, "far.go"), text);
+    const root = app("linked-go", { "package.json": PACKAGE_17, "go.mod": `module shop\n\ngo 1.25\n\nrequire ${BORGO} v1.7.0\n`, "api/near.go": text });
+    try {
+      symlinkSync(join(outside, "far.go"), join(root, "api", "far.go"), "file");
+    } catch {
+      return;
+    }
+    const report = await upgrade(root, { to: "2.0.0", write: true });
+    expect(report.applied.find((step) => step.id === "2.0/write-json")?.findings.map((f) => f.file)).toEqual(["api/near.go"]);
+    expect(readFileSync(join(outside, "far.go"), "utf8")).toBe(text);
+    expect(read(root, "api/near.go")).toContain("borgo.JSON(");
+  }, 240_000);
+
+  test("a version is the whole of what was given, not a part of it", () => {
+    expect(parseVersion("2.0.0")).toEqual([2, 0, 0]);
+    expect(parseVersion("^1.7.0")).toEqual([1, 7, 0]);
+    expect(parseVersion("v2.0.0-rc.1")).toEqual([2, 0, 0]);
+    expect(parseVersion("2.0.0; rm -rf x")).toBeNull();
+    expect(parseVersion("x2.0.0y")).toBeNull();
+    expect(parseVersion("../1.2.3/..")).toBeNull();
+    expect(parseUpgradeArgv(["--to", "2.0.0 --write"]).ok).toBe(false);
+  });
+
+  // data loss: one script with --tailwind was enough to delete style.scss
+  test("style.scss is never deleted: set aside when every script that runs borgo passed --tailwind, left and said otherwise", async () => {
+    const css = '@import "tailwindcss";\n';
+    const some = app("scss-some", {
+      "package.json": PACKAGE_17.replace('"build": "borgo build --tailwind"', '"build": "borgo build"'),
+      "style.css": css,
+      "style.scss": "body { color: red }\n",
+    });
+    const left = (await upgrade(some, { to: "2.0.0" })).steps.find((step) => step.id === "2.0/stylesheet")!.findings;
+    expect(left.map((f) => `${f.kind} ${f.file}`)).toEqual(["manual style.scss"]);
+    expect(left[0]!.message).toContain('"build"');
+    const kept = await upgrade(some, { to: "2.0.0", write: true });
+    expect(read(some, "style.scss")).toBe("body { color: red }\n");
+    expect(read(some, "style.css")).toBe(css);
+    // still a person's to settle, and still said
+    expect(kept.steps.find((step) => step.id === "2.0/stylesheet")!.findings.every((f) => f.kind === "manual")).toBe(true);
+
+    const every = app("scss-every", { "package.json": PACKAGE_17, "style.css": css, "style.scss": "body { color: red }\n" });
+    const plan = await upgrade(every, { to: "2.0.0" });
+    expect(plan.steps.find((step) => step.id === "2.0/stylesheet")!.findings[0]!.message).toContain("style.scss.borgo-1x");
+    const done = await upgrade(every, { to: "2.0.0", write: true });
+    expect(existsSync(join(every, "style.scss"))).toBe(false);
+    expect(read(every, "style.scss.borgo-1x")).toBe("body { color: red }\n");
+    expect(done.steps.find((step) => step.id === "2.0/stylesheet")).toBeUndefined();
+    // a name already taken is not written over
+    writeFileSync(join(every, "style.scss"), "again\n");
+    expect(new UpgradeApp(every, "1.7.0", "2.0.0").setAside("style.scss", ".borgo-1x")).toBe("style.scss.borgo-1x.2");
+    expect(read(every, "style.scss.borgo-1x")).toBe("body { color: red }\n");
+    expect(read(every, "style.scss.borgo-1x.2")).toBe("again\n");
   }, 120_000);
 
   test("outside an app it says so and exits 1", async () => {

@@ -32,8 +32,15 @@ const step: Step = {
     const css = app.read("style.css");
     if (css === null) return [];
     const scss = app.exists("style.scss");
-    const scripts = Object.values((app.pkg()?.json.scripts ?? {}) as Record<string, unknown>);
-    const flagged = scripts.some((script) => typeof script === "string" && /(^|\s)--tailwind(?=\s|$)/.test(script));
+    // which stylesheet 1.x compiled was each command's own flag: the scripts
+    // that build or serve the app - dev, build, start, export - and run borgo
+    const runs = Object.entries((app.pkg()?.json.scripts ?? {}) as Record<string, unknown>).filter(
+      (entry): entry is [string, string] => typeof entry[1] === "string" && /(^|[\s;&|])(?:bunx\s+)?borgo\s+(dev|build|start|export)(?=\s|$)/.test(entry[1]),
+    );
+    const has = (script: string) => /(^|\s)--tailwind(?=\s|$)/.test(script);
+    const without = runs.filter(([, script]) => !has(script)).map(([name]) => name);
+    const flagged = runs.length > 0 && without.length === 0;
+    const mixed = runs.some(([, script]) => has(script)) && without.length > 0;
     const found: Finding[] = [];
     const first = startsWithTailwind(css);
     const later = first ? null : TAILWIND_IMPORT.exec(css);
@@ -45,15 +52,24 @@ const step: Step = {
       data: { move: true },
     });
     if (scss) {
-      if (flagged && (first || later)) {
+      if (mixed) {
+        // some commands compiled style.css and some style.scss: which of the
+        // two the app is made of is not something a command can tell
+        found.push({
+          file: "style.scss",
+          line: 1,
+          manual: true,
+          message: `the scripts disagree: some pass --tailwind and ${without.map((name) => `"${name}"`).join(", ")} ${without.length === 1 ? "does" : "do"} not, so 1.x compiled style.css for the first and style.scss for the rest. 2.0 compiles one for every command: keep the one the app is made of and remove the other`,
+        });
+      } else if (flagged && (first || later)) {
         const lines = (app.read("style.scss") ?? "").split("\n").length;
         if (later) found.push(move());
         found.push({
           file: "style.scss",
           line: 1,
           manual: false,
-          message: `delete style.scss (${lines} lines): the scripts pass --tailwind, so 1.x compiled style.css and never this file`,
-          data: { remove: "style.scss" },
+          message: `set style.scss (${lines} lines) aside as style.scss.borgo-1x: every script that runs borgo passes --tailwind, so 1.x compiled style.css and never this file. Nothing is deleted - remove the file set aside when you have looked at it`,
+          data: { aside: "style.scss" },
         });
       } else if (flagged) {
         found.push({
@@ -67,7 +83,7 @@ const step: Step = {
           file: "style.css",
           line: 1,
           manual: true,
-          message: 'both style.scss and a style.css that imports "tailwindcss" are here and no script passed --tailwind, so 1.x compiled style.scss: delete the one the app does not use',
+          message: 'both style.scss and a style.css that imports "tailwindcss" are here, and no script says which one 1.x compiled (without --tailwind it was style.scss). 2.0 stops the build on the pair: keep the one the app is made of and remove the other',
         });
       }
       return found;
@@ -86,8 +102,9 @@ const step: Step = {
   },
   apply(app, findings) {
     for (const finding of findings) {
-      const data = finding.data as { remove?: string; move?: boolean };
-      if (data.remove) app.remove(data.remove);
+      const data = finding.data as { aside?: string; move?: boolean };
+      // never a delete: the one file a command cannot give back
+      if (data.aside && app.exists(data.aside)) app.setAside(data.aside, ".borgo-1x");
       if (data.move) {
         const css = app.read("style.css");
         const later = css === null ? null : TAILWIND_IMPORT.exec(css);

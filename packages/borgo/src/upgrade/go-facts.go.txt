@@ -71,6 +71,11 @@ func walk(root string, names map[string]bool) []fileFacts {
 		if !strings.HasSuffix(path, ".go") || d.Name() == "borgo.gen.go" {
 			return nil
 		}
+		// a link is not a file of the app: what it leads to is read by no
+		// step and written by none
+		if d.Type()&fs.ModeSymlink != 0 || !d.Type().IsRegular() {
+			return nil
+		}
 		src, err := os.ReadFile(path)
 		if err != nil || !strings.Contains(string(src), borgoPath) {
 			return nil
@@ -164,11 +169,13 @@ func main() {
 				}
 				src = append(src[:u.offset:u.offset], append([]byte(renames[u.Name]), src[end:]...)...)
 			}
-			info, err := os.Stat(facts.path)
-			mode := fs.FileMode(0o644)
-			if err == nil {
-				mode = info.Mode().Perm()
+			// asked again at the moment of writing: still a file of its own
+			info, err := os.Lstat(facts.path)
+			if err != nil || !info.Mode().IsRegular() {
+				fmt.Fprintf(os.Stderr, "facts: %s is no longer a file of the app\n", facts.File)
+				os.Exit(1)
 			}
+			mode := info.Mode().Perm()
 			if err := os.WriteFile(facts.path, src, mode); err != nil {
 				fmt.Fprintln(os.Stderr, "facts:", err)
 				os.Exit(1)
