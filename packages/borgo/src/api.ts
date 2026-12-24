@@ -20,6 +20,20 @@ export type ApiRequest<K extends string> = Entry<K> extends { request: infer B }
 // a route decoded with borgo.BindMultipart: its body goes as multipart/form-data,
 // built from the object, or handed over as a FormData of the caller's own
 export type ApiMultipart<K extends string> = Entry<K> extends { multipart: true } ? true : false;
+// what a route refuses with, by status: the `errors` borgogen writes into its
+// entry since 2.0, from the handler's own borgo.JSON, borgo.Error, http.Error
+// and borgo.BindError calls. Empty for a route whose refusals the code does
+// not show, and for an entry written by an older borgogen
+export type ApiErrors<K extends string> = Entry<K> extends { errors: infer E } ? E : {};
+// the statuses borgogen read a body for
+export type ApiErrorStatus<K extends string> = keyof ApiErrors<K> & number;
+// an ApiError of one route and one status, as ApiError.is narrows to it:
+// json() is the body the handler wrote under that status. undefined is
+// still there, and still true: a proxy between the two can answer the same
+// status with a page of its own, and an error keeps 2 kB of its body
+export type ApiErrorOf<K extends string, S extends ApiErrorStatus<K> = ApiErrorStatus<K>> = S extends unknown
+  ? { readonly status: S; json(): ApiErrors<K>[S] | undefined } & ApiError
+  : never;
 
 // ServeMux's own wildcards: {$} anchors the end and takes no value, and
 // {name...} is the param name, matching the rest of the path
@@ -89,10 +103,24 @@ export class ApiError extends Error {
     // says - `error.body as { error?: string }` compiles, and reads undefined
     // from every field. json() is the way to what the api wrote
     public body: string,
-    route: string,
+    // the route that answered, as api() was called: "POST /api/tasks"
+    public route: string,
   ) {
     super(`api ${route} responded ${status}`);
     this.name = "ApiError";
+  }
+
+  /**
+   * Whether an error is this route's refusal with this status, and then what
+   * its body is: `json()` is typed as what the handler writes under that
+   * status. The statuses offered are the ones borgogen read from the Go;
+   * for any other - a 403 from the csrf check, a 502 with the api down -
+   * `error instanceof ApiError && error.status === 502` is as it was.
+   *
+   *     if (ApiError.is(error, "POST /api/invites", 422)) return { fields: error.json()?.fields };
+   */
+  static is<K extends ApiRouteKey, S extends ApiErrorStatus<K>>(error: unknown, route: K, status: S): error is ApiErrorOf<K, S> {
+    return error instanceof ApiError && error.status === status && error.route === route;
   }
 
   /**

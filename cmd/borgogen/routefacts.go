@@ -77,6 +77,13 @@ type routeRecord struct {
 	Auth      []string `json:"auth"`
 	// registered with borgo.HandleCrossSite; left out of every other route
 	CrossSite bool `json:"crossSite,omitempty"`
+	// what the route refuses with: the TypeScript of each body by its status,
+	// as the errors member of its entry in api-types.d.ts; left out of a
+	// route no refusal of which the code shows (refusals.go)
+	Errors map[string]string `json:"errors,omitempty"`
+	// what the analysis could not follow in this route, one sentence each;
+	// left out of a route read whole
+	Notes []string `json:"notes,omitempty"`
 }
 
 // routeFile is api-routes.json: a version, so a reader can tell a shape it

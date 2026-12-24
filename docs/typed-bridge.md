@@ -500,6 +500,61 @@ export async function action({ request, api }: ActionContext) {
 }
 ```
 
+### Typed errors: what a route refuses with
+
+New in 2.0. Until then an error crossing the bridge was a status and a string, and the cast above - `error.json() as { error?: string; field?: string }` - was the caller's word for what the handler writes. borgogen now reads that too: for every constant status of 400 or more it sees what the handler writes under it, and the route's entry carries the map.
+
+```ts no-check
+"POST /api/invites": {
+  response: Invited; request: Invite$Request;
+  errors: { 400: { error: string }; 404: Refusal; 413: { error: string }; 415: { error: string }; 422: { error: string; fields: Record<string, string> } }
+};
+```
+
+`ApiError.is(error, route, status)` asks whether an error is that route's refusal with that status, and narrows it: `status` is the literal, and `json()` is the body the handler wrote under it.
+
+```tsx
+import { ApiError, type ActionContext } from "borgo-framework";
+
+export async function action({ request, api }: ActionContext) {
+  const form = await request.formData();
+  try {
+    await api("POST /api/tasks", { body: { title: String(form.get("title") ?? "") } });
+  } catch (error) {
+    // CreateTask answers 400 through borgo.BindError: json() is { error: string } | undefined
+    if (ApiError.is(error, "POST /api/tasks", 400)) return { error: error.json()?.error ?? "not accepted" };
+    // and 500 through http.Error, which is text: json() is undefined, the text is the body
+    if (ApiError.is(error, "POST /api/tasks", 500)) return { error: error.body };
+    throw error;
+  }
+  return { error: "" };
+}
+```
+
+A status the route does not show is not offered: `ApiError.is(error, "POST /api/tasks", 418)` does not compile. With `BindValid` in the handler the same call takes `422`, and its `json()` is `{ error: string; fields: Record<string, string> } | undefined`.
+
+What is in the map is what the code proves, and nothing else:
+
+| The handler writes | The entry says |
+| --- | --- |
+| `borgo.JSON(w, 404, Refusal{…})`, `borgo.WriteJSON`, `borgo.Error`, with a constant status - in the call, or handed to a helper as one: `fail(w, http.StatusNotFound, "…")` | `404: Refusal` |
+| two shapes under one status | `409: Conflict \| Refusal` |
+| `w.WriteHeader(403)` and then `json.NewEncoder(w).Encode(v)` | `403:` the type of `v` |
+| `http.Error(w, "…", 418)`, `http.NotFound` | `418: undefined` - text is not JSON, and `json()` answers `undefined`; the text is `error.body` |
+| `w.WriteHeader(502)` and a body written with `w.Write`, or no body | `502: unknown` |
+| `borgo.BindError(w, err)` | `400`, `413` and `415` as `{ error: string }`; `422` as `{ error: string; fields: Record<string, string> }` where the route binds with `BindValid`; `500` on a `BindMultipart` route |
+| the route is wrapped in `borgo.Authed` | `401: { error: string }` |
+| a [`limit=`](#a-limit-on-the-directive) on its directive | `429: { error: string }` |
+
+- **`json()` still admits `undefined`.** A proxy between the page and the api can answer the same status with a page of its own, and an error keeps the first 2 kB of its body. The type says what the handler writes, not that it was the handler that answered.
+- **Where the analysis cannot see, the error is the general `ApiError`.** A status that is not a constant - a variable, a field of an error - is in no entry. Neither is a refusal a middleware answers, nor one of the framework's own: the `403` of the csrf check, the `429` of a body limit, a `502` with the api down. `error instanceof ApiError && error.status === 403` reads those as it always did, and code that reads only `.status`, `.message`, `.body`, `json()` and `fields()` compiles unchanged.
+- **A `Validate` that returns `borgo.Refuse` takes `BindError` out of the map.** A `Refusal` carries any status and any body, decided at run time, so nothing `BindError` answers on that route can be promised; borgogen says so in a [note](#honest-limits).
+- **The statuses offered are the route's.** `ApiError.is(error, "POST /api/invites", 401)` does not compile when the handler shows no `401`: the type is saying that check is the general one's to make.
+- **The route is checked at run time too.** An `ApiError` carries the `route` it came from, so two calls in one `try` are told apart, and a `404` of the other one is not read with this one's body.
+- **`.borgo/api-routes.json` has the same map** under `errors`, as text, and [`borgo openapi`](#an-openapi-document-borgo-openapi) writes it as responses.
+
+The types are exported for a helper of your own: `ApiErrors<"POST /api/invites">` is the map, `ApiErrorStatus<…>` its statuses, and `ApiErrorOf<…, 422>` the narrowed error. `ApiErrorOf<…>` with no status is the union of them all, which narrows on `status` by itself - but no caught error is known to be one of them, which is why `is` takes the status.
+
 The client forwards the browser's cookies on every call, so Go sees the session during server rendering, and forwards `Set-Cookie` back — which is what makes a login action actually log the browser in. `apiUrl` is the escape hatch: the raw base URL, for anything the typed client does not model.
 
 Loader and action code is stripped from client bundles at build time, so server-only imports and secrets used there never reach the browser. CI greps the built assets for a sentinel string to keep that honest.
@@ -563,6 +618,8 @@ Since 1.5.0 borgogen also writes `.borgo/api-routes.json`: one record per route,
 - **`status`**: every constant status under 400 the route answers with when it does what was asked - `borgo.JSON`, `borgo.WriteJSON`, `w.WriteHeader`, `http.Redirect`, borgo's own handlers, mounted or called from yours (`LoginHandler` 200, `RegisterHandler` and `Signup` 201, `LogoutHandler` 204, `oidc.Flow`'s doors) - and `200` for an answer Go writes without naming one: `w.Write`, a `json.Encoder` on the writer, a buffer's `WriteTo(w)`, `io.Copy`, `fmt.Fprint`, a template executed into it, `http.ServeContent` or `ServeFile`, `Uploads.Serve`, `borgo.SSE`. A write after a status was written is the body of that answer and adds none. A status a helper is handed as a constant - `answer(w, http.StatusCreated, v)` - is read at the call; one that is not constant is left out, so an empty list is a route whose status the code does not say.
 - **`session`**: `required` when the route is wrapped in `borgo.Authed`, or answers a request that has no session with an error, or with nothing: `if !ok { ...; return }` on the `ok` of `borgo.GetSession`, `!ok || !me.Admin`, the `else` of `if ok`, in the handler or in a helper it calls. A function of yours that only looks the user up, `currentUser(r) (User, bool)`, refuses nobody by itself: what the handler does with its answer counts. `optional` when it reads one and answers without; `none` when it never reads one. A session your `api/middleware.go` refuses without is not seen: that file decides by paths borgogen does not evaluate.
 - **`auth`**: how a caller is known - `session` for borgo's session (the `borgo_session` cookie, or what the middleware set with `WithSession`), and `authorization` for a route that reads the `Authorization` header itself.
+- **`errors`**: new in 2.0, [what the route refuses with](#typed-errors-what-a-route-refuses-with): the TypeScript of each body by its status, `"undefined"` for a text body and `"unknown"` for one the walk does not read. Left out of a route that shows none.
+- **`notes`**: new in 2.0, [what the analysis could not follow](#honest-limits) in this route, a sentence each. Left out of a route read whole.
 - **`crossSite`**: new in 1.6, `true` on a route [other sites may post to](security.md#a-route-other-sites-may-post-to), and left out of every other.
 
 The file is a record of the code, not a promise the code is checked against: what it cannot see is left out rather than guessed, as with the types. `version` changes when a field changes meaning; new fields may be added. It is under `.borgo/` with the rest and gitignored by the templates; `bun run build` and `borgo dev` write it.

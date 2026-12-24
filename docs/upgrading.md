@@ -16,6 +16,16 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 `bun run build` regenerates `.borgo/api-types.d.ts`; commit it. A type error after an upgrade is usually the upgrade telling you something, and the sections below say what.
 
+## 2.0
+
+### The typed bridge
+
+Regenerate and commit first: `go tool borgogen` (or `bun run build`) rewrites `.borgo/api-types.d.ts`, and a CI step that diffs it against the committed copy fails until the new one is committed. What changed in it, and what each change asks of an app:
+
+- **Every route says what it refuses with.** An entry of `ApiRoutes` gains `errors: { 404: Refusal; … }`, [the bodies borgogen could read by status](typed-bridge.md#typed-errors-what-a-route-refuses-with), and `ApiError.is(error, route, status)` narrows a caught error to one of them. Nothing to edit: code that reads `.status`, `.message`, `.body`, `json()` and `fields()` off an `ApiError` compiles as it did. `ApiError` gains a public `route`; a subclass of yours that declares its own `route` of another type fails `tsc` with `TS2416`, and the edit is to rename the subclass's field.
+
+`.borgo/api-routes.json` gains `file`, `line`, `errors` and `notes` per route. They are additions, so `version` stays `1` and a reader written for 1.5 reads the file as before.
+
 ## 1.7
 
 New, and off unless asked for: [several render processes](deploy.md#more-than-one-core-for-the-pages) behind one front, and the configs of [Fly and Cloud Run](deploy.md#switched-off-when-idle-fly-cloud-run) from `borgo deploy init`.

@@ -230,6 +230,12 @@ func run(root string) (err error) {
 			// the client builds a FormData for this route instead of JSON
 			entry += "; multipart: true"
 		}
+		routeNotes := flow.frameworkRefusals(hpkg, loader, r.authed, gen.multipart, false)
+		errs, errsTS := gen.refusalTypes(flow)
+		if errsTS != "" {
+			// what the route refuses with, by status: ApiError.is narrows on it
+			entry += "; " + errsTS
+		}
 		entries[r.pattern] = entry + " }"
 		patterns = append(patterns, r.pattern)
 
@@ -265,6 +271,7 @@ func run(root string) (err error) {
 			File: file, Line: line,
 			Response: resp, Request: req, Multipart: gen.multipart,
 			Query: query, Status: status, Session: session, Auth: auth, CrossSite: r.crossSite,
+			Errors: errs, Notes: routeNotes,
 		})
 	}
 

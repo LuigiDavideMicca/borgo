@@ -28,7 +28,7 @@ export { GoError } from "./go-call";
 // middleware.ts: what the page middleware returns, beside redirect below
 export { next, rewrite } from "./page-middleware";
 export type { MiddlewareResult, PageMiddleware, PageMiddlewareContext } from "./page-middleware";
-export type { ApiClient, ApiOptions, ApiRequest, ApiResponse, ApiRouteKey } from "./api";
+export type { ApiClient, ApiErrorOf, ApiErrors, ApiErrorStatus, ApiOptions, ApiRequest, ApiResponse, ApiRouteKey } from "./api";
 export { defineEnv } from "./env";
 export { defineI18n } from "./i18n";
 export type { I18n, I18nConfig, Pathnames } from "./i18n";

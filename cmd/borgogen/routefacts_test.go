@@ -240,3 +240,49 @@ func TestEveryRouteSaysWhereItsHandlerIs(t *testing.T) {
 		t.Errorf("a handler in users/: %q", r.File)
 	}
 }
+
+// M5: what a route refuses with crosses the bridge by status. Each entry is
+// what the code proves, and a route whose refusals it does not show has none
+func TestRoutesSayWhatTheyRefuseWith(t *testing.T) {
+	got := routesOf(t, "errortypes")
+	fields := "{ error: string; fields: Record<string, string> }"
+	said := "{ error: string }"
+	for pattern, want := range map[string]map[string]string{
+		"GET /api/things/{id}": {"404": "Refusal", "409": "Conflict | Refusal", "410": "Refusal", "418": "undefined"},
+		"POST /api/invites":    {"400": said, "413": said, "415": said, "422": fields},
+		"POST /api/things":     {"400": said, "413": said, "415": said},
+		"POST /api/picky":      nil,
+		"POST /api/elsewhere":  {"400": said, "413": said, "415": said, "422": fields},
+		"GET /api/header":      {"403": "Refusal", "406": "unknown", "502": "unknown"},
+		"GET /api/dynamic":     nil,
+		"GET /api/plain":       nil,
+		"GET /api/secret":      {"401": said},
+	} {
+		r, ok := got[pattern]
+		if !ok {
+			t.Errorf("%s: not written", pattern)
+			continue
+		}
+		if !reflect.DeepEqual(r.Errors, want) {
+			t.Errorf("%s: errors %v, want %v", pattern, r.Errors, want)
+		}
+	}
+	// the refusals stay out of the response, as before
+	for pattern, want := range map[string]string{"GET /api/things/{id}": "Thing", "GET /api/header": "Thing", "GET /api/dynamic": "Refusal | Thing"} {
+		if got[pattern].Response != want {
+			t.Errorf("%s: response %s, want %s", pattern, got[pattern].Response, want)
+		}
+	}
+	if notes := got["POST /api/picky"].Notes; len(notes) != 1 || !strings.Contains(notes[0], "Validate of Picky returns a borgo.Refuse") {
+		t.Errorf("a Validate that refuses is not said: %v", notes)
+	}
+	types := read(t, filepath.Join("testdata", "errortypes", ".borgo", "api-types.d.ts"))
+	wants(t, types,
+		`"GET /api/things/{id}": { response: Thing; errors: { 404: Refusal; 409: Conflict | Refusal; 410: Refusal; 418: undefined } };`,
+		`"POST /api/invites": { response: Thing; request: Invite$Request; errors: { 400: { error: string }; 413: { error: string }; 415: { error: string }; 422: { error: string; fields: Record<string, string> } } };`,
+		`"GET /api/plain": { response: Thing };`,
+		`"GET /api/dynamic": { response: Refusal | Thing };`,
+		"export interface Conflict {\n  with: number;\n}",
+	)
+	typechecks(t, types)
+}
