@@ -209,6 +209,80 @@ func oneAddress(s string) (string, bool) {
 type limits struct {
 	once   sync.Once
 	memory borgo.LimitStore
+	// the letters per address and per account, when the app gave no store
+	letters book
+}
+
+// letter counts one letter for a key that names who it is to - an address,
+// an account - and says whether it may go. In the app's store when there is
+// one; otherwise in a book of this process's that is never full for a new
+// key: borgo's own memory store, full of keys that are held, makes a new one
+// wait with them, which is right for a client and wrong here - whoever asked
+// three times each for enough addresses would have stopped everybody's
+// letter.
+func (l *limits) letter(ctx context.Context, store borgo.LimitStore, key string, now time.Time) (bool, error) {
+	if store != nil {
+		wait, err := store.Take(ctx, key, lettersPerAddress, lettersWindow)
+		return wait <= 0, err
+	}
+	return l.letters.take(key, now), nil
+}
+
+// book counts lettersPerAddress per key in lettersWindow, for bookCap keys
+// at most. When it is full the oldest window goes, over or not: what is lost
+// is the count of the key that has been in it longest, and a key that is
+// counted again starts from nothing - so that making one address's count
+// forgotten costs bookCap requests for other addresses, each of them counted
+// against the client that sent it.
+type book struct {
+	mu      sync.Mutex
+	windows map[string]*window
+	queue   []queued
+}
+
+type window struct {
+	n     int
+	until time.Time
+}
+
+type queued struct {
+	key string
+	w   *window
+}
+
+const bookCap = 50_000
+
+func (b *book) take(key string, now time.Time) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.windows == nil {
+		b.windows = map[string]*window{}
+	}
+	if w := b.windows[key]; w != nil && now.Before(w.until) {
+		if w.n >= lettersPerAddress {
+			return false
+		}
+		w.n++
+		return true
+	}
+	// the windows that are over, from the oldest; then, while there is no
+	// room, the oldest whatever it is. A queued window its key no longer
+	// holds was replaced: only the queue forgets it
+	for len(b.queue) > 0 {
+		head := b.queue[0]
+		if b.windows[head.key] == head.w {
+			if now.Before(head.w.until) && len(b.windows) < bookCap {
+				break
+			}
+			delete(b.windows, head.key)
+		}
+		b.queue[0] = queued{}
+		b.queue = b.queue[1:]
+	}
+	w := &window{n: 1, until: now.Add(lettersWindow)}
+	b.windows[key] = w
+	b.queue = append(b.queue, queued{key, w})
+	return true
 }
 
 func (l *limits) take(ctx context.Context, store borgo.LimitStore, key string, most int, per time.Duration) (time.Duration, error) {
@@ -421,9 +495,9 @@ func (x *Reset) Request(ctx context.Context, email string) error {
 	if !ok {
 		return nil
 	}
-	if wait, err := x.limits.take(ctx, x.Limits, "borgo.account.reset.to:"+addressKey(email), lettersPerAddress, lettersWindow); err != nil {
+	if ok, err := x.limits.letter(ctx, x.Limits, "borgo.account.reset.to:"+addressKey(email), x.clock()); err != nil {
 		return fmt.Errorf("account: the limit's store: %w", err)
-	} else if wait > 0 {
+	} else if !ok {
 		return nil
 	}
 	id, onRecord, found, err := x.Lookup(ctx, email)
@@ -487,6 +561,11 @@ func (x *Reset) Complete(ctx context.Context, token, password string) (string, e
 	if err := x.Usable(); err != nil {
 		return "", err
 	}
+	// what cannot be a token is refused before anything that costs: a
+	// password is not hashed for a guess that has not the shape of one
+	if hashToken(token) == "" {
+		return "", ErrToken
+	}
 	if err := x.policy(password); err != nil {
 		return "", err
 	}
@@ -523,7 +602,7 @@ func (x *Reset) RequestHandler(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &body) {
 		return
 	}
-	if limited(w, r, &x.limits, x.Limits, "borgo.account.reset.ip:"+borgo.ClientIP(r), 10, 15*time.Minute) {
+	if limited(w, r, &x.limits, x.Limits, "borgo.account.reset.ip:"+borgo.ByClient(r), 10, 15*time.Minute) {
 		return
 	}
 	accepted(w)
@@ -550,7 +629,12 @@ func (x *Reset) CompleteHandler(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &body) {
 		return
 	}
-	if limited(w, r, &x.limits, x.Limits, "borgo.account.complete.ip:"+borgo.ClientIP(r), 10, 15*time.Minute) {
+	if limited(w, r, &x.limits, x.Limits, "borgo.account.complete.ip:"+borgo.ByClient(r), 10, 15*time.Minute) {
+		return
+	}
+	if hashToken(body.Token) == "" {
+		w.Header().Set("Cache-Control", "no-store")
+		borgo.Error(w, http.StatusBadRequest, map[string]string{"error": "invalid_token"})
 		return
 	}
 	if err := x.policy(body.Password); err != nil {
@@ -726,7 +810,7 @@ func (v *Verify) ConfirmHandler(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &body) {
 		return
 	}
-	if limited(w, r, &v.limits, v.Limits, "borgo.account.confirm.ip:"+borgo.ClientIP(r), 20, 15*time.Minute) {
+	if limited(w, r, &v.limits, v.Limits, "borgo.account.confirm.ip:"+borgo.ByClient(r), 20, 15*time.Minute) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
