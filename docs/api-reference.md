@@ -813,7 +813,8 @@ The five `BORGO_*_TIMEOUT` entries of 1.0, and `BORGO_HANDLER_TIMEOUT` and `BORG
 | `BORGO_EXPORT_I18N` | Set by `borgo export` on that api, under `localePrefix: "never"`: i18n.ts's languages, so `borgo.Language` in a handler a loader calls reads the language the export writes. Read only by an api on loopback. | internal |
 | `BORGO_CHANGED` | Carries the changed file **set** into the dev fallback server — newline-separated, because a path may contain a comma or a space but not a newline. Two saves inside one debounce window announce both; carrying only the first meant the browser, which ignores an update naming a page other than the one on screen, could apply nothing at all. | internal |
 | `BORGO_STATIC` | Set to `1` by `borgo export` for the build it drives, and substituted into the client bundle as a `define` rather than read at runtime — it is what compiles the `?__borgo=props` navigation path out of an exported site, where there is no server to ask for props. Not something to set by hand. | internal |
-| `BORGO_DEV` | Set by the dev loop for `serve-entry.ts`. | internal |
+| `BORGO_DEV` | Set by the dev loop for `serve-entry.ts` and the Go binary. `borgo start` and `borgo export` take it out of their environment and say so: it does not reach a production server. | internal |
+| `BORGO_DEV_SECRET` | Set by the dev loop for the render service: the secret it also writes in `.borgo/dev.json`, which [`errors.json` is read with](dev-experience.md#who-may-ask). | internal |
 | `BORGO_DEBUG` | `1` is the `--debug` flag for a build that has no command line. Read by the build alone, and only `1` — it is not one of the boolean switches above. | internal |
 | `BORGO_FORCE_PROMPT` | Test hook: forces `create-borgo`'s interactive path. | internal |
 | `BORGO_FONT_SOURCE` | Test hook: an `http://127.0.0.1:<port>` server `borgo font` asks instead of Fontsource. Anything but a loopback origin is refused. | internal |
