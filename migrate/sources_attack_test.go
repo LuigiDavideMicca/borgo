@@ -55,7 +55,7 @@ func TestAPackagesFileIsReadByStatementNotByItsFirstWords(t *testing.T) {
 	}
 	for _, sql := range refused {
 		_, err := sourced(nil, "analytics", map[string]string{"0001_x.sql": sql}).files()
-		if !errors.Is(err, ErrSource) || !strings.Contains(err.Error(), "analytics/0001_x.sql") || !strings.Contains(err.Error(), "[BORGO_E9050]") {
+		if !errors.Is(err, ErrSource) || !strings.Contains(err.Error(), "analytics/0001_x.sql") || !(strings.Contains(err.Error(), "[BORGO_E9050]") || strings.Contains(err.Error(), "[BORGO_E9076]")) {
 			t.Errorf("%q: err = %v, want a refusal naming the file", sql, err)
 		}
 	}

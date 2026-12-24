@@ -36,10 +36,14 @@ func TestTheReaderEndsAQuoteAndACommentWhereTheDatabaseDoes(t *testing.T) {
 		{SQLite, "update analytics_t set a = $$; drop table users; update analytics_t set a = $$;"},
 		// postgres ends a -- comment at a carriage return
 		{Postgres, "-- an index for the dashboard\rdrop table users;\ncreate index analytics_i on analytics_t (a);"},
+		// sqlite's ends at the line feed alone: the two disagree, so neither takes the file
+		{SQLite, "-- a comment\rstill the comment; drop table users;\ncreate index analytics_i on analytics_t (a);"},
 	}
 	for _, c := range refused {
 		_, err := sourcedIn(c.dialect, map[string]string{"0001_x.sql": c.sql}).files()
-		if !errors.Is(err, ErrSource) || !strings.Contains(err.Error(), "[BORGO_E9050]") {
+		// by the list of statements (E9050), or before it by the rule of
+		// what a package's file may hold (E9076)
+		if !errors.Is(err, ErrSource) || !(strings.Contains(err.Error(), "[BORGO_E9050]") || strings.Contains(err.Error(), "[BORGO_E9076]")) {
 			t.Errorf("%s %q: err = %v, want a refusal", c.dialect, c.sql, err)
 		}
 	}
@@ -50,8 +54,8 @@ func TestTheReaderEndsAQuoteAndACommentWhereTheDatabaseDoes(t *testing.T) {
 		// a dollar quote where postgres reads one is still one word
 		{Postgres, "insert into analytics_t (v) values ($x$; drop table users; $x$);"},
 		{Postgres, "insert into analytics_t (v) values ($$; drop table users; $$), ( $a$;$a$ );"},
-		// sqlite's comment ends at the line feed alone, and a windows file ends its lines with both
-		{SQLite, "-- a comment\rstill the comment; drop table users;\ncreate index analytics_i on analytics_t (a);"},
+		// a windows file ends its lines with both
+		{SQLite, "-- a comment; drop table users;\r\ncreate index analytics_i on analytics_t (a);\r\n"},
 		{Postgres, "-- a comment; drop table users;\r\ncreate index analytics_i on analytics_t (a);\r\n"},
 	}
 	for _, c := range taken {

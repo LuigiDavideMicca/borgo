@@ -81,7 +81,11 @@ func (m *Migrator) files() ([]file, error) {
 		for i := range own {
 			// read once: the statements checked here are the ones Up sends
 			own[i].source = s.Name
-			own[i].statements = packageStatements(own[i].body, m.Dialect)
+			var odd *unread
+			if own[i].statements, odd = packageStatements(own[i].body, m.Dialect); odd != nil {
+				line := 1 + strings.Count(own[i].body[:odd.at], "\n")
+				return nil, fmt.Errorf("%w: %s/%s:%d: the file %s - a package's file is refused where the reader cannot prove that it reads what the database reads, whatever the statement would do: write it in plain ASCII outside strings and comments, with no $ outside a $tag$ quote of postgres, no backslash in a plain string, no nested comment and no [name] or `name` [BORGO_E9076]", ErrSource, s.Name, own[i].name, line, odd.why)
+			}
 			if err := owned(s.Name, own[i]); err != nil {
 				return nil, err
 			}

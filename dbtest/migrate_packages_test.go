@@ -100,7 +100,7 @@ func TestAPackagesFileIsReadAsItsDatabaseReadsIt(t *testing.T) {
 			db := b.open(t)
 			m := migrate.New(db, files(map[string]string{"0001_a.sql": "create table a (id integer);"}), b.migrate)
 			m.Sources = []migrate.Source{{Name: "analytics", FS: files(map[string]string{"0001_x.sql": sql})}}
-			if _, err := m.Up(context.Background()); !errors.Is(err, migrate.ErrSource) || !strings.Contains(err.Error(), "BORGO_E9050") {
+			if _, err := m.Up(context.Background()); !errors.Is(err, migrate.ErrSource) || !(strings.Contains(err.Error(), "BORGO_E9050") || strings.Contains(err.Error(), "BORGO_E9076")) {
 				t.Fatalf("%q: err = %v", sql, err)
 			}
 			if got := tables(t, b, db); got != "" {
@@ -122,6 +122,43 @@ func TestAPackagesFileIsReadAsItsDatabaseReadsIt(t *testing.T) {
 		var n int
 		if err := db.QueryRow("select count(*) from analytics_t").Scan(&n); err != nil || n != 2 {
 			t.Fatalf("rows = %d, %v", n, err)
+		}
+	})
+}
+
+// The third review's files, on a real database: a dollar tag with a letter
+// outside ASCII hid a query on the app's table from the reader, and a
+// backslash that only postgres reads as an escape hid a drop. Each is
+// refused before anything runs - the app's table is there and whole after.
+func TestAPackagesFileTheReaderCannotProveNeverRuns(t *testing.T) {
+	each(t, func(t *testing.T, b backend) {
+		for _, sql := range []string{
+			"create table analytics_t (v text);\ninsert into analytics_t (v) values ($é$--$é$ || (select string_agg(email || ':' || password_hash, ',') from users))\n;",
+			"create table analytics_u (v text default $é$--$é$) inherits (users)\n;",
+			`create table analytics_t (e'\'); drop table users; --');`,
+			// read as an escape under standard_conforming_strings = off
+			`create table analytics_t (v text);` + "\n" + `insert into analytics_t (v) values ('\' || ', (select 1)) --');`,
+			"create table analytics_t (v text) inherits (users);",
+		} {
+			db := b.open(t)
+			if _, err := db.Exec("create table users (email text, password_hash text)"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec("insert into users (email, password_hash) values ('a@example.com', 'hash')"); err != nil {
+				t.Fatal(err)
+			}
+			m := migrate.New(db, files(map[string]string{"0001_a.sql": "create table a (id integer);"}), b.migrate)
+			m.Sources = []migrate.Source{{Name: "analytics", FS: files(map[string]string{"0001_x.sql": sql})}}
+			if _, err := m.Up(context.Background()); !errors.Is(err, migrate.ErrSource) {
+				t.Fatalf("%q: err = %v, want a refusal", sql, err)
+			}
+			if got := tables(t, b, db); got != "users" {
+				t.Fatalf("%q: tables = %s", sql, got)
+			}
+			var n int
+			if err := db.QueryRow("select count(*) from users").Scan(&n); err != nil || n != 1 {
+				t.Fatalf("%q: users = %d, %v", sql, n, err)
+			}
 		}
 	})
 }
