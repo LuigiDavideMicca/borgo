@@ -7,7 +7,7 @@ import type { I18n } from "./i18n";
 import { SET_ORIGIN } from "./metadata-routes";
 import { encodePath } from "./metadata-xml";
 import { patternsIntersect, type CompiledRedirect } from "./redirects";
-import { canonicalPath, matchRoute, trimTrailingSlashes, splitLayoutData, type Head, type HeadContext, type Route, type RouteParamValues } from "./router";
+import { canonicalPath, matchRoute, routeGuards, trimTrailingSlashes, splitLayoutData, type Head, type HeadContext, type Route, type RouteParamValues } from "./router";
 import type { Sitemap } from "./sitemap";
 
 // layout: the index in route.layouts of the layout whose card it is, null for the page's own
@@ -74,7 +74,9 @@ export function cardRoutes(w: CardWiring): CardRoutes {
     }
     const origin = cardOrigin(card, w.i18n?.origin, w.sitemap?.origin, w.origin);
     if (!origin) throw new Error(`${at}: a card is named by an absolute address - set origin in its defineCard, in i18n.ts or in sitemap.ts, ${SET_ORIGIN}`);
-    const guard = w.routeGuard(route.pattern);
+    // (2.0) `export const guard`, on the page or on a layout above it, is a
+    // guard like the two the wiring knows of
+    const guard = routeGuards(route).length > 0 ? "a guard export covers it" : w.routeGuard(route.pattern);
     if (guard) {
       // a layout's card is a default: the guarded pages under it simply have none
       if (layout === null) w.warn(`pages/${route.file} has a card and ${guard}: no card is served for it, since a card is drawn and cached without running the guard`);
