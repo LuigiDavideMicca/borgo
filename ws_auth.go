@@ -78,6 +78,20 @@ func CanPublish(check TopicCheck) {
 // whoever it belongs to: after a change that touches many people, one call
 // whose match accepts them all, not a call for each.
 //
+// CanSubscribe has to read the change: one that answers from a replica that
+// lags, or from a cache, lets the socket back in a second later, and nothing
+// closes it again.
+//
+// In an app that keeps topics (Keep) it also ends the resume tokens of the
+// session of each socket it closes, on every kept topic: let back in, that
+// reader starts from the present, and no other reader is touched. A socket
+// with no session cannot be told from another, and closing one cuts the
+// history of its topics for everybody. It does not reach a session that
+// has no socket open - the same person on another device - so a revocation
+// also calls Forget for the topics it touches, or ForgetFor in place of
+// Disconnect when the account lost access everywhere. The revocation is of
+// this process; FanOutForget hands it to the others.
+//
 //	borgo.Disconnect(func(me Me, _ []string) bool { return me.UserID == removed })
 func Disconnect[T any](match func(session T, topics []string) bool) int {
 	relay := processRelay.Load()

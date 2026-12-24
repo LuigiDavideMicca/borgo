@@ -122,6 +122,18 @@ var keepRules atomic.Pointer[[]*keepRule]
 // either a browser is told it did not recover, and asks for the state as it
 // always did.
 //
+// A history holds events from before some of its readers were let in, and
+// what it holds is replayed to whoever comes back with the relay's token.
+// That gives an app that keeps a topic one duty: wherever it stores that
+// somebody may no longer read something, it calls Forget for the topics
+// the change touches, or ForgetFor when the account lost access everywhere
+// - always, beside Disconnect, which reaches only the sockets that are
+// open. And three things to decide: who may publish to a kept topic
+// (CanPublish - whoever may, fills its history), which events are worth a
+// place in it (send typing and the like on a topic that is not kept), and
+// what happens to content the app deletes (it is replayed until For, unless
+// Forget is called for its topic).
+//
 //	func init() {
 //	    borgo.Keep("room:*", borgo.KeepOptions{Events: 256, For: 10 * time.Minute})
 //	}
@@ -683,11 +695,12 @@ func (h *wsRelay) issueNow() time.Time {
 // let go of, and nobody resumes across this moment - every subscriber that
 // reconnects is told it did not recover, once, and asks for the state.
 //
-// Disconnect ends the tokens of the readers whose sockets it closes. Forget
-// is for what Disconnect cannot see: a member taken out of a room while their
-// socket was down holds no socket to close, and still holds the word they
-// were given when they joined. Call it where the change is stored, with the
-// topics the change touches:
+// Disconnect ends the tokens of the readers whose sockets it closes, and
+// sees no other: a member taken out of a room holds the word they were given
+// on every device they are signed in on, with a socket open or not. So call
+// Forget at every revocation, always, where the change is stored and with
+// the topics the change touches - or ForgetFor, when the account lost access
+// everywhere. It is also how content the app deleted stops being replayed:
 //
 //	removeMember(room, user)
 //	borgo.Disconnect(func(me Me, _ []string) bool { return me.UserID == user })
@@ -1187,7 +1200,7 @@ func (h *wsRelay) joinKept(c *wsConn, topics []string, claims []resumeClaim, who
 		h.expire(t, now.UnixNano())
 		from, missed, recovered := t.seq, 0, false
 		if claim.claimed {
-			claim.revoked = revoked && claim.issued <= revokedAt
+			claim.revoked = claim.revoked || (revoked && claim.issued <= revokedAt)
 			result, n, size := judgeResume(t, claim, frames, bytes)
 			countResume(result)
 			if result == resumeRecovered {

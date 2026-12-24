@@ -28,7 +28,9 @@ import (
 	"log"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"time"
 )
 
 type forgetFanOutFunc func(cut json.RawMessage) error
@@ -226,4 +228,126 @@ func (h *wsRelay) tell(cut revoked) error {
 // count, and a revocation that stopped at this process is not to be silent
 func sayForgetNotTold(err error) {
 	log.Printf("borgo: Disconnect revoked in this process, and borgo.FanOutForget could not tell the other instances: %v - a reader whose token another instance gave may still resume there", err)
+}
+
+// how many ForgetFor calls of a day are remembered one by one. Each is asked
+// at every handshake that comes back with a session and a position, so the
+// bound is also on what such a handshake costs
+var forgetForMost = 256
+
+// the ForgetFor calls no token has outlived yet, and the moment up to which
+// every token ended when there were more than are remembered
+var forgetFors struct {
+	mu    sync.Mutex
+	calls []forgetFor
+	floor int64
+}
+
+type forgetFor struct {
+	// in milliseconds, as a token's times are
+	at      int64
+	accepts func(session json.RawMessage) bool
+}
+
+func clearForgetFors() {
+	forgetFors.mu.Lock()
+	forgetFors.calls, forgetFors.floor = nil, 0
+	forgetFors.mu.Unlock()
+}
+
+// ForgetFor ends every resume token of the readers whose session match
+// accepts - on every kept topic and every kept hub, whichever socket or
+// stream was given them, open or not - and closes the sockets of those
+// sessions that are open, as Disconnect does; it reports how many. It is
+// the call for an account that lost access everywhere: suspended, deleted,
+// or stripped of a role by a flag CanSubscribe reads, with its sessions
+// left as they are. Call it after the change is stored.
+//
+//	suspend(user)
+//	borgo.ForgetFor(func(me Me) bool { return me.UserID == user })
+//
+// Disconnect ends the tokens of the sessions whose sockets it finds open,
+// and Forget those of the topics it is given, for everybody. Neither
+// reaches a session with no socket open, on another device, on topics the
+// handler cannot list. ForgetFor does: match is kept for as long as a token
+// lives, a day, and asked at each handshake and each stream that comes back
+// with a position - so it must answer from the session alone, quickly, and
+// for the whole day. A reader let back in starts from the present.
+//
+// T is the type the app gives SetSession, decoded as GetSession decodes it.
+// A reader with no session is never matched: in an app whose CanSubscribe
+// does not read borgo's session, Forget is the call. The streams of a hub
+// that are open are not ended; (*SSEHub).Forget ends them.
+//
+// Every handshake in flight is sent back to dial again, as after a
+// Disconnect. forgetForMost calls of one day are remembered; past that,
+// every token given so far in the process ends - each reader refetches
+// once - and borgo_ws_revocations_widened_total counts it.
+//
+// It is of this process, as Disconnect is: match is a function and crosses
+// no bus. With more than one instance, send the change on the app's bus and
+// call it in each.
+func ForgetFor[T any](match func(session T) bool) int {
+	accepts := func(raw json.RawMessage) bool {
+		// no session, or one stored as null, which would decode into any T
+		if len(raw) == 0 || string(raw) == "null" {
+			return false
+		}
+		var session T
+		if json.Unmarshal(raw, &session) != nil {
+			return false
+		}
+		return match(session)
+	}
+	relay := processRelay.Load()
+	// the moment: after every token the relay gave, and before any it gives
+	mark := time.Now().UnixMilli()
+	if relay != nil {
+		relay.mu.Lock()
+		mark = relay.markNow()
+		relay.mu.Unlock()
+	}
+	forgetFors.mu.Lock()
+	// a new list each time: a handshake reads the one it took without the lock
+	calls := make([]forgetFor, 0, len(forgetFors.calls)+1)
+	for _, call := range forgetFors.calls {
+		if call.at > mark-resumeTokenLife.Milliseconds() {
+			calls = append(calls, call)
+		}
+	}
+	if len(calls) >= forgetForMost {
+		// more than are remembered: every token of before ends, which is
+		// what each of the calls asked for and more
+		calls, forgetFors.floor = nil, mark
+		keepStats.widened.Add(1)
+	} else {
+		calls = append(calls, forgetFor{mark, accepts})
+	}
+	forgetFors.calls = calls
+	forgetFors.mu.Unlock()
+	if relay == nil {
+		return 0
+	}
+	// and the sockets of those sessions, which also sends back the
+	// handshakes in flight: one judged before the change is not let in on it
+	return relay.disconnect(func(raw json.RawMessage, _ []string) bool { return accepts(raw) })
+}
+
+// forgottenFor is the moment up to which the tokens of this session ended
+// by ForgetFor: 0 when none did. It runs the app's functions, and is called
+// with no lock held
+func forgottenFor(session []byte, has bool) int64 {
+	forgetFors.mu.Lock()
+	calls, mark := forgetFors.calls, forgetFors.floor
+	forgetFors.mu.Unlock()
+	if !has {
+		return mark
+	}
+	// the latest first: the first that accepts is the answer
+	for i := len(calls) - 1; i >= 0 && calls[i].at > mark; i-- {
+		if calls[i].accepts(session) {
+			return calls[i].at
+		}
+	}
+	return mark
 }

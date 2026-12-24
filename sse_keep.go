@@ -192,6 +192,8 @@ type hubClaim struct {
 	signed             bool
 	epoch              string
 	seq, gen, admitted uint64
+	// when its word was given, in milliseconds
+	issued int64
 }
 
 // readLastEventID reads an id as the hub writes them. Whatever is wrong with
@@ -217,6 +219,7 @@ func readLastEventID(key []byte, id, identity string, now time.Time) hubClaim {
 	want := resumeMAC(key, "sse", "", parts[0], gen, admitted, int64(expires), identity)
 	signed := hmac.Equal(want[:], given)
 	claim.epoch, claim.seq, claim.gen, claim.admitted = parts[0], seq, gen, admitted
+	claim.issued = int64(expires) - resumeTokenLife.Milliseconds()
 	claim.signed = signed && now.UnixMilli() <= int64(expires)
 	return claim
 }
@@ -249,6 +252,10 @@ func (h *SSEHub) serveKept(stream *SSEStream, r *http.Request) {
 	var claim hubClaim
 	if came {
 		claim = readLastEventID(key, lastID, who, now)
+		// a word of before a ForgetFor that accepts this session is nobody's
+		if data, has := sessionData(r); claim.signed && claim.issued <= forgottenFor(data, has) {
+			claim.signed = false
+		}
 	}
 	wake := make(chan struct{}, 1)
 

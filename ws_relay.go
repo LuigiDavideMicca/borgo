@@ -390,6 +390,16 @@ func (h *wsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return who
 	})
+	// and what ForgetFor ended for this session: asked here, since it is the
+	// app's function that answers
+	if claims != nil {
+		data, has := sessionData(r)
+		if mark := forgottenFor(data, has); mark > 0 {
+			for i := range claims {
+				claims[i].revoked = claims[i].claimed && claims[i].issued <= mark
+			}
+		}
+	}
 	// every socket of an app that keeps a topic is remembered by its reader:
 	// a Disconnect ends that reader's tokens, whichever socket was given them
 	if who == "" && (claims != nil || keepRules.Load() != nil) {

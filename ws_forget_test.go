@@ -153,3 +153,147 @@ func TestDeliverForgetRefusesWhatIsNotARevocation(t *testing.T) {
 		t.Fatalf("with no relay there is nothing to cut, and nothing wrong: %v", err)
 	}
 }
+
+// L10 of the security review: there was no call for "this account lost
+// access everywhere". Disconnect ends the tokens of the readers whose
+// sockets it finds open, and Forget those of the topics it is given; an
+// account suspended by a flag CanSubscribe reads - its session left valid -
+// has a session on another device, with no socket open, and a token for
+// every kept topic it could read. ForgetFor ends the tokens of every reader
+// whose session it accepts, on every topic and every hub, wherever the
+// session is, and closes the sockets it finds
+func TestForgetForEndsEveryTokenOfTheSessionsItAccepts(t *testing.T) {
+	resetTopicChecks(t)
+	resetForgetFors(t)
+	t.Setenv("SESSION_SECRET", checkSecret)
+	keepOnly(t, "feed", "room:*")
+	CanSubscribe(admitAll)
+	relay, base := startRelay(t, func(r *wsRelay) { r.opts.dev = false })
+	withProcessRelay(t, relay)
+	hub := keptHub(KeepOptions{Events: 16, For: time.Minute})
+	as := func(cookie *http.Cookie, query string) *wsPeer {
+		return dialWSRaw(t, base, relayRequest(query, "http://app.test", "Sec-WebSocket-Version: 13\r\nCookie: "+cookie.Name+"="+cookie.Value+"\r\n"))
+	}
+	pushN(t, relay, "feed", 1)
+	pushN(t, relay, "room:1", 1)
+	// eve is signed in on a phone, which is in a pocket, and on a laptop
+	phone := setAndExtract(t, testSession{User: "eve", Role: "phone"}, time.Hour)
+	laptop := setAndExtract(t, testSession{User: "eve", Role: "laptop"}, time.Hour)
+	ada := setAndExtract(t, testSession{User: "ada"}, time.Hour)
+	p := as(phone, "topics=feed,room:1&resume=0,0")
+	phoneFeed, phoneRoom := p.joined("feed"), p.joined("room:1")
+	p.conn.Close()
+	a := as(ada, "topics=feed&resume=0")
+	adaFeed := a.joined("feed")
+	a.conn.Close()
+	l := as(laptop, "topics=feed&resume=0")
+	l.joined("feed")
+	hub.Publish("tick", 1)
+	stream := func(cookie *http.Cookie, id string) *hubReader { return openHub(t, hub, id, cookie) }
+	s := stream(phone, "")
+	phoneID := s.blocks(1)[0].id
+	s.close()
+	s = stream(ada, "")
+	adaID := s.blocks(1)[0].id
+	s.close()
+	waitFor(t, func() bool { relay.mu.Lock(); defer relay.mu.Unlock(); return len(relay.members) == 1 }, "the sockets that left")
+
+	pushN(t, relay, "feed", 2)
+	l.frames(quiet)
+	judged, cut := wsJudged.Load(), keepStats.cut.Load()
+	// the account is suspended: stored, and then
+	if n := ForgetFor(func(s testSession) bool { return s.User == "eve" }); n != 1 {
+		t.Fatalf("ForgetFor closed %d sockets, and eve's laptop held one", n)
+	}
+	l.closed(wsCloseTryAgainLater, "dial again", time.Second)
+	if wsJudged.Load() == judged {
+		t.Fatal("a handshake in flight is not sent back to be judged again")
+	}
+	pushN(t, relay, "feed", 2)
+	pushN(t, relay, "room:1", 2)
+	hub.Publish("tick", 2)
+
+	// the phone comes out of the pocket, on a session ForgetFor never saw a
+	// socket of: its word is worth nothing, on any topic
+	back := as(phone, "topics=feed,room:1&resume="+at(1, phoneFeed)+","+at(1, phoneRoom))
+	feed, room := back.joined("feed"), back.joined("room:1")
+	if feed.Recovered || room.Recovered {
+		t.Fatalf("a session ForgetFor accepted resumed: %+v %+v", feed, room)
+	}
+	if got := back.frames(quiet); len(seqs(t, "feed", got))+len(seqs(t, "room:1", got)) != 0 {
+		t.Fatalf("it was replayed %v", got)
+	}
+	back.conn.Close()
+	if got := keepStats.cut.Load() - cut; got != 2 {
+		t.Fatalf("%d resumes counted as cut", got)
+	}
+	if got := stream(phone, phoneID).settled(); resets(got) != 1 || len(eventSeqs(t, got)) != 0 {
+		t.Fatalf("the hub, to a session ForgetFor accepted: %+v", got)
+	}
+	// nobody else pays
+	other := as(ada, "topics=feed&resume="+at(1, adaFeed))
+	if word := other.joined("feed"); !word.Recovered {
+		t.Fatalf("another reader was told %+v", word)
+	}
+	if got := seqs(t, "feed", other.frames(quiet)); fmt.Sprint(got) != "[2 3 4 5]" {
+		t.Fatalf("another reader was replayed %v", got)
+	}
+	other.conn.Close()
+	if got := stream(ada, adaID).settled(); resets(got) != 0 || fmt.Sprint(eventSeqs(t, got)) != "[2]" {
+		t.Fatalf("the hub, to another reader: %+v", got)
+	}
+	// and what eve is given from now on - let back in - is hers
+	pushN(t, relay, "feed", 1)
+	again := as(phone, "topics=feed&resume="+at(feed.Seq, feed))
+	if word := again.joined("feed"); !word.Recovered {
+		t.Fatalf("a token given after the call: %+v", word)
+	}
+	again.conn.Close()
+}
+
+// The calls of a day are remembered, to a bound; past it every token given
+// so far ends, whoever holds it, and the widening is counted
+func TestPastTheBoundOfForgetForsEveryTokenEnds(t *testing.T) {
+	resetTopicChecks(t)
+	resetForgetFors(t)
+	t.Setenv("SESSION_SECRET", checkSecret)
+	keepOnly(t, "feed")
+	CanSubscribe(admitAll)
+	prev := forgetForMost
+	forgetForMost = 2
+	t.Cleanup(func() { forgetForMost = prev })
+	relay, base := startRelay(t, func(r *wsRelay) { r.opts.dev = false })
+	withProcessRelay(t, relay)
+	pushN(t, relay, "feed", 1)
+	ada := setAndExtract(t, testSession{User: "ada"}, time.Hour)
+	as := func(query string) *wsPeer {
+		return dialWSRaw(t, base, relayRequest(query, "http://app.test", "Sec-WebSocket-Version: 13\r\nCookie: "+ada.Name+"="+ada.Value+"\r\n"))
+	}
+	a := as("topics=feed&resume=0")
+	word := a.joined("feed")
+	a.conn.Close()
+	widened := keepStats.widened.Load()
+	nobody := func(testSession) bool { return false }
+	ForgetFor(nobody)
+	ForgetFor(nobody)
+	b := as("topics=feed&resume=" + at(1, word))
+	if got := b.joined("feed"); !got.Recovered || keepStats.widened.Load() != widened {
+		t.Fatalf("within the bound: %+v", got)
+	}
+	b.conn.Close()
+	ForgetFor(nobody)
+	if got := keepStats.widened.Load() - widened; got != 1 {
+		t.Fatalf("%d widenings counted", got)
+	}
+	c := as("topics=feed&resume=" + at(1, word))
+	if got := c.joined("feed"); got.Recovered {
+		t.Fatalf("past the bound a token of before was honoured: %+v", got)
+	}
+	c.conn.Close()
+}
+
+func resetForgetFors(t *testing.T) {
+	t.Helper()
+	clearForgetFors()
+	t.Cleanup(clearForgetFors)
+}

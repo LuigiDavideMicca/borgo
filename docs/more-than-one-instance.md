@@ -154,6 +154,7 @@ What this gives, and what it does not:
 - **A message fits a `NOTIFY`.** One is under 4,000 bytes; a `Disconnect` that closed many sockets sends several.
 - **`Disconnect` still closes the sockets of its own instance only.** What crosses is the revocation, not the close: an app that must close a member's sockets on every instance sends a message of its own on the bus and calls `Disconnect` in each, as before 2.0.
 - **A listener that was down misses a revocation**, as it misses an event, and nothing sends it again. On that instance the reader's old token is honoured until it ends, a day at most; what it can be replayed is what that instance still keeps, so nothing older than `For`.
+- **`borgo.ForgetFor` is not handed on.** It holds a function of the app's, which no bus carries: send the change on the app's bus and call `ForgetFor` in each instance, as with `Disconnect`. What it does to the sockets it closes - the revocation of their readers - is handed on like any `Disconnect`.
 - **`hub.Forget()` is not handed on.** A hub is the app's own and has no bus: call it on every instance.
 
 **Without a bus**, each instance revokes for itself and that is all: `Forget` and `Disconnect` on one instance leave the tokens another gave as they were. An app with several instances and no bus should keep only topics whose readers do not change - a public feed - or accept that a member removed through one instance and let back in within `For` can be replayed by another what was said in between. A restart of an instance ends every token it gave.
