@@ -16,6 +16,28 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 `bun run build` regenerates `.borgo/api-types.d.ts`; commit it. A type error after an upgrade is usually the upgrade telling you something, and the sections below say what.
 
+## 2.0
+
+### Data to migrate
+
+**The `borgo_jobs` table gains a column.** An app that uses [package `jobs`](jobs.md) runs one statement, in a migration of its own, **before** it deploys 2.0:
+
+```sql
+alter table borgo_jobs add column history text not null default '';
+```
+
+It is `jobs.SchemaUpgrade` on Postgres and `jobs.SchemaUpgradeSQLite` on SQLite, the same text. Why: the runs of a job that failed are kept in it, one line each, for [a jobs page](jobs.md#an-admin-page) to show; 1.x kept the last error alone.
+
+- **The order is the migration first, the deploy after.** A 1.x process works on the upgraded table as it did - it never names the column, and the default fills it - so the two versions can share the table for as long as a rolling deploy takes. The reverse order does not work: 2.0's `Start` refuses a table without the column, naming the statement, and runs nothing.
+- **Nothing in the table is lost or run twice for it.** The jobs waiting, the ones 1.x had begun and the dead ones are run, retried and swept as they would have been; a test of borgo's builds a 1.x table, fills it as 1.7 does, and holds 2.0 to this. On Postgres 11 or later, and on SQLite, the statement rewrites no row.
+- **A new app** copies `jobs.Schema` or `jobs.SchemaSQLite` as before: they have the column.
+
+**`Counts` tells a job that waits from one that is due.** A job whose `run_at` is in the future was counted as `ready`; it is now `scheduled`, if it never ran, or `retrying`, if a run of it failed and the next one waits. A dashboard or an alert that reads `ready` as "everything not yet run" adds the two; one that reads it as "the backlog a worker could take now" has become right. The rows did not change: both are `state = 'ready'` in the table, and a query of yours on `state` reads what it read.
+
+### New packages
+
+- **A job for later**, in [package `jobs`](jobs.md#a-job-for-later): `EnqueueAt` and `EnqueueIn`. And [what a jobs page asks](jobs.md#an-admin-page) - `List`, `Get`, `RunNow`, `Cancel`, and `jobs.Admin`, the same as handlers behind a check of yours. Provisional.
+
 ## 1.7
 
 New, and off unless asked for: [several render processes](deploy.md#more-than-one-core-for-the-pages) behind one front, and the configs of [Fly and Cloud Run](deploy.md#switched-off-when-idle-fly-cloud-run) from `borgo deploy init`.

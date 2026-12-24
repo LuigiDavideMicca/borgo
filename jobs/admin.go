@@ -8,8 +8,9 @@ import (
 	"unicode/utf8"
 )
 
-// Count is how many jobs of a kind are in a state: ready, running, done or
-// dead.
+// Count is how many jobs of a kind are in a state: ready, scheduled,
+// retrying, running, done or dead. Until 2.0 a job that waited for its time
+// was counted as ready.
 type Count struct {
 	Kind  string `json:"kind"`
 	State string `json:"state"`

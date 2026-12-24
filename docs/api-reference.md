@@ -263,7 +263,7 @@ Module `github.com/LuigiDavideMicca/borgo/imagecodec` - a module of its own, so 
 
 ### Background jobs: package `jobs`
 
-`github.com/LuigiDavideMicca/borgo/jobs`, new in 1.3: a queue on Postgres or, since 1.4, SQLite, through `database/sql` with whatever driver the app opened. See [background jobs](jobs.md). Provisional in 1.3, stable since 1.4, the shapes of `borgo_jobs` included: a change to `Schema` or `SchemaSQLite` waits for a major.
+`github.com/LuigiDavideMicca/borgo/jobs`, new in 1.3: a queue on Postgres or, since 1.4, SQLite, through `database/sql` with whatever driver the app opened. See [background jobs](jobs.md). Provisional in 1.3, stable since 1.4, the shapes of `borgo_jobs` included: a change to `Schema` or `SchemaSQLite` waits for a major. 2.0 is one: the table has one more column, and [a table made by 1.x](jobs.md#a-table-made-by-1x) is upgraded by `SchemaUpgrade`. What 2.0 added to the API is provisional and marked so.
 
 | Symbol | What it is for | Stability |
 | --- | --- | --- |
@@ -284,10 +284,19 @@ Module `github.com/LuigiDavideMicca/borgo/imagecodec` - a module of its own, so 
 | `(*Queue).Stop(ctx)` | Claims nothing more, waits for the runs until `ctx` is done, then cancels them and, two seconds later, gives back what has not finished, uncounted. Safe to call twice. | stable |
 | `Permanent(err) error`, `IsPermanent(err) bool` | Marks a run's error as one a retry would repeat: the job is dead at once. | stable |
 | `Backoff(base, max time.Duration, attempt int) time.Duration` | The wait after a failed attempt: `base` doubled per attempt after the first, at most `max`, then from half of that to all of it at random. | stable |
-| `(*Queue).Counts(ctx) ([]Count, error)`, `Count{Kind, State, N}` | How many jobs each kind has in each state. | stable |
+| `(*Queue).Counts(ctx) ([]Count, error)`, `Count{Kind, State, N}` | How many jobs each kind has in each state. Since 2.0 a job that waits for its time is counted as `scheduled` or `retrying`, not `ready`. | stable |
 | `(*Queue).Dead(ctx, limit int) ([]Dead, error)`, `Dead{ID, Kind, Key, Attempts, LastError, CreatedAt, DiedAt}` | The dead jobs, the latest first, without their payload. | stable |
 | `(*Queue).Retry(ctx, id int64) (bool, error)` | A dead job's attempts again, from now; `false` for an id that is not a dead job. | stable |
 | `(*Queue).Discard(ctx, id int64) (bool, error)` | Deletes a dead job and frees its key; `false` for an id that is not a dead job. | stable |
+| `SchemaUpgrade`, `SchemaUpgradeSQLite` | New in 2.0. The statement that turns 1.x's `borgo_jobs` into 2.0's: `alter table borgo_jobs add column history text not null default ''`. `Start` names it when the table lacks the column. | stable |
+| `(*Queue).EnqueueAt(ctx, ex Executor, kind, key, payload string, at time.Time) (bool, error)` | New in 2.0. `Enqueue` for a job no process runs before `at`, compared with the database's clock; a time already past is now, the zero time is refused. Wakes nobody. | provisional |
+| `(*Queue).EnqueueIn(ctx, ex Executor, kind, key, payload string, wait time.Duration) (bool, error)` | New in 2.0. `Enqueue` for a job that waits `wait`, counted on the database's clock from when the row is written. | provisional |
+| `StateReady`, `StateScheduled`, `StateRetrying`, `StateRunning`, `StateDone`, `StateDead` | New in 2.0. The six states a job is shown in: `scheduled` and `retrying` are a `ready` row whose `run_at` is in the future, never run and run before. `Counts` reports them apart since 2.0; until then both were `ready`. | provisional |
+| `(*Queue).List(ctx, ListOptions) (Page, error)`, `ListOptions{State, Kind, Limit, Before}`, `Page{Jobs, Next}`, `Info{ID, Kind, Key, State, Attempts, LastError, RunAt, CreatedAt, UpdatedAt, FinishedAt}`, `ErrUnknownState` | New in 2.0. One page of jobs, the newest first, by state and kind, without their payload; `Limit` 50, at most 500; `Next` is the following page's `Before`. | provisional |
+| `(*Queue).Get(ctx, id int64) (Detail, bool, error)`, `Detail{Info, MaxAttempts, History}`, `Attempt{Attempt, At, Error}` | New in 2.0. One job and its failed runs, oldest first, the latest hundred; `false` when no job has the id. | provisional |
+| `(*Queue).RunNow(ctx, id int64) (bool, error)` | New in 2.0. Makes a scheduled or retrying job due at once; `false` for any other. | provisional |
+| `(*Queue).Cancel(ctx, id int64) (bool, error)` | New in 2.0. Deletes a job that is ready, scheduled or retrying, and frees its key; `false` for one that is running, done or dead. | provisional |
+| `Admin{Queue, Allow}`, `(*Admin).Counts`, `List`, `Job`, `Retry`, `Discard`, `Cancel`, `RunNow` | New in 2.0. The functions above as handlers that answer JSON, each behind `Allow(r) bool`; nobody is let in when `Allow` is nil or panics (`403`). The four that change something take `POST` only. See [an admin page](jobs.md#an-admin-page). | provisional |
 | `Scrub(s string) string` | What of an error is written: addresses cut to scheme and host, mailboxes to their domain, runs of 24 letters and digits taken out, whitespace folded, 500 characters. | stable |
 
 ### Sign-in through a provider: package `oidc`
