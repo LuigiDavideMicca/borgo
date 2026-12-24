@@ -343,7 +343,8 @@ export function hasCookie(header: string | null, name: string): boolean {
 }
 
 export type CsrfOptions = {
-  // BORGO_CSRF: on in production, off in dev; serve() resolves it once
+  // BORGO_CSRF: on unless it says off (under borgo dev too, since 2.0);
+  // serve() resolves it once
   enforced: boolean;
 };
 
@@ -403,6 +404,31 @@ export async function csrfRejects(req: Request, { enforced }: CsrfOptions): Prom
   // the field a page rendered is masked (csrf-mask.ts); one written by a
   // script, or by a page rendered before masking, is the token itself
   return !given || !(keysEqual(given, expected) || keysEqual(unmaskCsrfToken(given) ?? "", expected));
+}
+
+// What borgo dev adds to "invalid csrf token" for a page's form: which branch
+// of csrfRejects refused, and what to write instead. In the same order as the
+// verdict, which it explains and never makes; production does not call it.
+export async function csrfRefusalCause(req: Request): Promise<string> {
+  if (foreignOrigin(req)) {
+    const site = req.headers.get("sec-fetch-site");
+    const said = site ? `Sec-Fetch-Site: ${site}` : `Origin: ${req.headers.get("origin")}`;
+    return `the browser says a page of another origin posted this form (${said}), and a page's action takes no post from another origin. If it is this app behind a proxy, the proxy is changing the Host.`;
+  }
+  const cookies = req.headers.get("cookie");
+  if (!csrfCookieValue(cookies)) {
+    return hasCookie(cookies, CSRF_COOKIE)
+      ? "the request carries two borgo_csrf cookies that disagree, which reads as no token. Clear the cookies of this host: another app on the same host or on a parent domain has set one."
+      : "the request carries a session and no borgo_csrf cookie: the page this form was on was not rendered by this server, or its cookies were cleared since. Reload the page and post again.";
+  }
+  let given = "";
+  try {
+    given = String((await req.clone().formData()).get(CSRF_FIELD) ?? "");
+  } catch {}
+  if (!given) {
+    return `the form was posted with no ${CSRF_FIELD} field: put <CsrfField /> inside the <form> (import { CsrfField } from "borgo-framework").`;
+  }
+  return `the ${CSRF_FIELD} field does not match the borgo_csrf cookie: the page was rendered before the cookie changed (a sign-in in another tab, cleared cookies). Reload the page and post again; if the field is written by hand, render <CsrfField /> instead.`;
 }
 
 // every variable parsed here reads 0 as "no limit", so a fraction is refused
@@ -513,9 +539,11 @@ export function sessionSecure(env: Record<string, string | undefined>): boolean 
   );
 }
 
-// BORGO_CSRF: unset = on in production, off in dev
-export const csrfEnabled = (dev: boolean, env: Record<string, string | undefined>): boolean =>
-  envBool("BORGO_CSRF", env.BORGO_CSRF, dev ? "off in dev" : "on") ?? !dev;
+// BORGO_CSRF: unset = on. Before 2.0 unset was off under borgo dev, where a
+// form without <CsrfField /> then passed, to be refused in production. dev
+// is kept in the signature for the callers that pass it
+export const csrfEnabled = (_dev: boolean, env: Record<string, string | undefined>): boolean =>
+  envBool("BORGO_CSRF", env.BORGO_CSRF, "on") ?? true;
 
 // BORGO_MAX_BODY (bytes), 0 = no limit; the read in server.ts argues the number
 export const MAX_BODY_BYTES = 32 * 1024 * 1024;
@@ -1919,7 +1947,12 @@ export async function runAction(
     const req = limited;
     if (await rejectsCsrf(req)) {
       if (wantsJson) return actionJson({ csrf: true }, { status: 403 });
-      return new Response("invalid csrf token", { status: 403 });
+      // the first line is the whole answer in production; borgo dev, where
+      // the check is first met, says which mistake it is (2.0)
+      const why = dev
+        ? `\n\n${original.method} ${new URL(original.url).pathname}: ${await csrfRefusalCause(req)}\n\n(this explanation is borgo dev's: in production the answer is the first line alone. docs/security.md has the check; BORGO_CSRF=0 switches it off.)\n`
+        : "";
+      return new Response(`invalid csrf token${why}`, { status: 403 });
     }
     const apiCookies: string[] = [];
     try {

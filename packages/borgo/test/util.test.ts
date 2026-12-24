@@ -13,6 +13,8 @@ import {
   scriptJson,
   UNKNOWN_CHANGE,
   csrfEnabled,
+  csrfRefusalCause,
+  csrfRejects,
   sessionSecure,
   vitalsSetting,
   cspSetting,
@@ -578,11 +580,14 @@ describe("csrfEnabled", () => {
     expect(csrfEnabled(true, { BORGO_CSRF: "true" })).toBe(true);
   });
 
-  test("unset and empty leave the mode's default: on in production, off in dev", () => {
+  // 2.0: on under borgo dev too, so that a form without its <CsrfField />
+  // fails on the developer's machine and not in production
+  test("unset and empty are on, in production and under borgo dev", () => {
     expect(csrfEnabled(false, {})).toBe(true);
     expect(csrfEnabled(false, { BORGO_CSRF: "" })).toBe(true);
-    expect(csrfEnabled(true, {})).toBe(false);
-    expect(csrfEnabled(true, { BORGO_CSRF: "" })).toBe(false);
+    expect(csrfEnabled(true, {})).toBe(true);
+    expect(csrfEnabled(true, { BORGO_CSRF: "" })).toBe(true);
+    expect(csrfEnabled(true, { BORGO_CSRF: "0" })).toBe(false);
   });
 
   test("refuses what it cannot read rather than picking a side", () => {
@@ -596,7 +601,37 @@ describe("csrfEnabled", () => {
   // operator reading it cannot tell what happens if they unset the variable
   test("the refusal names what unset would have meant", () => {
     expect(() => csrfEnabled(false, { BORGO_CSRF: "yes" })).toThrow(/unset means on/);
-    expect(() => csrfEnabled(true, { BORGO_CSRF: "yes" })).toThrow(/unset means off in dev/);
+    expect(() => csrfEnabled(true, { BORGO_CSRF: "yes" })).toThrow(/unset means on/);
+    expect(() => csrfEnabled(true, { BORGO_CSRF: "yes" })).not.toThrow(/off in dev/);
+  });
+
+  // what borgo dev adds to "invalid csrf token": which mistake it is
+  describe("csrfRefusalCause", () => {
+    const form = (headers: Record<string, string>, body = "title=a") =>
+      new Request("http://localhost:3000/tasks", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded", ...headers },
+        body,
+      });
+    test("a form without the field", async () => {
+      const why = await csrfRefusalCause(form({ Cookie: "borgo_csrf=tok" }));
+      expect(why).toContain("<CsrfField />");
+      expect(why).toContain("no __borgo_csrf field");
+      expect(await csrfRejects(form({ Cookie: "borgo_csrf=tok" }), { enforced: true })).toBe(true);
+    });
+    test("a field that is not the cookie's", async () => {
+      const why = await csrfRefusalCause(form({ Cookie: "borgo_csrf=tok" }, "__borgo_csrf=other"));
+      expect(why).toContain("does not match");
+    });
+    test("another origin", async () => {
+      const why = await csrfRefusalCause(form({ Cookie: "borgo_csrf=tok", "Sec-Fetch-Site": "cross-site" }, "__borgo_csrf=tok"));
+      expect(why).toContain("another origin");
+      expect(why).toContain("Sec-Fetch-Site: cross-site");
+    });
+    test("two cookies that disagree", async () => {
+      const why = await csrfRefusalCause(form({ Cookie: "borgo_csrf=a; borgo_csrf=b" }, "__borgo_csrf=a"));
+      expect(why).toContain("disagree");
+    });
   });
 });
 
@@ -704,7 +739,8 @@ describe("devMode", () => {
     // to be discriminating rather than true of both modes
     const on = devMode({ BORGO_DEV: "1" });
     expect(createSecurity(on, {})!.needsNonce).toBe(false);
-    expect(csrfEnabled(on, {})).toBe(false);
+    // no longer one of the things dev buys (2.0)
+    expect(csrfEnabled(on, {})).toBe(true);
   });
 
   // the enumeration above proves devMode is one honest answer. This proves the

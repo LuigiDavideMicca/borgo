@@ -195,7 +195,7 @@ async function logout() {
 }
 ```
 
-Everything else about it is `fetch`: same arguments, same return, safe methods passed straight through. Under `borgo dev` the check is off unless `BORGO_CSRF=1`, so a bare `fetch` that works through all of development meets it on the first deploy. A plain `fetch("/api/x", { method: "POST" })` from a page in a browser holding the cookie answers `403` — that is the check doing its job, and swapping the call for `apiFetch` is the fix. If you would rather roll it yourself, `csrfCookieValue(document.cookie)` reads the token and `CSRF_HEADER` is the header name.
+Everything else about it is `fetch`: same arguments, same return, safe methods passed straight through. The check is on under `borgo dev` as it is in production (since 2.0; in 1.x a bare `fetch` worked through all of development and met the check on the first deploy). A plain `fetch("/api/x", { method: "POST" })` from a page in a browser holding the cookie answers `403` — that is the check doing its job, and swapping the call for `apiFetch` is the fix. Under `borgo dev` the `403` says so itself: after `invalid csrf token` it names the request and which of the two it is, a form posted with no `<CsrfField />` or a call not sent through `apiFetch`. In production the answer is those three words alone. If you would rather roll it yourself, `csrfCookieValue(document.cookie)` reads the token and `CSRF_HEADER` is the header name.
 
 **Loaders and actions need none of this.** Their `api` client and `apiUrl` address the api's internal listener — loopback, behind the key minted for this boot — and the header check guards the public port, not that listener, so a server-side `api("POST /api/login", …)` is not checked here and cannot start failing because of it. The form action that called it already passed the field check on the way in.
 
@@ -240,8 +240,8 @@ Clients that carry neither cookie — `curl`, a mobile app, a server-to-server c
 Conflicting duplicate `borgo_csrf` cookies read as **no token**, and the request is refused rather than waved through — see [duplicate cookies](#duplicate-cookies-are-treated-as-no-cookie). The check still *runs*: an attacker who can plant a duplicate must not be able to switch the check off by making the browser look token-less.
 
 ```bash
-BORGO_CSRF=1    # force both checks on in development
 BORGO_CSRF=0    # disable both (do not do this in production)
+BORGO_CSRF=1    # on, which is also what unset means - under borgo dev too, since 2.0
 ```
 
 ### BREACH: the token in a compressed page
