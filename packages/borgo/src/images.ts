@@ -5,6 +5,7 @@ import type { CSSProperties, ImgHTMLAttributes, ReactNode } from "react";
 import type { ImageCandidate, ImageSource, StaticImage } from "./image-types";
 import { csrfRuntime, imageRuntime, type ImageRuntime } from "./internal";
 import { assetUrl } from "./asset-origin";
+import { remoteSourceRefusal, type ResolvedRemotePattern } from "./images-remote";
 export type { ImageCandidate, ImageSource, StaticImage };
 
 export type ImageProps = Omit<
@@ -374,8 +375,11 @@ export function Image(props: ImageProps) {
   );
 }
 
-// a src naming a picture known only at run time: of public/, of images/, or a key of the store
-export function runtimeSourceRefusal(src: string): string | null {
+// a src naming a picture known only at run time: of public/, of images/, a key
+// of the store, or the address of a picture of another site that
+// runtime.remote of images.ts lists
+export function runtimeSourceRefusal(src: string, remote: readonly ResolvedRemotePattern[] | undefined = imageRuntime()?.remote): string | null {
+  if (/^https?:\/\//i.test(src)) return remoteSourceRefusal(src, remote);
   if (src.startsWith("store:")) {
     const key = src.slice("store:".length);
     const segment = /^(?!\.)[A-Za-z0-9._-]{1,255}(?<!\.)$/;
@@ -392,7 +396,7 @@ export function runtimeSourceRefusal(src: string): string | null {
   }
   const rel = src.startsWith("/") ? src.slice(1) : src.startsWith("images/") ? src.slice("images/".length) : null;
   if (rel === null) {
-    return 'is a path of public/ ("/photos/a.jpg"), of images/ ("images/team/a.jpg") or a key of the store ("store:avatars/0f3a") - never an address of another site';
+    return 'is a path of public/ ("/photos/a.jpg"), of images/ ("images/team/a.jpg"), a key of the store ("store:avatars/0f3a") or an https address runtime.remote of images.ts lists';
   }
   if (/[\\\u0000-\u001f\u007f:*?"<>|%]/.test(rel) || rel.split("/").some((s) => s === "" || s.startsWith(".") || s.endsWith(".") || s.endsWith(" "))) {
     return "is not a path of the app's own: no empty, hidden or climbing segment";

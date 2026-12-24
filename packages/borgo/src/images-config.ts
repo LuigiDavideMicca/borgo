@@ -1,5 +1,7 @@
 // images.ts at the app root: the widths and the encoder settings the build
 // makes the files of images/ with, for the whole folder and per subfolder.
+import { resolveRemoteImages, type RemoteImagePattern, type RemoteImages, type ResolvedRemoteImages } from "./images-remote";
+export type { RemoteImagePattern, RemoteImages };
 
 export type ImageSettings = {
   // the ladder of widths in pixels, narrowest first
@@ -41,6 +43,10 @@ export type RuntimeImages = {
   cacheSize?: number;
   // seconds a browser keeps a picture
   maxAge?: number;
+  // the other sites pictures may be fetched from: a list of addresses or
+  // patterns, or { patterns, maxBytes, timeout, revalidate }. Left out,
+  // /_image fetches from nowhere
+  remote?: readonly (string | RemoteImagePattern)[] | RemoteImages;
 };
 
 export type ImagesConfig = ImageSettings & {
@@ -59,6 +65,8 @@ export type ResolvedRuntimeImages = {
   maxPixels: number;
   cacheSize: number;
   maxAge: number;
+  // the other sites pictures may be fetched from; absent where images.ts lists none
+  remote?: ResolvedRemoteImages;
 };
 
 export const RUNTIME_IMAGE_DEFAULTS = {
@@ -70,7 +78,7 @@ export const RUNTIME_IMAGE_DEFAULTS = {
   cacheSize: 512 * 1024 * 1024,
   maxAge: 3600,
 };
-const RUNTIME_KEYS = ["widths", "formats", "avif", "webp", "jpeg", "png", "maxPixels", "cacheSize", "maxAge"];
+const RUNTIME_KEYS = ["widths", "formats", "avif", "webp", "jpeg", "png", "maxPixels", "cacheSize", "maxAge", "remote"];
 const RUNTIME_NUMBERS: Record<string, readonly [number, number]> = {
   maxPixels: [1_000_000, 100_000_000],
   cacheSize: [1024 * 1024, 1024 ** 4],
@@ -203,6 +211,16 @@ function checkRuntime(value: unknown, at: string): void {
       throw new Error(`${at}.${name} is ${JSON.stringify(n) ?? String(n)} - a whole number from ${low} to ${high}`);
     }
   }
+  if (value.remote !== undefined) remoteOf(value.remote, `${at}.remote`);
+}
+
+// runtime.remote, checked: a list that is not one stops the build by its code
+function remoteOf(value: unknown, at: string): ResolvedRemoteImages | null {
+  try {
+    return resolveRemoteImages(value, at);
+  } catch (e) {
+    throw Object.assign(new Error(`${(e as Error).message} [BORGO_E4100]`), { code: "BORGO_E4100" });
+  }
 }
 
 // the runtime settings with every value filled: the build's widths and
@@ -224,6 +242,7 @@ export function resolveRuntimeImages(config: ImagesConfig | null): ResolvedRunti
     maxPixels: r.maxPixels ?? RUNTIME_IMAGE_DEFAULTS.maxPixels,
     cacheSize: r.cacheSize ?? RUNTIME_IMAGE_DEFAULTS.cacheSize,
     maxAge: r.maxAge ?? RUNTIME_IMAGE_DEFAULTS.maxAge,
+    ...(r.remote !== undefined ? { remote: remoteOf(r.remote, "runtime.remote")! } : {}),
   };
 }
 

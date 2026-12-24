@@ -267,7 +267,12 @@ export { callExport } from "./go-call";
 // at run time: registered by the server at boot and by the generated client
 // entries, from the one value the build wrote, so both sides write the same
 // srcset. null where runtime images are off
-export type ImageRuntime = { widths: readonly number[]; formats: readonly ("avif" | "webp")[] };
+export type ImageRuntime = {
+  widths: readonly number[];
+  formats: readonly ("avif" | "webp")[];
+  // where pictures of other sites may be fetched from, when images.ts lists any
+  remote?: readonly { protocol: "https" | "http"; hostname: string; port: number; pathname: string; query: boolean }[];
+};
 const IMAGE_RUNTIME = Symbol.for("borgo.imageRuntime");
 type ImageRuntimeHolder = { [IMAGE_RUNTIME]?: ImageRuntime | null };
 
@@ -280,7 +285,22 @@ export function registerImageRuntime(value: unknown): void {
     v.widths.every((w) => Number.isInteger(w) && w >= 16 && w <= 4096) &&
     Array.isArray(v.formats) &&
     v.formats.every((f) => f === "avif" || f === "webp");
-  (globalThis as ImageRuntimeHolder)[IMAGE_RUNTIME] = ok ? { widths: [...(v!.widths as number[])], formats: [...(v!.formats as ("avif" | "webp")[])] } : null;
+  const listed = (value as { remote?: unknown } | null)?.remote;
+  const remote = Array.isArray(listed)
+    ? listed.filter(
+        (p): p is NonNullable<ImageRuntime["remote"]>[number] =>
+          !!p &&
+          typeof p === "object" &&
+          (p.protocol === "https" || p.protocol === "http") &&
+          typeof p.hostname === "string" &&
+          Number.isInteger(p.port) &&
+          typeof p.pathname === "string" &&
+          typeof p.query === "boolean",
+      )
+    : [];
+  (globalThis as ImageRuntimeHolder)[IMAGE_RUNTIME] = ok
+    ? { widths: [...(v!.widths as number[])], formats: [...(v!.formats as ("avif" | "webp")[])], ...(remote.length > 0 ? { remote } : {}) }
+    : null;
 }
 
 export function imageRuntime(): ImageRuntime | null {
