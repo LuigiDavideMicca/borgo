@@ -316,6 +316,14 @@ resubscribe();
 
 Whatever is wrong with a resume - a token that is not this reader's, a position too old, another epoch, a cut, something that does not read as a position at all - the answer is the same word, `recovered: false`, and nothing after it. A client is never told why; `/metrics` is.
 
+### What a history holds
+
+A history holds whatever was sent on its topic, for as long as `For` says. Three things follow that are the app's to decide:
+
+- **Give a kept topic a `CanPublish`.** Whoever may publish to a topic fills its history: `Events` events from one member push out everything the others would have resumed from, and they are told `recovered: false`. Nothing is lost that a refetch does not bring back, but a member can do it on purpose, and there is no publish rate of borgo's to stop them. A kept topic only the server writes to has no such member.
+- **Keep passing events on a topic of their own.** `typing`, a cursor, a presence ping: on a kept topic each takes a place in the history a message would have had, and each is replayed to whoever comes back. Send them on a topic no `Keep` names - `room:7` kept, `room-live:7` not.
+- **Content the app deletes stays in the history until `For`.** A message removed from the database is still replayed to a member who was away when it was sent. Where it has to be gone, call `borgo.Forget` for its topic after the delete: the whole history of the topic is let go of and its readers refetch once. There is no call that takes one event out: an app is never told the position its event was given, and a history with a hole in it could not tell a reader it was sent everything.
+
 ### What bounds a history
 
 Everything kept is in memory, in the process, and gone when it exits.
