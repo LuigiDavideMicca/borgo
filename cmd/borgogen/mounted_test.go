@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -180,7 +181,7 @@ func TestTheGeneratedFilesOfAMountedPackageCompile(t *testing.T) {
 		"\t\tborgo.MountedPackage{Name: \"cms\", Prefix: \"/api/cms\", Import: \"" + testdata + "/cms\", " +
 		"Routes: []string{\"GET /api/cms\", \"GET /api/cms/entries/{id}\", \"POST /api/cms/entries\"}, " +
 		"Exports: []string{\"cms.Count\", \"cms.Latest\", \"cms.Raw\"}, Jobs: []string{\"cms.publish\"}, Crons: []string{\"cms.sweep\"}, Commands: []string{\"reindex\"}, " +
-		"Middleware: true, Migrations: true, Ready: true},\n\t)\n"
+		"Middleware: true, Migrations: true, Ready: true, MigrationsHash: " + strconv.Quote(digestOf(t, filepath.Join(root, "cms", "migrations"), "0001_entries.sql", "0002_drafts.sql")) + "},\n\t)\n"
 	if !strings.Contains(gen, want) {
 		t.Errorf("borgo.gen.go does not say what the package was read to register:\n%s\nwant\n%s", gen, want)
 	}

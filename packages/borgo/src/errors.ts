@@ -165,6 +165,7 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E9074: { where: "codegen", meaning: "Two packages mounted in main.go have table prefixes one inside the other." },
   BORGO_E9075: { where: "codegen", meaning: "A mounted package hands its Mounter migrations the build cannot read." },
   BORGO_E9076: { where: "boot", meaning: "A migration of a package holds text the reader cannot prove it reads as the database does." },
+  BORGO_E9077: { where: "boot", meaning: "The migrations a package hands over at run time are not the files the build read." },
 };
 
 export const ERROR_DOCS = "errors.md";

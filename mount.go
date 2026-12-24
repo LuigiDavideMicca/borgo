@@ -3,6 +3,7 @@ package borgo
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -107,6 +108,10 @@ type MountedPackage struct {
 	Middleware bool
 	Migrations bool
 	Ready      bool
+	// migrate.Digest of the files the build read as the package's
+	// migrations: written by borgogen, and held at Serve to the digest of
+	// the fs.FS the package handed to m.Migrations
+	MigrationsHash string
 }
 
 var mounts struct {
@@ -438,6 +443,23 @@ func (m *Mounter) Ready(check func(ctx context.Context) error) {
 	}
 	addReady(readyCheck{name: name, check: check, pkg: true, advisory: advisory})
 	recordOwner("readiness check", name, m.prefix)
+}
+
+// mountedDigest is migrate.Digest of the files the package name handed to
+// its Mounter
+func mountedDigest(name string) (string, error) {
+	mounts.mu.Lock()
+	var fsys fs.FS
+	for _, m := range mounts.list {
+		if m.name == name {
+			fsys = m.migrations
+		}
+	}
+	mounts.mu.Unlock()
+	if fsys == nil {
+		return "", errors.New("none were handed over")
+	}
+	return migrate.Digest(fsys)
 }
 
 // MountedPackages is every package the app mounted and what each added, in

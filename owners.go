@@ -411,6 +411,21 @@ func checkRegistrations(app string) error {
 		if got.Migrations && !p.Migrations {
 			return fmt.Errorf("borgo: the package %s handed over migrations, which the build did not read and did not print [BORGO_E9068]", got.Name)
 		}
+		if got.Migrations {
+			// the files that run are the ones handed to m.Migrations, whatever
+			// directory the build found beside the package: the two are held
+			// together by their digest
+			digest, err := mountedDigest(got.Name)
+			if err != nil {
+				return fmt.Errorf("borgo: the migrations the package %s handed to m.Migrations cannot be read: %v [BORGO_E9077]", got.Name, err)
+			}
+			if p.MigrationsHash == "" {
+				return fmt.Errorf("borgo: the package %s hands over migrations, and the generated list of what the app mounts does not say which files the build read: it was written by an older borgogen - build again [BORGO_E9077]", got.Name)
+			}
+			if digest != p.MigrationsHash {
+				return fmt.Errorf("borgo: the migrations the package %s handed to m.Migrations (%s) are not the files the build read (%s): what packages.lock.json says of them - their number, their tables, their hash - describes other files. A package hands m.Migrations the one directory of .sql files it embeds, as it is; if the files changed, build again [BORGO_E9077]", got.Name, digest, p.MigrationsHash)
+			}
+		}
 	}
 	// an app none of whose packages is mounted is a test of its api package,
 	// which main never ran: nothing of a package runs there

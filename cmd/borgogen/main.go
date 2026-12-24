@@ -1147,6 +1147,11 @@ func writeMounting(root, pkgName string, directives []route, scope *types.Scope,
 					fmt.Fprintf(&out, ", %s: true", flag.field)
 				}
 			}
+			if mp.migrates && rec.MigrationsHash != "" {
+				// the boot computes the same over what the package hands to
+				// m.Migrations, and refuses a difference
+				fmt.Fprintf(&out, ", MigrationsHash: %s", strconv.Quote(rec.MigrationsHash))
+			}
 			out.WriteString("},\n")
 		}
 		out.WriteString("\t)\n")

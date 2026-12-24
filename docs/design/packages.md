@@ -194,6 +194,8 @@ A third review found the same fault three times over - a value checked in one re
 
 - **A csp is read once** (T-3). `checkCsp` returns a frozen copy made from the property descriptors, refuses a directive or a source that is a getter, and `cspOf` keeps one such copy per module: the copy a package's record is held to is the one that is checked, merged and sent. The same pattern elsewhere: the entries a package adds to the sitemap, the feeds and llms.txt were read field by field, some twice (`typeof item.summary`, then `item.summary`) - each entry is now copied once as data; `gateLayout` read an app layout's `guard` and `csp` twice. Found sound: the record's own fields (`kinds`, `admin`, `settings`, the mount) are a frozen copy since the first review, and `head` is asked once since the second. A page's `guard` and `hydrate` are not held to anything in a record, so there is no first reading to differ from.
 
+- **The migrations in the lock are the migrations that run** (T-5). The build hashed a directory it found by a comment (`//go:embed`), and the boot kept whatever `fs.FS` reached `m.Migrations`; the two were never compared. `migrate.Digest` is now the one function both use: borgogen writes its result into the lock and into the generated `MountedPackage{MigrationsHash}`, and `Serve` computes it over the Mounter's own `fs.FS` and refuses a difference (E9077). The check is on bytes and names, so a package cannot pass it with other files; it does not make the guess by comment any smarter, it makes a wrong guess a refusal.
+
 ## Stated limits
 
 What the checks do not do, said here so that nobody reads them as doing it:

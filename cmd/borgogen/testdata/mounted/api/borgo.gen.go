@@ -5,6 +5,6 @@ import "github.com/LuigiDavideMicca/borgo"
 
 func init() {
 	borgo.ExpectMounted("github.com/LuigiDavideMicca/borgo",
-		borgo.MountedPackage{Name: "cms", Prefix: "/api/cms", Import: "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/mounted/cms", Routes: []string{"GET /api/cms", "GET /api/cms/entries/{id}", "POST /api/cms/entries"}, Exports: []string{"cms.Count", "cms.Latest", "cms.Raw"}, Jobs: []string{"cms.publish"}, Crons: []string{"cms.sweep"}, Commands: []string{"reindex"}, Middleware: true, Migrations: true, Ready: true},
+		borgo.MountedPackage{Name: "cms", Prefix: "/api/cms", Import: "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/mounted/cms", Routes: []string{"GET /api/cms", "GET /api/cms/entries/{id}", "POST /api/cms/entries"}, Exports: []string{"cms.Count", "cms.Latest", "cms.Raw"}, Jobs: []string{"cms.publish"}, Crons: []string{"cms.sweep"}, Commands: []string{"reindex"}, Middleware: true, Migrations: true, Ready: true, MigrationsHash: "sha256:c48ba71992efdb61e83a85e166b698a66914a7801c9a4d63a3b3f4fd73e15960"},
 	)
 }

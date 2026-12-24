@@ -949,3 +949,29 @@ func Names(fsys fs.FS, dialect Dialect) ([]string, error) {
 	}
 	return names, nil
 }
+
+// Digest is what a build and a boot say of the migrations in fsys, to be
+// compared: sha256 over each file's name, a line feed, its text and a NUL,
+// in the order the files are applied. Line ends are read as git stores them,
+// so that a checkout on Windows and one on Linux say the same. The build
+// writes it into packages.lock.json and into the generated list of what the
+// app mounts; the boot computes it again over the fs.FS the package handed
+// to its Mounter, which is the one that runs.
+func Digest(fsys fs.FS) (string, error) {
+	// the names are read the same by either dialect's reader
+	names, err := Names(fsys, SQLite)
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	for _, name := range names {
+		body, err := fs.ReadFile(fsys, name)
+		if err != nil {
+			return "", fmt.Errorf("migrate: %w", err)
+		}
+		h.Write([]byte(name + "\n"))
+		h.Write(bytes.ReplaceAll(body, []byte("\r\n"), []byte("\n")))
+		h.Write([]byte{0})
+	}
+	return "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
+}

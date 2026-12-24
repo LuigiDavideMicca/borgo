@@ -1,16 +1,12 @@
 package main
 
 import (
-	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/constant"
 	"go/token"
 	"go/types"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -601,25 +597,15 @@ func (mp *mountedPackage) readMigrations() {
 		if tables, err := migrate.Tables(fsys, migrate.SQLite); err == nil {
 			mp.record.Tables = tables
 		}
-		mp.record.MigrationsHash = migrationsDigest(fsys, names)
-	}
-}
-
-// migrationsDigest is sha256 over each file's name, a line feed, its text
-// and a NUL, in the order the files are applied. Line ends are read as git
-// stores them, so that a checkout on Windows and one on Linux say the same.
-func migrationsDigest(fsys fs.FS, names []string) string {
-	h := sha256.New()
-	for _, name := range names {
-		body, err := fs.ReadFile(fsys, name)
+		digest, err := migrate.Digest(fsys)
 		if err != nil {
-			return ""
+			if mp.migrates {
+				fail("%s: package %s: the migrations in %s cannot be read: %v [BORGO_E9075]", mp.migratesAt, mp.record.Name, filepath.ToSlash(dir), err)
+			}
+			return
 		}
-		h.Write([]byte(name + "\n"))
-		h.Write(bytes.ReplaceAll(body, []byte("\r\n"), []byte("\n")))
-		h.Write([]byte{0})
+		mp.record.MigrationsHash = digest
 	}
-	return "sha256:" + hex.EncodeToString(h.Sum(nil))
 }
 
 func encodePackages(mounted []*mountedPackage) string {
