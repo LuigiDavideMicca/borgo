@@ -173,6 +173,8 @@ A second review, after the fixes of the first, found the checks sound and their 
 
 - **Who the app is comes from the binary** (N-5). `ExpectMounted` took the app's module from its first caller and was generated only for an app that mounts something, so in an app that mounts nothing a dependency's `init()` could call it with its own module, allow the real app's packages, and register. The app's module is now the main module of the binary's build information; the argument counts only where a binary has none. borgogen writes the call into every app, and a second call is no longer a panic - a test binary links several generated files - but is held at `Serve` to the same rule: made by the app's module, naming the app's module.
 
+- **The hooks a process has one of are owned** (N-8). `OnPublish`, `OnPanic`, `OnPurge`, `ServeImagesFrom` and the image codec registrations record their caller and fall under the rule of routes: a dependency's `init()` that takes the publish stamp or the panic hook stops `Serve`.
+
 ## Stated limits
 
 What the checks do not do, said here so that nobody reads them as doing it:

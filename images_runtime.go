@@ -91,6 +91,8 @@ func ServeImagesFrom(store storage.Store, access ImageAccess) {
 	imageStoreMu.Lock()
 	imageStore, imageAccess = store, access
 	imageStoreMu.Unlock()
+	// the store /_image reads and who may be shown what: the app's to say (owners.go)
+	recordOwner("image store", "ServeImagesFrom", "")
 }
 
 // imageEncoding is one format's settings

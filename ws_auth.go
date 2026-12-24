@@ -187,6 +187,9 @@ func OnPublish(stamp PublishStamp) {
 	if !publishStamp.CompareAndSwap(nil, &stamp) {
 		panic("borgo.OnPublish: a stamp is already registered; decide every event inside one")
 	}
+	// the one stamp of the process vouches for every event a browser
+	// publishes: who took it is held to the rule of routes at Serve
+	recordOwner("publish stamp", "OnPublish", "")
 }
 
 // stamped is the message to relay for a browser's publish, and whether to

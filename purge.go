@@ -70,6 +70,11 @@ func OnPurge(fn func(Purge)) {
 	purgeHookMu.Lock()
 	purgeHook = fn
 	purgeHookMu.Unlock()
+	// a hook that drops purges leaves stale pages on the cdn: whose it is
+	// is held to the rule of routes at Serve (owners.go)
+	if fn != nil {
+		recordOwner("purge hook", "OnPurge", "")
+	}
 }
 
 func registeredPurgeHook() func(Purge) {

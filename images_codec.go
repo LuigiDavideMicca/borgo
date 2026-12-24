@@ -94,6 +94,7 @@ func RegisterImageEncoder(format string, enc ImageEncoder) {
 	codecsMu.Lock()
 	imageEncoders[format] = enc
 	codecsMu.Unlock()
+	recordOwner("image encoder", format, "")
 }
 
 // RegisterImageDecoder makes format one /_image reads, beside the JPEG, PNG,
@@ -113,6 +114,7 @@ func RegisterImageDecoder(format string, dec ImageDecoder) {
 	codecsMu.Lock()
 	imageDecoders[format] = dec
 	codecsMu.Unlock()
+	recordOwner("image decoder", format, "")
 }
 
 func imageEncoder(format string) ImageEncoder {

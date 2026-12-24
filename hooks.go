@@ -315,6 +315,11 @@ func OnPanic(f func(r *http.Request, v any, stack []byte)) {
 	panicHook.mu.Lock()
 	panicHook.f = f
 	panicHook.mu.Unlock()
+	// it is handed the request of every panic, cookies and all: whose it is
+	// is held to the rule of routes at Serve (owners.go)
+	if f != nil {
+		recordOwner("panic hook", "OnPanic", "")
+	}
 }
 
 // reportPanic calls the hook, which must not be able to turn one panic into

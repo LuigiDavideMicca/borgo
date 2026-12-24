@@ -543,7 +543,7 @@ An exported function of the app and a mounted package would both be `go.<name>` 
 
 ## BORGO_E9067
 
-A route, a middleware, an export, a schedule or a readiness check was registered by a Go package that is not the app's and is not a mounted package. At `Serve`, borgo reads who registered each thing from the call stack. Code of the app's own module may register anything; a mounted package registers through its `Mounter`; anything else - a dependency whose `init()` calls `borgo.Handle` - stops the boot, naming the package and the file and line. Mount it with `pkg.Mount(borgo.Under(...))`, or, for a dependency the app trusts to register by itself, say so in `main`: `borgo.AllowRegistrations("example.com/dep")`. [Packages](packages.md#who-registered-what).
+A route, a middleware, an export, a schedule or a readiness check was registered by a Go package that is not the app's and is not a mounted package. The same holds for the hooks a process has one of - `OnPublish`, `OnPanic`, `OnPurge`, `ServeImagesFrom`, an image encoder or decoder. At `Serve`, borgo reads who registered each thing from the call stack. Code of the app's own module may register anything; a mounted package registers through its `Mounter`; anything else - a dependency whose `init()` calls `borgo.Handle` - stops the boot, naming the package and the file and line. Mount it with `pkg.Mount(borgo.Under(...))`, or, for a dependency the app trusts to register by itself, say so in `main`: `borgo.AllowRegistrations("example.com/dep")`. [Packages](packages.md#who-registered-what).
 
 ## BORGO_E9068
 
