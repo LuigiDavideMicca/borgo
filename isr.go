@@ -54,9 +54,12 @@ const (
 	// what the front writes on a shared render it read only the head of
 	sharedTooLargeHeader = "X-Borgo-Shared-Too-Large"
 	sharedRenderHeader   = "X-Borgo-Shared"
-	bootHeader           = "X-Borgo-Boot"
-	unmeasuredHeader     = "X-Borgo-Unmeasured"
-	routesPath           = "/__borgo/routes"
+	// what borgo export asks its own render service with (2.0): a document
+	// drained and marked when it completed as a failure. Never a client's
+	strictRenderHeader = "X-Borgo-Strict"
+	bootHeader         = "X-Borgo-Boot"
+	unmeasuredHeader   = "X-Borgo-Unmeasured"
+	routesPath         = "/__borgo/routes"
 	// bounded: the key includes the query string, and an attacker who can
 	// vary a query must not grow the cache without limit. lru, because
 	// refusing new entries would let the same attacker pin the cache full

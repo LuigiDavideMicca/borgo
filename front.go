@@ -426,12 +426,12 @@ func monitorPath(r *http.Request) string {
 // dropStatedNames deletes, from what a client sent, every name the two
 // processes state to each other: the peer, the country, the language and the
 // site, which a handler reads through borgo, and the key, the session, the
-// locals and the shared-render mark, which only the hop to the render
+// locals, the shared-render mark and the strict-render one, which only the hop to the render
 // service used to delete - so api/middleware.go and a handler in this
 // process read a client's (found by the security matrix of 1.4.1). A mirror
 // deletes the same list at its own door.
 func dropStatedNames(r *http.Request) {
-	for _, name := range [...]string{peerHeader, countryHeader, languageHeader, siteHeader, internalKeyHeader, sessionHeader, localsHeader, sharedRenderHeader} {
+	for _, name := range [...]string{peerHeader, countryHeader, languageHeader, siteHeader, internalKeyHeader, sessionHeader, localsHeader, sharedRenderHeader, strictRenderHeader} {
 		r.Header.Del(name)
 	}
 }
