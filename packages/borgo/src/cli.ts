@@ -203,6 +203,12 @@ switch (command) {
       }
       process.exit(await child.exited);
     }
+    // borgo dev's switch does not reach a production server (production-env.ts)
+    {
+      const { dropDevSwitch } = await import("./production-env");
+      const devSet = dropDevSwitch(process.env, "start");
+      if (devSet) console.error(`  ${c.yellow("!")} ${devSet}`);
+    }
     // an intentional stop must exit 0, or a supervisor restart-loops; the
     // flag wins the race when the signal reaches the child first. The
     // first signal is passed on and this process stays - it renders the
