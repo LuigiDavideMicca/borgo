@@ -123,7 +123,9 @@ var (
 	mountPrefixRe  = regexp.MustCompile(`^/api(/[A-Za-z0-9][A-Za-z0-9._~-]*)+$`)
 	packageNameRe  = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 	packageWordRe  = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
-	mountPatternRe = regexp.MustCompile(`^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) (/\S*)$`)
+	// plain segments, {wildcards} and {$}: a package's pattern is written
+	// into generated files and onto terminals
+	mountPatternRe = regexp.MustCompile(`^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) (/|(?:/(?:[A-Za-z0-9._~-]+|\{[A-Za-z_][A-Za-z0-9_]*(?:\.\.\.)?\}|\{\$\}))+/?)$`)
 )
 
 // Under is the place an app gives a package: a path under /api, which is

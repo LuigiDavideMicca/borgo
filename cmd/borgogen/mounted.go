@@ -65,6 +65,11 @@ type packageRecord struct {
 	Commands   []string `json:"commands"`
 	Middleware bool     `json:"middleware"`
 	Ready      bool     `json:"ready"`
+	// what the app said where it mounted the package: the patterns of
+	// others its routes may share requests with (borgo.Over), and that its
+	// readiness check only reports (borgo.ReadyAdvisory)
+	Over          []string `json:"over,omitempty"`
+	ReadyAdvisory bool     `json:"readyAdvisory,omitempty"`
 }
 
 // mountedPackage is a package the app mounts, read
@@ -76,6 +81,8 @@ type mountedPackage struct {
 	routes []route
 	// the exports whose function is read through borgo.Export0..3
 	exports []mountedExport
+	// it hands migrations to its Mounter, wherever they are embedded from
+	migrates bool
 }
 
 // mountedExport is m.HandleExport("Name", borgo.ExportN(fn)): the function's
@@ -129,6 +136,9 @@ type mounting struct {
 	pos    token.Position
 	callee *types.Func
 	prefix string
+	// the options written after the prefix
+	over          []string
+	readyAdvisory bool
 }
 
 // collectMounted reads the packages the app mounts. cfg is the load of the
@@ -186,8 +196,31 @@ func collectMounted(root string, cfg *packages.Config, api *packages.Package) []
 	seenPath := map[string]bool{}
 	for i := range found {
 		m := &found[i]
-		if len(m.under.Args) != 1 {
-			fail("%s: borgo.Under takes one prefix [BORGO_E8060]", m.pos)
+		if len(m.under.Args) == 0 {
+			fail("%s: borgo.Under takes a prefix [BORGO_E8060]", m.pos)
+		}
+		// what the app says of the package after the prefix is read where
+		// it is written, as the prefix is
+		for _, arg := range m.under.Args[1:] {
+			option, isCall := ast.Unparen(arg).(*ast.CallExpr)
+			name := ""
+			if isCall {
+				name, _ = borgoFunc(m.info, option)
+			}
+			switch name {
+			case "ReadyAdvisory":
+				m.readyAdvisory = true
+			case "Over":
+				for i := range option.Args {
+					pattern, ok := constArg(m.info, option, i)
+					if !ok || option.Ellipsis.IsValid() {
+						fail("%s: a pattern given to borgo.Over is computed: which routes a package may share requests with is read where it is written - write each as a constant, borgo.Over(\"GET /api/{section}/stats\") [BORGO_E8060]", m.pos)
+					}
+					m.over = append(m.over, pattern)
+				}
+			default:
+				fail("%s: what follows the prefix of borgo.Under is not borgo.Over(...) or borgo.ReadyAdvisory() written there: what the app says of a package is read where it is written [BORGO_E8060]", m.pos)
+			}
 		}
 		tv := m.info.Types[m.under.Args[0]]
 		if tv.Value == nil || tv.Value.Kind() != constant.String {
@@ -273,14 +306,22 @@ func collectMounted(root string, cfg *packages.Config, api *packages.Package) []
 		}
 		where := p.Fset.Position(decl.Pos())
 		if !packageNameRe.MatchString(name) {
-			fail("%s: //borgo:package %s: the name of a package is lower case letters, digits and -, a letter first [BORGO_E8062]", where, name)
+			fail("%s: //borgo:package %q: the name of a package is lower case letters, digits and -, a letter first [BORGO_E8062]", where, name)
+		}
+		if why := migrate.ReservedName(name); why != "" {
+			fail("%s: //borgo:package %s: %s - the package takes another name [BORGO_E8062]", where, name, why)
+		}
+		for other, at := range names {
+			if a, b := migrate.TablePrefix(name), migrate.TablePrefix(other); other != name && (strings.HasPrefix(a, b) || strings.HasPrefix(b, a)) {
+				fail("%s: the tables of the package %s begin with %s and those of the package %s, mounted at %s, with %s: one could write the other's - one of the two takes another name [BORGO_E8074]", m.pos, name, a, other, at, b)
+			}
 		}
 		if first, twice := names[name]; twice {
 			fail("%s: the package %s is mounted twice, here and at %s: its tables, jobs and commands have one owner - call its Mount once [BORGO_E8065]", m.pos, name, first)
 		}
 		names[name] = m.pos
 		mp := &mountedPackage{pkg: p, decls: funcDecls(p), loader: newHelperLoader(root, p)}
-		mp.record = packageRecord{Name: name, Module: p.PkgPath, Prefix: m.prefix, Routes: []string{}, Exports: []string{}, Jobs: []string{}, Crons: []string{}, Commands: []string{}}
+		mp.record = packageRecord{Name: name, Module: p.PkgPath, Prefix: m.prefix, Routes: []string{}, Exports: []string{}, Jobs: []string{}, Crons: []string{}, Commands: []string{}, Over: m.over, ReadyAdvisory: m.readyAdvisory}
 		mp.read(where)
 		mp.readMigrations()
 		out = append(out, mp)
@@ -338,15 +379,30 @@ func constArg(info *types.Info, call *ast.CallExpr, i int) (string, bool) {
 	return constant.StringVal(tv.Value), true
 }
 
-var mountedPatternRe = regexp.MustCompile(`^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) (/\S*)$`)
+// a method and a path of plain segments, {wildcards} and {$}: what a package
+// writes there goes into generated files and onto terminals
+var mountedPatternRe = regexp.MustCompile(`^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) (/|(?:/(?:[A-Za-z0-9._~-]+|\{[A-Za-z_][A-Za-z0-9_]*(?:\.\.\.)?\}|\{\$\}))+/?)$`)
+
+// the names a package registers under, as the Mounter takes them
+var mountedExportRe = regexp.MustCompile(`^[A-Z][A-Za-z0-9_]*$`)
+var mountedWordRe = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 
 // read is every call the package makes on a *borgo.Mounter
 func (mp *mountedPackage) read(mountAt token.Position) {
 	p, rec := mp.pkg, &mp.record
 	info := p.TypesInfo
-	note := func(pos token.Pos, what string) {
-		fmt.Fprintf(os.Stderr, "borgogen: note: %s: package %s: %s is computed, so it is not in api-packages.json\n", p.Fset.Position(pos), rec.Name, what)
+	// what a package registers is printed by the build and held against
+	// what runs when the app starts: a name that cannot be read here would
+	// stop the boot, so it stops the build
+	computed := func(pos token.Pos, what, write string) {
+		fail("%s: package %s: %s is computed: what a package registers is read by the build, printed, and held against what runs - write it as a constant, %s [BORGO_E8073]", p.Fset.Position(pos), rec.Name, what, write)
 	}
+	word := func(pos token.Pos, what, name string, re *regexp.Regexp, shape string) {
+		if !re.MatchString(name) {
+			fail("%s: package %s: %q is not the name of %s: %s [BORGO_E8073]", p.Fset.Position(pos), rec.Name, name, what, shape)
+		}
+	}
+	const wordShape = "lower case letters, digits and -, a letter first"
 	said := false
 	for _, file := range p.Syntax {
 		if strings.HasSuffix(p.Fset.Position(file.Pos()).Filename, "_test.go") {
@@ -376,7 +432,7 @@ func (mp *mountedPackage) read(mountAt token.Position) {
 				}
 				match := mountedPatternRe.FindStringSubmatch(pattern)
 				if match == nil || len(call.Args) != 2 {
-					fail("%s: package %s: %q is not a pattern of m.Handle: \"METHOD /path\", the path starting at the package's prefix [BORGO_E8064]", pos, rec.Name, pattern)
+					fail("%s: package %s: %q is not a pattern of m.Handle: \"METHOD /path\", the path starting at the package's prefix and made of plain segments, {wildcards} and {$} [BORGO_E8064]", pos, rec.Name, pattern)
 				}
 				full := match[1] + " " + rec.Prefix
 				if match[2] != "/" {
@@ -392,9 +448,9 @@ func (mp *mountedPackage) read(mountAt token.Position) {
 			case "HandleExport":
 				name, ok := constArg(info, call, 0)
 				if !ok {
-					note(call.Pos(), "the name of an export")
-					break
+					computed(call.Pos(), "the name of an export", "m.HandleExport(\"Name\", ...)")
 				}
+				word(call.Pos(), "an export", name, mountedExportRe, "an exported Go name - a capital letter, then letters, digits and _")
 				rec.Exports = append(rec.Exports, rec.Name+"."+name)
 				if sig, decl := exportedFunc(mp, call); sig != nil {
 					mp.exports = append(mp.exports, mountedExport{name: name, sig: sig, decl: decl, pos: pos})
@@ -403,27 +459,31 @@ func (mp *mountedPackage) read(mountAt token.Position) {
 				}
 			case "Middleware":
 				rec.Middleware = true
+			case "Migrations":
+				mp.migrates = true
 			case "Ready":
 				rec.Ready = true
 			case "Cron":
-				if name, ok := constArg(info, call, 1); ok {
-					rec.Crons = append(rec.Crons, rec.Name+"."+name)
-				} else {
-					note(call.Pos(), "the name of a scheduled job")
+				name, ok := constArg(info, call, 1)
+				if !ok {
+					computed(call.Pos(), "the name of a scheduled job", "m.Cron(schedule, \"name\", run)")
 				}
+				word(call.Pos(), "a scheduled job", name, mountedWordRe, wordShape)
+				rec.Crons = append(rec.Crons, rec.Name+"."+name)
 			case "Command":
-				if name, ok := constArg(info, call, 0); ok {
-					rec.Commands = append(rec.Commands, name)
-				} else {
-					note(call.Pos(), "the name of a command")
+				name, ok := constArg(info, call, 0)
+				if !ok {
+					computed(call.Pos(), "the name of a command", "m.Command(\"name\", run)")
 				}
+				word(call.Pos(), "a command", name, mountedWordRe, wordShape)
+				rec.Commands = append(rec.Commands, name)
 			case "Jobs":
 				for _, arg := range call.Args[min(1, len(call.Args)):] {
 					name, ok := kindName(info, arg)
 					if !ok {
-						note(arg.Pos(), "the name of a job kind")
-						continue
+						computed(arg.Pos(), "the name of a job kind", "jobs.Kind{Name: \"name\", Run: run} in the call of m.Jobs")
 					}
+					word(arg.Pos(), "a job kind", name, mountedWordRe, wordShape)
 					rec.Jobs = append(rec.Jobs, rec.Name+"."+name)
 				}
 			}
@@ -581,7 +641,7 @@ func (g *tsGen) packageStubs(mounted []*mountedPackage, taken map[string]token.P
 		}
 		key := name
 		if strings.Contains(key, "-") || tsKeywords[key] {
-			key = fmt.Sprintf("%q", key)
+			key = tsString(key)
 		}
 		sort.Slice(mp.exports, func(i, j int) bool { return mp.exports[i].name < mp.exports[j].name })
 		lines := []string{"  " + key + ": {"}
@@ -611,7 +671,10 @@ func (g *tsGen) packageStubs(mounted []*mountedPackage, taken map[string]token.P
 				args = append(args, param)
 			}
 			result := g.tsType(e.sig.Results().At(0).Type(), site{}).String()
-			lines = append(lines, fmt.Sprintf("    %s: (%s) => callExport<%s>(%q, [%s]),", lowerFirst(e.name), strings.Join(params, ", "), result, name+"."+e.name, strings.Join(args, ", ")))
+			// the key and the string are a package's words: the name was held to
+			// mountedExportRe where it was read, and is written as a string
+			// of TypeScript, not of Go
+			lines = append(lines, fmt.Sprintf("    %s: (%s) => callExport<%s>(%s, [%s]),", lowerFirst(e.name), strings.Join(params, ", "), result, tsString(name+"."+e.name), strings.Join(args, ", ")))
 		}
 		lines = append(lines, "  },")
 		out = append(out, strings.Join(lines, "\n"))

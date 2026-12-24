@@ -309,7 +309,9 @@ func checkRegistrations(app string) error {
 			return fmt.Errorf("borgo: the package %s handed over migrations, which the build did not read and did not print [BORGO_E8068]", got.Name)
 		}
 	}
-	if len(want) > 0 {
+	// an app none of whose packages is mounted is a test of its api package,
+	// which main never ran: nothing of a package runs there
+	if len(want) > 0 && len(actual) > 0 {
 		var names []string
 		for name := range want {
 			names = append(names, name)

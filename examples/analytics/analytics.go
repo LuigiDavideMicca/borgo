@@ -31,7 +31,9 @@ var migrations embed.FS
 // when it has one.
 type Options struct {
 	DB *sql.DB
-	// the rollup job is registered on it; none when nil
+	// the rollup job is registered on it. What a package registers is read
+	// by the build and held against what runs, so it does not depend on
+	// what the package is handed: the queue is not optional
 	Queue *jobs.Queue
 	// migrate.Postgres or migrate.SQLite: how a parameter is spelled
 	Dialect migrate.Dialect
@@ -90,9 +92,7 @@ func Mount(m *borgo.Mounter, o Options) {
 	m.Middleware(marked)
 	m.Handle("POST /collect", s.collect)
 	m.Handle("GET /stats", s.stats)
-	if o.Queue != nil {
-		m.Jobs(o.Queue, jobs.Kind{Name: "rollup", Run: func(ctx context.Context, _ jobs.Job) error { return s.rollup(ctx) }})
-	}
+	m.Jobs(o.Queue, jobs.Kind{Name: "rollup", Run: func(ctx context.Context, _ jobs.Job) error { return s.rollup(ctx) }})
 	m.Cron("0 3 * * *", "nightly", s.rollup)
 	m.Command("prune", s.prune)
 	m.Ready(func(ctx context.Context) error { return o.DB.PingContext(ctx) })

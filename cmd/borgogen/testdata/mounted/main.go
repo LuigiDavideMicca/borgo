@@ -11,6 +11,6 @@ import (
 const cmsAt = "/api/cms"
 
 func main() {
-	cms.Mount(borgo.Under(cmsAt), cms.Options{Site: "test"})
+	cms.Mount(borgo.Under(cmsAt, borgo.Over("GET /api/{section}/entries/{id}"), borgo.ReadyAdvisory()), cms.Options{Site: "test"})
 	borgo.Serve()
 }

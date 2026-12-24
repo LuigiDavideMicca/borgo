@@ -46,7 +46,7 @@ func Mount(m *borgo.Mounter, o Options) {
 	m.Handle("GET /", s.list)
 	m.Handle("POST /entries", create)
 	routes(m)
-	m.Jobs(o.Queue, jobs.Kind{Name: "publish", Run: func(context.Context, jobs.Job) error { return nil }}, later())
+	m.Jobs(o.Queue, jobs.Kind{Name: "publish", Run: func(context.Context, jobs.Job) error { return nil }})
 	m.Cron("0 3 * * *", "sweep", func(context.Context) error { return nil })
 	m.Command(reindex, func(context.Context, []string, io.Writer) int { return 0 })
 	m.Ready(func(context.Context) error { return nil })
@@ -77,14 +77,11 @@ func routes(m *borgo.Mounter) {
 	})
 }
 
-func later() jobs.Kind {
-	return jobs.Kind{Name: "later", Run: func(context.Context, jobs.Job) error { return nil }}
-}
-
 func (s store) list(w http.ResponseWriter, r *http.Request) {
 	borgo.JSON(w, http.StatusOK, []Entry{})
 }
 
+// create makes an entry. */ ${process.exit()} "quoted" `ticked` </script>
 func create(w http.ResponseWriter, r *http.Request) {
 	in, err := borgo.Bind[NewEntry](r)
 	if err != nil {
